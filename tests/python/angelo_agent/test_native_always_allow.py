@@ -314,19 +314,21 @@ class AlwaysAllowTests(unittest.TestCase):
         self.assertIn("preferences", message["warning"])
 
     def test_only_the_person_changes_the_preference(self):
-        angelo_guard_twin.strict()   # The checkbox's own rule: C exactly (angelo_guard_twin).
-        self.addCleanup(angelo_guard_twin.strict, False)
-        self._only_the_person_changes_the_preference()
+        angelo_guard_twin.strict_for(self)   # The switch's own rule: C exactly (angelo_guard_twin).
+        with patch.object(angelo_guard_twin._here, "harness", 0):   # Outside stand_in_for_the_person's harness scope.
+            self._only_the_person_changes_the_preference()
 
     def _only_the_person_changes_the_preference(self):
         """Review should-fix 1b, and the C authority since: the property's setter turns it on only for the person's
-        real press on its own checkbox (its ticket in C) while no script runs; the Preferences editor being the
-        active space proves nothing. A script, an add-on or a keymap entry changes nothing and the chat says so."""
+        real press on its checkbox (its C ticket) or on the AI Providers page switch (that press's C grant scope),
+        while no script runs and never in background mode; the Preferences editor being the active space proves
+        nothing. A script, an add-on, an automatic scope or a keymap entry changes nothing and the chat says so."""
+        from angelo_agent import grant_guard, grant_hints
         setter = ui_function("always_allow_set", {"agent_script_running": lambda: running[0],
                                                   "NOT_YOURS": ui_constant("NOT_YOURS")})
         running, emitted = [False], []
-        controller = SimpleNamespace(emit=lambda kind, payload: emitted.append(payload))
-        fake_ui = SimpleNamespace(_controller=controller)
+        controller = SimpleNamespace(emit=lambda kind, payload: emitted.append(payload), version=0, pending={})
+        fake_ui = SimpleNamespace(_controller=controller, _controllers={"c": controller})
         for space, script, expected, pressed in (("VIEW_3D", False, False, False), ("PREFERENCES", True, False, True),
                                                  (None, False, False, False), ("PREFERENCES", False, False, False),
                                                  ("PREFERENCES", False, True, True)):
@@ -344,6 +346,76 @@ class AlwaysAllowTests(unittest.TestCase):
                     self.assertIn("only you can change it", emitted[0]["text"])
         getter = ui_function("always_allow_get", {})
         self.assertIs(getter(None), True, "the property shows the saved choice")
+        # Turning off while a script runs is refused; otherwise it works and spends any leftover checkbox ticket.
+        running[0], emitted[:] = True, []
+        with patch.dict(sys.modules, {"angelo_agent.ui": fake_ui}):
+            setter(None, False)
+        self.assertTrue(always_allow.enabled(), "a running script cannot revoke it")
+        self.assertTrue(emitted)
+        running[0], emitted[:] = False, []
+        angelo_guard_twin.press("prop.always_allow_scripts", "ui")
+        with patch.dict(sys.modules, {"angelo_agent.ui": fake_ui}):
+            setter(None, False)
+            self.assertFalse(always_allow.enabled())
+            self.assertEqual(emitted, [])
+            setter(None, True)   # The Off click's ticket was spent; cannot turn it back on.
+        self.assertFalse(always_allow.enabled())
+        self.assertEqual(len(emitted), 1)
+        # AI Providers page switch: runs inside grant_guard.ticketed("page.", "toggle", "always_allow_scripts", ...).
+        digest = grant_guard.value_digest("always_allow_scripts")
+        other_digest = grant_guard.value_digest("helper_standing_consent")
+        for label, script, background, kind, expected in (
+                ("page_no_ticket", False, False, "none", False),
+                ("page_other_switch_ticket", False, False, "other_page", False),
+                ("automatic_scope", False, False, "automatic", False),
+                ("page_while_script_runs", True, False, "page", False),
+                ("page_in_background", False, True, "page", False),
+                ("checkbox_in_background", False, True, "checkbox", False),
+                ("page_persons_click", False, False, "page", True)):
+            with self.subTest(case=label):
+                always_allow.detach()
+                running[0], emitted[:], before_v = script, [], controller.version
+                angelo_guard_twin.reset()
+                if kind == "page":
+                    angelo_guard_twin.press("page.toggle", digest)
+                elif kind == "other_page":
+                    angelo_guard_twin.press("page.toggle", other_digest)
+                elif kind == "checkbox":
+                    angelo_guard_twin.press("prop.always_allow_scripts", "ui")
+                bpy = SimpleNamespace(app=SimpleNamespace(background=background))
+                with patch.dict(sys.modules, {"bpy": bpy, "angelo_agent.ui": fake_ui}):
+                    if kind == "automatic":
+                        angelo_guard_twin.automatic(setter, None, True)
+                    elif kind == "checkbox":
+                        setter(None, True)
+                    else:
+                        grant_guard.ticketed("page.", "toggle", "always_allow_scripts", setter, None, True)
+                self.assertIs(always_allow.enabled(), expected)
+                self.assertEqual(bool(emitted), not expected)
+                self.assertEqual(controller.version, before_v + int(expected))
+        # Unarmed press on either control (before ARM_SECONDS): answered quietly with its hint, no chat error.
+        raw_spot = (100, 10, 20, 40, 22)
+        window = SimpleNamespace(as_pointer=lambda: 100, session_uid=7)
+        fake_bpy = SimpleNamespace(context=SimpleNamespace(window_manager=SimpleNamespace(windows=[window])))
+        for kind in ("page", "checkbox"):
+            with self.subTest(unarmed=kind):
+                always_allow.detach()
+                running[0], emitted[:] = False, []
+                shown = []
+                angelo_guard_twin.reset()
+                if kind == "page":
+                    angelo_guard_twin.unarmed_press("page.toggle", digest, raw_spot)
+                else:
+                    angelo_guard_twin.unarmed_press("prop.always_allow_scripts", "", raw_spot)
+                with patch.dict(sys.modules, {"bpy": fake_bpy, "angelo_agent.ui": fake_ui}), \
+                        patch.object(grant_hints, "show", side_effect=shown.append):
+                    if kind == "page":
+                        grant_guard.ticketed("page.", "toggle", "always_allow_scripts", setter, None, True)
+                    else:
+                        setter(None, True)
+                self.assertFalse(always_allow.enabled())
+                self.assertEqual(emitted, [], "an unarmed press shows a hint rather than NOT_YOURS")
+                self.assertEqual(shown, [(7, 10, 20, 40, 22)])
 
     def test_preferences_show_the_toggle_or_the_organizations_lock(self):
         from angelo_agent import script_access

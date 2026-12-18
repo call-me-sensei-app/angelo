@@ -156,6 +156,7 @@ set(SRC
   intern/grease_pencil_modifiers.cc
   intern/grease_pencil_vertex_groups.cc
   intern/gtest_setup.cc
+  intern/headless_guard.cc
   intern/icons.cc
   intern/icons_rasterize.cc
   intern/id_hash.cc
@@ -462,6 +463,7 @@ set(SRC
   BKE_grease_pencil_vertex_groups.hh
   BKE_gtest_base.hh
   BKE_gtest_setup.hh
+  BKE_headless_guard.hh
   BKE_icons.hh
   BKE_id_hash.hh
   BKE_idprop.hh

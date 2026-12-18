@@ -49,7 +49,7 @@ import numpy as np
 from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from mathutils.kdtree import KDTree
 
-from . import splat_budget
+from . import splat_budget, mesh_buffers
 from .ui_text import n_, rpt_
 
 SH_C0 = 0.28209479177387814
@@ -161,7 +161,7 @@ def _surface(positions, radius, voxel, adaptivity):
     """The closed surface around the splats as a new mesh datablock (evaluated, then copied out)."""
     mesh = bpy.data.meshes.new(TEMP)
     mesh.vertices.add(len(positions))
-    mesh.vertices.foreach_set("co", positions.astype(np.float32).ravel())
+    mesh_buffers.write_positions(mesh, positions.astype(np.float32).ravel())
     attribute = mesh.attributes.new("angelo_radius", 'FLOAT', 'POINT')
     attribute.data.foreach_set("value", radius.astype(np.float32))
     holder = bpy.data.objects.new(TEMP, mesh)
@@ -230,7 +230,7 @@ def build(obj, kind, max_triangles):
             tree.insert(point, index)
         tree.balance()
         coords = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
-        mesh.vertices.foreach_get("co", coords)
+        mesh_buffers.read_positions(mesh, coords)
         nearest = [tree.find(point)[1] for point in coords.reshape(-1, 3)]
         rgba = np.concatenate([colour[nearest], np.ones((len(nearest), 1))], axis=1).astype(np.float32)
         attribute = mesh.color_attributes.new("Color", 'FLOAT_COLOR', 'POINT')

@@ -27,7 +27,7 @@ Main thread only (reads Blender data). Model-facing refusals are English.
 
 from dataclasses import dataclass, field
 
-from . import bake_maps_extra as extra, bake_maps_graph as graph, bake_maps_nodes
+from . import bake_maps_extra as extra, bake_maps_graph as graph, bake_maps_nodes, mesh_buffers
 from . import bake_maps_pack as pack
 from .bake_maps_writers import check_writers  # noqa: F401  (admission's first check; job_bake_maps)
 from . import job_bake_targets as targets
@@ -428,7 +428,7 @@ def _world_area(obj):
     if not count or not mesh.uv_layers.active:
         return 0.0, 0.0
     vertices = numpy.empty(len(mesh.vertices) * 3, dtype=numpy.float64)
-    mesh.vertices.foreach_get("co", vertices)
+    mesh_buffers.read_positions(mesh, vertices)
     matrix = numpy.asarray(obj.matrix_world, dtype=numpy.float64)
     vertices = vertices.reshape(-1, 3) @ matrix[:3, :3].T
     loops = numpy.empty(len(mesh.loops), dtype=numpy.int64)

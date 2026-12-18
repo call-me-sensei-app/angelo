@@ -15,8 +15,7 @@ Geometry: ``conversations_layout``; actions: ``conversations_ui``.
 
 import contextlib
 
-from . import canvas_rtl, composer_keys, conversations_layout as layout, ui_tokens
-from . import scissor_rect
+from . import canvas_rtl, composer_keys, conversation_scope, conversations_layout as layout, scissor_rect, ui_tokens
 from .ui_kit_field import FieldState, field_key
 from .ui_text import iface_, join, n_, plural_
 
@@ -59,9 +58,9 @@ def _start(popup):
     from . import conversations, conversations_delete as rules, ui
     rules.settle(ui)
     rules.search_index(ui).forget(None)   # Checked again (one stat per chat) at the first search.
-    popup.update(conversations=True, search=FieldState(editing=True), rename=None, confirm=None, banner=None,
-                 page="list", cursor=None, keyboard=False, scroll=0, hover=None,
-                 deleted=conversations.entries(ui.state_directory()))
+    popup.update(conversations=True, search=FieldState(editing=True), rename=None, confirm=None, banner=None, page="list",
+                 scope=conversation_scope.default_scope(conversation_scope.prepare(ui)), cursor=None, keyboard=False,
+                 scroll=0, hover=None, deleted=conversations.entries(ui.state_directory()))
 
 
 def _hit(view, state, rect, action, value, width, height, clip=None):
@@ -100,11 +99,10 @@ def _draw(view, state, controller, width, height, clipping):
     if not popup.get("conversations"):
         _start(popup)
     records = ui._sessions.ordered()
-    found = layout.rows(records, _matches(ui, popup, records), popup, popup["deleted"])
-    if popup.get("rows_for") != [row["id"] for row in found]:
-        popup["rows_for"] = [row["id"] for row in found]
-        stops = layout.stops(found)
-        popup["cursor"] = stops[0] if stops and popup["search"].text.strip() else popup.get("cursor")
+    found = layout.rows(records, _matches(ui, popup, records), popup, popup["deleted"], open_doc=conversation_scope.open_document(ui))
+    if popup.get("rows_for") != (rows_for := [(row["kind"], row["id"]) for row in found]):
+        popup["rows_for"], stops = rows_for, layout.stops(found)
+        popup["cursor"] = stops[0] if stops and popup["search"].text.strip() else (popup.get("cursor") if popup.get("cursor") in stops else None)
     popup["rows"] = found
     page = popup["page"]
     banner_rows = _banner_rows(view, popup.get("banner"), width)
@@ -247,12 +245,14 @@ def _row(view, state, popup, controller, index, row, rect, clip, width, height):
     action = layout.ACTIONS.get(kind, "").replace(PREFIX, "")
     pointed = keyboard or (action and _lit(popup, action, row["id"])) or any(
         _lit(popup, name, row["id"]) for name in ("rename", "delete"))
-    if pointed and kind not in {"rename", "confirm"}:
+    if pointed and kind not in {"rename", "confirm", "scope"}:
         view.shape(rx, ry + 1, rw, rh - 2, ui_tokens.HIGHLIGHT, 9)
     if keyboard:
         from . import ui_kit
         ui_kit.focus_ring(view, (rx, ry + 1, rw, rh - 2), 9, 1.0)
-    if kind == "new":
+    if kind == "scope":
+        conversation_scope.draw_row(view, state, popup, rect, clip, width, height, _hit, _lit)
+    elif kind == "new":
         view.icon("plus", rx + 17, ry + rh / 2, ui_tokens.TEAL)
         view.text(iface_(NEW), rx + 34, ry + rh / 2 - 4.5, 13)
         _hit(view, state, rect, action, None, width, height, clip)
@@ -378,6 +378,8 @@ def key(context, controller, state, event):
             popup["scroll"] = layout.reveal(popup["layout"], cursor)
         return
     row = rows[cursor] if cursor is not None and cursor < len(rows) else None
+    if row is not None and row["kind"] == "scope" and (target := conversation_scope.key_target(popup, event.type)):
+        return dispatch(context, controller, state, PREFIX + "scope", target)
     if event.type in {'RET', 'NUMPAD_ENTER'}:
         if row is not None and row["kind"] in layout.ACTIONS:
             dispatch(context, controller, state, layout.ACTIONS[row["kind"]], row["id"])
@@ -448,6 +450,8 @@ def dispatch(context, controller, state, action, value):
         popup.update(page="deleted", scroll=0, cursor=None, keyboard=False, rename=None, confirm=None)
     elif name == "back":
         popup.update(page="list", scroll=0, cursor=None, keyboard=False)
+    elif name == "scope" and value in ("file", "all"):
+        conversation_scope.apply_scope(popup, value)
     popup["deleted"] = conversations.entries(ui.state_directory())
     if popup.get("page") == "deleted" and not popup["deleted"] and name != "deleted_page":
         popup["page"] = "list"

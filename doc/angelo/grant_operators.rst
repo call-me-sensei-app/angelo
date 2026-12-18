@@ -85,7 +85,10 @@ narrowing and then widen. A condition that raises refuses.
 The entries:
 
 * external access: ``AppRegistry.connect`` and ``set_levels``,
-  ``external_copy.copy_setup``, ``external_setup.connect``;
+  ``external_copy.copy_setup``, ``external_setup.connect``,
+  ``third_party_mcp.disable_addon``, ``grant_guard.commit_setting`` (commits a widening preference through
+  ``setting_allowed`` using a non-granting ``prop.<name>`` C dialog ticket; C's ``Authority::take_grant``
+  refuses ``prop.*`` and ``deferred.*`` tickets in ``grant()`` so they never open ``Scope::PERSON``);
 * chat settings and approvals: ``Controller.set_options``, ``approve_tool`` and
   ``execute_tool``, also a worker's (``MirrorController``);
 * connections and keys: ``ConnectionStore.add``, ``ui.choose_model_connection``,
@@ -121,7 +124,7 @@ Blender's own button, or, for Approve, Angelo's automatic token, are taken. It a
    * - Grants
      - Operators
    * - An outside app's access
-     - ``external_app_connect``, ``external_app_copy_setup``; setting ``allow_local_cli``
+     - ``external_app_connect``, ``external_app_copy_setup``, ``external_addon_disable``, ``external_addon_switch``; setting ``allow_local_cli``
    * - AI provider keys, accounts, programs, and where the chat goes
      - ``new_connection``, ``api_key``, ``endpoint_key``, ``personal_endpoint`` (2.2.0: a model server the
        person adds, ``personal_endpoint_ui.add`` and ``set_key``), ``connection_load_key``, ``connection_use``,
@@ -148,6 +151,10 @@ Blender's own button, or, for Approve, Angelo's automatic token, are taken. It a
    * - The person's own vouching (2.2.0)
      - ``face_markers_confirm`` (Markers Look Right: the face's markers are the person's, so the landmark check trusts
        them; its entry ``face_rig_confirm.confirm_markers``, which the Face Expressions card's button calls)
+   * - Approved project folders & voice dictation (3.0.0)
+     - ``choose_default_project_folder``, ``choose_project_folder`` (``project_folder_ui.set_default_folder`` and
+       ``set_project_folder``), ``places_pick_folder`` (``places_store.apply_approved_places``), and ``voice_dictate``
+       (``voice.run_dictation_capture``)
 
 2.1.0 grants made from the chat's own cards and pages rather than an operator have their entries guarded the same
 way (``grant_guard.entry``; each module's tests run them under ``agent_script``): writing standing rules and letting a

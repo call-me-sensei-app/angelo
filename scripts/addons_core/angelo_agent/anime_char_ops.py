@@ -147,7 +147,7 @@ def apply_anime_eye_kit(context, obj, operation):
 
 
 def apply_anime_hair_style(context, obj, operation):
-    """Build deterministic 4-layer BVH-cleared anime hairstyle parented to ``obj``."""
+    """Create a fitted hairstyle and report its resolved cut and guide settings."""
     _mesh(context, obj, readonly=True)
     params = operation['parameters']
     hair_obj, hair_mat, arm_obj = create_anime_hair_style(context, obj, params)
@@ -164,6 +164,10 @@ def apply_anime_hair_style(context, obj, operation):
         name=committed,
         bangs=params['bangs'],
         back_style=params['back_style'],
+        length=params['length'],
+        fringe_length=params['fringe_length'],
+        guide_count=len(params['guides']),
+        scalp_cap=params['scalp_cap'],
         side_locks=params['side_locks'],
         ahoge=bool(params['ahoge']),
         seed=int(params['seed']),

@@ -320,6 +320,30 @@ TEST_F(ConfinementVouchesTest, a_pick_counts_only_for_an_unconfined_caller)
   forget_scope(Scope::Pick);
 }
 
+TEST_F(ConfinementVouchesTest, project_folder_scope_requires_exact_pick_survives_forget_and_clears_explicitly)
+{
+  const std::string proj = native(root_ + "/folder");
+  const std::string child = native(proj + "/renders/frame_0001.png");
+  const std::string other = native(root_ + "/other");
+
+  EXPECT_FALSE(pick_matches(proj));
+  ASSERT_TRUE(add(proj, facts_of(proj), true, true, Scope::Pick, ""));
+  EXPECT_TRUE(pick_matches(proj));
+  EXPECT_FALSE(pick_matches(other));
+  EXPECT_FALSE(pick_matches(child));
+
+  ASSERT_TRUE(add(proj, facts_of(proj), true, true, Scope::Project, ""));
+  forget_scope(Scope::Pick);
+  EXPECT_FALSE(pick_matches(proj));
+  EXPECT_TRUE(matches(child, Facts(), false)) << "Project folder stays writable after Pick scope ends";
+
+  /* Ordinary forget() cannot drop a Project folder; only forget_project() clears it. */
+  forget(proj, true, false);
+  EXPECT_TRUE(matches(child, Facts(), false));
+  forget_project(proj);
+  EXPECT_FALSE(matches(child, Facts(), false));
+}
+
 TEST_F(ConfinementVouchesTest, a_link_is_never_named)
 {
 #ifndef _WIN32

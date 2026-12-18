@@ -12,16 +12,52 @@ except ImportError:
     bpy = None
     Matrix = None
 
-from .action_object import _fcurves
-from .animator_pack_spec import SPACE_CONSTRAINT_TITLE, filter_bones_by_mask
+from .animator_layer_mask import (
+    _BONE_PATH_RE,
+    _check_not_linked_armature,
+    _fcurves,
+    _resolve_collection_bones,
+    _target_layer_fcurves,
+    apply_layer_bone_mask,
+    list_action_layers,
+    list_bone_collections,
+)
+from .animator_pack_spec import (
+    MAX_SPACE_SWITCH_FRAMES,
+    SPACE_CONSTRAINT_PREFIX,
+    SPACE_CONSTRAINT_TITLE,
+    filter_bones_by_mask,
+)
+from .refusal_codes import RefusalError
 
-_BONE_PATH_RE = re.compile(r'^pose\.bones\["([^"]+)"\]')
+_SAFE_SLOT_RE = re.compile(r"[^0-9A-Za-z_.\-]+")
 
 
-def _check_not_linked_armature(armature):
-    for blk in (armature, getattr(armature, "data", None)):
-        if blk is not None and (blk.library is not None or getattr(blk, "override_library", None) is not None):
-            raise ValueError(f"Armature {armature.name!r} comes from a linked or overridden library")
+def _is_space_constraint(con):
+    return getattr(con, "type", "") == "CHILD_OF" and (
+        con.name == SPACE_CONSTRAINT_TITLE or str(con.name).startswith(SPACE_CONSTRAINT_PREFIX)
+    )
+
+
+def space_constraint_name(space_type, parent_bone=None, target_obj=None, target_name=None):
+    """Build a distinct, deterministic per-target CHILD_OF constraint name (<= 63 chars)."""
+    st = str(space_type or "WORLD").upper()
+    if st == "WORLD":
+        return None
+    if st == "ROOT":
+        slot = f"ROOT_{parent_bone or 'Root'}"
+    elif st == "BONE":
+        slot = f"BONE_{parent_bone or 'Bone'}"
+    elif st == "OBJECT":
+        raw = target_name or (getattr(target_obj, "name", "") if target_obj is not None else "") or "Object"
+        slot = f"OBJ_{raw}"
+    elif st == "CAMERA":
+        raw = target_name or (getattr(target_obj, "name", "") if target_obj is not None else "") or "Camera"
+        slot = f"CAM_{raw}"
+    else:
+        slot = st
+    safe = _SAFE_SLOT_RE.sub("_", str(slot)).strip("_") or st
+    return f"{SPACE_CONSTRAINT_PREFIX}{safe}"[:63]
 
 
 def _armature_slot_channelbags(armature):
@@ -41,7 +77,6 @@ def _armature_slot_channelbags(armature):
         for st in getattr(ly, "strips", ()):
             bags = list(getattr(st, "channelbags", ()))
             if slot is None and slot_handle is None:
-                # Action has no slot bound on this armature: only touch a single unshared bag if unique.
                 if len(bags) == 1:
                     yield bags[0]
                 continue
@@ -68,41 +103,74 @@ def _armature_slot_fcurves(armature):
         yield from ad.action.fcurves
 
 
-def _keyframe_space_influence(armature, pbone, con, frame_start, frame_end):
-    """Keyframe CHILD_OF influence to 1.0 across [frame_start, frame_end] and 0.0 outside."""
+def _constraint_influence_path(pbone, con_name):
+    esc_b = pbone.name.replace('"', '\\"')
+    esc_c = str(con_name).replace('"', '\\"')
+    return f'pose.bones["{esc_b}"].constraints["{esc_c}"].influence'
+
+
+def _keyframe_space_influence(
+    armature, pbone, con, frame_start, frame_end, *, active_value=1.0, before_value=0.0, after_value=0.0,
+):
+    """Keyframe CHILD_OF influence to ``active_value`` across ``[frame_start, frame_end]`` while preserving boundaries."""
     fs, fe = int(frame_start), int(frame_end)
-    for f, val in ((fs - 1, 0.0), (fs, 1.0), (fe, 1.0), (fe + 1, 0.0)):
-        con.influence = val
+    target_dp = _constraint_influence_path(pbone, con.name)
+    for fc in _armature_slot_fcurves(armature):
+        if fc.data_path == target_dp:
+            pts = fc.keyframe_points
+            for idx in range(len(pts) - 1, -1, -1):
+                fx = float(pts[idx].co.x)
+                if fs + 1e-4 < fx < fe - 1e-4:
+                    pts.remove(pts[idx], fast=True)
+            fc.update()
+
+    for f, val in ((fs - 1, before_value), (fs, active_value), (fe, active_value), (fe + 1, after_value)):
+        con.influence = float(val)
         con.keyframe_insert(data_path="influence", frame=f)
-    con.influence = 1.0
-    ad = armature.animation_data
-    if ad is not None and ad.action is not None:
-        esc_b = pbone.name.replace('"', '\\"')
-        esc_c = con.name.replace('"', '\\"')
-        target_dp = f'pose.bones["{esc_b}"].constraints["{esc_c}"].influence'
-        for fc in _armature_slot_fcurves(armature):
-            if fc.data_path == target_dp:
-                for kp in fc.keyframe_points:
-                    if int(round(kp.co.x)) in (fs - 1, fs, fe, fe + 1):
-                        kp.interpolation = "CONSTANT"
+    con.influence = float(active_value)
+
+    for fc in _armature_slot_fcurves(armature):
+        if fc.data_path == target_dp:
+            for kp in fc.keyframe_points:
+                if int(round(kp.co.x)) in (fs - 1, fs, fe, fe + 1):
+                    kp.interpolation = "CONSTANT"
+            fc.update()
 
 
-def _clear_space_influence_fcurves(armature, pbone):
+def _clear_space_influence_fcurves(armature, pbone, con_name=None):
     ad = armature.animation_data
     if ad is None or ad.action is None:
         return
-    esc_b = pbone.name.replace('"', '\\"')
-    esc_c = SPACE_CONSTRAINT_TITLE.replace('"', '\\"')
-    target_dp = f'pose.bones["{esc_b}"].constraints["{esc_c}"].influence'
+    names = [con_name] if con_name else [SPACE_CONSTRAINT_TITLE]
+    targets = {_constraint_influence_path(pbone, n) for n in names if n}
     if getattr(ad.action, "layers", None):
         for cb in _armature_slot_channelbags(armature):
             for fc in list(cb.fcurves):
-                if fc.data_path == target_dp:
+                if fc.data_path in targets:
                     cb.fcurves.remove(fc)
     elif hasattr(ad.action, "fcurves"):
         for fc in list(ad.action.fcurves):
-            if fc.data_path == target_dp:
+            if fc.data_path in targets:
                 ad.action.fcurves.remove(fc)
+
+
+def _prune_inactive_space_constraints(armature, pbone):
+    """Remove Angelo space constraints that have zero active influence anywhere on the timeline."""
+    for con in list(pbone.constraints):
+        if not _is_space_constraint(con):
+            continue
+        dp = _constraint_influence_path(pbone, con.name)
+        has_active = False
+        found_curve = False
+        for fc in _armature_slot_fcurves(armature):
+            if fc.data_path == dp:
+                found_curve = True
+                if any(abs(float(kp.co.y)) > 1e-4 for kp in fc.keyframe_points):
+                    has_active = True
+                    break
+        if not has_active and (found_curve or abs(float(con.influence)) <= 1e-4):
+            _clear_space_influence_fcurves(armature, pbone, con.name)
+            pbone.constraints.remove(con)
 
 
 def _ensure_action_and_slot(armature):
@@ -132,149 +200,120 @@ def _find_root_bone_name(armature):
     return armature.data.bones[0].name if armature.data.bones else ""
 
 
-def list_action_layers(armature):
-    """Return tuple of layer names on ``armature``'s active Blender 5.3 layered Action."""
-    ad = getattr(armature, "animation_data", None) if armature is not None else None
-    action = getattr(ad, "action", None) if ad is not None else None
-    layers = getattr(action, "layers", None) if action is not None else None
-    if not layers:
-        return ()
-    return tuple(ly.name for ly in layers)
-
-
-def list_bone_collections(armature):
-    """Return tuple of Blender 5.3 ``BoneCollection`` names on ``armature.data``."""
-    data = getattr(armature, "data", None) if armature is not None else None
-    bcols = getattr(data, "collections", None) if data is not None else None
-    if not bcols:
-        return ()
-    return tuple(col.name for col in bcols)
-
-
-def _resolve_collection_bones(armature, collection_name):
-    if not collection_name:
-        return None
-    bcols = getattr(armature.data, "collections", None)
-    if bcols is None:
-        raise ValueError(f"Armature {armature.name!r} has no bone collections")
-    col = bcols.get(collection_name)
-    if col is None:
-        raise ValueError(f"Bone collection {collection_name!r} not found on armature {armature.name!r}")
-    bones = getattr(col, "bones_recursive", None)
-    return [b.name for b in (bones if bones is not None else col.bones)]
-
-
-def _target_layer_fcurves(action, layer_name="", slot=None):
-    """Select F-Curves from ONLY the requested layer (and active slot when present) of a Blender 5.3 Action."""
-    layers = getattr(action, "layers", None)
-    if layers is not None and len(layers) > 0:
-        if layer_name:
-            target = next((ly for ly in layers if ly.name == layer_name), None)
-            if target is None:
-                raise ValueError(f"Action layer {layer_name!r} not found on Action {action.name!r}")
-        elif len(layers) > 1:
-            active = getattr(layers, "active", None)
-            target = active if (active is not None and active != layers[0]) else layers[-1]
-        else:
-            target = layers[0]
-        slot_handle = getattr(slot, "handle", None) if slot is not None else None
-        fcs = []
-        for strip in target.strips:
-            cbs = list(getattr(strip, "channelbags", ()))
-            if slot_handle is not None and any(getattr(cb, "slot_handle", None) is not None for cb in cbs):
-                cbs = [cb for cb in cbs if getattr(cb, "slot_handle", None) == slot_handle]
-            for cb in cbs:
-                fcs.extend(cb.fcurves)
-        return target.name, fcs
-    return "", list(_fcurves(action))
-
-
-def apply_layer_bone_mask(armature, preset="UPPER_BODY", *, layer_name="", collection_name="", explicit_bones=()):
-    """Non-destructively mask a single Blender 5.3 Action Layer's F-Curves by preset, collection, or explicit bones.
-
-    When multiple Action layers exist and ``layer_name`` is omitted, targets the active or top non-base
-    override layer so the Base Layer (``layers[0]``) is never silently muted.
-    """
-    if armature is None or armature.type != "ARMATURE":
-        raise ValueError("Action Layer bone mask requires an ARMATURE object")
-    _check_not_linked_armature(armature)
-    all_bones = [b.name for b in armature.data.bones]
-    col_bones = _resolve_collection_bones(armature, collection_name)
-    admitted = set(filter_bones_by_mask(
-        all_bones, preset=preset,
-        explicit_bones=list(explicit_bones) if explicit_bones else None,
-        collection_bones=col_bones,
-    ))
-    ad = armature.animation_data
-    if ad is None or ad.action is None:
-        return {
-            "preset": preset,
-            "target_layer": layer_name or "",
-            "collection_name": collection_name or "",
-            "admitted_bones": sorted(admitted),
-            "unmuted_fcurves": 0,
-            "muted_fcurves": 0,
-        }
-
-    resolved_layer, fcs = _target_layer_fcurves(
-        ad.action, layer_name=layer_name or "", slot=getattr(ad, "action_slot", None),
-    )
-    unmuted = 0
-    muted = 0
-    for fc in fcs:
-        m = _BONE_PATH_RE.match(fc.data_path or "")
-        if not m:
-            continue
-        bname = m.group(1)
-        if bname in admitted:
-            fc.mute = False
-            unmuted += 1
-        else:
-            fc.mute = True
-            muted += 1
-    return {
-        "preset": preset,
-        "target_layer": resolved_layer,
-        "collection_name": collection_name or "",
-        "admitted_bones": sorted(admitted),
-        "unmuted_fcurves": unmuted,
-        "muted_fcurves": muted,
-    }
-
-
-def _configure_space_constraint(armature, pbone, space_type, parent_bone=None, target_obj=None):
-    con = pbone.constraints.get(SPACE_CONSTRAINT_TITLE)
-    if space_type == "WORLD":
-        if con is not None:
-            pbone.constraints.remove(con)
+def _configure_space_constraint(
+    armature, pbone, space_type, parent_bone=None, target_obj=None, *, constraint_name=None, target_name=None,
+):
+    """Create or reuse a distinct per-target CHILD_OF constraint without overwriting sibling targets."""
+    st = str(space_type or "WORLD").upper()
+    if st == "WORLD":
         return None
 
-    if con is None:
-        con = pbone.constraints.new("CHILD_OF")
-        con.name = SPACE_CONSTRAINT_TITLE
-    con.influence = 1.0
-    if space_type == "ROOT":
+    if st == "ROOT":
         root_name = parent_bone or _find_root_bone_name(armature)
         if root_name == pbone.name:
             raise ValueError("Cannot space-switch a bone to itself")
-        con.target = armature
-        con.subtarget = root_name
-    elif space_type == "BONE":
+        cname = constraint_name or space_constraint_name(st, parent_bone=root_name)
+        target, subtarget = armature, root_name
+    elif st == "BONE":
         if not parent_bone or parent_bone not in armature.pose.bones:
             raise ValueError(f"Unknown parent bone for space switch: {parent_bone!r}")
         if parent_bone == pbone.name:
             raise ValueError("Cannot space-switch a bone to itself")
-        con.target = armature
-        con.subtarget = parent_bone
-    elif space_type == "OBJECT":
+        cname = constraint_name or space_constraint_name(st, parent_bone=parent_bone)
+        target, subtarget = armature, parent_bone
+    elif st == "OBJECT":
         if target_obj is None:
             raise ValueError("OBJECT space switch requires a target object")
-        con.target = target_obj
-        con.subtarget = ""
+        cname = constraint_name or space_constraint_name(st, target_obj=target_obj, target_name=target_name)
+        target, subtarget = target_obj, ""
+    elif st == "CAMERA":
+        if target_obj is None:
+            raise ValueError("CAMERA space switch requires an active scene camera or camera target")
+        cname = constraint_name or space_constraint_name(st, target_obj=target_obj, target_name=target_name)
+        target, subtarget = target_obj, ""
     else:
         raise ValueError(f"Unsupported space_type: {space_type!r}")
-    con.inverse_matrix = Matrix.Identity(4)
+
+    con = pbone.constraints.get(cname)
+    if con is None:
+        con = pbone.constraints.new("CHILD_OF")
+        con.name = cname
+    con.influence = 1.0
+    con.target = target
+    con.subtarget = subtarget
+    if Matrix is not None:
+        con.inverse_matrix = Matrix.Identity(4)
     return con
+
+
+def _rot_data_path(pbone):
+    mode = getattr(pbone, "rotation_mode", "QUATERNION")
+    if mode == "QUATERNION":
+        return "rotation_quaternion"
+    if mode == "AXIS_ANGLE":
+        return "rotation_axis_angle"
+    return "rotation_euler"
+
+
+def _capture_bone_local(pbone, rot_path):
+    loc = tuple(float(c) for c in pbone.location)
+    rot = tuple(float(c) for c in getattr(pbone, rot_path))
+    return loc, rot
+
+
+def _write_bone_local_and_key(pbone, rot_path, saved, frame, *, key_location=True, key_rotation=True):
+    loc, rot = saved
+    if key_location:
+        pbone.location = loc
+        pbone.keyframe_insert(data_path="location", frame=int(frame))
+    if key_rotation:
+        setattr(pbone, rot_path, rot)
+        pbone.keyframe_insert(data_path=rot_path, frame=int(frame))
+
+
+def _capture_bone_exteriors(armature, pbone, rot_path, fs, fe, key_location, key_rotation):
+    if bpy is None:
+        return []
+    try:
+        from . import motion_seam
+    except ImportError:
+        return []
+    esc_b = pbone.name.replace('"', '\\"')
+    wanted = set()
+    if key_location:
+        wanted.add(f'pose.bones["{esc_b}"].location')
+    if key_rotation:
+        wanted.add(f'pose.bones["{esc_b}"].{rot_path}')
+    exteriors = []
+    for fc in _armature_slot_fcurves(armature):
+        if fc.data_path not in wanted or not len(fc.keyframe_points):
+            continue
+        if not hasattr(fc.keyframe_points, "foreach_get"):
+            continue
+        if any(not m.mute for m in getattr(fc, "modifiers", ())):
+            continue
+        try:
+            exteriors.append(motion_seam.Exterior(fc, fs - 1, fe + 1))
+        except Exception:
+            pass
+    return exteriors
+
+
+def _set_boundary_step_interpolation(armature, pbone, rot_path, fs, fe, key_location, key_rotation):
+    esc_b = pbone.name.replace('"', '\\"')
+    wanted = set()
+    if key_location:
+        wanted.add(f'pose.bones["{esc_b}"].location')
+    if key_rotation:
+        wanted.add(f'pose.bones["{esc_b}"].{rot_path}')
+    step_frames = {int(fs) - 1, int(fe)}
+    for fc in _armature_slot_fcurves(armature):
+        if fc.data_path not in wanted:
+            continue
+        for kp in fc.keyframe_points:
+            if int(round(kp.co.x)) in step_frames:
+                kp.interpolation = "CONSTANT"
+        fc.update()
 
 
 def zero_pop_space_switch(
@@ -291,6 +330,8 @@ def zero_pop_space_switch(
     key_rotation=True,
     mask_preset="ALL",
     view_layer=None,
+    constraint_name=None,
+    target_name=None,
 ):
     """Switch a pose bone's parent/constraint space across frames with < 0.1 mm world-space pop."""
     if armature is None or armature.type != "ARMATURE":
@@ -300,36 +341,78 @@ def zero_pop_space_switch(
     if pbone is None:
         raise ValueError(f"Bone {bone_name!r} not found on armature {armature.name!r}")
 
+    fs, fe = int(frame_start), int(frame_end)
+    if fe < fs:
+        raise ValueError("frame_end must be >= frame_start")
+    if (fe - fs + 1) > MAX_SPACE_SWITCH_FRAMES:
+        raise RefusalError(
+            f"Space switch frame range ({fe - fs + 1} frames) exceeds limit ({MAX_SPACE_SWITCH_FRAMES} frames)",
+            code="LIMIT_EXCEEDED",
+        )
+
     vl = view_layer or scene.view_layers[0]
     orig_frame = int(scene.frame_current)
-    frames = list(range(int(frame_start), int(frame_end) + 1, max(1, int(frame_step))))
-    if int(frame_end) not in frames:
-        frames.append(int(frame_end))
+    frames = list(range(fs, fe + 1, max(1, int(frame_step))))
+    if fe not in frames:
+        frames.append(fe)
+    rot_path = _rot_data_path(pbone)
 
-    # 1. Sample exact pre-switch world-space pose matrices across all frames
+    # 1. Capture exterior Bezier tangents, pre-switch boundary transforms/influences, and world matrices.
+    exteriors = _capture_bone_exteriors(armature, pbone, rot_path, fs, fe, key_location, key_rotation)
+    boundary_local = {}
+    boundary_infl = {}
     saved_world = {}
     try:
+        for bf in (fs - 1, fe + 1):
+            scene.frame_set(bf)
+            vl.update()
+            boundary_local[bf] = _capture_bone_local(pbone, rot_path)
+            boundary_infl[bf] = {c.name: float(c.influence) for c in pbone.constraints if _is_space_constraint(c)}
+
         for f in frames:
             scene.frame_set(f)
             vl.update()
             saved_world[f] = (armature.matrix_world @ pbone.matrix).copy()
 
-        # 2. Ensure Action/slot, switch constraint space, and keyframe influence bounds so outside frames stay untouched
+        # 2. Ensure Action/slot, create/update per-target constraint, and key all space constraint influences.
         _action, created_action = _ensure_action_and_slot(armature)
-        con = _configure_space_constraint(armature, pbone, space_type, parent_bone=parent_bone, target_obj=target_obj)
+        resolved_target = target_obj
+        if str(space_type).upper() == "CAMERA" and resolved_target is None:
+            resolved_target = getattr(scene, "camera", None)
+        con = _configure_space_constraint(
+            armature, pbone, space_type, parent_bone=parent_bone, target_obj=resolved_target,
+            constraint_name=constraint_name, target_name=target_name,
+        )
         if con is not None:
-            _keyframe_space_influence(armature, pbone, con, frame_start, frame_end)
-        else:
-            _clear_space_influence_fcurves(armature, pbone)
+            _keyframe_space_influence(
+                armature, pbone, con, fs, fe,
+                active_value=1.0,
+                before_value=boundary_infl[fs - 1].get(con.name, 0.0),
+                after_value=boundary_infl[fe + 1].get(con.name, 0.0),
+            )
+        active_con_name = con.name if con is not None else None
+        for other in list(pbone.constraints):
+            if (active_con_name is not None and other.name == active_con_name) or not _is_space_constraint(other):
+                continue
+            _keyframe_space_influence(
+                armature, pbone, other, fs, fe,
+                active_value=0.0,
+                before_value=boundary_infl[fs - 1].get(other.name, 0.0),
+                after_value=boundary_infl[fe + 1].get(other.name, 0.0),
+            )
+        if con is None:
+            _prune_inactive_space_constraints(armature, pbone)
         vl.update()
 
-        rot_path = "rotation_quaternion" if pbone.rotation_mode == "QUATERNION" else (
-            "rotation_axis_angle" if pbone.rotation_mode == "AXIS_ANGLE" else "rotation_euler"
-        )
+        # 3. Pin original pre-switch transforms at fs - 1 and fe + 1 so curves outside [fs, fe] never drift.
+        for bf in (fs - 1, fe + 1):
+            scene.frame_set(bf)
+            _write_bone_local_and_key(
+                pbone, rot_path, boundary_local[bf], bf,
+                key_location=key_location, key_rotation=key_rotation,
+            )
 
-        # 3. Write compensated local pose transforms & insert keyframes on every sampled frame.
-        # Because M_world(B) = A @ B (where A captures armature, parent bones, rest matrix, and CHILD_OF),
-        # solving A = M_now_world @ M_basis.inverted() gives exact B_new = M_basis @ M_now_world.inverted() @ M_want.
+        # 4. Write compensated local pose transforms & insert keyframes on every sampled frame in [fs, fe].
         for f in frames:
             scene.frame_set(f)
             vl.update()
@@ -342,7 +425,11 @@ def zero_pop_space_switch(
             if key_rotation:
                 pbone.keyframe_insert(data_path=rot_path, frame=f)
 
-        # 4. Measure true post-switch world-space trajectory pop empirically
+        for ext in exteriors:
+            ext.restore()
+        _set_boundary_step_interpolation(armature, pbone, rot_path, fs, fe, key_location, key_rotation)
+
+        # 5. Measure true post-switch world-space trajectory pop empirically.
         max_pop_m = 0.0
         max_rot_deg = 0.0
         for f in frames:
@@ -354,14 +441,10 @@ def zero_pop_space_switch(
             q_ref = saved_world[f].to_quaternion().normalized()
             dot = max(-1.0, min(1.0, abs(q_now.dot(q_ref))))
             rot_err = math.degrees(2.0 * math.acos(dot))
-            if pos_err > max_pop_m:
-                max_pop_m = pos_err
-            if rot_err > max_rot_deg:
-                max_rot_deg = rot_err
+            max_pop_m = max(max_pop_m, pos_err)
+            max_rot_deg = max(max_rot_deg, rot_err)
 
-        mask_summary = None
-        if mask_preset and mask_preset != "ALL":
-            mask_summary = apply_layer_bone_mask(armature, preset=mask_preset)
+        mask_summary = apply_layer_bone_mask(armature, preset=mask_preset) if (mask_preset and mask_preset != "ALL") else None
     finally:
         scene.frame_set(orig_frame)
         vl.update()
@@ -371,6 +454,7 @@ def zero_pop_space_switch(
         "bone_name": bone_name,
         "space_type": space_type,
         "parent_bone": parent_bone,
+        "constraint_name": con.name if con is not None else "",
         "frames_keyed": len(frames),
         "max_pop_mm": round(max_pop_m * 1000.0, 4),
         "max_rot_err_deg": round(max_rot_deg, 4),

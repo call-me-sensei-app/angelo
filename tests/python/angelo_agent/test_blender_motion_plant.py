@@ -189,6 +189,51 @@ def ik_case():
           and all(abs(fk[r] - per_role[r]) <= SAME_PLANT for r in per_role), {"fk": fk, "ik": per_role})
 
 
+def travelling_contact_case():
+    """A moving armature on a turned rig. Both soles must meet their targets in world space."""
+    import numpy as np
+    from mathutils import Vector
+    from angelo_agent import ik_controls, motion_checks, motion_ik_contacts
+    from angelo_agent.game_rig import role_map
+    from angelo_agent.motion_steps import drain
+    clear()
+    obj = rig("Orbit", 1.81, dict(clavicles=False, root=True), turn=.79, place=(-2., 3., 0.))
+    ik_controls.add_ik_controls(obj)
+    roles = role_map(obj)[0]
+    hips = obj.pose.bones[roles["Hips"]]
+    hips.location = hips.bone.matrix_local.inverted().to_3x3() @ Vector((0., 0., -.08))
+    frames = list(range(10, 39))
+    for f, dx in ((1, -.03), (10, 0.), (22, .16), (38, 0.), (51, .07)):
+        obj.location.x = -2. + dx
+        obj.keyframe_insert("location", index=0, frame=f)
+    exterior = [1, 6, 10, 38, 44, 51]
+    _, original = motion_checks.sample(obj, roles, exterior)
+    _, before = motion_checks.sample(obj, roles, frames)
+    contacts = {role: np.ones(len(frames), dtype=bool) for role in before}
+    drain(motion_ik_contacts.plant_steps(obj, roles, frames, contacts, 30.))
+    _, after = motion_checks.sample(obj, roles, frames)
+    _, replay = motion_checks.sample(obj, roles, exterior)
+    dense = {role: [] for role in after}
+    for tick in range(frames[0] * 4, frames[-1] * 4 + 1):
+        bpy.context.scene.frame_set(tick // 4, subframe=tick % 4 * .25)
+        for role in dense:
+            dense[role].append(tuple(obj.matrix_world @ obj.pose.bones[roles[role]].head))
+
+    def slide(feet):
+        return max(float(np.linalg.norm(p - p[0], axis=1).max()) for p in feet.values())
+
+    subframe = slide({role: np.asarray(points) for role, points in dense.items()})
+    error = max(float(np.abs(original[k] - replay[k]).max()) for k in original)
+    check("world_plant_on_travelling_rig",
+          slide(before) > .15 and max(slide(after), subframe) < SAME_PLANT and error < 1e-5,
+          dict(before=slide(before), after=slide(after), subframe=subframe, exterior=error))
+    leg = next(limb for limb in ik_controls.limbs(obj) if limb["end"] == roles["LeftFoot"])
+    constraints = obj.pose.bones[leg["upper"]].constraints
+    constraints.remove(constraints[ik_controls.FOLLOW_NAME])
+    check("incomplete_leg_skips_contact_pass",
+          not list(motion_ik_contacts.plant_steps(obj, roles, frames, contacts, 30.)))
+
+
 def driven_case():
     from angelo_agent import job_motion
     from angelo_agent.job_spec import JobRequestError
@@ -331,6 +376,30 @@ def seam_case():
     check("a_curve_with_a_modifier_is_refused", refused, None)
 
 
+def consecutive_gap_case():
+    """A subsequent fill must not recalculate the outer tangent of an older, distant join."""
+    from angelo_agent import anim_channels, motion_seam
+    holder = bpy.data.objects.new("RepeatedGap", None)
+    bpy.context.scene.collection.objects.link(holder)
+    for t, v in ((-17, .1), (4, .6), (25, -.2), (38, -.8), (57, .3), (78, .1), (95, -.6)):
+        holder.location.x = v
+        holder.keyframe_insert("location", index=0, frame=t)
+    curve = anim_channels.channelbag(holder).fcurves[0]
+    errors = []
+    for a, b in ((4, 25), (57, 78), (38, 57), (4, 25)):
+        outside = [i / 4 for i in range(-80, 400) if not a < i / 4 < b]
+        before = [curve.evaluate(f) for f in outside]
+        guard = motion_seam.Exterior(curve, a, b)
+        for t in range(a + 1, b):
+            curve.keyframe_points.insert(t, 1.0 - (t - a) * .09, options={'FAST'})
+        curve.update()
+        guard.restore()
+        guard.check()
+        curve.update()
+        errors.append(max(abs(curve.evaluate(f) - y) for f, y in zip(outside, before)))
+    check("successive_fills_keep_distant_gaps", max(errors) < 1e-5, errors)
+
+
 def seam_extrapolation_case():
     """Beyond the curve's ends it plays by its extrapolation, and the merge keeps it (r6 MUST 1, r7 MUST 1): the r6
     case (Linear keys (20, 0) and (50, 3), Linear extrapolation, the gap [20, 50] filled with a motion that holds near
@@ -457,11 +526,13 @@ def main():
         bpy.context.scene.render.fps, bpy.context.scene.render.fps_base = 24, 1.0
         fk_case("fk", 1.6, dict(clavicles=True, root=False))
         ik_case()
+        travelling_contact_case()
         driven_case()
         no_feet_case()
         rollback_case()
         few_frames_case()
         seam_case()
+        consecutive_gap_case()
         seam_extrapolation_case()
         admission_refusals_case()
         import math

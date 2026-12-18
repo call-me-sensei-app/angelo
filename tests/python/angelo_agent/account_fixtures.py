@@ -7,17 +7,17 @@ import base64
 import json
 from pathlib import Path
 
-# The evaluation account as a fixture: made up, prefix and email both. The real account is never in the repository: a billed run
+# Account 2 as a fixture: made up, prefix and email both. The real account is never in the repository: a billed run
 # names it outside it (provider_accounts.CODEX_ACCOUNT_ENV, or the opt-in's |account= field).
-EVAL_ACCOUNT_ID = "e7a1c0de-1111-4111-8111-111111111111"
-EVAL_ACCOUNT_EMAIL = "eval-account@example.com"
-CODEX_EXPECTED = "e7a1c0de|" + EVAL_ACCOUNT_EMAIL   # The value a kit exports as ANGELO_TEST_CODEX_ACCOUNT.
+ACCOUNT_2_ID = "e7a1c0de-1111-4111-8111-111111111111"
+ACCOUNT_2_EMAIL = "eval-account@example.com"
+CODEX_EXPECTED = "e7a1c0de|" + ACCOUNT_2_EMAIL   # The value a kit exports as ANGELO_TEST_CODEX_ACCOUNT.
 CODEX_ENV = {"ANGELO_TEST_CODEX_ACCOUNT": CODEX_EXPECTED}   # provider_accounts.CODEX_ACCOUNT_ENV, as a kit sets it.
 _named = []
 
 
 def name_account_2():
-    """``setUpModule`` of a test whose billed starts check the fixture evaluation account: names it in this process's
+    """``setUpModule`` of a test whose billed starts check the fixture account 2: names it in this process's
     environment, as the release kit or bench launcher names the real one (``tearDownModule``: ``unname_account_2``)."""
     from unittest import mock
     patcher = mock.patch.dict("os.environ", CODEX_ENV)
@@ -46,7 +46,7 @@ def jwt(claims):
     return "%s.%s.%s" % (_part({"alg": "RS256", "typ": "JWT"}), _part(claims), "fixture-signature")
 
 
-def codex_claims(account_id=EVAL_ACCOUNT_ID, email=EVAL_ACCOUNT_EMAIL):
+def codex_claims(account_id=ACCOUNT_2_ID, email=ACCOUNT_2_EMAIL):
     claims = {"iss": "https://auth.openai.com", "aud": ["app_fixture"], "exp": 4102444800}
     if email is not None:
         claims["email"] = email
@@ -55,7 +55,7 @@ def codex_claims(account_id=EVAL_ACCOUNT_ID, email=EVAL_ACCOUNT_EMAIL):
     return claims
 
 
-def codex_sign_in(profile, account_id=EVAL_ACCOUNT_ID, email=EVAL_ACCOUNT_EMAIL, id_token=None, stored=UNSET, **top):
+def codex_sign_in(profile, account_id=ACCOUNT_2_ID, email=ACCOUNT_2_EMAIL, id_token=None, stored=UNSET, **top):
     """Write a Codex ``auth.json`` into ``profile`` as ``codex login`` leaves it; returns its path."""
     profile = Path(profile)
     profile.mkdir(parents=True, exist_ok=True)

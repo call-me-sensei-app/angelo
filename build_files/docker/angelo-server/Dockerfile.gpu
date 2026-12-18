@@ -1,0 +1,119 @@
+# SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Self-hostable open-source GPU headless Angelo server (`angelo-server-gpu`).
+# Uses nvidia/cuda:*-base-rockylinux8 (465 MB vs 2.53 GB -runtime) because Cycles
+# dynamically loads host libcuda.so.1 and Angelo's CUDA deformable/sim libraries
+# link libcudart_static.
+#
+# Build from the repository root:
+#   docker build -f build_files/docker/angelo-server/Dockerfile.gpu \
+#     --build-arg ANGELO_INSTALL_DIR=<path-to-portable-gpu-server-install> \
+#     -t angelo-server:gpu .
+
+ARG CUDA_BASE=docker.io/nvidia/cuda:12.4.1-base-rockylinux8
+
+FROM ${CUDA_BASE} AS stage
+
+RUN dnf -y install --setopt=install_weak_deps=False findutils \
+    && dnf clean all \
+    && rm -rf /var/cache/dnf
+
+ARG ANGELO_INSTALL_DIR=build-angelo-server-gpu/install
+ARG ANGELO_INCLUDE_AGENT_RUNTIME=1
+
+COPY ${ANGELO_INSTALL_DIR}/ /opt/angelo/
+COPY scripts/angelo/angelo_server.py /opt/angelo/angelo_server.py
+COPY scripts/angelo/server_async_api.py /opt/angelo/server_async_api.py
+COPY scripts/angelo/angelo_server_mcp.py /opt/angelo/angelo_server_mcp.py
+COPY scripts/angelo/angelo_headless_app.py /opt/angelo/angelo_headless_app.py
+
+# Trim non-runtime desktop sidecars, locales, brushes, headers, dev packages, and test fixtures
+# in a staging layer so removed files never inflate final runtime layers. Bundled Codex
+# agent-runtime is preserved by default (0 MB RAM when idle / stateless mode) so the single
+# server image supports both stateless compute and prompt-driven agentic sessions.
+# Keep precompiled runtime __pycache__/*.pyc files so cold container/worker startups
+# skip parsing/compiling ~3,400 shipped Python modules on read-only /opt/angelo.
+RUN find /opt/angelo -type f \( -name "*.a" -o -name "*.h" -o -name "*.hpp" -o -name "*.pdb" \) -delete \
+    && if [ "${ANGELO_INCLUDE_AGENT_RUNTIME}" = "0" ]; then \
+         rm -rf /opt/angelo/agent-runtime /opt/angelo/agent-runtime-release.json; \
+       fi \
+    && rm -rf /opt/angelo/blender-thumbnailer \
+              /opt/angelo/*/datafiles/locale \
+              /opt/angelo/*/datafiles/assets/brushes \
+              /opt/angelo/*/scripts/addons_core/viewport_vr_preview \
+              /opt/angelo/*/scripts/addons_core/node_wrangler \
+              /opt/angelo/*/scripts/addons_core/ui_translate \
+              /opt/angelo/*/scripts/addons_core/angelo_agent/unity_package \
+              /opt/angelo/*/scripts/addons_core/angelo_agent/unreal_plugin \
+              /opt/angelo/*/scripts/addons_core/angelo_agent/godot_addon \
+              /opt/angelo/*/python/lib/python*/test \
+              /opt/angelo/*/python/lib/python*/idlelib \
+              /opt/angelo/*/python/lib/python*/tkinter \
+              /opt/angelo/*/python/lib/python*/ensurepip \
+              /opt/angelo/*/python/lib/python*/site-packages/pip \
+              /opt/angelo/*/python/lib/python*/site-packages/setuptools \
+              /opt/angelo/*/python/lib/python*/site-packages/Cython \
+              /opt/angelo/*/python/lib/python*/site-packages/docutils \
+              /opt/angelo/angelo.desktop \
+              /opt/angelo/*.svg
+
+FROM ${CUDA_BASE} AS runtime
+
+LABEL org.opencontainers.image.title="angelo-server-gpu" \
+      org.opencontainers.image.description="Open-source GPU headless Angelo server (offscreen EGL Workbench/EEVEE 24 fps, CUDA Cycles & meshlet-knn cloth sim)" \
+      org.opencontainers.image.licenses="GPL-2.0-or-later"
+
+RUN dnf -y install --setopt=install_weak_deps=False \
+      ca-certificates \
+      libglvnd \
+      libglvnd-egl \
+      libglvnd-glx \
+      libglvnd-opengl \
+      libgomp \
+      mesa-libEGL \
+      shadow-utils \
+      zlib \
+    && useradd --create-home --home-dir /var/lib/angelo --uid 10001 angelo \
+    && mkdir -p /var/lib/angelo/jobs /var/lib/angelo/state \
+    && chown -R angelo:angelo /var/lib/angelo \
+    && dnf clean all \
+    && rm -rf /var/cache/dnf
+
+# NVIDIA EGL vendor ICD so GHOST_SystemHeadless EGL initializes cleanly without X11/Wayland.
+RUN mkdir -p /usr/share/glvnd/egl_vendor.d \
+    && printf '%s\n' \
+       '{' \
+       '  "file_format_version" : "1.0.0",' \
+       '  "ICD" : { "library_path" : "libEGL_nvidia.so.0" }' \
+       '}' > /usr/share/glvnd/egl_vendor.d/10_nvidia.json
+
+COPY --from=stage /opt/angelo/ /opt/angelo/
+COPY --chmod=0755 scripts/angelo/angelo_server_entrypoint.sh /usr/local/bin/angelo-server
+
+USER angelo
+WORKDIR /var/lib/angelo
+
+ENV HOME=/var/lib/angelo \
+    ANGELO_HEADLESS=1 \
+    ANGELO_DISABLE_KEYCHAIN=1 \
+    ANGELO_DISABLE_LOCAL_CLI=1 \
+    NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=compute,graphics,utility,video \
+    ANGELO_SERVER_BINARY=/opt/angelo/blender \
+    ANGELO_SERVER_HOST=0.0.0.0 \
+    ANGELO_SERVER_PORT=8420 \
+    ANGELO_SERVER_MODE=both \
+    ANGELO_SERVER_WORKERS=2 \
+    ANGELO_SERVER_MIN_WORKERS=1 \
+    ANGELO_SERVER_IDLE_SECONDS=300 \
+    ANGELO_SERVER_MAX_WORKER_RSS_MB=1536 \
+    ANGELO_AGENT_IDLE_SECONDS=300 \
+    ANGELO_SERVER_WORKSPACE=/var/lib/angelo/jobs
+
+EXPOSE 8420
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD ["/usr/local/bin/angelo-server", "--healthcheck"]
+
+ENTRYPOINT ["/usr/local/bin/angelo-server"]

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Ripple Delete's Clear Ranges starts off in new scenes; a saved file keeps its own setting, in a real background Blender.
 
-Only for the ruling "change the new-scene default" (the 2.1.0 release plan,
+Only for the ruling "change the new-scene default" (angelo-cloud ``docs/roadmap-2.x/release-2.1.0-plan.md``,
 section 4.1, option a). Blender 5.3.0 starts every scene with Clear Ranges on (``seq::tool_settings_init`` in
 ``sequencer.cc``), so Ripple Delete cuts unselected strips that overlap the deleted range on other channels. The
 report contract that holds under either ruling is ``test_blender_ripple_delete_report``; this suite is separate so

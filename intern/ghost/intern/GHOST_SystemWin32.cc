@@ -1937,10 +1937,17 @@ LRESULT WINAPI GHOST_SystemWin32::s_wndProc(HWND hwnd, uint msg, WPARAM wParam, 
           GHOST_ImeWin32 *ime = window->getImeInput();
           eventHandled = true;
           ime->UpdateImeWindow(hwnd);
-          ime->UpdateInfo(hwnd);
-          if (ime->eventImeData.result.size()) {
-            /* remove redundant IME event */
-            eventManager->removeTypeEvents(GHOST_kEventImeComposition, window);
+          ime->UpdateInfo(hwnd, lParam);
+          if (!ime->eventImeData.result.empty()) {
+            /* Drop superseded preedit-only composition events for this window,
+             * while preserving any earlier composition event that already carries
+             * a committed result string. */
+            eventManager->removeTypeEventsIf(
+                GHOST_kEventImeComposition, window, [](const GHOST_IEvent *queued_event) {
+                  const auto *ime_data = static_cast<const GHOST_TEventImeData *>(
+                      queued_event->getData());
+                  return ime_data == nullptr || ime_data->result.empty();
+                });
           }
           event = processImeEvent(GHOST_kEventImeComposition, window, &ime->eventImeData);
           break;

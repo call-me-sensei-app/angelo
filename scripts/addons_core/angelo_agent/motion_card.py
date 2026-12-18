@@ -32,6 +32,16 @@ BIG_WHEEL = 50e6   # Bytes: a package this big shows its own download progress (
 WARN, ERROR = "warn", "error"   # i18n: notice kinds (ui_kit_status), never shown
 
 
+def switch_card(host, scope, card):
+    """Keep the launching scene and rig when switching between the pose strip and a gap."""
+    from . import card_host
+    if not scope.holds(card.rig_object()):
+        raise ValueError("the character has left the scene")
+    host.close()
+    card_host.request(card, scope=scope)
+    card_host.pump(lambda: True)
+
+
 class MotionCard(kit.BaseCard):
     kind, priority, cancel_action, default_action, outside_dismisses = "ai_motion", 50, "close", None, False
     # Generate submits a job on its window's scene: only while that is the card's own (card_scene).
@@ -51,6 +61,9 @@ class MotionCard(kit.BaseCard):
         self.applying = None   # While the motion goes on the character: its progress (motion_card_actions).
         self.keep_poses = False
         self.humanoid = _humanoid(rig)
+        if self.engine is None:   # Direct pose editing needs no hardware probe, text fields or model setup.
+            self.phase, self.steps, self.base = "compose", [], None
+            return
         from . import motion_install
         self.base = motion_install.root()   # Main thread: it asks bpy; the check below runs on a worker (NIT 3).
         threading.Thread(target=self._check, daemon=True, name="angelo-motion-check").start()
@@ -320,6 +333,10 @@ class MotionCard(kit.BaseCard):
     def where_choice(self):
         return getattr(self, "_where_choice", self.where_kind)
 
+    def _done_buttons(self, b):
+        b.buttons([("close", None, iface_(self.T.CLOSE), "secondary", True),
+                   ("again", None, iface_(self.T.AGAIN), "primary", True)])
+
     def _corner(self, view, scale, region_w, ui):
         b = kit.Builder(view, scale, min(CORNER_WIDTH * scale, region_w - 40 * scale), ui, padding=22)
         b.scroll_begin("corner")   # Its words scroll above its buttons when the window is short (break-it S13).
@@ -381,28 +398,31 @@ class MotionCard(kit.BaseCard):
                 b.y = max(b.y, top + 20 * b.s) + 2 * b.s
             b.gap(14)
             b.scroll_end()
-            b.buttons([("close", None, iface_(self.T.CLOSE), "secondary", True), ("again", None, iface_(self.T.AGAIN),
-                                                                             "primary", True)])
+            self._done_buttons(b)
         else:
-            from .job_chat import STATUS_LABELS
-            record = self.record or {}
-            code = (record.get("receipt") or {}).get("error")
-            why = self.T.ERRORS.get(code) if code else None
-            refused = (record.get("receipt") or {}).get("refusal")
-            if refused:   # Refused at its start, while it ran, or at the hand-over: its own words, translated.
-                from .motion_card_actions import refusal_text
-                reason = refusal_text(refused)
-            elif why:
-                reason = iface_(why)
-            elif code:
-                reason = iface_(self.T.ERRORS_OTHER, code=code)
-            else:   # Cancelled or never started: the status, never a raw technical text.
-                reason = iface_(STATUS_LABELS.get(record.get("status"), ""))
+            reason = self.failure_reason()
             self._heading(b, "alert", iface_(self.T.FAILED), reason)
             b.scroll_end()
             b.buttons([("close", None, iface_(self.T.CLOSE), "primary", True)])
         b.close_button("close")
         return b
+
+    def failure_reason(self):
+        from .job_chat import STATUS_LABELS
+        record = self.record or {}
+        code = (record.get("receipt") or {}).get("error")
+        why = self.T.ERRORS.get(code) if code else None
+        refused = (record.get("receipt") or {}).get("refusal")
+        if refused:   # Refused at its start, while it ran, or at the hand-over: its own words, translated.
+            from .motion_card_actions import refusal_text
+            reason = refusal_text(refused)
+        elif why:
+            reason = iface_(why)
+        elif code:
+            reason = iface_(self.T.ERRORS_OTHER, code=code)
+        else:   # Cancelled or never started: the status, never a raw technical text.
+            reason = iface_(STATUS_LABELS.get(record.get("status"), ""))
+        return reason
 
     # -- input ---------------------------------------------------------------------------------------------
     def key_event(self, event, host):

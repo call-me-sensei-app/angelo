@@ -433,6 +433,43 @@ def tick():
             if not until(lambda: ui._memory_keys.get(REPORT["second"]) == KEY2, "the person's Return saving the key"):
                 return 0.2
             check("the_persons_return_in_the_key_field_saves_it", True)
+            page.close_sheet("done")
+            ui.preferences().always_allow_scripts = True   # Direct write: refused, chat says NOT_YOURS.
+            controller.pump_events()
+            REPORT["not_yours_before"] = sum("Always allow scripts was not changed" in str(m)
+                                             for m in controller.state["messages"])
+            check("a_scripted_always_allow_is_refused", ui.preferences().always_allow_scripts is False
+                  and not grant_authority.holds(grant_authority.ALWAYS_ALLOW, "on")
+                  and REPORT["not_yours_before"] >= 1)
+            REPORT["phase"] = "always_allow"
+        elif phase == "always_allow":
+            hits = page_row("toggle", "always_allow_scripts", "Always allow scripts switch") if page._sheet is None else None
+            if hits is None or not after("always_allow_arm", 0.5):
+                return 0.2
+            page_press(hits, "toggle", "always_allow_scripts")
+            REPORT["phase"] = "always_allow_on"
+        elif phase == "always_allow_on":
+            if not until(lambda: ui.preferences().always_allow_scripts is True, "Always allow scripts turned on"):
+                return 0.2
+            from angelo_agent import always_allow
+            controller.pump_events()
+            not_yours_after = sum("Always allow scripts was not changed" in str(m) for m in controller.state["messages"])
+            check("the_persons_press_turns_always_allow_on", always_allow.enabled()
+                  and always_allow.covers_external()
+                  and grant_authority.holds(grant_authority.ALWAYS_ALLOW, "on")
+                  and grant_authority.holds(grant_authority.ALWAYS_ALLOW, "external")
+                  and not_yours_after == REPORT["not_yours_before"])
+            hits = page_row("toggle", "always_allow_scripts", "Always allow scripts switch off")
+            if hits is None:
+                return 0.2
+            page_press(hits, "toggle", "always_allow_scripts")
+            REPORT["phase"] = "always_allow_off"
+        elif phase == "always_allow_off":
+            if not until(lambda: ui.preferences().always_allow_scripts is False, "Always allow scripts turned off"):
+                return 0.2
+            from angelo_agent import always_allow
+            check("the_persons_press_turns_always_allow_off", not always_allow.enabled()
+                  and not grant_authority.holds(grant_authority.ALWAYS_ALLOW, "on"))
             return finish()
         return 0.3
     except Exception:   # noqa: BLE001 - the report says what failed.

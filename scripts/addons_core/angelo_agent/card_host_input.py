@@ -480,6 +480,10 @@ def release_action(state, pressed, target, pressed_select=None, hit_select=None)
     if pressed[0] != getattr(state.card, "drag_action", None):
         if pressed_select is not None and hit_select != pressed_select:
             return None
+        # Only reorder within a list that explicitly opts in. A drop never activates the destination button.
+        if (target and pressed != target and pressed_select is None and hit_select is None
+                and pressed[0] == target[0] == getattr(state.card, "reorder_action", None)):
+            return ("reorder", (pressed[1], target[1]))
         return pressed if pressed == target else None
     drag, state.drag = getattr(state, "drag", None), None
     if drag is not None and drag["moved"]:

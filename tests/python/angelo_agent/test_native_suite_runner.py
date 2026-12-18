@@ -660,12 +660,12 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(plan["env"]["ANGELO_ORDERED_RECOVERY_REPORT"], str(plan["qa"] / "ordered-recovery.json"))
         self.assertEqual(plan["env"]["ANGELO_RUNTIME_QA_DIR"], str(plan["qa"]))
 
-    def eval_account(self):
-        """The caller's evaluation-account Codex profile (a fixture sign-in with the evaluation account's made-up claims), opted in."""
-        profile = Path(self.temp.name) / "bench" / "eval-account" / "codex-profile" / "477256f3-ae52-456f-bbd3-429db527d2ef"
+    def account_2(self):
+        """The caller's account-2 Codex profile (a fixture sign-in with account 2's made-up claims), opted in."""
+        profile = Path(self.temp.name) / "bench" / "account-2" / "codex-profile" / "477256f3-ae52-456f-bbd3-429db527d2ef"
         account_fixtures.codex_sign_in(profile)
         # The opt-in names the expected ChatGPT account (the fixture's), as connection_opt_in writes it.
-        self.base["ANGELO_TEST_REAL_PROVIDERS"] = ("eval-profile:" + str(profile) + runner.isolation.ACCOUNT_FIELD
+        self.base["ANGELO_TEST_REAL_PROVIDERS"] = ("account2-profile:" + str(profile) + runner.isolation.ACCOUNT_FIELD
                                                    + account_fixtures.CODEX_EXPECTED)
         return profile
 
@@ -673,10 +673,10 @@ class PlanTests(unittest.TestCase):
         self.base.update(ANGELO_QA_LIVE_BOTH="1", ANGELO_QA_CLAUDE_STATE_DIR="/real/claude",
                          ANGELO_QA_CLAUDE_CONNECTION_ID="00000000-0000-0000-0000-000000000001",
                          ANGELO_DISABLE_KEYCHAIN="0", SENSEI_DISABLE_KEYCHAIN="0", TOONLAB_DISABLE_KEYCHAIN="0")
-        profile = self.eval_account()
+        profile = self.account_2()
         plan = self.plan("test_blender_cross_provider_live")
         self.assertEqual(plan["env"]["HOME"], REAL_HOME)
-        # Its Codex sign-in is the evaluation-account profile only; Claude's default profile is an empty private folder.
+        # Its Codex sign-in is the account-2 profile only; Claude's default profile is an empty private folder.
         self.assertEqual(plan["env"]["CODEX_HOME"], str(profile))
         self.assertTrue(Path(plan["env"]["CLAUDE_CONFIG_DIR"]).is_relative_to(plan["profile"]))
         self.assertEqual(plan["env"]["ANGELO_TEST_REAL_PROVIDERS"], self.base["ANGELO_TEST_REAL_PROVIDERS"])
@@ -700,7 +700,7 @@ class PlanTests(unittest.TestCase):
         self.run_dir = self.run_dir / "second"
         self.assertIn("ANGELO_QA_LIVE_CODEX", self.plan("test_blender_shared_sessions")["preconditions"][0])
 
-    def test_a_billing_live_suite_needs_the_eval_account_opt_in_never_the_callers_own_login(self):
+    def test_a_billing_live_suite_needs_the_account_2_opt_in_never_the_callers_own_login(self):
         self.base["ANGELO_QA_LIVE_CODEX"] = "1"
         plan = self.plan("test_blender_shared_sessions")
         self.assertIn("ANGELO_TEST_REAL_PROVIDERS", " ".join(plan["preconditions"]))
@@ -709,7 +709,7 @@ class PlanTests(unittest.TestCase):
         person = Path(self.temp.name) / "person"
         (person / ".codex").mkdir(parents=True)
         (person / ".codex" / "auth.json").write_text("{}")
-        self.base.update(HOME=str(person), ANGELO_TEST_REAL_PROVIDERS="eval-profile:" + str(person / ".codex"))
+        self.base.update(HOME=str(person), ANGELO_TEST_REAL_PROVIDERS="account2-profile:" + str(person / ".codex"))
         for name in ("test_blender_shared_sessions", "test_blender_cross_provider_live", "test_blender_chat_usage_live"):
             with self.subTest(name=name):
                 self.run_dir = self.run_dir / ("refused-" + name)
@@ -741,7 +741,7 @@ class PlanTests(unittest.TestCase):
     def test_live_suites_run_the_bundled_agent_runtime_or_the_callers(self):
         self.base.update(ANGELO_QA_LIVE_BOTH="1", ANGELO_QA_CLAUDE_STATE_DIR="/real/claude",
                          ANGELO_QA_CLAUDE_CONNECTION_ID="00000000-0000-0000-0000-000000000001")
-        self.eval_account()
+        self.account_2()
         self.assertNotIn("ANGELO_AGENT_RUNTIME", self.plan("test_blender_cross_provider_live")["env"])
         self.base["SENSEI_AGENT_RUNTIME"] = "/opt/sensei/codex"  # Never a spelling of this newer variable.
         self.run_dir = self.run_dir / "legacy"
@@ -756,7 +756,7 @@ class PlanTests(unittest.TestCase):
     def test_live_opt_in_accepts_a_deprecated_spelling_under_its_angelo_name(self):
         self.base.update(TOONLAB_QA_LIVE_BOTH="1", TOONLAB_QA_CLAUDE_STATE_DIR="/real/claude",
                          ANGELO_QA_CLAUDE_CONNECTION_ID="00000000-0000-0000-0000-000000000001")
-        self.eval_account()
+        self.account_2()
         plan = self.plan("test_blender_cross_provider_live")
         self.assertEqual(plan["preconditions"], [])
         self.assertEqual(plan["env"]["ANGELO_QA_LIVE_BOTH"], "1")
@@ -1697,7 +1697,7 @@ class ProcessTests(unittest.TestCase):
                                  what="grandchild pid %d exit (serial=%s)" % (grandchild_pid, serial))
 
 
-def setUpModule():   # Billed starts here check the fixture evaluation account, named as a kit names the real one.
+def setUpModule():   # Billed starts here check the fixture account 2, named as a kit names the real one.
     account_fixtures.name_account_2()
 
 

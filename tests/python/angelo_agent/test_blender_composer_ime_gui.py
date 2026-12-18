@@ -201,6 +201,50 @@ def steps():
     check("one_undo_brings_the_selection_back", line().body == "hello world"
           and view_state().get("selection") == (6, 11), body=line().body, selection=view_state().get("selection"))
 
+    state["phase"] = "dictation"
+    # An input service can deliver a preview and multiple phrases before the next redraw.
+    # Newlines are text, never Return key presses. No voice session or submission.
+    messages = list(controller.state["messages"])
+    ime('START')
+    ime('UPDATE', "draft", 5)
+    ime('UPDATE', result="café")
+    ime('END')
+    ime('START')
+    ime('UPDATE', result=" 🌊\n東京")
+    ime('END')
+    yield 0.3
+    capture("dictation.png")
+    check("each_phrase_inserted_once_in_order", line().body == "hello café 🌊\n東京", body=line().body)
+    check("dictation_only_edits_the_draft", not controller.busy and controller.voice is None
+          and controller.state["messages"] == messages and not window().is_ime_composing)
+    set_text("hello world", 11)
+    ime('START')
+    ime('UPDATE', "temporary", 9)
+    ime('UPDATE')
+    ime('END')
+    yield 0.2
+    check("cancel_discards_the_preview", line().body == "hello world" and not view_state().get("composer_ime"))
+
+    ime('START')
+    ime('UPDATE', " pending", 8)
+    yield 0.2
+    check("preview_visible_before_detach", shown() == ["hello world pending"], shown=shown())
+    window().ime_detach()
+    redraw()
+    yield 0.2
+    check("detach_erases_preview_without_an_end_event", shown() == ["hello world"]
+          and not view_state().get("composer_ime"), shown=shown())
+
+    # Even an immediate reattach must not revive text queued for a previous field.
+    ime('START')
+    ime('UPDATE', result="late phrase")
+    ime('END')
+    window().ime_detach()
+    redraw()
+    yield 0.2
+    check("queued_text_does_not_follow_focus", line().body == "hello world"
+          and window().ime_owner == "SCRIPT", body=line().body, owner=window().ime_owner)
+
     state["phase"] = "focus"
     view3d = next(a for a in window().screen.areas if a.type == 'VIEW_3D')
     send('MOUSEMOVE', view3d.x + view3d.width / 2, view3d.y + view3d.height / 2)
@@ -209,6 +253,10 @@ def steps():
     check("the_pointer_elsewhere_keeps_the_session", window().ime_owner == "SCRIPT",
           owner=window().ime_owner)
     send('MOUSEMOVE', *centre())
+    ime('START')
+    ime('UPDATE', " preview", 8)
+    yield 0.2
+    check("preview_visible_before_menu", shown() == ["hello world preview"], shown=shown())
     with bpy.context.temp_override(window=window(), area=chat()[0], region=chat()[1]):
         bpy.ops.wm.call_menu(name="TOPBAR_MT_file")
     yield 0.4
@@ -218,6 +266,8 @@ def steps():
     redraw()
     check("the_composer_takes_it_back_after_the_menu", window().ime_owner == "SCRIPT",
           owner=window().ime_owner)
+    check("menu_dismissal_erases_preview", shown() == ["hello world"] and line().body == "hello world"
+          and not view_state().get("composer_ime"), shown=shown())
     key('ESC')   # The composer lets the keyboard go.
     yield 0.3
     redraw()

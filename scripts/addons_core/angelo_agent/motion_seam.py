@@ -23,6 +23,7 @@ can't tilt it; a Linear first key also gets thirds handles toward its neighbour,
 modifier then changes, so evaluated values can't be written back as keys.
 """
 
+import numpy as np
 from mathutils import Vector
 
 SAMPLES_PER_FRAME = 8
@@ -98,6 +99,16 @@ def _key_at(pts, xs, order, frame):
     return found
 
 
+def _handles(points, order=None):
+    """Both handles in time order. Bulk RNA reads keep long baked tails out of the Python key loop."""
+    data = np.empty((2, len(points) * 2), dtype=np.float32)
+    if len(points):
+        points.foreach_get("handle_left", data[0])
+        points.foreach_get("handle_right", data[1])
+    rows = data.reshape(2, -1, 2).transpose(1, 0, 2)
+    return rows if order is None else rows[order]
+
+
 class Exterior:
     """A curve's playback outside ``[first, last]`` next to the gap, kept through the merge (see the module)."""
 
@@ -119,6 +130,12 @@ class Exterior:
             self.tails.append((max(last, float(xs[-1])), 1, outward_slope(curve, right_ends, 1)))
         i_before = int(np.searchsorted(xs, first - 1e-6, side="left")) - 1
         i_after = int(np.searchsorted(xs, last + 1e-6, side="right"))
+        # update() smooths across the F-Curve, including mixed Free/Auto keys left by older fills.
+        # The immediate neighbours are owned by the split plans below. Farther keys have no new
+        # neighbours, but smoothing can still move their handles. Save them by prefix/suffix.
+        handles = _handles(pts, order)
+        self.before = handles[:max(0, i_before)]
+        self.after = handles[i_after + 1:]
         for end, side, n_idx in ((first, -1, i_before if i_before >= 0 else None),
                                  (last, 1, i_after if i_after < count else None)):
             if n_idx is None:   # Played by extrapolation outside: ``tails``.
@@ -193,6 +210,7 @@ class Exterior:
                     plan[key] = Vector((point.x, sign * point.y + delta))
         self.tails = [(end, side, sign * slope if side > 0 else slope) for end, side, slope in self.tails]
         self.samples = [(f, sign * v + delta if side > 0 else v, side) for f, v, side in self.samples]
+        self.after[:, :, 1] = sign * self.after[:, :, 1].astype(float) + delta
         pts = self.curve.keyframe_points
         count = len(pts)
         if not count:
@@ -247,6 +265,12 @@ class Exterior:
             return
         pts, xs, order = _curve_times(self.curve)
         keys = {f: _key_at(pts, xs, order, f) for f in frames}
+        for end, _, _, _, _ in self.ends:
+            # A mixed pair can realign its Free side on a later, unrelated fill. Keep the
+            # freshly calculated inner tangent too, without coupling it to the outer one.
+            key = keys.get(round(end, 4))
+            if key is not None:
+                key.handle_left_type = key.handle_right_type = 'FREE'
         for plan in plans:
             for (frame, handle), point in plan.items():
                 key = keys.get(frame)
@@ -262,6 +286,22 @@ class Exterior:
                 key = keys.get(frame)
                 if key is not None:
                     setattr(key, handle, point)
+        for key, left, right in self._drifted(pts, order):
+            key.handle_left_type = key.handle_right_type = 'FREE'
+            key.handle_left, key.handle_right = left, right
+
+    def _drifted(self, pts, order):
+        """Only make distant keys manual if smoothing actually moved a handle."""
+        if not len(self.before) and not len(self.after):
+            return
+        now = _handles(pts, order)
+        for offset, saved in ((0, self.before), (len(pts) - len(self.after), self.after)):
+            if not len(saved):
+                continue
+            changed = np.any(now[offset:offset + len(saved)] != saved, axis=(1, 2))
+            for i in np.flatnonzero(changed):
+                j = int(offset + i)
+                yield pts[j if order is None else int(order[j])], *saved[i]
 
     def check(self):
         """ValueError when the curve plays differently anywhere outside the gap next to it than before the merge."""
@@ -269,6 +309,8 @@ class Exterior:
         # MUST 1).
         errors = [(abs(self.curve.evaluate(f) - v), TOLERANCE * max(1.0, abs(v))) for f, v, _ in self.samples]
         worst = max((e for e, allowed in errors if e > allowed), default=None)
+        if next(self._drifted(self.curve.keyframe_points, None), None) is not None:
+            raise ValueError("%s[%d] changed a handle beyond the fill" % (self.curve.data_path, self.curve.array_index))
         if worst is not None:
             raise ValueError("%s[%d] can't be filled without changing it outside the gap (by %.3g); nothing changed"
                              % (self.curve.data_path, self.curve.array_index, worst))

@@ -85,6 +85,14 @@ BUILT_FILES = {
             "bf_intern_angelo_deformable.dll",
         )
     },
+    **{
+        "addons_core/angelo_agent/" + name: "Angelo's native Metal/CUDA/CPU GPU simulation bridge library, built by CMake"
+        for name in (
+            "libbf_intern_angelo_gpu_sim.dylib",
+            "libbf_intern_angelo_gpu_sim.so",
+            "bf_intern_angelo_gpu_sim.dll",
+        )
+    },
 }
 
 

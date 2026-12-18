@@ -66,6 +66,11 @@ MIRROR_ACROSS = _schema({
                "description": "LIVE: a Mirror modifier; COPY: a reflected mesh with a positive world determinant"}})
 TIDY_MESH = _schema(dict({step: {"type": "boolean", "default": step in spec.TIDY_DEFAULTS}
                          for step in spec.TIDY_STEPS},
+                         clear_custom_normals={
+                             "type": "boolean", "default": True,
+                             "description": (
+                                 "Clear custom split normals when cleanup modifies a mesh (preserving hard edges as "
+                                 "sharp); pass false to refuse meshes with custom normals")},
                          distance={"type": "number", "minimum": 1e-7, "maximum": 1.0, "default": 0.0001,
                                    "description": "Metres: points closer than this can merge"}))
 
@@ -354,6 +359,8 @@ def tidy_mesh_checks(parameters, before, after):
             preserved = False
         if not preserved:
             problems.append("original surface coverage could not be verified")
+        if not parameters.get("clear_custom_normals", True) and was.get("has_custom_normals") and not now.get("has_custom_normals"):
+            problems.append("custom normals were cleared despite clear_custom_normals=False")
         return not problems, ", ".join(problems) or "%d to %d points, %d to %d faces" % (
             was["points"], now["points"], was["faces"], now["faces"])
 

@@ -330,7 +330,7 @@ class FakeConsole:
         contact = stored.get("adminContact")
         contact = contact.strip() if isinstance(contact, str) else ""
         policy["adminContact"] = contact if contact and len(contact) <= 200 and not UNSAFE_TEXT.search(contact) else None
-        apps = stored.get("externalApps")   # null for any app, or the listed ids (console migration 0032).
+        apps = stored.get("externalApps")   # null for any app, or the listed ids (angelo-cloud migration 0032).
         policy["externalApps"] = [app for app in apps if isinstance(app, str)] if isinstance(apps, list) else None
         self.policy = policy
 

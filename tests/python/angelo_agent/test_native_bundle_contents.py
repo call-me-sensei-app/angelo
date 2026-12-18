@@ -46,7 +46,8 @@ sys.path.insert(0, str(TOOLS))
 import release_checks  # noqa: E402
 from runtime_capabilities import pinned_capabilities as capability_pin  # noqa: E402
 from test_native_runtime_capabilities import fake_features_list  # noqa: E402
-RUNTIME = {"angelo_cli.py", "angelo_headless.py", "angelo_mcp.py", "migrate_user_folder.py", "recover_connections.py"}
+RUNTIME = {"angelo_cli.py", "angelo_headless.py", "angelo_headless_app.py", "angelo_mcp.py",
+           "migrate_user_folder.py", "recover_connections.py"}
 # Every file name in scripts/angelo: shipped code naming one, however it builds the path, needs it in RUNTIME.
 TOOL_NAMES = {path.name for path in TOOLS.iterdir() if path.is_file()}
 # Shipped Python that may name a scripts/angelo file only in documentation, never in code.

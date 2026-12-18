@@ -11,7 +11,7 @@ import bpy
 import numpy as np
 from bpy_extras import uv_inspect
 
-from . import live_target, pixel_art_math as pam, uv_layout, uv_layout_refusals, uv_layout_snapshot
+from . import live_target, pixel_art_math as pam, uv_layout, uv_layout_refusals, uv_layout_snapshot, mesh_buffers
 from .pixel_art import BAD_SURFACE, BAD_UVS, NO_AREA, NO_EDIT, NO_UVS, TOO_DENSE, UV_FULL, UV_MAP
 from .uv_layout_refusals import Refusal
 
@@ -222,7 +222,7 @@ def _layout_mesh(obj, name, unwrap):
         points = (coords - coords[0]) @ np.asarray(obj.matrix_world, dtype=np.float64)[:3, :3].T
         span = float(np.abs(points).max())
         scale = MAX_LAYOUT_SPAN / span if span > MAX_LAYOUT_SPAN else 1.0
-        mesh.vertices.foreach_set("co", (points * scale).astype(np.float32).ravel())
+        mesh_buffers.write_positions(mesh, (points * scale).astype(np.float32).ravel())
         mesh.update()
         uv = mesh.uv_layers.new(name=name, do_init=unwrap == "KEEP")
         if uv is None or uv.name != name:

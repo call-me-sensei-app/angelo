@@ -219,7 +219,7 @@ function Freeze-MsiCandidate([string]$Bench, [string]$Msi, [string]$Sha256, [str
     }
     # The frozen app inherits the bench's access as everything there does: the bench user starts it and its Python. A
     # freeze staged in Python's owner-only temporary folder (2.2.0 drafts' freeze_msi on Windows) kept that access through
-    # its rename, and the session could not start the harness (Opus gate dry on a Windows test VM, 2026-12-01).
+    # its rename, and the session could not start the harness (Opus gate dry on angelo-win-ab-opus, 2026-12-01).
     & $BenchIcacls $candidate /reset /T /C /Q | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "could not restore the inherited access of the frozen candidate $candidate" }
     $receipt = Get-Content (Join-Path $candidate "RECEIPT.json") -Raw | ConvertFrom-Json
@@ -305,7 +305,7 @@ function Remove-BenchUser([string]$User, [int]$WaitSeconds = 120) {
 
 # The billed runs' connection store (the stage's $connections): bench\connections, or the store a request names
 # (metadata angelo-bench-connections, gcp_windows_bench_inputs.sh): a second sign-in kept beside the first in a
-# bench\<name>-connections of its own (a Windows test VM's claude2-connections, 2026-11-26).
+# bench\<name>-connections of its own (angelo-win-ab-opus's claude2-connections, 2026-11-26).
 function Get-BenchStoreName {
     $name = "$(Get-Meta 'angelo-bench-connections' '')".Trim(); if (-not $name) { return "connections" }
     if ($name -cnotmatch '^([a-z0-9][a-z0-9-]{0,35}-)?connections$') { throw "metadata angelo-bench-connections '$name': connections or <name>-connections (lowercase letters, digits and -)" }

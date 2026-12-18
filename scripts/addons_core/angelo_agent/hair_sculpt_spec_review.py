@@ -285,6 +285,10 @@ def run_spec_cli(spec_path, mode='full'):
     audit['id_matte_fragments'] = frag
     if struct is not None:
         audit['map_structure_fidelity'] = struct
+    from angelo_agent import hair_sculpt_spec_deep_audit as _sdeep
+    audit.update(_sdeep.audit_built_hair_geometry(result, spec))
+    _sdeep.annotate_observed_and_viewport_links(audit, result['built_by_layer'], inferred_locks=audit.get('inferred_locks', ()))
+    audit['hard_gates'] = _srefs.evaluate_spec_hard_gates(audit)
 
     for o in orig_mesh_objs + acc_objs:
         o.is_holdout = False
@@ -451,7 +455,7 @@ def run_spec_cli(spec_path, mode='full'):
         for sgn in (1.0, -1.0):
             det_cam.location = ctr + rad * (0.55 * sgn)
             det_cam.rotation_euler = (ctr - det_cam.location).to_track_quat('-Z', 'Y').to_euler()
-            pair.append(_over_white(_render_cam(scene, det_cam, tmp_dir / f'det_{o.name}_{sgn}.png')))
+            pair.append(_over_white(_render_cam(scene, det_cam, tmp_dir / f"det_{''.join(c if c.isalnum() or c in '._-' else '_' for c in o.name)}_{sgn}.png")))
         det_tiles.append(np.hstack(pair))
         _set_vis([o], False)
     if det_tiles:

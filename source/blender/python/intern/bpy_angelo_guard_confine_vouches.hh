@@ -15,8 +15,9 @@
 
 namespace blender::angelo_guard::vouches {
 
-/** RUN: a program Angelo found or the person chose, to start only (`add_program`): never a write vouch. */
-enum class Scope { Session, Call, Pick, Typed, Root, Run };
+/** RUN: a program Angelo found or the person chose, to start only (`add_program`): never a write vouch.
+ * PROJECT: a human-chosen project save folder (startup or active File Browser pick): kept for the process, cleared only by `forget_project`. */
+enum class Scope { Session, Call, Pick, Typed, Root, Run, Project };
 
 /** What a path is now, without following a link at its last part: a regular file's identity and link count. */
 struct Facts {
@@ -75,6 +76,10 @@ bool program_named(const std::string &key, const Facts &now);
 bool add_program(const std::string &key, const Facts &facts, bool keep_captured);
 /** Whether a program recorded at `key` (Scope::Run) is no longer the file it captured: what its refusal says. */
 bool program_changed(const std::string &key, const Facts &now);
+/** Whether an active File Browser pick (`Scope::Pick`) confirmed this exact folder key. */
+bool pick_matches(const std::string &key);
+/** Forget a human-chosen project folder (`Scope::Project`) matching `key`. */
+void forget_project(const std::string &key);
 /** Forget a named path (narrowing): never a program's record (Scope::Run) or a fixed folder (Scope::Root), which only
  * a new process starts afresh. Neither is trimmed either. */
 void forget(const std::string &key, bool folder, bool calls_only);

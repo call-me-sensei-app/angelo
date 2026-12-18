@@ -165,4 +165,66 @@ TEST(retopo_holes, a_hole_inside_an_open_surface_is_closed_and_a_centre_on_a_mir
   EXPECT_EQ(m.positions.back()[0], 0.0);
 }
 
+TEST(retopo_holes, huge_rotated_open_panel_uses_bounded_dda_border_grid)
+{
+  /* A huge rotated 1-quad panel spanning [-500, 500]^3 tested at edge = 1.0 would have exploded
+   * a 3D AABB triple-loop grid into ~10^9 cell entries; 3D DDA traversal stays bounded and keeps
+   * the input border open. */
+  PolyMesh m;
+  m.positions = {{-500.0, -500.0, -500.0},
+                 {500.0, -250.0, 100.0},
+                 {500.0, 500.0, 500.0},
+                 {-500.0, 250.0, -100.0}};
+  const int q[4] = {0, 1, 2, 3};
+  m.add_face(q, 4);
+  TriMesh input;
+  input.positions = m.positions;
+  input.tris = {{0, 1, 2}, {0, 2, 3}};
+  ClosestPointTree tree;
+  tree.build_triangles(input.positions, input.tris);
+  EXPECT_EQ(close_holes(m, surface_of(input), tree, 1.0, 0, false, false), 0);
+  EXPECT_EQ(open_edges(m), 4);
+}
+
+TEST(retopo_holes, pure_quads_and_symmetry_cuts_are_preserved)
+{
+  /* An odd 5-edge hole must not emit a pentagon when allow_odd_ngons is false. */
+  PolyMesh m;
+  m.positions = {{0, 0, 0}, {1, 0, 0}, {2, 0, 0}, {2, 1, 0}, {0, 1, 0},
+                 {0, -1, 0}, {2, -1, 0}, {3, 0, 0}, {3, 2, 0}, {-1, 2, 0}, {-1, 0, 0}};
+  const int f0[4] = {5, 6, 2, 0};
+  const int f1[4] = {6, 7, 8, 3};
+  const int f2[4] = {3, 8, 9, 4};
+  const int f3[4] = {4, 9, 10, 0};
+  const int f4[4] = {0, 10, 5, 5};
+  m.add_face(f0, 4);
+  m.add_face(f1, 4);
+  m.add_face(f2, 4);
+  m.add_face(f3, 4);
+  (void)f4;
+  TriMesh closed_ref = box(4);
+  ClosestPointTree tree;
+  tree.build_triangles(closed_ref.positions, closed_ref.tris);
+  close_holes(m, surface_of(closed_ref), tree, 1.0, 0, false, false);
+  EXPECT_TRUE(all_quads(m));
+
+  /* A border loop lying entirely on the x = 0 symmetry plane stays open when protect_symmetry_cuts
+   * is true so mirror() can stitch it cleanly. */
+  PolyMesh half_box;
+  half_box.positions = {{0, -1, -1}, {0, 1, -1}, {0, 1, 1}, {0, -1, 1},
+                        {1, -1, -1}, {1, 1, -1}, {1, 1, 1}, {1, -1, 1}};
+  const int sides[5][4] = {
+      {4, 5, 6, 7},
+      {0, 4, 7, 3},
+      {1, 2, 6, 5},
+      {0, 1, 5, 4},
+      {3, 7, 6, 2},
+  };
+  for (const auto &s : sides) {
+    half_box.add_face(s, 4);
+  }
+  EXPECT_EQ(close_holes(half_box, surface_of(closed_ref), tree, 1.0, 1, false, true), 0);
+  EXPECT_EQ(open_edges(half_box), 4);
+}
+
 }  // namespace blender::geometry::retopo::test

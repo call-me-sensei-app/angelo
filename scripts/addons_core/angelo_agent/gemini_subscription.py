@@ -55,6 +55,8 @@ MALFORMED = n_("Antigravity sent something Angelo couldn't read, so Angelo close
 REFUSAL = n_("Gemini declined this request.")
 LIMIT = n_("Gemini reached its limit for this turn before finishing.")
 SIGN_IN_FAILED = n_("The Google sign-in didn't finish. Click Connect Gemini to try again.")
+PROFILE_PERMISSIONS = n_("Angelo couldn't secure its private Gemini profile folder on this computer. "
+                         "Check folder permissions in your user profile, or use a Gemini API key instead.")
 REVOKE_NOT_SAVED = n_("Angelo stopped trusting this Gemini sign-in but couldn't record that on disk. Close any other "
                       "Angelo window that uses it, then sign in again in Preferences > AI Providers.")
 EFFORT_UNAVAILABLE = n_("Antigravity doesn't offer the thinking level you chose for Gemini 4 Carbon. Choose another "
@@ -75,11 +77,39 @@ def own_refusal(text):
     text = getattr(text, "template", text)
     own = {value for name, value in globals().items() if name.isupper() and isinstance(value, str) and "{" not in value}
     return text if isinstance(text, str) and text in own and text not in (CONNECTED, NOT_CONNECTED) else None
+
+
+_NON_REFUSALS = frozenset({"MODE", "TERMS", "NAME", "CONNECTED", "NOT_CONNECTED", "SIGNED_OUT"})
+
+
+def own_refusal_parts(text):
+    """``(template, fields)`` for any of this module's own refusal sentences (including ones with fields such as
+    ``UNSIGNED`` and ``UNTRUSTED_FILE``), else ``(None, {})``."""
+    template = getattr(text, "template", text)
+    fields = getattr(text, "fields", None) if hasattr(text, "fields") else {}
+    own = {value for name, value in globals().items()
+           if name.isupper() and name not in _NON_REFUSALS and isinstance(value, str)}
+    if isinstance(template, str) and template in own:
+        return template, dict(fields) if isinstance(fields, dict) else {}
+    return None, {}
+
+
+def refusal_code(template):
+    """Safe constant name for ``template`` (e.g. ``ISOLATION``, ``PROTOCOL``) for non-secret console logs, or None."""
+    template = getattr(template, "template", template)
+    if not isinstance(template, str):
+        return None
+    for name, value in globals().items():
+        if name.isupper() and name not in _NON_REFUSALS and isinstance(value, str) and value == template:
+            return name
+    return None
+
+
 NOT_CONNECTED = "Not connected"                                # i18n: protocol status value (shared with the others)
 MESSAGES = (NAME, INDIVIDUAL_ONLY, INSTALL, MODEL, FEED_OFF, PROTOCOL, NO_PERSONAL, SIGN_IN, NO_CARBON, NOT_KEPT,
             NO_DEFAULT_MODE, NATIVE_TOOL_RAN, ISOLATION, DISCONNECTED, MALFORMED, REFUSAL, LIMIT, SIGN_IN_FAILED,
-            PERSON_ONLY, UNTRUSTED_FILE, UNSIGNED, CONNECTED, EFFORT_UNAVAILABLE, MACHINE_POLICY, NO_HTTP_TOOLS,
-            NO_TOOLS)
+            PROFILE_PERMISSIONS, PERSON_ONLY, UNTRUSTED_FILE, UNSIGNED, CONNECTED, EFFORT_UNAVAILABLE, MACHINE_POLICY,
+            NO_HTTP_TOOLS, NO_TOOLS)
 
 
 def failure(template, error_type=None, *, not_sent=False, **fields):
@@ -342,7 +372,15 @@ def refresh_installed(state_directory=None, account_directory=None):
         if _account_directory:
             from .antigravity_signin import sweep
             sweep(_account_directory)
-        return _installed
+        answer = _installed
+    import sys
+    qc = sys.modules.get(__package__ + ".quick_connect")
+    if qc is not None and hasattr(qc, "_redraw_preferences"):
+        try:
+            qc._redraw_preferences()
+        except Exception:  # noqa: BLE001
+            pass
+    return answer
 
 
 def refresh_installed_later(state_directory=None, account_directory=None):

@@ -168,6 +168,12 @@ struct Result {
   int field_solves = 0;
   /** The quad edge length the size field asked for, in input units. */
   double target_edge_length = 0.0;
+  /** Separate macroscopic thin/open parts remeshed at finer local spacing to stay intact. */
+  int recovered_parts = 0;
+  /** Macroscopic uncovered parts skipped due to part/face budget or unresolvable scale. */
+  int uncovered_parts_skipped = 0;
+  /** True when global lattice spacing was tightened to resolve a dominant slender tube/arch. */
+  bool spacing_adapted = false;
   /** Plain-English notes (not translated; read by the agent and logs). */
   std::vector<std::string> notes;
 };

@@ -177,40 +177,76 @@ def audit_id_matte_fragments(
             comps = _connected_components_bool(m, min_area=min_fragment_px)
             if len(comps) < 2:
                 continue
-            # Check whether the 2 largest fragments are bridged by ANOTHER hair lock (not just white bg!).
-            a0, ys0, xs0 = comps[0]
-            a1, ys1, xs1 = comps[1]
-            # Subsample border/interior coords for fast exact closest-pair lookup.
-            s0 = max(1, len(ys0) // 160)
-            s1 = max(1, len(ys1) // 160)
-            p0 = np.stack([ys0[::s0], xs0[::s0]], axis=1).astype(np.float32)
-            p1 = np.stack([ys1[::s1], xs1[::s1]], axis=1).astype(np.float32)
-            diff = p0[:, None, :] - p1[None, :, :]
-            d2 = (diff[:, :, 0] ** 2) + (diff[:, :, 1] ** 2)
-            flat_i = int(np.argmin(d2))
-            i0, i1 = divmod(flat_i, len(p1))
-            y_a, x_a = float(p0[i0, 0]), float(p0[i0, 1])
-            y_b, x_b = float(p1[i1, 0]), float(p1[i1, 1])
-            dist_px = math.hypot(y_b - y_a, x_b - x_a)
-            if dist_px < float(min_bridge_px):
-                continue
-            steps = max(4, int(math.ceil(dist_px * 1.5)))
+            # Connect fragments along their spatial minimum spanning tree so >2 fragments test true adjacent crossings.
+            n_c = len(comps)
+            sampled = []
+            for _, ys_c, xs_c in comps:
+                step = max(1, len(ys_c) // 160)
+                sampled.append(np.stack([ys_c[::step], xs_c[::step]], axis=1).astype(np.float32))
+            pair_cache = {}
+
+            def _closest_pts(i, j):
+                key = (i, j) if i < j else (j, i)
+                if key not in pair_cache:
+                    p0, p1 = sampled[key[0]], sampled[key[1]]
+                    diff = p0[:, None, :] - p1[None, :, :]
+                    d2 = (diff[:, :, 0] ** 2) + (diff[:, :, 1] ** 2)
+                    fi = int(np.argmin(d2))
+                    i0, i1 = divmod(fi, len(p1))
+                    ya, xa = float(p0[i0, 0]), float(p0[i0, 1])
+                    yb, xb = float(p1[i1, 0]), float(p1[i1, 1])
+                    pair_cache[key] = (math.hypot(yb - ya, xb - xa), ya, xa, yb, xb)
+                return pair_cache[key]
+
+            in_tree = {0}
+            mst_edges = []
+            while len(in_tree) < n_c:
+                best_e = None
+                for u in in_tree:
+                    for v in range(n_c):
+                        if v in in_tree:
+                            continue
+                        info = _closest_pts(u, v)
+                        if best_e is None or info[0] < best_e[0]:
+                            best_e = (info[0], u, v, info)
+                if best_e is None:
+                    break
+                in_tree.add(best_e[2])
+                mst_edges.append(best_e[3])
+
             slicers = {}
-            bg_hits = 0
-            for k in range(1, steps):
-                t = k / float(steps)
-                yi = max(0, min(h - 1, int(round(y_a + (y_b - y_a) * t))))
-                xi = max(0, min(w - 1, int(round(x_a + (x_b - x_a) * t))))
-                if m[yi, xi]:
+            crossing_pairs = []
+            max_bridge_px = 0.0
+            for dist_px, y_a, x_a, y_b, x_b in mst_edges:
+                if dist_px < float(min_bridge_px):
                     continue
-                if bg_mask[yi, xi]:
-                    bg_hits += 1
+                steps = max(4, int(math.ceil(dist_px * 1.5)))
+                pair_slicers = {}
+                bg_hits = 0
+                for k in range(1, steps):
+                    t = k / float(steps)
+                    yi = max(0, min(h - 1, int(round(y_a + (y_b - y_a) * t))))
+                    xi = max(0, min(w - 1, int(round(x_a + (x_b - x_a) * t))))
+                    if m[yi, xi]:
+                        continue
+                    if bg_mask[yi, xi]:
+                        bg_hits += 1
+                        continue
+                    other = _nearest_legend_name((int(rgb255[yi, xi, 0]), int(rgb255[yi, xi, 1]), int(rgb255[yi, xi, 2])))
+                    if other and other != lname:
+                        pair_slicers[other] = pair_slicers.get(other, 0) + 1
+                pair_total = sum(pair_slicers.values())
+                if pair_total < min_bridge_px or pair_total < bg_hits:
                     continue
-                other = _nearest_legend_name((int(rgb255[yi, xi, 0]), int(rgb255[yi, xi, 1]), int(rgb255[yi, xi, 2])))
-                if other and other != lname:
-                    slicers[other] = slicers.get(other, 0) + 1
-            other_total = sum(slicers.values())
-            if other_total < min_bridge_px or other_total < bg_hits:
+                max_bridge_px = max(max_bridge_px, dist_px)
+                for k_o, cnt_o in pair_slicers.items():
+                    slicers[k_o] = slicers.get(k_o, 0) + cnt_o
+                crossing_pairs.append({
+                    'over_lock': max(pair_slicers.items(), key=lambda kv: kv[1])[0],
+                    'under_lock': lname,
+                    'bridge_dist_px': round(dist_px, 1),
+                })
+            if not slicers:
                 continue
             top_slicer = max(slicers.items(), key=lambda kv: kv[1])[0]
             rec = {
@@ -218,9 +254,11 @@ def audit_id_matte_fragments(
                 'lock': lname,
                 'layer': str((id_legend.get(lname) or {}).get('layer', '')),
                 'fragments': len(comps),
-                'fragment_areas_px': [int(c[0]) for c in comps[:4]],
-                'bridge_dist_px': round(dist_px, 1),
+                'fragment_areas_px': [int(c[0]) for c in comps[:6]],
+                'bridge_dist_px': round(max_bridge_px, 1),
                 'sliced_by': top_slicer,
+                'all_slicers': sorted(slicers.keys()),
+                'crossings': crossing_pairs,
             }
             if lname in shells:
                 under_shell_occlusions.append(rec)

@@ -141,6 +141,7 @@ void Authority::sync(Window &window, const double now)
         region.since = now;
         region.entered = region.entered && on_it && region.spec.shield;
         region.moved_in = false;
+        region.press_aim = -1.0;
         drop_tickets(region.spec);
       }
     }
@@ -244,6 +245,7 @@ void Authority::note_activate(const WindowKey window_key, const double now)
   window.activated = now;
   window.activation_move = true;
   window.active = true;
+  sync(window, now);
 }
 
 double Authority::epoch_changed(const WindowKey window_key) const

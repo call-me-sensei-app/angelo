@@ -10,11 +10,10 @@
  * A border of the result is either the input's own border, followed, or a hole: a lost face next
  * to a border, the notch a symmetry seam leaves when one half's border row dips, a gap where the
  * extraction refused a cycle. A border loop is the input's when most of its vertices lie within an
- * output edge of an input border loop the output can show (at least four edges around); any other
- * loop is a hole. A loop through a vertex where two border loops
- * touch is split into simple cycles first. (The earlier pass skipped every loop through such a
- * vertex, and asked instead whether a loop's centre lay on the surface, which also holds for the
- * rim of a small open patch: closed scans came out with 5 to 47 holes, 2026-11-18.)
+ * output edge of an input border loop the output can show (at least four edges around, or three
+ * edges around a tube/arch mouth whose rim faces stand perpendicular to the opening); any other
+ * loop is a hole. A loop through a vertex where two border loops touch is split into simple cycles
+ * first.
  */
 
 #include <algorithm>
@@ -38,28 +37,136 @@ static constexpr double BORDER_DISTANCE_OF_EDGE = 1.0;
  * closes any other structure smaller than a face (2026-11-18: a spinning wheel's 50 openings 1.5
  * to 3.6 edges around). */
 static constexpr double MIN_BORDER_OF_EDGE = 4.0;
+/** Narrower open rims (thin open tubes, open arch mouths) whose surrounding rim faces stand
+ * perpendicular to the opening plane are kept open down to three local edges around. */
+static constexpr double MIN_THIN_BORDER_OF_EDGE = 3.0;
+/** Maximum 3D DDA voxel steps for one border segment before placing it in the fallback list. */
+static constexpr int MAX_DDA_STEPS_PER_SEGMENT = 2048;
+/** Total grid-entry budget across all border segments to bound memory on adversarial inputs. */
+static constexpr size_t MAX_BORDER_GRID_ENTRIES = 2'000'000;
 
 namespace {
 
-/** The input's border loops of at least a given length, as edges in a uniform grid, for "is
- * there such a border near this point". */
+/** The input's border loops, as edges in a uniform grid (indexed via 3D DDA traversal so each
+ * segment touches O(L) cells rather than O(L^3) AABB volume) with each loop's total perimeter. */
 class BorderGrid {
   double cell_;
+  Vec3 origin_;
   std::vector<std::array<Vec3, 2>> segments_;
+  std::vector<double> segment_loop_len_;
   std::unordered_map<uint64_t, std::vector<int>> cells_;
+  std::vector<int> long_segments_;
+  size_t total_entries_ = 0;
 
   uint64_t key(const int x, const int y, const int z) const
   {
     return (uint64_t(uint32_t(x) & 0x1fffff) << 42) | (uint64_t(uint32_t(y) & 0x1fffff) << 21) |
            uint64_t(uint32_t(z) & 0x1fffff);
   }
-  int coord(const double v) const
+  int coord(const double v, const double o) const
   {
-    return int(std::floor(v / cell_));
+    return int(std::floor((v - o) / cell_));
+  }
+  void insert_segment_dda(const int seg_idx, const Vec3 &a, const Vec3 &b)
+  {
+    int x = coord(a[0], origin_[0]);
+    int y = coord(a[1], origin_[1]);
+    int z = coord(a[2], origin_[2]);
+    const int gx = coord(b[0], origin_[0]);
+    const int gy = coord(b[1], origin_[1]);
+    const int gz = coord(b[2], origin_[2]);
+
+    const int manhattan = std::abs(gx - x) + std::abs(gy - y) + std::abs(gz - z);
+    if (manhattan > MAX_DDA_STEPS_PER_SEGMENT ||
+        total_entries_ + size_t(manhattan) + 1 > MAX_BORDER_GRID_ENTRIES)
+    {
+      long_segments_.push_back(seg_idx);
+      return;
+    }
+
+    auto emit = [&](const int cx, const int cy, const int cz) {
+      cells_[key(cx, cy, cz)].push_back(seg_idx);
+      total_entries_++;
+    };
+    emit(x, y, z);
+    if (manhattan == 0) {
+      return;
+    }
+
+    const Vec3 d = b - a;
+    int step[3];
+    double t_max[3], t_delta[3];
+    const int cur[3] = {x, y, z};
+    for (int k = 0; k < 3; k++) {
+      if (d[k] > 0.0) {
+        step[k] = 1;
+        const double next_boundary = origin_[k] + double(cur[k] + 1) * cell_;
+        t_max[k] = (next_boundary - a[k]) / d[k];
+        t_delta[k] = cell_ / d[k];
+      }
+      else if (d[k] < 0.0) {
+        step[k] = -1;
+        const double next_boundary = origin_[k] + double(cur[k]) * cell_;
+        t_max[k] = (next_boundary - a[k]) / d[k];
+        t_delta[k] = -cell_ / d[k];
+      }
+      else {
+        step[k] = 0;
+        t_max[k] = 1e300;
+        t_delta[k] = 1e300;
+      }
+    }
+
+    const int max_steps = manhattan + 4;
+    for (int s = 0; s < max_steps && (x != gx || y != gy || z != gz); s++) {
+      if (t_max[0] <= t_max[1] && t_max[0] <= t_max[2]) {
+        if (x == gx) {
+          t_max[0] = 1e300;
+          continue;
+        }
+        x += step[0];
+        t_max[0] += t_delta[0];
+      }
+      else if (t_max[1] <= t_max[2]) {
+        if (y == gy) {
+          t_max[1] = 1e300;
+          continue;
+        }
+        y += step[1];
+        t_max[1] += t_delta[1];
+      }
+      else {
+        if (z == gz) {
+          t_max[2] = 1e300;
+          continue;
+        }
+        z += step[2];
+        t_max[2] += t_delta[2];
+      }
+      emit(x, y, z);
+    }
+    if (x != gx || y != gy || z != gz) {
+      emit(gx, gy, gz);
+    }
+  }
+
+  bool segment_near(const int s,
+                    const Vec3 &p,
+                    const double radius_sq,
+                    const double min_loop_len) const
+  {
+    if (segment_loop_len_[size_t(s)] < min_loop_len) {
+      return false;
+    }
+    const Vec3 &a = segments_[size_t(s)][0], &b = segments_[size_t(s)][1];
+    const Vec3 ab = b - a;
+    const double t = std::clamp(
+        dot(p - a, ab) / std::max(length_squared(ab), 1e-300), 0.0, 1.0);
+    return distance_squared(p, a + ab * t) <= radius_sq;
   }
 
  public:
-  BorderGrid(const Surface &input, const double cell, const double min_length) : cell_(cell)
+  BorderGrid(const Surface &input, const double cell) : cell_(cell)
   {
     EdgeTris et;
     et.build(input.tris);
@@ -76,36 +183,34 @@ class BorderGrid {
       return v;
     };
     std::vector<int> border;
+    Vec3 lo(1e300, 1e300, 1e300);
     for (int e = 0; e < et.edges_num(); e++) {
       if (et.count(e) == 1) {
         border.push_back(e);
-        root[size_t(find(edge_key_v0(et.keys[size_t(e)])))] = find(edge_key_v1(et.keys[size_t(e)]));
+        const int a = edge_key_v0(et.keys[size_t(e)]), b = edge_key_v1(et.keys[size_t(e)]);
+        root[size_t(find(a))] = find(b);
+        lo = min_v(lo, min_v(input.positions[size_t(a)], input.positions[size_t(b)]));
       }
     }
+    if (border.empty()) {
+      return;
+    }
+    origin_ = lo;
     std::unordered_map<int, double> loop_length;
     for (const int e : border) {
       const int a = edge_key_v0(et.keys[size_t(e)]), b = edge_key_v1(et.keys[size_t(e)]);
       loop_length[find(a)] += distance(input.positions[size_t(a)], input.positions[size_t(b)]);
     }
+    segments_.reserve(border.size());
+    segment_loop_len_.reserve(border.size());
     for (const int e : border) {
-      if (loop_length[find(edge_key_v0(et.keys[size_t(e)]))] < min_length) {
-        continue;
-      }
+      const double len = loop_length[find(edge_key_v0(et.keys[size_t(e)]))];
       const Vec3 &a = input.positions[size_t(edge_key_v0(et.keys[size_t(e)]))];
       const Vec3 &b = input.positions[size_t(edge_key_v1(et.keys[size_t(e)]))];
       const int s = int(segments_.size());
       segments_.push_back({a, b});
-      /* Every cell the segment's bounding box touches. */
-      const int x0 = coord(std::min(a[0], b[0])), x1 = coord(std::max(a[0], b[0]));
-      const int y0 = coord(std::min(a[1], b[1])), y1 = coord(std::max(a[1], b[1]));
-      const int z0 = coord(std::min(a[2], b[2])), z1 = coord(std::max(a[2], b[2]));
-      for (int x = x0; x <= x1; x++) {
-        for (int y = y0; y <= y1; y++) {
-          for (int z = z0; z <= z1; z++) {
-            cells_[key(x, y, z)].push_back(s);
-          }
-        }
-      }
+      segment_loop_len_.push_back(len);
+      insert_segment_dda(s, a, b);
     }
   }
 
@@ -114,10 +219,14 @@ class BorderGrid {
     return segments_.empty();
   }
 
-  /** Whether a border segment passes within `radius` (at most one cell) of `p`. */
-  bool near(const Vec3 &p, const double radius) const
+  /** Whether a border segment from a loop of length >= `min_loop_len` passes within `radius` (at
+   * most one cell) of `p`. */
+  bool near(const Vec3 &p, const double radius, const double min_loop_len) const
   {
-    const int cx = coord(p[0]), cy = coord(p[1]), cz = coord(p[2]);
+    const double radius_sq = radius * radius;
+    const int cx = coord(p[0], origin_[0]);
+    const int cy = coord(p[1], origin_[1]);
+    const int cz = coord(p[2], origin_[2]);
     for (int x = cx - 1; x <= cx + 1; x++) {
       for (int y = cy - 1; y <= cy + 1; y++) {
         for (int z = cz - 1; z <= cz + 1; z++) {
@@ -126,15 +235,16 @@ class BorderGrid {
             continue;
           }
           for (const int s : it->second) {
-            const Vec3 &a = segments_[size_t(s)][0], &b = segments_[size_t(s)][1];
-            const Vec3 ab = b - a;
-            const double t = std::clamp(
-                dot(p - a, ab) / std::max(length_squared(ab), 1e-300), 0.0, 1.0);
-            if (distance_squared(p, a + ab * t) <= radius * radius) {
+            if (segment_near(s, p, radius_sq, min_loop_len)) {
               return true;
             }
           }
         }
+      }
+    }
+    for (const int s : long_segments_) {
+      if (segment_near(s, p, radius_sq, min_loop_len)) {
+        return true;
       }
     }
     return false;
@@ -195,6 +305,30 @@ std::vector<std::vector<int>> border_cycles(const PolyMesh &m)
     }
   }
   return cycles;
+}
+
+/** True when every vertex of `loop` lies on one of the active symmetry cut planes. */
+bool loop_on_symmetry_cut(const PolyMesh &m, const std::vector<int> &loop, const int symmetry_axes)
+{
+  if (symmetry_axes == 0 || loop.empty()) {
+    return false;
+  }
+  for (int axis = 0; axis < 3; axis++) {
+    if ((symmetry_axes & (1 << axis)) == 0) {
+      continue;
+    }
+    bool all_on = true;
+    for (const int v : loop) {
+      if (std::fabs(m.positions[size_t(v)][axis]) > 1e-6) {
+        all_on = false;
+        break;
+      }
+    }
+    if (all_on) {
+      return true;
+    }
+  }
+  return false;
 }
 
 }  // namespace
@@ -279,10 +413,76 @@ int close_holes(PolyMesh &m,
                 const Surface &input,
                 const ClosestPointTree &surface,
                 const double edge,
-                const int symmetry_axes)
+                const int symmetry_axes,
+                const bool allow_odd_ngons,
+                const bool protect_symmetry_cuts)
 {
   const double near = BORDER_DISTANCE_OF_EDGE * edge;
-  const BorderGrid borders(input, std::max(near, 1e-12), MIN_BORDER_OF_EDGE * edge);
+  const BorderGrid borders(input, std::max(near, 1e-12));
+
+  /* Per-vertex average incident face normal on `m` to distinguish perpendicular tube/arch mouths
+   * from in-plane sub-scale pinholes (e.g. small wheel openings 1.5-3.6 edges around). */
+  std::vector<Vec3> vert_normals(m.positions.size());
+  for (int f = 0; f < m.faces_num(); f++) {
+    const int n = m.face_size(f);
+    const int off = m.face_offsets[size_t(f)];
+    Vec3 fc;
+    for (int c = 0; c < n; c++) {
+      fc += m.positions[size_t(m.corner_verts[size_t(off + c)])];
+    }
+    fc = fc / double(n);
+    Vec3 fn;
+    for (int c = 0; c < n; c++) {
+      const Vec3 &a = m.positions[size_t(m.corner_verts[size_t(off + c)])];
+      const Vec3 &b = m.positions[size_t(m.corner_verts[size_t(off + (c + 1) % n)])];
+      fn += cross(a - fc, b - fc);
+    }
+    const Vec3 unit = normalized(fn);
+    for (int c = 0; c < n; c++) {
+      vert_normals[size_t(m.corner_verts[size_t(off + c)])] += unit;
+    }
+  }
+
+  auto loop_is_tube_mouth = [&](const std::vector<int> &loop, const double local_edge) {
+    Vec3 centroid;
+    for (const int v : loop) {
+      centroid += m.positions[size_t(v)];
+    }
+    centroid = centroid / double(loop.size());
+    Vec3 poly_n;
+    for (size_t i = 0; i < loop.size(); i++) {
+      const Vec3 &a = m.positions[size_t(loop[i])];
+      const Vec3 &b = m.positions[size_t(loop[(i + 1) % loop.size()])];
+      poly_n += cross(a - centroid, b - centroid);
+    }
+    if (length_squared(poly_n) <= 0.0) {
+      return false;
+    }
+    const Vec3 cap_n = normalized(poly_n);
+    /* Rim walls around a tube or arch mouth point radially (perpendicular to cap_n); a flat
+     * pinhole's rim faces point parallel to cap_n. */
+    double align_sum = 0.0;
+    int counted = 0;
+    for (const int v : loop) {
+      if (length_squared(vert_normals[size_t(v)]) > 0.0) {
+        align_sum += std::fabs(dot(normalized(vert_normals[size_t(v)]), cap_n));
+        counted++;
+      }
+    }
+    if (counted > 0 && (align_sum / double(counted)) > 0.5) {
+      return false;
+    }
+    const ClosestPointTree::Hit hit = surface.closest(centroid, 0.5 * local_edge);
+    if (hit.primitive < 0) {
+      return true;
+    }
+    const auto &t = input.tris[size_t(hit.primitive)];
+    const Vec3 tri_n = normalized(
+        cross(input.positions[size_t(t[1])] - input.positions[size_t(t[0])],
+              input.positions[size_t(t[2])] - input.positions[size_t(t[0])]));
+    return length_squared(tri_n) > 0.0 && std::fabs(dot(cap_n, tri_n)) < 0.25;
+  };
+
   /* Each vertex's edge count, kept up to date by the fills. */
   std::vector<int> valence(m.positions.size(), 0);
   {
@@ -306,16 +506,48 @@ int close_holes(PolyMesh &m,
     if (loop.size() < 3 || int(loop.size()) > MAX_HOLE) {
       continue;
     }
+    if (protect_symmetry_cuts && loop_on_symmetry_cut(m, loop, symmetry_axes)) {
+      continue; /* open symmetry cut seam that mirror() will stitch */
+    }
     if (!borders.empty()) {
+      double loop_perim = 0.0;
+      for (size_t i = 0; i < loop.size(); i++) {
+        loop_perim += distance(m.positions[size_t(loop[i])],
+                               m.positions[size_t(loop[(i + 1) % loop.size()])]);
+      }
+      const double loop_edge = loop_perim / double(loop.size());
+      /* Use the loop's own local edge scale so recovered thin open parts keep their mouths open
+       * even when `edge` belongs to a much coarser primary shell. */
+      const double local_edge = std::min(edge, std::max(loop_edge, 1e-12));
+      const double local_near = BORDER_DISTANCE_OF_EDGE * local_edge;
       int beside = 0;
       for (const int v : loop) {
-        beside += borders.near(m.positions[size_t(v)], near);
+        beside += borders.near(m.positions[size_t(v)], near, MIN_BORDER_OF_EDGE * edge);
       }
       if (2 * beside >= int(loop.size())) {
         continue; /* the input's own border */
       }
+      int local_beside = 0;
+      for (const int v : loop) {
+        local_beside += borders.near(
+            m.positions[size_t(v)], local_near, MIN_BORDER_OF_EDGE * local_edge);
+      }
+      if (2 * local_beside >= int(loop.size())) {
+        continue; /* recovered thin part's own open border */
+      }
+      int thin_beside = 0;
+      for (const int v : loop) {
+        thin_beside += borders.near(
+            m.positions[size_t(v)], local_near, MIN_THIN_BORDER_OF_EDGE * local_edge);
+      }
+      if (4 * thin_beside >= 3 * int(loop.size()) && loop_is_tube_mouth(loop, local_edge)) {
+        continue; /* narrow open tube mouth or arch opening */
+      }
     }
     if (loop.size() % 2 == 1) {
+      if (!allow_odd_ngons) {
+        continue; /* keep pure-quad postcondition intact */
+      }
       /* An odd loop has no quad filling. */
       m.add_face(loop.data(), int(loop.size()));
     }

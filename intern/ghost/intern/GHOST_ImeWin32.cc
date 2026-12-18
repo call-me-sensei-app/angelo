@@ -28,6 +28,9 @@ GHOST_ImeWin32::GHOST_ImeWin32()
       is_first(true),
       is_enable(true)
 {
+  eventImeData.cursor_position = -1;
+  eventImeData.target_start = -1;
+  eventImeData.target_end = -1;
 }
 
 GHOST_ImeWin32::~GHOST_ImeWin32() {}
@@ -228,8 +231,15 @@ void GHOST_ImeWin32::CheckFirst(HWND window_handle)
 
 void GHOST_ImeWin32::ResetComposition(HWND /*window_handle*/)
 {
-  /* Currently, just reset the composition status. */
+  /* Reset the composition status and clear transient event data.
+   * Queued GHOST_EventIME instances own a value copy of GHOST_TEventImeData,
+   * so clearing here cannot clobber an already-queued commit. */
   is_composing_ = false;
+  eventImeData.result.clear();
+  eventImeData.composite.clear();
+  eventImeData.cursor_position = -1;
+  eventImeData.target_start = -1;
+  eventImeData.target_end = -1;
 }
 
 void GHOST_ImeWin32::CompleteComposition(HWND window_handle, HIMC imm_context)
@@ -341,7 +351,7 @@ void GHOST_ImeWin32::GetCaret(HIMC imm_context, LPARAM lparam, ImeComposition *c
 }
 
 bool GHOST_ImeWin32::GetString(HIMC imm_context,
-                               WPARAM lparam,
+                               LPARAM lparam,
                                int type,
                                ImeComposition *composition)
 {
@@ -351,15 +361,21 @@ bool GHOST_ImeWin32::GetString(HIMC imm_context,
     if (string_size > 0) {
       int string_length = string_size / sizeof(wchar_t);
       wchar_t *string_data = new wchar_t[string_length + 1];
-      string_data[string_length] = '\0';
       if (string_data) {
         /* Fill the given ImeComposition object. */
-        ::ImmGetCompositionStringW(imm_context, type, string_data, string_size);
-        composition->string_type = type;
-        composition->ime_string = string_data;
-        result = true;
+        LONG copied = ::ImmGetCompositionStringW(imm_context, type, string_data, string_size);
+        if (copied > 0) {
+          int copied_length = int(copied / sizeof(wchar_t));
+          if (copied_length > string_length) {
+            copied_length = string_length;
+          }
+          string_data[copied_length] = L'\0';
+          composition->string_type = type;
+          composition->ime_string = string_data;
+          result = true;
+        }
+        delete[] string_data;
       }
-      delete[] string_data;
     }
   }
   return result;
@@ -401,8 +417,10 @@ bool GHOST_ImeWin32::GetComposition(HWND window_handle, LPARAM lparam, ImeCompos
     /* Retrieve the target selection and Update the ImeComposition object. */
     GetCaret(imm_context, lparam, composition);
 
-    /* Mark that there is an ongoing composition. */
-    is_composing_ = true;
+    /* Mark that there is an ongoing composition only when a preedit string exists. */
+    if (result) {
+      is_composing_ = true;
+    }
 
     ::ImmReleaseContext(window_handle, imm_context);
   }
@@ -433,7 +451,11 @@ void GHOST_ImeWin32::EndIME(HWND window_handle)
     ResetComposition(window_handle);
   }
   ::ImmAssociateContextEx(window_handle, nullptr, 0);
+  eventImeData.result.clear();
   eventImeData.composite.clear();
+  eventImeData.cursor_position = -1;
+  eventImeData.target_start = -1;
+  eventImeData.target_end = -1;
 }
 
 void GHOST_ImeWin32::BeginIME(HWND window_handle, const GHOST_Rect &caret_rect, bool complete)
@@ -441,14 +463,15 @@ void GHOST_ImeWin32::BeginIME(HWND window_handle, const GHOST_Rect &caret_rect, 
   if (is_enable && complete) {
     return;
   }
-  is_enable = true;
-  /**
-   * Load the default IME context.
-   * NOTE(hbono)
-   *   IMM ignores this call if the IME context is loaded. Therefore, we do
-   *   not have to check whether or not the IME context is loaded.
-   */
-  ::ImmAssociateContextEx(window_handle, nullptr, IACE_DEFAULT);
+  if (!is_enable) {
+    is_enable = true;
+    /**
+     * Load the default IME context only when transitioning from disabled to enabled.
+     * Avoid calling ::ImmAssociateContextEx on every caret reposition (complete == false)
+     * while IME is already enabled, which can disturb active compositions on Windows 11.
+     */
+    ::ImmAssociateContextEx(window_handle, nullptr, IACE_DEFAULT);
+  }
   /* Complete the ongoing composition and move the IME windows. */
   HIMC imm_context = ::ImmGetContext(window_handle);
   if (imm_context) {
@@ -497,17 +520,28 @@ static size_t updateUtf8Buf(ImeComposition &info)
   return len - 1;
 }
 
-void GHOST_ImeWin32::UpdateInfo(HWND window_handle)
+void GHOST_ImeWin32::UpdateInfo(HWND window_handle, LPARAM lparam)
 {
-  int res = this->GetResult(window_handle, GCS_RESULTSTR, &resultInfo);
-  int comp = this->GetComposition(window_handle, GCS_COMPSTR | GCS_COMPATTR, &compInfo);
+  /* Only query GCS_RESULTSTR when WM_IME_COMPOSITION actually reports a result string,
+   * preventing stale results from being re-read or misfiring when lparam == 0.
+   * Still query the composition string on non-result updates (such as clause-attribute
+   * or cursor-position updates where GCS_COMPSTR itself may be omitted). */
+  constexpr LPARAM kResultOnlyFlags =
+      GCS_RESULTSTR | GCS_RESULTCLAUSE | GCS_RESULTREADSTR | GCS_RESULTREADCLAUSE;
+  const bool has_result_flag = (lparam & GCS_RESULTSTR) != 0;
+  const bool has_comp_flag = (lparam & ~kResultOnlyFlags) != 0;
+
+  const bool res = has_result_flag && this->GetResult(window_handle, lparam, &resultInfo);
+  const bool comp = has_comp_flag &&
+                    this->GetComposition(
+                        window_handle, lparam | GCS_COMPSTR | GCS_COMPATTR, &compInfo);
   /* Convert wchar to UTF8. */
   if (res) {
     updateUtf8Buf(resultInfo);
     eventImeData.result = std::string(&resultInfo.utf8_buf[0]);
   }
   else {
-    eventImeData.result = "";
+    eventImeData.result.clear();
   }
   if (comp) {
     updateUtf8Buf(compInfo);
@@ -517,7 +551,7 @@ void GHOST_ImeWin32::UpdateInfo(HWND window_handle)
     eventImeData.target_end = compInfo.target_end;
   }
   else {
-    eventImeData.composite = "";
+    eventImeData.composite.clear();
     eventImeData.cursor_position = -1;
     eventImeData.target_start = -1;
     eventImeData.target_end = -1;

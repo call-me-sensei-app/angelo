@@ -10,14 +10,13 @@ import numpy as np
 
 from .deformable_solver_spec import ATTR_TORN_FACE, CACHE_MOD_NAME, DEFORMABLE_REST_SK, TEAR_MOD_NAME, TEAR_NG_NAME
 from .deformable_solver_utils import write_pc2_point_cache
+from . import mesh_buffers
 
 
 def apply_dat_truncation(pos_prev, pos_cand, free_mask, *, body_query=None, body_thickness=0.003,
                          vt_pairs=(), ee_pairs=(), faces=None, edges=None, self_thickness=0.0025, gamma=0.85):
     """Divide-and-Truncate (DAT) separating-plane contact truncation preventing tunneling & clipping."""
-    out = pos_cand.copy()
-    trunc_count = 0
-    g = max(0.5, min(0.98, float(gamma)))
+    out, trunc_count, g = pos_cand.copy(), 0, max(0.5, min(0.98, float(gamma)))
 
     if body_query is not None:
         near_p, near_n, _d = body_query(out)
@@ -59,14 +58,12 @@ def apply_dat_truncation(pos_prev, pos_cand, free_mask, *, body_query=None, body
                 push = 0.5 * (self_thickness - dist) * g
                 a0, b0 = int(edges[e0, 0]), int(edges[e0, 1])
                 a1, b1 = int(edges[e1, 0]), int(edges[e1, 1])
-                if free_mask[a0]:
-                    out[a0] += nrm * (push * (1.0 - s))
-                if free_mask[b0]:
-                    out[b0] += nrm * (push * s)
-                if free_mask[a1]:
-                    out[a1] -= nrm * (push * (1.0 - t))
-                if free_mask[b1]:
-                    out[b1] -= nrm * (push * t)
+                for v, w in ((a0, 1.0 - s), (b0, s)):
+                    if free_mask[v]:
+                        out[v] += nrm * (push * w)
+                for v, w in ((a1, 1.0 - t), (b1, t)):
+                    if free_mask[v]:
+                        out[v] -= nrm * (push * w)
                 trunc_count += 1
     return out, trunc_count
 
@@ -143,7 +140,8 @@ def update_plasticity_and_tearing(sess, initial_over=False):
             if np.any(by):
                 sess.bend_rest_dist[by] += rate * (cur_b[by] - sess.bend_rest_dist[by])
                 rest_dirty = True
-        if len(sess.tris) and sess._tri_dm_inv is not None and len(sess._tri_dm_inv) == len(sess.tris):
+        # Skip upper-triangular 3D Dm^-1 plasticity when general 2x2 UV orthotropic Dm^-1 is active.
+        if sess.tri_ortho is None and len(sess.tris) and sess._tri_dm_inv is not None and len(sess._tri_dm_inv) == len(sess.tris):
             p, t = sess.pos, sess.tris
             e1, e2 = p[t[:, 1]] - p[t[:, 0]], p[t[:, 2]] - p[t[:, 0]]
             l1_c = np.linalg.norm(e1, axis=1)
@@ -338,10 +336,11 @@ def bake_sim_frames_to_object(obj, scene, baked_frames_local, *, bake_mode="APPL
             if ad is not None and ad.action is not None:
                 track_id(ad.action)
     elif bake_u == "POINT_CACHE_PC2":
-        from . import owned_paths
+        from .v300_path_guard import current_server_scope, require_write_path
+        if current_server_scope() is not None:
+            cache_dir = require_write_path(cache_dir, default_name="angelo-sim-cache")
+        pc2_file = require_write_path(safe_pc2_filepath(cache_dir, obj.name))
         ensure_rest_shape_key(obj)
-        pc2_file = safe_pc2_filepath(cache_dir, obj.name)
-        owned_paths.require_writable(pc2_file)
         write_pc2_point_cache(pc2_file, np.stack(baked_frames_local, axis=0), start_frame=int(scene.frame_start) if scene else 1)
         old_c = obj.modifiers.get(CACHE_MOD_NAME)
         if old_c is not None:
@@ -353,7 +352,7 @@ def bake_sim_frames_to_object(obj, scene, baked_frames_local, *, bake_mode="APPL
     else:
         ensure_rest_shape_key(obj)
         flat = baked_frames_local[-1].ravel()
-        obj.data.vertices.foreach_set("co", flat)
+        mesh_buffers.write_positions(obj.data, flat)
         if obj.data.shape_keys is not None and len(obj.data.shape_keys.key_blocks) > 0:
             obj.data.shape_keys.key_blocks[0].data.foreach_set("co", flat)
         if track_id is not None and obj.data.shape_keys is not None:
@@ -386,8 +385,10 @@ def extract_mesh_topology(obj, pin_group="", stiff_group="", dens_group="", bend
         if len(e.link_faces) == 0:
             loose_edges.append((e.verts[0].index, e.verts[1].index))
     bm.free()
-
     nv = len(verts)
+    if not loose_edges:
+        from .deformable_ortho_cloth import read_mesh_seam_pairs
+        loose_edges = read_mesh_seam_pairs(mesh, nv)
 
     def _vg_weights(gname, default_val):
         arr = np.full(nv, float(default_val), dtype=np.float64)
@@ -417,7 +418,7 @@ def extract_combined_colliders(colliders):
             continue
         mw = np.asarray(c.matrix_world, dtype=np.float64)
         raw = np.empty(len(c.data.vertices) * 3, dtype=np.float32)
-        c.data.vertices.foreach_get("co", raw)
+        mesh_buffers.read_positions(c.data, raw)
         pts = raw.reshape(-1, 3) @ mw[:3, :3].T + mw[:3, 3]
         all_v.append(pts.astype(np.float32))
         for p in c.data.polygons:

@@ -183,6 +183,10 @@ class TicketTests(unittest.TestCase):
                 G.cover(1, "test", bad, 2)
         with self.assertRaises(ValueError):   # The region it is drawn in: it goes when that region does.
             G.cover(1, "test", (0, 0, 10, 10))
+        # Property and deferred-action tickets must never open Scope::PERSON via grant().
+        for prefix in ("prop.allow_local_cli", "deferred.external_addon"):
+            with self.subTest(prefix=prefix), self.assertRaises(PermissionError):
+                G.grant(prefix, "d", lambda: None)
 
 
 class ConfinedTests(unittest.TestCase):

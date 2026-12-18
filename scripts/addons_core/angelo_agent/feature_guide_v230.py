@@ -8,19 +8,27 @@ from .feature_guide_types import H, Guide
 V230_GUIDES = (
     Guide("anime_toolkit", "Anime & Stylized (cel shaders, character base, eyes, hair, face SDF, garments, outlines, line art)",
           "Full anime and stylized 3D pipeline: builds clean-quad anime character bases (Genshin/Shonen/Shojo/Chibi, "
-          "A/T pose with landmarks), layered parallax anime eye kits and mouth interiors, 4-layer zero-clipping anime "
-          "hairstyles, bilaterally symmetric Genshin/Star-Rail face shadow SDF shaders, BVH-cleared starter/custom "
+          "A/T pose with landmarks), layered parallax anime eye kits and mouth interiors, fitted haircuts and custom "
+          "locks, bilaterally symmetric Genshin/Star-Rail face shadow SDF shaders, BVH-cleared starter/custom "
           "garment fitting, quantitative character QC checks, plus 2/3-band cel shaders (EEVEE Cel, NPR Light or "
           "Cycles Toon), inverted-hull outlines, ellipsoidal face normals, Grease Pencil v3 Line Art, stylized hair "
           "strands and 3-point anime lighting.",
           "Chat bar §1 or F3 > Anime & Stylized: a non-modal corner card over the 3D view with shader style and band "
           "controls, outline thickness presets, face normal mode, and Line Art, Hair Strand and 3-Point Lighting "
-          "actions.",
+          "actions. For swept fur, plush, velvet, opal and hammered metal use Material Properties > Surface Effects.",
           "angelo_scene_program operations: anime_character_base, anime_eye_kit, anime_hair_style, "
           "anime_face_sdf_shader, anime_garment_fit, anime_character_check, anime_cel_shader, anime_outline, "
           "anime_face_normals, anime_lineart, anime_hair_strand and anime_lighting; or interactive operators "
           "bpy.ops.angelo.anime_cel_shader, anime_outline, anime_face_normals, anime_lineart, anime_hair_strand and "
-          "anime_lighting.",
+          "anime_lighting. For anime_hair_style choose back_style by silhouette (BUZZ, CROP, SPIKY_SHONEN, "
+          "CURLY_TOP, SHORT_BOB or longer styles). Set bangs COVER_LEFT or COVER_RIGHT for the wearer's eye. "
+          "Add head-relative guides for individual locks or build the entire cut with CUSTOM. "
+          "In reviewed Python, bpy.ops.angelo.surface_effect(preset='SWEPT_FUR') adds a removable modifier "
+          "to the active mesh in Object Mode for its active material slot. Other presets are PLUSH, VELVET, "
+          "OPAL and HAMMERED. For a UV-mapped animated character use bpy.ops.angelo.realtime_fur() "
+          "in reviewed Python or Real-Time Fur in the same panel. Lower Clumps Across for broader locks "
+          "with Restyle Fur (bpy.ops.angelo.restyle_realtime_fur(clumps=18)). Export as GLB for a textured coat. "
+          "Open Engine Shaders provides optional Godot and Unity URP silhouette passes.",
           paths=(('Create', 'Render', 'Anime & Stylized'),),
           examples=({"operation": {"kind": "anime_cel_shader", "target": H,
                                    "parameters": {"style": "EEVEE_CEL", "bands": 3}}},
@@ -108,8 +116,9 @@ V230_GUIDES = (
           "optionally with the origin moved to the bottom first), Line Up (sides, origins or rotation/scale) and "
           "Distribute (equal gaps) measure whole assemblies, Mirror Across (a live Mirror modifier or mirrored "
           "copies of meshes without children, across the active object, cursor or world), Tidy Mesh "
-          "(merge in world metres and preserve authored data while dissolving degenerate and duplicate faces and "
-          "straight-line points, and turning faces outward; set loose=True to discard loose parts), "
+          "(merge in world metres and preserve UVs, weights and sharp edges while dissolving degenerate and duplicate "
+          "faces and straight-line points, turning faces outward, and clearing custom split normals by default when "
+          "cleaning; pass clear_custom_normals=False to refuse meshes with custom normals, loose=True for loose parts), "
           "Place Origin (bottom, center, selected points, cursor, "
           "world), Save Version (once the working file has been saved), New Collection and Solo Collection.",
           "Shift+Q over the 3D view opens the Quick Helpers wheel; chat bar §1; F3 by name.",
@@ -177,7 +186,7 @@ V230_GUIDES = (
           requires=("angelo.anim_layer",),
           suggest="Adding a motion on top of an existing animation (a correction, a secondary motion) that should "
                   "stay editable apart from it, or blending two takes."),
-    Guide("stylized_hair", "Stylized Hair (guide curves, 2D profiles, Curve Brush, Trace Guides, Inspect, Pose Lock and highlights)",
+    Guide("stylized_hair", "Stylized Hair (guide curves, 2D profiles, Curve Brush, Trace Guides, Inspect, Pose Lock highlights and Hair Texture)",
           "Authors stylized and anime hair cleanly in 3D: draw hair guide curves with live endpoint welding, outward-safe "
           "multi-mesh BVH clearance (head, ears, lower layers with root exemption & rigid-ring shifts), non-destructive "
           "Live Curve↔Mesh sync (Live/Baked toggle) & Live X-Mirror symmetry, scalp-fitted 3D Trace Guides, bridge 2+ "
@@ -190,14 +199,17 @@ V230_GUIDES = (
           "(W), Anchor Brush, Average Curve, Optimize Anchors, Edges-to-Curves extraction, Wall Gap Fill, concentric "
           "Layer Shell Drawing Panels, non-destructive Topology/Normals/Layers/UV Flow inspection overlays, Smooth Crown "
           "Normals, Tip-Safe Ink Outlines, Pose Lock LBS unpose, modular quad braids, and EEVEE Next & Cycles HEAD_DOME "
-          "angel-ring shaders.",
+          "angel-ring shaders. "
+          "Use Hair Texture on a UV-mapped mesh to fill toward the tip or root, paint a loop or line, clip "
+          "brush marks to a lower layer and vary gradients along or across individual locks.",
           "Chat bar §1 or F3 > Stylized Hair: a non-modal corner card over the 3D view (with live 2D Profile thumbnail, "
           "2D Profile Canvas Editor, Sculpt/Brushes & Panels/Crown/Inspect disclosures), or F3 > Draw Stylized Hair Guides "
           "for the unified 5-mode 3D viewport studio (D draw, V curve brush, G anchor/mesh brush, K scissors, U loop disc, "
           "[ ] brush size, I island auto-mask, F bridge, E thicken, B braid, X mirror, M live, Y split end, C curl, "
-          "W crown part, P panel snap, L pose lock, 1-4 profile).",
+          "W crown part, P panel snap, L pose lock, 1-4 profile). "
+          "Select the mesh in Object Mode and open F3 > Hair Texture. Add Marks and use Paint Hair Texture.",
           "angelo_scene_program operations stylized_hair_panel, stylized_hair_wall, stylized_hair_braid, "
-          "stylized_hair_highlight and stylized_hair_spec (declarative Spec-Only Mode with 3 user-selectable "
+          "stylized_hair_highlight, stylized_hair_texture and stylized_hair_spec (declarative Spec-Only Mode with 3 user-selectable "
           "construction_method options — ask the user to pick when unspecified: HYBRID_SHEETS recommended default "
           "combining relief-sculpted seamless crown/nape sheets with rounded nu=5 hero clumps, SCULPTED_SHEETS "
           "HoYoverse-style smooth closed multi-tip sheets with clean low-seam UVs ready to hand-paint/texture-paint "
@@ -209,7 +221,7 @@ V230_GUIDES = (
           "helical/belly curl shaping, two-stage workflow (Stage A exploded layer alignment -> Stage B mandatory "
           "final turnaround volume & hard_gates.passed Gate-Zero polish pass), and standardized gpt-image-2.5-sunburst "
           "6-layer reference generation with fal Sunburst / Gemini fallback); or interactive operators "
-          "bpy.ops.angelo.stylized_hair_draw, stylized_hair_panel, "
+          "bpy.ops.angelo.hair_texture_show, stylized_hair_draw, stylized_hair_panel, "
           "stylized_hair_bridge, stylized_hair_thicken, stylized_hair_braid, stylized_hair_pose_lock, "
           "stylized_hair_highlight, stylized_hair_live_toggle, stylized_hair_mirror, stylized_hair_scissors, "
           "stylized_hair_branch, stylized_hair_extras, stylized_hair_crown, stylized_hair_brush, "
@@ -224,42 +236,48 @@ V230_GUIDES = (
           menu=("stylized_hair",), doc="stylized_hair", heading="Stylized Hair",
           requires=("angelo.stylized_hair_card",),
           suggest="The person wants to sculpt, trace or draw stylized hair cards, hair walls, bangs, braids, Drawing "
-                  "Panels, posed hair authoring (Pose Lock), or an anime angel-ring hair highlight shader."),
-    Guide("garment_studio", "Garment Studio (parametric 2D tailored patterns, 3D panel draw, sew & drape, clean quads, trim & shading)",
-          "Authors clean game-ready tailored garments directly on any avatar body: drafts 13 parametric all-quad 2D "
-          "pattern blocks (oversized/fitted tees, collared shirt, 2-piece hoodie, tailored open blazer, pleated/A-line "
-          "skirts, tailored/cargo trousers, dress, scarf, cape, harness straps) with 6 size charts and DXF-AAMA/SVG "
-          "import-export, extracts pattern-free procedural body shells, retopologizes 2D flat panels, or draws custom "
-          "3D surface panels with live L/R mirroring, simulates cloth, soft bodies and hair on "
-          "native Apple Metal GPU / Accelerate AMX / portable C++17 with the bundled 113K learned optimizer, refines "
-          "into crisp clean-fold quads with Dynamic Wrinkle & Tension Maps, 1:1 metric + packed UVs, proxy-blended "
-          "smooth cel normals and Seam AO, and adds clamped rolled hems, collars, piping, rigid hardware, and outlines.",
-          "Chat bar §1 or F3 > Garment Studio: a non-modal corner card over the 3D view with block and fabric pickers, "
-          "Draft Pattern and interactive Draw Panel actions, Sew & Drape and Clean Quads & Normals passes, and a "
-          "collapsible Trim, Hardware & Shading disclosure.",
-          "angelo_scene_program operations garment_pattern_create, garment_sew_drape, garment_quad_finalize, "
-          "garment_trim_shade, garment_stylized_folds, garment_pattern_tools, garment_flat_retopo, "
-          "garment_procedural_shell, deformable_physics_sim and wrinkle_tension_maps; or interactive operators "
-          "bpy.ops.angelo.garment_pattern_create, garment_import_pattern, garment_export_pattern, "
-          "garment_extract_patterns, garment_pattern_edit, garment_auto_arrange, garment_measure_ease, garment_diagnose, "
-          "garment_live_drape, garment_flat_retopo, garment_procedural_shell, deformable_simulate, deformable_reset, "
-          "garment_draw_panel, garment_sketch_folds, garment_sew_drape, garment_quad_finalize, garment_trim_shade, "
-          "garment_stylized_folds, wrinkle_tension_maps and wrinkle_export_pack. Select the cut with block and "
-          "the drape with fabric_preset when drafting. Sew & Drape reuses the pattern's fabric by default.",
+                  "Panels, posed hair authoring (Pose Lock), an anime angel-ring highlight or strand painting with "
+                  "layer masks, clipped highlights and gradients."),
+    Guide("garment_studio", "Garment Studio (interactive 2D Pattern CAD, orthotropic KES cloth physics, 3D panel draw, sew & drape)",
+          "Authors clean game-ready tailored garments directly on any avatar body: drafts arbitrary custom multi-panel "
+          "2D pattern graphs (millimeter polygons, upward grainlines, internal stitch lines, named edge-segment seams, "
+          "buttons, dynamic zippers, elastic shrinkage, seam puckering, and per-panel multi-fabric materials) or 13 "
+          "parametric all-quad blocks (tees, collared shirt, 2-piece & 11-panel pullover hoodies, tailored blazer, "
+          "skirts, trousers, dress, scarf, cape, harness) with 6 size charts and DXF-AAMA/SVG import-export, edits "
+          "patterns live in the split-pane 2D Pattern CAD Editor (gridded canvas, mannequin silhouette underlay, "
+          "Point/Edge/Guide/Grid snapping, mm edge dimensions, color-coded seams, and snapshots), extracts procedural "
+          "body shells, retopologizes 2D flat panels, or draws 3D panels with live L/R mirroring, simulates directional "
+          "Warp/Weft/Shear Linear & Non-Linear Kawabata (KES) cloth and soft bodies on native Apple Metal GPU / CUDA / "
+          "Accelerate AMX / C++17 with the bundled 113K learned optimizer, refines into crisp clean-fold quads with "
+          "Dynamic Wrinkle & Tension Maps, metric + packed UVs, and adds rolled hems, collars, piping, and outlines.",
+          "Chat bar §1 or F3 > Garment Studio (click 2D Pattern CAD for the live split-pane 2D/3D pattern & KES fabric "
+          "editor), or F3 > 2D Pattern CAD Editor directly.",
+          "angelo_scene_program operations garment_pattern_graph (declarative custom multi-panel 2D patterns, starter "
+          "templates like PULLOVER_HOODIE/TAILORED_JACKET/PLEATED_DRESS/CARGO_PANTS, per-panel Linear/Non-Linear KES "
+          "fabrics, edge-segment/internal-line seams, puckering, buttons, zippers, GPU draping, and snapshots), "
+          "garment_pattern_create, garment_sew_drape, garment_quad_finalize, garment_trim_shade, garment_stylized_folds, "
+          "garment_pattern_tools, garment_flat_retopo, garment_procedural_shell, deformable_physics_sim and "
+          "wrinkle_tension_maps; or interactive operators bpy.ops.angelo.garment_pattern_editor, "
+          "garment_pattern_template, garment_pattern_snapshot, garment_pattern_create, garment_import_pattern, "
+          "garment_export_pattern, garment_extract_patterns, garment_pattern_edit, garment_auto_arrange, "
+          "garment_measure_ease, garment_diagnose, garment_live_drape, garment_flat_retopo, garment_procedural_shell, "
+          "deformable_simulate, deformable_reset, garment_draw_panel, garment_sketch_folds, garment_sew_drape, "
+          "garment_quad_finalize, garment_trim_shade, garment_stylized_folds, wrinkle_tension_maps and "
+          "wrinkle_export_pack. For arbitrary custom multi-panel garments or multi-fabric hoodies/jackets/dresses, prefer "
+          "garment_pattern_graph.",
           paths=(('Model', 'Garment Studio'),),
-          examples=({"operation": {"kind": "garment_pattern_create", "target": None,
-                                   "parameters": {"alias": "blazer", "body_object": H, "block": "TAILORED_BLAZER",
-                                                  "fabric_preset": "WOOL_GABARDINE"}}},
-                    {"operation": {"kind": "garment_sew_drape", "target": H,
-                                   "parameters": {"body_object": H[:-1] + "2", "sim_steps": 26}}}),
+          examples=({"operation": {"kind": "garment_pattern_graph", "target": H, "parameters": {
+                        "operation": "PRESET_TEMPLATE", "alias": "hoodie", "template": "PULLOVER_HOODIE",
+                        "body_object": H[:-1] + "2", "simulate": True, "sim_frames": 18}}},
+                    {"operation": {"kind": "garment_pattern_graph", "target": H, "parameters": {
+                        "operation": "SET_PANEL_FABRIC", "garment_object": "$hoodie", "panel_id": "Front",
+                        "fabric_preset": "HEAVY_DENIM", "behavior": "NON_LINEAR"}}}),
           menu=("garment_studio",), doc="garment_studio", heading="Garment Studio",
-          requires=("angelo.garment_studio_card",),
-          instead_of=("mesh_separate",),
+          requires=("angelo.garment_studio_card",), instead_of=("mesh_separate",),
           suggest="The person wants to create tailored 3D clothing, draft 2D garment patterns, flat retopo or "
                   "procedural garment shells, draw cloth panels on an avatar, run deformable physics or soft body / "
                   "cloth simulation on Metal GPU / CPU, bake wrinkle and tension maps, sew and drape pleated "
-                  "skirts/jackets/shirts/trousers, or add rolled hems, collars, piping, buttons and stylized fabric "
-                  "shading."),
+                  "skirts/jackets/shirts/trousers, or add rolled hems, collars, piping, buttons and stylized fabric shading."),
     Guide("character_conform", "Character Conform (3D Head+Body Conform, 2D Turnaround Silhouette Fit, Rig & Shape Key Transfer)",
           "Conforms any clean production-topology character mesh (head, body, or full body) onto an arbitrary-topology "
           "3D target sculpt/scan (MESH_3D), orthographic 2D turnaround silhouettes (SILHOUETTE_2D), or both (HYBRID), "
@@ -378,35 +396,24 @@ V230_GUIDES = (
           instead_of=("shader_nodes",),
           suggest="The person wants to rebalance light exposure/color after rendering, solo/mute light groups, push "
                   "light mixer changes back into scene lights, or project procedural Gobo / IES lighting patterns."),
-    Guide("animator_pack", "Animator Pack (Zero-Pop Space Switcher, Bone Masks, 3D Motion Trails, Ghosts & 2D Rig Picker)",
-          "Tactile character animation toolkit: zero-pop parent/constraint Space Switcher preserving world-space bone "
-          "trajectories (< 0.1 mm pop) across frame ranges, non-destructive Action Layer per-bone/collection masks, "
-          "editable 3D Motion Trails with direct keyframe knot nudging, 3D onion-skin Mesh Ghosting GPU overlay, and "
-          "auto-generated collision-free 2D front-body Rig Picker buttons.",
-          "Chat bar §1 or F3 > Animator Pack: a non-modal corner card over the 3D view with Space Switch, Action Layer "
-          "Bone Mask presets, 3D Motion Trail & Mesh Ghosting overlay controls, clickable 2D Rig Picker buttons, plus "
-          "Live Full-Body Puppet Pose, Live Tactile Hand Feel contour grasping, Viewport Pose Tweener (Breakdown/Push/Relax/"
-          "Blend with Overshoot), Plant Feet Between Keys, and Paste Mirrored Pose.",
-          "angelo_scene_program operations anim_space_switch, anim_rig_picker_build, tactile_hand_feel, and puppet_body_pose; "
-          "or interactive operators bpy.ops.angelo.anim_space_switch, anim_bone_mask, anim_ghost_overlay, "
-          "anim_motion_trail_edit, puppet_pose_modal, tactile_hand_feel, pose_tween_slider, "
-          "puppet_pose_plant_feet, puppet_pose_fit_ground, and puppet_pose_mirror.",
+    Guide("animator_pack", "Animator Pack (Sliders, Temp Pivot, World Xform, Global Offset, Repath, Mirror Clip, Selection Sets, Space Switch, Knee Anti-Pop & Puppet Pose)",
+          "Complete character animation toolkit: docked 17-mode Animation Sliders (Tween, Blend, Ease, Push/Pull, Scale, Connect, Infinity, Smooth/Harsh, Simplify/Bake, Time Offset, hierarchy-ordered Stagger, Wave/Noise, Tangent Ease for bones, objects, and shape keys), Temporary Pivot Tools, World-Space Xform copy/paste/pin/transfer, Global Offset (World/Local/Camera with smooth falloff), 3D Spline Animation Repathing with stride & IK-follower sync, Full-Range Mirror Animation (+ half-cycle walk/run phase flip), persistent Custom Selection Sets, zero-pop Space Switcher (World/Root/Bone/Object/Camera, < 0.1 mm pop), Soft Leg Anti-Pop, Action Layer bone masks, editable World/Camera-Space Motion Trails with 3D Bezier tangent handles, m/s velocity badges & live auto-refresh, Speed Ghosts (Edges/Silhouette/Faces/Points with velocity tinting), 30 Ease Presets (native keys or shape-locked arc re-timing), Even Speed, Face Travel Direction (+ restore), and 2D Rig Picker.",
+          "Chat bar §1 or F3 > Animator Pack (plus the docked Sliders bar in Graph Editor, Dope Sheet, and Timeline): non-modal corner card over the 3D view with Puppet Pose, Knee Anti-Pop (Soft IK), IK/FK Range Bake, Space Switch & Bone Masks, World/Camera Motion Trails & Ghosts, Sliders / Temp Pivot / Xform / Global Offset / Repath / Mirror Animation, and 2D Rig Picker with Custom Selection Sets.",
+          "angelo_scene_program operations anim_sliders, anim_motion_tools (PATH_INSPECT read-only, APPLY_EASE_PRESET, EVEN_SPEED, FACE_TRAVEL, FACE_TRAVEL_RESTORE, KNOT_NUDGE, HANDLE_NUDGE, SPEED_GHOSTS, TEMP_PIVOT, XFORM_HOLD, XFORM_TRANSFER, GLOBAL_OFFSET, REPATH_EXTRACT, REPATH_APPLY, MIRROR_ANIMATION, SELECTION_SET_*), anim_space_switch, anim_leg_antipop (INSPECT read-only or APPLY), anim_rig_picker_build, tactile_hand_feel, and puppet_body_pose; "
+          "or operators bpy.ops.angelo.anim_slider_scrub, anim_slider_apply, anim_sliders_toggle, anim_temp_pivot_create, anim_temp_pivot_bake, anim_xform, anim_global_offset, anim_repath_extract, anim_repath_apply, anim_apply_ease_preset, anim_even_speed, anim_face_travel, anim_mirror_animation, anim_selection_set, anim_space_switch, anim_leg_antipop, anim_bone_mask, anim_ghost_overlay, anim_motion_trail_edit, puppet_pose_modal, tactile_hand_feel, and pose_tween_slider.",
           paths=(('Rig', 'Animator Pack'),),
-          examples=({"operation": {"kind": "anim_space_switch", "target": H,
-                                   "parameters": {"bone_name": "Hand.L", "space_type": "WORLD",
-                                                  "frame_start": 1, "frame_end": 24}}},
-                    {"operation": {"kind": "anim_rig_picker_build", "target": H,
-                                   "parameters": {"mask_preset": "ALL"}}},
-                    {"operation": {"kind": "tactile_hand_feel", "target": H,
-                                   "parameters": {"side": "RIGHT", "mode": "SURFACE_DRAPE"}}},
-                    {"operation": {"kind": "puppet_body_pose", "target": H,
-                                   "parameters": {"operation": "PASTE_MIRRORED"}}}),
+          examples=({"operation": {"kind": "anim_motion_tools", "target": H, "parameters": {"operation": "PATH_INSPECT"}}},
+                    {"operation": {"kind": "anim_motion_tools", "target": H, "parameters": {"operation": "APPLY_EASE_PRESET", "ease_preset": "GRAVITY_ARC", "preserve_path_shape": True}}},
+                    {"operation": {"kind": "anim_motion_tools", "target": H, "parameters": {"operation": "EVEN_SPEED"}}},
+                    {"operation": {"kind": "anim_motion_tools", "target": H, "parameters": {"operation": "FACE_TRAVEL", "forward_axis": "+Y", "up_axis": "+Z", "bank_strength": 0.3}}},
+                    {"operation": {"kind": "anim_motion_tools", "target": H, "parameters": {"operation": "SPEED_GHOSTS", "ghost_mode": "BOTH", "ghost_step": 4, "ghost_use_range": True, "color_by_speed": True}}},
+                    {"operation": {"kind": "anim_sliders", "target": H, "parameters": {"mode": "TIME_OFFSET_STAGGER", "factor": 0.25}}},
+                    {"operation": {"kind": "anim_space_switch", "target": H, "parameters": {"bone_name": "Hand.L", "space_type": "CAMERA", "frame_start": 1, "frame_end": 24}}},
+                    {"operation": {"kind": "anim_leg_antipop", "target": H, "parameters": {"frame_start": 1, "frame_end": 24, "soft_ratio": 0.955}}},
+                    {"operation": {"kind": "anim_rig_picker_build", "target": H, "parameters": {"mask_preset": "ALL"}}}),
           menu=("animator_pack",), doc="animator_pack", heading="Animator Pack",
-          requires=("angelo.animator_pack_card",),
-          instead_of=("bone_set", "body_pose", "constraint_add"),
-          suggest="The person wants zero-pop space switching, per-bone Action Layer masks, editable 3D motion trails, "
-                  "3D mesh ghosting/onion-skinning, a 2D rig picker, full-body puppet posing, tactile hand and finger "
-                  "surface draping, pose tween / breakdown / overshoot, plant feet between keys, or mirror pose."),
+          requires=("angelo.animator_pack_card",), instead_of=("bone_set", "body_pose", "constraint_add"),
+          suggest="The person wants animation sliders (tween, blend, ease, push/pull, smooth, simplify, wave/noise, overlapping-action stagger), temporary pivot tools, world-space xform copy/paste/pin/transfer, global offset across frames, animation repathing along a 3D spline, full-range mirror animation or half-cycle flip, custom bone selection sets, zero-pop space switching (including camera space), knee anti-pop, Action Layer masks, world or camera-space motion trails with 3D Bezier handles and m/s speed badges, Speed Ghosts (Edges/Faces/Points), 30 ease presets, even-speed re-timing, auto-orient face-travel direction, 2D rig picker, or Animo/Animbot-style character animation polish."),
     Guide("volume_array", "Volume, Array & Metric UV (Volume Builder SDF, Parametric Array, Real-World UV & 2.5D Snap)",
           "Procedural modeling and layout kit: Geometry-Nodes-backed Volume Builder SDF CSG (Union/Difference/"
           "Intersect) with smooth and normal-offset Dilate/Erode, deterministic Parametric Array (Grid, Radial, Spline "
@@ -418,15 +425,11 @@ V230_GUIDES = (
           "interactive operators bpy.ops.angelo.volume_sdf_build, parametric_array_build, uv_real_world_scale, and "
           "snap_25d.",
           paths=(('Model', 'Volume, Array & Metric UV'),),
-          examples=({"operation": {"kind": "volume_sdf_build", "target": H,
-                                   "parameters": {"operation": "UNION", "voxel_size": 0.025, "smooth_iters": 2}}},
-                    {"operation": {"kind": "parametric_array_build", "target": H,
-                                   "parameters": {"mode": "PHYLLOTAXIS", "count": 16, "radius": 1.2}}},
-                    {"operation": {"kind": "uv_real_world_scale", "target": H,
-                                   "parameters": {"tile_size_m": 1.0, "per_island": True}}}),
+          examples=({"operation": {"kind": "volume_sdf_build", "target": H, "parameters": {"operation": "UNION", "voxel_size": 0.025, "smooth_iters": 2}}},
+                    {"operation": {"kind": "parametric_array_build", "target": H, "parameters": {"mode": "PHYLLOTAXIS", "count": 16, "radius": 1.2}}},
+                    {"operation": {"kind": "uv_real_world_scale", "target": H, "parameters": {"tile_size_m": 1.0, "per_island": True}}}),
           menu=("volume_array",), doc="volume_array", heading="Volume, Array & Metric UV",
-          requires=("angelo.volume_array_card",),
-          instead_of=("mesh_boolean", "pattern_linear", "pattern_radial", "uv_unwrap"),
+          requires=("angelo.volume_array_card",), instead_of=("mesh_boolean", "pattern_linear", "pattern_radial", "uv_unwrap"),
           suggest="The person wants SDF/volume CSG boolean smoothing/dilate/erode, Grid/Radial/Spline/Phyllotaxis "
                   "parametric arrays, 1:1 real-world metric UV map scaling, or plane-locked 2.5D snapping."),
     Guide("shelves_migrator", "Custom Shelves & Workflow Guide (JSON Shelves, Radial Pie Menu & Migrator Coach)",
@@ -438,9 +441,33 @@ V230_GUIDES = (
           "picker, clickable tool buttons, Open Custom Pie, Reset Starter Shelves, and the Workflow Migrator Coach.",
           "User-managed custom shelves and radial pie menu stored in custom_shelves.json; opened by the person via "
           "bpy.ops.angelo.shelves_migrator_card or bpy.ops.angelo.custom_pie_open.",
-          paths=(('Model', 'Custom Shelves & Guide'),),
-          menu=("shelves_migrator",), doc="shelves_migrator", heading="Custom Shelves & Guide",
-          requires=("angelo.shelves_migrator_card",),
+          paths=(('Model', 'Custom Shelves & Guide'),), menu=("shelves_migrator",), doc="shelves_migrator",
+          heading="Custom Shelves & Guide", requires=("angelo.shelves_migrator_card",),
           suggest="The person wants custom tool shelves, a customizable radial pie menu, or wants to find how a "
                   "familiar 3D workflow concept or shortcut maps to Angelo."),
+    Guide("jewelry_studio", "Jewelry Studio (millimeter rings, calibrated gems & cutters, prongs/bezels/pave, engraving & casting preflight)",
+          "End-to-end millimeter jewelry CAD and casting pipeline: US/EU/UK/JP ring shanks & RESIZE (6 castable profiles), "
+          "10 calibrated gem cuts by mm or carat with Cycles OpenPBR spectral dispersion & boolean seat cutters, unioned "
+          "4/6/8-prong heads, open bezels, halo/shoulder/eternity pave, conformed ring engraving, wall-thickness heatmap & "
+          "THICKEN_THIN_WALLS, 17-alloy weights, 1/(1-s) shrinkage STL/3MF, BOM reports, JEWELRY_MACRO lighting, and Rhino .3dm.",
+          "Chat bar §1 or F3 > Jewelry Studio: a 3-tab corner card (Ring, Gem & Set, Cast & Spec) with live US/EU/UK/JP/mm "
+          "and carat readouts, macro studio setup, heatmap shading toggle, spec sheets, and casting exports.",
+          "angelo_scene_program operations jewelry_ring_build, jewelry_gem_build, jewelry_setting_build, jewelry_preflight, "
+          "scene_studio_setup (preset JEWELRY_MACRO, render.engine CYCLES), openpbr_material, and cad_import_ops (.3dm).",
+          paths=(('Model', 'Jewelry Studio'),),
+          examples=({"operation": {"kind": "jewelry_ring_build", "target": H, "parameters": {"alias": "shank", "profile": "COMFORT_FIT", "size_system": "US", "size_value": "7", "alloy": "GOLD_18K_YELLOW"}}},
+                    {"operation": {"kind": "jewelry_gem_build", "target": H, "parameters": {"alias": "stone", "cut": "ROUND_BRILLIANT", "species": "DIAMOND", "carat": 1.0, "create_cutter": True}}},
+                    {"operation": {"kind": "jewelry_setting_build", "target": H, "parameters": {"operation": "PRONG_HEAD", "prong_count": 6}}},
+                    {"operation": {"kind": "jewelry_preflight", "target": H, "parameters": {"operation": "PREFLIGHT_CHECK", "alloy": "GOLD_18K_YELLOW"}}}),
+          menu=("jewelry_studio",), doc="jewelry_studio", heading="Jewelry Studio", requires=("angelo.jewelry_studio_card",),
+          suggest="The person wants to design rings, set gemstones, generate prongs/bezels/pave, engrave bands, "
+                  "import Rhino .3dm jewelry, estimate precious-metal weight, inspect wall thickness, or export casting STL/3MF."),
+    Guide("pbr_paint", "3D PBR Layer Painter (smart materials, baked maps & live 3D brush)",
+          "Non-destructive multi-channel 3D PBR texture stack with baked AO/curvature/cavity support maps, smart materials, blend/mask layers, and interactive brush painting.",
+          "Chat bar §1, View > Angelo, or F3 > 3D PBR Layer Painter: a corner card with material swatches, resolution/mask/blend controls, brush radius/opacity sliders, and live stack editing.",
+          "angelo_scene_program operations pbr_paint_layer and proc_texture_graph; or bpy.ops.angelo.pbr_paint_card and bpy.ops.angelo.pbr_brush_paint.",
+          paths=(('Model', '3D PBR Layer Painter'),),
+          examples=({"operation": {"kind": "pbr_paint_layer", "target": H, "parameters": {"operation": "APPLY_SMART_MATERIAL", "smart_preset": "WORN_STEEL"}}},),
+          menu=("pbr_paint",), doc="native_coverage", heading="Bake every map at once", requires=("angelo.pbr_paint_card",),
+          suggest="The person wants layered 3D PBR painting, smart wear/curvature materials, or non-destructive texture layers."),
 )

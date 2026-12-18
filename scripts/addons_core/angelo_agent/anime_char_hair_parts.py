@@ -160,6 +160,7 @@ def build_bangs(bm, lm, params, rng, uv_layer, bone_groups, add_strand_fn, clear
         tier_pad = pad + tier * 0.0038 * vol
         root = crown_origin(hc, rx, ry, rz, clearance_m + 0.004 * vol + tier * 0.002, style, th0)
         z_fore = hc.z + rz * 0.76
+        z_tip = _lerp(z_fore, z_tip, params['fringe_length'])
         drape_pts = []
         for i in range(10):
             t = i / 9.0
@@ -243,9 +244,7 @@ def _add_back_hair_cape(bm, lm, params, drop, uv_layer, bone_groups, clear_fn, t
             t = iv / float(n_v - 1)
             z_i = _lerp(z_start, z_end, t)
             flare = 0.008 * vol + 0.018 * (t ** 1.2)
-            if style == 'SHORT_BOB':
-                flare -= 0.024 * (t ** 1.9)
-            elif style == 'WOLF_CUT':
+            if style == 'WOLF_CUT':
                 flare += 0.020 * math.sin(t * math.pi)
             p = smooth_drape_point(hc, rx, ry, rz, th, z_i, pad + 0.004 * vol * math.sin(math.pi * t),
                                    flare, forward_shift=0.016 * _smoothstep(0.32, 1.0, t))
@@ -340,7 +339,7 @@ def _add_gathered_scalp_sweep(bm, lm, params, anchors, uv_layer, add_strand_fn, 
 
 
 def build_back_hair(bm, lm, params, rng, uv_layer, bone_groups, add_strand_fn, add_tie_fn, clear_fn, target_bvh, ring_list):
-    """Layer 4: cohesive 2-tier back hair OR cleanly gathered ponytail/twintails + anchored ahoge."""
+    """Build longer styles from an inner sheet, outer layers and optional gathered tails."""
     hc = Vector(lm['head_center'])
     rx, ry, rz = [float(v) for v in lm.get('head_radii', [0.10, 0.11, 0.12])]
     head_h = float(lm['head_height'])
@@ -350,8 +349,8 @@ def build_back_hair(bm, lm, params, rng, uv_layer, bone_groups, add_strand_fn, a
     pad = clearance_m + 0.015 * vol
 
     drop = head_h * {
-        'SHORT_BOB': 1.04, 'MEDIUM_LAYERED': 1.54, 'LONG_STRAIGHT': 2.48,
-        'HIGH_PONYTAIL': 2.20, 'TWINTAILS': 2.35, 'SPIKY_SHONEN': 0.94,
+        'MEDIUM_LAYERED': 1.54, 'LONG_STRAIGHT': 2.48,
+        'HIGH_PONYTAIL': 2.20, 'TWINTAILS': 2.35,
         'HIME_CUT': 2.38, 'WOLF_CUT': 1.72, 'HALF_UP': 2.10,
     }[style] * length
 
@@ -373,8 +372,7 @@ def build_back_hair(bm, lm, params, rng, uv_layer, bone_groups, add_strand_fn, a
         _add_gathered_scalp_sweep(bm, lm, params, anchors, uv_layer, add_strand_fn, clear_fn, target_bvh, ring_list)
     else:
         # Tier A: smooth continuous inner hair cape (eliminates tentacle trenches!)
-        if style != 'SPIKY_SHONEN':
-            _add_back_hair_cape(bm, lm, params, drop, uv_layer, bone_groups, clear_fn, target_bvh, ring_list)
+        _add_back_hair_cape(bm, lm, params, drop, uv_layer, bone_groups, clear_fn, target_bvh, ring_list)
         # Tier B: varied-width depth-staggered sculpted outer hero locks rooted at the crown whorl!
         n_back = max(12, min(18, n_strands))
         for i in range(n_back):
@@ -395,11 +393,7 @@ def build_back_hair(bm, lm, params, rng, uv_layer, bone_groups, add_strand_fn, a
                 t = s_i / 12.0
                 z_i = _lerp(z_start, z_end, t)
                 flare = (0.015 + 0.008 * layer) * vol + 0.024 * (t ** 1.25)
-                if style == 'SHORT_BOB':
-                    flare -= 0.028 * (t ** 1.95)
-                elif style == 'SPIKY_SHONEN':
-                    flare += 0.036 * (t ** 1.35) * (1.2 if layer else 0.7)
-                elif style == 'WOLF_CUT':
+                if style == 'WOLF_CUT':
                     flare += 0.024 * math.sin(t * math.pi)
                 p = smooth_drape_point(hc, rx, ry, rz, th, z_i, tier_pad + 0.005 * vol * math.sin(math.pi * t),
                                        flare, forward_shift=0.024 * _smoothstep(0.32, 1.0, t))
@@ -461,16 +455,21 @@ def build_back_hair(bm, lm, params, rng, uv_layer, bone_groups, add_strand_fn, a
                 root_taper=0.35, tip_taper=0.032, bone_vset=bone_groups[bkey], ref_center=anchor, ring_list=ring_list,
             )
 
-    if params['ahoge']:
-        # Anchor directly INTO the crown whorl surface (ZERO mid-air floating!).
-        root = crown_origin(hc, rx, ry, rz, clearance_m + 0.002, params['bangs'], 0.0)
-        ah_h = head_h * 0.26 * vol
-        spine = [Vector((
-            root.x + ah_h * 0.36 * (1.0 - math.cos(i / 10.0 * 0.92 * math.pi)),
-            root.y - ah_h * 0.08 * math.sin(i / 10.0 * 0.92 * math.pi),
-            root.z - 0.001 + ah_h * 0.68 * math.sin(min(0.76 * math.pi, i / 10.0 * 0.95 * math.pi)),
-        )) for i in range(11)]
-        add_strand_fn(
-            bm, spine, rx * 0.16 * vol, ry * 0.085 * vol, uv_layer, 0, 0.0, 0.85,
-            root_taper=0.55, tip_taper=0.035, bone_vset=bone_groups['bangs'], ref_center=hc, ring_list=ring_list,
-        )
+
+def build_ahoge(bm, lm, params, uv_layer, bone_groups, add_strand_fn, ring_list):
+    hc = Vector(lm['head_center'])
+    rx, ry, rz = lm['head_radii']
+    head_h, vol = lm['head_height'], params['volume']
+    clearance_m = params['clearance_mm'] * 0.001
+    # Anchor directly INTO the crown whorl surface (ZERO mid-air floating!).
+    root = crown_origin(hc, rx, ry, rz, clearance_m + 0.002, params['bangs'], 0.0)
+    ah_h = head_h * 0.26 * vol
+    spine = [Vector((
+        root.x + ah_h * 0.36 * (1.0 - math.cos(i / 10.0 * 0.92 * math.pi)),
+        root.y - ah_h * 0.08 * math.sin(i / 10.0 * 0.92 * math.pi),
+        root.z - 0.001 + ah_h * 0.68 * math.sin(min(0.76 * math.pi, i / 10.0 * 0.95 * math.pi)),
+    )) for i in range(11)]
+    add_strand_fn(
+        bm, spine, rx * 0.16 * vol, ry * 0.085 * vol, uv_layer, 0, 0.0, 0.85,
+        root_taper=0.55, tip_taper=0.035, bone_vset=bone_groups['bangs'], ref_center=hc, ring_list=ring_list,
+    )

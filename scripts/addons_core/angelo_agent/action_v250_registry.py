@@ -97,7 +97,7 @@ V250_GEOMETRY_KEEPS = frozenset({
     "deformable_physics_sim", "wrinkle_tension_maps",
     "mesh_set_flow", "mesh_smart_extrude", "pose_rbf_corrective", "ref_board_audit", "character_conform", "rig_transfer",
     "scene_take_manage", "light_mixer_adjust", "light_gobo_ies",
-    "anim_space_switch", "anim_rig_picker_build",
+    "anim_space_switch", "anim_rig_picker_build", "anim_leg_antipop", "anim_sliders", "anim_motion_tools",
     "tactile_hand_feel", "puppet_body_pose",
     "volume_sdf_build", "parametric_array_build", "uv_real_world_scale",
 })
@@ -150,10 +150,23 @@ def v250_written_extra(operation):
 
 def v250_read_only_target(operation):
     """Return True when a v2.5.0 operation only reads its target object (does not mutate it)."""
-    if operation.get("kind") == "rig_transfer":
+    kind = operation.get("kind")
+    if kind == "rig_transfer":
         op_mode = str((operation.get("parameters") or {}).get("operation", "TRANSFER")).upper()
         return op_mode in ("INSPECT", "BUILD_STUDIO_DONOR")
+    if kind == "anim_leg_antipop":
+        op_mode = str((operation.get("parameters") or {}).get("operation", "APPLY")).upper()
+        return op_mode == "INSPECT"
+    if kind == "anim_motion_tools":
+        op_mode = str((operation.get("parameters") or {}).get("operation", "")).upper()
+        return op_mode in ("SELECTION_SET_INSPECT", "PATH_INSPECT")
     return False
+
+
+def v250_resource_overrides(kind, params):
+    if kind in _apack.ANIMATOR_PACK_SCHEMAS:
+        return _apack.animator_pack_resource_overrides(kind, params)
+    return None
 
 
 def v250_work_counts(kind, params, base_counts):
@@ -242,11 +255,14 @@ def v250_apply_object_kernel(context, obj, operation):
     if kind == "light_gobo_ies":
         from .action_light_mixer_ops import apply_light_gobo_ies
         return apply_light_gobo_ies(context, obj, operation)
-    if kind in {"anim_space_switch", "anim_rig_picker_build"}:
+    if kind in {"anim_space_switch", "anim_rig_picker_build", "anim_leg_antipop", "anim_sliders", "anim_motion_tools"}:
         from . import action_animator_pack_ops as ap_ops
         return {
             "anim_space_switch": ap_ops.apply_anim_space_switch,
             "anim_rig_picker_build": ap_ops.apply_anim_rig_picker_build,
+            "anim_leg_antipop": ap_ops.apply_anim_leg_antipop,
+            "anim_sliders": ap_ops.apply_anim_sliders,
+            "anim_motion_tools": ap_ops.apply_anim_motion_tools,
         }[kind](context, obj, operation)
     if kind in {"tactile_hand_feel", "puppet_body_pose"}:
         from . import puppet_pose_ops as pp_ops

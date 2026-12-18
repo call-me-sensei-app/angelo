@@ -23,6 +23,7 @@ enum {
   EVT_DATA_DRAGDROP = 3,
   EVT_DATA_NDOF_MOTION = 4,
   EVT_DATA_XR = 5,
+  EVT_DATA_IME = 6,
 };
 
 /**

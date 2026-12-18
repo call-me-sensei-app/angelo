@@ -46,7 +46,9 @@ if(APPLE)
   if(WITH_PYTHON_MODULE)
     set(PYTHON_LINKFLAGS "-undefined dynamic_lookup")
   else()
-    set(PYTHON_LINKFLAGS "")
+    # Export all loaded CPython C-API symbols (required for ThinLTO bitcode static libpython
+    # archives so dynamically loaded extension modules (.so) resolve every C-API symbol).
+    set(PYTHON_LINKFLAGS "-Wl,-export_dynamic")
   endif()
 else()
   # See: http://docs.python.org/extending/embedding.html#linking-requirements

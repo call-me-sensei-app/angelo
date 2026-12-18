@@ -98,9 +98,9 @@ Without the five settings, the Gemini wire and the launch option, Codex behaves 
 image() check, the notifications and the request fields (which clients that do not read them ignore). The code-mode host includes the image() argument check described above.
 The Windows sandbox setup helper uses the same pinned trust anchors as the runtime.
 
-The modified source is the branch angelo/rust-v0.177.3-2.5.0 of
+The modified source is the branch angelo/rust-v0.177.3-3.0.0-perf of
 https://github.com/call-me-sensei-app/codex, a fork of https://github.com/openai/codex based on the tag
-rust-v0.177.3: commit d54276f512e2de462cf9e740e169334606255ff9. The fork's Cargo.lock pins the workspace
+rust-v0.177.3: commit 4f6ee63cdf6edbea43ad05ac64d47a48614ccf58. The fork's Cargo.lock pins the workspace
 packages at 0.177.3 and records the external dependencies. ANGELO.md at the root of
 that branch describes the changes and their tests.
 

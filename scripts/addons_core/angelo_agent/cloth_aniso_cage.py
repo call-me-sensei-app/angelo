@@ -449,19 +449,27 @@ def solve_multilayer_via_proxy_cage(
             cm = np.ones(nv, dtype=bool) if lyr.cloth_mask is None else np.asarray(lyr.cloth_mask, dtype=bool)
             cage = build_proxy_cage(x0, lyr.edges, lyr.tris, cloth_mask=cm, pin_weights=lyr.pin_weights, target_verts=target_verts)
             cages.append((cage, x0, cm, lyr))
+            p_vel = None
+            if getattr(lyr, "init_vel", None) is not None:
+                iv = np.asarray(lyr.init_vel, dtype=np.float64).reshape(nv, 3)
+                p_vel = np.zeros((cage.proxy_vert_count, 3), dtype=np.float64)
+                cnt = np.bincount(cage.vert_to_proxy, minlength=cage.proxy_vert_count).astype(np.float64)
+                for ax in range(3):
+                    p_vel[:, ax] = np.bincount(cage.vert_to_proxy, weights=iv[:, ax], minlength=cage.proxy_vert_count) / np.maximum(cnt, 1.0)
             proxy_layers.append(replace(
                 lyr, verts=cage.proxy_verts, edges=cage.proxy_edges, tris=cage.proxy_tris,
                 cloth_mask=cage.proxy_cloth_mask, pin_weights=cage.proxy_pin_weights,
                 rigid_islands=(), rigid_bindings=(), seam_pairs=None, pattern_verts=None, uv_coords=None,
+                init_vel=p_vel,
             ))
         else:
             cages.append((None, None, None, lyr))
             proxy_layers.append(lyr)
 
     solved_proxy, rec = solve_ml_fn(proxy_layers, body_query, proxy_cage_threshold=0, **kwargs)
-    out_list = []
-    total_clip = 0
-    max_pen = 0.0
+    out_list, p_vels = [], rec.get("layer_velocities")
+    out_vels = ([] if p_vels is not None else None)
+    total_clip, max_pen = 0, 0.0
     for idx, ((cage, x0, cm, lyr), sp) in enumerate(zip(cages, solved_proxy)):
         if cage is not None:
             hi = reconstruct_from_proxy_cage(cage, sp, orig_verts=x0)
@@ -471,15 +479,20 @@ def solve_multilayer_via_proxy_cage(
             if lyr.rigid_bindings:
                 apply_rigid_islands(hi, lyr.rigid_bindings)
             out_list.append(hi)
+            if out_vels is not None:
+                pv = np.asarray(p_vels[idx], dtype=np.float64)
+                out_vels.append(pv[cage.vert_to_proxy].copy())
         else:
             out_list.append(sp)
+            if out_vels is not None:
+                out_vels.append(p_vels[idx])
         _nf, _nmf, sdf = body_query(out_list[-1])
-        bc = int(np.count_nonzero(sdf < -1e-4))
-        bp = round(float(max(0.0, -float(np.min(sdf)))) * 1000.0, 3) if len(sdf) else 0.0
-        total_clip += bc
-        max_pen = max(max_pen, bp)
+        total_clip += int(np.count_nonzero(sdf < -1e-4))
+        max_pen = max(max_pen, round(float(max(0.0, -float(np.min(sdf)))) * 1000.0, 3) if len(sdf) else 0.0)
     rec["post_body_clipped_verts"] = total_clip
     rec["post_body_penetration_mm"] = round(max_pen, 3)
     rec["proxy_cage_used"] = True
     rec["proxy_cage_verts"] = [int(c[0].proxy_vert_count) if c[0] is not None else int(len(c[3].verts)) for c in cages]
+    if out_vels is not None:
+        rec["layer_velocities"] = out_vels
     return out_list, rec

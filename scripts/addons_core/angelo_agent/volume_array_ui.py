@@ -199,7 +199,7 @@ class ANGELO_OT_volume_sdf_build(bpy.types.Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     operation: bpy.props.EnumProperty(name="Operation", items=[(o, o.title(), "") for o in SDF_OPERATIONS], default="UNION")
-    voxel_size: bpy.props.FloatProperty(name="Voxel Size", default=0.025, min=0.002, max=0.5)
+    voxel_size: bpy.props.FloatProperty(name="Voxel Size", default=0.025, min=0.00005, max=0.5, precision=5)
     smooth_iters: bpy.props.IntProperty(name="Smooth Iterations", default=2, min=0, max=16)
     dilate_mm: bpy.props.FloatProperty(name="Dilate/Erode (mm)", default=0.0, min=-50.0, max=50.0)
     bake_mesh: bpy.props.BoolProperty(name="Bake Mesh", default=True)
@@ -235,7 +235,7 @@ class ANGELO_OT_parametric_array_build(bpy.types.Operator):
 
     mode: bpy.props.EnumProperty(name="Mode", items=[(m, m.title(), "") for m in ARRAY_MODES], default="RADIAL")
     count: bpy.props.IntProperty(name="Count", default=8, min=1, max=256)
-    radius: bpy.props.FloatProperty(name="Radius", default=1.5, min=0.01, max=100.0)
+    radius: bpy.props.FloatProperty(name="Radius", default=1.5, min=0.0005, max=100.0, precision=4)
     seed: bpy.props.IntProperty(name="Seed", default=42, min=0, max=999999)
     non_destructive: bpy.props.BoolProperty(name="Non-Destructive Instances", default=False)
 

@@ -730,6 +730,9 @@ struct GHOST_TEventImeData {
   int target_start;
   /** Represents the position of the end of the selection */
   int target_end;
+  /** Half-open document range in UTF-16 units, or -1 for the current selection. */
+  int replacement_start = -1;
+  int replacement_end = -1;
 };
 
 struct GHOST_TStringArray {

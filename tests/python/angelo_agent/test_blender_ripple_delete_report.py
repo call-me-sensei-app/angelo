@@ -7,10 +7,10 @@ contents of each deleted strip's time range on every rippled channel before clos
 is removed, trimmed or split (``ripple_range_clear``). 5.3.0 turns Clear Ranges on by default, with All Channels
 (``seq::tool_settings_init``; versioning 503.26 sets the same on older files), so deleting a clip on one channel cut
 a clip on another channel that overlapped it in time, and nothing said so (Blender 5.3 launch thread, 2026-11-10,
-recorded in the Blender 5.3 launch feedback notes of 2026-11-14, item 9).
+recorded in angelo-cloud ``docs/roadmap-2.x/blender-5.3-launch-feedback-2026-11-14.md``, item 9).
 
-The contract this suite holds, whatever the default turns out to be (the 2.1.0 release plan,
-section 4.1):
+The contract this suite holds, whatever the default turns out to be (angelo-cloud
+``docs/roadmap-2.x/release-2.1.0-plan.md``, section 4.1):
 
 * When Ripple Delete removes, trims or splits a strip that was not selected, it says so in a WARNING report that names
   every such strip. A warning, so it prints even under ``--quiet`` and shows in the status bar.

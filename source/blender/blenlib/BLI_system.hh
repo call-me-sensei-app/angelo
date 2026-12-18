@@ -53,6 +53,17 @@ size_t BLI_system_memory_physical_bytes();
  * 0 when the system does not say. A snapshot: other processes change it at any time.
  */
 size_t BLI_system_memory_available_bytes();
+/**
+ * Angelo: like #BLI_system_memory_available_bytes, but distinguishes a genuinely measured 0 bytes
+ * available (returns true, `*r_bytes = 0`) from an unsupported/failed OS query (returns false).
+ */
+bool BLI_system_memory_available_bytes_ex(size_t *r_bytes);
+/**
+ * Angelo: current process physical/committed memory footprint in bytes, or 0 when the system does
+ * not say. macOS: task_vm_info.phys_footprint (resident + compressed anonymous pages);
+ * Linux: /proc/self/status VmRSS + VmSwap; Windows: PrivateUsage.
+ */
+size_t BLI_system_memory_process_bytes();
 
 /**
  * Ensure the process can open many files simultaneously.

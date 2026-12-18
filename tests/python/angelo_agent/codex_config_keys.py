@@ -24,7 +24,7 @@ the fork's at ``SCHEMA_FORK_COMMIT``: test_native_codex_config_keys fails when t
 are regenerated (``scripts/angelo/codex_config_inputs.py --fork <checkout>``) and every addition classified. Data only.
 """
 
-SCHEMA_FORK_COMMIT = "d54276f512e2de462cf9e740e169334606255ff9"
+SCHEMA_FORK_COMMIT = "4f6ee63cdf6edbea43ad05ac64d47a48614ccf58"
 PINNED, PASSED_ON, DEFAULT = "pinned", "passed_on", "default"
 OFF_FEATURE = 'a feature Angelo turns off (features.*), so the setting has nothing to act on'
 TUI = "a setting of Codex's terminal UI, which Angelo's app-server never shows"

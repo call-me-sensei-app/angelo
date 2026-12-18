@@ -15,6 +15,7 @@ row but a note or a heading (``stops``).
 
 import time
 
+from . import conversation_scope
 from .ui_formats import local_date
 from .ui_text import iface_, n_
 
@@ -24,7 +25,8 @@ SEARCH = 30
 BANNER = 34
 HEADER = 44
 FOOTER = 32
-HEIGHTS = {"new": 36, "chat": 46, "rename": 58, "confirm": 76, "deleted": 46, "note": 34, "heading": 24}
+SCOPE = 34
+HEIGHTS = {"scope": SCOPE, "new": 36, "chat": 46, "rename": 58, "confirm": 76, "deleted": 46, "note": 34, "heading": 24}
 GROUPS = ((0, n_("Today")), (1, n_("Yesterday")), (7, n_("Previous 7 days")), (30, n_("Previous 30 days")),
           (None, n_("Earlier")))   # (days before today, up to and including; heading)
 ACTIONS = {"new": "popup_conversations_new", "chat": "popup_conversations_open",
@@ -47,17 +49,21 @@ def group(updated, now):
     return next(label for limit, label in GROUPS if limit is None or days <= limit)
 
 
-def rows(records, matches, popup, deleted=(), now=None):
+def rows(records, matches, popup, deleted=(), now=None, open_doc=None):
     """The rows of the open page. ``records``: the chat list, newest first; ``matches``: ``[(record, snippet)]``
     for the current query (None without one); ``deleted``: Recently Deleted entries (``conversations.entries``).
-    Without a query, a ``heading`` row starts each group of days (``group``)."""
+    Without a query, a ``scope`` row filters between this file and all chats when ``popup`` sets ``"scope"``, and a
+    ``heading`` row starts each group of days (``group``)."""
     now = time.time() if now is None else now
     if popup.get("page") == "deleted":
         found = [{"kind": "deleted", "id": item["record"]["id"], "record": item["record"], "deleted": item["deleted"]}
                  for item in deleted]
         return found or [{"kind": "note", "id": None, "label": n_("Nothing was deleted recently.")}]
-    output = [] if matches is not None else [{"kind": "new", "id": None}]
-    listed = matches if matches is not None else [(record, None) for record in records]
+    scope = popup.get("scope") if matches is None else None
+    has_scope = scope in ("file", "all")
+    output = [] if matches is not None else ([{"kind": "scope", "id": None, "scope": scope}] if has_scope else []) + [{"kind": "new", "id": None}]
+    scoped = conversation_scope.filter_records(records, scope, open_doc) if has_scope else records
+    listed = matches if matches is not None else [(record, None) for record in scoped]
     renaming, confirming = (popup.get("rename") or (None,))[0], popup.get("confirm")
     heading = None
     for record, snippet in listed:
@@ -68,6 +74,9 @@ def rows(records, matches, popup, deleted=(), now=None):
         output.append({"kind": kind, "id": record["id"], "record": record, "snippet": snippet})
     if matches is not None and not listed:
         output.append({"kind": "note", "id": None, "label": n_("No chats match your search.")})
+    elif has_scope and not listed:
+        output.append({"kind": "note", "id": None,
+                       "label": conversation_scope.NO_FILE_CHATS if scope == "file" else conversation_scope.NO_CHATS})
     return output
 
 

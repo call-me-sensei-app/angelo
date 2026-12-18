@@ -47,6 +47,18 @@ def _claude(context):
     return claude_prompt(initialize), tools
 
 
+def _opencode():
+    """``(text, tools)`` of an OpenCode ACP launch: opening instructions and MCP ``tools/list`` payload."""
+    from angelo_agent import antigravity_mcp, antigravity_turns, claude_direct_schema, opencode_provider
+    context = SimpleNamespace(turn_options=None, state={"provider": "opencode", "options": {}}, allowed_tools=None)
+    text = antigravity_turns.instructions(context, opencode_provider.OpenCodeProvider.model_text)
+    tools = [
+        dict(tool, _meta=dict(tool.get("_meta") or {}, **{antigravity_mcp.ALWAYS_LOAD: True}))
+        for tool in claude_direct_schema.tool_list()
+    ]
+    return text, tools
+
+
 def _collaborator_instructions(tree):
     """The text a delegated collaborator's context appends (``delegation``), read without starting one."""
     source = (Path(tree) / "scripts/addons_core/angelo_agent/delegation.py").read_text()
@@ -92,6 +104,8 @@ def assemble(tree=ROOT):
         if not deferred and not plan:   # a third-party provider without web search appends its notice
             out.append((route, "no web", text + providers.NO_WEB_SEARCH, tools))
     out.append(("voice", "voice", providers.INSTRUCTIONS, tool_specs.dynamic_tools()))
+    if importlib.util.find_spec("angelo_agent.opencode_provider") is not None:
+        out.append(("opencode", "acp", *_opencode()))
     # A connected app's one answer: it works through Angelo's agent (doc/angelo/external_mcp.rst).
     answer = external_mcp_tools.app_tools()
     for client in ("mcp-claude-code", "mcp-codex"):

@@ -31,13 +31,21 @@ static constexpr int MAX_HOLE = 8;
  * angle (radians). */
 static constexpr double MERGE_PAIR_ANGLE = 0.7853981633974483; /* 45 degrees */
 
+static Vec3 surface_tri_normal(const Surface &surface, const int tri)
+{
+  const auto &t = surface.tris[size_t(tri)];
+  return normalized(cross(surface.positions[size_t(t[1])] - surface.positions[size_t(t[0])],
+                          surface.positions[size_t(t[2])] - surface.positions[size_t(t[0])]));
+}
+
 /** Counter-clockwise about its vertices' normals, with its middle on the surface: a face, not a
  * border. */
 bool is_face(const Graph &g,
-                    const ClosestPointTree &tree,
-                    const std::vector<int> &cycle,
-                    const double scale,
-                    const bool check_orientation)
+             const Surface &surface,
+             const ClosestPointTree &tree,
+             const std::vector<int> &cycle,
+             const double scale,
+             const bool check_orientation)
 {
   /* Orientation: each corner's turn measured against that corner's own normal, summed (robust to a
    * twisted or bent cycle, where the one plane of a Newell normal can point anywhere). */
@@ -51,9 +59,13 @@ bool is_face(const Graph &g,
     centroid += p;
   }
   centroid = centroid / double(n);
+  Vec3 poly_normal;
   double radius = 0.0;
-  for (const int v : cycle) {
-    radius += distance(g.positions[size_t(v)], centroid);
+  for (size_t i = 0; i < n; i++) {
+    const Vec3 &a = g.positions[size_t(cycle[i])];
+    const Vec3 &b = g.positions[size_t(cycle[(i + 1) % n])];
+    poly_normal += cross(a - centroid, b - centroid);
+    radius += distance(a, centroid);
   }
   radius /= double(n);
   if (check_orientation && turn <= 0.0) {
@@ -66,9 +78,9 @@ bool is_face(const Graph &g,
   /* On a smoothly curved surface a face's middle lies inside it by the sagitta, about radius x
    * (angle between a vertex normal and the face's) / 2: that much more is allowed, so a face on a
    * part curved tighter than a lattice step is not taken for a border (2026-11-15: a closed
-   * armadillo came out with 9-12 holes this way). Only where the bend is smooth: across a hard
-   * feature the normals jump and the plain test is kept (allowing it there, or refusing cycles
-   * whose normals spread, cost hard-surface meshes accuracy and feature recall). */
+   * armadillo came out with 9-12 holes this way). Cycles around any thin tube (smooth or hard-
+   * surface) have vertex normals fanning 360 degrees (agreement < 0.5) and are always refused so
+   * internal cross-section baffles cannot tear open thin tubes or arches. */
   Vec3 normal_sum;
   bool smooth = true;
   for (const int v : cycle) {
@@ -76,20 +88,33 @@ bool is_face(const Graph &g,
     smooth = smooth && g.kind[size_t(v)] == FeatureKind::None;
   }
   const double agreement = length(normal_sum) / double(n);
-  if (smooth && agreement < MIN_NORMAL_AGREEMENT) {
-    /* Around a thin smooth part (a tube narrower than a face): such a cycle, taken for a face,
-     * shares its edges with the real faces there and the result opens up. */
+  if (agreement < MIN_NORMAL_AGREEMENT) {
     return false;
   }
-  if (smooth) {
+  if (smooth || agreement >= 0.7) {
     const Vec3 face_normal = normal_sum / (agreement * double(n));
     double bend = 0.0;
     for (const int v : cycle) {
       bend += std::acos(std::clamp(dot(g.normals[size_t(v)], face_normal), -1.0, 1.0));
     }
-    reach += 0.5 * radius * bend / double(n);
+    const double factor = smooth ? 0.5 : 0.35;
+    reach += factor * radius * bend / double(n);
   }
-  return tree.closest(centroid, reach).primitive >= 0;
+  const ClosestPointTree::Hit hit = tree.closest(centroid, reach);
+  if (hit.primitive < 0) {
+    return false;
+  }
+  /* Reject phantom caps across open tube mouths, arch cutouts or narrow open-shell slots where
+   * the closest triangle is a side wall perpendicular to the candidate cap (|dot| < 0.25).
+   * Using |dot| preserves valid faces on curved thin-walled hollow shells (helmets, hollow pipes,
+   * cups) whose centroid sagitta may land near the opposite inner wall (dot ~ -1). */
+  if (length_squared(poly_normal) > 0.0) {
+    const Vec3 tri_n = surface_tri_normal(surface, hit.primitive);
+    if (length_squared(tri_n) > 0.0 && std::fabs(dot(normalized(poly_normal), tri_n)) < 0.25) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** Largest deviation from a right angle over the corners of quad `q` (radians). */
@@ -191,9 +216,10 @@ int merge_triangle_pairs(const Graph &g, std::vector<std::vector<int>> &faces)
  * more than one border edge leaving it are left alone.
  */
 int fill_small_holes(const Graph &g,
-                            const ClosestPointTree &tree,
-                            const double scale,
-                            std::vector<std::vector<int>> &faces)
+                     const Surface &surface,
+                     const ClosestPointTree &tree,
+                     const double scale,
+                     std::vector<std::vector<int>> &faces)
 {
   std::vector<std::pair<uint64_t, std::pair<int, int>>> half;
   for (const std::vector<int> &f : faces) {
@@ -233,7 +259,7 @@ int fill_small_holes(const Graph &g,
       done[size_t(u)] = 1;
     }
     /* Its orientation is its neighbours' reversed by construction: only coverage is checked. */
-    if (ok && loop.size() >= 3 && is_face(g, tree, loop, scale, false)) {
+    if (ok && loop.size() >= 3 && is_face(g, surface, tree, loop, scale, false)) {
       faces.push_back(loop);
       filled++;
     }

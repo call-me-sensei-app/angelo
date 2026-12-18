@@ -48,6 +48,7 @@
 #include "BKE_context.hh"
 #include "BKE_cpp_types.hh"
 #include "BKE_global.hh"
+#include "BKE_headless_guard.hh"
 #include "BKE_idtype.hh"
 #include "BKE_material.hh"
 #include "BKE_modifier.hh"
@@ -608,9 +609,26 @@ int main(int argc,
   G.background = true;
   /* Manually using `--background` also forces the audio device. */
   BKE_sound_force_device("None");
+#  ifndef WITH_PYTHON_MODULE
+  main_signal_setup_background();
+#  endif
 #else
   if (G.background) {
     main_signal_setup_background();
+  }
+#endif
+
+#ifndef WITH_PYTHON_MODULE
+  if (G.background) {
+    if (!bke::headless_guard_startup()) {
+      BKE_blender_atexit();
+      exit(EXIT_FAILURE);
+    }
+  }
+  else if (bke::headless_guard_has_cli_config()) {
+    fprintf(stderr,
+            "Warning: --memory-limit and --background-queue options only take effect in "
+            "--background / -b mode.\n");
   }
 #endif
 
@@ -631,6 +649,12 @@ int main(int argc,
 #endif
 
   WM_init(C, argc, argv);
+
+#ifndef WITH_PYTHON_MODULE
+  if (G.background) {
+    bke::headless_guard_apply_preferences();
+  }
+#endif
 
 #ifndef WITH_PYTHON
   fprintf(stderr,
@@ -678,7 +702,8 @@ int main(int argc,
       main_arg_deferred_free();
     }
     else {
-      exit_code = G.is_break ? EXIT_FAILURE : EXIT_SUCCESS;
+      exit_code = bke::headless_guard_memory_aborted() ? 137 :
+                                                         (G.is_break ? EXIT_FAILURE : EXIT_SUCCESS);
     }
     /* Using window-manager API in background-mode is a bit odd, but works fine. */
     WM_exit(C, exit_code);

@@ -520,6 +520,7 @@ if(WITH_PYTHON)
   set(ANGELO_RUNTIME_SCRIPTS
     angelo_cli.py
     angelo_headless.py
+    angelo_headless_app.py
     angelo_mcp.py
     migrate_user_folder.py
     recover_connections.py
@@ -625,6 +626,26 @@ if(WITH_PYTHON)
       DESTINATION ${ANGELO_DEF_INSTALL_DIR}
     )
     unset(ANGELO_DEF_INSTALL_DIR)
+  endif()
+
+  # Angelo's native Metal / CUDA / C++17 GPU simulation library (smoke/fire, PBF liquid, erosion, textures).
+  if(TARGET bf_intern_angelo_gpu_sim)
+    if(WITH_INSTALL_PORTABLE OR WITH_PYTHON_MODULE)
+      set(ANGELO_GPUSIM_INSTALL_DIR "${TARGETDIR_LIB}")
+    else()
+      set(ANGELO_GPUSIM_INSTALL_DIR "${TARGETDIR_VER_LIBS}/scripts/addons_core/angelo_agent")
+    endif()
+    if(GLTF_BRIDGE_RPATH)
+      set_target_properties(bf_intern_angelo_gpu_sim PROPERTIES
+        BUILD_WITH_INSTALL_RPATH TRUE
+        INSTALL_RPATH "${GLTF_BRIDGE_RPATH}"
+      )
+    endif()
+    install(
+      PROGRAMS $<TARGET_FILE:bf_intern_angelo_gpu_sim>
+      DESTINATION ${ANGELO_GPUSIM_INSTALL_DIR}
+    )
+    unset(ANGELO_GPUSIM_INSTALL_DIR)
   endif()
 
   unset(GLTF_BRIDGE_INSTALL_DIR)

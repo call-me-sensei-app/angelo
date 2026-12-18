@@ -403,27 +403,7 @@ def _effective_images(endpoint_id):
 
 def _refresh_endpoint_models(endpoint_id):
     """Push updated model capabilities into open catalogs and idle chats for ``endpoint_id``."""
-    from . import team_runtime
-    ui = _ui()
-    catalogs = getattr(ui, "_catalogs", None)
-    controllers = getattr(ui, "_controllers", None) or {}
-    for record in _endpoint_records(endpoint_id):
-        identity, mode = record["id"], record["mode"]
-        try:
-            models = team_runtime.endpoint_models(mode)
-        except Exception:  # noqa: BLE001 - removed or unavailable endpoint needs no refresh.
-            continue
-        if catalogs is not None and identity in getattr(catalogs, "entries", ()):
-            catalogs.entries[identity] = list(models)
-        for controller in controllers.values():
-            if controller.state.get("connection_id") == identity:
-                controller.models = list(models)
-                if not getattr(controller, "busy", False) and getattr(controller, "provider", None) is not None:
-                    threading.Thread(target=controller.provider.close, daemon=True).start()
-                    controller.provider = None
-            nxt = getattr(controller, "_next_binding", None)
-            if isinstance(nxt, dict) and getattr(controller, "selection_connection_id", None) == identity:
-                nxt["models"] = list(models)
+    endpoint_capabilities.refresh_models(_ui(), _endpoint_records(endpoint_id))
 
 
 def pump():
@@ -438,10 +418,15 @@ def pump():
                 _steps.pop(identity, None)
             if endpoint_connections.find_personal(identity) is not None:
                 _checks[identity] = outcome
-                detected = getattr(outcome, "detected_images", ())
+                detected = dict(getattr(outcome, "detected_images", ()) or ())
                 if detected:
                     before = _effective_images(identity)
-                    endpoint_capabilities.set_detected(identity, dict(detected))
+                    endpoint_capabilities.set_detected(identity, detected, replace=True)
+                    try:
+                        if personal_endpoints.update_model_images(_directory(), identity, detected):
+                            refresh(force=True)
+                    except OSError:
+                        pass   # Live in-memory detection still applies for this session.
                     if _effective_images(identity) != before:
                         _refresh_endpoint_models(identity)
         elif identity in _discovery:
@@ -474,7 +459,6 @@ def close():
         _steps.clear()
     _discovery.clear()
     _discovery_images.clear()
-    endpoint_capabilities.clear_detected()
     endpoint_connections.set_personal(())
 
 

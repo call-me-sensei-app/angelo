@@ -36,7 +36,7 @@ import shutil
 import time
 from pathlib import Path
 
-from . import chat_workspace, owned_paths, shared_replace
+from . import chat_workspace, conversation_scope, owned_paths, shared_replace
 from .conversation_title import set_name
 from .display_text import Text
 from .session_journal import JournalHosted
@@ -202,7 +202,7 @@ def delete(directory, record, *, shown=False, now=None, keep_workspace=False):
         forget(directory, identity)   # Metadata only: no retained transcript or attachment may be discarded.
     for sub in (folder, folder / "sessions", folder / "references", folder / chat_workspace.PARENT):
         owned_paths.require_writable(sub).mkdir(parents=True, exist_ok=True, mode=0o700)
-    entry = {"version": 1, "record": {key: record.get(key) for key in ("id", "title", "provider", "updated")},
+    entry = {"version": 1, "record": conversation_scope.preserve_record(record),
              "deleted": time.time() if now is None else now, "shown": bool(shown), "recovery": True}
     workspace = chat_workspace.folder(directory, identity)
     if workspace is not None and _exists(workspace):

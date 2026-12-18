@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 
@@ -28,6 +29,23 @@ struct StepUniformsHost {
   float wx, wy, wz;
   float body_thickness, body_stiffness, body_friction;
   float self_thickness, self_stiffness, dat_gamma, floor_z, max_log_scale;
+  int32_t use_tri_ortho;
+  float bend_nonlinear;
+  float self_friction;
+  float attach_max_force;
+  float chebyshev_omega;
+  float strain_limit;
+  int32_t grab_count;
+  float grab_tx, grab_ty, grab_tz;
+  float grab_k, grab_max_f;
+};
+
+struct MeshletUniformsHost {
+  int32_t num_verts, num_tris, num_edges;
+  int32_t num_meshlets, num_superboxes, num_edge_meshlets, num_edge_superboxes;
+  int32_t max_vt_pairs, max_ee_pairs, force_rebuild;
+  float radius, broad_r, cfl_thresh2;
+  int32_t pad0, pad1, pad2;
 };
 
 struct SharedDeviceState {
@@ -43,8 +61,19 @@ struct SharedDeviceState {
   id<MTLComputePipelineState> p_stitch = nil;
   id<MTLComputePipelineState> p_self_vt = nil;
   id<MTLComputePipelineState> p_self_ee = nil;
+  id<MTLComputePipelineState> p_ml_cfl_init = nil;
+  id<MTLComputePipelineState> p_ml_cfl_check = nil;
+  id<MTLComputePipelineState> p_ml_tri_boxes = nil;
+  id<MTLComputePipelineState> p_ml_tri_sb = nil;
+  id<MTLComputePipelineState> p_ml_edge_boxes = nil;
+  id<MTLComputePipelineState> p_ml_edge_sb = nil;
+  id<MTLComputePipelineState> p_ml_vt_knn = nil;
+  id<MTLComputePipelineState> p_ml_ee_knn = nil;
+  id<MTLComputePipelineState> p_ml_finalize = nil;
+  id<MTLComputePipelineState> p_ml_snap = nil;
   id<MTLComputePipelineState> p_nn_rms = nil;
   id<MTLComputePipelineState> p_nn_enc0 = nil;
+  id<MTLComputePipelineState> p_f32_to_f16 = nil;
   id<MTLComputePipelineState> p_bias_silu = nil;
   id<MTLComputePipelineState> p_bias_gelu = nil;
   id<MTLComputePipelineState> p_bias_ln96 = nil;
@@ -57,6 +86,11 @@ struct SharedDeviceState {
   id<MTLComputePipelineState> p_dat_vt = nil;
   id<MTLComputePipelineState> p_dat_ee = nil;
   id<MTLComputePipelineState> p_dat_apply = nil;
+  id<MTLComputePipelineState> p_dat_predict_apply = nil;
+  id<MTLComputePipelineState> p_grab = nil;
+  id<MTLComputePipelineState> p_strain_zero = nil;
+  id<MTLComputePipelineState> p_strain_accum = nil;
+  id<MTLComputePipelineState> p_strain_apply = nil;
   id<MTLComputePipelineState> p_update_vel = nil;
   id<MTLComputePipelineState> p_ml_zero = nil;
   id<MTLComputePipelineState> p_ml_dist_accum = nil;
@@ -124,8 +158,19 @@ static bool ensure_shared_device() {
     g_shared.p_stitch = make_pso(dev, lib, "k_stitch_grad");
     g_shared.p_self_vt = make_pso(dev, lib, "k_self_vt_grad");
     g_shared.p_self_ee = make_pso(dev, lib, "k_self_ee_grad");
+    g_shared.p_ml_cfl_init = make_pso(dev, lib, "k_meshlet_cfl_init");
+    g_shared.p_ml_cfl_check = make_pso(dev, lib, "k_meshlet_cfl_check");
+    g_shared.p_ml_tri_boxes = make_pso(dev, lib, "k_meshlet_tri_boxes");
+    g_shared.p_ml_tri_sb = make_pso(dev, lib, "k_meshlet_tri_superboxes");
+    g_shared.p_ml_edge_boxes = make_pso(dev, lib, "k_meshlet_edge_boxes");
+    g_shared.p_ml_edge_sb = make_pso(dev, lib, "k_meshlet_edge_superboxes");
+    g_shared.p_ml_vt_knn = make_pso(dev, lib, "k_meshlet_vt_knn");
+    g_shared.p_ml_ee_knn = make_pso(dev, lib, "k_meshlet_ee_knn");
+    g_shared.p_ml_finalize = make_pso(dev, lib, "k_meshlet_finalize");
+    g_shared.p_ml_snap = make_pso(dev, lib, "k_meshlet_snap_pos");
     g_shared.p_nn_rms = make_pso(dev, lib, "k_nn_rms_reduce");
     g_shared.p_nn_enc0 = make_pso(dev, lib, "k_nn_features_enc0");
+    g_shared.p_f32_to_f16 = make_pso(dev, lib, "k_f32_to_f16");
     g_shared.p_bias_silu = make_pso(dev, lib, "k_add_bias_silu");
     g_shared.p_bias_gelu = make_pso(dev, lib, "k_add_bias_gelu");
     g_shared.p_bias_ln96 = make_pso(dev, lib, "k_add_bias_ln96");
@@ -138,6 +183,11 @@ static bool ensure_shared_device() {
     g_shared.p_dat_vt = make_pso(dev, lib, "k_dat_vt_clip");
     g_shared.p_dat_ee = make_pso(dev, lib, "k_dat_ee_clip");
     g_shared.p_dat_apply = make_pso(dev, lib, "k_dat_apply_history");
+    g_shared.p_dat_predict_apply = make_pso(dev, lib, "k_dat_predict_apply");
+    g_shared.p_grab = make_pso(dev, lib, "k_grab_grad");
+    g_shared.p_strain_zero = make_pso(dev, lib, "k_strain_zero");
+    g_shared.p_strain_accum = make_pso(dev, lib, "k_strain_accum");
+    g_shared.p_strain_apply = make_pso(dev, lib, "k_strain_apply");
     g_shared.p_update_vel = make_pso(dev, lib, "k_update_vel");
     g_shared.p_ml_zero = make_pso(dev, lib, "k_ml_zero_accum");
     g_shared.p_ml_dist_accum = make_pso(dev, lib, "k_ml_dist_accum");
@@ -145,9 +195,20 @@ static bool ensure_shared_device() {
 
     g_shared.ok = (g_shared.p_predict && g_shared.p_bvh && g_shared.p_vgrad &&
                    g_shared.p_stretch && g_shared.p_bend && g_shared.p_tet &&
-                   g_shared.p_nn_rms && g_shared.p_nn_enc0 && g_shared.p_bias_ln96 &&
-                   g_shared.p_csr_mean && g_shared.p_pool_mean && g_shared.p_scale_apply && g_shared.p_dir_finish &&
-                   g_shared.p_dat_init && g_shared.p_dat_apply && g_shared.p_update_vel &&
+                   g_shared.p_stitch && g_shared.p_self_vt && g_shared.p_self_ee &&
+                   g_shared.p_ml_cfl_init && g_shared.p_ml_cfl_check &&
+                   g_shared.p_ml_tri_boxes && g_shared.p_ml_tri_sb &&
+                   g_shared.p_ml_edge_boxes && g_shared.p_ml_edge_sb &&
+                   g_shared.p_ml_vt_knn && g_shared.p_ml_ee_knn &&
+                   g_shared.p_ml_finalize && g_shared.p_ml_snap &&
+                   g_shared.p_nn_rms && g_shared.p_nn_enc0 && g_shared.p_f32_to_f16 &&
+                   g_shared.p_bias_silu && g_shared.p_bias_gelu && g_shared.p_bias_ln96 &&
+                   g_shared.p_csr_mean && g_shared.p_pool_mean && g_shared.p_scale_apply &&
+                   g_shared.p_dir_finish && g_shared.p_analytical &&
+                   g_shared.p_dat_init && g_shared.p_dat_vt && g_shared.p_dat_ee &&
+                   g_shared.p_dat_apply && g_shared.p_dat_predict_apply && g_shared.p_grab &&
+                   g_shared.p_strain_zero && g_shared.p_strain_accum && g_shared.p_strain_apply &&
+                   g_shared.p_update_vel &&
                    g_shared.p_ml_zero && g_shared.p_ml_dist_accum && g_shared.p_ml_dist_apply);
     return g_shared.ok;
   }
@@ -184,7 +245,9 @@ struct MetalContext {
   bool has_weights = false;
 
   /* Dynamic vertex state buffers (MTLResourceStorageModeShared -> zero copy on Apple Silicon) */
-  id<MTLBuffer> b_pos = nil, b_prev_sub = nil, b_inert = nil, b_cand = nil;
+  id<MTLBuffer> b_pos = nil, b_prev_sub = nil, b_prev_iter = nil, b_inert = nil, b_cand = nil;
+  id<MTLBuffer> b_sl_dx = nil, b_sl_cnt = nil;
+  id<MTLBuffer> b_grab_verts = nil, b_grab_weights = nil, b_grab_offsets = nil;
   id<MTLBuffer> b_vel = nil, b_prev_vel = nil;
   id<MTLBuffer> b_mass = nil, b_pinned = nil, b_pin_targets = nil;
   id<MTLBuffer> b_stiff_sc = nil, b_bend_sc = nil;
@@ -194,9 +257,9 @@ struct MetalContext {
   id<MTLBuffer> b_rms = nil, b_log_scale = nil, b_exp_scale = nil, b_pooled = nil;
 
   /* Static mesh topology */
-  id<MTLBuffer> b_tris = nil, b_tri_dm = nil, b_tri_area = nil, b_torn_faces = nil;
+  id<MTLBuffer> b_tris = nil, b_tri_dm = nil, b_tri_area = nil, b_torn_faces = nil, b_tri_ortho = nil;
   id<MTLBuffer> b_hinges = nil, b_hinge_rest = nil, b_hinge_wt = nil;
-  id<MTLBuffer> b_edges = nil, b_stitches = nil;
+  id<MTLBuffer> b_edges = nil, b_edge_rest = nil, b_stitches = nil, b_stitch_rest = nil, b_stitch_scale = nil;
   id<MTLBuffer> b_tets = nil, b_tet_dm = nil, b_tet_vol = nil;
   id<MTLBuffer> b_csr_row = nil, b_csr_nbr = nil;
 
@@ -207,9 +270,21 @@ struct MetalContext {
   int32_t col_bvh_nodes = 0, col_num_tris = 0;
   bool has_prev_col = false;
 
-  /* Dynamic self-collision pair buffers */
+  /* Persistent GPU meshlet-knn self-collision hierarchy & indirect dispatch buffers */
+  id<MTLBuffer> b_ml_tri_off = nil, b_ml_tri_cnt = nil, b_ml_tris = nil;
+  id<MTLBuffer> b_ml_edge_off = nil, b_ml_edge_cnt = nil, b_ml_edges = nil;
+  id<MTLBuffer> b_ml_boxes = nil, b_sb_boxes = nil, b_ml_edge_boxes = nil, b_sb_edge_boxes = nil;
+  id<MTLBuffer> b_vert_graph8 = nil, b_face_adj4 = nil, b_edge_adj8 = nil;
+  id<MTLBuffer> b_excl_off = nil, b_excl_tris = nil;
+  id<MTLBuffer> b_edge_excl_off = nil, b_edge_excl_edges = nil;
+  id<MTLBuffer> b_vt_knn = nil, b_vt_knn_next = nil, b_ee_knn = nil, b_ee_knn_next = nil;
+  id<MTLBuffer> b_pos_snap = nil, b_cfl_state = nil;
+  id<MTLBuffer> b_ind_vt = nil, b_ind_ee = nil;
   id<MTLBuffer> b_vt_pairs = nil, b_ee_pairs = nil;
-  size_t vt_cap = 0, ee_cap = 0;
+  id<MTLBuffer> b_edge_dead = nil;
+  int32_t num_meshlets = 0, num_superboxes = 0, num_edge_meshlets = 0, num_edge_superboxes = 0;
+  int32_t max_vt_pairs = 0, max_ee_pairs = 0;
+  bool cfl_dirty = true;
 
   /* Neural weights & activation buffers */
   id<MTLBuffer> w_enc0_w = nil, w_enc0_b = nil, w_enc2_w = nil, w_enc2_b = nil;
@@ -220,9 +295,14 @@ struct MetalContext {
   id<MTLBuffer> w_scale0_w = nil, w_scale0_b = nil, w_scale2_w = nil, w_scale2_b = nil;
 
   id<MTLBuffer> a_h1 = nil, a_h = nil, a_n1 = nil, a_m = nil, a_mlp = nil;
+  /* FP16 mixed-precision weight & activation buffers for hardware FP16 MPSMatrixMultiplication */
+  bool use_fp16_nn = false;
+  id<MTLBuffer> w_enc2_f16 = nil, w_proj_f16 = nil, w_mlp0_f16 = nil, w_mlp2_f16 = nil, w_dir0_f16 = nil;
+  id<MTLBuffer> a_h1_f16 = nil, a_n1_f16 = nil, a_m_f16 = nil, a_mlp_f16 = nil;
 
   /* Pre-built MPSMatrix views & MPSMatrixMultiplication kernels (zero runtime alloc!) */
   MPSMatrix *m_h1 = nil, *m_h = nil, *m_n1 = nil, *m_m = nil, *m_mlp = nil;
+  MPSMatrix *m_h1_f16 = nil, *m_n1_f16 = nil, *m_m_f16 = nil, *m_mlp_f16 = nil;
   MPSMatrix *m_w_enc2 = nil, *m_w_proj = nil, *m_w_mlp0 = nil, *m_w_mlp2 = nil, *m_w_dir0 = nil;
   MPSMatrixMultiplication *mm_96_96_set = nil;
   MPSMatrixMultiplication *mm_96_96_acc = nil;
@@ -230,15 +310,34 @@ struct MetalContext {
   MPSMatrixMultiplication *mm_384_96_acc = nil;
 };
 
-static MPSMatrix *wrap_matrix(id<MTLBuffer> buf, NSUInteger rows, NSUInteger cols) {
+static MPSMatrix *wrap_matrix(id<MTLBuffer> buf, NSUInteger rows, NSUInteger cols,
+                              MPSDataType dtype = MPSDataTypeFloat32) {
   if (!buf || rows == 0 || cols == 0) return nil;
+  size_t elem_sz = (dtype == MPSDataTypeFloat16) ? sizeof(__fp16) : sizeof(float);
   MPSMatrixDescriptor *desc = [MPSMatrixDescriptor
       matrixDescriptorWithRows:rows
                        columns:cols
-                      rowBytes:cols * sizeof(float)
-                      dataType:MPSDataTypeFloat32];
+                      rowBytes:cols * elem_sz
+                      dataType:dtype];
   if (!desc) return nil;
   return [[MPSMatrix alloc] initWithBuffer:buf descriptor:desc];
+}
+
+static id<MTLBuffer> make_f16_buf_from_f32(id<MTLDevice> dev, const float *src, size_t count) {
+  std::vector<__fp16> tmp(count);
+  for (size_t i = 0; i < count; ++i) {
+    float v = std::max(-65000.0f, std::min(65000.0f, src[i]));
+    tmp[i] = static_cast<__fp16>(v);
+  }
+  return make_buf(dev, tmp.data(), count * sizeof(__fp16));
+}
+
+static inline void encode_cast_f16(id<MTLComputeCommandEncoder> enc, int32_t count,
+                                   id<MTLBuffer> src, id<MTLBuffer> dst) {
+  [enc setBytes:&count length:sizeof(count) atIndex:0];
+  [enc setBuffer:src offset:0 atIndex:1];
+  [enc setBuffer:dst offset:0 atIndex:2];
+  dispatch_1d(enc, g_shared.p_f32_to_f16, count);
 }
 
 static void encode_neural_pass(
@@ -253,7 +352,7 @@ static void encode_neural_pass(
   const int32_t dims_96[2] = {V, 96};
   const int32_t dims_384[2] = {V, 384};
 
-  /* 1. Compute free_rms + fused feature build & enc0 (9->96 + SiLU) */
+  /* 1. Compute free_rms + fused feature build & enc0 (9->96 + SiLU) -> H1[V, 96] */
   {
     const int32_t nn_params[2] = {V, u.soft_attach};
     id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
@@ -262,7 +361,8 @@ static void encode_neural_pass(
     [enc setBuffer:grad_cur_buf offset:0 atIndex:1];
     [enc setBuffer:ctx->b_pinned offset:0 atIndex:2];
     [enc setBuffer:ctx->b_rms offset:0 atIndex:3];
-    [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    NSUInteger rms_tg = std::min<NSUInteger>(g_shared.p_nn_rms.maxTotalThreadsPerThreadgroup, 256);
+    [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(rms_tg, 1, 1)];
 
     [enc setBytes:nn_params length:sizeof(nn_params) atIndex:0];
     [enc setBuffer:grad_cur_buf offset:0 atIndex:1];
@@ -275,11 +375,17 @@ static void encode_neural_pass(
     [enc setBuffer:ctx->w_enc0_b offset:0 atIndex:8];
     [enc setBuffer:ctx->a_h1 offset:0 atIndex:9];
     dispatch_1d(enc, g_shared.p_nn_enc0, V);
+    if (ctx->use_fp16_nn) {
+      encode_cast_f16(enc, V * 96, ctx->a_h1, ctx->a_h1_f16);
+    }
     [enc endEncoding];
   }
 
-  /* 2. enc2: H[V, 96] = H1 @ enc2_w^T */
-  [ctx->mm_96_96_set encodeToCommandBuffer:cb leftMatrix:ctx->m_h1 rightMatrix:ctx->m_w_enc2 resultMatrix:ctx->m_h];
+  /* 2. enc2: H[V, 96] = H1 @ enc2_w^T (FP16xFP16->FP32 hardware GEMM when enabled) */
+  [ctx->mm_96_96_set encodeToCommandBuffer:cb
+                                leftMatrix:(ctx->use_fp16_nn ? ctx->m_h1_f16 : ctx->m_h1)
+                               rightMatrix:ctx->m_w_enc2
+                              resultMatrix:ctx->m_h];
 
   /* 3. Fused H += enc2_b; N1 = LN(H, norm1); M = CSR_mean(N1) */
   {
@@ -298,11 +404,17 @@ static void encode_neural_pass(
     [enc setBuffer:ctx->b_csr_nbr offset:0 atIndex:3];
     [enc setBuffer:ctx->a_m offset:0 atIndex:4];
     dispatch_1d(enc, g_shared.p_csr_mean, V * 96);
+    if (ctx->use_fp16_nn) {
+      encode_cast_f16(enc, V * 96, ctx->a_m, ctx->a_m_f16);
+    }
     [enc endEncoding];
   }
 
   /* 4. proj residual: H += M @ proj_w^T */
-  [ctx->mm_96_96_acc encodeToCommandBuffer:cb leftMatrix:ctx->m_m rightMatrix:ctx->m_w_proj resultMatrix:ctx->m_h];
+  [ctx->mm_96_96_acc encodeToCommandBuffer:cb
+                                leftMatrix:(ctx->use_fp16_nn ? ctx->m_m_f16 : ctx->m_m)
+                               rightMatrix:ctx->m_w_proj
+                              resultMatrix:ctx->m_h];
 
   /* 5. Fused H += proj_b; N1 = LN(H, norm2) */
   {
@@ -314,20 +426,32 @@ static void encode_neural_pass(
     [enc setBuffer:ctx->w_norm2_b offset:0 atIndex:4];
     [enc setBuffer:ctx->a_n1 offset:0 atIndex:5];
     dispatch_1d(enc, g_shared.p_bias_ln96, V);
+    if (ctx->use_fp16_nn) {
+      encode_cast_f16(enc, V * 96, ctx->a_n1, ctx->a_n1_f16);
+    }
     [enc endEncoding];
   }
 
   /* 6. MLP0: MLP[V, 384] = N1 @ mlp0_w^T -> + mlp0_b + GELU -> H += MLP @ mlp2_w^T */
-  [ctx->mm_96_384_set encodeToCommandBuffer:cb leftMatrix:ctx->m_n1 rightMatrix:ctx->m_w_mlp0 resultMatrix:ctx->m_mlp];
+  [ctx->mm_96_384_set encodeToCommandBuffer:cb
+                                 leftMatrix:(ctx->use_fp16_nn ? ctx->m_n1_f16 : ctx->m_n1)
+                                rightMatrix:ctx->m_w_mlp0
+                               resultMatrix:ctx->m_mlp];
   {
     id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
     [enc setBytes:dims_384 length:sizeof(dims_384) atIndex:0];
     [enc setBuffer:ctx->a_mlp offset:0 atIndex:1];
     [enc setBuffer:ctx->w_mlp0_b offset:0 atIndex:2];
     dispatch_1d(enc, g_shared.p_bias_gelu, V * 384);
+    if (ctx->use_fp16_nn) {
+      encode_cast_f16(enc, V * 384, ctx->a_mlp, ctx->a_mlp_f16);
+    }
     [enc endEncoding];
   }
-  [ctx->mm_384_96_acc encodeToCommandBuffer:cb leftMatrix:ctx->m_mlp rightMatrix:ctx->m_w_mlp2 resultMatrix:ctx->m_h];
+  [ctx->mm_384_96_acc encodeToCommandBuffer:cb
+                                 leftMatrix:(ctx->use_fp16_nn ? ctx->m_mlp_f16 : ctx->m_mlp)
+                                rightMatrix:ctx->m_w_mlp2
+                               resultMatrix:ctx->m_h];
 
   /* 7. Fused H += mlp2_b; N1 = LN(H, output_norm) + pool & scale_head update */
   {
@@ -339,6 +463,9 @@ static void encode_neural_pass(
     [enc setBuffer:ctx->w_out_b offset:0 atIndex:4];
     [enc setBuffer:ctx->a_n1 offset:0 atIndex:5];
     dispatch_1d(enc, g_shared.p_bias_ln96, V);
+    if (ctx->use_fp16_nn) {
+      encode_cast_f16(enc, V * 96, ctx->a_n1, ctx->a_n1_f16);
+    }
 
     float max_ls = u.max_log_scale;
     [enc setComputePipelineState:g_shared.p_pool_mean];
@@ -361,7 +488,10 @@ static void encode_neural_pass(
   }
 
   /* 8. dir0: H1[V, 96] = N1 @ dir0_w^T -> + dir0_b + SiLU -> dir2 + Z-up + x_cand */
-  [ctx->mm_96_96_set encodeToCommandBuffer:cb leftMatrix:ctx->m_n1 rightMatrix:ctx->m_w_dir0 resultMatrix:ctx->m_h1];
+  [ctx->mm_96_96_set encodeToCommandBuffer:cb
+                                leftMatrix:(ctx->use_fp16_nn ? ctx->m_n1_f16 : ctx->m_n1)
+                               rightMatrix:ctx->m_w_dir0
+                              resultMatrix:ctx->m_h1];
   {
     id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
     [enc setBytes:dims_96 length:sizeof(dims_96) atIndex:0];
@@ -413,16 +543,23 @@ MetalContext *metal_create(CoreState &st) {
       if (!b) alloc_ok = false;
       return b;
     };
-    auto req_mat = [&](id<MTLBuffer> buf, NSUInteger rows, NSUInteger cols) -> MPSMatrix * {
-      MPSMatrix *m = wrap_matrix(buf, rows, cols);
+    auto req_mat = [&](id<MTLBuffer> buf, NSUInteger rows, NSUInteger cols,
+                       MPSDataType dtype = MPSDataTypeFloat32) -> MPSMatrix * {
+      MPSMatrix *m = wrap_matrix(buf, rows, cols, dtype);
       if (!m) alloc_ok = false;
       return m;
     };
 
     ctx->b_pos = req_buf(st.pos.data(), st.pos.size() * sizeof(float));
     ctx->b_prev_sub = req_buf(st.pos.data(), st.pos.size() * sizeof(float));
+    ctx->b_prev_iter = req_buf(st.pos.data(), st.pos.size() * sizeof(float));
     ctx->b_inert = req_buf(nullptr, static_cast<size_t>(V) * 3 * sizeof(float));
     ctx->b_cand = req_buf(nullptr, static_cast<size_t>(V) * 3 * sizeof(float));
+    ctx->b_sl_dx = req_buf(nullptr, static_cast<size_t>(V) * 3 * sizeof(uint32_t));
+    ctx->b_sl_cnt = req_buf(nullptr, static_cast<size_t>(V) * sizeof(uint32_t));
+    ctx->b_grab_verts = req_buf(st.grab_verts.data(), st.grab_verts.size() * sizeof(int32_t));
+    ctx->b_grab_weights = req_buf(st.grab_weights.data(), st.grab_weights.size() * sizeof(float));
+    ctx->b_grab_offsets = req_buf(st.grab_offsets.data(), st.grab_offsets.size() * sizeof(float));
     ctx->b_vel = req_buf(st.vel.data(), st.vel.size() * sizeof(float));
     ctx->b_prev_vel = req_buf(st.prev_vel.data(), st.prev_vel.size() * sizeof(float));
     ctx->b_mass = req_buf(st.mass.data(), st.mass.size() * sizeof(float));
@@ -445,12 +582,17 @@ MetalContext *metal_create(CoreState &st) {
     ctx->b_tris = req_buf(st.tris.data(), st.tris.size() * sizeof(int32_t));
     ctx->b_tri_dm = req_buf(st.tri_dm_inv.data(), st.tri_dm_inv.size() * sizeof(float));
     ctx->b_tri_area = req_buf(st.tri_area.data(), st.tri_area.size() * sizeof(float));
+    ctx->b_edge_dead = req_buf(st.edge_dead.data(), st.edge_dead.size());
     ctx->b_torn_faces = req_buf(st.torn_faces.data(), st.torn_faces.size());
+    ctx->b_tri_ortho = req_buf(st.tri_ortho.data(), st.tri_ortho.size() * sizeof(float));
     ctx->b_hinges = req_buf(st.hinges.data(), st.hinges.size() * sizeof(int32_t));
     ctx->b_hinge_rest = req_buf(st.hinge_rest.data(), st.hinge_rest.size() * sizeof(float));
     ctx->b_hinge_wt = req_buf(st.hinge_weight.data(), st.hinge_weight.size() * sizeof(float));
     ctx->b_edges = req_buf(st.edges.data(), st.edges.size() * sizeof(int32_t));
+    ctx->b_edge_rest = req_buf(st.edge_rest_len.data(), st.edge_rest_len.size() * sizeof(float));
     ctx->b_stitches = req_buf(st.stitches.data(), st.stitches.size() * sizeof(int32_t));
+    ctx->b_stitch_rest = req_buf(st.stitch_rest.data(), st.stitch_rest.size() * sizeof(float));
+    ctx->b_stitch_scale = req_buf(st.stitch_scale.data(), st.stitch_scale.size() * sizeof(float));
     ctx->b_tets = req_buf(st.tets.data(), st.tets.size() * sizeof(int32_t));
     ctx->b_tet_dm = req_buf(st.tet_dm_inv.data(), st.tet_dm_inv.size() * sizeof(float));
     ctx->b_tet_vol = req_buf(st.tet_vol.data(), st.tet_vol.size() * sizeof(float));
@@ -467,10 +609,47 @@ MetalContext *metal_create(CoreState &st) {
     ctx->b_col_verts = req_buf(nullptr, 16);
     ctx->b_col_prev_verts = req_buf(nullptr, 16);
 
-    ctx->b_vt_pairs = req_buf(nullptr, 256 * 2 * sizeof(int32_t));
-    ctx->vt_cap = 256;
-    ctx->b_ee_pairs = req_buf(nullptr, 256 * 2 * sizeof(int32_t));
-    ctx->ee_cap = 256;
+    const auto &ml = st.meshlet;
+    ctx->num_meshlets = ml.num_meshlets;
+    ctx->num_superboxes = ml.num_superboxes;
+    ctx->num_edge_meshlets = ml.num_edge_meshlets;
+    ctx->num_edge_superboxes = ml.num_edge_superboxes;
+    ctx->max_vt_pairs = std::min(524288, std::max(65536, V * 4));
+    ctx->max_ee_pairs = std::min(524288, std::max(65536, std::max(1, st.num_edges) * 4));
+    ctx->cfl_dirty = true;
+
+    ctx->b_ml_tri_off = req_buf(ml.ml_tri_off.data(), ml.ml_tri_off.size() * sizeof(int32_t));
+    ctx->b_ml_tri_cnt = req_buf(ml.ml_tri_cnt.data(), ml.ml_tri_cnt.size() * sizeof(int32_t));
+    ctx->b_ml_tris = req_buf(ml.ml_tris.data(), ml.ml_tris.size() * sizeof(int32_t));
+    ctx->b_ml_edge_off = req_buf(ml.ml_edge_off.data(), ml.ml_edge_off.size() * sizeof(int32_t));
+    ctx->b_ml_edge_cnt = req_buf(ml.ml_edge_cnt.data(), ml.ml_edge_cnt.size() * sizeof(int32_t));
+    ctx->b_ml_edges = req_buf(ml.ml_edges.data(), ml.ml_edges.size() * sizeof(int32_t));
+
+    ctx->b_ml_boxes = req_buf(nullptr, static_cast<size_t>(std::max(1, ml.num_meshlets)) * 16);
+    ctx->b_sb_boxes = req_buf(nullptr, static_cast<size_t>(std::max(1, ml.num_superboxes)) * 16);
+    ctx->b_ml_edge_boxes = req_buf(nullptr, static_cast<size_t>(std::max(1, ml.num_edge_meshlets)) * 16);
+    ctx->b_sb_edge_boxes = req_buf(nullptr, static_cast<size_t>(std::max(1, ml.num_edge_superboxes)) * 16);
+
+    ctx->b_vert_graph8 = req_buf(ml.vert_graph8.data(), ml.vert_graph8.size() * sizeof(int32_t));
+    ctx->b_face_adj4 = req_buf(ml.face_adj4.data(), ml.face_adj4.size() * sizeof(int32_t));
+    ctx->b_edge_adj8 = req_buf(ml.edge_adj8.data(), ml.edge_adj8.size() * sizeof(int32_t));
+    ctx->b_excl_off = req_buf(ml.vert_excl_off.data(), ml.vert_excl_off.size() * sizeof(int32_t));
+    ctx->b_excl_tris = req_buf(ml.vert_excl_tris.data(), ml.vert_excl_tris.size() * sizeof(int32_t));
+    ctx->b_edge_excl_off = req_buf(ml.edge_excl_off.data(), ml.edge_excl_off.size() * sizeof(int32_t));
+    ctx->b_edge_excl_edges = req_buf(ml.edge_excl_edges.data(), ml.edge_excl_edges.size() * sizeof(int32_t));
+
+    std::vector<int32_t> neg_vt(static_cast<size_t>(V) * 4, -1);
+    std::vector<int32_t> neg_ee(static_cast<size_t>(std::max(1, st.num_edges)) * 4, -1);
+    ctx->b_vt_knn = req_buf(neg_vt.data(), neg_vt.size() * sizeof(int32_t));
+    ctx->b_vt_knn_next = req_buf(neg_vt.data(), neg_vt.size() * sizeof(int32_t));
+    ctx->b_ee_knn = req_buf(neg_ee.data(), neg_ee.size() * sizeof(int32_t));
+    ctx->b_ee_knn_next = req_buf(neg_ee.data(), neg_ee.size() * sizeof(int32_t));
+    ctx->b_pos_snap = req_buf(st.pos.data(), st.pos.size() * sizeof(float));
+    ctx->b_cfl_state = req_buf(nullptr, 4 * sizeof(uint32_t));
+    ctx->b_ind_vt = req_buf(nullptr, 3 * sizeof(uint32_t));
+    ctx->b_ind_ee = req_buf(nullptr, 3 * sizeof(uint32_t));
+    ctx->b_vt_pairs = req_buf(nullptr, static_cast<size_t>(ctx->max_vt_pairs) * 2 * sizeof(int32_t));
+    ctx->b_ee_pairs = req_buf(nullptr, static_cast<size_t>(ctx->max_ee_pairs) * 2 * sizeof(int32_t));
 
     if (!alloc_ok) {
       delete ctx;
@@ -512,17 +691,52 @@ MetalContext *metal_create(CoreState &st) {
       ctx->a_mlp = req_buf(nullptr, static_cast<size_t>(V) * 384 * sizeof(float));
 
       const NSUInteger uV = static_cast<NSUInteger>(V);
+      const char *fp32_env = std::getenv("ANGELO_DEFORMABLE_FP32_NN");
+      const char *fp16_env = std::getenv("ANGELO_DEFORMABLE_FP16_NN");
+      bool force_fp32 = (fp32_env && fp32_env[0] == '1');
+      bool force_fp16 = (fp16_env && fp16_env[0] == '1');
+      ctx->use_fp16_nn = !force_fp32 && (force_fp16 || V >= 2048);
+
       ctx->m_h1 = req_mat(ctx->a_h1, uV, 96);
       ctx->m_h = req_mat(ctx->a_h, uV, 96);
       ctx->m_n1 = req_mat(ctx->a_n1, uV, 96);
       ctx->m_m = req_mat(ctx->a_m, uV, 96);
       ctx->m_mlp = req_mat(ctx->a_mlp, uV, 384);
 
-      ctx->m_w_enc2 = req_mat(ctx->w_enc2_w, 96, 96);
-      ctx->m_w_proj = req_mat(ctx->w_proj_w, 96, 96);
-      ctx->m_w_mlp0 = req_mat(ctx->w_mlp0_w, 384, 96);
-      ctx->m_w_mlp2 = req_mat(ctx->w_mlp2_w, 96, 384);
-      ctx->m_w_dir0 = req_mat(ctx->w_dir0_w, 96, 96);
+      if (ctx->use_fp16_nn) {
+        ctx->w_enc2_f16 = make_f16_buf_from_f32(dev, w.enc2_w.data(), w.enc2_w.size());
+        ctx->w_proj_f16 = make_f16_buf_from_f32(dev, w.proj_w.data(), w.proj_w.size());
+        ctx->w_mlp0_f16 = make_f16_buf_from_f32(dev, w.mlp0_w.data(), w.mlp0_w.size());
+        ctx->w_mlp2_f16 = make_f16_buf_from_f32(dev, w.mlp2_w.data(), w.mlp2_w.size());
+        ctx->w_dir0_f16 = make_f16_buf_from_f32(dev, w.dir0_w.data(), w.dir0_w.size());
+        ctx->a_h1_f16 = make_buf(dev, nullptr, static_cast<size_t>(V) * 96 * sizeof(__fp16));
+        ctx->a_n1_f16 = make_buf(dev, nullptr, static_cast<size_t>(V) * 96 * sizeof(__fp16));
+        ctx->a_m_f16 = make_buf(dev, nullptr, static_cast<size_t>(V) * 96 * sizeof(__fp16));
+        ctx->a_mlp_f16 = make_buf(dev, nullptr, static_cast<size_t>(V) * 384 * sizeof(__fp16));
+
+        if (ctx->w_enc2_f16 && ctx->w_proj_f16 && ctx->w_mlp0_f16 && ctx->w_mlp2_f16 &&
+            ctx->w_dir0_f16 && ctx->a_h1_f16 && ctx->a_n1_f16 && ctx->a_m_f16 && ctx->a_mlp_f16) {
+          ctx->m_h1_f16 = req_mat(ctx->a_h1_f16, uV, 96, MPSDataTypeFloat16);
+          ctx->m_n1_f16 = req_mat(ctx->a_n1_f16, uV, 96, MPSDataTypeFloat16);
+          ctx->m_m_f16 = req_mat(ctx->a_m_f16, uV, 96, MPSDataTypeFloat16);
+          ctx->m_mlp_f16 = req_mat(ctx->a_mlp_f16, uV, 384, MPSDataTypeFloat16);
+
+          ctx->m_w_enc2 = req_mat(ctx->w_enc2_f16, 96, 96, MPSDataTypeFloat16);
+          ctx->m_w_proj = req_mat(ctx->w_proj_f16, 96, 96, MPSDataTypeFloat16);
+          ctx->m_w_mlp0 = req_mat(ctx->w_mlp0_f16, 384, 96, MPSDataTypeFloat16);
+          ctx->m_w_mlp2 = req_mat(ctx->w_mlp2_f16, 96, 384, MPSDataTypeFloat16);
+          ctx->m_w_dir0 = req_mat(ctx->w_dir0_f16, 96, 96, MPSDataTypeFloat16);
+        } else {
+          ctx->use_fp16_nn = false;
+        }
+      }
+      if (!ctx->use_fp16_nn) {
+        ctx->m_w_enc2 = req_mat(ctx->w_enc2_w, 96, 96);
+        ctx->m_w_proj = req_mat(ctx->w_proj_w, 96, 96);
+        ctx->m_w_mlp0 = req_mat(ctx->w_mlp0_w, 384, 96);
+        ctx->m_w_mlp2 = req_mat(ctx->w_mlp2_w, 96, 384);
+        ctx->m_w_dir0 = req_mat(ctx->w_dir0_w, 96, 96);
+      }
 
       ctx->mm_96_96_set = [[MPSMatrixMultiplication alloc]
           initWithDevice:dev transposeLeft:NO transposeRight:YES
@@ -591,6 +805,174 @@ void metal_sync_positions(MetalContext *ctx, const CoreState &st) {
   if (!ctx) return;
   std::memcpy(ctx->b_pos.contents, st.pos.data(), st.pos.size() * sizeof(float));
   std::memcpy(ctx->b_vel.contents, st.vel.data(), st.vel.size() * sizeof(float));
+  ctx->cfl_dirty = true;
+}
+
+static void encode_meshlet_broadphase(
+    id<MTLCommandBuffer> cb, MetalContext *ctx, const CoreState &st, float radius, bool force_rebuild) {
+  MeshletUniformsHost mu{};
+  mu.num_verts = ctx->V;
+  mu.num_tris = st.num_tris;
+  mu.num_edges = st.num_edges;
+  mu.num_meshlets = ctx->num_meshlets;
+  mu.num_superboxes = ctx->num_superboxes;
+  mu.num_edge_meshlets = ctx->num_edge_meshlets;
+  mu.num_edge_superboxes = ctx->num_edge_superboxes;
+  mu.max_vt_pairs = ctx->max_vt_pairs;
+  mu.max_ee_pairs = ctx->max_ee_pairs;
+  mu.force_rebuild = force_rebuild ? 1 : 0;
+  mu.radius = radius;
+  mu.broad_r = std::max(radius * 1.95f, 0.014f);
+  const float cfl_t = 0.38f * std::max(radius, mu.broad_r - radius);
+  mu.cfl_thresh2 = cfl_t * cfl_t;
+
+  {
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    [enc setBytes:&mu length:sizeof(mu) atIndex:0];
+    [enc setBuffer:ctx->b_cfl_state offset:0 atIndex:1];
+    dispatch_1d(enc, g_shared.p_ml_cfl_init, 1);
+    [enc endEncoding];
+  }
+  {
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    [enc setBytes:&mu length:sizeof(mu) atIndex:0];
+    [enc setBuffer:ctx->b_pos offset:0 atIndex:1];
+    [enc setBuffer:ctx->b_pos_snap offset:0 atIndex:2];
+    [enc setBuffer:ctx->b_cfl_state offset:0 atIndex:3];
+    dispatch_1d(enc, g_shared.p_ml_cfl_check, ctx->V);
+    [enc endEncoding];
+  }
+  {
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    if (ctx->num_meshlets > 0) {
+      [enc setBytes:&mu length:sizeof(mu) atIndex:0];
+      [enc setBuffer:ctx->b_pos offset:0 atIndex:1];
+      [enc setBuffer:ctx->b_tris offset:0 atIndex:2];
+      [enc setBuffer:ctx->b_ml_tri_off offset:0 atIndex:3];
+      [enc setBuffer:ctx->b_ml_tri_cnt offset:0 atIndex:4];
+      [enc setBuffer:ctx->b_ml_tris offset:0 atIndex:5];
+      [enc setBuffer:ctx->b_cfl_state offset:0 atIndex:6];
+      [enc setBuffer:ctx->b_ml_boxes offset:0 atIndex:7];
+      dispatch_1d(enc, g_shared.p_ml_tri_boxes, ctx->num_meshlets);
+    }
+    if (ctx->num_edge_meshlets > 0) {
+      [enc setBytes:&mu length:sizeof(mu) atIndex:0];
+      [enc setBuffer:ctx->b_pos offset:0 atIndex:1];
+      [enc setBuffer:ctx->b_edges offset:0 atIndex:2];
+      [enc setBuffer:ctx->b_ml_edge_off offset:0 atIndex:3];
+      [enc setBuffer:ctx->b_ml_edge_cnt offset:0 atIndex:4];
+      [enc setBuffer:ctx->b_ml_edges offset:0 atIndex:5];
+      [enc setBuffer:ctx->b_cfl_state offset:0 atIndex:6];
+      [enc setBuffer:ctx->b_ml_edge_boxes offset:0 atIndex:7];
+      dispatch_1d(enc, g_shared.p_ml_edge_boxes, ctx->num_edge_meshlets);
+    }
+    [enc endEncoding];
+  }
+  {
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    if (ctx->num_superboxes > 0) {
+      [enc setBytes:&mu length:sizeof(mu) atIndex:0];
+      [enc setBuffer:ctx->b_ml_boxes offset:0 atIndex:1];
+      [enc setBuffer:ctx->b_cfl_state offset:0 atIndex:2];
+      [enc setBuffer:ctx->b_sb_boxes offset:0 atIndex:3];
+      dispatch_1d(enc, g_shared.p_ml_tri_sb, ctx->num_superboxes);
+    }
+    if (ctx->num_edge_superboxes > 0) {
+      [enc setBytes:&mu length:sizeof(mu) atIndex:0];
+      [enc setBuffer:ctx->b_ml_edge_boxes offset:0 atIndex:1];
+      [enc setBuffer:ctx->b_cfl_state offset:0 atIndex:2];
+      [enc setBuffer:ctx->b_sb_edge_boxes offset:0 atIndex:3];
+      dispatch_1d(enc, g_shared.p_ml_edge_sb, ctx->num_edge_superboxes);
+    }
+    [enc endEncoding];
+  }
+  {
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    [enc setBytes:&mu length:sizeof(mu) atIndex:0];
+    [enc setBuffer:ctx->b_pos offset:0 atIndex:1];
+    [enc setBuffer:ctx->b_tris offset:0 atIndex:2];
+    [enc setBuffer:ctx->b_ml_tri_off offset:0 atIndex:3];
+    [enc setBuffer:ctx->b_ml_tri_cnt offset:0 atIndex:4];
+    [enc setBuffer:ctx->b_ml_tris offset:0 atIndex:5];
+    [enc setBuffer:ctx->b_ml_boxes offset:0 atIndex:6];
+    [enc setBuffer:ctx->b_sb_boxes offset:0 atIndex:7];
+    [enc setBuffer:ctx->b_vert_graph8 offset:0 atIndex:8];
+    [enc setBuffer:ctx->b_face_adj4 offset:0 atIndex:9];
+    [enc setBuffer:ctx->b_excl_off offset:0 atIndex:10];
+    [enc setBuffer:ctx->b_excl_tris offset:0 atIndex:11];
+    [enc setBuffer:ctx->b_vt_knn offset:0 atIndex:12];
+    [enc setBuffer:ctx->b_vt_pairs offset:0 atIndex:13];
+    [enc setBuffer:ctx->b_cfl_state offset:0 atIndex:14];
+    [enc setBuffer:ctx->b_vt_knn_next offset:0 atIndex:15];
+    [enc setBuffer:ctx->b_torn_faces offset:0 atIndex:16];
+    dispatch_1d(enc, g_shared.p_ml_vt_knn, ctx->V);
+    std::swap(ctx->b_vt_knn, ctx->b_vt_knn_next);
+
+    if (st.num_edges > 0 && ctx->num_edge_meshlets > 0) {
+      [enc setBytes:&mu length:sizeof(mu) atIndex:0];
+      [enc setBuffer:ctx->b_pos offset:0 atIndex:1];
+      [enc setBuffer:ctx->b_edges offset:0 atIndex:2];
+      [enc setBuffer:ctx->b_ml_edge_off offset:0 atIndex:3];
+      [enc setBuffer:ctx->b_ml_edge_cnt offset:0 atIndex:4];
+      [enc setBuffer:ctx->b_ml_edges offset:0 atIndex:5];
+      [enc setBuffer:ctx->b_ml_edge_boxes offset:0 atIndex:6];
+      [enc setBuffer:ctx->b_sb_edge_boxes offset:0 atIndex:7];
+      [enc setBuffer:ctx->b_edge_adj8 offset:0 atIndex:8];
+      [enc setBuffer:ctx->b_ee_knn offset:0 atIndex:9];
+      [enc setBuffer:ctx->b_ee_pairs offset:0 atIndex:10];
+      [enc setBuffer:ctx->b_cfl_state offset:0 atIndex:11];
+      [enc setBuffer:ctx->b_edge_excl_off offset:0 atIndex:12];
+      [enc setBuffer:ctx->b_edge_excl_edges offset:0 atIndex:13];
+      [enc setBuffer:ctx->b_ee_knn_next offset:0 atIndex:14];
+      [enc setBuffer:ctx->b_edge_dead offset:0 atIndex:15];
+      dispatch_1d(enc, g_shared.p_ml_ee_knn, st.num_edges);
+      std::swap(ctx->b_ee_knn, ctx->b_ee_knn_next);
+    }
+
+    [enc setBytes:&mu length:sizeof(mu) atIndex:0];
+    [enc setBuffer:ctx->b_pos offset:0 atIndex:1];
+    [enc setBuffer:ctx->b_pos_snap offset:0 atIndex:2];
+    [enc setBuffer:ctx->b_cfl_state offset:0 atIndex:3];
+    dispatch_1d(enc, g_shared.p_ml_snap, ctx->V);
+    [enc endEncoding];
+  }
+  {
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    [enc setBytes:&mu length:sizeof(mu) atIndex:0];
+    [enc setBuffer:ctx->b_cfl_state offset:0 atIndex:1];
+    [enc setBuffer:ctx->b_ind_vt offset:0 atIndex:2];
+    [enc setBuffer:ctx->b_ind_ee offset:0 atIndex:3];
+    dispatch_1d(enc, g_shared.p_ml_finalize, 1);
+    [enc endEncoding];
+  }
+}
+
+int32_t metal_detect_pairs_debug(
+    MetalContext *ctx, const CoreState &st, float radius,
+    int32_t *out_vt, int32_t max_vt, int32_t *out_ee, int32_t max_ee, int32_t *out_counts) {
+  if (!ctx || !out_counts) return -1;
+  @autoreleasepool {
+    id<MTLCommandBuffer> cb = [g_shared.queue commandBuffer];
+    if (!cb) return -1;
+    encode_meshlet_broadphase(cb, ctx, st, radius, true);
+    [cb commit];
+    [cb waitUntilCompleted];
+    if (cb.status != MTLCommandBufferStatusCompleted) return -1;
+    const uint32_t *counts = static_cast<const uint32_t *>(ctx->b_cfl_state.contents);
+    int32_t n_vt = static_cast<int32_t>(counts[0]);
+    int32_t n_ee = static_cast<int32_t>(counts[1]);
+    int32_t copy_vt = std::min(n_vt, std::max(0, max_vt));
+    int32_t copy_ee = std::min(n_ee, std::max(0, max_ee));
+    if (out_vt && copy_vt > 0) {
+      std::memcpy(out_vt, ctx->b_vt_pairs.contents, static_cast<size_t>(copy_vt) * 2 * sizeof(int32_t));
+    }
+    if (out_ee && copy_ee > 0) {
+      std::memcpy(out_ee, ctx->b_ee_pairs.contents, static_cast<size_t>(copy_ee) * 2 * sizeof(int32_t));
+    }
+    out_counts[0] = n_vt;
+    out_counts[1] = n_ee;
+    return 0;
+  }
 }
 
 void metal_sync_rest_state(MetalContext *ctx, const CoreState &st) {
@@ -607,17 +989,56 @@ void metal_sync_rest_state(MetalContext *ctx, const CoreState &st) {
   if (!st.hinge_weight.empty()) {
     std::memcpy(ctx->b_hinge_wt.contents, st.hinge_weight.data(), st.hinge_weight.size() * sizeof(float));
   }
+  if (!st.edge_dead.empty()) {
+    std::memcpy(ctx->b_edge_dead.contents, st.edge_dead.data(), st.edge_dead.size());
+  }
+  if (!st.edge_rest_len.empty() && ctx->b_edge_rest) {
+    std::memcpy(ctx->b_edge_rest.contents, st.edge_rest_len.data(), st.edge_rest_len.size() * sizeof(float));
+  }
   if (!st.torn_faces.empty()) {
     std::memcpy(ctx->b_torn_faces.contents, st.torn_faces.data(), st.torn_faces.size());
+    ctx->cfl_dirty = true;
+  }
+}
+
+void metal_sync_cloth_aniso(MetalContext *ctx, const CoreState &st) {
+  if (!ctx) return;
+  if (!st.tri_ortho.empty() && ctx->b_tri_ortho) {
+    std::memcpy(ctx->b_tri_ortho.contents, st.tri_ortho.data(), st.tri_ortho.size() * sizeof(float));
+  }
+  if (!st.stitch_rest.empty() && ctx->b_stitch_rest) {
+    std::memcpy(ctx->b_stitch_rest.contents, st.stitch_rest.data(), st.stitch_rest.size() * sizeof(float));
+  }
+  if (!st.stitch_scale.empty() && ctx->b_stitch_scale) {
+    std::memcpy(ctx->b_stitch_scale.contents, st.stitch_scale.data(), st.stitch_scale.size() * sizeof(float));
+  }
+}
+
+void metal_sync_mass(MetalContext *ctx, const CoreState &st) {
+  if (!ctx) return;
+  if (!st.mass.empty() && ctx->b_mass) {
+    std::memcpy(ctx->b_mass.contents, st.mass.data(), st.mass.size() * sizeof(float));
+  }
+}
+
+void metal_sync_grab(MetalContext *ctx, const CoreState &st) {
+  if (!ctx) return;
+  if (!st.grab_verts.empty() && ctx->b_grab_verts) {
+    std::memcpy(ctx->b_grab_verts.contents, st.grab_verts.data(), st.grab_verts.size() * sizeof(int32_t));
+  }
+  if (!st.grab_weights.empty() && ctx->b_grab_weights) {
+    std::memcpy(ctx->b_grab_weights.contents, st.grab_weights.data(), st.grab_weights.size() * sizeof(float));
+  }
+  if (!st.grab_offsets.empty() && ctx->b_grab_offsets) {
+    std::memcpy(ctx->b_grab_offsets.contents, st.grab_offsets.data(), st.grab_offsets.size() * sizeof(float));
   }
 }
 
 int32_t metal_neural_forward_eval(
-    MetalContext *ctx, CoreState &st,
+    MetalContext *ctx, CoreState & /*st*/,
     const float *grad_cur, const float *grad_prev, const float *prev_dx,
     const float *log_scale_in, float max_log_scale,
     float *out_dx, float *out_log_scale) {
-  (void)st;
   if (!ctx || !ctx->has_weights) return -1;
   @autoreleasepool {
     const size_t v3_bytes = static_cast<size_t>(ctx->V) * 3 * sizeof(float);
@@ -652,83 +1073,70 @@ int32_t metal_step_frame(
   if (!ctx) return -1;
   auto t_start = std::chrono::steady_clock::now();
   @autoreleasepool {
-    id<MTLDevice> dev = g_shared.device;
     const int32_t V = ctx->V;
     const int32_t substeps = std::max(1, p.substeps);
     const int32_t iters = std::max(1, p.iterations);
-    const float sub_dt = p.dt / static_cast<float>(substeps);
+    const float safe_dt = std::max(p.dt, 1e-5f);
+    const float sub_dt = safe_dt / static_cast<float>(substeps);
     const bool use_nn = (p.use_neural != 0) && ctx->has_weights;
 
     *static_cast<uint32_t *>(ctx->b_trunc_cnt.contents) = 0u;
     std::memcpy(ctx->b_log_scale.contents, st.log_scale, 3 * sizeof(float));
 
-    int32_t last_vt = 0, last_ee = 0;
+    StepUniformsHost u{};
+    u.num_verts = V;
+    u.num_tris = st.num_tris;
+    u.num_hinges = st.num_hinges;
+    u.num_edges = st.num_edges;
+    u.num_stitches = st.num_stitches;
+    u.num_tets = st.num_tets;
+    u.col_num_tris = ctx->col_num_tris;
+    u.col_bvh_nodes = ctx->col_bvh_nodes;
+    u.n_vt_pairs = 0;
+    u.n_ee_pairs = 0;
+    u.init_mode = (use_nn && st.num_tets == 0 && p.init_mode == 1) ? 3 : p.init_mode;
+    u.soft_attach = p.soft_attach;
+    u.self_collision = p.self_collision;
+    u.enable_dat = p.enable_dat;
+    u.has_floor = p.has_floor;
+    u.joint_body_dat = p.joint_body_dat;
+    u.has_prev_col = ctx->has_prev_col ? 1 : 0;
+
+    u.sub_dt = sub_dt;
+    u.inv_dt2 = 1.0f / std::max(sub_dt * sub_dt, 1e-10f);
+    u.damp = std::exp(-std::max(0.0f, p.air_damping) * sub_dt * 8.0f);
+    u.tri_ke = p.tri_ke; u.tri_ka = p.tri_ka; u.bend_k = p.bend_k;
+    u.tet_mu = p.tet_mu; u.tet_lam = p.tet_lam;
+    u.stitch_k = p.stitch_k; u.attach_k = p.attach_k;
+    u.gx = p.gravity[0]; u.gy = p.gravity[1]; u.gz = p.gravity[2];
+    u.wx = p.wind[0]; u.wy = p.wind[1]; u.wz = p.wind[2];
+    u.body_thickness = p.body_thickness; u.body_stiffness = p.body_stiffness;
+    u.body_friction = p.body_friction; u.self_thickness = p.self_thickness;
+    u.self_stiffness = p.self_stiffness; u.dat_gamma = p.dat_gamma;
+    u.floor_z = p.floor_z; u.max_log_scale = p.max_log_scale;
+    u.use_tri_ortho = st.use_tri_ortho;
+    u.bend_nonlinear = st.bend_nonlinear;
+    u.self_friction = std::max(0.0f, p.self_friction);
+    u.attach_max_force = std::max(0.0f, p.attach_max_force);
+    u.chebyshev_omega = 1.0f;
+    u.strain_limit = (p.strain_limit > 1.0f) ? p.strain_limit : 0.0f;
+    u.grab_count = std::min(st.grab_count, CoreState::kMaxGrabVerts);
+    u.grab_tx = st.grab_target[0];
+    u.grab_ty = st.grab_target[1];
+    u.grab_tz = st.grab_target[2];
+    u.grab_k = st.grab_stiffness;
+    u.grab_max_f = st.grab_max_force;
+    u.inv_substeps = 1.0f / static_cast<float>(substeps);
+    const float cheb_rho = (!use_nn && p.chebyshev_rho > 0.0f) ? std::min(0.992f, p.chebyshev_rho) : 0.0f;
+
+    const float self_radius = std::max(p.self_thickness * 2.5f, 0.007f);
+
+    /* ENTIRE FRAME (all substeps: predict + GPU BVH + meshlet-knn broadphase + swept-prediction DAT +
+     * K elasticity iterations + 113K MPS NN / Chebyshev + grab + indirect self-collision + DAT + vel)
+     * runs inside ONE SINGLE MTLCommandBuffer! */
+    id<MTLCommandBuffer> cb = [g_shared.queue commandBuffer];
+    if (!cb) return -1;
     for (int32_t sub = 0; sub < substeps; ++sub) {
-      /* Broadphase self-collision detection on unified memory (zero copy). */
-      int32_t n_vt = 0, n_ee = 0;
-      if (p.self_collision) {
-        detect_self_collision_pairs(st, static_cast<const float *>(ctx->b_pos.contents),
-                                    std::max(p.self_thickness * 2.5f, 0.007f));
-        n_vt = static_cast<int32_t>(st.vt_pairs.size() / 2);
-        n_ee = static_cast<int32_t>(st.ee_pairs.size() / 2);
-        if (static_cast<size_t>(n_vt) > ctx->vt_cap) {
-          const size_t new_cap = static_cast<size_t>(n_vt) * 2;
-          id<MTLBuffer> grown = make_buf(dev, nullptr, new_cap * 2 * sizeof(int32_t));
-          if (!grown) return -1;
-          ctx->b_vt_pairs = grown;
-          ctx->vt_cap = new_cap;
-        }
-        if (n_vt > 0) std::memcpy(ctx->b_vt_pairs.contents, st.vt_pairs.data(), st.vt_pairs.size() * sizeof(int32_t));
-        if (static_cast<size_t>(n_ee) > ctx->ee_cap) {
-          const size_t new_cap = static_cast<size_t>(n_ee) * 2;
-          id<MTLBuffer> grown = make_buf(dev, nullptr, new_cap * 2 * sizeof(int32_t));
-          if (!grown) return -1;
-          ctx->b_ee_pairs = grown;
-          ctx->ee_cap = new_cap;
-        }
-        if (n_ee > 0) std::memcpy(ctx->b_ee_pairs.contents, st.ee_pairs.data(), st.ee_pairs.size() * sizeof(int32_t));
-      }
-      last_vt = n_vt;
-      last_ee = n_ee;
-
-      StepUniformsHost u{};
-      u.num_verts = V;
-      u.num_tris = st.num_tris;
-      u.num_hinges = st.num_hinges;
-      u.num_edges = st.num_edges;
-      u.num_stitches = st.num_stitches;
-      u.num_tets = st.num_tets;
-      u.col_num_tris = ctx->col_num_tris;
-      u.col_bvh_nodes = ctx->col_bvh_nodes;
-      u.n_vt_pairs = n_vt;
-      u.n_ee_pairs = n_ee;
-      /* Internal adaptive variant for learned cloth, matching the CPU predictor. */
-      u.init_mode = (use_nn && st.num_tets == 0 && p.init_mode == 1) ? 3 : p.init_mode;
-      u.soft_attach = p.soft_attach;
-      u.self_collision = p.self_collision;
-      u.enable_dat = p.enable_dat;
-      u.has_floor = p.has_floor;
-      u.joint_body_dat = p.joint_body_dat;
-      u.has_prev_col = ctx->has_prev_col ? 1 : 0;
-
-      u.sub_dt = sub_dt;
-      u.inv_dt2 = 1.0f / std::max(sub_dt * sub_dt, 1e-10f);
-      u.inv_substeps = 1.0f / static_cast<float>(substeps);
-      u.damp = std::exp(-p.air_damping * sub_dt * 8.0f);
-      u.tri_ke = p.tri_ke; u.tri_ka = p.tri_ka; u.bend_k = p.bend_k;
-      u.tet_mu = p.tet_mu; u.tet_lam = p.tet_lam;
-      u.stitch_k = p.stitch_k; u.attach_k = p.attach_k;
-      u.gx = p.gravity[0]; u.gy = p.gravity[1]; u.gz = p.gravity[2];
-      u.wx = p.wind[0]; u.wy = p.wind[1]; u.wz = p.wind[2];
-      u.body_thickness = p.body_thickness; u.body_stiffness = p.body_stiffness;
-      u.body_friction = p.body_friction; u.self_thickness = p.self_thickness;
-      u.self_stiffness = p.self_stiffness; u.dat_gamma = p.dat_gamma;
-      u.floor_z = p.floor_z; u.max_log_scale = p.max_log_scale;
-
-      /* ENTIRE SUBSTEP (predict + GPU BVH query + K iterations of elasticity + 113K MPS NN + DAT + vel)
-       * executes inside ONE SINGLE MTLCommandBuffer with ZERO CPU synchronization! */
-      id<MTLCommandBuffer> cb = [g_shared.queue commandBuffer];
-      if (!cb) return -1;
       {
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         [enc setBytes:&u length:sizeof(u) atIndex:0];
@@ -739,7 +1147,9 @@ int32_t metal_step_frame(
         [enc setBuffer:ctx->b_prev_vel offset:0 atIndex:5];
         [enc setBuffer:ctx->b_pinned offset:0 atIndex:6];
         [enc setBuffer:ctx->b_pin_targets offset:0 atIndex:7];
+        [enc setBuffer:ctx->b_cand offset:0 atIndex:8];
         dispatch_1d(enc, g_shared.p_predict, V);
+        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
 
         [enc setBytes:&u length:sizeof(u) atIndex:0];
         [enc setBuffer:ctx->b_prev_sub offset:0 atIndex:1];
@@ -756,7 +1166,82 @@ int32_t metal_step_frame(
         [enc endEncoding];
       }
 
+      /* Run meshlet-knn on collision-free b_pos (= x_prev_sub) BEFORE accepting predicted b_cand! */
+      if (p.self_collision) {
+        encode_meshlet_broadphase(cb, ctx, st, self_radius, (sub == 0 && ctx->cfl_dirty));
+      } else if (sub == 0) {
+        uint32_t zero4[4] = {0u, 0u, 0u, 0u};
+        std::memcpy(ctx->b_cfl_state.contents, zero4, sizeof(zero4));
+        uint32_t ind0[3] = {0u, 1u, 1u};
+        std::memcpy(ctx->b_ind_vt.contents, ind0, sizeof(ind0));
+        std::memcpy(ctx->b_ind_ee.contents, ind0, sizeof(ind0));
+      }
+
+      /* Swept prediction DAT: truncate inertial jump x_prev_sub -> x_cand before iteration 0. */
+      {
+        const int32_t use_pred_dat = (p.enable_dat && (p.self_collision || ctx->col_bvh_nodes > 0)) ? 1 : 0;
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (use_pred_dat) {
+          [enc setBytes:&u length:sizeof(u) atIndex:0];
+          [enc setBuffer:ctx->b_pos offset:0 atIndex:1];
+          [enc setBuffer:ctx->b_cand offset:0 atIndex:2];
+          [enc setBuffer:ctx->b_pinned offset:0 atIndex:3];
+          [enc setBuffer:ctx->b_body_pts offset:0 atIndex:4];
+          [enc setBuffer:ctx->b_body_nrm offset:0 atIndex:5];
+          [enc setBuffer:ctx->b_body_valid offset:0 atIndex:6];
+          [enc setBuffer:ctx->b_frac offset:0 atIndex:7];
+          [enc setBuffer:ctx->b_trunc_cnt offset:0 atIndex:8];
+          [enc setBuffer:ctx->b_body_disp offset:0 atIndex:9];
+          dispatch_1d(enc, g_shared.p_dat_init, V);
+          [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+          if (p.self_collision) {
+            [enc setComputePipelineState:g_shared.p_dat_vt];
+            [enc setBytes:&u length:sizeof(u) atIndex:0];
+            [enc setBuffer:ctx->b_pos offset:0 atIndex:1];
+            [enc setBuffer:ctx->b_cand offset:0 atIndex:2];
+            [enc setBuffer:ctx->b_tris offset:0 atIndex:3];
+            [enc setBuffer:ctx->b_vt_pairs offset:0 atIndex:4];
+            [enc setBuffer:ctx->b_frac offset:0 atIndex:5];
+            [enc setBuffer:ctx->b_cfl_state offset:0 atIndex:6];
+            [enc dispatchThreadgroupsWithIndirectBuffer:ctx->b_ind_vt
+                                   indirectBufferOffset:0
+                                  threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+            if (st.num_edges > 0) {
+              [enc setComputePipelineState:g_shared.p_dat_ee];
+              [enc setBytes:&u length:sizeof(u) atIndex:0];
+              [enc setBuffer:ctx->b_pos offset:0 atIndex:1];
+              [enc setBuffer:ctx->b_cand offset:0 atIndex:2];
+              [enc setBuffer:ctx->b_edges offset:0 atIndex:3];
+              [enc setBuffer:ctx->b_ee_pairs offset:0 atIndex:4];
+              [enc setBuffer:ctx->b_frac offset:0 atIndex:5];
+              [enc setBuffer:ctx->b_cfl_state offset:0 atIndex:6];
+              [enc dispatchThreadgroupsWithIndirectBuffer:ctx->b_ind_ee
+                                     indirectBufferOffset:0
+                                    threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+            }
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+          }
+        }
+        [enc setBytes:&u length:sizeof(u) atIndex:0];
+        [enc setBytes:&use_pred_dat length:sizeof(use_pred_dat) atIndex:1];
+        [enc setBuffer:ctx->b_pos offset:0 atIndex:2];
+        [enc setBuffer:ctx->b_cand offset:0 atIndex:3];
+        [enc setBuffer:ctx->b_frac offset:0 atIndex:4];
+        [enc setBuffer:ctx->b_prev_iter offset:0 atIndex:5];
+        [enc setBuffer:ctx->b_trunc_cnt offset:0 atIndex:6];
+        dispatch_1d(enc, g_shared.p_dat_predict_apply, V);
+        [enc endEncoding];
+      }
+
+      float omega = 1.0f;
       for (int32_t it = 0; it < iters; ++it) {
+        if (cheb_rho > 0.0f) {
+          if (it == 0) omega = 1.0f;
+          else if (it == 1) omega = 2.0f / (2.0f - cheb_rho * cheb_rho);
+          else omega = 4.0f / std::max(0.5f, 4.0f - cheb_rho * cheb_rho * omega);
+          omega = std::min(omega, 1.94f);
+        }
+        u.chebyshev_omega = omega;
         /* A. Compute physics gradients on GPU */
         {
           id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
@@ -774,6 +1259,21 @@ int32_t metal_step_frame(
           [enc setBuffer:ctx->b_grad offset:0 atIndex:11];
           [enc setBuffer:ctx->b_diag_h offset:0 atIndex:12];
           dispatch_1d(enc, g_shared.p_vgrad, V);
+          [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+          if (u.grab_count > 0 && u.grab_k > 0.0f) {
+            [enc setComputePipelineState:g_shared.p_grab];
+            [enc setBytes:&u length:sizeof(u) atIndex:0];
+            [enc setBuffer:ctx->b_pos offset:0 atIndex:1];
+            [enc setBuffer:ctx->b_pinned offset:0 atIndex:2];
+            [enc setBuffer:ctx->b_grab_verts offset:0 atIndex:3];
+            [enc setBuffer:ctx->b_grab_weights offset:0 atIndex:4];
+            [enc setBuffer:ctx->b_grab_offsets offset:0 atIndex:5];
+            [enc setBuffer:ctx->b_grad offset:0 atIndex:6];
+            [enc setBuffer:ctx->b_diag_h offset:0 atIndex:7];
+            NSUInteger grab_tg = std::min<NSUInteger>(256, g_shared.p_grab.maxTotalThreadsPerThreadgroup);
+            [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(grab_tg, 1, 1)];
+          }
 
           if (st.num_tets > 0) {
             [enc setBytes:&u length:sizeof(u) atIndex:0];
@@ -795,6 +1295,7 @@ int32_t metal_step_frame(
               [enc setBuffer:ctx->b_grad offset:0 atIndex:6];
               [enc setBuffer:ctx->b_diag_h offset:0 atIndex:7];
               [enc setBuffer:ctx->b_torn_faces offset:0 atIndex:8];
+              [enc setBuffer:ctx->b_tri_ortho offset:0 atIndex:9];
               dispatch_1d(enc, g_shared.p_stretch, st.num_tris);
             }
             if (st.num_hinges > 0) {
@@ -812,34 +1313,45 @@ int32_t metal_step_frame(
               [enc setBytes:&u length:sizeof(u) atIndex:0];
               [enc setBuffer:ctx->b_pos offset:0 atIndex:1];
               [enc setBuffer:ctx->b_stitches offset:0 atIndex:2];
-              [enc setBuffer:ctx->b_grad offset:0 atIndex:3];
-              [enc setBuffer:ctx->b_diag_h offset:0 atIndex:4];
+              [enc setBuffer:ctx->b_stitch_rest offset:0 atIndex:3];
+              [enc setBuffer:ctx->b_stitch_scale offset:0 atIndex:4];
+              [enc setBuffer:ctx->b_grad offset:0 atIndex:5];
+              [enc setBuffer:ctx->b_diag_h offset:0 atIndex:6];
               dispatch_1d(enc, g_shared.p_stitch, st.num_stitches);
             }
           }
           if (p.self_collision && p.self_stiffness > 0.0f) {
-            if (n_vt > 0) {
-              [enc setBytes:&u length:sizeof(u) atIndex:0];
-              [enc setBuffer:ctx->b_pos offset:0 atIndex:1];
-              [enc setBuffer:ctx->b_tris offset:0 atIndex:2];
-              [enc setBuffer:ctx->b_vt_pairs offset:0 atIndex:3];
-              [enc setBuffer:ctx->b_grad offset:0 atIndex:4];
-              [enc setBuffer:ctx->b_diag_h offset:0 atIndex:5];
-              dispatch_1d(enc, g_shared.p_self_vt, n_vt);
-            }
-            if (n_ee > 0) {
+            [enc setComputePipelineState:g_shared.p_self_vt];
+            [enc setBytes:&u length:sizeof(u) atIndex:0];
+            [enc setBuffer:ctx->b_pos offset:0 atIndex:1];
+            [enc setBuffer:ctx->b_tris offset:0 atIndex:2];
+            [enc setBuffer:ctx->b_vt_pairs offset:0 atIndex:3];
+            [enc setBuffer:ctx->b_grad offset:0 atIndex:4];
+            [enc setBuffer:ctx->b_diag_h offset:0 atIndex:5];
+            [enc setBuffer:ctx->b_cfl_state offset:0 atIndex:6];
+            [enc setBuffer:ctx->b_prev_sub offset:0 atIndex:7];
+            [enc dispatchThreadgroupsWithIndirectBuffer:ctx->b_ind_vt
+                                   indirectBufferOffset:0
+                                  threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+
+            if (st.num_edges > 0) {
+              [enc setComputePipelineState:g_shared.p_self_ee];
               [enc setBytes:&u length:sizeof(u) atIndex:0];
               [enc setBuffer:ctx->b_pos offset:0 atIndex:1];
               [enc setBuffer:ctx->b_edges offset:0 atIndex:2];
               [enc setBuffer:ctx->b_ee_pairs offset:0 atIndex:3];
               [enc setBuffer:ctx->b_grad offset:0 atIndex:4];
-              dispatch_1d(enc, g_shared.p_self_ee, n_ee);
+              [enc setBuffer:ctx->b_cfl_state offset:0 atIndex:5];
+              [enc setBuffer:ctx->b_diag_h offset:0 atIndex:6];
+              [enc dispatchThreadgroupsWithIndirectBuffer:ctx->b_ind_ee
+                                     indirectBufferOffset:0
+                                    threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
             }
           }
           [enc endEncoding];
         }
 
-        /* B. Optimizer step: 113K Learned Optimizer (MPS + MSL) OR analytical preconditioned step */
+        /* B. Optimizer step: 113K Learned Optimizer (MPS + MSL) OR analytical preconditioned + Chebyshev step */
         if (use_nn) {
           encode_neural_pass(cb, ctx, u, ctx->b_grad, ctx->b_hist_grad, ctx->b_hist_dx, 1);
         } else {
@@ -850,11 +1362,44 @@ int32_t metal_step_frame(
           [enc setBuffer:ctx->b_diag_h offset:0 atIndex:3];
           [enc setBuffer:ctx->b_pinned offset:0 atIndex:4];
           [enc setBuffer:ctx->b_cand offset:0 atIndex:5];
+          [enc setBuffer:ctx->b_prev_iter offset:0 atIndex:6];
           dispatch_1d(enc, g_shared.p_analytical, V);
           [enc endEncoding];
         }
 
-        /* C. GPU Divide-and-Truncate (DAT) separating-plane projection + history update */
+        /* B2. Optional pre-DAT unilateral tensile edge strain limiter on GPU */
+        if (u.strain_limit > 1.0f && st.num_edges > 0 && st.num_tets == 0) {
+          id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+          for (int32_t pass = 0; pass < 4; ++pass) {
+            [enc setBytes:&V length:sizeof(V) atIndex:0];
+            [enc setBuffer:ctx->b_sl_dx offset:0 atIndex:1];
+            [enc setBuffer:ctx->b_sl_cnt offset:0 atIndex:2];
+            dispatch_1d(enc, g_shared.p_strain_zero, V);
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+            [enc setBytes:&u length:sizeof(u) atIndex:0];
+            [enc setBuffer:ctx->b_cand offset:0 atIndex:1];
+            [enc setBuffer:ctx->b_mass offset:0 atIndex:2];
+            [enc setBuffer:ctx->b_pinned offset:0 atIndex:3];
+            [enc setBuffer:ctx->b_edges offset:0 atIndex:4];
+            [enc setBuffer:ctx->b_edge_rest offset:0 atIndex:5];
+            [enc setBuffer:ctx->b_edge_dead offset:0 atIndex:6];
+            [enc setBuffer:ctx->b_sl_dx offset:0 atIndex:7];
+            [enc setBuffer:ctx->b_sl_cnt offset:0 atIndex:8];
+            dispatch_1d(enc, g_shared.p_strain_accum, st.num_edges);
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+
+            [enc setBytes:&V length:sizeof(V) atIndex:0];
+            [enc setBuffer:ctx->b_cand offset:0 atIndex:1];
+            [enc setBuffer:ctx->b_sl_dx offset:0 atIndex:2];
+            [enc setBuffer:ctx->b_sl_cnt offset:0 atIndex:3];
+            dispatch_1d(enc, g_shared.p_strain_apply, V);
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+          }
+          [enc endEncoding];
+        }
+
+        /* C. Indirect GPU Divide-and-Truncate (DAT) separating-plane projection + history update */
         {
           id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
           [enc setBytes:&u length:sizeof(u) atIndex:0];
@@ -868,24 +1413,35 @@ int32_t metal_step_frame(
           [enc setBuffer:ctx->b_trunc_cnt offset:0 atIndex:8];
           [enc setBuffer:ctx->b_body_disp offset:0 atIndex:9];
           dispatch_1d(enc, g_shared.p_dat_init, V);
+          [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
 
-          if (p.enable_dat && n_vt > 0) {
+          if (p.enable_dat && p.self_collision) {
+            [enc setComputePipelineState:g_shared.p_dat_vt];
             [enc setBytes:&u length:sizeof(u) atIndex:0];
             [enc setBuffer:ctx->b_pos offset:0 atIndex:1];
             [enc setBuffer:ctx->b_cand offset:0 atIndex:2];
             [enc setBuffer:ctx->b_tris offset:0 atIndex:3];
             [enc setBuffer:ctx->b_vt_pairs offset:0 atIndex:4];
             [enc setBuffer:ctx->b_frac offset:0 atIndex:5];
-            dispatch_1d(enc, g_shared.p_dat_vt, n_vt);
-          }
-          if (p.enable_dat && n_ee > 0) {
-            [enc setBytes:&u length:sizeof(u) atIndex:0];
-            [enc setBuffer:ctx->b_pos offset:0 atIndex:1];
-            [enc setBuffer:ctx->b_cand offset:0 atIndex:2];
-            [enc setBuffer:ctx->b_edges offset:0 atIndex:3];
-            [enc setBuffer:ctx->b_ee_pairs offset:0 atIndex:4];
-            [enc setBuffer:ctx->b_frac offset:0 atIndex:5];
-            dispatch_1d(enc, g_shared.p_dat_ee, n_ee);
+            [enc setBuffer:ctx->b_cfl_state offset:0 atIndex:6];
+            [enc dispatchThreadgroupsWithIndirectBuffer:ctx->b_ind_vt
+                                   indirectBufferOffset:0
+                                  threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+
+            if (st.num_edges > 0) {
+              [enc setComputePipelineState:g_shared.p_dat_ee];
+              [enc setBytes:&u length:sizeof(u) atIndex:0];
+              [enc setBuffer:ctx->b_pos offset:0 atIndex:1];
+              [enc setBuffer:ctx->b_cand offset:0 atIndex:2];
+              [enc setBuffer:ctx->b_edges offset:0 atIndex:3];
+              [enc setBuffer:ctx->b_ee_pairs offset:0 atIndex:4];
+              [enc setBuffer:ctx->b_frac offset:0 atIndex:5];
+              [enc setBuffer:ctx->b_cfl_state offset:0 atIndex:6];
+              [enc dispatchThreadgroupsWithIndirectBuffer:ctx->b_ind_ee
+                                     indirectBufferOffset:0
+                                    threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+            }
+            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
           }
 
           [enc setBytes:&u length:sizeof(u) atIndex:0];
@@ -896,6 +1452,7 @@ int32_t metal_step_frame(
           [enc setBuffer:ctx->b_hist_grad offset:0 atIndex:5];
           [enc setBuffer:ctx->b_hist_dx offset:0 atIndex:6];
           [enc setBuffer:ctx->b_trunc_cnt offset:0 atIndex:7];
+          [enc setBuffer:ctx->b_prev_iter offset:0 atIndex:8];
           dispatch_1d(enc, g_shared.p_dat_apply, V);
           [enc endEncoding];
         }
@@ -913,13 +1470,15 @@ int32_t metal_step_frame(
         dispatch_1d(enc, g_shared.p_update_vel, V);
         [enc endEncoding];
       }
-
-      [cb commit];
-      [cb waitUntilCompleted];
-      if (cb.status != MTLCommandBufferStatusCompleted) {
-        return -1;
-      }
     }
+    ctx->cfl_dirty = false;
+    [cb commit];
+    [cb waitUntilCompleted];
+    if (cb.status != MTLCommandBufferStatusCompleted) return -1;
+
+    const uint32_t *cfl_read = static_cast<const uint32_t *>(ctx->b_cfl_state.contents);
+    const int32_t last_vt = static_cast<int32_t>(cfl_read[0]);
+    const int32_t last_ee = static_cast<int32_t>(cfl_read[1]);
 
     const float *gpu_pos = static_cast<const float *>(ctx->b_pos.contents);
     std::memcpy(st.pos.data(), gpu_pos, static_cast<size_t>(V) * 3 * sizeof(float));

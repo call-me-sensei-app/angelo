@@ -1036,13 +1036,15 @@ static void wm_window_update_eventstate_modifiers_clear(wmWindowManager *wm,
   }
 }
 
-static void wm_window_update_eventstate(wmWindow *win)
+static bool wm_window_update_eventstate(wmWindow *win)
 {
   /* Update mouse position when a window is activated. */
   int xy[2];
   if (wm_cursor_position_get(win, &xy[0], &xy[1])) {
     copy_v2_v2_int(win->runtime->eventstate->xy, xy);
+    return true;
   }
+  return false;
 }
 
 static void wm_window_ensure_eventstate(wmWindow *win)
@@ -1868,7 +1870,7 @@ static void wm_window_activated(wmWindowManager *wm, wmWindow *win, const uint64
   wm_window_update_eventstate_modifiers(wm, win, event_time_ms);
 
   /* Entering window, update mouse position (without sending an event). */
-  wm_window_update_eventstate(win);
+  const bool cursor_known = wm_window_update_eventstate(win);
 
   /* No context change! `C->wm->runtime->windrawable` is drawable, or for area queues. */
   wm->runtime->winactive = win;
@@ -1903,6 +1905,20 @@ static void wm_window_activated(wmWindowManager *wm, wmWindow *win, const uint64
   event.flag = WM_EVENT_CURSOR_REFRESH;
 
   WM_event_add(win, &event);
+#ifdef WITH_PYTHON
+  /* Angelo: feed the activation's synthetic move to the guard so `activation_move` is consumed
+   * here instead of swallowing the person's first real pointer or pen move after activation. */
+  if (cursor_known) {
+    BPY_angelo_guard_note_input(win,
+                                event.xy[0],
+                                event.xy[1],
+                                event.type,
+                                event.val,
+                                WM_angelo_pointer_region(win, event.xy));
+  }
+#else
+  UNUSED_VARS(cursor_known);
+#endif
 }
 
 bool WM_window_activate_simulate(wmWindowManager *wm, wmWindow *win)
@@ -3680,6 +3696,16 @@ void WM_window_IME_end(wmWindow *win)
 
   BLI_assert(win);
 
+  if (!win->runtime->ime_owner.has_value()) {
+    return;
+  }
+  /* A focus change can precede already queued text. Do not type it into the next field. */
+  for (wmEvent &event : win->runtime->event_queue) {
+    if (event.custom == EVT_DATA_IME) {
+      event.type = EVENT_NONE;
+    }
+  }
+
   if (win->runtime->ime_data_is_composing) {
     /* NOTE: ending cancels the composition, however editors have no reliable signal to erase
      * their preview. The GHOST "composite end" event is dispatched at the mouse, which may be
@@ -3689,18 +3715,8 @@ void WM_window_IME_end(wmWindow *win)
     WM_main_add_notifier(NC_WINDOW, nullptr);
   }
   win->runtime->ime_owner = std::nullopt;
-  /* NOTE(@ideasman42): on WAYLAND and Windows a call to "begin" must be closed by an "end" call.
-   * Even if no IME events were generated (which assigned `ime_data`).
-   * TODO: check if #GHOST_EndIME can run on APPLE without causing problems. */
-#  ifdef __APPLE__
-  /* Null when no IME events occurred since the last "end",
-   * common as callers end without checking an IME editor exists,
-   * see #WM_window_IME_region_refresh. */
-  if (win->runtime->ime_data == nullptr) {
-    return;
-  }
-#  endif
-
+  /* Also release Cocoa focus if the field has received no text yet. Dictation can
+   * arrive independently of keystrokes, even with an ASCII input source. */
   GHOST_IWindow *ghost_window = static_cast<GHOST_IWindow *>(win->runtime->ghostwin);
   ghost_window->endIME();
 
@@ -3813,7 +3829,7 @@ static bool wm_window_IME_popup_open(const wmWindow *win)
   return false;
 }
 
-bool WM_window_IME_script_attach(wmWindow *win, const int x, const int y, const int height)
+static bool wm_window_ime_script_attach(wmWindow *win, const int x, const int y, const int height)
 {
   if ((WM_capabilities_flag() & WM_CAPABILITY_INPUT_IME) == 0) {
     return false;
@@ -3849,6 +3865,23 @@ bool WM_window_IME_script_attach(wmWindow *win, const int x, const int y, const 
   WM_window_IME_begin(win, rect[0], rect[1], rect[2], rect[3], bke::wmIMEOwnerType::Script);
   win->runtime->ime_script_rect = rect;
   return win->runtime->ime_owner == bke::wmIMEOwnerType::Script;
+}
+
+bool WM_window_IME_script_attach(wmWindow *win,
+                                 const int x,
+                                 const int y,
+                                 const int height,
+                                 const int selection_start,
+                                 const int selection_end)
+{
+  if (!wm_window_ime_script_attach(win, x, y, height)) {
+    return false;
+  }
+  if (selection_start >= 0 && selection_end >= selection_start) {
+    auto *ghost_window = static_cast<GHOST_IWindow *>(win->runtime->ghostwin);
+    ghost_window->setIMESelection(selection_start, selection_end);
+  }
+  return true;
 }
 
 void WM_window_IME_script_detach(wmWindow *win)

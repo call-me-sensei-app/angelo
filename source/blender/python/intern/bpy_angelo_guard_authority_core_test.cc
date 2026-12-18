@@ -140,6 +140,24 @@ TEST_F(AuthorityTest, ADialogsHeldConsentEndsWithAnAgentRunAndLastsWhatAConfirmN
   EXPECT_FALSE(a.peek("angelo.flow_run", "dialog:4", 3.2));
 }
 
+TEST_F(AuthorityTest, PropertyAndDeferredTicketsNeverGrantPersonScope)
+{
+  a.mint("prop.allow_local_cli", "ui", 1.0);
+  a.hold_dialog("prop.allow_local_cli", "p1", 1.0, false);
+  a.hold_dialog("deferred.external_addon", "d1", 1.0, false);
+  EXPECT_FALSE(a.take_grant("prop.allow_local_cli", "ui", 1.1));
+  EXPECT_FALSE(a.take_grant("prop.allow_local_cli", "p1", 1.1));
+  EXPECT_FALSE(a.take_grant("deferred.external_addon", "d1", 1.1));
+  EXPECT_TRUE(a.take("prop.allow_local_cli", "ui", 1.2)) << "refused take_grant leaves ticket";
+  EXPECT_TRUE(a.take("prop.allow_local_cli", "p1", 1.2));
+  EXPECT_TRUE(a.take("deferred.external_addon", "d1", 1.2));
+  a.hold_dialog("prop.allow_local_cli", "p2", 2.0, false);
+  a.hold_dialog("deferred.external_addon", "d2", 2.0, false);
+  a.note_outside_work();
+  EXPECT_FALSE(a.take("prop.allow_local_cli", "p2", 2.1));
+  EXPECT_FALSE(a.take("deferred.external_addon", "d2", 2.1));
+}
+
 /** The review of a6edbf3, MUST: outside work landing (a generation's result, a job's end) ends a
  * dialog's held consent and a gesture's hold, and nothing else. The person's own move into a
  * control, and a press ticket they already minted, stay theirs: outside work synthesizes no input,

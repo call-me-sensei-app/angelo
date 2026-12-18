@@ -443,6 +443,15 @@ def _moved_chats(stack):
     return notice.card("/config")
 
 
+def _motion_combo(stack):
+    # This gallery measures controls on a text-only view. The GUI suite exercises the live drawing.
+    module = _blender(stack, "motion_combo_card")
+    card = module.ComboCard(None)
+    card.humanoid = True
+    card.rig_object = lambda: SimpleNamespace(name="Dancer", animation_data=None, mode="POSE")
+    return card
+
+
 def _between(stack):
     """The In-between card with no rig chosen (its own pack): its setup state, as the Motion card's."""
     between = _blender(stack, "motion_between_card")
@@ -631,6 +640,46 @@ def _headless_busy(stack):   # Another Angelo works for an app without its windo
     return busy_card.BusyCard("Claude Code", True, types.SimpleNamespace(quit=_noop, end=_noop), "win32")
 
 
+def _places(stack):
+    from angelo_agent import places_card
+    defaults = places_card.default_places_paths(home="/home/artist")
+    effects = types.SimpleNamespace(
+        initial_places=lambda: dict(defaults),
+        recommended_places=lambda: dict(defaults),
+        save_places=lambda places: (places, ()),
+        pick_folder=lambda *a, **k: False,
+    )
+    return places_card.PlacesCard(effects, _noop, places=defaults)
+
+
+def _game_dev(stack):
+    from angelo_agent import game_dev_card
+    _patch(stack, game_dev_card, "SESSION", {"collapsed": None, "anchor": None})
+    snap = game_dev_card.Snapshot(mesh_name="HeroArmor", gn_modifier="ArmorTrim", default_output_dir="/exports/gamedev")
+    source = SimpleNamespace(snapshot=lambda: snap, apply=lambda *a, **k: (True, "success", "", ""))
+    return game_dev_card.GameDevCard(source)
+
+
+def _arch_cad(stack):
+    from angelo_agent import arch_cad_card
+    _patch(stack, arch_cad_card, "SESSION", {"collapsed": None, "anchor": None})
+    snap = arch_cad_card.Snapshot(mesh_name="Wall_01", selected_meshes=2, default_output_dir="/exports/archcad")
+    source = SimpleNamespace(snapshot=lambda: snap, apply=lambda *a, **k: (True, "success", "", ""))
+    return arch_cad_card.ArchCadCard(source)
+
+
+def _v30_corner_card(mod_name, cls_name, **snap_kw):
+    def _factory(stack):
+        import importlib
+        mod = importlib.import_module("angelo_agent." + mod_name)
+        if hasattr(mod, "SESSION"):
+            _patch(stack, mod, "SESSION", {"collapsed": None, "anchor": None})
+        snap = mod.Snapshot(**snap_kw)
+        source = SimpleNamespace(snapshot=lambda: snap, apply=lambda *a, **k: (True, "success", "", ""))
+        return getattr(mod, cls_name)(source)
+    return _factory
+
+
 FACTORIES = {
     ("about_card", "AboutCard"): _about,
     ("headless_busy_card", "BusyCard"): _headless_busy,
@@ -639,6 +688,7 @@ FACTORIES = {
     ("hair_card", "HairCard"): _stylized_hair,
     ("flesh_card", "FleshCard"): _flesh,
     ("motion_between_card", "BetweenCard"): _between,
+    ("motion_combo_card", "ComboCard"): _motion_combo,
     ("moved_state_notice", "MovedChatsCard"): _moved_chats,
     ("safe_start_notice", "SafeStartCard"): _safe_start,
     ("ai_render_card", "AiRenderCard"): _ai_render,
@@ -662,6 +712,20 @@ FACTORIES = {
     ("look_card", "LookCard"): _look,
     ("motion_card", "MotionCard"): _motion,
     ("photo_drop_card", "PhotoDropCard"): _photo_drop,
+    ("places_card", "PlacesCard"): _places,
+    ("game_dev_card", "GameDevCard"): _game_dev,
+    ("arch_cad_card", "ArchCadCard"): _arch_cad,
+    ("openpbr_card", "OpenPbrCard"): _v30_corner_card("openpbr_card", "OpenPbrCard", object_name="Hero", material_name="Mat"),
+    ("pbr_paint_card", "PbrPaintCard"): _v30_corner_card("pbr_paint_card", "PbrPaintCard", object_name="Hero", layer_count=2),
+    ("v30_fluids_card", "V30FluidsCard"): _v30_corner_card("v30_fluids_card", "V30FluidsCard", mesh_name="Domain"),
+    ("v30_pipeline_card", "V30PipelineCard"): _v30_corner_card("v30_pipeline_card", "V30PipelineCard", mesh_name="Hero", scene_meshes=4),
+    ("blockout_video_card", "BlockoutGuideCard"): _v30_corner_card("blockout_video_card", "BlockoutGuideCard", camera_name="Camera"),
+    ("pro_scene_card", "ProSceneCard"): _v30_corner_card("pro_scene_card", "ProSceneCard", object_name="Gear", object_type="MESH", selected_count=2),
+    ("v27_physics_card", "V27PhysicsCard"): _v30_corner_card("v27_physics_card", "V27PhysicsCard", mesh_name="Wall", selected_count=1),
+    ("v27_char_card", "V27CharCard"): _v30_corner_card("v27_char_card", "V27CharCard", mesh_name="Body", armature_name="Rig"),
+    ("skin_voxel_card", "SkinVoxelCard"): _v30_corner_card("skin_voxel_card", "SkinVoxelCard", mesh_name="Body", armature_name="Rig"),
+    ("jewelry_card", "JewelryCard"): _v30_corner_card("jewelry_card", "JewelryCard", active_name="Ring", active_type="MESH", is_mm_scene=True, selected_count=1),
+    ("mograph_fields_card", "MoGraphFieldsCard"): _v30_corner_card("mograph_fields_card", "MoGraphFieldsCard", object_name="Cloner", field_count=1),
     ("personal_endpoint_sheet", "PersonalEndpointSheet"): _personal_endpoint,
     ("pixel_art_card", "PixelArtCard"): _pixel_art,
     ("providers_sheet", "ConnectionSheet"): _connection,

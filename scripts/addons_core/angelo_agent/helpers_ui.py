@@ -12,7 +12,7 @@ import bpy
 from . import helpers_files, helpers_origin, helpers_save_continue, helpers_scene, helpers_set_down, helpers_system
 from . import helpers_tidy, script_confinement
 from . import helpers_spec as spec
-from .helpers_reports import refusal_text
+from .helpers_reports import refusal_text, tidy_summary
 from .helpers_spec import HelperError
 from .input_policy import modal_options
 from .ui_text import iface_, list_join, n_, plural_, rpt_
@@ -232,7 +232,8 @@ class ANGELO_OT_mirror_across(_Helper, bpy.types.Operator):
 class ANGELO_OT_tidy_mesh(_Helper, bpy.types.Operator):
     bl_idname = "angelo.tidy_mesh"
     bl_label = "Tidy Mesh"
-    bl_description = ("Clean up redundant points and faces, keep authored mesh data and turn faces outward")
+    bl_description = ("Clean up redundant points and faces, preserve UVs and weights, clear custom normals when "
+                      "cleaning, and turn faces outward")
 
     merge: bpy.props.BoolProperty(name="Merge Doubled Points", default=True)
     degenerate: bpy.props.BoolProperty(name="Dissolve Degenerate", default=True)
@@ -240,6 +241,9 @@ class ANGELO_OT_tidy_mesh(_Helper, bpy.types.Operator):
     loose: bpy.props.BoolProperty(name="Remove Loose Parts", default=False)
     straight: bpy.props.BoolProperty(name="Dissolve Straight-Line Points", default=True)
     normals: bpy.props.BoolProperty(name="Faces Outward", default=True)
+    clear_custom_normals: bpy.props.BoolProperty(
+        name="Clear Custom Normals", default=True,
+        description="Clear custom split normals (keeping hard creases as Sharp edges) instead of refusing meshes that carry them")
     distance: bpy.props.FloatProperty(name=n_("Distance (m)"), default=spec.MERGE_DISTANCE, min=1e-7, max=1.0,
                                       precision=5, step=0.001,
                                       description="Points closer than this merge")
@@ -248,13 +252,9 @@ class ANGELO_OT_tidy_mesh(_Helper, bpy.types.Operator):
     def run(self, context):
         steps = [step for step in spec.TIDY_STEPS if getattr(self, step)]
         selection = context.objects_in_mode if context.mode == 'EDIT_MESH' else None
-        receipt = helpers_tidy.tidy(context, _chosen(self, context, selection=selection)[0], steps, self.distance)
-        tidied = receipt["meshes"]
-        removed = sum(mesh["before"]["points"] - mesh["after"]["points"] for mesh in tidied)
-        faces = sum(mesh["before"]["faces"] - mesh["after"]["faces"] for mesh in tidied)
-        return _done(self, iface_("Tidied {meshes}: {points} points and {faces} faces fewer",
-                                  meshes=plural_(len(tidied), "{count} mesh", "{count} meshes"),
-                                  points=removed, faces=faces))
+        receipt = helpers_tidy.tidy(context, _chosen(self, context, selection=selection)[0], steps, self.distance,
+                                    clear_custom_normals=self.clear_custom_normals)
+        return _done(self, tidy_summary(receipt["meshes"]))
 
 
 class ANGELO_OT_save_version(bpy.types.Operator):

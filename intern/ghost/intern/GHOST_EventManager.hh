@@ -101,6 +101,19 @@ class GHOST_EventManager {
    */
   void removeTypeEvents(GHOST_TEventType type, const GHOST_IWindow *window = nullptr);
 
+  /**
+   * Removes events of a certain type matching a predicate from the stack.
+   * The window parameter is optional.
+   * If non-null, the routine will inspect events only associated with that window.
+   * If predicate is null, all events of the given type (and window) are removed.
+   * \param type: The type of events to inspect.
+   * \param window: The window to remove the events for.
+   * \param predicate: Returns true for events that should be removed.
+   */
+  void removeTypeEventsIf(GHOST_TEventType type,
+                          const GHOST_IWindow *window,
+                          bool (*predicate)(const GHOST_IEvent *));
+
  protected:
   /**
    * Removes all events from the stack.

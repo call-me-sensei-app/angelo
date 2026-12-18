@@ -15,7 +15,7 @@ def _register_bake_operator():
     addons_core = str(Path(__file__).resolve().parents[1] / "addons_core")
     if addons_core not in sys.path:
         sys.path.append(addons_core)
-    from angelo_agent.bake_maps_card import ANGELO_OT_bake_maps
+    from angelo_agent.bake_maps_operator import ANGELO_OT_bake_maps
     if not ANGELO_OT_bake_maps.is_registered:
         bpy.utils.register_class(ANGELO_OT_bake_maps)
 
@@ -27,6 +27,6 @@ def register():
 
 def unregister():
     if bpy.app.background and hasattr(bpy.types, "ANGELO_OT_bake_maps"):
-        from angelo_agent.bake_maps_card import ANGELO_OT_bake_maps
+        from angelo_agent.bake_maps_operator import ANGELO_OT_bake_maps
         if ANGELO_OT_bake_maps.is_registered:
             bpy.utils.unregister_class(ANGELO_OT_bake_maps)

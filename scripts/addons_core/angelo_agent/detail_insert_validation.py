@@ -8,6 +8,7 @@ from math import fsum, isclose, isfinite, tau
 
 from .detail_insert_footprint import loop_triangles
 from .detail_insert_mesh import FLOAT_EPSILON
+from . import mesh_buffers
 
 
 @dataclass
@@ -176,7 +177,7 @@ def preserves_remote_faces(original, result, origins, part):
     from mathutils.bvhtree import BVHTree
 
     points = np.empty(len(part.vertices) * 3, dtype=np.float32)
-    part.vertices.foreach_get("co", points)
+    mesh_buffers.read_positions(part, points)
     points = points.reshape(-1, 3)
     bounds = list(zip(points.min(axis=0).tolist(), points.max(axis=0).tolist()))
     part.calc_loop_triangles()

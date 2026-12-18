@@ -235,8 +235,16 @@ class ANGELO_OT_face_expressions(bpy.types.Operator):
             return {"CANCELLED"}
         written = fb.write_keys(gathered, plan, self.replace_own, self.replace_edited)
         # Measured from the keys now on the meshes, kept ones included: a check is true of the file.
-        measured = facts.measure(gathered.points, gathered.triangles, fb.written_offsets(gathered, list(offsets)),
-                                 marks)
+        written_off = fb.written_offsets(gathered, list(offsets))
+        measured = facts.measure(gathered.points, gathered.triangles, written_off, marks)
+        try:
+            motion_sweep = facts.sweep_motion(gathered.points, gathered.triangles, written_off, marks)
+            motion_sweep_summary = {
+                "ok": motion_sweep["ok"], "poses_tested": motion_sweep["poses_tested"],
+                "issue_count": motion_sweep["issue_count"], "issues": motion_sweep["issues"][:8],
+            }
+        except Exception:  # noqa: BLE001
+            motion_sweep_summary = None
         try:
             proposal = json.loads(head.get(fb.STATUS, "{}"))
         except ValueError:
@@ -255,7 +263,7 @@ class ANGELO_OT_face_expressions(bpy.types.Operator):
             notes = notes + [note + ", ".join(edited)]
         # ``run`` ties the head and its parts' records together whatever they are renamed to (v7 break-it review, S2);
         # ``own`` is each object's own written/kept lists, so nothing is looked up by name.
-        record = {"checks": results, "notes": notes + part_notes, "written": written, "kept": kept,
+        record = {"checks": results, "motion_sweep": motion_sweep_summary, "notes": notes + part_notes, "written": written, "kept": kept,
                   "run": uuid.uuid4().hex,
                   "landmarks_from": "parameter" if self.landmarks else "markers",
                   "landmarks": {k: [round(float(c), 7) for c in v] for k, v in marks.items()},

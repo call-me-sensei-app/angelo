@@ -35,14 +35,16 @@ class Surface {
   Surface &operator=(const Surface &) = delete;
 
   /**
-   * For each point: the distance to the nearest point of the surface, that triangle's index and the
-   * nearest point itself. Runs on all cores; the surface is only read. A surface with no triangles gives
-   * infinite distances and index -1.
+   * For each point: the distance to the nearest point of the surface, that triangle's index, the
+   * nearest point itself, and optionally the unit face normal (degenerate/missing -> (0, 0, 1)).
+   * Runs on all cores; the surface is only read. A surface with no triangles gives infinite
+   * distances and index -1.
    */
   void nearest(Span<float3> points,
                MutableSpan<float> r_distance,
                MutableSpan<int> r_tri,
-               MutableSpan<float3> r_point) const;
+               MutableSpan<float3> r_point,
+               MutableSpan<float3> r_normal = {}) const;
 };
 
 /**

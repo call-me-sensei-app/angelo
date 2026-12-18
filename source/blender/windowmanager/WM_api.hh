@@ -533,15 +533,16 @@ std::optional<IndexRange> WM_window_IME_composite_select_range(const wmIMEData *
  * \return false (and no session) while a text button owns the IME or a popup is open:
  * a popup takes the keys, the field attaches again on its next draw after it closes.
  */
-bool WM_window_IME_script_attach(wmWindow *win, int x, int y, int height);
+bool WM_window_IME_script_attach(
+    wmWindow *win, int x, int y, int height, int selection_start, int selection_end);
 /** End the session #WM_window_IME_script_attach began, when it is still the window's. */
 void WM_window_IME_script_detach(wmWindow *win);
 
 /** The phases of a composition, as GHOST reports them (#WM_event_IME_apply). */
 enum class wmIMEPhase : int8_t { Start, Update, End };
 /**
- * Apply one composition event to the window's IME state and queue its #WM_IME_COMPOSITE_START,
- * #WM_IME_COMPOSITE_EVENT or #WM_IME_COMPOSITE_END. GHOST's IME events and
+ * Queue a composition event for the window to apply at dispatch (#WM_IME_COMPOSITE_START,
+ * #WM_IME_COMPOSITE_EVENT or #WM_IME_COMPOSITE_END). GHOST's IME events and
  * `Window.ime_simulate` (`--enable-event-simulate`) both come here, so a simulated composition
  * runs the same path a real one does. `data` is copied; it is unused for #wmIMEPhase::End.
  */

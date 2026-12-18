@@ -105,4 +105,14 @@ bool Authority::take(const std::string &idname, const std::string &digest, const
   return false;
 }
 
+bool Authority::take_grant(const std::string &idname, const std::string &digest, const double now)
+{
+  /* Property ("prop.<name>") and deferred action ("deferred.<name>") tickets authorize only their
+   * single `take()` consumer — never a full `Scope::PERSON` escalation via `grant()`. */
+  if (idname.starts_with("prop.") || idname.starts_with("deferred.")) {
+    return false;
+  }
+  return take(idname, digest, now);
+}
+
 }  // namespace blender::angelo_guard

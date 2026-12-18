@@ -9,7 +9,7 @@ import time
 import uuid
 from pathlib import Path
 from .chat_settings import APPROVAL_VERSION, migrate_saved_approval, migrated, stored_options
-from . import approval_modes, conversation_name, conversation_title, owned_paths, state_paths
+from . import approval_modes, conversation_name, conversation_scope, conversation_title, owned_paths, state_paths
 from .provider_registry import is_coding_mode
 from .routing import CONTEXT_SEPARATOR, RENAMED_TOOLSET, TOOLSET_VERSION, valid_slot
 from .task_memory import new_memory, clean_memory
@@ -458,7 +458,7 @@ class SessionCollection:
     def update(self, state):
         title = (conversation_title.custom_title(state.get("title"))
                  or conversation_name.automatic_name(self._names, state) or UNTITLED)
-        record = {"id": state["id"], "title": title, "provider": state["provider"], "updated": state["updated"]}
+        record = conversation_scope.stamp_record({"id": state["id"], "title": title, "provider": state["provider"], "updated": state["updated"]}, state)
         changed = self.records.get(state["id"]) != record
         self.records[state["id"]] = record
         return changed

@@ -20,15 +20,14 @@ import gpu
 from gpu_extras.batch import batch_for_shader
 from .input_policy import modal_options, refresh_move
 from .overlay_holds import holds_covered, keep_ahead
-from . import canvas_controls, canvas_pixels, canvas_rtl, canvas_wrap, chat_card_draw, chat_cards, chat_composer, chat_goal, chat_welcome, text_layout
-from . import scissor_rect
+from . import canvas_controls, canvas_pixels, canvas_rtl, canvas_wrap, chat_card_draw, chat_cards, chat_composer, chat_goal, chat_welcome, scissor_rect, text_layout
 from . import chat_fast_confirm, connect_settle, grant_gestures, grant_guard  # noqa: E402  (only the person grants: a click, a drag, a focused key)
 from . import approval_arming, approval_wait, chat_rows, chat_blocks, chat_history, chat_guard, chat_notices, review_again, chat_replies, chat_scrollbar, live_windows, marble_draw, scroll_input, ui_tokens
 from . import chat_reconnect, composer_chips, composer_ime, composer_input, composer_scroll
 from . import chat_pending, chat_start_states, composer_mention_ui, rules_sheet  # Pending, progress rows; @ list; Rules page.
 from . import chat_cover_input, chat_covers, chat_overlays_ahead  # What the canvas paints over its controls takes all.
 from . import canvas_focus, chat_focus_reach, chat_key_arming, chat_welcome_scroll, ui_tokens as tk
-from . import chat_changes, chat_selection, composer_keys, learn_card_draw
+from . import chat_changes, chat_selection, composer_keys, learn_card_draw, message_time
 from .chat_icons import icon  # noqa: F401  The chat's line icons (chat_icons): chat_view.icon, as before.
 from .ui_text import iface_, is_rtl, plural_
 from .chat_changes import change_counts, file_counts
@@ -59,8 +58,9 @@ TOKEN_NAMES = {"BG": "CANVAS", "CARD": "RAISED", "USER": "BUBBLE", "TEXT": "TEXT
 __getattr__ = tk.forward(TOKEN_NAMES, __name__)
 
 
-_SHAPE_BATCH_LIMIT = 256
+_SHAPE_BATCH_LIMIT = _STROKE_BATCH_LIMIT = 256
 _shape_batches = OrderedDict()
+_stroke_batches = OrderedDict()
 
 
 def shape(x, y, width, height, color, radius=0):
@@ -72,8 +72,7 @@ def shape(x, y, width, height, color, radius=0):
     if color[3] < 1:
         gpu.state.blend_set('ALPHA')  # Text drawing resets blending; a translucent fill needs it back.
     radius = max(0.0, min(radius, width / 2, height / 2))
-    win_ctx = getattr(globals().get("bpy"), "context", None)
-    win = getattr(win_ctx, "window", None)
+    win = getattr(getattr(globals().get("bpy"), "context", None), "window", None)
     key = (win.session_uid if win is not None else 0, width, height, radius)
     batch = _shape_batches.get(key)
     if batch is not None:
@@ -168,18 +167,30 @@ def inside(rect, x, y):   # Half-open, as a release is checked (chat_hit_testing
 
 def stroke(x1, y1, x2, y2, color=None, thickness=1.2):
     color = tk.MUTED if color is None else color
-    length = math.hypot(x2 - x1, y2 - y1)
+    vx, vy = x2 - x1, y2 - y1
+    length = math.hypot(vx, vy)
     if not length:
         return
     if color[3] < 1:
         gpu.state.blend_set('ALPHA')
     thickness = canvas_pixels.thick(thickness, gpu.matrix.get_model_view_matrix())   # At least a pixel thick.
-    dx, dy = -(y2 - y1) * thickness / length / 2, (x2 - x1) * thickness / length / 2
-    points = [(x1 + dx, y1 + dy, 0), (x2 + dx, y2 + dy, 0), (x2 - dx, y2 - dy, 0), (x1 - dx, y1 - dy, 0)]
-    batch = batch_for_shader(_shader, 'TRIS', {"pos": points}, indices=[(0, 1, 2), (0, 2, 3)])
-    _shader.bind()
-    _shader.uniform_float("color", color)
-    batch.draw(_shader)
+    win = getattr(getattr(globals().get("bpy"), "context", None), "window", None)
+    key = (win.session_uid if win is not None else 0, round(vx, 3), round(vy, 3), round(thickness, 3))
+    batch = _stroke_batches.get(key)
+    if batch is not None:
+        _stroke_batches.move_to_end(key)
+    else:
+        dx, dy = -vy * thickness / length / 2, vx * thickness / length / 2
+        points = [(dx, dy, 0), (vx + dx, vy + dy, 0), (vx - dx, vy - dy, 0), (-dx, -dy, 0)]
+        batch = batch_for_shader(_shader, 'TRIS', {"pos": points}, indices=[(0, 1, 2), (0, 2, 3)])
+        _stroke_batches[key] = batch
+        if len(_stroke_batches) > _STROKE_BATCH_LIMIT:
+            _stroke_batches.popitem(last=False)
+    with gpu.matrix.push_pop():
+        gpu.matrix.translate((x1, y1))
+        _shader.bind()
+        _shader.uniform_float("color", color)
+        batch.draw(_shader)
 
 
 def elide(value, width, size=14):
@@ -289,7 +300,7 @@ def _draw_chat():
         state["message_rects"] = {}
         expanded = state.setdefault("expanded", set())
         line = rules_sheet.line_of(state, area.spaces.active)   # The Rules page's own line while it is open.
-        shown_ime = composer_ime.preview(state, line)   # An input method's composition, inline where it lands.
+        shown_ime = composer_ime.preview(state, line, controller.state["id"])
         draft = shown_ime.value if shown_ime else line.body if line else ""
         draft_lines = wrap(draft, chat_composer.hint_width(width), size, _font, ordered=False)
         # The same wrapping for a draft edited between draws (composer_input), at this draw's scale.
@@ -385,8 +396,10 @@ def _draw_chat():
                                 label_x, hit = restore_link(width, measure(label, 11))
                                 text(label, label_x, bottom + 15, 11, tk.MUTED)
                                 state["hits"].append(((hit[0], bottom + 4, hit[1], 28), "restore", message["checkpoint"]))
-                            elif (caption := chat_pending.steer_caption(message)) is not None:   # Read mid-turn: no Restore.
-                                text(caption, width - 16 - measure(caption, 11), bottom + 15, 11, tk.MUTED)
+                                message_time.draw_user_clock(_this_module(), message, width, bottom, right_edge=label_x - 12)
+                            else:   # Mid-turn steer caption (if any) and/or quiet timestamp on the same baseline.
+                                message_time.draw_user_clock(_this_module(), message, width, bottom,
+                                                             steer_caption=chat_pending.steer_caption(message))
                         elif role in chat_rows.ROLES:
                             chat_rows.draw(role, message, rows, block_height, key, top, bottom, width, size, line_height, state)
                         elif role in {"native_preview", "native_job", "approval"}:
@@ -1263,6 +1276,7 @@ def unregister():
     _views.clear()
     _scroll.clear()
     _shape_batches.clear()
+    _stroke_batches.clear()
     chat_rows.clear_cache()
     chat_changes.invalidate()
     composer_input.forget()

@@ -87,7 +87,8 @@ def _export(controller, window, request):
     phase = "mode"
     try:
         with bpy.context.temp_override(**({} if window is None else {"window": window})):
-            if bpy.context.mode != "OBJECT" and not bpy.context.mode.startswith("EDIT"):
+            pose_take = request.get("format") in ("PROCEDURAL", "VRM", "VRM0") and bpy.context.mode == "POSE"
+            if not pose_take and bpy.context.mode != "OBJECT" and not bpy.context.mode.startswith("EDIT"):
                 raise ExportFailure("mode")
         phase = "workspace"
         files = _workspace(controller)

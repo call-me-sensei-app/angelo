@@ -226,7 +226,7 @@ def _act(action, value, window, area, region):
     with bpy.context.temp_override(window=window, area=area, region=region):
         from .providers_sheet import ConnectionSheet
         if action == "add":
-            open_sheet(ConnectionSheet(group=value or providers_page_model.CODING))
+            open_sheet(ConnectionSheet(group=value[0], provider=value[1]) if isinstance(value, tuple) else ConnectionSheet(group=value or providers_page_model.CODING))
         elif action == "edit":
             _open_menu(None)
             if ui.connections().records.get(value):
@@ -249,8 +249,12 @@ def _act(action, value, window, area, region):
             getattr(ops, name)('EXEC_DEFAULT', **{prop: value})
         elif action == "reconnect":
             ops.connection_signin('INVOKE_DEFAULT', connection_id=value)
+        elif action == "connect_opencode":
+            ops.connect_opencode('INVOKE_DEFAULT')
         elif action == "quick_connect":
-            ops.quick_connect('EXEC_DEFAULT', mode=value)
+            providers_page_actions.run_quick_connect(ops, value)
+        elif action == "quick_connect_cancel":
+            ops.quick_connect_cancel('EXEC_DEFAULT', mode=value[0], flow_token=value[1])
         elif action == "dismiss_suggestion":
             ops.dismiss_native_suggestion('EXEC_DEFAULT', mode=value)
         elif action in SIMPLE_OPERATORS:   # Team sign-in and AI Enhance: the operators the stock page called.

@@ -40,7 +40,7 @@ CONNECTION = "6f9619ff-8b86-4011-b42d-00c04fc964ff"
 def signed_in(source, identity):
     """The connection's dedicated Codex profile, signed in (a fixture file): what a billed run opts in with."""
     profile = Path(source) / "codex-profile" / identity
-    account_fixtures.codex_sign_in(profile)   # The evaluation account's made-up claims (provider_accounts).
+    account_fixtures.codex_sign_in(profile)   # Account 2's made-up claims (provider_accounts).
     return profile
 
 
@@ -576,7 +576,7 @@ class AggregateTests(unittest.TestCase):
             self.assertEqual(launched[0]["ANGELO_CONNECTIONS_DIR"], str(output.resolve() / "accounts"))
             # The trial opts in with the connection's dedicated profile only (provider_isolation.connection_opt_in).
             profile = source.absolute() / "codex-profile" / identity
-            self.assertEqual(launched[0]["ANGELO_TEST_REAL_PROVIDERS"], "eval-profile:%s|account=%s"
+            self.assertEqual(launched[0]["ANGELO_TEST_REAL_PROVIDERS"], "account2-profile:%s|account=%s"
                              % (profile, account_fixtures.CODEX_EXPECTED))
             self.assertEqual(launched[0]["CODEX_HOME"], str(profile))
             self.assertTrue(isolation.satisfied(launched[0]), "the trial's driver never relaunches")
@@ -595,7 +595,7 @@ class AggregateTests(unittest.TestCase):
             self.assertEqual(report["connection"]["id"], identity)
 
 
-def setUpModule():   # Billed starts here check the fixture evaluation account, named as a kit names the real one.
+def setUpModule():   # Billed starts here check the fixture account 2, named as a kit names the real one.
     account_fixtures.name_account_2()
 
 

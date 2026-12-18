@@ -42,6 +42,7 @@ HIGHLIGHT_SECTION = n_("Anime Hair Highlight")
 HAIR_COLOR_LABEL = n_("Base Hair Color")
 HIGHLIGHT_LABEL = n_("Highlight Preset")
 APPLY_HIGHLIGHT = n_("Apply Highlight")
+PAINT_TEXTURE = n_("Hair Texture")
 DONE = n_("Done")
 
 PROFILES = (
@@ -131,7 +132,7 @@ class HairCard(kit.BaseCard):
     drag_action = "move"
     scene_actions = frozenset({
         "draw_guides", "bridge_wall", "thicken_wall", "add_panel", "make_braid",
-        "pose_lock", "pose_bake_rest", "pose_unlock", "apply_highlight",
+        "pose_lock", "pose_bake_rest", "pose_unlock", "apply_highlight", "hair_texture",
         "edit_profile", "apply_custom_profile", "curve_brush", "relax_mesh", "snap_surface",
         "toggle_live", "mirror_hair", "scissors_split", "branch_split", "merge_trunks", "fill_gap",
         "add_curl", "add_noise", "clear_extras", "crown_parting", "attach_parting",
@@ -307,7 +308,8 @@ class HairCard(kit.BaseCard):
         b.gap(6)
         b.buttons(
             [("done", None, iface_(DONE), "secondary", True)],
-            left=[("apply_highlight", None, iface_(APPLY_HIGHLIGHT), "secondary", state.has_walls)],
+            left=[("apply_highlight", None, iface_(APPLY_HIGHLIGHT), "secondary", state.has_walls),
+                  ("hair_texture", None, iface_(PAINT_TEXTURE), "secondary", state.has_meshes)],
             height=32,
         )
         b.collapse_button("collapse", False)
@@ -387,7 +389,7 @@ class HairCard(kit.BaseCard):
         if value is not None:
             options["value"] = value
         ok, message = self.source.apply(action, options, host)
-        if ok and (action == "draw_guides" or (action == "curve_brush" and not message)):
+        if ok and (action in {"draw_guides", "hair_texture"} or (action == "curve_brush" and not message)):
             self.status = None
             host.close(action)
             return

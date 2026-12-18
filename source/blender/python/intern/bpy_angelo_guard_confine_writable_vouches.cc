@@ -308,6 +308,51 @@ PyObject *writable::guard_register_writable(PyObject * /*self*/, PyObject *arg)
   return PyBool_FromLong(name(path, true, true, vouches::Scope::Root, ""));
 }
 
+/** `vouch_project_folder(path)`: human-configured project save folder (Preferences default or per-project
+ * override). Accepted ONLY when Angelo itself calls AND either no script region has started yet (startup load)
+ * OR the human just confirmed this exact folder in Blender's native File Browser (`Scope::Pick`). Refuses links,
+ * reparse points, too-wide folders, and script-created paths on the way. */
+PyObject *writable::guard_vouch_project_folder(PyObject * /*self*/, PyObject *arg)
+{
+  if (!angelo_calling()) {
+    refuse(GUARD, "vouch_project_folder");
+    return nullptr;
+  }
+  std::string path;
+  if (!text_argument(arg, path) || names_a_parent(path) || names_a_stream(path)) {
+    Py_RETURN_FALSE;
+  }
+  const std::string plain = windows_plain(path);
+  const std::string key = key_of(plain, true);
+  if (key.empty() || write_link_at(plain) || reparse_in_any_component(plain) || too_wide(key)) {
+    Py_RETURN_FALSE;
+  }
+  if (script_changed_on_the_way(normalized(plain)) || script_changed_on_the_way(key)) {
+    Py_RETURN_FALSE;
+  }
+  const bool startup = !any_region.load(std::memory_order_relaxed);
+  if (!startup && !vouches::pick_matches(key)) {
+    Py_RETURN_FALSE;
+  }
+  return PyBool_FromLong(name(plain, true, true, vouches::Scope::Project, ""));
+}
+
+/** `unvouch_project_folder(path)`: clear a previously vouched human project save folder. */
+PyObject *writable::guard_unvouch_project_folder(PyObject * /*self*/, PyObject *arg)
+{
+  if (!angelo_calling()) {
+    refuse(GUARD, "unvouch_project_folder");
+    return nullptr;
+  }
+  std::string path;
+  if (!text_argument(arg, path)) {
+    Py_RETURN_NONE;
+  }
+  const std::string plain = windows_plain(path);
+  vouches::forget_project(key_of(plain, true));
+  Py_RETURN_NONE;
+}
+
 }  // namespace blender::angelo_guard
 
 namespace blender {

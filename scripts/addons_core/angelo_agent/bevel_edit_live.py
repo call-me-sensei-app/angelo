@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The Edit Bevels card's document binding and native operation lifecycle."""
 
-from . import bevel_edit_logic as logic
+from . import bevel_edit_logic as logic, mesh_buffers
 from .bevel_edit_preview import detach_document_ids, scratch_object
 from .bevel_edit_revision import BindingState, identity, mesh_backup, mesh_revision
 from .bevel_edit_view import (HIDDEN_VIEW, STALE, EditSession, editable_mesh, leave_mesh_edit_mode, preview_refusal,
@@ -447,7 +447,7 @@ class Live:
             from itertools import product
 
             points = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
-            mesh.vertices.foreach_get("co", points)
+            mesh_buffers.read_positions(mesh, points)
             points = points.reshape(-1, 3)
             self.preview_bounds = tuple(product(*zip(points.min(axis=0), points.max(axis=0))))
         self.preview_scope = scope.pop_all()

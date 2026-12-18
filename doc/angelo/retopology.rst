@@ -110,8 +110,11 @@ The stages, in order (``retopo_remesh.cc``):
    collapsed into one vertex; edges of one step become output edges; vertices on the same lattice point facing the
    same way are merged. Faces are the cycles around each vertex in angular order: counter-clockwise ones whose middle
    lies on the surface are faces, the rest are borders. On parts curved tighter than about one face (fingers, ears,
-   thin tubes) a quad's middle sits inside the surface by its sag, so smooth cycles are allowed that sag; cycles
-   around a thin tube (normals spread past 120 degrees) are refused, and cycles on a hard feature keep the plain test.
+   thin tubes and arches) a quad's middle sits inside the surface by its sag, so curved cycles are allowed that sag
+   (including faceted hard-surface tubes) while cycles around a thin tube (normals spread past 120 degrees) and
+   phantom caps across open tube mouths or arch cutouts (where the hit triangle's normal disagrees with the cycle)
+   are refused. Coincident vertices on the same lattice point only merge when their normals agree within ~53 degrees
+   so adjacent sharp sides of 4- and 6-sided tubes stay distinct.
 7. **Pole-pair cleanup** (``retopo_cleanup.cc``, ``retopo_cleanup_split.cc``): what is left of a singularity extracts
    as a dislocation, a triangle (or pentagon) beside a valence-5 (or 3) vertex where a half row ends. Each pair of
    them, or one and a border, is cancelled either by removing the half row between them (collapsing its quad strip)
@@ -120,12 +123,21 @@ The stages, in order (``retopo_remesh.cc``):
    asked for, edits that remove faces wait until the rest were tried (and the other way round): where rows change
    length (a torus's outer equator is twice its inner one), removing every half row would leave each ring with the
    shortest ring's count. An edit is kept only when it lowers the irregularity and leaves the mesh manifold.
-8. **Spacing correction** (``retopo_remesh.cc``): area the lattice cannot represent yields no faces (pores and
-   cavities below the output scale, parts thinner than a face, a half row cancelled by removal). When the finished
-   mesh would miss the face target by more than 10%, the spacing is corrected (faces measured as spacing to the power
-   k, k from the previous round when there is one, within 0.35 to 1.4 times the first spacing) and the fields are
-   solved again, at most twice. A re-solve whose refinement splits no edge reuses the hierarchy (only its curvature
-   depends on the spacing). The result reports ``field_solves``.
+8. **Spacing correction & thin-part recovery** (``retopo_remesh.cc``, ``retopo_holes.cc``): area
+   the lattice cannot represent yields no faces (pores and cavities below the output scale, parts
+   thinner than a face, a half row cancelled by removal). When the dominant macroscopic shell is a
+   thin tube or arch whose cross-section cannot hold five coarse faces at the target spacing, its
+   initial lattice spacing is capped to its effective curvature radius so it extracts intact on the
+   first solve. When a coarse primary solve leaves macroscopic thin tubes, arches, handles or open
+   shells uncovered (while still ignoring sub-scale specks/pores), those parts are remeshed at a
+   local resolvable spacing and merged into the result. Coarse interior holes are closed before the
+   quad split, and hole closing evaluates each candidate border loop at its own local edge scale so
+   narrow open tube mouths and open shells stay open rather than getting capped shut. When the
+   finished mesh would miss the face target by more than 10%, the spacing is corrected (faces
+   measured as spacing to the power k, k from the previous round when there is one, within 0.35 to
+   1.4 times the first spacing) and the fields are solved again, at most twice. A re-solve whose
+   refinement splits no edge reuses the hierarchy (only its curvature depends on the spacing). The
+   result reports ``field_solves``.
 9. **Finish** (``retopo_finish.cc``): every face is split once into quads (the extraction ran at twice the edge
    length), vertices are projected onto the surface (feature vertices onto their lines, corners stay), and relaxed
    tangentially on it.

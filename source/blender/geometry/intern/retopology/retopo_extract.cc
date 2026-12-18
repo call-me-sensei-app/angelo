@@ -20,10 +20,11 @@
 
 namespace blender::geometry::retopo {
 
-/** Clusters closer than this share of the lattice spacing, facing the same way, are one output
- * vertex. */
+/** Clusters closer than this share of the lattice spacing, facing within ~53 deg, are one output
+ * vertex (strictly above cos(60 deg) so adjacent sharp sides of thin 4- or 6-sided tubes stay
+ * separate, while smooth 5-sided tube rings stay welded across seams). */
 static constexpr double MERGE_DISTANCE = 0.3;
-static constexpr double MERGE_NORMAL_DOT = 0.5;
+static constexpr double MERGE_NORMAL_DOT = 0.6;
 
 void PolyMesh::add_face(const int *verts, const int size)
 {
@@ -283,7 +284,7 @@ Extracted extract(const Surface &surface,
         if (simple.size() < 3) {
           continue; /* there and back along one edge */
         }
-        if (!is_face(g, tree, simple, scale)) {
+        if (!is_face(g, surface, tree, simple, scale)) {
           result.borders++;
           continue;
         }
@@ -291,7 +292,7 @@ Extracted extract(const Surface &surface,
       }
     }
   }
-  result.holes_filled += fill_small_holes(g, tree, scale, faces);
+  result.holes_filled += fill_small_holes(g, surface, tree, scale, faces);
   result.triangle_pairs_merged = merge_triangle_pairs(g, faces);
   for (const std::vector<int> &face : faces) {
     if (face.size() > 6) {

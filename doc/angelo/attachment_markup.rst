@@ -17,6 +17,13 @@ Where it opens
   newest picture, or, with none, the 3D view as it is now, captured into the composer as a picture of its own and
   opened. The capture is the largest 3D view drawn offscreen from its own view, shading and overlays
   (``markup_ui.view_rows``): the scene, never the interface drawn over it.
+* **3D viewport lasso** :menuselection:`+ --> Inspect --> Lasso Target Area` (``lasso_target_select``,
+  ``angelo.lasso_target_select``): lets the person drag a closed lasso directly around a target area in the 3D view
+  (middle-mouse, wheel and trackpad navigation pass through before dragging; Esc or right-click cancels). On release,
+  Angelo captures the clean 3D view offscreen, computes read-only 3D spatial grounding for the enclosed scene objects
+  (vertex/face counts, sample face indices, world bounding boxes and camera view), seeds a ``MarkupDoc`` with the
+  closed teal ``lasso`` mark and spatial metadata, attaches the picture, and opens the viewer with the instructions
+  field focused.
 * **The agent** (ruling 2026-11-20, agent first): ``angelo_app_feature`` ``{feature: MARKUP, action: OPEN,
   reference_id?}``, after its card ("Mark up a picture…"; "Nothing is sent until you send it."), opens the viewer for
   the person on a picture of this chat by its id (``markup_ui.reference_record``: ``attached_image``, never a path)
@@ -36,9 +43,10 @@ Its modes:
 * **View**: the picture fitted, wheel or trackpad zoom about the pointer, middle drag or left drag to pan, F to fit;
   a bar with **Markup**, **Comment** and **Resize**; **Remove BG** and **Erase** join it only while
   ``markup_tools.AI_EDITS`` is on, which it is not in 2.1.0 (below).
-* **Markup**: select and move, pen, text, arrow, ellipse, rectangle, eraser (removes every mark its path crosses), a
-  palette of six named colours and three widths, undo, redo and Done. Keys: V, P, T, A, O, R, E, C (``TOOL_KEYS``,
-  one table, shown in each tool's tooltip); they are letters while a field takes typing.
+* **Markup**: select and move, pen, closed lasso region (translucent fill with closed outline), text, arrow, ellipse,
+  rectangle, eraser (removes every mark its path crosses), a palette of six named colours and three widths, undo, redo
+  and Done. Keys: V, P, L, T, A, O, R, E, C (``TOOL_KEYS``, one table, shown in each tool's tooltip); they are letters
+  while a field takes typing.
 * **Comment**: a click pins a numbered comment, a drag comments on a region; each opens its note field. A new pin
   left without a note is taken back (``MarkupDoc.retract``).
 
@@ -97,12 +105,12 @@ shapes and strokes; the chrome mirrors for a right-to-left language and the pict
 The document
 ============
 
-``markup_doc.MarkupDoc`` holds marks (``pen``, ``arrow``, ``ellipse``, ``rect``, ``text``) and comments (a point or
-a region with a note) in the original picture's pixels, origin top-left, so the viewer, a reopened draft and what the
-model reads agree at any zoom. Its undo stack is its own (200 steps), never Blender's: marking up never touches the
-scene's history. A drag is one step; a command that changes nothing is not one. Bounds: 200 marks, 20 comments,
-2,000 points a stroke after simplification (bounded time for any stroke), 500 characters a text mark, 1,000 a note,
-4,000 the instructions.
+``markup_doc.MarkupDoc`` holds marks (``pen``, ``lasso``, ``arrow``, ``ellipse``, ``rect``, ``text``), comments (a
+point or a region with a note) and optional validated 3D spatial grounding (``spatial``) in the original picture's
+pixels, origin top-left, so the viewer, a reopened draft and what the model reads agree at any zoom. Its undo stack is
+its own (200 steps), never Blender's: marking up never touches the scene's history. A drag is one step; a command that
+changes nothing is not one. Bounds: 200 marks, 20 comments, 2,000 points a stroke after simplification (bounded time for
+any stroke), 500 characters a text mark, 1,000 a note, 4,000 the instructions.
 
 The unsent markup is a draft, ``<picture id>.markup-draft.json`` in the chat's private reference folder, saved at
 most once a second while it changes and on close: closing never loses marks, and reopening the picture brings them
@@ -126,8 +134,10 @@ markup with it once
    picture is written before the markup is recorded as sent, so a failed write keeps the draft;
 3. a **structured block** in the turn's attachment text, under its own heading after the attached files' untrusted
    section (``markup_store.turn_context``): the picture's size, each comment's number, place and note, each mark's
-   kind, colour and place, and the instructions, all in the original's pixels. Its comment numbers are the numbers
-   drawn on the pins.
+   kind, colour and place (with a closed ``polygon`` of up to 32 vertices for ``lasso`` marks), optional
+   ``target_region_3d`` spatial grounding (enclosed 3D objects, vertex/face counts, sample face indices, world bounds
+   and camera view when captured from the 3D view), and the instructions, all in the original's pixels. Its comment
+   numbers are the numbers drawn on the pins.
 
 The block is built from the frozen markup file alone, never from a record's fields: a record that only claims to be
 a marked picture (an app's, a damaged state file's) brings nothing. A read-only collaborator (``delegation``) gets the

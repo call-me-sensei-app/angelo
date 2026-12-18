@@ -25,7 +25,7 @@ MODEL_TEXT = ("You run inside Angelo through Google's Antigravity CLI. Use only 
 REACH = "Angelo's tools are the host's own tools, each named angelo_<action> (your tool list may add a prefix). "
 
 
-def instructions(context):
+def instructions(context, model_text=MODEL_TEXT):
     """The session's instructions: Claude's direct-tools text (``claude_transport.claude_session``, direct) with no
     web search, plus how this runtime reaches Angelo's tools. Sent as the first prompt's first block (ACP has no
     system prompt)."""
@@ -34,7 +34,7 @@ def instructions(context):
     from .claude_text import NO_WEB_SEARCH, claude_base, claude_tail
     base, allowed = getattr(context, "base_instructions", None), getattr(context, "allowed_tools", None)
     agent = "" if base is not None else claude_direct_text.for_tools(allowed, REACH)
-    return (MODEL_TEXT + ((claude_base(allowed) + NO_WEB_SEARCH) if base is None else base)
+    return (model_text + ((claude_base(allowed) + NO_WEB_SEARCH) if base is None else base)
             + getattr(context, "instructions", "") + agent
             + ((claude_tail(allowed) + lead_guidance(context)) if base is None else ""))
 
@@ -79,7 +79,7 @@ class Turns:
         with self._lock:
             fresh = self._fresh
         if fresh:
-            blocks.append({"type": "text", "text": instructions(context)})
+            blocks.append({"type": "text", "text": instructions(context, getattr(self, "model_text", MODEL_TEXT))})
         blocks.append({"type": "text", "text": text})
         if references and self._images:
             from .request_path import claude_inputs
@@ -259,6 +259,7 @@ class Turns:
                 if turn is None or connection is None or (fence is not None and fence != turn.owner.fence):
                     return
                 turn.cancel_sent = True
+                turn.delivery.close()   # Previously queued native work cannot start after Stop.
 
             def grace():   # Armed before the cancel is written: a process that stopped reading still ends.
                 deadline = time.monotonic() + STOP_GRACE

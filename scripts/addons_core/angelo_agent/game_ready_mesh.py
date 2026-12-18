@@ -19,6 +19,7 @@ import time
 import numpy as np
 
 from .game_ready_metrics import Geometry
+from . import mesh_buffers
 
 MAX_TRIANGLES = 2_000_000   # The measurements hold float64 copies per triangle corner in memory.
 
@@ -64,7 +65,7 @@ def _arrays(mesh):
     materials = np.empty(count, dtype=np.int32)
     tris.foreach_get("material_index", materials)
     positions = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
-    mesh.vertices.foreach_get("co", positions)
+    mesh_buffers.read_positions(mesh, positions)
     normals = np.empty(len(mesh.loops) * 3, dtype=np.float32)
     mesh.corner_normals.foreach_get("vector", normals)
     uv = None

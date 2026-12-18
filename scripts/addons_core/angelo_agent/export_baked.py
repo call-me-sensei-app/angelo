@@ -26,7 +26,16 @@ from . import edit_tool_hold
 import bpy
 from bpy.props import BoolProperty, CollectionProperty, IntProperty, PointerProperty, StringProperty
 
-from .export_baked_reads import Reader
+
+def __getattr__(name):
+    if name == "Reader":
+        from .export_baked_reads import Reader
+        return Reader
+    raise AttributeError(name)
+
+
+def _reader_cls():
+    return globals().get("Reader") or __getattr__("Reader")
 
 GLTF_PACKINGS = frozenset({"GLTF", "ORM", "SEPARATE"})   # Packings a glTF file carries as baked (bake_maps_spec).
 EXPORT_IDS = frozenset({"angelo_web", "angelo_link", "angelo_link_web"})   # web_export.EXPORT_ID,
@@ -85,7 +94,7 @@ def digest(obj, depsgraph, sources=(), cage=None, ao=False, reader=None):
 
 def digests(obj, depsgraph, sources=(), cage=None, ao=False, reader=None):
     """``digest`` and the same without the AO reach: ``(all, own)``."""
-    return (reader or Reader(depsgraph)).digests(obj, list(sources), cage, ao)
+    return (reader or _reader_cls()(depsgraph)).digests(obj, list(sources), cage, ao)
 
 
 # -- export -------------------------------------------------------------------------------------------------------
@@ -108,7 +117,7 @@ def plan(objects, depsgraph):
             packing.append((obj.name, obj.angelo_baked.packing))
             continue
         settings = obj.angelo_baked
-        reader = reader or Reader(depsgraph)
+        reader = reader or _reader_cls()(depsgraph)
         try:
             now, own = digests(obj, depsgraph, [item.object for item in settings.sources], settings.cage,
                                settings.ao, reader)

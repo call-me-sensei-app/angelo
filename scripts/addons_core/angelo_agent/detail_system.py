@@ -22,7 +22,7 @@ import numpy as np
 
 import bpy
 
-from . import detail_cable_nodes, detail_frame, detail_frame_record, detail_nodes, detail_spec, detail_templates
+from . import detail_cable_nodes, detail_frame, detail_frame_record, detail_nodes, detail_spec, detail_templates, mesh_buffers
 
 PANELS_MODIFIER = "Angelo Panels"
 CABLES_MODIFIER = "Angelo Cables"
@@ -51,7 +51,7 @@ def get_input(obj, modifier_name, name):
 def mesh_digest(mesh):
     """The mesh's geometry and topology (positions, face corners), unchanged by an attribute or a modifier."""
     co = np.zeros(len(mesh.vertices) * 3)
-    mesh.vertices.foreach_get("co", co)
+    mesh_buffers.read_positions(mesh, co)
     corners = np.zeros(len(mesh.loops), dtype=np.int32)
     mesh.loops.foreach_get("vertex_index", corners)
     return hashlib.sha256(np.round(co, 6).tobytes() + corners.tobytes()).hexdigest()
@@ -68,7 +68,7 @@ def editable(data):
 
 def _world_points(mesh, matrix):
     co = np.zeros(len(mesh.vertices) * 3)
-    mesh.vertices.foreach_get("co", co)
+    mesh_buffers.read_positions(mesh, co)
     m = np.array(matrix)
     return co.reshape(-1, 3) @ m[:3, :3].T + m[:3, 3]
 
@@ -97,7 +97,7 @@ def input_faces(obj, depsgraph, attribute=""):
             raise refuse("%s has a zero, extreme or degenerate scale; panels need its three axes (scale it, or "
                          "apply its scale first)" % obj.name, "degenerate_frame")
         own = np.zeros(len(mesh.vertices) * 3)
-        mesh.vertices.foreach_get("co", own)
+        mesh_buffers.read_positions(mesh, own)
         own = own.reshape(-1, 3)
         framed = own @ world[:3, :3].T   # The frame's coordinates (no translation): shapes and sizes keep short
         co = framed + world[:3, 3]       # edges far from the origin; world positions for the bounds.
@@ -341,7 +341,7 @@ def _attribute(mesh, name, domain=None):
 
 def _positions(mesh):
     co = np.zeros(len(mesh.vertices) * 3)
-    mesh.vertices.foreach_get("co", co)
+    mesh_buffers.read_positions(mesh, co)
     return co.reshape(-1, 3)
 
 

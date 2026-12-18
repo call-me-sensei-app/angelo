@@ -20,15 +20,17 @@ MAX_IMAGES = 4
 MAX_TOOL_IMAGES = 6
 MAX_BYTES = 5 * 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024
+MAX_GPKG_BYTES = 100 * 1024 * 1024
 MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 TEXT_TYPES = frozenset({".txt", ".md", ".rst", ".py", ".json", ".csv", ".yaml", ".yml", ".obj", ".mtl", ".svg", ".gltf"})
+GIS_TYPES = frozenset({".gpkg", ".geojson", ".kml", ".gpx"})
 ASSET_TYPES = frozenset({".blend", ".glb", ".fbx", ".stl"})
-FILE_TYPES = frozenset(MIME) | TEXT_TYPES | ASSET_TYPES | {".pdf"}
+FILE_TYPES = frozenset(MIME) | TEXT_TYPES | GIS_TYPES | ASSET_TYPES | {".pdf"}
 FILE_FILTER = ";".join("*" + suffix for suffix in sorted(FILE_TYPES))
 PDF_SECONDS = pdf_text.SECONDS
-# What angelo_read_reference returns while a PDF it reads is extracted off Blender's main thread.
 PDF_PENDING_NOTE = ("This PDF's text is being extracted off Blender's main thread (up to 30 s); "
                     "call angelo_read_reference again for it. Nothing else is needed.")
+GIS_PENDING_NOTE = "This GIS file is being parsed off Blender's main thread; call angelo_read_reference again for it."  # i18n: model-facing
 
 
 # Files whose text needs a reader this install must carry: suffix -> (available, chip reason, model error).
@@ -109,24 +111,26 @@ class ReferenceStore:
         for source in paths:
             source = Path(source)
             if not source.is_file() or source.is_symlink():
-                raise ValueError("Choose a regular image file, not a link")
+                raise ValueError("Choose a regular file, not a link")
             if policy_deny_read.denies(source):
                 raise ValueError(iface_("Couldn't attach {name}: a file access rule doesn't allow Angelo to read it.", name=source.name))
             suffix = source.suffix.lower()
             if suffix not in FILE_TYPES:
-                raise ValueError("Supported attachments: images, text/code, PDF and Blender/3D assets")
-            limit = self.image_limit if suffix in MIME else MAX_FILE_BYTES
+                raise ValueError("Supported attachments: images, text/code, PDF, GIS (.gpkg/.geojson/.kml/.gpx) and Blender/3D assets")
+            limit = self.image_limit if suffix in MIME else MAX_GPKG_BYTES if suffix == ".gpkg" else MAX_FILE_BYTES
             with source.open("rb") as handle:
                 data = handle.read(limit + 1)
             if not data or len(data) > limit:
-                raise ValueError(f"Images are limited to {self.image_limit // (1024 * 1024)} MiB; other reference files to 20 MiB")
+                raise ValueError(f"Images are limited to {self.image_limit // (1024 * 1024)} MiB; GeoPackages to 100 MiB; other files to 20 MiB")
             if suffix in MIME:
                 suffix = image_type(data)
-            elif suffix in TEXT_TYPES:
+            elif suffix in TEXT_TYPES or (suffix in GIS_TYPES and suffix != ".gpkg"):
                 try:
                     data.decode("utf-8-sig")
                 except UnicodeError as error:
-                    raise ValueError("Text references must be UTF-8") from error
+                    raise ValueError("Text and text-GIS references must be UTF-8") from error
+            elif suffix == ".gpkg" and not data.startswith(b"SQLite format 3\x00"):
+                raise ValueError("GeoPackage (.gpkg) references must be valid SQLite GeoPackage files")
             loaded.append((source.name[:160], data, suffix))
         owned_paths.require_writable(self.directory).mkdir(parents=True, exist_ok=True, mode=0o700)   # C first.
         snapshots = []
@@ -137,14 +141,15 @@ class ReferenceStore:
                 with os.fdopen(fd, "wb") as handle:
                     handle.write(data)
                 snapshots.append({"path": str(path), "name": name, "mime": MIME.get(suffix, "application/octet-stream"),
-                                  "kind": "image" if suffix in MIME else "text" if suffix in TEXT_TYPES else "pdf" if suffix == ".pdf" else "asset",
+                                  "kind": ("image" if suffix in MIME else "text" if suffix in TEXT_TYPES
+                                           else "pdf" if suffix == ".pdf" else "gis" if suffix in GIS_TYPES else "asset"),
                                   "id": path.stem, "bytes": len(data)})
         except Exception:
             for reference in snapshots:
                 Path(reference["path"]).unlink(missing_ok=True)
             raise
         for reference in snapshots:   # Off this (often the main) thread, so the chip can warn before sending.
-            if reference["kind"] == "pdf":
+            if reference["kind"] in ("pdf", "gis"):
                 try:
                     self.content(reference, block=False)
                 except (OSError, ValueError):   # Pending, unreadable or missing: problem() and the turn say so.
@@ -233,8 +238,9 @@ class ReferenceStore:
         if path.is_symlink() or not path.is_file():
             raise coded(ValueError("This image reference is unavailable; attach it again"), "VALIDATION")
         uuid.UUID(path.stem)
-        if path.suffix not in FILE_TYPES or path.stat().st_size > (self.image_limit if path.suffix in MIME else MAX_FILE_BYTES):
-            raise coded(ValueError("Invalid image reference"), "VALIDATION")
+        limit = self.image_limit if path.suffix in MIME else MAX_GPKG_BYTES if path.suffix == ".gpkg" else MAX_FILE_BYTES
+        if path.suffix not in FILE_TYPES or path.stat().st_size > limit:
+            raise coded(ValueError("Invalid file reference"), "VALIDATION")
         return path
 
     def codex_inputs(self, references):
@@ -246,19 +252,11 @@ class ReferenceStore:
                 for r in references if r.get("mime") in MIME.values() for path in [self.checked_path(r)]]
 
     def content(self, reference, *, block=True):
-        """The reference's text ('' for images and assets), extracted once per file, failures included.
-
-        Cached by file identity (snapshot name, size, modification time), so a
-        PDF whose extraction failed or timed out is not tried again every turn;
-        an attachment is a fresh snapshot. A missing PDF reader or an OS
-        error is not the file's failure and is not cached. ``block=False``
-        (Blender's main thread) never reads a PDF itself: a PDF not extracted
-        yet starts its extraction on a background thread and raises
-        ``ReferencePending``.
-        """
+        """Reference text ('' for images/assets), extracted once per snapshot; PDFs/.gpkg run off main thread when block=False."""
         path = self.checked_path(reference)
         stat = path.stat()
-        key, pdf = (path.stem, stat.st_size, stat.st_mtime_ns), path.suffix == ".pdf"
+        key = (path.stem, stat.st_size, stat.st_mtime_ns)
+        bg, pending_note = (path.suffix == ".pdf" or path.suffix in GIS_TYPES), (GIS_PENDING_NOTE if path.suffix in GIS_TYPES else PDF_PENDING_NOTE)
         missing = _missing(path.suffix) if key not in self._texts else None
         if missing is not None:
             raise ValueError(missing[2])
@@ -267,23 +265,23 @@ class ReferenceStore:
             start = key not in self._texts and running is None
             if start:
                 running = self._extracting[key] = threading.Event()
-        if start and pdf and not block:
+        if start and bg and not block:
             try:
                 thread_start.start(threading.Thread(target=self._extract, args=(key, path, running),
-                                                    name="Angelo PDF text", daemon=True),
+                                                    name="Angelo reference text", daemon=True),
                                    lambda: self._unstarted(key, running))
             except RuntimeError:   # No thread to extract on: not extracting, so a later read starts it again.
-                raise ReferencePending(PDF_PENDING_NOTE) from None
+                raise ReferencePending(pending_note) from None
             _redraw_when_set(running)
         elif start:
             error = self._extract(key, path, running)
             if error is not None:
                 raise error
         if running is not None and not running.wait(PDF_SECONDS * 2 if block else 0):
-            raise ReferencePending(PDF_PENDING_NOTE)
+            raise ReferencePending(pending_note)
         value = self._texts.get(key)
         if value is None:   # Another thread's read ended on an OS error, which is not cached.
-            raise ReferencePending(PDF_PENDING_NOTE) if not block else ValueError(
+            raise ReferencePending(pending_note) if not block else ValueError(
                 "This reference couldn't be read; try again or attach it again")
         if isinstance(value, TextFailure):
             raise ValueError(str(value))
@@ -345,7 +343,7 @@ class ReferenceStore:
         """
         for message in messages:
             for reference in message.get("references", ()):
-                if reference.get("kind") == "pdf":
+                if reference.get("kind") in ("pdf", "gis"):
                     try:
                         self.content(reference)
                     except (OSError, ValueError):
@@ -424,13 +422,14 @@ def _redraw_chats():
 
 
 def _file_text(path):
-    """A reference file's text: UTF-8 text, a PDF's through the bundled reader (``pdf_text``: first 64 pages, at most
-    30 s, no OCR, never on Blender's main thread), or '' for others."""
+    """A reference file's text: UTF-8 text, GeoPackage JSON summary, PDF text (``pdf_text``), or '' for others."""
     if path.suffix in TEXT_TYPES:
         return path.read_text(encoding="utf-8-sig")[:1000000]
+    if path.suffix in GIS_TYPES:
+        from . import gis_geopackage
+        return gis_geopackage.extract_reference_text(path)
     if path.suffix != ".pdf":
         return ""
-    # No PDF scripts, browsing, OCR or automatic scene import are performed.
     return pdf_text.extract(path)
 
 

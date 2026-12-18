@@ -50,25 +50,43 @@ def execute_batch(window, args, *, execute_single=None, motion_fn=None, approval
     frames = checked.get("frames")
     base = {"sections": list(checked["sections"]), "limit": checked["limit"]}
     ordered, by_handle, epoch = [], {}, None
-    for handle in handles:
-        single_args = dict(base, object=handle)
-        try:
-            detail = execute_single(window, "angelo_scene_object", single_args)
-        except (RefusalError, SceneQueryError) as error:
-            entry = {"object": handle, "error": str(error), "error_code": refusal_code(error)}
-            ordered.append(entry)
-            by_handle[handle] = entry
-            continue
-        item_epoch = detail.get("document_epoch")
-        if epoch is None:
-            epoch = item_epoch
-        elif item_epoch is not None and item_epoch != epoch:
-            raise SceneQueryError("Document IDs were replaced during observation; search again")
-        compact = {key: value for key, value in detail.items() if key not in _STRIP_PER_ITEM}
-        if frames and callable(motion_fn):
-            compact["at_frames"] = motion_fn(window, handle, frames, approval_mode)
-        ordered.append(compact)
-        by_handle[handle] = compact
+    from contextlib import nullcontext
+    import sys
+    prefetch_ctx = nullcontext()
+    scene_queries = sys.modules.get(__package__ + ".scene_queries")
+    if scene_queries is not None and execute_single is scene_queries.execute and len(handles) > 1:
+        from . import native_scene_pass
+        uids = []
+        for h in handles:
+            try:
+                uids.append(int(h.rsplit(":", 1)[1]))
+            except (ValueError, IndexError, AttributeError):
+                pass
+        if len(uids) > 1:
+            prefetch_ctx = native_scene_pass.batch_prefetch(
+                window, uids, max_list=scene_queries.MAX_LIST,
+                max_membership_links=scene_queries.MAX_MEMBERSHIP_LINKS,
+                timeout_s=scene_queries.MAX_READ_SECONDS)
+    with prefetch_ctx:
+        for handle in handles:
+            single_args = dict(base, object=handle)
+            try:
+                detail = execute_single(window, "angelo_scene_object", single_args)
+            except (RefusalError, SceneQueryError) as error:
+                entry = {"object": handle, "error": str(error), "error_code": refusal_code(error)}
+                ordered.append(entry)
+                by_handle[handle] = entry
+                continue
+            item_epoch = detail.get("document_epoch")
+            if epoch is None:
+                epoch = item_epoch
+            elif item_epoch is not None and item_epoch != epoch:
+                raise SceneQueryError("Document IDs were replaced during observation; search again")
+            compact = {key: value for key, value in detail.items() if key not in _STRIP_PER_ITEM}
+            if frames and callable(motion_fn):
+                compact["at_frames"] = motion_fn(window, handle, frames, approval_mode)
+            ordered.append(compact)
+            by_handle[handle] = compact
     payload = {
         "batch": True,
         "count": len(handles),

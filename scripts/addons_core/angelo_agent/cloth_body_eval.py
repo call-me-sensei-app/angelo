@@ -8,6 +8,7 @@ and scores body vs garment candidates so rigged garments or long coats are not m
 """
 
 from .cloth_refit_state import read_key_block_coords, topo_order_shape_keys
+from . import mesh_buffers
 
 
 def find_body_armature(body_obj):
@@ -38,7 +39,7 @@ def mesh_world_arrays_fast(obj, *, local_override=None):
         local = np.asarray(local_override, dtype=np.float64)
     else:
         buf = np.empty(n * 3, dtype=np.float32)
-        mesh.vertices.foreach_get("co", buf)
+        mesh_buffers.read_positions(mesh, buf)
         local = buf.reshape(n, 3).astype(np.float64)
     verts = local @ mw_arr[:3, :3].T + mw_arr[:3, 3]
 
@@ -120,7 +121,7 @@ def eval_shape_key_rest_local(mesh_obj):
     keys = getattr(mesh, "shape_keys", None)
     if keys is None or len(keys.key_blocks) <= 1 or not getattr(keys, "use_relative", True):
         buf = np.empty(n * 3, dtype=np.float32)
-        mesh.vertices.foreach_get("co", buf)
+        mesh_buffers.read_positions(mesh, buf)
         return buf.reshape(n, 3).astype(np.float64), False
 
     basis = keys.key_blocks[0]

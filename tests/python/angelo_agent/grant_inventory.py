@@ -41,11 +41,25 @@ _EXPORT = ("writes a file the person chose in a file browser, copies text for th
 _IMPORT = ("brings a file the person chose, or an item already in their library, into the scene, chat or library; "
            "no provider is called")
 NOT_A_GRANT = {
+    **dict.fromkeys((
+        "angelo.blockout_video_card", "angelo.mograph_fields_card", "angelo.openpbr_card", "angelo.pbr_paint_card",
+        "angelo.pro_scene_card", "angelo.skin_voxel_card", "angelo.v27_char_card", "angelo.v27_physics_card",
+        "angelo.v30_fluids_card", "angelo.v30_pipeline_card", "angelo.studio_command_palette",
+        "angelo.arch_cad_card", "angelo.foliage_studio", "angelo.game_dev_card", "angelo.jewelry_studio_card",
+        "angelo.places_card", "angelo.vrm_panel",
+    ), _OPENS),
+    "angelo.hair_texture_show": _OPENS,
+    **dict.fromkeys(("angelo.hair_texture_draw", "angelo.hair_texture_layer", "angelo.hair_texture_select"), _SCENE),
+    "angelo.pbr_brush_paint": _SCENE,
+    "angelo.blockout_video_render": _EXPORT,   # Render passes under require_write_path, no provider call.
     # 2.1.0 attachment markup (v210-agent-ux).
     "angelo.markup_picture": ("opens the picture viewer on a picture of the chat (a chip's, the newest, or the 3D view "
                               "captured into the chat's own pictures): no file outside the chat, no consent, no spend"),
     "angelo.markup_viewer": ("the picture viewer's passive canvas: draws marks on a copy of the picture in memory; its "
                              "paid edits go through Media Studio's own guarded card, its Send is the composer's send"),
+    "angelo.lasso_target_select": ("drags a lasso in the 3D view, captures that view into the chat's own pictures with "
+                                   "read-only 3D spatial context, and opens the picture viewer: no file outside the "
+                                   "chat, no scene edit, no consent, no spend"),
     **dict.fromkeys((
         "angelo.show_about", "angelo.about", "angelo.welcome", "angelo.whats_new", "angelo.bake_maps", "angelo.learn",
         "angelo.conversations", "angelo.connection_menu", "angelo.game_physics", "angelo.changes", "angelo.flow_connect", "angelo.render_engines", "angelo.library_open", "angelo.open_media_studio",
@@ -66,6 +80,8 @@ NOT_A_GRANT = {
         "angelo.flow_stop", "angelo.job_cancel",
         "angelo.dismiss_native_suggestion", "angelo.decline", "angelo.stop", "angelo.remove_reference",
         "angelo.studio_library_off", "angelo.studio_library_free", "angelo.narrow",
+        "angelo.clear_default_project_folder", "angelo.clear_project_folder",
+        "angelo.foliage_cancel_generate",
     ), _NARROWS),
     **dict.fromkeys((
         "angelo.team_sign_out", "angelo.team_cancel_sign_in", "angelo.cancel_signin", "angelo.quick_connect_cancel",
@@ -73,6 +89,10 @@ NOT_A_GRANT = {
     ), _ACCOUNT),
     **dict.fromkeys((
         "angelo.performance_summary", "angelo.studio_library_report", "angelo.bake_maps_note",
+        "angelo.diag_bind_compare", "angelo.diag_bind_snap", "angelo.diag_cloth_check",
+        "angelo.diag_cloth_playback_scan", "angelo.diag_face_sweep", "angelo.diag_hair_audit",
+        "angelo.diag_prov_check", "angelo.diag_prov_pin", "angelo.diag_sk_compare", "angelo.diag_sk_snap",
+        "angelo.jewelry_preflight", "angelo.vrm_validate",
     ), _INSPECTS),
     **dict.fromkeys((
         "angelo.flow_place_character", "angelo.flow_place", "angelo.flow_drop_items", "angelo.flow_add_recipe",
@@ -176,8 +196,13 @@ NOT_A_GRANT = {
         "angelo.light_mixer_setup", "angelo.light_mixer_push", "angelo.light_gobo_apply",
         # v2.5.0 Animator Tactile Pack (doc/angelo/animator_pack.rst): undoable space switch, bone masks, ghost overlay,
         # interactive 3D motion trail knot editor, live tactile hand feel, full-body puppet posing, foot planting, mirror paste & tweening.
-        "angelo.anim_space_switch", "angelo.anim_bone_mask", "angelo.anim_ghost_overlay",
+        "angelo.anim_space_switch", "angelo.anim_leg_antipop", "angelo.anim_bone_mask", "angelo.anim_ghost_overlay",
         "angelo.anim_motion_trail_edit",
+        "angelo.anim_sliders_toggle", "angelo.anim_slider_apply", "angelo.anim_slider_scrub",
+        "angelo.anim_temp_pivot_create", "angelo.anim_temp_pivot_bake", "angelo.anim_xform",
+        "angelo.anim_global_offset", "angelo.anim_repath_extract", "angelo.anim_repath_apply",
+        "angelo.anim_apply_ease_preset", "angelo.anim_even_speed", "angelo.anim_face_travel",
+        "angelo.anim_mirror_animation", "angelo.anim_selection_set",
         "angelo.tactile_hand_feel", "angelo.tactile_hand_feel_apply",
         "angelo.puppet_pose_modal", "angelo.pose_tween_slider",
         "angelo.puppet_pose_plant_feet", "angelo.puppet_pose_fit_ground",
@@ -196,7 +221,22 @@ NOT_A_GRANT = {
         # layers of the active object's own Action; none reads or writes a file, an account or a setting.
         "angelo.anim_layer", "angelo.anim_layer_add", "angelo.anim_layer_remove", "angelo.anim_layer_move",
         "angelo.anim_layer_merge", "angelo.anim_layer_flatten",
+        # v3.0.0 Foliage Studio, Pattern CAD, Jewelry Studio, Pose Connector, Realtime Fur, Surface Effects & VRM scene ops.
+        "angelo.foliage_brush", "angelo.foliage_edit_op", "angelo.foliage_object_mode",
+        "angelo.foliage_paint_generated", "angelo.foliage_species_op", "angelo.foliage_stroke",
+        "angelo.foliage_toggle_paint",
+        "angelo.garment_pattern_editor", "angelo.garment_pattern_snapshot", "angelo.garment_pattern_template",
+        "angelo.jewelry_gem_build", "angelo.jewelry_mm_scene", "angelo.jewelry_ring_build",
+        "angelo.motion_combo_drag_strip", "angelo.motion_combo_drop_clip", "angelo.motion_combo_generate_all_gaps",
+        "angelo.motion_combo_reorder_clip", "angelo.motion_combo_revise_gap",
+        "angelo.motion_combo_toggle_ghost_overlay",
+        "angelo.realtime_fur", "angelo.remove_realtime_fur", "angelo.restyle_realtime_fur",
+        "angelo.surface_effect", "angelo.vrm_auto_setup", "angelo.vrm_list_op", "angelo.vrm_make_mtoon",
     ), _SCENE),
+    "angelo.foliage_generate": ("local procedural photo-to-foliage extraction when use_ai=False (no provider call); "
+                                "when use_ai=True, refuses grant_guard.script_running() and requires a single-use "
+                                "foliage_approval token bound to the approved photo SHA-256, cost and frozen providers "
+                                "minted only by its own invoke_props_dialog confirmation"),
     "angelo.pixel_hover": ("the Pixel Pencil's hover outline: follows the person's real pointer over the 3D view or "
                            "Image Editor and draws the texels a click would paint; it writes nothing"),
     "angelo.pixel_art_check": ("measures the active mesh's pixel art (texel density, colors used, sampling) and "
@@ -257,11 +297,18 @@ NOT_A_GRANT = {
                                     "widens nothing"),
     **dict.fromkeys((
         "angelo.export_action_clips",   # Rigging: the file the person picks in its save browser, and clips beside it.
+        "angelo.export_vmd",            # MikuMikuDance motion bake to the .vmd file the person picks in its save browser.
+        "angelo.export_3mf", "angelo.export_casting_stl", "angelo.export_dae", "angelo.export_dxf",
+        "angelo.export_pmx", "angelo.export_vrm", "angelo.export_vrma", "angelo.export_x3d",
         ), _EXPORT),
     **dict.fromkeys((
         "angelo.attach_reference", "angelo.studio_workflow_image",
         "angelo.flow_pick_image_file", "angelo.media_add_to_chat", "angelo.media_drop_ui",
-        "angelo.face_capture",   # A face-tracking take the person picks, keyed onto their faces (undoable).
+        "angelo.face_capture",          # A face-tracking take the person picks, keyed onto their faces (undoable).
+        "angelo.import_pmx",            # Imports a local .pmx model file chosen by the person (undoable).
+        "angelo.import_vmd",            # Imports a local .vmd/.vpd motion or pose file chosen by the person (undoable).
+        "angelo.arch_cad_pick_file",    # Picks a local STEP/IGES/DXF/DWG/3DM/IFC file for the CAD & Architecture card.
+        "angelo.import_cad",            # Imports a local STEP/IGES/DXF/DWG/3DM file chosen by the person (undoable).
         ), _IMPORT),
     # One at a time, where a group's sentence would not say why.
     'angelo.discard_native_preview': "throws away a retained preview the agent built: narrows; the agent's own discard only says on its card what is lost",
@@ -333,8 +380,15 @@ NOT_A_GRANT = {
     # Motion from Words and In-between (doc/angelo/ai_motion.rst): each opens its card on the selected rig. Accepting
     # a licence and Download (which installs the private runtime) are the card's own buttons, run in their press's C
     # ticket; Make the Motion / Fill submits a MOTION job through the job manager's admission (the person's), as the
-    # agent's angelo_job_start does, and the job only adds a new action to the rig (undoable).
-    **dict.fromkeys(("angelo.ai_motion", "angelo.ai_inbetween"), _OPENS),
+    # agent's angelo_job_start does. An action and any requested combo effects share the job's Undo step.
+    **dict.fromkeys(("angelo.ai_motion", "angelo.ai_inbetween", "angelo.motion_combo"), _OPENS),
+    # Unreal 5.9 render engine (doc/angelo/unreal_render.rst): only stops the user's local AgentEditor worker
+    # subprocess and removes its temporary scratch folder (restart lets the next render start fresh).
+    "angelo.unreal_render_stop": ("stops the local Unreal Engine 5.9 AgentEditor render worker subprocess and "
+                                  "removes its temporary scratch workspace; narrows only, no grant or permission change"),
+    "angelo.unreal_render_restart": ("stops the local Unreal Engine 5.9 AgentEditor render worker subprocess and "
+                                     "clears its scratch workspace so the next render starts fresh; narrows only, "
+                                     "no grant or permission change"),
 }
 
 
@@ -469,6 +523,13 @@ GRANT_STATE = {
     "project_rules.NAME": ("the person's standing rules and which project files' rules apply: what the agent is "
                            "told in every request; written only by the person's own save, Use or Don't use; what applies is held in C "
                            "(grant_authority.RULE_DECISIONS, GLOBAL_RULES)"),
+    "project_folder_store.NAME": ("human-confirmed default project save folder and per-project overrides "
+                                  "(project-folders.json); written only from the person's own file-browser pick "
+                                  "(choose_default_project_folder, choose_project_folder: AUDIT) and mirrored into C's "
+                                  "grant_authority.CONTEXT_FOLDERS and owned_paths.vouch_project_folder"),
+    "places_store.STATE_FILE": ("human-confirmed startup project folders (places.json: Working, Renders, Exports, "
+                                "References); persists approved folders and publishes recursive writable grant roots "
+                                "to write_roots (places_store.apply_approved_places, angelo.places_pick_folder: AUDIT)"),
     # The motion folder (motion_install.root; doc/angelo/ai_motion.rst): the private runtime's interpreter, packages
     # and pinned archives, the workers it runs, the models it loads, which pack is installed and with which licences
     # accepted, and the CA bundle its pip trusts: together they decide what code the motion worker runs. Scripts never
@@ -494,6 +555,14 @@ _N_RECORD = ("records Angelo keeps about its own processes: crash reports, updat
              "telemetry, audit logs, carry-over notes and markers, locks, process IDs and logs, an import's Undo "
              "record, a custom endpoint's model metadata, a child Blender's scratch home")
 NOT_GRANT_STATE = {
+    "path:opencode": "a private ACP session working folder. The executable comes only from cli_runtime.chosen or discovery.",
+    **dict.fromkeys(("path:angelo-server-jobs-", "path:angelo-sw-", "path:job-", "path:angelo-verify-",
+                     "path:angelo-dwg-", "path:angelo-blockout-",
+                     "path:angelo-blockout-exr-", "path:angelo-codex-profile-",
+                     "path:angelo_live_param_sync_", "path:_headless_preview", "path:_observations",
+                     "path:session-", "path:.angelo-stl-", "path:.angelo-tmp-"), _N_SCRATCH),
+    **dict.fromkeys(("path:.angelo_batch_cache.json", "path:.angelo_wedge_cache.json",
+                     "path:foliage_library", "path:cache", "path:fur_runtime", "path:procedural"), _N_WORK),
     # Each chat's own folder (chat_workspace): its working files and the record of the one move out of the folder
     # every chat shared before 2.2.0. Which folder a chat's scripts reach is C's, from the run's call key; nothing here
     # widens it. The record only says which earlier-workspace folder a card opens, and only one named
@@ -532,6 +601,12 @@ NOT_GRANT_STATE = {
                       "the enclosing Fab browser prefix, and its private directory proof is required before use."),
     "path:reported": ("the name an other MCP app gave for itself in its handshake (external_clients.record_reported), "
                       "shown on its card row only: never read to connect, key or allow anything; widens nothing"),
+    "new_chat_model.FILE_NAME": ("the person's latest explicit model choice per connection for new chats "
+                                 "(new-chat-model.json): validated against the connection's live offered catalog; "
+                                 "grants no account, permission or spend authority"),
+    "third_party_mcp.DISMISSED_FILENAME": ("which detected third-party Blender MCP add-ons the person has already "
+                                           "dismissed the one-time notice for (third_party_mcp.save_dismissed): only "
+                                           "suppresses the corner warning card, never grants access or modifies add-ons"),
     "strict_protection.FILE": ("the person's Strict script protection choice, saved at once beside the preferences so "
                                "a crash can't lose it: read only to turn protection ON at start (On from either "
                                "wins), never to turn it off; it widens nothing"),
@@ -680,6 +755,8 @@ NOT_GRANT_STATE = {
         "path:.%s.tmp",
         "path:angelo_preset_",
         "path:angelo-policy-fetch-",
+        "path:.angelo-write-probe-",
+        "path:.angelo-export-",
     ), _N_SCRATCH),
     "path:%s.%s%s.unreadable": ("a rules file this build could not read, moved aside under a time stamp (project_rules): "
                                 "never read again, so it decides nothing"),
@@ -691,6 +768,22 @@ NOT_GRANT_STATE = {
     **dict.fromkeys(("path:clips", "path:.npz"),
                     "a generated motion clip the worker wrote (motion_clip): numbers read with allow_pickle off, "
                     "checked and retargeted; it decides no permission and runs no code"),
+    # Unreal 5.9 render engine (doc/angelo/unreal_render.rst): owner-only (0700) temporary scratch host workspace
+    # created per session and removed when the local AgentEditor worker stops; grants nothing.
+    **dict.fromkeys((
+        "unreal_render_io.SCRATCH_PREFIX",
+        "path:AngeloRenderHost.uproject",
+        "path:Config",
+        "path:Content",
+        "path:DefaultEngine.ini",
+        "path:Python",
+        "path:ddc",
+        "path:scene_state.json",
+        "path:bridge_cmd.json",
+        "path:bridge_result.json",
+    ), _N_SCRATCH),
+    "path:agent_editor.log": ("Unreal Engine 5.9 AgentEditor worker log written inside the temporary ang_ue_ scratch "
+                              "workspace, read only for error diagnostics and removed when the worker stops; grants nothing"),
 }
 
 _X_NOT_FILE = ("not a file: an operator, tool, message, schema, host, URL, regular expression, data-block, setting or "
@@ -711,6 +804,32 @@ _X_OTHER = "another program's own files or a system location Angelo only reads o
 _X_PATH_RULE = "a name only given to a path rule (where a file would go), never opened, made or written"
 _FAB_CHROME_PROBE = "fab_browser_profile_session_windows.WindowsProfileLease._inactive_observation"
 NOT_STATE = {
+    "path:.opencode": "only the CLI installation's bin folder is searched here. Angelo never reads the login.",
+    "openpbr_spec.POM_GROUP_PREFIX": _X_NOT_FILE,
+    **dict.fromkeys(("animator_tools_math.REPATH_CURVE_PREFIX", "animator_tools_math.TEMP_PIVOT_PREFIX",
+                     "animator_pack_spec.SPACE_CONSTRAINT_PREFIX", "external_mcp_tools.CATALOG_TOOL_NAME",
+                     "garment_pattern_graph_spec.SNAPSHOT_SK_PREFIX", "jewelry_ui_actions._STUDIO_PREFIX",
+                     "motion_combo_timeline.NLA_TRACK_NAME", "review_provenance.PROVENANCE_PNG_KEY"), _X_NOT_FILE),
+    **dict.fromkeys(("gpu_sim_native_bridge._LIB_PATH", "deformable_native_ctypes._LIB_PATH",
+                     "server_pool_worker.HEADLESS_SCRIPT",
+                     "voice.DICTATE_HELPER", "path:Helpers", "path:agent-runtime", "path:/opt/angelo",
+                     "path:release"), _X_SHIPPED),
+    **dict.fromkeys(("path:/dev/dri", "path:/dev/nvidia0", "path:/Volumes", "path:/etc", "path:/var", "path:/home",
+                     "path:/Applications/ODAFileConverter.app/Contents/MacOS/ODAFileConverter",
+                     "path:/proc/", "path:/proc/self/status", "path:/status"), _X_OTHER),
+    "path::memory:": "SQLite in-memory database URI for read-only GeoPackage deserialization, no file on disk",
+    **dict.fromkeys((
+        "path:.cs", "path:.exr", "path:.gd", "path:.ue.json", "path:AngeloAsset_",
+        "path:_BOM.csv", "path:_asset.json", "path:_impostor_", "path:_live.glb", "path:_processed.glb",
+        "path:_processed.usda", "path:_stage.usda", "path:angelo_asset_",
+        "path:batch_report.json",
+        "path:converted.dxf", "path:frame_", "path:game_preflight_report.json",
+        "path:guide_", "path:manifest.json", "path:raw_", "path:tile_", "path:wb_", "path:wedge_dag_",
+        "v300_commit_helpers.DEEP_EXR_CAMERA_CHAN_NAME", "v300_commit_helpers.DEEP_EXR_MANIFEST_NAME",
+        "path:Angelo_Exports", "path:.checkpoint.json", "path:.csv", "path:.md", "path:.provenance.json",
+        "path:.vrm", "path:LICENSE.md", "path:image.png", "path:in", "path:input.dwg", "path:input.dxf",
+        "path:out", "path:shot", "path:stage.glb",
+    ), _X_OUTPUT),
     "rig_twist_pose.NAME": "the name of a constraint it puts on the person's armature (the posing twist limit), no file",
     "rig_auto_limits.NAME": "the name of a bone joint-limit constraint put on the person's armature, no file",
     **dict.fromkeys(("path:agent-runtime-release.json", "path:deformable_opt_2026_12_08.npz",
@@ -848,6 +967,8 @@ NOT_STATE = {
         "path:angelo-sim-cache",
         "path:angelo-takes",
         "path:.svg",
+        "path:viewport.png",
+        "path:final.png",
     ), _X_OUTPUT),
     **dict.fromkeys((
         "cli_client._IDENTITY_FILE", "view_looks.MATCAP", "path:angelo_change_clock.py", "path:angelo_headless.py",
@@ -859,9 +980,10 @@ NOT_STATE = {
         "path:pypdf-6.21.2-py3-none-any.pyz", "path:vendor", "path:Inter.woff2", "path:welcome-banner.png",
         "path:index.html", "path:release_notes.json", "path:api_drift.json", "path:human_base_meshes",
         "path:human_base_meshes.json", "path:base_mesh_thumbs", "path:unity_package", "path:unreal_plugin",
+        "path:AngeloRender",
         "path:godot_addon", "path:update_helpers", "path:web_preview", "path:session_page", "path:modules", "path:angelo_identity.json",
-        # v2.5.0 shipped native deformable physics shared library and bundled read-only Apache-2.0 learned optimizer weights.
-        "deformable_native_bridge._LIB_PATH", "deformable_solver_utils.DEFAULT_WEIGHTS_FILENAME",
+        # v2.5.0 shipped bundled read-only Apache-2.0 learned optimizer weights.
+        "deformable_solver_utils.DEFAULT_WEIGHTS_FILENAME",
         "path:addons_core", "path:angelo_agent", "path:native",
         "path:config.ocio", "path:release/branding/angelo/exports",
         "scatter_spec.PRESET_DIR", "path:biomes", "path:%s.angelo-biome.json",   # The shipped biome presets.
@@ -925,6 +1047,7 @@ NOT_STATE = {
         "bake_maps_graph.PREFIX",
         "cache_affinity.PREFIX",
         "job_render_outputs.MAIN_PREFIX",
+        "project_folder_store.LEDGER_PREFIX",
         "path:-",
         "path:.",
         "path:/",
@@ -943,6 +1066,7 @@ NOT_STATE = {
         "path:.py",
         "path:.tmp",
         "path:.cmd",
+        "path:.tmp.glb",
     ), _X_SUFFIX),
     **dict.fromkeys((
         "base_mesh_thumbs.FOLDER",
@@ -1009,6 +1133,28 @@ NOT_STATE = {
     "path:.jpg": _X_SUFFIX,
     "path:nvidia-smi.exe": ("NVIDIA's own program in the Windows folder or the driver's (motion_capability), run to "
                             "read the GPUs: the system's, never a file Angelo writes"),
+    # Unreal 5.9 render engine (doc/angelo/unreal_render.rst): actor tag prefixes, in-editor virtual package path,
+    # stdio JSON-RPC line prefix, shipped MIT bridge helper, and separately built/installed Unreal 5.9 executables.
+    **dict.fromkeys((
+        "unreal_plugin/AngeloRender/angelo_render_bridge.TAG_LIGHT_PREFIX",
+        "unreal_plugin/AngeloRender/angelo_render_bridge.TAG_OBJ_PREFIX",
+        "unreal_plugin/AngeloRender/angelo_render_bridge.TEMP_PACKAGE_PATH",
+        "unreal_render_math.RPC_PREFIX",
+    ), _X_NOT_FILE),
+    "path:angelo_render_bridge.py": ("MIT Unreal-side bridge helper shipped read-only under unreal_plugin/AngeloRender "
+                                     "and copied into the temporary ang_ue_ scratch host workspace; never grant state"),
+    **dict.fromkeys((
+        "path:Engine/Binaries/Linux",
+        "path:Engine/Binaries/Mac",
+        "path:Engine/Binaries/Win64",
+        "path:AgentEditor",
+        "path:AgentEditor.app/Contents/MacOS/AgentEditor",
+        "path:AgentEditor.exe",
+        "path:UnrealEditor",
+        "path:UnrealEditor-Cmd.exe",
+        "path:UnrealEditor.app/Contents/MacOS/UnrealEditor",
+        "path:UnrealEditor.exe",
+    ), _X_OTHER),
 }
 
 

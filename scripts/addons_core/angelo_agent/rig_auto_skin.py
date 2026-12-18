@@ -22,7 +22,7 @@
 import bpy
 import numpy as np
 
-from . import rig_auto_weights as _weights
+from . import rig_auto_weights as _weights, mesh_buffers
 from .rig_auto_body import bone_pieces
 from .rig_edit import RigError
 from .ui_text import n_
@@ -130,7 +130,7 @@ def _keep_bone_pieces(proxy, rig):
     import bmesh
     mesh = proxy.data
     co = np.empty(len(mesh.vertices) * 3)
-    mesh.vertices.foreach_get("co", co)
+    mesh_buffers.read_positions(mesh, co)
     mesh.calc_loop_triangles()
     tri = np.empty(len(mesh.loop_triangles) * 3, dtype=np.int64)
     mesh.loop_triangles.foreach_get("vertices", tri)
@@ -167,7 +167,7 @@ def _stand_in(context, obj, height):
         collection.objects.link(proxy)
     proxy.vertex_groups.clear()
     co = np.empty(len(mesh.vertices) * 3)
-    mesh.vertices.foreach_get("co", co)
+    mesh_buffers.read_positions(mesh, co)
     co = co.reshape(-1, 3) if len(co) else np.zeros((1, 3))
     remesh = proxy.modifiers.new("Remesh", 'REMESH')
     remesh.mode = 'VOXEL'

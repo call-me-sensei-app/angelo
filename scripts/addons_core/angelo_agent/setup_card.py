@@ -39,6 +39,7 @@ OPTIONS = n_("Mouse and Spacebar")
 SELECT, SELECT_LEFT, SELECT_RIGHT = n_("Select with"), n_("Left click"), n_("Right click")
 SPACE, SPACE_PLAY, SPACE_TOOLS, SPACE_SEARCH = n_("Spacebar"), n_("Play"), n_("Tools"), n_("Search")
 CONTINUE = n_("Continue")
+NEXT_PLACES = n_("Next: choose your approved project folders for renders, exports and working files.")
 
 # Angelo's 21 interface languages, each in its own name (never translated). Codes are Blender's locale prefixes.
 LANGUAGES = (
@@ -147,11 +148,12 @@ class SetupCard(kit.BaseCard):
     cancel_action, default_action, outside_dismisses = "escape", "continue", False
     retry_when_lost = False
 
-    def __init__(self, effects, finished):
+    def __init__(self, effects, finished, *, show_places_hint=False):
         self.effects, self.finished = effects, finished
         self.menu_open = self.options_open = self.use_blender = False
         self.source, self.source_reason = effects.import_source()
         self.offer_menu = self.add_menu = bool(getattr(effects, "apps_menu_offer", lambda: False)())
+        self.show_places_hint = bool(show_places_hint)
         self.keymap_choices = {}   # Mouse and Spacebar choices changed here: kept over an import's.
         self.outcome = None
         self.settled = 0   # Bumped after a theme change, once Blender has reloaded its interface fonts.
@@ -230,6 +232,9 @@ class SetupCard(kit.BaseCard):
             self._segments(b, x, top, w, "space", tuple((k, v, None) for k, v in SPACES),
                            self.effects.get("spacebar_action", "PLAY"))
             b.y = top + h
+        if self.show_places_hint:
+            b.gap(10)
+            b.paragraph(iface_(NEXT_PLACES), tokens.TYPE_SMALL, kit.MUTED, leading=1.45)
         b.gap(24)
         b.buttons([("continue", None, iface_(CONTINUE), "primary", True)], size=15, height=42)
         if self.menu_open:

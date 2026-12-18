@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Translated report and tooltip templates for Quick Helpers refusals."""
 
-from .ui_text import iface_, n_, rpt_
+from .ui_text import iface_, n_, plural_, rpt_
 
 REFUSALS = {
     "object_names_json": n_("Objects must be a JSON array of object names"),
@@ -73,7 +73,7 @@ REFUSALS = {
     "tidy_index_binding": n_("{dependent} depends on the topology of {name}. Tidy Mesh left it intact"),
     "tidy_mode": n_("Tidy Mesh could not switch modes and restore the current edit set"),
     "tidy_restore_failed": n_("Tidy Mesh could not restore {names} after the write failed"),
-    "tidy_custom_normals": n_("{name} has custom split normals. Tidy Mesh left it intact"),
+    "tidy_custom_normals": n_("{name} has custom split normals. Turn on Clear Custom Normals to clean it anyway"),
     "tidy_attribute": n_("Tidy Mesh left {name} intact because it cannot check the {attribute} attribute"),
     "save_version_unsaved": n_("Save the file first. Save Version keeps copies beside it"),
     "save_version_confirm": n_("Answer Angelo's question about saving; the numbered copy follows the save"),
@@ -101,3 +101,17 @@ def refusal_text(error, *, report=False):
     if template is None:
         template, fields = REFUSALS["helper_failed"], {"detail": key}
     return (rpt_ if report else iface_)(template, **fields)
+
+
+def tidy_summary(tidied):
+    """Build the artist-facing Tidy Mesh status-bar report, including cleared custom normals."""
+    removed = sum(mesh["before"]["points"] - mesh["after"]["points"] for mesh in tidied)
+    faces = sum(mesh["before"]["faces"] - mesh["after"]["faces"] for mesh in tidied)
+    cleared = sum(1 for mesh in tidied if mesh.get("custom_normals_cleared"))
+    meshes_txt = plural_(len(tidied), "{count} mesh", "{count} meshes")
+    if cleared:
+        return iface_("Tidied {meshes}: {points} points and {faces} faces fewer; cleared custom normals on {cleared}",
+                      meshes=meshes_txt, points=removed, faces=faces,
+                      cleared=plural_(cleared, "{count} mesh", "{count} meshes"))
+    return iface_("Tidied {meshes}: {points} points and {faces} faces fewer",
+                  meshes=meshes_txt, points=removed, faces=faces)

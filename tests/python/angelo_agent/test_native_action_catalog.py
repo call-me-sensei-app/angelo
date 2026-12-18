@@ -99,16 +99,19 @@ class NativeActionCatalogTests(unittest.TestCase):
         # Light Mixer, Animator Pack, Volume Array, Shelves Migrator, Pattern Tools, Flat Retopo,
         # Procedural Garment Shell, Unified Deformable Physics, Tactile Hand Feel, Puppet Body Pose,
         # Character Conform & Rig Transfer (131 total).
-        self.assertLess(len(encoded), 355000)
+        # 480,000: v3.0.0 (v2.6.0–v3.0.0) Blockout Video, 3D PBR Painting, OpenPBR/MaterialX/POM,
+        # Universal Fields & Motion Graphics, Group Objects/Primitives/Splines, Geodesic Skinning & Playback,
+        # Multi-Physics/Fracture/Neural/Groom/Creature Rig, Terrain/Crowd/Sculpt/ProcTex/AST Math/CAD,
+        # Sparse Smoke/Fire, PBF Liquid, Field Particles, Live USD, Batch Flows, Engine Link, Flesh, Deep EXR,
+        # Foliage, Garment Pattern Graph, Jewelry Studio, Soft Leg Anti-Pop, Animation Sliders & Motion Tools (203 total).
+        self.assertLess(len(encoded), 495000)
         from angelo_agent.action_catalog import action_index
         index = action_index()
-        # Raised 26,500 -> 27,500 for 131 action kinds.
-        self.assertLess(len(json.dumps(index, allow_nan=False)), 27500)
+        self.assertLess(len(json.dumps(index, allow_nan=False)), 39500)
         self.assertEqual([entry['kind'] for entry in index['actions']], list(ACTION_SCHEMAS))
-        # 104 through v2.4.0, plus 27 v2.5.0 deferred actions (131 total).
-        self.assertEqual(len(discovery["actions"]), 131)
+        self.assertEqual(len(discovery["actions"]), 203)
         discovery['summary']['kinds'].clear()
-        self.assertEqual(len(CAPABILITIES["kinds"]), 131)
+        self.assertEqual(len(CAPABILITIES["kinds"]), 203)
         for kind in ACTION_SCHEMAS:
             detail = catalog(kind)
             detail['parameters'].clear()

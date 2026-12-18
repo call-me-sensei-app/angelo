@@ -22,6 +22,7 @@ import concurrent.futures
 import time
 
 from .view_png import encode_png
+from . import mesh_buffers
 
 MAX_VERTICES = 500_000   # In all targets: weights are read one vertex at a time.
 MAX_WEIGHT_MEMBERSHIPS = 2_000_000  # ~24 MB cap before materializing all vertex-group memberships natively.
@@ -82,7 +83,7 @@ def _arrays(mesh):
     count, triangles = len(mesh.vertices), len(mesh.loop_triangles)
     positions, normals = numpy.empty(count * 3, numpy.float32), numpy.empty(count * 3, numpy.float32)
     indices = numpy.empty(triangles * 3, numpy.int32)
-    mesh.vertices.foreach_get("co", positions)
+    mesh_buffers.read_positions(mesh, positions)
     mesh.vertex_normals.foreach_get("vector", normals)
     mesh.loop_triangles.foreach_get("vertices", indices)
     return positions.reshape(count, 3), normals.reshape(count, 3), indices.reshape(triangles, 3)

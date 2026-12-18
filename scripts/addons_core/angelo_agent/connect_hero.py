@@ -54,8 +54,8 @@ from . import (brand_picture, canvas_controls, canvas_rtl, input_policy, live_wi
 from .ui_text import iface_, n_
 
 ASSETS = Path(__file__).resolve().parent / "assets"
-MEDIA = ({"release": "2.5", "kind": "image", "file": "hero-lantern-promenade.webp", "credit": n_("Made with Angelo"),
-          "title": n_("Lanterns along a twilight shrine promenade")},)
+MEDIA = ({"release": "3.0", "kind": "image", "file": "hero-atelier-alchemy.webp", "credit": n_("Made with Angelo"),
+          "title": n_("Solitaire rings on teal silk in a twilight atelier")},)
 PROMPT = n_("Connect an AI account in the chat to start creating.")
 EXPLORE = n_("Explore the empty scene")
 FADE_SECONDS = 0.35

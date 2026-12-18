@@ -62,6 +62,7 @@ from itertools import islice
 from .object_bounds import rounded
 from .scene_read_values import label
 from .work_clock import WorkClock
+from . import mesh_buffers
 
 OPERATOR = ("object", "modifier_apply")
 MAX_ROWS = 8
@@ -100,7 +101,7 @@ def measure(mesh, matrix):
         return reading
     count = len(mesh.vertices)
     points = _read(attributes, "position", "vector", count * 3, numpy.float32,
-                   lambda out: mesh.vertices.foreach_get("co", out)).reshape(count, 3).astype(numpy.float64)
+                   lambda out: mesh_buffers.read_positions(mesh, out)).reshape(count, 3).astype(numpy.float64)
     rows = numpy.array([[float(matrix[r][c]) for c in range(4)] for r in range(3)])
     if count:
         world = points @ rows[:, :3].T + rows[:, 3]

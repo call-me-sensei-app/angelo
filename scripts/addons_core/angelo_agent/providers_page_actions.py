@@ -15,7 +15,11 @@ SIMPLE_OPERATORS = {"team_sign_in": ("team_sign_in", 'INVOKE_DEFAULT', None), "t
                     "team_cancel": ("team_cancel_sign_in", 'EXEC_DEFAULT', None), "team_refresh": ("team_refresh", 'EXEC_DEFAULT', None),
                     "team_copy_link": ("team_copy_sign_in_link", 'EXEC_DEFAULT', None), **providers_page_endpoints.OPERATORS, **providers_page_personal.OPERATORS,
                     "team_console": ("team_open_console", 'EXEC_DEFAULT', "page"), "enhancer": ("enhancer_settings", 'INVOKE_DEFAULT', None), **fab_ui.PREF_OPERATORS,
-                    "forget_agent_changes": ("forget_agent_changes", 'INVOKE_DEFAULT', None)}   # Its folder browser.
+                    "forget_agent_changes": ("forget_agent_changes", 'INVOKE_DEFAULT', None),
+                    "choose_default_project_folder": ("choose_default_project_folder", 'INVOKE_DEFAULT', None),
+                    "clear_default_project_folder": ("clear_default_project_folder", 'EXEC_DEFAULT', None),
+                    "choose_project_folder": ("choose_project_folder", 'INVOKE_DEFAULT', None),
+                    "clear_project_folder": ("clear_project_folder", 'EXEC_DEFAULT', None)}   # Folder browsers.
 MENU_OPERATORS = {"menu_cancel_signin": ("cancel_signin", "mode"), "menu_reconnect": ("connection_signin", "connection_id"),
                   "menu_load_key": ("connection_load_key", "connection_id"), "menu_check": ("connection_check", "connection_id")}
 
@@ -92,6 +96,17 @@ def act_own(action):
     elif action == "script_limits":
         from . import script_access
         bpy.ops.wm.url_open(url=script_access.LIMITS_URL)
+
+
+def run_quick_connect(ops, mode):
+    """Run ``angelo.quick_connect`` and record synchronous operator failures inline so Preferences never looks dead."""
+    from . import quick_connect
+    try:
+        ops.quick_connect('EXEC_DEFAULT', mode=mode)
+    except RuntimeError as error:
+        if grant_guard.said_refusal(error):
+            return
+        quick_connect.record_failure(mode, str(error)[:200])
 
 
 def next_menu(menu, record_id, window):

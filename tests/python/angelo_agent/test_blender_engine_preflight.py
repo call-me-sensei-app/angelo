@@ -692,6 +692,75 @@ def a_range_fix_reports_frames_blender_can_cover_and_keeps_undo():
             and has(check("UNITY", "FBX"), "clip_outside_range", obj.name)
             and undo() and [bpy.context.scene.frame_start, bpy.context.scene.frame_end] == [1, 10])
 
+
+@case
+def flipped_and_inward_faces_are_flagged_and_fixed_with_undo():
+    import bmesh
+    fresh()
+    box = cube("InsideOut")
+    box.data.flip_normals()
+    before = check("GODOT", "GLB")
+    finding = next((f for f in before["findings"] if f["code"] == "flipped_faces" and f["subject"] == "InsideOut"), None)
+    if finding is None or finding["fixable"] != "recalc_normals" or finding["facts"].get("inward_faces") != 6:
+        return False
+    fixed = fix("GODOT", ("flipped_faces", "InsideOut"), fmt="GLB")
+    after = check("GODOT", "GLB")
+    if not fixed["success"] or has(after, "flipped_faces", "InsideOut"):
+        return False
+    undone = undo()
+    restored = check("GODOT", "GLB")
+    if not (undone and has(restored, "flipped_faces", "InsideOut")):
+        return False
+
+    # Hollow shell with valid inward cavity + 1 flipped outer polygon: recalc_normals reverses ONLY the bad outer
+    # polygon and preserves the legitimate inward cavity!
+    fresh()
+    hollow = cube("HollowProp")
+    bm = bmesh.new()
+    bm.from_mesh(hollow.data)
+    bmesh.ops.create_cube(bm, size=0.8)
+    bm.faces.ensure_lookup_table()
+    # Flip the inner 6 faces inward (cavity) and flip 1 outer face (index 0) as a defect.
+    bmesh.ops.reverse_faces(bm, faces=list(bm.faces[6:]))
+    bmesh.ops.reverse_faces(bm, faces=[bm.faces[0]])
+    bm.to_mesh(hollow.data)
+    bm.free()
+    hollow.data.update()
+    h_before = check("GODOT", "GLB")
+    h_finding = next((f for f in h_before["findings"] if f["code"] == "flipped_faces" and f["subject"] == "HollowProp"), None)
+    if h_finding is None or h_finding["facts"].get("flipped_faces") != 1 or h_finding["facts"].get("inward_shells") != 0:
+        return False
+    h_fixed = fix("GODOT", ("flipped_faces", "HollowProp"), fmt="GLB")
+    h_after = check("GODOT", "GLB")
+    # Verify inner cavity still points inward (negative signed volume) and mesh is now clean.
+    bm2 = bmesh.new()
+    bm2.from_mesh(hollow.data)
+    bm2.faces.ensure_lookup_table()
+    inner_normals_inward = all(f.normal.dot(f.calc_center_median()) < 0.0 for f in bm2.faces[6:])
+    bm2.free()
+    if not (h_fixed["success"] and not has(h_after, "flipped_faces", "HollowProp") and inner_normals_inward):
+        return False
+
+    # Negative-scaled object blocks auto-fix with specific fix_blocker="negative_scale".
+    fresh()
+    neg = cube("NegScale")
+    neg.data.flip_normals()
+    neg.scale = (-1.0, 1.0, 1.0)
+    neg_report = check("GODOT", "GLB")
+    neg_finding = next((f for f in neg_report["findings"] if f["code"] == "flipped_faces" and f["subject"] == "NegScale"), None)
+    if neg_finding is None or neg_finding["fixable"] is not None or neg_finding["facts"].get("fix_blocker") != "negative_scale":
+        return False
+
+    # Inverted-hull anime outline (Solidify with use_flip_normals=True) produces no false alarm!
+    fresh()
+    char = cube("AnimeHead")
+    sol = char.modifiers.new("Outline", "SOLIDIFY")
+    sol.thickness = 0.05
+    sol.use_flip_normals = True
+    sol.use_rim = False
+    out_report = check("GODOT", "GLB")
+    return not has(out_report, "flipped_faces", "AnimeHead")
+
 report = {"success": bool(checks) and all(checks.values()), "checks": checks, "details": details,
           "undo_history": HISTORY}
 (OUT / "results.json").write_text(json.dumps(report, indent=2, default=str))

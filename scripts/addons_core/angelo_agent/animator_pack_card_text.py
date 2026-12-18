@@ -1,0 +1,372 @@
+# SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Labels, choices, state snapshot, and spatial rig-picker grouping for the Animator Pack card.
+
+Imports NO ``bpy`` and NO ``numpy`` (host-tested in LTR & RTL).
+"""
+
+from dataclasses import dataclass
+
+from . import card_keep_clear as keep
+from .animator_pack_spec import classify_bone_region
+from .ui_text import n_
+
+KIND = "animator_pack"
+WIDTH = 430
+PICKER_PAGE_SIZE = 9
+PICKER_ROWS_PER_PAGE = 5
+
+TITLE = n_("Animator Pack")
+NO_RIG_HINT = n_("Select an armature (or animated mesh) for Live Puppet Pose, IK/FK Range Bake, Space Switch, Trails, Ghosts, and 2D Rig Picker.")
+CHIP_RIG = n_("Rig: {rig}")
+CHIP_BONE = n_("Bone: {bone}")
+CHIP_TARGET = n_("Target: {name}")
+CHIP_NEED_TARGET = n_("Select target object")
+CHIP_NEED_PARENT = n_("Bone has no parent")
+CHIP_NEED_CAMERA = n_("Set active camera")
+CHIP_OVERLAY_ON = n_("Overlay Active")
+CHIP_ARMS_MODE = n_("Arms: {mode}")
+CHIP_LEGS_MODE = n_("Legs: {mode}")
+FRAME_RANGE_LABEL = n_("Frame Range")
+RANGE_AROUND_BTN = n_("±24 Around Current")
+RANGE_SCENE_BTN = n_("Scene Range")
+RANGE_ACTION_BTN = n_("Action Range")
+IK_FK_SECTION = n_("IK / FK Controls & Range Bake")
+IK_LIMB_LABEL = n_("Limb Scope")
+IK_STEP_LABEL = n_("Bake Frame Step")
+ADD_IK_BTN = n_("Add IK Controls")
+SHOW_IK_BTN = n_("Show IK Controls")
+HIDE_IK_BTN = n_("Hide IK Controls")
+SNAP_IK_BTN = n_("Snap → IK")
+SNAP_FK_BTN = n_("Snap → FK")
+BAKE_IK_BTN = n_("Bake → IK")
+BAKE_FK_BTN = n_("Bake → FK")
+HIDE_INACTIVE_TOGGLE = n_("Hide Inactive IK Controls")
+ANTIPOP_SECTION = n_("Knee Anti-Pop (Soft IK)")
+ANTIPOP_THRESHOLD_LABEL = n_("Soft Knee Cushion")
+ANTIPOP_LEGS_LABEL = n_("Target Legs")
+ANTIPOP_MODE_LABEL = n_("Compensation Mode")
+ANTIPOP_MORE_SECTION = n_("More Options")
+ANTIPOP_CONTACT_LABEL = n_("Stance Detection")
+ANTIPOP_PIN_LABEL = n_("Range Ends")
+ANTIPOP_CHECK_BTN = n_("Check Knees")
+ANTIPOP_BTN = n_("Soften Knee Pop")
+ANTIPOP_PRESET_SOFT = n_("Soft · 94%")
+ANTIPOP_PRESET_BALANCED = n_("Balanced · 95.5%")
+ANTIPOP_PRESET_CRISP = n_("Crisp · 97%")
+ANTIPOP_LEG_BOTH = n_("Both")
+ANTIPOP_LEG_LEFT = n_("Left")
+ANTIPOP_LEG_RIGHT = n_("Right")
+ANTIPOP_PIN_AUTO = n_("Auto Pin")
+ANTIPOP_PIN_LOCK = n_("Pin Ends")
+ANTIPOP_PIN_FREE = n_("Free Ends")
+ANTIPOP_JUMP_PREV_BTN = n_("Prev Issue")
+ANTIPOP_JUMP_WORST_BTN = n_("Worst Frame")
+ANTIPOP_JUMP_NEXT_BTN = n_("Next Issue")
+SPACE_MASK_SECTION = n_("Space Switch & Action Layer Masks")
+SPACE_LABEL = n_("Target Space")
+SWITCH_BTN = n_("Zero-Pop Space Switch")
+MASK_LABEL = n_("Action Layer Bone Mask")
+MASK_LAYER_LABEL = n_("Target Action Layer")
+MASK_COLLECTION_LABEL = n_("Bone Collection Filter")
+MASK_LAYER_AUTO = n_("Auto (Top Override Layer)")
+MASK_COL_ALL = n_("Preset Only (All Collections)")
+APPLY_MASK_BTN = n_("Apply Bone Mask")
+TRAIL_SECTION = n_("3D Motion Trail, Speed Ghosts & Path Timing")
+TRAIL_TAB_TRAIL = n_("Trail")
+TRAIL_TAB_GHOSTS = n_("Ghosts")
+TRAIL_TAB_TIMING = n_("Timing")
+TRAIL_SCOPE_FMT = n_("Applies to {target} · {range}")
+GHOST_STEP_LABEL = n_("Ghost Frame Step")
+GHOST_MODE_LABEL = n_("Ghost Display Mode")
+GHOST_RANGE_TOGGLE = n_("Range Mode (Every N Frames)")
+GHOST_SPEED_COLOR_TOGGLE = n_("Color Ghosts by Speed")
+TRAIL_SPACE_LABEL = n_("Arc Space")
+TRAIL_LIVE_TOGGLE = n_("Live Auto-Refresh Trail")
+TRAIL_SPEED_LABELS_TOGGLE = n_("Show Speed Badges (m/s)")
+TRAIL_BTN = n_("Show Motion Trail")
+EDIT_TRAIL_BTN = n_("Edit Trail & Handles")
+GHOST_BTN = n_("Capture Speed Ghosts")
+CLEAR_OVERLAY_BTN = n_("Clear Overlay")
+PATH_TIMING_LABEL = n_("Path Easing & Even Speed")
+EASE_LOCK_SHAPE_TOGGLE = n_("Lock 3D Path Shape")
+EASE_PER_SEGMENT_TOGGLE = n_("Per Keyframe Segment")
+APPLY_EASE_BTN = n_("Apply Ease")
+EVEN_SPEED_BTN = n_("Even Speed")
+FACE_TRAVEL_SECTION_LABEL = n_("Face Travel Direction")
+FACE_FORWARD_LABEL = n_("Forward Axis")
+FACE_BANK_LABEL = n_("Turn Banking")
+FACE_FULL_3D_TOGGLE = n_("Full 3D Pitch & Yaw")
+FACE_TRAVEL_BTN = n_("Face Travel")
+RESTORE_TRAVEL_BTN = n_("Restore Rotation")
+PRO_TOOLS_SECTION = n_("Sliders, Pivot, Xform & Repath")
+SLIDER_MODE_LABEL = n_("Animation Slider")
+SCRUB_SLIDER_BTN = n_("Scrub Slider")
+TOGGLE_BAR_BTN = n_("Timeline Bar")
+PIVOT_XFORM_LABEL = n_("Temp Pivot & World Xform")
+PIVOT_CREATE_BTN = n_("Create Pivot")
+PIVOT_BAKE_BTN = n_("Bake Pivot")
+XFORM_COPY_BTN = n_("Copy World")
+XFORM_PASTE_BTN = n_("Paste World")
+XFORM_HOLD_BTN = n_("Pin World")
+OFFSET_REPATH_LABEL = n_("Global Offset, Repath & Mirror")
+OFFSET_SPACE_LABEL = n_("Offset Space")
+OFFSET_APPLY_BTN = n_("Apply Offset")
+REPATH_EXTRACT_BTN = n_("Extract Path")
+REPATH_APPLY_BTN = n_("Apply Repath")
+MIRROR_CLIP_BTN = n_("Mirror Clip")
+MIRROR_CYCLE_BTN = n_("Half-Cycle Flip")
+PICKER_SECTION = n_("2D Rig Picker & Selection Sets")
+SELSETS_LABEL = n_("Custom Selection Sets")
+SELSET_SAVE_BTN = n_("Save Selection")
+SELSET_AUTO_BTN = n_("Auto Sets")
+SELSET_KEY_BTN = n_("Key")
+SELSET_RESET_BTN = n_("Reset")
+BUILD_PICKER_BTN = n_("Auto-Build 2D Picker")
+PICKER_GRP_HEAD_TORSO = n_("Head / Torso")
+PICKER_GRP_ARMS = n_("Right Arm / Left Arm")
+PICKER_GRP_LEGS = n_("Right Leg / Left Leg")
+PICKER_GRP_OTHER = n_("Other Bones")
+PUPPET_SECTION = n_("Puppet Pose & Tactile Hand Feel")
+LIVE_PUPPET_BTN = n_("Live Puppet Pose")
+LIVE_HAND_BTN = n_("Live Hand Feel")
+TWEEN_SLIDER_BTN = n_("Tween Slider")
+PLANT_FEET_BTN = n_("Plant Feet")
+MIRROR_POSE_BTN = n_("Mirror Pose")
+PAGE_PREV_BTN = n_("Prev")
+PAGE_NEXT_BTN = n_("Next")
+PAGE_STATUS = n_("Page {page} / {pages}")
+DONE = n_("Done")
+
+IK_LIMB_CHOICES = (
+    ("AUTO", n_("Auto (Unconstrained Limbs)")),
+    ("ARMS", n_("Arms Only (MMD Friendly)")),
+    ("LEGS", n_("Legs Only")),
+    ("ALL", n_("All Limbs")),
+)
+
+IK_STEP_CHOICES = (
+    ("1", n_("Every Frame (1)")),
+    ("2", n_("Every 2 Frames")),
+    ("4", n_("Every 4 Frames")),
+)
+
+ANTIPOP_THRESHOLD_CHOICES = (
+    ("0.94", n_("Soft Cushion (94%)")),
+    ("0.955", n_("Balanced (95.5%)")),
+    ("0.97", n_("Crisp Stand (97%)")),
+    ("0.985", n_("Subtle (98.5%)")),
+)
+
+ANTIPOP_LEG_CHOICES = (
+    ("BOTH", n_("Both Legs")),
+    ("LEFT", n_("Left Leg")),
+    ("RIGHT", n_("Right Leg")),
+)
+
+ANTIPOP_MODE_CHOICES = (
+    ("AUTO", n_("Lower Hips (Keep Feet)")),
+    ("PELVIS_3D", n_("Shift Hips 3D")),
+    ("SOFT_IK_EFFECTOR", n_("Pull Feet (Keep Hips)")),
+)
+
+ANTIPOP_CONTACT_CHOICES = (
+    ("AUTO", n_("Auto Stance")),
+    ("GROUNDED", n_("Grounded Only")),
+    ("ALL_FRAMES", n_("All Frames")),
+)
+
+SPACE_CHOICES = (
+    ("WORLD", n_("World Space")),
+    ("ROOT", n_("Root Bone")),
+    ("BONE", n_("Parent Bone")),
+    ("OBJECT", n_("Object Target")),
+    ("CAMERA", n_("Camera Space")),
+)
+TRAIL_SPACE_CHOICES = (
+    ("WORLD", n_("World Arc")),
+    ("CAMERA", n_("Camera-Space Arc")),
+)
+OFFSET_SPACE_CHOICES = (
+    ("WORLD", n_("World")),
+    ("LOCAL", n_("Local (Sparse)")),
+    ("CAMERA", n_("Camera")),
+)
+SLIDER_CARD_CHOICES = (
+    ("TWEEN", n_("Tween")),
+    ("BLEND_NEIGHBOR", n_("Blend to Neighbor")),
+    ("BLEND_EASE", n_("Blend to Ease")),
+    ("PUSH_PULL", n_("Push / Pull")),
+    ("SMOOTH_HARSH", n_("Smooth | Harsh")),
+    ("TIME_OFFSET_STAGGER", n_("Time Offset Stagger")),
+    ("SCALE_LEFT", n_("Scale Left")),
+    ("SCALE_RIGHT", n_("Scale Right")),
+    ("SCALE_AVERAGE", n_("Scale Average")),
+    ("CONNECT_NEIGHBOR", n_("Connect to Neighbor")),
+    ("BLEND_INFINITY", n_("Blend to Infinity")),
+    ("SIMPLIFY_BAKE", n_("Simplify | Bake")),
+    ("TIME_OFFSET", n_("Time Offset")),
+    ("WAVE_NOISE", n_("Wave | Noise")),
+    ("BLEND_DEFAULT", n_("Blend to Default")),
+    ("SCALE_DEFAULT", n_("Scale Default")),
+    ("EASE_TANGENTS", n_("Ease Tangents")),
+)
+
+MASK_CHOICES = (
+    ("ALL", n_("All Bones")),
+    ("UPPER_BODY", n_("Upper Body")),
+    ("LOWER_BODY", n_("Lower Body")),
+    ("ARMS_ONLY", n_("Arms Only")),
+    ("HANDS_ONLY", n_("Hands Only")),
+    ("HEAD_FACE", n_("Head & Face")),
+    ("SPINE_ONLY", n_("Spine Only")),
+)
+
+GHOST_STEP_CHOICES = (
+    ("1", n_("Step 1 Frame")),
+    ("2", n_("Step 2 Frames")),
+    ("4", n_("Step 4 Frames")),
+    ("8", n_("Step 8 Frames")),
+)
+
+GHOST_MODE_CHOICES = (
+    ("WIREFRAME", n_("Edges (Wireframe)")),
+    ("SILHOUETTE", n_("Silhouette Edges")),
+    ("FACES", n_("Faces (Shaded)")),
+    ("POINTS", n_("Points (Cloud)")),
+    ("BOTH", n_("Silhouette + Faces")),
+)
+
+FACE_FORWARD_CHOICES = (
+    ("+Y", n_("+Y (Default Front)")),
+    ("-Y", n_("-Y (Character Front)")),
+    ("+X", n_("+X")),
+    ("-X", n_("-X")),
+    ("+Z", n_("+Z")),
+    ("-Z", n_("-Z")),
+)
+
+FACE_BANK_CHOICES = (
+    ("0.0", n_("Off (0.0)")),
+    ("0.35", n_("Subtle Inward (0.35)")),
+    ("0.75", n_("Dynamic Inward (0.75)")),
+    ("-0.35", n_("Outward Body Roll (-0.35)")),
+)
+
+EASE_CARD_CHOICES = (
+    ("LINEAR", n_("Linear (Uniform)")),
+    ("SINE_IN", n_("Smooth · Sine In")),
+    ("SINE_OUT", n_("Smooth · Sine Out")),
+    ("SINE_IN_OUT", n_("Smooth · Sine In-Out")),
+    ("QUAD_IN", n_("Smooth · Quad In")),
+    ("QUAD_OUT", n_("Smooth · Quad Out")),
+    ("QUAD_IN_OUT", n_("Smooth · Quad In-Out")),
+    ("CUBIC_IN", n_("Smooth · Cubic In")),
+    ("CUBIC_OUT", n_("Smooth · Cubic Out")),
+    ("CUBIC_IN_OUT", n_("Smooth · Cubic In-Out")),
+    ("QUART_IN", n_("Snappy · Quart In")),
+    ("QUART_OUT", n_("Snappy · Quart Out")),
+    ("QUART_IN_OUT", n_("Snappy · Quart In-Out")),
+    ("QUINT_IN", n_("Snappy · Quint In")),
+    ("QUINT_OUT", n_("Snappy · Quint Out")),
+    ("QUINT_IN_OUT", n_("Snappy · Quint In-Out")),
+    ("EXPO_IN", n_("Snappy · Expo In")),
+    ("EXPO_OUT", n_("Snappy · Expo Out")),
+    ("EXPO_IN_OUT", n_("Snappy · Expo In-Out")),
+    ("CIRC_IN", n_("Snappy · Circ In")),
+    ("CIRC_OUT", n_("Snappy · Circ Out")),
+    ("CIRC_IN_OUT", n_("Snappy · Circ In-Out")),
+    ("BACK_IN", n_("Dynamic · Back In (Anticipate)")),
+    ("BACK_OUT", n_("Dynamic · Back Out (Overshoot)")),
+    ("BACK_IN_OUT", n_("Dynamic · Back In-Out")),
+    ("BOUNCE_IN", n_("Dynamic · Bounce In")),
+    ("BOUNCE_OUT", n_("Dynamic · Bounce Out")),
+    ("BOUNCE_IN_OUT", n_("Dynamic · Bounce In-Out")),
+    ("ELASTIC_OUT", n_("Dynamic · Elastic Out (Spring)")),
+    ("GRAVITY_ARC", n_("Dynamic · Gravity Arc (Apex Hang)")),
+)
+
+INFO_KIND, WARN_KIND, ERROR_KIND, SUCCESS_KIND = "info", "warn", "error", "success"  # i18n: ui_kit_status notice kinds
+CHIP_DONE, CHIP_PREVIEW, CHIP_WARN = "done", "preview", "needs_you"  # i18n: ui_kit_status chip kinds
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    armature_name: str = ""
+    active_bone: str = ""
+    parent_bone: str = ""
+    target_object: str = ""
+    mesh_name: str = ""
+    active_object_name: str = ""
+    action_range_text: str = ""
+    scene_range_text: str = ""
+    around_range_text: str = ""
+    picker_bones: tuple = ()
+    picker_layout: tuple = ()
+    action_layers: tuple = ()
+    bone_collections: tuple = ()
+    overlay_active: bool = False
+    keep_clear: tuple = keep.NOTHING
+    ik_limb_states: tuple = ()
+    ik_controls_visible: bool = True
+    has_existing_leg_ik: bool = False
+    has_camera: bool = False
+    has_temp_pivot: bool = False
+    has_repath_curve: bool = False
+    has_xform_clip: bool = False
+    has_face_travel_backup: bool = False
+    live_trail: bool = False
+    speed_labels_on: bool = True
+    selection_sets: tuple = ()   # ((name, count), ...)
+
+    @property
+    def has_rig(self):
+        return bool(self.armature_name)
+
+    @property
+    def has_ik(self):
+        return bool(self.ik_limb_states)
+
+
+def _spatial_picker_rows(state):
+    """Group picker bones into spatial body rows ordered by computed (u, v) coordinates."""
+    if state.picker_layout:
+        entries = [(str(b[0]), str(b[1]), float(b[2]), float(b[3])) for b in state.picker_layout]
+    else:
+        n = max(1, len(state.picker_bones))
+        entries = []
+        for idx, bn in enumerate(state.picker_bones):
+            reg = classify_bone_region(bn)
+            u = 0.25 if reg.endswith("_R") else (0.75 if reg.endswith("_L") else 0.5)
+            entries.append((bn, reg, u, idx / n))
+    if not entries:
+        return []
+
+    rows = []
+    center = sorted((e for e in entries if e[1] in ("HEAD", "SPINE")), key=lambda e: (e[3], e[2], e[0]))
+    for i in range(0, len(center), 3):
+        rows.append((PICKER_GRP_HEAD_TORSO, [e[0] for e in center[i:i + 3]]))
+
+    def _add_bilateral(label, regs):
+        grp = [e for e in entries if e[1] in regs]
+        if not grp:
+            return
+        left_col = sorted((e for e in grp if e[1].endswith("_R") or (not e[1].endswith("_L") and e[2] <= 0.5)), key=lambda e: (e[3], e[2], e[0]))
+        right_col = sorted((e for e in grp if e[1].endswith("_L") or (not e[1].endswith("_R") and e[2] > 0.5)), key=lambda e: (e[3], e[2], e[0]))
+        for i in range(max(len(left_col), len(right_col))):
+            pair = []
+            if i < len(left_col):
+                pair.append(left_col[i][0])
+            if i < len(right_col):
+                pair.append(right_col[i][0])
+            if pair:
+                rows.append((label, pair))
+
+    _add_bilateral(PICKER_GRP_ARMS, {"ARM_L", "HAND_L", "ARM_R", "HAND_R", "ARM", "HAND"})
+    _add_bilateral(PICKER_GRP_LEGS, {"LEG_L", "LEG_R", "LEG"})
+
+    known = {"HEAD", "SPINE", "ARM_L", "HAND_L", "ARM_R", "HAND_R", "ARM", "HAND", "LEG_L", "LEG_R", "LEG"}
+    other = sorted((e for e in entries if e[1] not in known), key=lambda e: (e[3], e[2], e[0]))
+    for i in range(0, len(other), 3):
+        rows.append((PICKER_GRP_OTHER, [e[0] for e in other[i:i + 3]]))
+    return rows

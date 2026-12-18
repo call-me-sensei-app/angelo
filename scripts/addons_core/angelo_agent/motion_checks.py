@@ -26,7 +26,7 @@ import math
 
 import numpy as np
 
-from . import timer_jobs
+from . import animator_leg_antipop_math as leg_antipop_math, timer_jobs
 
 SLIDE_TOLERANCE = 0.03      # Worst stretch a planted foot may slide, share of the character's height.
 GROUND_TOLERANCE = 0.02     # Penetration or floating allowed, share of the height.
@@ -59,7 +59,21 @@ def _point_to_polyline(points, path):
     return np.linalg.norm(points[:, None, :] - nearest, axis=2).min(axis=1)
 
 
-def measure(feet, contacts, hips, height, floor, fps, path=None, clearance=None):
+def knee_pop_metrics(leg_tracks, fps=30.0, ext_threshold=0.985, hyper_threshold=0.995, snap_deg_threshold=2.5):
+    """Evaluate straight-leg hyperextension and knee-pop spikes across frames (shared with ``anim_leg_antipop``)."""
+    metrics = leg_antipop_math.detect_knee_pops(
+        leg_tracks,
+        fps=fps,
+        ext_threshold=ext_threshold,
+        hyper_threshold=hyper_threshold,
+        snap_deg_threshold=snap_deg_threshold,
+    )
+    metrics["ok"] = (metrics["pop_frames"] == 0 and metrics["hyperextended_frames"] == 0)
+    return metrics
+
+
+def measure(feet, contacts, hips, height, floor, fps, path=None, clearance=None, knee_tracks=None,
+            *, rest_feet=None, support_mode=None, garment_clearance=None, prop_checks=None):
     """The checks from arrays. ``feet``: {name: [T, 3]} world positions of the foot and toe joints; ``contacts``:
     {name: [T] bool} for the feet that have labels; ``hips`` [T, 3]; ``height`` and ``floor`` in meters; ``path``
     an optional [M, 2] (or [M, 3]) ground path; ``clearance`` {name: meters} each joint's height above the floor
@@ -87,8 +101,16 @@ def measure(feet, contacts, hips, height, floor, fps, path=None, clearance=None)
             floating = max(floating, float(np.median(z)) - floor - clearance.get(name, 0.0))
     track = np.asarray(hips)[:, :2]
     travel = float(np.linalg.norm(np.diff(track, axis=0), axis=1).sum()) if frames > 1 else 0.0
+    strip_duration = max(0, int(frames) - 1)
+    endpoint_dur = round(strip_duration / float(fps), 6) if fps else None
     out = {
-        "frames": int(frames), "seconds": round(frames / fps, 3) if fps else None, "travel": round(travel, 3),
+        "frames": int(frames),
+        "sample_count": int(frames),
+        "strip_duration": strip_duration,
+        "seconds": round(strip_duration / float(fps), 3) if fps else None,
+        "endpoint_duration": endpoint_dur,
+        "last_frame_time": endpoint_dur,
+        "travel": round(travel, 3),
         "foot_slide": {"worst": round(slide_worst, 4), "total": round(slide_total, 4), "foot": worst_foot,
                        "worst_share": round(slide_worst / height, 4), "bound_share": SLIDE_TOLERANCE,
                        "ok": slide_worst <= SLIDE_TOLERANCE * height, "labelled_feet": sorted(contacts)},
@@ -96,6 +118,17 @@ def measure(feet, contacts, hips, height, floor, fps, path=None, clearance=None)
                    "floor": round(float(floor), 4), "bound_share": GROUND_TOLERANCE,
                    "ok": penetration <= GROUND_TOLERANCE * height and floating <= GROUND_TOLERANCE * height},
     }
+    if rest_feet:
+        out["max_distance_from_rest_mm"] = {
+            name: float(np.max(np.linalg.norm(np.asarray(feet[name]) - np.asarray(rest_feet[name]), axis=1)) * 1000.0)
+            for name in feet if name in rest_feet and len(feet[name])
+        }
+    if support_mode is not None:
+        out["support_mode"] = str(support_mode)
+    if garment_clearance is not None:
+        out["garment_clearance"] = garment_clearance
+    if prop_checks is not None:
+        out["prop_checks"] = prop_checks
     if path is not None and len(path):
         path2 = np.asarray(path, dtype=float)[:, :2]
         distance = _point_to_polyline(track, path2)
@@ -104,6 +137,8 @@ def measure(feet, contacts, hips, height, floor, fps, path=None, clearance=None)
         out["path"] = {"mean": round(mean, 3), "worst": round(float(distance.max()), 3), "end_gap": round(end_gap, 3),
                        "bound_share": PATH_TOLERANCE, "followed": mean <= PATH_TOLERANCE * height,
                        "ok": mean <= PATH_TOLERANCE * height}
+    if knee_tracks:
+        out["knee_pop"] = knee_pop_metrics(knee_tracks, fps=fps or 30.0)
     return out
 
 
@@ -146,32 +181,75 @@ def sample(target, roles, frame_list):
     return drain(sample_steps(target, roles, frame_list))
 
 
-def sample_steps(target, roles, frame_list):
+def sample_steps(target, roles, frame_list, knee_tracks=None):
     """``sample`` as steps (motion_steps): one frame each. A rig only its action moves is read from its curves
-    (rig_pose_write.PlainPoses); any other is evaluated frame by frame."""
+    (rig_pose_write.PlainPoses); any other is evaluated frame by frame.
+
+    When ``knee_tracks`` (a list) is supplied and the rig has leg chains, appends per-leg
+    ``{name, hips, knees, ankles, upper_len, lower_len, frame_numbers}`` tracks so callers
+    can pass them directly to ``measure(..., knee_tracks=knee_tracks)`` without a second pass.
+    """
     import bpy
     from .rig_pose_write import PlainPoses
     scene, current = bpy.context.scene, bpy.context.scene.frame_current
     names = {role: roles[role] for role in ("LeftFoot", "RightFoot", "LeftToes", "RightToes") if role in roles}
+    leg_chains = []
+    if knee_tracks is not None:
+        for side in ("Left", "Right"):
+            u = roles.get(side + "UpperLeg")
+            l = roles.get(side + "LowerLeg")
+            f = roles.get(side + "Foot")
+            if u and l and f and u in target.data.bones and l in target.data.bones and f in target.data.bones:
+                leg_chains.append((side, u, l, f))
+    leg_bufs = {side: ([], [], []) for side, _, _, _ in leg_chains}
+    leg_lens = {}
     hips, feet = [], {role: [] for role in names}
     read = PlainPoses(target) if PlainPoses.plain(target) else None
     world = target.matrix_world.copy()
+    db = target.data.bones
     try:
-        for frame in frame_list:
+        for idx, frame in enumerate(frame_list):
             if read is not None:
                 pose = read(frame)
                 head = lambda bone: pose[bone].translation   # noqa: E731
             else:
                 scene.frame_set(frame)
+                # The active action can move the armature independently of its root bone.
+                world = target.matrix_world.copy()
                 head = lambda bone: target.pose.bones[bone].head   # noqa: E731
+            if idx == 0 and leg_chains:
+                mw3 = world.to_3x3()
+                for side, u, l, f in leg_chains:
+                    l1 = (mw3 @ (db[l].head_local - db[u].head_local)).length
+                    l2 = (mw3 @ (db[f].head_local - db[l].head_local)).length
+                    leg_lens[side] = (max(l1, 1e-6), max(l2, 1e-6))
             hips.append(tuple(world @ head(roles["Hips"])))
             for role, bone in names.items():
                 feet[role].append(tuple(world @ head(bone)))
+            for side, u, l, f in leg_chains:
+                lh, lk, la = leg_bufs[side]
+                lh.append(tuple(world @ head(u)))
+                lk.append(tuple(world @ head(l)))
+                la.append(tuple(world @ head(f)))
             yield
     finally:
         if not timer_jobs.leaving():   # A load or quit frees this with the file: touch nothing then.
             if read is None:
                 scene.frame_set(current)
+    if knee_tracks is not None and leg_chains:
+        fnums = [int(f) for f in frame_list]
+        for side, _, _, _ in leg_chains:
+            lh, lk, la = leg_bufs[side]
+            l1, l2 = leg_lens.get(side, (0.4, 0.4))
+            knee_tracks.append({
+                "name": side,
+                "hips": lh,
+                "knees": lk,
+                "ankles": la,
+                "upper_len": l1,
+                "lower_len": l2,
+                "frame_numbers": fnums,
+            })
     return np.array(hips), {role: np.array(v) for role, v in feet.items()}
 
 

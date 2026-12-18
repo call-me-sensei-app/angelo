@@ -104,10 +104,29 @@ def _welcome(window):
     intro.open_after_setup(window)
 
 
+def open_places(window, welcome=False):
+    """The startup project-folders card; ``welcome``: the welcome screen follows it."""
+    from . import places_card
+    effects, held = places_card.Effects(), live_target.window_ref(window)
+
+    def finished(outcome):
+        global _setup_lost
+        if outcome == "lost":
+            if welcome:
+                _setup_lost = True
+            return
+        if welcome and outcome in {"save", "skip"}:
+            after_close(held(), lambda: _welcome(bpy.context.window))
+
+    card = places_card.PlacesCard(effects, finished)
+    return _show(card, window, "places")
+
+
 def open_setup(window, welcome):
-    """The first-launch setup card; ``welcome``: the welcome screen follows it."""
-    from . import setup_card
+    """The first-launch setup card; ``welcome``: the places card (if unconfigured) and welcome screen follow it."""
+    from . import places_card, setup_card
     effects, held = _effects or setup_card.Effects(), live_target.window_ref(window)   # The card closes later.
+    needs_places = bool(welcome and not places_card.places_configured())
 
     def finished(outcome):
         global _setup_lost
@@ -124,10 +143,13 @@ def open_setup(window, welcome):
             return
         if outcome == "save":
             bpy.ops.wm.save_userpref()
+            if welcome and not places_card.places_configured():
+                after_close(held(), lambda: open_places(bpy.context.window, welcome=True))
+                return
         if welcome and outcome in {"save", "skip"}:
             after_close(held(), lambda: _welcome(bpy.context.window))
 
-    card = setup_card.SetupCard(effects, finished)
+    card = setup_card.SetupCard(effects, finished, show_places_hint=needs_places)
     return _show(card, window, "setup")
 
 
@@ -144,10 +166,12 @@ def open_start(window):
             after_close(window, lambda: bpy.ops.wm.open_mainfile(filepath=path, use_scripts=file_trust.default(path)))
         elif action == "open":
             after_close(window, lambda: bpy.ops.wm.open_mainfile('INVOKE_DEFAULT'))
+        elif action == "places":
+            after_close(window, lambda: open_places(bpy.context.window, welcome=False))
         elif action == "whats_new":
             after_close(window, lambda: bpy.ops.angelo.whats_new())
 
-    card = start_card.StartCard(scenes, act, scene_chat_titles(), start_card.modified_times(scenes))
+    card = start_card.StartCard(scenes, act, scene_chat_titles(), start_card.modified_times(scenes), show_places=True)
     return _show(card, window, "start")
 
 

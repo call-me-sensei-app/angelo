@@ -28,7 +28,7 @@ from .checkpoints import CheckpointStore
 from .checkpoint_policy import CheckpointPolicyStore, DEFAULT_POLICY, capture_scope, requires_capture
 from .routing import RuntimeContext, MODES, TOOLSET_VERSION, context_key, handoff, route_key, shared_context
 from . import grant_guard as _grant_guard, owned_paths, request_submissions, activity_rows, approval_wait, claude_direct, codex_opening, live_progress, model_profiles, pending_delivery, plan_progress, pump_guard, reply_overlay
-from . import auto_reasons, call_ended, call_status, coach_controls, review_again, chat_changes, document_scene, event_queue, goal_loop, merge_framing, message_end, render_extensions, request_rows, script_overlay, turn_context_delta, worker_news, worker_resume, stopped_request
+from . import agent_catalog_ux, auto_reasons, call_ended, call_status, coach_controls, project_folder, review_again, chat_changes, document_scene, event_queue, goal_loop, merge_framing, message_end, message_time, render_extensions, request_rows, script_overlay, turn_context_delta, worker_news, worker_resume, stopped_request
 from .plan_schema import PlanRejected, deferred_schemas
 from .protocol import RpcError
 from .providers import CLAUDE_PLAN_REJECTIONS, CodexProvider, ClaudeProvider, provider_type
@@ -210,7 +210,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 metrics.mark("first_text_ms")
             if kind in {"delta", "thinking"} and metrics and metrics.runtime == "codex":  # Claude counts its stream.
                 usage_meter.streamed(metrics, len(str((data or {}).get("text") or "")))
-            event_queue.put(self, kind, data or {})   # In order, never blocking or dropped (break-it 19C M-3).
+            event_queue.put(self, kind, message_time.stamp_event(kind, data or {}))   # In order, never blocking or dropped (break-it 19C M-3).
 
     @property
     def api_key(self):
@@ -781,6 +781,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         return cleanup
 
     def supports_native_job(self, call, executor=None):
+        if call.name == "angelo_scene_program" and agent_catalog_ux.is_read_only_program(call.arguments): return False
         supports = getattr(executor, "supports_native_job", None)
         if callable(supports):
             return supports(call.name) is True
@@ -1695,7 +1696,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                         self.finish_tool(call, data["result"])
                 continue
             if kind == "message":
-                message = ui_text.attach_recipe({"role": data["role"], "text": self.redact(data["text"])}, data, self.redact)
+                message = message_time.stamp(ui_text.attach_recipe({"role": data["role"], "text": self.redact(data["text"])}, data, self.redact), data)
                 if data.get("references"):
                     message["references"] = data["references"]
                 if data.get("checkpoint"):
@@ -1738,7 +1739,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 with self.lock:
                     if item not in self._items and (kind == "delta" or data.get("text")):
                         self._items[item] = len(self.state["messages"])
-                        self.state["messages"].append({"role": "assistant", "text": ""})
+                        self.state["messages"].append({"role": "assistant", "text": "", "sent_at": message_time.event_time(data)})
                     # An edit plan without a reply adds no empty chat row; its results and verified summary follow.
                     message = self.state["messages"][self._items[item]] if item in self._items else {}
                     for key in ("connection_id", "provider"):
@@ -1747,7 +1748,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                     if kind == "delta":  # Redacted whole: a key split across fragments is never stored.
                         message["text"] = self._redacted_text(message["text"], message["text"] + data["text"])
                     elif data["text"]:
-                        message["text"] = self._redacted_text(message.get("text", ""), data["text"])
+                        message["text"], message["sent_at"] = self._redacted_text(message.get("text", ""), data["text"]), message_time.event_time(data)
                     if item in self._items:
                         self._touched(self._items[item])
                 if type(data.get("plan_operations")) is bool:
@@ -1906,8 +1907,8 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 schemas = deferred_schemas(name, arguments)
             except Exception:  # Untrusted, possibly malformed arguments: the error alone still stands.
                 schemas = {}
-            if schemas:
-                rejection["exact_schemas"] = schemas
+            if schemas: rejection["exact_schemas"] = schemas
+            agent_catalog_ux.attach_recovery_hint(rejection, name, arguments, error)
             answer(rejection)
             return
         key = admitted_session + "/" + str(call_id)
@@ -1918,7 +1919,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             answer({"error_code": 'VALIDATION', "error": "Invocation arguments must be finite JSON with valid UTF-8; no work was admitted"})
             return
         folder = name == attachment_file.TOOL and "path" in arguments
-        protected_call = name not in READ_ONLY_TOOLS or name in ASKS_THOUGH_READ_ONLY
+        protected_call = not agent_catalog_ux.is_read_only_tool_call(name, arguments, READ_ONLY_TOOLS) or name in ASKS_THOUGH_READ_ONLY
         categories = fallback_categories(arguments["code"]) if name == "angelo_execute_python" else None  # Outside the lock: never delays the UI.
         with self.lock:
             if not admitted_fence.matches(self) or self.cancelled or self.state["id"] != admitted_session:
@@ -2191,7 +2192,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 except (RuntimeError, ValueError) as error:
                     if not self.expire_tool(call):
                         self.finish_tool(call, {"error_code": refusal_code(error), "error": str(error)})
-            elif call.name in READ_ONLY_TOOLS:
+            elif agent_catalog_ux.is_read_only_tool_call(call.name, call.arguments, READ_ONLY_TOOLS):
                 budget.executions += 1
                 self.execute_tool(call, executor, document)
             else:
@@ -2254,7 +2255,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             return
         if merge_hold.waits(self, call):   # Its chat's own bound edit has not run yet; the pump applies it once it has.
             return review_again.keep_click(call, clicked, merge_hold.WAITING)   # Its click answers its resume too.
-        if call.name not in READ_ONLY_TOOLS and coach_controls.is_read_only(self):
+        if not agent_catalog_ux.is_read_only_tool_call(call.name, call.arguments, READ_ONLY_TOOLS) and coach_controls.is_read_only(self):
             self.finish_tool(call, {"error_code": 'READ_ONLY', "error": coach_controls.read_only_error(self, "This chat is read-only; no change was applied")})
             return
         try:
@@ -2275,7 +2276,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             if not self._tool_available(call, document):
                 return
             # A call refused from its arguments alone takes no checkpoint (attachment_file.refused_up_front).
-            mutating = self.requires_mutation_checkpoint(call.name) and not attachment_file.refused_up_front(self, call)
+            mutating = not agent_catalog_ux.is_read_only_tool_call(call.name, call.arguments, READ_ONLY_TOOLS) and self.requires_mutation_checkpoint(call.name) and not attachment_file.refused_up_front(self, call)
             if mutating:
                 self.ensure_request_checkpoint()
                 if not self._tool_available(call, document):
@@ -2334,10 +2335,13 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
             elif call.name == attachment_file.TOOL:   # This chat's attachment, brought into the scene.
                 result = self._measure(call.metrics, "execution_ms", lambda: attachment_file.run(self, call))
             elif call.name in FILE_TOOLS:
+                if call.name in {"angelo_write_file", "angelo_delete_file"}: project_folder.require_available_workspace(self, as_refusal=True)
                 result = self._measure(call.metrics, "execution_ms", lambda: file_tool_text.execute(   # Outside: said.
                     self.files, call.name, call.arguments, self.checkpoints, self.request_checkpoint))
             elif call.name == script_store.TOOL_NAME:  # This conversation's own transcript, not the scene.
                 result = script_store.read(self, call.arguments)
+            elif call.name == "angelo_scene_program" and agent_catalog_ux.is_pure_catalog_program(call.arguments):
+                result = agent_catalog_ux.run_pure_catalog_program(call.arguments)
             elif call.name == "angelo_read_reference":
                 records = self.turn_attachments + [r for m in self.state["messages"] for r in m.get("references", [])]
                 reference = next((r for r in records if Path(r["path"]).stem == call.arguments["reference"]), None)
@@ -2352,7 +2356,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 # A flow run reads its approved card choices from the executing call.
                 self.executing_call, shown = call, document_scene.shown_scene(executor)
                 try:
-                    if call.name in READ_ONLY_TOOLS:
+                    if agent_catalog_ux.is_read_only_tool_call(call.name, call.arguments, READ_ONLY_TOOLS):
                         with collect_recovery_evidence() as records:
                             result = self._measure(call.metrics, "execution_ms", lambda: executor.execute(call.name, call.arguments))
                         if isinstance(result, dict) and not result.get("error"):  # A failed one: recovery_barrier.refused.

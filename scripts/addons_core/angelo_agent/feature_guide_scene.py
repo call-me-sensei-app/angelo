@@ -418,12 +418,52 @@ SCENE_GUIDES = (
           "Writes an FBX or glTF with the engine's preset (no leaf bones, a clip per action, image names only, "
           "Unreal's smoothing groups), checks the scene against the engine's import rules, then reads the file back "
           "and compares it with the scene: axes, scale, bones, weights, normals, UVs, shape keys, materials, clips "
-          "and poses. The scene doesn't change.",
+          "and poses. Procedural Motion exports the selected Pose Connector take and a game runtime in a ZIP "
+          "for a matching character. The scene doesn't change.",
           "Chat bar §1; File > Export > Game Engine (.fbx, .glb).",
-          "angelo_engine_export {target: UNITY | UNREAL | GODOT, format, output, selection_only} (deferred).",
+          "angelo_engine_export {target: UNITY | UNREAL | GODOT, format, output, selection_only} (deferred). "
+          "Use format PROCEDURAL for gameplay controls on an existing skeleton, or VRM / VRM0 for humanoid avatars.",
           paths=(('Inspect', 'Export for a Game Engine'),),
           examples=({"tool": "angelo_engine_export", "arguments": {"target": "UNREAL"}},),
           menu=("engine_export",), doc="engine_export", heading="Engine export and the native FBX import",
           suggest="When a model, rig or animation goes to Unity, Unreal Engine or Godot."),
+    Guide("vrm_export", "VRM Avatar Export (VRM 1.0, VRM 0.x, VRMA)",
+          "Exports humanoid characters as verified VRM 1.0 or VRM 0.x (.vrm) avatars and VRM Animation (.vrma) "
+          "clips with Blender VRM Add-on parity: auto-mapped 55-bone humanoid skeleton, canonical orientation and "
+          "bone normalization, 18 preset and ARKit 52 Perfect Sync expressions, MToon shaders, spring bones and "
+          "colliders, first-person and LookAt settings, embedded thumbnails, pre-export validation, and binary "
+          "read-back verification. Also pairs with native 3MF, COLLADA (.dae), AutoCAD DXF (.dxf), X3D (.x3d), "
+          "and MMD PMX (.pmx) exports under File > Export, plus native MMD PMX model import, VMD/VPD motion/morph/"
+          "camera import, and bake-to-VMD export under File > Import and File > Export.",
+          "Chat bar §1; File > Export > VRM (.vrm) or VRM Animation (.vrma); 3D Viewport sidebar (N) > VRM tab; "
+          "F3 > Export VRM (.vrm).",
+          "angelo_engine_export {target: UNITY | GODOT | UNREAL, format: VRM | VRM0, output, selection_only} "
+          "(deferred), or angelo_execute_python calling bpy.ops.angelo.vrm_auto_setup(), "
+          "bpy.ops.angelo.vrm_validate(), bpy.ops.angelo.export_vrm(filepath=..., spec_version='1.0' | '0.0'), "
+          "or bpy.ops.angelo.export_vrma(filepath=...).",
+          paths=(('Inspect', 'VRM Avatar Export'),),
+          examples=({"tool": "angelo_engine_export",
+                     "arguments": {"target": "UNITY", "format": "VRM", "output": "engine/avatar.vrm"}},),
+          menu=("vrm_export",), doc="vrm_export", heading="VRM Avatar Export",
+          requires=("angelo.vrm_panel", "angelo.export_vrm"),
+          suggest="Exporting a humanoid or VTuber avatar to VRM 1.0 / VRM 0.x (VRChat, VSeeFace, Warudo, UniVRM, "
+                  "Godot) or exporting VRM animations (.vrma)."),
+    Guide("foliage_studio", "Foliage Studio (multi-species brush & Photo-to-Foliage)",
+          "Docked 3D Viewport Foliage sidebar combining a 6-mode multi-species brush (Paint, Erase to target density, "
+          "Single hero stamp, Fill surface/erosion mask, Select/G/R/S/Snap/Delete, Reapply) with a 1-photo "
+          "Photo-to-Foliage asset pipeline (border-flood cutout, PBR + translucent backlit shader, wind_mask, LODs, "
+          "and confined reusable Foliage Library) built directly on Angelo Scatter.",
+          "Chat bar §1; 3D Viewport sidebar (N) > Foliage tab; View3D Angelo menu > Foliage Studio; F3 > Foliage Studio.",
+          "Typed native actions `foliage_studio` (DESCRIBE, CREATE_SYSTEM, ADD_SPECIES, REMOVE_SPECIES, SET_SPECIES, "
+          "PAINT_STROKE, ERASE_STROKE, STAMP_SINGLE, FILL_SURFACE, REAPPLY_STROKE, SET_WIND, APPLY_BIOME, "
+          "LIST_LIBRARY, IMPORT_LIBRARY, SAVE_LIBRARY) and `foliage_generate` (local photo-to-foliage); or "
+          "`bpy.ops.angelo.foliage_stroke`, `foliage_species_op`, `foliage_edit_op`, `foliage_generate`.",
+          paths=(('Model', 'Foliage Studio'),),
+          menu=("foliage_studio",), doc="features", heading="Foliage Studio",
+          requires=("angelo.foliage_studio", "angelo.foliage_stroke"),
+          suggest="Painting multi-species grass, flowers, or shrubs on terrain, or turning a plant photo into a paintable 3D foliage asset.",
+          examples=({"operation": {"kind": "foliage_studio", "target": H, "parameters": {
+              "operation": "PAINT_STROKE", "radius_m": 1.8, "density": 4.0,
+              "path_points": [[-3.0, 0.0, 2.0], [3.0, 0.0, 2.0]]}}},)),
     *RIGGING_GUIDES,   # Rigging, motion and face-capture tools (feature_guide_rigging.py), in this place of the order.
 )

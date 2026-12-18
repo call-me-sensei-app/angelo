@@ -46,6 +46,16 @@ SPLIT = ("ticks once (edit_tool_hold.ticked) and keeps its interface moving; its
 STAGE = "keeps Angelo's private stage scenes from evaluating; touches only those scenes"
 
 REVIEWED = {
+    ('mograph_fields_gizmo.py', 'ensure_field_gizmo_handler', 'draw', '_draw_field_and_group_gizmos'):
+        "draws the field and group outlines from object transforms and stored settings",
+    ('mograph_fields_gizmo.py', 'ensure_live_field_frame_handler', 'handler:frame_change_post', '_on_live_field_frame_change'): IDLE,
+    ('neural_deformer_export.py', 'install_neural_live_hook', 'handler:frame_change_post', '_on_neural_frame_change'): IDLE,
+    ('playback_cache_live.py', 'ensure_playback_hooks', 'handler:frame_change_pre', '_on_frame_change_cached'): IDLE,
+    ('playback_cache_live.py', 'ensure_playback_hooks', 'handler:depsgraph_update_post', '_on_depsgraph_invalidate'): MARK,
+    ('playback_cache_live.py', 'ensure_playback_hooks', 'draw', '_draw_timeline_cache_bar'): DRAW,
+    ('pro_scene_group_live.py', 'ensure_group_depsgraph_sync', 'handler:depsgraph_update_post', '_sync_collection_mods_on_depsgraph'): IDLE,
+    ('shader_node_previews.py', 'set_shader_node_previews', 'draw', '_draw_shader_node_previews'):
+        "draws thumbnails at shader nodes using their settings, without editing the node tree",
     ('__init__.py', 'register', 'timer', '_step_deferred'): "imports and registers deferred Angelo UI/operator modules post-first-frame; reads no scene data",
     # Motion from Words and In-between cards (motion_card_actions): a setup's or a removal's redraw, and the job's
     # progress read from its record; the motion itself goes on through motion_steps' guarded slices.
@@ -56,7 +66,7 @@ REVIEWED = {
     ('about_card.py', 'AboutCard.act', 'timer', '_show_whats_new'): UI,
     ('addon_compat_live.py', '_ask', 'timer', '_poll'): UI,
     ('ai_render_card.py', 'AiRenderCard._render', 'timer', '_watch_run'): UI,
-    ('anim_layers_ui.py', '_show_tab', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(w'): UI,
+    ('sidebar_tab.py', 'show', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(w'): UI,
     ('app_notices.py', 'register', 'timer', 'tick'): UI,
     ('asset_browser_entry.py', '_start_input', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): INPUT,
     ('asset_shelf_add.py', '_ensure_input', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): INPUT,
@@ -72,8 +82,16 @@ REVIEWED = {
         "notes identity, mode and dependency-graph updates; a guarded timer checks the card's mesh revision and view"),
     ('card_host.py', '_wake', 'timer', '_end_nudge'): UI,
     ('card_host.py', 'register', 'handler:load_pre', '_load_pre'): LIFECYCLE,
-    # v2.5.0 Animator Motion Trail interactive modal HUD & Pose-Space quaternion RBF runtime evaluator.
+    # v2.5.0 / v3.0.0 Animator Pack, Pattern CAD, Diagnostics & Project Folder callbacks.
+    ('animator_pivot_xform.py', 'register', 'handler:load_pre', 'clear_xform_clipboard'): LIFECYCLE,
+    ('animator_sliders.py', 'ANGELO_OT_anim_slider_scrub.invoke', 'draw', 'self._draw_hud'): DRAW,
     ('animator_trails_ghost.py', 'ANGELO_OT_anim_motion_trail_edit.invoke', 'draw', '_draw_trail_edit_hud'): DRAW,
+    ('animator_trails_ghost.py', 'enable_live_trail_refresh', 'handler:depsgraph_update_post', '_on_depsgraph_live_trail'): MARK,
+    ('diagnostics_panel_ui.py', 'register', 'handler:load_pre', '_clear_state'): LIFECYCLE,
+    ('garment_pattern_editor_modal.py', 'ANGELO_OT_garment_pattern_editor.invoke', 'draw', 'draw_pattern_editor_overlay'): DRAW,
+    ('garment_pattern_editor_modal.py', 'register', 'handler:load_pre', '_on_load_pre'): LIFECYCLE,
+    ('garment_pattern_editor_modal.py', 'start', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(w'): CLICK,
+    ('project_folder_ui.py', 'register_hooks', 'handler-loop', '(bpy.app.handlers.load_post, bpy.app.handlers.save_post)'): LIFECYCLE,
     ('pose_space_rbf.py', 'ensure_rbf_runtime_handler', 'handler:depsgraph_update_post', '_on_rbf_runtime_update'): (
         "evaluates non-scripted quaternion RBF shape-key weights for authored multi-axis/multi-pose corrective entries "
         "stored on mesh.data; never touches unrelated objects or pushes Undo steps"),
@@ -124,6 +142,7 @@ REVIEWED = {
     ('director.py', 'register', 'handler:load_pre', 'load_pre'): LIFECYCLE,
     ('edit_tool_hold.py', '_later', 'timer', 'function'): SELF,
     ('engine_link.py', 'register', 'handler:exit_pre', '_exit_pre'): LIFECYCLE,
+    ('unreal_render_engine.py', 'register', 'handler:dynamic', '_on_load_pre'): LIFECYCLE,   # Stops the out-of-process Unreal worker before file load.
     ('engine_link_ui.py', 'register', 'timer', '_start_remembered'): PROCESS,
     ('engine_link_ui.py', '_show_request', 'timer', '_pump'): UI,
     ('engine_suggest_ui.py', '_suggest', 'timer', '_pump'): UI,
@@ -161,6 +180,9 @@ REVIEWED = {
     ('job_ui.py', 'register', 'handler:load_post', '_load_post'): LIFECYCLE,
     ('job_ui.py', 'register', 'handler:undo_post', '_undo_post'): LIFECYCLE,
     ('job_ui.py', 'register', 'handler:redo_post', '_undo_post'): LIFECYCLE,
+    ('foliage_ui.py', 'register', 'handler:load_pre', '_clear_foliage_selection'): LIFECYCLE,
+    ('foliage_ui.py', 'register', 'handler:undo_post', '_clear_foliage_selection'): LIFECYCLE,
+    ('foliage_ui.py', 'register', 'handler:redo_post', '_clear_foliage_selection'): LIFECYCLE,
     ('layout_after.py', 'run_after', 'timer', 'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(p'): LAYOUT,
     ('learn_ui.py', 'LearnCard.act', 'timer', 'step'): CLICK,
     ('library_actions.py', '_watch_progress', 'timer', 'tick'): UI,
@@ -177,6 +199,8 @@ REVIEWED = {
     ('markup_overlay.py', 'open_reference', 'timer', '_load'): UI,   # Reads the picture into the viewer's texture.
     ('markup_overlay.py', 'register', 'handler:load_pre', '_load_pre'): LIFECYCLE,   # Closes the viewer.
     ('markup_overlay.py', 'ANGELO_OT_markup_viewer.invoke', 'draw', '_draw'): DRAW,
+    ('lasso_target_select.py', 'ANGELO_OT_lasso_target_select.invoke', 'draw', '_draw'): DRAW,
+    ('lasso_target_select.py', 'register', 'handler:load_pre', '_on_load_pre'): LIFECYCLE,
     ('media_shelf.py', 'show_studio_tab', 'timer', 'choose'): UI,
     ('media_shelf.py', '_redraw_later', 'timer', 'run'): UI,
     ('media_shelf.py', '_defer', 'timer', 'run'): UI,
@@ -344,6 +368,11 @@ REVIEWED = {
     ('scatter_paint_ui.py', 'ANGELO_OT_scatter_paint.invoke', 'draw', 'self._draw'): (
         "draws the foliage brush circle and HUD in its 3D view from the tool's settings and its system's layer "
         "names; edits nothing"),
+    ('foliage_brush.py', 'ANGELO_OT_foliage_brush.invoke', 'draw', 'foliage_brush_draw.draw_view_3d'): (
+        "draws the Foliage Studio 3D terrain ring, single-stamp preview and selected instance markers in its 3D view; "
+        "edits nothing"),
+    ('foliage_brush.py', 'ANGELO_OT_foliage_brush.invoke', 'draw', 'foliage_brush_draw.draw_pixel_2d'): (
+        "draws the Foliage Studio lasso outline, fallback ring and cursor HUD in its 3D view; edits nothing"),
     ('scatter_paint_ui.py', 'start', 'timer',
      'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(w'): CLICK,
     ('anime_ui.py', '_open_hair_card', 'timer',
@@ -353,6 +382,7 @@ REVIEWED = {
         "edits nothing"),
     ('hair_sculpt_tool.py', 'ANGELO_OT_stylized_hair_draw.invoke', 'draw', 'draw_mod.draw_hud'): (
         "draws the stylized hair tool's HUD text in its 3D view from the tool's own settings; edits nothing"),
+    ('hair_texture_tool.py', 'ANGELO_OT_hair_texture_draw.invoke', 'draw', '_overlay'): DRAW,
     ('garment_draw_panel.py', 'ANGELO_OT_garment_draw_panel.invoke', 'draw', '_draw_panel_3d'): (
         "draws the garment panel corner points and outline preview in its 3D view from the tool's own state; edits nothing"),
     ('garment_draw_panel.py', 'ANGELO_OT_garment_draw_panel.invoke', 'draw', 'draw_panel_hud'): (
@@ -415,7 +445,9 @@ REVIEWED = {
         "evaluates non-scripted pose-space RBF corrective shape-key weights on frame changes; guarded against re-entry"),
     ('ref_board_overlay.py', 'register', 'handler:load_pre', '_on_load_pre'): LIFECYCLE,
     ('animator_trails_ghost.py', 'install_ghost_overlay', 'draw', '_draw_overlay_3d'): (
-        "draws 3D onion-skin mesh ghost lines and motion-trail curves/knots from cached snapshots; edits no scene data"),
+        "draws 3D onion-skin mesh ghost lines/faces/points and motion-trail curves/knots/handles from cached snapshots; edits no scene data"),
+    ('animator_trails_ghost.py', 'install_ghost_overlay', 'draw', '_draw_overlay_2d'): (
+        "draws projected 2D frame and m/s velocity micro-badges from cached trail/ghost snapshots; edits no scene data"),
     ('animator_trails_ghost.py', 'register', 'handler:load_pre', '_on_load_pre'): LIFECYCLE,
     ('hair_sculpt_tool.py', 'start', 'timer',
      'live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(w'): CLICK,
@@ -523,6 +555,13 @@ REVIEWED = {
         "draws cached hair inspection HUD metrics from module state; reads no scene data during draw"),
     ('hair_sculpt_inspect.py', 'register', 'handler:load_pre', '_on_load_pre'): LIFECYCLE,
     ('rig_transfer_joints_modal.py', 'register', 'handler:load_pre', '_on_load_pre'): LIFECYCLE,
+    ('motion_combo_ops.py', 'ANGELO_OT_motion_combo_drag_strip.invoke', 'draw', '_draw_drag_strip_hud'): (
+        "draws the Pose Connector timeline drag HUD from the operator's own drag state; reads no scene data"),
+    ('motion_combo_ops.py', 'result_action', 'helper:host.after', 'tick'): CLICK,
+    ('motion_combo_preview.py', 'install_ghost_path_overlay', 'draw', '_draw_ghost_path_3d'): (
+        "draws cached 3D ghost pose skeletons and character root path geometry from module state; reads no scene data during draw"),
+    ('motion_combo_preview.py', 'register', 'handler:load_pre', '_on_load_pre'): LIFECYCLE,
+    ('places_card.py', 'register', 'handler:load_post', '_on_load_post'): LIFECYCLE,
 }
 
 
@@ -530,7 +569,9 @@ REVIEWED = {
 CANVAS = ("acts only on the person's own presses over its canvas, card or overlay; timers and window events pas"
           's on (input_policy.overlay_passes or its own type check), so nothing runs on a TIMER tick')
 REVIEWED_MODALS = {
+    ('pbr_brush_tool.py', 'ANGELO_OT_pbr_brush_paint'): "paints only on the person's press and drag, timers pass through",
     ('markup_overlay.py', 'ANGELO_OT_markup_viewer'): CANVAS,
+    ('lasso_target_select.py', 'ANGELO_OT_lasso_target_select'): "the person's own 3D viewport lasso drag to select a target area for the agent; nothing on a timer and never edits scene data",
     ('agent_workspace_ui.py', 'workspace_operators.ANGELO_OT_accept_native_preview'): "the person's own Accept on a retained preview; accept_native_preview refuses under an operation",
     ('render_region_draw.py', 'ANGELO_OT_render_region_draw'): "the person's own drag of a render region; nothing on a timer",
     ('rig_auto_markers.py', 'ANGELO_OT_auto_rig_markers'): ("the person's own marker drags; never opened by agent code "
@@ -566,6 +607,13 @@ REVIEWED_MODALS = {
     ('scatter_paint_ui.py', 'ANGELO_OT_scatter_paint'): (
         "the person's own foliage paint brush: it paints, erases or thins only on their pointer presses and moves, "
         "ends with its view, scene or view layer, and passes timers and window events on (overlay_passes)"),
+    ('foliage_brush.py', 'ANGELO_OT_foliage_brush'): (
+        "the person's own 6-mode Foliage Studio brush: paints, erases, stamps, fills, selects or reapplies only on "
+        "their pointer presses, drags and hotkeys, removes its draw handlers on cancel(), and passes timers, window "
+        "events and sidebar clicks on (overlay_passes / over_region)"),
+    ('hair_texture_tool.py', 'ANGELO_OT_hair_texture_draw'): (
+        "commits only on the artist's release inside the original view on its original hair target, "
+        "discards a drag on cancel and lets timers and window events through"),
     ('hair_sculpt_tool.py', 'ANGELO_OT_stylized_hair_draw'): (
         "the person's own stylized hair drawing tool: it draws guide curves, bridges walls and thickens only on their "
         "pointer presses, moves and hotkeys, ends with its view, scene or view layer, and passes timers and window "
@@ -605,6 +653,18 @@ REVIEWED_MODALS = {
     ('animator_trails_ghost.py', 'ANGELO_OT_anim_motion_trail_edit'): (
         "the person's own interactive 3D motion trail knot editor: picks and drags keyframe knots on LMB, commits on "
         "Enter/Space, restores original keyframes on Escape/right-click, and passes navigation/timers/quit through"),
+    ('animator_sliders.py', 'ANGELO_OT_anim_slider_scrub'): (
+        "the person's own interactive docked animation slider scrub: drags mouse horizontally to preview keyframe "
+        "slider edits in place, commits on LMB/Enter, restores exact keyframe metadata on Escape/right-click/cancel, "
+        "and passes timers and quit shortcuts through (overlay_passes)"),
+    ('garment_pattern_editor_modal.py', 'ANGELO_OT_garment_pattern_editor'): (
+        "the person's own split-pane 2D Pattern CAD Editor: edits panels, seams, fabrics and live 3D grab draping on "
+        "pointer and key input, commits on Apply/Enter, restores original mesh datablocks on Cancel/Escape, and passes "
+        "timers and window events through (overlay_passes)"),
+    ('motion_combo_ops.py', 'ANGELO_OT_motion_combo_drag_strip'): (
+        "the person's own interactive Pose Connector timeline clip drag: offsets clip start frame on pointer move, "
+        "commits on LMB/Enter, restores original timeline and NLA on Escape/right-click/cancel, and passes timers and "
+        "window events through (overlay_passes)"),
 }
 
 

@@ -3,7 +3,7 @@
 """Blender 5.4 features taken early into Angelo 2.1.0, clean set 1, work in a real background Blender.
 
 Angelo 2.1.0 takes these upstream ``main`` commits unchanged (``git cherry-pick -x``, upstream order) onto its
-Blender 5.3 base (the 2.1.0 release plan, sections 2.1 and 4.4). Each is checked
+Blender 5.3 base (angelo-cloud ``docs/roadmap-2.x/release-2.1.0-plan.md``, sections 2.1 and 4.4). Each is checked
 here by what a person or a script can now do, never by reading the source:
 
 * workspace tabs reorder left and right (``43c03f22bd4``): ``workspace.reorder_to_left_right`` moves a workspace one

@@ -16,6 +16,7 @@
 #include "GHOST_Window.hh"
 #ifdef WITH_INPUT_IME
 #  include "GHOST_Event.hh"
+#  include <memory>
 #endif
 
 @class CAMetalLayer;
@@ -271,6 +272,7 @@ class GHOST_WindowCocoa : public GHOST_Window {
 #ifdef WITH_INPUT_IME
   void beginIME(int32_t x, int32_t y, int32_t w, int32_t h, bool completed) override;
   void endIME() override;
+  void setIMESelection(int32_t start, int32_t end) override;
 #endif /* WITH_INPUT_IME */
 
  protected:
@@ -337,20 +339,18 @@ class GHOST_WindowCocoa : public GHOST_Window {
 
 #ifdef WITH_INPUT_IME
 class GHOST_EventIME : public GHOST_Event {
+  /* The callbacks within one interpreted key share the final result (Korean input).
+   * A later key or Dictation callback must never overwrite a queued event. */
+  std::shared_ptr<const GHOST_TEventImeData> ime_data_;
+
  public:
-  /**
-   * Constructor.
-   * \param msec: The time this event was generated.
-   * \param type: The type of key event.
-   * \param customdata: custom-data, typically #GHOST_TEventImeData.
-   */
   GHOST_EventIME(uint64_t msec,
                  GHOST_TEventType type,
                  GHOST_IWindow *window,
-                 const void *customdata)
-      : GHOST_Event(msec, type, window)
+                 const std::shared_ptr<GHOST_TEventImeData> &data)
+      : GHOST_Event(msec, type, window), ime_data_(data)
   {
-    this->data_ = customdata;
+    this->data_ = ime_data_.get();
   }
 };
 

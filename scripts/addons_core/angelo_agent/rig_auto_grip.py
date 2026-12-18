@@ -10,6 +10,7 @@ editable starting point for this gesture, not collision detection during arbitra
 import math
 
 import numpy as np
+from . import mesh_buffers
 
 GRIP = "angelo_grip_"
 TRAVEL = "angelo_grip_travel_"
@@ -110,7 +111,7 @@ def calibrate(context, obj, rig, surfaces):
             evaluated = obj.evaluated_get(context.evaluated_depsgraph_get())
             if len(evaluated.data.vertices) != len(points):
                 break
-            evaluated.data.vertices.foreach_get("co", points.ravel())
+            mesh_buffers.read_positions(evaluated.data, points.ravel())
             for side in sorted(active):
                 hits = _intersections(points, surfaces[side])
                 if step == 0:

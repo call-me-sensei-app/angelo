@@ -34,7 +34,7 @@ from . import (
     anim_spec, anim_structure_spec, open_values, read_only, scene_binding, mode_fields, kind_notes, declared_aliases,
     action_selectors as _selectors, action_spatial_spec as _spatial, action_boolean_spec as _bools,
     action_ergonomics as _ergo, action_anime_spec as _anime, action_w4_registry as _w4, wrapped_op_kinds,
-    cloth_refit_spec as _cloth_refit, action_v250_registry as _v250,
+    cloth_refit_spec as _cloth_refit, action_v250_registry as _v250, action_v260_registry as _v260,
 )
 from .geometry_node_work import geometry_node_work  # noqa: F401  Re-exported: action_nodes, action_budget read it.
 # (canonical result, raw operation) -> None
@@ -46,7 +46,7 @@ _SPEC_RULES = {'world_configure': lambda result, raw: _canonical_world(result['p
                'create_primitive': _ergo.canonical_create_primitive,
                'object_align': _spatial.canonical_object_align, 'mesh_boolean': _bools.canonical_mesh_boolean,
                'pattern_linear': _ergo.canonical_pattern_linear, 'pattern_radial': _ergo.canonical_pattern_radial,
-               **_anime.anime_spec_rules(), **_w4.w4_spec_rules(), **_cloth_refit.cloth_refit_spec_rules(), **_v250.v250_spec_rules(),
+               **_anime.anime_spec_rules(), **_w4.w4_spec_rules(), **_cloth_refit.cloth_refit_spec_rules(), **_v250.v250_spec_rules(), **_v260.v260_spec_rules(),
                **{kind: material_rules.canonical for kind in material_rules.KINDS},
                **{kind: anim_spec.canonical for kind in anim_spec.KEY_KINDS},
                **{kind: anim_structure_spec.canonical for kind in anim_structure_spec.STRUCTURE_KINDS},
@@ -153,11 +153,10 @@ def validate_operation(operation):
         if params['type'] == 'MIRROR' and 'axes' in settings and not any(settings['axes']):
             raise ValueError('Mirror requires at least one axis')
         if params['type'] == 'MIRROR':
-            origin = settings.get('mirror_object')
-            if origin is not None and settings.get('clear'):
-                raise ValueError('MIRROR clear and mirror_object cannot be set together')
-            if origin is not None and origin == result['target']:
-                raise ValueError('MIRROR mirror_object cannot be the modified object itself')
+            if settings.get('mirror_object') is not None and settings.get('clear'): raise ValueError('MIRROR clear and mirror_object cannot be set together')
+            if settings.get('mirror_object') == result['target']: raise ValueError('MIRROR mirror_object cannot be the modified object itself')
+        elif params['type'] == 'SIMPLE_DEFORM' and settings.get('origin') == result['target']:
+            raise ValueError('SIMPLE_DEFORM origin cannot be the modified object itself')
         operand = MODIFIER_OPERANDS.get(params['type'])
         if operand and settings.get(operand) == result['target']:
             raise ValueError('A modifier operand (Boolean, Shrinkwrap target or Curve object) cannot be the target')
@@ -246,9 +245,9 @@ def affected_references(operation):
     refs = [] if operation['target'] is None else [operation['target']]
     if operation['kind'] in {'modifier_add', 'modifier_configure'} and params['type'] in MODIFIER_OPERANDS:
         refs.append(params['settings'][MODIFIER_OPERANDS[params['type']]])
-    if operation['kind'] in {'modifier_add', 'modifier_configure'} and params['type'] == 'MIRROR':
-        if params['settings'].get('mirror_object') is not None:
-            refs.append(params['settings']['mirror_object'])
+    if operation['kind'] in {'modifier_add', 'modifier_configure'} and params['type'] in ('MIRROR', 'SIMPLE_DEFORM'):
+        opt_ptr = params['settings'].get('mirror_object' if params['type'] == 'MIRROR' else 'origin')
+        if opt_ptr is not None: refs.append(opt_ptr)
     if operation['kind'] == 'parent_set' and params['parent'] is not None:
         refs.append(params['parent'])
     if operation['kind'] == 'constraint_add' and params['target'] is not None:
@@ -270,7 +269,7 @@ def affected_references(operation):
     if operation['kind'] in {'object_join', 'batch'}:
         refs.extend(params['sources'])
     refs.extend(material_rules.also(operation) + shape_key_spec.references(operation) + _anime.anime_references(operation)
-                + _cloth_refit.cloth_refit_references(operation) + _v250.v250_references(operation))
+                + _cloth_refit.cloth_refit_references(operation) + _v250.v250_references(operation) + _v260.v260_references(operation))
     if operation['kind'] == 'object_convert':
         refs.append(params['source'])
     if operation['kind'] in {'bone_set', 'hand_grab_prop'}:
@@ -299,12 +298,11 @@ def written_references(operation):
     if operation['kind'] == 'object_convert' and not operation['parameters']['keep_original']:
         refs.append(operation['parameters']['source'])  # Deleted after conversion.
     return tuple(refs + material_rules.also(operation) + shape_key_spec.written_extra(operation)
-                 + _cloth_refit.cloth_refit_written_extra(operation) + _v250.v250_written_extra(operation))
+                 + _cloth_refit.cloth_refit_written_extra(operation) + _v250.v250_written_extra(operation) + _v260.v260_written_extra(operation))
 
 
 def deleted_references(operation):
-    """The existing objects an operation deletes: object_delete's target, object_join's sources and, without
-    keep_original, object_convert's source."""
+    """Existing objects removed by delete, join or conversion without keep_original."""
     from .program_temporaries import removed_references
     return tuple(reference for reference in removed_references(operation) if not reference.startswith('$'))
 
@@ -315,7 +313,7 @@ CREATES = {'create_primitive': ['object', 'mesh'], 'armature_create': ['object',
            'light_create': ['object', 'light'], 'mesh_separate': ['object', 'mesh'],
            'object_convert': ['object', 'mesh'], 'material_principled': ['material'], 'shader_nodes': ['material'],
            'geometry_nodes': ['node_group'], 'keyframe_insert': ['action_if_absent'],
-           **_anime.ANIME_CREATES, **_w4.W4_CREATES, **_v250.V250_CREATES}
+           **_anime.ANIME_CREATES, **_w4.W4_CREATES, **_v250.V250_CREATES, **_v260.V260_CREATES}
 # Kernels that only write settings through RNA on existing owners. Their writes are replayed by the settings log and
 # restored by the memfile Undo of a settings commit, which also restores Pose Mode (program_preimages'
 # SETTINGS_UNDO_MODES), so they bind objects in Pose Mode too. Every other kernel requires Object Mode.
@@ -356,13 +354,14 @@ def resource_dependencies(operation):
             families = {action_properties.data_family(path) for path in properties}
             mutates = ['object'] + ['properties'] * bool(families & {None, 'material'}) + ['data'] * ('data' in families)
     mutates, creates, properties = _w4.w4_resource_overrides(kind, params, mutates, creates, properties)
-    ov_mut, ov_prop = _anime.anime_resource_overrides(kind, params)
-    if ov_mut is not None:
-        mutates, properties = ov_mut, ov_prop
+    if (v250_mut := _v250.v250_resource_overrides(kind, params)) is not None:
+        mutates = list(v250_mut)
+    if (ov := _anime.anime_resource_overrides(kind, params))[0] is not None:
+        mutates, properties = ov
     return {'references': list(affected_references(operation)), 'mutates': mutates,
             'creates': list(creates), 'requires_object_mode': kind not in SETTINGS_EDIT_KINDS, 'properties': properties,
             'private_mesh': 'mesh' in mutates,
-            'private_action': 'animation' in (mutates if kind == 'hand_grab_prop' else mutations(kind))}
+            'private_action': 'animation' in (mutates if kind in ('hand_grab_prop', 'anim_motion_tools') else mutations(kind))}
 _CATALOG_EPOCH = 0
 _BASE = (ACTION_SCHEMAS, tuple(ACTION_SCHEMAS.items()), dict(ACTION_SCHEMAS), CAPABILITIES,
          CREATE_KINDS, WRAPPED_KINDS, kind_notes.note, wrapped_op_kinds.note, mutations)
@@ -471,8 +470,9 @@ def estimated_work(operation, shape=None):
             vertices, edges, faces = 2 * params['segments'] + 2, 3 * params['segments'], params['segments'] + (2 if params['cap_ends'] else 0)
     elif kind in _anime.ANIME_SCHEMAS:
         vertices, edges, faces = _anime.anime_work_counts(kind, params, (vertices, edges, faces))
-    elif (v250_c := _v250.v250_work_counts(kind, params, (vertices, edges, faces))) is not None:
-        vertices, edges, faces = v250_c
+    elif (counts_3d := _v250.v250_work_counts(kind, params, (vertices, edges, faces))
+          or _v260.v260_work_counts(kind, params, (vertices, edges, faces))) is not None:
+        vertices, edges, faces = counts_3d
     elif (w4_c := _w4.w4_estimated_counts(kind, params, vertices, edges, faces)) is not None:
         vertices, edges, faces = w4_c
     elif kind in {'pattern_linear', 'pattern_radial'}:

@@ -87,7 +87,7 @@ class PreflightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder)
             self.assertTrue(any("not signed in" in p for p in codex.preflight(dict(CONFIG, codex_home=folder))))
-            fixtures.codex_sign_in(home)   # The evaluation account's made-up claims (provider_accounts).
+            fixtures.codex_sign_in(home)   # Account 2's made-up claims (provider_accounts).
             (home / "config.toml").write_text('[mcp_servers.other]\ncommand = "x"\n')
             self.assertTrue(any("other" in p for p in codex.preflight(dict(CONFIG, codex_home=folder))))
             (home / "config.toml").write_text('model = "gpt-6-astra"\n')
@@ -300,7 +300,7 @@ class McpStartupTests(unittest.TestCase):
         self.assertEqual(stream.mcp_status, "failed")
 
 
-def setUpModule():   # Billed starts here check the fixture evaluation account, named as a kit names the real one.
+def setUpModule():   # Billed starts here check the fixture account 2, named as a kit names the real one.
     fixtures.name_account_2()
 
 

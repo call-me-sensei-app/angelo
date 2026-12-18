@@ -2,32 +2,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Adding Angelo to an AI app's MCP settings, on the person's click (Preferences > AI Providers).
 
-Each supported app is found where it keeps its settings; Connect adds one
-``angelo`` server entry that starts Angelo's stdio launcher with Angelo's
-bundled Python (``external_mcp``), and Disconnect removes exactly that entry.
-Nothing else in an app's settings is changed, an edited file is replaced
-atomically with a backup of its previous content beside it, and a file Angelo
-cannot read safely (comments, another format) is never rewritten: the person
-gets the snippet to paste instead.
-
-* Claude Code: its own CLI (``claude mcp add --scope user``), which owns its
-  settings file while it runs.
-* Codex: ``$CODEX_HOME/config.toml`` (``~/.codex``), table ``[mcp_servers.angelo]``
-  with a tool timeout long enough for a person deciding on an approval card.
-* Claude Desktop: ``claude_desktop_config.json`` ``mcpServers.angelo``. On Windows the Microsoft Store / WinGet
-  (MSIX) build reads it from its package's virtualized folder
-  (``%LOCALAPPDATA%\\Packages\\Claude_<id>\\LocalCache\\Roaming\\Claude``), not ``%APPDATA%\\Claude``, so
-  that file is the one written whenever that package is installed.
-* Cursor: ``~/.cursor/mcp.json`` ``mcpServers.angelo``.
-* VS Code: the user ``mcp.json`` ``servers.angelo`` (``type: stdio``).
-
-On Windows an app's CLI (Claude Code's ``claude``) is also found in the folders
-installers use and the PATH saved in the registry, and an npm ``.cmd`` shim is
-started as ``node.exe <script>`` (``cli_windows.launch_command``), never through
-cmd.exe, which would parse the paths in its arguments again.
-
-Angelo never connects on its own: these run only from a button whose label
-says which app it adds Angelo to. Standard library only; no ``bpy``.
+Connect writes one ``angelo`` server entry (bundled Python + ``external_mcp``); Disconnect removes only that entry.
+Edits are atomic with a ``.angelo-backup`` copy; unreadable files (comments/other formats) are never rewritten.
+* Claude Code: ``claude mcp add --scope user`` (Windows npm shims run via ``node.exe``, never ``cmd.exe``).
+* Codex: ``$CODEX_HOME/config.toml`` ``[mcp_servers.angelo]`` with approval-safe tool timeout.
+* Claude Desktop: ``claude_desktop_config.json`` ``mcpServers.angelo`` (Windows MSIX virtualized folder when installed).
+* Cursor: ``~/.cursor/mcp.json`` ``mcpServers.angelo``.  * VS Code: user ``mcp.json`` ``servers.angelo`` (``stdio``).
+Standard library only; no ``bpy``.
 """
 
 import json
@@ -60,17 +41,20 @@ def launcher_path():
     return Path(__file__).resolve().parents[2] / "angelo" / "angelo_mcp.py"
 
 
-def server_command(app, python, state_directory, name=None):
-    """(command, args) an app runs: the bundled Python, isolated, the launcher, this app's name and Angelo's state."""
-    return str(python), ["-I", str(launcher_path()), "--client", name or DEFAULT_CLIENT[app],
-                         "--state-dir", str(state_directory)]
+def server_command(app, python, state_directory, name=None, *, mode=None):
+    """(command, args) an app runs: bundled Python, isolated, launcher, app name, state, and optional --mode."""
+    args = ["-I", str(launcher_path()), "--client", name or DEFAULT_CLIENT[app], "--state-dir", str(state_directory)]
+    if mode is not None:
+        clean = str(mode).strip().lower()
+        if clean not in ("full", "deferred"):
+            raise ValueError(f"Unsupported MCP mode: {mode!r} (expected 'full' or 'deferred')")
+        args += ["--mode", clean]
+    return str(python), args
 
 
-def snippet(app, python, state_directory, name=None):
-    """What to paste into the app's MCP settings, in the form its settings take (Copy setup break-it review N4): a
-    ``[mcp_servers.angelo]`` table for Codex's config.toml, VS Code's ``servers`` with ``"type": "stdio"``, and the
-    ``mcpServers`` JSON every other app takes. It names the client and Angelo's state folder, never a key."""
-    command, args = server_command(app, python, state_directory, name)
+def snippet(app, python, state_directory, name=None, *, mode=None):
+    """What to paste into the app's MCP settings (Codex TOML, VS Code stdio servers, or mcpServers JSON)."""
+    command, args = server_command(app, python, state_directory, name, mode=mode)
     if app == "codex":
         return _codex_with("", command, args)
     if app == "vscode":
@@ -213,20 +197,29 @@ def _same_file(left, right):
         return False
 
 
+def _base_args(args):
+    """Strip an optional valid ``--mode full|deferred`` pair when checking whether an entry targets this Angelo."""
+    out, i = [], 0
+    while i < len(args):
+        if args[i] == "--mode" and i + 1 < len(args) and args[i + 1] in ("full", "deferred"):
+            i += 2
+            continue
+        out.append(args[i])
+        i += 1
+    return out
+
+
 def elsewhere(app, python, state_directory, name=None, home=None, environ=None, platform=None):
-    """Where the app's ``angelo`` entry starts its server when that is not this Angelo's (another build or copy,
-    another profile, or a server that is no Angelo launcher at all), as the person can recognize it: the ``.app``
-    bundle, else the launcher, else the command; "" when there is no entry or it is exactly the one Connect writes.
-    Read-only. Every build shares one profile, so an entry left by another build starts that build's launcher
-    (2.0.1 internal test)."""
+    """Where the app's ``angelo`` entry starts its server when that is not this Angelo's, else "" (read-only)."""
     entry = _entry(app, home, environ, platform)
     if entry is None:
         return ""
     entry = entry if isinstance(entry, dict) else {}
     command, args = server_command(app, python, state_directory, name)
     theirs = [str(arg) for arg in entry["args"]] if isinstance(entry.get("args"), list) else []
-    if (_same_file(str(entry.get("command", "")), command) and len(theirs) == len(args)
-            and _same_file(theirs[1], args[1]) and theirs[2:] == args[2:]):
+    base = _base_args(theirs)
+    if (_same_file(str(entry.get("command", "")), command) and len(base) == len(args)
+            and _same_file(base[1], args[1]) and base[2:] == args[2:]):
         return ""
     launcher = next((arg for arg in theirs if arg.endswith(".py")), "") or str(entry.get("command", "") or SERVER)
     bundle = next((parent for parent in Path(launcher).parents if parent.suffix == ".app"), None)
@@ -246,10 +239,10 @@ def failure_line(app, error, not_changed):
 
 # Writing --------------------------------------------------------------------------------------------
 
-def connect(app, python, state_directory, *, name=None, home=None, environ=None, platform=None, run=subprocess.run,
-            which=None):
+def connect(app, python, state_directory, *, name=None, mode=None, home=None, environ=None, platform=None,
+            run=subprocess.run, which=None):
     """Add (or replace) the ``angelo`` entry in the app's settings; returns a short English result line."""
-    command, args = server_command(app, python, state_directory, name)
+    command, args = server_command(app, python, state_directory, name, mode=mode)
     if app == "claude_code":
         skipped, changed = [], []
         claude = find_cli("claude", which, environ, platform, skipped, changed)

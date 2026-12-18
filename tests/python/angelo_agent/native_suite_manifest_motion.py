@@ -7,6 +7,10 @@ names below are defined there."""
 from native_suite_manifest import BACKGROUND, GUI, LIVE, Report, Suite, TimingHeadroom, Variant  # noqa: F401
 
 MOTION_SUITES = (
+    Suite("test_blender_motion_procedural.py", BACKGROUND,
+          "Procedural Motion ZIPs through the file browser and agent on a rootless character, "
+          "including held poses, axes, scene preservation and refused exports.",
+          Report("procedural.json"), notes="Synthetic walk. No model, engine, account or network."),
     Suite("test_blender_motion_clip.py", BACKGROUND,
           "Generated motion onto unlike characters: a model's clip (Y up, centimeters, its own joints) becomes a "
           "source armature exactly where the clip puts each joint, retargets by role onto 0.9, 1.26 and 1.9 m rigs "
@@ -100,6 +104,14 @@ MOTION_SUITES = (
           "nothing of the job left each time",
           Report("motion-file-change.json", require_complete_phase=True), default_chat=True, timeout=480,
           notes="A stand-in worker (motion_stand_in_worker.py) in place of the model; no GPU, account or network."),
+    Suite("test_blender_motion_gap.py", GUI,
+          "Pose Connector inserts a guide pose, rerolls one side, retains other keys and reopens the take",
+          Report("motion-gap.json", require_complete_phase=True), default_chat=True, timeout=180,
+          notes="Procedural humanoid and the local stand-in motion worker. No model, provider or network."),
+    Suite("test_blender_motion_combo.py", GUI,
+          "Connect poses on Angelo IK and arbitrary rigs, checking timing, holds, keys, cancellation and Undo",
+          Report("motion-combo.json", require_complete_phase=True), default_chat=True, timeout=240,
+          notes="Rig from Markers on a bundled base mesh and two procedural rigs. No provider, model or network."),
     Suite("test_blender_motion_job.py", GUI, "Motion from Words as a job in the running app: walk to the door, then "
           "wave, on a turned 1.4 m character away from the origin, through the person's admission, a separate worker "
           "process and the job manager; the new action active, the previous one kept and named, the temporary source "

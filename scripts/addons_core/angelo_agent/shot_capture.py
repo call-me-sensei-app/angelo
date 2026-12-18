@@ -65,6 +65,7 @@ class Shot:
     errors: dict = field(default_factory=dict)  # part -> reason (English, the job's own)
     on_done: object = None
     broadcast: bool = True                    # Told to every receiver; False for one part a receiver asked for.
+    provenance: dict = field(default_factory=dict)
 
     @property
     def finished(self):
@@ -72,8 +73,11 @@ class Shot:
 
     def as_dict(self):
         """Plain data for a receiver: the paths are local files, never sent to a model as such."""
-        return {"camera": self.camera, "aspect": self.aspect, "size": list(self.size),
-                "files": {part: str(path) for part, path in self.files.items()}, "errors": dict(self.errors)}
+        out = {"camera": self.camera, "aspect": self.aspect, "size": list(self.size),
+               "files": {part: str(path) for part, path in self.files.items()}, "errors": dict(self.errors)}
+        if self.provenance:
+            out["provenance"] = dict(self.provenance)
+        return out
 
 
 def frame_size(aspect, short_side):
@@ -137,8 +141,14 @@ def start(window, controller, *, aspect="16:9", short_side=FRAME_SIDE, parts=PAR
         submit = submit or (lambda request, runner: job_ui.manager().submit(controller.state["id"], "", request,
                                                                              runner))
     folder = folder_name(scene.camera.name, now)
+    prov = {}
+    try:
+        from . import review_provenance
+        prov = review_provenance.capture_scene_provenance(scene, camera=scene.camera)
+    except Exception:  # noqa: BLE001 - mock/test scenes without full bpy datablocks stay safe.
+        prov = {}
     shot = Shot(camera=scene.camera.name, aspect=aspect, size=frame_size(aspect, short_side), folder=folder,
-                on_done=on_done, broadcast=broadcast)
+                on_done=on_done, broadcast=broadcast, provenance=prov)
     from .job_spec import JobRequestError
     from .job_manager import JobStartError
     planned = requests((scene.frame_start, scene.frame_end), folder, aspect=aspect, short_side=short_side,
@@ -208,6 +218,13 @@ def job_ended(record):
 
 
 def _deliver(shot):
+    if shot.provenance and shot.files:
+        try:
+            from . import review_provenance
+            first_path = next(iter(shot.files.values()))
+            review_provenance.write_provenance_sidecar(first_path.parent / "shot", shot.provenance)
+        except Exception:  # noqa: BLE001
+            pass
     for receiver in [shot.on_done, *(receivers if shot.broadcast else ())]:
         if receiver is None:
             continue

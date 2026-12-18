@@ -24,15 +24,13 @@ from .provider_registry import TEAM_MODES, custom_provider, is_endpoint, runtime
 from .api_connections import check_connection, latest_verified_limits, model_windows, schedule_limits_refresh
 from .runtime_launch import child_environment, codex_command, launch_binding, profile_environment  # noqa: F401 (re-exported)
 from . import agent_runtime, codex_bases, codex_connect, codex_runtime, request_path, runtime_environment, runtime_prewarm, steering_delivery, unsent_loss
-from . import codex_attempts, codex_retry, debug_thinking, model_results, pump_guard, query_observations, team_runtime
-from . import image_proof, web_search_access
-from . import claude_direct, claude_transport, plan_patch, recovery_reads, turn_activity, usage_windows, worker_news
+from . import codex_attempts, codex_retry, debug_thinking, image_proof, model_results, pump_guard, query_observations, team_runtime, web_search_access
+from . import claude_direct, claude_transport, plan_notice, plan_patch, recovery_reads, turn_activity, usage_windows, worker_news
 from .claude_transport import claude_session  # noqa: F401  (re-exported: the launch is built there)
 from .provider_errors import codex_error_text as _codex_error_text
 from .codex_connect import ContextLost  # noqa: F401  (re-exported to the controller)
 from .codex_plan import PLAN_GUIDANCE, PlanTurns, emit_summary, finish as plan_finish, output_schema, plan_mode
 from .ui_text import notice
-from . import plan_notice
 from .claude_evidence import (CLAUDE_SCULPT_IMAGE_LIMIT, VISUAL_IMAGE_TOOLS as _VISUAL_IMAGE_TOOLS,  # noqa: F401
                               ClaudeVisualEvidence as _ClaudeSculptEvidence)
 from .agent_guidance import NO_WEB_SEARCH, lead_guidance
@@ -1380,6 +1378,9 @@ def provider_type(mode, codex=None, claude=None):
     runtime = runtime_kind(mode)
     if runtime == "codex":
         return codex or CodexProvider
+    if runtime == "opencode":
+        from .opencode_provider import OpenCodeProvider
+        return OpenCodeProvider
     if runtime == "antigravity":
         from .antigravity_provider import AntigravityProvider
         return AntigravityProvider

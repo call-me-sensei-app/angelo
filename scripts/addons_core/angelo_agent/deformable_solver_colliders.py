@@ -5,7 +5,7 @@
 import bpy
 import numpy as np
 
-from . import card_scene
+from . import card_scene, mesh_buffers
 from .ui_text import rpt_, n_
 from .display_text import Text
 
@@ -51,7 +51,7 @@ def _extract_evaluated_colliders(colliders, depsgraph=None):
                 raise ValueError(Text(n_("Collider '{name}' has no evaluated faces"), name=c.name))
             mw = np.asarray(c_eval.matrix_world, dtype=np.float64)
             raw = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
-            mesh.vertices.foreach_get("co", raw)
+            mesh_buffers.read_positions(mesh, raw)
             pts = (raw.reshape(-1, 3) @ mw[:3, :3].T + mw[:3, 3]).astype(np.float32)
             # Blender tessellates concave polygons. A reflection reverses winding.
             mesh.calc_loop_triangles()

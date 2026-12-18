@@ -303,7 +303,7 @@ def take(idname, digest):
 def grant(idname, digest, function, *args, **kwargs):
     if confined():
         raise PermissionError("Not while an agent script is running.")
-    if not take(idname, digest):
+    if idname.startswith(("prop.", "deferred.")) or not take(idname, digest):
         raise PermissionError("Only your own click in Angelo can do this.")
     return _call(function, args, kwargs, PERSON)
 

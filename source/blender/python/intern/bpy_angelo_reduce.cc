@@ -584,10 +584,19 @@ static PyObject *reduce_surface(PyObject * /*self*/, PyObject *args)
   return capsule;
 }
 
-static PyObject *reduce_nearest(PyObject * /*self*/, PyObject *args)
+static PyObject *reduce_nearest(PyObject * /*self*/, PyObject *args, PyObject *kwargs)
 {
+  static const char *kwlist[] = {"surface", "points", "normals", nullptr};
   PyObject *py_surface, *py_points;
-  if (!PyArg_ParseTuple(args, "OO:nearest", &py_surface, &py_points)) {
+  int want_normals = 0;
+  if (!PyArg_ParseTupleAndKeywords(args,
+                                   kwargs,
+                                   "OO|$p:nearest",
+                                   const_cast<char **>(kwlist),
+                                   &py_surface,
+                                   &py_points,
+                                   &want_normals))
+  {
     return nullptr;
   }
   const auto *surface = static_cast<const angelo_reduce::Surface *>(
@@ -600,22 +609,32 @@ static PyObject *reduce_nearest(PyObject * /*self*/, PyObject *args)
   if (!get_positions(py_points, points_buffer, points, "points")) {
     return nullptr;
   }
-  char *distance_data, *tri_data, *point_data;
+  char *distance_data, *tri_data, *point_data, *normal_data = nullptr;
   PyObject *distances = new_bytes(points.size(), sizeof(float), &distance_data);
   PyObject *tris = new_bytes(points.size(), sizeof(int), &tri_data);
   PyObject *closest = new_bytes(points.size(), sizeof(float3), &point_data);
-  if (!distances || !tris || !closest) {
+  PyObject *normals = want_normals ? new_bytes(points.size(), sizeof(float3), &normal_data) : nullptr;
+  if (!distances || !tris || !closest || (want_normals && !normals)) {
     Py_XDECREF(distances);
     Py_XDECREF(tris);
     Py_XDECREF(closest);
+    Py_XDECREF(normals);
     return nullptr;
   }
+  MutableSpan<float3> normal_span = want_normals ?
+                                        MutableSpan<float3>(
+                                            reinterpret_cast<float3 *>(normal_data), points.size()) :
+                                        MutableSpan<float3>();
   Py_BEGIN_ALLOW_THREADS;
   surface->nearest(points,
                    MutableSpan<float>(reinterpret_cast<float *>(distance_data), points.size()),
                    MutableSpan<int>(reinterpret_cast<int *>(tri_data), points.size()),
-                   MutableSpan<float3>(reinterpret_cast<float3 *>(point_data), points.size()));
+                   MutableSpan<float3>(reinterpret_cast<float3 *>(point_data), points.size()),
+                   normal_span);
   Py_END_ALLOW_THREADS;
+  if (want_normals) {
+    return Py_BuildValue("(NNNN)", distances, tris, closest, normals);
+  }
   return Py_BuildValue("(NNN)", distances, tris, closest);
 }
 
@@ -888,10 +907,10 @@ static PyMethodDef methods[] = {
      METH_VARARGS,
      "surface(positions, tris): a triangle surface and its tree, for nearest()."},
     {"nearest",
-     reduce_nearest,
-     METH_VARARGS,
-     "nearest(surface, points): (distances float32, triangles int32, closest points float32) for each "
-     "point, computed on all cores."},
+     (PyCFunction)(void *)reduce_nearest,
+     METH_VARARGS | METH_KEYWORDS,
+     "nearest(surface, points, *, normals=False): (distances float32, triangles int32, closest points float32[, "
+     "unit face normals float32]) for each point, computed on all cores."},
     {"rasterize",
      reduce_rasterize,
      METH_VARARGS,

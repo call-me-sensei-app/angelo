@@ -215,9 +215,12 @@ Mark up a picture
 =================
 
 Show the agent what you mean on a picture: click a picture in the chat's message box, or chat bar :menuselection:`+ -->
-Mark up a picture…` (the newest picture, or the 3D view as it is now). Draw with a pen, arrows, ellipses, rectangles and
-text in six colours, pin numbered comments on a point or a region, add instructions and send. The agent gets the marked
-picture, the original and every comment with its place. The same bar crops or scales the picture.
+Mark up a picture…` (the newest picture, or the 3D view as it is now). You can also use chat bar
+:menuselection:`+ --> Inspect --> Lasso Target Area` to circle a region directly in the 3D view and pass both the
+highlighted capture and its enclosed 3D objects and bounds to the agent. Draw with a pen, closed lasso, arrows,
+ellipses, rectangles and text in six colours, pin numbered comments on a point or a region, add instructions and send.
+The agent gets the marked picture, the original and every comment with its place. The same bar crops or scales the
+picture.
 
 Contract: :doc:`attachment_markup`.
 
@@ -454,21 +457,28 @@ quad braids along curves, lock an armature pose while authoring and map authored
 exact linear-blend skinning inverse matrices (**Pose Lock**), and apply customizable EEVEE Next and Cycles anime hair
 highlight shaders: chat bar :menuselection:`+ --> Model --> Stylized Hair`, or **F3** > **Stylized Hair**.
 
+For strand painting, choose **Hair Texture** on the card or use **F3** > **Hair Texture**. Draw a boundary
+across a lock to fill the tip or root, clip brush strokes to another layer, or vary a gradient by strand.
+
 Contract: :doc:`stylized_hair`.
 
 Garment Studio
 ==============
 
-Draft clean all-quad tailored clothing directly on any avatar body from 13 parametric 2D pattern blocks (tees, collared
-shirt, 2-piece hoodie, open blazer, pleated and A-line skirts, tailored and cargo trousers, dress, scarf, cape and
-harness straps) with 6 size charts and DXF-AAMA/SVG import-export, extract pattern-free procedural body shells with
-zippers/rips/pockets, retopologize 2D flat panels, or draw custom 3D panels directly on the avatar surface with live
-L/R mirroring (**Draw Panel**). Sew pattern seams and simulate cloth, soft bodies, hair, or volumetric meshes under
-real-world 12-fabric physics on native Apple Metal GPU / Accelerate AMX / portable C++17 with the bundled 113K
-learned optimizer and interactive **Live Drape**, refine folds into clean game-ready quads with Dynamic Wrinkle &
-Tension Maps, 1:1 metric + packed UVs, proxy-blended smooth normals and Seam AO, and finish with clamped rolled hems,
-structured collars, seam piping, rigid hardware (buttons, zipper pulls, buckles), stylized fabric shaders and weighted
-outlines: chat bar :menuselection:`+ --> Model --> Garment Studio`, or **F3** > **Garment Studio**.
+Draft clean all-quad tailored clothing directly on any avatar body from arbitrary custom multi-panel 2D pattern
+graphs (**2D Pattern CAD Editor** with gridded millimeter canvas, mannequin silhouette underlay, upward grainlines,
+Point/Edge/Guide/Grid snapping, internal stitch lines, color-coded paired seams, snapshots, and 11-panel multi-fabric
+templates) or 13 parametric 2D pattern blocks (tees, collared shirt, hoodie, open blazer, pleated and A-line skirts,
+tailored and cargo trousers, dress, scarf, cape and harness straps) with 6 size charts and DXF-AAMA/SVG import-export,
+extract pattern-free procedural body shells with zippers/rips/pockets, retopologize 2D flat panels, or draw custom 3D
+panels directly on the avatar surface with live L/R mirroring (**Draw Panel**). Sew pattern seams (with elastic
+shrinkage, seam puckering, physical buttons, and dynamic zippers) and simulate directional Warp/Weft/Shear Linear or
+Non-Linear Kawabata (KES) multi-fabric cloth, soft bodies, hair, or volumetric meshes on native Apple Metal GPU /
+NVIDIA CUDA / Accelerate AMX / portable C++17 with the bundled 113K learned optimizer and live 2D↔3D GPU draping,
+refine folds into clean game-ready quads with Dynamic Wrinkle & Tension Maps, 1:1 metric + packed UVs, proxy-blended
+smooth normals and Seam AO, and finish with clamped rolled hems, structured collars, seam piping, rigid hardware
+(buttons, zipper pulls, buckles), stylized fabric shaders and weighted outlines: chat bar :menuselection:`+ --> Model
+--> Garment Studio`, or **F3** > **Garment Studio** / **2D Pattern CAD Editor**.
 
 Contract: :doc:`garment_studio`.
 
@@ -538,6 +548,16 @@ the character. Your previous action is kept, and the card says whether the feet 
 where you asked. The first time, the card downloads the models after you accept their licences (Built with Meta Llama
 3). Ask the agent ("make her walk to the door, then wave") and it starts the same job.
 
+Pose Connector
+==============
+
+Select a rig or its mesh and open :menuselection:`+ --> Rig --> Pose Connector…` or use F3.
+Pose the character with its existing controls, capture each pose, and choose the timing and easing
+of each transition. **Connect Poses** creates a new editable action and keeps the previous one.
+Use **Load Action Poses** to revise a saved sequence. Select the destination pose to key a correction
+in that transition. On supported humanoid gaps, **Refine Gap** and **Reroll Gap** generate variations
+between the same two poses. See :doc:`ai_motion`.
+
 In-between
 ==========
 
@@ -593,8 +613,30 @@ Export for Unity, Unreal Engine or Godot from **File > Export > Game Engine (.fb
 :menuselection:`+ --> Inspect --> Export for a Game Engine`. Angelo uses the engine's preset, then reads the file back
 and reports what changed in the export. The agent can run the same export after you approve it.
 
+For a connected humanoid take, **File > Export > Procedural Motion (.zip)** saves the motion and a player
+for Unity, Unreal Engine or Godot. Use the matching character to adjust travel, foot placement and poses
+at runtime. See :doc:`engine_export` for setup.
+
 In **File > Import > FBX**, choose **Bone Orientation** to control whether imported bones point at their children or
 keep the file's joint axes. See :doc:`engine_export` and :doc:`fbx_io`.
+
+VRM Avatar Export
+=================
+
+Export humanoid avatars as verified **VRM 1.0** or **VRM 0.x** (``.vrm``) files and **VRM Animation** (``.vrma``)
+clips with full Blender VRM Add-on parity: chat bar :menuselection:`+ --> Inspect --> VRM Avatar Export`,
+**File > Export > VRM (.vrm)**, or **3D Viewport sidebar (N) > VRM**. Angelo auto-maps 55 humanoid bones across
+VRM/VRoid, Mixamo, Rigify, UE5, Godot, and MMD naming schemes (and reads existing ``vrm_addon_extension`` metadata),
+auto-maps 18 preset expressions plus optional ARKit 52 Perfect Sync custom expressions, bridges Angelo Anime Toon
+and PBR materials to **MToon**, detects spring bone chains and body colliders, normalizes bone axes and forward
+orientation non-destructively, validates before export, and verifies the written binary container on read-back. The
+agent can run the same export with ``angelo_engine_export`` (``format: "VRM"`` or ``"VRM0"``).
+
+Under **File > Export**, Angelo also adds five zero-dependency formats missing from stock Blender 5.x:
+**3D Manufacturing Format (.3mf)**, **COLLADA 1.4.1 (.dae)**, **AutoCAD DXF (.dxf)** (3D and 2D orthographic
+projections), **X3D Extensible 3D (.x3d)**, and **MikuMikuDance (.pmx)**.
+
+Contracts: :doc:`vrm_export`, :doc:`extra_exports`.
 
 Anime & Stylized
 ================
@@ -605,6 +647,12 @@ Line Art, stylized hair strands and 3-point anime lighting from a non-modal corn
 :menuselection:`+ --> Create --> Render --> Anime & Stylized`, or **F3** > **Anime & Stylized**. Outlines and **Cycles
 Toon** work in both EEVEE and Cycles; choosing an EEVEE-only style while Cycles is active displays a non-blocking
 warning banner.
+
+For **Swept Fur**, **Plush**, **Velvet**, **Opal** or **Hammered Metal**, select a mesh in Object Mode
+and choose :menuselection:`Material Properties --> Surface Effects`. The removable effect covers the active
+material slot. View the result in **Material Preview** or **Rendered**.
+For a UV-mapped animated character choose **Real-Time Fur** in the same panel. The
+shader preserves the mesh and exports as a textured coat with :doc:`engine_export`.
 
 Contract: :doc:`anime_toolkit`.
 
@@ -664,11 +712,12 @@ Contract: :doc:`light_mixer`.
 Animator Pack
 =============
 
-Switch bone parent/constraint spaces across frames with zero world-space pop, apply per-bone/collection masks to
-Blender 5.3 Action Layers, pick and drag 3D Motion Trail keyframe knots in the viewport, capture 3D onion-skin Mesh
-Ghosts, select controls from an auto-generated 2D Rig Picker, pose hands with **Live Tactile Hand Feel**, and pose
-characters interactively with **Full-Body Puppet Posing** and the **Viewport Pose Tweener** via a non-modal corner
-card: chat bar :menuselection:`+ --> Rig --> Animator Pack`, or **F3** > **Animator Pack**.
+Switch bone parent/constraint spaces across frames with zero world-space pop, soften straight-leg knee popping and
+hyperextension while keeping planted feet locked, apply per-bone/collection masks to Blender 5.3 Action Layers, pick
+and drag 3D Motion Trail keyframe knots in the viewport, capture 3D onion-skin Mesh Ghosts, select controls from an
+auto-generated 2D Rig Picker, pose hands with **Live Tactile Hand Feel**, and pose characters interactively with
+**Full-Body Puppet Posing** and the **Viewport Pose Tweener** via a non-modal corner card: chat bar
+:menuselection:`+ --> Rig --> Animator Pack`, or **F3** > **Animator Pack**.
 
 Contract: :doc:`animator_pack`.
 
@@ -750,6 +799,49 @@ yours. Where there is no single command for what Angelo did, the step says so.
 A step Angelo made with a script has no card: the script is what it did.
 
 Contract: :doc:`learn_mode`.
+
+Foliage Studio
+==============
+
+Paint multi-species foliage across any visible mesh or turn a single plant photo into a game-ready paintable 3D plant
+asset directly inside Angelo. Built natively on Angelo Scatter's C++ ``SpacingGrid`` and Geometry Nodes instancing:
+
+* **6-mode interactive brush** in the docked 3D Viewport ``Foliage`` sidebar (``N``): **Paint** (multi-species Mix %
+  sliders), **Erase** (including Erase-to-Target-Density), **Single** (drag to yaw & scale hero stamps), **Fill**
+  (whole surface or Terrain Erosion masks), **Select** (click/lasso + ``G``/``R``/``S``/Snap/Delete), and **Reapply**
+  (update scale, alignment, Z-offset, or relax clumps).
+* **Photo-to-Foliage** (Generate tab): 5-step pipeline from one photo to curved quad botanical mesh with border-seeded
+  flood-fill cutout alpha, defringed PBR + two-sided backlit translucent shader, ``wind_mask`` attribute, optional
+  decimated LOD1/LOD2 chain, optional connected AI atlas / 3D volumetric buds (with explicit cost confirmation), and
+  one-click save/re-import in **My Foliage Library**.
+* **Programmatic & agent access**: typed native actions ``foliage_studio`` and ``foliage_generate``, plus headless-safe
+  ``angelo.foliage_stroke``, ``angelo.foliage_species_op``, ``angelo.foliage_edit_op``, and ``angelo.foliage_generate``.
+
+Chat bar :menuselection:`+ --> Model --> Foliage Studio`, :menuselection:`Angelo --> Foliage Studio`, or :kbd:`N` >
+**Foliage**.
+
+Contract: :doc:`scatter` ("Foliage Studio").
+
+Jewelry Studio
+==============
+
+Model, set, inspect, render, and prepare fine jewelry for wax/resin 3D printing and lost-wax casting at millimeter
+scale: chat bar :menuselection:`+ --> Model --> Jewelry Studio`, :menuselection:`Angelo --> Jewelry Studio`, or
+**F3** > **Jewelry Studio**.
+
+* **Millimeter & Macro Setup**: one-click millimeter units, 1 mm grid, and 0.5 mm near clip distance, plus unlocked
+  sub-millimeter precision across Volume Builder SDF, Parametric Arrays, Live Primitives, Pro Splines, Quad Chamfer,
+  Sculpt Layers, 3D Text, and ``SIMPLE_DEFORM`` (Bend/Taper/Twist).
+* **Parametric Rings, Calibrated Gems & Settings**: US/EU/UK/JP ring size shanks (Comfort Fit, D-Shape, Flat,
+  Knife-Edge, Euro-Shank, Cathedral), 10 calibrated gemstone cuts sized by mm or carat with automatic boolean seat
+  cutters, 4/6/8-prong heads, tapered bezels, edge-to-edge gap-spaced pave rows with shared prongs, and wrapped
+  inside/outside ring engraving.
+* **Casting Preflight, Alloy Weights, Lookdev & Rhino .3dm**: castability audit with live wall-thickness heatmap,
+  16-alloy weight estimation, shrinkage-compensated millimeter STL/3MF export, JSON/CSV/Markdown spec sheets,
+  OpenPBR Cycles spectral dispersion & precious metal/gem presets, ``JEWELRY_MACRO`` studio lighting, and native
+  OpenNURBS ``.3dm`` (v2–v8) CAD import.
+
+Contract: :doc:`jewelry_studio`.
 
 Send feedback
 =============

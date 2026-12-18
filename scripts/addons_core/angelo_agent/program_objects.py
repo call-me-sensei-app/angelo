@@ -226,6 +226,7 @@ class ProgramObjectsMixin(ProgramObjectClonesMixin):
         stage.context.borrowing = stage.borrowing
         stage.context.originals = stage.originals
         stage.context.collider_binding = stage.binding.get("colliders")
+        stage.context.controller = getattr(self, "controller", None)
         self._update_stage(stage)
 
 

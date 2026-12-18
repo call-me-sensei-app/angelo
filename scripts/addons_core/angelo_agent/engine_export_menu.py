@@ -9,7 +9,7 @@ from .ui_text import n_
 
 GLYPH = "engine_export"
 MENU_TITLE = n_("Export for a Game Engine")   # A menu entry: Title Case, as Blender labels its controls.
-MENU_WHY = n_("An FBX or glTF for Unity, Unreal or Godot, read back and checked against the scene")
+MENU_WHY = n_("Export FBX, glTF or a procedural motion player for Unity, Unreal, Godot or Roblox Studio")
 
 
 def draw_glyph(view, x, y, size, color):

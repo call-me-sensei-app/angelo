@@ -41,7 +41,7 @@ def worker_tools():
     from .view_spec import TOOL_NAME as VIEW
     reads = (SCENE_NAMES | VALIDATION_NAMES | (RECIPE_NAMES - {"angelo_apply_recipe"})
              | {"angelo_inspect_scene", "angelo_scene_settings", "angelo_read_data", "angelo_blender_api",
-                "angelo_agent_capabilities", VIEW})
+                "angelo_agent_capabilities", "angelo_engine_check", VIEW})
     edits = frozenset({"angelo_create_cube", "angelo_set_transform", "angelo_apply_batch", "angelo_scene_program",
                        "angelo_apply_recipe"})
     return frozenset(reads & WINDOWLESS), frozenset(edits & WINDOWLESS) | {SCRIPT}

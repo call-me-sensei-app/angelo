@@ -16,6 +16,7 @@ from .action_schema_types import MAX_VERTICES, MAX_EDGES, MAX_FACES
 from .action_schemas import INDEXED_KINDS
 from .action_topology import topology_digest
 from .action_selectors import SELECTION_OVER, select_edges, select_faces
+from . import mesh_buffers
 
 
 def _local(block):
@@ -254,7 +255,7 @@ def _mesh(context, obj, topology=False, readonly=False, slots=False):
     positions = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
     from . import native_fingerprint
     if not native_fingerprint.mesh_attribute_read(mesh, 'position', 'POINT', 'FLOAT_VECTOR', positions):
-        mesh.vertices.foreach_get('co', positions)
+        mesh_buffers.read_positions(mesh, positions)
     if not np.isfinite(positions).all() or not (np.abs(positions) <= 100000).all():
         raise RefusalError('Staged mesh coordinates must be finite and bounded', code='VALIDATION')
     return mesh

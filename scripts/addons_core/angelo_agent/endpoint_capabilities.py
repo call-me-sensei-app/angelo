@@ -21,10 +21,11 @@ not say, so callers never clip multimodal models). Standard library only; no bpy
 """
 
 import json
+import threading
 
 from .endpoint_check_window import same_model
 
-_IMAGE_WORDS = frozenset({"image", "images", "vision"})
+_IMAGE_WORDS = frozenset({"image", "images", "vision", "multimodal"})
 _detected = {}   # (endpoint_id, model_id) -> bool: live server-reported image support from Test connection.
 
 
@@ -33,8 +34,10 @@ def detected(endpoint_id, model_id):
     return _detected.get((endpoint_id, model_id))
 
 
-def set_detected(endpoint_id, model_images):
+def set_detected(endpoint_id, model_images, *, replace=False):
     """Store live server-reported image support for ``endpoint_id``'s models (Test connection)."""
+    if replace:
+        clear_detected(endpoint_id)
     for model_id, value in (model_images or {}).items():
         if isinstance(model_id, str) and isinstance(value, bool):
             _detected[(endpoint_id, model_id)] = value
@@ -90,7 +93,7 @@ def _from_modalities(modalities):
     return _from_string_list(modalities)
 
 
-def images_from_model_entry(entry):
+def images_from_model_entry(entry, *, allow_llm_false=False):
     """``True``, ``False``, or ``None`` for one model object from ``/v1/models`` or an LM Studio model list."""
     if not isinstance(entry, dict):
         return None
@@ -100,10 +103,8 @@ def images_from_model_entry(entry):
         for key in ("vision", "image", "images"):
             if isinstance(caps.get(key), bool):
                 return caps[key]
-    else:
-        found = _from_string_list(caps)
-        if found is not None:
-            return found
+    elif _from_string_list(caps) is True:
+        return True   # A non-dict list like ["tools"] doesn't rule out input_modalities / architecture below.
     for key in ("input_modalities", "inputModalities"):
         found = _from_string_list(entry.get(key))
         if found is not None:
@@ -122,7 +123,7 @@ def images_from_model_entry(entry):
         lowered = kind.strip().lower()
         if lowered == "vlm":
             return True
-        if lowered == "llm":
+        if lowered == "llm" and allow_llm_false:
             return False
     return None
 
@@ -143,9 +144,32 @@ def from_models_list(value):
     return output
 
 
-def from_props(props):
-    """Whether a llama.cpp / Strata ``GET /props`` answer enables vision input, or None."""
-    if not isinstance(props, dict):
+def _props_matches_model(props, model):
+    """When ``/props`` names its loaded model, reject an explicit mismatch with ``model``."""
+    if not model:
+        return True
+    candidates = []
+    alias = props.get("model_alias")
+    if isinstance(alias, str) and alias.strip():
+        candidates.append(alias.strip())
+    path = props.get("model_path")
+    if isinstance(path, str) and path.strip():
+        base = path.replace("\\", "/").rsplit("/", 1)[-1].strip()
+        if base:
+            candidates.append(base)
+            if base.lower().endswith(".gguf"):
+                candidates.append(base[:-5])
+    if not candidates:
+        return True
+    target = model.strip()
+    target_stem = target[:-5] if target.lower().endswith(".gguf") else target
+    return any(c == target or c == target_stem or same_model(c, target) or same_model(c, target_stem)
+               for c in candidates)
+
+
+def from_props(props, model=None):
+    """Whether a llama.cpp / Strata ``GET /props`` answer enables vision input for ``model``, or None."""
+    if not isinstance(props, dict) or not _props_matches_model(props, model):
         return None
     modalities = props.get("modalities")
     if isinstance(modalities, dict) and isinstance(modalities.get("vision"), bool):
@@ -169,6 +193,22 @@ def from_ollama_show(shown):
     return None
 
 
+def _match_by_id(entries, model, key="id"):
+    exact = next((m for m in entries if isinstance(m, dict) and m.get(key) == model), None)
+    if exact is not None:
+        return exact
+    return next((m for m in entries if isinstance(m, dict) and same_model(m.get(key), model)), None)
+
+
+def _lm_studio_v1_exact(entry, model):
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("key") == model or entry.get("id") == model:
+        return True
+    instances = entry.get("loaded_instances")
+    return isinstance(instances, list) and any(isinstance(inst, dict) and inst.get("id") == model for inst in instances)
+
+
 def _lm_studio_v1_matches(entry, model):
     if not isinstance(entry, dict):
         return False
@@ -186,7 +226,9 @@ def from_lm_studio_v1(listed, model):
     models = listed.get("models") if isinstance(listed, dict) else None
     if not isinstance(models, list):
         return None
-    entry = next((m for m in models if _lm_studio_v1_matches(m, model)), None)
+    entry = next((m for m in models if _lm_studio_v1_exact(m, model)), None)
+    if entry is None:
+        entry = next((m for m in models if _lm_studio_v1_matches(m, model)), None)
     return images_from_model_entry(entry) if entry is not None else None
 
 
@@ -195,8 +237,8 @@ def from_lm_studio_v0(listed, model):
     data = listed.get("data") if isinstance(listed, dict) else None
     if not isinstance(data, list):
         return None
-    entry = next((m for m in data if isinstance(m, dict) and same_model(m.get("id"), model)), None)
-    return images_from_model_entry(entry) if entry is not None else None
+    entry = _match_by_id(data, model)
+    return images_from_model_entry(entry, allow_llm_false=True) if entry is not None else None
 
 
 def cached_asker(ask):
@@ -211,12 +253,11 @@ def cached_asker(ask):
     return cached
 
 
-def _from_v1_models(ask, model):
-    listed = ask("/v1/models")
+def _from_models_payload(listed, model):
     data = listed.get("data") if isinstance(listed, dict) else None
     if not isinstance(data, list):
         return None
-    entry = next((m for m in data if isinstance(m, dict) and same_model(m.get("id"), model)), None)
+    entry = _match_by_id(data, model)
     return images_from_model_entry(entry) if entry is not None else None
 
 
@@ -228,12 +269,10 @@ def _is_ollama(ask):
     return isinstance(version, dict) and isinstance(version.get("version"), str)
 
 
-def read(ask, model):
+def read(ask, model, models_payload=None):
     """Whether the server reports image-input support for ``model``: ``True``, ``False``, or ``None``."""
-    found = _from_v1_models(ask, model)
-    if found is not None:
-        return found
-    found = from_props(ask("/props"))
+    listed = models_payload if isinstance(models_payload, dict) and "data" in models_payload else ask("/v1/models")
+    found = _from_models_payload(listed, model)
     if found is not None:
         return found
     found = from_lm_studio_v1(ask("/api/v1/models"), model)
@@ -243,5 +282,49 @@ def read(ask, model):
     if found is not None:
         return found
     if _is_ollama(ask):
-        return from_ollama_show(ask("/api/show", {"model": model}))
-    return None
+        found = from_ollama_show(ask("/api/show", {"model": model}))
+        if found is not None:
+            return found
+    return from_props(ask("/props"), model=model)
+
+
+def apply_detected(endpoint_id, detected_images, ui, records, *, persist=None):
+    """Apply live Test-connection vision flags for ``endpoint_id`` and refresh open catalogs/chats when changed."""
+    from . import endpoint_connections
+    updates = dict(detected_images or ())
+    if not updates:
+        return False
+    snapshot = lambda: {r["mode"]: {m["id"]: m["images"] for m in endpoint_connections.spec(r["mode"])["models"]}
+                        for r in records}
+    before = snapshot()
+    set_detected(endpoint_id, updates, replace=True)
+    if persist is not None:
+        persist(updates)
+    if snapshot() != before:
+        refresh_models(ui, records)
+        return True
+    return False
+
+
+def refresh_models(ui, records):
+    """Push updated endpoint model capabilities into open catalogs and idle chats."""
+    from . import team_runtime
+    catalogs = getattr(ui, "_catalogs", None)
+    controllers = getattr(ui, "_controllers", None) or {}
+    for record in records:
+        identity, mode = record["id"], record["mode"]
+        try:
+            models = team_runtime.endpoint_models(mode)
+        except Exception:  # noqa: BLE001 - removed or unavailable endpoint needs no refresh.
+            continue
+        if catalogs is not None and identity in getattr(catalogs, "entries", ()):
+            catalogs.entries[identity] = list(models)
+        for controller in controllers.values():
+            if controller.state.get("connection_id") == identity:
+                controller.models = list(models)
+                if not getattr(controller, "busy", False) and getattr(controller, "provider", None) is not None:
+                    threading.Thread(target=controller.provider.close, daemon=True).start()
+                    controller.provider = None
+            nxt = getattr(controller, "_next_binding", None)
+            if isinstance(nxt, dict) and getattr(controller, "selection_connection_id", None) == identity:
+                nxt["models"] = list(models)

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Vector 32 px + menu and card header glyphs for v2.3.0–v2.5.0 Angelo cards.
+"""Vector 32 px + menu and card header glyphs for v2.3.0–v3.0.0 Angelo cards.
 
 Kept separate from ``chat_add_menu`` so that module stays well under the 500-line limit. Pure
 drawing primitives only (no Blender, no interface text).
@@ -15,6 +15,8 @@ _GLYPHS = frozenset({
     "helpers", "pixel_art", "layers",
     "garment_studio", "char_precision", "char_conform", "rig_transfer", "takes", "light_mixer",
     "animator_pack", "volume_array", "shelves_migrator",
+    "blockout_video", "pbr_paint", "openpbr_fx", "mograph_fields", "pro_scene", "skin_voxel",
+    "v27_physics", "v27_char", "v30_fluids", "v30_pipeline", "jewelry_studio",
 })
 
 
@@ -190,6 +192,64 @@ def draw_tile(view, glyph, tx, ty, size=32, tile=True):
         st(8, 23.5, 23, 23.5, teal, 1.7)
         st(19.5, 26.5, 23.5, 23.5, teal, 1.7)
         st(19.5, 20.5, 23.5, 23.5, teal, 1.7)
+    elif glyph == "blockout_video":   # Layered film frame stack representing multi-pass video guides.
+        sh(5.5, 6.5, 16, 13, teal, 1.8)
+        sh(8.0, 9.0, 11, 8, cut, 1.0)
+        sh(10.5, 12.5, 16, 13, teal, 1.8)
+        sh(13.0, 15.0, 11, 8, cut, 1.0)
+    elif glyph == "pbr_paint":   # Diagonal brush stroke across stacked PBR layer cards.
+        sh(6, 7, 18, 12, teal, 2.0)
+        sh(8.5, 9.5, 13, 7, cut, 1.2)
+        st(9, 23, 24, 13, teal, 2.2)
+        sh(7, 21, 5, 5, teal, 2.5)
+    elif glyph == "openpbr_fx":   # Shader sphere with glossy specular ring and POM relief layers.
+        sh(7, 7, 18, 18, teal, 9.0)
+        sh(10.5, 10.5, 11, 11, cut, 5.5)
+        sh(12.5, 17.5, 4, 4, teal, 2.0)
+    elif glyph == "mograph_fields":   # Concentric falloff field ripple with 2x2 cloner dots.
+        sh(6, 6, 20, 20, teal, 10.0)
+        sh(9, 9, 14, 14, cut, 7.0)
+        for dx, dy in ((11, 11), (17, 11), (11, 17), (17, 17)):
+            sh(dx, dy, 3.6, 3.6, teal, 1.8)
+    elif glyph == "pro_scene":   # Nested group frame enclosing a Bezier spline handle & primitive cube.
+        sh(6, 6, 20, 20, teal, 3.0)
+        sh(8.5, 8.5, 15, 15, cut, 2.0)
+        st(10, 18, 22, 12, teal, 1.8)
+        sh(10, 10, 5, 5, teal, 1.0)
+    elif glyph == "skin_voxel":   # Voxel grid cage enclosing a diamond bone & weight gradient bar.
+        sh(6, 6, 12, 12, teal, 2.0)
+        sh(14, 14, 12, 12, teal, 2.0)
+        st(8, 24, 24, 8, teal, 2.2)
+    elif glyph == "v27_physics":   # Fractured block & falling force trajectory arcs.
+        sh(6, 6, 9, 9, teal, 1.5)
+        sh(17, 8, 9, 8, teal, 1.5)
+        sh(10, 17, 11, 8, teal, 1.5)
+        st(15, 6, 17, 16, cut, 1.6)
+    elif glyph == "v27_char":   # Articulated creature spine & leg limb segments.
+        st(6, 16, 26, 16, teal, 2.4)
+        for lx in (10, 16, 22):
+            st(lx, 16, lx - 2, 8, teal, 1.8)
+            st(lx, 16, lx + 2, 24, teal, 1.8)
+    elif glyph == "v30_fluids":   # Rising flame plume & fluid droplet contour.
+        sh(9, 7, 14, 14, teal, 7.0)
+        sh(12, 10, 8, 8, cut, 4.0)
+        sh(12, 20, 8, 6, teal, 3.0)
+    elif glyph == "v30_pipeline":   # Layered USD / Deep EXR stacked stage frames.
+        for sy in (7, 13.5, 20):
+            sh(6, sy, 20, 4.2, teal, 1.5)
+    elif glyph == "jewelry_studio":   # Faceted brilliant diamond crown above a ring band.
+        # Ring band arc (bottom)
+        sh(8.5, 5.0, 15.0, 13.0, teal, 6.5)
+        sh(11.3, 7.8, 9.4, 7.4, cut, 3.7)
+        # Faceted diamond crown (top)
+        st(10.0, 21.5, 13.0, 25.5, teal, 1.8)
+        st(13.0, 25.5, 19.0, 25.5, teal, 1.8)
+        st(19.0, 25.5, 22.0, 21.5, teal, 1.8)
+        st(10.0, 21.5, 22.0, 21.5, teal, 1.5)
+        st(10.0, 21.5, 16.0, 15.5, teal, 1.8)
+        st(22.0, 21.5, 16.0, 15.5, teal, 1.8)
+        st(14.0, 25.5, 16.0, 15.5, teal, 1.3)
+        st(18.0, 25.5, 16.0, 15.5, teal, 1.3)
     else:   # shape_keys: three morph-slider tracks with offset knobs.
         for y, knob in ((9, 12), (16, 20), (23, 15)):
             st(6, y, knob - 2.6, y, teal, 1.5)

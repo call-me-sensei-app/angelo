@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "deformable_internal.h"
+#include "deformable_meshlet_knn.h"
 
 #include <algorithm>
 #include <atomic>
@@ -12,6 +13,7 @@
 #include <exception>
 #include <mutex>
 #include <numeric>
+#include <string>
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
@@ -481,12 +483,6 @@ void query_body_bvh_cpu(CoreState &st, const float *pos, float max_radius, int32
   });
 }
 
-inline uint64_t hash_cell(int32_t x, int32_t y, int32_t z) {
-  return (static_cast<uint64_t>(static_cast<uint32_t>(x)) * 73856093ULL) ^
-         (static_cast<uint64_t>(static_cast<uint32_t>(y)) * 19349663ULL) ^
-         (static_cast<uint64_t>(static_cast<uint32_t>(z)) * 83492791ULL);
-}
-
 inline void contact_potential(float dist, float radius, float stiffness, float &load) {
   float pen = std::max(radius - dist, 0.0f);
   load = (pen > 0.0f) ? (stiffness * (pen / std::max(radius, 1e-6f)) * pen) : 0.0f;
@@ -564,134 +560,9 @@ void build_collider_bvh(CoreState &st) {
 }
 
 void detect_self_collision_pairs(CoreState &st, const float *pos, float radius) {
-  st.vt_pairs.clear();
-  st.ee_pairs.clear();
-  if (st.num_tris <= 0 || st.num_verts <= 0) return;
-
-  std::vector<float> spans;
-  spans.reserve(static_cast<size_t>(st.num_tris));
-  for (int32_t ti = 0; ti < st.num_tris; ++ti) {
-    if (!st.torn_faces.empty() && st.torn_faces[ti]) continue;
-    Vec3 a = load_v3(pos, st.tris[ti * 3 + 0]);
-    Vec3 b = load_v3(pos, st.tris[ti * 3 + 1]);
-    Vec3 c = load_v3(pos, st.tris[ti * 3 + 2]);
-    float sx = std::max({a.x, b.x, c.x}) - std::min({a.x, b.x, c.x});
-    float sy = std::max({a.y, b.y, c.y}) - std::min({a.y, b.y, c.y});
-    float sz = std::max({a.z, b.z, c.z}) - std::min({a.z, b.z, c.z});
-    spans.push_back(std::max({sx, sy, sz}));
-  }
-  float p90_span = 0.0f;
-  if (!spans.empty()) {
-    const size_t k90 = (spans.size() * 9) / 10;
-    std::nth_element(spans.begin(), spans.begin() + k90, spans.end());
-    p90_span = spans[k90];
-  }
-  const float cell = std::max(radius * 2.0f, std::max(0.008f, p90_span * 0.5f));
-  const float inv_cell = 1.0f / cell;
-  const float r2 = radius * radius;
-  const int32_t max_pairs = 65536;
-  const int32_t max_axis_span = 15; /* Up to 16 cells per axis for coarse triangles/edges. */
-
-  std::unordered_map<uint64_t, std::vector<int32_t>> tri_grid;
-  tri_grid.reserve(static_cast<size_t>(st.num_tris) * 2);
-  for (int32_t ti = 0; ti < st.num_tris; ++ti) {
-    if (!st.torn_faces.empty() && st.torn_faces[ti]) continue;
-    Vec3 a = load_v3(pos, st.tris[ti * 3 + 0]);
-    Vec3 b = load_v3(pos, st.tris[ti * 3 + 1]);
-    Vec3 c = load_v3(pos, st.tris[ti * 3 + 2]);
-    int32_t ix0 = static_cast<int32_t>(std::floor((std::min({a.x, b.x, c.x}) - radius) * inv_cell));
-    int32_t iy0 = static_cast<int32_t>(std::floor((std::min({a.y, b.y, c.y}) - radius) * inv_cell));
-    int32_t iz0 = static_cast<int32_t>(std::floor((std::min({a.z, b.z, c.z}) - radius) * inv_cell));
-    int32_t ix1 = static_cast<int32_t>(std::floor((std::max({a.x, b.x, c.x}) + radius) * inv_cell));
-    int32_t iy1 = static_cast<int32_t>(std::floor((std::max({a.y, b.y, c.y}) + radius) * inv_cell));
-    int32_t iz1 = static_cast<int32_t>(std::floor((std::max({a.z, b.z, c.z}) + radius) * inv_cell));
-    ix1 = std::min(ix1, ix0 + max_axis_span);
-    iy1 = std::min(iy1, iy0 + max_axis_span);
-    iz1 = std::min(iz1, iz0 + max_axis_span);
-    for (int32_t x = ix0; x <= ix1; ++x)
-      for (int32_t y = iy0; y <= iy1; ++y)
-        for (int32_t z = iz0; z <= iz1; ++z)
-          tri_grid[hash_cell(x, y, z)].push_back(ti);
-  }
-
-  for (int32_t vi = 0; vi < st.num_verts && static_cast<int32_t>(st.vt_pairs.size() / 2) < max_pairs; ++vi) {
-    Vec3 p = load_v3(pos, vi);
-    int32_t cx = static_cast<int32_t>(std::floor(p.x * inv_cell));
-    int32_t cy = static_cast<int32_t>(std::floor(p.y * inv_cell));
-    int32_t cz = static_cast<int32_t>(std::floor(p.z * inv_cell));
-    auto it = tri_grid.find(hash_cell(cx, cy, cz));
-    if (it == tri_grid.end()) continue;
-    int32_t added = 0;
-    for (int32_t ti : it->second) {
-      int32_t t0 = st.tris[ti * 3 + 0], t1 = st.tris[ti * 3 + 1], t2 = st.tris[ti * 3 + 2];
-      if (vi == t0 || vi == t1 || vi == t2) continue;
-      Vec3 a = load_v3(pos, t0), b = load_v3(pos, t1), c = load_v3(pos, t2);
-      float bary[3];
-      Vec3 cp = closest_point_tri(a, b, c, p, bary);
-      if (len_sq3(p - cp) < r2) {
-        st.vt_pairs.push_back(vi);
-        st.vt_pairs.push_back(ti);
-        if (++added >= 8) break;
-      }
-    }
-  }
-
-  /* Edge-Edge broadphase: AABB multi-cell hashing so coarse/long crossing edges are never missed. */
-  if (st.num_edges > 0) {
-    std::unordered_map<uint64_t, std::vector<int32_t>> edge_grid;
-    edge_grid.reserve(static_cast<size_t>(st.num_edges) * 2);
-    for (int32_t ei = 0; ei < st.num_edges; ++ei) {
-      if (!st.edge_dead.empty() && st.edge_dead[ei]) continue;
-      Vec3 a = load_v3(pos, st.edges[ei * 2 + 0]);
-      Vec3 b = load_v3(pos, st.edges[ei * 2 + 1]);
-      int32_t ix0 = static_cast<int32_t>(std::floor((std::min(a.x, b.x) - radius) * inv_cell));
-      int32_t iy0 = static_cast<int32_t>(std::floor((std::min(a.y, b.y) - radius) * inv_cell));
-      int32_t iz0 = static_cast<int32_t>(std::floor((std::min(a.z, b.z) - radius) * inv_cell));
-      int32_t ix1 = std::min(static_cast<int32_t>(std::floor((std::max(a.x, b.x) + radius) * inv_cell)), ix0 + max_axis_span);
-      int32_t iy1 = std::min(static_cast<int32_t>(std::floor((std::max(a.y, b.y) + radius) * inv_cell)), iy0 + max_axis_span);
-      int32_t iz1 = std::min(static_cast<int32_t>(std::floor((std::max(a.z, b.z) + radius) * inv_cell)), iz0 + max_axis_span);
-      for (int32_t x = ix0; x <= ix1; ++x)
-        for (int32_t y = iy0; y <= iy1; ++y)
-          for (int32_t z = iz0; z <= iz1; ++z)
-            edge_grid[hash_cell(x, y, z)].push_back(ei);
-    }
-    std::vector<int32_t> stamp(static_cast<size_t>(st.num_edges), -1);
-    for (int32_t ei = 0; ei < st.num_edges && static_cast<int32_t>(st.ee_pairs.size() / 2) < max_pairs; ++ei) {
-      if (!st.edge_dead.empty() && st.edge_dead[ei]) continue;
-      int32_t a0 = st.edges[ei * 2 + 0], a1 = st.edges[ei * 2 + 1];
-      Vec3 pa = load_v3(pos, a0), pb = load_v3(pos, a1);
-      int32_t ix0 = static_cast<int32_t>(std::floor((std::min(pa.x, pb.x) - radius) * inv_cell));
-      int32_t iy0 = static_cast<int32_t>(std::floor((std::min(pa.y, pb.y) - radius) * inv_cell));
-      int32_t iz0 = static_cast<int32_t>(std::floor((std::min(pa.z, pb.z) - radius) * inv_cell));
-      int32_t ix1 = std::min(static_cast<int32_t>(std::floor((std::max(pa.x, pb.x) + radius) * inv_cell)), ix0 + max_axis_span);
-      int32_t iy1 = std::min(static_cast<int32_t>(std::floor((std::max(pa.y, pb.y) + radius) * inv_cell)), iy0 + max_axis_span);
-      int32_t iz1 = std::min(static_cast<int32_t>(std::floor((std::max(pa.z, pb.z) + radius) * inv_cell)), iz0 + max_axis_span);
-      int32_t added = 0;
-      for (int32_t x = ix0; x <= ix1 && added < 4; ++x) {
-        for (int32_t y = iy0; y <= iy1 && added < 4; ++y) {
-          for (int32_t z = iz0; z <= iz1 && added < 4; ++z) {
-            auto it = edge_grid.find(hash_cell(x, y, z));
-            if (it == edge_grid.end()) continue;
-            for (int32_t ej : it->second) {
-              if (ej <= ei || stamp[ej] == ei) continue;
-              stamp[ej] = ei;
-              int32_t b0 = st.edges[ej * 2 + 0], b1 = st.edges[ej * 2 + 1];
-              if (a0 == b0 || a0 == b1 || a1 == b0 || a1 == b1) continue;
-              Vec3 pc = load_v3(pos, b0), pd = load_v3(pos, b1);
-              float s = 0.0f, t = 0.0f;
-              closest_edge_edge(pa, pb, pc, pd, s, t);
-              Vec3 sep = (pa + (pb - pa) * s) - (pc + (pd - pc) * t);
-              if (len_sq3(sep) < r2) {
-                st.ee_pairs.push_back(ei);
-                st.ee_pairs.push_back(ej);
-                if (++added >= 4) break;
-              }
-            }
-          }
-        }
-      }
-    }
-  }
+  cpu_meshlet_detect_pairs(
+      st, pos, radius,
+      [](int32_t count, int32_t min_chunk, auto &&fn) { parallel_for_chunks(count, min_chunk, fn); });
 }
 
 int32_t cpu_neural_forward_eval(
@@ -899,8 +770,17 @@ static void compute_physics_gradient_cpu(
 
       if (p.soft_attach && st.pinned[i]) {
         Vec3 pt = load_v3(st.pin_targets.data(), i);
-        g = g + (xi - pt) * p.attach_k;
-        dh += p.attach_k;
+        Vec3 diff = xi - pt;
+        float k_eff = p.attach_k;
+        if (p.attach_max_force > 0.0f) {
+          float dist = len3(diff);
+          float f_mag = dist * k_eff;
+          if (f_mag > p.attach_max_force && dist > 1e-8f) {
+            k_eff = p.attach_max_force / dist;
+          }
+        }
+        g = g + diff * k_eff;
+        dh += k_eff;
       }
       if (st.body_valid[i]) {
         Vec3 bp = load_v3(st.body_pts.data(), i);
@@ -922,6 +802,32 @@ static void compute_physics_gradient_cpu(
       st.diag_h[i] = dh;
     }
   });
+
+  /* 1b. Force-limited interactive grab (smooth C1 Huber / L2-norm-capped total force <= grab_max_force). */
+  if (st.grab_count > 0 && st.grab_stiffness > 0.0f) {
+    const int32_t G = std::min(st.grab_count, CoreState::kMaxGrabVerts);
+    const Vec3 tgt = {st.grab_target[0], st.grab_target[1], st.grab_target[2]};
+    Vec3 raw_f[CoreState::kMaxGrabVerts];
+    float f_sum = 0.0f;
+    for (int32_t k = 0; k < G; ++k) {
+      int32_t vi = st.grab_verts[k];
+      if (vi < 0 || vi >= V || (!p.soft_attach && st.pinned[vi])) {
+        raw_f[k] = {0.0f, 0.0f, 0.0f};
+        continue;
+      }
+      Vec3 off = load_v3(st.grab_offsets.data(), k);
+      Vec3 d = load_v3(x, vi) - (tgt + off);
+      raw_f[k] = d * (st.grab_weights[k] * st.grab_stiffness);
+      f_sum += len3(raw_f[k]);
+    }
+    const float scale = (st.grab_max_force > 0.0f && f_sum > st.grab_max_force) ? (st.grab_max_force / f_sum) : 1.0f;
+    for (int32_t k = 0; k < G; ++k) {
+      int32_t vi = st.grab_verts[k];
+      if (vi < 0 || vi >= V || (!p.soft_attach && st.pinned[vi])) continue;
+      add_v3(st.grad.data(), vi, raw_f[k] * scale);
+      st.diag_h[vi] += (st.grab_weights[k] * st.grab_stiffness) * scale;
+    }
+  }
 
   /* 2. Volumetric 3D Stable Neo-Hookean tets OR 2D cloth membrane + dihedral hinges + wind. */
   if (st.num_tets > 0) {
@@ -963,17 +869,68 @@ static void compute_physics_gradient_cpu(
       const float *dm = st.tri_dm_inv.data() + static_cast<size_t>(ti) * 4;
       Vec3 p0 = load_v3(x, i0), a = load_v3(x, i1) - p0, b = load_v3(x, i2) - p0;
       float s_scale = (st.stiff_scale[i0] + st.stiff_scale[i1] + st.stiff_scale[i2]) / 3.0f;
-      float mu = p.tri_ke * s_scale;
-      float bulk = (p.tri_ka + p.tri_ke) * s_scale;
-      float slope = (bulk * (1e-10f - 1.0f) - mu) / 2e-10f;
       Vec3 f0 = a * dm[0] + b * dm[2];
       Vec3 f1 = a * dm[1] + b * dm[3];
-      Vec3 cr = cross3(f0, f1);
-      float det = dot3(cr, cr);
-      float ratio = std::sqrt(std::max(det, 1e-20f));
-      float deriv = (det < 1e-20f) ? slope : ((bulk * (ratio - 1.0f) - mu) / (2.0f * ratio));
-      Vec3 P0 = (f0 * mu + cross3(f1, cr) * (2.0f * deriv)) * area;
-      Vec3 P1 = (f1 * mu + cross3(cr, f0) * (2.0f * deriv)) * area;
+      Vec3 P0, P1;
+      float k_diag = 0.0f;
+      if (st.use_tri_ortho != 0 && static_cast<size_t>(ti) * 4 + 3 < st.tri_ortho.size()) {
+        const float *om = st.tri_ortho.data() + static_cast<size_t>(ti) * 4;
+        float ku = std::max(0.0f, om[0]) * s_scale;
+        float kv = std::max(0.0f, om[1]) * s_scale;
+        float ks = std::max(0.0f, om[2]) * s_scale;
+        float nl = std::max(0.0f, om[3]);
+        float c_comp = 1.0f / (1.0f + 0.6f * nl);
+        float lu = std::max(len3(f0), 1e-6f);
+        float su = lu - 1.0f;
+        float du, hu;
+        if (su >= 0.0f) {
+          float su_c = std::min(su, 0.5f);
+          du = ku * su * (1.0f + nl * su_c);
+          hu = ku * (1.0f + 2.0f * nl * su_c);
+        } else {
+          du = ku * c_comp * su;
+          hu = ku * c_comp;
+        }
+        float lv = std::max(len3(f1), 1e-6f);
+        float sv = lv - 1.0f;
+        float dv, hv;
+        if (sv >= 0.0f) {
+          float sv_c = std::min(sv, 0.5f);
+          dv = kv * sv * (1.0f + nl * sv_c);
+          hv = kv * (1.0f + 2.0f * nl * sv_c);
+        } else {
+          dv = kv * c_comp * sv;
+          hv = kv * c_comp;
+        }
+        float sh = dot3(f0, f1);
+        float sh_c = std::min(std::fabs(sh), 0.75f);
+        float ds_val = ks * sh * (1.0f + 0.5f * nl * sh_c * sh_c);
+        float hs = ks * (1.0f + 1.5f * nl * sh_c * sh_c);
+        P0 = (f0 * (du / lu) + f1 * ds_val) * area;
+        P1 = (f1 * (dv / lv) + f0 * ds_val) * area;
+        Vec3 cr = cross3(f0, f1);
+        float det = dot3(cr, cr);
+        float ratio = std::sqrt(std::max(det, 1e-20f));
+        if (ratio < 0.25f) {
+          float ka_guard = 0.25f * (ku + kv);
+          float gd = ka_guard * (ratio - 0.25f) / std::max(ratio, 1e-6f);
+          P0 = P0 + cross3(f1, cr) * (gd * area);
+          P1 = P1 + cross3(cr, f0) * (gd * area);
+          k_diag += ka_guard;
+        }
+        k_diag += hu + hv + hs;
+      } else {
+        float mu = p.tri_ke * s_scale;
+        float bulk = (p.tri_ka + p.tri_ke) * s_scale;
+        float slope = (bulk * (1e-10f - 1.0f) - mu) / 2e-10f;
+        Vec3 cr = cross3(f0, f1);
+        float det = dot3(cr, cr);
+        float ratio = std::sqrt(std::max(det, 1e-20f));
+        float deriv = (det < 1e-20f) ? slope : ((bulk * (ratio - 1.0f) - mu) / (2.0f * ratio));
+        P0 = (f0 * mu + cross3(f1, cr) * (2.0f * deriv)) * area;
+        P1 = (f1 * mu + cross3(cr, f0) * (2.0f * deriv)) * area;
+        k_diag = mu + bulk;
+      }
       Vec3 g1 = P0 * dm[0] + P1 * dm[1];
       Vec3 g2 = P0 * dm[2] + P1 * dm[3];
       Vec3 g0 = -(g1 + g2);
@@ -989,7 +946,7 @@ static void compute_physics_gradient_cpu(
       add_v3(st.grad.data(), i0, g0);
       add_v3(st.grad.data(), i1, g1);
       add_v3(st.grad.data(), i2, g2);
-      float kh = (mu + bulk) * area * (dm[0] * dm[0] + dm[1] * dm[1] + dm[2] * dm[2] + dm[3] * dm[3]);
+      float kh = k_diag * area * (dm[0] * dm[0] + dm[1] * dm[1] + dm[2] * dm[2] + dm[3] * dm[3]);
       st.diag_h[i0] += kh; st.diag_h[i1] += kh; st.diag_h[i2] += kh;
     }
 
@@ -1007,8 +964,13 @@ static void compute_physics_gradient_cpu(
       Vec3 cr = cross3(n1, n2);
       float cs = dot3(n1, n2), sn = dot3(tang, cr);
       float angle = std::atan2(sn, cs) - st.hinge_rest[hi];
+      constexpr float kTwoPi = 6.28318530717958647692f;
+      angle -= kTwoPi * std::round(angle / kTwoPi);
       float b_scale = 0.5f * (st.bend_scale[i2] + st.bend_scale[i3]);
-      float wt = p.bend_k * hw * b_scale;
+      float abs_ang = std::min(std::fabs(angle), 1.5f);
+      float nl_b = (st.bend_nonlinear > 0.0f) ? (1.0f + st.bend_nonlinear * abs_ang) : 1.0f;
+      float nl_h = (st.bend_nonlinear > 0.0f) ? (1.0f + 2.0f * st.bend_nonlinear * abs_ang) : 1.0f;
+      float wt = p.bend_k * hw * b_scale * nl_b;
       float sc = wt * angle / std::max(cs * cs + sn * sn, 1e-8f);
       float dc = -sn * sc, ds = cs * sc;
       auto n_deriv = [](Vec3 n, float l, Vec3 g) { return (g - n * dot3(n, g)) * (1.0f / l); };
@@ -1020,18 +982,29 @@ static void compute_physics_gradient_cpu(
       add_v3(st.grad.data(), i1, -(gc + gd));
       add_v3(st.grad.data(), i2, ga + gd - ge);
       add_v3(st.grad.data(), i3, gb + gc + ge);
-      float kh = wt / std::max(al + bl, 1e-5f);
+      float kh = (p.bend_k * hw * b_scale * nl_h) / std::max(al + bl, 1e-5f);
       st.diag_h[i0] += kh; st.diag_h[i1] += kh; st.diag_h[i2] += kh; st.diag_h[i3] += kh;
     }
 
     for (int32_t si = 0; si < st.num_stitches; ++si) {
+      float s_sc = (static_cast<size_t>(si) < st.stitch_scale.size()) ? st.stitch_scale[si] : 1.0f;
+      if (s_sc <= 0.0f) continue;
       int32_t a = st.stitches[si * 2 + 0], b = st.stitches[si * 2 + 1];
       Vec3 d = load_v3(x, b) - load_v3(x, a);
-      Vec3 gs = d * p.stitch_k;
+      float keff = p.stitch_k * s_sc;
+      float s_rest = (static_cast<size_t>(si) < st.stitch_rest.size()) ? st.stitch_rest[si] : 0.0f;
+      Vec3 gs;
+      if (s_rest <= 1e-6f) {
+        gs = d * keff;
+      } else {
+        float dist = len3(d);
+        if (dist <= 1e-6f) continue;
+        gs = d * (keff * (dist - s_rest) / dist);
+      }
       add_v3(st.grad.data(), a, -gs);
       add_v3(st.grad.data(), b, gs);
-      st.diag_h[a] += p.stitch_k;
-      st.diag_h[b] += p.stitch_k;
+      st.diag_h[a] += keff;
+      st.diag_h[b] += keff;
     }
   }
 
@@ -1051,11 +1024,22 @@ static void compute_physics_gradient_cpu(
       if (load > 0.0f && dist > 1e-8f) {
         Vec3 n = sep * (1.0f / dist);
         Vec3 gn = n * (-load);
+        if (p.self_friction > 0.0f) {
+          Vec3 dv = pv - load_v3(x_prev_sub, vi);
+          Vec3 dt0 = a - load_v3(x_prev_sub, t0);
+          Vec3 dt1 = b - load_v3(x_prev_sub, t1);
+          Vec3 dt2 = c - load_v3(x_prev_sub, t2);
+          Vec3 rel = dv - (dt0 * bary[0] + dt1 * bary[1] + dt2 * bary[2]);
+          gn = gn + friction_grad(rel, n, p.self_friction * load, 1e-3f);
+        }
         add_v3(st.grad.data(), vi, gn);
         add_v3(st.grad.data(), t0, gn * (-bary[0]));
         add_v3(st.grad.data(), t1, gn * (-bary[1]));
         add_v3(st.grad.data(), t2, gn * (-bary[2]));
         st.diag_h[vi] += p.self_stiffness;
+        st.diag_h[t0] += p.self_stiffness * (bary[0] * bary[0]);
+        st.diag_h[t1] += p.self_stiffness * (bary[1] * bary[1]);
+        st.diag_h[t2] += p.self_stiffness * (bary[2] * bary[2]);
       }
     }
     const int32_t n_ee = static_cast<int32_t>(st.ee_pairs.size() / 2);
@@ -1077,6 +1061,10 @@ static void compute_physics_gradient_cpu(
         add_v3(st.grad.data(), a1, gn * s);
         add_v3(st.grad.data(), b0, gn * (t - 1.0f));
         add_v3(st.grad.data(), b1, gn * (-t));
+        st.diag_h[a0] += p.self_stiffness * ((1.0f - s) * (1.0f - s));
+        st.diag_h[a1] += p.self_stiffness * (s * s);
+        st.diag_h[b0] += p.self_stiffness * ((1.0f - t) * (1.0f - t));
+        st.diag_h[b1] += p.self_stiffness * (t * t);
       }
     }
   }
@@ -1171,24 +1159,403 @@ static int32_t apply_dat_cpu(CoreState &st, const float *x_cur, float *x_cand, c
   return n_trunc;
 }
 
+static void apply_strain_limit_cpu(CoreState &st, float *x_cand, const AngeloDefParams &p) {
+  if (p.strain_limit <= 1.0f || st.num_edges <= 0 || st.num_tets > 0) return;
+  const int32_t V = st.num_verts;
+  const int32_t E = st.num_edges;
+  const float lim = p.strain_limit;
+  std::vector<float> dx_acc(static_cast<size_t>(V) * 3, 0.0f);
+  std::vector<uint32_t> deg(static_cast<size_t>(V), 0u);
+  for (int32_t pass = 0; pass < 4; ++pass) {
+    std::fill(dx_acc.begin(), dx_acc.end(), 0.0f);
+    std::fill(deg.begin(), deg.end(), 0u);
+    for (int32_t ei = 0; ei < E; ++ei) {
+      if (!st.edge_dead.empty() && st.edge_dead[ei]) continue;
+      int32_t a = st.edges[ei * 2 + 0], b = st.edges[ei * 2 + 1];
+      float rl = st.edge_rest_len[ei];
+      if (rl <= 1e-6f) continue;
+      float wa = (!p.soft_attach && st.pinned[a]) ? 0.0f : (1.0f / std::max(st.mass[a], 1e-7f));
+      float wb = (!p.soft_attach && st.pinned[b]) ? 0.0f : (1.0f / std::max(st.mass[b], 1e-7f));
+      float wsum = wa + wb;
+      if (wsum <= 1e-12f) continue;
+      Vec3 pa = load_v3(x_cand, a), pb = load_v3(x_cand, b);
+      Vec3 d = pb - pa;
+      float dist = len3(d);
+      float max_len = rl * lim;
+      if (dist <= max_len || dist <= 1e-7f) continue;
+      Vec3 corr = d * ((dist - max_len) / dist);
+      if (wa > 0.0f) {
+        add_v3(dx_acc.data(), a, corr * (wa / wsum));
+        deg[a] += 1u;
+      }
+      if (wb > 0.0f) {
+        add_v3(dx_acc.data(), b, corr * (-wb / wsum));
+        deg[b] += 1u;
+      }
+    }
+    for (int32_t vi = 0; vi < V; ++vi) {
+      if (deg[vi] == 0u) continue;
+      float s = std::min(1.0f, 1.45f / static_cast<float>(deg[vi]));
+      add_v3(x_cand, vi, load_v3(dx_acc.data(), vi) * s);
+    }
+  }
+}
+
+static bool seg_tri_intersect_strict(
+    Vec3 pa, Vec3 pb, Vec3 v0, Vec3 v1, Vec3 v2, float &out_t, float &out_u, float &out_v) {
+  Vec3 d = pb - pa;
+  Vec3 e1 = v1 - v0;
+  Vec3 e2 = v2 - v0;
+  Vec3 h = cross3(d, e2);
+  float det = dot3(e1, h);
+  float scale = len3(d) * len3(cross3(e1, e2));
+  if (std::fabs(det) <= 1e-10f * std::max(scale, 1e-24f)) return false;
+  float inv_det = 1.0f / det;
+  Vec3 s = pa - v0;
+  float u = inv_det * dot3(s, h);
+  if (u < -1e-6f || u > 1.0f + 1e-6f) return false;
+  Vec3 q = cross3(s, e1);
+  float v = inv_det * dot3(d, q);
+  if (v < -1e-6f || (u + v) > 1.0f + 1e-6f) return false;
+  float t = inv_det * dot3(e2, q);
+  if (t <= 1e-5f || t >= 1.0f - 1e-5f) return false;
+  out_t = t;
+  out_u = u;
+  out_v = v;
+  return true;
+}
+
+int32_t count_cloth_crossings_cpu(CoreState &st, const float *pos, int32_t *out_pairs, int32_t max_pairs) {
+  const int32_t E = st.num_edges;
+  const int32_t F = st.num_tris;
+  if (E <= 0 || F <= 0 || st.num_tets > 0 || !pos) return 0;
+  const auto &ml = st.meshlet;
+  const int32_t M = ml.num_meshlets;
+  if (M <= 0) return 0;
+
+  /* Tight per-meshlet & superbox AABBs for exact segment-triangle intersection queries. */
+  constexpr float kPad = 1e-4f;
+  std::vector<MeshletBox> t_boxes(M);
+  parallel_for_chunks(M, 32, [&](int32_t m0, int32_t m1) {
+    for (int32_t m = m0; m < m1; ++m) {
+      int32_t off = ml.ml_tri_off[m], cnt = ml.ml_tri_cnt[m];
+      Vec3 bmin{1e30f, 1e30f, 1e30f}, bmax{-1e30f, -1e30f, -1e30f};
+      for (int32_t k = 0; k < cnt; ++k) {
+        int32_t fi = ml.ml_tris[off + k];
+        if (!st.torn_faces.empty() && st.torn_faces[fi]) continue;
+        for (int c = 0; c < 3; ++c) {
+          Vec3 p = load_v3(pos, st.tris[fi * 3 + c]);
+          bmin.x = std::min(bmin.x, p.x); bmin.y = std::min(bmin.y, p.y); bmin.z = std::min(bmin.z, p.z);
+          bmax.x = std::max(bmax.x, p.x); bmax.y = std::max(bmax.y, p.y); bmax.z = std::max(bmax.z, p.z);
+        }
+      }
+      t_boxes[m] = {{bmin.x - kPad, bmin.y - kPad, bmin.z - kPad}, 0,
+                    {bmax.x + kPad, bmax.y + kPad, bmax.z + kPad}, 0};
+    }
+  });
+  const int32_t NSB = ml.num_superboxes;
+  std::vector<MeshletBox> sb_boxes(NSB);
+  for (int32_t sb = 0; sb < NSB; ++sb) {
+    int32_t m0 = sb * 32, m1 = std::min(M, m0 + 32);
+    Vec3 bmin{1e30f, 1e30f, 1e30f}, bmax{-1e30f, -1e30f, -1e30f};
+    for (int32_t m = m0; m < m1; ++m) {
+      const auto &b = t_boxes[m];
+      bmin.x = std::min(bmin.x, b.bmin[0]); bmin.y = std::min(bmin.y, b.bmin[1]); bmin.z = std::min(bmin.z, b.bmin[2]);
+      bmax.x = std::max(bmax.x, b.bmax[0]); bmax.y = std::max(bmax.y, b.bmax[1]); bmax.z = std::max(bmax.z, b.bmax[2]);
+    }
+    sb_boxes[sb] = {{bmin.x, bmin.y, bmin.z}, 0, {bmax.x, bmax.y, bmax.z}, 0};
+  }
+
+  std::vector<int32_t> hit_tri(static_cast<size_t>(E), -1);
+  parallel_for_chunks(E, 128, [&](int32_t e0, int32_t e1) {
+    for (int32_t ei = e0; ei < e1; ++ei) {
+      if (!st.edge_dead.empty() && st.edge_dead[ei]) continue;
+      int32_t a = st.edges[ei * 2 + 0], b = st.edges[ei * 2 + 1];
+      Vec3 pa = load_v3(pos, a), pb = load_v3(pos, b);
+      bool found = false;
+      for (int32_t sb = 0; sb < NSB && !found; ++sb) {
+        if (!meshlet_detail::box_overlaps_seg(sb_boxes[sb], pa, pb)) continue;
+        int32_t m0 = sb * 32, m1 = std::min(M, m0 + 32);
+        for (int32_t m = m0; m < m1 && !found; ++m) {
+          if (!meshlet_detail::box_overlaps_seg(t_boxes[m], pa, pb)) continue;
+          int32_t off = ml.ml_tri_off[m], cnt = ml.ml_tri_cnt[m];
+          for (int32_t k = 0; k < cnt; ++k) {
+            int32_t fi = ml.ml_tris[off + k];
+            if (!st.torn_faces.empty() && st.torn_faces[fi]) continue;
+            int32_t t0 = st.tris[fi * 3 + 0], t1 = st.tris[fi * 3 + 1], t2 = st.tris[fi * 3 + 2];
+            if (a == t0 || a == t1 || a == t2 || b == t0 || b == t1 || b == t2) continue;
+            float t_hit = 0.0f, u_hit = 0.0f, v_hit = 0.0f;
+            if (seg_tri_intersect_strict(pa, pb, load_v3(pos, t0), load_v3(pos, t1), load_v3(pos, t2),
+                                         t_hit, u_hit, v_hit)) {
+              hit_tri[ei] = fi;
+              found = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+  });
+
+  int32_t count = 0;
+  for (int32_t ei = 0; ei < E; ++ei) {
+    if (hit_tri[ei] >= 0) {
+      if (out_pairs && count < max_pairs) {
+        out_pairs[count * 2 + 0] = ei;
+        out_pairs[count * 2 + 1] = hit_tri[ei];
+      }
+      ++count;
+    }
+  }
+  return count;
+}
+
+int32_t repair_cloth_crossings_cpu(CoreState &st, int32_t max_passes, float body_thickness) {
+  const int32_t V = st.num_verts;
+  const int32_t E = st.num_edges;
+  const int32_t F = st.num_tris;
+  if (V <= 0 || E <= 0 || F <= 0 || st.num_tets > 0) return 0;
+  const int32_t passes = std::max(1, std::min(12, max_passes));
+  const float sep_margin = std::max(0.0012f, 0.45f * std::max(body_thickness, 0.002f));
+  std::vector<int32_t> pairs(static_cast<size_t>(std::min(E, 32768)) * 2);
+  std::vector<float> dx_acc(static_cast<size_t>(V) * 3, 0.0f);
+  std::vector<uint32_t> cnt(static_cast<size_t>(V), 0u);
+  std::vector<uint8_t> is_cross(static_cast<size_t>(E), 0u);
+  std::vector<int32_t> uf_parent(static_cast<size_t>(V), 0);
+  std::vector<int32_t> comp_size(static_cast<size_t>(V), 0);
+  std::vector<uint8_t> comp_pinned(static_cast<size_t>(V), 0u);
+  std::vector<float> comp_dx(static_cast<size_t>(V) * 3, 0.0f);
+  std::vector<uint32_t> comp_cnt(static_cast<size_t>(V), 0u);
+  auto uf_find = [&](int32_t x) -> int32_t {
+    int32_t r = x;
+    while (uf_parent[r] != r) r = uf_parent[r];
+    while (uf_parent[x] != r) {
+      int32_t nxt = uf_parent[x];
+      uf_parent[x] = r;
+      x = nxt;
+    }
+    return r;
+  };
+
+  int32_t remaining = 0;
+  for (int32_t pass = 0; pass < passes; ++pass) {
+    int32_t max_p = static_cast<int32_t>(pairs.size() / 2);
+    remaining = count_cloth_crossings_cpu(st, st.pos.data(), pairs.data(), max_p);
+    if (remaining == 0) break;
+    int32_t n_use = std::min(remaining, max_p);
+    std::fill(dx_acc.begin(), dx_acc.end(), 0.0f);
+    std::fill(cnt.begin(), cnt.end(), 0u);
+    std::fill(is_cross.begin(), is_cross.end(), 0u);
+    for (int32_t pi = 0; pi < n_use; ++pi) {
+      is_cross[pairs[pi * 2 + 0]] = 1u;
+    }
+
+    /* Partition mesh along crossing cut-edges so poked pockets are identified unambiguously. */
+    for (int32_t vi = 0; vi < V; ++vi) {
+      uf_parent[vi] = vi;
+      comp_size[vi] = 0;
+      comp_pinned[vi] = 0u;
+      comp_dx[vi * 3 + 0] = comp_dx[vi * 3 + 1] = comp_dx[vi * 3 + 2] = 0.0f;
+      comp_cnt[vi] = 0u;
+    }
+    for (int32_t ei = 0; ei < E; ++ei) {
+      if (is_cross[ei] || (!st.edge_dead.empty() && st.edge_dead[ei])) continue;
+      int32_t ra = uf_find(st.edges[ei * 2 + 0]);
+      int32_t rb = uf_find(st.edges[ei * 2 + 1]);
+      if (ra != rb) uf_parent[rb] = ra;
+    }
+    for (int32_t vi = 0; vi < V; ++vi) {
+      int32_t r = uf_find(vi);
+      comp_size[r] += 1;
+      if (st.pinned[vi]) comp_pinned[r] = 1u;
+    }
+
+    for (int32_t pi = 0; pi < n_use; ++pi) {
+      int32_t ei = pairs[pi * 2 + 0], fi = pairs[pi * 2 + 1];
+      int32_t a = st.edges[ei * 2 + 0], b = st.edges[ei * 2 + 1];
+      int32_t t0 = st.tris[fi * 3 + 0], t1 = st.tris[fi * 3 + 1], t2 = st.tris[fi * 3 + 2];
+      Vec3 pa = load_v3(st.pos.data(), a), pb = load_v3(st.pos.data(), b);
+      Vec3 v0 = load_v3(st.pos.data(), t0), v1 = load_v3(st.pos.data(), t1), v2 = load_v3(st.pos.data(), t2);
+      float t_hit = 0.0f, u_hit = 0.0f, v_hit = 0.0f;
+      if (!seg_tri_intersect_strict(pa, pb, v0, v1, v2, t_hit, u_hit, v_hit)) continue;
+      Vec3 fn = cross3(v1 - v0, v2 - v0);
+      float fl = len3(fn);
+      if (fl <= 1e-10f) continue;
+      Vec3 n = fn * (1.0f / fl);
+      float da = dot3(pa - v0, n);
+      float db = dot3(pb - v0, n);
+      int32_t ra = uf_find(a), rb = uf_find(b);
+      bool move_a = std::fabs(da) <= std::fabs(db);
+      bool pocket_cut = (ra != rb);
+      if (pocket_cut) {
+        if (comp_pinned[ra] != comp_pinned[rb]) {
+          move_a = (comp_pinned[ra] == 0u);
+        } else if (comp_size[ra] != comp_size[rb]) {
+          move_a = (comp_size[ra] < comp_size[rb]);
+        }
+      }
+      int32_t v_pen = move_a ? a : b;
+      int32_t r_pen = move_a ? ra : rb;
+      float d_pen = move_a ? da : db;
+      float d_other = move_a ? db : da;
+      float target_sign = (d_other >= 0.0f) ? 1.0f : -1.0f;
+      float push = std::min(0.06f, std::fabs(d_pen) + sep_margin);
+      Vec3 delta = n * (target_sign * push);
+      bool pen_free = (st.pinned[v_pen] == 0);
+      bool t_free = (st.pinned[t0] == 0 || st.pinned[t1] == 0 || st.pinned[t2] == 0);
+      if (!pen_free && !t_free) continue;
+      float wp = pen_free ? (pocket_cut ? 1.0f : (t_free ? 0.72f : 1.0f)) : 0.0f;
+      float wt = (!pocket_cut && t_free) ? (pen_free ? 0.28f : 1.0f) : 0.0f;
+      if (wp > 0.0f) {
+        Vec3 dv = delta * wp;
+        add_v3(dx_acc.data(), v_pen, dv);
+        cnt[v_pen] += 1u;
+        if (pocket_cut && comp_pinned[r_pen] == 0u && comp_size[r_pen] * 2 < V) {
+          add_v3(comp_dx.data(), r_pen, dv);
+          comp_cnt[r_pen] += 1u;
+        }
+      }
+      if (wt > 0.0f) {
+        float bw[3] = {1.0f - u_hit - v_hit, u_hit, v_hit};
+        int32_t tv[3] = {t0, t1, t2};
+        for (int c = 0; c < 3; ++c) {
+          if (st.pinned[tv[c]] == 0) {
+            add_v3(dx_acc.data(), tv[c], delta * (-wt * bw[c]));
+            cnt[tv[c]] += 1u;
+          }
+        }
+      }
+    }
+
+    bool any_moved = false;
+    for (int32_t vi = 0; vi < V; ++vi) {
+      if (cnt[vi] > 0u) {
+        Vec3 avg = load_v3(dx_acc.data(), vi) * (1.0f / static_cast<float>(cnt[vi]));
+        add_v3(st.pos.data(), vi, avg);
+        any_moved = true;
+      } else if (st.pinned[vi] == 0) {
+        int32_t r = uf_find(vi);
+        if (comp_cnt[r] > 0u && comp_pinned[r] == 0u && comp_size[r] * 2 < V) {
+          Vec3 lift = load_v3(comp_dx.data(), r) * (0.95f / static_cast<float>(comp_cnt[r]));
+          add_v3(st.pos.data(), vi, lift);
+          any_moved = true;
+        }
+      }
+    }
+    if (!any_moved) break;
+
+    /* Preserve collider clearance after untangling pushes. */
+    if (!st.col_bvh.empty() && body_thickness > 0.0f) {
+      query_body_bvh_cpu(st, st.pos.data(), std::max(body_thickness * 3.0f, 0.02f), 1);
+      for (int32_t vi = 0; vi < V; ++vi) {
+        if (!st.body_valid[vi] || st.pinned[vi]) continue;
+        Vec3 xi = load_v3(st.pos.data(), vi);
+        Vec3 bp = load_v3(st.body_pts.data(), vi);
+        Vec3 bn = load_v3(st.body_nrm.data(), vi);
+        float gap = dot3(xi - bp, bn);
+        if (gap < body_thickness) {
+          store_v3(st.pos.data(), vi, xi + bn * (body_thickness - gap));
+        }
+      }
+    }
+  }
+  remaining = count_cloth_crossings_cpu(st, st.pos.data(), nullptr, 0);
+  st.meshlet.cfl_dirty = true;
+  return remaining;
+}
+
+void finalize_step_telemetry(CoreState &st, const AngeloDefParams &p, AngeloDefStepResult *stats) {
+  int32_t crossings = -1;
+  if (p.enable_crossing_repair != 0 && st.num_tets == 0 && st.num_edges > 0 && st.num_tris > 0) {
+    crossings = repair_cloth_crossings_cpu(st, 4, p.body_thickness);
+#if defined(ANGELO_DEF_HAS_APPLE)
+    if (st.metal) metal_sync_positions(st.metal, st);
+#elif defined(ANGELO_DEF_HAS_CUDA)
+    if (st.cuda) cuda_sync_positions(st.cuda, st);
+#endif
+  } else if (p.report_crossings != 0 && st.num_tets == 0 && st.num_edges > 0 && st.num_tris > 0) {
+    crossings = count_cloth_crossings_cpu(st, st.pos.data(), nullptr, 0);
+  }
+  if (!stats) return;
+
+  float max_stretch = 1.0f;
+  float p95_stretch = 1.0f;
+  if (st.num_edges > 0) {
+    std::vector<float> ratios;
+    ratios.reserve(static_cast<size_t>(st.num_edges));
+    for (int32_t ei = 0; ei < st.num_edges; ++ei) {
+      if (!st.edge_dead.empty() && st.edge_dead[ei]) continue;
+      float cur = len3(load_v3(st.pos.data(), st.edges[ei * 2 + 1]) - load_v3(st.pos.data(), st.edges[ei * 2 + 0]));
+      float r = cur / std::max(st.edge_rest_len[ei], 1e-6f);
+      ratios.push_back(r);
+      if (r > max_stretch) max_stretch = r;
+    }
+    if (!ratios.empty()) {
+      size_t idx95 = std::min(ratios.size() - 1, static_cast<size_t>(0.95 * static_cast<double>(ratios.size() - 1)));
+      std::nth_element(ratios.begin(), ratios.begin() + idx95, ratios.end());
+      p95_stretch = ratios[idx95];
+    }
+  }
+
+  float grab_force_n = 0.0f;
+  int32_t grab_sat = 0;
+  Vec3 grab_pt = {0.0f, 0.0f, 0.0f};
+  if (st.grab_count > 0 && st.grab_stiffness > 0.0f) {
+    const int32_t G = std::min(st.grab_count, CoreState::kMaxGrabVerts);
+    const Vec3 tgt = {st.grab_target[0], st.grab_target[1], st.grab_target[2]};
+    float f_sum = 0.0f;
+    float w_sum = 0.0f;
+    for (int32_t k = 0; k < G; ++k) {
+      int32_t vi = st.grab_verts[k];
+      if (vi < 0 || vi >= st.num_verts) continue;
+      Vec3 xi = load_v3(st.pos.data(), vi);
+      float w = st.grab_weights[k];
+      grab_pt = grab_pt + xi * w;
+      w_sum += w;
+      if (!p.soft_attach && st.pinned[vi]) continue;
+      Vec3 off = load_v3(st.grab_offsets.data(), k);
+      f_sum += len3(xi - (tgt + off)) * (w * st.grab_stiffness);
+    }
+    if (w_sum > 1e-8f) grab_pt = grab_pt * (1.0f / w_sum);
+    if (st.grab_max_force > 0.0f && f_sum >= st.grab_max_force * 0.985f) {
+      grab_sat = 1;
+      grab_force_n = std::min(f_sum, st.grab_max_force);
+    } else {
+      grab_force_n = f_sum;
+    }
+  }
+
+  stats->max_stretch = max_stretch;
+  stats->p95_stretch = p95_stretch;
+  stats->grab_force_n = grab_force_n;
+  stats->grab_point[0] = grab_pt.x;
+  stats->grab_point[1] = grab_pt.y;
+  stats->grab_point[2] = grab_pt.z;
+  stats->grab_saturated = grab_sat;
+  stats->crossing_edges = crossings;
+}
+
 int32_t cpu_step_frame(CoreState &st, const AngeloDefParams &p, float *out_pos, AngeloDefStepResult *stats) {
   auto t_start = std::chrono::steady_clock::now();
   const int32_t V = st.num_verts;
   const int32_t substeps = std::max(1, p.substeps);
   const int32_t iters = std::max(1, p.iterations);
-  const float sub_dt = p.dt / static_cast<float>(substeps);
-  const float damp = std::exp(-p.air_damping * sub_dt * 8.0f);
+  const float safe_dt = std::max(p.dt, 1e-5f);
+  const float sub_dt = safe_dt / static_cast<float>(substeps);
+  const float damp = std::exp(-std::max(0.0f, p.air_damping) * sub_dt * 8.0f);
   const bool use_nn = (p.use_neural != 0) && st.weights.valid();
+  const float cheb_rho = (!use_nn && p.chebyshev_rho > 0.0f) ? std::min(0.992f, p.chebyshev_rho) : 0.0f;
 
   std::vector<float> x(st.pos);
-  std::vector<float> x_prev_sub(V * 3);
-  std::vector<float> dx_buf(V * 3);
+  std::vector<float> x_prev_sub(static_cast<size_t>(V) * 3);
+  std::vector<float> x_prev_iter(static_cast<size_t>(V) * 3);
+  std::vector<float> dx_buf(static_cast<size_t>(V) * 3);
   int32_t total_dat = 0;
   double nn_ms_acc = 0.0, phys_ms_acc = 0.0;
 
   for (int32_t sub = 0; sub < substeps; ++sub) {
     x_prev_sub = x;
-    /* Predict inertial & warm-start target */
+    /* Predict inertial & warm-start target into x_cand; keep x = x_prev_sub until pre-iter DAT validates it. */
     for (int32_t i = 0; i < V; ++i) {
       Vec3 xi = load_v3(x.data(), i);
       Vec3 vi = load_v3(st.vel.data(), i) * damp;
@@ -1200,8 +1567,6 @@ int32_t cpu_step_frame(CoreState &st, const AngeloDefParams &p, float *out_pos, 
       } else if (p.init_mode == 1) {
         float gstep = std::fabs(p.gravity[2]) * sub_dt * sub_dt;
         float dz = std::max(0.0f, std::min(gstep, (pv.z - vi.z) * sub_dt));
-        /* A stationary free sheet has no prior acceleration. Seed the learned solver
-         * with a half gravity step instead of asking local stretch solves to start it. */
         target.z = use_nn && st.num_tets == 0 ?
                        inert.z + 0.5f * (p.gravity[2] * sub_dt * sub_dt - dz) : inert.z - dz;
       }
@@ -1211,20 +1576,33 @@ int32_t cpu_step_frame(CoreState &st, const AngeloDefParams &p, float *out_pos, 
         target = pt;
       }
       store_v3(st.x_inert.data(), i, inert);
-      store_v3(x.data(), i, target);
+      store_v3(st.x_cand.data(), i, target);
     }
 
     auto tp0 = std::chrono::steady_clock::now();
     query_body_bvh_cpu(st, x_prev_sub.data(), std::max(p.body_thickness * 3.0f, 0.02f), substeps);
     if (p.self_collision) {
-      detect_self_collision_pairs(st, x.data(), std::max(p.self_thickness * 2.5f, 0.007f));
+      detect_self_collision_pairs(st, x_prev_sub.data(), std::max(p.self_thickness * 2.5f, 0.007f));
     } else {
       st.vt_pairs.clear();
       st.ee_pairs.clear();
     }
+    /* Swept prediction DAT: prevent fast inertial warm-start from tunneling across opposing cloth layers. */
+    if (p.enable_dat && (p.self_collision || !st.col_bvh.empty())) {
+      total_dat += apply_dat_cpu(st, x_prev_sub.data(), st.x_cand.data(), p);
+    }
+    x.swap(st.x_cand);
+    x_prev_iter = x;
     phys_ms_acc += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tp0).count();
 
+    float omega = 1.0f;
     for (int32_t it = 0; it < iters; ++it) {
+      if (cheb_rho > 0.0f) {
+        if (it == 0) omega = 1.0f;
+        else if (it == 1) omega = 2.0f / (2.0f - cheb_rho * cheb_rho);
+        else omega = 4.0f / std::max(0.5f, 4.0f - cheb_rho * cheb_rho * omega);
+        omega = std::min(omega, 1.94f);
+      }
       auto t_ph = std::chrono::steady_clock::now();
       compute_physics_gradient_cpu(st, x.data(), st.x_inert.data(), x_prev_sub.data(), p, sub_dt);
       phys_ms_acc += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_ph).count();
@@ -1252,9 +1630,6 @@ int32_t cpu_step_frame(CoreState &st, const AngeloDefParams &p, float *out_pos, 
       for (int32_t i = 0; i < V; ++i) {
         Vec3 xi = load_v3(x.data(), i);
         Vec3 di = (!p.soft_attach && st.pinned[i]) ? make_v3(0, 0, 0) : load_v3(dx_buf.data(), i);
-        /* Keep learned cloth steps in a descent region around the local spring solve.
-         * The network can change direction and speed, but cannot drive a settled
-         * vertex uphill or overpower the attachment spring on a light panel. */
         if (use_nn && st.num_tets == 0 && (p.soft_attach || !st.pinned[i])) {
           Vec3 base = load_v3(st.grad.data(), i) * (-0.65f / std::max(st.diag_h[i], 1e-4f));
           base = base * std::min(1.0f, 0.04f / std::max(len3(base), 1e-12f));
@@ -1262,19 +1637,42 @@ int32_t cpu_step_frame(CoreState &st, const AngeloDefParams &p, float *out_pos, 
           di = base + error * std::min(1.0f, 0.5f * len3(base) / std::max(len3(error), 1e-12f));
         }
         Vec3 xc = xi + di;
+        if (omega > 1.0f && (p.soft_attach || !st.pinned[i])) {
+          Vec3 xp = load_v3(x_prev_iter.data(), i);
+          Vec3 x_cheb = xp + (xc - xp) * omega;
+          Vec3 step_c = x_cheb - xi;
+          float sl = len3(step_c);
+          if (sl > 0.04f) x_cheb = xi + step_c * (0.04f / sl);
+          xc = x_cheb;
+        }
         if (p.has_floor && xc.z < p.floor_z && (p.soft_attach || !st.pinned[i])) xc.z = p.floor_z;
         store_v3(st.x_cand.data(), i, xc);
       }
 
-      if (p.enable_dat) {
-        total_dat += apply_dat_cpu(st, x.data(), st.x_cand.data(), p);
+      if (p.strain_limit > 1.0f) {
+        apply_strain_limit_cpu(st, st.x_cand.data(), p);
       }
 
-      for (int32_t i = 0; i < V; ++i) {
-        Vec3 xn = load_v3(st.x_cand.data(), i);
-        Vec3 xo = load_v3(x.data(), i);
-        store_v3(st.hist_dx.data(), i, xn - xo);
-        store_v3(st.hist_grad.data(), i, load_v3(st.grad.data(), i));
+      if (p.enable_dat) {
+        std::vector<float> pre_dat = st.x_cand;
+        total_dat += apply_dat_cpu(st, x.data(), st.x_cand.data(), p);
+        for (int32_t i = 0; i < V; ++i) {
+          Vec3 xn = load_v3(st.x_cand.data(), i);
+          Vec3 xo = load_v3(x.data(), i);
+          Vec3 xp_c = load_v3(pre_dat.data(), i);
+          bool clipped = (len3(xn - xp_c) > 1e-6f);
+          store_v3(x_prev_iter.data(), i, clipped ? xn : xo);
+          store_v3(st.hist_dx.data(), i, xn - xo);
+          store_v3(st.hist_grad.data(), i, load_v3(st.grad.data(), i));
+        }
+      } else {
+        x_prev_iter = x;
+        for (int32_t i = 0; i < V; ++i) {
+          Vec3 xn = load_v3(st.x_cand.data(), i);
+          Vec3 xo = load_v3(x.data(), i);
+          store_v3(st.hist_dx.data(), i, xn - xo);
+          store_v3(st.hist_grad.data(), i, load_v3(st.grad.data(), i));
+        }
       }
       x.swap(st.x_cand);
     }
@@ -1332,9 +1730,20 @@ int32_t cpu_step_frame(CoreState &st, const AngeloDefParams &p, float *out_pos, 
 
 struct AngeloDefSession {
   angelo_def::CoreState st;
+  std::string last_fallback_reason;
 };
 
 extern "C" {
+
+ANGELO_DEF_API int32_t angelo_def_last_fallback_reason(
+    const AngeloDefSession *sess, char *out_buf, int32_t buf_size) {
+  if (!sess || !out_buf || buf_size <= 0) return -1;
+  const std::string &reason = sess->last_fallback_reason;
+  const size_t n = std::min<size_t>(reason.size(), static_cast<size_t>(buf_size - 1));
+  if (n > 0) std::memcpy(out_buf, reason.data(), n);
+  out_buf[n] = '\0';
+  return static_cast<int32_t>(n);
+}
 
 ANGELO_DEF_API int32_t angelo_def_query_backend(AngeloDefBackendInfo *out_info) {
   if (!out_info) return -1;
@@ -1347,6 +1756,13 @@ ANGELO_DEF_API int32_t angelo_def_query_backend(AngeloDefBackendInfo *out_info) 
   } else {
     out_info->recommended_backend = ANGELO_DEF_BACKEND_ACCELERATE;
     std::snprintf(out_info->device_name, sizeof(out_info->device_name), "Apple Accelerate CPU");
+  }
+#elif defined(ANGELO_DEF_HAS_CUDA)
+  if (angelo_def::cuda_query_info(out_info)) {
+    out_info->recommended_backend = ANGELO_DEF_BACKEND_CUDA;
+  } else {
+    out_info->recommended_backend = ANGELO_DEF_BACKEND_CPU;
+    std::snprintf(out_info->device_name, sizeof(out_info->device_name), "Native C++17 SIMD CPU");
   }
 #else
   out_info->recommended_backend = ANGELO_DEF_BACKEND_CPU;
@@ -1449,12 +1865,17 @@ ANGELO_DEF_API AngeloDefSession *angelo_def_create(
     st.x_inert.assign(static_cast<size_t>(V) * 3, 0.0f);
     st.x_cand.assign(static_cast<size_t>(V) * 3, 0.0f);
     st.body_valid.assign(V, 0);
+    st.grab_count = 0;
+    st.grab_verts.assign(angelo_def::CoreState::kMaxGrabVerts, 0);
+    st.grab_weights.assign(angelo_def::CoreState::kMaxGrabVerts, 0.0f);
+    st.grab_offsets.assign(static_cast<size_t>(angelo_def::CoreState::kMaxGrabVerts) * 3, 0.0f);
 
     if (st.num_tris > 0) {
       st.tris.assign(mesh->tris, mesh->tris + static_cast<size_t>(st.num_tris) * 3);
       st.tri_dm_inv.assign(mesh->tri_dm_inv, mesh->tri_dm_inv + static_cast<size_t>(st.num_tris) * 4);
       st.tri_area.assign(mesh->tri_area, mesh->tri_area + st.num_tris);
       st.torn_faces.assign(static_cast<size_t>(st.num_tris), 0);
+      st.tri_ortho.assign(static_cast<size_t>(st.num_tris) * 4, 0.0f);
     }
     if (st.num_hinges > 0) {
       st.hinges.assign(mesh->hinges, mesh->hinges + static_cast<size_t>(st.num_hinges) * 4);
@@ -1468,6 +1889,8 @@ ANGELO_DEF_API AngeloDefSession *angelo_def_create(
     }
     if (st.num_stitches > 0) {
       st.stitches.assign(mesh->stitches, mesh->stitches + static_cast<size_t>(st.num_stitches) * 2);
+      st.stitch_rest.assign(static_cast<size_t>(st.num_stitches), 0.0f);
+      st.stitch_scale.assign(static_cast<size_t>(st.num_stitches), 1.0f);
     }
     if (st.num_tets > 0) {
       st.tets.assign(mesh->tets, mesh->tets + static_cast<size_t>(st.num_tets) * 4);
@@ -1496,14 +1919,40 @@ ANGELO_DEF_API AngeloDefSession *angelo_def_create(
       cp(w.scale2_w, weights->scale2_w, 3 * 96); cp(w.scale2_b, weights->scale2_b, 3);
     }
 
+    angelo_def::build_meshlet_knn_state(st);
+
 #if defined(ANGELO_DEF_HAS_APPLE)
     if (backend_pref == ANGELO_DEF_BACKEND_AUTO || backend_pref == ANGELO_DEF_BACKEND_METAL) {
       st.metal = angelo_def::metal_create(st);
+      if (backend_pref == ANGELO_DEF_BACKEND_METAL && !st.metal) {
+        sess->last_fallback_reason = "metal_init_failed_fallback_to_cpu";
+      }
+    }
+    if (backend_pref == ANGELO_DEF_BACKEND_CUDA) {
+      sess->last_fallback_reason = "cuda_unavailable_on_platform_fallback_to_cpu";
+    }
+#elif defined(ANGELO_DEF_HAS_CUDA)
+    if (backend_pref == ANGELO_DEF_BACKEND_AUTO || backend_pref == ANGELO_DEF_BACKEND_CUDA) {
+      st.cuda = angelo_def::cuda_create(st);
+      if (backend_pref == ANGELO_DEF_BACKEND_CUDA && !st.cuda) {
+        sess->last_fallback_reason = "cuda_init_failed_fallback_to_cpu";
+      }
+    }
+    if (backend_pref == ANGELO_DEF_BACKEND_METAL) {
+      sess->last_fallback_reason = "metal_unavailable_on_platform_fallback_to_cpu";
+    }
+#else
+    if (backend_pref == ANGELO_DEF_BACKEND_METAL) {
+      sess->last_fallback_reason = "metal_unavailable_on_platform_fallback_to_cpu";
+    } else if (backend_pref == ANGELO_DEF_BACKEND_CUDA) {
+      sess->last_fallback_reason = "cuda_unavailable_on_platform_fallback_to_cpu";
     }
 #endif
   } catch (...) {
 #if defined(ANGELO_DEF_HAS_APPLE)
     if (sess->st.metal) angelo_def::metal_destroy(sess->st.metal);
+#elif defined(ANGELO_DEF_HAS_CUDA)
+    if (sess->st.cuda) angelo_def::cuda_destroy(sess->st.cuda);
 #endif
     delete sess;
     return nullptr;
@@ -1515,6 +1964,8 @@ ANGELO_DEF_API void angelo_def_destroy(AngeloDefSession *sess) {
   if (!sess) return;
 #if defined(ANGELO_DEF_HAS_APPLE)
   if (sess->st.metal) angelo_def::metal_destroy(sess->st.metal);
+#elif defined(ANGELO_DEF_HAS_CUDA)
+  if (sess->st.cuda) angelo_def::cuda_destroy(sess->st.cuda);
 #endif
   delete sess;
 }
@@ -1549,7 +2000,10 @@ ANGELO_DEF_API int32_t angelo_def_set_colliders(
     if (st.metal && !angelo_def::metal_sync_colliders(st.metal, st)) {
       angelo_def::metal_destroy(st.metal);
       st.metal = nullptr;
+      sess->last_fallback_reason = "metal_collider_sync_failed_fallback_to_cpu";
     }
+#elif defined(ANGELO_DEF_HAS_CUDA)
+    if (st.cuda) angelo_def::cuda_sync_colliders(st.cuda, st);
 #endif
     return 0;
   } catch (...) {
@@ -1566,6 +2020,8 @@ ANGELO_DEF_API int32_t angelo_def_set_pins(
     st.pin_targets.assign(pin_targets, pin_targets + static_cast<size_t>(st.num_verts) * 3);
 #if defined(ANGELO_DEF_HAS_APPLE)
     if (st.metal) angelo_def::metal_sync_pins(st.metal, st);
+#elif defined(ANGELO_DEF_HAS_CUDA)
+    if (st.cuda) angelo_def::cuda_sync_pins(st.cuda, st);
 #endif
     return 0;
   } catch (...) {
@@ -1581,8 +2037,11 @@ ANGELO_DEF_API int32_t angelo_def_set_positions(
     st.pos.assign(pos, pos + static_cast<size_t>(st.num_verts) * 3);
     if (vel) st.vel.assign(vel, vel + static_cast<size_t>(st.num_verts) * 3);
     else std::fill(st.vel.begin(), st.vel.end(), 0.0f);
+    st.meshlet.cfl_dirty = true;
 #if defined(ANGELO_DEF_HAS_APPLE)
     if (st.metal) angelo_def::metal_sync_positions(st.metal, st);
+#elif defined(ANGELO_DEF_HAS_CUDA)
+    if (st.cuda) angelo_def::cuda_sync_positions(st.cuda, st);
 #endif
     return 0;
   } catch (...) {
@@ -1627,10 +2086,237 @@ ANGELO_DEF_API int32_t angelo_def_update_rest_state(
     if (torn_faces && st.num_tris > 0) {
       st.torn_faces.assign(torn_faces, torn_faces + st.num_tris);
       angelo_def::rebuild_edge_dead_mask(st);
+      st.meshlet.cfl_dirty = true;
     }
 #if defined(ANGELO_DEF_HAS_APPLE)
     if (st.metal) angelo_def::metal_sync_rest_state(st.metal, st);
+#elif defined(ANGELO_DEF_HAS_CUDA)
+    if (st.cuda) angelo_def::cuda_sync_rest_state(st.cuda, st);
 #endif
+    return 0;
+  } catch (...) {
+    return -1;
+  }
+}
+
+ANGELO_DEF_API int32_t angelo_def_set_cloth_aniso(
+    AngeloDefSession *sess,
+    const float *tri_ortho,
+    const float *stitch_rest,
+    const float *stitch_scale,
+    float bend_nonlinear) {
+  if (!sess || !std::isfinite(bend_nonlinear)) return -1;
+  try {
+    auto &st = sess->st;
+    /* Validate ALL buffers upfront so an invalid later buffer never leaves CPU/GPU partially mutated. */
+    const size_t n4 = static_cast<size_t>(std::max(0, st.num_tris)) * 4;
+    if (tri_ortho && st.num_tris > 0) {
+      for (size_t k = 0; k < n4; ++k) {
+        if (!std::isfinite(tri_ortho[k]) || tri_ortho[k] < 0.0f) return -1;
+      }
+    }
+    if (stitch_rest && st.num_stitches > 0) {
+      for (int32_t k = 0; k < st.num_stitches; ++k) {
+        if (!std::isfinite(stitch_rest[k]) || stitch_rest[k] < 0.0f) return -1;
+      }
+    }
+    if (stitch_scale && st.num_stitches > 0) {
+      for (int32_t k = 0; k < st.num_stitches; ++k) {
+        if (!std::isfinite(stitch_scale[k]) || stitch_scale[k] < 0.0f) return -1;
+      }
+    }
+    if (tri_ortho && st.num_tris > 0) {
+      st.tri_ortho.assign(tri_ortho, tri_ortho + n4);
+      st.use_tri_ortho = 1;
+    } else if (tri_ortho == nullptr && stitch_rest == nullptr && stitch_scale == nullptr && bend_nonlinear <= 0.0f) {
+      st.use_tri_ortho = 0;
+    }
+    if (stitch_rest && st.num_stitches > 0) {
+      st.stitch_rest.assign(stitch_rest, stitch_rest + st.num_stitches);
+    }
+    if (stitch_scale && st.num_stitches > 0) {
+      st.stitch_scale.assign(stitch_scale, stitch_scale + st.num_stitches);
+    }
+    st.bend_nonlinear = std::max(0.0f, std::min(12.0f, bend_nonlinear));
+#if defined(ANGELO_DEF_HAS_APPLE)
+    if (st.metal) angelo_def::metal_sync_cloth_aniso(st.metal, st);
+#elif defined(ANGELO_DEF_HAS_CUDA)
+    if (st.cuda) angelo_def::cuda_sync_cloth_aniso(st.cuda, st);
+#endif
+    return 0;
+  } catch (...) {
+    return -1;
+  }
+}
+
+ANGELO_DEF_API int32_t angelo_def_set_vertex_mass(
+    AngeloDefSession *sess,
+    const float *mass) {
+  if (!sess || !mass) return -1;
+  try {
+    auto &st = sess->st;
+    if (st.num_verts <= 0) return 0;
+    for (int32_t i = 0; i < st.num_verts; ++i) {
+      if (!std::isfinite(mass[i]) || mass[i] <= 1e-8f) return -1;
+    }
+    st.mass.assign(mass, mass + st.num_verts);
+#if defined(ANGELO_DEF_HAS_APPLE)
+    if (st.metal) angelo_def::metal_sync_mass(st.metal, st);
+#elif defined(ANGELO_DEF_HAS_CUDA)
+    if (st.cuda) angelo_def::cuda_sync_mass(st.cuda, st);
+#endif
+    return 0;
+  } catch (...) {
+    return -1;
+  }
+}
+
+ANGELO_DEF_API int32_t angelo_def_set_grab(
+    AngeloDefSession *sess,
+    int32_t count,
+    const int32_t *vert_ids,
+    const float *weights,
+    const float *offsets,
+    const float *target,
+    float stiffness,
+    float max_force) {
+  if (!sess) return -1;
+  if (!std::isfinite(stiffness) || !std::isfinite(max_force) || stiffness < 0.0f) return -1;
+  try {
+    auto &st = sess->st;
+    if (count <= 0 || !vert_ids || !target) {
+      st.grab_count = 0;
+    } else {
+      if (!std::isfinite(target[0]) || !std::isfinite(target[1]) || !std::isfinite(target[2])) return -1;
+      const int32_t G = std::min(count, angelo_def::CoreState::kMaxGrabVerts);
+      std::vector<int32_t> tmp_verts(angelo_def::CoreState::kMaxGrabVerts, 0);
+      std::vector<float> tmp_weights(angelo_def::CoreState::kMaxGrabVerts, 0.0f);
+      std::vector<float> tmp_offsets(static_cast<size_t>(angelo_def::CoreState::kMaxGrabVerts) * 3, 0.0f);
+      float w_sum = 0.0f;
+      int32_t kept = 0;
+      for (int32_t k = 0; k < G; ++k) {
+        int32_t vi = vert_ids[k];
+        if (vi < 0 || vi >= st.num_verts) return -1;
+        float w = weights ? weights[k] : 1.0f;
+        if (!std::isfinite(w) || w <= 0.0f) continue;
+        tmp_verts[kept] = vi;
+        tmp_weights[kept] = w;
+        if (offsets) {
+          if (!std::isfinite(offsets[k * 3 + 0]) || !std::isfinite(offsets[k * 3 + 1]) || !std::isfinite(offsets[k * 3 + 2])) {
+            return -1;
+          }
+          tmp_offsets[kept * 3 + 0] = offsets[k * 3 + 0];
+          tmp_offsets[kept * 3 + 1] = offsets[k * 3 + 1];
+          tmp_offsets[kept * 3 + 2] = offsets[k * 3 + 2];
+        }
+        w_sum += w;
+        ++kept;
+      }
+      if (kept == 0 || w_sum <= 1e-12f) {
+        st.grab_count = 0;
+      } else {
+        float inv_w = 1.0f / w_sum;
+        for (int32_t k = 0; k < kept; ++k) tmp_weights[k] *= inv_w;
+        st.grab_verts.swap(tmp_verts);
+        st.grab_weights.swap(tmp_weights);
+        st.grab_offsets.swap(tmp_offsets);
+        st.grab_count = kept;
+        st.grab_target[0] = target[0];
+        st.grab_target[1] = target[1];
+        st.grab_target[2] = target[2];
+        st.grab_stiffness = stiffness;
+        st.grab_max_force = std::max(0.0f, max_force);
+      }
+    }
+#if defined(ANGELO_DEF_HAS_APPLE)
+    if (st.metal) angelo_def::metal_sync_grab(st.metal, st);
+#elif defined(ANGELO_DEF_HAS_CUDA)
+    if (st.cuda) angelo_def::cuda_sync_grab(st.cuda, st);
+#endif
+    return 0;
+  } catch (...) {
+    return -1;
+  }
+}
+
+ANGELO_DEF_API int32_t angelo_def_count_crossings(
+    AngeloDefSession *sess,
+    int32_t *out_crossing_edges,
+    int32_t *out_pairs,
+    int32_t max_pairs) {
+  if (!sess || !out_crossing_edges) return -1;
+  try {
+    auto &st = sess->st;
+    *out_crossing_edges = angelo_def::count_cloth_crossings_cpu(st, st.pos.data(), out_pairs, std::max(0, max_pairs));
+    return 0;
+  } catch (...) {
+    return -1;
+  }
+}
+
+ANGELO_DEF_API int32_t angelo_def_count_mesh_crossings(
+    const float *verts, int32_t num_verts,
+    const int32_t *tris, int32_t num_tris,
+    int32_t *out_pairs, int32_t max_pairs) {
+  if (!verts || !tris || num_verts <= 0 || num_tris <= 0) return 0;
+  try {
+    const size_t nv3 = static_cast<size_t>(num_verts) * 3;
+    const size_t nt3 = static_cast<size_t>(num_tris) * 3;
+    for (size_t k = 0; k < nv3; ++k) {
+      if (!std::isfinite(verts[k])) return -1;
+    }
+    for (size_t k = 0; k < nt3; ++k) {
+      if (tris[k] < 0 || tris[k] >= num_verts) return -1;
+    }
+    angelo_def::CoreState st;
+    st.num_verts = num_verts;
+    st.num_tris = num_tris;
+    st.num_tets = 0;
+    st.pos.assign(verts, verts + nv3);
+    st.tris.assign(tris, tris + nt3);
+    std::vector<uint64_t> edge_keys;
+    edge_keys.reserve(static_cast<size_t>(num_tris) * 3);
+    for (int32_t ti = 0; ti < num_tris; ++ti) {
+      int32_t a = tris[ti * 3 + 0], b = tris[ti * 3 + 1], c = tris[ti * 3 + 2];
+      int32_t pairs3[3][2] = {{a, b}, {b, c}, {c, a}};
+      for (int e = 0; e < 3; ++e) {
+        int32_t u = std::min(pairs3[e][0], pairs3[e][1]);
+        int32_t w = std::max(pairs3[e][0], pairs3[e][1]);
+        edge_keys.push_back((static_cast<uint64_t>(static_cast<uint32_t>(u)) << 32) | static_cast<uint32_t>(w));
+      }
+    }
+    std::sort(edge_keys.begin(), edge_keys.end());
+    edge_keys.erase(std::unique(edge_keys.begin(), edge_keys.end()), edge_keys.end());
+    st.num_edges = static_cast<int32_t>(edge_keys.size());
+    st.edges.resize(static_cast<size_t>(st.num_edges) * 2);
+    for (int32_t ei = 0; ei < st.num_edges; ++ei) {
+      st.edges[ei * 2 + 0] = static_cast<int32_t>(edge_keys[ei] >> 32);
+      st.edges[ei * 2 + 1] = static_cast<int32_t>(edge_keys[ei] & 0xFFFFFFFFu);
+    }
+    angelo_def::build_meshlet_knn_state(st);
+    return angelo_def::count_cloth_crossings_cpu(st, st.pos.data(), out_pairs, std::max(0, max_pairs));
+  } catch (...) {
+    return -1;
+  }
+}
+
+ANGELO_DEF_API int32_t angelo_def_repair_crossings(
+    AngeloDefSession *sess,
+    int32_t max_passes,
+    float body_thickness,
+    float *out_pos,
+    int32_t *out_remaining) {
+  if (!sess) return -1;
+  try {
+    auto &st = sess->st;
+    int32_t rem = angelo_def::repair_cloth_crossings_cpu(st, max_passes, std::max(0.0f, body_thickness));
+#if defined(ANGELO_DEF_HAS_APPLE)
+    if (st.metal) angelo_def::metal_sync_positions(st.metal, st);
+#elif defined(ANGELO_DEF_HAS_CUDA)
+    if (st.cuda) angelo_def::cuda_sync_positions(st.cuda, st);
+#endif
+    if (out_pos) std::memcpy(out_pos, st.pos.data(), sizeof(float) * static_cast<size_t>(st.num_verts) * 3);
+    if (out_remaining) *out_remaining = rem;
     return 0;
   } catch (...) {
     return -1;
@@ -1643,23 +2329,106 @@ ANGELO_DEF_API int32_t angelo_def_step_frame(
   if (!sess || !params) return -1;
   try {
     auto &st = sess->st;
+    int32_t rc = -1;
 #if defined(ANGELO_DEF_HAS_APPLE)
     const bool want_metal =
         (st.backend_pref == ANGELO_DEF_BACKEND_METAL) ||
         (st.backend_pref == ANGELO_DEF_BACKEND_AUTO && st.num_verts >= 128);
     if (want_metal && st.metal) {
-      const int32_t rc = angelo_def::metal_step_frame(st.metal, st, *params, out_pos, out_stats);
-      if (rc == 0) return 0;
-      /* GPU command buffer failed or dynamic buffer growth failed: discard GPU context and
-       * cleanly retry from the untouched last-valid CPU state. */
-      angelo_def::metal_destroy(st.metal);
-      st.metal = nullptr;
+      rc = angelo_def::metal_step_frame(st.metal, st, *params, out_pos, out_stats);
+      if (rc != 0) {
+        /* GPU command buffer failed or dynamic buffer growth failed: discard GPU context,
+         * record an explicit diagnostic fallback reason, and cleanly retry from CPU state. */
+        angelo_def::metal_destroy(st.metal);
+        st.metal = nullptr;
+        sess->last_fallback_reason = "metal_step_failed_rc_" + std::to_string(rc) + "_fallback_to_cpu";
+        std::fprintf(stderr, "Angelo deformable: Metal step failed (rc=%d); falling back to CPU.\n", rc);
+      }
+    } else if (st.backend_pref == ANGELO_DEF_BACKEND_METAL && !st.metal &&
+               sess->last_fallback_reason.empty()) {
+      sess->last_fallback_reason = "metal_backend_unavailable_fallback_to_cpu";
+    }
+#elif defined(ANGELO_DEF_HAS_CUDA)
+    const bool want_cuda =
+        (st.backend_pref == ANGELO_DEF_BACKEND_CUDA) ||
+        (st.backend_pref == ANGELO_DEF_BACKEND_AUTO && st.num_verts >= 128);
+    if (want_cuda && st.cuda) {
+      rc = angelo_def::cuda_step_frame(st.cuda, st, *params, out_pos, out_stats);
+      if (rc != 0) {
+        angelo_def::cuda_destroy(st.cuda);
+        st.cuda = nullptr;
+        sess->last_fallback_reason = "cuda_step_failed_rc_" + std::to_string(rc) + "_fallback_to_cpu";
+        std::fprintf(stderr, "Angelo deformable: CUDA step failed (rc=%d); falling back to CPU.\n", rc);
+      }
+    } else if (st.backend_pref == ANGELO_DEF_BACKEND_CUDA && !st.cuda &&
+               sess->last_fallback_reason.empty()) {
+      sess->last_fallback_reason = "cuda_backend_unavailable_fallback_to_cpu";
+    }
+#else
+    if (st.backend_pref == ANGELO_DEF_BACKEND_METAL && sess->last_fallback_reason.empty()) {
+      sess->last_fallback_reason = "metal_unavailable_on_platform_fallback_to_cpu";
+    } else if (st.backend_pref == ANGELO_DEF_BACKEND_CUDA && sess->last_fallback_reason.empty()) {
+      sess->last_fallback_reason = "cuda_unavailable_on_platform_fallback_to_cpu";
     }
 #endif
-    return angelo_def::cpu_step_frame(st, *params, out_pos, out_stats);
+    if (rc != 0) {
+      if ((st.backend_pref == ANGELO_DEF_BACKEND_METAL || st.backend_pref == ANGELO_DEF_BACKEND_CUDA) &&
+          sess->last_fallback_reason.empty()) {
+        sess->last_fallback_reason = "explicit_gpu_backend_fallback_to_cpu";
+      }
+      rc = angelo_def::cpu_step_frame(st, *params, out_pos, out_stats);
+    }
+    if (rc == 0) {
+      angelo_def::finalize_step_telemetry(st, *params, out_stats);
+      if (out_pos && params->enable_crossing_repair != 0) {
+        std::memcpy(out_pos, st.pos.data(), sizeof(float) * static_cast<size_t>(st.num_verts) * 3);
+      }
+    }
+    return rc;
   } catch (...) {
     return -1;
   }
+}
+
+ANGELO_DEF_API int32_t angelo_def_detect_pairs_debug(
+    AngeloDefSession *sess,
+    float query_radius,
+    int32_t force_backend,
+    int32_t *out_vt_pairs,
+    int32_t max_vt_pairs,
+    int32_t *out_ee_pairs,
+    int32_t max_ee_pairs,
+    int32_t *out_counts) {
+  if (!sess || !out_counts) return -1;
+  auto &st = sess->st;
+#if defined(ANGELO_DEF_HAS_APPLE)
+  if (force_backend == ANGELO_DEF_BACKEND_METAL && st.metal) {
+    return angelo_def::metal_detect_pairs_debug(
+        st.metal, st, query_radius, out_vt_pairs, max_vt_pairs, out_ee_pairs, max_ee_pairs, out_counts);
+  }
+#elif defined(ANGELO_DEF_HAS_CUDA)
+  if (force_backend == ANGELO_DEF_BACKEND_CUDA && st.cuda) {
+    return angelo_def::cuda_detect_pairs_debug(
+        st.cuda, st, query_radius, out_vt_pairs, max_vt_pairs, out_ee_pairs, max_ee_pairs, out_counts);
+  }
+#else
+  (void)force_backend;
+#endif
+  st.meshlet.cfl_dirty = true;
+  angelo_def::detect_self_collision_pairs(st, st.pos.data(), query_radius);
+  int32_t n_vt = static_cast<int32_t>(st.vt_pairs.size() / 2);
+  int32_t n_ee = static_cast<int32_t>(st.ee_pairs.size() / 2);
+  int32_t copy_vt = std::min(n_vt, std::max(0, max_vt_pairs));
+  int32_t copy_ee = std::min(n_ee, std::max(0, max_ee_pairs));
+  if (out_vt_pairs && copy_vt > 0) {
+    std::memcpy(out_vt_pairs, st.vt_pairs.data(), static_cast<size_t>(copy_vt) * 2 * sizeof(int32_t));
+  }
+  if (out_ee_pairs && copy_ee > 0) {
+    std::memcpy(out_ee_pairs, st.ee_pairs.data(), static_cast<size_t>(copy_ee) * 2 * sizeof(int32_t));
+  }
+  out_counts[0] = n_vt;
+  out_counts[1] = n_ee;
+  return 0;
 }
 
 ANGELO_DEF_API int32_t angelo_def_neural_forward_eval(
@@ -1680,6 +2449,12 @@ ANGELO_DEF_API int32_t angelo_def_neural_forward_eval(
       angelo_def::metal_destroy(sess->st.metal);
       sess->st.metal = nullptr;
       return -1;
+    }
+#elif defined(ANGELO_DEF_HAS_CUDA)
+    if (force_backend == ANGELO_DEF_BACKEND_CUDA && sess->st.cuda) {
+      return angelo_def::cuda_neural_forward_eval(
+          sess->st.cuda, sess->st, grad_cur, grad_prev, prev_dx,
+          log_scale_in, max_log_scale, out_dx, out_log_scale);
     }
 #else
     (void)force_backend;
@@ -1703,9 +2478,10 @@ struct AngeloDefBvh {
   std::vector<float> tri_edge_nrm;  /* [num_tris * 9] edge pseudo-normals: (v0,v1), (v1,v2), (v2,v0) */
 };
 
-ANGELO_DEF_API AngeloDefBvh *angelo_def_bvh_create(
+static AngeloDefBvh *create_bvh_impl(
     const float *verts, int32_t num_verts,
-    const int32_t *tris, int32_t num_tris) {
+    const int32_t *tris, int32_t num_tris,
+    bool compute_pseudo_normals) {
   if (!verts || !tris || num_verts <= 0 || num_tris <= 0) {
     return nullptr;
   }
@@ -1729,6 +2505,9 @@ ANGELO_DEF_API AngeloDefBvh *angelo_def_bvh_create(
     std::iota(bvh->tri_order.begin(), bvh->tri_order.end(), 0);
     bvh->nodes.reserve(static_cast<size_t>(num_tris) * 2);
     angelo_def::build_bvh_rec(bvh->nodes, bvh->tri_order, bvh->verts, bvh->tris, 0, num_tris);
+    if (!compute_pseudo_normals) {
+      return bvh;
+    }
 
     bvh->face_nrm.assign(nt3, 0.0f);
     bvh->vert_nrm.assign(nv3, 0.0f);
@@ -1799,6 +2578,18 @@ ANGELO_DEF_API AngeloDefBvh *angelo_def_bvh_create(
     return nullptr;
   }
   return bvh;
+}
+
+ANGELO_DEF_API AngeloDefBvh *angelo_def_bvh_create(
+    const float *verts, int32_t num_verts,
+    const int32_t *tris, int32_t num_tris) {
+  return create_bvh_impl(verts, num_verts, tris, num_tris, true);
+}
+
+ANGELO_DEF_API AngeloDefBvh *angelo_def_bvh_create_geom_only(
+    const float *verts, int32_t num_verts,
+    const int32_t *tris, int32_t num_tris) {
+  return create_bvh_impl(verts, num_verts, tris, num_tris, false);
 }
 
 ANGELO_DEF_API void angelo_def_bvh_destroy(AngeloDefBvh *bvh) {
@@ -1878,6 +2669,24 @@ ANGELO_DEF_API int32_t angelo_def_bvh_query(
         if (out_signed) out_signed[pi] = 1e6f;
         if (out_tri_idx) out_tri_idx[pi] = -1;
         if (out_bary) angelo_def::store_v3(out_bary, pi, {1, 0, 0});
+        continue;
+      }
+
+      if (!out_normals && !out_signed) {
+        if (out_nearest) angelo_def::store_v3(out_nearest, pi, best_pt);
+        if (out_tri_idx) out_tri_idx[pi] = best_tri;
+        if (out_bary) angelo_def::store_v3(out_bary, pi, {best_bary[0], best_bary[1], best_bary[2]});
+        continue;
+      }
+      if (bvh->face_nrm.empty()) {
+        angelo_def::Vec3 diff = p - best_pt;
+        float dist = std::sqrt(std::max(0.0f, best_d2));
+        angelo_def::Vec3 pn = (dist > 1e-8f) ? (diff * (1.0f / dist)) : angelo_def::make_v3(0.0f, -1.0f, 0.0f);
+        if (out_nearest) angelo_def::store_v3(out_nearest, pi, best_pt);
+        if (out_normals) angelo_def::store_v3(out_normals, pi, pn);
+        if (out_signed) out_signed[pi] = dist;
+        if (out_tri_idx) out_tri_idx[pi] = best_tri;
+        if (out_bary) angelo_def::store_v3(out_bary, pi, {best_bary[0], best_bary[1], best_bary[2]});
         continue;
       }
 

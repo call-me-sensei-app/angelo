@@ -4,7 +4,7 @@
 """Signs and verifies a Linux release: its file manifest, its download's minisign signature, and the key list.
 
 Contract and key ceremony: doc/angelo/updates_and_reports.rst, "Linux release signing". The production key is the
-Ed25519 key ``linux-release`` in Google Cloud KMS (key ring ``angelo-release``, project ``<project>``), separate
+Ed25519 key ``linux-release`` in Google Cloud KMS (key ring ``angelo-release``, project ``angelo-prod``), separate
 from the update feed's key; a local PKCS#8 PEM key (``keygen``) is for tests and rehearsals only. Every signature is
 verified against the key's public key before anything is written, and every check here is the app's own
 (``release_manifest.check_tree``) or minisign's.

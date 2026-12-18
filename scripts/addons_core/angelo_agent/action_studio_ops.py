@@ -346,6 +346,11 @@ def apply_scene_studio_setup(context, operation):
             turntable['previous_frame_step'] = prev_step
 
     _apply_color_management(context.scene, params['color_management'])
+    if preset == 'JEWELRY_MACRO' and hasattr(context.scene, 'cycles'):
+        cyc = context.scene.cycles
+        cyc.max_bounces = max(int(getattr(cyc, 'max_bounces', 12)), 24)
+        cyc.transmission_bounces = max(int(getattr(cyc, 'transmission_bounces', 12)), 24)
+        cyc.glossy_bounces = max(int(getattr(cyc, 'glossy_bounces', 4)), 16)
     _update_stage(context)
     eval_cam_loc = cam_obj.matrix_world.translation
 

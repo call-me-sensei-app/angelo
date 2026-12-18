@@ -37,10 +37,47 @@ def _codes_emitted(path):
 
 
 class ToolTests(unittest.TestCase):
+    def test_procedural_is_an_export_only_and_paths_are_confined(self):
+        from angelo_agent.engine_check_spec import CHECK
+        from angelo_agent.motion_package import contents
+        for target, script in (("GODOT", "angelo_motion.gd"), ("UNITY", "AngeloMotion.cs"),
+                               ("UNREAL", "AngeloMotion/AngeloMotion.uplugin")):
+            args = {"target": target, "format": "PROCEDURAL"}
+            request = validate_engine(EXPORT, args)
+            self.assertEqual(request["output"], "engine/" + target.lower() + "-motion.zip")
+            with self.assertRaises(ValueError):
+                validate_engine(CHECK, args)
+            with self.assertRaises(ValueError):
+                validate_engine(EXPORT, dict(args, output="../take.zip"))
+            unsafe = "../test\nname"
+            files = contents(dict(engine=target, poses=[0, 24], fps=24, bones=[unsafe]))
+            self.assertIn(script, files)
+            for name in files:
+                self.assertFalse(name.startswith("/") or ".." in name)
+                if not name.endswith(".json"):
+                    self.assertNotIn(unsafe.encode(), files[name])
+        with self.assertRaises(ValueError):
+            validate_engine(EXPORT, {"target": "WEB", "format": "PROCEDURAL"})
+
+    def test_vrm_and_vrm0_are_export_only_and_paths_are_confined(self):
+        from angelo_agent.engine_check_spec import CHECK
+        for fmt, default_out in (("VRM", "engine/avatar.vrm"), ("VRM0", "engine/avatar-vrm0.vrm")):
+            args = {"target": "UNITY", "format": fmt}
+            request = validate_engine(EXPORT, args)
+            self.assertEqual(request["format"], fmt)
+            self.assertEqual(request["output"], default_out)
+            self.assertEqual(validate_engine(EXPORT, dict(args, output="out/miku"))["output"], "out/miku.vrm")
+            with self.assertRaises(ValueError):
+                validate_engine(CHECK, args)
+            with self.assertRaises(ValueError):
+                validate_engine(EXPORT, dict(args, output="../avatar.vrm"))
+        with self.assertRaises(ValueError):
+            validate_engine(EXPORT, {"target": "WEB", "format": "VRM"})
+
     def test_arguments_default_and_refuse(self):
         self.assertIn(EXPORT, ENGINE_NAMES)
         spec = next(tool for tool in ENGINE_TOOLS if tool["name"] == EXPORT)
-        self.assertEqual(set(spec["inputSchema"]["properties"]["target"]["enum"]), {"UNITY", "UNREAL", "GODOT"})
+        self.assertEqual(set(spec["inputSchema"]["properties"]["target"]["enum"]), {"UNITY", "UNREAL", "GODOT", "ROBLOX"})
         unity = validate_engine(EXPORT, {"target": "UNITY"})
         self.assertEqual((unity["format"], unity["output"], unity["selection_only"]), ("FBX", "engine/unity.fbx", False))
         self.assertEqual(validate_engine(EXPORT, {"target": "GODOT"})["output"], "engine/godot.glb")

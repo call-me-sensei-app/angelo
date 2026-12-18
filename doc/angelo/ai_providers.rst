@@ -44,7 +44,7 @@ Known limit: with two Preferences windows open, a hint or scroll in one can appl
 
 Coding Agents contains ChatGPT/Codex and Claude subscriptions, their separate API
 connections, Grok/MiniMax/Kimi/DeepSeek/Qwen API connections, and flat-rate coding-plan
-connections (MiniMax M Plan and Kimi Code). The model picker merges ready
+connections (MiniMax M Plan and Kimi Code). OpenCode uses the local CLI profile. The model picker merges ready
 coding accounts into searchable provider groups. It has ONE Default row scoped
 to the current chat's account, not two recommended options. Selecting a model
 keeps the shared conversation, its references and checkpoints. Each connection
@@ -2247,8 +2247,8 @@ only that host must work.
   Angelo's HTTP client; on an M4 Pro Mac, 32 ms against 48 ms. A worker chat
   cannot add or drop the hook: ``runtime_plan`` sets it from the chat's mode. The hook always answers. Any failure inside it denies
   the call, because Claude Code would run the original call after a hook that
-  exits with an error. Server side: the gateway's "Web fetch" handling,
-  in the hosted service.
+  exits with an error. Server side: ``docs/console/gateway.md``, "Web fetch",
+  in angelo-cloud.
 * **An administrator's Claude Code policy.** Claude Code applies its managed
   settings (the ``managed-settings.json`` files, the macOS
   ``com.anthropic.claudecode`` managed preferences, the Windows
@@ -3247,6 +3247,36 @@ areas at once with a ⋯ menu or a sheet open shares that overlay's plan and pre
 control can stay blocked while both redraw; in a right-to-left language, resizing a sheet horizontally can mirror a
 control to another place without its layout rectangle changing, which the tracker does not see; the personal model
 server sheet's own Find models result (its model list appearing) is not tracked yet.
+
+OpenCode in Angelo chat
+=======================
+
+Install the `OpenCode CLI <https://opencode.ai/docs/cli/acp/>`__ and use
+``opencode auth login`` in a terminal for any accounts you want to connect.
+In **Preferences → AI Providers → Coding agents**, choose **Connect OpenCode**.
+Leave the executable blank to search the usual installation folders and PATH,
+or specify the full path to an installed executable. The default agent is
+``build``. Enter ``plan`` or a different agent ID offered by your CLI to change it.
+Choose the provider and model in the chat picker. The CLI reports which
+reasoning levels the current model offers. Use **Configure…** to change the path
+or agent and refresh the catalog after changing your OpenCode setup.
+
+OpenCode runs locally, and the selected model may run on a remote service.
+Your prompts, attachments, scene observations and tool results reach OpenCode
+and the provider you select. The provider's pricing and data terms apply.
+OpenCode reads its own profile and retains the session. Angelo stores connection
+metadata, model choices and the session ID. Removing the connection leaves your
+OpenCode login intact.
+
+Angelo starts ``opencode acp --pure`` from a private chat folder. It requires
+ACP v1, session configuration options and an authenticated loopback HTTP MCP
+connection. Discovery lists models without a prompt or tools. In chat, the
+agent receives only the current request's Angelo tools. The CLI's permission
+requests are declined. Each native call uses the same controller, script review,
+approval, checkpoint and undo path as the other chat tools. Stop cancels the
+current turn and retires that process. The next message can reopen the saved
+session. This connection serves messages you send in Angelo chat. It is
+unavailable to worker chats, unattended requests and external apps.
 
 Gemini subscription
 ===================

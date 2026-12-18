@@ -31,7 +31,7 @@ from typing import Optional, Tuple
 from native_suite_other_files import EXCLUDED, HELPERS  # noqa: F401  (part of this manifest)
 
 BACKGROUND, GUI, LIVE = "BACKGROUND", "GUI", "LIVE"
-# A LIVE suite that bills a real provider declares this opt-in: the caller's evaluation-account profile
+# A LIVE suite that bills a real provider declares this opt-in: the caller's account-2 profile
 # (provider_isolation.OPT_IN; run_native_suites pins the suite's runtime profile to it).
 REAL_PROVIDERS = "ANGELO_TEST_REAL_PROVIDERS"
 CLASSES = (BACKGROUND, GUI, LIVE)
@@ -1606,8 +1606,7 @@ SUITES = (
     Suite("test_blender_cross_provider_live.py", LIVE, "Real Codex and Claude handoff and delegation",
           Report("cross-provider-live.json"), window=False,
           live_env=("ANGELO_QA_LIVE_BOTH", "ANGELO_QA_CLAUDE_STATE_DIR", "ANGELO_QA_CLAUDE_CONNECTION_ID", REAL_PROVIDERS),
-          notes="Bills the evaluation-account Codex profile (ANGELO_TEST_REAL_PROVIDERS) and the Claude test "
-                "connection."),
+          notes="Bills the account-2 Codex profile (ANGELO_TEST_REAL_PROVIDERS) and the Claude test connection."),
     Suite("test_blender_derived_checks.py", BACKGROUND, "Derived program checks on real staged data and commits",
           Report("results.json")),
     Suite("test_blender_correction_schemas.py", BACKGROUND, "Invalid parameter schema feedback and corrected native actions",
@@ -2156,6 +2155,12 @@ SUITES = (
           "system, refusals saying the fix, and timings beside 100,000 painted points",
           Report("scatter-paint.json"), timeout=900,
           notes="No account, network or GPU: Geometry Nodes evaluated in the background."),
+    Suite("test_blender_foliage.py", BACKGROUND,
+          "Angelo Foliage Studio end-to-end: multi-species palette sync, Paint/Erase/Single/Fill/Select/Reapply "
+          "and programmatic angelo.foliage_stroke receipts, Photo-to-Foliage cutout/backlit shader/LODs/confined "
+          "library save & re-import, typed foliage_studio & foliage_generate actions, and safety guards",
+          marker="ANGELO_FOLIAGE PASS", timeout=300,
+          notes="No account, network or GPU: runs inside Angelo background with isolated ANGELO_LIBRARY_DIR."),
     Suite("test_blender_scatter_paint_terrains.py", BACKGROUND,
           "Scatter's paint brush on three terrains held out from its development (rough ground, a canyon whose "
           "steep walls a slope limit keeps clear, a turned slab partly under a floating plank), checked from the "
@@ -3677,7 +3682,7 @@ SUITES = (
                 "After a pass, perf_ratchet.py <receipt> --stamp records the measurement."),
     Suite("test_blender_shared_sessions.py", LIVE, "Real Codex resume with a fixture Claude lead",
           Report("shared-sessions.json"), window=False, live_env=("ANGELO_QA_LIVE_CODEX", REAL_PROVIDERS),
-          notes="Sends ordinary-tier requests on the evaluation-account ChatGPT profile (ANGELO_TEST_REAL_PROVIDERS)."),
+          notes="Sends ordinary-tier requests on the account-2 ChatGPT profile (ANGELO_TEST_REAL_PROVIDERS)."),
     Suite("test_blender_snapshot_dedup.py", BACKGROUND, "Deduplicated snapshots: real captures, ingestion, exact restores",
           Report("snapshot-dedup.json")),
     Suite("test_blender_bake_maps_agent_start.py", GUI,
@@ -4647,6 +4652,13 @@ SUITES = (
           "face SDF shader with live light tracking, zero-poke-through garment fit, quantitative QC, and transactional "
           "commit + Undo rollback",
           marker="ANGELO_W4_ANIME_CHARACTER_TEST_OK"),
+    Suite("test_blender_hair_texture_gui.py", GUI,
+          "Hair sidebar, simulated UV-local drag, anchored brush and cancel on tapered locks",
+          Report("hair-texture-gui.json", require_complete_phase=True),
+          marker="ANGELO_HAIR_TEXTURE_GUI_OK", event_simulate=True, default_chat=True, timeout=180),
+    Suite("test_blender_hair_texture.py", BACKGROUND,
+          "Strand texture atlas isolation, mask anchors, shader preservation, staging, Undo and packed reload",
+          Report("hair-texture.json"), marker="ANGELO_HAIR_TEXTURE_TEST_OK", timeout=180),
     Suite("test_blender_stylized_hair.py", BACKGROUND, "Native Stylized Hair Toolkit: live weld/snap curve draw, "
           "F curve-to-wall quad loft, E tapered wall extrusion (4 profiles), 3D Drawing Panels, Pose Lock exact LBS "
           "rest<->posed mapping (< 0.5 mm), link-based braid arrays, EEVEE Next & Cycles anime hair highlight shader, "
@@ -4792,14 +4804,133 @@ SUITES = (
           "Native Apple Metal GPU + Accelerate AMX + portable C++17 Deformable Physics Engine and bundled "
           "113,574-parameter Apache-2.0 learned optimizer: 3-way NumPy/Accelerate/Metal parity, cloth + body BVH + "
           "DAT collision, soft-attach neural parity, plasticity/tearing, coarse-mesh broadphase, LiveDrapeSession GPU, "
-          "and staged deformable_physics_sim PREVIEW/APPLY/Undo",
+          "Metal/CUDA meshlet-knn recall and 10K–50K cloth benchmarks, and staged deformable_physics_sim PREVIEW/APPLY/Undo",
           marker="DEFORMABLE_GPU_ALL_PASSED", timeout=240, serial=True),
+    Suite("test_blender_pattern_graph_gpu.py", BACKGROUND,
+          "Orthotropic directional + Kawabata (KES) non-linear Metal GPU/CPU/NumPy cloth & zipper parity, "
+          "declarative 2D pattern-graph garments (11-panel 2-fabric Pullover Hoodie, custom polygons, internal lines, "
+          "buttons, zippers, seam puckering, snapshots) via garment_pattern_graph, and live 2D Pattern CAD Editor GPU session",
+          Report("pattern-graph-gpu.json"),
+          marker="ANGELO_PATTERN_GRAPH_GPU_TEST_OK", timeout=240),
     Suite("test_blender_org_file_rules.py", BACKGROUND,
           "Your organization's file rules in compiled C++ _bpy._angelo_guard: Angelo DeniedReadFolders, Codex "
           "requirements.toml, and Claude Code managed-settings.json enforced across confined open/listdir/symlink/"
           "hardlink/glob/rename/bpy.data.texts.load, FileWorkspace, context folders, and attachments",
           Report("org-file-rules.json"),
           marker="ANGELO_ORG_FILE_RULES_TEST_OK", timeout=180),
+    Suite("test_blender_blockout_video.py", BACKGROUND,
+          "Multi-Pass 3D Blockout Reference Video Guide Exporter: Clay, deterministic Color-ID, flicker-free "
+          "linear Depth, Camera-Space Normal, and multi-cue Edge passes + H.264 MP4 + manifest.json + Cycles CPU "
+          "fallback + staged blockout_video_render PREVIEW/APPLY/Undo",
+          Report("blockout-video.json"),
+          marker="ANGELO_BLOCKOUT_VIDEO_TEST_OK", timeout=240),
+    Suite("test_blender_angelo_server.py", BACKGROUND,
+          "Warm stateless angelo-server HTTP & worker pool: /health, /capabilities, /v1/scene-program, "
+          "/v1/cloth-sim, /v1/blockout-render, strict per-job scene isolation & path confinement",
+          Report("angelo-server.json"),
+          marker="ANGELO_ANGELO_SERVER_TEST_OK", timeout=240),
+    Suite("test_blender_realtime_fur.py", BACKGROUND,
+          "UV fur on skinned meshes, slot restoration, conversion, save/reload and Unity and Godot GLB read-back",
+          Report("realtime-fur.json"), timeout=180),
+    Suite("test_blender_surface_effects.py", BACKGROUND,
+          "Surface Effects on shared meshes, active slots, tuft bounds, Undo, saved controls and rendered swatches",
+          Report("surface-effects.json"), gui_superset=True, needs_opengl=True, timeout=180),
+    Suite("test_blender_pbr_openpbr.py", BACKGROUND,
+          "Layered 3D PBR Painting + OpenPBR Surface + MaterialX .mtlx I/O + Native POM & Swatches: "
+          "UV support map baking, Smart Material + paint compositing, OpenPBR presets, MaterialX XML roundtrip, "
+          "ray-marched POM node group, EEVEE swatch PNG render, and staged PREVIEW/APPLY/Undo rollback",
+          Report("pbr-openpbr.json"),
+          marker="ANGELO_PBR_OPENPBR_TEST_OK", timeout=180),
+    Suite("test_blender_mograph_fields.py", BACKGROUND,
+          "Universal Fields Stack + Motion Graphics Cloner & Effectors + Voronoi 3D Fracture + Motion Tracer "
+          "+ 3D Motion Text on Geometry Nodes, with staged PREVIEW/APPLY/Undo verification",
+          Report("mograph-fields.json"),
+          marker="ANGELO_MOGRAPH_FIELDS_TEST_OK", timeout=180),
+    Suite("test_blender_pro_scene.py", BACKGROUND,
+          "Transformable Group Objects, Collection Modifiers, Live Primitives (Gear/Stairs/Capsule), "
+          "Instanced Modifier Sync, Multi-Object Property Editing & Pro Spline Toolkit (Offset/Fillet/Resample/Boolean 2D)",
+          Report("pro-scene.json"),
+          marker="ANGELO_PRO_SCENE_TEST_OK", timeout=180),
+    Suite("test_blender_skin_voxel.py", BACKGROUND,
+          "Geodesic Voxel Skin Binding (zero air-gap bleed between close limbs), Non-Destructive Skin Weight Layers "
+          "(ADD/OVERRIDE/MIRROR_X/BAKE), Cached Timeline Playback & server_worker GEODESIC_VOXEL rig export",
+          Report("skin-voxel.json"),
+          marker="ANGELO_SKIN_VOXEL_TEST_OK", timeout=180),
+    Suite("test_blender_v27_physics_char.py", BACKGROUND,
+          "v2.7.0 Unified Multi-Physics (cloth+tearing+XPBD strands+rigid), Material-Aware Fracture (wood/concrete "
+          "bonds+interior UVs), Local Neural Deformer (train/eval/export), Hair/Feather Groom & Creature Auto-Rig",
+          Report("v27-physics-char.json"),
+          marker="ANGELO_V27_PHYSICS_CHAR_TEST_OK", timeout=180),
+    Suite("test_blender_mesh_to_hair.py", BACKGROUND,
+          "v3.0.0 Mesh-to-Hair Groom (Tripo green-mannequin chroma-key split, cranial growth zone, geodesic "
+          "macro-locks, native Hair Curves + GPU GeoNodes children + Principled Hair BSDF, Hair Cards & Undo)",
+          Report("mesh-to-hair.json"),
+          marker="ANGELO_MESH_TO_HAIR_TEST_OK", timeout=180),
+    Suite("test_blender_v27_world_cad.py", BACKGROUND,
+          "v2.7.0 Hydraulic/Thermal Terrain Erosion (Flow/Cliff/Sediment), NavMesh Crowd Sim, Sculpt Layers, "
+          "Seamless 4D-Torus Procedural Textures, AST Math GeoNodes, Attribute Heatmap/Arrows & Native CAD Import",
+          Report("v27-world-cad.json"),
+          marker="ANGELO_V27_WORLD_CAD_TEST_OK", timeout=180),
+    Suite("test_blender_v30_fluids_usd.py", BACKGROUND,
+          "v3.0.0 Sparse 3D Smoke/Fire Volume, Coupled PBF Liquid Surface Meshing, Field Particles, Native pxr.Usd "
+          "OpenUSD Stage Authoring (Sublayers/Variants/Payloads/Non-Destructive Overs), Batch Flows & Engine Assets",
+          Report("v30-fluids-usd.json"),
+          marker="ANGELO_V30_FLUIDS_USD_TEST_OK", timeout=180),
+    Suite("test_blender_v30_anim_comp.py", BACKGROUND,
+          "v3.0.0 Dynamic Soft-Tissue Flesh Inertia & Sliding, Blender 5.3 Slotted Action Time Editor (Root-Motion "
+          "Stitch/Time-Warp), Heavy-Scene Proxy & Sparse Undo, and Deep EXR Multi-Hit + Compositor .chan Exchange",
+          Report("v30-anim-comp.json"),
+          marker="ANGELO_V30_ANIM_COMP_TEST_OK", timeout=180),
+    Suite("test_blender_gpu_sim_kernels.py", BACKGROUND,
+          "Native Metal / CUDA / C++17 GPU compute kernels (intern/angelo_gpu_sim): Smoke/Fire Navier-Stokes, "
+          "PBF/SPH Liquid with triangle colliders, Hydraulic/Thermal Terrain Erosion & 4D-Torus Procedural Textures",
+          Report("gpu-sim-kernels.json"),
+          marker="ANGELO_GPU_SIM_KERNELS_TEST_OK", timeout=180),
+    Suite("test_blender_v300_cards_gui.py", GUI,
+          "Windowed GUI verification of all 10 Angelo v2.6-v3.0 corner cards (LTR + Arabic RTL bounds, hits, "
+          "close buttons, and framebuffer screenshots under --no-window-focus --enable-event-simulate)",
+          Report("v300-cards-gui.json", require_complete_phase=True),
+          marker="ANGELO_V300_CARDS_GUI_TEST_OK", default_chat=True, timeout=180),
+    Suite("test_blender_v300_game_dev.py", BACKGROUND,
+          "Game Developer Superpack: Cage PBR Baker, Silhouette LOD + Octahedral Impostor, CoACD Collision Hulls, "
+          "Lightmap UV2, Texel Density, ORM Packer, Engine Preflight, Retargeter & Pivot Painter",
+          marker="ANGELO_GAME_DEV_TEST_OK", timeout=180),
+    Suite("test_blender_v300_arch_bim.py", BACKGROUND,
+          "Architect & OpenBIM Pack: Parametric Walls/Openings/Slabs/Roofs/Stairs/Curtain Walls, IFC 4.3 I/O, "
+          "NOAA Sun/Daylight Lux Study, Live Section Poche, 2D Vector SVG/DXF/PDF, BOM CSV & GIS Site/IES Lights",
+          marker="ANGELO_ARCH_BIM_TEST_OK", timeout=180),
+    Suite("test_blender_v300_pro_dcc.py", BACKGROUND,
+          "Pro Studio Pack: Native Metal/CUDA MLS-MPM Continuum, Wedge DAG w/ SHA-256 Disk Cache, .angelo-asset, "
+          "Procedural Poly Stack, 3D Modular Rail Sweep, Frustum Scatter & Animation Polish (Euler Filter/Arcs/Poses/Weights)",
+          marker="ANGELO_PRO_DCC_TEST_OK", timeout=180),
+    Suite("test_blender_vrm_export.py", BACKGROUND,
+          "Native VRM 1.0, VRM 0.x, and VRMA export: 55-bone auto-setup, non-destructive bone/coordinate normalization, "
+          "MToon shader bridge, ARKit 52 Perfect Sync expressions, spring bones, constraints, read-back & glTF re-import",
+          Report("results.json"), marker="ANGELO_VRM_EXPORT_TEST_OK", timeout=180,
+          notes="No provider, account or network."),
+    Suite("test_blender_extra_exports.py", BACKGROUND,
+          "Native 3MF, COLLADA 1.4.1 (.dae), AutoCAD DXF (3D + 2D), X3D 3.3 (.x3d), and MMD PMX 2.0 (.pmx) exports "
+          "with read-back verification and zero scene mutation",
+          Report("results.json"), marker="ANGELO_EXTRA_EXPORTS_TEST_OK", timeout=180,
+          notes="No provider, account or network."),
+    Suite("test_blender_mmd_ik_time_editor.py", BACKGROUND,
+          "Native PMX 2.0/2.1 import, VMD/VPD motion/morph/camera I/O, partial-limb Arm IK, two-pass range IK/FK "
+          "baking, MMD-aware 2D Rig Picker, and multi-slot Slotted-Action Time Editor LAYER_CLIPS",
+          Report("mmd-ik-time-editor.json"), marker="ANGELO_MMD_IK_TIME_EDITOR_TEST_OK", timeout=180,
+          notes="No provider, account or network."),
+    Suite("test_blender_matsuri_improvements.py", BACKGROUND,
+          "v3.0.0 Matsuri character production improvements: PNG/scene provenance, rig bind & exact shape-key diff, "
+          "Pose Connector clock/NLA allow_tracks, metric Paper_mm UV stretch & inverted-cut gate, morph channel "
+          "range preflight, and C++ angelo_def_multilayer_solve_stateful velocity handoff + exact-prefix checkpoints",
+          Report("matsuri-improvements.json"), marker="ANGELO_MATSURI_IMPROVEMENTS_TEST_OK", timeout=180,
+          notes="No provider, account or network."),
+    Suite("test_blender_unreal_render.py", BACKGROUND,
+          "Unreal Engine 5.9 out-of-process RenderEngine (ANGELO_UNREAL): registration, untranslated switcher entry, "
+          "real glTF scene export, JSON-RPC 2.0 -AgentEditor stand-in capture, linear Render Result pixel round-trip, "
+          "and clean worker teardown",
+          Report("unreal-render.json"), marker="ANGELO_UNREAL_RENDER_TEST_OK", timeout=180,
+          notes="Runs against a local subprocess stand-in implementing -AgentEditorCLI; no Unreal install, account, "
+                "or network."),
 )
 # The suites on production_jobs_harness, which discounts Cycles' kernel loads (test_native_kernel_load keeps it whole).
 KERNEL_LOAD_CAPPED = ("test_blender_disk_simulation.py", "test_blender_fluid_jobs.py", "test_blender_fluid_varied.py",

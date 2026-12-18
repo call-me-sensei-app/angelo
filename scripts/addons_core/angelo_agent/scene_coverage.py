@@ -17,7 +17,7 @@ import time
 from itertools import islice
 
 from . import field_encodings
-from .scene_query_results import object_matches
+from .scene_query_results import compile_filter, object_matches_compiled
 from .scene_read_values import hash_value
 
 SCENE, OBJECTS = "SCENE", "OBJECTS"
@@ -28,12 +28,16 @@ _DEADLINE_STRIDE = 256
 
 def discover(window, args, scan_limit, deadline, selection, visibility, collections_of):
     """Return (matching objects sorted by session UID, scanned count, complete)."""
+    compiled = compile_filter(args)
+    has_sel, has_vis = compiled[2], compiled[4]
     matches, scanned = [], 0
     for obj in islice(window.scene.objects, scan_limit):
         if scanned % _DEADLINE_STRIDE == 0 and time.monotonic() > deadline:
             break
         scanned += 1
-        if object_matches(obj, args, selection(window, obj), visibility(window, obj), collections_of):
+        sel = (lambda o=obj: selection(window, o)) if has_sel else None
+        vis = (lambda o=obj: visibility(window, o)) if has_vis else None
+        if object_matches_compiled(obj, compiled, sel, vis, collections_of):
             matches.append(obj)
     matches.sort(key=lambda obj: obj.session_uid)
     return matches, scanned, scanned == len(window.scene.objects)

@@ -28,6 +28,7 @@
 #include "BKE_attribute.hh"
 #include "BKE_context.hh"
 #include "BKE_global.hh"
+#include "BKE_headless_guard.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_library.hh"
 #include "BKE_main.hh"
@@ -153,6 +154,15 @@ static wmOperatorStatus voxel_remesh_exec(bContext *C, wmOperator *op)
     BKE_report(
         op->reports, RPT_ERROR, bke::voxel_remesh_too_large_message(estimate, voxel_size).c_str());
     return OPERATOR_CANCELLED;
+  }
+
+  bke::HeadlessHeavyJobGuard heavy_guard;
+  if (G.background && std::isfinite(estimate.peak_bytes) && estimate.peak_bytes > 0.0) {
+    std::string guard_err;
+    if (!heavy_guard.acquire(size_t(estimate.peak_bytes), "voxel remesh", guard_err)) {
+      BKE_reportf(op->reports, RPT_ERROR, "Voxel remesh: %s", guard_err.c_str());
+      return OPERATOR_CANCELLED;
+    }
   }
 
   float isovalue = 0.0f;

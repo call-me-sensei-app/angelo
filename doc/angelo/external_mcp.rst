@@ -73,9 +73,22 @@ Using Angelo MCP vs. third-party Blender MCPs
 ---------------------------------------------
 
 Connect external agents to Angelo through **Angelo's own MCP server** rather than installing a generic third-party
-Blender MCP add-on inside Angelo. A generic Blender MCP bypasses Angelo's agent runtime and runs unverified raw
-``bpy`` snippets, losing Angelo's closed typed modeling/rigging/anime/shape-key operations, staged verification and
-Undo guarantees, compact scene observations, warm prompt-cache optimization, and Team/Enterprise governance.
+Blender MCP add-on inside Angelo. A generic Blender MCP bypasses Angelo's typed 3D tools and runs unverified raw
+``bpy`` snippets outside Angelo's staged verification, Undo checkpoints, parallel workers, recovery holds, and
+Team/Enterprise governance.
+
+Unmanaged Angelo never hard-blocks third-party add-ons (organization policy ``AllowAddOnServers`` in
+``addon_servers.py`` remains the only hard block). Instead, when an enabled third-party Blender MCP add-on or
+extension is detected (``third_party_mcp.py``, read from Blender's enabled add-on metadata without probing ports),
+Angelo:
+
+* shows a **one-time non-blocking corner notice** (``third_party_mcp_notice.py``) with **Open Settings** (jumping
+  straight to **Preferences > AI Providers > External AI apps (MCP)**) and **Dismiss** (persisted per add-on in
+  ``<state>/mcp/dismissed_third_party.json`` so dismissing it never nags again across restarts); and
+* displays a quiet status row inside **Preferences > AI Providers > External AI apps (MCP)** while any third-party
+  Blender MCP add-on stays enabled, offering a **1-click disable & switch** action (``angelo.external_addon_switch`` /
+  ``angelo.external_addon_disable``, both consent-guarded) that turns the add-on off cleanly via Blender's add-on API
+  without deleting any user files and turns on or connects Angelo's own MCP server.
 
 External creative MCP servers (such as Fal, Higgsfield, Scenario, or Magnific) compose cleanly alongside Angelo MCP:
 external agents can keep using their own media-generation MCPs and pass resulting images, textures, or 3D assets into
@@ -404,6 +417,11 @@ conversation's own choice (``angelo_settings`` or the person's picker), else the
 organization's model and spend policy. The app's own model never pays for Angelo's work, and Angelo never signs in or
 adds a connection for an app.
 
+A fresh External conversation for a connected app inherits the shown chat's ready coding connection and explicit model
+when that same connection still offers the model (the shared ``new_chat_model.for_chat`` policy), falling back to the
+model the person last chose on that connection. With no shown chat or ready coding connection (or for a keyless CLI
+client) it stays unbound; it never signs in, grants permission or loosens the conversation's stricter approval floor.
+
 **First-time setup.** With no usable connection, ``angelo_send`` answers ``needs_connection``: *Angelo has no AI
 connection for this conversation. Ask the person to connect Claude or ChatGPT in Angelo (the conversation "External:
 <App>" shows how), then send again.* The conversation shows the connect prompt (``controller.setup_required``,
@@ -411,6 +429,13 @@ connection for this conversation. Ask the person to connect Claude or ChatGPT in
 
 Connecting an app
 =================
+
+The card reuses filesystem discovery for up to five seconds (``providers_page_external``): installed-app,
+settings-entry and other-build probes are not repeated on every 50 ms page build while scrolling or hovering.
+Results are scoped by their inputs (including the Python interpreter, state directory and default client).
+Connect, Copy Setup and Disconnect invalidate discovery; busy/result changes invalidate it again when asynchronous
+setup finishes (including failure or completion between two draws). Live connections are never cached with discovery.
+``test_native_external_discovery_cache`` covers these rules with a controlled clock and worker.
 
 Preferences > AI Providers > **External AI apps (MCP)** lists Claude Code, Codex, Claude Desktop, Cursor and VS Code,
 each MCP app connected by Copy Setup, and *MCP app* for any other MCP client, each with a button that names what it
@@ -918,6 +943,10 @@ Validation
   ``test_native_external_result.py``.
 * Removal: no module, test or document names the removed tools, levels or headless MCP child
   (``test_native_external_removed.py``).
+* Discovery cache and connection/model inheritance: ``test_native_external_discovery_cache.py`` (five-second
+  input-scoped cache lifetime, action/async invalidation, eviction, uncached live connections),
+  ``test_native_new_chat_model.py`` and ``test_native_external_chat_inherits_connection.py`` (per-connection model
+  memory and External chat inheritance without widening approvals).
 * Native, on a built app: ``check_external_agent_live.py``, a scripted stdio client against a running Angelo on a
   test connection: a modelling request, a steer midway, status to the result, rows and a view image read, settings,
   Stop.

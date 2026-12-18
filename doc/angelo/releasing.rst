@@ -1541,12 +1541,36 @@ says (upstream's release profile, then ``strip -S -x`` on macOS). Build both
 ``scripts/angelo/build_agent_runtime_macos.sh`` builds both by default. It accepts
 individual names after ``<fork checkout> <folder>`` and refuses to start beside another
 run's timed benchmark trial (``agent_execution.rst``, "Reproducible validation").
+Both ``build_agent_runtime_macos.sh`` and ``build_agent_runtime_linux.sh`` default to
+2-stage LLVM Profile-Guided Optimization (``ANGELO_CODEX_PGO=1``, trained offline with
+``scripts/angelo/codex_pgo_workload.py`` using the Rust toolchain's ``llvm-profdata``
+from ``rustup component add llvm-tools``) and ThinLTO (``ANGELO_CODEX_LTO=thin``, or
+``fat`` for single-CGU Fat LTO), with ``-O3 -mcpu=apple-m1`` on macOS and
+``-C target-cpu=x86-64-v2`` / ``-O3 -march=x86-64-v2`` on Linux. Set
+``ANGELO_CODEX_PGO=0`` for faster non-PGO development builds, or pass
+``ANGELO_CODEX_PGO_PROFILE=<merged.profdata>`` to skip Stage 1. Because ``cc-rs``
+forwards ``-Cprofile-generate``/``-Cprofile-use`` into Clang, both scripts pass
+``-fno-profile-generate``/``-fno-profile-use`` in ``CFLAGS``/``CXXFLAGS`` so C/C++
+dependencies compiled with a host Clang of a different LLVM major version do not emit
+incompatible ``__llvm_prf_data`` records into Rust's profile section.
 On Windows use upstream's MSVC Build Tools, Windows SDK and MSVC environment,
 with ``cargo build --target x86_64-pc-windows-msvc --release --bin codex
 --bin codex-code-mode-host --bin codex-windows-sandbox-setup``; keep the
 ``.pdb`` files apart, never bundled. Only ``codex-command-runner.exe`` remains
 OpenAI's unchanged signed release asset of the pinned tag, checked against its
 published SHA-256 and valid signature.
+
+3.0.0 pins fork commit ``4f6ee63cdf6edbea43ad05ac64d47a48614ccf58``
+on ``angelo/rust-v0.177.3-3.0.0-perf`` (on top of ``d54276f512e2de462cf9e740e169334606255ff9``).
+Codex version (0.177.3), wire/rollout formats, config schema, Rust toolchain (1.99.1),
+V8 (152.2.0), ``webpki-roots`` (1.0.12), ``rustls-webpki`` (0.103.16), and external
+``Cargo.lock`` packages are unchanged; the branch adds Angelo's Wave-1 and Wave-2 Rust
+hot-path optimizations (pipelined stdio JSON-RPC batching, lock-free stream persistence
+filtering, chunked rollout writes, CoW history normalization, reusable zstd compression,
+wire-exact prompt prefix cache, O(N) WHATWG SSE parser + typed Gemini stream decoding,
+circular ``memcpy`` feedback ring + high-volume TRACE filtering, single-pass ``RawValue``
+rollout decoding, hardware SHA-256 image digests via ``aws-lc-rs``, disabled-analytics
+short-circuit, and cached embedded skills fingerprint; see the fork's ``ANGELO.md``).
 
 2.5.0 pins fork commit ``d54276f512e2de462cf9e740e169334606255ff9``
 on ``angelo/rust-v0.177.3-2.5.0``. It carries the Angelo patches from

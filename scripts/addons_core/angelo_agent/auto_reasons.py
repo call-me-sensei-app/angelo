@@ -20,8 +20,14 @@ by its own code (``WRITE_FILE``, ruled the same day).
 from . import render_extensions
 from .chat_settings import clean_options
 from .engine_link_tool_spec import asks_only
-from .tool_specs import BOUNDED_MUTATIONS
 from .ui_text import n_
+
+
+def __getattr__(name):
+    if name == "BOUNDED_MUTATIONS":
+        from .tool_specs import BOUNDED_MUTATIONS
+        return BOUNDED_MUTATIONS
+    raise AttributeError(name)
 
 NOT_AUTO = "not_auto"                      # The chat is not in Auto: Ask asks for every edit, Read only refuses.
 OUTSIDE = "outside_auto"                   # A kind of step Auto never runs on its own (not a bounded edit).
@@ -84,7 +90,10 @@ def bounded_reason(controller, call, mode=None):
         return attachment_file.auto_reason(controller, call)
     if call.name == "angelo_library_import":
         return None   # One Undo step; a free Fab asset joins the library too, a paid one is refused (maintainer, 2026-11-09).
-    if call.name not in BOUNDED_MUTATIONS:
+    bounded = globals().get("BOUNDED_MUTATIONS")
+    if bounded is None:
+        from .tool_specs import BOUNDED_MUTATIONS as bounded
+    if call.name not in bounded:
         return WRITE_FILE if call.name == "angelo_write_file" else OUTSIDE
     if call.name == "angelo_workers_start":
         from .worker_sessions import auto_start_allowed

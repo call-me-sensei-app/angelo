@@ -13,6 +13,7 @@ surface's own evaluated triangles (built on first need), whose answers name the 
 import bpy
 import numpy as np
 from mathutils import Vector
+from . import mesh_buffers
 
 
 class HostSurface:
@@ -31,7 +32,7 @@ class HostSurface:
             mesh.loop_triangles.foreach_get("loops", tri_loops)
             mesh.loop_triangles.foreach_get("polygon_index", tri_polygons)
             local = np.empty(len(mesh.vertices) * 3)
-            mesh.vertices.foreach_get("co", local)
+            mesh_buffers.read_positions(mesh, local)
             corner_normals = np.empty(len(mesh.loops) * 3)
             mesh.corner_normals.foreach_get("vector", corner_normals)
             materials = np.empty(len(mesh.polygons), dtype=np.int64)

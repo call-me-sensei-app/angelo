@@ -135,10 +135,15 @@ def _unescaped(match):
         return chr(int(code, 16))
     if mark:
         return mark
-    data = bytes(int(piece[1:], 16) if piece[0] == "x" else int(piece, 8) for piece in run.split("\\"))
+    pieces = run.split("\\")
+    data = bytes(int(piece[1:], 16) if piece[0] == "x" else int(piece, 8) for piece in pieces)
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
+        # A single octal token like \265 in a Windows path (\workspaces\2652dbc5-...) is never valid UTF-8;
+        # leave it untouched so a random UUID starting with [23][0-7]{2} never corrupts its own separator.
+        if len(pieces) == 1 and pieces[0][0] != "x":
+            return match.group(0)
         return data.decode("latin-1")
 
 

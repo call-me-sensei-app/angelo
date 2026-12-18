@@ -69,10 +69,11 @@ class Authority {
    * temporary region over it first, then the area's overlapping regions where they are opaque, then
    * the region under it; 0 for none). Only a surface whose `owner` it is sees the pointer.
    */
-  void note_move(WindowKey window, int x, int y, uint64_t target, double now);
-  void note_move(WindowKey window, int x, int y, double now)
+  void note_move(
+      WindowKey window, int x, int y, uint64_t target, double now, bool tablet = false);
+  void note_move(WindowKey window, int x, int y, double now, bool tablet = false)
   {
-    note_move(window, x, y, 0, now);
+    note_move(window, x, y, 0, now, tablet);
   }
   /** `window` lost focus: every region in it starts again, and its next press mints nothing. */
   void note_deactivate(WindowKey window, double now);
@@ -96,10 +97,11 @@ class Authority {
   bool returning(WindowKey window) const;
   /** A real pointer press: mints a ticket when it lands on an armed region of a surface whose `owner`
    * is `target` (the region Blender gives the press, as `note_move`). True when minted. */
-  bool note_press(WindowKey window, int x, int y, uint64_t target, double now);
-  bool note_press(WindowKey window, int x, int y, double now)
+  bool note_press(
+      WindowKey window, int x, int y, uint64_t target, double now, bool tablet = false);
+  bool note_press(WindowKey window, int x, int y, double now, bool tablet = false)
   {
-    return note_press(window, x, y, 0, now);
+    return note_press(window, x, y, 0, now, tablet);
   }
   /** The person's button came up: a gesture's hold ends at the next pointer move. */
   void note_release(WindowKey window, double now);
@@ -235,6 +237,9 @@ class Authority {
   bool peek(const std::string &idname, const std::string &digest, double now);
   /** Takes the one ticket for `idname` and `digest`, if fresh. Single use. */
   bool take(const std::string &idname, const std::string &digest, double now);
+  /** Takes the one ticket for `idname` and `digest` to open `Scope::PERSON`. Property ("prop.*")
+   * and deferred action ("deferred.*") tickets are non-granting and always return false here. */
+  bool take_grant(const std::string &idname, const std::string &digest, double now);
 
   /* The ledger. */
 

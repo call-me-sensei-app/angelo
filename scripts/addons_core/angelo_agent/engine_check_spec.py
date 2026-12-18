@@ -20,7 +20,7 @@ MAX_SUBJECT = 256
 MAX_VERSION = 24
 MAX_CODE = 64
 MAX_OUTPUT = 1024
-EXTENSIONS = {"FBX": ".fbx", "GLB": ".glb"}
+EXTENSIONS = {"FBX": ".fbx", "GLB": ".glb", "PROCEDURAL": ".zip", "VRM": ".vrm", "VRM0": ".vrm"}
 
 _COMMON = {
     "target": {"type": "string", "enum": list(TARGETS)},
@@ -30,7 +30,7 @@ _COMMON = {
 ENGINE_TOOLS = [
     {"name": CHECK,
      "description": (
-         "Read-only: what a game engine's importer (GODOT, UNITY, UNREAL; WEB is Three.js) does with this scene "
+         "Read-only: what a game engine's importer (GODOT, UNITY, UNREAL, ROBLOX; WEB is Three.js) does with this scene "
          "exported its usual way (format AUTO). Per rule: what it looked for, examples found, engine source, "
          "versions and fixable: the typed fix angelo_engine_fix applies. code: one rule's findings (100 at most)."),
      "inputSchema": {"type": "object", "properties": dict(_COMMON, selection_only={"type": "boolean"},
@@ -52,9 +52,12 @@ ENGINE_TOOLS = [
      "description": (
          "Export with the engine's preset to output (workspace-relative; default engine/<target>.<ext>; a taken "
          "name gets the next free one), then read it back against the scene. Findings grouped as "
-         "angelo_engine_check's."),
+         "angelo_engine_check's. PROCEDURAL exports the active Pose Connector humanoid take and game runtime "
+         "source as a ZIP for a matching skeleton. VRM / VRM0 export a verified VRM 1.0 or VRM 0.x humanoid avatar."),
      "inputSchema": {"type": "object", "properties": dict(
-         _COMMON, target={"type": "string", "enum": list(EXPORT_TARGETS)}, selection_only={"type": "boolean"}, output={
+         _COMMON, target={"type": "string", "enum": list(EXPORT_TARGETS)},
+         format={"type": "string", "enum": [*FORMAT_CHOICES, "PROCEDURAL", "VRM", "VRM0"]},
+         selection_only={"type": "boolean"}, output={
          "type": "string", "minLength": 1, "maxLength": MAX_OUTPUT}),
                      "required": ["target"], "additionalProperties": False},
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}},
@@ -115,12 +118,22 @@ def validate_engine(name, args):
                 chosen.append((code, subject))
         return dict(request, fixes=[{"code": code, "subject": subject} for code, subject in chosen])
     if name == EXPORT:
-        request = _common(args)
+        raw_fmt = args.get("format")
+        special = raw_fmt in ("PROCEDURAL", "VRM", "VRM0")
+        request = _common(dict(args, format="AUTO") if special else args)
         if request["target"] not in EXPORT_TARGETS:
             raise ValueError("For the web use angelo_web_export")
         selection = args.get("selection_only", False)
         if not isinstance(selection, bool):
             raise ValueError("selection_only must be true or false")
+        if raw_fmt == "PROCEDURAL":
+            default = "engine/" + request["target"].lower() + "-motion.zip"
+            return dict(request, format="PROCEDURAL", selection_only=selection,
+                        output=_output(args.get("output", default), EXTENSIONS["PROCEDURAL"]))
+        if raw_fmt in ("VRM", "VRM0"):
+            default = "engine/avatar.vrm" if raw_fmt == "VRM" else "engine/avatar-vrm0.vrm"
+            return dict(request, format=raw_fmt, selection_only=selection,
+                        output=_output(args.get("output", default), EXTENSIONS[raw_fmt]))
         from .engine_rules import TARGET_FORMATS
         fmt = request["format"] if request["format"] != "AUTO" else DEFAULT_FORMAT[request["target"]]
         if fmt not in TARGET_FORMATS[request["target"]]:
@@ -131,9 +144,9 @@ def validate_engine(name, args):
     raise ValueError("Unknown engine preflight tool")
 
 
-# What AUTO means for an engine export: the format the engine's own pipeline reads best (Godot: glTF, its
+# What AUTO means for an engine export: the format the engine's own pipeline reads best (Godot & Roblox: glTF, their
 # recommended format; Unity: FBX; Unreal: FBX, the format its skeletal pipeline is built on).
-DEFAULT_FORMAT = {"GODOT": "GLB", "UNITY": "FBX", "UNREAL": "FBX"}
+DEFAULT_FORMAT = {"GODOT": "GLB", "UNITY": "FBX", "UNREAL": "FBX", "ROBLOX": "GLB"}
 
 
 def _output(value, extension):

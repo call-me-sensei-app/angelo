@@ -7514,7 +7514,7 @@ environment before the suite's first line, the suite runs its own command line
 again with that profile and exits with its status; a host process changes its
 environment in place. The profile goes inside ``ANGELO_QA_DIR`` when the
 suite has one, else a temporary folder removed afterwards. The only opt-in to a
-real provider is ``ANGELO_TEST_REAL_PROVIDERS=eval-profile:<path>``: the
+real provider is ``ANGELO_TEST_REAL_PROVIDERS=account2-profile:<path>``: the
 billed eval harness derives it from its connection's dedicated profile
 (``provider_isolation.connection_opt_in``, which refuses a connection that
 reuses the native ``~/.codex`` or ``~/.claude``; ``--preflight-only`` is its dry

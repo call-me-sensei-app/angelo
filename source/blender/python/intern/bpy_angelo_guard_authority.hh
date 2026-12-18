@@ -28,8 +28,13 @@ bool BPY_angelo_guard_authority_admits(const char *call_id, const uint8_t digest
  * simulates): pointer moves, presses and a window losing focus, in window pixels. What a click ticket needs. No
  * GIL needed. `target`: for a move or press, the region Blender's own routing gives it (`wm_event_pointer_region`);
  * only a surface drawn in that region takes it (`Authority::set_regions`'s owner). */
-void BPY_angelo_guard_note_input(
-    const void *window, int x, int y, int event_type, int event_value, const void *target = nullptr);
+void BPY_angelo_guard_note_input(const void *window,
+                                 int x,
+                                 int y,
+                                 int event_type,
+                                 int event_value,
+                                 const void *target = nullptr,
+                                 bool tablet = false);
 /** A modal operator is handling the person's real Tab in `window` (`on`): the span in which a
  * surface's key handler may say the Tab is its own (`_angelo_guard.take_tab`,
  * `Authority::tab_dispatch`). No GIL needed. */

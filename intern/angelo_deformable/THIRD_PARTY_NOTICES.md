@@ -11,3 +11,31 @@
    - Source: https://github.com/newton-physics/newton
    - License: Apache License 2.0 (`doc/license/Apache2-license.txt`)
    - Scope: Separating-plane vertex-triangle and edge-edge displacement truncation formulation.
+
+3. **Meshlet-kNN Spatio-Temporal GPU Broadphase (`meshlet-knn`)**
+   - Authors: LuckyIYI / `fast-collision-detection` contributors
+   - Source: https://github.com/LuckyIYI/fast-collision-detection
+   - License: MIT License (reproduced below)
+   - Scope: Clean-room Metal/CUDA/CPU implementation of 2-level FP16 `SuperBox32`/`MeshletBox32` broadphase culling, `<=32F`/`<=32V` meshlet packing, CFL-gated temporal KNN reuse, fixed-width topological adjacency filtering, and K=4 VT/EE collision pair extraction.
+
+```
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

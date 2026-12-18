@@ -53,6 +53,10 @@ def _lock(path):
         return _locks.setdefault(str(path), threading.Lock())
 
 
+def _is_windows():
+    return os.name == "nt"
+
+
 def _safe(path, create=False):
     """``path`` as a checked folder of the home (module docstring), made private first with ``create`` (0700; on
     Windows ``windows_private.make_private``). On Windows privacy is the folder's owner and access list
@@ -65,30 +69,42 @@ def _safe(path, create=False):
         except FileExistsError:
             pass
         else:
-            if os.name == "nt":
+            if _is_windows():
                 from . import windows_private
                 windows_private.make_private(path, directory=True)
     info = os.lstat(path)
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & REPARSE:
         raise Unsafe("not a plain folder: %s" % Path(path).name)
-    if os.name == "nt":
-        from . import windows_private
+    if _is_windows():
+        from . import file_owner, windows_private
         if not windows_private.private(path, info):
-            raise Unsafe("another account could change it: %s" % Path(path).name)
+            if create and file_owner.owned_by_this_user(path):
+                windows_private.make_private(path, directory=True)
+                info = os.lstat(path)   # Re-stat after ACL update so a raced link swap never passes on stale info.
+                if (stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode)
+                        or getattr(info, "st_file_attributes", 0) & REPARSE):
+                    raise Unsafe("not a plain folder: %s" % Path(path).name)
+            if not windows_private.private(path, info):
+                raise Unsafe("another account could change it: %s" % Path(path).name)
     elif info.st_uid != os.getuid() or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
         raise Unsafe("another account could change it: %s" % Path(path).name)
     return Path(path)
 
 
-def connection_folder(state_dir, connection_id, create=False):
-    """``<state_dir>/antigravity-home/<connection id>``, private (``storage.private_profile``) and checked."""
+def _ensure_family(state_dir, create=False):
     from . import owned_paths
     from .storage import private_profile
-    identity = str(uuid.UUID(str(connection_id)))   # A record id, never a path part.
     family = Path(private_profile(Path(state_dir) / FAMILY))
     if create:
-        owned_paths.require_writable(family).mkdir(parents=True, exist_ok=True, mode=0o700)
-    _safe(family)
+        owned_paths.require_writable(family.parent).mkdir(parents=True, exist_ok=True, mode=0o700)
+        return _safe(family, create=True)
+    return _safe(family)
+
+
+def connection_folder(state_dir, connection_id, create=False):
+    """``<state_dir>/antigravity-home/<connection id>``, private (``storage.private_profile``) and checked."""
+    identity = str(uuid.UUID(str(connection_id)))   # A record id, never a path part.
+    family = _ensure_family(state_dir, create=create)
     return _safe(family / identity, create=create)
 
 
@@ -103,12 +119,8 @@ def fence(state_dir, connection_id):
     if key in held:
         yield
         return
-    from . import owned_paths
     from .connections import metadata_lock
-    from .storage import private_profile
-    family = Path(private_profile(Path(state_dir) / FAMILY))
-    owned_paths.require_writable(family).mkdir(parents=True, exist_ok=True, mode=0o700)
-    _safe(family)
+    family = _ensure_family(state_dir, create=True)
     with _lock("fence:%s:%s" % key), metadata_lock(family, "%s.lock" % identity):
         held.add(key)
         try:
@@ -170,7 +182,7 @@ def _raw_mark(state_dir, connection_id):
 def _private_file(descriptor, info):
     """The opened object itself: this user's and changeable by no other account (Windows: its access list read
     from the very handle, never through the name)."""
-    if os.name == "nt":
+    if _is_windows():
         from . import windows_private
         return windows_private.private_descriptor(descriptor)
     return info.st_uid == os.getuid() and not info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
@@ -310,6 +322,13 @@ def _new_home(state_dir, connection_id):
     generation = uuid.uuid4().hex
     home = owned_paths.require_writable(folder / generation)
     os.mkdir(home, 0o700)   # Exclusive: a name that exists is never reused.
+    if _is_windows():
+        from . import windows_private
+        try:
+            windows_private.make_private(home, directory=True)
+        except BaseException:
+            os.rmdir(home)
+            raise
     return generation, _safe(home)
 
 

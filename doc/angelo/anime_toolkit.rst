@@ -9,6 +9,112 @@ Non-modal 3D-view corner card for stylized and anime production shading, outline
 and 3-point anime lighting. Open from chat bar :menuselection:`+ --> Create --> Render --> Anime & Stylized` or **F3** >
 **Anime & Stylized** (``angelo.anime_card``).
 
+Surface Effects
+---------------
+
+Select a mesh in Object Mode and choose **Material Properties > Surface Effects** or
+**Object > Quick Effects > Surface Effects**. Switch to **Material Preview** or **Rendered**
+to see the shading. With several material slots, choose a slot used by the faces to coat.
+An object with no materials gets the effect across the whole mesh. The five modifier presets below work without UVs.
+
+* **Swept Fur** adds long tapered tufts. Aim **Direction** along the object from root to
+  tip. The color gradient follows this direction. Raise **Sweep** to lay the tufts flatter.
+* **Plush** starts with a short, dense coat. Lower **Tufts** for faster editing, change
+  **Seed** for a different distribution and adjust **Scatter** to break up uniform growth.
+  **Length** and **Width** are fractions of the square root of the coated area in object
+  space. Unapplied nonuniform scale stretches the coat with the mesh.
+* **Velvet** adds a fine nap and grazing sheen. **Opal** mixes cloud-like color variation
+  with an angle-dependent tint and thin film. **Hammered Metal** adds rounded dents.
+  Tune **Texture Scale**, **Roughness** and the palette in the same panel.
+
+Each choice adds one Geometry Nodes modifier and a fresh material. The original slots and
+source mesh remain intact. Use the monitor and camera toggles to compare or **X** to remove
+the effect before picking another for that slot. The modifier follows a slot **index**, so
+check placement after reordering slots. Duplicates made after adding the effect can share
+the generated material. Palette edits then affect both copies.
+
+The coat distributes up to 40,000 five-sided tufts (240,000 added faces) per modifier.
+The actual count varies with triangle sampling. A changed surface can redistribute them.
+For an animated groom with individually placed guides, use the hair tools instead.
+EEVEE uses the **Light and shadow** ramp for cel shading. Cycles uses the same surface
+palette with Principled lighting. Baking and game-engine shader conversion are separate steps.
+
+For an approved Python edit use ``bpy.ops.angelo.surface_effect(preset="SWEPT_FUR")``
+with the intended object and slot active. The other identifiers are ``PLUSH``, ``VELVET``,
+``OPAL`` and ``HAMMERED``. The operator supports Undo and refuses a second effect on the
+same slot. This is a modifier operation outside the typed material actions.
+
+Run ``tests/python/angelo_agent/run_native_suites.py --include test_blender_surface_effects``
+with the development binary for shared meshes, multiple slots, Undo, save/load and renders.
+Add ``--gui`` to capture the panel before and after removal.
+
+Real-Time Fur
+-------------
+
+On a UV-mapped mesh, choose **Material Properties > Surface Effects > Real-Time Fur**.
+This creates an opaque shader on the active slot with no additional geometry. Specify
+**Root**, **Middle** and **Tip** colors. Align UV islands from root to tip in one tile
+and choose the matching **UV Flow**. **Clumping** blends from a fine two-color coat
+at zero to overlapping tapered locks at one. Lower **Clumps Across** for broader
+locks, increase **Fiber Length** for longer points and set **Fiber Density** for
+fine streaks. Change **Seed** to redistribute the locks. These settings only affect
+map generation. The animated mesh keeps its original topology.
+
+Use **Restyle Fur** on an existing coat to regenerate this slot's shader and both maps.
+It recalls the last generation settings for coats saved with this feature. Older coats
+start with the new defaults. Restyling resets manual shader or texture edits on that
+slot. Linked copies keep their material. Use Material Preview to tune roughness, sheen,
+anisotropy and normal strength after restyling.
+
+Starting from Swept Fur or Plush replaces its tuft modifier. The dialog takes the
+end colors and the middle color from the palette. Undo restores the modifier, while **Remove Real-Time
+Fur** restores the underlying slot binding. Neither the tuft positions nor their
+direction transfer to the UV pattern. For a reviewed Python edit, use
+``bpy.ops.angelo.realtime_fur(clumping=0.85, clumps=29)``,
+``bpy.ops.angelo.restyle_realtime_fur(clumps=18)`` or ``bpy.ops.angelo.remove_realtime_fur()``.
+
+See :doc:`engine_export` for game runtime setup. The base material leaves the silhouette
+unchanged. **Open Engine Shaders** opens the optional Godot and Unity URP files for
+a fuzzy outline. Run the native suite ``test_blender_realtime_fur`` to verify the
+packed maps, deformation and animated GLB exports.
+
+Fitted hairstyles and freeform locks
+------------------------------------
+
+Use ``anime_hair_style`` in ``angelo_scene_program`` on the character mesh. This creates a parented,
+editable mesh. The card's Hair Strand action adds one strand. For example, to generate a chin-length
+bob with a fringe across the wearer's right eye on a previously created character called ``$hero``::
+
+    {"kind": "anime_hair_style", "target": "$hero", "parameters": {
+      "back_style": "SHORT_BOB", "bangs": "COVER_RIGHT", "length": 0.98,
+      "volume": 0.94, "curl": 0.03, "hair_color": [0.40, 0.69, 1.0, 1.0],
+      "tip_color": [0.30, 0.52, 0.90, 1.0]}}
+
+* ``BUZZ`` follows the scalp. ``CROP``, ``SPIKY_SHONEN`` and ``CURLY_TOP`` grow overlapping
+  locks from the scalp. The bob uses a rounded continuous sheet and a raised nape.
+  ``length`` adjusts growth or drop. ``fringe_length`` independently adjusts bangs.
+* ``AUTO`` side locks resolve to ``NONE`` for short cuts, bobs and custom builds, otherwise
+  ``MEDIUM``. ``AUTO`` bangs resolve to ``NONE`` for scalp cuts and custom builds, otherwise
+  ``M_BANGS``. Explicit choices win. Omitting the back style still selects ``MEDIUM_LAYERED``.
+  Rebuilding an older short bob or spiky cut uses the new geometry. Existing saved meshes stay intact.
+* Add ``guides`` to any preset, or choose ``CUSTOM`` to supply all the locks. Set ``scalp_cap``
+  to false for a bare base, such as a narrow crest. Each guide uses 2–32 distinct consecutive
+  points from root to tip, with up to 96 guides per operation. For example::
+
+    {"kind": "anime_hair_style", "target": "$hero", "parameters": {
+      "back_style": "CUSTOM", "guides": [
+        {"points": [[0, 0, 1], [0, -0.1, 1.25], [0.25, -0.2, 1.5]],
+         "width": 0.3, "thickness": 0.12, "tip": 0.05, "roll": 20, "region": "bangs"}]}}
+
+Guide coordinates use head centre as origin and each local axis's head radius as one unit.
+Positive X is the wearer's left, negative Y points forward and positive Z points up.
+Width and thickness use the X radius. Roll sets the initial cross-section rotation in degrees.
+Tip is the final width fraction. Region assigns optional physics weights to ``bangs``, ``side_l``,
+``side_r`` or ``back``. Authored paths retain their own length. Place roots on the scalp and
+sample curves closely around bends. Vertex clearance cannot prevent every crossing between
+sparse samples or between locks. Verify the result from multiple angles. Imported meshes
+without head landmarks use a bounds estimate and need to follow the same axis convention.
+
 Interactive operators
 ---------------------
 

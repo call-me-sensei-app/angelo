@@ -117,8 +117,19 @@ def always_allow_rows(controller, call, wrap, width, size, font):
 
 
 def always_allow_button(controller, call):
-    """``((action, label), ...)``: the card's standing-consent buttons, in order, or () when it offers none."""
+    """``((action, label[, value]), ...)``: secondary action buttons above Approve/Decline, or () when none."""
     buttons = []
+    if getattr(call, "name", None) == "angelo_job_start":
+        shown = getattr(getattr(call, "precondition", None), "shown", None) or {}
+        existing = shown.get("existing_render")
+        if isinstance(existing, dict) and existing.get("job"):
+            if existing.get("state") == "running":
+                buttons.append(("job_view_progress", iface_("View progress"), existing["job"]))
+            else:
+                buttons.append(("job_open", iface_("Open existing result"), existing["job"]))
+        if isinstance(getattr(call, "arguments", None), dict) and call.arguments.get("output"):
+            buttons.append(("job_choose_folder", iface_("Change folder…"), ""))
+        return tuple(buttons)
     if controller.offers_session_allow(call):
         buttons.append(("script_session_allow", iface_("Allow for this session")))
     if controller.offers_remember_script(call):
@@ -283,8 +294,18 @@ def dispatch(context, controller, state, action, value):
     elif action == "job_resume":   # A disabled one (another file open, say) is never dispatched.
         record = job_ui.manager().record(value)
         done = record is not None and job_ui.resume(record, controller, context.window) is not None
+    elif action == "job_view_progress":
+        record = job_ui.manager().record(value)
+        done = record is not None
+        if done:
+            state.setdefault("expanded", set()).add(("job", value))
     elif action == "job_details":
         state.setdefault("expanded", set()).symmetric_difference_update({("job", value)})
+    elif action == "job_choose_folder":
+        import bpy
+        from . import grant_guard
+        res = grant_guard.clicked(bpy.ops.angelo).choose_project_folder('INVOKE_DEFAULT')
+        done = bool({'RUNNING_MODAL', 'FINISHED'} & set(res))
     job_ui.redraw()
     return done
 
@@ -303,6 +324,8 @@ REFUSED = {
     "flow_stop_run": n_("This run had already finished, so there was nothing to stop."),
     "job_cancel": n_("This background job couldn't be stopped. It may have ended already."),
     "job_open": n_("The file this job made couldn't be opened. It may have been moved or deleted."),
+    "job_view_progress": n_("That render job is no longer available to inspect."),
+    "job_choose_folder": n_("Couldn't open the folder picker right now. Try again in a moment."),
     "job_resume": n_("The missing frames weren't rendered. Check the job's card, then try again."),
     "script_standing_off": n_("Scripts still run without asking: turning it off was refused. Try again in a moment."),
     "script_session_allow": n_("Scripts weren't allowed: this script is no longer waiting, or a script is running "

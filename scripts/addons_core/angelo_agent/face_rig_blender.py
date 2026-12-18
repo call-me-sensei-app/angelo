@@ -23,7 +23,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
-from . import face_rig_keysig as keysig, face_rig_mesh as mesh_math
+from . import face_rig_keysig as keysig, face_rig_mesh as mesh_math, mesh_buffers
 from .display_text import Text
 from .face_rig_spec import NAMES
 from .ui_text import n_
@@ -64,7 +64,7 @@ def _reference_co(obj):
     if me.shape_keys is not None and me.shape_keys.reference_key is not None:
         me.shape_keys.reference_key.data.foreach_get("co", co)
     else:
-        me.vertices.foreach_get("co", co)
+        mesh_buffers.read_positions(me, co)
     return co.reshape(n, 3)
 
 

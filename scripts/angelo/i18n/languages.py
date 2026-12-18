@@ -42,5 +42,5 @@ PLURAL_CATEGORIES = ("zero", "one", "two", "few", "many", "other")
 # Names that are never translated: products and companies the interface refers to, and render engines (a product
 # name: Blender's catalogue maps "Cycles" to its F-curve modifier sense, "Döngüler"; render_engines.NAMES).
 ENGINE_NAMES = ("Cycles", "EEVEE", "Eevee", "Workbench", "V-Ray", "Octane", "LuxCore", "Redshift", "Arnold",
-                "RenderMan")
+                "RenderMan", "Unreal 5.9")
 PRODUCT_NAMES = ("Angelo", "Blender", "Claude", "ChatGPT", "Codex", "OpenAI", "Anthropic") + ENGINE_NAMES

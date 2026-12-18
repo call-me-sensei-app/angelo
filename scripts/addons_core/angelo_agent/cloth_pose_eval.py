@@ -17,6 +17,7 @@ from .cloth_refit_mask import (
 )
 from .cloth_refit_state import first_topology_modifier
 from .deformable_bvh_bridge import try_create_native_bvh
+from . import mesh_buffers
 
 
 @contextlib.contextmanager
@@ -62,7 +63,7 @@ def _eval_mesh_world_np(obj, depsgraph):
     mw_arr = np.array(mw, dtype=np.float64)
     if n_v > 0:
         vbuf = np.empty(n_v * 3, dtype=np.float32)
-        mesh.vertices.foreach_get("co", vbuf)
+        mesh_buffers.read_positions(mesh, vbuf)
         verts_np = vbuf.reshape(n_v, 3).astype(np.float64) @ mw_arr[:3, :3].T + mw_arr[:3, 3]
     else:
         verts_np = np.zeros((0, 3), dtype=np.float64)

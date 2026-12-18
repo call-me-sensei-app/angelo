@@ -9,8 +9,8 @@
     "feature_request": "https://github.com/openai/codex/issues/21796"
   },
   "fork": {
-    "branch": "angelo/rust-v0.177.3-2.5.0",
-    "commit": "d54276f512e2de462cf9e740e169334606255ff9",
+    "branch": "angelo/rust-v0.177.3-3.0.0-perf",
+    "commit": "4f6ee63cdf6edbea43ad05ac64d47a48614ccf58",
     "repository": "https://github.com/call-me-sensei-app/codex",
     "_public_commit": "public_commit and public_tag: the published branch's head (the same tree as commit, the one the bundled codex was built from) and its tag, added once the maintainer publishes the branch."
   },

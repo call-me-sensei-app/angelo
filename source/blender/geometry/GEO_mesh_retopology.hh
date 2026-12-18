@@ -50,6 +50,9 @@ struct RetopologyResult {
   /** How many times the fields were solved (more than once when the spacing was corrected). */
   int field_solves = 0;
   double target_edge_length = 0.0;
+  int recovered_parts = 0;
+  int uncovered_parts_skipped = 0;
+  bool spacing_adapted = false;
   Vector<std::string> notes;
 };
 

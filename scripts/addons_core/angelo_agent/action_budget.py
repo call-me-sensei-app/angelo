@@ -482,6 +482,9 @@ def assert_stage_budgets(context):
 
 
 def _update_stage(context):
+    if getattr(context, 'is_live_card', False):
+        context.view_layer.update()
+        return
     # Some context-sensitive native kernels require a current view layer. Do
     # not evaluate *any* staged input before every stack/dependency is bounded.
     from .exact_fence import end

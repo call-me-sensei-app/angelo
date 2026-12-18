@@ -309,11 +309,22 @@ GAME_RIG = _schema({"source": ARMATURE_NAME, "target_engine": {"enum": ["GODOT",
                                                                "default": "UNREAL"}}, required=("source",))
 ROOT_MOTION = _schema({"armature": ARMATURE_NAME, "mode": {"enum": ["ROOT", "IN_PLACE"], "default": "ROOT"},
                        "yaw": {"type": "boolean", "default": False}}, required=("armature",))
-IK_ADD = _schema({"armature": ARMATURE_NAME}, required=("armature",))
-IK_FK = _schema({"armature": ARMATURE_NAME, "mode": {"enum": ["IK", "FK"], "default": "IK"},
-                 "limb": {"enum": ["ALL", "ARMS", "LEGS"], "default": "ALL"},
-                 "snap": {"type": "boolean", "default": True}, "key": {"type": "boolean", "default": False}},
-                required=("armature",))
+IK_ADD = _schema({
+    "armature": ARMATURE_NAME,
+    "limb": {"enum": ["ALL", "ARMS", "LEGS", "AUTO"], "default": "ALL"},
+}, required=("armature",))
+IK_FK = _schema({
+    "armature": ARMATURE_NAME,
+    "mode": {"enum": ["IK", "FK"], "default": "IK"},
+    "limb": {"enum": ["ALL", "ARMS", "LEGS"], "default": "ALL"},
+    "snap": {"type": "boolean", "default": True},
+    "key": {"type": "boolean", "default": False},
+    "bake_range": {"type": "boolean", "default": False},
+    "frame_start": {"type": "integer", "minimum": -100000, "maximum": 100000, "default": 1},
+    "frame_end": {"type": "integer", "minimum": -100000, "maximum": 100000, "default": 24},
+    "step": {"type": "integer", "minimum": 1, "maximum": 60, "default": 1},
+    "hide_inactive_ik": {"type": "boolean", "default": False},
+}, required=("armature",))
 PROPOSE = _schema({
     "mesh": {"type": "string", "minLength": 1, "maxLength": 63},
     # rig_auto_review.given_markers reads it: marker names (rig_auto_landmarks.MARKERS) to world [x, y, z].

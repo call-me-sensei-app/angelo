@@ -261,12 +261,13 @@ class ProgramReferenceTests(unittest.TestCase):
         # measured 17,486 B reference / 28,358 B team plan / 28,387 B forwarded.
         # v2.4.0 opt-r2 lossless prompt/reference tightening: 17,486 -> 17,418 B ref / 24,863 B team plan / 24,892 B fwd.
         # v2.5.0 integrated (+25 deferred action kind names -> 128 kinds): measured 17,938 B ref / 25,383 B team plan / 25,412 B fwd.
-        self.assertLessEqual(len(program_reference().encode()), 17980)
+        # v3.0.0 integrated (200 action kinds incl. v2.6–v3.0, foliage, jewelry, VRM): measured 19,372 B ref / 26,817 B team plan / 26,846 B fwd.
+        self.assertLessEqual(len(program_reference().encode()), 19420)
         self.assertLessEqual(len(codex_instructions(short_identifiers=True, deferred=True, plan=True, team=True).encode()),
-                             25440)
+                             26880)
         # A runtime that shows tools' pictures without image() reads that sentence instead (+29 B, image_proof).
         self.assertLessEqual(len(codex_instructions(short_identifiers=True, deferred=True, plan=True, team=True,
-                                                    forwarded=True).encode()), 25470)
+                                                    forwarded=True).encode()), 26910)
 
     def test_a_correction_repeats_no_schema_the_reference_states(self):
         operations = [{"tool": "angelo_scene_program", "arguments": {"mode": "APPLY", "operations": [

@@ -28,9 +28,84 @@ Where to find it
 
 * Chat bar :menuselection:`+ --> Rig --> Motion from Words…` and F3 > Motion from Words (``angelo.ai_motion``): the card
   (`The card`_) on the selected rig, or the rig of the selected mesh.
+* Chat bar :menuselection:`+ --> Rig --> Pose Connector…` or F3 > Pose Connector
+  (``angelo.motion_combo``) opens the `Pose Connector`_ panel. You can also find it under
+  **Character & Groom** in the Studio command palette.
 * Chat bar :menuselection:`+ --> Rig --> In-between…` and F3 > Fill an In-between (``angelo.ai_inbetween``): the
   in-between card on the selected rig, with the keys around the playhead.
 * **The agent**: ``angelo_job_start`` with ``kind: MOTION`` (`The job`_), ``between`` for an in-between.
+
+Pose Connector
+==============
+
+Select an armature or a mesh bound to it. Open **Pose Connector** and place the playhead at the start
+of the shot. You can leave this panel beside the character while you pose it. No model or account is required.
+Begin with the two poses that define the movement. Add poses only where you want to direct the path or
+timing more closely. **Connect Poses** interpolates the controls. AI generation is a separate choice per gap.
+
+#. Enter Pose Mode and use the rig's own controls, including IK targets and poles. Choose **Capture Pose**.
+   You can change the controls and capture again on this same frame. Each capture stores the control
+   values in the draft. With Auto Keying on, moving controls can also key the current action.
+#. To move through the scene, move the rig's root in Pose Mode or the armature in Object Mode between captures.
+   The panel shows changes to armature location along each local axis. Moving both adds both motions.
+   Plan each foot contact with the IK targets. Moving the rig alone carries the feet with it.
+#. Drag the thumbnails to reorder poses. Select one and use **Recall** to put it back on the rig.
+   On an unchanged connected take, **Recall F …** also goes to that frame so the camera follows the pose.
+   While editing a draft, **Recall** leaves the playhead where it is.
+   Adjust the controls, then use **Replace**. **Duplicate**, **Remove**, **Undo Edit** and **Redo** edit the sequence.
+#. Select a destination pose. **Travel time** sets the frames from the previous hold to this pose.
+   **Flow** uses clamped Bézier handles, **Ease** slows at both ends, **Linear** keeps an even rate on
+   each channel, and **Step** holds the previous pose until the change. Under **Edit pose**, add a hold
+   or move the sequence start to the playhead with **Start Here**.
+#. **Connect Poses** creates an action with pose markers and editable curves grouped by bone.
+   **Play Take** previews the range. Choose **Edit Poses** to revise the sequence. The previous action
+   stays available. On humanoids you can also add effects and a camera in a separate collection.
+   With effects off, **Refine Gap** opens MotionBricks for the selected transition of 0.57 to 1.9 seconds.
+   Model setup and generation are separate choices.
+
+For **Flow** transitions shorter than the model minimum, **Connect Poses** uses the feet in your
+two poses to estimate which leg carries the weight on supported Angelo IK rigs. It keys the
+foot controls and adjusts the hips for reach. These generated keys do not add poses to the strip.
+Use **Linear**, **Ease** or **Step** for direct interpolation without this contact pass.
+
+Connect before saving the file. To resume, make the connected action active and choose **Load Action Poses**
+in a fresh panel. This samples only the saved poses, even after generating motion. For a local change, use
+the gap tools below. **Connect Poses** rebuilds the entire sequence from the poses and keeps the old action.
+The connector keys local bone transforms, numeric pose-bone properties and constraint influences.
+It also keys armature location on axes that moved or were already animated, in the parent's coordinates.
+The rig evaluates its own constraints. Object rotation, scale and external constraint targets are separate.
+
+To adjust travel, poses and foot placement in a game, select the connected rig and choose
+**File > Export > Procedural Motion (.zip)**. See :doc:`engine_export` for Unity, Godot and Unreal setup.
+
+Revise one transition
+---------------------
+
+Select the pose **at the end** of the transition. The gap starts after the previous pose's hold.
+On a connected take with effects off, the panel offers two ways to direct that gap.
+
+* On a compatible humanoid, use **Refine Gap** to fill a supported interval with MotionBricks. Confirm
+  the frame range. **Reroll Gap** requests another variation of that interval, keeping the end poses,
+  the motion outside them and the previous action. **Edit Gap** goes back to the same pair of poses.
+* For a specific correction, move to a whole frame strictly inside the gap and pose the rig. Choose
+  **Key Pose at F …**. This keys the current controls in a copy, retains existing keys on other frames
+  and splits the transition at that frame. Select the new pose to work on the first half or the original
+  destination to work on the second half. Each half has its own duration check. Short intervals can
+  still be keyed and played. In a draft, **Insert Pose at F …** splits the timing before you connect.
+
+To change a detail on a generated take, key the pose in the panel so the connector remembers the new
+boundary. A key inserted in the Graph Editor alone does not add a pose to the strip. Turning off Auto
+Keying while posing avoids changing the active action before you create the copy.
+
+The agent can connect existing action frames with ``angelo_job_start``, ``kind`` set to ``MOTION``, the rig's
+handle as ``target`` and a ``combo`` such as
+``{"poses":[{"frame":1},{"frame":30,"gap":16,"ease":"EASE","hold":5},{"frame":1,"gap":20}]}``.
+Supply at least two frames in playback order. Repeats and reversals are allowed. Travel defaults to the
+positive source frame difference or 12 frames. The first source frame sets the start unless ``combo.start``
+is given. Valid easing values are ``FLOW``, ``EASE``, ``LINEAR`` and ``STEP``. Optional ``combo.effects``
+entries are ``TRAILS``, ``ECHOES``, ``ACCENTS`` and ``CAMERA``. The receipt lists the action, range,
+channels and pose markers. To vary one existing gap, use a separate ``MOTION`` request with ``between``
+and the next ``seed``. The GUI suites are ``test_blender_motion_combo`` and ``test_blender_motion_gap``.
 
 Who can run it
 ==============
@@ -133,6 +208,12 @@ MB installed, 10 s on a cloud VM), the same way.
 In-between
 ==========
 
+The worker uses ``seed`` to select model inputs. Zero uses the nearest native duration with full context.
+Successive seeds try nearby durations within four model frames, then shorter windows of follow-through
+after the target. The target itself and all four lead-in poses stay fixed. The clip rate fits the original
+scene frames. This finite set cycles, and different inputs can produce similar results. On a connected
+take the action remembers the last seed for each filled gap, including across save, reopen and Undo.
+
 ``between`` [from, to]: the character's pose at ``from`` and at ``to`` (scene frames 0.57 to 1.9 s apart, what one
 MotionBricks generation spans) and the motion between them. It goes on rigs whose bones carry their own keys (FK, with
 or without Angelo IK on them) and on rigs moved by their controls (IK, or a control rig such as Rigify, the kind
@@ -166,14 +247,24 @@ Angelo's auto-rig builds; "In-between on a control rig" below). Motion from Word
    the character's keys there, in a copy of its action. Each channel meets the character's own curve exactly at both
    frames (the difference fades across the gap; an Euler angle by whole turns, a quaternion's sign first) and gets a key
    at both. Nothing outside the gap plays differently (``motion_seam``): each end's outer segment is kept exactly (its
-   handles as they were, or the original curve split at the end where it had no key, the touched handles made Free);
+   handles as they were, or the original curve split at the end where it had no key, the touched handles made Free).
+   The neighbour's opposite handle is kept too. If smoothing changes more distant handles when the curve
+   updates, Angelo restores and checks them, including on an action with earlier fills. This also applies
+   to a reroll. Equivalent whole turns and quaternion signs are accounted for on the far side of the gap;
    where nothing is keyed outside an end, its extrapolation is kept (Constant holds the end's value; for Linear the
    end key becomes Bezier with its outer handle on the original line, and a Linear end key starting the gap keeps its
    segment straight with thirds handles), at the curve's own first and last keys too, kept or not (a Linear last key
    takes its slope from the key before it, which the gap may replace); each is sampled again after (100 frames
    beyond each end), the job refused if it moved; a channel with an F-Curve modifier is refused (its keys can't
    hold values the modifier then changes). A channel the character never keyed holds its unkeyed value there, read
-   before retargeting (which writes the rig's values as it bakes) and restored after. The original action is kept (named in
+   before retargeting (which writes the rig's values as it bakes) and restored after.
+
+   With both Angelo leg IK chains fully active and independent foot controls, a final pass evaluates the
+   merged action including armature travel. It holds the ankle and foot orientation in world space during
+   each model contact, eases corrections through the swing and shifts the hips for reach. Boundary poses
+   take priority over conflicting contacts. This pass requires a uniformly scaled rig and directly
+   writable controls. The final checks measure the evaluated rig using its transform at each frame.
+   The original action is kept (named in
    the receipt; as Motion from Words keeps one, never writing linked data). The fill is absolute poses, so it goes into the action's bottom layer whatever layer is
    active (``motion_layers``), and only while that layer is all that plays: it plays (not muted, influence above 0,
    soloed or nothing soloed; only layer index 0 is read raw, as Blender evaluates layers) and no other playing

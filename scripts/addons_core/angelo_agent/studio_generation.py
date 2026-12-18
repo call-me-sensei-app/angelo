@@ -267,6 +267,8 @@ def generate(binding, model, prompt, options, references, directory, emit, cance
             body, content_type = multipart(body, [("image[]", data, mime) for data, mime in loaded])
         else:
             content_type = "application/json"
+        if cancel.is_set():
+            raise GenerationCancelled(n_("Stopped locally before submission"))
         emit({"status": "generating", "progress": 5})
         response = binding_json(binding, endpoint, body, content_type, transport)
         files = []
@@ -321,6 +323,8 @@ def generate(binding, model, prompt, options, references, directory, emit, cance
             else:
                 body.update(mode="preview", prompt=prompt)
         route = "/openapi/v1/image-to-3d/" if loaded else "/openapi/v2/text-to-3d/"
+    if cancel.is_set():
+        raise GenerationCancelled(n_("Stopped locally before submission"))
     result = binding_json(binding, endpoint, body, transport=transport)
     identity = task_identity(result.get("data", {}).get("task_id") if mode == "tripo_api" else result.get("result"))
     emit({"task_id": identity, "task_route": route, "status": "generating"})
@@ -352,6 +356,9 @@ def generate(binding, model, prompt, options, references, directory, emit, cance
         if mode == "meshy_api" and not _meshy_is_t3(model) and not loaded and textured and not refining:
             # Both stages are disclosed in the Generate confirmation. Never
             # silently submit a second charged job just to make a thumbnail.
+            if cancel.is_set():
+                emit({"task_id": identity, "preview_task_id": identity, "task_route": route})
+                raise GenerationCancelled(n_("Stopped local monitoring. The submitted provider task may still finish and be billed; its task ID is saved"))
             body = {"mode": "refine", "preview_task_id": identity, "enable_pbr": True}
             result = binding_json(binding, endpoint, body, transport=transport)
             previous, identity = identity, task_identity(result.get("result"))

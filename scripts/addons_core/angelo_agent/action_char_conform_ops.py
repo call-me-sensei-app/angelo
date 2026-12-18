@@ -192,6 +192,25 @@ def _inspect_character_conform(source_obj, *, target_obj=None, scene=None, lock_
             "worst_region": reg_diag["worst_region"],
             "top_hotspots": reg_diag["top_hotspots"],
         })
+    if out["shape_key_count"] > 0 and source_obj.data.shape_keys is not None:
+        try:
+            from . import face_rig_facts
+            sv_m, _se_m, st_m = _mesh_world_arrays(source_obj)
+            kbs = [kb for kb in source_obj.data.shape_keys.key_blocks[1:] if kb.name not in (BACKUP_SHAPE_KEY, CONFORM_SHAPE_KEY)]
+            mw_s = np.array(source_obj.matrix_world, dtype=np.float64)
+            buf, sh = np.empty(len(sv_m) * 3, dtype=np.float32), {}
+            for kb in kbs[:32]:
+                if len(kb.data) == len(sv_m):
+                    kb.data.foreach_get("co", buf)
+                    sh[kb.name] = (buf.reshape(-1, 3).astype(np.float64) @ mw_s[:3, :3].T + mw_s[:3, 3]) - sv_m
+            if sh:
+                sw = face_rig_facts.sweep_motion(sv_m, st_m, sh, landmarks=None)
+                out["facial_motion_sweep"] = {
+                    "ok": sw["ok"], "poses_tested": sw["poses_tested"],
+                    "issue_count": sw["issue_count"], "issues": sw["issues"][:6],
+                }
+        except Exception:  # noqa: BLE001
+            pass
     return out
 
 

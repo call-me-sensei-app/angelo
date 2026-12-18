@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Which account a billed run's provider profile is signed in to, checked before the run (stdlib only, no network).
 
-A profile folder's name (``eval-account``) never proves its account: a browser sign-in signs in whatever account that
+A profile folder's name (``account-2``) never proves its account: a browser sign-in signs in whatever account that
 browser holds, and a folder was re-signed into the maintainer's main account before (2026-10-30, 2026-11-05). So every
 billed start reads the account itself and refuses another one (``provider_isolation`` for each
 ``ANGELO_TEST_REAL_PROVIDERS`` opt-in and its connection store, and ``check_billed`` for the billed harnesses outside
@@ -40,7 +40,7 @@ import time
 import uuid
 from pathlib import Path
 
-# The evaluation account, the ChatGPT account every ChatGPT eval bills (never the maintainer's main one), is named outside the
+# Account 2, the ChatGPT account every ChatGPT eval bills (never the maintainer's main one), is named outside the
 # repository, as Claude's expected account is: <account id prefix>[|<email>], from the release kit or bench machine.
 CODEX_ACCOUNT_ENV = "ANGELO_TEST_CODEX_ACCOUNT"
 CLAUDE_ACCOUNT_ENV = "ANGELO_TEST_CLAUDE_ACCOUNT"   # The expected Claude account (email or account UUID).

@@ -285,3 +285,62 @@ class KitBuilder:
                 self.focus.append((action, value))
         count = -(-len(tiles) // columns)
         self.y += count * tile_h + max(0, count - 1) * gap
+
+    def slider(self, action, key, label, value, lo, hi, unit="", enabled=True):
+        """Scrubbable/steppable numeric studio slider with -/+ fine-nudge and track jump hits."""
+        from . import ui_kit_studio  # noqa: F401
+        s = self.s
+        h = 36.0 * s
+        btn_w = 20.0 * s
+        bar_h = 18.0 * s
+        bar_top = h - bar_h - 3.0 * s
+        tw = max(24.0 * s, self.inner - 2.0 * btn_w - 12.0 * s)
+        hits = []
+        if enabled:
+            hits = [((0.0, bar_top, btn_w, bar_h), f"{action}_dec", key)]
+            buckets = 11
+            bw_seg = tw / float(buckets)
+            for idx in range(buckets):
+                frac = idx / float(buckets - 1)
+                hits.append(((btn_w + 6.0 * s + idx * bw_seg, bar_top, bw_seg, bar_h), f"{action}_set", (key, frac)))
+            hits.append(((self.inner - btn_w, bar_top, btn_w, bar_h), f"{action}_inc", key))
+        self.kit("slider", h, {"label": label, "value": value, "lo": lo, "hi": hi, "unit": unit,
+                               "action": action, "key": key, "enabled": enabled}, hits)
+
+    def stack_row(self, key, title, subtitle="", visible=True, blend_label="", opacity=1.0, selected=False,
+                  vis_action="layer_vis", up_action="layer_up", down_action="layer_down",
+                  remove_action="layer_remove", select_action="layer_select"):
+        """Reorderable studio layer/stack row with visibility toggle, blend/opacity display & up/down/remove."""
+        from . import ui_kit_studio  # noqa: F401
+        s = self.s
+        h = 34.0 * s
+        vis_w, bw, gap = 22.0 * s, 18.0 * s, 3.0 * s
+        bx = self.inner - (bw * 3.0 + gap * 2.0 + 6.0 * s)
+        hits = [
+            ((5.0 * s, 4.0 * s, vis_w, h - 8.0 * s), vis_action, key),
+            ((vis_w + 8.0 * s, 2.0 * s, max(20.0 * s, bx - vis_w - 12.0 * s), h - 4.0 * s), select_action, key),
+            ((bx, 4.0 * s, bw, h - 8.0 * s), up_action, key),
+            ((bx + bw + gap, 4.0 * s, bw, h - 8.0 * s), down_action, key),
+            ((bx + 2.0 * (bw + gap), 4.0 * s, bw, h - 8.0 * s), remove_action, key),
+        ]
+        self.kit("stack_row", h, {"key": key, "title": title, "subtitle": subtitle, "visible": visible,
+                                  "blend_label": blend_label, "opacity": opacity, "selected": selected}, hits)
+
+    def swatch_strip(self, action, items, selected):
+        """Horizontal row of live clickable material/color swatches ``[(value, label, rgba)]``."""
+        from . import ui_kit_studio  # noqa: F401
+        s = self.s
+        h = 34.0 * s
+        n = max(1, len(items))
+        gap = 6.0 * s
+        sw = max(24.0 * s, (self.inner - gap * (n - 1)) / n)
+        hits = [((idx * (sw + gap), 0.0, sw, h), action, item[0]) for idx, item in enumerate(items)]
+        self.kit("swatch_strip", h, {"items": tuple(items), "selected": selected, "action": action}, hits)
+
+    def progress_bar(self, label, fraction, cancel_action=None):
+        """Non-blocking progress bar with % readout and optional Cancel button."""
+        from . import ui_kit_studio  # noqa: F401
+        s = self.s
+        h = 28.0 * s
+        hits = [((self.inner - 48.0 * s, h - 16.0 * s, 48.0 * s, 16.0 * s), cancel_action, None)] if cancel_action else []
+        self.kit("progress_bar", h, {"label": label, "fraction": fraction, "cancel_action": cancel_action}, hits)

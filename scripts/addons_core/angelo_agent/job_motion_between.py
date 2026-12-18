@@ -55,24 +55,22 @@ class BetweenRunner(MotionRunner):
     pinned, replaces_action = True, False   # The model works from the action's own poses: a changed action is refused.
 
     def admit(self):
-        from . import motion_install, motion_runtime
+        from . import motion_install, motion_layers, motion_runtime
+        from .job_motion import refuse_stretched_time
+        from .motion_between_control import refuse
         target = self.target
         name = admit_rig(target)
         ad = target.animation_data
         if ad is None or ad.action is None or getattr(ad, "action_slot", None) is None:
             raise refusal(NO_ACTION, "VALIDATION", name=name)
         self.name = name
-        from .motion_between_control import refuse
-        refuse(self, None)   # Before anything is copied or evaluated in the work scene (hardening r1 SHOULD).
-        from .job_motion import refuse_stretched_time
+        refuse(self, None)   # Before anything is copied or evaluated (hardening r1 SHOULD).
         refuse_stretched_time(self.scene)
         _refuse_curve_forms(target, name)
-        from .motion_layers import absolute_refused
-        if absolute_refused(target):   # The fill is absolute poses in the bottom layer (motion_layers).
+        if motion_layers.absolute_refused(target):   # The fill is absolute poses in the bottom layer (motion_layers).
             raise refusal(LAYERED, "VALIDATION", name=name)
         _refuse_nla(target, name)
-        scene = self.scene
-        fps = scene.render.fps / scene.render.fps_base
+        fps = self.scene.render.fps / self.scene.render.fps_base
         self.gap = spec.between_gap(self.request["between"], fps)
         if self.gap is None:
             seconds = (self.request["between"][1] - self.request["between"][0]) / fps
@@ -100,10 +98,10 @@ class BetweenRunner(MotionRunner):
 
     def _hand_over(self, ready):
         """The merged action onto the person's rig in place of theirs, which is kept (``motion_job_safety.keep``)."""
-        from .motion_layers import absolute_refused, bind_slot
-        if absolute_refused(self.target):   # A layer was keyed or changed meanwhile (also a ``_basis`` change).
-            raise refusal(LAYERED, "VALIDATION", name=self.name)
+        from . import motion_layers, motion_seam_rotation
         from .motion_between_control import refuse
+        if motion_layers.absolute_refused(self.target):   # A layer was keyed or changed meanwhile (also a ``_basis`` change).
+            raise refusal(LAYERED, "VALIDATION", name=self.name)
         refuse(self, None)   # Again before assignment: drivers changed while it waited (hardening r1 MUST 3).
         _refuse_nla(self.target, self.name)   # A strip added while it waited (hardening r4).
         # Re-check NLA/constraint takeover for FK rigs (control-rig switches are checked at the rig stage).
@@ -111,11 +109,10 @@ class BetweenRunner(MotionRunner):
         if found:
             raise refusal(TAKEOVER, "UNSUPPORTED", name=self.name, setting=found)
         if ready.get("shifts"):
-            from .motion_seam_rotation import refuse_shifted_readers
-            refuse_shifted_readers(self.target, ready["shifts"], ready["last"])
+            motion_seam_rotation.refuse_shifted_readers(self.target, ready["shifts"], ready["last"])
         ad = self.target.animation_data
         original, merged = ad.action, ready["action"]
-        bind_slot(ad, merged, ready["slot"])
+        motion_layers.bind_slot(ad, merged, ready["slot"])
         safety.keep(original, merged)   # The person can switch back to it; linked data never written.
 
     def _rig_steps(self):
@@ -127,15 +124,12 @@ class BetweenRunner(MotionRunner):
         try:
             plan = yield from super()._rig_steps()
         finally:
-            if not timer_jobs.leaving():
-                if self.work.scene is not None:
-                    self.work.scene.frame_set(current, subframe=sub)
+            if not timer_jobs.leaving() and self.work.scene is not None:
+                self.work.scene.frame_set(current, subframe=sub)
         from .motion_between_control import refuse_steps
         yield from refuse_steps(self, plan)   # Drivers reading the scene; a control rig's switches through the gap.
-        if plan is None:   # A control rig's constraints are its switches' (``refuse``): FK rigs only.
-            found = takes_over(self.target)   # Its own words: a constraint taking an FK rig's bones over.
-            if found:
-                raise refusal(TAKEOVER, "UNSUPPORTED", name=self.name, setting=found)
+        if plan is None and (found := takes_over(self.target)):   # FK rigs only; control-rig constraints are its switches'.
+            raise refusal(TAKEOVER, "UNSUPPORTED", name=self.name, setting=found)
         return plan
 
     def _begin(self):
@@ -174,67 +168,58 @@ class BetweenRunner(MotionRunner):
 
     def _apply_steps(self, answer):
         """The in-between on the character as steps (motion_steps), run in time slices by ``MotionRunner``."""
-        from . import motion_clip
+        from . import job_motion_apply, motion_clip, motion_conditions
         self.rollback = None
         try:
             clip = motion_clip.read(answer["clip"])
-            from .motion_conditions import hold, job_fps
-            hold(self)   # At the frame rate the samples were asked at (r6 MUST 2): fitted and staged at it.
-            spec.fit_to_gap(clip, self.request["between"], job_fps(self))
+            motion_conditions.hold(self)   # At the frame rate the samples were asked at (r6 MUST 2): fitted and staged at it.
+            spec.fit_to_gap(clip, self.request["between"], motion_conditions.job_fps(self))
             settled = motion_clip.settle_on_floor(clip, pinned=True)   # The fill's feet on the floor, ends untouched.
             self.rollback = safety.Rollback(self.target, pose=False, assign=False, owned=self.work.removable_actions)
             self.ready = None
             yield 0.0
-            from .job_motion_apply import refresh_copy
-            yield from refresh_copy(self)
+            yield from job_motion_apply.refresh_copy(self)
             yield
-            receipt = yield from self._clip_steps(answer, clip, settled)
-            return receipt
+            return (yield from self._clip_steps(answer, clip, settled))
         except Exception as error:   # noqa: BLE001 - every change undone before the failure is reported.
             raise safety.ApplyFailed(error, self.rollback.undo() if self.rollback is not None else []) from error
 
     def _clip_steps(self, answer, clip, settled):
-        from . import motion_checks, motion_clip, motion_plant, motion_world
+        from . import motion_between_control as mbc, motion_checks, motion_clip, motion_plant, motion_world
         from .game_rig import role_map
         from .motion_steps import scaled
         scene, target, copy = self.work.scene, self.target, self.copy
         first, last = self.request["between"]
         frames = list(range(first, last + 1))
-        from .motion_between_control import failure_detail, sample_times, verify_steps
-        times = sample_times(first, last) if self.plan is not None else frames
+        times = mbc.sample_times(first, last) if self.plan is not None else frames
         if self.plan is not None:   # Its match held in the world at every sampled whole and fractional time.
             self.plan.world = motion_world.of(target, times, self.scene,
                                               bones=motion_world.plan_bones(target, self.plan))
         original = target.animation_data.action
         collection = self.work.own(bpy.data.collections.new("Angelo motion source"))
         scene.collection.children.link(collection)
-        source, generated, source_roles, under = None, None, {}, None
+        source, generated, source_roles, under, seamed_desired = None, None, {}, None, None
         unkeyed = safety.snapshot(target)   # What the rig's unkeyed channels hold (read only: the copy is posed).
-        seamed_desired = None
         try:
             source = yield from scaled(motion_clip.build_source_steps(clip, "MotionSource", collection, scene,
                                                                       start_frame=first), 0.0, 0.2, clip.frames + 8)
             if clip.contacts is not None:   # Which clip joint plays each foot role, to read its contact column.
                 source_roles = role_map(source)[0]
-            seam, under = None, None
+            seam = None
             if self.plan is not None:
                 from .motion_between_seam import own_ends, person_under, planted_ends, seamed
+                from .motion_control_transfer import _proxy_parents   # The planted poses' own hierarchy.
                 own = own_ends(self.reader(), (first, last), self.work)
                 under = self.work.adopt(person_under(copy, original, target.animation_data.action_slot, first, last))
-                from .motion_control_transfer import _proxy_parents   # The planted poses' own hierarchy.
                 roles = self.plan.roles
                 parents = {roles[r]: roles[p] for r, p in _proxy_parents(
                     copy, roles, getattr(self.plan, "proxy_parents", None)).items()}
                 ends = [roles[chain[2]] for chain in self.plan.chains]   # Each IK limb's hand or foot.
-                def seam(poses):   # Met to the person's ends as poses (motion_between_seam).
-                    return planted_ends(seamed(poses, first, last, own, parents), poses, own, first, last, ends,
-                                        parents)
+                seam = lambda poses: planted_ends(seamed(poses, first, last, own, parents), poses, own, first, last, ends, parents)  # noqa: E731
             result = yield from scaled(motion_plant.retarget_planted_steps(
                 source, copy, 'KEEP', plant=clip.contacts is not None, plan=self.plan,
                 control=self.plan is not None, seam=seam, underlay=under), 0.2, 0.8, 4 * (last - first + 1))
-            seamed_desired = result.pop("desired", None)
-            generated = result["action"]
-            fk_seamed = False
+            seamed_desired, generated, fk_seamed = result.pop("desired", None), result["action"], False
             if self.plan is None and clip.contacts is not None:
                 from .motion_between_seam import fk_seam_steps
                 fk_seamed = yield from fk_seam_steps(copy, self.reader(), first, last, self.work)
@@ -247,9 +232,8 @@ class BetweenRunner(MotionRunner):
                     desired = yield from played_steps(copy, times, self.work)
                     yield from restore_seam_neighbors_steps(touched, first, last)
                 except BaseException:   # Cancel/abandon: discard staging without yielding in finally.
-                    if not timer_jobs.leaving():
-                        if copy.animation_data is not None:
-                            copy.animation_data.action = None
+                    if not timer_jobs.leaving() and copy.animation_data is not None:
+                        copy.animation_data.action = None
                     raise
         finally:   # The source and anything else made in its collection, even when stopped while it was built.
             if not timer_jobs.leaving():   # A load or quit frees this with the file: touch nothing then.
@@ -264,11 +248,8 @@ class BetweenRunner(MotionRunner):
                              "it: run it again")
         merged = self.work.adopt(safety.own_copy(original))   # Local, even of an override action (hardening r1 MUST 2; r8 MUST 2).
         merged.name = _action_name(original)
-        reader = self.reader()
-        ad_target = target.animation_data
-        slot_handle = (ad_target.action_slot.handle
-                       if ad_target is not None and ad_target.action_slot is not None else None)
-        shifts = {}
+        reader, ad_target, shifts = self.reader(), target.animation_data, {}
+        slot_handle = ad_target.action_slot.handle if ad_target is not None and ad_target.action_slot is not None else None
         try:
             inside = _curves_inside(copy, generated, first, last)
             from .motion_layers import absolute_refused, bind_slot
@@ -287,23 +268,29 @@ class BetweenRunner(MotionRunner):
                       "shifts": shifts, "last": last}
         control = None
         if self.plan is not None:   # The merged action through the rig's own solve (motion_between_control).
-            control = yield from verify_steps(self.plan, reader, desired, first, last, self.work,
-                                              reference=seamed_desired)
+            control = yield from mbc.verify_steps(self.plan, reader, desired, first, last, self.work,
+                                                  reference=seamed_desired)
             if not control["ok"]:
-                raise RuntimeError(failure_detail(control))
-        after = _joint_positions(reader, (first, last), scene)
+                raise RuntimeError(mbc.failure_detail(control))
         roles, _, _ = role_map(reader)
-        hips, feet = yield from scaled(motion_checks.sample_steps(reader, roles, frames), 0.8, 1.0, len(frames))
         floor, height = motion_checks.rest_floor_and_height(reader)
         from .motion_workspace import scene_fps
         fps = scene_fps(scene)   # The job's own rate in its work scene (r10 MUST 3).
         clearance = motion_checks.rest_clearance(reader, roles, floor)
         contacts = {}
         if clip.contacts is not None:
+            feet = [k for k in ("LeftFoot", "RightFoot", "LeftToes", "RightToes") if k in roles]
             for role, column in motion_checks.contact_columns(source_roles, clip.contact_joints, feet).items():
                 contacts[role] = motion_checks.contacts_on_frames(clip.contacts[:, column], clip.fps, fps,
                                                                   len(frames))
-        checks = motion_checks.measure(feet, contacts, hips, height, floor, fps, clearance=clearance)
+        if contacts and self.plan is None:
+            from .motion_ik_contacts import plant_steps
+            yield from scaled(plant_steps(reader, roles, frames, contacts, fps, shifts), .8, .9, len(frames))
+        after = _joint_positions(reader, (first, last), scene)
+        knee_tracks = []
+        hips, feet = yield from scaled(motion_checks.sample_steps(reader, roles, frames, knee_tracks=knee_tracks), .9, 1., len(frames))
+        checks = motion_checks.measure(feet, contacts, hips, height, floor, fps, clearance=clearance,
+                                       knee_tracks=knee_tracks or None)
         checks["ends"] = _ends_check(self.ends, after, height)
         checks["ground"]["settled"] = round(settled, 4)
         if answer.get("model_foot_slide") is not None:   # The model's own, on its skeleton (meters), for comparison.
@@ -318,6 +305,15 @@ class BetweenRunner(MotionRunner):
         receipt = spec.receipt(merged.name, len(frames), round(len(frames) / fps, 2), checks, {},
                                self.request["seed"], "MotionBricks-SOMA-RP-v1", notes)
         receipt["between"] = [first, last]
+        receipt["action_uid"] = merged.session_uid
+        from . import motion_combo_spec as combo
+        saved = combo.saved(original)
+        if saved:
+            times = list(combo.timing(saved["poses"], saved["start"]))
+            if any((a[1], b[0]) == (first, last) for a, b in zip(times, times[1:])):
+                merged[combo.gap_seed_key(first, last)] = self.request["seed"]
+        if "target_poses" in answer:
+            receipt["variation"] = {"tokens": answer["tokens"], "target_poses": answer["target_poses"]}
         if control is not None:   # How the merged control action measured through the solve (the evidence).
             receipt["control"] = {k: control[k] for k in ("inside", "ends", "worst")}
         return receipt
@@ -405,7 +401,8 @@ def _replace_inside(target, inside, first, last, unkeyed, carrier=None, fade=Tru
     return drain(_replace_inside_steps(target, inside, first, last, unkeyed, carrier=carrier, fade=fade))
 
 
-def _replace_inside_steps(target, inside, first, last, unkeyed, carrier=None, fade=True, per_step=2, shifts=None):
+def _replace_inside_steps(target, inside, first, last, unkeyed, carrier=None, fade=True, per_step=2, shifts=None,
+                          handles=None):
     """Merge ``inside`` into the bottom layer of ``carrier``/``target`` between ``first`` and ``last``, preserving
     rotation continuity and exterior playback, yielding every ``per_step`` curves. Returns (channels, max seam)."""
     import math
@@ -451,8 +448,7 @@ def _replace_inside_steps(target, inside, first, last, unkeyed, carrier=None, fa
             exterior = motion_seam.Exterior(curve, first, last)
             exterior.shift_after(delta_after, sign_after)
         pts, xs, order = motion_seam._curve_times(curve)
-        lo_i = int(np.searchsorted(xs, first, side="right"))
-        hi_i = int(np.searchsorted(xs, last, side="left"))
+        lo_i, hi_i = int(np.searchsorted(xs, first, side="right")), int(np.searchsorted(xs, last, side="left"))
         for idx in sorted((int(order[i]) if order is not None else i for i in range(lo_i, hi_i)), reverse=True):
             curve.keyframe_points.remove(pts[idx], fast=True)
         for frame, value in ((first, mine_first), (last, end_value)):   # Both ends pinned to the character's own.
@@ -470,6 +466,13 @@ def _replace_inside_steps(target, inside, first, last, unkeyed, carrier=None, fa
                     pt.interpolation = 'BEZIER'
                 setattr(pt, "handle_%s_type" % side, 'AUTO_CLAMPED')
         curve.update()
+        if handles and key in handles:
+            pts, xs, order = motion_seam._curve_times(curve)
+            for frame, right, left in handles[key]:
+                a, b = motion_seam._key_at(pts, xs, order, frame), motion_seam._key_at(pts, xs, order, frame + 1)
+                a.handle_left_type = a.handle_right_type = b.handle_left_type = b.handle_right_type = 'FREE'
+                a.handle_right, b.handle_left = (frame + 1. / 3., right), (frame + 2. / 3., left)
+            curve.update()
         if exterior is not None:
             exterior.restore()
             exterior.check()

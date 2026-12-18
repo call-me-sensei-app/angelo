@@ -60,34 +60,51 @@ def metadata_status(mode, code, output):
 
 GEMINI = "gemini_subscription"
 # The modes whose connections each have a runtime profile of their own, checked at start-up (ui.start_native_checks).
-OWN_PROFILE_MODES = frozenset({"codex_subscription", "codex_api", "claude_subscription", GEMINI})
+OWN_PROFILE_MODES = frozenset({"codex_subscription", "codex_api", "claude_subscription", GEMINI, "opencode"})
 
 
-def gemini_exchange(settings, state_dir, login, cancelled=None):
+def _log_gemini(login, code):
+    """Non-secret console diagnostic for Gemini sign-in and status check failures (reason code or exception type only)."""
+    print("Angelo: Gemini %s did not complete (%s)" % ("sign-in" if login else "status check", code))
+
+
+def gemini_exchange(settings, state_dir, login, cancelled=None, on_browser=None):
     """A Gemini subscription's status check or personal sign-in (``antigravity_signin``) as ``(status, logged_in)``;
     a refusal becomes its translatable sentence (``display_text.Text``), never Python's words."""
     from . import antigravity_signin
     from .display_text import Text
     settings = dict(settings, auth_directory=settings.get("auth_directory") or state_dir)
     try:
-        return (antigravity_signin.sign_in if login else antigravity_signin.status)(settings, settings["auth_directory"],
-                                                                                    cancelled)
+        if login:
+            if on_browser is not None:
+                return antigravity_signin.sign_in(settings, settings["auth_directory"], cancelled, on_browser=on_browser)
+            return antigravity_signin.sign_in(settings, settings["auth_directory"], cancelled)
+        return antigravity_signin.status(settings, settings["auth_directory"], cancelled)
     except Exception as error:   # noqa: BLE001 - every outcome is a status the page shows.
+        from . import gemini_subscription
         recipe = getattr(error, "i18n", None)
         if isinstance(recipe, list) and len(recipe) == 2 and isinstance(recipe[0], str):
             fields = recipe[1] if isinstance(recipe[1], dict) else {}
             try:
-                return Text(recipe[0], **fields), False
+                status = Text(recipe[0], **fields)
             except (KeyError, IndexError, ValueError):
-                pass
-        from . import gemini_subscription
+                status = None
+            if status is not None:
+                _log_gemini(login, gemini_subscription.refusal_code(recipe[0]) or type(error).__name__)
+                return status, False
         from .antigravity_rpc import AcpError
         from .antigravity_session import Refused
         if isinstance(error, Refused):   # Never the agent's own words (they may name an account).
+            _log_gemini(login, gemini_subscription.refusal_code(error.reason) or type(error).__name__)
             return Text(error.reason, **error.fields), False
         if isinstance(error, AcpError):
+            _log_gemini(login, "PROTOCOL")
             return Text(gemini_subscription.PROTOCOL), False
-        print("Angelo: Gemini sign-in ended (%s)" % type(error).__name__)   # The type only: no paths, no account.
+        from . import antigravity_home, windows_private
+        if isinstance(error, (antigravity_home.Unsafe, windows_private.NotPrivate)):
+            _log_gemini(login, "PROFILE_PERMISSIONS")
+            return Text(gemini_subscription.PROFILE_PERMISSIONS), False
+        _log_gemini(login, type(error).__name__)   # The type only: no paths, no account.
         return Text(gemini_subscription.SIGN_IN_FAILED), False   # AcpEnded, OSError and the rest.
 
 
@@ -135,18 +152,19 @@ class NativeAuthentication:
         owned_paths.require_writable(Path(state_dir)).mkdir(parents=True, exist_ok=True, mode=0o700)
         from .provider_registry import GENAI, is_mcp
         gemini, mcp = mode == GEMINI, is_mcp(mode)
-        if (gemini or mcp) and api_key:
+        opencode = mode == "opencode"
+        if (gemini or mcp or opencode) and api_key:
             raise ValueError("API keys are configured separately from subscription sign-in")
         if api_key:
             from . import credential_binding
             api_key = credential_binding.clean_key(api_key, mode=mode)
-        if (login or api_key or mcp) and not gemini:
+        if (login or api_key or mcp or opencode) and not gemini:
             from .connection_access import personal_refusal_now
             if (refusal := personal_refusal_now(GENAI if mcp else None)) is not None:
                 with self.lock:
                     self.status[identity or mode] = refusal
                 return None
-        command, env = (None, None) if (gemini or mcp) else native_auth_command(mode, settings, state_dir, login, bool(api_key))
+        command, env = (None, None) if (gemini or mcp or opencode) else native_auth_command(mode, settings, state_dir, login, bool(api_key))
         identity = identity or mode
         with self.lock:
             if identity in self.running or self.closed:
@@ -162,7 +180,7 @@ class NativeAuthentication:
             from .display_text import Text
             from .ui_text import n_
             self.status[identity] = ("Saving API credential…" if api_key
-                                     else "Complete sign-in in your browser…" if login
+                                     else "Complete sign-in in your browser…" if (login and not gemini)
                                      else Text(n_("Checking MCP connection…")) if mcp else "Checking native sign-in…")
 
         def run():
@@ -170,7 +188,11 @@ class NativeAuthentication:
             try:
                 with self.lock:
                     cancelled = self.closed or self._cancelled.get(identity) == attempt
-                if not cancelled and (gemini or mcp):
+                if not cancelled and opencode:
+                    from .opencode_provider import executable
+                    executable()   # The chat catalog verifies the protocol and the local account's models.
+                    status = "Connected to OpenCode"
+                elif not cancelled and (gemini or mcp):
                     def stopped():   # Cancel, close or a newer attempt: its mark is never published.
                         with self.lock:
                             return (self.closed or self._cancelled.get(identity) == attempt
@@ -180,7 +202,13 @@ class NativeAuthentication:
                         rec = settings.get("record") or {"id": identity, "mode": mode}
                         status, logged_in = mcp_sessions.exchange(rec, settings.get("auth_directory") or state_dir, login, stopped)
                     else:
-                        status, logged_in = gemini_exchange(settings, state_dir, login, stopped)
+                        def opening_browser():
+                            with self.lock:
+                                if (not self.closed and self._attempts.get(identity) == attempt
+                                        and self._cancelled.get(identity) != attempt):
+                                    self.status[identity] = "Complete sign-in in your browser…"
+                        status, logged_in = gemini_exchange(settings, state_dir, login, stopped,
+                                                            on_browser=opening_browser if login else None)
                 elif not cancelled:
                     # Provider-owned browser flow; cancellation never closes a browser window.
                     process = launch(command, env=env, cwd=str(state_dir), stdin=subprocess.PIPE if api_key else subprocess.DEVNULL,

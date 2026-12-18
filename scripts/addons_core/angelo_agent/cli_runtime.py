@@ -63,6 +63,8 @@ def _process_path():
     return os.pathsep.join(entry for entry in _process_env("PATH").split(os.pathsep) if os.path.isabs(entry))
 
 RUNTIMES = {
+    "opencode": {"label": "OpenCode", "floor": (1, 19, 6), "ceiling": (1, 19, 6),
+                 "relies_on": "acp --pure, HTTP MCP and session config options", "update": "opencode upgrade"},
     # Moved at every release (doc/angelo/ai_providers.rst, "Claude Code's range"): the floor is the newest release
     # that passed runtime_launch_check.py and that Claude Code's stable channel delivers; the ceiling the newest the
     # release's gates ran on (2.1.337; 2.1.316, 2.1.332 and 2.1.337 passed runtime_launch_check.py).
@@ -80,14 +82,14 @@ RUNTIMES = {
     "agy": {"label": "Antigravity CLI", "floor": (1, 5, 1), "ceiling": (1, 5, 12),
             "relies_on": "agy acp with session config options", "update": "agy update"},
 }
-INSTALL = {"claude": "npm install -g @anthropic-ai/claude-code, or brew install --cask claude-code",
+INSTALL = {"opencode": "npm install -g opencode-ai", "claude": "npm install -g @anthropic-ai/claude-code, or brew install --cask claude-code",
            "codex": "npm install -g @openai/codex, or brew install --cask codex",
            "agy": "curl -fsSL https://antigravity.google/cli/install.sh | bash"}
 # Linux has no Homebrew casks: Claude Code's own installer or npm, and npm for Codex (a release bundles its own).
-LINUX_INSTALL = {"claude": "curl -fsSL https://claude.ai/install.sh | bash, or npm install -g @anthropic-ai/claude-code",
+LINUX_INSTALL = {"opencode": "npm install -g opencode-ai", "claude": "curl -fsSL https://claude.ai/install.sh | bash, or npm install -g @anthropic-ai/claude-code",
                  "codex": "npm install -g @openai/codex",
                  "agy": "curl -fsSL https://antigravity.google/cli/install.sh | bash"}
-LINUX_UPDATE = {"claude": "claude update, or npm install -g @anthropic-ai/claude-code",
+LINUX_UPDATE = {"opencode": "opencode upgrade", "claude": "claude update, or npm install -g @anthropic-ai/claude-code",
                 "codex": "npm install -g @openai/codex", "agy": "agy update"}
 CODEX_BUNDLE = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
 
@@ -269,6 +271,8 @@ def _find_executable(name, configured=""):
         if _is_executable(candidate):
             return candidate
     directories = known_directories()
+    if name == "opencode":
+        directories = (str(Path.home() / ".opencode" / "bin"), *directories)
     found = shutil.which(name, path=os.pathsep.join(directories))
     if found:
         return found
@@ -288,10 +292,11 @@ def _find_executable(name, configured=""):
 _chosen = (("codex", ""), ("claude", ""))
 
 
-def choose(codex_path="", claude_path=""):
+def choose(codex_path="", claude_path="", opencode_path=""):
     """Take the person's chosen executables as read from Preferences now (the main thread)."""
     global _chosen
-    value = (("codex", str(codex_path or "")), ("claude", str(claude_path or "")))
+    value = (("codex", str(codex_path or "")), ("claude", str(claude_path or "")),
+             ("opencode", str(opencode_path or "")))
     if value != _chosen:
         _chosen = value
 

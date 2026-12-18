@@ -159,9 +159,13 @@ class DirectChannels(_DirectDeliveryMixin):
 
         # Document-change safety: reads auto-rotate (inheriting context folders read-only); edits fail stale first.
         moved = False
+        is_ro_prog = False
+        if tool == "angelo_scene_program":
+            from .agent_catalog_ux import is_read_only_program
+            is_ro_prog = is_read_only_program(arguments)
         if (controller.document_invalid or getattr(controller, "awaited_file", None) is not None
                 or controller.document != self.env.document_key()):
-            if tool not in DIRECT_READ_TOOLS:
+            if tool not in DIRECT_READ_TOOLS and not is_ro_prog:
                 return self._reply(
                     work, controller, "stale",
                     "The open document changed since your last read; call a read tool (such as angelo_inspect_scene "
@@ -192,12 +196,26 @@ class DirectChannels(_DirectDeliveryMixin):
                 schema = exact_schema_for(tool)
                 if schema is not None:
                     details["exact_schema"] = schema
+                try:
+                    from .agent_catalog_ux import build_recovery_hint
+                    hint = build_recovery_hint(tool, arguments, str(error))
+                    if hint:
+                        details["recovery_hint"] = hint
+                except Exception:  # noqa: BLE001
+                    pass
             return self._reply(work, controller, code, str(error), result=details)
         except ValueError as error:
             details = {"tool": tool, "error": str(error)}
             schema = exact_schema_for(tool)
             if schema is not None:
                 details["exact_schema"] = schema
+            try:
+                from .agent_catalog_ux import build_recovery_hint
+                hint = build_recovery_hint(tool, arguments, str(error))
+                if hint:
+                    details["recovery_hint"] = hint
+            except Exception:  # noqa: BLE001
+                pass
             return self._reply(work, controller, "invalid", str(error), result=details)
 
         # Up-front check for external chat reference-id imports on angelo_attachment_file.

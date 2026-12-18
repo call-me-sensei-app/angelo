@@ -24,6 +24,7 @@ import bpy
 
 from . import (attribute_types, detail_frame, detail_nodes, detail_pieces_nodes as nodes, detail_pieces_spec as spec,
                detail_pieces_tiles as tiles, detail_spec, detail_system, detail_templates)
+from . import mesh_buffers
 
 MODIFIERS = {"FASTENERS": "Angelo Fasteners", "GRILLE": "Angelo Grilles", "CLOTH": "Angelo Cloth"}
 BUILDERS = {"FASTENERS": ("fasteners", nodes.build_fasteners, nodes.FASTENERS_GROUP),
@@ -49,7 +50,7 @@ def polygons(obj, depsgraph, chosen):
         loops = np.zeros(len(mesh.loops), dtype=np.int32)
         mesh.loops.foreach_get("vertex_index", loops)
         co = np.zeros(len(mesh.vertices) * 3)
-        mesh.vertices.foreach_get("co", co)
+        mesh_buffers.read_positions(mesh, co)
     finally:
         evaluated.to_mesh_clear()
     matrix = np.array(obj.matrix_world)

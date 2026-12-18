@@ -35,13 +35,14 @@ PASSIVE_OVERLAYS = frozenset({"angelo.intro", "angelo.card_host", "angelo.provid
 # when it is written, never found later by a dead chat.
 HOLDING_TOOLS = frozenset({"angelo.accept_native_preview",
                            "angelo.flow_menu",   # Director's Flows popup / Add step, while open: rows, arrows, Esc.
-                           "angelo.render_region_draw",   # Dragging a region to render: holds the pointer until done.
+                           "angelo.render_region_draw", "angelo.lasso_target_select",   # Dragging a region / 3D lasso.
                            "angelo.auto_rig_markers",   # Rig from Markers' modal: drags, M, R, Enter and Esc until done.
                            "angelo.shape_cut",   # Drawing a Shape Cut: holds the pointer until it commits or cancels.
                            "angelo.light_place",   # Placing a light: holds the pointer and wheel until kept or put back.
                            "angelo.decal_place",   # Placing decals by hand: clicks place, Esc ends, navigation passes.
-                           # Scatter's paint brush: strokes hold the pointer, Esc ends, navigation passes.
+                           # Scatter's paint brush and Foliage Studio brush: strokes hold the pointer, Esc ends.
                            "angelo.scatter_paint",
+                           "angelo.foliage_brush",
                            # The Quick Helpers wheel: open until a choice, a click in its middle, Esc or right click.
                            "angelo.helper_wheel",
                            # UV Layout by hand: its mesh is mid-layout in Edit Mode; Esc stops, navigation passes.
@@ -56,11 +57,16 @@ HOLDING_TOOLS = frozenset({"angelo.accept_native_preview",
                            "angelo.garment_draw_panel",
                            "angelo.garment_sketch_folds",
                            "angelo.garment_live_drape",
+                           "angelo.garment_pattern_editor",
                            "angelo.retopo_surface_draw",
                            "angelo.puppet_pose_modal",
                            "angelo.pose_tween_slider",
                            "angelo.tactile_hand_feel",
                            "angelo.anim_motion_trail_edit",
+                           "angelo.anim_slider_scrub",
+                           "angelo.hair_texture_draw",
+                           "angelo.motion_combo_drag_strip",
+                           "angelo.pbr_brush_paint",
                            "angelo.char_conform_pin_modal",
                            "angelo.rig_transfer_joints_modal"})
 

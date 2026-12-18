@@ -18,7 +18,7 @@ import bmesh
 import bpy
 
 import qa_look  # noqa: E402
-from angelo_agent import feature_guide, helpers_files  # noqa: E402
+from angelo_agent import feature_guide, helpers_files, helpers_reports, helpers_tidy, helpers_tidy_data  # noqa: E402
 from angelo_agent.helpers_spec import HelperError  # noqa: E402
 from test_blender_helpers import add, fresh, select, world  # noqa: E402
 
@@ -148,16 +148,116 @@ def split_normals_in_edit_mode():
     mesh.normals_split_custom_set([(0.1, 0.3, 1), (0.7, 0.1, 1), (0, 0, 1), (0, 0, 1), (0, 0, 1)])
     before = [tuple(item.vector) for item in mesh.corner_normals]
     select([obj])
-    object_refused = refusal(bpy.ops.angelo.tidy_mesh, "has custom split normals")
+    object_refused = refusal(bpy.ops.angelo.tidy_mesh, "has custom split normals", clear_custom_normals=False)
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.mesh.select_all(action="SELECT")
     bm = bmesh.from_edit_mesh(mesh)
-    refused = refusal(bpy.ops.angelo.tidy_mesh, "has custom split normals")
-    check("custom_split_normals_protect_object_and_live_edit_mesh", object_refused and refused and len(bm.verts) == 5)
+    refused = refusal(bpy.ops.angelo.tidy_mesh, "has custom split normals", clear_custom_normals=False)
+    check("custom_split_normals_protect_when_opt_out", object_refused and refused and len(bm.verts) == 5)
     bpy.ops.object.mode_set(mode="OBJECT")
-    check("custom_split_normals_still_match", mesh.has_custom_normals and
+    check("custom_split_normals_still_match_after_opt_out", mesh.has_custom_normals and
           all(max(abs(a - b) for a, b in zip(was, now.vector)) < 1e-5 for was, now in zip(before, mesh.corner_normals))
           and len(mesh.corner_normals) == len(before))
+
+    # Default tidy_mesh clears custom split normals and tidies the straight-side point in Edit Mode.
+    # Also verify an unselected sibling mesh in multi-object Edit Mode keeps its custom normals untouched.
+    untouched = mesh_object("Untouched sibling", [(4, 0, 0), (5, 0, 0), (5, 1, 0), (4, 1, 0)], faces=[(0, 1, 2, 3)])
+    untouched.data.polygons[0].use_smooth = True
+    untouched.data.normals_split_custom_set([(0.2, 0.4, 1), (0.5, 0.1, 1), (0, 0, 1), (0, 0, 1)])
+    untouched_before = [tuple(item.vector) for item in untouched.data.corner_normals]
+    select([obj, untouched], obj)
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="DESELECT")
+    bm_a = bmesh.from_edit_mesh(mesh)
+    for v in bm_a.verts:
+        v.select_set(True)
+    for e in bm_a.edges:
+        e.select_set(True)
+    for f in bm_a.faces:
+        f.select_set(True)
+    bmesh.update_edit_mesh(mesh)
+    res_edit = bpy.ops.angelo.tidy_mesh()
+    in_edit = bpy.context.mode == "EDIT_MESH"
+    bm = bmesh.from_edit_mesh(mesh)
+    verts_after_edit = len(bm.verts)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    check("custom_split_normals_cleared_in_edit_mode",
+          "FINISHED" in res_edit and in_edit and not mesh.has_custom_normals and verts_after_edit == 4)
+    check("unselected_edit_sibling_keeps_custom_normals", untouched.data.has_custom_normals and
+          all(max(abs(a - b) for a, b in zip(was, now.vector)) < 1e-5
+              for was, now in zip(untouched_before, untouched.data.corner_normals)))
+
+    # A clean Object Mode mesh with custom normals is left untouched (no silent shading destruction).
+    select([untouched], untouched)
+    res_clean = bpy.ops.angelo.tidy_mesh()
+    check("clean_mesh_keeps_custom_normals",
+          "FINISHED" in res_clean and untouched.data.has_custom_normals and
+          all(max(abs(a - b) for a, b in zip(was, now.vector)) < 1e-5
+              for was, now in zip(untouched_before, untouched.data.corner_normals)))
+
+    # A dirty hard-surface Object Mode mesh with custom split normals clears them AND keeps sharp creases.
+    bent = mesh_object(
+        "Hard crease panel",
+        [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (1, 0, 1), (1, 1, 1), (0.5, 0, 0)],
+        faces=[(0, 6, 1, 2, 3), (1, 4, 5, 2)],
+    )
+    for poly in bent.data.polygons:
+        poly.use_smooth = True
+    # Face 0 faces +Z, face 1 faces +X; set crisp split normals along the shared (1, 2) crease edge.
+    bent.data.normals_split_custom_set([(0, 0, 1)] * 5 + [(1, 0, 0)] * 4)
+    select([bent], bent)
+    receipt = helpers_tidy.tidy(bpy.context, [bent])
+    entry = receipt["meshes"][0]
+    sharp_attr = bent.data.attributes.get("sharp_edge")
+    sharp_count = sum(1 for item in sharp_attr.data if item.value) if sharp_attr is not None else 0
+    summary = helpers_reports.tidy_summary(receipt["meshes"])
+    # Also test a CORNER FLOAT_VECTOR custom_normal mesh with NO pre-existing sharp_edge attribute:
+    # preserve_hard_edges_from_custom_normals must detect the normal split and mark sharp_edge itself.
+    bent_free = mesh_object(
+        "Hard crease free",
+        [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (1, 0, 1), (1, 1, 1), (0.5, 0, 0)],
+        faces=[(0, 6, 1, 2, 3), (1, 4, 5, 2)],
+    )
+    for poly in bent_free.data.polygons:
+        poly.use_smooth = True
+    cn_attr = bent_free.data.attributes.new("custom_normal", "FLOAT_VECTOR", "CORNER")
+    for item, vec in zip(cn_attr.data, [(0, 0, 1)] * 5 + [(1, 0, 0)] * 4):
+        item.vector = vec
+    select([bent_free], bent_free)
+    receipt_free = helpers_tidy.tidy(bpy.context, [bent_free])
+    entry_free = receipt_free["meshes"][0]
+    sharp_free = bent_free.data.attributes.get("sharp_edge")
+    sharp_free_count = sum(1 for item in sharp_free.data if item.value) if sharp_free is not None else 0
+    check("dirty_object_mode_clears_normals_and_preserves_sharp_crease",
+          not bent.data.has_custom_normals and len(bent.data.vertices) == 6 and
+          entry["custom_normals_before"] and not entry["custom_normals_after"] and
+          entry["custom_normals_cleared"] and sharp_count >= 1 and
+          "cleared custom normals" in summary.lower() and
+          not helpers_tidy_data.has_custom_normals(bent_free.data) and
+          entry_free["hard_edges_preserved"] >= 1 and sharp_free_count >= 1)
+
+    # Blender 5.3 free FLOAT_VECTOR custom_normal (POINT domain): clearing on dirty mesh + exact rollback fidelity.
+    free_obj = mesh_object(
+        "Free normal panel",
+        [(0, 0, 0), (0.5, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)],
+        faces=[(0, 1, 2, 3, 4)],
+    )
+    free_attr = free_obj.data.attributes.new("custom_normal", "FLOAT_VECTOR", "POINT")
+    orig_vecs = [(0.0, 0.2, 1.0), (0.1, 0.1, 1.0), (0.2, 0.0, 1.0), (0.0, 0.0, 1.0), (-0.1, 0.0, 1.0)]
+    for item, vec in zip(free_attr.data, orig_vecs):
+        item.vector = vec
+    snap = helpers_tidy_data.snapshot_custom_normals(free_obj.data)
+    helpers_tidy_data.clear_split_normals(free_obj.data)
+    helpers_tidy_data.restore_custom_normals(free_obj.data, snap)
+    restored = free_obj.data.attributes.get("custom_normal")
+    rollback_ok = (restored is not None and restored.data_type == "FLOAT_VECTOR" and restored.domain == "POINT" and
+                   all(max(abs(a - b) for a, b in zip(vec, item.vector)) < 1e-5
+                       for vec, item in zip(orig_vecs, restored.data)))
+    select([free_obj], free_obj)
+    free_receipt = helpers_tidy.tidy(bpy.context, [free_obj])
+    check("free_float_vector_custom_normals_clear_and_rollback",
+          rollback_ok and not helpers_tidy_data.has_custom_normals(free_obj.data) and
+          len(free_obj.data.vertices) == 4 and free_receipt["meshes"][0]["custom_normals_cleared"])
 
 
 def _media(folder):

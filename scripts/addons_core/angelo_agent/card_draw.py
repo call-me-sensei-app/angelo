@@ -302,7 +302,9 @@ def _icon(view, name, rect):
     elif name in ("scatter", "look", "sky", "light_place", "light_list", "motion", "pixel_art",
                   "anime_style", "hand_grab", "shape_keys", "stylized_hair", "cloth_refit",
                   "garment_studio", "char_precision", "char_conform", "rig_transfer", "takes", "light_mixer",
-                  "animator_pack", "volume_array", "shelves_migrator"):
+                  "animator_pack", "volume_array", "shelves_migrator",
+                  "blockout_video", "pbr_paint", "openpbr_fx", "mograph_fields", "pro_scene",
+                  "skin_voxel", "v27_physics", "v27_char", "v30_fluids", "v30_pipeline", "jewelry_studio"):
         # The + menu tile's glyph (chat_add_menu.draw_glyph), scaled inside the disc and upright in RTL.
         from .chat_add_menu import draw_glyph
         view.shape(x, y, w, h, kit.TEAL_SOFT, r)

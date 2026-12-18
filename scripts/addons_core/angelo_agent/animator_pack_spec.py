@@ -4,49 +4,135 @@
 
 import json
 import math
+import re
 from types import MappingProxyType
 
-from .action_schema_types import NULLABLE_POINTER, array, boolean, enum, integer, nullable, obj, text
+from .animator_pack_schema import (
+    ANIM_LEG_ANTIPOP_SCHEMA,
+    ANIM_MOTION_TOOLS_SCHEMA,
+    ANIM_RIG_PICKER_BUILD_SCHEMA,
+    ANIM_SLIDERS_SCHEMA,
+    ANIM_SPACE_SWITCH_SCHEMA,
+    ANIMATOR_PACK_CREATES,
+    ANIMATOR_PACK_MUTATIONS,
+    ANIMATOR_PACK_NOTES,
+    ANIMATOR_PACK_SCHEMAS,
+    BONE_MASK_PRESETS,
+    GHOST_MODES,
+    MAX_SPACE_SWITCH_FRAMES,
+    MIRROR_ANIM_MODES,
+    MOTION_TOOL_OPERATIONS,
+    OFFSET_SPACES,
+    SELECT_SET_COLORS,
+    SELECT_SET_MODES,
+    SPACE_TYPES,
+    animator_pack_references,
+    animator_pack_resource_overrides,
+    animator_pack_spec_rules,
+    animator_pack_work_counts,
+    canonical_anim_leg_antipop,
+    canonical_anim_motion_tools,
+    canonical_anim_sliders,
+    canonical_anim_space_switch,
+)
 
 RIG_PICKER_PROP = "angelo_rig_picker_v1"
 SPACE_CONSTRAINT_TITLE = "Angelo_SpaceSwitch"
+SPACE_CONSTRAINT_PREFIX = "AngeloSpace_"
 
-BONE_MASK_PRESETS = (
-    "ALL",
-    "UPPER_BODY",
-    "LOWER_BODY",
-    "ARMS_ONLY",
-    "HANDS_ONLY",
-    "HEAD_FACE",
-    "SPINE_ONLY",
-)
-SPACE_TYPES = ("WORLD", "ROOT", "BONE", "OBJECT")
-GHOST_MODES = ("WIREFRAME", "SILHOUETTE", "BOTH")
+_TOKEN_RE = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")
 
+# Multi-character safe substrings (never false-positive inside unrelated bone names) + whole-token short keywords.
 _REGION_KEYWORDS = MappingProxyType({
-    "HEAD": ("head", "neck", "jaw", "eye", "brow", "lid", "lip", "chin", "face", "ear", "hair"),
-    "HAND": ("hand", "wrist", "thumb", "index", "middle", "ring", "pinky", "little", "finger", "palm", "metacarp"),
-    "ARM": ("shoulder", "clavicle", "collar", "upperarm", "upper_arm", "forearm", "lowerarm", "lower_arm", "arm", "elbow"),
-    "SPINE": ("spine", "chest", "torso", "rib", "waist", "abdomen", "pelvis", "hips", "hip", "root"),
-    "LEG": ("thigh", "upperleg", "upper_leg", "shin", "calf", "lowerleg", "lower_leg", "knee", "foot", "ankle", "toe", "heel", "leg"),
+    "HEAD": ("head", "neck", "jaw", "eye", "brow", "lid", "lip", "chin", "face", "ear", "hair",
+             "頭", "首", "目", "両目", "顔", "眉", "口", "髪"),
+    "HAND": ("hand", "wrist", "thumb", "index", "middle", "ring", "pinky", "little", "finger", "palm", "metacarp",
+             "手首", "親指", "人指", "中指", "薬指", "小指", "手先"),
+    "ARM": ("shoulder", "clavicle", "collar", "upperarm", "upper_arm", "forearm", "lowerarm", "lower_arm", "arm", "elbow",
+            "肩", "腕", "ひじ", "肘", "手捩", "腕捩"),
+    "SPINE": ("spine", "chest", "torso", "rib", "waist", "abdomen", "pelvis", "hips", "hip", "root",
+              "上半身", "下半身", "腰", "センター", "グルーブ", "全ての親"),
+    "LEG": ("thigh", "upperleg", "upper_leg", "shin", "calf", "lowerleg", "lower_leg", "knee", "foot", "ankle", "toe", "heel", "leg",
+            "足首", "足", "ひざ", "膝", "つま先", "踵", "かかと"),
 })
 
+# Short English tokens that must match as whole word tokens (e.g., "ear" must not match "forearm.R").
+_WHOLE_TOKEN_ONLY = frozenset({"ear", "eye", "lid", "lip", "jaw", "arm", "leg", "hip", "rib", "toe"})
 
-def classify_bone_region(bone_name):
-    """Classify a bone name into semantic picker region + side (L/R/C)."""
-    low = str(bone_name or "").lower()
-    side = "C"
-    if any(low.endswith(s) or s in low for s in (".l", "_l", "left")):
-        side = "L"
-    elif any(low.endswith(s) or s in low for s in (".r", "_r", "right")):
-        side = "R"
-    for region in ("HAND", "HEAD", "ARM", "LEG", "SPINE"):
-        if any(k in low for k in _REGION_KEYWORDS[region]):
-            return f"{region}_{side}" if region in ("ARM", "HAND", "LEG") and side in ("L", "R") else region
+# Japanese compound checks ordered from most specific (足首/手首) to general (首) so "左足首" never matches "首"->HEAD.
+_JP_REGION_RULES = (
+    ("HAND", ("手首", "親指", "人指", "中指", "薬指", "小指", "手先")),
+    ("LEG", ("足首", "つま先", "ひざ", "膝", "踵", "かかと", "足")),
+    ("ARM", ("手捩", "腕捩", "ひじ", "肘", "肩", "腕")),
+    ("SPINE", ("上半身", "下半身", "全ての親", "センター", "グルーブ", "腰")),
+    ("HEAD", ("両目", "頭", "首", "目", "顔", "眉", "口", "髪")),
+)
+
+
+def _ascii_tokens(text):
+    return [t.lower() for t in _TOKEN_RE.findall(str(text or ""))]
+
+
+def _detect_side(text):
+    raw = str(text or "")
+    low = raw.lower()
+    if "左" in raw:
+        return "L"
+    if "右" in raw:
+        return "R"
+    tokens = _ascii_tokens(raw)
+    if "left" in tokens or low.endswith((".l", "_l", "-l", " l")) or low.startswith(("l_", "l.", "l-")):
+        return "L"
+    if "right" in tokens or low.endswith((".r", "_r", "-r", " r")) or low.startswith(("r_", "r.", "r-")):
+        return "R"
+    # Check standalone L/R tokens (e.g., "arm_L_001" -> ["arm", "l", "001"]).
+    for tok in reversed(tokens):
+        if tok == "l":
+            return "L"
+        if tok == "r":
+            return "R"
+    return "C"
+
+
+def _match_region_text(raw):
+    if not raw:
+        return None
+    for region, jp_keys in _JP_REGION_RULES:
+        if any(k in raw for k in jp_keys):
+            return region
+    low = raw.lower()
+    tokens = set(_ascii_tokens(raw))
+    # Check ARM before HEAD and HAND/LEG before HEAD so compound names like "forearm" or "foot" win cleanly.
+    for region in ("HAND", "LEG", "ARM", "SPINE", "HEAD"):
+        for k in _REGION_KEYWORDS[region]:
+            if any(ord(ch) > 127 for ch in k):
+                continue
+            if k in _WHOLE_TOKEN_ONLY:
+                if k in tokens:
+                    return region
+            elif k in low:
+                return region
+    return None
+
+
+def classify_bone_region(bone_name, role=None):
+    """Classify a bone name (English, Japanese MMD, or canonical role hint) into semantic picker region + side (L/R/C)."""
+    if role:
+        rside = _detect_side(role)
+        if rside == "C":
+            rside = _detect_side(bone_name)
+        reg = _match_region_text(str(role))
+        if reg is not None:
+            return f"{reg}_{rside}" if reg in ("ARM", "HAND", "LEG") and rside in ("L", "R") else reg
+    raw = str(bone_name or "")
+    side = _detect_side(raw)
+    reg = _match_region_text(raw)
+    if reg is not None:
+        return f"{reg}_{side}" if reg in ("ARM", "HAND", "LEG") and side in ("L", "R") else reg
     return "OTHER"
 
 
-def filter_bones_by_mask(bone_names, preset="ALL", explicit_bones=None, collection_bones=None):
+def filter_bones_by_mask(bone_names, preset="ALL", explicit_bones=None, collection_bones=None, bone_roles=None):
     """Return ordered list of bone names admitted by a preset, collection, or explicit bone set."""
     all_names = list(bone_names or ())
     if explicit_bones:
@@ -67,18 +153,19 @@ def filter_bones_by_mask(bone_names, preset="ALL", explicit_bones=None, collecti
         "SPINE_ONLY": {"SPINE"},
     }.get(preset, set())
 
+    roles_map = bone_roles or {}
     out = []
     for name in all_names:
         low = name.lower()
-        reg = classify_bone_region(name)
-        if preset == "LOWER_BODY" and any(k in low for k in ("pelvis", "hips", "hip", "root")):
+        reg = classify_bone_region(name, role=roles_map.get(name))
+        if preset == "LOWER_BODY" and any(k in low or k in name for k in ("pelvis", "hips", "hip", "root", "下半身", "腰", "センター", "全ての親")):
             out.append(name)
         elif reg in allowed_regions:
             out.append(name)
     return out
 
 
-def project_rig_picker_layout(bone_rest_heads):
+def project_rig_picker_layout(bone_rest_heads, bone_roles=None):
     """Project 3D rest bone head positions into collision-free 2D front-body picker buttons in [0.06, 0.94]^2.
 
     Input: ``[(bone_name, (x, y, z)), ...]`` (armature local coordinates, +Z up, +X left).
@@ -94,12 +181,13 @@ def project_rig_picker_layout(bone_rest_heads):
     span_x = max(max_x - min_x, 1e-4)
     span_z = max(max_z - min_z, 1e-4)
 
+    roles_map = bone_roles or {}
     buttons = []
     for name, (x, _y, z) in items:
         # Front view faces character: character +X (left side) appears on viewer's right (u > 0.5)
         u = 0.08 + 0.84 * ((x - min_x) / span_x) if (max_x - min_x) > 1e-4 else 0.5
         v = 0.08 + 0.84 * (1.0 - (z - min_z) / span_z) if (max_z - min_z) > 1e-4 else 0.5
-        buttons.append({"bone": name, "region": classify_bone_region(name), "u": u, "v": v})
+        buttons.append({"bone": name, "region": classify_bone_region(name, role=roles_map.get(name)), "u": u, "v": v})
 
     # Deterministic relaxation pass to prevent overlapping 2D picker buttons
     min_dist = 0.055
@@ -112,9 +200,11 @@ def project_rig_picker_layout(bone_rest_heads):
                 dist = math.hypot(du, dv)
                 if dist < min_dist:
                     if dist < 1e-6:
-                        du, dv, dist = 1.0, 0.0, 1.0
-                    push = 0.5 * (min_dist - dist)
-                    ux, uy = du / dist, dv / dist
+                        ux, uy = 1.0, 0.0
+                        push = 0.5 * min_dist
+                    else:
+                        ux, uy = du / dist, dv / dist
+                        push = 0.5 * (min_dist - dist)
                     buttons[i]["u"] = max(0.06, min(0.94, buttons[i]["u"] - ux * push))
                     buttons[i]["v"] = max(0.06, min(0.94, buttons[i]["v"] - uy * push))
                     buttons[j]["u"] = max(0.06, min(0.94, buttons[j]["u"] + ux * push))
@@ -182,74 +272,3 @@ def nudge_trail_knot(knot_positions, knot_index, delta_xyz):
 
 def serialize_picker_layout(buttons):
     return json.dumps({"version": 1, "buttons": list(buttons)}, sort_keys=True, separators=(",", ":"))
-
-
-ANIM_SPACE_SWITCH_SCHEMA = obj({
-    "bone_name": text(63),
-    "space_type": enum(SPACE_TYPES, "WORLD"),
-    "parent_bone": nullable(text(63)),
-    "target": NULLABLE_POINTER,
-    "frame_start": integer(-10000, 100000, 1),
-    "frame_end": integer(-10000, 100000, 24),
-    "frame_step": integer(1, 24, 1),
-    "key_location": boolean(True),
-    "key_rotation": boolean(True),
-    "mask_preset": enum(BONE_MASK_PRESETS, "ALL"),
-}, ["bone_name"])
-
-ANIM_RIG_PICKER_BUILD_SCHEMA = obj({
-    "include_deform_only": boolean(False),
-    "mask_preset": enum(BONE_MASK_PRESETS, "ALL"),
-    "ghost_frames": array(integer(-10000, 100000), 0, 16, []),
-    "ghost_mode": enum(GHOST_MODES, "WIREFRAME"),
-    "install_overlay": boolean(False),
-}, [])
-
-ANIMATOR_PACK_SCHEMAS = {
-    "anim_space_switch": ANIM_SPACE_SWITCH_SCHEMA,
-    "anim_rig_picker_build": ANIM_RIG_PICKER_BUILD_SCHEMA,
-}
-ANIMATOR_PACK_MUTATIONS = {
-    "anim_space_switch": ("object", "pose", "animation"),
-    "anim_rig_picker_build": ("object", "armature"),
-}
-ANIMATOR_PACK_CREATES = {
-    "anim_space_switch": ["action_if_absent"],
-}
-ANIMATOR_PACK_NOTES = {
-    "anim_space_switch": (
-        "anim_space_switch: zero-pop space switcher on an ARMATURE target's pose bone. Samples exact world-space "
-        "pose matrices across [frame_start, frame_end], switches/installs the Angelo_SpaceSwitch CHILD_OF constraint "
-        "(WORLD, ROOT, BONE, or OBJECT target), and re-keys compensated local transforms so world trajectory pop is "
-        "< 0.1 mm. Optionally applies a non-destructive bone mask preset to the Action's F-Curves."
-    ),
-    "anim_rig_picker_build": (
-        "anim_rig_picker_build: auto-generates a normalized collision-free 2D front-body Rig Picker layout stored on "
-        "the ARMATURE target (filtered by mask_preset/deform flag) and optionally snapshots 3D onion-skin ghost frames."
-    ),
-}
-
-
-def canonical_anim_space_switch(result, _raw):
-    params = result["parameters"]
-    if params["frame_end"] < params["frame_start"]:
-        raise ValueError("anim_space_switch frame_end must be >= frame_start")
-    if params["space_type"] == "BONE" and not params.get("parent_bone"):
-        raise ValueError("anim_space_switch space_type='BONE' requires parent_bone")
-    if params["space_type"] == "OBJECT" and not params.get("target"):
-        raise ValueError("anim_space_switch space_type='OBJECT' requires target pointer")
-
-
-def animator_pack_spec_rules():
-    return {"anim_space_switch": canonical_anim_space_switch}
-
-
-def animator_pack_references(operation):
-    if operation.get("kind") != "anim_space_switch":
-        return []
-    tgt = (operation.get("parameters") or {}).get("target")
-    return [tgt] if tgt else []
-
-
-def animator_pack_work_counts(_kind, _params, base_counts):
-    return base_counts

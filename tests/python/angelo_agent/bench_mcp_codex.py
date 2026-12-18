@@ -427,7 +427,7 @@ def preflight(config):
     if not (home / "auth.json").is_file():
         problems.append("--codex-home is not signed in (run: CODEX_HOME=%s codex login)" % home)
     else:
-        try:   # Its id_token's claims: the evaluation account only (provider_accounts); never a token.
+        try:   # Its id_token's claims: account 2 only (provider_accounts); never a token.
             isolation.check_billed([("codex-profile", config["codex_home"])])
         except isolation.Refusal as refusal:
             problems.append("--codex-home: %s" % refusal)

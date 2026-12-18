@@ -132,6 +132,7 @@ POSE_DEFINITIONS = read_only.frozen({
 
 POSE_PROFILES = read_only.frozen({
     "STANDARD": ("arms_raised", "arms_forward", "torso_twist_l", "crouch_bend", "shoulder_shrug"),
+    "PRE_SIM_SCREEN": ("arms_raised", "cross_body_reach", "seated_chair"),
     "UPPER_BODY": ("arms_raised", "arms_forward", "torso_twist_l", "shoulder_shrug", "cross_body_reach"),
     "LOWER_BODY": ("crouch_bend", "stride_step", "seated_chair", "deep_squat"),
     "FULL": (

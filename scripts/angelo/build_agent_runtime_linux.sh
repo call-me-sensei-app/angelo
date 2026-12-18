@@ -103,6 +103,14 @@ export "${TARGET_ENV}_OPENSSL_DIR=$SSL_PREFIX" "${TARGET_ENV}_OPENSSL_NO_VENDOR=
 # Keep C dependencies such as bzip2-sys from probing distro pkg-config files (e.g. bzip2-devel in Blender's Rocky 8
 # image) and dynamically linking libraries whose sonames vary across distributions.
 export PKG_CONFIG_LIBDIR=/nonexistent PKG_CONFIG_PATH=""
+USE_PGO="${ANGELO_CODEX_PGO:-1}"
+LTO_MODE="${ANGELO_CODEX_LTO:-thin}"
+PGO_WORKLOAD="${ANGELO_CODEX_PGO_WORKLOAD:-$SOURCE/scripts/angelo/codex_pgo_workload.py}"
+PGO_PROFILE_OVERRIDE="${ANGELO_CODEX_PGO_PROFILE:-}"
+# Match Angelo's Linux x86-64 baseline (-march=x86-64-v2 in build_files/cmake/macros.cmake).
+BASE_RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=x86-64-v2"
+BASE_CFLAGS="${CFLAGS:-} -O3 -march=x86-64-v2"
+BASE_CXXFLAGS="${CXXFLAGS:-} -O3 -march=x86-64-v2"
 # No folder of this build in the binaries: Rust's panic locations and the C dependencies' __FILE__ name the fork, the
 # Cargo and rustup homes and the builder's home by neutral names (release_checks builder-paths checks the result).
 CARGO_DIR="${CARGO_HOME:-$HOME/.cargo}"
@@ -114,18 +122,107 @@ for pair in "$HOME=~" "$FORK=codex" "$CARGO_DIR=cargo" "$RUSTUP_DIR=rustup" "$OU
   REMAP="$REMAP --remap-path-prefix=$pair"
   PREFIX_MAP="$PREFIX_MAP -ffile-prefix-map=$pair"
 done
-export RUSTFLAGS="${RUSTFLAGS:-}$REMAP"
-export CFLAGS="${CFLAGS:-}$PREFIX_MAP" CXXFLAGS="${CXXFLAGS:-}$PREFIX_MAP"
+BASE_RUSTFLAGS="$BASE_RUSTFLAGS$REMAP"
+BASE_CFLAGS="$BASE_CFLAGS$PREFIX_MAP"
+BASE_CXXFLAGS="$BASE_CXXFLAGS$PREFIX_MAP"
 cd "$FORK/codex-rs"
+
+PGO_WORK=""
+PGO_OWNED=0
+cleanup_pgo() {
+  if [[ "$PGO_OWNED" == "1" && -n "$PGO_WORK" && -d "$PGO_WORK" ]]; then
+    rm -rf "$PGO_WORK"
+  fi
+}
+trap cleanup_pgo EXIT
+
+# Prevent cc-rs from forwarding rustc's `-Cprofile-generate` / `-Cprofile-use` to a host Clang
+# of a different LLVM major version (which mixes incompatible __llvm_prf_data layouts).
+C_NO_PGO_GEN=""
+C_NO_PGO_USE=""
+if "${CC:-cc}" -fno-profile-generate -x c -c /dev/null -o /dev/null 2>/dev/null; then
+  C_NO_PGO_GEN="-fno-profile-generate"
+fi
+if "${CC:-cc}" -fno-profile-use -x c -c /dev/null -o /dev/null 2>/dev/null; then
+  C_NO_PGO_USE="-fno-profile-use"
+fi
+
+FINAL_RUSTFLAGS="$BASE_RUSTFLAGS"
+FINAL_CFLAGS="$BASE_CFLAGS"
+FINAL_CXXFLAGS="$BASE_CXXFLAGS"
+if [[ "$USE_PGO" == "1" ]]; then
+  if [[ -n "$PGO_PROFILE_OVERRIDE" ]]; then
+    PGO_MERGED="$(cd "$(dirname "$PGO_PROFILE_OVERRIDE")" && pwd)/$(basename "$PGO_PROFILE_OVERRIDE")"
+    if [[ ! -f "$PGO_MERGED" ]]; then
+      echo "ANGELO_CODEX_PGO_PROFILE does not exist: $PGO_PROFILE_OVERRIDE" >&2
+      exit 1
+    fi
+    PGO_WORK="$(dirname "$PGO_MERGED")"
+  else
+    RUSTC_SYSROOT="$(rustc --print sysroot)"
+    LLVM_PROFDATA="$(find "$RUSTC_SYSROOT/lib/rustlib" -maxdepth 4 -type f -name 'llvm-profdata' 2>/dev/null | head -n 1 || true)"
+    if [[ -z "$LLVM_PROFDATA" ]]; then
+      echo "Missing llvm-profdata in $RUSTC_SYSROOT; install with 'rustup component add llvm-tools' or set ANGELO_CODEX_PGO=0." >&2
+      exit 1
+    fi
+    if [[ -n "${ANGELO_CODEX_PGO_WORK_DIR:-}" ]]; then
+      mkdir -p "$ANGELO_CODEX_PGO_WORK_DIR"
+      PGO_WORK="$(cd "$ANGELO_CODEX_PGO_WORK_DIR" && pwd)"
+    else
+      PGO_WORK="$(mktemp -d "${TMPDIR:-/tmp}/angelo-codex-pgo.XXXXXX")"
+      PGO_OWNED=1
+    fi
+    PGO_PROFRAW="$PGO_WORK/profraw"
+    PGO_STAGE1="$PGO_WORK/stage1"
+    PGO_MERGED="$PGO_WORK/merged.profdata"
+    rm -rf "$PGO_PROFRAW"
+    mkdir -p "$PGO_PROFRAW" "$PGO_STAGE1"
+    echo "PGO stage 1/2: building instrumented binaries (LTO=off, debug=0 for fast training build)..."
+    RUSTFLAGS="$BASE_RUSTFLAGS --remap-path-prefix=$PGO_WORK=pgo -Cprofile-generate=$PGO_PROFRAW" \
+      CFLAGS="$BASE_CFLAGS -ffile-prefix-map=$PGO_WORK=pgo $C_NO_PGO_GEN" \
+      CXXFLAGS="$BASE_CXXFLAGS -ffile-prefix-map=$PGO_WORK=pgo $C_NO_PGO_GEN" \
+      CARGO_TARGET_DIR="$PGO_WORK/target-gen" \
+      CARGO_PROFILE_RELEASE_LTO=off \
+      CARGO_PROFILE_RELEASE_DEBUG=0 \
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS=4 \
+      STABLE_GIT_COMMIT="$HEAD" \
+      CARGO_NET_GIT_FETCH_WITH_CLI=true \
+      cargo build --target "$TARGET" --release "${BIN_ARGS[@]}"
+    for binary in $BINARIES; do
+      cp "$PGO_WORK/target-gen/$TARGET/release/$binary" "$PGO_STAGE1/$binary"
+    done
+    rm -rf "$PGO_WORK/target-gen"
+    echo "PGO stage 1/2: running offline Codex training workload..."
+    python3 "$PGO_WORKLOAD" --runtime-dir "$PGO_STAGE1" --mode pgo --profraw-dir "$PGO_PROFRAW"
+    "$LLVM_PROFDATA" merge -o "$PGO_MERGED" "$PGO_PROFRAW"/*.profraw
+    "$LLVM_PROFDATA" show --topn=10 "$PGO_MERGED"
+    rm -rf "$PGO_PROFRAW" "$PGO_STAGE1"
+  fi
+  FINAL_RUSTFLAGS="$BASE_RUSTFLAGS --remap-path-prefix=$PGO_WORK=pgo -Cprofile-use=$PGO_MERGED"
+  FINAL_CFLAGS="$BASE_CFLAGS -ffile-prefix-map=$PGO_WORK=pgo $C_NO_PGO_USE"
+  FINAL_CXXFLAGS="$BASE_CXXFLAGS -ffile-prefix-map=$PGO_WORK=pgo $C_NO_PGO_USE"
+fi
+
+if [[ "$LTO_MODE" == "fat" ]]; then
+  export CARGO_PROFILE_RELEASE_LTO=fat
+  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+else
+  export CARGO_PROFILE_RELEASE_LTO=thin
+  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=4
+fi
+
+export CFLAGS="$FINAL_CFLAGS"
+export CXXFLAGS="$FINAL_CXXFLAGS"
+export RUSTFLAGS="$FINAL_RUSTFLAGS"
 STABLE_GIT_COMMIT="$HEAD" CARGO_NET_GIT_FETCH_WITH_CLI=true \
   cargo build --target "$TARGET" --release "${BIN_ARGS[@]}"
 mkdir -p "$OUT" "$OUT.debug"
 for binary in $BINARIES; do
-  cp "target/$TARGET/release/$binary" "$OUT/$binary"
+  cp "${CARGO_TARGET_DIR:-target}/$TARGET/release/$binary" "$OUT/$binary"
   objcopy --only-keep-debug "$OUT/$binary" "$OUT.debug/$binary.debug"
   strip --strip-unneeded "$OUT/$binary"
   objcopy --add-gnu-debuglink="$OUT.debug/$binary.debug" "$OUT/$binary"
 done
 python3 "$SOURCE/scripts/angelo/release_checks.py" agent-runtime "$OUT" --platform linux
 python3 "$SOURCE/scripts/angelo/release_checks.py" builder-paths "$OUT"
-echo "Agent runtime build of $(git rev-parse --short HEAD) for $TARGET: $(cd "$OUT" && pwd)"
+echo "Agent runtime build of $(git rev-parse --short HEAD) for $TARGET (PGO=$USE_PGO LTO=$LTO_MODE): $(cd "$OUT" && pwd)"

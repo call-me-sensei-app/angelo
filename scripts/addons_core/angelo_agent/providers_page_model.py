@@ -63,6 +63,8 @@ def readiness(ready, status, group, was_ready=False, mode=None):
 
 
 def _fix(chip, record, ui):
+    if record["mode"] == "opencode":
+        return iface_("Configure…"), "connect_opencode", record["id"]
     label = chip[0]
     if label == n_("Sign-in expired") or (label == n_("Not connected") and is_native_signin(record["mode"])):
         return iface_("Sign in again"), "reconnect", record["id"]
@@ -80,13 +82,17 @@ def _connection_row(ui, record, group):
     label, tone, spin = readiness(ready, str(ui.connection_status(record)), group, record["id"] in _was_ready, record["mode"])
     facts = []
     if group == CODING:
-        models = ui.catalogs().entries.get(record["id"], [])
+        catalogs = ui.catalogs()
+        models = catalogs.entries.get(record["id"], [])
         default = record.get("model") or ""
         name = next((m.get("name") for m in models if m.get("id") == default), default)
         facts.append(("model", iface_("{model} by default", model=name) if name else iface_("Runtime default"), "muted"))
         if models:
             facts.append(("list", iface_("1 model in chat") if len(models) == 1 else
                           iface_("{count} models in chat", count=len(models)), "muted"))
+        cat_error = getattr(catalogs, "errors", {}).get(record["id"]) if ready else None
+        if cat_error:
+            facts.append(("alert", iface_("Models couldn't load: {error}", error=str(cat_error)[:140]), "amber"))
     storage = saved_keys_ui.storage_label(record, bool(ui._memory_keys.get(record["id"])))
     if storage:
         text = shown(storage)
@@ -108,34 +114,40 @@ def _connection_row(ui, record, group):
     chip = (iface_(label), tone, spin)
     subtitle = (page_groups.media_status_line(record["provider"], status) if group == GENAI
                 else iface_("{provider} · {status}", provider=PROVIDER_NAMES[record["provider"]], status=status))
+    buttons = [(iface_("Configure…"), "connect_opencode", record["id"], "secondary")] if ready and record["mode"] == "opencode" else []
+    if ready and group == CODING and getattr(ui.catalogs(), "errors", {}).get(record["id"]):
+        buttons.append((iface_("Retry loading models"), "menu_check", record["id"], "secondary"))
     return {"kind": "connection", "tile": PROVIDER_NAMES[record["provider"]][:1].upper(), "dot": tone if tone != "muted" or not ready else "teal",
             "name": record["name"], "tag": iface_(billing_label(record["mode"])),
-            "lines": [subtitle],
+            "lines": [subtitle], "buttons": buttons,
             "facts": facts, "chip": chip, "fix": None if ready else _fix((label, tone), record, ui),
             "icons": ([] if spec_for(record["mode"]).get("connect_only") else [("pencil", "edit", record["id"], EDIT_TIP)])
             + [("more", "menu", record["id"], MORE_TIP)]}   # A Connect-only subscription has no form to edit.
 
 
 def connect_rows(ui, store):
-    """One row per subscription the chat's welcome card offers, with its words: Connect Claude / Connect ChatGPT
-    and whether it reuses this computer's sign-in or opens the provider's own in the browser, and no more (a
-    "found" chip would repeat the note and squeeze it). Creates nothing."""
+    """One row per subscription the chat's welcome card offers, with its words: Connect Claude / Connect ChatGPT /
+    Connect Gemini, and any running or failed Connect flow's live status, Cancel button or refusal reason."""
     from . import first_run, native_suggestions
-    rows = []
-    for offer in native_suggestions.connect_offers(store, ui._authentication.status):
-        mode, spec = offer["mode"], first_run.CONNECT[offer["mode"]]
-        rows.append({"kind": "connection", "glyph": "spark", "name": iface_(spec["title"]),
-                     "lines": [iface_(spec["signed_in"] if offer["signed_in"] else spec["browser"])],
-                     "buttons": [(iface_(spec["connect"]), "quick_connect", mode, "primary"),
-                                 (iface_("Dismiss"), "dismiss_suggestion", mode, "ghost")]})
-    return rows
+    statuses = ui._authentication.status
+    offers = {o["mode"]: o for o in native_suggestions.connect_offers(store, statuses)}
+    for mode, flow in page_groups.active_connect_flows().items():
+        if (mode in first_run.CONNECT and mode not in offers
+                and flow.get("phase") in {"checking", "signing_in", "loading", "failed"}
+                and (flow.get("created") or not any(r["mode"] == mode and ui.connection_ready(r)
+                                                    for r in store.records.values()))):
+            offers[mode] = {"mode": mode, "signed_in": native_suggestions.signed_in(statuses.get(mode))}
+    return [page_groups.connect_row(mode, offers[mode], first_run.CONNECT[mode])
+            for mode in first_run.CONNECT if mode in offers]
 
 
 def visible_records(ui, store):
     """The saved connections AI Providers shows (the canvas and its native fallback alike): a Gemini subscription only
-    while the feed offers it, which hides saved ones too."""
+    while the feed offers it (hiding saved ones too), and excluding temporary in-flight ``quick_connect`` records."""
     gemini_shown = enabled_in_feed(gemini_subscription.MODE, ui.state_directory())
-    return [r for r in store.records.values() if gemini_shown or r["mode"] != gemini_subscription.MODE]
+    in_flight = page_groups.in_flight_record_ids()
+    return [r for r in store.records.values()
+            if r.get("id") not in in_flight and (gemini_shown or r["mode"] != gemini_subscription.MODE)]
 
 
 def gemini_row(ui, policy, account):
@@ -261,6 +273,17 @@ def _background_jobs(prefs):
             continue
         rows.append({"kind": "switch", "name": iface_(prop.name), "lines": [sentence(iface_(prop.description))],
                      "on": bool(getattr(prefs, value)), "action": "toggle", "value": value})
+    from . import project_folder
+    rows.append(project_folder.preferences_row(prefs))
+    override_path, blend_path = "", ""
+    if "bpy" in sys.modules:
+        try:
+            from . import project_folder_ui
+            override_path = project_folder_ui.active_override_path()
+            blend_path = str(getattr(getattr(sys.modules["bpy"], "data", None), "filepath", "") or "")
+        except Exception:  # noqa: BLE001
+            pass
+    rows.append(project_folder.project_override_row(override_path, blend_path=blend_path))
     return {"title": iface_("Background jobs"),
             "description": iface_("While a render, bake or export runs, also when you are away."), "rows": rows}
 
@@ -361,6 +384,10 @@ def build(ui, prefs):
             coding_sections.append({"title": iface_("Get started"), "description": iface_("Connect an account to start chatting. "
                                     "Nothing is added until you choose."), "rows": rows})
         coding_rows = ([] if first_run else list(suggestions)) + [_connection_row(ui, r, CODING) for r in coding]
+        if not any(record["mode"] == "opencode" for record in coding):
+            coding_rows.append({"kind": "connection", "glyph": "spark", "name": iface_("OpenCode"),
+                                "lines": [iface_("Use the models configured in your local OpenCode CLI.")],
+                                "buttons": [(iface_("Connect OpenCode"), "connect_opencode", "", "primary")]})
         c_desc = DESCRIPTIONS[CODING] if policy.allow_collaborators else DESCRIPTION_NO_COLLABORATORS
         c_sec = {"title": iface_(TITLES[CODING]), "description": iface_(c_desc), "rows": coding_rows,
                  "add": (iface_("Add"), "add", CODING)}
@@ -421,7 +448,12 @@ def show_art(window):
     """The page's input started (outside drawing): read the art unless another surface holds it, and redraw the
     page once if its first draw went without it. Only here: no dialog is open over the page before its input runs,
     and a later catch-up redraw would close one (providers_page_host.draw_panel)."""
-    from . import live_windows, welcome_screen
+    from . import live_windows, providers_page_host, third_party_mcp, third_party_mcp_ops, welcome_screen
+    before_addons = third_party_mcp.cached_detected()
+    after_addons = third_party_mcp.refresh()
+    addons_changed = after_addons != before_addons
+    if after_addons: third_party_mcp_ops.refresh_auto_connect_later()
+    if addons_changed: providers_page_host._model_cache[:] = [0.0, None]
     ui = ui_module()
     if ui is not None and enabled_in_feed(gemini_subscription.MODE, ui.state_directory()):
         # Off this thread (its search and signature check take time); the page's next draw shows the answer.
@@ -429,7 +461,7 @@ def show_art(window):
     picture = welcome_screen.BANNER_PICTURE
     drawn = picture.ready
     picture.show(PAGE)
-    if picture.ready and not drawn:
+    if addons_changed or (picture.ready and not drawn):
         for area in live_windows.areas(window):
             if area.type == 'PREFERENCES':
                 area.tag_redraw()

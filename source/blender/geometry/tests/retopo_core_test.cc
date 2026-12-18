@@ -368,6 +368,150 @@ TEST(retopo_core, open_surface_keeps_its_boundary)
   EXPECT_LT(r.facts.hausdorff_max_of_diag, 0.02);
 }
 
+TEST(retopo_core, hard_surface_thin_tubes_and_arches_stay_intact)
+{
+  /* Thin smooth and sharp-edged tubes and arches whose cross-section is tighter than the naive
+   * target-face edge length must neither collapse to zero faces nor tear open. */
+  const std::pair<TriMesh, int> cases[] = {
+      {tube(40, 16, -1.0, 1.0, 0.05, false), 200},
+      {tube(40, 4, -1.0, 1.0, 0.05, false), 200},
+      {arch(48, 16, 1.0, 0.06, false), 300},
+      {arch(48, 4, 1.0, 0.06, false), 300},
+  };
+  for (size_t i = 0; i < std::size(cases); i++) {
+    const Result r = remesh(cases[i].first, params_for(cases[i].second));
+    ASSERT_EQ(r.status, Status::Ok) << i;
+    EXPECT_EQ(r.facts.quad_ratio, 1.0) << i;
+    EXPECT_EQ(r.facts.non_manifold_edges, 0) << i;
+    EXPECT_EQ(boundary_edges(r.mesh), 0) << i;
+    EXPECT_LT(r.facts.hausdorff_max_of_diag, 0.04) << i;
+  }
+}
+
+TEST(retopo_core, thin_open_tubes_arches_and_shells_keep_openings)
+{
+  /* Open thin tubes, open arches, and open curved shells must stay open at their rims instead of
+   * getting capped shut by face extraction or hole closing. */
+  const std::pair<TriMesh, int> cases[] = {
+      {tube(40, 16, -1.0, 1.0, 0.05, true), 200},
+      {tube(40, 4, -1.0, 1.0, 0.05, true), 200},
+      {arch(48, 16, 1.0, 0.06, true), 300},
+      {arch(48, 4, 1.0, 0.06, true), 300},
+      {open_half_shell(32, 16, 2.0, 0.08), 300},
+  };
+  for (size_t i = 0; i < std::size(cases); i++) {
+    const Result r = remesh(cases[i].first, params_for(cases[i].second));
+    ASSERT_EQ(r.status, Status::Ok) << i;
+    EXPECT_EQ(r.facts.quad_ratio, 1.0) << i;
+    EXPECT_EQ(r.facts.non_manifold_edges, 0) << i;
+    EXPECT_GE(boundary_edges(r.mesh), 12) << i;
+    EXPECT_LT(r.facts.hausdorff_max_of_diag, 0.02) << i;
+  }
+}
+
+TEST(retopo_core, multi_part_hard_surface_keeps_thin_tubes_arches_and_open_shells)
+{
+  /* A large hard-surface body paired with a nearby thin closed pipe, thin open pipe, or thin arch
+   * must keep both the main body and the thin part instead of dropping the thin part. */
+  const TriMesh body = box(16);
+  {
+    const TriMesh in = join(body, tube(40, 16, -1.0, 1.0, 0.04, false, {0.0, 1.08, 0.0}));
+    const Result r = remesh(in, params_for(500));
+    ASSERT_EQ(r.status, Status::Ok);
+    EXPECT_EQ(r.facts.quad_ratio, 1.0);
+    EXPECT_EQ(r.facts.non_manifold_edges, 0);
+    EXPECT_EQ(boundary_edges(r.mesh), 0);
+    EXPECT_LT(r.facts.hausdorff_max_of_diag, 0.045);
+  }
+  {
+    const TriMesh in = join(body, tube(40, 16, -1.0, 1.0, 0.04, true, {0.0, 1.3, 0.0}));
+    const Result r = remesh(in, params_for(500));
+    ASSERT_EQ(r.status, Status::Ok);
+    EXPECT_EQ(r.facts.quad_ratio, 1.0);
+    EXPECT_EQ(r.facts.non_manifold_edges, 0);
+    EXPECT_GE(boundary_edges(r.mesh), 12);
+    EXPECT_LT(r.facts.hausdorff_max_of_diag, 0.045);
+  }
+  {
+    const TriMesh in = join(body, arch(48, 8, 0.8, 0.04, false));
+    const Result r = remesh(in, params_for(1000));
+    ASSERT_EQ(r.status, Status::Ok);
+    EXPECT_EQ(r.facts.quad_ratio, 1.0);
+    EXPECT_EQ(r.facts.non_manifold_edges, 0);
+    EXPECT_EQ(boundary_edges(r.mesh), 0);
+    EXPECT_LT(r.facts.hausdorff_max_of_diag, 0.04);
+  }
+}
+
+TEST(retopo_core, thin_walled_curved_hollow_shell_stays_closed)
+{
+  /* A thin-walled closed spherical shell (outer R=1.0, inner R=0.92 with inward normals):
+   * outer quad centroids sag toward the opposite inner wall (dot ~ -1) and must NOT be rejected
+   * as phantom caps. */
+  TriMesh outer = icosphere(4, 1.0);
+  TriMesh inner = icosphere(4, 0.92);
+  for (auto &t : inner.tris) {
+    std::swap(t[1], t[2]);
+  }
+  const TriMesh in = join(outer, inner);
+  const Result r = remesh(in, params_for(800));
+  ASSERT_EQ(r.status, Status::Ok);
+  EXPECT_EQ(r.facts.quad_ratio, 1.0);
+  EXPECT_EQ(r.facts.non_manifold_edges, 0);
+  EXPECT_EQ(boundary_edges(r.mesh), 0);
+  EXPECT_LT(r.facts.hausdorff_max_of_diag, 0.03);
+}
+
+TEST(retopo_core, long_thin_cable_recovery_respects_clamped_spacing_and_reports_parts)
+{
+  /* A large box paired with a long thin cable whose diagonal > 60 * used_spacing (previously
+   * triggered std::clamp UB where min_sub_scale > 0.75 * used_spacing). */
+  const TriMesh in = join(box(12), tube(80, 12, -5.0, 5.0, 0.04, false, {0.0, 1.35, 0.0}));
+  const Result r = remesh(in, params_for(400));
+  ASSERT_EQ(r.status, Status::Ok);
+  EXPECT_EQ(r.facts.quad_ratio, 1.0);
+  EXPECT_EQ(r.facts.non_manifold_edges, 0);
+  EXPECT_EQ(boundary_edges(r.mesh), 0);
+  EXPECT_GE(r.recovered_parts, 1);
+  EXPECT_LT(r.facts.hausdorff_max_of_diag, 0.04);
+}
+
+TEST(retopo_core, low_target_compact_box_and_sphere_keep_face_count_accuracy)
+{
+  /* Compact cubes (diag/r_eff ~ 5.44) and spheres (~ 3.46) must NOT trigger slender-tube
+   * spacing tightening at low face counts. */
+  const Result rb = remesh(box(12), params_for(120));
+  ASSERT_EQ(rb.status, Status::Ok);
+  EXPECT_FALSE(rb.spacing_adapted);
+  EXPECT_EQ(rb.facts.quad_ratio, 1.0);
+  EXPECT_LT(std::abs(rb.facts.face_count_error), 0.35);
+
+  const Result rs = remesh(icosphere(4), params_for(120));
+  ASSERT_EQ(rs.status, Status::Ok);
+  EXPECT_FALSE(rs.spacing_adapted);
+  EXPECT_EQ(rs.facts.quad_ratio, 1.0);
+  EXPECT_LT(std::abs(rs.facts.face_count_error), 0.35);
+}
+
+TEST(retopo_core, symmetry_with_asymmetric_open_pipe_keeps_both_mirrored_mouths_open)
+{
+  /* An open thin pipe present only on the +X side of a box, remeshed with X symmetry: both the
+   * +X pipe and its mirrored -X twin must keep their mouths open symmetrically. */
+  const TriMesh in = join(box(12), tube(32, 12, -0.8, 0.8, 0.05, true, {1.25, 0.0, 0.0}));
+  Params p = params_for(500);
+  p.symmetry_axes = 1; /* X */
+  const Result r = remesh(in, p);
+  ASSERT_EQ(r.status, Status::Ok);
+  EXPECT_EQ(r.facts.quad_ratio, 1.0);
+  EXPECT_EQ(r.facts.non_manifold_edges, 0);
+  EXPECT_GE(boundary_edges(r.mesh), 24); /* 2 open mouths on +X and 2 mirrored open mouths on -X */
+  for (const Vec3 &v : r.mesh.positions) {
+    Vec3 mirrored = v;
+    mirrored.x = -mirrored.x;
+    ASSERT_LT(nearest_vertex_distance(r.mesh, mirrored), 1e-6);
+  }
+}
+
 TEST(retopo_core, coarse_input_is_refined_before_solving)
 {
   /* 12 big triangles, many more output faces than input vertices. */

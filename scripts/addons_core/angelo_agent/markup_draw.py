@@ -12,13 +12,14 @@ through the view, at the widths the flattened picture gets, so what the person s
 import gpu
 from gpu_extras.batch import batch_for_shader
 
-from . import canvas_rtl, chat_view, markup_chrome, markup_doc as md, markup_geometry as mg, markup_message as mm
-from . import scissor_rect, ui_kit, ui_tokens as tk
+from . import canvas_rtl, chat_view, lasso_target_math as ltm, markup_chrome, markup_doc as md
+from . import markup_geometry as mg, markup_message as mm, scissor_rect, ui_kit, ui_tokens as tk
 from .ui_kit_field import draw_field
 from .ui_text import iface_, n_
 
 MIN_LINE_PX = 1.5
 SELECTION_PX = 1.5
+LASSO_FILL_ALPHA = 0.22
 NOTE_PLACEHOLDER = n_("Write a note…")
 TEXT_PLACEHOLDER = n_("Type here…")
 _shaders = {}
@@ -47,6 +48,19 @@ def polyline(points, colour, width, closed=False):
     batch.draw(shader)
 
 
+def polygon_fill(points, colour, alpha_scale=LASSO_FILL_ALPHA):
+    """A translucent filled 2D polygon in region pixels via ear-clipping triangulation (concave-safe)."""
+    tris = ltm.triangulate_polygon(points)
+    if not tris:
+        return
+    shader = _shader('UNIFORM_COLOR')
+    gpu.state.blend_set('ALPHA')
+    batch = batch_for_shader(shader, 'TRIS', {"pos": tris})
+    shader.bind()
+    shader.uniform_float("color", (colour[0], colour[1], colour[2], colour[3] * alpha_scale))
+    batch.draw(shader)
+
+
 def picture(texture, rect):
     x, y, w, h = rect
     shader = _shader('IMAGE')
@@ -68,6 +82,13 @@ def _mark(view, size, mark, offset=(0.0, 0.0)):
         x, y = view.to_region(mark["at"][0] + offset[0], mark["at"][1] + offset[1])
         height = md.TEXT_PX * md.scale_of(size) * (0.75 + 0.25 * mark["width"]) * view.scale
         chat_view.text(mark["text"], x, y - height, height, colour, shaped=True)
+        return
+    if mark["kind"] == "lasso":
+        dx, dy = offset
+        region_pts = _region(view, [[x + dx, y + dy] for x, y in mark["points"]])
+        if len(region_pts) >= 3:
+            polygon_fill(region_pts, colour)
+        polyline(region_pts, colour, width, closed=len(region_pts) >= 3)
         return
     for points, closed in mg.lines(mark, size, offset):
         polyline(_region(view, points), colour, width, closed)

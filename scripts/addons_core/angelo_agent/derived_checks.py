@@ -12,31 +12,25 @@ Rules, all conservative:
 * Derived only for parameters with exact float32 read-back (not ``DELTA``, operands, node graphs, keyframes, topology).
 * Names checked only when model-chosen; ``SUFFIXED`` repeats within the same program skip name checks when free before
   the program (``program_names.held_repeats``, break-it E2E-19B M-1).
-* A later operation that may change the derived property drops the derived check (``*_KEEPS`` tables).
-  kinds known to leave each property alone; a kind missing from a table drops
-  the check). The final state is what the checks prove.
-* Authored checks never replace an implied assertion. The obligation owner
-  deduplicates only equivalent complete predicates, including all values.
+* A later operation that may change a derived property drops it (``*_KEEPS`` tables list kinds known to leave each
+  property alone). The final state is what the checks prove.
+* Authored checks never replace an implied assertion; the obligation owner deduplicates only equivalent complete predicates.
 
-Derived checks prove that each operation landed as specified. They do not
-replace checks of requested results that the operations do not state, such as
-dimensions after a scale change, object counts or relationships.
-
-An edit that changes an object's geometry and states no check of it is an
-unverified effect (``derived_geometry``).
+Derived checks prove each operation landed as specified; they do not replace checks of unstated results (dimensions
+after scale, counts, relationships). Unchecked geometry edits are unverified effects (``derived_geometry``).
 """
 
 import copy
 
-from . import material_rules
+from . import (
+    action_anime_spec as _anime, action_bones_spec as bone_spec, action_v250_registry as _v250,
+    action_v260_registry as _v260, anim_spec, anim_structure_spec, cloth_refit_spec as _cloth_refit,
+    derived_everyday, hand_grab_spec, material_rules, node_edit_spec, particle_rules, shape_key_spec,
+)
 from .action_schemas import OPERATION_SCHEMAS, CONSTRAINT_SETTINGS, WRAPPED_KINDS
 from .program_temporaries import removed_references
 from .derived_camera_light import created_checks
 from .validation_spec import MODIFIER_PROPERTIES
-from . import action_bones_spec as bone_spec
-from . import particle_rules
-from . import anim_spec, anim_structure_spec, hand_grab_spec
-from . import node_edit_spec, derived_everyday, shape_key_spec, action_anime_spec as _anime, cloth_refit_spec as _cloth_refit, action_v250_registry as _v250
 from .program_names import created_name
 
 DEFAULT_PRIMITIVE_NAME = "Angelo Primitive"
@@ -99,9 +93,11 @@ UV_KEEPS = _ALL_KINDS - _MESH_EDITS - {"modifier_apply", "object_join", "operato
 # Key checks read the active Action: a new key or a push-down changes what they see, as do
 # structural key edits, pasted keys, another Action and layer edits (keyed shape_key_batch is checked in _keeps).
 KEYS_KEEPS = _ALL_KINDS - {"keyframe_insert", "nla_push_down", "keyframe_edit", "keyframe_copy", "action_set",
-                           "anim_layer", "anim_space_switch", "puppet_body_pose", "tactile_hand_feel"}
+                           "anim_layer", "anim_space_switch", "anim_leg_antipop", "anim_sliders", "anim_motion_tools",
+                           "puppet_body_pose", "tactile_hand_feel"}
 NLA_KEEPS = _ALL_KINDS - {"keyframe_insert", "property_keyframe", "keyframe_copy", "action_set", "nla_edit",
-                          "nla_push_down", "anim_layer"}
+                          "nla_push_down", "anim_layer", "anim_space_switch", "anim_leg_antipop",
+                          "anim_sliders", "anim_motion_tools"}
 # An F-Curve modifier: its own channel's modifiers, or the channel itself, may change.
 FMODIFIER_KEEPS = _ALL_KINDS - {"fcurve_modifier", "keyframe_edit", "keyframe_copy", "action_set", "keyframe_delete",
                                 "anim_layer"}
@@ -124,7 +120,7 @@ PROPERTY_KEEPS = _ALL_KINDS - {"operator_run", "scene_take_manage", "light_mixer
 CONSTRAINT_KEEPS = _ALL_KINDS - {"constraint_configure", "operator_run", "anim_space_switch"}
 # A bone's rest, pose and settings: bone_set (bone_spec.keeps decides), hand_grab_prop and
 # armature, pose or transform operators write them.
-BONE_KEEPS = _ALL_KINDS - {"operator_run", "hand_grab_prop", "anim_space_switch", "tactile_hand_feel", "puppet_body_pose", "rig_transfer"}
+BONE_KEEPS = _ALL_KINDS - {"operator_run", "hand_grab_prop", "anim_space_switch", "anim_leg_antipop", "anim_sliders", "anim_motion_tools", "tactile_hand_feel", "puppet_body_pose", "rig_transfer"}
 # A node tree: kinds that replace slot materials, remove modifiers or rebuild the World drop it;
 # a node_edit of another root tree keeps it (node_edit_spec.keeps).
 NODE_GRAPH_KEEPS = _ALL_KINDS - {"node_edit", "material_principled", "shader_nodes", "material_assign",
@@ -418,7 +414,7 @@ def derive_checks(operations):
         else:
             extra = (operation["parameters"].get("also") or () if operation["kind"] in material_rules.KINDS
                      else shape_key_spec.written_extra(operation) + _cloth_refit.cloth_refit_written_extra(operation)
-                     + _v250.v250_written_extra(operation))
+                     + _v250.v250_written_extra(operation) + _v260.v260_written_extra(operation))
             written = {reference} | set(extra)
         written.discard(None)
         if written:

@@ -21,9 +21,9 @@ changes its own environment in place before anything else runs.
 
 Opt-ins, each explicit and named:
 
-* ``ANGELO_TEST_REAL_PROVIDERS=eval-profile:<path>``: only the billed eval harness sets it (``eval_live_agent``
+* ``ANGELO_TEST_REAL_PROVIDERS=account2-profile:<path>``: only the billed eval harness sets it (``eval_live_agent``
   derives it from its validated connection), and the LIVE suites take it from the caller. ``<path>`` is the dedicated
-  profile the run bills (``.../codex-profile/<uuid>`` signed in to the evaluation account, ``.../claude-profile/<uuid>``, or the
+  profile the run bills (``.../codex-profile/<uuid>`` signed in to account 2, ``.../claude-profile/<uuid>``, or the
   dedicated connection store an API-key or team run uses in place); never the person's ``~/.codex`` or ``~/.claude``,
   never empty, never a folder holding the home (``opt_in_profile``). Before the process runs, every account it can
   bill is read and must be the expected one (``provider_accounts``): the opted-in profile's (a Codex profile's
@@ -33,7 +33,7 @@ Opt-ins, each explicit and named:
   connection in its connection store (``ANGELO_CONNECTIONS_DIR``; an empty one when the caller names none, so the
   person's own store is never reached). HOME stays the caller's (the login Keychain);
   ``CODEX_HOME``/``CLAUDE_CONFIG_DIR`` are pinned to the profile and an empty folder, so a connection that reuses a
-  native sign-in finds none but the evaluation-account profile.
+  native sign-in finds none but the account-2 profile.
 * ``ANGELO_QA_LIVE_KEYCHAIN=1`` (``test_blender_keychain_live``): HOME stays the caller's for its test-only login
   Keychain items; provider profiles stay isolated and the runtime off.
 
@@ -52,7 +52,7 @@ import provider_accounts
 from relaunch_exit import exit_status, relaunch, run_child  # noqa: E402,F401  (re-exported)
 
 OPT_IN = "ANGELO_TEST_REAL_PROVIDERS"
-OPT_IN_KIND = "eval-profile"
+OPT_IN_KIND = "account2-profile"
 KEYCHAIN_OPT_IN = "ANGELO_QA_LIVE_KEYCHAIN"
 # The isolated home every provider location of the process lies in; MARKER_FILE in it says this module (or the native
 # runner) made it for a test, so a hand-set HOME elsewhere is never taken for an isolated one.
@@ -260,7 +260,7 @@ def _opt_in(environ, home_folders=None):
     if "|" in text:   # A misspelt field: never echoed, it may hold an email.
         raise Refusal("%s's only field after the path is %s<email or account UUID>" % (OPT_IN, ACCOUNT_FIELD))
     if kind != OPT_IN_KIND or not separator or not text.strip():   # Never the value: its |account= is an email.
-        raise Refusal("%s must be %s:<absolute path of the evaluation-account profile>, not %r" % (OPT_IN, OPT_IN_KIND, text))
+        raise Refusal("%s must be %s:<absolute path of the account-2 profile>, not %r" % (OPT_IN, OPT_IN_KIND, text))
     path = Path(text)
     if path.parent.name in PROFILE_ENV and not _is_uuid(path.name):
         raise Refusal("%s names a %s folder that is not a connection's (<uuid>): %s" % (OPT_IN, path.parent.name, text))
@@ -333,10 +333,10 @@ def real_provider_environment(environ, family, profile, home):
 
 def connection_opt_in(connection, environ=None):
     """A billed run's ``OPT_IN`` value from its connection (``eval_live_agent.isolated_connection``, ``team_connection``
-    or a kept returning-user copy): ``eval-profile:`` and the connection's dedicated profile (``--codex-home``'s
-    evaluation-account Codex profile, a Claude connection's own ``claude-profile/<id>``, or the dedicated store an API-key or
+    or a kept returning-user copy): ``account2-profile:`` and the connection's dedicated profile (``--codex-home``'s
+    account-2 Codex profile, a Claude connection's own ``claude-profile/<id>``, or the dedicated store an API-key or
     team run uses in place). A Claude profile's expected account comes from ``provider_accounts.CLAUDE_ACCOUNT_ENV``
-    in ``environ``, a Codex profile's from ``provider_accounts.CODEX_ACCOUNT_ENV`` (the evaluation account, named outside the
+    in ``environ``, a Codex profile's from ``provider_accounts.CODEX_ACCOUNT_ENV`` (account 2, named outside the
     repository); each is refused when absent and rides in the opt-in's ``|account=`` field.
 
     The only opt-in a test process gets to a real provider login, so it never falls back to the person's own sign-in:
@@ -347,7 +347,7 @@ def connection_opt_in(connection, environ=None):
     profile = connection.get("in_place") or connection.get("profile")
     if connection.get("reuse_native") or not profile:
         raise Refusal("Connection %s reuses the person's own native sign-in (~/.codex or ~/.claude: the main account). "
-                      "Billed runs use a dedicated profile: --codex-home with the evaluation-account Codex profile, or a "
+                      "Billed runs use a dedicated profile: --codex-home with the account-2 Codex profile, or a "
                       "connection with its own profile" % connection.get("id"))
     value = "%s:%s" % (OPT_IN_KIND, Path(profile).absolute())
     environ = os.environ if environ is None else environ

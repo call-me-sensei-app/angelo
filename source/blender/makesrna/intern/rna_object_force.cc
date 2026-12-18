@@ -275,13 +275,24 @@ static void rna_Cache_toggle_disk_cache(Main * /*bmain*/, Scene * /*scene*/, Poi
 
   PTCacheID pid = BKE_ptcache_id_find(ob, scene, cache);
 
-  /* smoke can only use disk cache */
-  if (pid.cache && pid.type != PTCACHE_TYPE_SMOKE_DOMAIN) {
-    BKE_ptcache_toggle_disk_cache(&pid);
-  }
-  else {
+  if (!pid.cache) {
     cache->flag ^= PTCACHE_DISK_CACHE;
+    return;
   }
+
+  if (pid.type == PTCACHE_TYPE_RIGIDBODY) {
+    /* Rigid body worlds only support memory cache. */
+    cache->flag &= ~PTCACHE_DISK_CACHE;
+    return;
+  }
+
+  if (pid.type == PTCACHE_TYPE_SMOKE_DOMAIN) {
+    /* Smoke domains only support disk cache. */
+    cache->flag |= PTCACHE_DISK_CACHE;
+    return;
+  }
+
+  BKE_ptcache_toggle_disk_cache(&pid);
 }
 
 bool rna_Cache_use_disk_cache_override_apply(Main * /*bmain*/,

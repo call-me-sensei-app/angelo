@@ -15,7 +15,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
-from . import human_base_meshes, rig_transfer_studio_weights as sw_mod
+from . import human_base_meshes, rig_transfer_studio_weights as sw_mod, mesh_buffers
 from .rig_transfer_studio_weights import (  # noqa: F401
     FINGER_FSETS,
     TOE_FSETS,
@@ -54,14 +54,14 @@ def _load_bundled_studio_mesh(name, target_height):
         mesh.animation_data_clear()
         n = len(mesh.vertices)
         buf = np.empty(n * 3, dtype=np.float32)
-        mesh.vertices.foreach_get("co", buf)
+        mesh_buffers.read_positions(mesh, buf)
         verts = buf.reshape((n, 3)).astype(np.float64)
         z_min, z_max = float(verts[:, 2].min()), float(verts[:, 2].max())
         s = float(target_height) / max(z_max - z_min, 1e-4)
         verts[:, 0] = (verts[:, 0] - float(np.median(verts[:, 0]))) * s
         verts[:, 1] *= s
         verts[:, 2] = (verts[:, 2] - z_min) * s
-        mesh.vertices.foreach_set("co", verts.astype(np.float32).ravel())
+        mesh_buffers.write_positions(mesh, verts.astype(np.float32).ravel())
         mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
         fset_attr = mesh.attributes.get(".sculpt_face_set")
         poly_fsets = None

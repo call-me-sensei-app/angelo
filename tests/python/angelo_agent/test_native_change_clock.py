@@ -65,6 +65,9 @@ NEEDS_NONE = {
         "keys a remembered answer (does this node.exe have module.register) by path, size and time: a Node replaced in "
         "place within one coarse tick by a file of the same size would keep an older answer, and every launch still "
         "judges the program it starts and asks C first",
+    "addons_core/angelo_agent/third_party_mcp_preflight.py:_claude_ready":
+        "read-only lookup into cli_windows._NODE_HOOKS using the same (path, size, mtime_ns) key as node_has_hooks "
+        "without spawning or vouching; every launch still judges the program and asks C first",
     "addons_core/angelo_agent/context_folder_working.py:file_signature":
         "builds the signature tuple only; the witness a write is bound to is settled where it is taken "
         "(WorkingFolder.signature) and kept (write_note's after), and a fresh stat is compared with that settled one",
@@ -906,6 +909,7 @@ SETTLED_IN = {
     "addons_core/angelo_agent/custom_shelves_store.py:load_shelves": ("st", {}),
     "addons_core/angelo_agent/custom_shelves_store.py:save_shelves": ("st", {}),
     "addons_core/angelo_agent/policy_sources.py:signature": ("info", {}),
+    "addons_core/angelo_agent/third_party_mcp_preflight.py:_codex_stat": ("st", {}),
     "modules/angelo_render_device/device.py:_read": ("found", {}),
 }
 

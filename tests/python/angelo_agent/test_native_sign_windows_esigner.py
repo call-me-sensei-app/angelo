@@ -300,12 +300,12 @@ class SignRemoteTests(unittest.TestCase):
         self.assertEqual((job["kind"], job["files"]), ("files", ["Angelo.exe", "agent-runtime/codex.exe"]))
         steps = [line for line in lines if line.startswith("DRY RUN:")]
         self.assertEqual(len(steps), 4)
-        self.assertIn("gs://angelo-signing-win-sign/code/", steps[0])
-        self.assertIn("gs://angelo-signing-win-sign/input/angelo-104-keys/", steps[1])
+        self.assertIn("gs://angelo-signing-angelo-win-sign/code/", steps[0])
+        self.assertIn("gs://angelo-signing-angelo-win-sign/input/angelo-104-keys/", steps[1])
         self.assertIn("angelo-sign-job=angelo-104-keys", steps[2])
         self.assertRegex(steps[2], r"angelo-sign-job-sha256=[0-9a-f]{64}")
         self.assertIn("angelo-sign-code=", steps[2])
-        self.assertIn("instances start win-sign", steps[3])
+        self.assertIn("instances start angelo-win-sign", steps[3])
 
     @WORKSTATION_ONLY
     def test_a_probe_and_an_msi_job(self):
@@ -362,7 +362,7 @@ class BootstrapTests(unittest.TestCase):
         text = read(SIGN_BOOTSTRAP)
         order = [text.index(marker) for marker in (
             '$account -cne $expected -or $account -notmatch "^[a-z][a-z0-9-]*-signer@"',
-            '$account.StartsWith("win-build@")', 'function Get-Pinned', '$zip = Get-Pinned "codesigntool"',
+            '$account.StartsWith("angelo-win-build@")', 'function Get-Pinned', '$zip = Get-Pinned "codesigntool"',
             '$sdk = Get-Pinned "winsdk"', "# --- A signing job", "Stop-Transcript | Out-Null\n$job = ")]
         self.assertEqual(order, sorted(order))
         self.assertTrue(text.rstrip().endswith("Stop-Computer -Force"), "the VM powers off after every boot")

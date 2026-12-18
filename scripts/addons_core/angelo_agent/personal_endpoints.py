@@ -162,6 +162,35 @@ def remove(directory, endpoint_id):
     return True
 
 
+def update_model_images(directory, endpoint_id, model_images):
+    """Persist live-detected ``{model_id: bool}`` flags on an existing personal endpoint's models.
+
+    Returns True when the file changed, False when nothing changed or the endpoint is gone.
+    """
+    updates = {k: v for k, v in (model_images or {}).items() if isinstance(k, str) and isinstance(v, bool)}
+    if not updates:
+        return False
+    with metadata_lock(directory, LOCK):
+        entries = _read_entries(path_in(directory))
+        changed = False
+        for entry in entries:
+            if not isinstance(entry, dict) or entry.get("id") != endpoint_id:
+                continue
+            models = entry.get("models")
+            if not isinstance(models, list):
+                continue
+            for item in models:
+                if isinstance(item, dict) and item.get("id") in updates:
+                    value = updates[item["id"]]
+                    if item.get("images") is not value:
+                        item["images"] = value
+                        changed = True
+        if not changed:
+            return False
+        _write(directory, entries)
+    return True
+
+
 def signature(directory):
     """The file's (inode, mtime, size), or None: another window's change shows as a new signature."""
     try:

@@ -64,7 +64,7 @@ DEFORMABLE_ROLES = ("CLOTH", "SOFT_BODY")
 DEFORMABLE_OPS = ("SIMULATE_TIMELINE", "STEP_FRAME", "RESET_REST")
 DEFORMABLE_BAKE_MODES = ("APPLY_FRAME", "SHAPE_KEYS", "POINT_CACHE_PC2")
 DEFORMABLE_INIT_MODES = ("ADAPTIVE", "INERTIAL", "GRAVITY")
-DEFORMABLE_COMPUTE_BACKENDS = ("AUTO", "METAL", "ACCELERATE", "CPU", "NUMPY")
+DEFORMABLE_COMPUTE_BACKENDS = ("AUTO", "METAL", "CUDA", "ACCELERATE", "CPU", "NUMPY")
 DEFORMABLE_OPTIMIZER_MODES = ("AUTO", "NEURAL", "ANALYTICAL")
 
 ATTR_TORN_FACE = "angelo_torn"
@@ -86,12 +86,16 @@ DEFORMABLE_SIM_SCHEMA = obj({
     "bending_group": NULLABLE_TEXT,
     "soft_attach": boolean(False),
     "attach_stiffness": number(10.0, 10000.0, 600.0),
+    "attach_max_force_n": number(0.0, 200.0, 0.0),
     "fabric_preset": enum((*FABRIC_PRESETS, "AUTO"), "AUTO"),
     "soft_body_preset": enum(SOFT_BODY_PRESETS, "SQUISHY_RUBBER"),
     "tet_resolution": integer(2, 10, 4),
     "frames": integer(1, 240, 24),
-    "substeps": integer(1, 12, 4),
-    "iterations": integer(2, 24, 6),
+    "substeps": integer(1, 40, 4),
+    "iterations": integer(2, 32, 6),
+    "chebyshev_rho": number(0.0, 0.992, 0.0),
+    "strain_limit": number(0.0, 2.0, 0.0),
+    "crossing_repair": boolean(False),
     "init_mode": enum(DEFORMABLE_INIT_MODES, "ADAPTIVE"),
     "gravity_z": number(-30.0, 30.0, -9.81),
     "air_damping": nullable(number(0.0, 0.95)),
@@ -129,11 +133,12 @@ DEFORMABLE_MUTATIONS = {
 DEFORMABLE_NOTES = {
     "deformable_physics_sim": (
         "deformable_physics_sim: runs unified incremental-potential cloth and volumetric tetrahedral "
-        "soft-body physics with Divide-and-Truncate (DAT) separating-plane contact truncation, moving "
-        "collider Joint DAT, coupled multi-layer self-collision, loose-edge sewing springs, aerodynamic "
-        "wind, vertex-group stiffness/density/bending maps, permanent plasticity, visual Geometry Nodes "
-        "tearing, optional safe .npz learned-step weights, and animated Shape Key or .pc2 Point Cache baking. "
-        "AUTO uses each cloth mesh's fabric settings. An explicit fabric_preset selects one material for all targets."
+        "soft-body physics with swept Divide-and-Truncate (DAT) separating-plane contact truncation, moving "
+        "collider Joint DAT, coupled multi-layer self-collision with cloth-to-cloth friction and optional "
+        "self-crossing repair, Chebyshev acceleration, optional unilateral strain limiting, force-limited soft "
+        "attachments (attach_max_force_n), loose-edge sewing springs, aerodynamic wind, vertex-group maps, "
+        "permanent plasticity, visual Geometry Nodes tearing, optional safe .npz learned-step weights, and "
+        "animated Shape Key or .pc2 Point Cache baking. AUTO uses each cloth mesh's fabric settings."
     ),
 }
 

@@ -132,10 +132,13 @@ def _apply(context, operation):
     if kind == 'stylized_hair_spec':
         from .action_hair_ops import apply_stylized_hair_spec
         return apply_stylized_hair_spec(context, operation)
-    from . import action_v250_registry as _v250
+    from . import action_v250_registry as _v250, action_v260_registry as _v260
     v250_scene_res = _v250.v250_apply_scene_or_create_kernel(context, operation)
     if v250_scene_res is not None:
         return v250_scene_res
+    v260_scene_res = _v260.v260_apply_scene_or_create_kernel(context, operation)
+    if v260_scene_res is not None:
+        return v260_scene_res
     obj = context.resolve(operation['target'])
     assert_evaluation_budget(context, obj)
     _guard_index_scope(context, obj, operation)
@@ -160,6 +163,9 @@ def _apply(context, operation):
     if kind == 'stylized_hair_highlight':
         from .action_hair_ops import apply_stylized_hair_highlight
         return apply_stylized_hair_highlight(context, obj, operation)
+    if kind == 'stylized_hair_texture':
+        from .action_hair_ops import apply_stylized_hair_texture
+        return apply_stylized_hair_texture(context, obj, operation)
     if kind == 'transform':
         return _transform(context, obj, operation)
     if kind == 'object_align':
@@ -179,6 +185,9 @@ def _apply(context, operation):
     v250_obj_res = _v250.v250_apply_object_kernel(context, obj, operation)
     if v250_obj_res is not None:
         return v250_obj_res
+    v260_obj_res = _v260.v260_apply_object_kernel(context, obj, operation)
+    if v260_obj_res is not None:
+        return v260_obj_res
     if kind == 'curve_points':
         return curves.set_points(context, obj, operation)
     if kind == 'operator_run':

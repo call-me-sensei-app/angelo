@@ -45,6 +45,7 @@ from .action_context import _readback
 from .action_edit_context import require_stage_context
 from .refusal_codes import RefusalError, refusal_code, refusal_details
 from .rna_fields import property_declarations
+from . import mesh_buffers
 
 MAX_RECEIPT_BYTES = 2048
 seal = wrapped_op_seal.seal   # Ends the deferred stage registering its operators (__init__.register); once, never confined.
@@ -157,7 +158,7 @@ def _geometry(obj):
     import hashlib
     import numpy
     positions = numpy.empty(len(obj.data.vertices) * 3, dtype=numpy.float32)
-    obj.data.vertices.foreach_get("co", positions)
+    mesh_buffers.read_positions(obj.data, positions)
     keys = hashlib.blake2b(digest_size=16)
     operator_state._shape_keys(getattr(obj.data, "shape_keys", None), keys)
     return operator_state.topology(obj.data), positions.tobytes(), keys.hexdigest()

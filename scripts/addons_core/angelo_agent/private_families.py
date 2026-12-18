@@ -43,6 +43,9 @@ SCRATCH_PREFIXES = (
     "angelo-bake-headless-",   # bake_maps_headless: ephemeral staging folder for zero-arg packed headless bakes.
     "angelo-app-attach-",   # external_attach: a connected app's image attachments, decoded before their import.
     "angelo-policy-fetch-",   # policy_gate: isolated empty folder for Codex cloud policy fetch before cache confirms.
+    "angelo-vrm-stage-",   # vrm_export: staged intermediate glTF during VRM build.
+    "angelo-vrma-stage-",   # vrm_export: staged intermediate glTF during VRMA build.
+    "angelo-vrm-img-",   # vrm_materials: temporary PNG encoding of packed/dirty VRM images.
 )
 
 # (prefix, parent or None for the temporary folder) of every family.

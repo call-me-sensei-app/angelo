@@ -51,6 +51,45 @@ struct StepUniforms {
   float dat_gamma;
   float floor_z;
   float max_log_scale;
+  int use_tri_ortho;
+  float bend_nonlinear;
+  float self_friction;
+  float attach_max_force;
+  float chebyshev_omega;
+  float strain_limit;
+  int grab_count;
+  float grab_tx, grab_ty, grab_tz;
+  float grab_k, grab_max_f;
+};
+
+struct MeshletUniforms {
+  int num_verts;
+  int num_tris;
+  int num_edges;
+  int num_meshlets;
+  int num_superboxes;
+  int num_edge_meshlets;
+  int num_edge_superboxes;
+  int max_vt_pairs;
+  int max_ee_pairs;
+  int force_rebuild;
+  float radius;
+  float broad_r;
+  float cfl_thresh2;
+  int pad0;
+  int pad1;
+  int pad2;
+};
+
+struct MeshletBox16 {
+  half minx, miny, minz, pad0;
+  half maxx, maxy, maxz, pad1;
+};
+
+struct IndirectDispatchArgs {
+  uint threadgroups_x;
+  uint threadgroups_y;
+  uint threadgroups_z;
 };
 
 struct BvhNodeGpu {
@@ -209,6 +248,7 @@ kernel void k_predict_step(
     const device float *prev_vel [[buffer(5)]],
     const device uchar *pinned [[buffer(6)]],
     const device float *pin_targets [[buffer(7)]],
+    device float *x_cand [[buffer(8)]],
     uint tid [[thread_position_in_grid]]) {
   int i = int(tid);
   if (i >= u.num_verts) return;
@@ -231,7 +271,7 @@ kernel void k_predict_step(
     target = pt;
   }
   store3(x_inert, i, inert);
-  store3(x, i, target);
+  store3(x_cand, i, target);
 }
 
 /* 2. GPU BVH moving-body closest triangle query */
@@ -349,8 +389,16 @@ kernel void k_vertex_grad_init(
   float dh = m * u.inv_dt2;
 
   if (u.soft_attach != 0 && pinned[i] != 0) {
-    g += (xi - load3(pin_targets, i)) * u.attach_k;
-    dh += u.attach_k;
+    float3 diff = xi - load3(pin_targets, i);
+    float k_eff = u.attach_k;
+    if (u.attach_max_force > 0.0f) {
+      float dist = length(diff);
+      if (dist * k_eff > u.attach_max_force && dist > 1e-8f) {
+        k_eff = u.attach_max_force / dist;
+      }
+    }
+    g += diff * k_eff;
+    dh += k_eff;
   }
   if (body_valid[i] != 0) {
     float3 bp = load3(body_pts, i);
@@ -382,6 +430,7 @@ kernel void k_cloth_stretch_grad(
     device atomic_uint *grad [[buffer(6)]],
     device atomic_uint *diag_h [[buffer(7)]],
     const device uchar *torn_faces [[buffer(8)]],
+    const device float *tri_ortho [[buffer(9)]],
     uint tid [[thread_position_in_grid]]) {
   int ti = int(tid);
   if (ti >= u.num_tris) return;
@@ -393,17 +442,67 @@ kernel void k_cloth_stretch_grad(
   float dm10 = tri_dm_inv[ti * 4 + 2], dm11 = tri_dm_inv[ti * 4 + 3];
   float3 p0 = load3(x, i0), a = load3(x, i1) - p0, b = load3(x, i2) - p0;
   float s_sc = (stiff_scale[i0] + stiff_scale[i1] + stiff_scale[i2]) / 3.0f;
-  float mu = u.tri_ke * s_sc;
-  float bulk = (u.tri_ka + u.tri_ke) * s_sc;
-  float slope = (bulk * (1e-10f - 1.0f) - mu) / 2e-10f;
   float3 f0 = a * dm00 + b * dm10;
   float3 f1 = a * dm01 + b * dm11;
-  float3 cr = cross(f0, f1);
-  float det = dot(cr, cr);
-  float ratio = sqrt(max(det, 1e-20f));
-  float deriv = (det < 1e-20f) ? slope : ((bulk * (ratio - 1.0f) - mu) / (2.0f * ratio));
-  float3 P0 = (f0 * mu + cross(f1, cr) * (2.0f * deriv)) * area;
-  float3 P1 = (f1 * mu + cross(cr, f0) * (2.0f * deriv)) * area;
+  float3 P0, P1;
+  float k_diag = 0.0f;
+  if (u.use_tri_ortho != 0) {
+    float ku = max(0.0f, tri_ortho[ti * 4 + 0]) * s_sc;
+    float kv = max(0.0f, tri_ortho[ti * 4 + 1]) * s_sc;
+    float ks = max(0.0f, tri_ortho[ti * 4 + 2]) * s_sc;
+    float nl = max(0.0f, tri_ortho[ti * 4 + 3]);
+    float c_comp = 1.0f / (1.0f + 0.6f * nl);
+    float lu = max(length(f0), 1e-6f);
+    float su = lu - 1.0f;
+    float du, hu;
+    if (su >= 0.0f) {
+      float su_c = min(su, 0.5f);
+      du = ku * su * (1.0f + nl * su_c);
+      hu = ku * (1.0f + 2.0f * nl * su_c);
+    } else {
+      du = ku * c_comp * su;
+      hu = ku * c_comp;
+    }
+    float lv = max(length(f1), 1e-6f);
+    float sv = lv - 1.0f;
+    float dv, hv;
+    if (sv >= 0.0f) {
+      float sv_c = min(sv, 0.5f);
+      dv = kv * sv * (1.0f + nl * sv_c);
+      hv = kv * (1.0f + 2.0f * nl * sv_c);
+    } else {
+      dv = kv * c_comp * sv;
+      hv = kv * c_comp;
+    }
+    float sh = dot(f0, f1);
+    float sh_c = min(abs(sh), 0.75f);
+    float ds_val = ks * sh * (1.0f + 0.5f * nl * sh_c * sh_c);
+    float hs = ks * (1.0f + 1.5f * nl * sh_c * sh_c);
+    P0 = (f0 * (du / lu) + f1 * ds_val) * area;
+    P1 = (f1 * (dv / lv) + f0 * ds_val) * area;
+    float3 cr = cross(f0, f1);
+    float det = dot(cr, cr);
+    float ratio = sqrt(max(det, 1e-20f));
+    if (ratio < 0.25f) {
+      float ka_guard = 0.25f * (ku + kv);
+      float gd = ka_guard * (ratio - 0.25f) / max(ratio, 1e-6f);
+      P0 += cross(f1, cr) * (gd * area);
+      P1 += cross(cr, f0) * (gd * area);
+      k_diag += ka_guard;
+    }
+    k_diag += hu + hv + hs;
+  } else {
+    float mu = u.tri_ke * s_sc;
+    float bulk = (u.tri_ka + u.tri_ke) * s_sc;
+    float slope = (bulk * (1e-10f - 1.0f) - mu) / 2e-10f;
+    float3 cr = cross(f0, f1);
+    float det = dot(cr, cr);
+    float ratio = sqrt(max(det, 1e-20f));
+    float deriv = (det < 1e-20f) ? slope : ((bulk * (ratio - 1.0f) - mu) / (2.0f * ratio));
+    P0 = (f0 * mu + cross(f1, cr) * (2.0f * deriv)) * area;
+    P1 = (f1 * mu + cross(cr, f0) * (2.0f * deriv)) * area;
+    k_diag = mu + bulk;
+  }
   float3 g1 = P0 * dm00 + P1 * dm01;
   float3 g2 = P0 * dm10 + P1 * dm11;
   float3 g0 = -(g1 + g2);
@@ -420,7 +519,7 @@ kernel void k_cloth_stretch_grad(
   atomic_add_v3(grad, i0, g0);
   atomic_add_v3(grad, i1, g1);
   atomic_add_v3(grad, i2, g2);
-  float kh = (mu + bulk) * area * (dm00 * dm00 + dm01 * dm01 + dm10 * dm10 + dm11 * dm11);
+  float kh = k_diag * area * (dm00 * dm00 + dm01 * dm01 + dm10 * dm10 + dm11 * dm11);
   atomic_add_f(&diag_h[i0], kh);
   atomic_add_f(&diag_h[i1], kh);
   atomic_add_f(&diag_h[i2], kh);
@@ -452,7 +551,12 @@ kernel void k_cloth_bend_grad(
   float3 cr = cross(n1, n2);
   float cs = dot(n1, n2), sn = dot(tang, cr);
   float angle = atan2(sn, cs) - hinge_rest[hi];
-  float wt = u.bend_k * hw * 0.5f * (bend_scale[i2] + bend_scale[i3]);
+  angle -= 6.28318530717958647692f * rint(angle / 6.28318530717958647692f);
+  float abs_ang = min(abs(angle), 1.5f);
+  float nl_b = (u.bend_nonlinear > 0.0f) ? (1.0f + u.bend_nonlinear * abs_ang) : 1.0f;
+  float nl_h = (u.bend_nonlinear > 0.0f) ? (1.0f + 2.0f * u.bend_nonlinear * abs_ang) : 1.0f;
+  float b_base = u.bend_k * hw * 0.5f * (bend_scale[i2] + bend_scale[i3]);
+  float wt = b_base * nl_b;
   float sc = wt * angle / max(cs * cs + sn * sn, 1e-8f);
   float dc = -sn * sc, ds = cs * sc;
   float3 g1_raw = n2 * dc + cross(n2, tang) * ds;
@@ -466,7 +570,7 @@ kernel void k_cloth_bend_grad(
   atomic_add_v3(grad, i1, -(gc + gd));
   atomic_add_v3(grad, i2, ga + gd - ge);
   atomic_add_v3(grad, i3, gb + gc + ge);
-  float kh = wt / max(al + bl, 1e-5f);
+  float kh = (b_base * nl_h) / max(al + bl, 1e-5f);
   atomic_add_f(&diag_h[i0], kh); atomic_add_f(&diag_h[i1], kh);
   atomic_add_f(&diag_h[i2], kh); atomic_add_f(&diag_h[i3], kh);
 }
@@ -512,25 +616,39 @@ kernel void k_tet_grad(
   atomic_add_f(&diag_h[i2], keff); atomic_add_f(&diag_h[i3], keff);
 }
 
-/* 7. Loose Sewing Springs */
+/* 7. Loose Sewing / Zipper / Button Springs */
 kernel void k_stitch_grad(
     constant StepUniforms &u [[buffer(0)]],
     const device float *x [[buffer(1)]],
     const device int *stitches [[buffer(2)]],
-    device atomic_uint *grad [[buffer(3)]],
-    device atomic_uint *diag_h [[buffer(4)]],
+    const device float *stitch_rest [[buffer(3)]],
+    const device float *stitch_scale [[buffer(4)]],
+    device atomic_uint *grad [[buffer(5)]],
+    device atomic_uint *diag_h [[buffer(6)]],
     uint tid [[thread_position_in_grid]]) {
   int si = int(tid);
   if (si >= u.num_stitches) return;
+  float s_sc = stitch_scale[si];
+  if (s_sc <= 0.0f) return;
   int a = stitches[si * 2 + 0], b = stitches[si * 2 + 1];
-  float3 gs = (load3(x, b) - load3(x, a)) * u.stitch_k;
+  float3 diff = load3(x, b) - load3(x, a);
+  float keff = u.stitch_k * s_sc;
+  float s_rest = stitch_rest[si];
+  float3 gs;
+  if (s_rest <= 1e-6f) {
+    gs = diff * keff;
+  } else {
+    float dist = length(diff);
+    if (dist <= 1e-6f) return;
+    gs = diff * (keff * (dist - s_rest) / dist);
+  }
   atomic_add_v3(grad, a, -gs);
   atomic_add_v3(grad, b, gs);
-  atomic_add_f(&diag_h[a], u.stitch_k);
-  atomic_add_f(&diag_h[b], u.stitch_k);
+  atomic_add_f(&diag_h[a], keff);
+  atomic_add_f(&diag_h[b], keff);
 }
 
-/* 8. Self-Collision VT & EE Contact Penalty Gradients */
+/* 8. Self-Collision VT & EE Contact Penalty Gradients (indirect GPU meshlet-knn driven) */
 kernel void k_self_vt_grad(
     constant StepUniforms &u [[buffer(0)]],
     const device float *x [[buffer(1)]],
@@ -538,9 +656,12 @@ kernel void k_self_vt_grad(
     const device int *vt_pairs [[buffer(3)]],
     device atomic_uint *grad [[buffer(4)]],
     device atomic_uint *diag_h [[buffer(5)]],
+    const device atomic_uint *pair_counts [[buffer(6)]],
+    const device float *x_prev_sub [[buffer(7)]],
     uint tid [[thread_position_in_grid]]) {
+  int n_vt = int(atomic_load_explicit(&pair_counts[0], memory_order_relaxed));
   int pi = int(tid);
-  if (pi >= u.n_vt_pairs) return;
+  if (pi >= n_vt) return;
   int vi = vt_pairs[pi * 2 + 0], ti = vt_pairs[pi * 2 + 1];
   int t0 = tris[ti * 3 + 0], t1 = tris[ti * 3 + 1], t2 = tris[ti * 3 + 2];
   float3 pv = load3(x, vi), a = load3(x, t0), b = load3(x, t1), c = load3(x, t2);
@@ -550,12 +671,24 @@ kernel void k_self_vt_grad(
   float dist = length(sep);
   float load = contact_load(dist, u.self_thickness, u.self_stiffness);
   if (load > 0.0f && dist > 1e-8f) {
-    float3 gn = (sep / dist) * (-load);
+    float3 n = sep / dist;
+    float3 gn = n * (-load);
+    if (u.self_friction > 0.0f) {
+      float3 dv = pv - load3(x_prev_sub, vi);
+      float3 dt0 = a - load3(x_prev_sub, t0);
+      float3 dt1 = b - load3(x_prev_sub, t1);
+      float3 dt2 = c - load3(x_prev_sub, t2);
+      float3 rel = dv - (dt0 * bary.x + dt1 * bary.y + dt2 * bary.z);
+      gn += friction_grad_gpu(rel, n, u.self_friction * load, 1e-3f);
+    }
     atomic_add_v3(grad, vi, gn);
     atomic_add_v3(grad, t0, gn * (-bary.x));
     atomic_add_v3(grad, t1, gn * (-bary.y));
     atomic_add_v3(grad, t2, gn * (-bary.z));
     atomic_add_f(&diag_h[vi], u.self_stiffness);
+    atomic_add_f(&diag_h[t0], u.self_stiffness * (bary.x * bary.x));
+    atomic_add_f(&diag_h[t1], u.self_stiffness * (bary.y * bary.y));
+    atomic_add_f(&diag_h[t2], u.self_stiffness * (bary.z * bary.z));
   }
 }
 
@@ -565,9 +698,12 @@ kernel void k_self_ee_grad(
     const device int *edges [[buffer(2)]],
     const device int *ee_pairs [[buffer(3)]],
     device atomic_uint *grad [[buffer(4)]],
+    const device atomic_uint *pair_counts [[buffer(5)]],
+    device atomic_uint *diag_h [[buffer(6)]],
     uint tid [[thread_position_in_grid]]) {
+  int n_ee = int(atomic_load_explicit(&pair_counts[1], memory_order_relaxed));
   int pi = int(tid);
-  if (pi >= u.n_ee_pairs) return;
+  if (pi >= n_ee) return;
   int ei = ee_pairs[pi * 2 + 0], ej = ee_pairs[pi * 2 + 1];
   int a0 = edges[ei * 2 + 0], a1 = edges[ei * 2 + 1];
   int b0 = edges[ej * 2 + 0], b1 = edges[ej * 2 + 1];
@@ -583,6 +719,10 @@ kernel void k_self_ee_grad(
     atomic_add_v3(grad, a1, gn * s);
     atomic_add_v3(grad, b0, gn * (t - 1.0f));
     atomic_add_v3(grad, b1, gn * (-t));
+    atomic_add_f(&diag_h[a0], u.self_stiffness * ((1.0f - s) * (1.0f - s)));
+    atomic_add_f(&diag_h[a1], u.self_stiffness * (s * s));
+    atomic_add_f(&diag_h[b0], u.self_stiffness * ((1.0f - t) * (1.0f - t)));
+    atomic_add_f(&diag_h[b1], u.self_stiffness * (t * t));
   }
 }
 
@@ -711,6 +851,17 @@ kernel void k_add_bias_gelu(
   if (idx >= total) return;
   int c = idx % dims.y;
   buf[idx] = gelu_f(buf[idx] + bias[c]);
+}
+
+/* Vectorized FP32 -> FP16 conversion for Apple Silicon FP16 mixed-precision MPS neural GEMMs */
+kernel void k_f32_to_f16(
+    constant int &count [[buffer(0)]],
+    const device float *src [[buffer(1)]],
+    device half *dst [[buffer(2)]],
+    uint tid [[thread_position_in_grid]]) {
+  int i = int(tid);
+  if (i >= count) return;
+  dst[i] = half(clamp(src[i], -65000.0f, 65000.0f));
 }
 
 /* Fused: H[v, c] += bias[c], then LN_out[v, c] = LayerNorm(H[v, :], ln_w, ln_b) */
@@ -869,7 +1020,7 @@ kernel void k_dir_head_finish(
   }
 }
 
-/* Analytical preconditioned fallback step */
+/* Analytical preconditioned step + optional Chebyshev semi-iterative acceleration */
 kernel void k_analytical_step(
     constant StepUniforms &u [[buffer(0)]],
     const device float *x [[buffer(1)]],
@@ -877,6 +1028,7 @@ kernel void k_analytical_step(
     const device float *diag_h [[buffer(3)]],
     const device uchar *pinned [[buffer(4)]],
     device float *x_cand [[buffer(5)]],
+    const device float *x_prev_iter [[buffer(6)]],
     uint tid [[thread_position_in_grid]]) {
   int i = int(tid);
   if (i >= u.num_verts) return;
@@ -888,6 +1040,14 @@ kernel void k_analytical_step(
   float3 g = load3(grad, i);
   float3 d = clamp(g * (-0.65f / max(diag_h[i], 1e-4f)), float3(-0.04f), float3(0.04f));
   float3 xc = xi + d;
+  if (u.chebyshev_omega > 1.0f) {
+    float3 xp = load3(x_prev_iter, i);
+    float3 x_cheb = xp + (xc - xp) * u.chebyshev_omega;
+    float3 step_c = x_cheb - xi;
+    float sl = length(step_c);
+    if (sl > 0.04f) x_cheb = xi + step_c * (0.04f / sl);
+    xc = x_cheb;
+  }
   if (u.has_floor != 0 && xc.z < u.floor_z) xc.z = u.floor_z;
   store3(x_cand, i, xc);
 }
@@ -943,9 +1103,11 @@ kernel void k_dat_vt_clip(
     const device int *tris [[buffer(3)]],
     const device int *vt_pairs [[buffer(4)]],
     device atomic_uint *frac [[buffer(5)]],
+    const device atomic_uint *pair_counts [[buffer(6)]],
     uint tid [[thread_position_in_grid]]) {
+  int n_vt = int(atomic_load_explicit(&pair_counts[0], memory_order_relaxed));
   int pi = int(tid);
-  if (pi >= u.n_vt_pairs) return;
+  if (pi >= n_vt) return;
   int vi = vt_pairs[pi * 2 + 0], ti = vt_pairs[pi * 2 + 1];
   int t0 = tris[ti * 3 + 0], t1 = tris[ti * 3 + 1], t2 = tris[ti * 3 + 2];
   float3 pv = load3(x, vi), a = load3(x, t0), b = load3(x, t1), c = load3(x, t2);
@@ -974,9 +1136,11 @@ kernel void k_dat_ee_clip(
     const device int *edges [[buffer(3)]],
     const device int *ee_pairs [[buffer(4)]],
     device atomic_uint *frac [[buffer(5)]],
+    const device atomic_uint *pair_counts [[buffer(6)]],
     uint tid [[thread_position_in_grid]]) {
+  int n_ee = int(atomic_load_explicit(&pair_counts[1], memory_order_relaxed));
   int pi = int(tid);
-  if (pi >= u.n_ee_pairs) return;
+  if (pi >= n_ee) return;
   int ei = ee_pairs[pi * 2 + 0], ej = ee_pairs[pi * 2 + 1];
   int a0 = edges[ei * 2 + 0], a1 = edges[ei * 2 + 1];
   int b0 = edges[ej * 2 + 0], b1 = edges[ej * 2 + 1];
@@ -1009,17 +1173,150 @@ kernel void k_dat_apply_history(
     device float *hist_grad [[buffer(5)]],
     device float *hist_dx [[buffer(6)]],
     device atomic_uint *trunc_count [[buffer(7)]],
+    device float *x_prev_iter [[buffer(8)]],
     uint tid [[thread_position_in_grid]]) {
   int i = int(tid);
   if (i >= u.num_verts) return;
   float3 xo = load3(x, i);
   float3 xc = load3(x_cand, i);
   float f = (u.enable_dat != 0) ? as_type<float>(frac[i]) : 1.0f;
-  float3 xn = (f < 0.9999f) ? (xo + (xc - xo) * f) : xc;
-  if (f < 0.9999f) atomic_fetch_add_explicit(trunc_count, 1u, memory_order_relaxed);
+  bool clipped = (f < 0.9999f);
+  float3 xn = clipped ? (xo + (xc - xo) * f) : xc;
+  if (clipped) atomic_fetch_add_explicit(trunc_count, 1u, memory_order_relaxed);
+  /* Reset Chebyshev momentum on DAT-truncated vertices to prevent contact overshoot. */
+  store3(x_prev_iter, i, clipped ? xn : xo);
   store3(hist_dx, i, xn - xo);
   store3(hist_grad, i, load3(grad, i));
   store3(x, i, xn);
+}
+
+/* Pre-iteration swept prediction DAT apply (keeps hist_grad/hist_dx intact, initializes x & x_prev_iter). */
+kernel void k_dat_predict_apply(
+    constant StepUniforms &u [[buffer(0)]],
+    constant int &use_frac [[buffer(1)]],
+    device float *x [[buffer(2)]],
+    const device float *x_cand [[buffer(3)]],
+    const device uint *frac [[buffer(4)]],
+    device float *x_prev_iter [[buffer(5)]],
+    device atomic_uint *trunc_count [[buffer(6)]],
+    uint tid [[thread_position_in_grid]]) {
+  int i = int(tid);
+  if (i >= u.num_verts) return;
+  float3 xo = load3(x, i);
+  float3 xc = load3(x_cand, i);
+  float f = (use_frac != 0) ? as_type<float>(frac[i]) : 1.0f;
+  float3 xn = (f < 0.9999f) ? (xo + (xc - xo) * f) : xc;
+  if (use_frac != 0 && f < 0.9999f) atomic_fetch_add_explicit(trunc_count, 1u, memory_order_relaxed);
+  store3(x, i, xn);
+  store3(x_prev_iter, i, xn);
+}
+
+/* Force-limited interactive grab (1 threadgroup of 256 threads; exact Huber L2 total-force cap <= grab_max_f). */
+kernel void k_grab_grad(
+    constant StepUniforms &u [[buffer(0)]],
+    const device float *x [[buffer(1)]],
+    const device uchar *pinned [[buffer(2)]],
+    const device int *grab_verts [[buffer(3)]],
+    const device float *grab_weights [[buffer(4)]],
+    const device float *grab_offsets [[buffer(5)]],
+    device atomic_uint *grad [[buffer(6)]],
+    device atomic_uint *diag_h [[buffer(7)]],
+    uint tid [[thread_index_in_threadgroup]]) {
+  threadgroup float sh_fmag[256];
+  int k = int(tid);
+  float3 fk = float3(0.0f);
+  float wk = 0.0f;
+  int vi = -1;
+  if (k < u.grab_count && u.grab_k > 0.0f) {
+    vi = grab_verts[k];
+    if (vi >= 0 && vi < u.num_verts && (u.soft_attach != 0 || pinned[vi] == 0)) {
+      wk = grab_weights[k];
+      float3 tgt = float3(u.grab_tx, u.grab_ty, u.grab_tz) + load3(grab_offsets, k);
+      fk = (load3(x, vi) - tgt) * (wk * u.grab_k);
+    } else {
+      vi = -1;
+    }
+  }
+  sh_fmag[tid] = (vi >= 0) ? length(fk) : 0.0f;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (uint s = 128; s > 0; s >>= 1) {
+    if (tid < s) sh_fmag[tid] += sh_fmag[tid + s];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+  float f_sum = sh_fmag[0];
+  float scale = (u.grab_max_f > 0.0f && f_sum > u.grab_max_f) ? (u.grab_max_f / f_sum) : 1.0f;
+  if (vi >= 0) {
+    atomic_add_v3(grad, vi, fk * scale);
+    atomic_add_f(&diag_h[vi], (wk * u.grab_k) * scale);
+  }
+}
+
+/* Unilateral tensile edge strain limiter on x_cand (executed before DAT so contacts stay safe). */
+kernel void k_strain_zero(
+    constant int &num_verts [[buffer(0)]],
+    device atomic_uint *dx_acc [[buffer(1)]],
+    device atomic_uint *deg_acc [[buffer(2)]],
+    uint tid [[thread_position_in_grid]]) {
+  int i = int(tid);
+  if (i >= num_verts) return;
+  atomic_store_explicit(&dx_acc[i * 3 + 0], 0u, memory_order_relaxed);
+  atomic_store_explicit(&dx_acc[i * 3 + 1], 0u, memory_order_relaxed);
+  atomic_store_explicit(&dx_acc[i * 3 + 2], 0u, memory_order_relaxed);
+  atomic_store_explicit(&deg_acc[i], 0u, memory_order_relaxed);
+}
+
+kernel void k_strain_accum(
+    constant StepUniforms &u [[buffer(0)]],
+    const device float *x_cand [[buffer(1)]],
+    const device float *mass [[buffer(2)]],
+    const device uchar *pinned [[buffer(3)]],
+    const device int *edges [[buffer(4)]],
+    const device float *edge_rest [[buffer(5)]],
+    const device uchar *edge_dead [[buffer(6)]],
+    device atomic_uint *dx_acc [[buffer(7)]],
+    device atomic_uint *deg_acc [[buffer(8)]],
+    uint tid [[thread_position_in_grid]]) {
+  int ei = int(tid);
+  if (ei >= u.num_edges || edge_dead[ei] != 0) return;
+  float rl = edge_rest[ei];
+  if (rl <= 1e-6f) return;
+  int a = edges[ei * 2 + 0], b = edges[ei * 2 + 1];
+  float wa = (u.soft_attach == 0 && pinned[a] != 0) ? 0.0f : (1.0f / max(mass[a], 1e-7f));
+  float wb = (u.soft_attach == 0 && pinned[b] != 0) ? 0.0f : (1.0f / max(mass[b], 1e-7f));
+  float wsum = wa + wb;
+  if (wsum <= 1e-12f) return;
+  float3 pa = load3(x_cand, a), pb = load3(x_cand, b);
+  float3 d = pb - pa;
+  float dist = length(d);
+  float max_len = rl * u.strain_limit;
+  if (dist <= max_len || dist <= 1e-7f) return;
+  float3 corr = d * ((dist - max_len) / dist);
+  if (wa > 0.0f) {
+    atomic_add_v3(dx_acc, a, corr * (wa / wsum));
+    atomic_fetch_add_explicit(&deg_acc[a], 1u, memory_order_relaxed);
+  }
+  if (wb > 0.0f) {
+    atomic_add_v3(dx_acc, b, corr * (-wb / wsum));
+    atomic_fetch_add_explicit(&deg_acc[b], 1u, memory_order_relaxed);
+  }
+}
+
+kernel void k_strain_apply(
+    constant int &num_verts [[buffer(0)]],
+    device float *x_cand [[buffer(1)]],
+    const device atomic_uint *dx_acc [[buffer(2)]],
+    const device atomic_uint *deg_acc [[buffer(3)]],
+    uint tid [[thread_position_in_grid]]) {
+  int i = int(tid);
+  if (i >= num_verts) return;
+  uint deg = atomic_load_explicit(&deg_acc[i], memory_order_relaxed);
+  if (deg == 0u) return;
+  float s = min(1.0f, 1.45f / float(deg));
+  float3 dx = float3(
+      as_type<float>(atomic_load_explicit(&dx_acc[i * 3 + 0], memory_order_relaxed)),
+      as_type<float>(atomic_load_explicit(&dx_acc[i * 3 + 1], memory_order_relaxed)),
+      as_type<float>(atomic_load_explicit(&dx_acc[i * 3 + 2], memory_order_relaxed)));
+  store3(x_cand, i, load3(x_cand, i) + dx * s);
 }
 
 /* 11. Post-substep velocity update */
@@ -1044,7 +1341,436 @@ kernel void k_update_vel(
   store3(vel, i, v);
 }
 
-/* 12. Multi-layer degree-averaged Jacobi XPBD kernels (anisotropic per-edge compliance). */
+/* 12. Native Metal meshlet-knn GPU Broadphase (MIT LuckyIYI/fast-collision-detection algorithm) */
+inline half to_half_min(float v) {
+  float c = clamp(v, -65504.0f, 65504.0f);
+  half h = half(c);
+  return (float(h) > c) ? half(max(-65504.0f, c - max(1e-3f, abs(c) * 2e-3f))) : h;
+}
+
+inline half to_half_max(float v) {
+  float c = clamp(v, -65504.0f, 65504.0f);
+  half h = half(c);
+  return (float(h) < c) ? half(min(65504.0f, c + max(1e-3f, abs(c) * 2e-3f))) : h;
+}
+
+inline bool box16_contains_pt(MeshletBox16 b, float3 p) {
+  return p.x >= float(b.minx) && p.x <= float(b.maxx) &&
+         p.y >= float(b.miny) && p.y <= float(b.maxy) &&
+         p.z >= float(b.minz) && p.z <= float(b.maxz);
+}
+
+inline bool box16_overlaps_seg(MeshletBox16 b, float3 pa, float3 pb) {
+  float3 slo = min(pa, pb), shi = max(pa, pb);
+  return !(shi.x < float(b.minx) || slo.x > float(b.maxx) ||
+           shi.y < float(b.miny) || slo.y > float(b.maxy) ||
+           shi.z < float(b.minz) || slo.z > float(b.maxz));
+}
+
+inline bool is_tri_excluded_gpu(int vi, int fi, const device int *excl_off, const device int *excl_tris,
+                                const device uchar *torn_faces) {
+  if (torn_faces[fi]) return true;
+  int beg = excl_off[vi], end = excl_off[vi + 1];
+  for (int k = beg; k < end; ++k) {
+    if (excl_tris[k] == fi) return true;
+  }
+  return false;
+}
+
+inline bool is_edge_excluded_gpu(int ei, int ej, const device int *excl_off, const device int *excl_edges,
+                                 const device uchar *edge_dead) {
+  if (edge_dead[ei] || edge_dead[ej]) return true;
+  int beg = excl_off[ei], end = excl_off[ei + 1];
+  for (int k = beg; k < end; ++k) {
+    if (excl_edges[k] == ej) return true;
+  }
+  return false;
+}
+
+inline void insert_topk4(int idx, float d2, thread int best_id[4], thread float best_d2[4]) {
+  for (int i = 0; i < 4; ++i) {
+    if (best_id[i] == idx) {
+      if (d2 < best_d2[i]) best_d2[i] = d2;
+      return;
+    }
+  }
+  if (d2 > best_d2[3] + 1e-10f) return;
+  if (abs(d2 - best_d2[3]) <= 1e-10f && (best_id[3] >= 0 && idx >= best_id[3])) return;
+  int p = 3;
+  while (p > 0) {
+    bool better = (d2 < best_d2[p - 1] - 1e-10f) ||
+                  (abs(d2 - best_d2[p - 1]) <= 1e-10f && (best_id[p - 1] < 0 || idx < best_id[p - 1]));
+    if (!better) break;
+    best_d2[p] = best_d2[p - 1];
+    best_id[p] = best_id[p - 1];
+    --p;
+  }
+  best_d2[p] = d2;
+  best_id[p] = idx;
+}
+
+kernel void k_meshlet_cfl_init(
+    constant MeshletUniforms &m [[buffer(0)]],
+    device atomic_uint *cfl_state [[buffer(1)]],
+    uint tid [[thread_position_in_grid]]) {
+  if (tid > 0) return;
+  atomic_store_explicit(&cfl_state[0], 0u, memory_order_relaxed);
+  atomic_store_explicit(&cfl_state[1], 0u, memory_order_relaxed);
+  uint age = atomic_load_explicit(&cfl_state[3], memory_order_relaxed);
+  uint rebuild = (m.force_rebuild != 0 || age == 0u || age >= 6u) ? 1u : 0u;
+  atomic_store_explicit(&cfl_state[2], rebuild, memory_order_relaxed);
+}
+
+kernel void k_meshlet_cfl_check(
+    constant MeshletUniforms &m [[buffer(0)]],
+    const device float *pos [[buffer(1)]],
+    const device float *pos_snap [[buffer(2)]],
+    device atomic_uint *cfl_state [[buffer(3)]],
+    uint tid [[thread_position_in_grid]]) {
+  int i = int(tid);
+  if (i >= m.num_verts) return;
+  float3 d = load3(pos, i) - load3(pos_snap, i);
+  if (dot(d, d) > m.cfl_thresh2) {
+    atomic_store_explicit(&cfl_state[2], 1u, memory_order_relaxed);
+  }
+}
+
+kernel void k_meshlet_tri_boxes(
+    constant MeshletUniforms &m [[buffer(0)]],
+    const device float *pos [[buffer(1)]],
+    const device int *tris [[buffer(2)]],
+    const device int *ml_off [[buffer(3)]],
+    const device int *ml_cnt [[buffer(4)]],
+    const device int *ml_tris [[buffer(5)]],
+    const device atomic_uint *cfl_state [[buffer(6)]],
+    device MeshletBox16 *out_boxes [[buffer(7)]],
+    uint tid [[thread_position_in_grid]]) {
+  int mi = int(tid);
+  if (mi >= m.num_meshlets) return;
+  if (atomic_load_explicit(&cfl_state[2], memory_order_relaxed) == 0u) return;
+  int off = ml_off[mi], cnt = ml_cnt[mi];
+  float3 bmin = float3(1e30f), bmax = float3(-1e30f);
+  for (int k = 0; k < cnt; ++k) {
+    int f = ml_tris[off + k];
+    for (int c = 0; c < 3; ++c) {
+      float3 p = load3(pos, tris[f * 3 + c]);
+      bmin = min(bmin, p);
+      bmax = max(bmax, p);
+    }
+  }
+  bmin -= float3(m.broad_r);
+  bmax += float3(m.broad_r);
+  out_boxes[mi] = {to_half_min(bmin.x), to_half_min(bmin.y), to_half_min(bmin.z), half(0.0f),
+                   to_half_max(bmax.x), to_half_max(bmax.y), to_half_max(bmax.z), half(0.0f)};
+}
+
+kernel void k_meshlet_tri_superboxes(
+    constant MeshletUniforms &m [[buffer(0)]],
+    const device MeshletBox16 *ml_boxes [[buffer(1)]],
+    const device atomic_uint *cfl_state [[buffer(2)]],
+    device MeshletBox16 *sb_boxes [[buffer(3)]],
+    uint tid [[thread_position_in_grid]]) {
+  int sb = int(tid);
+  if (sb >= m.num_superboxes) return;
+  if (atomic_load_explicit(&cfl_state[2], memory_order_relaxed) == 0u) return;
+  int m0 = sb * 32, m1 = min(m.num_meshlets, m0 + 32);
+  float3 bmin = float3(1e30f), bmax = float3(-1e30f);
+  for (int mi = m0; mi < m1; ++mi) {
+    MeshletBox16 b = ml_boxes[mi];
+    bmin = min(bmin, float3(float(b.minx), float(b.miny), float(b.minz)));
+    bmax = max(bmax, float3(float(b.maxx), float(b.maxy), float(b.maxz)));
+  }
+  sb_boxes[sb] = {to_half_min(bmin.x), to_half_min(bmin.y), to_half_min(bmin.z), half(0.0f),
+                  to_half_max(bmax.x), to_half_max(bmax.y), to_half_max(bmax.z), half(0.0f)};
+}
+
+kernel void k_meshlet_edge_boxes(
+    constant MeshletUniforms &m [[buffer(0)]],
+    const device float *pos [[buffer(1)]],
+    const device int *edges [[buffer(2)]],
+    const device int *ml_e_off [[buffer(3)]],
+    const device int *ml_e_cnt [[buffer(4)]],
+    const device int *ml_edges [[buffer(5)]],
+    const device atomic_uint *cfl_state [[buffer(6)]],
+    device MeshletBox16 *out_boxes [[buffer(7)]],
+    uint tid [[thread_position_in_grid]]) {
+  int mi = int(tid);
+  if (mi >= m.num_edge_meshlets) return;
+  if (atomic_load_explicit(&cfl_state[2], memory_order_relaxed) == 0u) return;
+  int off = ml_e_off[mi], cnt = ml_e_cnt[mi];
+  float3 bmin = float3(1e30f), bmax = float3(-1e30f);
+  for (int k = 0; k < cnt; ++k) {
+    int e = ml_edges[off + k];
+    float3 pa = load3(pos, edges[e * 2 + 0]);
+    float3 pb = load3(pos, edges[e * 2 + 1]);
+    bmin = min(bmin, min(pa, pb));
+    bmax = max(bmax, max(pa, pb));
+  }
+  bmin -= float3(m.broad_r);
+  bmax += float3(m.broad_r);
+  out_boxes[mi] = {to_half_min(bmin.x), to_half_min(bmin.y), to_half_min(bmin.z), half(0.0f),
+                   to_half_max(bmax.x), to_half_max(bmax.y), to_half_max(bmax.z), half(0.0f)};
+}
+
+kernel void k_meshlet_edge_superboxes(
+    constant MeshletUniforms &m [[buffer(0)]],
+    const device MeshletBox16 *ml_e_boxes [[buffer(1)]],
+    const device atomic_uint *cfl_state [[buffer(2)]],
+    device MeshletBox16 *sb_e_boxes [[buffer(3)]],
+    uint tid [[thread_position_in_grid]]) {
+  int sb = int(tid);
+  if (sb >= m.num_edge_superboxes) return;
+  if (atomic_load_explicit(&cfl_state[2], memory_order_relaxed) == 0u) return;
+  int m0 = sb * 32, m1 = min(m.num_edge_meshlets, m0 + 32);
+  float3 bmin = float3(1e30f), bmax = float3(-1e30f);
+  for (int mi = m0; mi < m1; ++mi) {
+    MeshletBox16 b = ml_e_boxes[mi];
+    bmin = min(bmin, float3(float(b.minx), float(b.miny), float(b.minz)));
+    bmax = max(bmax, float3(float(b.maxx), float(b.maxy), float(b.maxz)));
+  }
+  sb_e_boxes[sb] = {to_half_min(bmin.x), to_half_min(bmin.y), to_half_min(bmin.z), half(0.0f),
+                    to_half_max(bmax.x), to_half_max(bmax.y), to_half_max(bmax.z), half(0.0f)};
+}
+
+kernel void k_meshlet_vt_knn(
+    constant MeshletUniforms &m [[buffer(0)]],
+    const device float *pos [[buffer(1)]],
+    const device int *tris [[buffer(2)]],
+    const device int *ml_off [[buffer(3)]],
+    const device int *ml_cnt [[buffer(4)]],
+    const device int *ml_tris [[buffer(5)]],
+    const device MeshletBox16 *ml_boxes [[buffer(6)]],
+    const device MeshletBox16 *sb_boxes [[buffer(7)]],
+    const device int *vert_graph8 [[buffer(8)]],
+    const device int *face_adj4 [[buffer(9)]],
+    const device int *excl_off [[buffer(10)]],
+    const device int *excl_tris [[buffer(11)]],
+    const device int *vt_knn_in [[buffer(12)]],
+    device int *vt_pairs [[buffer(13)]],
+    device atomic_uint *cfl_state [[buffer(14)]],
+    device int *vt_knn_out [[buffer(15)]],
+    const device uchar *torn_faces [[buffer(16)]],
+    uint tid [[thread_position_in_grid]]) {
+  int vi = int(tid);
+  if (vi >= m.num_verts || m.num_tris <= 0) return;
+  float3 pv = load3(pos, vi);
+  float broad_r2 = m.broad_r * m.broad_r;
+  float r2 = m.radius * m.radius;
+  uint rebuild = atomic_load_explicit(&cfl_state[2], memory_order_relaxed);
+
+  int best_id[4] = {-1, -1, -1, -1};
+  float best_d2[4] = {1e30f, 1e30f, 1e30f, 1e30f};
+
+  for (int s = 0; s < 4; ++s) {
+    int pf = vt_knn_in[vi * 4 + s];
+    if (pf >= 0 && pf < m.num_tris) {
+      int t0 = tris[pf * 3 + 0], t1 = tris[pf * 3 + 1], t2 = tris[pf * 3 + 2];
+      if (vi != t0 && vi != t1 && vi != t2 && !is_tri_excluded_gpu(vi, pf, excl_off, excl_tris, torn_faces)) {
+        float3 bary;
+        float3 cp = closest_point_tri(load3(pos, t0), load3(pos, t1), load3(pos, t2), pv, bary);
+        float d2 = dot(pv - cp, pv - cp);
+        if (d2 < broad_r2) insert_topk4(pf, d2, best_id, best_d2);
+      }
+      for (int a = 0; a < 4; ++a) {
+        int nf = face_adj4[pf * 4 + a];
+        if (nf >= 0 && nf < m.num_tris) {
+          int n0 = tris[nf * 3 + 0], n1 = tris[nf * 3 + 1], n2 = tris[nf * 3 + 2];
+          if (vi != n0 && vi != n1 && vi != n2 && !is_tri_excluded_gpu(vi, nf, excl_off, excl_tris, torn_faces)) {
+            float3 bary;
+            float3 cp = closest_point_tri(load3(pos, n0), load3(pos, n1), load3(pos, n2), pv, bary);
+            float d2 = dot(pv - cp, pv - cp);
+            if (d2 < broad_r2) insert_topk4(nf, d2, best_id, best_d2);
+          }
+        }
+      }
+    }
+  }
+  for (int s = 0; s < 8; ++s) {
+    int nb = vert_graph8[vi * 8 + s];
+    if (nb < 0) break;
+    int nf = vt_knn_in[nb * 4 + 0];
+    if (nf >= 0 && nf < m.num_tris) {
+      int n0 = tris[nf * 3 + 0], n1 = tris[nf * 3 + 1], n2 = tris[nf * 3 + 2];
+      if (vi != n0 && vi != n1 && vi != n2 && !is_tri_excluded_gpu(vi, nf, excl_off, excl_tris, torn_faces)) {
+        float3 bary;
+        float3 cp = closest_point_tri(load3(pos, n0), load3(pos, n1), load3(pos, n2), pv, bary);
+        float d2 = dot(pv - cp, pv - cp);
+        if (d2 < broad_r2) insert_topk4(nf, d2, best_id, best_d2);
+      }
+    }
+  }
+
+  if (rebuild != 0u) {
+    for (int sb = 0; sb < m.num_superboxes; ++sb) {
+      if (!box16_contains_pt(sb_boxes[sb], pv)) continue;
+      int m0 = sb * 32, m1 = min(m.num_meshlets, m0 + 32);
+      for (int mi = m0; mi < m1; ++mi) {
+        if (!box16_contains_pt(ml_boxes[mi], pv)) continue;
+        int off = ml_off[mi], cnt = ml_cnt[mi];
+        for (int k = 0; k < cnt; ++k) {
+          int fi = ml_tris[off + k];
+          int t0 = tris[fi * 3 + 0], t1 = tris[fi * 3 + 1], t2 = tris[fi * 3 + 2];
+          if (vi == t0 || vi == t1 || vi == t2) continue;
+          if (is_tri_excluded_gpu(vi, fi, excl_off, excl_tris, torn_faces)) continue;
+          float3 bary;
+          float3 cp = closest_point_tri(load3(pos, t0), load3(pos, t1), load3(pos, t2), pv, bary);
+          float d2 = dot(pv - cp, pv - cp);
+          if (d2 < broad_r2) insert_topk4(fi, d2, best_id, best_d2);
+        }
+      }
+    }
+  }
+
+  for (int s = 0; s < 4; ++s) {
+    vt_knn_out[vi * 4 + s] = best_id[s];
+    if (best_id[s] >= 0 && best_d2[s] < r2) {
+      uint idx = atomic_fetch_add_explicit(&cfl_state[0], 1u, memory_order_relaxed);
+      if (idx < uint(m.max_vt_pairs)) {
+        vt_pairs[int(idx) * 2 + 0] = vi;
+        vt_pairs[int(idx) * 2 + 1] = best_id[s];
+      }
+    }
+  }
+}
+
+kernel void k_meshlet_ee_knn(
+    constant MeshletUniforms &m [[buffer(0)]],
+    const device float *pos [[buffer(1)]],
+    const device int *edges [[buffer(2)]],
+    const device int *ml_e_off [[buffer(3)]],
+    const device int *ml_e_cnt [[buffer(4)]],
+    const device int *ml_edges [[buffer(5)]],
+    const device MeshletBox16 *ml_e_boxes [[buffer(6)]],
+    const device MeshletBox16 *sb_e_boxes [[buffer(7)]],
+    const device int *edge_adj8 [[buffer(8)]],
+    const device int *ee_knn_in [[buffer(9)]],
+    device int *ee_pairs [[buffer(10)]],
+    device atomic_uint *cfl_state [[buffer(11)]],
+    const device int *e_excl_off [[buffer(12)]],
+    const device int *e_excl_edges [[buffer(13)]],
+    device int *ee_knn_out [[buffer(14)]],
+    const device uchar *edge_dead [[buffer(15)]],
+    uint tid [[thread_position_in_grid]]) {
+  int ei = int(tid);
+  if (ei >= m.num_edges || m.num_edges <= 0) return;
+  int a0 = edges[ei * 2 + 0], a1 = edges[ei * 2 + 1];
+  float3 pa = load3(pos, a0), pb = load3(pos, a1);
+  float broad_r2 = m.broad_r * m.broad_r;
+  float r2 = m.radius * m.radius;
+  uint rebuild = atomic_load_explicit(&cfl_state[2], memory_order_relaxed);
+
+  int best_id[4] = {-1, -1, -1, -1};
+  float best_d2[4] = {1e30f, 1e30f, 1e30f, 1e30f};
+
+  for (int s = 0; s < 4; ++s) {
+    int pe = ee_knn_in[ei * 4 + s];
+    if (pe > ei && pe < m.num_edges) {
+      int b0 = edges[pe * 2 + 0], b1 = edges[pe * 2 + 1];
+      if (a0 != b0 && a0 != b1 && a1 != b0 && a1 != b1 && !is_edge_excluded_gpu(ei, pe, e_excl_off, e_excl_edges, edge_dead)) {
+        float st_s = 0.0f, st_t = 0.0f;
+        closest_edge_edge(pa, pb, load3(pos, b0), load3(pos, b1), st_s, st_t);
+        float3 d = (pa + (pb - pa) * st_s) - (load3(pos, b0) + (load3(pos, b1) - load3(pos, b0)) * st_t);
+        float d2 = dot(d, d);
+        if (d2 < broad_r2) insert_topk4(pe, d2, best_id, best_d2);
+      }
+      for (int a = 0; a < 8; ++a) {
+        int ne = edge_adj8[pe * 8 + a];
+        if (ne > ei && ne < m.num_edges) {
+          int b0 = edges[ne * 2 + 0], b1 = edges[ne * 2 + 1];
+          if (a0 != b0 && a0 != b1 && a1 != b0 && a1 != b1 && !is_edge_excluded_gpu(ei, ne, e_excl_off, e_excl_edges, edge_dead)) {
+            float st_s = 0.0f, st_t = 0.0f;
+            closest_edge_edge(pa, pb, load3(pos, b0), load3(pos, b1), st_s, st_t);
+            float3 d = (pa + (pb - pa) * st_s) - (load3(pos, b0) + (load3(pos, b1) - load3(pos, b0)) * st_t);
+            float d2 = dot(d, d);
+            if (d2 < broad_r2) insert_topk4(ne, d2, best_id, best_d2);
+          }
+        }
+      }
+    }
+  }
+  for (int a = 0; a < 8; ++a) {
+    int nbe = edge_adj8[ei * 8 + a];
+    if (nbe < 0) break;
+    int ne = ee_knn_in[nbe * 4 + 0];
+    if (ne > ei && ne < m.num_edges) {
+      int b0 = edges[ne * 2 + 0], b1 = edges[ne * 2 + 1];
+      if (a0 != b0 && a0 != b1 && a1 != b0 && a1 != b1 && !is_edge_excluded_gpu(ei, ne, e_excl_off, e_excl_edges, edge_dead)) {
+        float st_s = 0.0f, st_t = 0.0f;
+        closest_edge_edge(pa, pb, load3(pos, b0), load3(pos, b1), st_s, st_t);
+        float3 d = (pa + (pb - pa) * st_s) - (load3(pos, b0) + (load3(pos, b1) - load3(pos, b0)) * st_t);
+        float d2 = dot(d, d);
+        if (d2 < broad_r2) insert_topk4(ne, d2, best_id, best_d2);
+      }
+    }
+  }
+
+  if (rebuild != 0u) {
+    for (int sb = 0; sb < m.num_edge_superboxes; ++sb) {
+      if (!box16_overlaps_seg(sb_e_boxes[sb], pa, pb)) continue;
+      int m0 = sb * 32, m1 = min(m.num_edge_meshlets, m0 + 32);
+      for (int mi = m0; mi < m1; ++mi) {
+        if (!box16_overlaps_seg(ml_e_boxes[mi], pa, pb)) continue;
+        int off = ml_e_off[mi], cnt = ml_e_cnt[mi];
+        for (int k = 0; k < cnt; ++k) {
+          int ej = ml_edges[off + k];
+          if (ej <= ei) continue;
+          int b0 = edges[ej * 2 + 0], b1 = edges[ej * 2 + 1];
+          if (a0 == b0 || a0 == b1 || a1 == b0 || a1 == b1) continue;
+          if (is_edge_excluded_gpu(ei, ej, e_excl_off, e_excl_edges, edge_dead)) continue;
+          float st_s = 0.0f, st_t = 0.0f;
+          closest_edge_edge(pa, pb, load3(pos, b0), load3(pos, b1), st_s, st_t);
+          float3 d = (pa + (pb - pa) * st_s) - (load3(pos, b0) + (load3(pos, b1) - load3(pos, b0)) * st_t);
+          float d2 = dot(d, d);
+          if (d2 < broad_r2) insert_topk4(ej, d2, best_id, best_d2);
+        }
+      }
+    }
+  }
+
+  for (int s = 0; s < 4; ++s) {
+    ee_knn_out[ei * 4 + s] = best_id[s];
+    if (best_id[s] > ei && best_d2[s] < r2) {
+      uint idx = atomic_fetch_add_explicit(&cfl_state[1], 1u, memory_order_relaxed);
+      if (idx < uint(m.max_ee_pairs)) {
+        ee_pairs[int(idx) * 2 + 0] = ei;
+        ee_pairs[int(idx) * 2 + 1] = best_id[s];
+      }
+    }
+  }
+}
+
+kernel void k_meshlet_finalize(
+    constant MeshletUniforms &m [[buffer(0)]],
+    device atomic_uint *cfl_state [[buffer(1)]],
+    device IndirectDispatchArgs *ind_vt [[buffer(2)]],
+    device IndirectDispatchArgs *ind_ee [[buffer(3)]],
+    uint tid [[thread_position_in_grid]]) {
+  if (tid > 0) return;
+  uint n_vt = min(atomic_load_explicit(&cfl_state[0], memory_order_relaxed), uint(m.max_vt_pairs));
+  uint n_ee = min(atomic_load_explicit(&cfl_state[1], memory_order_relaxed), uint(m.max_ee_pairs));
+  atomic_store_explicit(&cfl_state[0], n_vt, memory_order_relaxed);
+  atomic_store_explicit(&cfl_state[1], n_ee, memory_order_relaxed);
+  ind_vt[0] = {(n_vt + 63u) / 64u, 1u, 1u};
+  ind_ee[0] = {(n_ee + 63u) / 64u, 1u, 1u};
+  uint rebuilt = atomic_load_explicit(&cfl_state[2], memory_order_relaxed);
+  uint age = atomic_load_explicit(&cfl_state[3], memory_order_relaxed);
+  atomic_store_explicit(&cfl_state[3], (rebuilt != 0u) ? 1u : (age + 1u), memory_order_relaxed);
+}
+
+kernel void k_meshlet_snap_pos(
+    constant MeshletUniforms &m [[buffer(0)]],
+    const device float *pos [[buffer(1)]],
+    device float *pos_snap [[buffer(2)]],
+    const device atomic_uint *cfl_state [[buffer(3)]],
+    uint tid [[thread_position_in_grid]]) {
+  int i = int(tid);
+  if (i >= m.num_verts) return;
+  if (atomic_load_explicit(&cfl_state[2], memory_order_relaxed) != 0u) {
+    store3(pos_snap, i, load3(pos, i));
+  }
+}
+
+/* 13. Multi-layer degree-averaged Jacobi XPBD kernels (anisotropic per-edge compliance). */
 struct MlConstraintUniforms {
   int32_t num_verts;
   int32_t num_constraints;

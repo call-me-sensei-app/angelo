@@ -218,6 +218,105 @@ inline TriMesh add_fin_and_duplicate(TriMesh m)
   return m;
 }
 
+/** Tube along X from `x0` to `x1` of radius `r` (`nv` sides, e.g. 4 for a square tube or 16 for a
+ * smooth cylinder). Open when `open_ends` is true, capped otherwise. */
+inline TriMesh tube(const int nu,
+                    const int nv,
+                    const double x0,
+                    const double x1,
+                    const double r,
+                    const bool open_ends,
+                    const Vec3 center = {})
+{
+  TriMesh m;
+  for (int i = 0; i <= nu; i++) {
+    const double x = x0 + (x1 - x0) * i / nu;
+    for (int j = 0; j < nv; j++) {
+      const double th = 2.0 * PI * j / nv;
+      m.positions.push_back(
+          {center.x + x, center.y + r * std::cos(th), center.z + r * std::sin(th)});
+    }
+  }
+  auto id = [&](int i, int j) { return i * nv + (j % nv); };
+  for (int i = 0; i < nu; i++) {
+    for (int j = 0; j < nv; j++) {
+      m.tris.push_back({id(i, j), id(i + 1, j), id(i + 1, j + 1)});
+      m.tris.push_back({id(i, j), id(i + 1, j + 1), id(i, j + 1)});
+    }
+  }
+  if (!open_ends) {
+    const int c0 = int(m.positions.size());
+    m.positions.push_back({center.x + x0, center.y, center.z});
+    const int c1 = int(m.positions.size());
+    m.positions.push_back({center.x + x1, center.y, center.z});
+    for (int j = 0; j < nv; j++) {
+      m.tris.push_back({c0, id(0, j + 1), id(0, j)});
+      m.tris.push_back({c1, id(nu, j), id(nu, j + 1)});
+    }
+  }
+  return m;
+}
+
+/** Semicircular arch of tube radius `r` swept along an arc of radius `R` in XZ. */
+inline TriMesh arch(const int nu,
+                    const int nv,
+                    const double R,
+                    const double r,
+                    const bool open_ends,
+                    const Vec3 center = {})
+{
+  TriMesh m;
+  for (int i = 0; i <= nu; i++) {
+    const double u = PI * i / nu;
+    const Vec3 c(center.x + R * std::cos(u), center.y, center.z + R * std::sin(u));
+    const Vec3 rad(std::cos(u), 0.0, std::sin(u));
+    const Vec3 bin(0.0, 1.0, 0.0);
+    for (int j = 0; j < nv; j++) {
+      const double v = 2.0 * PI * j / nv;
+      m.positions.push_back(c + rad * (r * std::cos(v)) + bin * (r * std::sin(v)));
+    }
+  }
+  auto id = [&](int i, int j) { return i * nv + (j % nv); };
+  for (int i = 0; i < nu; i++) {
+    for (int j = 0; j < nv; j++) {
+      m.tris.push_back({id(i, j), id(i + 1, j), id(i + 1, j + 1)});
+      m.tris.push_back({id(i, j), id(i + 1, j + 1), id(i, j + 1)});
+    }
+  }
+  if (!open_ends) {
+    const int c0 = int(m.positions.size());
+    m.positions.push_back({center.x + R, center.y, center.z});
+    const int c1 = int(m.positions.size());
+    m.positions.push_back({center.x - R, center.y, center.z});
+    for (int j = 0; j < nv; j++) {
+      m.tris.push_back({c0, id(0, j + 1), id(0, j)});
+      m.tris.push_back({c1, id(nu, j), id(nu, j + 1)});
+    }
+  }
+  return m;
+}
+
+/** Open half-cylinder shell along X of length `len` and radius `R`. */
+inline TriMesh open_half_shell(const int nu, const int nv, const double len, const double R)
+{
+  TriMesh m;
+  for (int i = 0; i <= nu; i++) {
+    const double x = -0.5 * len + len * i / nu;
+    for (int j = 0; j <= nv; j++) {
+      const double th = PI * j / nv;
+      m.positions.push_back({x, R * std::cos(th), R * std::sin(th)});
+    }
+  }
+  auto id = [&](int i, int j) { return i * (nv + 1) + j; };
+  for (int i = 0; i < nu; i++) {
+    for (int j = 0; j < nv; j++) {
+      m.tris.push_back({id(i, j), id(i + 1, j), id(i + 1, j + 1)});
+      m.tris.push_back({id(i, j), id(i + 1, j + 1), id(i, j + 1)});
+    }
+  }
+  return m;
+}
+
 /** Bounding-box diagonal. */
 inline double diagonal(const TriMesh &m)
 {

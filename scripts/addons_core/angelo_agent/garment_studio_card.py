@@ -14,7 +14,7 @@ from .garment_studio_spec import GARMENT_BLOCK_CHOICES, PHONE_TRI_BUDGET
 from .ui_text import iface_, is_rtl, join, language, n_
 
 KIND = "garment_studio"
-WIDTH = 430
+WIDTH = 460
 
 TITLE = n_("Garment Studio")
 SELECT_BODY_HINT = n_("Select an avatar body mesh in the 3D view to draft tailored garments.")
@@ -29,6 +29,7 @@ BLOCK_LABEL = n_("Tailored Pattern Block")
 FABRIC_LABEL = n_("Fabric Material")
 DRAFT_PATTERN = n_("Draft Pattern")
 DRAW_PANEL = n_("Draw Panel")
+PATTERN_CAD_EDITOR = n_("2D Pattern CAD")
 DRAPE_AND_CLEAN = n_("Sew & Drape")
 CLEAN_QUADS = n_("Clean Quads")
 SWAP_ROLES = n_("Swap Body / Garment")
@@ -131,7 +132,7 @@ class GarmentStudioCard(kit.BaseCard):
     kind, modal, priority, cancel_action, outside_dismisses = KIND, False, 30, "done", False
     drag_action = "move"
     scene_actions = frozenset({
-        "draft", "draw_panel", "drape", "finalize", "trim_shade", "swap_roles", "clear_diagnosis", "fabric_physics",
+        "draft", "draw_panel", "pattern_editor", "drape", "finalize", "trim_shade", "swap_roles", "clear_diagnosis", "fabric_physics",
         "sketch_folds", "planar_folds", "wrinkle_maps", "wrinkle_export",
         "import_pattern", "export_pattern", "extract_patterns", "pattern_edit_apply", "auto_arrange",
         "live_drape", "measure_ease", "diagnose_cloth", "body_shell", "dat_physics",
@@ -278,6 +279,7 @@ class GarmentStudioCard(kit.BaseCard):
         b.buttons([
             ("draft", None, iface_(DRAFT_PATTERN), "primary", state.has_body),
             ("draw_panel", None, iface_(DRAW_PANEL), "secondary", state.has_body),
+            ("pattern_editor", None, iface_(PATTERN_CAD_EDITOR), "secondary", True),
         ], align="left", height=30)
         b.gap(4)
         b.rule()

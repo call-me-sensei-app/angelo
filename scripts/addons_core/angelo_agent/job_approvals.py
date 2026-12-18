@@ -177,9 +177,41 @@ def message(name, args, usage_label=""):
                             path=facts.get("requested") or args["output"], written=facts["writes"]))
     elif args.get("output"):   # A name its export writes beside it may be taken: the set moves (``writes``).
         path = facts.get("writes") or facts.get("requested") or facts.get("output") or args["output"]
-        lines.append(iface_("Writes {path} in your .blend file's folder (new; nothing is overwritten)", path=path)
-                     if file_place.in_blend_folder() else
-                     iface_("Writes {path} in this chat's own folder (new; nothing is overwritten)", path=path))
+        source = facts.get("workspace_source") or file_place.place_kind()
+        if source == "override":
+            lines.append(iface_("Writes {path} in this project's custom save folder (new; nothing is overwritten)", path=path))
+        elif source == "default_project":
+            lines.append(iface_("Writes {path} in your default project folder (new; nothing is overwritten)", path=path))
+        elif source == "blend":
+            lines.append(iface_("Writes {path} in your .blend file's folder (new; nothing is overwritten)", path=path))
+        else:
+            lines.append(iface_("Writes {path} in this chat's own folder (new; nothing is overwritten)", path=path))
+    full_paths = facts.get("full_paths")
+    if isinstance(full_paths, dict):
+        if args["kind"] == "RENDER_ANIMATION":
+            if full_paths.get("frames_path") and full_paths.get("video_path"):
+                lines.append(iface_("Intermediate frames: {path}", path=full_paths["frames_path"]))
+                lines.append(iface_("Final video: {path}", path=full_paths["video_path"]))
+            elif full_paths.get("frames_path"):
+                lines.append(iface_("Frames: {path}", path=full_paths["frames_path"]))
+        elif full_paths.get("frames_path"):
+            lines.append(iface_("Saves to: {path}", path=full_paths["frames_path"]))
+        for extra in (full_paths.get("extra_outputs") or ())[:MAX_LISTED]:
+            lines.append(iface_("Additional output: {path}", path=extra))
+    existing = facts.get("existing_render")
+    if isinstance(existing, dict) and existing.get("job"):
+        if existing.get("state") == "running":
+            lines.append(iface_(
+                "An identical render is already running (job {job}, {percent}%). Click View progress below, "
+                "or approve to start another render.",
+                job=existing["job"], percent=int(round(100 * float(existing.get("progress") or 0.0))),
+            ))
+        else:
+            lines.append(iface_(
+                "An identical render already finished (job {job}). Click Open existing result below, "
+                "or approve to start another render.",
+                job=existing["job"],
+            ))
     if args.get("output"):
         lines += _output_lines(facts.get("outputs") or [])
     if facts.get("open_checks"):   # The agent's own checks of the scene this job uses fail now: a fact, no verdict.

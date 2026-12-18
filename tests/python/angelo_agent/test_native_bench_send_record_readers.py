@@ -199,7 +199,7 @@ class WriteTests(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in self.path.parent.iterdir()), [NAME])
 
 
-def setUpModule():   # Its launcher's billed start checks the fixture evaluation account, named as a kit names the real one.
+def setUpModule():   # Its launcher's billed start checks the fixture account 2, named as a kit names the real one.
     account_fixtures.name_account_2()
 
 

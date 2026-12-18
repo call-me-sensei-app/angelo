@@ -22,7 +22,7 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 from mathutils.interpolate import poly_3d_calc
 
-from . import app_hooks, pixel_art_colour, pixel_art_math as pam
+from . import app_hooks, pixel_art_colour, pixel_art_math as pam, mesh_buffers
 from .render_extensions import frame_change_contract
 from .ui_text import n_
 
@@ -56,7 +56,7 @@ def _read(depsgraph, obj, uv_map):
         mesh.calc_loop_triangles()
         count = len(mesh.vertices)
         co = np.empty(count * 3, dtype=np.float64)
-        mesh.vertices.foreach_get("co", co)
+        mesh_buffers.read_positions(mesh, co)
         world = evaluated.matrix_world
         co = co.reshape(-1, 3) @ np.array(world.to_3x3()).T + np.array(world.translation)
         tris = np.empty(len(mesh.loop_triangles) * 3, dtype=np.int32)

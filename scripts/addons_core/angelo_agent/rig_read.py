@@ -10,7 +10,7 @@ armature showing its rest position. Main thread; reads only.
 import numpy as np
 
 from .refusal_codes import RefusalError
-from . import hand_rig as H, hand_skin as S, mesh_transform
+from . import hand_rig as H, hand_skin as S, mesh_transform, mesh_buffers
 from .live_target import WindowAttribute
 
 MAX_VERTICES = 300_000      # skinned mesh vertices read per call
@@ -153,7 +153,7 @@ class Rig:
             self.uncertainty.append({"code": "modifiers_before_armature", "detail": "Modifiers before the "
                                      "Armature modifier are not applied: " + ", ".join(m.type for m in before[:4])})
         co = np.empty(count * 3)
-        data.vertices.foreach_get("co", co)
+        mesh_buffers.read_positions(data, co)
         co = co.reshape(count, 3)
         keys = data.shape_keys
         if keys is not None and not mesh_obj.show_only_shape_key:
@@ -185,7 +185,7 @@ class Rig:
         try:
             if len(temporary.vertices) == count:
                 now = np.empty(count * 3)
-                temporary.vertices.foreach_get("co", now)
+                mesh_buffers.read_positions(temporary, now)
                 now = now.reshape(count, 3) @ to_armature[:3, :3].T + to_armature[:3, 3]
             else:
                 now = None

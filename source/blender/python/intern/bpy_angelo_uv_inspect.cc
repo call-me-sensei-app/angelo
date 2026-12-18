@@ -18,14 +18,21 @@
 
 #include <Python.h>
 
+#include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <string>
 
+#include "BLI_array.hh"
+#include "BLI_math_matrix.hh"
+#include "BLI_math_vector.hh"
 #include "BLI_string.hh"
 #include "BLI_threads.hh"
 #include "BLI_vector.hh"
 
+#include "BKE_customdata.hh"
 #include "BKE_editmesh.hh"
 #include "BKE_global.hh"
 #include "BKE_layer.hh"
@@ -34,9 +41,12 @@
 #include "BKE_undo_system.hh"
 
 #include "DNA_ID.h"
+#include "DNA_mesh_types.h"
 #include "DNA_object_types.h"
 #include "DNA_scene_types.h"
 #include "DNA_view3d_types.h"
+
+#include "bmesh.hh"
 
 #include "DEG_depsgraph_query.hh"
 
@@ -253,7 +263,24 @@ static PyObject *uv_inspect_inspect(PyObject * /*self*/, PyObject *args, PyObjec
   /* No Python runs from here until the result is built from plain values. `sequence` may be the only holder of
    * the objects' Python wrappers (an iterable materialized here): it is released only after the last pointer use,
    * so no wrapper's finalizer can remove an object while it is read. */
-  const ed::uv_inspect::Result result = ed::uv_inspect::inspect_objects(objects, settings);
+  int64_t total_faces = 0;
+  for (Object *ob : objects) {
+    if (BMEditMesh *em = BKE_editmesh_from_object(ob); em != nullptr && em->bm != nullptr) {
+      total_faces += em->bm->totface;
+    }
+    else if (ob->data != nullptr) {
+      total_faces += reinterpret_cast<const Mesh *>(ob->data)->faces_num;
+    }
+  }
+  ed::uv_inspect::Result result;
+  if (total_faces >= 4096) {
+    Py_BEGIN_ALLOW_THREADS;
+    result = ed::uv_inspect::inspect_objects(objects, settings);
+    Py_END_ALLOW_THREADS;
+  }
+  else {
+    result = ed::uv_inspect::inspect_objects(objects, settings);
+  }
   objects.clear();
   Py_DECREF(sequence);
   return build_result(result, names, mips, face_limit);
@@ -575,7 +602,378 @@ static PyObject *uv_edit_mode_meshes(PyObject * /*self*/, PyObject *args)
   return list;
 }
 
+static bool parse_face_indices(PyObject *py_seq, Vector<int> &r_indices)
+{
+  PyObject *seq = PySequence_Fast(py_seq, "face_indices must be a sequence of ints");
+  if (seq == nullptr) {
+    return false;
+  }
+  const Py_ssize_t len = PySequence_Fast_GET_SIZE(seq);
+  r_indices.reserve(len);
+  for (Py_ssize_t i = 0; i < len; i++) {
+    const long val = PyLong_AsLong(PySequence_Fast_GET_ITEM(seq, i));
+    if (val == -1 && PyErr_Occurred()) {
+      Py_DECREF(seq);
+      return false;
+    }
+    if (val < 0 || val > INT_MAX) {
+      Py_DECREF(seq);
+      PyErr_SetString(PyExc_IndexError, "face index out of range");
+      return false;
+    }
+    r_indices.append(int(val));
+  }
+  Py_DECREF(seq);
+  return true;
+}
+
+static bool editmesh_uv_context(PyObject *py_obj,
+                                const char *uv_map,
+                                Object *&r_ob,
+                                BMesh *&r_bm,
+                                int &r_cd_uv,
+                                const bool require_uv)
+{
+  Object *ob = live_object(py_obj);
+  if (ob == nullptr) {
+    return false;
+  }
+  if (ob->type != OB_MESH) {
+    PyErr_SetString(PyExc_TypeError, "Expected a mesh object");
+    return false;
+  }
+  BMEditMesh *em = BKE_editmesh_from_object(ob);
+  if (em == nullptr || em->bm == nullptr) {
+    PyErr_SetString(PyExc_RuntimeError, "Mesh object is not in Edit Mode");
+    return false;
+  }
+  BMesh *bm = em->bm;
+  const int cd_uv = (uv_map != nullptr && uv_map[0] != '\0') ?
+                        CustomData_get_offset_named(&bm->ldata, CD_PROP_FLOAT2, uv_map) :
+                        CustomData_get_offset(&bm->ldata, CD_PROP_FLOAT2);
+  if (require_uv && cd_uv < 0) {
+    PyErr_SetString(PyExc_ValueError, "Mesh has no matching active UV map");
+    return false;
+  }
+  BM_mesh_elem_table_ensure(bm, BM_FACE);
+  r_ob = ob;
+  r_bm = bm;
+  r_cd_uv = cd_uv;
+  return true;
+}
+
+static PyObject *uv_editmesh_islands_metrics(PyObject * /*self*/, PyObject *args)
+{
+  if (!BLI_thread_is_main()) {
+    PyErr_SetString(PyExc_RuntimeError, "editmesh_islands_metrics() runs on the main thread only");
+    return nullptr;
+  }
+  PyObject *py_obj = nullptr;
+  PyObject *py_groups = nullptr;
+  const char *uv_map = "";
+  if (!PyArg_ParseTuple(args, "OO|s:editmesh_islands_metrics", &py_obj, &py_groups, &uv_map)) {
+    return nullptr;
+  }
+  /* Materialize every group's face indices before taking any BMesh pointer. */
+  PyObject *outer = PySequence_Fast(py_groups, "face_groups must be a sequence of face-index sequences");
+  if (outer == nullptr) {
+    return nullptr;
+  }
+  const Py_ssize_t ngroups = PySequence_Fast_GET_SIZE(outer);
+  Vector<Vector<int>> groups(ngroups);
+  for (Py_ssize_t g = 0; g < ngroups; g++) {
+    if (!parse_face_indices(PySequence_Fast_GET_ITEM(outer, g), groups[g])) {
+      Py_DECREF(outer);
+      return nullptr;
+    }
+  }
+  Py_DECREF(outer);
+
+  Object *ob = nullptr;
+  BMesh *bm = nullptr;
+  int cd_uv = -1;
+  if (!editmesh_uv_context(py_obj, uv_map, ob, bm, cd_uv, true)) {
+    return nullptr;
+  }
+  const int totface = bm->totface;
+  const float4x4 world = ob->object_to_world();
+  Vector<std::pair<double, double>> metrics;
+  metrics.reserve(ngroups);
+  Vector<double3> pts;
+
+  for (const Vector<int> &faces : groups) {
+    double uv_area = 0.0;
+    double world_area = 0.0;
+    for (const int fi : faces) {
+      if (fi < 0 || fi >= totface) {
+        PyErr_SetString(PyExc_IndexError, "face index out of range");
+        return nullptr;
+      }
+      BMFace *f = bm->ftable[fi];
+      if (f == nullptr || f->len < 3) {
+        continue;
+      }
+      /* UV shoelace polygon area (matches uv_layout_math.polygon_area). */
+      double signed_uv2 = 0.0;
+      pts.clear();
+      pts.reserve(f->len);
+      BMLoop *l_first = BM_FACE_FIRST_LOOP(f);
+      BMLoop *l_iter = l_first;
+      do {
+        const float *uv_a = BM_ELEM_CD_GET_FLOAT_P(l_iter, cd_uv);
+        const float *uv_b = BM_ELEM_CD_GET_FLOAT_P(l_iter->next, cd_uv);
+        signed_uv2 += double(uv_a[0]) * double(uv_b[1]) - double(uv_b[0]) * double(uv_a[1]);
+        const float3 p_w = math::transform_point(world, float3(l_iter->v->co));
+        pts.append(double3(p_w.x, p_w.y, p_w.z));
+        l_iter = l_iter->next;
+      } while (l_iter != l_first);
+      uv_area += std::abs(signed_uv2) * 0.5;
+
+      /* World-space triangle-fan area (matches uv_layout._world_area). */
+      double3 total_cross(0.0, 0.0, 0.0);
+      const double3 p0 = pts[0];
+      for (int i = 1; i < int(pts.size()) - 1; i++) {
+        total_cross += math::cross(pts[i] - p0, pts[i + 1] - p0);
+      }
+      world_area += math::length(total_cross) * 0.5;
+    }
+    metrics.append({uv_area, world_area});
+  }
+
+  PyObject *out = PyList_New(ngroups);
+  if (out == nullptr) {
+    return nullptr;
+  }
+  for (Py_ssize_t g = 0; g < ngroups; g++) {
+    PyObject *pair = PyTuple_New(2);
+    PyObject *ua = PyFloat_FromDouble(metrics[g].first);
+    PyObject *wa = PyFloat_FromDouble(metrics[g].second);
+    if (!pair || !ua || !wa) {
+      Py_XDECREF(pair);
+      Py_XDECREF(ua);
+      Py_XDECREF(wa);
+      Py_DECREF(out);
+      return nullptr;
+    }
+    PyTuple_SET_ITEM(pair, 0, ua);
+    PyTuple_SET_ITEM(pair, 1, wa);
+    PyList_SET_ITEM(out, g, pair);
+  }
+  return out;
+}
+
+static PyObject *uv_editmesh_transform_uvs(PyObject * /*self*/, PyObject *args)
+{
+  if (!BLI_thread_is_main()) {
+    PyErr_SetString(PyExc_RuntimeError, "editmesh_transform_uvs() runs on the main thread only");
+    return nullptr;
+  }
+  PyObject *py_obj = nullptr;
+  PyObject *py_faces = nullptr;
+  double factor = 1.0;
+  double off_u = 0.0;
+  double off_v = 0.0;
+  int move_to_center = 0;
+  const char *uv_map = "";
+  if (!PyArg_ParseTuple(args,
+                        "OOddd|ps:editmesh_transform_uvs",
+                        &py_obj,
+                        &py_faces,
+                        &factor,
+                        &off_u,
+                        &off_v,
+                        &move_to_center,
+                        &uv_map))
+  {
+    return nullptr;
+  }
+  Vector<int> faces;
+  if (!parse_face_indices(py_faces, faces)) {
+    return nullptr;
+  }
+  if (!pyrna_write_check()) {
+    PyErr_SetString(PyExc_AttributeError,
+                    "Writing to ID classes in this context is not allowed: editmesh_transform_uvs");
+    return nullptr;
+  }
+  Object *ob = nullptr;
+  BMesh *bm = nullptr;
+  int cd_uv = -1;
+  if (!editmesh_uv_context(py_obj, uv_map, ob, bm, cd_uv, true)) {
+    return nullptr;
+  }
+  const int totface = bm->totface;
+  double sum_u = 0.0;
+  double sum_v = 0.0;
+  int64_t loop_count = 0;
+  for (const int fi : faces) {
+    if (fi < 0 || fi >= totface) {
+      PyErr_SetString(PyExc_IndexError, "face index out of range");
+      return nullptr;
+    }
+    BMFace *f = bm->ftable[fi];
+    if (f == nullptr) {
+      continue;
+    }
+    BMLoop *l_first = BM_FACE_FIRST_LOOP(f);
+    BMLoop *l_iter = l_first;
+    do {
+      const float *uv = BM_ELEM_CD_GET_FLOAT_P(l_iter, cd_uv);
+      sum_u += double(uv[0]);
+      sum_v += double(uv[1]);
+      loop_count++;
+      l_iter = l_iter->next;
+    } while (l_iter != l_first);
+  }
+  if (loop_count == 0) {
+    Py_RETURN_NONE;
+  }
+  const double cu = sum_u / double(loop_count);
+  const double cv = sum_v / double(loop_count);
+  const double du = move_to_center ? (off_u - cu) : off_u;
+  const double dv = move_to_center ? (off_v - cv) : off_v;
+  const double scale = move_to_center ? 1.0 : factor;
+  for (const int fi : faces) {
+    BMFace *f = bm->ftable[fi];
+    if (f == nullptr) {
+      continue;
+    }
+    BMLoop *l_first = BM_FACE_FIRST_LOOP(f);
+    BMLoop *l_iter = l_first;
+    do {
+      float *uv = BM_ELEM_CD_GET_FLOAT_P(l_iter, cd_uv);
+      uv[0] = float((double(uv[0]) - cu) * scale + cu + du);
+      uv[1] = float((double(uv[1]) - cv) * scale + cv + dv);
+      l_iter = l_iter->next;
+    } while (l_iter != l_first);
+  }
+  Py_RETURN_NONE;
+}
+
+static PyObject *uv_editmesh_select_faces(PyObject * /*self*/, PyObject *args)
+{
+  if (!BLI_thread_is_main()) {
+    PyErr_SetString(PyExc_RuntimeError, "editmesh_select_faces() runs on the main thread only");
+    return nullptr;
+  }
+  PyObject *py_obj = nullptr;
+  PyObject *py_faces = nullptr;
+  if (!PyArg_ParseTuple(args, "OO:editmesh_select_faces", &py_obj, &py_faces)) {
+    return nullptr;
+  }
+  Vector<int> faces;
+  if (!parse_face_indices(py_faces, faces)) {
+    return nullptr;
+  }
+  if (!pyrna_write_check()) {
+    PyErr_SetString(PyExc_AttributeError,
+                    "Writing to ID classes in this context is not allowed: editmesh_select_faces");
+    return nullptr;
+  }
+  Object *ob = nullptr;
+  BMesh *bm = nullptr;
+  int cd_uv = -1;
+  if (!editmesh_uv_context(py_obj, "", ob, bm, cd_uv, false)) {
+    return nullptr;
+  }
+  const int totface = bm->totface;
+  for (const int fi : faces) {
+    if (fi < 0 || fi >= totface) {
+      PyErr_SetString(PyExc_IndexError, "face index out of range");
+      return nullptr;
+    }
+  }
+  Array<uint8_t> chosen(totface, uint8_t(0));
+  for (const int fi : faces) {
+    chosen[fi] = 1;
+  }
+  for (int i = 0; i < totface; i++) {
+    BMFace *f = bm->ftable[i];
+    if (f != nullptr) {
+      BM_face_select_set(bm, f, chosen[i] != 0);
+    }
+  }
+  bm->uv_select_sync_valid = false;
+  Py_RETURN_NONE;
+}
+
+static PyObject *uv_editmesh_uv_bounds(PyObject * /*self*/, PyObject *args)
+{
+  if (!BLI_thread_is_main()) {
+    PyErr_SetString(PyExc_RuntimeError, "editmesh_uv_bounds() runs on the main thread only");
+    return nullptr;
+  }
+  PyObject *py_obj = nullptr;
+  PyObject *py_faces = nullptr;
+  const char *uv_map = "";
+  if (!PyArg_ParseTuple(args, "OO|s:editmesh_uv_bounds", &py_obj, &py_faces, &uv_map)) {
+    return nullptr;
+  }
+  Vector<int> faces;
+  if (!parse_face_indices(py_faces, faces)) {
+    return nullptr;
+  }
+  Object *ob = nullptr;
+  BMesh *bm = nullptr;
+  int cd_uv = -1;
+  if (!editmesh_uv_context(py_obj, uv_map, ob, bm, cd_uv, true)) {
+    return nullptr;
+  }
+  const int totface = bm->totface;
+  double lo_u = std::numeric_limits<double>::infinity();
+  double lo_v = std::numeric_limits<double>::infinity();
+  double hi_u = -std::numeric_limits<double>::infinity();
+  double hi_v = -std::numeric_limits<double>::infinity();
+  bool any = false;
+  for (const int fi : faces) {
+    if (fi < 0 || fi >= totface) {
+      PyErr_SetString(PyExc_IndexError, "face index out of range");
+      return nullptr;
+    }
+    BMFace *f = bm->ftable[fi];
+    if (f == nullptr) {
+      continue;
+    }
+    BMLoop *l_first = BM_FACE_FIRST_LOOP(f);
+    BMLoop *l_iter = l_first;
+    do {
+      const float *uv = BM_ELEM_CD_GET_FLOAT_P(l_iter, cd_uv);
+      const double u = double(uv[0]);
+      const double v = double(uv[1]);
+      if (u < lo_u) lo_u = u;
+      if (v < lo_v) lo_v = v;
+      if (u > hi_u) hi_u = u;
+      if (v > hi_v) hi_v = v;
+      any = true;
+      l_iter = l_iter->next;
+    } while (l_iter != l_first);
+  }
+  if (!any) {
+    PyErr_SetString(PyExc_ValueError, "No UV loops in face_indices");
+    return nullptr;
+  }
+  return Py_BuildValue("(dddd)", lo_u, lo_v, hi_u, hi_v);
+}
+
 static PyMethodDef methods[] = {
+    {"editmesh_islands_metrics",
+     uv_editmesh_islands_metrics,
+     METH_VARARGS,
+     "editmesh_islands_metrics(object, face_groups, uv_map=''): [(uv_area, world_area), ...] per island."},
+    {"editmesh_transform_uvs",
+     uv_editmesh_transform_uvs,
+     METH_VARARGS,
+     "editmesh_transform_uvs(object, face_indices, factor, off_u, off_v, move_to_center=False, uv_map=''): "
+     "scale/offset or re-center an island's active UV loops in C++."},
+    {"editmesh_select_faces",
+     uv_editmesh_select_faces,
+     METH_VARARGS,
+     "editmesh_select_faces(object, face_indices): select exactly face_indices on an edit mesh and clear "
+     "uv_select_sync_valid."},
+    {"editmesh_uv_bounds",
+     uv_editmesh_uv_bounds,
+     METH_VARARGS,
+     "editmesh_uv_bounds(object, face_indices, uv_map=''): (min_u, min_v, max_u, max_v) of an island's UVs."},
     {"unwrap_settings",
      uv_unwrap_settings,
      METH_O,

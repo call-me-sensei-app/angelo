@@ -385,7 +385,10 @@ def export_chosen(window, path, request):
             scratch_dir = private_roots.TemporaryDirectory("angelo-preflight-")
             stack.callback(_record_cleanup, cleanup_error, "staging_cleanup", scratch_dir.cleanup)
             root = Path(scratch_dir.name).resolve(strict=True)
-            fmt = engine_preflight.resolve_format(request["target"], request.get("format", "AUTO"))
+            raw_fmt = request.get("format", "AUTO")
+            fmt = ("ZIP" if raw_fmt == "PROCEDURAL" else
+                   "VRM" if raw_fmt in ("VRM", "VRM0") else
+                   engine_preflight.resolve_format(request["target"], raw_fmt))
             main = "export." + fmt.lower()
             phase = "write"
             scratch_path = root / main

@@ -392,6 +392,11 @@ over-budget or unsupported objects remain uncertain. Simulations, arbitrary
 custom properties, external effects and universal evaluated geometry are not
 part of this delta's scope.
 
+Hair Texture has a narrow exception for a clean, local, packed atlas in a material's own shader.
+The reader checks the reserved layer data and hashes it, the packed image and any held pixels within
+the read budget. No stroke history or pixels are sent. Dirty images and ordinary texture nodes still
+prevent an exact revision.
+
 Catalog-generated Geometry Nodes have a narrower supported exception. The reader
 validates the bounded reserved ``_angelo_native_graph_v1`` metadata through the
 action catalog and checks the actual tree with the shared native graph auditor.

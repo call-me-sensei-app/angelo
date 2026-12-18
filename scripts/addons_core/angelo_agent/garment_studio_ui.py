@@ -14,6 +14,7 @@ from . import (
 )
 from .cloth_refit_weights import find_body_armature
 from .display_text import operator_reason
+from .garment_pattern_graph_spec import PATTERN_GRAPH_PROP
 from .garment_studio_spec import GARMENT_BLOCK_LIBRARY, PATTERN_META_PROP
 from .ui_text import iface_, n_, plural_
 from .wrinkle_maps_spec import WRINKLE_MOD_NAME, WRINKLE_PACK_PROP
@@ -87,7 +88,7 @@ def _detect_body_and_garment(view_layer):
     if not selected:
         return None, None
     selected.sort(key=lambda o: o == active)
-    garments = [o for o in selected if PATTERN_META_PROP in o.data]
+    garments = [o for o in selected if PATTERN_META_PROP in o.data or PATTERN_GRAPH_PROP in o.data]
     rigged = [o for o in selected if find_body_armature(o) is not None and o not in garments]
     body = rigged[0] if rigged else next((o for o in selected if o not in garments), selected[0])
     garment = garments[-1] if garments else next((o for o in reversed(selected) if o != body), None)
@@ -184,7 +185,7 @@ class Live:
             "proc_edge_grow", "proc_zipper", "proc_rips", "trim_shade",
         )
         wrinkle_target = garment if str(options.get("wrinkle_mode", "CLOTHING")) == "CLOTHING" else (garment or body)
-        if action == "import_pattern":
+        if action in ("import_pattern", "pattern_editor"):
             pass
         elif action in _garment_only:
             if garment is None:
@@ -241,6 +242,18 @@ class Live:
                     if garment is not None and action not in {"draft", "import_pattern"}:
                         fabric, _ = garment_controls(garment, fallback=fabric)
                     options = dict(options, fabric_preset=fabric)
+                if action == "pattern_editor":
+                    from . import garment_pattern_editor_modal as pem
+                    bn = body.name if body is not None else ""
+                    is_pat = (garment is not None and garment.data is not None
+                              and (PATTERN_GRAPH_PROP in garment.data or PATTERN_META_PROP in garment.data))
+                    gn = garment.name if is_pat else ""
+                    if window is not None and area is not None and not bpy.app.background:
+                        if host is not None and hasattr(host, "close"):
+                            host.close("done")
+                        pem.start(window, area, body_name=bn, garment_name=gn)
+                        return True, card_mod.INFO_KIND, iface_(n_("2D Pattern CAD Editor opened — drag vertices, sew edges, Space to simulate")), ""
+                    return _modal_reply(bpy.ops.angelo.garment_pattern_editor("EXEC_DEFAULT", body_name=bn, garment_name=gn), n_("2D Pattern CAD Editor applied"))
                 if action == "draw_panel":
                     return _modal_reply(bpy.ops.angelo.garment_draw_panel("INVOKE_DEFAULT"), DRAW_STARTED)
                 if action == "sketch_folds":
@@ -467,7 +480,7 @@ def register():
     chat_destinations.register(chat_destinations.Feature(
         "garment_studio", TITLE, WHY, glyph=GLYPH, order=58,
         operator="angelo.garment_studio_card", owner="garment_studio_ui", opens="card",
-        keywords=("garment", "pattern", "sewing", "drape", "cloth", "physics", "simulate", "soft body", "wrinkle", "tension", "flat retopo", "marvelous"),  # i18n: search keywords
+        keywords=("garment", "pattern", "sewing", "drape", "cloth", "physics", "simulate", "soft body", "wrinkle", "tension", "flat retopo", "marvelous", "2d pattern", "kes", "hoodie"),  # i18n: search keywords
     ))
 
 

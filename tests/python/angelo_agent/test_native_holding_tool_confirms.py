@@ -33,6 +33,7 @@ from angelo_agent import input_policy  # noqa: E402
 
 CLASSES = {"angelo.accept_native_preview": "grant", "angelo.flow_menu": "pointer only",
            "angelo.render_region_draw": "pointer only", "angelo.shape_cut": "drawn points",
+           "angelo.lasso_target_select": "pointer only",
            "angelo.auto_rig_markers": "refuses agents, armed",
            "angelo.uv_layout_run": "pointer only",   # UV Layout by hand: Esc stops it; it commits on no key.
            "angelo.decal_place": "pointer only",   # Decals by hand: clicks place, Esc ends; it commits on no key.

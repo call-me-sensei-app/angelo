@@ -174,8 +174,7 @@ def run_codex(args, model, prompt, folder, server):
         config += ["-c", "mcp_servers.%s.env.%s=%s" % (name, key, json.dumps(str(value)))]
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("OPENAI", "CODEX", "ANGELO", "BLENDER", "PYTHON", "ANTHROPIC", "CLAUDE"))}
-    # A billed run's profile: the evaluation account only (a dry run's provider is fake).
-    import provider_isolation as isolation
+    import provider_isolation as isolation   # A billed run's profile: account 2 only (a dry run's provider is fake).
     env["CODEX_HOME"] = isolation.checked("codex-profile", args.codex_home, fake=getattr(args, "fake_url", None))
     if args.provider:
         env["PROBE_KEY"] = "sk-dry-run"

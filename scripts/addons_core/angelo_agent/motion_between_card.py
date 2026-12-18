@@ -16,7 +16,7 @@ from bpy.types import Operator
 
 from . import card_kit as kit, motion_between_text as TB
 from .job_motion_spec import BETWEEN_SECONDS, keys_around as around
-from .motion_card import MotionCard, character
+from .motion_card import MotionCard, character, switch_card
 from .ui_text import iface_
 
 WARN, ERROR = "warn", "error"   # i18n: notice kinds (ui_kit_status), never shown
@@ -35,6 +35,8 @@ class BetweenCard(MotionCard):
     kind = "ai_inbetween"
     pack = engine = "motionbricks"
     T = TB
+    scene_actions = MotionCard.scene_actions | {"again", "edit_gap"}
+    locked = None
 
     def __init__(self, rig, scene):
         super().__init__(rig, ("free", ""))
@@ -43,6 +45,56 @@ class BetweenCard(MotionCard):
         pair = around(key_frames(rig), scene.frame_current)
         self.has_action = bool(rig is not None and rig.animation_data and rig.animation_data.action)
         self.first, self.last = pair or (scene.frame_current, scene.frame_current + int(round(fps)))
+
+    def select_gap(self, rig, first, last):
+        """A transition chosen on the pose strip stays bounded by those poses, even after a fill adds keys."""
+        from .job_motion_spec import MAX_SEED
+        from .motion_combo_spec import gap_seed_key
+        ad = rig.animation_data
+        self.first, self.last = first, last
+        self.locked = (ad.action.session_uid, ad.action_slot_handle, first, last)
+        prior = ad.action.get(gap_seed_key(first, last))
+        self.seed = (prior + 1) % (MAX_SEED + 1) if type(prior) is int and 0 <= prior <= MAX_SEED else 0
+
+    def job_finished(self):
+        if self.locked and self.phase == "done":
+            self.locked = (self.record["receipt"].get("action_uid"), *self.locked[1:])
+
+    def _done_buttons(self, b):
+        if not self.locked:
+            return super()._done_buttons(b)
+        b.buttons([("close", None, iface_(TB.CLOSE), "ghost", True),
+                   ("edit_gap", None, iface_(TB.EDIT_GAP), "secondary", True),
+                   ("again", None, iface_(TB.REROLL), "primary", True)], size=12.5)
+
+    def _same_gap(self):
+        rig = self.rig_object()
+        ad = rig and rig.animation_data
+        return bool(ad and ad.action and
+                    (ad.action.session_uid, ad.action_slot_handle, self.first, self.last) == self.locked)
+
+    def _edit_gap(self, host):
+        """Return to the original pose markers, never all the intermediate keys from the model."""
+        from . import card_host, card_scene, motion_combo_card
+        scene = card_scene.scene(self, host)
+        if scene is None:
+            return
+        try:
+            if not self._same_gap():
+                raise ValueError
+            with bpy.context.temp_override(**card_host.context_of(host.origin())):
+                card = motion_combo_card.ComboCard(self.rig_object())
+                card.load_gap(self.first, self.last, scene)
+            switch_card(host, self.scene_scope, card)
+        except (ValueError, RuntimeError, ReferenceError):
+            self.phase, self.error = "compose", iface_(TB.STALE_GAP)
+
+    def _fill(self, host):
+        from . import motion_card_actions
+        if self.locked and not self._same_gap():
+            self.error = iface_(TB.STALE_GAP)
+            return
+        motion_card_actions.generate_between(self, host)
 
     def fields(self):
         return {"character": self.rig, "first": self.first, "last": self.last}
@@ -81,9 +133,12 @@ class BetweenCard(MotionCard):
         b.paragraph(rig.name, 13, kit.TEXT)
         b.gap(12)
         b.scroll_begin("compose")   # Scrolls at the person's scale when the window is short (break-it S13).
-        self._frame_row(b, TB.FROM, "first", self.first)
-        self._frame_row(b, TB.TO, "last", self.last)
-        b.buttons([("around", None, iface_(TB.AROUND), "ghost", True)], align="left", size=12.5, height=28)
+        if self.locked:
+            b.paragraph(iface_(TB.LOCKED, first=self.first, last=self.last), 14, kit.TEXT)
+        else:
+            self._frame_row(b, TB.FROM, "first", self.first)
+            self._frame_row(b, TB.TO, "last", self.last)
+            b.buttons([("around", None, iface_(TB.AROUND), "ghost", True)], align="left", size=12.5, height=28)
         b.gap(6)
         seconds = "%.2f" % self.seconds()
         if self.span_ok():
@@ -100,10 +155,14 @@ class BetweenCard(MotionCard):
         b.gap(12)
         self.remove_row(b)
         b.buttons([("close", None, iface_(TB.CANCEL), "secondary", True),
-                   ("generate", None, iface_(TB.GENERATE), "primary", self.span_ok())])
+                   ("generate", None, iface_(TB.REROLL if self.seed else TB.GENERATE), "primary", self.span_ok())])
 
     def act(self, action, value, host):
-        if action == "frame":
+        if self.locked and action in {"frame", "around"}:
+            return
+        if action == "edit_gap" and self.phase == "done" and self.locked:
+            self._edit_gap(host)
+        elif action == "frame":
             which, step = value.split(":")
             if which == "first":
                 self.first = min(self.first + int(step), self.last - 1)
@@ -119,10 +178,15 @@ class BetweenCard(MotionCard):
                 self.first, self.last = pair
             self.error = ""
         elif action == "generate":
-            from . import motion_card_actions as actions
-            actions.generate_between(self, host)
+            if self.phase == "compose":
+                self._fill(host)
         elif action == "again":
-            self.seed, self.phase, self.error = self.seed + 1, "compose", ""
+            if self.phase != "done":
+                return
+            from .job_motion_spec import MAX_SEED
+            self.seed, self.phase, self.error = (self.seed + 1) % (MAX_SEED + 1), "compose", ""
+            if self.locked:
+                self._fill(host)
         else:
             super().act(action, value, host)
             return

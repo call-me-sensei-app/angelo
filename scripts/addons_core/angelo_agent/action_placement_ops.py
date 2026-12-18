@@ -10,7 +10,7 @@ import numpy as np
 from mathutils import Matrix, Quaternion, Vector
 from mathutils.bvhtree import BVHTree
 
-from . import action_batch as _batch, batch_spec, mesh_transform
+from . import action_batch as _batch, batch_spec, mesh_transform, mesh_buffers
 from .action_budget import _update_stage
 from .action_context import _check_counts, _mesh, _readback
 from .action_object_management import _extras, _membership
@@ -57,7 +57,7 @@ def _world_points(obj, depsgraph):
                 if nv > MAX_VERTICES:
                     raise RefusalError('Target mesh exceeds vertex limit for surface placement', code='LIMIT_EXCEEDED')
                 buf = np.empty(nv * 3, dtype=np.float32)
-                mesh.vertices.foreach_get('co', buf)
+                mesh_buffers.read_positions(mesh, buf)
                 pts = buf.reshape(-1, 3).astype(np.float64) @ mat[:3, :3].T + mat[:3, 3]
                 if not np.isfinite(pts).all():
                     raise RefusalError('Target mesh has non-finite world coordinates', code='VALIDATION')

@@ -10,7 +10,17 @@ import tempfile
 import bpy
 import numpy as np
 
-from . import owned_paths, shared_replace, shape_key_analyze as analyze, shape_key_drivers as drv
+from . import owned_paths, rig_bind_audit, shared_replace, shape_key_analyze as analyze, shape_key_drivers as drv
+
+
+def compare_mesh_shape_libraries(src_obj, tgt_obj, *, scene=None):
+    """Exact two-mesh relative shape-key comparison (basis, topology, units, order, coords, masks, range, mute)."""
+    src_lib = rig_bind_audit.read_shape_key_library(src_obj, scene=scene)
+    tgt_lib = rig_bind_audit.read_shape_key_library(tgt_obj, scene=scene)
+    diff = rig_bind_audit.compare_shape_key_libraries(src_lib, tgt_lib)
+    diff["source_digest"] = src_lib["digest"]
+    diff["target_digest"] = tgt_lib["digest"]
+    return diff
 
 
 def read_mesh_key_arrays(obj):
@@ -111,13 +121,19 @@ def audit_shape_keys(obj, *, compare_targets=None, empty_epsilon=1e-5, dup_epsil
                     fc, obj, key, source_obj_uid=source_live_obj_uid, source_key_uid=source_live_uid)
                 if src_name == m_name:
                     synced += 1
-        compare_rows.append({
+        row = {
             "target": tgt.name[:64], "matched_count": len(cmp["matched"]),
             "case_only_matches": cmp["case_only_matches"][:32],
             "source_only_count": len(cmp["source_only"]), "target_only_count": len(cmp["target_only"]),
             "coverage_ratio": cmp["coverage_ratio"], "synced_count": synced,
             "unsynced_matched_count": len(cmp["matched"]) - synced,
-        })
+        }
+        if key.use_relative and t_key is not None and t_key.use_relative and len(t_key.key_blocks) >= 2:
+            try:
+                row["library_diff"] = compare_mesh_shape_libraries(obj, tgt)
+            except ValueError as exc:
+                row["library_diff_error"] = str(exc)
+        compare_rows.append(row)
 
     bounded_dups = [{"keep": g["keep"], "duplicates": g["duplicates"][:64], "max_diff": g["max_diff"]}
                     for g in dup_groups[:32]]

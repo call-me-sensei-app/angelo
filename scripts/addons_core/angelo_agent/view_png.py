@@ -58,8 +58,89 @@ def pack_rgb_scanlines(rgba, width, height, *, bottom_up=True):
     return raw
 
 
-def encode_scanlines(scanlines, width, height, *, level=COMPRESSION_LEVEL):
-    """Compress pre-packed filter-prefixed RGB scanlines into PNG bytes."""
+def _text_chunk(keyword, text):
+    key = str(keyword).encode("latin-1")
+    payload = key + b"\x00\x00\x00\x00\x00" + str(text).encode("utf-8")
+    return _chunk(b"iTXt", payload)
+
+
+_MAX_ITXT_DECOMPRESSED = 4 * 1024 * 1024
+
+
+def inject_png_text_chunk(png_bytes, keyword, text):
+    """Insert a UTF-8 PNG ``iTXt`` metadata chunk immediately before ``IEND``."""
+    mv = memoryview(png_bytes)
+    n = len(mv)
+    if n < 20 or mv[:8].tobytes() != _SIGNATURE:
+        raise ValueError("Invalid PNG stream")
+    pos = len(_SIGNATURE)
+    while pos + 12 <= n:
+        length = struct.unpack_from(">I", mv, pos)[0]
+        kind = mv[pos + 4:pos + 8].tobytes()
+        nxt = pos + 12 + length
+        if nxt > n:
+            raise ValueError("Truncated PNG chunk")
+        if kind == b"IEND":
+            return mv[:pos].tobytes() + _text_chunk(keyword, text) + mv[pos:].tobytes()
+        pos = nxt
+    raise ValueError("PNG stream missing IEND chunk")
+
+
+def read_png_text_chunks(png_bytes):
+    """Read validated ``iTXt`` / ``tEXt`` metadata chunks from PNG bytes into ``{keyword: text}`` (zero-copy scan)."""
+    mv = memoryview(png_bytes)
+    n = len(mv)
+    if n < 20 or mv[:8].tobytes() != _SIGNATURE:
+        raise ValueError("Invalid PNG stream")
+    out = {}
+    pos = len(_SIGNATURE)
+    saw_iend = False
+    while pos + 12 <= n:
+        length = struct.unpack_from(">I", mv, pos)[0]
+        kind = mv[pos + 4:pos + 8].tobytes()
+        nxt = pos + 12 + length
+        if nxt > n:
+            raise ValueError("Truncated PNG chunk")
+        if kind in (b"iTXt", b"tEXt"):
+            data = mv[pos + 8:pos + 8 + length].tobytes()
+            stored_crc = struct.unpack_from(">I", mv, pos + 8 + length)[0]
+            calc_crc = zlib.crc32(data, zlib.crc32(kind)) & 0xFFFFFFFF
+            if stored_crc != calc_crc:
+                raise ValueError(f"CRC mismatch in PNG {kind.decode('ascii')} chunk")
+            if kind == b"iTXt":
+                nul = data.find(b"\x00")
+                if nul > 0 and len(data) >= nul + 3:
+                    key = data[:nul].decode("latin-1")
+                    comp_flag = data[nul + 1]
+                    comp_method = data[nul + 2]
+                    if comp_flag not in (0, 1) or comp_method != 0:
+                        raise ValueError("Unsupported PNG iTXt compression header")
+                    rest = data[nul + 3:]
+                    idx1 = rest.find(b"\x00")
+                    idx2 = rest.find(b"\x00", idx1 + 1) if idx1 >= 0 else -1
+                    if idx2 >= 0:
+                        body = rest[idx2 + 1:]
+                        if comp_flag == 1:
+                            dec = zlib.decompressobj()
+                            body = dec.decompress(body, _MAX_ITXT_DECOMPRESSED + 1)
+                            if len(body) > _MAX_ITXT_DECOMPRESSED or not dec.eof:
+                                raise ValueError("PNG iTXt compressed payload exceeds safety limit")
+                        out[key] = body.decode("utf-8")
+            else:
+                nul = data.find(b"\x00")
+                if nul > 0:
+                    out[data[:nul].decode("latin-1")] = data[nul + 1:].decode("latin-1")
+        elif kind == b"IEND":
+            saw_iend = True
+            break
+        pos = nxt
+    if not saw_iend:
+        raise ValueError("Truncated PNG stream missing IEND")
+    return out
+
+
+def encode_scanlines(scanlines, width, height, *, level=COMPRESSION_LEVEL, provenance=None):
+    """Compress pre-packed filter-prefixed RGB scanlines into PNG bytes, optionally embedding provenance iTXt."""
     _check_dims(width, height)
     raw = memoryview(scanlines)
     if not raw.c_contiguous:
@@ -68,15 +149,23 @@ def encode_scanlines(scanlines, width, height, *, level=COMPRESSION_LEVEL):
     if len(view) != height * (1 + 3 * width):
         raise ValueError("Scanline buffer size does not match its RGB scanline dimensions")
     header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    extra = b""
+    if provenance is not None:
+        import json
+        text = provenance if isinstance(provenance, str) else json.dumps(provenance, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        extra = _text_chunk("angelo.provenance.v1", text)
     return (_SIGNATURE + _chunk(b"IHDR", header) + _chunk(b"IDAT", zlib.compress(view, level))
-            + _chunk(b"IEND", b""))
+            + extra + _chunk(b"IEND", b""))
 
 
-def encode_png(rgba, width, height, *, bottom_up=True, level=COMPRESSION_LEVEL):
+def encode_png(rgba, width, height, *, bottom_up=True, level=COMPRESSION_LEVEL, provenance=None):
     """Return PNG bytes for tightly packed 8-bit RGBA rows.
 
     GPU texture reads start at the bottom row; ``bottom_up`` flips them into
     PNG's top-down order. Alpha is dropped: native views draw an opaque
     background, so a fourth channel would only add bytes.
     """
-    return encode_scanlines(pack_rgb_scanlines(rgba, width, height, bottom_up=bottom_up), width, height, level=level)
+    return encode_scanlines(
+        pack_rgb_scanlines(rgba, width, height, bottom_up=bottom_up),
+        width, height, level=level, provenance=provenance,
+    )

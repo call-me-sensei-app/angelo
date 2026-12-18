@@ -57,6 +57,7 @@ class WorkerHost:
         self.ended = False
         self.revision = 0   # Saves of the part so far: Angelo's live view reloads when it moves (live_layout).
         self.chats = None   # The worker's own chats (worker_chat_host.WorkerChatHost) when it hosts them.
+        self._preview_state = {}
 
     # Transport -----------------------------------------------------------------------------------------------------
 
@@ -168,6 +169,28 @@ class WorkerHost:
                     "layout": self.layout(), "revision": self.revision}
         if op == "layout":
             return {"layout": self.layout()}
+        if op == "preview_export":
+            import base64
+            from pathlib import Path
+            from . import headless_preview
+            state_dir = Path(self.ui.state_directory())
+            out_glb = state_dir / "_headless_preview" / "scene.glb"
+            res = headless_preview.export_headless_preview(
+                self.bpy,
+                out_glb,
+                include_look=bool(request.get("include_look", True)),
+                force=bool(request.get("force", False)),
+                previous_state=self._preview_state,
+            )
+            if out_glb.is_file() and (res.get("changed") or request.get("force")):
+                # Stay safely inside the 8 MiB worker response frame ceiling; larger previews
+                # are loaded directly from ``glb_path`` by LocalHeadlessPreview.publish_from_result.
+                if out_glb.stat().st_size <= 4 * 1024 * 1024:
+                    res["glb_b64"] = base64.b64encode(out_glb.read_bytes()).decode("ascii")
+            return {"preview": res}
+        if op == "export_file":
+            from . import worker_export
+            return {"export": worker_export.handle_worker_export(self, request)}
         if op == "vet_source":
             return self.vet_source(
                 check_relative=bool(request.get("check_relative")),

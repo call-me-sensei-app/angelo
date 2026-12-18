@@ -191,18 +191,18 @@ class HandStartedFiles(unittest.TestCase):
         self.assertEqual([name for name in env if isolation.credential(name)], [])
 
     def test_an_invalid_real_provider_opt_in_stops_the_file(self):
-        for value in ("eval-profile:" + str(self.home / ".codex"), "eval-profile:", "yes",
+        for value in ("account2-profile:" + str(self.home / ".codex"), "account2-profile:", "yes",
                       "account1-profile:" + str(self.root)):
             with self.subTest(value=value), self.assertRaises(AssertionError) as raised:
                 self.probe("test_blender_parallel_merge.py",
                            hand_environment(self.home, ANGELO_TEST_REAL_PROVIDERS=value))
             self.assertIn("suite_isolation: refused", str(raised.exception))
 
-    def test_the_eval_account_opt_in_pins_its_profile_and_nothing_else(self):
-        profile = self.root / "bench" / "eval-account" / "codex-profile" / str(uuid.uuid4())
+    def test_the_account_2_opt_in_pins_its_profile_and_nothing_else(self):
+        profile = self.root / "bench" / "account-2" / "codex-profile" / str(uuid.uuid4())
         fixtures.codex_sign_in(profile)
         seen = self.probe("test_blender_parallel_merge.py", hand_environment(
-            self.home, ANGELO_TEST_REAL_PROVIDERS="eval-profile:" + str(profile)))
+            self.home, ANGELO_TEST_REAL_PROVIDERS="account2-profile:" + str(profile)))
         env = seen["environ"]
         self.assertEqual(env["CODEX_HOME"], str(profile))
         self.assertFalse(isolation.inside(env["CLAUDE_CONFIG_DIR"], self.home))
@@ -213,11 +213,11 @@ class HandStartedFiles(unittest.TestCase):
 
     def test_a_hand_started_suite_opted_in_with_another_accounts_profile_stops(self):
         # 2026-11-05: the opt-in checked the folder, not the account it is signed in to.
-        profile = self.root / "bench" / "eval-account" / "codex-profile" / str(uuid.uuid4())
+        profile = self.root / "bench" / "account-2" / "codex-profile" / str(uuid.uuid4())
         fixtures.codex_sign_in(profile, fixtures.OTHER_ID, fixtures.OTHER_EMAIL)
         with self.assertRaises(AssertionError) as raised:
             self.probe("test_blender_parallel_merge.py", hand_environment(
-                self.home, ANGELO_TEST_REAL_PROVIDERS="eval-profile:" + str(profile)))
+                self.home, ANGELO_TEST_REAL_PROVIDERS="account2-profile:" + str(profile)))
         self.assertIn("suite_isolation: refused", str(raised.exception))
         self.assertIn("another ChatGPT account (account_id 0badc0de, email_domain example.com", str(raised.exception))
         for secret in (fixtures.ACCESS, fixtures.REFRESH, fixtures.OTHER_ID, fixtures.OTHER_EMAIL):
@@ -282,7 +282,7 @@ class OptIn(unittest.TestCase):
         codex = self.root / "codex-profile" / str(uuid.uuid4())
         codex.mkdir(parents=True)
         for environ in ({isolation.OPT_IN: ""}, {isolation.OPT_IN: str(codex)}, self.value("relative/path"),
-                        self.value(self.root / "missing"), {isolation.OPT_IN: "evaluation:" + str(codex)},
+                        self.value(self.root / "missing"), {isolation.OPT_IN: "account-2:" + str(codex)},
                         self.value(codex)):   # The last: Codex's sign-in file is missing.
             with self.subTest(environ=environ), self.assertRaises(isolation.Refusal):
                 isolation.opt_in_profile(environ, self.people)
@@ -330,9 +330,9 @@ class OptIn(unittest.TestCase):
                     isolation.connection_opt_in(connection)
 
     def test_a_profile_signed_in_to_another_account_is_refused_whatever_its_folder_is_called(self):
-        # 2026-11-05: a folder named eval-account can be re-signed into any account a browser holds.
-        codex = self.root / "eval-account" / "codex-profile" / str(uuid.uuid4())
-        for claims in ({"account_id": fixtures.OTHER_ID, "email": fixtures.EVAL_ACCOUNT_EMAIL},
+        # 2026-11-05: a folder named account-2 can be re-signed into any account a browser holds.
+        codex = self.root / "account-2" / "codex-profile" / str(uuid.uuid4())
+        for claims in ({"account_id": fixtures.OTHER_ID, "email": fixtures.ACCOUNT_2_EMAIL},
                        {"account_id": None, "email": fixtures.OTHER_EMAIL}, {"account_id": None, "email": None}):
             fixtures.codex_sign_in(codex, **claims)
             with self.subTest(claims=claims), self.assertRaises(isolation.Refusal):
@@ -412,7 +412,7 @@ class OptIn(unittest.TestCase):
                                                                              self.root / "private", sys.platform))
 
 
-def setUpModule():   # Billed starts here check the fixture evaluation account, named as a kit names the real one.
+def setUpModule():   # Billed starts here check the fixture account 2, named as a kit names the real one.
     fixtures.name_account_2()
 
 

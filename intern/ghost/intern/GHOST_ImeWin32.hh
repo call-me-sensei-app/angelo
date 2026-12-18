@@ -22,21 +22,34 @@
 #  define W32_ISO639_LEN 9
 
 class GHOST_EventIME : public GHOST_Event {
+ protected:
+  GHOST_TEventImeData event_ime_data_;
+
  public:
   /**
    * Constructor.
    * \param msec: The time this event was generated.
-   * \param type: The type of key event.
+   * \param type: The type of IME event.
+   * \param window: The window of the event.
    * \param customdata: custom-data, typically #GHOST_TEventImeData.
    */
   GHOST_EventIME(uint64_t msec,
                  GHOST_TEventType type,
                  GHOST_IWindow *window,
-                 const void *customdata)
+                 const GHOST_TEventImeData *customdata)
       : GHOST_Event(msec, type, window)
   {
-    this->data_ = customdata;
+    /* Keep a value copy of the IME data so subsequent Win32 IME messages in the
+     * same PeekMessage loop (e.g. a trailing composition update or WM_IME_ENDCOMPOSITION)
+     * cannot overwrite a queued event's result before dispatchEvents() reads it. */
+    if (customdata) {
+      this->event_ime_data_ = *customdata;
+      this->data_ = &this->event_ime_data_;
+    }
   }
+
+  GHOST_EventIME(const GHOST_EventIME &) = delete;
+  GHOST_EventIME &operator=(const GHOST_EventIME &) = delete;
 };
 
 /**
@@ -295,8 +308,8 @@ class GHOST_ImeWin32 {
    */
   void EndIME(HWND window_handle);
 
-  /** Update #resultInfo and #compInfo */
-  void UpdateInfo(HWND window_handle);
+  /** Update #resultInfo and #compInfo from a WM_IME_COMPOSITION lParam bitmask. */
+  void UpdateInfo(HWND window_handle, LPARAM lparam);
 
   /** Disable IME when start up. */
   void CheckFirst(HWND window_handle);
@@ -321,7 +334,7 @@ class GHOST_ImeWin32 {
   void CompleteComposition(HWND window_handle, HIMC imm_context);
 
   /* Retrieve a string from the IMM. */
-  bool GetString(HIMC imm_context, WPARAM lparam, int type, ImeComposition *composition);
+  bool GetString(HIMC imm_context, LPARAM lparam, int type, ImeComposition *composition);
 
  private:
   /**

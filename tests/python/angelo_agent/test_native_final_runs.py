@@ -244,8 +244,7 @@ class CommandTests(unittest.TestCase):
         self.config["stock_blender"] = str(folder / "stock")
         receipt = json.loads((Path(self.config["candidate"]) / runs.RECEIPT).read_text())
         profile = folder / "codex-profile" / "477256f3-ae52-456f-bbd3-429db527d2ef"
-        # The evaluation account's made-up claims: the pilot's Codex profile is billed.
-        account_fixtures.codex_sign_in(profile)
+        account_fixtures.codex_sign_in(profile)   # Account 2's made-up claims: the pilot's Codex profile is billed.
         good = {"angelo_binary": receipt["executable"], "stock_blender": str(folder / "stock"),
                 "codex_home": str(profile)}
         (folder / "other").write_text("another build")
@@ -301,11 +300,11 @@ class CheckpointTests(unittest.TestCase):
         steps = [step, self.steps["smoke-sol-gate7"]]
         with mock.patch.object(runs, "run_step", side_effect=refused), \
                 mock.patch.object(runs.quiet, "load", return_value=[1, 1, 1]), \
-                mock.patch.dict(os.environ, {"COMPUTERNAME": "win-test-host-a"}), \
+                mock.patch.dict(os.environ, {"COMPUTERNAME": "angelo-win-aids-opus-a"}), \
                 mock.patch("sys.stderr", new_callable=io.StringIO) as said:
             code = runs.run({}, self.folder, steps)
         self.assertEqual((code, calls), (runs.EXIT_PROVIDER_REFUSED, [step["id"]]))   # Nothing after it.
-        self.assertIn("PROVIDER REFUSED on win-test-host-a: the %s account" % step["account"], said.getvalue())
+        self.assertIn("PROVIDER REFUSED on angelo-win-aids-opus-a: the %s account" % step["account"], said.getvalue())
         events = [json.loads(line) for line in (self.folder / runs.JOURNAL).read_text().splitlines()]
         self.assertEqual(events[-1]["event"], "provider_refused")
         state = json.loads((self.folder / runs.STATE).read_text())
@@ -777,16 +776,16 @@ class SignInTests(unittest.TestCase):
         result = {"connections": {}, "signed_in": {"claude": False}, "needed": ["claude"], "ready": False,
                   "expired": {"claude": "claude auth status: not signed into a subscription (loggedIn false)"}}
         with mock.patch.object(runs, "check_sign_in", return_value=result), \
-                mock.patch.dict(os.environ, {"COMPUTERNAME": "win-test-host-a"}), \
+                mock.patch.dict(os.environ, {"COMPUTERNAME": "angelo-win-aids-opus-a"}), \
                 mock.patch("sys.stdout", new_callable=io.StringIO), \
                 mock.patch("sys.stderr", new_callable=io.StringIO) as said:
             code = runs.main(["check-sign-in", "--connections-dir", "x", "--account", "claude",
                               "--claude", "claude.exe", "--codex", "codex.exe"])
         self.assertEqual(code, 2)
-        self.assertIn("SIGN-IN EXPIRED on win-test-host-a, claude: claude auth status", said.getvalue())
+        self.assertIn("SIGN-IN EXPIRED on angelo-win-aids-opus-a, claude: claude auth status", said.getvalue())
 
     def test_a_store_holding_one_subscription_serves_the_steps_that_use_it(self):
-        """a Windows test VM (2026-11-26): a second Claude account was signed in to a store of its own,
+        """angelo-win-ab-opus (2026-11-26): a second Claude account was signed in to a store of its own,
         claude2-connections, holding one Claude connection and no ChatGPT one. Discovery and the sign-in check ask
         only for the subscriptions the steps use; a run that needs both still needs exactly one of each."""
         with tempfile.TemporaryDirectory() as folder:
@@ -1324,7 +1323,7 @@ class FreezeAndRefusalTests(unittest.TestCase):
             run.assert_not_called()
 
 
-def setUpModule():   # Billed starts here check the fixture evaluation account, named as a kit names the real one.
+def setUpModule():   # Billed starts here check the fixture account 2, named as a kit names the real one.
     account_fixtures.name_account_2()
 
 

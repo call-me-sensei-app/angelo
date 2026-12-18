@@ -135,6 +135,10 @@ def test_three_way_neural_parity():
             dx_mtl, ls_mtl = sess.neural_forward_eval(g_cur, g_prev, p_dx, ls, max_log_scale=max_ls, backend="METAL")
             assert np.max(np.abs(dx_np - dx_mtl)) < 1e-6, f"Metal parity drift: {np.max(np.abs(dx_np - dx_mtl))}"
             assert np.max(np.abs(ls_np - ls_mtl)) < 1e-5, f"Metal log_scale drift: {np.max(np.abs(ls_np - ls_mtl))}"
+        elif native_backend_info().get("has_cuda"):
+            dx_cu, ls_cu = sess.neural_forward_eval(g_cur, g_prev, p_dx, ls, max_log_scale=max_ls, backend="CUDA")
+            assert np.max(np.abs(dx_np - dx_cu)) < 1e-6, f"CUDA parity drift: {np.max(np.abs(dx_np - dx_cu))}"
+            assert np.max(np.abs(ls_np - ls_cu)) < 1e-5, f"CUDA log_scale drift: {np.max(np.abs(ls_np - ls_cu))}"
     finally:
         sess.close()
 
@@ -143,7 +147,7 @@ def test_metal_cloth_body_collider_and_dat():
     _clear_scene()
     cloth = _make_grid_mesh("ClothSheet", side=24, size=0.8, z=1.12)
     body = _make_collider_sphere("BodySphere", radius=0.22, z=0.82)
-    want_backend = "METAL" if sys.platform == "darwin" else "AUTO"
+    want_backend = "METAL" if sys.platform == "darwin" else ("CUDA" if native_backend_info().get("has_cuda") else "AUTO")
     meta = run_deformable_simulation(
         cloth, bpy.context.scene, role="CLOTH", colliders=[body],
         fabric_preset="COTTON_POPLIN", frames=12, substeps=4, iterations=5,
@@ -151,8 +155,8 @@ def test_metal_cloth_body_collider_and_dat():
         compute_backend=want_backend, optimizer_mode="NEURAL", bake_mode="APPLY_FRAME",
     )
     assert meta["neural_weights_active"] is True
-    if sys.platform == "darwin":
-        assert meta["compute_backend"] == "METAL", f"Expected METAL backend, got {meta}"
+    if want_backend in {"METAL", "CUDA"}:
+        assert meta["compute_backend"] == want_backend, f"Expected {want_backend} backend, got {meta}"
     pts = np.array([tuple(cloth.matrix_world @ v.co) for v in cloth.data.vertices])
     assert np.all(np.isfinite(pts))
     assert pts[:, 2].min() < 1.05, f"Cloth did not drape under gravity: z_min={pts[:, 2].min()}"
@@ -308,15 +312,15 @@ def test_metal_volumetric_soft_body():
     bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=12, radius=0.18, location=(0.0, 0.0, 0.35))
     ball = bpy.context.active_object
     ball.name = "SoftBall"
-    want_backend = "METAL" if sys.platform == "darwin" else "AUTO"
+    want_backend = "METAL" if sys.platform == "darwin" else ("CUDA" if native_backend_info().get("has_cuda") else "AUTO")
     meta = run_deformable_simulation(
         ball, bpy.context.scene, role="SOFT_BODY", soft_body_preset="SQUISHY_RUBBER",
         tet_resolution=4, frames=10, substeps=4, iterations=5,
         enable_dat=True, compute_backend=want_backend, optimizer_mode="NEURAL",
     )
     assert meta["tet_count"] > 0
-    if sys.platform == "darwin":
-        assert meta["compute_backend"] == "METAL"
+    if want_backend in {"METAL", "CUDA"}:
+        assert meta["compute_backend"] == want_backend
     pts = np.array([tuple(ball.matrix_world @ v.co) for v in ball.data.vertices])
     assert np.all(np.isfinite(pts))
     z_min = float(pts[:, 2].min())
@@ -700,6 +704,350 @@ def test_staged_verb_and_live_drape_gpu():
         live.close()
 
 
+def test_meshlet_knn_recall_and_10k_50k_fps(info):
+    """Verify GPU/CPU meshlet-knn recall against spatial oracle & measure 10K/25K/50K cloth FPS."""
+    import time
+
+    # 1. Recall parity test on folded self-colliding cloth ribbon (two overlapping layers)
+    nx, ny = 24, 16  # 384 verts, 690 tris, ~1085 edges
+    xs = np.linspace(-0.25, 0.25, nx)
+    ys = np.linspace(0.0, 0.6, ny)
+    verts = []
+    for y in ys:
+        for x in xs:
+            z = 0.0 if y < 0.30 else 0.0055  # folded over within 5.5mm!
+            y_fold = y if y < 0.30 else (0.59 - y)
+            verts.append([x, y_fold, z])
+    pos = np.asarray(verts, dtype=np.float64)
+    tris = []
+    for iy in range(ny - 1):
+        for ix in range(nx - 1):
+            a = iy * nx + ix
+            b = a + 1
+            c = (iy + 1) * nx + ix + 1
+            d = (iy + 1) * nx + ix
+            tris.append([a, b, c])
+            tris.append([a, c, d])
+    tris = np.asarray(tris, dtype=np.int32)
+    tri_dm_inv, tri_area = compute_triangle_rest_data(pos, tris)
+    hinges, hinge_rest, hinge_wt = compute_dihedral_hinges(pos, tris)
+    edges_set = set()
+    for t in tris:
+        for u, v in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
+            edges_set.add((int(min(u, v)), int(max(u, v))))
+    edges = np.asarray(sorted(edges_set), dtype=np.int32)
+    edge_rest = np.linalg.norm(pos[edges[:, 1]] - pos[edges[:, 0]], axis=1)
+    csr_r, csr_n = build_csr_graph(len(pos), edges)
+
+    # Fold vertex indices well separated topologically across the crease
+    q_r = 0.012
+    sess = NativeDeformableSession(
+        pos, np.full(len(pos), 0.01, np.float32), np.zeros(len(pos), np.uint8), pos,
+        np.ones(len(pos), np.float32), np.ones(len(pos), np.float32),
+        tris, tri_dm_inv, tri_area, hinges, hinge_rest, hinge_wt,
+        edges, edge_rest, np.zeros((0, 2), np.int32),
+        np.zeros((0, 4), np.int32), np.zeros((0, 9), np.float32), np.zeros(0, np.float32),
+        csr_r, csr_n, backend="AUTO",
+    )
+    try:
+        vt_cpu, ee_cpu = sess.detect_pairs_debug(query_radius=q_r, backend="CPU")
+        assert len(vt_cpu) > 20 and len(ee_cpu) > 20, f"Expected folded self contacts: vt={len(vt_cpu)} ee={len(ee_cpu)}"
+        gpu_bk = "METAL" if info.get("has_metal") else ("CUDA" if info.get("has_cuda") else "")
+        if gpu_bk:
+            vt_gpu, ee_gpu = sess.detect_pairs_debug(query_radius=q_r, backend=gpu_bk)
+            # Every CPU pair should match GPU meshlet-knn cleanly (exact deterministic match >= 98%)
+            cpu_vt_set = {(int(r[0]), int(r[1])) for r in vt_cpu}
+            gpu_vt_set = {(int(r[0]), int(r[1])) for r in vt_gpu}
+            cpu_ee_set = {(int(r[0]), int(r[1])) for r in ee_cpu}
+            gpu_ee_set = {(int(r[0]), int(r[1])) for r in ee_gpu}
+            vt_recall = len(cpu_vt_set & gpu_vt_set) / max(1, len(cpu_vt_set))
+            ee_recall = len(cpu_ee_set & gpu_ee_set) / max(1, len(cpu_ee_set))
+            # Also verify exact active vertex/edge minimum-distance coverage (invariant to tie order)
+            cpu_e_min = {r[0]: True for r in vt_cpu}
+            gpu_e_min = {r[0]: True for r in vt_gpu}
+            cpu_ee_a = {r[0]: True for r in ee_cpu}
+            gpu_ee_a = {r[0]: True for r in ee_gpu}
+            ee_cov = len(set(cpu_ee_a) & set(gpu_ee_a)) / max(1, len(cpu_ee_a))
+            print(f"MESHLET_KNN_PARITY_{gpu_bk}: vt_recall={vt_recall:.3f} ({len(gpu_vt_set)}/{len(cpu_vt_set)}), "
+                  f"ee_recall={ee_recall:.3f} ({len(gpu_ee_set)}/{len(cpu_ee_set)}), ee_active_cov={ee_cov:.3f}")
+            assert vt_recall >= 0.99 and ee_cov >= 0.99 and abs(len(gpu_ee_set) - len(cpu_ee_set)) <= 2
+    finally:
+        sess.close()
+
+    # 2. 10K / 25K / 50K Vertex Full Self-Collision + DAT Benchmark
+    gpu_bk = "METAL" if info.get("has_metal") else ("CUDA" if info.get("has_cuda") else "")
+    if gpu_bk:
+        weights = load_default_neural_weights()
+        for side in (100, 158, 224):  # 10,000 / 24,964 / 50,176 vertices!
+            V = side * side
+            gx, gy = np.meshgrid(np.linspace(-0.8, 0.8, side), np.linspace(-0.8, 0.8, side))
+            gz = np.full_like(gx, 1.2)
+            p_bench = np.stack([gx.ravel(), gy.ravel(), gz.ravel()], axis=1)
+            ii = np.arange(side - 1)
+            jj = np.arange(side - 1)
+            gi, gj = np.meshgrid(jj, ii)
+            a = (gi * side + gj).ravel()
+            b = a + 1
+            c = a + side + 1
+            d = a + side
+            t_bench = np.concatenate([np.stack([a, b, c], axis=1), np.stack([a, c, d], axis=1)], axis=0).astype(np.int32)
+            dm, area = compute_triangle_rest_data(p_bench, t_bench)
+            hg, hrest, hwt = compute_dihedral_hinges(p_bench, t_bench)
+            e0 = np.stack([a, b], axis=1)
+            e1 = np.stack([a, d], axis=1)
+            e2 = np.stack([a, c], axis=1)
+            e_right = np.stack([np.arange(side - 1) * side + (side - 1), np.arange(1, side) * side + (side - 1)], axis=1)
+            e_top = np.stack([(side - 1) * side + np.arange(side - 1), (side - 1) * side + np.arange(1, side)], axis=1)
+            e_bench = np.concatenate([e0, e1, e2, e_right, e_top], axis=0).astype(np.int32)
+            er_bench = np.linalg.norm(p_bench[e_bench[:, 1]] - p_bench[e_bench[:, 0]], axis=1)
+            cr, cn = build_csr_graph(V, e_bench)
+            pins = np.zeros(V, dtype=np.uint8)
+            pins[0] = 1
+            pins[side - 1] = 1
+            bs = NativeDeformableSession(
+                p_bench, np.full(V, 0.005, np.float32), pins, p_bench,
+                np.ones(V, np.float32), np.ones(V, np.float32),
+                t_bench, dm, area, hg, hrest, hwt,
+                e_bench, er_bench, np.zeros((0, 2), np.int32),
+                np.zeros((0, 4), np.int32), np.zeros((0, 9), np.float32), np.zeros(0, np.float32),
+                cr, cn, weights=weights, backend=gpu_bk,
+            )
+            try:
+                for use_nn in (False, True):
+                    bs.set_positions(p_bench, None)
+                    for _ in range(2):
+                        bs.step_frame(substeps=3, iterations=4, self_collision=True, enable_dat=True, use_neural=use_nn)
+                    t0 = time.perf_counter()
+                    n_frames = 8
+                    for _ in range(n_frames):
+                        pos_out, st_out = bs.step_frame(
+                            substeps=3, iterations=4, self_collision=True, enable_dat=True, use_neural=use_nn
+                        )
+                        assert np.all(np.isfinite(pos_out))
+                    dt_s = max(1e-6, time.perf_counter() - t0)
+                    fps = n_frames / dt_s
+                    mode_lbl = "NEURAL" if use_nn else "ANALYTICAL"
+                    print(f"BENCHMARK_{V}V_{gpu_bk}_{mode_lbl}: fps={fps:.2f} ({dt_s * 1000.0 / n_frames:.2f} ms/frame, "
+                          f"vt={st_out['active_vt_pairs']}, ee={st_out['active_ee_pairs']})")
+            finally:
+                bs.close()
+
+
+def test_force_limited_grab_and_self_crossing_repair(info):
+    """Verify 3-way force-limited grab parity, 2N hem-pull stiffness scaling, pocket untangling & dense cloth convergence."""
+    from angelo_agent.deformable_solver_core import DeformableSimSession
+    from angelo_agent.deformable_solver_ops import run_deformable_simulation
+    from angelo_agent.garment_live_drape import LiveDrapeSession, build_force_grab_patch
+    from angelo_agent.garment_pattern_editor import PatternEditorState
+    from angelo_agent.garment_pattern_editor_sim import (
+        begin_live_grab,
+        build_live_session,
+        end_live_grab,
+        step_live_session,
+        update_live_grab,
+    )
+
+    gpu_bk = "METAL" if info.get("has_metal") else ("CUDA" if info.get("has_cuda") else "CPU")
+
+    # 1. Patch helper: single-vertex pinch <= 15 mm vs normalized cosine patch, excluding pinned vertices.
+    xs = np.linspace(-0.22, 0.22, 10)
+    zs = np.linspace(1.20, 1.64, 10)
+    gx, gz = np.meshgrid(xs, zs)
+    v_grid = np.stack([gx.ravel(), np.zeros_like(gx).ravel(), gz.ravel()], axis=1)
+    ii, jj = np.meshgrid(np.arange(9), np.arange(9))
+    a = (jj * 10 + ii).ravel()
+    b, c, d = a + 1, a + 11, a + 10
+    t_grid = np.concatenate([np.stack([a, b, c], 1), np.stack([a, c, d], 1)], 0).astype(np.int32)
+    e_grid = np.concatenate([
+        np.stack([a, b], 1), np.stack([a, d], 1), np.stack([a, c], 1),
+        np.stack([np.arange(9) * 10 + 9, np.arange(1, 10) * 10 + 9], 1),
+        np.stack([90 + np.arange(9), 90 + np.arange(1, 10)], 1),
+    ], 0).astype(np.int32)
+    top_pins = np.where(v_grid[:, 2] >= v_grid[:, 2].max() - 1e-4)[0]
+    pin_mask = np.zeros(len(v_grid), dtype=bool)
+    pin_mask[top_pins] = True
+
+    pv, pw, po = build_force_grab_patch(v_grid, v_grid[5], radius_m=0.01, pin_mask=pin_mask)
+    assert len(pv) == 1 and int(pv[0]) == 5 and abs(float(pw[0]) - 1.0) < 1e-6 and np.allclose(po, 0.0)
+    pv2, pw2, _ = build_force_grab_patch(v_grid, v_grid[5], radius_m=0.08, pin_mask=pin_mask)
+    assert len(pv2) > 1 and abs(float(np.sum(pw2)) - 1.0) < 1e-6 and not np.any(pin_mask[pv2])
+
+    # 2. 3-way GPU / CPU / NumPy parity for force-limited grab + Chebyshev + strain limit + self-friction (KES ortho).
+    tri_ortho = np.tile(np.array([220.0, 220.0, 75.0, 1.2], dtype=np.float32), (len(t_grid), 1))
+    hem_v = 5
+    pull_tgt = v_grid[hem_v] + np.array([0.0, -0.35, 0.04])
+    res_bk = {}
+    for bk in (gpu_bk, "CPU", "NUMPY"):
+        s = DeformableSimSession(
+            v_grid, t_grid, e_grid, fabric_preset="COTTON_JERSEY", pin_indices=top_pins,
+            self_collision=True, self_friction=0.35, enable_dat=True, chebyshev_rho=0.90,
+            strain_limit=1.08, tri_ortho=tri_ortho, compute_backend=bk, optimizer_mode="ANALYTICAL",
+        )
+        try:
+            s.set_grab([hem_v], pull_tgt, stiffness=1200.0, max_force=2.0)
+            for _ in range(4):
+                st = s.step_frame(dt=1.0 / 60.0, substeps=3, iterations=10, init_mode="GRAVITY")
+            res_bk[bk] = (s.pos.copy(), st)
+        finally:
+            s.close()
+    diff_gc = float(np.max(np.linalg.norm(res_bk[gpu_bk][0] - res_bk["CPU"][0], axis=1)))
+    diff_gn = float(np.max(np.linalg.norm(res_bk[gpu_bk][0] - res_bk["NUMPY"][0], axis=1)))
+    assert diff_gc < 5e-4, f"Force-grab {gpu_bk}-CPU parity drifted: {diff_gc:.6f} m"
+    assert diff_gn < 5e-3, f"Force-grab {gpu_bk}-NUMPY parity drifted: {diff_gn:.6f} m"
+    for bk in (gpu_bk, "CPU", "NUMPY"):
+        st = res_bk[bk][1]
+        assert st["grab_saturated"] is True and st["grab_force_n"] <= 2.05, f"{bk} failed 2N force cap: {st}"
+
+    # 3. 60 cm hem pull: uncapped over-stretches regardless of stiffness; 2 N cap restores stiffness scaling & cursor gap.
+    n_c, n_h = 48, 32
+    th = np.linspace(0.0, 2.0 * math.pi, n_c, endpoint=False)
+    zs_c = np.linspace(1.0, 1.50, n_h)
+    v_tank = np.empty((n_c * n_h, 3), dtype=np.float64)
+    for j, z in enumerate(zs_c):
+        v_tank[j * n_c:(j + 1) * n_c, 0] = 0.16 * np.cos(th)
+        v_tank[j * n_c:(j + 1) * n_c, 1] = 0.16 * np.sin(th)
+        v_tank[j * n_c:(j + 1) * n_c, 2] = z
+    jj, ii = np.meshgrid(np.arange(n_h - 1), np.arange(n_c), indexing="ij")
+    i2 = (ii + 1) % n_c
+    a, b, c, d = (jj * n_c + ii).ravel(), (jj * n_c + i2).ravel(), ((jj + 1) * n_c + i2).ravel(), ((jj + 1) * n_c + ii).ravel()
+    t_tank = np.concatenate([np.stack([a, b, c], 1), np.stack([a, c, d], 1)], 0).astype(np.int32)
+    top_i = np.arange(n_c)
+    e_tank = np.concatenate([
+        np.stack([a, b], 1), np.stack([a, d], 1), np.stack([a, c], 1),
+        np.stack([(n_h - 1) * n_c + top_i, (n_h - 1) * n_c + ((top_i + 1) % n_c)], 1),
+    ], 0).astype(np.int32)
+    pins_tank = np.arange((n_h - 2) * n_c, n_h * n_c, dtype=np.int32)
+    hem_cands = np.flatnonzero(v_tank[:, 2] <= v_tank[:, 2].min() + 1e-4)
+    hem_idx = int(hem_cands[np.argmin(np.abs(v_tank[hem_cands, 0]) + np.abs(v_tank[hem_cands, 1] + 0.16))])
+
+    def _run_pull(mult, fcap):
+        s = DeformableSimSession(
+            v_tank, t_tank, e_tank, fabric_preset="COTTON_JERSEY", pin_indices=pins_tank,
+            body_thickness_mm=3.5, self_collision=True, self_friction=0.35, enable_dat=True,
+            chebyshev_rho=0.96, compute_backend=gpu_bk, optimizer_mode="ANALYTICAL",
+        )
+        try:
+            s.cloth_k = 120.0 * mult
+            s.bend_k = 6.0 * mult
+            for _ in range(12):
+                s.step_frame(dt=1.0 / 60.0, substeps=6, iterations=12, init_mode="GRAVITY")
+            p0 = s.pos[hem_idx].copy()
+            for f in range(30):
+                frac = min(1.0, (f + 1) / 20.0)
+                tgt = p0 + np.array([0.0, -0.60 * frac, 0.06 * frac])
+                s.set_grab([hem_idx], tgt, stiffness=1200.0, max_force=fcap)
+                st = s.step_frame(dt=1.0 / 60.0, substeps=6, iterations=12, init_mode="GRAVITY")
+            sep = float(np.linalg.norm(tgt - np.asarray(st["grab_point"])))
+            s.clear_grab()
+            for _ in range(12):
+                st_rel = s.step_frame(dt=1.0 / 60.0, substeps=6, iterations=12, init_mode="GRAVITY")
+            return st, sep, st_rel
+        finally:
+            s.close()
+
+    st_uncap, _sep_u, _ = _run_pull(5.0, 0.0)
+    st_1x, sep_1x, _ = _run_pull(1.0, 2.0)
+    st_5x, sep_5x, _ = _run_pull(5.0, 2.0)
+    st_10x, sep_10x, st_rel = _run_pull(10.0, 2.0)
+    assert st_uncap["grab_force_n"] > 15.0 and st_uncap["p95_stretch_ratio"] > st_5x["p95_stretch_ratio"] + 0.10, (
+        f"Expected uncapped grab to stretch far more than 2 N cap: uncap={st_uncap}, cap5x={st_5x}"
+    )
+    assert st_1x["grab_saturated"] and st_5x["grab_saturated"] and st_10x["grab_saturated"]
+    assert st_1x["grab_force_n"] <= 2.05 and st_10x["grab_force_n"] <= 2.05
+    assert sep_1x > 0.30 and sep_5x > 0.35 and sep_10x > 0.40, f"Cursor did not separate from cloth: {sep_1x:.2f}/{sep_10x:.2f}"
+    assert st_10x["p95_stretch_ratio"] < st_1x["p95_stretch_ratio"], (
+        f"2 N force limit failed to restore stiffness scaling: 1x={st_1x['p95_stretch_ratio']} vs 10x={st_10x['p95_stretch_ratio']}"
+    )
+    assert st_10x["p95_stretch_ratio"] < 1.12 and st_rel["p95_stretch_ratio"] < 1.12, (
+        f"Expected non-rubbery 10x stretch and clean release: pull={st_10x}, rel={st_rel}"
+    )
+
+    # 4. End-to-end LiveDrapeSession & Pattern Editor 3D force-limited grab workflows.
+    drape_obj = _make_grid_mesh("GrabDrapeCloth", side=10, size=0.45, z=1.4)
+    live = LiveDrapeSession(drape_obj, None, fabric_preset="COTTON_JERSEY", grab_max_force_n=2.0)
+    try:
+        for i in range(10):
+            live.pinned.add(i)
+        assert live.begin_grab(live.pos[-5], radius_m=0.03)
+        live.update_grab_target(live.pos[-5] + np.array([0.0, -0.45, 0.0]))
+        for _ in range(8):
+            live.step(dt=1.0 / 60.0, substeps=3)
+        assert live.grab_active and live.grab_saturated and live.grab_force_n <= 2.05
+        assert live.grab_point is not None and live.grab_target is not None
+        live.end_grab()
+        assert not live.grab_active and live.grab_force_n == 0.0
+    finally:
+        live.close()
+
+    pe_sess, pe_ctx = build_live_session(drape_obj, None, False, bpy.context.view_layer)
+    try:
+        pe_sess.pin_mask[:] = False
+        pe_sess.pin_mask[:10] = True
+        if pe_sess.native is not None:
+            pe_sess.native.set_pins(pe_sess.pin_mask, pe_sess.pin_targets)
+        pe_st = PatternEditorState(template="TSHIRT_BASIC")
+        assert begin_live_grab(pe_sess, pe_sess.pos[-5], pe_st, radius_m=0.03)
+        update_live_grab(pe_sess, pe_sess.pos[-5] + np.array([0.0, -0.45, 0.0]), pe_st)
+        for _ in range(6):
+            step_live_session(pe_sess, pe_ctx, drape_obj, bpy.context.scene, pe_st)
+        assert pe_st.grab_active and pe_st.grab_force_n <= 2.05 and pe_st.grab_point is not None
+        assert "p95_stretch" in pe_st.sim_stats
+        end_live_grab(pe_sess, pe_st)
+        assert not pe_st.grab_active
+    finally:
+        if pe_sess is not None:
+            pe_sess.close()
+
+    # 5. Planted multi-vertex pocket self-crossing detection & connected-component untangling repair.
+    xs2 = np.linspace(-0.15, 0.15, 14)
+    ys2 = np.linspace(-0.15, 0.15, 14)
+    gx2, gy2 = np.meshgrid(xs2, ys2)
+    v1_h = np.stack([gx2.ravel(), gy2.ravel(), np.full(gx2.size, 1.00)], axis=1)
+    v2_h = np.stack([gx2.ravel() + 0.004, gy2.ravel() + 0.003, np.full(gx2.size, 1.012)], axis=1)
+    v2_h[(v2_h[:, 0] ** 2 + v2_h[:, 1] ** 2) < 0.006, 2] = 0.985
+    ii2, jj2 = np.meshgrid(np.arange(13), np.arange(13))
+    a2 = (jj2 * 14 + ii2).ravel()
+    b2, c2, d2 = a2 + 1, a2 + 15, a2 + 14
+    t_s = np.concatenate([np.stack([a2, b2, c2], 1), np.stack([a2, c2, d2], 1)], 0).astype(np.int32)
+    e_s = np.concatenate([
+        np.stack([a2, b2], 1), np.stack([a2, d2], 1), np.stack([a2, c2], 1),
+        np.stack([np.arange(13) * 14 + 13, np.arange(1, 14) * 14 + 13], 1),
+        np.stack([13 * 14 + np.arange(13), 13 * 14 + np.arange(1, 14)], 1),
+    ], 0).astype(np.int32)
+    nv1 = len(v1_h)
+    cs = DeformableSimSession(
+        np.concatenate([v1_h, v2_h]), np.concatenate([t_s, t_s + nv1]), np.concatenate([e_s, e_s + nv1]),
+        self_collision=True, enable_dat=True, compute_backend=gpu_bk, optimizer_mode="ANALYTICAL",
+    )
+    try:
+        c_before = cs.count_crossings()
+        c_after = cs.repair_crossings(max_passes=8)
+        assert c_before >= 40, f"Expected >= 40 planted crossings, got {c_before}"
+        assert c_after == 0 and cs.count_crossings() == 0, f"Pocket crossing repair left {c_after} crossings"
+        assert float(cs.pos[nv1:, 2].min()) > 1.000, "Repaired pocket did not lift cleanly above host sheet"
+    finally:
+        cs.close()
+
+    # 6. Action-level telemetry + crossing_repair + chebyshev_rho + strain_limit via run_deformable_simulation.
+    sim_obj = _make_grid_mesh("HighResTelemetryCloth", side=14, size=0.45, z=1.5)
+    vg = sim_obj.vertex_groups.new(name="TopPin")
+    vg.add(list(range(14)), 1.0, "REPLACE")
+    res = run_deformable_simulation(
+        sim_obj, bpy.context.scene, frames=5, substeps=6, iterations=8,
+        pin_group="TopPin", fabric_preset="COTTON_JERSEY",
+        attach_max_force_n=2.0, chebyshev_rho=0.95, strain_limit=1.08, crossing_repair=True,
+        init_mode="GRAVITY", bake_mode="SHAPE_KEYS", optimizer_mode="ANALYTICAL",
+    )
+    meta = res
+    assert meta["crossing_edges_final"] == 0 and meta["max_crossing_edges"] == 0 and meta["frames_with_crossings"] == 0, f"Unexpected crossings: {meta}"
+    assert meta["p95_stretch_ratio"] < 1.15 and meta["peak_p95_stretch_ratio"] < 1.15, f"High-res cloth overstretched: {meta}"
+    print(
+        f"FORCE_GRAB_AND_CROSSING_REPAIR_OK (diff_gc={diff_gc:.6f}m, uncap_p95={st_uncap['p95_stretch_ratio']:.3f}, "
+        f"cap1x={st_1x['p95_stretch_ratio']:.3f}, cap10x={st_10x['p95_stretch_ratio']:.3f}, "
+        f"pocket={c_before}->{c_after})"
+    )
+
+
 def main():
     info = test_backend_and_default_weights()
     test_three_way_neural_parity()
@@ -710,6 +1058,8 @@ def main():
     test_soft_attach_neural_parity_and_hold()
     test_plasticity_coarse_collision_stationary_collider_and_security()
     test_staged_verb_and_live_drape_gpu()
+    test_force_limited_grab_and_self_crossing_repair(info)
+    test_meshlet_knn_recall_and_10k_50k_fps(info)
     print(
         f"DEFORMABLE_GPU_ALL_PASSED (backend={info['recommended_backend']}, device={info['device_name']}, "
         f"hp40x40={hp['total_ms']}ms/{hp['last_step_ms']}ms_step)"

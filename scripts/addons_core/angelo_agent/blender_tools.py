@@ -31,7 +31,7 @@ from .goal_spec import GOAL_NAMES
 from .job_spec import JOB_NAMES
 from .engine_check_spec import ENGINE_NAMES
 from . import download_tool, grant_gestures, job_host, live_windows, program_context, scene_changes, script_admission
-from . import agent_tool_scope, attachment_refusal, script_document, web_host
+from . import agent_catalog_ux, agent_tool_scope, attachment_refusal, script_document, web_host
 from .legacy_names import WORKSPACE_DIRECTOR, read_property
 from .capabilities_host import agent_capabilities
 
@@ -258,7 +258,7 @@ class BlenderExecutor:
 
     @staticmethod
     def supports_native_job(name, arguments=None):
-        return name in {'angelo_scene_program','angelo_accept_preview','angelo_apply_recipe'}
+        return name in {'angelo_scene_program','angelo_accept_preview','angelo_apply_recipe'} and not (name == 'angelo_scene_program' and arguments is not None and agent_catalog_ux.is_read_only_program(arguments))
 
     def recipe_program(self, arguments):
         """Main-thread, read-only, revision-bound expansion that angelo_apply_recipe stages."""
@@ -334,7 +334,7 @@ class BlenderExecutor:
             return view_capture.execute(self.window,arguments,self.observation_store,self.studio_context,True)
         if name in PROGRAM_NAMES:
             from . import native_programs
-            return native_programs.begin(self.window,name,arguments,controller=self.studio_context)
+            return (agent_catalog_ux.execute_read_only_program(self.window, arguments) if name == 'angelo_scene_program' else None) or native_programs.begin(self.window,name,arguments,controller=self.studio_context)
         if name in MEMORY_NAMES:
             from . import memory_host
             return memory_host.execute(self.studio_context,name,arguments)

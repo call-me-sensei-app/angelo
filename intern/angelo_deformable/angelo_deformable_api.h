@@ -20,6 +20,7 @@ enum AngeloDefBackend {
   ANGELO_DEF_BACKEND_METAL = 1,
   ANGELO_DEF_BACKEND_ACCELERATE = 2,
   ANGELO_DEF_BACKEND_CPU = 3,
+  ANGELO_DEF_BACKEND_CUDA = 4,
 };
 
 typedef struct AngeloDefBackendInfo {
@@ -30,6 +31,7 @@ typedef struct AngeloDefBackendInfo {
   int32_t cpu_cores;
   int32_t gpu_max_threads_per_group;
   char device_name[128];
+  int32_t has_cuda;
 } AngeloDefBackendInfo;
 
 typedef struct AngeloDefMeshDesc {
@@ -128,6 +130,14 @@ typedef struct AngeloDefParams {
   float dat_gamma;            /* DAT conservative fraction (default 0.85) */
   float floor_z;              /* Floor height (m) */
   float max_log_scale;        /* Upper clamp on log_scale */
+
+  /* v3.0.0 extensions (zero-initialized defaults preserve legacy behavior). */
+  float self_friction;        /* Cloth-to-cloth Coulomb friction coefficient (0.0 = off) */
+  float attach_max_force;     /* Per-vertex force cap (N) for soft_attach pins (<= 0 = uncapped) */
+  float chebyshev_rho;        /* Chebyshev semi-iterative spectral radius [0..0.94] (0.0 = off) */
+  float strain_limit;         /* Optional unilateral tensile stretch cap (> 1.0, e.g. 1.06; <= 0 = off) */
+  int32_t enable_crossing_repair; /* 0 = off, 1 = untangle residual non-incident edge-tri crossings */
+  int32_t report_crossings;   /* 0 = skip crossing count in step_frame, 1 = report exact crossing_edges */
 } AngeloDefParams;
 
 typedef struct AngeloDefStepResult {
@@ -140,6 +150,13 @@ typedef struct AngeloDefStepResult {
   int32_t active_ee_pairs;
   float max_stretch;
   float log_scale[3];
+
+  /* v3.0.0 telemetry extensions. */
+  float p95_stretch;          /* 95th-percentile edge length / rest length */
+  float grab_force_n;         /* Measured pull-back / applied force magnitude on active grab (N) */
+  float grab_point[3];        /* Current 3D world position of the active grab handle on cloth */
+  int32_t grab_saturated;     /* 1 if active grab reached max_force limit */
+  int32_t crossing_edges;     /* Exact non-incident edge-triangle crossing count (or -1 if not computed) */
 } AngeloDefStepResult;
 
 typedef struct AngeloDefSession AngeloDefSession;
@@ -183,6 +200,70 @@ ANGELO_DEF_API int32_t angelo_def_update_rest_state(
     const float *edge_rest_len, /* nullable: [num_edges] */
     const uint8_t *torn_faces   /* nullable: [num_tris] */);
 
+/* Optional per-triangle orthotropic + Kawabata-inspired non-linear cloth stiffness & per-stitch controls.
+ * tri_ortho:     nullable [num_tris * 4] = (k_weft_u, k_warp_v, k_shear, nonlinear_beta)
+ *                Passing NULL while updating stitch_rest/stitch_scale preserves existing orthotropy;
+ *                pass NULL for all three pointers with bend_nonlinear <= 0 to revert to isotropic.
+ * stitch_rest:   nullable [num_stitches] = target rest distance in meters (0.0 = welded seam)
+ * stitch_scale:  nullable [num_stitches] = per-stitch stiffness scale (0.0 = open zipper, 1.0 = active)
+ * bend_nonlinear: non-linear bending stiffness gain (>= 0; 0.0 = linear dihedral hinge) */
+ANGELO_DEF_API int32_t angelo_def_set_cloth_aniso(
+    AngeloDefSession *sess,
+    const float *tri_ortho,
+    const float *stitch_rest,
+    const float *stitch_scale,
+    float bend_nonlinear);
+
+/* Update per-vertex physical mass in kg (must be finite and > 0) for live GSM fabric changes. */
+ANGELO_DEF_API int32_t angelo_def_set_vertex_mass(
+    AngeloDefSession *sess,
+    const float *mass /* [num_verts] */);
+
+/* Configure an active force-limited interactive grab handle (count <= 0 clears grab).
+ * vert_ids:  [count] vertex indices in [0, num_verts) (clamped to max 256)
+ * weights:   nullable [count] positive vertex weights (normalized internally to sum == 1.0)
+ * offsets:   nullable [count * 3] local world offsets from cursor target (NULL => 0 pinch)
+ * target:    [3] cursor target position in Blender Z-up meters
+ * stiffness: pull spring stiffness in N/m (e.g. 1200.0)
+ * max_force: hard total grab force limit in Newtons (e.g. 2.0 N; <= 0 disables force cap) */
+ANGELO_DEF_API int32_t angelo_def_set_grab(
+    AngeloDefSession *sess,
+    int32_t count,
+    const int32_t *vert_ids,
+    const float *weights,
+    const float *offsets,
+    const float *target,
+    float stiffness,
+    float max_force);
+
+/* Exact meshlet-accelerated count of live cloth edges intersecting non-incident live triangles.
+ * Optionally writes up to max_pairs (edge_idx, tri_idx) crossing pairs into out_pairs. */
+ANGELO_DEF_API int32_t angelo_def_count_crossings(
+    AngeloDefSession *sess,
+    int32_t *out_crossing_edges,
+    int32_t *out_pairs,
+    int32_t max_pairs);
+
+/* Standalone meshlet-accelerated self-crossing edge counter for arbitrary meshes.
+ * Writes up to max_pairs (edge_idx, tri_idx) pairs into out_pairs if non-NULL.
+ * Returns number of crossing edges, or -1 on invalid arguments. */
+ANGELO_DEF_API int32_t angelo_def_count_mesh_crossings(
+    const float *verts,
+    int32_t num_verts,
+    const int32_t *tris,
+    int32_t num_tris,
+    int32_t *out_pairs,
+    int32_t max_pairs);
+
+/* Local untangling repair pass resolving non-incident cloth edge-triangle crossings while
+ * respecting hard pins and body collider clearance. */
+ANGELO_DEF_API int32_t angelo_def_repair_crossings(
+    AngeloDefSession *sess,
+    int32_t max_passes,
+    float body_thickness,
+    float *out_pos,
+    int32_t *out_remaining);
+
 ANGELO_DEF_API int32_t angelo_def_step_frame(
     AngeloDefSession *sess,
     const AngeloDefParams *params,
@@ -201,10 +282,29 @@ ANGELO_DEF_API int32_t angelo_def_neural_forward_eval(
     float *out_dx,
     float *out_log_scale);
 
+/* Broadphase self-collision pair inspection for GPU/CPU recall verification against oracle. */
+ANGELO_DEF_API int32_t angelo_def_detect_pairs_debug(
+    AngeloDefSession *sess,
+    float query_radius,
+    int32_t force_backend,
+    int32_t *out_vt_pairs,
+    int32_t max_vt_pairs,
+    int32_t *out_ee_pairs,
+    int32_t max_ee_pairs,
+    int32_t *out_counts /* [2]: {vt_count, ee_count} */);
+
 /* Standalone multi-threaded BVH closest-point + angle-weighted pseudo-normal query handle. */
 typedef struct AngeloDefBvh AngeloDefBvh;
 
 ANGELO_DEF_API AngeloDefBvh *angelo_def_bvh_create(
+    const float *verts,
+    int32_t num_verts,
+    const int32_t *tris,
+    int32_t num_tris);
+
+/* Lightweight BVH without Baerentzen-Aanaes angle-weighted pseudo-normals.
+ * Ideal for per-substep layer BVHs where only unsigned closest-point/face-normal is needed. */
+ANGELO_DEF_API AngeloDefBvh *angelo_def_bvh_create_geom_only(
     const float *verts,
     int32_t num_verts,
     const int32_t *tris,
@@ -306,6 +406,13 @@ typedef struct AngeloDefMultilayerResult {
 ANGELO_DEF_API int32_t angelo_def_multilayer_solve(
     const AngeloDefMultilayerDesc *desc,
     float *out_pos,
+    AngeloDefMultilayerResult *out_res);
+
+ANGELO_DEF_API int32_t angelo_def_multilayer_solve_stateful(
+    const AngeloDefMultilayerDesc *desc,
+    const float *init_vel, /* [total_verts * 3] nullable: initial velocity (m/s) */
+    float *out_pos,
+    float *out_vel,        /* [total_verts * 3] nullable: final velocity (m/s) */
     AngeloDefMultilayerResult *out_res);
 
 #ifdef __cplusplus

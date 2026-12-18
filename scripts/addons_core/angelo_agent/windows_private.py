@@ -63,6 +63,12 @@ def _api():
     advapi32.SetNamedSecurityInfoW.argtypes = (wintypes.LPWSTR, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p,
                                                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
     advapi32.SetNamedSecurityInfoW.restype = wintypes.DWORD
+    advapi32.SetSecurityInfo.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p,
+                                         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+    advapi32.SetSecurityInfo.restype = wintypes.DWORD
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                     wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
     advapi32.GetAce.argtypes = (ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p))
     advapi32.GetAce.restype = wintypes.BOOL
     advapi32.GetSecurityInfo.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.DWORD) + (
@@ -173,9 +179,15 @@ def private_sddl(user_sid, directory):
 
 
 def make_private(path, directory=True):
-    """Give ``path`` (this user's own, just created) the protected DACL of ``private_sddl``. Raises ``NotPrivate``."""
+    """Give ``path`` (this user's own, just created or healed) the protected DACL of ``private_sddl``.
+
+    Applies the DACL through a no-reparse handle (``CreateFileW`` + ``SetSecurityInfo``) after checking
+    the handle's own attributes and owner so a symlink/junction swap cannot redirect the ACL write.
+    Raises ``NotPrivate``.
+    """
     ctypes, wintypes, advapi32, kernel32 = _api()
-    user_sid = file_owner._windows_own()[0]
+    own_sids = file_owner._windows_own()
+    user_sid = own_sids[0]
     descriptor = ctypes.c_void_p()
     if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
             private_sddl(user_sid, directory), _SDDL_REVISION_1, ctypes.byref(descriptor), None):
@@ -185,10 +197,42 @@ def make_private(path, directory=True):
         if not advapi32.GetSecurityDescriptorDacl(descriptor, ctypes.byref(present), ctypes.byref(dacl),
                                                   ctypes.byref(defaulted)) or not present.value:
             raise NotPrivate(ctypes.get_last_error(), "Cannot read the private access list")
-        status = advapi32.SetNamedSecurityInfoW(os.fspath(path), _SE_FILE_OBJECT, _DACL | _PROTECTED_DACL, None,
-                                                None, dacl, None)
-        if status:
-            raise NotPrivate(status, "Cannot make %s private to this user" % os.fspath(path))
+        # Open without following reparse points so junction/symlink swaps fail closed on the handle itself.
+        write_dac = 0x00040000
+        handle = kernel32.CreateFileW(
+            os.fspath(path), _READ_CONTROL | write_dac, _SHARE_ALL, None, _OPEN_EXISTING, _OPEN_REPARSE, None,
+        )
+        if handle in (None, 0, ctypes.c_void_p(-1).value):
+            raise NotPrivate(ctypes.get_last_error(), "Cannot open %s without following links" % os.fspath(path))
+        try:
+            owner_ptr, owner_desc = ctypes.c_void_p(), ctypes.c_void_p()
+            q_status = advapi32.GetSecurityInfo(handle, _SE_FILE_OBJECT, _OWNER, ctypes.byref(owner_ptr),
+                                                None, None, None, ctypes.byref(owner_desc))
+            if q_status:
+                raise NotPrivate(q_status, "Cannot verify owner of %s" % os.fspath(path))
+            try:
+                owner_sid = file_owner._sid_text((ctypes, wintypes, advapi32, kernel32), owner_ptr.value)
+            finally:
+                kernel32.LocalFree(owner_desc)
+            if owner_sid not in set(own_sids):
+                raise NotPrivate(5, "Refusing to change permissions on %s: owned by another account" % os.fspath(path))
+            # Verify via lstat-free handle info (FILE_ATTRIBUTE_REPARSE_POINT check via GetFileInformationByHandle).
+            class _ByHandleInfo(ctypes.Structure):
+                _fields_ = [("dwFileAttributes", wintypes.DWORD), ("ftCreationTime", wintypes.FILETIME),
+                            ("ftLastAccessTime", wintypes.FILETIME), ("ftLastWriteTime", wintypes.FILETIME),
+                            ("dwVolumeSerialNumber", wintypes.DWORD), ("nFileSizeHigh", wintypes.DWORD),
+                            ("nFileSizeLow", wintypes.DWORD), ("nNumberOfLinks", wintypes.DWORD),
+                            ("nFileIndexHigh", wintypes.DWORD), ("nFileIndexLow", wintypes.DWORD)]
+            bh_info = _ByHandleInfo()
+            if not kernel32.GetFileInformationByHandle(handle, ctypes.byref(bh_info)):
+                raise NotPrivate(ctypes.get_last_error(), "Cannot verify handle attributes of %s" % os.fspath(path))
+            if bh_info.dwFileAttributes & _FILE_ATTRIBUTE_REPARSE_POINT:
+                raise NotPrivate(5, "Refusing to change permissions on a link or junction: %s" % os.fspath(path))
+            status = advapi32.SetSecurityInfo(handle, _SE_FILE_OBJECT, _DACL | _PROTECTED_DACL, None, None, dacl, None)
+            if status:
+                raise NotPrivate(status, "Cannot make %s private to this user" % os.fspath(path))
+        finally:
+            kernel32.CloseHandle(handle)
     finally:
         kernel32.LocalFree(descriptor)
 

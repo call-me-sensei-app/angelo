@@ -51,6 +51,9 @@ _addons_hidden_core = {
     "io_scene_fbx",
 }
 
+# Angelo: monotonic enable generation per module so re-enabling a reused module invalidates pending actions.
+_enable_seq = {}
+
 
 # Called only once at startup, avoids calling 'reset_all', correct but slower.
 def _angelo_held(module_name):
@@ -570,6 +573,7 @@ def enable(module_name, *, default_set=False, persistent=False, refresh_handled=
     # * OK loaded successfully! *
     mod.__addon_enabled__ = True
     mod.__addon_persistent__ = persistent
+    _enable_seq[module_name] = _enable_seq.get(module_name, 0) + 1
 
     if _bpy.app.debug_python:
         print("\taddon_utils.enable", mod.__name__)

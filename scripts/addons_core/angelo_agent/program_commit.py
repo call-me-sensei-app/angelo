@@ -2,10 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Atomic allowlisted live writes with a pre-established rollback journal.
 
-ProgramCommitMixin is called only inside the host's normal UNDO operator. It
-requires verified private stages, the backend's _apply_settings callback and
-storage cleanup. Ordinary cleanup can use an independently owned-ID fallback;
-a native capture uses its exact rights and preserves refused residue."""
+ProgramCommitMixin runs only inside the host's normal UNDO operator; it requires verified private stages,
+_apply_settings and storage cleanup (native captures use exact rights and preserve refused residue)."""
 
 import contextlib
 
@@ -13,23 +11,19 @@ from .program_jobs import ProgramError
 from .refusal_codes import refusal_code, refusal_details
 from .scene_read_values import SceneQueryError, label, revision_omission
 from .program_dependencies import _bpy, _uid, _embedded_links, _dependency_closure, _RNA_SKIP
-from .program_cleanup import (retain_cleanup, cleanup_identities as capture_cleanup_identities,
-                              _owned_cleanup_ids, protected_cleanup)
+from .program_cleanup import retain_cleanup, cleanup_identities as capture_cleanup_identities, _owned_cleanup_ids, protected_cleanup
 from .program_identities import _adopt_names, _assign_environment_image, _assign_images, _restore_source_identities
-from .program_fields import (TRANSFORM_FIELDS as _TRANSFORM_FIELDS, transform_values as _transform_values,  # noqa: F401
-                             set_transforms as _set_transforms, repoint)
+from .program_fields import TRANSFORM_FIELDS as _TRANSFORM_FIELDS, transform_values as _transform_values, set_transforms as _set_transforms, repoint  # noqa: F401
 from .action_particles import restore_sources, transfer_systems
 from .node_edit_commit import transfer_trees, transfer_world
 from . import material_sharing as shared_edits, stage_names
 from .work_clock import WorkClock
 from .revision_budget import READ_BACK_SECONDS
 # Re-exported: native_programs imports _set_settings; tests patch _sync_stack and _append_tracks here.
-from .program_transfers import (_set_settings, _settings, _live_id, touched_paths, modified_row,  # noqa: F401
-                                _sync_stack, _restore_stacks, _append_tracks, MAX_RESULT_ROWS,
-                                active_state, restore_active_state, checked_settings_log, SettingsReplay,
-                                transfer_active_shape_key)
-from .program_memberships import (link_new_objects, verify_new_memberships,  # Tests patch these here.
-                                  ProgramMembershipMixin)
+from .program_transfers import (_set_settings, _settings, _live_id, touched_paths, modified_row, _sync_stack,  # noqa: F401
+                                _restore_stacks, _append_tracks, MAX_RESULT_ROWS, active_state, restore_active_state,
+                                checked_settings_log, SettingsReplay, transfer_active_shape_key)
+from .program_memberships import link_new_objects, verify_new_memberships, ProgramMembershipMixin  # Tests patch these here.
 from . import camera_guards, commit_fidelity, commit_orphans, exact_fence, kept_values, stage_new_objects
 from .program_commit_report import ProgramCommitReportMixin
 
@@ -184,8 +178,8 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
                 if resources & {"animation", "nla_stack"}:
                     from .anim_commit import transfer_object
                     transfer_object(stage, handle, original, staged, resources, field_journal, undo_journal, isolated)
-                if "pose" in resources:
-                    # After any armature data swap (the pose was rebuilt on it): channels and settings, journaled.
+                if "pose" in resources and original.type == "ARMATURE":
+                    # After any armature data swap (pose rebuilt); polymorphic anim kinds may target non-armatures.
                     from .bone_state import transfer_pose
                     transfer_pose(original, staged, source_map, field_journal,
                                   stage.extras.get("posed_bones", {}).get(handle),
@@ -241,8 +235,9 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
             stage_links.commit(stage, replaced, source_map)
             from .shape_key_sync import remap_staged_drivers
             remap_staged_drivers(stage, journals, new_objects, source_map, field_journal)
-            from . import v250_commit_hooks
+            from . import v250_commit_hooks, v260_commit_hooks
             v250_commit_hooks.apply(stage, self.scene, source_map, undo_journal)
+            v260_commit_hooks.apply(stage, self.scene, source_map, undo_journal)
             _adopt_names(replaced, field_journal)
             apply_renames(stage, field_journal)  # action_set RENAME, after names are adopted.
             owned_identities = capture_cleanup_identities(stage.owned_ids + list(stage.context.created_ids))
@@ -388,9 +383,7 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
                 failure.rollback_error = "; ".join(rollback_errors)[:1000]
             else:
                 self.mutation_started = False
-                # Reverse remaps also give staged copies the original live
-                # dependencies. Their temporary users invalidate the binding
-                # until stage cleanup; the job must verify after that cleanup.
+                # Reverse remaps give staged copies the live deps; temporary users invalidate binding until cleanup.
                 failure.rollback_restored = True
             raise failure from error
         removed_rows = [{"name": label(stage.logical_names[handle]), "type": stage.originals[handle].type}
@@ -398,14 +391,12 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
         released = [obj.data for obj in doomed if obj.data is not None]  # Before the objects are freed.
         cleanup_error = ""
         try:
-            # A normal return proves every owned identity outside keep is gone,
-            # which covers this narrower capture; no further Main scan needed.
+            # A normal return proves every owned identity outside keep is gone; no further Main scan needed.
             self._remove_stage_ids(stage, keep)
             remaining = {}
         except Exception as error:
             cleanup_error = str(error)[:1000]
-            # An ordinary, unprotected cleanup can use its independent batch
-            # fallback. A native refusal cannot gain public deletion authority.
+            # Ordinary unprotected cleanup can use batch fallback; a native refusal cannot gain public delete authority.
             try:
                 remaining = list(_owned_cleanup_ids(cleanup_identities).values())
                 if scope is None and not protected_cleanup(cleanup_identities):
@@ -417,14 +408,12 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
         retain_cleanup(remaining)
         if stage.bundle:
             self._remove_bundle(stage.bundle)
-        # The data the swaps replaced, which only the rollback above could still need (commit_orphans). Before the
-        # revisions, so they describe the file as it stays; released data of deleted objects stays, as in Blender.
+        # Free replaced data only rollback could still need (commit_orphans), before revisions; deleted objects' data stays.
         replaced, kept_replaced = commit_orphans.free_replaced(replaced, scope)
         if kept_replaced.get("unexpected"):  # Never silent: the kernel freed IDs outside the proven closure.
             cleanup_error += ("; " if cleanup_error else "") + "freeing replaced data removed %d IDs outside its proof" % (
                 kept_replaced["unexpected"])
-        # After cleanup: the stage collection no longer links the new objects,
-        # so these are the revisions the next program's bind will recompute.
+        # After cleanup: stage collection no longer links new objects, so revisions match the next program's bind.
         live_revisions = self.post_commit_revisions(stage, new_objects)
         reshaped = commit_fidelity.dependents(self.scene, stage, [obj for obj, _ in journals] + new_objects)
         if scope is not None and doomed:
@@ -462,6 +451,7 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
             result["unobservable_checks"] = sorted(unobservable)
         if stage.extras.get("unverified_effects"):  # Effects a kernel found unmeasurable while it ran.
             result["unverified_effects"] = list(stage.extras["unverified_effects"])
+        if stage.extras.get("v300_live_receipts"): result["live_receipts"] = stage.extras["v300_live_receipts"]
         if cleanup_error:
             # Return success so the host's ordinary operator still supplies an
             # Undo step for the completed live edit; never falsely say no edit.
@@ -480,19 +470,14 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
         self.verify(stage.binding)
 
 
-# Every written or created object of one program: at most 64 bound inputs plus
-# one object per operation, so this cap is never reached by a valid program.
+# Every written or created object of one program (at most 64 bound inputs + 1 per op).
 MAX_LIVE_REVISIONS = 96
-# A read-back after an edit (revision_budget.READ_BACK_SECONDS): every written or created object gets a revision,
-# so the next program binds them all; this bounds only a pathological commit (the operator already re-verified
-# every bound revision, so written objects cost about that work once more).
+# Read-back budget after an edit (revision_budget.READ_BACK_SECONDS) bounds only a pathological commit.
 POST_COMMIT_REVISION_SECONDS = READ_BACK_SECONDS
 LIVE_REVISIONS_NOTE = ("Post-commit handles and exact object revisions from the production revision check. Bind a later "
                        "program or verification with them directly, without a lookup. Any later change, including a "
                        "selection, mode or frame change, makes them stale and that program fails closed. This commit "
                        "did not change objects that were only read.")
-
-
 _CURRENT_TRANSFORM_EFFECTS = frozenset({"transforms", "kind:transform", "kind:parent_set", "kind:keyframe_insert"})
 # Families whose commit replaces the written object's data with its staged copy.
 DATA_SWAP_RESOURCES = frozenset({"mesh", "armature", "camera", "light", "curve", "data"})

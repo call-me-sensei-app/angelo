@@ -222,7 +222,7 @@ try {
              Where-Object { $_ -and (Test-Path $_) }) | Select-Object -First 1
     $claudeVersion = if ($claude) { (& $claude --version 2>&1 | Out-String).Trim() } else { "" }
     # Codex at least the agent runtime's pinned version (agent_runtime.json, what bench prep installs): an older one
-    # knows no launch model, and ChatGPT refuses it (2.2.0, a Windows test VM: 0.163.0, "model_not_in_accessible_catalog"
+    # knows no launch model, and ChatGPT refuses it (2.2.0, angelo-win-ab-sol: 0.163.0, "model_not_in_accessible_catalog"
     # for gpt-6.2-sol), which a billed run then found only after launching.
     $codexVersion = if ($codex) { ((& $codex --version 2>&1 | Out-String) -replace "[^0-9.]", " ").Trim() -split "\s+" | Select-Object -Last 1 } else { "" }
     $codexPinned = (Get-Content (Join-Path $SourceDir "scripts\addons_core\angelo_agent\agent_runtime.json") -Raw | ConvertFrom-Json).version

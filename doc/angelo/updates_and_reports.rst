@@ -567,7 +567,7 @@ Linux release signing
 
 Linux has no operating-system code signing, so a Linux release signs its own
 files with the **Linux release key**: ``linux-release`` in Cloud KMS (key ring
-``angelo-release``, project ``<project>``), Ed25519, separate from the feed
+``angelo-release``, project ``angelo-prod``), Ed25519, separate from the feed
 key so either can be rotated or revoked alone, with the same signers. Its
 public keys ship in ``linux_release_keys.json``, in ``update_keys.json``'s
 form, and each one's minisign public key is in
@@ -611,7 +611,7 @@ The key ceremony is the feed key's (above), once, by a project owner, before
 the first Linux release build (builds made before it never trust the key):
 
 1. ``gcloud kms keys create linux-release --keyring angelo-release --location
-   global --project <project> --purpose asymmetric-signing
+   global --project angelo-prod --purpose asymmetric-signing
    --default-algorithm ec-sign-ed25519 --protection-level software`` (Ed25519 is
    offered at ``software`` only, as for the feed key).
 2. ``roles/cloudkms.signerVerifier`` on ``linux-release`` only, to the feed key's
@@ -619,7 +619,7 @@ the first Linux release build (builds made before it never trust the key):
    Data Access audit logs on (signing and ``GetPublicKey`` are ``DATA_READ``, so
    the export in step 3 is the first entry to look for).
 3. ``gcloud kms keys versions get-public-key 1 --key linux-release --keyring
-   angelo-release --location global --project <project> --output-file
+   angelo-release --location global --project angelo-prod --output-file
    linux-release-public.pem``.
 4. In a reviewed change: ``python3 scripts/angelo/sign_linux_release.py add-key
    --key-id linux-<yyyy>-<mm> --pem linux-release-public.pem`` (it refuses an

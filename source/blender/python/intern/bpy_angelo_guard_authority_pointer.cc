@@ -10,14 +10,19 @@
  */
 
 #include <algorithm>
+#include <cstdlib>
 #include <utility>
 
 #include "bpy_angelo_guard_authority_core.hh"
 
 namespace blender::angelo_guard {
 
-void Authority::note_move(
-    const WindowKey window_key, const int x, const int y, const uint64_t target, const double now)
+void Authority::note_move(const WindowKey window_key,
+                          const int x,
+                          const int y,
+                          const uint64_t target,
+                          const double now,
+                          const bool tablet)
 {
   std::lock_guard lock(mutex_);
   Window &window = windows_[window_key];
@@ -28,19 +33,32 @@ void Authority::note_move(
   if (!window.button_down) { /* A drag's hold ends once its button is up, release seen or not. */
     std::erase_if(tickets_, [](const Ticket &ticket) { return ticket.gesture; });
   }
-  if (!window.pointer_known || window.activation_move) {
+  const bool was_unknown = !window.pointer_known;
+  const bool activation_stale = window.activation_move &&
+                                now - window.activated > ACTIVATION_PRESS_SECONDS;
+  if ((window.activation_move && !(tablet && activation_stale)) || (was_unknown && !tablet)) {
     /* Where it came from is unknown, or the activation's own move to where the pointer is now (it
-     * may have moved while the window was in the background): never a move into anything. */
+     * may have moved while the window was in the background): never a move into anything.
+     * Hardware stylus first contact (`was_unknown && tablet`, or a Wayland stylus arrival after
+     * activation with no synthetic move) on an active window evaluates only unshielded controls
+     * below (never shielded approvals) so direct pen-display taps without prior hover moves work
+     * after ARM_SECONDS while preserving resting-pointer S1 invariants. */
     window.pointer_known = true;
     window.activation_move = false;
     window.px = x;
     window.py = y;
     return;
   }
-  if (x == window.px && y == window.py) {
-    return; /* A refresh, not a move. */
+  const bool first_stylus = was_unknown || (window.activation_move && tablet && activation_stale);
+  window.activation_move = false;
+  window.pointer_known = true;
+  if (!first_stylus && x == window.px && y == window.py) {
+    return; /* A refresh or stationary stylus hover packet, never a real move (S1). */
   }
-  if (window.active) {
+  const bool activation_jitter = tablet && !first_stylus && window.returning &&
+                                 now - window.activated <= ACTIVATION_PRESS_SECONDS &&
+                                 std::abs(x - window.px) <= 4 && std::abs(y - window.py) <= 4;
+  if (window.active && !activation_jitter) {
     window.returning =
         false; /* An event after the activation, before any press: it had no press. */
   }
@@ -81,12 +99,12 @@ void Authority::note_move(
       /* A move into it from outside aims at it whenever it happens (2.0.1: before, only after the
        * shield, so a person who moved onto Approve at once and then clicked was refused); a
        * shielded control's press still waits for SHIELD_SECONDS from when it was first shown
-       * (`note_press`). */
-      if (!was_here || !inside(region.spec, window.px, window.py)) {
+       * (`note_press`). An unknown-origin first tablet contact never aims a shielded control. */
+      if (!first_stylus && (!was_here || !inside(region.spec, window.px, window.py))) {
         region.entered = true;
         region.press_aim = -1.0; /* A move in is the person's aim itself. */
       }
-      else if (region.spec.shield && now - shown >= SHIELD_SECONDS) {
+      else if (!first_stylus && region.spec.shield && now - shown >= SHIELD_SECONDS) {
         /* A real move inside it once its shield has passed, a hand's jitter included, is the
          * person's aim too (the re-review of acd0d465ee9, SHOULD-3): a click refused there
          * recovers without leaving the control. A pointer that never moved still never aims (S1).
@@ -152,13 +170,26 @@ void Authority::note_release(const WindowKey window_key, const double /*now*/)
   windows_[window_key].button_down = false;
 }
 
-bool Authority::note_press(
-    const WindowKey window_key, const int x, const int y, const uint64_t target, const double now)
+bool Authority::note_press(const WindowKey window_key,
+                           const int x,
+                           const int y,
+                           const uint64_t target,
+                           const double now,
+                           const bool tablet)
 {
   std::lock_guard lock(mutex_);
   Window &window = windows_[window_key];
+  const bool was_unknown = !window.pointer_known;
   window.pressed = now; /* Where the person pressed: a focus report on that control is theirs. */
   window.button_down = true;
+  window.activation_move = false; /* A press resolves any unconsumed activation move (e.g. Wayland). */
+  if (tablet && was_unknown) {
+    /* Record first stylus contact coordinates so a swapped control later at the same pixel still
+     * honors resting-pointer S1 protection. */
+    window.pointer_known = true;
+    window.px = x;
+    window.py = y;
+  }
   window.press_x = x;
   window.press_y = y;
   window.press_target = target;
@@ -203,21 +234,30 @@ bool Authority::note_press(
    * other needs a real move inside it after ARM_SECONDS, as in 2.0.0. */
   /* That press's aim lets a press grant only SHIELD_SECONDS (the longest double-click) after it: a
    * double-click never grants (the break-it review's M1). */
+  /* Press-only stylus drivers (first contact with no preceding MOUSEMOVE) and a deliberate second
+   * tap on the same unshielded control after an activating tap may arm unshielded controls once
+   * ARM_SECONDS have passed (never shielded approvals, never warped, never swapped controls). */
+  const bool direct_stylus_first = !hit->spec.shield && tablet && was_unknown && !window.warped &&
+                                   now - shown >= ARM_SECONDS;
+  const bool unshielded_re_tap = !hit->spec.shield && hit->press_aim >= 0.0 &&
+                                 now - shown >= ARM_SECONDS &&
+                                 now - hit->press_aim >= ARM_SECONDS;
   const bool armed = hit->spec.shield ?
                          (hit->entered && now - shown >= SHIELD_SECONDS &&
                           (hit->press_aim < 0.0 || now - hit->press_aim >= SHIELD_SECONDS)) :
-                         hit->moved_in;
+                         (hit->moved_in || direct_stylus_first || unshielded_re_tap);
   if (activating || hit->warped || !armed) {
-    /* A shielded control's press that did not grant aims at it only when it was the click that
-     * brought the window forward: the person's next press there grants. Any other press never
-     * aims, so presses alone never grant a control that appeared under a resting pointer (the
-     * break-it review of ca6f5ff137d, S1); the person moves onto it. Never a pointer code put
-     * there. */
-    if (hit->spec.shield && !hit->warped && activating) {
-      hit->entered = true;
+    /* A control's activating press aims at that exact control so the person's next deliberate tap
+     * on the same control grants once its arm/shield interval passes (even for a stationary pen
+     * landing on the same pixel). Non-activating presses never aim, preserving S1 against resting
+     * pointers on newly swapped controls. Never a pointer code put there. */
+    if (!hit->warped && activating) {
+      if (hit->spec.shield) {
+        hit->entered = true;
+      }
       hit->press_aim = now;
     }
-    if (activating) {
+    if (activating && hit->spec.shield) {
       return false;
     }
     /* Not armed: a pointer code put there, a press too soon after it was shown, or no move onto it

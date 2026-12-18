@@ -401,6 +401,9 @@ class GHOST_IWindow {
    * events from being dispatched to the IME.
    */
   virtual void endIME() = 0;
+
+  /** Current field selection in UTF-16 units for text services that query it. */
+  virtual void setIMESelection(int32_t /*start*/, int32_t /*end*/) {}
 #endif /* WITH_INPUT_IME */
 
   MEM_CXX_CLASS_ALLOC_FUNCS("GHOST:GHOST_IWindow")

@@ -28,7 +28,7 @@ from bpy.types import Menu, Operator
 from . import grant_guard  # noqa: E402  (only the person grants: grant_guard.grant)
 from .ui_text import iface_, n_, rpt_
 
-EEVEE, CYCLES, WORKBENCH = "BLENDER_EEVEE", "CYCLES", "BLENDER_WORKBENCH"
+EEVEE, CYCLES, WORKBENCH, UNREAL = "BLENDER_EEVEE", "CYCLES", "BLENDER_WORKBENCH", "ANGELO_UNREAL"
 PREVIEW, FINAL = "PREVIEW", "FINAL"
 # Cycles presets: what a person tuning Cycles by hand would set for a quick look and for a deliverable. Adaptive
 # sampling stops a pixel once its noise is under the threshold; OpenImageDenoise runs on every GPU backend and the
@@ -47,7 +47,8 @@ PRESET_LABELS = {PREVIEW: n_("Preview", "Angelo"), FINAL: n_("Final", "Angelo")}
 WHY = {EEVEE: n_("Real-time render: fast looks and quick turnarounds"),
        PREVIEW: n_("Path tracing, {samples} samples, denoised: a quick, clean look"),
        FINAL: n_("Path tracing, {samples} samples, denoised: for the deliverable"),
-       WORKBENCH: n_("Flat or studio shading for checking layout and timing")}
+       WORKBENCH: n_("Flat or studio shading for checking layout and timing"),
+       UNREAL: n_("Real-time Lumen and Path Tracer via a local Unreal 5.9 worker")}
 SHIPPED_WHY = n_("Built in, no add-on needed")
 ADDON_WHY = n_("Installed add-on ({module}): its own settings and materials. Angelo's agent asks before using it")
 WITH_DEVICE = n_("{why}. {device}")   # A Cycles row's why line and where it renders.

@@ -50,6 +50,18 @@ def glyph(name, x, y, w, h, colour, s, session=None):
             if previous:
                 stroke(*previous, *point, colour, line)
             previous = point
+    elif name == "lasso":   # A closed loop with its knot and trailing cord.
+        lx, ly, rx, ry = cx + u * 0.08, cy + u * 0.22, u * 0.85, u * 0.62
+        steps = 20
+        for i in range(steps):
+            a0, a1 = math.tau * i / steps, math.tau * (i + 1) / steps
+            stroke(lx + rx * math.cos(a0), ly + ry * math.sin(a0), lx + rx * math.cos(a1), ly + ry * math.sin(a1),
+                   colour, line)
+        kx, ky = cx - u * 0.36, cy - u * 0.32
+        kr = 1.9 * s
+        chat_view.shape(kx - kr, ky - kr, 2 * kr, 2 * kr, colour, kr)
+        stroke(kx, ky, cx - u * 0.68, cy - u * 0.78, colour, line)
+        stroke(cx - u * 0.68, cy - u * 0.78, cx - u * 0.12, cy - u * 0.92, colour, line)
     elif name == "text":
         stroke(cx - u * 0.8, cy + u * 0.8, cx + u * 0.8, cy + u * 0.8, colour, line)
         stroke(cx, cy + u * 0.8, cx, cy - u * 0.8, colour, line)

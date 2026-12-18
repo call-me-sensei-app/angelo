@@ -77,9 +77,10 @@ def compute_angle_weighted_vertex_normals(verts, tris):
     a0 = _angle(e01, e02)
     a1 = _angle(e12, -e01)
     a2 = _angle(-e02, -e12)
-    np.add.at(out, t[:, 0], fn * a0[:, None])
-    np.add.at(out, t[:, 1], fn * a1[:, None])
-    np.add.at(out, t[:, 2], fn * a2[:, None])
+    vi = np.concatenate((t[:, 0], t[:, 1], t[:, 2]))
+    vw = np.concatenate((fn * a0[:, None], fn * a1[:, None], fn * a2[:, None]), axis=0)
+    for c in range(3):
+        out[:, c] = np.bincount(vi, weights=vw[:, c], minlength=n)
     lens = np.linalg.norm(out, axis=1, keepdims=True)
     nz = lens[:, 0] > 1e-10
     out[nz] /= lens[nz]

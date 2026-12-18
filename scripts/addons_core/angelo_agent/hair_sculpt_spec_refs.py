@@ -359,7 +359,9 @@ def evaluate_spec_hard_gates(
     if int(sm.get("kink_lock_count", 0) or 0) > 0:
         offenders = ", ".join(f"{d.get('id')}({d.get('max_ctr_bend_deg')}°)" for d in (sm.get("kink_details") or [])[:4])
         failures.append(f"silhouette_kink_locks={sm['kink_lock_count']} ({offenders})")
-    return {"passed": len(failures) == 0, "failures": failures, "checked_gates": 10}
+    from .hair_sculpt_spec_deep_audit import evaluate_map_audit_gates as _map_gates
+    mg = _map_gates(audit); failures.extend(mg["failures"])
+    return {"passed": len(failures) == 0, "failures": failures, "checked_gates": 10 + mg["checked_gates"]}
 
 
 def normalize_construction_method(raw):
@@ -491,9 +493,8 @@ def build_spec_iteration_rules():
         "neighboring lock splits a continuous strand into disconnected fragments.",
         "9. Whole-Head Structure Fidelity — Never Patch Only One Side: Outer silhouette IoU and zero sliced fragments NEVER "
         "excuse oversized un-subdivided slabs or asymmetric detail where one side has layered reference-traced locks and the "
-        "opposite side or side profiles are left as stiff flat wedges or blank under-shells. Inspect "
-        "audit['map_structure_fidelity'] across BOTH halves (left/right) of ALL four cardinal views (000/090/180/270): resolve "
-        "every flagged slab_merge (single lock or exposed shell swallowing >=2 major reference locks), eliminate left-vs-right "
-        "internal boundary asymmetry, and apply reference-edge spline_3d uniformly across all major visible regions on all sides.",
+        "opposite side or side profiles are left as stiff flat wedges or blank under-shells. Inspect audit['map_structure_fidelity'] "
+        "across BOTH halves (left/right) of ALL four cardinal views (000/090/180/270): resolve every flagged slab_merge and apply "
+        "reference-edge spline_3d uniformly across all major visible regions on all sides.",
     )
 

@@ -177,6 +177,39 @@ class AnimeEyeAndHairSpecTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 validate_operation({'kind': 'anime_hair_style', 'target': OBJ, 'parameters': bad})
 
+    def test_hair_presets_resolve_before_approval_and_keep_explicit_overrides(self):
+        def validated(**params):
+            op = validate_operation({'kind': 'anime_hair_style', 'target': OBJ, 'parameters': params})
+            self.assertEqual(validate_operation(op), op)
+            return op['parameters']
+
+        for style in ('BUZZ', 'CROP', 'CURLY_TOP', 'SPIKY_SHONEN'):
+            p = validated(back_style=style)
+            self.assertEqual((p['side_locks'], p['bangs']), ('NONE', 'NONE'))
+        self.assertEqual(validated(back_style='short_bob', bangs='cover_right')['side_locks'], 'NONE')
+        self.assertEqual(validated(back_style='crop', side_locks='long')['side_locks'], 'LONG')
+        self.assertEqual(validated()['side_locks'], 'MEDIUM')
+        self.assertEqual(validated()['bangs'], 'M_BANGS')
+
+    def test_custom_hair_guides_are_bounded_and_counted(self):
+        def op(**params):
+            return validate_operation({'kind': 'anime_hair_style', 'target': OBJ, 'parameters': params})
+
+        path = [[0, 0, 1], [0, 0, 1.3], [0.3, -0.1, 1.6]]
+        guide = {'points': path, 'roll': 30}
+        custom = op(back_style='CUSTOM', guides=[guide], scalp_cap=False)
+        self.assertEqual(validate_operation(custom), custom)
+        self.assertEqual(written_references(custom), ())
+        self.assertEqual(estimated_work(op(guides=[guide]))['vertices'] - estimated_work(op())['vertices'], 24)
+        for bad in ({'back_style': 'CUSTOM'}, {'back_style': 'BUZZ', 'scalp_cap': False},
+                    {'guides': [guide] * 97}, {'guides': [{'points': path[:1]}]},
+                    {'guides': [{'points': [[0, 0, 1], [0, 0, 1]]}]},
+                    {'guides': [{'points': [[0, 0, 1], [0, 13, 1]]}]},
+                    {'guides': [dict(guide, width=-1)]}, {'guides': [dict(guide, mystery=True)]},
+                    {'fringe_length': 0.1}):
+            with self.subTest(keys=list(bad)), self.assertRaises(ValueError):
+                op(**bad)
+
 
 class AnimeFaceSDFAndGarmentSpecTests(unittest.TestCase):
     def test_anime_face_sdf_shader_light_target_and_self_pointer_refusal(self):

@@ -33,6 +33,7 @@ state is put back as it was.
 
 from .id_session import original_uid
 from .refusal_codes import coded
+from . import mesh_buffers
 
 MAX_TRIANGLES = 6_000_000
 MAX_SEGMENTS = 3_000_000
@@ -55,7 +56,7 @@ def _mesh_arrays(mesh):
     import numpy
     count, triangles = len(mesh.vertices), len(mesh.loop_triangles)
     positions, indices = numpy.empty(count * 3, numpy.float32), numpy.empty(triangles * 3, numpy.int32)
-    mesh.vertices.foreach_get("co", positions)
+    mesh_buffers.read_positions(mesh, positions)
     mesh.loop_triangles.foreach_get("vertices", indices)
     return positions.reshape(count, 3), indices.reshape(triangles, 3)
 

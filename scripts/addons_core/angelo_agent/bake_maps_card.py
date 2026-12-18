@@ -431,32 +431,23 @@ class ANGELO_OT_bake_maps_note(Operator):
             pass
 
 
-from . import bake_maps_headless
+from .bake_maps_operator import ANGELO_OT_bake_maps  # noqa: E402,F401
 
 
-@bake_maps_headless.attach_props
-class ANGELO_OT_bake_maps(Operator):
-    bl_idname = "angelo.bake_maps"
-    bl_label = "Bake Maps"
-    bl_description = ("Bake every PBR map the selected objects' materials use (base color, metallic, roughness, "
-                      "normal, emission, alpha, AO, height) into a texture set")
-
-    def execute(self, context):
-        if bake_maps_headless.wants_headless(self):
-            return bake_maps_headless.execute_operator(self, context)
-        from . import card_host, card_scene
-        if card_host.is_active("bake_maps"):
-            return {'FINISHED'}
-        try:
-            scope = card_scene.resolve(context)
-            meshes, active = selection(scope)
-            scope.take(meshes)
-        except card_scene.Refused as why:
-            self.report({'ERROR'}, str(why))
-            return {'CANCELLED'}
-        card_host.request(BakeMapsCard(meshes, active), scope=scope)
-        card_host.pump(lambda: True)
+def open_card_for_operator(operator, context):
+    from . import card_host, card_scene
+    if card_host.is_active("bake_maps"):
         return {'FINISHED'}
+    try:
+        scope = card_scene.resolve(context)
+        meshes, active = selection(scope)
+        scope.take(meshes)
+    except card_scene.Refused as why:
+        operator.report({'ERROR'}, str(why))
+        return {'CANCELLED'}
+    card_host.request(BakeMapsCard(meshes, active), scope=scope)
+    card_host.pump(lambda: True)
+    return {'FINISHED'}
 
 
 def register():

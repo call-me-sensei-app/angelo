@@ -398,9 +398,8 @@ Validation
   the harness; Blender + MCP gets the same briefs and images on both models. Both sides are graded by the same grader
   with a fixed grader camera, never the camera Angelo's model chose. Recorded per side: rounds, final overlap at the
   grader camera, stop reason, working time, spend. Pass: each goal reaches its threshold or stops for a stated reason.
-* **Gates:** the zero-failure gate sets on Opus 5.5 and GPT 6.1 Sol (evaluation-account profiles); an unasked ``SET``
-  there is a defect, fixed in the description and checked on the held-out non-goal briefs, never tuned to the gate's
-  tasks.
+* **Gates:** the zero-failure gate sets on Opus 5.5 and GPT 6.1 Sol (account-2 profiles); an unasked ``SET`` there is a
+  defect, fixed in the description and checked on the held-out non-goal briefs, never tuned to the gate's tasks.
 
 
 Assessment

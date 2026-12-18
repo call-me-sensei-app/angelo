@@ -60,8 +60,7 @@ def main(argv=None):
         accounts = folder / "accounts"
         connection = isolated_connection(args.source_connections_dir, args.connection_id, accounts,
                                          codex_home=args.codex_home)
-        # The evaluation-account profile, never the person's own sign-in.
-        opt_in = isolation.connection_opt_in(connection)
+        opt_in = isolation.connection_opt_in(connection)   # The account-2 profile, never the person's own sign-in.
         env = dict(os.environ, BLENDER_USER_CONFIG=str(folder / "config"), ANGELO_STATE_DIR=str(folder / "state"),
                    ANGELO_CONNECTIONS_DIR=str(accounts), ANGELO_QA_DIR=str(folder / "qa"),
                    ANGELO_DISABLE_DEFAULT_CHAT="1", ANGELO_DISABLE_KEYCHAIN="1", ANGELO_EVAL_AUTHORIZED="1",

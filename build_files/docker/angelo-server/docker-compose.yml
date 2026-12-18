@@ -1,0 +1,83 @@
+# SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Zero-build self-host (once images are pushed to a registry):
+#   ANGELO_SERVER_IMAGE=ghcr.io/<org>/angelo-server \
+#   ANGELO_SERVER_AUTH_TOKEN=<strong-token> \
+#   docker compose up -d
+#
+# Or build locally after staging the install inside the repo build context:
+#   ANGELO_SERVER_INSTALL_DIR=$PWD/build-angelo-server-cpu/install scripts/angelo/build_server_linux.sh cpu
+#   ANGELO_SERVER_AUTH_TOKEN=<strong-token> docker compose up -d --build
+
+services:
+  angelo-server-cpu:
+    image: ${ANGELO_SERVER_IMAGE:-angelo-server}:${ANGELO_SERVER_CPU_TAG:-cpu}
+    build:
+      context: ../../..
+      dockerfile: build_files/docker/angelo-server/Dockerfile.cpu
+      args:
+        ANGELO_INSTALL_DIR: ${ANGELO_CPU_INSTALL_DIR:-build-angelo-server-cpu/install}
+    ports:
+      - "${ANGELO_SERVER_PORT:-8420}:8420"
+    environment:
+      ANGELO_SERVER_HOST: "0.0.0.0"
+      ANGELO_SERVER_PORT: "8420"
+      ANGELO_SERVER_MODE: "${ANGELO_SERVER_MODE:-both}"
+      ANGELO_SERVER_WORKERS: "${ANGELO_SERVER_WORKERS:-2}"
+      ANGELO_SERVER_MIN_WORKERS: "${ANGELO_SERVER_MIN_WORKERS:-1}"
+      ANGELO_SERVER_IDLE_SECONDS: "${ANGELO_SERVER_IDLE_SECONDS:-300}"
+      ANGELO_SERVER_MAX_WORKER_RSS_MB: "${ANGELO_SERVER_MAX_WORKER_RSS_MB:-1536}"
+      ANGELO_AGENT_IDLE_SECONDS: "${ANGELO_AGENT_IDLE_SECONDS:-300}"
+      ANGELO_AGENT_PROVIDER: "${ANGELO_AGENT_PROVIDER:-auto}"
+      ANGELO_AGENT_MODEL: "${ANGELO_AGENT_MODEL:-}"
+      ANGELO_AGENT_BASE_URL: "${ANGELO_AGENT_BASE_URL:-}"
+      ANGELO_AGENT_API_KEY: "${ANGELO_AGENT_API_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      ANGELO_SERVER_AUTH_TOKEN: "${ANGELO_SERVER_AUTH_TOKEN:?Set ANGELO_SERVER_AUTH_TOKEN}"
+      ANGELO_SERVER_WORKSPACE: "/var/lib/angelo/jobs"
+    volumes:
+      - angelo_jobs:/var/lib/angelo/jobs
+    restart: unless-stopped
+
+  angelo-server-gpu:
+    image: ${ANGELO_SERVER_IMAGE:-angelo-server}:${ANGELO_SERVER_GPU_TAG:-gpu}
+    build:
+      context: ../../..
+      dockerfile: build_files/docker/angelo-server/Dockerfile.gpu
+      args:
+        ANGELO_INSTALL_DIR: ${ANGELO_GPU_INSTALL_DIR:-build-angelo-server-gpu/install}
+    profiles: ["gpu"]
+    ports:
+      - "${ANGELO_SERVER_PORT:-8420}:8420"
+    environment:
+      ANGELO_SERVER_HOST: "0.0.0.0"
+      ANGELO_SERVER_PORT: "8420"
+      ANGELO_SERVER_MODE: "${ANGELO_SERVER_MODE:-both}"
+      ANGELO_SERVER_WORKERS: "${ANGELO_SERVER_WORKERS:-2}"
+      ANGELO_SERVER_MIN_WORKERS: "${ANGELO_SERVER_MIN_WORKERS:-1}"
+      ANGELO_SERVER_IDLE_SECONDS: "${ANGELO_SERVER_IDLE_SECONDS:-300}"
+      ANGELO_SERVER_MAX_WORKER_RSS_MB: "${ANGELO_SERVER_MAX_WORKER_RSS_MB:-1536}"
+      ANGELO_AGENT_IDLE_SECONDS: "${ANGELO_AGENT_IDLE_SECONDS:-300}"
+      ANGELO_AGENT_PROVIDER: "${ANGELO_AGENT_PROVIDER:-auto}"
+      ANGELO_AGENT_MODEL: "${ANGELO_AGENT_MODEL:-}"
+      ANGELO_AGENT_BASE_URL: "${ANGELO_AGENT_BASE_URL:-}"
+      ANGELO_AGENT_API_KEY: "${ANGELO_AGENT_API_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      ANGELO_SERVER_AUTH_TOKEN: "${ANGELO_SERVER_AUTH_TOKEN:?Set ANGELO_SERVER_AUTH_TOKEN}"
+      ANGELO_SERVER_WORKSPACE: "/var/lib/angelo/jobs"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    volumes:
+      - angelo_jobs:/var/lib/angelo/jobs
+    restart: unless-stopped
+
+volumes:
+  angelo_jobs:

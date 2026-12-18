@@ -98,7 +98,7 @@ _ERGONOMIC_ENUMS = {
         'shared': frozenset(('REFUSE', 'ALL_USERS')),
     },
     'scene_studio_setup': {
-        'preset': frozenset(('PRODUCT_STUDIO', 'DRAMATIC_RIM', 'SOFT_DAYLIGHT', 'DARK_SHOWCASE', 'CAMERA_ONLY')),
+        'preset': frozenset(('PRODUCT_STUDIO', 'DRAMATIC_RIM', 'SOFT_DAYLIGHT', 'DARK_SHOWCASE', 'CAMERA_ONLY', 'JEWELRY_MACRO')),
         'backdrop': frozenset(('NONE', 'CYCLORAMA', 'FLOOR_ONLY')),
         'color_management': frozenset(('KEEP', 'AGX_DEFAULT', 'AGX_PUNCHY', 'AGX_HIGH_CONTRAST')),
     },

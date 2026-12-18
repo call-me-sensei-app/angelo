@@ -6,7 +6,7 @@ unknown owner near the hand)."""
 
 import numpy as np
 
-from . import hand_grab_displayed as HDS
+from . import hand_grab_displayed as HDS, mesh_buffers
 
 OTHER_KINDS = ("EMPTY", "LIGHT", "CAMERA", "SPEAKER", "LIGHT_PROBE")   # instanced, but nothing drawn to collide with
 MAX_PLACEMENTS = 200_000   # instance placements composed at once (matrices), checked before composing them
@@ -83,7 +83,7 @@ def prop_instances(obj, depsgraph, budget, triangle_budget):
         if triangles > triangle_budget:
             raise HDS.Unverifiable("the prop shows more than %d instanced triangles" % triangle_budget)
         co = np.empty(len(data.vertices) * 3)
-        data.vertices.foreach_get("co", co)
+        mesh_buffers.read_positions(data, co)
         data.calc_loop_triangles()
         tris = np.empty(len(data.loop_triangles) * 3, dtype=np.int64)
         data.loop_triangles.foreach_get("vertices", tris)
@@ -136,7 +136,7 @@ def _visit(geometry, matrices, depsgraph, chunks, counted, budget, name, top, de
     if mesh is not None and len(mesh.vertices):
         _count(counted, len(mesh.vertices) * len(matrices), budget, name)
         co = np.empty(len(mesh.vertices) * 3)
-        mesh.vertices.foreach_get("co", co)
+        mesh_buffers.read_positions(mesh, co)
         local.append(co.reshape(-1, 3))
     for kind in ("curves", "pointcloud"):
         component = getattr(geometry, kind, None) if hidden_own != kind else None

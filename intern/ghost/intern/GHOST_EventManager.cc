@@ -149,19 +149,22 @@ void GHOST_EventManager::removeWindowEvents(const GHOST_IWindow *window)
 
 void GHOST_EventManager::removeTypeEvents(GHOST_TEventType type, const GHOST_IWindow *window)
 {
-  TEventStack::iterator iter;
-  iter = events_.begin();
+  removeTypeEventsIf(type, window, nullptr);
+}
+
+void GHOST_EventManager::removeTypeEventsIf(GHOST_TEventType type,
+                                            const GHOST_IWindow *window,
+                                            bool (*predicate)(const GHOST_IEvent *))
+{
+  TEventStack::iterator iter = events_.begin();
   while (iter != events_.end()) {
     std::unique_ptr<const GHOST_IEvent> &event = *iter;
-    if ((event->getType() == type) && (!window || (event->getWindow() == window))) {
+    if ((event->getType() == type) && (!window || (event->getWindow() == window)) &&
+        (!predicate || predicate(event.get())))
+    {
       GHOST_PRINT("GHOST_EventManager::removeTypeEvents(): removing event\n");
-      /*
-       * Found an event of this type for the window, remove it.
-       * The iterator will become invalid.
-       */
-      event.reset();
-      events_.erase(iter);
-      iter = events_.begin();
+      /* Found an event of this type for the window, remove it. */
+      iter = events_.erase(iter);
     }
     else {
       ++iter;

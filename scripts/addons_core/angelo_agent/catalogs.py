@@ -40,10 +40,10 @@ class ModelCatalogs:
         if self.closed or identity in self.loading or (not force and (identity in self.entries or identity in self.errors)):
             return
         generation = self.generations.get(identity, 0)
-        self.loading.add(identity)
-        self.errors.pop(identity, None)
         workspace = self.directory / "workspace" / "catalogs" / identity
         owned_paths.require_writable(workspace).mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.loading.add(identity)
+        self.errors.pop(identity, None)
         probe = SimpleNamespace(state={"provider": record["mode"], "native_id": None,
             "messages": [], "options": clean_options({}), "toolset_version": TOOLSET_VERSION},
             settings=dict(settings), api_key=api_key, store=SimpleNamespace(directory=self.directory),

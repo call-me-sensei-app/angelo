@@ -4,31 +4,120 @@
 Animator Pack
 =============
 
-Tactile character animation workflows built directly into the 3D viewport:
-zero-pop space switching, per-bone Action Layer masking, editable 3D motion
-trails, 3D mesh ghosting, and an auto-generated 2D Rig Picker.
+Complete tactile character animation workflows built directly into the 3D viewport,
+Graph Editor, Dope Sheet, and Timeline: docked 17-mode Animation Sliders, Temporary
+Pivot tools, World-Space Xform copy/paste/pin/transfer, Global Offset, 3D Spline
+Animation Repathing, Full-Range Mirror Animation, persistent Custom Selection Sets,
+zero-pop space switching (including Camera Space), straight-leg knee anti-pop
+softening, per-bone Action Layer masking, editable World & Camera-Space 3D motion
+trails with velocity coloring and live auto-refresh, 3D mesh ghosting, and an
+auto-generated 2D Rig Picker.
 
 Features
 --------
 
+* **Docked 17-Mode Animation Sliders & Interactive Scrubber** (``anim_sliders`` /
+  ``angelo.anim_slider_scrub`` / ``angelo.anim_slider_apply`` /
+  ``angelo.anim_sliders_toggle``): docked right in the Graph Editor, Dope Sheet,
+  and Timeline headers (plus an interactive horizontal-drag modal scrubber with
+  overshoot and Escape rollback). Covers ``TWEEN``, ``BLEND_NEIGHBOR``,
+  ``BLEND_DEFAULT``, ``BLEND_EASE``, ``PUSH_PULL``, ``SCALE_LEFT``,
+  ``SCALE_RIGHT``, ``SCALE_AVERAGE``, ``SCALE_DEFAULT``, ``CONNECT_NEIGHBOR``,
+  ``BLEND_INFINITY``, ``SMOOTH_HARSH``, ``SIMPLIFY_BAKE``, ``TIME_OFFSET``,
+  hierarchy-ordered ``TIME_OFFSET_STAGGER`` (overlapping action on bone chains),
+  ``WAVE_NOISE``, and ``EASE_TANGENTS``. Works across Armature Pose Bones,
+  Objects, and Mesh Shape Keys while strictly scoping writes to each datablock's
+  active Blender 5.3 Action Layer and Action Slot, with automatic quaternion
+  normalization and sign continuity.
+* **Temporary Pivot Tools** (``anim_motion_tools`` ``TEMP_PIVOT`` /
+  ``angelo.anim_temp_pivot_create`` / ``angelo.anim_temp_pivot_bake``): spawn a
+  temporary world pivot at the 3D Cursor, floor projection, or active control,
+  rotate/translate around it across frames (with optional smooth boundary
+  falloff), bake exact local basis keyframes back (``< 0.1 mm`` residual), and
+  remove the temporary locator with zero rig modifications.
+* **World-Space Xform** (``anim_motion_tools`` ``XFORM_HOLD`` & ``XFORM_TRANSFER`` /
+  ``angelo.anim_xform``): copy/paste exact world-space transforms on single frames
+  or ranges, pin/hold a bone or object in world space with smooth entry/exit blend
+  and zero constraints left behind, or transfer world motion directly between
+  controls.
+* **Global Animation Offset** (``anim_motion_tools`` ``GLOBAL_OFFSET`` /
+  ``angelo.anim_global_offset``): offset animated position and rotation in
+  ``WORLD``, ``LOCAL`` (sparse-key preserving), or ``CAMERA`` space across a full
+  action or feathered sub-range, or capture an unkeyed live pose adjustment and
+  propagate it across frames with automatic Euler unwrap.
+* **3D Spline Animation Repathing** (``anim_motion_tools`` ``REPATH_EXTRACT`` &
+  ``REPATH_APPLY`` / ``angelo.anim_repath_extract`` / ``angelo.anim_repath_apply``):
+  extract a character's locomotion onto an editable 3D NURBS spline and bend or
+  redirect the clip along any edited curve with arc-length stride-speed
+  preservation, vertical bounce and lateral sway retention, automatic heading
+  alignment, optional turn banking, and synchronized world-space IK follower
+  transfer.
+* **Full-Range Mirror Animation** (``anim_motion_tools`` ``MIRROR_ANIMATION`` /
+  ``angelo.anim_mirror_animation``): mirror an entire clip (``MIRROR_CLIP``),
+  copy ``MIRROR_L_TO_R`` or ``MIRROR_R_TO_L`` across keyframes (supporting English
+  and Japanese MMD bone names), and optionally apply ``cycle_half_offset`` for
+  one-click walk/run half-cycle phase flips.
+* **Custom Bone Selection Sets** (``anim_motion_tools`` ``SELECTION_SET_*`` /
+  ``angelo.anim_selection_set``): persistent named bone groups stored natively on
+  ``armature.data["angelo_selection_sets_v1"]`` (zero external dependencies) with
+  Replace/Add/Toggle selection, 1-click Key Set, Reset Set, and Auto-Create
+  Humanoid Sets.
 * **Zero-Pop Space Switcher** (``anim_space_switch`` / ``angelo.anim_space_switch``):
   samples exact world-space pose bone matrices across a frame range, switches the
   ``Angelo_SpaceSwitch`` ``CHILD_OF`` constraint between ``WORLD``, ``ROOT``,
-  ``BONE``, and ``OBJECT`` targets, and writes compensated local keyframes with
-  ``< 0.1 mm`` measured world-space trajectory pop.
+  ``BONE``, ``OBJECT``, and ``CAMERA`` targets, and writes compensated local
+  keyframes with ``< 0.1 mm`` measured world-space trajectory pop.
+* **Soft Leg Anti-Pop (Straight-Leg Knee Softener)** (``anim_leg_antipop`` / ``angelo.anim_leg_antipop``):
+  inspects (``operation="INSPECT"``, read-only) or eliminates (``operation="APPLY"``)
+  2-bone IK straight-leg knee popping ("snapping") and hyperextension across a frame
+  range without stretching deform bones or modifying rig topology. Applies a C1 Soft-IK
+  extension compression curve above ``soft_ratio`` (default ``0.955``, asymptotically
+  below ``max_ratio``) via symmetric smooth pelvis compensation (``AUTO``
+  vertical-preferred or ``PELVIS_3D``) so planted feet stay locked on the floor, or via
+  ``SOFT_IK_EFFECTOR`` when keeping the pelvis fixed. Automatically detects Angelo IK,
+  external/control IK (Rigify ``torso``/``foot_ik``, MMD ``グルーブ``/``センター``), and
+  pure FK rigs (preserving twist bones, airborne swings, and sparse exterior keyframes via
+  ``motion_seam.Exterior``). The Animator Pack card includes a dedicated **Knee Anti-Pop
+  (Soft IK)** section with non-destructive **Check Knees** diagnostics and frame-jump
+  navigation.
 * **Action Layer Per-Bone / Collection Masks** (``angelo.anim_bone_mask``):
   non-destructively mutes/unmutes layered Action F-Curves on Blender 5.3 Action
   Layers (preserving the Base layer) by semantic body preset
   (``ALL``, ``UPPER_BODY``, ``LOWER_BODY``, ``ARMS_ONLY``, ``HANDS_ONLY``,
   ``HEAD_FACE``, ``SPINE_ONLY``) or ``BoneCollection``.
-* **Interactive Editable 3D Motion Trails** (``angelo.anim_motion_trail_edit``):
-  samples world-space bone or object arcs, highlights keyframed knot frames,
-  and lets the user pick and drag 3D keyframe knots directly in the viewport
-  with live re-keying and Escape rollback.
-* **3D Mesh Ghosting (Onion Skinning)** (``angelo.anim_ghost_overlay``):
-  captures evaluated deformed mesh edge snapshots before (cyan) and after (amber)
-  the current frame as a clean ``POST_VIEW`` GPU overlay with automatic ``load_pre``
-  and unregister teardown.
+* **Interactive Editable World & Camera-Space 3D Motion Trails & Bezier Handles**
+  (``anim_motion_tools`` ``PATH_INSPECT`` / ``KNOT_NUDGE`` / ``HANDLE_NUDGE`` /
+  ``angelo.anim_motion_trail_edit``): samples world-space or camera-space
+  bone/object arcs with physical ``m/s`` velocity coloring (respecting scene
+  ``unit_settings.scale_length``), overlap-avoiding ``m/s`` viewport badges
+  (``L`` toggle), cached Metal/OpenGL-safe polyline and point batches, hover and
+  active highlights, optional bounded live auto-refresh while posing, and direct
+  3D dragging of both keyframe knots and 3D Bezier tangent handles (with
+  ``X``/``Y``/``Z`` axis lock, ``Shift`` persistent aligned tangents, ``Alt``
+  handle pull on flat knots, per-drag ``RMB`` cancel, live Graph Editor / Dope
+  Sheet sync, and full transactional ``Esc`` rollback).
+* **3D Speed Ghosts (Onion Skinning)** (``anim_motion_tools`` ``SPEED_GHOSTS`` /
+  ``angelo.anim_ghost_overlay``): captures evaluated deformed meshes across
+  ``±step / ±2×step`` or range-wide ``Every N Frames`` intervals in
+  ``Edges (Wireframe)``, ``Silhouette``, hemisphere-shaded translucent ``Faces``
+  with backface culling and temporal distance fade, lightweight ``Points`` cloud,
+  or ``Silhouette + Faces`` display modes, colored either by past/future or
+  physical velocity (``m/s``) with clean ``POST_VIEW`` / ``POST_PIXEL`` overlay
+  teardown on ``load_pre`` and unregister.
+* **30-Preset Path Ease Library, Even Speed & Face Travel Direction**
+  (``anim_motion_tools`` ``APPLY_EASE_PRESET``, ``EVEN_SPEED``, ``FACE_TRAVEL`` &
+  ``FACE_TRAVEL_RESTORE`` / ``angelo.anim_apply_ease_preset`` /
+  ``angelo.anim_even_speed`` / ``angelo.anim_face_travel``): apply 30 built-in
+  easing presets (Linear, Sine, Quad, Cubic, Quart, Quint, Expo, Circ, Back,
+  Bounce, Elastic, and Gravity Arc — plus custom 4-float Bezier curves with
+  ``x1, x2 in [0, 1]``) either natively to Blender keyframes (scoping to
+  ``LOCATION`` by default with flat-channel Elastic guards) or via supersampled
+  **Lock 3D Path Shape** arc-length re-timing with verified post-write speed CV
+  and two-way path deviation telemetry; equalize velocity with one-click
+  **Even Speed**; and auto-orient objects or bones along their travel tangent
+  (upright around world ``+Z`` without U-turn flips, or full 3D parallel
+  transport with FPS-independent inward turn banking, range-local rotation
+  continuity, and Action/slot-bound original rotation restore).
 * **Auto-Generated 2D Rig Picker** (``anim_rig_picker_build``): projects armature
   rest bone positions into collision-free 2D front-body buttons persisted on
   ``armature.data["angelo_rig_picker_v1"]`` for 1-click bone selection.

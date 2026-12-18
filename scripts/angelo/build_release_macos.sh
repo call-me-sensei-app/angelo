@@ -146,6 +146,11 @@ if [[ "${ANGELO_RELEASE_CONFIGURE_ONLY:-}" == "1" ]]; then
 fi
 cmake --build "$BUILD" --target install --parallel "$JOBS"
 python3 "$TOOLCHAIN" verify "$BUILD" end
+# Bundle Angelo's on-device macOS Speech dictation helper in Contents/Helpers (signed alongside other helpers).
+if [[ -f "$SOURCE/scripts/angelo/macos/angelo_dictate.swift" ]]; then
+  "$SOURCE/scripts/angelo/macos/build_dictate_helper.sh" \
+    "$BUILD/bin/Angelo.app/Contents/Helpers/angelo_dictate"
+fi
 # A file Git LFS never checked out would ship as a text stub: refuse the bundle (release_checks.lfs_pointer_files).
 python3 "$SOURCE/scripts/angelo/release_checks.py" lfs-pointers "$BUILD/bin/Angelo.app"
 # The app's per-version folder ("5.3"), from the source's BKE_blender_version.h (as source_release.py reads it).
