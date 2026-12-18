@@ -48,6 +48,7 @@ import sys
 import sysconfig
 
 CHECKED_HASH = 0b11
+SEALED_MARKER = ".angelo_sealed_bytecode"
 
 
 def default_roots(stdlib=None, prefix=None):
@@ -150,8 +151,18 @@ def precompile(root, anchor=None):
     return report
 
 
+def seal_version_folder(version_folder):
+    """Write the sealed-release bytecode marker inside ``version_folder`` (opt-in single-open .pyc fast path)."""
+    marker = os.path.join(version_folder, SEALED_MARKER)
+    with open(marker, "w", encoding="utf-8") as handle:
+        handle.write("sealed-checked-hash\n")
+    return marker
+
+
 def main(argv=None):
-    given = sys.argv[1:] if argv is None else argv
+    raw = list(sys.argv[1:] if argv is None else argv)
+    seal = "--seal" in raw
+    given = [arg for arg in raw if arg != "--seal"]
     roots = given or default_roots()
     # The default roots record paths from the version folder (``python/lib/...``, ``scripts/...``).
     anchor = None if given else os.path.dirname(sys.prefix)
@@ -169,6 +180,10 @@ def main(argv=None):
         report = precompile_optimized(sources, anchor or os.path.dirname(sys.prefix))
         print("angelo_python_bytecode: %d startup modules at -O and -OO: %d compiled, %d current" % (
             len(sources), len(report["compiled"]), report["current"]))
+    if seal:
+        target_version = anchor or os.path.dirname(sys.prefix)
+        marker = seal_version_folder(target_version)
+        print("angelo_python_bytecode: sealed %s" % marker)
     return 0
 
 

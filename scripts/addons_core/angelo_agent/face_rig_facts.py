@@ -121,6 +121,16 @@ def _mirrors_itself(local, inside, near=MIRROR_NEAR):
     return out
 
 
+def sweep_motion(points, triangles, shapes, landmarks, *, eye_spheres=None, eye_arcs=None,
+                 jaw_indices=None, neck_indices=None, intensities=(0.25, 0.5, 1.0), product_pairs=None):
+    """Sweep low/medium/full intensities and compound products on both sides and profiles."""
+    from . import char_conform_motion_audit
+    return char_conform_motion_audit.sweep_facial_motion(
+        points, triangles, shapes, landmarks=landmarks, eye_spheres=eye_spheres, eye_arcs=eye_arcs,
+        jaw_indices=jaw_indices, neck_indices=neck_indices, intensities=intensities, product_pairs=product_pairs,
+    )
+
+
 def checks(facts, expected=SHAPES):
     """One check per fact, each {"name", "passed", "detail"}."""
     shapes, pairs = facts["shapes"], facts["pairs"]

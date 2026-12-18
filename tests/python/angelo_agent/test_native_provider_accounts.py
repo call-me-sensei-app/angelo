@@ -33,7 +33,7 @@ import bench_mcp_codex  # noqa: E402
 import bench_parallel_grade  # noqa: E402
 import codex_cache_fork_check  # noqa: E402
 
-SECRETS = (fixtures.ACCESS, fixtures.REFRESH, fixtures.EVAL_ACCOUNT_ID, fixtures.EVAL_ACCOUNT_EMAIL, fixtures.OTHER_ID,
+SECRETS = (fixtures.ACCESS, fixtures.REFRESH, fixtures.ACCOUNT_2_ID, fixtures.ACCOUNT_2_EMAIL, fixtures.OTHER_ID,
            fixtures.OTHER_EMAIL, fixtures.CLAUDE_UUID, fixtures.CLAUDE_EMAIL, "someone@", "eval-account@")
 
 
@@ -117,7 +117,7 @@ class CodexExpectedAccount(Folder):
         self.assertEqual(fixtures.CLAUDE_EMAIL, isolation.claude_expected(environ))
         self.assertEqual("", isolation.codex_expected({}))
 
-    def test_eval_account_passes_by_its_account_id_and_shows_only_its_prefix_and_domain(self):
+    def test_account_2_passes_by_its_account_id_and_shows_only_its_prefix_and_domain(self):
         fixtures.codex_sign_in(self.profile)
         self.assertEqual(accounts.codex_account(self.profile),
                          {"account_id": "e7a1c0de", "email_domain": "example.com"})
@@ -126,15 +126,15 @@ class CodexExpectedAccount(Folder):
 
     def test_an_email_alone_never_decides(self):
         # One email signs in to several ChatGPT accounts (a team workspace): without its account id, Codex's account
-        # is the backend's pick, so even the evaluation account's own email refuses.
+        # is the backend's pick, so even account 2's own email refuses.
         fixtures.codex_sign_in(self.profile, account_id=None)
         self.refused(accounts.codex_account, self.profile, contains="no ChatGPT account id")
         fixtures.codex_sign_in(self.profile, id_token=fixtures.jwt({"https://api.openai.com/profile": {
-            "email": fixtures.EVAL_ACCOUNT_EMAIL}}), stored=None)
+            "email": fixtures.ACCOUNT_2_EMAIL}}), stored=None)
         self.refused(accounts.codex_account, self.profile, contains="email_domain example.com")
 
-    def test_another_account_is_refused_even_with_eval_accounts_email(self):
-        fixtures.codex_sign_in(self.profile, fixtures.OTHER_ID, fixtures.EVAL_ACCOUNT_EMAIL)   # A team workspace.
+    def test_another_account_is_refused_even_with_account_2s_email(self):
+        fixtures.codex_sign_in(self.profile, fixtures.OTHER_ID, fixtures.ACCOUNT_2_EMAIL)   # A team workspace.
         self.refused(accounts.codex_account, self.profile, contains="account_id 0badc0de")
         fixtures.codex_sign_in(self.profile, None, fixtures.OTHER_EMAIL)
         self.refused(accounts.codex_account, self.profile, contains="email_domain example.com")
@@ -297,7 +297,7 @@ class OptInWiring(Folder):
         value = "%s:%s%s%s" % (isolation.OPT_IN_KIND, profile, isolation.ACCOUNT_FIELD, fixtures.CODEX_EXPECTED)
         self.assertEqual(isolation.shown_account(value), {"account_id": "e7a1c0de", "email_domain": "example.com"})
         with self.assertRaises(isolation.Refusal) as raised:   # Never the value back: its field is an email.
-            isolation.opt_in_profile({isolation.OPT_IN: "evaluation:%s|account=%s" % (profile, fixtures.CLAUDE_EMAIL)})
+            isolation.opt_in_profile({isolation.OPT_IN: "account-2:%s|account=%s" % (profile, fixtures.CLAUDE_EMAIL)})
         self.assertNotIn(fixtures.CLAUDE_EMAIL, str(raised.exception))
         with self.assertRaises(isolation.Refusal) as raised:   # A misspelt field is refused, never echoed.
             isolation.opt_in_profile({isolation.OPT_IN: "%s:%s|acount=%s" % (isolation.OPT_IN_KIND, profile,

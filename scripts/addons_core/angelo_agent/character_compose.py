@@ -29,10 +29,11 @@ import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
-from . import character_layout as layout
+from . import character_geometry, character_layout as layout, mesh_buffers
 from . import mesh_transform
 from .flow_fanout import part_label
 
+ASSEMBLY_MODE = "LAYOUT_PROVIDER_SOLID"
 CLOTHING = frozenset({"INNER", "OUTER", "LOWER", "FOOTWEAR"})
 FITTED = CLOTHING | {"HAIR", "HEADWEAR"}          # pushed outside the body
 COVERING = CLOTHING | {"HEADWEAR"}                # hide what they cover
@@ -93,7 +94,7 @@ def _one_mesh(window, objects, name):
         if keys is not None and keys.reference_key is not None:
             rest = np.empty(len(obj.data.vertices) * 3)
             keys.reference_key.data.foreach_get("co", rest)
-            obj.data.vertices.foreach_set("co", rest)
+            mesh_buffers.write_positions(obj.data, rest)
             obj.data.update()
         obj.matrix_world.identity()
     for obj in objects:
@@ -157,7 +158,7 @@ def _shown(obj):
         source = mesh if len(mesh.vertices) == len(obj.data.vertices) else obj.data
         count = len(source.vertices)
         positions, normals = np.empty(count * 3), np.empty(count * 3)
-        source.vertices.foreach_get("co", positions)
+        mesh_buffers.read_positions(source, positions)
         source.vertex_normals.foreach_get("vector", normals)
     finally:
         evaluated.to_mesh_clear()
@@ -184,7 +185,7 @@ def _shown_positions(obj):
     mesh = evaluated.to_mesh()
     try:
         data = np.empty(len(mesh.vertices) * 3)
-        mesh.vertices.foreach_get("co", data)
+        mesh_buffers.read_positions(mesh, data)
     finally:
         evaluated.to_mesh_clear()
     return data.reshape(-1, 3)
@@ -343,12 +344,69 @@ def _compose(window, value, parts, body_part, height, paths, import_model, colle
             masked[part["id"]] = round(_mask_hidden(objects[part["id"]], above, height), 3)
     root = bpy.data.objects.new(name, None)
     root.empty_display_type, root.empty_display_size = 'PLAIN_AXES', 0.2 * height
+    root["angelo_assembly_mode"] = ASSEMBLY_MODE
+    root["angelo_draped_garment_ready"] = False
     collection.objects.link(root)
     root.location = window.scene.cursor.location
-    for obj in objects.values():
-        obj.parent = root
+    sockets_spec = value.get("sockets") or {}
+    socket_empties = {}
+    for sock_name, sock_pos in sockets_spec.items():
+        s_obj = bpy.data.objects.new(f"{name} · Socket · {sock_name}", None)
+        s_obj.empty_display_type, s_obj.empty_display_size = 'SPHERE', 0.02 * height
+        s_obj.location = tuple(float(c) for c in sock_pos[:3])
+        s_obj.parent = root
+        collection.objects.link(s_obj)
+        socket_empties[str(sock_name)] = s_obj
+
+    body_bvh = _bvh(body)
+    accessory_checks = {}
+    for part in parts:
+        obj = objects[part["id"]]
+        sock = part.get("socket")
+        if part["kind"] == "ACCESSORY" and sock and str(sock) in socket_empties:
+            s_obj = socket_empties[str(sock)]
+            # Subtract socket offset so parenting under s_obj does not double-translate the accessory.
+            obj.location = obj.location - s_obj.location
+            obj.parent = s_obj
+        else:
+            obj.parent = root
+        if part["kind"] == "ACCESSORY":
+            pts = _vertices(obj)
+            if len(pts):
+                dists = [
+                    d for p in pts[::max(1, len(pts) // 256)]
+                    for d in (body_bvh.find_nearest(Vector(p))[3],)
+                    if d is not None
+                ]
+                min_dist = min(dists, default=0.0)
+                accessory_checks[part["id"]] = {
+                    "socket": sock,
+                    "min_body_distance_mm": round(float(min_dist) * 1000.0, 3),
+                    "detached_warning": float(min_dist) > 0.05 * height,
+                }
     window.view_layer.update()
+    geometry_checks = {}
+    for part in parts:
+        obj = objects[part["id"]]
+        me = obj.data
+        me.calc_loop_triangles()
+        nt = len(me.loop_triangles)
+        if nt:
+            t_buf = np.empty(nt * 3, dtype=np.int32)
+            me.loop_triangles.foreach_get("vertices", t_buf)
+            tris = t_buf.reshape(nt, 3).astype(np.int64)
+            chk = character_geometry.check(_vertices(obj), tris, height=height)
+            geometry_checks[part["id"]] = {"shells": chk["shells"], "facts": chk["facts"]}
+    recipe_check = None
+    if isinstance(value.get("recipe"), dict) and isinstance(value.get("catalog"), dict):
+        from . import rig_bind_audit
+        recipe_check = rig_bind_audit.validate_character_recipe(value["recipe"], value["catalog"])
     left_out = [p["id"] for p in value["parts"] if p["id"] not in value["models"]]
-    return {"collection": collection.name, "root": root.name, "objects": [o.name for o in objects.values()],
-            "parts": len(objects), "left_out": left_out, "placements": placements, "masked": masked,
-            "seconds": round(time.perf_counter() - started, 2)}
+    out = {"collection": collection.name, "root": root.name, "objects": [o.name for o in objects.values()],
+           "assembly_mode": ASSEMBLY_MODE, "draped_garment_ready": False,
+           "parts": len(objects), "left_out": left_out, "placements": placements, "masked": masked,
+           "accessory_checks": accessory_checks, "geometry_checks": geometry_checks,
+           "seconds": round(time.perf_counter() - started, 2)}
+    if recipe_check is not None:
+        out["recipe_check"] = recipe_check
+    return out

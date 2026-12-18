@@ -237,9 +237,8 @@ class RenderRunner(job_render_child.ChildPhase, job_render_video.EncodePhase, Ke
         self.frame_polled, self.view_pass, self.last_progress, self.reported = 0, 0, 0.0, 0.0
         self.retained = None   # The staging folder kept for the next start when publishing its frames failed.
         self.resume_into = None   # The folder name of the render this one finishes (job_ui.resume), beside its output.
-        # Which document and scene rendered it: a resume after a restart renders only in the same one (job_recovery).
-        if request["kind"] == "RENDER_ANIMATION":
-            self.blend_path, self.scene_name = getattr(bpy.data, "filepath", ""), self.scene.name
+        # Document and scene identity for both stills and animations (resume + duplicate render signature).
+        self.blend_path, self.scene_name, self.plan_main_file = getattr(bpy.data, "filepath", ""), self.scene.name, None
         self.admit()
         if self.plan is not None:
             self.approved = render_outputs.signature(self.plan.outputs)
@@ -362,6 +361,7 @@ class RenderRunner(job_render_child.ChildPhase, job_render_video.EncodePhase, Ke
             facts["layer_samples"] = [{"name": layer.name, "samples": count} for layer, count in layers]
         if getattr(self, "strip_scenes", None):  # Named in the approval: they render with their own settings.
             facts["strip_scenes"] = self.strip_scenes[:12]
+        self.plan_main_file = render_outputs.entries(self.plan.outputs, None)[0]["file"] if (self.plan and self.plan.outputs) else None
         if self.plan is not None and (not self.plan.single or self.plan.name):
             # The exact files, for the approval: a still's by name, an animation's with #### for the frame.
             facts["outputs"] = render_outputs.entries(self.plan.outputs, start if still else None)

@@ -219,6 +219,7 @@ class AuditTests(unittest.TestCase):
               "render_region_pills.py": "input_policy.overlay_passes(event, context.window_manager)",
               "rig_auto_markers.py": "input_policy.overlay_passes(event, context.window_manager)",
               "scatter_paint_ui.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "foliage_brush.py": "input_policy.overlay_passes(event, context.window_manager)",
               "shape_cut_tool.py": "input_policy.overlay_passes(event, context.window_manager)",
               "light_place_tool.py": "input_policy.overlay_passes(event, context.window_manager)",
               "decal_tool.py": "input_policy.overlay_passes(event, context.window_manager)",
@@ -232,6 +233,7 @@ class AuditTests(unittest.TestCase):
               # The web export waiting for its World's picture: its own tick; Esc cancels and passes on too.
               "web_export_ui.py": "if event.type != 'TIMER':",
               "markup_overlay.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "lasso_target_select.py": "input_policy.overlay_passes(event, context.window_manager)",
               # UV Layout by hand: its own tick; Esc stops it and viewport navigation passes, the rest waits while
               # its mesh is mid-layout (input_policy.HOLDING_TOOLS).
               "uv_layout_ui.py": 'if event.type != "TIMER":',
@@ -248,6 +250,11 @@ class AuditTests(unittest.TestCase):
               "puppet_pose_modal.py": "input_policy.overlay_passes(event, context.window_manager)",
               "tactile_hand_feel_modal.py": "input_policy.overlay_passes(event, context.window_manager)",
               "animator_trails_ghost.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "animator_sliders.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "garment_pattern_editor_modal.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "hair_texture_tool.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "motion_combo_ops.py": "input_policy.overlay_passes(event, context.window_manager)",
+              "pbr_brush_tool.py": "input_policy.overlay_passes(event, context.window_manager)",
               "char_conform_pin_modal.py": "input_policy.overlay_passes(event, context.window_manager)",
               "rig_transfer_joints_modal.py": "input_policy.overlay_passes(event, context.window_manager)"}
     REFRESH = ("intro.py", "card_host.py", "connect_hero.py", "providers_page_host.py", "flow_menu.py")

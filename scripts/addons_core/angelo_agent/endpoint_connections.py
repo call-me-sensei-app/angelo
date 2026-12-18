@@ -166,7 +166,9 @@ def set_current(endpoints, admitted=False):
     """The effective endpoints of Angelo's own process (``endpoint_ui``), and whether its account may use them; a
     spec is resolved from these, and a launch refuses while ``admitted`` is False (``team_runtime``)."""
     global _endpoints, _admitted
+    from . import endpoint_capabilities
     _endpoints, _admitted = tuple(endpoints), bool(admitted)
+    endpoint_capabilities.prune_detected({e.id for e in _endpoints} | {e.id for e in _personal})
 
 
 def admitted():
@@ -179,7 +181,7 @@ def set_personal(endpoints, allowed=False):
     global _personal, _personal_allowed
     from . import endpoint_capabilities
     _personal, _personal_allowed = tuple(endpoints), bool(allowed)
-    endpoint_capabilities.prune_detected({e.id for e in _personal})
+    endpoint_capabilities.prune_detected({e.id for e in _endpoints} | {e.id for e in _personal})
 
 
 def admits(mode):
@@ -341,8 +343,7 @@ def build_spec(endpoint, format_id):
             "auth_scheme": form.scheme, "extra_headers": dict(endpoint.extra_headers),
             "web_search": False,   # Codex's web search is a hosted OpenAI tool; a server may not pass it through.
             "openai_service": _openai_service(endpoint, format_id),
-            "models": [_model(m, index == 0,
-                              detected=endpoint_capabilities.detected(endpoint.id, m.id) if endpoint.personal else None)
+            "models": [_model(m, index == 0, detected=endpoint_capabilities.detected(endpoint.id, m.id))
                        for index, m in enumerate(models)], "removed": False}
     if endpoint.personal:   # The window Test connection checks the server holds (PERSONAL_CONTEXT).
         for model in spec["models"]:

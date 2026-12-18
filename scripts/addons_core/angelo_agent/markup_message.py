@@ -16,16 +16,22 @@ The block's explanation (``ABOUT``) is text for the model, fixed English and nev
 Blender here.
 """
 
-from . import markup_doc as md
+import copy
+
+from . import lasso_target_math as ltm, markup_doc as md
 from .ui_text import n_
 
 KIND = "picture_markup"
 ABOUT = ("The person marked up an attached picture to show you what they mean. marked_picture is the original with "
          "their marks and numbered comment pins drawn on it; original_picture is the same picture without them. "
          "Every position is in the original picture's pixels. Each comment's n is the number drawn on its pin; read "
-         "the comments with the pins they point at, and the instructions as the person's request about the picture.")
+         "the comments with the pins they point at, lasso marks as closed target regions, and the instructions as "
+         "the person's request about the picture.")
+ABOUT_3D = (" target_region_3d gives the exact 3D scene objects, enclosed vertex/face counts, sample face indices, "
+            "world bounding boxes and camera view inside the lassoed 3D viewport area.")
 COORDINATES = "picture pixels of the original: origin top-left, x to the right, y down"
 MAX_FLAT = 4096    # The marked picture's longest side; the providers scale larger pictures down anyway.
+MAX_LASSO_VERTICES = ltm.MAX_MESSAGE_VERTICES
 STROKE_PX = {1: 3.0, 2: 5.0, 3: 8.0}   # A width level's pixels at a picture with a long edge of 1024 or less.
 PIN_PX = 14.0      # A comment pin's radius, likewise.
 REGION = (0.15, 0.74, 0.75, 1.0)   # A comment region's outline: Angelo's teal, never one of the person's colours.
@@ -55,6 +61,9 @@ def _mark(mark):
         entry["from"], entry["to"] = _whole(mark["start"]), _whole(mark["end"])
     elif mark["kind"] == "pen":
         entry["box"] = _whole(_bounds(mark["points"]))
+    elif mark["kind"] == "lasso":
+        entry["box"] = _whole(_bounds(mark["points"]))
+        entry["polygon"] = ltm.resample_polygon(mark["points"], MAX_LASSO_VERTICES)
     elif mark["kind"] == "text":
         entry["at"], entry["text"] = _whole(mark["at"]), mark["text"]
     else:
@@ -71,9 +80,13 @@ def model_block(doc, marked_id):
         if comment["text"].strip():
             entry["text"] = comment["text"].strip()
         comments.append(entry)
-    return {"kind": KIND, "about": ABOUT, "original_picture": doc.image, "marked_picture": md.reference_id(marked_id),
-            "size": list(doc.size), "coordinates": COORDINATES, "comments": comments,
-            "marks": [_mark(mark) for mark in doc.marks], "instructions": doc.instructions.strip()}
+    block = {"kind": KIND, "about": ABOUT + (ABOUT_3D if doc.spatial is not None else ""),
+             "original_picture": doc.image, "marked_picture": md.reference_id(marked_id),
+             "size": list(doc.size), "coordinates": COORDINATES, "comments": comments,
+             "marks": [_mark(mark) for mark in doc.marks], "instructions": doc.instructions.strip()}
+    if doc.spatial is not None:
+        block["target_region_3d"] = copy.deepcopy(doc.spatial)
+    return block
 
 
 def send_references(original, marked):
@@ -109,6 +122,8 @@ def flatten_ops(doc):
             ops.append(("arrow", (list(mark["start"]), list(mark["end"])), colour, width, max(4.0 * width, 12.0 * scale)))
         elif kind == "pen":
             ops.append(("stroke", [list(p) for p in mark["points"]], colour, width))
+        elif kind == "lasso":
+            ops.append(("lasso", [list(p) for p in mark["points"]], colour, width))
         else:
             ops.append(("text", list(mark["at"]), colour, mark["text"], md.TEXT_PX * scale * (0.75 + 0.25 * mark["width"])))
     for pin in pins(doc):

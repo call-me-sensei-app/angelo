@@ -10,8 +10,8 @@ import json
 import os
 import threading
 
-HIDDEN_NAMES = frozenset({"angelo_open_file", "angelo_file_status", "angelo_close_file", "angelo_show",
-                          "angelo_answer_approval"})
+HIDDEN_NAMES = frozenset({"angelo_open_file", "angelo_file_status", "angelo_close_file", "angelo_export_file",
+                          "angelo_show", "angelo_answer_approval"})
 DECLINE_SECONDS, DECLINE_PAUSE = 10.0, 0.5   # How long a decline is read back for, and the pause between reads.
 NEEDS_PERSON = ("needs_person: only the person approves, in Angelo. Tell your human what waits and call angelo_show; "
                 "Angelo's window comes up with the card for them to press.")
@@ -57,8 +57,11 @@ def _result(value, error=False):
             "structuredContent": value, "isError": error}
 
 
-def coded(code, text):
-    return _result({"code": code, "message": text}, error=True)
+def coded(code, text, *, recovery_hint=None):
+    payload = {"code": code, "message": text}
+    if recovery_hint:
+        payload["recovery_hint"] = recovery_hint
+    return _result(payload, error=True)
 
 
 def access_refusal(environ=None):
@@ -174,7 +177,13 @@ class HiddenTools:
             if denied is not None:
                 return coded(*denied)
             edit_denied = external_background.check_policy(self.state, self.client, steering=True)
-            in_place = bool(arguments.get("in_place", False))
+            in_place_raw = arguments.get("in_place", False)
+            if not isinstance(in_place_raw, bool):
+                return coded("invalid", "'in_place' must be a boolean")
+            preview_raw = arguments.get("preview", False)
+            if not isinstance(preview_raw, bool):
+                return coded("invalid", "'preview' must be a boolean")
+            in_place = in_place_raw
             output_raw = arguments.get("output")
             read_only = edit_denied is not None
             if read_only and (in_place or output_raw):
@@ -200,6 +209,7 @@ class HiddenTools:
                     on_expired=self._clear_background,
                     stage_blank=stage_blank,
                     created_identity=created_identity,
+                    preview=preview_raw,
                 )
                 ready = session.open()
             except external_background._PublishDeniedError as error:
@@ -263,7 +273,18 @@ class HiddenTools:
                 return coded("not_connected", "This app is not connected to Angelo: connect it in Angelo first.")
             mode = arguments.get("mode", "hidden")
             if mode not in ("hidden", "background"):
-                return coded("invalid", "mode must be 'hidden' or 'background'")
+                return coded(
+                    "invalid",
+                    "mode must be 'hidden' or 'background'",
+                    recovery_hint={
+                        "ok": False,
+                        "error_code": "INVALID_ENUM",
+                        "tool": "angelo_open_file",
+                        "field": "mode",
+                        "received": mode,
+                        "allowed": ["hidden", "background"],
+                    },
+                )
             if mode == "background":
                 return self._open_background(arguments)
             bg_lock = getattr(self, "_hidden_made", HiddenTools._hidden_made)
@@ -312,10 +333,25 @@ class HiddenTools:
             if name == "angelo_close_file":
                 closed = background.close()
                 return _result(dict(closed, next="Direct tool calls now go to Angelo's open window."))
+            if name == "angelo_export_file":
+                sel = arguments.get("selection_only", False)
+                if not isinstance(sel, bool):
+                    return coded("invalid", "selection_only must be a boolean")
+                env = background.export_file(
+                    target=arguments.get("target"),
+                    export_format=arguments.get("format", "AUTO"),
+                    output=arguments.get("output"),
+                    selection_only=sel,
+                )
+                return _result(env["result"]) if env.get("code") == "ok" else coded(env.get("code") or "error", env.get("message") or "Export failed")
             if name in ("angelo_show", "angelo_answer_approval"):
                 return coded("not_available",
                              "This file is open in zero-UI mode='background' (there is no window or approval card). "
                              "Call angelo_close_file when done, or reopen with mode='hidden' for window features.")
+        if background is None and name == "angelo_export_file":
+            return coded("no_file",
+                         "angelo_export_file requires an open mode='background' session (call angelo_open_file with "
+                         "mode='background' first, or use angelo_engine_export in a windowed/hidden session).")
         if background is None and was_expired and name == "angelo_close_file":
             return _result({"closed": None, "mode": "background",
                             "next": "Expired background session cleared; direct tool calls now go to Angelo's open window."})

@@ -200,7 +200,7 @@ class SignScriptTests(unittest.TestCase):
         self.assertIn("$request.Proxy = $null", metadata, "a credential never goes through a proxy")
         self.assertIn('$request.Headers.Add("Metadata-Flavor", "Google")', metadata)
         # The break-it review's HIGH: only the signer's own account signs, never the shared one.
-        self.assertIn('$SharedValidationAccounts = @("win-build@")', text)
+        self.assertIn('$SharedValidationAccounts = @("angelo-win-build@")', text)
         account = block(text, "function Assert-SignerAccount", "\n}\n")
         self.assertIn('Get-GceMetadata "instance/service-accounts/default/email"', account)
         self.assertIn("$running -cne $GceServiceAccount", account)

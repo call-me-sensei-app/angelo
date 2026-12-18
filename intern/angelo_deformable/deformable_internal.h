@@ -48,6 +48,52 @@ struct PackedWeights {
 };
 
 struct MetalContext;
+struct CudaContext;
+
+struct MeshletBox {
+  float bmin[3];
+  int32_t pad0;
+  float bmax[3];
+  int32_t pad1;
+};
+
+struct MeshletKnnState {
+  int32_t num_meshlets = 0;
+  int32_t num_superboxes = 0;
+  int32_t num_edge_meshlets = 0;
+  int32_t num_edge_superboxes = 0;
+
+  /* Spatial Morton-sorted meshlets: <=32 tris, <=32 unique verts each. */
+  std::vector<int32_t> ml_tri_off;      /* [num_meshlets] */
+  std::vector<int32_t> ml_tri_cnt;      /* [num_meshlets] */
+  std::vector<int32_t> ml_tris;         /* [num_tris] global tri indices */
+
+  std::vector<int32_t> ml_edge_off;     /* [num_edge_meshlets] */
+  std::vector<int32_t> ml_edge_cnt;     /* [num_edge_meshlets] */
+  std::vector<int32_t> ml_edges;        /* [num_edges] global edge indices */
+
+  /* Fixed-width topological filters & JFA adjacency graphs. */
+  std::vector<int32_t> vert_graph8;     /* [num_verts * 8] (-1 padded) */
+  std::vector<int32_t> face_adj4;       /* [num_tris * 4] (-1 padded) */
+  std::vector<int32_t> edge_adj8;       /* [num_edges * 8] (-1 padded) */
+  std::vector<int32_t> vert_excl_off;   /* [num_verts + 1] 1-ring/2-ring rest guard */
+  std::vector<int32_t> vert_excl_tris;  /* sorted global tri IDs excluded for vertex v */
+  std::vector<int32_t> edge_excl_off;   /* [num_edges + 1] 1-ring/2-ring edge rest guard */
+  std::vector<int32_t> edge_excl_edges; /* sorted global edge IDs excluded for edge e */
+
+  /* Allocation-free CPU broadphase & temporal K=4 KNN buffers. */
+  std::vector<MeshletBox> ml_boxes;
+  std::vector<MeshletBox> sb_boxes;
+  std::vector<MeshletBox> ml_edge_boxes;
+  std::vector<MeshletBox> sb_edge_boxes;
+  std::vector<int32_t> vt_knn;          /* [num_verts * 4] */
+  std::vector<int32_t> vt_knn_next;     /* [num_verts * 4] double-buffer */
+  std::vector<int32_t> ee_knn;          /* [num_edges * 4] */
+  std::vector<int32_t> ee_knn_next;     /* [num_edges * 4] double-buffer */
+  std::vector<float> pos_snapshot;      /* [num_verts * 3] */
+  int32_t cfl_age = 0;
+  bool cfl_dirty = true;
+};
 
 struct CoreState {
   int32_t num_verts = 0;
@@ -88,6 +134,21 @@ struct CoreState {
   std::vector<uint8_t> edge_dead;
 
   std::vector<int32_t> stitches;
+  std::vector<float> tri_ortho;    /* [num_tris * 4]: (k_weft_u, k_warp_v, k_shear, nl_beta) */
+  std::vector<float> stitch_rest;  /* [num_stitches] */
+  std::vector<float> stitch_scale; /* [num_stitches] */
+  int32_t use_tri_ortho = 0;
+  float bend_nonlinear = 0.0f;
+
+  /* Active force-limited interactive grab state (up to kMaxGrabVerts vertices). */
+  inline static constexpr int32_t kMaxGrabVerts = 256;
+  int32_t grab_count = 0;
+  std::vector<int32_t> grab_verts;   /* [kMaxGrabVerts] */
+  std::vector<float> grab_weights;   /* [kMaxGrabVerts], normalized sum = 1 */
+  std::vector<float> grab_offsets;   /* [kMaxGrabVerts * 3] */
+  float grab_target[3] = {0.0f, 0.0f, 0.0f};
+  float grab_stiffness = 1200.0f;
+  float grab_max_force = 2.0f;
 
   std::vector<int32_t> tets;
   std::vector<float> tet_dm_inv;
@@ -118,14 +179,19 @@ struct CoreState {
   /* Detected cloth self-collision candidate pairs for current substep. */
   std::vector<int32_t> vt_pairs; /* [count * 2]: (v, tri_idx) */
   std::vector<int32_t> ee_pairs; /* [count * 2]: (edge_a, edge_b) */
+  MeshletKnnState meshlet;
 
   PackedWeights weights;
   MetalContext *metal = nullptr;
+  CudaContext *cuda = nullptr;
 };
 
-/* Spatial hash broadphase & BVH helpers implemented in deformable_cpu.cpp. */
+/* Meshlet-kNN & BVH broadphase helpers. */
 void build_collider_bvh(CoreState &st);
 void detect_self_collision_pairs(CoreState &st, const float *pos, float radius);
+int32_t count_cloth_crossings_cpu(CoreState &st, const float *pos, int32_t *out_pairs, int32_t max_pairs);
+int32_t repair_cloth_crossings_cpu(CoreState &st, int32_t max_passes, float body_thickness);
+void finalize_step_telemetry(CoreState &st, const AngeloDefParams &p, AngeloDefStepResult *stats);
 int32_t cpu_step_frame(CoreState &st, const AngeloDefParams &p, float *out_pos, AngeloDefStepResult *stats);
 int32_t cpu_neural_forward_eval(
     CoreState &st, const float *grad_cur, const float *grad_prev, const float *prev_dx,
@@ -149,12 +215,42 @@ void metal_destroy(MetalContext *ctx);
 bool metal_sync_colliders(MetalContext *ctx, const CoreState &st);
 void metal_sync_pins(MetalContext *ctx, const CoreState &st);
 void metal_sync_positions(MetalContext *ctx, const CoreState &st);
+int32_t metal_detect_pairs_debug(
+    MetalContext *ctx, const CoreState &st, float radius,
+    int32_t *out_vt, int32_t max_vt, int32_t *out_ee, int32_t max_ee, int32_t *out_counts);
 void metal_sync_rest_state(MetalContext *ctx, const CoreState &st);
+void metal_sync_cloth_aniso(MetalContext *ctx, const CoreState &st);
+void metal_sync_mass(MetalContext *ctx, const CoreState &st);
+void metal_sync_grab(MetalContext *ctx, const CoreState &st);
 int32_t metal_step_frame(
     MetalContext *ctx, CoreState &st, const AngeloDefParams &p,
     float *out_pos, AngeloDefStepResult *stats);
 int32_t metal_neural_forward_eval(
     MetalContext *ctx, CoreState &st,
+    const float *grad_cur, const float *grad_prev, const float *prev_dx,
+    const float *log_scale_in, float max_log_scale,
+    float *out_dx, float *out_log_scale);
+#endif
+
+#if defined(ANGELO_DEF_HAS_CUDA)
+bool cuda_query_info(AngeloDefBackendInfo *info);
+CudaContext *cuda_create(CoreState &st);
+void cuda_destroy(CudaContext *ctx);
+void cuda_sync_colliders(CudaContext *ctx, const CoreState &st);
+void cuda_sync_pins(CudaContext *ctx, const CoreState &st);
+void cuda_sync_positions(CudaContext *ctx, const CoreState &st);
+void cuda_sync_rest_state(CudaContext *ctx, const CoreState &st);
+void cuda_sync_cloth_aniso(CudaContext *ctx, const CoreState &st);
+void cuda_sync_mass(CudaContext *ctx, const CoreState &st);
+void cuda_sync_grab(CudaContext *ctx, const CoreState &st);
+int32_t cuda_detect_pairs_debug(
+    CudaContext *ctx, const CoreState &st, float radius,
+    int32_t *out_vt, int32_t max_vt, int32_t *out_ee, int32_t max_ee, int32_t *out_counts);
+int32_t cuda_step_frame(
+    CudaContext *ctx, CoreState &st, const AngeloDefParams &p,
+    float *out_pos, AngeloDefStepResult *stats);
+int32_t cuda_neural_forward_eval(
+    CudaContext *ctx, CoreState &st,
     const float *grad_cur, const float *grad_prev, const float *prev_dx,
     const float *log_scale_in, float max_log_scale,
     float *out_dx, float *out_log_scale);

@@ -19,7 +19,8 @@ from . import (
     action_w4_registry as _w4, action_world_spec as _world_s, anim_spec as _anim_s, anim_structure_spec as _anim_st,
     batch_spec as _batch_s, generic_settings as _gen_s, hand_grab_spec as _hand_s,
     material_rules as _mat_r, node_edit_spec as _node_s, particle_rules as _part_r,
-    rna_rules as _rna_r, shape_key_spec as _sk_s, cloth_refit_spec as _cloth_s, action_v250_registry as _v250,
+    rna_rules as _rna_r, shape_key_spec as _sk_s, cloth_refit_spec as _cloth_s,
+    action_v250_registry as _v250, action_v260_registry as _v260,
 )
 from .action_camera_light_spec import CAMERA_LIGHT_SCHEMAS, CAMERA_LIGHT_CREATE_KINDS, CAMERA_LIGHT_CAPABILITIES
 from .action_properties import (PROPERTY_SET_SCHEMA, PROPERTY_PATHS, OBJECT as _OBJECT_OWNER, SCENE as _SCENE_OWNER,
@@ -121,6 +122,10 @@ MODIFIER_SETTINGS = {
                   'use_normal_flip': BOOL, 'use_smooth_shade': BOOL}, default={}),
     'CURVE': obj({'object': POINTER, 'deform_axis': enum(['POS_X', 'POS_Y', 'POS_Z', 'NEG_X', 'NEG_Y', 'NEG_Z'])},
                  ['object']),
+    'SIMPLE_DEFORM': obj({'deform_method': enum(['TWIST', 'BEND', 'TAPER', 'STRETCH']),
+                          'angle': number(-4 * math.pi, 4 * math.pi), 'factor': number(-100, 100),
+                          'deform_axis': enum(['X', 'Y', 'Z']), 'limits': array(number(0, 1), 2, 2),
+                          'lock_x': BOOL, 'lock_y': BOOL, 'lock_z': BOOL, 'origin': NULLABLE_POINTER}, default={}),
     'FLESH': FLESH_SETTINGS,   # Angelo's own (action_flesh_schema).
 }
 MODIFIER_SETTINGS = {kind: stated(settings) for kind, settings in MODIFIER_SETTINGS.items()}  # Nulls too: none filled.
@@ -133,7 +138,7 @@ MODIFIER_RNA_NAMES = {'BEVEL': {'clamp_overlap': 'use_clamp_overlap'},
                       'MIRROR': {'axes': 'use_axis', 'use_merge_vertices': 'use_mirror_merge', 'clear': None},
                       'BOOLEAN': {'operand': 'object'}, 'SUBSURF': {'adaptive': None}, 'FLESH': {'colliders': None}}
 MODIFIER_ALSO_WRITES = {'BOOLEAN': ('operand', ('operand_type',)), 'ARRAY': (None, ('fit_type',)), 'FLESH': FLESH_ALSO}
-MODIFIER_NULL_CLEARS = {'FLESH': (FLESH_ALSO[0],)}
+MODIFIER_NULL_CLEARS = {'FLESH': (FLESH_ALSO[0],), 'SIMPLE_DEFORM': ('origin',)}
 
 def also_writes(kind, settings):
     """The properties a typed modifier's canonical ``settings`` also write: a Boolean's operand type with its operand,
@@ -357,13 +362,13 @@ PARAMETER_SCHEMAS = {
     'batch': BATCH_SCHEMA,
     'object_align': OBJECT_ALIGN_SCHEMA, 'mesh_boolean': MESH_BOOLEAN_SCHEMA,
     'pattern_linear': PATTERN_LINEAR_SCHEMA, 'pattern_radial': PATTERN_RADIAL_SCHEMA,
-    **ANIME_SCHEMAS, **_w4.W4_SCHEMAS, **_cloth_s.CLOTH_REFIT_SCHEMAS, **_v250.V250_SCHEMAS,
+    **ANIME_SCHEMAS, **_w4.W4_SCHEMAS, **_cloth_s.CLOTH_REFIT_SCHEMAS, **_v250.V250_SCHEMAS, **_v260.V260_SCHEMAS,
 }
 INDEXED_KINDS = frozenset({'mesh_extrude', 'mesh_inset', 'mesh_bevel', 'mesh_merge_by_distance', 'mesh_subdivide', 'mesh_delete',
                            'mesh_recalculate_normals', 'material_principled', 'shader_nodes', 'material_assign', 'uv_project',
-                           'uv_unwrap', 'uv_smart_project', 'uv_pack', 'armature_bind', 'mesh_separate'}) | _w4.W4_INDEXED_KINDS | _v250.V250_INDEXED_KINDS
+                           'uv_unwrap', 'uv_smart_project', 'uv_pack', 'armature_bind', 'mesh_separate'}) | _w4.W4_INDEXED_KINDS | _v250.V250_INDEXED_KINDS | _v260.V260_INDEXED_KINDS
 TOPOLOGY_KINDS = frozenset({'mesh_extrude', 'mesh_inset', 'mesh_bevel', 'mesh_merge_by_distance', 'mesh_subdivide',
-                            'mesh_delete', 'mesh_bend', 'mesh_boolean', 'pattern_linear', 'pattern_radial'}) | _w4.W4_TOPOLOGY_KINDS | _v250.V250_TOPOLOGY_KINDS
+                            'mesh_delete', 'mesh_bend', 'mesh_boolean', 'pattern_linear', 'pattern_radial'}) | _w4.W4_TOPOLOGY_KINDS | _v250.V250_TOPOLOGY_KINDS | _v260.V260_TOPOLOGY_KINDS
 # What mesh_bend's schema cannot say (TypeScript and JSON Schema drop descriptions): one line for the Codex program
 # reference and the kind's lookup (action_catalog.catalog).
 BEND_NOTE = ("mesh_bend: bows the whole mesh along axis (default its longest): each vertex moves along up by "
@@ -386,7 +391,7 @@ for _kind in INDEXED_KINDS:
 
 CREATE_KINDS = (frozenset({'create_primitive', 'armature_create', 'object_duplicate', 'create_object',
                            'object_convert', 'batch'}) | CAMERA_LIGHT_CREATE_KINDS | ANIME_CREATE_KINDS
-                | _w4.W4_CREATE_KINDS | _v250.V250_CREATE_KINDS)
+                | _w4.W4_CREATE_KINDS | _v250.V250_CREATE_KINDS | _v260.V260_CREATE_KINDS)
 # Public values are parameter schemas: program_spec wraps these in operations.
 ACTION_SCHEMAS = PARAMETER_SCHEMAS
 OPERATION_SCHEMAS = {
@@ -432,7 +437,7 @@ _mutations = {
     'node_edit': ('object', 'node_trees', 'world_nodes'),
     'batch': ('object', 'transforms'), 'object_align': ('object', 'transforms'),
     'pattern_linear': ('object', 'mesh'), 'pattern_radial': ('object', 'mesh'), **ANIME_MUTATIONS, **_w4.W4_MUTATIONS,
-    **_cloth_s.CLOTH_REFIT_MUTATIONS, **_v250.V250_MUTATIONS,
+    **_cloth_s.CLOTH_REFIT_MUTATIONS, **_v250.V250_MUTATIONS, **_v260.V260_MUTATIONS,
 }
 for _kind in PARAMETER_SCHEMAS:
     if (_kind.startswith('mesh_') or _kind.startswith('uv_')) and _kind not in _mutations:
@@ -484,5 +489,5 @@ CAPABILITIES = {
                   'nodes': 'by exact name, as observed (angelo_scene_object MATERIALS or MODIFIERS, angelo_scene_settings '
                            'world_graph)', 'shared': 'a tree with other users is refused unless shared ISOLATE'},
     'anime': ANIME_CAPABILITIES,
-    'unsupported': ['arbitrary_python', 'arbitrary_rna', 'join_separate', 'export', 'external_assets', 'drivers', 'simulation', 'automatic_weights', 'instance_nodes', 'custom_world_node_graphs', 'panoramic_or_custom_cameras', 'custom_light_node_graphs'],
+    'unsupported': ['arbitrary_python', 'arbitrary_rna', 'join_separate', 'external_assets', 'drivers', 'instance_nodes', 'custom_world_node_graphs', 'panoramic_or_custom_cameras', 'custom_light_node_graphs'],
 }

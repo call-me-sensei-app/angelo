@@ -55,6 +55,8 @@ def lines(item, size, offset=(0.0, 0.0)):
     kind = item["kind"]
     if kind == "pen":
         result = [([[x + dx, y + dy] for x, y in item["points"]], False)]
+    elif kind == "lasso":
+        result = [([[x + dx, y + dy] for x, y in item["points"]], True)]
     elif kind == "arrow":
         start, end = item["start"], item["end"]
         result = arrow([start[0] + dx, start[1] + dy], [end[0] + dx, end[1] + dy], head(item, size))

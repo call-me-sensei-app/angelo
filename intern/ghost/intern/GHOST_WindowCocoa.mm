@@ -1319,6 +1319,17 @@ void GHOST_WindowCocoa::beginIME(int32_t x, int32_t y, int32_t w, int32_t h, boo
   }
 }
 
+void GHOST_WindowCocoa::setIMESelection(int32_t start, int32_t end)
+{
+  const NSRange selection = NSMakeRange(start, end - start);
+  if (opengl_view_) {
+    [opengl_view_ setImeSelection:selection];
+  }
+  else {
+    [metal_view_ setImeSelection:selection];
+  }
+}
+
 void GHOST_WindowCocoa::endIME()
 {
   if (opengl_view_) {

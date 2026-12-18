@@ -257,8 +257,8 @@ outside these sets falls back to reviewed Python.
    * - Modifiers created (this build and stock: 83 types)
      - 7: ``BEVEL``, ``SUBSURF``, ``SOLIDIFY``, ``MIRROR``, ``BOOLEAN``,
        ``NODES`` (``geometry_nodes``), ``ARMATURE`` (``armature_bind``)
-     - 47: 17 typed (also ``ARRAY``, ``DECIMATE``, ``WEIGHTED_NORMAL``, ``TRIANGULATE``,
-       ``SHRINKWRAP``, ``DISPLACE``, ``SCREW``, ``CURVE``, ``REMESH``, refused in this build, and Angelo's
+     - 48: 18 typed (also ``ARRAY``, ``DECIMATE``, ``WEIGHTED_NORMAL``, ``TRIANGULATE``,
+       ``SHRINKWRAP``, ``DISPLACE``, ``SCREW``, ``CURVE``, ``SIMPLE_DEFORM``, ``REMESH``, refused in this build, and Angelo's
        ``FLESH``) and 30 generic
        (every mesh type with a bound, ``PARTICLE_SYSTEM`` included). Not created: 10 denied
        (files, caches, particle instances, volumes, fluid, ocean, node groups) and the Grease Pencil types,
@@ -291,7 +291,7 @@ Summary
      - Current
    * - Native typed
      - 30
-     - 118
+     - 136
    * - Native partial
      - 5
      - 54
@@ -524,19 +524,24 @@ Mesh editing
      - Parametric clean-quad anime head and body presets with deterministic landmarks, layered parallax eye/brow/mouth kits, 4-layer BVH-cleared hairstyles, packed 2D Face Shadow SDF shaders (EEVEE + Cycles), zero-clipping garment fitting with weight transfer, body mask and shape-key sync, and quantitative character QC verification.
    * - Stylized hair sculpting toolkit
      - Native typed
-     - ``stylized_hair_panel``, ``stylized_hair_wall``, ``stylized_hair_braid``, ``stylized_hair_highlight``, ``stylized_hair_spec``
-     - H ``test_native_stylized_hair``, ``test_native_hair_lock_upgrades``, ``test_native_hair_spline3d_and_visuals``; N ``test_blender_stylized_hair``, ``test_blender_hair_upgrades``
-     - Clean-room native Blender stylized hair workflow: curve-to-wall bridging (``F``), live weld draw tool, wall thickness extrusion (``E``), Drawing Panels, Pose Lock, link-based braid arrays, stylized hair highlight shaders, and declarative multi-layer spec builds (``stylized_hair_spec``) with 3 selectable construction methods and 10-gate review audits.
+     - ``stylized_hair_panel``, ``stylized_hair_wall``, ``stylized_hair_braid``, ``stylized_hair_highlight``, ``stylized_hair_spec``, ``stylized_hair_texture``
+     - H ``test_native_stylized_hair``, ``test_native_hair_lock_upgrades``, ``test_native_hair_spline3d_and_visuals``, ``test_native_hair_texture``; N ``test_blender_stylized_hair``, ``test_blender_hair_upgrades``, ``test_blender_hair_texture``, ``test_blender_hair_texture_gui``
+     - Clean-room native Blender stylized hair workflow: curve-to-wall bridging (``F``), live weld draw tool, wall thickness extrusion (``E``), Drawing Panels, Pose Lock, link-based braid arrays, stylized hair highlight shaders, and declarative multi-layer spec builds (``stylized_hair_spec``, ``stylized_hair_texture``) with 3 selectable construction methods and 10-gate review audits. Strand texture layers use separate atlas tiles per UV island, with gradients, masks and live alpha anchors.
    * - Profile-free avatar clothing refit
      - Native typed
      - ``cloth_refit_avatar``, ``cloth_refit_multilayer``, ``cloth_refit_clipping_fix``, ``cloth_refit_export_toggle``
      - H ``test_native_cloth_refit``, ``test_native_cloth_fit_v2``; N ``test_blender_cloth_refit``, ``test_blender_cloth_fit_v2``
      - Profile-free garment alignment, cited real-world 12-fabric XPBD physics + simultaneous multi-layer drape (``L0..L4``) with self-collision and seeded variants, anti-leak part-isolated geodesic weight repainting + spring-bone hem tagging, extended multi-pose movement-clipping detection/repair, and toggle/shape-key export.
-   * - Garment Studio tailored pattern, procedural shell & deformable physics workflow
+   * - Garment Studio tailored pattern, 2D Pattern CAD graph & KES deformable physics workflow
      - Native typed
-     - ``garment_pattern_create``, ``garment_sew_drape``, ``garment_quad_finalize``, ``garment_trim_shade``, ``garment_stylized_folds``, ``garment_pattern_tools``, ``garment_flat_retopo``, ``garment_procedural_shell``, ``deformable_physics_sim``, ``wrinkle_tension_maps``
-     - H ``test_native_garment_studio``, ``test_native_garment_pattern_retopo``, ``test_native_wrinkle_maps``; N ``test_blender_garment_studio``, ``test_blender_garment_pattern_retopo``, ``test_blender_deformable_gpu``, ``test_blender_wrinkle_maps``
-     - Parametric all-quad 2D tailored patterns (13 garment blocks, 6 built-in size charts, DXF-AAMA & SVG import/export), pattern authoring/tailoring tools (extract, dart/pleat/elastic/pins/cut/mirror/clone, ease & fit diagnostics), 2D flat cloth retopology + live drape sync, procedural pattern-free body-shell extraction/retarget/grow/zipper/rips/pockets/body-mask, unified Cloth/Soft-Body/Hair/Volumetric Deformable Physics (native Apple Metal GPU + Accelerate AMX + portable C++17 backend with bundled 113,574-parameter Apache-2.0 learned optimizer, ST-kNN VT/EE & DAT collision, plasticity/tearing, and interactive Live Drape), interactive 3D surface panel & Peak/Valley fold sketch-cut, and real-time Dynamic Wrinkle & Tension Maps.
+     - ``garment_pattern_graph``, ``garment_pattern_create``, ``garment_sew_drape``, ``garment_quad_finalize``, ``garment_trim_shade``, ``garment_stylized_folds``, ``garment_pattern_tools``, ``garment_flat_retopo``, ``garment_procedural_shell``, ``wrinkle_tension_maps``
+     - H ``test_native_garment_studio``, ``test_native_garment_pattern_retopo``, ``test_native_pattern_graph_editor``, ``test_native_wrinkle_maps``; N ``test_blender_garment_studio``, ``test_blender_garment_pattern_retopo``, ``test_blender_pattern_graph_gpu``, ``test_blender_deformable_gpu``, ``test_blender_wrinkle_maps``
+     - Declarative 2D Pattern Graph & interactive split-pane 2D Pattern CAD Editor (custom millimeter polygons, upward grainlines, internal stitch lines, named edge-segment seams, color-coded paired stitching, Point/Edge/Guide/Grid snapping, mannequin silhouette underlay, per-panel multi-fabric materials, elastic shrinkage, seam puckering, physical buttons, dynamic zippers, snapshots, and starter templates including 11-panel 2-fabric Pullover Hoodie), directional orthotropic + Kawabata (KES) non-linear Warp/Weft/Shear & Warp/Weft/Bias cloth physics on native Metal/CUDA/Accelerate/C++17, parametric all-quad blocks (13 blocks, 6 size charts, DXF-AAMA & SVG I/O), tailoring edits, 2D flat retopo, procedural body shells, bundled 113K learned optimizer, meshlet-kNN & DAT collision, plasticity/tearing, Live Drape, Peak/Valley fold sketch-cut, and Dynamic Wrinkle & Tension Maps.
+   * - Jewelry Studio millimeter CAD, gems, settings & casting preflight
+     - Native typed
+     - ``jewelry_ring_build``, ``jewelry_gem_build``, ``jewelry_setting_build``, ``jewelry_preflight``
+     - H ``test_native_jewelry_studio``; N ``test_blender_jewelry_studio``
+     - US/EU/UK/JP ring size shanks across 6 profiles, 10 calibrated faceted/cabochon cuts with OpenPBR spectral dispersion and boolean seat cutters, 4/6/8-prong heads, tapered bezels, edge-to-edge gap-spaced pave rows, wrapped ring engraving, wall-thickness heatmap & 16-alloy casting preflight, BOM spec reports, shrinkage-compensated STL/3MF export, and native OpenNURBS ``.3dm`` v2–v8 import.
    * - Character modeling precision pack
      - Native typed
      - ``mesh_set_flow``, ``mesh_smart_extrude``, ``pose_rbf_corrective``, ``ref_board_audit``
@@ -552,21 +557,107 @@ Mesh editing
      - ``scene_take_manage``
      - H ``test_native_takes``; N ``test_blender_takes``
      - Non-destructive scene variations (camera, world lighting/color, AgX look & exposure, collection visibility, clay/custom & wildcard material override rules, frame range, Cycles/EEVEE engine & samples) with clean zero-bleed Base restoration and path-confined sequential Batch Render Marked Takes.
+   * - Multi-pass 3D blockout reference video guides
+     - Native typed
+     - ``blockout_video_render``
+     - H ``test_native_blockout_video``; N ``test_blender_blockout_video``
+     - Synchronized multi-pass 3D reference video exporter (Clay, deterministic per-object/collection/material Color-ID, flicker-free global-bounded linear Depth, exact Camera-Space Normal, and multi-cue Edge silhouettes) with camera move presets, H.264 MP4 stitching, ``manifest.json``, and warm headless worker server execution.
    * - Interactive post-render light mixer & procedural gobos/IES
      - Native typed
      - ``light_mixer_adjust``, ``light_gobo_ies``
      - H ``test_native_light_mixer``; N ``test_blender_light_mixer``
      - Automatic Cycles Light Groups (including World) wired into a live non-destructive Blender 5.3 Compositor node tree for per-group EV/tint/solo/mute mixing, Push to Scene Lights & baseline reset, plus 8 procedural shader-node Gobo / real ``IESNA:LM-63-2002`` IES projection patterns with zero external file paths.
-   * - Animator tactile pack (space switch, bone masks, motion trails, ghosting, rig picker, tactile hand feel & puppet posing)
+   * - Animator tactile pack (sliders, temp pivot, world xform, global offset, repathing, mirror animation, selection sets, space switch, knee anti-pop, bone masks, motion trails, ghosting, rig picker, tactile hand feel & puppet posing)
      - Native typed
-     - ``anim_space_switch``, ``anim_rig_picker_build``, ``tactile_hand_feel``, ``puppet_body_pose``
+     - ``anim_sliders``, ``anim_motion_tools``, ``anim_space_switch``, ``anim_leg_antipop``, ``anim_rig_picker_build``, ``tactile_hand_feel``, ``puppet_body_pose``
      - H ``test_native_animator_pack``, ``test_native_tactile_puppet_pose``; N ``test_blender_animator_pack``, ``test_blender_tactile_puppet_pose``
-     - Zero-pop ``CHILD_OF`` space switcher (``< 0.1 mm`` trajectory invariance), non-destructive Blender 5.3 Action Layer per-bone/collection F-Curve masking, interactive 3D motion-trail knot editing, ``POST_VIEW`` onion-skin mesh ghosting overlay, collision-free 2D Rig Picker, Live Tactile Hand Feel contour grasping, and Full-Body Puppet Posing (16-slot IK/FK + local handle mode, torso avoidance, Look-At, foot planting, Fit Ground, Mirror Paste, and interactive Viewport Pose Tweener).
+     - Docked 17-mode Animation Sliders (Tween, Blend, Ease, Push/Pull, Scale, Connect, Infinity, Smooth/Harsh, Simplify/Bake, Time Offset, hierarchy-ordered Stagger, Wave/Noise, Tangent Ease for bones, objects & shape keys on active Blender 5.3 Action Layers), Temporary Pivot tools, World-Space Xform copy/paste/pin/transfer, Global Offset (World/Local/Camera with falloff), 3D Spline Animation Repathing (arc-length speed & IK follower sync), Full-Range Mirror Animation (+ half-cycle walk/run flip), persistent Custom Selection Sets, zero-pop ``CHILD_OF`` space switcher (including Camera Space, ``< 0.1 mm`` trajectory invariance), straight-leg knee anti-pop / Soft-IK hyperextension eliminator, Action Layer per-bone/collection masking, editable World & Camera-Space 3D motion trails with velocity spacing colors & live auto-refresh, ``POST_VIEW`` onion-skin mesh ghosting, 2D Rig Picker, Live Tactile Hand Feel, and Full-Body Puppet Posing.
    * - Volume builder SDF, parametric array, metric UV & 2.5D snap
      - Native typed
      - ``volume_sdf_build``, ``parametric_array_build``, ``uv_real_world_scale``
      - H ``test_native_volume_array``; N ``test_blender_volume_array``
      - Live non-destructive Geometry-Nodes/OpenVDB multi-operand Volume Builder SDF CSG with smooth & dilate/erode (manifold Boolean fallback), live ``InstanceOnPoints`` & baked Grid/Radial/Spline/Phyllotaxis parametric arrays, exact 1:1 Real-World Map Size UV island rescaling (with automatic metric box UV projection), and parent-local plane-locked 2.5D snapping.
+   * - Native Metal/CPU/CUDA ``meshlet-knn`` deformable collision
+     - Native typed
+     - ``deformable_physics_sim``
+     - H ``test_native_meshlet_knn``; N ``test_blender_deformable_gpu``
+     - Spatio-temporal 32-face/32-vertex Morton-ordered meshlets, FP16 SuperBox32/MeshletBox32 BVH, CFL-gated ``s=6`` temporal reuse, topological 2-ring crease exclusion, ``K=4`` VT/EE candidate selection, and Metal indirect GPU dispatch.
+   * - Layered, non-destructive 3D PBR texture painting
+     - Native typed
+     - ``pbr_paint_layer``
+     - H ``test_native_pbr_openpbr``; N ``test_blender_pbr_openpbr``
+     - Multi-channel paint/fill/procedural/adjustment/smart-material stack (Base Color, Roughness, Metallic, Height, Normal) wired to UV-baked Curvature, Ambient Occlusion, Thickness, and Material-ID support maps.
+   * - OpenPBR Surface, MaterialX ``.mtlx`` I/O, POM & swatches
+     - Native typed
+     - ``openpbr_material``, ``materialx_io``, ``parallax_occlusion_map``
+     - H ``test_native_pbr_openpbr``; N ``test_blender_pbr_openpbr``
+     - Full OpenPBR Surface Shader presets and Principled BSDF mapping, pure-Python XXE-safe MaterialX v1.39 ``.mtlx`` XML export/import, native tangent-space ray-marched Parallax Occlusion Mapping (POM) node group with self-shadowing, and EEVEE studio preview swatch PNG generation.
+   * - Universal Fields stack & Motion Graphics toolset
+     - Native typed
+     - ``mograph_field_stack``, ``mograph_cloner_effector``, ``voronoi_fracture``, ``mograph_tracer``, ``motion_text_3d``
+     - H ``test_native_mograph_fields``; N ``test_blender_mograph_fields``
+     - Stackable 10-type 3D falloff fields with 8 blend modes, procedural Geometry Nodes Cloners & Effectors, exact 3D BMesh Voronoi half-space fracturing, multi-frame Tracer splines, and live 3D Motion Text with per-glyph field lift.
+   * - Transformable Group Objects, Live Primitives & Pro Spline toolkit
+     - Native typed
+     - ``scene_group_object``, ``live_primitive_update``, ``instanced_modifier_sync``, ``multi_object_property_edit``, ``spline_pro_ops``
+     - H ``test_native_pro_scene``; N ``test_blender_pro_scene``
+     - Pivot-centered Group Objects with synced Collection Modifiers, non-destructive Live Parametric Primitives (Cube, Sphere, Cylinder, Cone, Torus, Capsule, Gear, Stairs), linked modifier synchronization, batch multi-object property editing, and Pro Spline 2D Boolean/Offset/Fillet/Bridge/Trim/Arc-Length Resample tools.
+   * - Geodesic Voxel skinning, weight layers & cached playback
+     - Native typed
+     - ``skin_voxel_bind``, ``skin_weight_layer``, ``playback_cache_manage``
+     - H ``test_native_skin_voxel``; N ``test_blender_skin_voxel``
+     - Solid interior voxelization + BVH barrier-checked Multi-Source Dijkstra geodesic heat binding (zero cross-gap bleed), non-destructive Skin Weight Layers with L/R X-mirror & Mute/Solo baking, timeline Cached Playback warming, and headless server ``GEODESIC_VOXEL`` rig export integration.
+   * - Unified multi-physics solver & material-aware fracture (v2.7.0)
+     - Native typed
+     - ``multiphysics_coupled_sim``, ``material_fracture_sim``
+     - H ``test_native_v27_tracks``; N ``test_blender_v27_physics_char``
+     - Coupled cloth (with strain-based edge tearing), XPBD hair/rope strands, soft bodies & 6-DOF rigid bodies with two-way impulses and cited SI material constants, plus anisotropic wood/radial-glass/concrete Voronoi destruction with glue stress bond networks, interior UVs, and ground collisions.
+   * - Local neural deformers, hair/feather grooming, mesh-to-hair & non-humanoid creature rigs (v2.7.0 / v3.0.0)
+     - Native typed
+     - ``neural_deformer_ops``, ``groom_stack_ops``, ``mesh_to_hair_groom``, ``creature_rig_locomotion``
+     - H ``test_native_v27_tracks``, ``test_native_mesh_to_hair``; N ``test_blender_v27_physics_char``, ``test_blender_mesh_to_hair``
+     - Real-time SVD+RBF-MLP neural pose deformer trained from simulated cloth/tissue poses with portable JSON weight export, layered hair/fur/feather grooming (parting, clump, curl, frizz, cut masks, coupled XPBD dynamics), Mesh-to-Hair conversion from sculpted or chroma-keyed Tripo mannequin GLBs into native Blender 5.3 Hair Curves or UV-mapped Hair Cards (growth-zone extraction, geodesic macro-locks, bust collision push-out, despilled Principled Hair BSDF), and quadruped/arachnid/hexapod/winged/serpentine auto-rigging with BVH terrain-adapting walk cycles.
+   * - Hydraulic terrain erosion, NavMesh crowds, sculpt layers, seamless textures, AST math nodes & CAD import (v2.7.0)
+     - Native typed
+     - ``terrain_erosion_sim``, ``crowd_navmesh_sim``, ``sculpt_layer_ops``, ``proc_texture_graph``, ``geonodes_math_expr``, ``attribute_visualizer``, ``cad_import_ops``
+     - H ``test_native_v27_tracks``; N ``test_blender_v27_world_cad``
+     - Shallow-water flux hydraulic + talus thermal erosion generating Flow/Cliff/Sediment masks, NavMesh A* + RVO pedestrian crowds, non-destructive sculpt layers (strength/mask/mute/solo), 4D-torus seamless tileable textures, safe AST-compiled Geometry Nodes math expressions, live Viridis/Turbo/Inferno heatmap & arrow overlays, and native STEP/IGES/DXF/OpenNURBS CAD import with live 3-axis caliper dimensions.
+   * - Sparse 3D smoke/fire, incompressible PBF liquid & Universal-Field particles (v3.0.0)
+     - Native typed
+     - ``fluid_smoke_fire_sim``, ``fluid_liquid_sim``, ``field_particle_sim``
+     - H ``test_native_v30_tracks``; N ``test_blender_v30_fluids_usd``
+     - Semi-Lagrangian Navier-Stokes + vorticity confinement + Jacobi pressure projection + combustion into sparse ``PointsToVolume`` with ``Principled Volume`` blackbody shading, coupled PBF/SPH liquid with ``VolumeToMesh`` surface meshing, and Universal-Field-driven particle trajectories with collider bouncing.
+   * - Live OpenUSD stage authoring, batch pipeline flows & live engine procedural assets (v3.0.0)
+     - Native typed
+     - ``usd_stage_edit``, ``batch_pipeline_flow``, ``engine_asset_link``
+     - H ``test_native_v30_tracks``; N ``test_blender_v30_fluids_usd``
+     - Bundled ``pxr.Usd``/``Sdf`` non-destructive stage editor (sublayers, variants, payloads, ``over`` overrides without flattening), declarative library batch flows (budget audit, decimate retopology, metric UVs, PBR bake, GLB/USD export), and Geometry Nodes parameter introspection with Unity C# / Unreal DataAsset / Godot 4 ``@tool`` GDScript bridges.
+   * - Dynamic flesh inertia, clip Time Editor, MMD PMX/VMD/VPD & Arm IK, heavy-scene proxy & Deep EXR (v3.0.0)
+     - Native typed & operators
+     - ``flesh_dynamic_sim``, ``time_editor_clips`` (incl. ``LAYER_CLIPS``), ``heavy_scene_perf``, ``deep_exr_exchange``; ``angelo.import_pmx``, ``angelo.import_vmd``, ``angelo.export_vmd``, ``angelo.add_ik_controls``, ``angelo.set_ik_fk``
+     - H ``test_native_v30_tracks``, ``test_native_pmx_format``, ``test_native_vmd_format``; N ``test_blender_v30_anim_comp``, ``test_blender_mmd_ik_time_editor``
+     - Second-order viscoelastic soft-tissue inertia & tangential sliding over bone capsules/colliders, non-linear Blender 5.3 Slotted Action Time Editor (planar root-motion stitching, cubic Hermite crossfades, and Bezier-preserving multi-slot body/face/camera ``LAYER_CLIPS``), native PMX 2.0/2.1 model import (with IK limits & 付与) and VMD/VPD motion/orbit-camera import & plateau-preserving VMD export, partial-limb Arm IK + guarded single-pass IK/FK range baking with Pose-Mode visibility, heavy-scene viewport bounds proxy & sparse vertex-delta undo, and Deep EXR + ``.chan``/JSON exchange.
+
+   * - Scene checkpoints, snapshot verification and action search
+     - Native typed
+     - ``scene_checkpoint``, ``scene_verify_snapshot``, ``action_catalog_search``
+     - H ``test_native_action_catalog``
+     - Find a scene action and compare the current scene with a saved checkpoint.
+   * - Game asset preparation
+     - Native typed
+     - ``game_cage_bake``, ``game_lod_impostor``, ``game_collision_hulls``, ``game_uv_kit``, ``game_preflight_export``
+     - N ``test_blender_v300_game_dev``
+     - Bake with a cage, prepare lower-detail meshes and collision hulls, and check exports.
+   * - Architecture and site planning
+     - Native typed
+     - ``arch_bim_build``, ``arch_ifc_io``, ``arch_sun_study``, ``arch_2d_drawing``, ``arch_site_context``
+     - N ``test_blender_v300_arch_bim``
+     - Build parametric elements, exchange IFC data, study sunlight and generate drawings.
+   * - Continuum simulation and procedural production
+     - Native typed
+     - ``mpm_continuum_sim``, ``wedge_dependency_graph``, ``digital_asset_package``, ``edit_poly_stack``, ``modular_rail_sweep``, ``frustum_scatter``, ``anim_polish_ops``
+     - N ``test_blender_v300_pro_dcc``
+     - Simulate materials, compare parameter variations, package assets, model and scatter geometry, and refine animation.
 
 Modifiers
 =========
@@ -675,7 +766,7 @@ directly rebuilds them, or a reload does; editing Operation alone does not.
      - ``armature_bind``
      - N ``test_blender_action_kernels``
      - Only with explicit weights.
-   * - ``SHRINKWRAP`` (mesh target) and ``CURVE`` (curve object) modifiers
+   * - ``SHRINKWRAP`` (mesh target), ``CURVE`` (curve object) and ``SIMPLE_DEFORM`` (optional origin) modifiers
      - Native typed
      - ``modifier_add``, ``modifier_configure``
      - H ``test_native_modifier_stack``; N ``test_blender_modifier_stack``
@@ -1837,16 +1928,16 @@ estimates.
      - 2,685 (about 1,391)
    * - Claude appended instructions
      - 8,875
-     - 34,765
+     - 36,084
    * - Codex dynamic tools
      - 134,781 (about 69,840)
-     - 93,140 (about 48,259)
+     - 94,771 (about 49,104)
    * - Codex instructions
      - 13,077
      - 13,240
    * - Action kinds: core, deferred
      - 7, 16
-     - 7, 124
+     - 7, 186
 
 **What a deferred kind costs.** A deferred kind or check adds only its name to
 the always-sent schemas (about 15 bytes on each side for one name, for example

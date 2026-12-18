@@ -42,6 +42,9 @@ def runner(window, request, workspace, target, resolved):
     if kind == "MOTION" and "between" in request:   # An in-between (MotionBricks), not motion from words.
         from .job_motion_between import BetweenRunner
         return BetweenRunner(window, request, workspace, target)
+    if kind == "MOTION" and "combo" in request:
+        from .job_motion_combo import ComboRunner
+        return ComboRunner(window, request, workspace, target)
     if kind == "MOTION":
         from .job_motion import MotionRunner
         return MotionRunner(window, request, workspace, target, (resolved or {}).get("path"),

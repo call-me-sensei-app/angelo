@@ -336,6 +336,37 @@ class WorkerDirectClient:
                 self.layout = answer["layout"]
             return self.layout
 
+    def export_preview(self, *, force=False, include_look=True):
+        """Export a Three.js live preview snapshot from this background worker."""
+        with self.lock:
+            if self._is_closed() or not self.alive():
+                return None
+            answer = self.worker.request("preview_export", READ_SECONDS, force=bool(force),
+                                         include_look=bool(include_look))
+            if isinstance(answer, dict) and isinstance(answer.get("preview"), dict):
+                return answer["preview"]
+            return None
+
+    def export_file(self, out_path, *, target=None, export_format="AUTO", selection_only=False):
+        """Export the worker's scene to a confined path on disk (with optional engine preset & preflight)."""
+        with self.lock:
+            if self._is_closed() or not self.alive():
+                raise worker_process.WorkerUnavailable("This background worker has closed", sent=False)
+            answer = self.worker.request(
+                "export_file", EDIT_SECONDS,
+                output_path=os.fspath(out_path),
+                target=target,
+                export_format=str(export_format or "AUTO"),
+                selection_only=bool(selection_only),
+            )
+            err = _decode_worker_error(answer)
+            if err is not None:
+                raise RuntimeError(err["error"])
+            exported = answer.get("export") if isinstance(answer, dict) else None
+            if not isinstance(exported, dict):
+                raise RuntimeError("Background worker did not return an export report")
+            return exported
+
     def stop(self, *, save_dirty=True):
         """Stop this worker. With ``save_dirty=False`` (revoke / disconnect / cancel), preempts immediately
         without waiting for ``self.lock`` so an active edit cannot stall revocation for 240+ seconds."""

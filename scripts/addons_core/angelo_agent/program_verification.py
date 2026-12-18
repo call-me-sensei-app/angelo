@@ -17,7 +17,7 @@ from .scene_read_values import all_finite
 from .program_commit import DATA_SWAP_RESOURCES
 from .program_transfers import MAX_RESULT_ROWS, reported_setting, settings_delta
 from .program_names import CLAIMS, committed_name, private_name
-from . import exact_fence, stage_names, stage_new_objects, visibility_facts
+from . import exact_fence, stage_names, stage_new_objects, visibility_facts, mesh_buffers
 from .object_bounds import InstanceFacts
 from .program_dependencies import (MAX_TOTAL_VERTICES, MAX_STAGE_IDS, _bpy, _bpy_vector, _embedded_links,  # noqa: F401
                                    _mutable_dependencies, _uid)
@@ -360,7 +360,7 @@ def _check_stage_python(stage, owned_uids, originals=frozenset(), admitted=froze
             vertices += len(data.vertices)
             if private_data:
                 coordinates = array("f", [0]) * (len(data.vertices) * 3)
-                data.vertices.foreach_get("co", coordinates)
+                mesh_buffers.read_positions(data, coordinates)
                 if not all_finite(coordinates):
                     raise ProgramError("The staged result contains non-finite geometry", code='INTERNAL_ERROR')
         if not all(math.isfinite(float(value)) for row in obj.matrix_world for value in row):

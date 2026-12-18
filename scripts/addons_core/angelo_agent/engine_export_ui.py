@@ -20,12 +20,18 @@ from .ui_text import iface_, n_, rpt_
 TARGET_ITEMS = (("UNITY", "Unity", n_("Unity's own FBX profile (as Unity converts a .blend), without leaf bones")),
                 ("UNREAL", "Unreal Engine",  # i18n: product name
                  n_("FBX with smoothing groups and without leaf bones")),
-                ("GODOT", "Godot", n_("glTF, Godot's recommended format, or FBX (Godot 4.3 and later)")))
-FORMAT_ITEMS = (("AUTO", n_("Engine's Usual"), n_("FBX for Unity and Unreal Engine, glTF for Godot")),
+                ("GODOT", "Godot", n_("glTF, Godot's recommended format, or FBX (Godot 4.3 and later)")),
+                ("ROBLOX", "Roblox Studio",  # i18n: product name
+                 n_("glTF (.glb) or FBX checked for Roblox Studio limits (20k tris, 4 bone weights, 20 MB)")))
+FORMAT_ITEMS = (("AUTO", n_("Engine's Usual"), n_("FBX for Unity and Unreal Engine, glTF for Godot and Roblox Studio")),
                 ("FBX", "FBX", n_("Autodesk FBX (.fbx)")),
-                ("GLB", n_("glTF (.glb)"), n_("glTF 2.0 binary (.glb)")))
-EXTENSIONS = {"FBX": ".fbx", "GLB": ".glb"}
-DEFAULT_FORMAT = {"GODOT": "GLB", "UNITY": "FBX", "UNREAL": "FBX"}
+                ("GLB", n_("glTF (.glb)"), n_("glTF 2.0 binary (.glb)")),
+                ("VRM", n_("VRM 1.0 (.vrm)"), n_("Verified VRM 1.0 humanoid avatar (.vrm)")),
+                ("VRM0", n_("VRM 0.x (.vrm)"), n_("Verified legacy VRM 0.x humanoid avatar (.vrm)")),
+                ("PROCEDURAL", n_("Procedural Motion (.zip)"),
+                 n_("Active Pose Connector take and runtime source for a matching skeleton. Excludes the mesh")))
+EXTENSIONS = {"FBX": ".fbx", "GLB": ".glb", "VRM": ".vrm", "VRM0": ".vrm", "PROCEDURAL": ".zip"}
+DEFAULT_FORMAT = {"GODOT": "GLB", "UNITY": "FBX", "UNREAL": "FBX", "ROBLOX": "GLB"}
 EXPORTED = n_("Exported {file} for {engine}. {verdict}")   # {verdict}: the report card's (engine_export_card)
 
 
@@ -51,11 +57,11 @@ def _name_is_free(path):
 class ANGELO_OT_engine_export(bpy.types.Operator, ExportHelper):
     bl_idname = "angelo.engine_export"
     bl_label = "Export for Game Engine"
-    bl_description = ("Export for Unity, Unreal Engine or Godot with the engine's preset, then read the file back "
-                      "and compare it with the scene")
+    bl_description = ("Export for Unity, Unreal Engine, Godot or Roblox Studio with the engine's preset, then read "
+                      "the file back and compare it with the scene")
     bl_options = {'PRESET'}
     filename_ext = ".fbx"
-    filter_glob: bpy.props.StringProperty(default="*.fbx;*.glb", options={'HIDDEN'})
+    filter_glob: bpy.props.StringProperty(default="*.fbx;*.glb;*.vrm;*.zip", options={'HIDDEN'})
     target: bpy.props.EnumProperty(name="Engine", items=TARGET_ITEMS, default="UNITY")
     file_format: bpy.props.EnumProperty(name="Format", items=FORMAT_ITEMS, default="AUTO")
     selection_only: bpy.props.BoolProperty(name="Selected Only", default=False)
@@ -120,11 +126,30 @@ def message(name, args, usage_label=""):
     from . import file_place   # Where it goes and whether that name is taken, in the person's words (FX-3, FX-2).
     from .engine_rules import DISPLAY
     kind = "FBX" if args["format"] == "FBX" else "glTF"
+    if args["format"] in ("VRM", "VRM0"):
+        ver = "VRM 1.0" if args["format"] == "VRM" else "VRM 0.x"
+        return {"title": iface_("Export {output} ({ver})", output=args["output"], ver=ver),
+                "body": iface_("Write a verified {ver} humanoid avatar with MToon materials, expressions and spring bones.", ver=ver),
+                "warning": iface_("Nothing is overwritten. The scene doesn't change.")}
+    if args["format"] == "PROCEDURAL":
+        return {"title": iface_("Export {output} for {engine}", output=args["output"], engine=DISPLAY[args["target"]]),
+                "body": iface_("Write a ZIP with the active rig's motion and game runtime source. No mesh is included."),
+                "warning": iface_("Nothing is overwritten. The exported code does not run in Angelo.")}
+    place = file_place.effective_kind()
+    if place == "override":
+        body = iface_("One {format} file in this project's custom save folder, with the engine's preset, then read "
+                      "back and compared with the scene.", format=kind)
+    elif place == "default_project":
+        body = iface_("One {format} file in your default project folder, with the engine's preset, then read back and "
+                      "compared with the scene.", format=kind)
+    elif place == "blend":
+        body = iface_("One {format} file in your .blend file's folder, with the engine's preset, then read back and "
+                      "compared with the scene.", format=kind)
+    else:
+        body = iface_("One {format} file in this chat's own folder, with the engine's preset, then read back and "
+                      "compared with the scene.", format=kind)
     return {"title": iface_("Export {output} for {engine}", output=args["output"], engine=DISPLAY[args["target"]]),
-            "body": iface_("One {format} file in your .blend file's folder, with the engine's preset, then read back "
-                           "and compared with the scene.", format=kind) if file_place.in_blend_folder() else
-            iface_("One {format} file in this chat's own folder, with the engine's preset, then read back and "
-                   "compared with the scene.", format=kind),
+            "body": body,
             "warning": iface_("{output} already exists: this writes a new file next to it, never over it. The scene "
                               "doesn't change.", output=args["output"]) if file_place.taken(args["output"]) else
             iface_("Nothing is overwritten. The scene doesn't change.")}
@@ -133,6 +158,9 @@ def message(name, args, usage_label=""):
 def draw_menu(self, context):
     self.layout.operator(ANGELO_OT_engine_export.bl_idname, text=iface_("Game Engine (.fbx, .glb)"),
                          translate=False)
+    motion = self.layout.operator(ANGELO_OT_engine_export.bl_idname, text=iface_("Procedural Motion (.zip)"),
+                                  translate=False)
+    motion.file_format = "PROCEDURAL"
 
 
 def register():

@@ -273,7 +273,10 @@ CLASSES = (
 
 
 def register():
-    from . import deformable_solver_ops, garment_flat_retopo_ops, garment_pattern_ops, garment_procedural_ops
+    from . import (
+        deformable_solver_ops, garment_flat_retopo_ops, garment_pattern_editor_modal,
+        garment_pattern_graph_ops, garment_pattern_ops, garment_procedural_ops,
+    )
 
     for cls in CLASSES:
         bpy.utils.register_class(cls)
@@ -281,11 +284,18 @@ def register():
     garment_flat_retopo_ops.register()
     deformable_solver_ops.register()
     garment_procedural_ops.register()
+    garment_pattern_graph_ops.register()
+    garment_pattern_editor_modal.register()
 
 
 def unregister():
-    from . import deformable_solver_ops, garment_flat_retopo_ops, garment_pattern_ops, garment_procedural_ops
+    from . import (
+        deformable_solver_ops, garment_flat_retopo_ops, garment_pattern_editor_modal,
+        garment_pattern_graph_ops, garment_pattern_ops, garment_procedural_ops,
+    )
 
+    garment_pattern_editor_modal.unregister()
+    garment_pattern_graph_ops.unregister()
     garment_procedural_ops.unregister()
     deformable_solver_ops.unregister()
     garment_flat_retopo_ops.unregister()

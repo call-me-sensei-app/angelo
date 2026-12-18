@@ -402,15 +402,23 @@ class MovingCloth:
             total += stats["dat_truncations"]
         a, b = sim.edges.T
         stretch = _length(self.output[b] - self.output[a]) / np.maximum(1e-6, sim.rest_lens)
+        p95 = float(np.percentile(stretch, 95)) if len(stretch) else 1.0
+        crossings = int(stats.get("crossing_edges", -1))
+        if sim.native is not None and sim.report_crossings:
+            sim.native.set_positions(self.output, sim.vel)
+            crossings = sim.native.count_crossings()
+            sim.native.set_positions(sim.pos, sim.vel)
         stats.update(dat_truncations=total, contact_steps=count, step_ms=round(1000 * (perf_counter() - started), 3),
-                     max_stretch_ratio=round(float(stretch.max(initial=1)), 4))
+                     max_stretch_ratio=round(float(stretch.max(initial=1)), 4),
+                     p95_stretch_ratio=round(p95, 4), crossing_edges=crossings)
         return stats
 
 
 def moving_cloth_solver(sim, slices, colliders, frames, custom_weights, preset=None, bend_map=None):
-    """Keep solver choices for soft attachments, tearing and plasticity."""
+    """Keep solver choices for soft attachments, tearing, plasticity, Chebyshev/strain GPU modes."""
     if (sim.native is None or sim.role != "CLOTH" or not sim.enable_dat or not sim.joint_body_dat
             or not colliders or frames < 2 or not len(sim.edges) or sim.soft_attach
+            or sim.chebyshev_rho > 0.0 or sim.strain_limit > 1.0 or sim.enable_crossing_repair
             or sim.enable_tearing or sim.enable_plasticity or not bvh_native_available()):
         return sim
     # With a fixed support the learned optimizer can stretch the moving

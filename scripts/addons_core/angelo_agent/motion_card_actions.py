@@ -143,12 +143,16 @@ def _gone(template, name):
     return iface_(template, name=name)
 
 
-def _submit(card, host, arguments):
+def _submit(card, host, arguments, *, snapshots=None, insertion=None):
     from . import job_host, job_ui, ui
     from .job_spec import JobRequestError
     controller, window = ui.get_controller(), host.window()
     try:
         request, runner = job_host._admit(controller, window, arguments, person=True)
+        if snapshots is not None:
+            # The animator's unkeyed inputs are local to this job, never serialized into a chat or job log.
+            runner.captured = tuple(snapshots)
+            runner.insertion = insertion
         record = job_ui.manager().submit(controller.state["id"], "", request, runner)
     except (JobRequestError, RuntimeError, ReferenceError) as error:
         card.error = refusal_text(error)   # The job's own refusal, with the fix, in the person's language.
@@ -171,6 +175,8 @@ def _poll_job(card, host):
     card._version += 1
     if record["status"] in TERMINAL:
         card.phase = "done" if record["status"] == "done" else "failed"
+        if hasattr(card, "job_finished"):
+            card.job_finished()
         host.redraw()
         return None
     host.redraw()

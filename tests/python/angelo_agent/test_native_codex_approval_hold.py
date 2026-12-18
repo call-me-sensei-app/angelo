@@ -69,7 +69,7 @@ class ProbesWaitForTheirRuntimeTests(unittest.TestCase):
 
     def test_every_app_server_a_probe_stops_is_waited_for(self):
         # Windows keeps an exiting process's files locked, so a probe that only terminated its codex left the state
-        # database open while its test deleted the folder (WinError 32 on a Windows test VM, 2026-11-11: this test's own
+        # database open while its test deleted the folder (WinError 32 on angelo-win, 2026-11-11: this test's own
         # probe, on both runtimes). JsonRpcProcess.close waits for the exit and kills a process that does not end; a
         # bare terminate must be followed by a wait within the next lines.
         unwaited = []

@@ -116,13 +116,14 @@ def _rot_mat4(rx_deg=0.0, ry_deg=0.0, rz_deg=0.0, tx=0.0, ty=0.0, tz=0.0, sx=1.0
 
 
 class HairSpecAndSchemaTests(unittest.TestCase):
-    def test_all_four_hair_verbs_registered_with_capabilities_notes_and_derived_keep(self):
+    def test_all_hair_verbs_registered_with_capabilities_notes_and_derived_keep(self):
         action_kinds = {entry["kind"] for entry in catalog()["actions"]}
         for kind in (
             "stylized_hair_panel",
             "stylized_hair_wall",
             "stylized_hair_braid",
             "stylized_hair_highlight",
+            "stylized_hair_texture",
         ):
             with self.subTest(kind=kind):
                 self.assertIn(kind, action_kinds)
@@ -594,6 +595,7 @@ class HairCardAndAnimeCardTests(unittest.TestCase):
                     self.assertIn("toggle_pose", actions)
                     self.assertIn("hair_color", actions)
                     self.assertIn("apply_highlight", actions)
+                    self.assertIn("hair_texture", actions)
                     if pose_locked:
                         self.assertIn("pose_bake_rest", actions)
                         self.assertIn("pose_unlock", actions)
@@ -617,6 +619,13 @@ class HairCardAndAnimeCardTests(unittest.TestCase):
                     self.assertIn("collapse", plan_folded.hit_actions())
                     self.assertIn("done", plan_folded.hit_actions())
                     card.fold.folded = False
+
+    def test_texture_sidebar_opens_from_card_and_releases_host(self):
+        src = _FakeHairSource()
+        host = _FakeHost()
+        hair_card.HairCard(src).act("hair_texture", None, host)
+        self.assertEqual(src.calls[-1][0], "hair_texture")
+        self.assertEqual(host.closed, "hair_texture")
 
     def test_hair_card_drag_and_undrag_clamp_in_view(self):
         ui = card_kit.UiState()

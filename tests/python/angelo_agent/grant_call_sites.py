@@ -48,8 +48,9 @@ AUTOMATIC = {
     "script_admission:prepare": "admits the exact script text the chat's approval route approved",
     "trusted_scripts:TrustedScripts._approve_automatically": "a script a trusted-scripts rule covers, as the person "
                                                              "set it",
-    "trusted_scripts_ui:always_allow_set": "the Preferences toggle, after grant_guard.person_set took the press's "
-                                           "ticket (on), or turning it off (narrowing)",
+    "trusted_scripts_ui:always_allow_set": "the Preferences toggle, after grant_guard.setting_allowed admitted the "
+                                           "person's press (checkbox ticket or page grant scope), or turning it off "
+                                           "(narrowing)",
     "ui:pump.apply_mutation": "the chat applies the mutation its approved call made",
     "worker_chat_host:WorkerChatHost.apply_mutation": "a worker chat applies its approved call's mutation",
     "worker_chat_host:WorkerChatHost._open": "a worker chat takes the options its parent chat already holds",

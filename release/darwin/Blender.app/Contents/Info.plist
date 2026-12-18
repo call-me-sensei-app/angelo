@@ -64,6 +64,8 @@
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>An Angelo extension wants to access your microphone.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Angelo uses on-device Speech Recognition when you activate voice dictation.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>An Angelo extension wants to access your camera.</string>
 	<key>NSAudioCaptureUsageDescription</key>

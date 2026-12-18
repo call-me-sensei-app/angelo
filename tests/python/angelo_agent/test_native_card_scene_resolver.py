@@ -37,6 +37,7 @@ from angelo_agent import card_scene  # noqa: E402
 NO_SCENE = {
     "about_card": "the app's version and links",
     "addon_server_notice": "a notice about the add-on server",
+    "third_party_mcp_notice": "a one-time notice about a detected third-party Blender MCP add-on",
     "app_notices": "What's New and app notices",
     "chat_hint": "where the chat is",
     "chat_toggle": "a notice that the chat cannot be shown",

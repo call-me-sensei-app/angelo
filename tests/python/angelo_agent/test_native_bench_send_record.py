@@ -160,7 +160,7 @@ class LauncherTests(unittest.TestCase):
         source = folder / "source"
         identity = ConnectionStore(source).add("OPENAI", "SUBSCRIPTION")["id"]
         profile = source / "codex-profile" / identity   # Its dedicated profile, signed in (a fixture file).
-        account_fixtures.codex_sign_in(profile)   # The evaluation account's made-up claims.
+        account_fixtures.codex_sign_in(profile)   # Account 2's made-up claims.
         binary = folder / "Angelo"
         binary.write_text("#!/bin/sh\nexit 0\n")
         os.chmod(binary, 0o755)
@@ -353,7 +353,7 @@ class VerdictTests(unittest.TestCase):
                         self.assertEqual(bench_messages.unshown(folder, {arm: [1, 2]}), [])
 
 
-def setUpModule():   # Billed starts here check the fixture evaluation account, named as a kit names the real one.
+def setUpModule():   # Billed starts here check the fixture account 2, named as a kit names the real one.
     account_fixtures.name_account_2()
 
 

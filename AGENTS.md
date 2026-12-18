@@ -55,10 +55,10 @@ agent-readiness, pre-change assessment, confidence, and validation rules.
   remaining risks, human/agent impact, and updated confidence per objective.
 - Blender suites run only via run_native_suites.py; tests never see real
   provider logins (isolated HOME/CODEX_HOME/CLAUDE_CONFIG_DIR by default; only
-  the billed eval harness opts in, with the evaluation-account profile). Every suite and
+  the billed eval harness opts in, with the account-2 profile). Every suite and
   host test imports `suite_isolation` first (`provider_isolation.py`), so a
   suite started by hand relaunches itself with that profile; the opt-in is
-  `ANGELO_TEST_REAL_PROVIDERS=eval-profile:<path>`, never `~/.codex` or
+  `ANGELO_TEST_REAL_PROVIDERS=account2-profile:<path>`, never `~/.codex` or
   `~/.claude`. Before a billed start the account itself is read
   (`provider_accounts.py`): each profile must match the account its caller
   names, never one recorded in this repository: a Codex profile's id_token
@@ -246,6 +246,9 @@ new code, tests and documentation never introduce them.
 - [Render engines and AI render](doc/angelo/render_engines.rst): Director's engine
   switcher and the Render menu (EEVEE, Cycles Preview/Final on the GPU), and AI
   render: the camera's view restyled through a Generation Flow in one priced click.
+- [Unreal 5.9 render engine](doc/angelo/unreal_render.rst): out-of-process Unreal
+  Engine 5.9 ``-AgentEditor`` render engine (``ANGELO_UNREAL``) for Rendered
+  viewport and F12/animation rendering across macOS, Windows, and Linux.
 - [Angelo Library](doc/angelo/library.rst): the free public catalog powered by
   ToonLab: its static versioned index and how it is built, the verified download
   cache, the 3D view's search pill and browser, drag-and-drop import (models,

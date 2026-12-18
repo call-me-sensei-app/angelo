@@ -17,7 +17,9 @@ app is ``test_blender_composer_ime_gui``, and ``test_blender_keymap_event_types`
 import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
 
 import re
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +30,7 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE))
 import test_native_composer_input as composer_tests  # noqa: E402  (its stand-ins; its tests are not collected here)
 import qa_hit  # noqa: E402
+from host_test_policy import environment_skip  # noqa: E402
 
 SIZE = composer_tests.SIZE
 MAC = sys.platform == "darwin"
@@ -46,7 +49,8 @@ class InputMethod:
         window.ime_composition_selection, window.ime_result = self.segment, self.result
         window.ime_owner = self.owner
 
-    def attach(self, x, y, height):
+    def attach(self, x, y, height, *, selection_start=-1, selection_end=-1):
+        self.selection = selection_start, selection_end
         self.attached.append((x, y, height))
         self.owner = "SCRIPT"
         return True
@@ -139,6 +143,41 @@ class CommitThroughTheComposer(ComposerIme):
         self.command('Z')
         self.assertEqual(self.line.body, "")
 
+    def test_correction_uses_utf16_offsets_and_undo_restores_the_actual_selection(self):
+        self.draw()
+        self.commit("🌊 café day")
+        self.state["selection"] = (8, 11)
+        self.context.window.ime_replacement = (3, 8)
+        self.compose("IME_COMPOSITE_EVENT", "tea", 3)
+        self.draw()
+        self.assertIn("🌊 tea day", self.drawn_text())
+        self.assertEqual(self.line.body, "🌊 café day")
+        self.compose("IME_COMPOSITE_EVENT", result="tea")
+        self.compose("IME_COMPOSITE_END")
+        self.assertEqual(self.line.body, "🌊 tea day")
+        self.command('Z')
+        self.assertEqual(self.line.body, "🌊 café day")
+        self.assertEqual(self.state["selection"], (8, 11))
+
+    def test_invalid_offsets_neither_append_nor_split_a_surrogate_pair(self):
+        self.line.body, self.line.current_character = "🌍a", 2
+        self.draw()
+        for bounds in ((0, 1), (1, 2), (0, 4), (3, 2)):
+            self.context.window.ime_replacement = bounds
+            self.compose("IME_COMPOSITE_EVENT", result="bad")
+            self.assertEqual(self.line.body, "🌍a")
+        self.context.window.ime_replacement = (0, 2)
+        self.compose("IME_COMPOSITE_EVENT", result="")
+        self.assertEqual(self.line.body, "a")
+
+    def test_late_result_after_switching_chats_never_edits_the_new_draft(self):
+        self.draw()
+        self.controller.state["id"] = "different chat"
+        self.line.body, self.line.current_character = "new", 3
+        self.compose("IME_COMPOSITE_EVENT", result="late")
+        self.assertEqual(self.line.body, "new")
+        self.assertEqual(self.ime.owner, "NONE")
+
     def test_the_commit_redraws_at_once(self):
         self.draw()
         before = self.area.redraws
@@ -181,6 +220,66 @@ class KeysWhileComposing(ComposerIme):
         self.assertEqual(self.line.body, "abc")
 
 
+class WindowsTsfKeys(ComposerIme):
+    """Real modal path: TSF owns a composition even without any Blender START event."""
+
+    def setUp(self):
+        super().setUp()
+        from angelo_agent import composer_ime_windows
+        self.tsf = composer_ime_windows
+        self.line.body, self.line.current_character = "测试", 2
+        self.draw()
+        self.assertFalse(self.context.window.is_ime_composing)
+        self.context.window.ime_owner = "SCRIPT"
+        self.state["focused"] = True
+        platform = mock.patch.object(sys, "platform", "win32")
+        platform.start()
+        self.addCleanup(platform.stop)
+
+    def test_tsf_backspaces_preserve_committed_text_then_normal_delete_resumes(self):
+        with mock.patch.object(self.tsf, "composing", return_value=True):
+            for _ in range(4):
+                self.send(self.event('BACK_SPACE', *self.centre()))
+                self.assertEqual((self.line.body, self.line.current_character), ("测试", 2))
+        with mock.patch.object(self.tsf, "composing", return_value=False):
+            self.send(self.event('BACK_SPACE', *self.centre()))
+        self.assertEqual(self.line.body, "测")
+
+    def test_tsf_return_does_not_send_or_insert_a_newline(self):
+        sent = []
+        self.patch(sys.modules["angelo_agent.console"], "execute", lambda context: sent.append(True))
+        with mock.patch.object(self.tsf, "composing", return_value=True):
+            self.send(self.event('RET', *self.centre()))
+        self.assertEqual(sent, [])
+        self.assertEqual(self.line.body, "测试")
+
+    def test_tsf_arrows_do_not_move_the_draft_caret(self):
+        with mock.patch.object(self.tsf, "composing", return_value=True):
+            self.send(self.event('LEFT_ARROW', *self.centre()))
+        self.assertEqual(self.line.current_character, 2)
+
+    def test_tsf_fallback_never_claims_another_field_or_unfocused_composer(self):
+        from angelo_agent import composer_ime
+        event = self.event('BACK_SPACE', *self.centre())
+        with mock.patch.object(self.tsf, "composing", return_value=True) as query:
+            self.context.window.ime_owner = "BUTTON"
+            self.assertFalse(composer_ime.handle(event, self.context.window, self.state, self.line))
+            self.context.window.ime_owner = "SCRIPT"
+            self.state["focused"] = False
+            self.assertFalse(composer_ime.handle(event, self.context.window, self.state, self.line))
+            self.state["focused"] = True
+            self.assertFalse(composer_ime.handle(event, self.context.window, self.state, self.line, accepts=False))
+            query.assert_not_called()
+
+    def test_tsf_fallback_does_not_query_for_mouse_moves_or_normal_letters(self):
+        from angelo_agent import composer_ime
+        with mock.patch.object(self.tsf, "composing", return_value=True) as query:
+            for kind in ('MOUSEMOVE', 'A'):
+                event = self.event(kind, *self.centre())
+                self.assertFalse(composer_ime.handle(event, self.context.window, self.state, self.line))
+            query.assert_not_called()
+
+
 class ShownInline(ComposerIme):
     def test_the_composition_is_drawn_in_the_draft_where_it_lands(self):
         self.line.body, self.line.current_character = "hello world", 6
@@ -219,6 +318,18 @@ class ShownInline(ComposerIme):
         self.assertIn("hello せかい", self.drawn_text())
         self.assertNotIn("world", self.drawn_text())
 
+    def test_losing_the_session_without_an_end_event_clears_the_visible_preview(self):
+        self.line.body, self.line.current_character = "abc", 3
+        self.draw()
+        self.compose("IME_COMPOSITE_EVENT", "temporary", 9)
+        self.draw()
+        self.assertIn("abctemporary", self.drawn_text())
+        self.context.window.is_ime_composing = False
+        self.draw()
+        self.assertNotIn("temporary", self.drawn_text())
+        self.assertNotIn("composer_ime", self.state)
+        self.assertNotIn("composer_ime_shown", self.state)
+
     def test_the_composition_is_gone_when_it_ends_uncommitted(self):
         self.line.body = "abc"
         self.draw()
@@ -237,6 +348,11 @@ class CandidateWindowAtTheCaret(ComposerIme):
         region = self.area.regions[0]
         self.assertEqual(self.ime.attached[-1][:2], tuple(int(v) for v in self.window_point(region, x, y)))
         self.assertEqual(self.ime.owner, "SCRIPT")
+
+    def test_selection_offsets_count_utf16_units(self):
+        from angelo_agent import composer_ime, composer_edit
+        draft = composer_edit.Draft("字🌍é", 4, 2)
+        self.assertEqual(composer_ime._selection_utf16(draft), (3, 5))
 
     def test_the_session_follows_the_caret_while_composing(self):
         from angelo_agent import chat_composer
@@ -260,7 +376,7 @@ class CandidateWindowAtTheCaret(ComposerIme):
 
     def test_a_waiting_composer_holds_no_session(self):
         from angelo_agent import composer_ime
-        composer_ime._ATTACHED[self.context.window.session_uid] = composer_tests.AREA
+        composer_ime._ATTACHED[self.context.window.session_uid] = composer_ime.Field(composer_tests.AREA, "chat", self.line)
         self.state["focused"] = True
         with mock.patch.object(self.view, "_scale", self.SCALE):
             composer_ime.place(self.state, 10, 10, 10, False)
@@ -278,12 +394,22 @@ class WmImeSourceTests(unittest.TestCase):
     def read(relative):
         return (ROOT / relative).read_text(encoding="utf-8")
 
+    @unittest.skipUnless(MAC, environment_skip("AppKit text input requires macOS"))
+    def test_cocoa_dictation_and_interpreted_keys(self):
+        with tempfile.TemporaryDirectory(prefix="angelo-dictation-") as folder:
+            executable = Path(folder, "cocoa-input")
+            subprocess.run(["xcrun", "clang++", "-std=c++20", "-DWITH_INPUT_IME",
+                            "-I", ROOT / "intern/ghost", "-I", ROOT / "intern/guardedalloc",
+                            "-framework", "Cocoa", "-framework", "Carbon",
+                            HERE / "composer_ime_cocoa_host.mm", "-o", executable], check=True, timeout=120)
+            subprocess.run([executable], check=True, timeout=30)
+
     def test_the_composition_events_and_state_reach_python(self):
         rna = self.read("source/blender/makesrna/intern/rna_wm.cc")
         for name in ("IME_COMPOSITE_START", "IME_COMPOSITE_EVENT", "IME_COMPOSITE_END"):
             self.assertIn('"%s"' % name, rna)
         for name in ("ime_owner", "is_ime_composing", "ime_composition", "ime_composition_cursor",
-                     "ime_composition_selection", "ime_result"):
+                     "ime_composition_selection", "ime_result", "ime_replacement"):
             self.assertIn('RNA_def_property(srna, "%s"' % name, rna)
         self.assertIn("add_definitions(-DWITH_INPUT_IME)", self.read("source/blender/makesrna/intern/CMakeLists.txt"))
         api = self.read("source/blender/makesrna/intern/rna_wm_api.cc")

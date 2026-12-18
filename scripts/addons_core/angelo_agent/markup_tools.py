@@ -37,9 +37,9 @@ FULL_COMMENTS = n_("This picture takes at most {count} comments")
 def modes():
     return MODES if AI_EDITS else tuple(mode for mode in MODES if mode != "erase")
 ERASE_RADII = {1: 8.0, 2: 16.0, 3: 32.0}   # A brush's radius by width level, at a picture of 1024 px or less.
-TOOLS = ("select", "pen", "arrow", "ellipse", "rect", "text", "eraser")
-TOOL_KEYS = {"V": "select", "P": "pen", "A": "arrow", "O": "ellipse", "R": "rect", "T": "text", "E": "eraser",
-             "C": "comment"}
+TOOLS = ("select", "pen", "lasso", "arrow", "ellipse", "rect", "text", "eraser")
+TOOL_KEYS = {"V": "select", "P": "pen", "L": "lasso", "A": "arrow", "O": "ellipse", "R": "rect", "T": "text",
+             "E": "eraser", "C": "comment"}
 HIT_PX = 6.0         # How near a mark the pointer must be to pick or erase it, on screen.
 DRAG_PX = 4.0        # A press that moves less than this is a click.
 WHEEL_STEP = 1.25
@@ -173,7 +173,7 @@ class Session:
             self.pending = {"kind": "move", "id": self.selected, "dx": 0.0, "dy": 0.0} if self.selected else None
         elif self.tool == "eraser":
             self._erase(point, point)
-        elif self.tool in ("pen", "brush"):
+        elif self.tool in ("pen", "lasso", "brush"):
             self.pending = {"kind": self.tool, "points": [list(point)]}
         elif self.tool in ("arrow", "ellipse", "rect", "comment", "crop"):
             self.pending = {"kind": self.tool, "start": list(point), "end": list(point)}
@@ -191,7 +191,7 @@ class Session:
         self._last = (x, y)
         if self.tool == "eraser":
             self._erase(previous, point)
-        elif self.pending and self.pending["kind"] in ("pen", "brush"):
+        elif self.pending and self.pending["kind"] in ("pen", "lasso", "brush"):
             self.pending["points"].append(list(point))
         elif self.pending and self.pending["kind"] == "move":
             self.pending["dx"], self.pending["dy"] = point[0] - start[0], point[1] - start[1]
@@ -221,6 +221,9 @@ class Session:
         elif kind == "pen":
             if not self._full("marks"):
                 self.doc.add_mark("pen", points=pending["points"], colour=self.colour, width=self.width)
+        elif kind == "lasso":
+            if not clicked and not self._full("marks"):
+                self.doc.add_mark("lasso", points=pending["points"], colour=self.colour, width=self.width)
         elif kind == "move":
             if not clicked:
                 self.doc.move(pending["id"], pending["dx"], pending["dy"])

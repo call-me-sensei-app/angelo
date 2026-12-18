@@ -1,0 +1,85 @@
+# SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# GCP Cloud Run L4 GPU service manifest for angelo-server:gpu.
+# 1. Push image via:
+#      scripts/angelo/publish_server_images.sh --variant gpu \
+#        --registry us-central1-docker.pkg.dev/YOUR_PROJECT/angelo/angelo-server --push
+# 2. Replace YOUR_PROJECT (and create Secret Manager secret `angelo-server-auth-token`), then deploy:
+#      gcloud run services replace build_files/docker/angelo-server/deploy/cloudrun-gpu.yaml \
+#        --region us-central1
+
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: angelo-server-gpu
+  annotations:
+    run.googleapis.com/launch-stage: GA
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "0"
+        autoscaling.knative.dev/maxScale: "4"
+        run.googleapis.com/cpu-throttling: "false"
+        run.googleapis.com/gpu-zonal-redundancy-disabled: "true"
+        run.googleapis.com/startup-cpu-boost: "true"
+    spec:
+      containerConcurrency: 4
+      timeoutSeconds: 300
+      nodeSelector:
+        run.googleapis.com/accelerator: nvidia-l4
+      containers:
+        - image: us-central1-docker.pkg.dev/YOUR_PROJECT/angelo/angelo-server:gpu
+          ports:
+            - name: http1
+              containerPort: 8420
+          env:
+            - name: ANGELO_SERVER_HOST
+              value: "0.0.0.0"
+            - name: ANGELO_SERVER_PORT
+              value: "8420"
+            - name: ANGELO_SERVER_MODE
+              # Multi-instance autoscaled Cloud Run runs stateless compute cleanly across instances.
+              # For stateful in-memory Codex sessions + /v1/preview/<token>, set maxScale: "1",
+              # timeoutSeconds: 900, ANGELO_SERVER_MODE: "both", and attach OPENAI_API_KEY / GEMINI_API_KEY secret.
+              value: "stateless"
+            - name: ANGELO_SERVER_WORKERS
+              value: "2"
+            - name: ANGELO_SERVER_MIN_WORKERS
+              value: "1"
+            - name: ANGELO_SERVER_IDLE_SECONDS
+              value: "300"
+            - name: ANGELO_SERVER_MAX_WORKER_RSS_MB
+              value: "2048"
+            - name: ANGELO_AGENT_IDLE_SECONDS
+              value: "300"
+            - name: ANGELO_SERVER_MAX_SESSIONS
+              value: "4"
+            - name: ANGELO_SERVER_WORKSPACE
+              value: "/var/lib/angelo/jobs"
+            - name: ANGELO_SERVER_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: angelo-server-auth-token
+                  key: latest
+          resources:
+            limits:
+              cpu: "4"
+              memory: "16Gi"
+              nvidia.com/gpu: "1"
+          startupProbe:
+            httpGet:
+              path: /readyz
+              port: 8420
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 24
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8420
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3

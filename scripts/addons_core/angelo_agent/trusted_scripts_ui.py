@@ -162,20 +162,31 @@ def always_allow_get(prefs):
 
 def always_allow_set(prefs, value):
     """The Preferences toggle: turned on only by the person's real press on its own checkbox (its ticket in C,
-    grant_guard.person_set) while no agent script runs; turned off by anything but a running script.
+    grant_guard.person_set) or in the grant scope of their click on Angelo's page (grant_guard.setting_allowed),
+    while no agent script runs and never in background mode; turned off by anything but a running script.
 
-    Any other assignment (a script, an add-on, a keymap entry) changes nothing and the chat says so.
+    Any other assignment (a script, an add-on, a keymap entry) changes nothing and the chat says so (a press made
+    before the control armed is answered quietly with its hint, grant_hints).
     """
-    from . import always_allow, ui
+    from . import always_allow, grant_authority, grant_guard, grant_hints, ui
     from .ui_text import notice
-    if bool(value) == always_allow.enabled():
+    value, current = bool(value), always_allow.enabled()
+    running = agent_script_running()
+    if value == current:
+        if not running:
+            grant_guard.person_set("always_allow_scripts")   # Spend any press ticket; leaves none for a later On.
         return
-    from . import grant_authority, grant_guard
-    if not agent_script_running() and (not value or grant_guard.person_set("always_allow_scripts")):
-        try:   # Turning it off, or the person's real press on its checkbox (its C ticket): held in C. Its worker
-            grant_authority.automatic(always_allow.set_enabled, value)   # chats learn it there (always_allow).
+    if not running and grant_guard.setting_allowed(value, current, "always_allow_scripts"):
+        grant_guard.person_set("always_allow_scripts")   # Spend any checkbox ticket; leaves none for a later On.
+        try:   # Turning it off, or the person's press (C's checkbox ticket or page grant scope): held in C. Its
+            grant_authority.automatic(always_allow.set_enabled, value)   # worker chats learn it there (always_allow).
         except OSError as error:   # Turning it on is lost (stays off); turning it off holds for this session.
             print("Angelo: Always allow scripts could not be saved:", error)
+        if always_allow.enabled() != current:   # Every open chat updates its standing line and composer right away.
+            for controller in list(getattr(ui, "_controllers", {}).values()):
+                controller.version += 1
+        return
+    if not running and not grant_guard._background() and grant_hints.refused("prop.always_allow_scripts"):
         return
     controller = ui._controller
     if controller is not None:

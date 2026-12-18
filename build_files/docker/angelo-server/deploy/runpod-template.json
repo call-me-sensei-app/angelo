@@ -1,0 +1,50 @@
+{
+  "name": "angelo-server-gpu",
+  "imageName": "ghcr.io/YOUR_ORG/angelo-server:gpu",
+  "isServerless": false,
+  "containerDiskInGb": 20,
+  "volumeInGb": 20,
+  "volumeMountPath": "/var/lib/angelo/jobs",
+  "ports": "8420/http",
+  "startJupyter": false,
+  "startSsh": false,
+  "env": [
+    {
+      "key": "ANGELO_SERVER_HOST",
+      "value": "0.0.0.0"
+    },
+    {
+      "key": "ANGELO_SERVER_PORT",
+      "value": "8420"
+    },
+    {
+      "key": "ANGELO_SERVER_MODE",
+      "value": "both"
+    },
+    {
+      "key": "ANGELO_SERVER_WORKERS",
+      "value": "2"
+    },
+    {
+      "key": "ANGELO_SERVER_MIN_WORKERS",
+      "value": "1"
+    },
+    {
+      "key": "ANGELO_SERVER_MAX_WORKER_RSS_MB",
+      "value": "2048"
+    },
+    {
+      "key": "ANGELO_SERVER_AUTH_TOKEN",
+      "value": ""
+    },
+    {
+      "key": "OPENAI_API_KEY",
+      "value": ""
+    },
+    {
+      "key": "GEMINI_API_KEY",
+      "value": ""
+    }
+  ],
+  "readme": "Open-source GPU headless Angelo server (offscreen NVIDIA EGL EEVEE 4-pass video guides, CUDA Cycles, CUDA meshlet-knn cloth & fluid simulation, optional bundled Codex agentic sessions). Set a strong random ANGELO_SERVER_AUTH_TOKEN (>=16 chars) and OPENAI_API_KEY or GEMINI_API_KEY before launching. Health endpoints: GET /healthz (liveness), GET /readyz (readiness) on port 8420."
+}

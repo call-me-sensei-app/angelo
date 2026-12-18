@@ -49,19 +49,41 @@ ID_KIND_NAMES = {
 }
 
 
-def bridge():
+def _reader():
     module = sys.modules.get("_bpy")
     if module is None:
         try:
             import _bpy as module
         except ImportError:
             return None
-    reader = getattr(module, "_angelo_read", None)
-    return getattr(reader, "scene_check_snapshot", None)
+    return getattr(module, "_angelo_read", None)
+
+
+def bridge():
+    return getattr(_reader(), "scene_check_snapshot", None)
+
+
+def capture_bridge():
+    reader = _reader()
+    cap = getattr(reader, "scene_check_capture", None)
+    diff = getattr(reader, "scene_check_diff", None)
+    return cap if (cap is not None and diff is not None) else None
+
+
+def diff_bridge():
+    return getattr(_reader(), "scene_check_diff", None)
 
 
 def try_snapshot(scene, deep, max_objects, max_vertices, max_reads):
-    """Return `(snapshot_dict, complete)` from C++, or `None` to fall back to Python."""
+    """Return `(snapshot, complete)` from C++ (PyCapsule preferred, dict fallback), or `None` for Python."""
+    cap_fn = capture_bridge()
+    if cap_fn is not None:
+        try:
+            result = cap_fn(scene, bool(deep), int(max_objects), int(max_vertices), int(max_reads))
+        except (TypeError, RuntimeError, AttributeError):
+            result = None
+        if isinstance(result, tuple) and len(result) == 2 and result[0] is not None:
+            return result[0], bool(result[1])
     fn = bridge()
     if fn is None:
         return None
@@ -83,7 +105,12 @@ def compare_native(before_snap, after_snap, before_settings, after_settings,
     removed = []
     moved = []
     changed_blocks = []
-    if before_snap != after_snap:
+    if not isinstance(before_snap, dict) and not isinstance(after_snap, dict):
+        diff_fn = diff_bridge()
+        if diff_fn is not None:
+            added, removed, moved, changed_blocks = diff_fn(
+                before_snap, after_snap, bound_scene_uid, bool(deep), int(max_listed))
+    elif before_snap != after_snap:
         if before_snap.keys() != after_snap.keys():
             for key in after_snap.keys() - before_snap.keys():
                 kind = ID_KIND_NAMES.get(key[0], "data-block")

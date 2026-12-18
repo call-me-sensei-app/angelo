@@ -64,6 +64,8 @@ def messages(value):
                       and timestamp(message.get("duration_ms", 0)))
         if "model_text" in message:   # A model_notice's words for the model, on a system or error row only.
             valid &= role in ("system", "error") and public_string(message["model_text"], 1024 * 1024)
+        if "sent_at" in message:
+            valid &= timestamp(message["sent_at"])
         refs = message.get("references", [])
         if type(refs) is not list or len(refs) > 128:
             valid = False
@@ -126,10 +128,11 @@ def header(raw, state, *, session_id=None):
 def index_record(record):
     if type(record) is not dict or identity(record.get("id")) is None:
         return None
+    from . import conversation_scope
     title, provider, updated = record.get("title"), record.get("provider"), record.get("updated")
     return {"id": identity(record["id"]), "title": title if public_string(title, 64) else "Recovered chat",
             "provider": provider if type(provider) is str and is_coding_mode(provider) else "codex_subscription",
-            "updated": updated if timestamp(updated) else 0}
+            "updated": updated if timestamp(updated) else 0, **conversation_scope.clean_fields(record)}
 
 
 def _uncertain(message):

@@ -92,8 +92,8 @@ def _host(context):
     return getattr(context, "host", context)
 
 
-class AntigravityProvider(Launches, Turns):
-    """One chat's Antigravity session (module docstring)."""
+class AcpProvider:
+    """Shared ownership, native dispatch, replay protection and teardown for Angelo's ACP chats."""
 
     remote = False
 
@@ -114,8 +114,6 @@ class AntigravityProvider(Launches, Turns):
         self._watching = None     # The session whose updates the boundary sees, from the answer that names it.
         self._replaying = False   # A session/load's history is arriving: configuration and mode only.
         self._level_set = False   # The session's thinking level was set and verified (not the CLI's own).
-        with _live_lock:
-            _live.add(self)
 
     # Ownership (as ClaudeProvider) ---------------------------------------------------------------------------
 
@@ -128,7 +126,7 @@ class AntigravityProvider(Launches, Turns):
         with self._lock:
             turn = self._active
             if turn is not None and turn.owner.owns_request():
-                raise RpcError("Stop the active Gemini turn before binding another request")
+                raise RpcError("Stop the active turn before binding another request")
             self.controller, self._bound_fence = context, context_fence(context)
 
     @property
@@ -161,7 +159,7 @@ class AntigravityProvider(Launches, Turns):
     def _native_call(self, name, arguments, *, owner):
         from .tool_deadlines import await_native
         controller = owner.controller
-        unavailable = {"error": "This Gemini request no longer owns native dispatch; inspect before retrying"}
+        unavailable = {"error": "This ACP request no longer owns native dispatch; inspect before retrying"}
 
         scoped = getattr(_calling, "turn", None)   # An agent's call on an MCP request thread (``_tool_call``).
 
@@ -191,6 +189,70 @@ class AntigravityProvider(Launches, Turns):
         if not await_native(done, controller, call_id, name):
             raise RpcError("Native Blender approval/dispatch timed out")
         return answer[0] if self._current(owner) else unavailable
+
+    def _tool_turn(self, server):
+        """The turn an MCP request is bound to as it arrives (``antigravity_mcp``), or None outside a turn or on a
+        tool server that is not the current process's (a listener of an ended process binds nothing)."""
+        with self._lock:
+            turn = self._active
+            if self._tools is not server or turn is None or turn.connection is not self._connection:
+                return None
+            return turn
+
+    def _tool_call(self, identity, name, arguments, turn):
+        """One MCP ``tools/call`` bound to ``turn`` (module docstring): an id another turn used is refused; the same
+        id again in its own turn gets that call's answer (``claude_direct.DirectRequest.admit``)."""
+        from .claude_direct_notes import NOT_CURRENT
+        with self._lock:   # Every ownership check first: only then may the call claim its id and give credit.
+            state, current = self._direct, self._active
+            used_by = self._seen_calls.get(identity)
+            admitted = (turn is not None and current is turn and state is not None and used_by in (None, turn)
+                        and not state.closed   # A request that ended admits no new call (DirectRequest._call).
+                        and state.owner.same_request(turn.owner) and self._current(turn.owner, turn.connection)
+                        and turn.delivery.current()   # A turn whose final answer arrived admits nothing more,
+                        and not turn.cancel_sent)     # nor one the person stopped.
+            boundary = self._boundary
+            if admitted and used_by is None:   # Only an admitted call claims its id: a stale one never blocks it.
+                self._seen_calls[identity] = turn
+                if boundary is not None and isinstance(name, str) and isinstance(arguments, dict) and name in {
+                        tool["name"] for tool in self._tool_list()}:   # Only a call the request allows now may
+                    boundary.served(name, arguments)   # earn the one completion of it that counts as Angelo's.
+        if not admitted:
+            return claude_direct._error(NOT_CURRENT)
+        _calling.turn = turn
+        try:
+            return run_call(state, identity, name, arguments)
+        finally:
+            _calling.turn = None
+
+    # Close ---------------------------------------------------------------------------------------------------
+
+    def _close_parts(self, generation=None):
+        with self._lock:   # Compare and detach together; the parts end outside the lock.
+            if generation is not None and self._generation != generation:
+                return
+            connection, tools, starting, direct = self._connection, self._tools, self._starting, self._direct
+            self._connection = self._tools = self._boundary = self._starting = None
+            self._session, self._epoch, self._generation, self._watching = None, self._epoch + 1, None, None
+        if direct is not None:
+            direct.close("the ACP session ended.")   # Calls already admitted run no further.
+        for part in (tools, connection, starting):
+            if part is not None:
+                part.close()
+
+    def close(self, generation=None):
+        """End the process; with ``generation``, only while it serves that generation (decided under the provider
+        lock, so a reconnect to a newer sign-in in between is never closed by a stale revocation)."""
+        self._close_parts(generation)
+
+
+class AntigravityProvider(AcpProvider, Launches, Turns):
+    """One chat's Antigravity session (module docstring)."""
+
+    def __init__(self, controller, settings):
+        super().__init__(controller, settings)
+        with _live_lock:
+            _live.add(self)
 
     # Admission ------------------------------------------------------------------------------------------------
 
@@ -240,58 +302,3 @@ class AntigravityProvider(Launches, Turns):
             self._open(context, connection_id)   # Cold, or a sign-in replaced the one this process was started on.
         self._enforce_policy(context)
         return self._session
-
-    def _tool_turn(self, server):
-        """The turn an MCP request is bound to as it arrives (``antigravity_mcp``), or None outside a turn or on a
-        tool server that is not the current process's (a listener of an ended process binds nothing)."""
-        with self._lock:
-            turn = self._active
-            if self._tools is not server or turn is None or turn.connection is not self._connection:
-                return None
-            return turn
-
-    def _tool_call(self, identity, name, arguments, turn):
-        """One MCP ``tools/call`` bound to ``turn`` (module docstring): an id another turn used is refused; the same
-        id again in its own turn gets that call's answer (``claude_direct.DirectRequest.admit``)."""
-        from .claude_direct_notes import NOT_CURRENT
-        with self._lock:   # Every ownership check first: only then may the call claim its id and give credit.
-            state, current = self._direct, self._active
-            used_by = self._seen_calls.get(identity)
-            admitted = (turn is not None and current is turn and state is not None and used_by in (None, turn)
-                        and not state.closed   # A request that ended admits no new call (DirectRequest._call).
-                        and state.owner.same_request(turn.owner) and self._current(turn.owner, turn.connection)
-                        and turn.delivery.current()   # A turn whose final answer arrived admits nothing more,
-                        and not turn.cancel_sent)     # nor one the person stopped.
-            boundary = self._boundary
-            if admitted and used_by is None:   # Only an admitted call claims its id: a stale one never blocks it.
-                self._seen_calls[identity] = turn
-                if boundary is not None and isinstance(name, str) and isinstance(arguments, dict) and name in {
-                        tool["name"] for tool in self._tool_list()}:   # Only a call the request allows now may
-                    boundary.served(name, arguments)   # earn the one completion of it that counts as Angelo's.
-        if not admitted:
-            return claude_direct._error(NOT_CURRENT)
-        _calling.turn = turn
-        try:
-            return run_call(state, identity, name, arguments)
-        finally:
-            _calling.turn = None
-
-    # Close ---------------------------------------------------------------------------------------------------
-
-    def _close_parts(self, generation=None):
-        with self._lock:   # Compare and detach together; the parts end outside the lock.
-            if generation is not None and self._generation != generation:
-                return
-            connection, tools, starting, direct = self._connection, self._tools, self._starting, self._direct
-            self._connection = self._tools = self._boundary = self._starting = None
-            self._session, self._epoch, self._generation, self._watching = None, self._epoch + 1, None, None
-        if direct is not None:
-            direct.close("the Antigravity session ended.")   # Calls already admitted run no further.
-        for part in (tools, connection, starting):
-            if part is not None:
-                part.close()
-
-    def close(self, generation=None):
-        """End the process; with ``generation``, only while it serves that generation (decided under the provider
-        lock, so a reconnect to a newer sign-in in between is never closed by a stale revocation)."""
-        self._close_parts(generation)

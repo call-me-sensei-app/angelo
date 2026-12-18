@@ -1,20 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Only the person grants (doc/angelo/grant_operators.rst): every operator and setting that grants, widens or consents
-takes effect only from the person's own click, never from a script, an add-on or a keymap entry.
+"""Only the person grants (doc/angelo/grant_operators.rst): guarded operators and widening settings take effect only
+from the person's own click (C ``grant_authority``), never from an agent script, add-on, or keymap entry. No ``bpy`` at import."""
 
-Authority lives in C (grant_authority). For every guarded operator (``grant``):
-* Never while an agent script runs (``script_running``), and never in background mode unless Angelo's own decision
-  opened a C grant scope (``automatic``).
-* Only with the person: a C grant scope opened by their press's ticket on an Angelo surface (``ticketed``), or the
-  ticket C minted for their real press on Blender's own button (``UI_TICKET``).
-* An operator that only narrows is not a grant; one that does both declares ``widens``.
-
-Widening settings change only in a C grant scope or from Preferences (``setting``). No ``bpy`` at import."""
-
-import itertools
-import threading
-import time
+import itertools, sys, threading, time
 from . import consent_cap, grant_focus, grant_hints   # C's regions (capped); a refused focus; a press too soon.
 from .ui_text import n_, rpt_
 _INVOCATIONS = itertools.count(1)   # A dialog's invocation number (``guarded_invoke``): never given twice.
@@ -22,10 +11,7 @@ _INVOCATIONS = itertools.count(1)   # A dialog's invocation number (``guarded_in
 UI_TICKET = "ui"   # The digest of a ticket C mints for a real press on Blender's own button for an operator.
 SCRIPT_TOOLS = frozenset({"angelo_execute_python"})
 REGISTRY = {}          # bl_idname -> whether Angelo's own decisions use it too (``auto``), of every guarded one.
-# Operators that only narrow, yet change the person's accounts, sign-ins or consents: never agent code's, in either
-# direction (the G2 ruling; Devin's Phase B review, 2026-11-15). C refuses them while a script runs, as it does the
-# grant operators (script_confinement_blender: its denied-operator list), and the functions behind them are entries.
-# The person and Angelo's own code use them without a scope: they grant nothing.
+# Narrowing account/consent operators (G2): C refuses while a script runs; entries behind them refuse too.
 ACCOUNT_OPERATORS = frozenset({
     "angelo.team_sign_out", "angelo.team_cancel_sign_in", "angelo.cancel_signin", "angelo.quick_connect_cancel",
     "angelo.connection_remove", "angelo.external_app_disconnect"})
@@ -49,10 +35,7 @@ _here = threading.local()   # ... and on this thread (``inside_agent_code``).
 
 
 class agent_script:
-    """``with grant_guard.agent_script(): exec(code, namespace)``: the one place agent code runs
-    (``BlenderExecutor``, for every tool that runs a script, in the window, a worker or a headless session) marks it,
-    so ``script_running`` is true for exactly as long as agent code executes. The confinement (doc/angelo/
-    grant_operators.rst) reads the same signal."""
+    """``with grant_guard.agent_script():`` marks agent code executing in this process for ``script_running`` and confinement."""
 
     def __enter__(self):
         _executing[0] += 1
@@ -66,13 +49,7 @@ class agent_script:
 
 
 def script_running():
-    """THE signal that an agent script is running: one executing now in this process (``agent_script``), or any
-    chat's call of a script-running tool (``SCRIPT_TOOLS``) marked executing that runs in this process. A worker
-    chat's script runs in its worker Blender (a chat bound to its worker, ``remote_executor``, or a hosted chat's
-    mirror, ``hosted_in_worker``), where that process's own guard holds it: it does not hold Angelo's grants here.
-    Every guard and the confinement read this; ``trusted_scripts_ui.agent_script_running`` is it. The confinement's
-    stack check comes first: a script cannot clear it, while it could zero ``_executing``
-    (doc/angelo/script_confinement.rst)."""
+    """Whether an agent script is executing in this process (confinement stack check, ``agent_script``, or non-worker chat)."""
     from . import script_confinement
     if script_confinement.confined() or _executing[0] > 0:
         return True
@@ -100,10 +77,7 @@ def _background():
 
 
 def admission(idname):
-    """``(reason, how)`` for a call of guarded operator ``idname`` now: ``reason`` None when it may grant, else why
-    not (English; reported translated by the operator). The person is present only as C says: a grant scope that
-    admits ``idname`` (their ticketed click; Angelo's own decision only for its listed operators, ``auto``), or the
-    ticket their real press on Blender's own button for it minted (``how`` is ``UI_TICKET``: take it to run)."""
+    """``(reason, how)`` for guarded operator ``idname``: ``reason`` None when admitted by C scope or ``UI_TICKET``."""
     if script_running():
         return SCRIPT_RUNS, None
     authority = _authority()
@@ -123,9 +97,7 @@ def refusal(idname):
 
 
 def grant(auto=False):
-    """Guard an operator that grants (doc/angelo/grant_operators.rst says what each one grants): its ``invoke`` opens
-    a dialog only for the person, and its ``execute`` runs only for them (``refusal``), in a C grant scope. An
-    operator may define ``widens(self, context)``: False when this call only narrows (not guarded)."""
+    """Guard an operator that grants (doc/angelo/grant_operators.rst); ``widens(self, context)`` allows narrowing."""
     def wrap(cls):
         execute = getattr(cls, "execute", None) if isinstance(cls, type) else None
         if execute is None:   # A host test's stand-in for an operator class (a Mock): nothing to guard there.
@@ -234,16 +206,7 @@ def _plain(value):
 
 
 def entry(function, widens=None):
-    """``function`` as the entry point behind a grant: refused while agent code runs (``inside_agent_code``), so a
-    script that skips the guarded operator and calls what it calls grants nothing (coordinator, share-link break-it
-    class). Wrap at the end of the module that defines it (``name = grant_guard.entry(name)``): every caller, in the
-    module and importing it, gets the guard.
-
-    ``widens`` limits the refusal to calls that widen: the names of the parameters whose truth widens (any of them
-    true), or ``widens(arguments)`` over the call's bound arguments (defaults applied; ``self`` is the instance).
-    Inside agent code every argument it reads must be a plain built-in value (``PLAIN``), read once, and the body
-    gets that same value: a value that answers differently when read again is refused (Copy setup break-it r2,
-    S1). A ``widens`` that raises refuses too."""
+    """Wrap ``function`` behind a grant: refuses while ``inside_agent_code`` (or when ``widens`` is not False over plain values)."""
     import functools
     import inspect
     signature = inspect.signature(function)
@@ -352,10 +315,11 @@ def stand_in():
     return _Harness(None)
 
 
+_setting_tickets = {}   # Widening pref -> [digest, consumed] active synchronously inside ``commit_setting``.
+
+
 def setting_allowed(value, current, name):
-    """Whether widening setting ``name`` may change from ``current`` to ``value`` now: narrowing always; widening only
-    in a C grant scope (the person's ticketed click on one of Angelo's surfaces) or with the ticket C minted for their
-    real press on its own checkbox or field (``person_set``), never while an agent script runs or in background."""
+    """Whether widening setting ``name`` may change from ``current`` to ``value`` now (C scope or ``person_set``)."""
     if not _widens(value, current):
         return True
     if script_running() or _background():
@@ -365,10 +329,50 @@ def setting_allowed(value, current, name):
 
 
 def person_set(name):
-    """Whether the person's real press on Blender's own button for property ``name`` is changing it now (its C
-    ticket, taken once)."""
+    """Whether a C ``prop.<name>`` ticket (held dialog commit or Blender button ``UI_TICKET``) authorizes changing it."""
     authority = _authority()
-    return authority.available() and authority.GUARD.take("prop." + name, UI_TICKET)
+    if not authority.available():
+        return False
+    slot = _setting_tickets.get(name)
+    if slot is not None:
+        if authority.GUARD.take("prop." + name, slot[0]):
+            slot[1] = True
+            return True
+        return False   # Keep commit_setting() strictly isolated from UI_TICKET.
+    return authority.GUARD.take("prop." + name, UI_TICKET)
+
+
+def commit_setting(prefs, name, value, digest):
+    """Apply widening preference ``name`` through ``setting_allowed`` using a held C ``prop.<name>`` dialog ticket."""
+    if name not in WIDENING or type(digest) is not str or not digest or digest == UI_TICKET:
+        raise Refused()
+    if script_running() or inside_agent_code() or _background():
+        raise Refused()
+    authority = _authority()
+    if prefs is None or not authority.available():
+        return False
+    remember(prefs)
+    previous = getattr(prefs, name, None)
+    if previous == value:
+        authority.GUARD.take("prop." + name, digest)
+        return True
+    if not authority.GUARD.peek("prop." + name, digest):
+        return False
+    slot = [digest, False]
+    _setting_tickets[name] = slot
+    try:
+        setattr(prefs, name, value)
+        if not slot[1] and not setting_allowed(value, previous, name):
+            setattr(prefs, name, previous)
+            return False
+    finally:
+        _setting_tickets.pop(name, None)
+    if not slot[1] and name in _accepted:
+        _accepted[name] = value
+    return getattr(prefs, name, None) == value
+
+
+commit_setting = entry(commit_setting)
 
 
 def _widens(value, current):
@@ -378,7 +382,8 @@ def _widens(value, current):
 
 
 _accepted = {}   # Preference name -> the value it last took with the person (``setting``, ``remember``).
-WIDENING = ("allow_local_cli", "helper_standing_consent", "reuse_codex_login", "codex_path", "claude_path")
+WIDENING = ("allow_local_cli", "helper_standing_consent", "reuse_codex_login", "codex_path", "claude_path",
+            "opencode_path", "opencode_agent", "default_project_folder")
 
 
 def remember(prefs):
@@ -397,6 +402,8 @@ def setting(name):
         current = _accepted.get(name, value)
         if value == current or setting_allowed(value, current, name):
             _accepted[name] = value
+            if name == "allow_local_cli" and current and not value and (ops := sys.modules.get(f"{__package__}.third_party_mcp_ops")) is not None:
+                ops.cancel_pending_switches()
             return
         setattr(prefs, name, current)   # Updates again with the value it had: taken as unchanged.
         grant_hints.refused("prop." + name) or print("Angelo: %s was not changed: only your own click in Angelo "
@@ -421,11 +428,7 @@ def value_digest(value):
 
 def canvas_regions(window, region, surface, hits, scale, rtl, prefix="canvas.", shielded=SHIELDED, focus=None,
                    popover=None, focus_moves=False):
-    """Tell C where ``surface`` draws its controls now: ``hits`` (``(rect, action, value)``, unscaled in ``region``,
-    mirrored in a right-to-left language; only input Blender routes to it reaches them) and the keyboard focus
-    (``(action, value)`` or None: C takes it as the person's only after a Tab this surface took via
-    ``canvas_focus.tab_taken``, a press on it, or in a popover they opened). ``popover`` False: one the person opened
-    has closed. ``focus_moves``: a control a movement key acts on (a slider). While an agent script runs, only clearing."""
+    """Register ``surface`` controls and keyboard focus in C; while an agent script runs, only clearing."""
     grant_authority = _authority()
     if not grant_authority.available() or (script_running() and hits):   # Clearing them only narrows: always.
         return
@@ -447,9 +450,7 @@ def canvas_regions(window, region, surface, hits, scale, rtl, prefix="canvas.", 
 
 
 def said_refusal(error):
-    """Whether ``error`` is a grant's refusal of input no person made (an operator's report of ``NOT_YOURS`` or
-    ``SCRIPT_RUNS``, as shown or translated, or the guard's own ``PermissionError``): printed as one line, so a
-    surface's input handler reports it as what it is, never as a fault, and keeps going."""
+    """Whether ``error`` is a grant refusal of non-person input (printed as one line, never as a fault)."""
     from .ui_text import rpt_
     text = str(error)
     if not isinstance(error, (RuntimeError, PermissionError)) or not any(
@@ -486,8 +487,7 @@ def by_click(action, value, function, *args, **kwargs):
 
 
 def ticketed(prefix, action, value, function, *args, **kwargs):
-    """``function(*args, **kwargs)`` in the grant scope of the person's own press on ``prefix + action`` (its C
-    ticket), or outside any when there is none: then whatever it reaches that grants refuses."""
+    """Call ``function`` in the person's C grant scope for ``prefix + action`` if ticketed, else outside any scope."""
     grant_authority, idname, digest = _authority(), prefix + action, value_digest(value)
     if grant_authority.available() and grant_authority.GUARD.peek(idname, digest):
         return grant_authority.GUARD.grant(idname, digest, function, *args, **kwargs)
@@ -495,6 +495,5 @@ def ticketed(prefix, action, value, function, *args, **kwargs):
 
 
 def harness(function, *args, **kwargs):
-    """A test or evaluation harness standing in for the person (as ``stand_in``): ``function`` in C's harness scope,
-    only in an app started with --enable-event-simulate."""
+    """Test/evaluation harness standing in for the person (``--enable-event-simulate`` only)."""
     return _authority().GUARD.harness(function, *args, **kwargs)

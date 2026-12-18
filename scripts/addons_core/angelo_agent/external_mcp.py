@@ -21,6 +21,7 @@ Angelo's own agent, which the app starts and supervises like a sub-session (doc/
 Pure standard library and no ``bpy``."""
 
 import argparse
+import difflib
 import json
 import os
 import sys
@@ -33,7 +34,9 @@ from .external_clients import AppRegistry, record_reported
 from .external_mcp_agent import AgentTools
 from .external_mcp_direct import DirectTools
 from .external_mcp_hidden import HIDDEN_NAMES, HiddenTools
-from .external_mcp_tools import AGENT_NAMES, ALL_NAMES, DIRECT_NAMES, PART_NAMES, app_tools
+from .external_mcp_tools import (
+    AGENT_NAMES, ALL_NAMES, CATALOG_TOOL_NAME, DIRECT_NAMES, PART_NAMES, app_tools, mcp_mode,
+)
 
 SERVER_NAME = "angelo"
 SERVER_TITLE = "Angelo (Hyperbond Studio)"
@@ -50,15 +53,50 @@ def _version():
         return "1"
 
 
+def _negotiate_mode(params):
+    """Read optional client-negotiated MCP mode ('deferred'/'full') from initialize params."""
+    if not isinstance(params, dict):
+        return None
+    caps = params.get("capabilities") if isinstance(params.get("capabilities"), dict) else {}
+    exp = caps.get("experimental") if isinstance(caps.get("experimental"), dict) else {}
+    angelo_cap = caps.get("angelo") if isinstance(caps.get("angelo"), dict) else {}
+    meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
+    for raw in (angelo_cap.get("mode"), exp.get("angeloMode"), exp.get("angelo_mcp_mode"),
+                meta.get("angeloMode"), params.get("mode")):
+        val = str(raw or "").strip().lower()
+        if val in {"deferred", "compact"}:
+            return "deferred"
+        if val == "full":
+            return "full"
+    return None
+
+
+def _catalog_summary_text(result):
+    """Concise human/agent one-line summary for MCP text content (full payload lives in structuredContent)."""
+    matches = result.get("matches") or []
+    query, total = result.get("query", ""), int(result.get("total_actions", 0))
+    if not matches:
+        return f"Found 0/{total} actions for {query!r}."
+    kinds = ", ".join(str(m.get("kind", "")) for m in matches[:10])
+    extra = f" (+{len(matches) - 10} more)" if len(matches) > 10 else ""
+    mode_note = " [compact]" if result.get("compact") else ""
+    return f"Found {len(matches)}/{total} actions for {query!r}{mode_note}: {kinds}{extra}"
+
+
 class Server(AgentTools, DirectTools, HiddenTools):
-    def __init__(self, client, state_directory, stdout=None):
+    def __init__(self, client, state_directory, stdout=None, *, mode=None):
         self.client, self.state = client, Path(state_directory)
         self.stdout = stdout or sys.stdout
+        self.mode = mode
+        self._negotiated_mode = None
         self._write_lock = threading.Lock()
         self._cancelled = set()
         self._delivery_hooks = {}
         self._transport_local = threading.local()
         self._lock = threading.Lock()
+
+    def _active_mode(self):
+        return self.mode if self.mode is not None else (self._negotiated_mode or mcp_mode())
 
     # Transport ------------------------------------------------------------------------------------
 
@@ -127,18 +165,26 @@ class Server(AgentTools, DirectTools, HiddenTools):
                     record_reported(self.state, self.client, params.get("clientInfo"))
             except (OSError, PermissionError):
                 pass
-            text = app_tools()["instructions"] if self.connected() else NOT_CONNECTED
+            if self.mode is None:
+                negotiated = _negotiate_mode(params)
+                if negotiated is not None:
+                    self._negotiated_mode = negotiated
+            active_mode = self._active_mode()
+            text = app_tools(mode=active_mode)["instructions"] if self.connected() else NOT_CONNECTED
             mismatch = cli_client.endpoint_mismatch(self.state) if self.connected() else ""
             if mismatch:   # Another Angelo build holds access: every call says so too (cli_client.connect).
                 text = mismatch + "\n\n" + text
             return {"protocolVersion": requested if requested in PROTOCOLS else PROTOCOLS[0],
-                    "capabilities": {"tools": {"listChanged": False}},
+                    "capabilities": {"tools": {"listChanged": False},
+                                     "experimental": {"angeloMode": active_mode,
+                                                      "supportedModes": ["full", "deferred"]}},
                     "serverInfo": {"name": SERVER_NAME, "title": SERVER_TITLE, "version": _version()},
                     "instructions": text}
         if method == "ping":
             return {}
         if method == "tools/list":
-            return {"tools": app_tools()["tools"] if self.connected() else []}
+            active_mode = self._active_mode()
+            return {"tools": app_tools(mode=active_mode)["tools"] if self.connected() else []}
         if method in {"resources/list", "prompts/list", "resources/templates/list"}:
             return {method.split("/")[0] if "templates" not in method else "resourceTemplates": []}
         if method == "logging/setLevel":
@@ -194,11 +240,98 @@ class Server(AgentTools, DirectTools, HiddenTools):
             return protocol.envelope("unavailable", NOT_CONNECTED)
         return cli_client.run(request, self.state, self.client, wait + cli_client.RESPONSE_MARGIN, key=key)
 
+    def _catalog_search_call(self, arguments):
+        from .agent_catalog_ux import search_action_catalog
+        allowed_keys = {"query", "category", "limit", "compact", "include_schema"}
+        unknown = [k for k in arguments if k not in allowed_keys]
+        if unknown:
+            bad_key = unknown[0]
+            hint = {
+                "ok": False,
+                "error_code": "UNKNOWN_PARAMETER",
+                "tool": CATALOG_TOOL_NAME,
+                "field": bad_key,
+                "received": bad_key,
+                "allowed_fields": sorted(allowed_keys),
+            }
+            close = difflib.get_close_matches(bad_key, sorted(allowed_keys), n=2, cutoff=0.4)
+            if close:
+                hint["did_you_mean"] = close[0]
+            msg = f"Unknown parameter {bad_key!r} for {CATALOG_TOOL_NAME}"
+            payload = {"code": "invalid", "message": msg, "recovery_hint": hint}
+            return {"content": [{"type": "text", "text": msg}], "structuredContent": payload, "isError": True}
+        try:
+            limit = max(1, min(25, int(arguments.get("limit", 6))))
+        except (TypeError, ValueError):
+            msg = "limit must be an integer between 1 and 25"
+            payload = {"code": "invalid", "message": msg,
+                       "recovery_hint": {"ok": False, "error_code": "OUT_OF_RANGE", "tool": CATALOG_TOOL_NAME,
+                                         "field": "limit", "received": arguments.get("limit"), "range": [1, 25]}}
+            return {"content": [{"type": "text", "text": msg}], "structuredContent": payload, "isError": True}
+        compact_arg = arguments.get("compact")
+        if compact_arg is not None and not isinstance(compact_arg, bool):
+            msg = "compact must be a boolean"
+            payload = {"code": "invalid", "message": msg,
+                       "recovery_hint": {"ok": False, "error_code": "VALIDATION_ERROR", "tool": CATALOG_TOOL_NAME,
+                                         "field": "compact", "received": compact_arg}}
+            return {"content": [{"type": "text", "text": msg}], "structuredContent": payload, "isError": True}
+        inc_schema = arguments.get("include_schema", False)
+        if not isinstance(inc_schema, bool):
+            msg = "include_schema must be a boolean"
+            payload = {"code": "invalid", "message": msg,
+                       "recovery_hint": {"ok": False, "error_code": "VALIDATION_ERROR", "tool": CATALOG_TOOL_NAME,
+                                         "field": "include_schema", "received": inc_schema}}
+            return {"content": [{"type": "text", "text": msg}], "structuredContent": payload, "isError": True}
+        result = search_action_catalog(
+            query=arguments.get("query", ""),
+            category=arguments.get("category"),
+            limit=limit,
+            compact=compact_arg,
+            include_schema=inc_schema,
+        )
+        return {"content": [{"type": "text", "text": _catalog_summary_text(result)}],
+                "structuredContent": result, "isError": False}
+
+    def _unknown_tool_error(self, name):
+        text = "Unknown tool %r: call tools/list for Angelo's available tools" % (name,)
+        candidates = sorted(ALL_NAMES | {CATALOG_TOOL_NAME})
+        close = difflib.get_close_matches(str(name or ""), candidates, n=3, cutoff=0.4)
+        hint = {
+            "ok": False,
+            "error_code": "UNKNOWN_TOOL",
+            "tool": str(name or ""),
+            "message": text,
+        }
+        if close:
+            hint["did_you_mean"] = close[0]
+            hint["suggestions"] = close
+        try:
+            from .agent_catalog_ux import format_self_healing_error, _collect_all_actions
+            schemas, _notes, _sk = _collect_all_actions()
+            if str(name or "") in schemas:
+                action_hint = format_self_healing_error(str(name), "Run scene actions inside angelo_scene_program")
+                hint["run_via"] = "angelo_scene_program"
+                hint["minimal_example"] = {"mode": "APPLY", "operations": [action_hint["minimal_example"]]}
+        except Exception:  # noqa: BLE001
+            pass
+        payload = {"code": "invalid", "message": text, "recovery_hint": hint}
+        return {"content": [{"type": "text", "text": text}], "structuredContent": payload, "isError": True}
+
     def call(self, identity, params):
         name, arguments = params.get("name"), params.get("arguments")
         arguments = arguments if isinstance(arguments, dict) else {}
+        if name == CATALOG_TOOL_NAME:
+            return self._catalog_search_call(arguments)
         if name not in ALL_NAMES:
-            return _text_error("Unknown tool %r: call tools/list for Angelo's available tools" % (name,))
+            return self._unknown_tool_error(name)
+        if name == "angelo_scene_program":
+            from .agent_catalog_ux import is_pure_catalog_program, run_pure_catalog_program
+            if is_pure_catalog_program(arguments):
+                value = run_pure_catalog_program(arguments)
+                summary = "; ".join(
+                    _catalog_summary_text(op.get("result") or {}) for op in value.get("operation_results") or ()
+                ) or "Catalog search completed."
+                return {"content": [{"type": "text", "text": summary}], "structuredContent": value, "isError": False}
         if name in DIRECT_NAMES or name in PART_NAMES:
             return self.direct(identity, name, arguments, params)
         if name in HIDDEN_NAMES:   # Angelo without its window (doc/angelo/mcp_headless_window.rst).
@@ -232,6 +365,8 @@ def main(argv=None, environ=None):
     parser = argparse.ArgumentParser(prog="angelo-mcp", description="Angelo's MCP server (stdio) for external AI apps.")
     parser.add_argument("--client", required=True, help="this app's name as connected in Angelo (e.g. claude-code)")
     parser.add_argument("--state-dir", help="Angelo agent state directory (default: as the angelo CLI finds it)")
+    parser.add_argument("--mode", choices=("full", "deferred"), default=None,
+                        help="MCP tool discovery mode (default: ANGELO_MCP_MODE env or 'full')")
     options = parser.parse_args(argv)
     if not protocol.valid_label(options.client):
         parser.error("--client must be 1-32 characters from [A-Za-z0-9._-]")
@@ -242,7 +377,8 @@ def main(argv=None, environ=None):
     utf8_stdio()
     # MCP owns stdout: anything stray must go to stderr, never into the JSON-RPC stream.
     stdout, sys.stdout = sys.stdout, sys.stderr
-    server = Server(options.client, state, stdout=stdout)
+    pinned_mode = options.mode or (mcp_mode(environ) if str(environ.get("ANGELO_MCP_MODE", "") or "").strip() else None)
+    server = Server(options.client, state, stdout=stdout, mode=pinned_mode)
     server.state_override = state if options.state_dir else None   # A hidden Angelo it starts uses this folder too.
     try:
         server.serve(sys.stdin)

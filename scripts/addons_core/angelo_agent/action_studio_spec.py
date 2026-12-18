@@ -7,7 +7,7 @@ import math
 from .action_camera_light_spec import look_at_euler
 from .action_schema_types import ALIAS, POINTER, array, boolean, enum, integer, nullable, number, obj, text
 
-STUDIO_PRESETS = ('PRODUCT_STUDIO', 'DRAMATIC_RIM', 'SOFT_DAYLIGHT', 'DARK_SHOWCASE', 'CAMERA_ONLY')
+STUDIO_PRESETS = ('PRODUCT_STUDIO', 'DRAMATIC_RIM', 'SOFT_DAYLIGHT', 'DARK_SHOWCASE', 'JEWELRY_MACRO', 'CAMERA_ONLY')
 BACKDROP_MODES = ('NONE', 'CYCLORAMA', 'FLOOR_ONLY')
 COLOR_MANAGEMENT_MODES = ('KEEP', 'AGX_DEFAULT', 'AGX_PUNCHY', 'AGX_HIGH_CONTRAST')
 
@@ -51,6 +51,15 @@ STUDIO_PRESET_CONFIGS = {
             ('KeySoftbox', -48.0, 44.0, 1.10, 1.5, 1.1, 2.40, (1.0, 0.98, 0.95)),
             ('FillSoftbox', 58.0, 16.0, 1.35, 1.6, 1.2, 0.30, (0.78, 0.86, 1.0)),
             ('RimSoftbox', -160.0, 30.0, 1.08, 1.3, 0.8, 2.80, (0.90, 0.95, 1.0)),
+        ),
+    },
+    'JEWELRY_MACRO': {
+        'backdrop_color': (0.03, 0.03, 0.035, 1.0),
+        'lights': (
+            ('KeyStrip', -45.0, 52.0, 1.05, 0.65, 2.2, 2.85, (1.0, 0.98, 0.96)),
+            ('CrownKicker', 12.0, 78.0, 1.10, 1.1, 1.1, 2.10, (1.0, 1.0, 1.0)),
+            ('FillStrip', 62.0, 22.0, 1.20, 0.55, 1.9, 0.85, (0.88, 0.94, 1.0)),
+            ('RimStrip', 155.0, 38.0, 1.05, 1.4, 0.5, 3.10, (0.96, 0.98, 1.0)),
         ),
     },
     'CAMERA_ONLY': {
@@ -110,6 +119,8 @@ def studio_resource_overrides(params):
         props.extend(['view_settings.view_transform', 'view_settings.look'])
     if params['turntable_frames'] is not None:
         props.extend(['frame_end', 'frame_step'])
+    if params['preset'] == 'JEWELRY_MACRO':
+        props.extend(['cycles.max_bounces', 'cycles.transmission_bounces', 'cycles.glossy_bounces'])
     if params['make_active_camera']:
         props.append('camera')
     return ['scene'], creates, props

@@ -19,20 +19,19 @@ _RETIRE_DIRECTORY = getattr(_GUARD, "retire_owned_directory", None)
 _PROCESS_OURS = getattr(_GUARD, "process_ours", None)
 _MAKE_DIR = getattr(_GUARD, "make_owned_dir", None)
 _MAY_WRITE = getattr(_GUARD, "may_write", None)
-_VOUCH, _VOUCH_PROGRAM, _UNVOUCH = (
-    getattr(_GUARD, "vouch_path", None), getattr(_GUARD, "vouch_program", None), getattr(_GUARD, "unvouch_path", None))
-_STORE, _SCRIPT_MADE, _MAY_RUN = (
-    getattr(_GUARD, "writable_store", None), getattr(_GUARD, "script_made", None), getattr(_GUARD, "may_run", None))
-_PROGRAM_CHANGED = getattr(_GUARD, "program_changed", None)
-_ADOPT = getattr(_GUARD, "adopt_dir", None)
-_MAKE_DIR_BESIDE = getattr(_GUARD, "make_dir_beside", None)
-_SCRIPT_SET = getattr(_GUARD, "script_set", None)
-_SCRIPT_ORIGINATED = getattr(_GUARD, "script_originated", None)
-_OUTPUT_ALLOWED_FOR = getattr(_GUARD, "output_allowed_for", None)
-_FOLDER_ALLOWED_FOR = getattr(_GUARD, "folder_allowed_for", None)
-_REGISTER = getattr(_GUARD, "register_writable", None)
-_DOCUMENT = getattr(_GUARD, "document_folder", None)
-_CREATE_BESIDE = getattr(_GUARD, "create_beside", None)
+_VOUCH, _VOUCH_PROGRAM, _UNVOUCH, _VOUCH_PROJECT, _UNVOUCH_PROJECT = (
+    getattr(_GUARD, "vouch_path", None), getattr(_GUARD, "vouch_program", None), getattr(_GUARD, "unvouch_path", None),
+    getattr(_GUARD, "vouch_project_folder", None), getattr(_GUARD, "unvouch_project_folder", None))
+_STORE, _SCRIPT_MADE, _MAY_RUN, _PROGRAM_CHANGED = (
+    getattr(_GUARD, "writable_store", None), getattr(_GUARD, "script_made", None), getattr(_GUARD, "may_run", None),
+    getattr(_GUARD, "program_changed", None))
+_ADOPT, _MAKE_DIR_BESIDE = getattr(_GUARD, "adopt_dir", None), getattr(_GUARD, "make_dir_beside", None)
+_SCRIPT_SET, _SCRIPT_ORIGINATED = getattr(_GUARD, "script_set", None), getattr(_GUARD, "script_originated", None)
+_OUTPUT_ALLOWED_FOR, _FOLDER_ALLOWED_FOR = (
+    getattr(_GUARD, "output_allowed_for", None), getattr(_GUARD, "folder_allowed_for", None))
+_REGISTER, _DOCUMENT, _CREATE_BESIDE = (
+    getattr(_GUARD, "register_writable", None), getattr(_GUARD, "document_folder", None),
+    getattr(_GUARD, "create_beside", None))
 try:
     from .owned_writes import angelo_writes, changes_unreadable  # noqa: E402,F401  Angelo's own writes (owned_writes).
 except ImportError:
@@ -278,14 +277,9 @@ def agent_change_refusal(path):
 
 
 def require_runnable(path):
-    """``path`` when ``may_run`` says so; otherwise ``PermissionError`` (nothing is started), coded READ_ONLY as
-    ``require_writable``'s, saying why: an agent script wrote or named it (the person checks it, then forgets the
-    folder's agent changes in Preferences: C's record outlives a restart and a reinstall), a recorded program
-    changed on disk since (an update in place: restart Angelo), or one Angelo starts by none of its rules (the
-    re-review of 4be92cfb84f, S-2). The error's ``run_refusal`` names the cause (``RUN_*``) for a caller that says
-    it in its own words."""
-    if script_made(path) or script_made(_real(path)):   # Even before this session's first script (C's
-        raise agent_change_refusal(path)                           # may_run allows all then: delta review, NIT 2).
+    """``path`` when ``may_run`` says so; else ``PermissionError`` coded READ_ONLY with ``run_refusal``."""
+    if script_made(path) or script_made(_real(path)):
+        raise agent_change_refusal(path)
     if not may_run(path):
         if program_changed(path):
             cause = RUN_CHANGED
@@ -296,8 +290,8 @@ def require_runnable(path):
             message = ("Angelo starts only installed programs, programs on PATH or ones you chose: %s. Choose the "
                        "program in the connection's settings, or reinstall it with its official installer.")
         error = PermissionError(message % _shown(path))
-        error.refusal_code, error.run_refusal, error.program_path = "READ_ONLY", cause, _fspath(path)   # A caller's
-        raise error                                                                                  # own words.
+        error.refusal_code, error.run_refusal, error.program_path = "READ_ONLY", cause, _fspath(path)
+        raise error
     return path
 
 
@@ -311,27 +305,16 @@ def runnable_argv(argv):
 
 
 def vouch(path, folder=False, persist=True):
-    """Record that the person (or a program they connected) gave Angelo the file ``path`` to write, for this process
-    (nothing is kept past it): called where the path enters Angelo, never with a script's code running (C refuses it
-    then). True when recorded. A folder only with ``persist=False``: one call's (``vouched_during``), a folder of
-    Blender's own; never the session's (a document's folder is never vouched: ``adopt`` what Angelo's tools made)."""
+    """Record a file (or transient folder when ``persist=False``) for this process; refused while a script runs."""
     try:
         return bool(_VOUCH(os.fspath(path), bool(folder), bool(persist))) if _VOUCH is not None else True
-    except (TypeError, ValueError, PermissionError):   # Refused while a script runs: nothing is vouched for.
+    except (TypeError, ValueError, PermissionError):
         return False
 
 
 def vouch_program(path):
-    """A program Angelo found by fixed rules, or the person chose, as it enters Angelo (``cli_runtime``): the real
-    file its name resolves to (through an installer's ``~/.local/bin/claude`` link to ``versions/X``, a Homebrew or
-    npm link), recorded in C to START only, never to write (``GUARD.vouch_program``). C's ``may_run`` is the guard:
-    by this record it starts the program only while it is that very file, unchanged since it was recorded (identity,
-    size and its times), never one a script made, and, once a script has run, a recorded program that changed stays
-    refused for the rest of the process, found again or unvouched (``require_runnable`` says to restart). Its other
-    rules (an installed folder, a folder on PATH) need no record. A link retargeted later resolves to a file this does not cover. Never through a link or file a
-    script made (C's change record). Before 2.0.1, the found name was vouched to write, which C refuses for a link,
-    so every new runtime start through a link failed after any script, and a non-link program became a file scripts
-    could write (the break-it review of 29b385a6645, MUST-1). True when the program may run."""
+    """Record a program's resolved real file in C to START only, never to write (``GUARD.vouch_program``).
+    Runs only while unchanged on disk and never script-made; True when ``may_run(path)`` succeeds."""
     real = os.path.realpath(path)
     if not script_made(path) and not script_made(real):
         try:
@@ -353,12 +336,28 @@ def adopt(path):
 
 
 def register_writable(path):
-    """A folder of Blender's own or the environment's that Angelo writes into (the cache's updates folder, a library
-    folder the environment names), named at startup, before any script region began (refused after)."""
+    """A folder of Blender's own or the environment's that Angelo writes into, named at startup before any script."""
     try:
         return bool(_REGISTER(os.fspath(path))) if _REGISTER is not None else True
     except (TypeError, ValueError, PermissionError):
         return False
+
+
+def vouch_project_folder(path):
+    """Record a human-configured project save folder in C (startup or active File Browser pick only)."""
+    try:
+        return bool(_VOUCH_PROJECT(os.fspath(path))) if _VOUCH_PROJECT is not None else True
+    except (TypeError, ValueError, PermissionError):
+        return False
+
+
+def unvouch_project_folder(path):
+    """Clear a previously vouched human project save folder from C."""
+    if _UNVOUCH_PROJECT is not None:
+        try:
+            _UNVOUCH_PROJECT(os.fspath(path))
+        except (TypeError, ValueError, PermissionError):
+            pass
 
 
 def document_folder(path):

@@ -13,11 +13,12 @@ from mathutils import Matrix, Vector
 
 try:
     from .gltf_morph import import_options
-    from . import gltf_checks, material_display_sync, mesh_transform
+    from . import gltf_checks, material_display_sync, mesh_buffers, mesh_transform
 except ImportError:   # A plain sibling module in studio_assets_convert's child Blender.
     from gltf_morph import import_options
     import gltf_checks
     import material_display_sync
+    import mesh_buffers
     import mesh_transform
 
 KINDS = ("objects", "meshes", "armatures", "materials", "images", "actions", "collections", "textures", "node_groups")
@@ -77,7 +78,7 @@ def bounds(objects):
         if obj.type != 'MESH' or not obj.data.vertices:
             continue
         co = numpy.empty(len(obj.data.vertices) * 3, dtype=numpy.float64)
-        obj.data.vertices.foreach_get("co", co)
+        mesh_buffers.read_positions(obj.data, co)
         matrix = numpy.array(obj.matrix_world)
         world = co.reshape(-1, 3) @ matrix[:3, :3].T + matrix[:3, 3]
         lows.append(world.min(axis=0))

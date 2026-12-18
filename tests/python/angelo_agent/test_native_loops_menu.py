@@ -6,8 +6,8 @@ No Blender.
 Blender 5.2 and 5.3 made the LoopTools add-on's tools native (To Circle, Flatten, Space, Relax, Curve, and Gstretch as
 "Fit Edge Loops To Annotation"), but drew them unlabelled as a group inside Mesh › Transform, under long names, and
 outside the edit-mode context menu. A LoopTools user searching F3 for "Relax" or "Gstretch" finds an unfamiliar label
-or nothing, and the launch thread for Blender 5.3 asked for the integration to be rethought (the Blender 5.3 launch
-feedback notes of 2026-11-14, item 9; the 2.1.0 release plan, section 4.2).
+or nothing, and the launch thread for Blender 5.3 asked for the integration to be rethought (angelo-cloud
+``docs/roadmap-2.x/blender-5.3-launch-feedback-2026-11-14.md``, item 9; plan: ``release-2.1.0-plan.md``, section 4.2).
 
 Covered, read from the sources (the add-on ``angelo_agent`` and ``bl_ui/space_view3d.py``, so the menu may live in
 either) and the operators' C sources:

@@ -8,9 +8,16 @@ state). Until 2.0.1 the MCP launcher's headless child shared it; that child is g
 "What changed").
 """
 
+import gc
+import os
 import sys
 
 UNDO_STEPS = 8   # Undo steps a background process keeps: enough for a commit's own step, bounded memory.
+STATELESS_UNDO_STEPS = 2   # Blender RNA clamps enabled global Undo steps to >= 2 (rna_userdef.cc).
+DEFAULT_UNDO_MEMORY_MB = 256   # Caps Blender's otherwise unlimited (0) undo memory in headless sessions.
+STATELESS_UNDO_MEMORY_MB = 64
+DEFAULT_MEMORY_CACHE_MB = 512   # Caps Blender's default 4096 MB sequencer/compositor cache in headless sessions.
+STATELESS_MEMORY_CACHE_MB = 256
 APPLY_OPERATORS = ("angelo.apply_approved_tool", "angelo.apply_approved_script")
 
 
@@ -34,6 +41,13 @@ def _register(bpy, ui):
         bpy.context.preferences.addons.new().module = ui.__package__
     agent_workspace_ui.register()
     native_programs.register()
+    from . import foliage_ops
+    for cls in foliage_ops.HEADLESS_CLASSES:
+        if not getattr(cls, "is_registered", False):
+            bpy.utils.register_class(cls)
+    if not hasattr(bpy.types.WindowManager, "angelo_foliage_studio"):
+        bpy.types.WindowManager.angelo_foliage_studio = bpy.props.PointerProperty(
+            type=foliage_ops.ANGELO_PG_foliage_studio)
 
     @bpy.app.handlers.persistent
     def after_load(_):
@@ -68,3 +82,121 @@ def _prepare_preferences(bpy):
     if not keep_background_document():
         print("Angelo worker: this Angelo keeps no Undo history in background, so staged programs and recipes "
               "cannot apply", file=sys.stderr)
+
+
+def _int_env(environ, key, default, minimum, maximum):
+    raw = str((environ or {}).get(key, "")).strip()
+    if not raw:
+        return default
+    try:
+        val = int(raw)
+    except ValueError:
+        return default
+    return max(minimum, min(maximum, val))
+
+
+def apply_memory_budget(bpy, *, stateless=False, undo_steps=None, undo_memory_mb=None,
+                        memory_cache_mb=None, environ=None):
+    """Apply bounded Undo and system cache ceilings for low-RAM headless/server Blender processes.
+
+    Returns the effective limits applied so callers can report or assert them.
+    """
+    env = os.environ if environ is None else environ
+    default_steps = STATELESS_UNDO_STEPS if stateless else UNDO_STEPS
+    default_undo_mb = STATELESS_UNDO_MEMORY_MB if stateless else DEFAULT_UNDO_MEMORY_MB
+    default_cache_mb = STATELESS_MEMORY_CACHE_MB if stateless else DEFAULT_MEMORY_CACHE_MB
+
+    eff_steps = (
+        max(2, min(64, int(undo_steps)))
+        if undo_steps is not None
+        else _int_env(env, "ANGELO_HEADLESS_UNDO_STEPS", default_steps, 2, 64)
+    )
+    eff_undo_mb = (
+        max(16, min(4096, int(undo_memory_mb)))
+        if undo_memory_mb is not None
+        else _int_env(env, "ANGELO_HEADLESS_UNDO_MEMORY_MB", default_undo_mb, 16, 4096)
+    )
+    eff_cache_mb = (
+        max(64, min(8192, int(memory_cache_mb)))
+        if memory_cache_mb is not None
+        else _int_env(env, "ANGELO_HEADLESS_MEMORY_CACHE_MB", default_cache_mb, 64, 8192)
+    )
+
+    prefs = bpy.context.preferences
+    edit = prefs.edit
+    edit.use_global_undo = True
+    edit.undo_steps = eff_steps
+    if hasattr(edit, "undo_memory_limit"):
+        edit.undo_memory_limit = eff_undo_mb
+    system = getattr(prefs, "system", None)
+    if system is not None and hasattr(system, "memory_cache_limit"):
+        system.memory_cache_limit = eff_cache_mb
+    actual_steps = int(getattr(edit, "undo_steps", eff_steps))
+    actual_undo_mb = int(getattr(edit, "undo_memory_limit", eff_undo_mb)) if hasattr(edit, "undo_memory_limit") else eff_undo_mb
+    actual_cache_mb = (
+        int(getattr(system, "memory_cache_limit", eff_cache_mb))
+        if (system is not None and hasattr(system, "memory_cache_limit"))
+        else eff_cache_mb
+    )
+    return {
+        "undo_steps": actual_steps,
+        "undo_memory_mb": actual_undo_mb,
+        "memory_cache_mb": actual_cache_mb,
+    }
+
+
+def reclaim_memory(bpy):
+    """Drain offscreen GPU view pools, purge orphan datablocks, and collect Python garbage."""
+    pool_mod = sys.modules.get(f"{__package__}.view_capture_pool")
+    if pool_mod is not None:
+        drain = getattr(pool_mod, "drain", None)
+        if callable(drain):
+            try:
+                drain()
+            except Exception:  # noqa: BLE001
+                pass
+    data = getattr(bpy, "data", None)
+    purge = getattr(data, "orphans_purge", None) if data is not None else None
+    if callable(purge):
+        try:
+            purge(do_local_ids=True, do_linked_ids=True, do_recursive=True)
+        except TypeError:
+            try:
+                purge()
+            except Exception:  # noqa: BLE001
+                pass
+        except Exception:  # noqa: BLE001
+            pass
+    gc.collect()
+
+
+def self_rss_mb():
+    """Return this process's current Resident Set Size in MiB, or None if unavailable."""
+    if sys.platform.startswith("linux"):
+        try:
+            with open("/proc/self/status", "r", encoding="utf-8") as fh:
+                for line in fh:
+                    if line.startswith("VmRSS:"):
+                        kb = int(line.split()[1])
+                        return round(kb / 1024.0, 2)
+        except (OSError, ValueError, IndexError):
+            pass
+    if sys.platform == "darwin":
+        try:
+            from . import child_process
+            proc = child_process.run(
+                ["ps", "-o", "rss=", "-p", str(os.getpid())],
+                capture_output=True, text=True, timeout=2.0,
+            )
+            out = (proc.stdout or "").strip()
+            if proc.returncode == 0 and out:
+                return round(int(out) / 1024.0, 2)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        import resource
+        raw = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        divisor = (1024.0 * 1024.0) if sys.platform == "darwin" else 1024.0
+        return round(raw / divisor, 2)
+    except Exception:  # noqa: BLE001
+        return None

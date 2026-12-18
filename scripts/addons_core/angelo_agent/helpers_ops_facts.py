@@ -51,7 +51,7 @@ TIDY_METRICS = {"merge": "doubled_points", "degenerate": "degenerate_parts", "du
 def tidy_facts(holders, *, distance=spec.MERGE_DISTANCE):
     """Measure the remaining eligible work on detached BMeshes without touching the snapshot's objects."""
     from . import helpers_scene as scene, helpers_tidy as tidy
-    from .helpers_tidy_data import distance_frame, read_mesh
+    from .helpers_tidy_data import distance_frame, has_custom_normals, read_mesh, strip_bmesh_custom_normals
 
     context, objects, selection, _active = _snapshot_objects(holders)
     if context is None:
@@ -68,11 +68,13 @@ def tidy_facts(holders, *, distance=spec.MERGE_DISTANCE):
         try:
             row = {"identity": mesh.session_uid, "points": len(bm.verts), "faces": len(bm.faces), "edges": len(bm.edges),
                    "open_edges": sum(len(edge.link_faces) != 2 for edge in bm.edges),
+                   "has_custom_normals": has_custom_normals(mesh, bm),
                    "surface": (points.tolist(), scene.triangles(mesh).tolist()), "distance": distance}
-            if tidy._protected(mesh, bm) is None:
+            if tidy._protected(mesh, bm, clear_custom_normals=True) is None:
                 for step, field in TIDY_METRICS.items():
                     trial = bm.copy()
                     try:
+                        strip_bmesh_custom_normals(trial)
                         amount, linear = distance_frame(context, obj, distance) if step in ("merge", "degenerate") \
                             else (distance, None)
                         row[field] = tidy.tidy_bmesh(trial, (step,), amount, False, linear, obj)["steps"][step]

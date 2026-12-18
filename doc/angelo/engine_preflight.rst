@@ -82,9 +82,9 @@ from (Godot 4.0 to 4.7, Unity 2020.3 to 6000.5, Unreal 5.0 to 5.8, three.js r152
 outside that range still runs the rules and adds ``version_note``. A finding is ``{code, severity, subject, message,
 fix, facts {looked_for, found}, source, versions, fixable}``; ``fixable`` names the typed fix, or is null.
 
-========================  ==================================  ================================================  ====================
+========================= ==================================  ================================================  ====================
 Code                      Targets (formats)                   Looks for                                         Fix
-========================  ==================================  ================================================  ====================
+========================= ==================================  ================================================  ====================
 ``unit_scale``            all (.glb)                          Unit Scale 1: glTF writes 1 unit as 1 m           none
 ``transform_unapplied``   all                                 an armature at rotation 0, scale 1 in the world   ``apply_transform``
                                                               (its own transform or its parents')               (no parent)
@@ -128,7 +128,16 @@ Code                      Targets (formats)                   Looks for         
                                                               (three.js 4, Godot 8, Unity 4, Unreal 12; glTF's
                                                               exporter 4 unless all are kept)
 ``colour_space``          all                                 sRGB for colour maps, Non-Color for data maps     ``colour_space``
-========================  ==================================  ================================================  ====================
+``flipped_faces``         all                                 consistent outward face winding (flags flipped    ``recalc_normals``
+                                                              polygons and inward-facing closed shells,         (reverses only the
+                                                              including split-vertex meshes; nested interior    flagged polygons;
+                                                              cavities and Solidify inverted-hull outlines are  blocked on negative
+                                                              allowed)                                          scale, custom normals,
+                                                                                                                modifiers, shared/linked
+                                                                                                                or non-orientable meshes)
+``flipped_faces_skipped`` all                                 winding analysis within the 500,000-triangle      —
+                                                              preflight cap (``info`` when skipped)
+========================= ==================================  ================================================  ====================
 
 Two Unreal rules come from importing Angelo's exports of 46 public FBX files in UE 5.8.2 (Interchange), where the
 engine's source left the behaviour open (``engine_export.rst``, "Engine proof"); both warn for Unreal's FBX, neither
@@ -236,6 +245,8 @@ limit_influences    keeps the largest weights of the armature the        the mes
 colour_space        sets the image's colour space to sRGB or Non-Color   every use of the image in any material of the
                                                                          file is one role (a factor, mask or vector
                                                                          input is data)
+recalc_normals      recalculates face normals outward on the mesh        the mesh is local, single-user, orientable, has
+                                                                         no custom split normals and holds the defect
 ==================  ===================================================  =============================================
 
 The approval card lists one translated line per fix with its subject (``engine_fix_approvals``).

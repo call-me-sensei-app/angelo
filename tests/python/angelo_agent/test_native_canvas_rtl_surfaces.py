@@ -42,6 +42,7 @@ SURFACES = {
     ("intro.py", "_draw"): (M, "intro.py", "intro.py"),
     ("library_overlay.py", "_draw"): (M, "library_overlay.py", "library_overlay.py"),
     ("markup_overlay.py", "_draw"): (M, "markup_draw.py", "markup_overlay.py"),
+    ("lasso_target_select.py", "_draw"): (M, "lasso_target_select.py", None),
     ("providers_page_host.py", "_draw"): (M, "providers_page_host.py", "providers_page_host.py"),
     ("studio.py", "draw"): (M, "studio.py", "studio_input.py"),
     # The live view's label chips: centred, so what keeps clear of them (chip_rect) is the same either way; no input.
@@ -62,6 +63,9 @@ SURFACES = {
     ("pixel_art_cursor.py", "_draw"): (A, None, "the Pixel Pencil's outline on the texels under the pointer"),
     ("scatter_paint_ui.py", "self._draw"): (A, None, "Scatter Paint: the brush circles and centred HUD anchored at "
                                                      "the pointer; text shaped through chat_view"),
+    ("foliage_brush.py", "foliage_brush_draw.draw_pixel_2d"): (
+        A, None, "Foliage Brush: the lasso polyline, screen circle fallback and centred cursor HUD anchored at "
+                 "the pointer; text shaped through chat_view"),
     ("helper_wheel.py", "session.draw"): (A, None, "the Quick Helpers radial wheel anchored at the pointer; each pill orders "
                                                    "its badge, label and chevron right to left via is_rtl() in "
                                                    "helper_wheel_draw.py"),
@@ -70,11 +74,14 @@ SURFACES = {
     ("media_shelf.py", "_sample"): (N, None, "samples the shelf's visibility"),
     # The Sessions panel: its start side (the column) is the screen's right; its round button keeps Blender's top right.
     ("session_rail_input.py", "session_rail_draw.draw"): (M, "session_rail_draw.py", "session_rail_input.py"),
+    ("playback_cache_live.py", "_draw_timeline_cache_bar"): (A, None, "cached frames follow time on the timeline"),
+    ("shader_node_previews.py", "_draw_shader_node_previews"): (A, None, "thumbnails follow each node in editor space"),
     # Stylized Hair corner HUD pill: display-only status pill mirrored to the opposite corner in RTL.
     ("hair_sculpt_tool.py", "draw_mod.draw_hud"): (M, "hair_sculpt_draw.py", None),
     # Stylized Hair 2D cross-section profile editor & inspection HUD: centred overlays whose text shapes via chat_view.
     ("hair_profile_editor.py", "_draw_editor_overlay"): (A, None, "centred 2D cross-section profile canvas anchored in the 3D view; text shaped through chat_view"),
     ("hair_sculpt_inspect.py", "_draw_inspect_hud"): (A, None, "centred one-line inspection HUD pill at the top of the 3D view; text shaped through chat_view"),
+    ("hair_texture_tool.py", "_overlay"): (A, None, "the freehand stroke follows the pointer in viewport space"),
     # 3D Viewport Trace Guide step HUD pill: display-only overlay mirrored in RTL via canvas_rtl.begin/end.
     ("learn_viewport_guide.py", "_draw_2d"): (M, "learn_viewport_guide.py", None),
     # Garment Studio 3D panel & stylized fold draw HUD pills: display-only overlays mirrored in RTL via canvas_rtl.begin/end.
@@ -93,6 +100,12 @@ SURFACES = {
     ("puppet_pose_modal.py", "_draw_tween_hud"): (M, "puppet_pose_modal.py", None),
     ("tactile_hand_feel_modal.py", "_draw_hand_feel_hud"): (M, "tactile_hand_feel_modal.py", None),
     ("animator_trails_ghost.py", "_draw_trail_edit_hud"): (M, "animator_trails_ghost.py", None),
+    ("animator_trails_ghost.py", "_draw_overlay_2d"): (M, "animator_trails_ghost.py", None),
+    ("animator_sliders.py", "self._draw_hud"): (M, "animator_sliders.py", None),
+    ("motion_combo_ops.py", "_draw_drag_strip_hud"): (M, "motion_combo_ops.py", None),
+    ("garment_pattern_editor_modal.py", "draw_pattern_editor_overlay"): (
+        A, None, "split-pane 2D Pattern CAD canvas and controls anchored in viewport coordinates; labels shaped through "
+                 "chat_view and ordered via is_rtl() in garment_pattern_editor_draw.py"),
 }
 
 

@@ -13,7 +13,9 @@ from mathutils import Matrix, Vector
 
 from . import attribute_types, helpers_scene as scene, helpers_spec as spec
 from .helpers_spec import HelperError
-from .helpers_tidy_data import cleanup_distance, distance_frame, mesh_targets, read_mesh, write_mesh
+from .helpers_tidy_data import (cleanup_distance, clear_split_normals, distance_frame, has_custom_normals, mesh_targets,
+                                preserve_hard_edges_from_custom_normals, read_mesh, restore_custom_normals,
+                                snapshot_custom_normals, strip_bmesh_custom_normals, write_mesh)
 from .ui_text import list_join
 
 # These are the types exposed on all four BMesh domains (from the shared attribute_types table).
@@ -364,11 +366,15 @@ def tidy_bmesh(bm, steps, distance, selected_only, linear, obj):
             "open_edges": sum(1 for edge in bm.edges if len(edge.link_faces) != 2)}
 
 
-def _protected(mesh, bm):
+def _protected(mesh, bm, *, clear_custom_normals=True):
     domains = {"POINT": bm.verts, "EDGE": bm.edges, "FACE": bm.faces, "CORNER": bm.loops}
     for attr in mesh.attributes:
         if (attr.domain, attr.name) in STRUCTURAL_ATTRIBUTES:
             continue
+        if attr.name == "custom_normal":
+            if clear_custom_normals:
+                continue
+            return HelperError("tidy_custom_normals", name=mesh.name)
         kind = LAYER_TYPES.get(attr.data_type)
         if attr.domain == "CORNER" and attr.data_type == "FLOAT2":
             kind = "uv"
@@ -383,59 +389,95 @@ def _publish(context, plans):
     # Python's BMesh.to_mesh writes only Object Mode meshes. Leave Edit Mode
     # once, using the prepared BMeshes to carry the live selection and shape keys.
     edit = scene.MeshEditSession(context, "tidy_mode") if context.mode == "EDIT_MESH" else None
-    if edit is not None:
-        edit.leave()
     attempted = []
     try:
-        for mesh, original, candidate in plans:
-            attempted.append((mesh, original))
-            write_mesh(mesh, candidate)
+        if edit is not None:
+            edit.leave()
+        for mesh, original, candidate, clear_normals in plans:
+            saved_normals = snapshot_custom_normals(mesh) if clear_normals else None
+            attempted.append((mesh, original, saved_normals))
+            if clear_normals and has_custom_normals(mesh):
+                clear_split_normals(mesh)
+            if candidate is not None:
+                write_mesh(mesh, candidate)
+            if clear_normals and has_custom_normals(mesh):
+                clear_split_normals(mesh)
+                mesh.update()
         if edit is not None:
             edit.enter()
     except Exception:
+        if not attempted:
+            raise
         if edit is not None and context.mode == "EDIT_MESH":
             try:
                 edit.leave()
             except (HelperError, RuntimeError) as error:
-                names = list_join(mesh.name for mesh, _original in attempted)
+                names = list_join(mesh.name for mesh, _original, _normals in attempted)
                 raise HelperError("tidy_restore_failed", names=names) from error
         failed = []
-        for mesh, original in reversed(attempted):
+        for mesh, original, saved_normals in reversed(attempted):
             try:
-                write_mesh(mesh, original)
+                if original is not None:
+                    write_mesh(mesh, original)
+                restore_custom_normals(mesh, saved_normals)
             except Exception:
                 failed.append(mesh.name)
-        if edit is not None:
-            edit.enter()
+        if edit is not None and context.mode != "EDIT_MESH":
+            try:
+                edit.enter()
+            except Exception as error:
+                if failed:
+                    raise HelperError("tidy_restore_failed", names=list_join(failed)) from error
+                raise
         if failed:
             raise HelperError("tidy_restore_failed", names=list_join(failed))
         raise
 
 
-def tidy(context, objects, steps=spec.TIDY_DEFAULTS, distance=spec.MERGE_DISTANCE):
+def tidy(context, objects, steps=spec.TIDY_DEFAULTS, distance=spec.MERGE_DISTANCE, clear_custom_normals=True):
     """Plan on detached BMeshes, then write back into the same IDs as one batch."""
     if set(steps) - set(spec.TIDY_STEPS):
         raise HelperError("tidy_steps")
     if not isfinite(distance) or not 0 < distance <= 1.0:
         raise HelperError("tidy_distance")
     context.view_layer.update()
-    results, plans = [], []
+    results, plans, targets = [], [], []
     with ExitStack() as resources:
-        for obj in mesh_targets(context, objects):
+        for obj in mesh_targets(context, objects, clear_custom_normals=clear_custom_normals):
             mesh = obj.data
             original = read_mesh(mesh)
             resources.callback(original.free)
-            refusal = _protected(mesh, original)
+            had_normals = has_custom_normals(mesh, original)
+            if had_normals and not clear_custom_normals:
+                raise HelperError("tidy_custom_normals", name=mesh.name)
+            refusal = _protected(mesh, original, clear_custom_normals=clear_custom_normals)
             if refusal is not None:
                 raise refusal
             candidate = original.copy()
             resources.callback(candidate.free)
             candidate.uv_select_sync_valid = original.uv_select_sync_valid
+            preserved_edges = 0
+            if clear_custom_normals and had_normals:
+                preserved_edges = preserve_hard_edges_from_custom_normals(mesh, candidate)
+                strip_bmesh_custom_normals(candidate)
             amount, linear = distance_frame(context, obj, distance) if {"merge", "degenerate"} & set(steps) else (
                 distance, None)
             report = tidy_bmesh(candidate, steps, amount, mesh.is_editmode, linear, obj)
-            if any(report["steps"].values()):
-                plans.append((mesh, original, candidate))
-            results.append(dict(report, mesh=mesh.name, objects=[obj.name]))
+            changed = any(report["steps"].values())
+            clearing = bool(clear_custom_normals and had_normals and changed)
+            if changed:
+                plans.append((mesh, original, candidate, clearing))
+            entry = dict(report, mesh=mesh.name, objects=[obj.name],
+                         custom_normals_before=had_normals,
+                         custom_normals_after=had_normals,
+                         custom_normals_cleared=False,
+                         hard_edges_preserved=preserved_edges if clearing else 0)
+            results.append(entry)
+            targets.append((mesh, entry, had_normals, clearing))
         _publish(context, plans)
+        for mesh, entry, had_normals, clearing in targets:
+            bm_now = bmesh.from_edit_mesh(mesh) if mesh.is_editmode else None
+            after_normals = has_custom_normals(mesh, bm_now)
+            entry["custom_normals_after"] = after_normals
+            entry["custom_normals_cleared"] = bool(clearing and had_normals and not after_normals)
     return {"meshes": results, "distance": distance, "steps": [step for step in spec.TIDY_STEPS if step in steps]}

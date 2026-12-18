@@ -424,7 +424,11 @@ def agent_runtime_problems(folder, platform, runner=None, exclusive=False):
     if not problems:
         problems += _config_key_problems(folder / files["required"][0], pin)
     if exclusive:
-        known = set(files["required"]) | set(files["optional"])
+        app_helpers = {"angelo_dictate"} if platform == "macos" else set()
+        for name in sorted(app_helpers):
+            if (folder / name).is_file() and _code_problem(folder / name, platform):
+                problems.append(_code_problem(folder / name, platform))
+        known = set(files["required"]) | set(files["optional"]) | app_helpers
         problems += ["%s holds %s, which is not part of the pinned agent runtime" % (folder, entry.name)
                      for entry in sorted(folder.iterdir()) if entry.name not in known]
     if runner is not None and not problems:

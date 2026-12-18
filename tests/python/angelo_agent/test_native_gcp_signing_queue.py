@@ -161,7 +161,7 @@ Wait-QueuedCommands $Gcloud $Bucket 'cmd' (Join-Path $Fixture 'logs') $Fixture 2
         self.assertEqual(final[self.prefix + "/drained"]["body"], witness)
 
     def test_wait_releases_after_a_successful_delete_that_reports_progress_on_stderr(self):
-        # Found on a Windows test VM: `gcloud storage rm` exits 0 and writes "Removing objects:" to stderr. The guest
+        # Found on angelo-win-c5: `gcloud storage rm` exits 0 and writes "Removing objects:" to stderr. The guest
         # refused any stderr, so every successful marker delete counted as a failure and the hold never drained.
         witness = self.offer_release()
         output, final = self.wait_queue()

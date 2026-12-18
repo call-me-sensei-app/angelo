@@ -12,7 +12,7 @@ from mathutils.bvhtree import BVHTree
 from . import (
     action_edit_context, char_conform_aperture3d as aperture3d, char_conform_landmarks as lm_mod, char_conform_mesh3d as mesh3d,
     char_conform_overlay as overlay, char_conform_pin_modal as pin_modal, char_conform_regions as regions_mod,
-    char_conform_sil2d as sil2d, char_conform_transfer as xfer, owned_paths, policy_deny_read, ref_board_overlay as ref_ov, rig_edit,
+    char_conform_sil2d as sil2d, char_conform_transfer as xfer, mesh_buffers, owned_paths, policy_deny_read, ref_board_overlay as ref_ov, rig_edit,
 )
 from .char_conform_pin_modal import ANGELO_OT_char_conform_pin_modal  # noqa: F401
 from .char_conform_spec import (BACKUP_SHAPE_KEY, CONFORM_PROP, CONFORM_SHAPE_KEY, PIN_META_PROP, PROJECTION_STIFFNESS, REF_IMAGE_VIEWS, validate_landmark_pairs)
@@ -23,18 +23,16 @@ from .cloth_refit_weights import find_body_armature
 from .ui_text import rpt_, n_
 from .display_text import Text
 
-RIG_BACKUP_PROP = "angelo_conform_rig_backup_v1"
-DEFAULT_LOCK_VG = "angelo_conform_lock"
+RIG_BACKUP_PROP, DEFAULT_LOCK_VG = "angelo_conform_rig_backup_v1", "angelo_conform_lock"
 _STAGED_PREFIX_RE = re.compile(r"^__angelo_copy_[0-9a-fA-F]+_")
 _RIGID_NAME_RE = re.compile(r"(eye|eyeball|cornea|iris|pupil|sclera|teeth|tooth|gum)", re.I)
 _ATTACH_NAME_RE = re.compile(r"(eye|eyeball|lash|brow|teeth|tooth|gum|tongue|cornea|iris|pupil|scalp|hair.?cap|tear)", re.I)
 _TEETH_NAME_RE = re.compile(r"(teeth|tooth|gum)", re.I)
+_EYE_NAME_RE = re.compile(r"(eye|eyeball|cornea|iris|pupil|sclera)", re.I)
 _ROOT_BONE_RE = re.compile(r"^(root|armature|master|global|placement|cog_root)$", re.I)
 
 
-def clean_name(name):
-    return _STAGED_PREFIX_RE.sub("", str(name or ""))
-
+def clean_name(name): return _STAGED_PREFIX_RE.sub("", str(name or ""))
 
 def parse_json_prop(owner, key, default):
     raw = owner.get(key) if owner is not None else None
@@ -76,6 +74,9 @@ def _build_bvh(verts, tris):
 
 
 def _make_bvh_nearest_query(tgt_verts, tgt_tris, *, with_tri=False):
+    from .bvh_nearest import try_native_bvh_nearest
+    if (native := try_native_bvh_nearest(tgt_verts, tgt_tris, with_tri=with_tri)) is not None:
+        return native
     find = _build_bvh(tgt_verts, tgt_tris).find_nearest
 
     def _query(pts):
@@ -176,7 +177,11 @@ def _is_rigid_socket(obj, world_verts):
 
 
 def _apply_mesh_and_shape_keys(source_obj, src_world, dst_world, edges, *,
-                               transfer_shape_keys=True, write_as_shape_key=False, pre_matrix_world=None):
+                               transfer_shape_keys=True, write_as_shape_key=False, pre_matrix_world=None,
+                               eye_spheres=None, head_frame=None):
+    if eye_spheres:
+        from . import char_conform_aperture3d as ap3d
+        dst_world = ap3d.enforce_eyeball_clearance(dst_world, eye_spheres, head_frame)
     dst_local = _world_to_local(source_obj, dst_world)
     if not np.all(np.isfinite(dst_local)):
         raise ValueError(Text(n_("Character Conform produced non-finite coordinates")))
@@ -205,7 +210,7 @@ def _apply_mesh_and_shape_keys(source_obj, src_world, dst_world, edges, *,
         for i, kb in enumerate(kbs):
             kb.data.foreach_set("co", (new_w[i] @ inv_w[:3, :3].T + inv_w[:3, 3]).astype(np.float32).ravel())
     flat_dst = dst_local.astype(np.float32).ravel()
-    sk.key_blocks[0].data.foreach_set("co", flat_dst); mesh.vertices.foreach_set("co", flat_dst); mesh.update()
+    sk.key_blocks[0].data.foreach_set("co", flat_dst); mesh_buffers.write_positions(mesh, flat_dst); mesh.update()
     return len(kbs)
 
 
@@ -412,30 +417,40 @@ def run_character_conform(
                                "min_iou_after": r2d.get("min_iou_after", report.get("min_iou_after", 0.0)),
                                "worst_p95_mm_after": r2d.get("worst_p95_mm_after", round(float(np.percentile(d_fin, 95)), 4))})
 
-    keys_n = _apply_mesh_and_shape_keys(source_obj, sv, dst_v, edges, transfer_shape_keys=transfer_shape_keys, write_as_shape_key=write_as_shape_key)
     field = xfer.build_deformation_field(sv, dst_v, max_anchors=256)
+    arm = armature_obj if armature_obj is not None else find_body_armature(source_obj)
+    att_list = list(dict.fromkeys(attachments or ()))
+    if not att_list and auto_attachments and scene is not None:
+        att_list = [o for o in scene.objects if o not in (source_obj, target_obj) and o.type == "MESH" and o.library is None
+                    and (o.parent == source_obj or (arm is not None and find_body_armature(o) == arm and _ATTACH_NAME_RE.search(o.name)))]
+    att_pre = [(ao, *_mesh_world_arrays(ao), np.array(ao.matrix_world, dtype=np.float64)) for ao in att_list]
+    dst_lm_ref = lm_mod.extract_mesh_landmarks(dst_v, st, region=str(report.get("region", region))) if len(dst_v) >= 32 else None
+    att_dst_list, dst_eyeballs, pivot_dst = [], {}, (float(np.median(dst_v[:, 0])) if len(dst_v) else 0.0)
+    for ao, av_pre, ae_pre, at_pre, mw_pre in att_pre:
+        if len(av_pre) == 0: continue
+        att_edges = mesh3d.build_mesh_edges(at_pre) if len(at_pre) else ae_pre
+        if _is_rigid_socket(ao, av_pre):
+            av_dst = av_pre.copy()
+            for idx in regions_mod.group_rigid_islands(av_pre, att_edges, is_teeth=bool(_TEETH_NAME_RE.search(ao.name))):
+                av_dst[idx] = xfer.compute_attachment_transform(av_pre[idx], sv, dst_v, field, rigid_socket=True)
+        else:
+            av_dst = xfer.compute_attachment_transform(av_pre, sv, dst_v, field, rigid_socket=False)
+        att_dst_list.append((ao, av_pre, av_dst, att_edges, mw_pre))
+        if _EYE_NAME_RE.search(ao.name):
+            fit = aperture3d.fit_eyeball_sphere(av_dst)
+            if fit is not None:
+                dst_eyeballs["L" if float(fit[0][0]) >= pivot_dst else "R"] = {"center": fit[0], "radius": float(fit[1])}
+    from . import char_conform_face3d as face3d
+    dst_hf = face3d.build_head_frame(dst_v, dst_lm_ref) if dst_eyeballs else None
+    keys_n = _apply_mesh_and_shape_keys(source_obj, sv, dst_v, edges, transfer_shape_keys=transfer_shape_keys,
+                                         write_as_shape_key=write_as_shape_key, eye_spheres=dst_eyeballs, head_frame=dst_hf)
     rig_bones, att_done, garments_done = 0, [], []
     if not write_as_shape_key:
-        arm = armature_obj if armature_obj is not None else find_body_armature(source_obj)
-        att_list = list(dict.fromkeys(attachments or ()))
-        if not att_list and auto_attachments and scene is not None:
-            att_list = [o for o in scene.objects if o not in (source_obj, target_obj) and o.type == "MESH" and o.library is None
-                        and (o.parent == source_obj or (arm is not None and find_body_armature(o) == arm and _ATTACH_NAME_RE.search(o.name)))]
-        att_pre = [(ao, *_mesh_world_arrays(ao), np.array(ao.matrix_world, dtype=np.float64)) for ao in att_list]
         if rig_fit and arm is not None and arm.library is None and getattr(arm, "override_library", None) is None:
-            dst_lm_ref = lm_mod.extract_mesh_landmarks(dst_v, st, region=str(report.get("region", region))) if len(dst_v) >= 32 else None
-            rig_bones = _refit_armature(arm, field, src_verts=sv, dst_verts=dst_v, dst_lm=dst_lm_ref, pivot_x=float(np.median(dst_v[:, 0])), stage_context=stage_context)
+            rig_bones = _refit_armature(arm, field, src_verts=sv, dst_verts=dst_v, dst_lm=dst_lm_ref, pivot_x=pivot_dst, stage_context=stage_context)
             vl_upd = view_layer or getattr(bpy.context, "view_layer", None)
             if vl_upd is not None: vl_upd.update()
-        for ao, av_pre, ae_pre, at_pre, mw_pre in att_pre:
-            if len(av_pre) == 0: continue
-            att_edges = mesh3d.build_mesh_edges(at_pre) if len(at_pre) else ae_pre
-            if _is_rigid_socket(ao, av_pre):
-                av_dst = av_pre.copy()
-                for idx in regions_mod.group_rigid_islands(av_pre, att_edges, is_teeth=bool(_TEETH_NAME_RE.search(ao.name))):
-                    av_dst[idx] = xfer.compute_attachment_transform(av_pre[idx], sv, dst_v, field, rigid_socket=True)
-            else:
-                av_dst = xfer.compute_attachment_transform(av_pre, sv, dst_v, field, rigid_socket=False)
+        for ao, av_pre, av_dst, att_edges, mw_pre in att_dst_list:
             _apply_mesh_and_shape_keys(ao, av_pre, av_dst, att_edges, transfer_shape_keys=transfer_shape_keys, write_as_shape_key=False, pre_matrix_world=mw_pre)
             att_done.append(clean_name(ao.name))
         att_ids = {id(ao) for ao in att_list} | {id(source_obj)} | ({id(target_obj)} if target_obj is not None else set())

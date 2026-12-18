@@ -198,7 +198,27 @@ class MetadataReader:
             if image is not _MISSING:
                 item["image"] = self.resource(image, "IMAGE")
                 if image:
-                    result["revision_limitations"].append("image_pixel_dependency")
+                    digest = None
+                    if (shader and len(seen) == 1 and node.bl_idname == "ShaderNodeTexImage"
+                            and read_optional(image, "alpha_mode") == "CHANNEL_PACKED"):
+                        from .hair_texture_revision import atlas
+                        digest = atlas(node, work)
+                    if digest is None:
+                        result["revision_limitations"].append("image_pixel_dependency")
+                        try:
+                            from .review_provenance import image_content_digest
+                            from .scene_shared_reads import shared_read
+                            img_dig = shared_read(
+                                work, ("image_digest", _uid(image)),
+                                lambda _b, _u, _r, im=image: image_content_digest(im),
+                            )
+                            if img_dig:
+                                item["image_content_digest"] = img_dig
+                        except Exception:  # noqa: BLE001
+                            pass
+                    else:
+                        item["hair_atlas_digest"] = digest
+                        result["hair_atlas"] = True
             group = read_optional(node, "node_tree", _MISSING)
             if group is not _MISSING:
                 item["group"] = self.resource(group, "NODETREE")
@@ -240,6 +260,11 @@ class MetadataReader:
                         work.take(items=8)
                         item["grease_pencil"] = values(style, lambda value: label(value.name))
                 item["node_tree"] = self.shared_nodes(material.node_tree if material.use_nodes else None, work)
+                if item["node_tree"] and item["node_tree"].get("hair_atlas"):
+                    from .hair_texture_revision import history
+                    item["hair_stack_digest"] = history(material, work)
+                    if item["hair_stack_digest"] is None:
+                        item["revision_limitations"] = ["unread_hair_layers"]
             result.append(item)
         return result
 

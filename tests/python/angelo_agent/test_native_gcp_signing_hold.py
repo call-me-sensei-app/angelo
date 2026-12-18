@@ -426,7 +426,7 @@ class SigningHold(SigningHoldFixture):
     def test_signing_hold_uses_a_pinned_dedicated_builder_account(self):
         # A release builder runs as its own dedicated account, not the provisioned <VM>-build@ (2.2.0's build5).
         self.prepare_signing()
-        account = "win-release-builder@proj.iam.gserviceaccount.com"
+        account = "angelo-win-release5@proj.iam.gserviceaccount.com"
         self.env.update(ANGELO_GCP_BUILDER_ACCOUNT=account, FAKE_SIGNING_ACCOUNT=account)
         self.signing_call("redo", "--signing-hold")
         self.assertTrue(self.receipt.exists())
@@ -457,10 +457,10 @@ class SigningHold(SigningHoldFixture):
     def test_signing_hold_refuses_an_unpinned_or_invalid_builder_account(self):
         self.prepare_signing()
         cases = (
-            ("", "win-release-builder@proj.iam.gserviceaccount.com", "expected the dedicated builder service account"),
-            ("win-release-builder@proj.iam.gserviceaccount.com", "", "expected the dedicated builder service account"),
-            ("win-release-builder@other.iam.gserviceaccount.com", "", "dedicated service account of project proj"),
-            ("win-release-builder@proj.iam.gserviceaccount.com.evil", "", "dedicated service account of project proj"),
+            ("", "angelo-win-release5@proj.iam.gserviceaccount.com", "expected the dedicated builder service account"),
+            ("angelo-win-release5@proj.iam.gserviceaccount.com", "", "expected the dedicated builder service account"),
+            ("angelo-win-release5@other.iam.gserviceaccount.com", "", "dedicated service account of project proj"),
+            ("angelo-win-release5@proj.iam.gserviceaccount.com.evil", "", "dedicated service account of project proj"),
             ("x@proj.iam.gserviceaccount.com", "", "dedicated service account of project proj"),
         )
         for pinned, actual, why in cases:
@@ -473,7 +473,7 @@ class SigningHold(SigningHoldFixture):
 
     def test_signing_hold_refuses_a_builder_account_another_vm_runs_as(self):
         self.prepare_signing()
-        account = "win-release-builder@proj.iam.gserviceaccount.com"
+        account = "angelo-win-release5@proj.iam.gserviceaccount.com"
         other = dict(name="other-builder", zone="projects/proj/zones/us-central1-a", status="TERMINATED",
                      metadata={"items": [{"key": "angelo-bucket", "value": "proj-other-builder"}]},
                      serviceAccounts=[{"email": account}])

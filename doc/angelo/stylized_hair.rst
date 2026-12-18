@@ -5,7 +5,7 @@ Stylized Hair
 =============
 
 Native stylized and anime hair authoring toolkit combining an interactive 3D viewport curve-to-wall drawing workflow,
-a non-modal corner card, and five bounded typed scene-program operations. Open from chat bar
+a non-modal corner card, strand painting and six typed scene-program operations. Open from chat bar
 :menuselection:`+ --> Model --> Stylized Hair` or **F3** > **Stylized Hair** (``angelo.stylized_hair_card``).
 
 Interactive 3D viewport workflow
@@ -49,11 +49,37 @@ Production features
   to Solid viewport display through ``material_display_sync.sync(..., CREATED)`` and exposed on both the **Stylized
   Hair** card and the **Anime & Stylized** card.
 
+Hair Texture
+------------
+
+Finish shaping the hair and apply any highlight shader first. Each lock needs a UV island with **U** across
+its width and **V** increasing from root to tip. Hair walls already have these UVs. Separate islands can overlap.
+
+#. In Object Mode, select the hair mesh and the material slot to paint. Open **Hair Texture** from the
+   **Stylized Hair** card or use **F3** > **Hair Texture**. This opens the **Hair** tab in the 3D Viewport sidebar.
+#. Optionally add **Gradient**. Pick two colors and choose **Root to Tip**, **Across**, or **Height**.
+   Height runs from top to bottom in the mesh's local Z direction across the whole slot. Use
+   **Vary per Strand** to vary hue, saturation and value. The same **Seed** repeats the tints.
+   A **Fill** layer uses one color.
+#. Add **Marks**, choose **Color** and **Tip**, then click **Paint Hair Texture**. Draw across a lock and
+   release. The line extends to both edges and the color fills toward the tip. **Root** fills the other side.
+   **Loop** fills a closed shape. **Brush** paints a line. Press **Esc** to cancel a drag or leave the tool.
+#. Use **Flip Last** to reverse an open fill or **Undo Last** to remove the selected layer's last stroke.
+   To put a glint inside the fill, add another **Marks** layer, set **Clip to** to the fill's layer,
+   then paint with **Brush**. Flipping the fill also moves the clipping boundary.
+
+Use **Settings** for opacity and a white or black starting mask. **Hide** and **Reveal** edit that mask.
+**Erase** removes paint on a Marks layer. An anchor must stay below its clipped layers.
+
+The first edit creates a separate UV map and a private material for the slot. The packed image and editable
+layers travel with the blend file. Material Preview shows the painted colors as emission over the original
+shader. Lower the layer opacity to let more of the shader through. Replacing the material detaches the layers.
+Changes to topology, UVs or face assignments can invalidate the map. Restore the original layout to resume edits.
+
 Typed scene-program operations
 ------------------------------
 
-Five deferred ``angelo_scene_program`` verbs run strictly on disposable staged datablocks with atomic commit, rollback,
-and Undo support:
+Six ``angelo_scene_program`` operations run on staged data with atomic commit, rollback and Undo support.
 
 * ``stylized_hair_panel``: builds a curved 3D Drawing Panel anchored to an optional read-only ``head_object``.
 * ``stylized_hair_wall``: bridges 2–16 staged curves or inline ``guide_points`` into a quad-strip hair wall with
@@ -62,6 +88,28 @@ and Undo support:
   ``curve``, inline ``guide_points``, or a default hanging spine.
 * ``stylized_hair_highlight``: builds and assigns an EEVEE Next and Cycles anime hair highlight material to the target
   mesh while preserving any existing inverted-hull outline ink slot.
+* ``stylized_hair_texture`` edits a named layer in one material slot. Use ``ADD``, ``UPDATE``, ``MOVE``,
+  ``REMOVE``, ``STROKE``, ``FLIP_LAST`` or ``UNDO_LAST``. A color stroke creates a missing Marks layer.
+  Strand numbers start at zero in first-face order within the slot. Points are normalized UV pairs within
+  that strand. Colors are linear RGBA. This example paints the first lock on a previously created wall.
+
+.. code-block:: json
+
+   {
+     "kind": "stylized_hair_texture",
+     "target": "$wall",
+     "parameters": {
+       "operation": "STROKE",
+       "layer": "Tips",
+       "stroke": {
+         "mode": "TIP",
+         "strand": 0,
+         "color": [1, 0.28, 0.09, 1],
+         "points": [[0.1, 0.6], [0.5, 0.4], [0.9, 0.6]]
+       }
+     }
+   }
+
 * ``stylized_hair_spec``: declarative Spec-Only multi-layer hair builder supporting three user-selectable
   ``construction_method`` styles:
 
@@ -220,6 +268,10 @@ for a full rotation in color and clay.
 Known limits
 ------------
 
+* **Hair Texture** requires a local, single-user mesh and a data-linked slot outside the outline. Use a
+  hair wall or highlighted hair when an Armature modifier is present. One stroke affects one island. Each
+  slot supports up to 256 islands, 16 layers and 128 marks of up to 256 points each, at up to 2048 × 2048.
+  Staged edits require an exact scene revision. Other image dependencies can prevent that revision.
 * **Pose Lock deform stack**: Pose Lock requires a single active vertex-group Linear Blend Skinning (LBS) ``ARMATURE``
   modifier (``use_deform_preserve_volume=False``, ``use_bone_envelopes=False``) and refuses Dual Quaternion Skinning,
   bone-parented meshes, stacked armature modifiers, other active mesh deformers, singular/zero-scale pose bones, and

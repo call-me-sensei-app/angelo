@@ -20,6 +20,7 @@ from .action_spatial_section import mesh_section_triangles  # noqa: F401 - re-ex
 from .check_defaults import value_tolerance
 from .refusal_codes import RefusalError
 from .validation_reader import Inconclusive, Unobservable, deformed as _is_deformed
+from . import mesh_buffers
 
 _MAX_CORNERS = MAX_FACES * 8
 _MAX_TRIS = MAX_FACES * 4
@@ -99,7 +100,7 @@ def _extract_world_triangles(obj, depsgraph=None, *, reader=None):
         if for_verify:
             reader.spend(n_tris)
         verts = np.empty(n_verts * 3, dtype=np.float32)
-        mesh.vertices.foreach_get('co', verts)
+        mesh_buffers.read_positions(mesh, verts)
         verts64 = verts.reshape(-1, 3).astype(np.float64)
         if not np.isfinite(mat).all():
             msg = 'Object world matrix contains non-finite values'
@@ -142,7 +143,7 @@ def world_bounds(obj, depsgraph=None, *, require_geometry=False):
                 if n_verts > MAX_VERTICES:
                     raise RefusalError('Mesh exceeds bounded vertex limit for world bounds', code='LIMIT_EXCEEDED')
                 verts = np.empty(n_verts * 3, dtype=np.float32)
-                mesh.vertices.foreach_get('co', verts)
+                mesh_buffers.read_positions(mesh, verts)
                 world = verts.reshape(-1, 3).astype(np.float64) @ mat[:3, :3].T + mat[:3, 3]
                 if not np.isfinite(world).all():
                     raise RefusalError('Object vertices contain non-finite world coordinates', code='VALIDATION')

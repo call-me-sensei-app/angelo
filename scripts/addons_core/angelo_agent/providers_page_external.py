@@ -10,7 +10,7 @@ the person's. Every string is translated here.
 """
 
 
-from . import external_cli_reasons, external_setup, external_ui, managed_policy
+from . import external_cli_reasons, external_setup, external_ui, managed_policy, third_party_mcp
 from .display_text import Text, shown
 from .external_app_names import reported_name
 from .external_clients import APP_NAMES, AppRegistry, DEFAULT_CLIENT
@@ -48,11 +48,46 @@ BLOCKED = n_("Apps can't reach Angelo right now")
 RETRYING = n_("Angelo keeps trying and connects by itself once it can. If another Angelo is open on this computer, "
               "quit it.")
 ENVIRONMENT = n_("Remove that setting from the environment Angelo starts in, then restart Angelo.")
+THIRD_PARTY_CHIP = n_("Third-party MCP")
+THIRD_PARTY_LINE = n_("Runs raw Python outside Angelo's typed tools, Undo checkpoints, and recovery holds. "
+                      "Disabling turns it off without deleting its files.")
+SWITCH_CONNECT = n_("Disable & Connect {app}")
+SWITCH_ENABLE = n_("Disable & Turn On Angelo MCP")
+DISABLE_ADDON = n_("Disable")
 ACTIONS = {"mcp_connect": "external_app_connect", "mcp_disconnect": "external_app_disconnect",
-           "mcp_copy": "external_app_copy_setup"}
+           "mcp_copy": "external_app_copy_setup",
+           "mcp_disable_addon": "external_addon_disable",
+           "mcp_switch_addon": "external_addon_switch"}
+
+
+def _bind_addon_value(target, fingerprint):
+    return f"{target}\n{fingerprint}" if fingerprint else target
+
+
+def _split_addon_value(value):
+    target, sep, fp = value.partition("\n")
+    return target, (fp if sep else "")
 
 
 def act(ops, action, value):
+    if action == "mcp_disable_addon":
+        module, fp = _split_addon_value(value)
+        properties = {"module": module}
+        if fp:
+            properties["fingerprint"] = fp
+        getattr(ops, ACTIONS[action])('EXEC_DEFAULT', **properties)
+        return
+    if action == "mcp_switch_addon":
+        target, fp = _split_addon_value(value)
+        module, _, app = target.rpartition("/") if "/" in target else (target, "", "")
+        properties = {"module": module}
+        if app:
+            properties["app"] = app
+        if fp:
+            properties["fingerprint"] = fp
+        getattr(ops, ACTIONS[action])('EXEC_DEFAULT', **properties)
+        return
+    forget_discovery()   # Connect, Copy Setup, or Disconnect changes what the file system would answer.
     app, _, client = value.partition("/")
     properties = {"app": app}
     if client:
@@ -98,6 +133,52 @@ def _live_clients():
         return set()
 
 
+# A page build re-reads every app's install and settings: one found CLI costs tens of milliseconds on Windows (an npm
+# search), and the page rebuilds at most every 50 ms while it is open, which made scrolling stutter. These answers can
+# change outside Angelo too: keep them for at most five seconds, and refresh after setup work changes its busy/result
+# state. Clearing only before an asynchronous Connect can cache the old settings while it runs.
+DISCOVERY_SECONDS = 5.0
+_discovery = {}
+
+
+def _discovered(kind, app, function, *args):
+    """``function(*args)``'s answer, reused for ``DISCOVERY_SECONDS`` (``forget_discovery`` drops it)."""
+    import time
+    now = time.monotonic()
+    key = (kind, app, args)   # elsewhere depends on the interpreter, state directory and default client too.
+    busy, result = app in external_ui._busy, external_ui.results.get(app)
+    cached = _discovery.get(key)
+    if cached is not None and now - cached[0] < DISCOVERY_SECONDS and cached[2] is function \
+            and cached[3] == busy and cached[4] is result:
+        return cached[1]
+    value = function(*args)
+    # Expired contexts must not accumulate when the person switches profiles or interpreters.
+    for old_key, old in list(_discovery.items()):
+        if now - old[0] >= DISCOVERY_SECONDS:
+            del _discovery[old_key]
+    # external_ui replaces a result on completion (success or failure), even if no build saw the app busy.
+    _discovery[key] = (now, value, function, busy, result)
+    return value
+
+
+def forget_discovery():
+    """The person acted on a row (Connect, Copy Setup, Disconnect): ask the file system again on the next build."""
+    _discovery.clear()
+
+
+def _installed(app):
+    return _discovered("installed", app, external_setup.installed, app)
+
+
+def _has_entry(app):
+    return _discovered("entry", app, external_setup.has_entry, app)
+
+
+def _elsewhere(app, state):
+    return _discovered("elsewhere", app, external_setup.elsewhere, app, external_ui._python(), state,
+                       DEFAULT_CLIENT[app])
+
+
 def _app_rows(state, locked):
     """One row per app Angelo knows, one per other MCP app connected (each its own client), then one to add another.
     Connected means a record with a readable key (``snapshot``: break-it review S1)."""
@@ -110,22 +191,21 @@ def _app_rows(state, locked):
     for app in APP_ORDER:
         name = APP_NAMES[app]   # Product names as written (Blender's catalogue has "Cursor": the 3D cursor).
         row = {"kind": "connection", "glyph": APP_GLYPHS[app], "name": name, "lines": [], "buttons": [], "app": app}
-        where = (external_setup.elsewhere(app, external_ui._python(), state, DEFAULT_CLIENT[app])
-                 if app in external_ui.OFFERED and external_setup.installed(app) else "")
+        where = (_elsewhere(app, state) if app in external_ui.OFFERED and _installed(app) else "")
         if DEFAULT_CLIENT[app] in connected:
             _connected(row, DEFAULT_CLIENT[app], app)
             if where:   # It would start another build's server: never "Connected" (2.0.1 internal test).
                 row["chip"] = (iface_(ELSEWHERE_CHIP), "muted", False)
                 row["lines"][-1:] = [iface_(ELSEWHERE, app=name, where=where)]
                 _button(row, iface_("Connect {app}", app=name), "mcp_connect", app, "primary", first=True)
-            elif DEFAULT_CLIENT[app] not in live and app in external_ui.OFFERED and external_setup.installed(app) \
-                    and not external_setup.has_entry(app):
+            elif DEFAULT_CLIENT[app] not in live and app in external_ui.OFFERED and _installed(app) \
+                    and not _has_entry(app):
                 # Copied before it was installed, or its settings lost the entry: Connect writes them (S3). An app on
                 # the connection right now reached Angelo from wherever its setup was pasted: Connected, nothing to add.
                 row["chip"] = (iface_(NOT_SET_UP_CHIP, app=name), "muted", False)
                 row["lines"][-1:] = [iface_("Adds Angelo to {app}'s MCP settings for your user.", app=name)]
                 _button(row, iface_("Connect {app}", app=name), "mcp_connect", app, "primary", first=True)
-        elif app in external_ui.OFFERED and external_setup.installed(app):
+        elif app in external_ui.OFFERED and _installed(app):
             row["lines"].append(iface_(ELSEWHERE, app=name, where=where) if where else
                                 iface_("Adds Angelo to {app}'s MCP settings for your user.", app=name))
             _button(row, iface_("Connect {app}", app=name), "mcp_connect", app, "primary")
@@ -159,6 +239,56 @@ def _app_rows(state, locked):
         for row in rows:
             refuse_row(row)
     return one_primary(rows)
+
+
+def _addon_ops():
+    return getattr(external_ui, "third_party_mcp_ops", None) or external_ui
+
+
+def _third_party_rows(app_rows, prefs, locked, kill_switch=False):
+    """Quiet rows for active third-party Blender MCP add-ons (reads only the in-memory cache; zero I/O in draw)."""
+    detected = third_party_mcp.cached_detected()
+    if not detected:
+        return []
+    addon_ops = _addon_ops()
+    can_connect = getattr(addon_ops, "cached_auto_connect", lambda _app: True)
+    switch_blocked = locked or kill_switch
+    target_app = "" if switch_blocked else next(
+        (row["app"] for row in app_rows
+         if row.get("app") in external_ui.OFFERED
+         and row["app"] not in external_ui._busy
+         and any(btn[1] == "mcp_connect" for btn in row.get("buttons", ()))
+         and can_connect(row["app"])),
+        "",
+    )
+    labels = third_party_mcp.display_labels(detected)
+    busy_mods = getattr(addon_ops, "pending_modules", lambda: frozenset())()
+    rows = []
+    for addon in detected:
+        fp = third_party_mcp.cached_fingerprint(addon.module) or ""
+        disable_val = _bind_addon_value(addon.module, fp)
+        pending = addon.module in busy_mods
+        row = {"kind": "connection", "glyph": "app_plug", "dot": "amber", "name": labels.get(addon.module, addon.name),
+               "chip": (iface_("Working…"), "muted", True) if pending else (iface_(THIRD_PARTY_CHIP), "amber", False),
+               "lines": [iface_(THIRD_PARTY_LINE)], "buttons": []}
+        if pending:
+            pass   # Hide conflicting actions while a queued disable/switch is pending preflight or execution.
+        elif switch_blocked:
+            _button(row, iface_(DISABLE_ADDON), "mcp_disable_addon", disable_val, "secondary")
+        elif target_app:
+            _button(row, iface_(SWITCH_CONNECT, app=APP_NAMES[target_app]),
+                    "mcp_switch_addon", _bind_addon_value(addon.module + "/" + target_app, fp), "primary")
+            _button(row, iface_(DISABLE_ADDON), "mcp_disable_addon", disable_val, "ghost")
+        elif not prefs.allow_local_cli:
+            _button(row, iface_(SWITCH_ENABLE), "mcp_switch_addon", _bind_addon_value(addon.module + "/", fp), "primary")
+            _button(row, iface_(DISABLE_ADDON), "mcp_disable_addon", disable_val, "ghost")
+        else:
+            _button(row, iface_(DISABLE_ADDON), "mcp_disable_addon", disable_val, "primary")
+        error = _addon_ops().addon_error(addon.module)
+        if error:
+            row.setdefault("facts", []).append(("alert", error, "coral"))
+        rows.append(row)
+    return rows
 
 
 def one_primary(rows):
@@ -213,9 +343,33 @@ def section(ui, prefs, policy):
     description = iface_(INTRO)
     addons = [row for row in (addon_row(policy),) if row is not None]
     from .app_policy import lock_rows   # ExternalApps and AllowExternalAppSteering, said on the rows they lock.
+    app_rows = lock_rows(_app_rows(ui.state_directory(), locked), policy)
+    kill_switch = bool(getattr(external_host, "kill_switch_reason", lambda: None)())
+    no_apps_allowed = policy.external_app_kinds is not None and not policy.external_app_kinds
+    third_party = _third_party_rows(app_rows, prefs, locked or no_apps_allowed, kill_switch=kill_switch)
+    addon_ops = _addon_ops()
+    detected_mods = {addon.module for addon in third_party_mcp.cached_detected()}
+    connected_apps = {row["app"] for row in app_rows
+                      if row.get("app") and isinstance(row.get("chip"), tuple) and len(row["chip"]) >= 2 and row["chip"][1] == "teal"}
+    effective = getattr(addon_ops, "effective_error", None)
+    recovered = getattr(addon_ops, "is_error_recovered", None)
+    incomplete_tpl = getattr(addon_ops, "SWITCH_INCOMPLETE", None)
+    errors_map = getattr(addon_ops, "addon_errors", {}) or {}
+    orphan_errors = [
+        line for mod, entry in list(errors_map.items())
+        if mod not in detected_mods
+        and (line := (effective(entry, prefs, connected_apps, active=False) if effective is not None
+                      else ("" if (recovered(entry, prefs, connected_apps) if recovered is not None
+                                   else (prefs.allow_local_cli and isinstance(entry, tuple) and entry and entry[0] == incomplete_tpl))
+                            else addon_ops.addon_error(mod))))
+    ]
+    if orphan_errors:
+        notices = list(notices) + [{"tone": "coral", "glyph": "alert",
+                                    "title": iface_(THIRD_PARTY_CHIP), "lines": orphan_errors}]
+    access_rows = lock_rows([access], policy)
     return {"title": iface_("External AI apps (MCP)"), "description": description, "id": "mcp_apps_card",
             "notices": notices,
-            "rows": lock_rows([access] + _app_rows(ui.state_directory(), locked), policy) + addons}
+            "rows": access_rows + one_primary(third_party + app_rows) + addons}
 
 
 def _blocked(reason, holder):

@@ -1138,7 +1138,7 @@ static bool rna_Window_angelo_is_active_get(PointerRNA *ptr)
 }
 
 /* Angelo: the window's input method state, for a script's own text field
- * (#bke::wmIMEOwnerType::Script). Offsets are characters, as Python indexes a string.
+ * (#bke::wmIMEOwnerType::Script). Composition offsets are characters. Document offsets use UTF-16.
  * A build without IME reports no session and no composition. */
 #  ifdef WITH_INPUT_IME
 static const wmIMEData *rna_Window_ime_data(PointerRNA *ptr)
@@ -1231,6 +1231,18 @@ static void rna_Window_ime_composition_selection_get(PointerRNA *ptr, int *value
   const wmIMEData *data = rna_Window_ime_data(ptr);
   values[0] = data ? rna_Window_ime_column(data, data->sel_start) : -1;
   values[1] = data ? rna_Window_ime_column(data, data->sel_end) : -1;
+#  else
+  UNUSED_VARS(ptr);
+  values[0] = values[1] = -1;
+#  endif
+}
+
+static void rna_Window_ime_replacement_get(PointerRNA *ptr, int *values)
+{
+#  ifdef WITH_INPUT_IME
+  const wmIMEData *data = rna_Window_ime_data(ptr);
+  values[0] = data ? data->replacement_start : -1;
+  values[1] = data ? data->replacement_end : -1;
 #  else
   UNUSED_VARS(ptr);
   values[0] = values[1] = -1;
@@ -3332,6 +3344,15 @@ static void rna_def_window(BlenderRNA *brna)
       prop,
       "IME Composition Selection",
       "The segment being converted, start and end in characters (-1 when not reported)");
+
+  prop = RNA_def_property(srna, "ime_replacement", PROP_INT, PROP_NONE);
+  RNA_def_property_array(prop, 2);
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE);
+  RNA_def_property_int_funcs(prop, "rna_Window_ime_replacement_get", nullptr, nullptr);
+  RNA_def_property_ui_text(
+      prop,
+      "IME Replacement",
+      "Document range to replace, start and exclusive end in UTF-16 units (-1 for the selection)");
 
   prop = RNA_def_property(srna, "ime_caret", PROP_INT, PROP_NONE);
   RNA_def_property_array(prop, 4);

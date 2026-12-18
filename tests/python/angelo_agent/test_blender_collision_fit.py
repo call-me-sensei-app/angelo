@@ -3,8 +3,8 @@
 """Collision for every engine: convex hulls and a multi-hull decomposition, as Game Physics colliders, in a real
 background Blender.
 
-Game-engine users' most repeated collision request is fitted collision that reaches their engine (a survey of
-game-engine users' requests, 2026-11-14, theme 1: Godot proposals, Unreal forum UCX threads,
+Game-engine users' most repeated collision request is fitted collision that reaches their engine (angelo-cloud
+``docs/roadmap-2.x/game-engine-user-requests-2026-11-14.md``, theme 1: Godot proposals, Unreal forum UCX threads,
 Send to Unreal issues, seven paid add-ons). Angelo's Game Physics (``doc/angelo/game_physics.rst``) fits primitives
 and a single convex hull and writes OMI, which Godot reads, but has no decomposition: a concave prop collides as its
 hull (a chair as a block, a doorway shut). ``collision_fit`` is the one module the splat collision mesh and the

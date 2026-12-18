@@ -50,7 +50,7 @@ def _configure_modifier(context, obj, modifier, kind, settings):
         if name is None or key in ('mirror_object', 'operand'):
             continue  # Written above, or (clear, adaptive) not a property of its own.
         if key in OPERAND_SETTINGS:
-            value = _operand(context, obj, kind, value)
+            value = None if value is None else _operand(context, obj, kind, value)
         setattr(modifier, name, value)
         written[name] = value
     adaptive = adaptive_values(settings) if kind == 'SUBSURF' else {}
@@ -80,8 +80,8 @@ def flesh_colliders(context, name):
     return resolve(context, name)
 
 
-# A Shrinkwrap's target and a Curve modifier's object: staged objects, checked by _operand.
-OPERAND_SETTINGS = frozenset({'target', 'object'})
+# A Shrinkwrap's target, a Curve modifier's object, and a Simple Deform's origin: staged objects checked by _operand.
+OPERAND_SETTINGS = frozenset({'target', 'object', 'origin'})
 
 
 def _operand(context, obj, kind, reference):
@@ -90,7 +90,7 @@ def _operand(context, obj, kind, reference):
         raise RefusalError('A modifier operand resolves to the target itself', code='VALIDATION')
     if kind == 'SHRINKWRAP':
         _mesh(context, operand)
-    elif operand.type != 'CURVE':
+    elif kind == 'CURVE' and operand.type != 'CURVE':
         raise RefusalError('A Curve modifier needs a staged curve object', code='VALIDATION')
     return operand
 

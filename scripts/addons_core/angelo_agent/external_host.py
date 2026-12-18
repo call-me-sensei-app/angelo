@@ -15,10 +15,7 @@ report ``stale`` until that explicit rotation.
 """
 
 from collections import OrderedDict
-import os
-import tempfile
-import threading
-import time
+import os, sys, tempfile, threading, time
 from pathlib import Path
 
 from . import app_policy, change_clock, managed_policy, product_env
@@ -80,7 +77,7 @@ class UiEnvironment(AgentUi, VisibilityUi):
 
     def access_requested(self):
         prefs = self.ui.preferences()
-        return bool(prefs is not None and getattr(prefs, "allow_local_cli", False))
+        return bool(prefs and getattr(prefs, "allow_local_cli", False))
 
     def make_controller(self, session_id):
         self.sessions()
@@ -379,6 +376,9 @@ class ExternalHost(AgentChannels, DirectChannels, PartChannels):
             note = notice("Local CLI client '{label}'. It reads Angelo's status only and runs no tool: no scene, file, "
                           "memory, billing or provider changes.", label=label)
         state["messages"].append({"role": "system", **note})
+        if label in self.apps():
+            from . import new_chat_model
+            new_chat_model.inherit_external(directory, state)
         SessionStore(directory, state["id"]).save(state)
         sessions = self.env.sessions()
         sessions.update(state)
@@ -446,9 +446,10 @@ def pump(ui):
         try: _host.stop(Text(STOPPED, details=Text(DETAILS)))
         except Exception: _host.server = _host.service = None
         _host.status, _host.failed = Text(STOPPED, details=Text(DETAILS)), True
-    from . import session_page
+    from . import session_page, third_party_mcp_notice
     session_page.pump_safely(_host)
     refresh_notice(ui)
+    third_party_mcp_notice.pump_safely()
 
 
 def refresh_notice(ui):
@@ -466,8 +467,11 @@ def shutdown():
     global _host
     if _host is not None: _host.stop(wait=True)
     _host = None
-    from . import session_page
+    from . import session_page, third_party_mcp, third_party_mcp_notice
     session_page.unregister()
+    third_party_mcp_notice.reset()
+    third_party_mcp.reset_cache()
+    if (ops := sys.modules.get(f"{__package__}.third_party_mcp_ops")) is not None: ops.reset()
 
 
 def kill_switch_reason(environ=None):

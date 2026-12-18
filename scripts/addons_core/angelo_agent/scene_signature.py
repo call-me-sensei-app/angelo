@@ -16,7 +16,7 @@ import hashlib
 from array import array
 from itertools import islice
 
-from . import script_mesh_check
+from . import script_mesh_check, mesh_buffers
 from .motion_facts import motion_signature
 
 LIMIT = 1000   # Objects a signature keeps; a larger scene's signature is ``truncated``.
@@ -81,7 +81,7 @@ def scene_signature(scene, targets=None):
             from . import native_fingerprint
             if not native_fingerprint.mesh_attribute_read(data, 'position', 'POINT', 'FLOAT_VECTOR', coordinates):
                 with script_mesh_check.reading(data):   # A read: the mesh's seals stay as they were.
-                    data.vertices.foreach_get("co", coordinates)
+                    mesh_buffers.read_positions(data, coordinates)
             geometry = hashlib.blake2b(coordinates,digest_size=32).hexdigest()
             vertex_budget -= vertices
         elif mesh:

@@ -42,7 +42,7 @@ def apply(stage, live_scene, source_map, undo_journal):
         commit_staged_toggles(stage, source_map, undo_journal)
     if stage.extras.get("v250_space_switch_constraints"):
         from .action_animator_pack_ops import commit_staged_space_switch_constraints
-        commit_staged_space_switch_constraints(stage, undo_journal)
+        commit_staged_space_switch_constraints(stage, undo_journal, live_scene=live_scene)
     if stage.extras.get("v250_ref_board_overlay"):
         from .ref_board_overlay import install_pending_ref_board_overlay
         install_pending_ref_board_overlay(stage, live_scene, undo_journal)

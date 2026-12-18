@@ -12,19 +12,14 @@ seeded settled variants. Lazy-imports ``numpy`` inside execution functions.
 from dataclasses import dataclass
 
 from .cloth_aniso_cage import (
-    PROXY_CAGE_AUTO_THRESHOLD,
-    compute_anisotropic_edge_alphas,
-    measure_anisotropic_grain_strain,
-    solve_multilayer_via_proxy_cage,
+    PROXY_CAGE_AUTO_THRESHOLD, compute_anisotropic_edge_alphas,
+    measure_anisotropic_grain_strain, solve_multilayer_via_proxy_cage,
 )
 from .cloth_contact_hash import MeshSurfaceIndex, build_exclusion_sets
 from .cloth_fabric_library import GRAVITY_M_S2, LAYER_ORDER_MAX, LAYER_ORDER_MIN, resolve_fabric_physics, validate_physical_parameters
 from .cloth_fit_metrics import (
-    measure_edge_strain,
-    measure_inter_layer_penetration_bsd,
-    project_layer_separation_bsd,
-    push_outer_over_inner_bsd,
-    run_python_multilayer_substeps,
+    measure_edge_strain, measure_inter_layer_penetration_bsd,
+    project_layer_separation_bsd, push_outer_over_inner_bsd, run_python_multilayer_substeps,
 )
 from .cloth_pin_projection import regularize_pin_offsets
 from .cloth_refit_align import apply_rigid_islands
@@ -63,6 +58,7 @@ class ClothLayerInput:
     uv_coords: object = None
     drape_mode: str = "STANDARD"
     anisotropic_grain: bool = True
+    init_vel: object = None
 
 
 def compute_vertex_masses(verts, tris, area_density_kg_m2, cloth_mask, pin_weights):
@@ -179,7 +175,10 @@ def _prepare_layer_state(orig_idx, layer, safe_body, variant_seed, self_collisio
         x[cloth_idx] += pert * (1.0 - pin_w[cloth_idx])[:, None]
 
     return {
-        "orig_idx": orig_idx, "layer": layer, "phys": phys, "x": x, "vel": np.zeros_like(x),
+        "orig_idx": orig_idx, "layer": layer, "phys": phys, "x": x,
+        "vel": np.zeros_like(x), "init_vel_mps": (
+            np.asarray(layer.init_vel, dtype=np.float64).reshape(n, 3).copy() if layer.init_vel is not None else None
+        ),
         "pin_targets": x.copy(), "pin_w": pin_w, "cmask": cmask, "cloth_idx": cloth_idx,
         "cloth_edges": cloth_edges, "cloth_tris": cloth_tris, "rest_lens": rest_lens,
         "pattern_lens": pattern_lens, "edge_alpha": edge_alpha, "bend_pairs": bend_pairs, "bend_lens": bend_lens,
@@ -189,7 +188,7 @@ def _prepare_layer_state(orig_idx, layer, safe_body, variant_seed, self_collisio
         "lining_mask": lining_mask, "lining_partner": lining_partner, "lining_thick": lining_thick,
         "tri_max_edge": tri_max_edge,
         "q_cache": TemporalBodyQueryCache(safe_body, n),
-        "excl_adj": build_exclusion_sets(n, cloth_edges, cloth_tris, seam_pairs=seam_pairs) if self_collision else None,
+        "excl_adj": None,
     }
 
 
@@ -225,18 +224,9 @@ def _measure_all_inter_layer(states, safe_body):
 
 
 def solve_multilayer_cloth(
-    layers,
-    body_query,
-    *,
-    substeps=24,
-    variant_seed=0,
-    layer_gap_mm=1.8,
-    self_collision=True,
-    convergence_eps_mm=0.05,
-    dt=1.0 / 60.0,
-    use_native_solver=True,
-    backend_pref=BACKEND_AUTO,
-    proxy_cage_threshold=PROXY_CAGE_AUTO_THRESHOLD,
+    layers, body_query, *, substeps=24, variant_seed=0, layer_gap_mm=1.8, self_collision=True,
+    convergence_eps_mm=0.05, dt=1.0 / 60.0, use_native_solver=True, backend_pref=BACKEND_AUTO,
+    proxy_cage_threshold=PROXY_CAGE_AUTO_THRESHOLD, return_velocities=False,
 ):
     """Simultaneously simulate 1..N touching garment layers under C++/Metal XPBD+DAT or NumPy fallback."""
     import numpy as np
@@ -260,6 +250,7 @@ def solve_multilayer_cloth(
             substeps=substeps, variant_seed=variant_seed, layer_gap_mm=layer_gap_mm,
             self_collision=self_collision, convergence_eps_mm=convergence_eps_mm, dt=dt,
             use_native_solver=use_native_solver, backend_pref=backend_pref,
+            return_velocities=return_velocities,
         )
 
     gap_ok, gap_warns = validate_physical_parameters({"layer_gap_mm": float(layer_gap_mm)})
@@ -292,27 +283,28 @@ def solve_multilayer_cloth(
     pre_layer_pen_max = round(max(pre_l_pens, default=0.0), 3)
 
     layer_gap_m = max(0.0003, float(layer_gap_mm) * 0.001)
-    init_idx = {}
-    try:
-        for idx_s, st in enumerate(states):
-            _project_body_collision(
-                st["x"], st["cloth_idx"], st["cloth_tris"], _safe_body, st["clearance_m"],
-                friction=0.0, lining_mask=st["lining_mask"], inv_mass=st["inv_mass"], tri_max_edge=st["tri_max_edge"],
-            )
-            for prev_i in range(idx_s):
-                inner = states[prev_i]
-                if prev_i not in init_idx and len(inner["cloth_tris"]):
-                    init_idx[prev_i] = MeshSurfaceIndex(inner["x"], inner["cloth_tris"])
-                if prev_i in init_idx:
-                    sep = 0.5 * (inner["phys"]["thickness_m"] + st["phys"]["thickness_m"]) + layer_gap_m
-                    project_layer_separation_bsd(
-                        st["x"], st["cloth_idx"], st["cloth_tris"], inner["x"], init_idx[prev_i], sep, _safe_body,
-                        friction=0.0,
-                    )
-            regularize_pin_offsets(st["pin_targets"], st["x"], st["cloth_edges"], st["pin_w"])
-            st["pin_targets"] = st["x"].copy()
-    finally:
-        _close_indices(init_idx)
+    has_init_vel = any(st["init_vel_mps"] is not None for st in states)
+    if not has_init_vel:
+        init_idx = {}
+        try:
+            for idx_s, st in enumerate(states):
+                _project_body_collision(
+                    st["x"], st["cloth_idx"], st["cloth_tris"], _safe_body, st["clearance_m"],
+                    friction=0.0, lining_mask=st["lining_mask"], inv_mass=st["inv_mass"], tri_max_edge=st["tri_max_edge"],
+                )
+                for prev_i in range(idx_s):
+                    inner = states[prev_i]
+                    if prev_i not in init_idx and len(inner["cloth_tris"]):
+                        init_idx[prev_i] = MeshSurfaceIndex(inner["x"], inner["cloth_tris"])
+                    if prev_i in init_idx:
+                        sep = 0.5 * (inner["phys"]["thickness_m"] + st["phys"]["thickness_m"]) + layer_gap_m
+                        project_layer_separation_bsd(
+                            st["x"], st["cloth_idx"], st["cloth_tris"], inner["x"], init_idx[prev_i], sep, _safe_body, friction=0.0,
+                        )
+                regularize_pin_offsets(st["pin_targets"], st["x"], st["cloth_edges"], st["pin_w"])
+                st["pin_targets"] = st["x"].copy()
+        finally:
+            _close_indices(init_idx)
 
     steps = max(0, int(substeps))
     dt_sub = min(float(dt), 1.0 / 180.0) if steps > 0 else float(dt)
@@ -323,6 +315,7 @@ def solve_multilayer_cloth(
     solver_backend = getattr(body_query, "backend", "CALLBACK")
 
     native_bvh = getattr(body_query, "native_bvh", None) if use_native_solver else None
+    init_vels = [st["init_vel_mps"] for st in states] if has_init_vel else None
     native_out = None
     if native_bvh is not None and steps > 0:
         try:
@@ -330,30 +323,37 @@ def solve_multilayer_cloth(
                 states, native_bvh,
                 substeps=steps, xpbd_iters=5, dt_sub=dt_sub, gravity_z=GRAVITY_M_S2,
                 layer_gap_m=layer_gap_m, convergence_eps_m=eps_m,
-                enable_self_vt_ee=bool(self_collision), enable_dat=True,
-                backend_pref=backend_pref,
+                enable_self_vt_ee=bool(self_collision), enable_dat=True, backend_pref=backend_pref,
+                init_velocities=init_vels, return_velocities=bool(return_velocities),
+                use_explicit_pin_targets=True,
             )
         except Exception:
             native_out = None
 
     if native_out is not None:
         pos_slices, nstats = native_out
-        for st, pos_new in zip(states, pos_slices):
+        for idx_l, (st, pos_new) in enumerate(zip(states, pos_slices)):
             st["x"] = pos_new
-        substeps_run = nstats["substeps_run"]
-        converged = nstats["converged"]
-        vt_pairs = nstats["vt_pairs_resolved"]
-        ee_pairs = nstats["ee_pairs_resolved"]
-        dat_truncs = nstats["dat_truncations"]
-        self_pairs_total = vt_pairs + ee_pairs
-        solver_backend = nstats["backend"]
+            if return_velocities and "velocities" in nstats:
+                st["vel_mps"] = nstats["velocities"][idx_l]
+        substeps_run, converged = nstats["substeps_run"], nstats["converged"]
+        vt_pairs, ee_pairs, dat_truncs = nstats["vt_pairs_resolved"], nstats["ee_pairs_resolved"], nstats["dat_truncations"]
+        self_pairs_total, solver_backend = vt_pairs + ee_pairs, nstats["backend"]
     else:
+        for st in states:
+            if self_collision and st["excl_adj"] is None:
+                st["excl_adj"] = build_exclusion_sets(len(st["x"]), st["cloth_edges"], st["cloth_tris"], seam_pairs=st["seam_pairs"])
+            if st["init_vel_mps"] is not None:
+                st["vel"] = st["init_vel_mps"] * dt_sub
         substeps_run, converged, self_pairs_total, self_pairs_truncated = run_python_multilayer_substeps(
             states, _safe_body, steps=steps, dt_sub=dt_sub, gravity_m_s2=GRAVITY_M_S2,
             layer_gap_m=layer_gap_m, self_collision=self_collision, eps_m=eps_m,
-            proj_dist_fn=_project_distance_jacobi, proj_body_fn=_project_body_collision,
-            close_indices_fn=_close_indices,
+            proj_dist_fn=_project_distance_jacobi, proj_body_fn=_project_body_collision, close_indices_fn=_close_indices,
         )
+        if return_velocities:
+            inv_dt = 1.0 / max(dt_sub, 1e-6)
+            for st in states:
+                st["vel_mps"] = st["vel"] * inv_dt
 
     # Final exact clearance + monotonic BSD inter-layer polish across all ordered pairs.
     # When native C++/Metal solver ran, it already performed full centroid + reciprocal + Taubin polish;
@@ -451,33 +451,29 @@ def solve_multilayer_cloth(
     post_l_clips, post_l_pens = _measure_all_inter_layer(states, _safe_body)
     total_body_clip = total_layer_clip = 0
     max_body_pen_mm = max_layer_pen_mm = 0.0
-    per_layer_receipt = []
-    solved_out = [None] * len(layers)
+    per_layer_receipt, solved_out = [], [None] * len(layers)
+    vels_out = ([None] * len(layers)) if return_velocities else None
 
     for idx_s, st in enumerate(states):
         _nf, _nmf, sdf = _safe_body(st["x"])
         b_clip = int(np.count_nonzero(sdf < -1e-4))
         b_pen_mm = round(float(max(0.0, -float(np.min(sdf)))) * 1000.0, 3) if len(sdf) else 0.0
-        total_body_clip += b_clip
-        max_body_pen_mm = max(max_body_pen_mm, b_pen_mm)
-
+        total_body_clip, max_body_pen_mm = total_body_clip + b_clip, max(max_body_pen_mm, b_pen_mm)
         l_clip, l_pen_mm = post_l_clips[idx_s], post_l_pens[idx_s]
-        total_layer_clip += l_clip
-        max_layer_pen_mm = max(max_layer_pen_mm, l_pen_mm)
-        edge_mean, _edge_max = measure_edge_strain(st["x"], st["cloth_edges"], st["rest_lens"])
+        total_layer_clip, max_layer_pen_mm = total_layer_clip + l_clip, max(max_layer_pen_mm, l_pen_mm)
+        edge_mean, _ = measure_edge_strain(st["x"], st["cloth_edges"], st["rest_lens"])
         pat_mean, pat_max = measure_edge_strain(st["x"], st["cloth_edges"], st["pattern_lens"])
         grain_rec = measure_anisotropic_grain_strain(st["x"], st["cloth_edges"], st["pattern_lens"], uv_coords=st["layer"].uv_coords)
-
         solved_out[st["orig_idx"]] = st["x"]
+        if vels_out is not None:
+            vels_out[st["orig_idx"]] = st.get("vel_mps", np.zeros_like(st["x"]))
         per_layer_receipt.append({
             "name": st["layer"].name, "layer_order": int(st["layer"].layer_order),
             "fabric_preset": st["phys"]["fabric_preset"], "gsm": st["phys"]["gsm"],
-            "fabric_overrides": dict(st["layer"].fabric_overrides or {}),
-            "thickness_mm": st["phys"]["thickness_mm"],
+            "fabric_overrides": dict(st["layer"].fabric_overrides or {}), "thickness_mm": st["phys"]["thickness_mm"],
             "flexural_rigidity_unm": st["phys"]["flexural_rigidity_unm"],
             "warp_stiffness_nm": st["phys"]["warp_stiffness_nm"], "weft_stiffness_nm": st["phys"]["weft_stiffness_nm"],
-            "damping": st["phys"]["damping"], "friction_skin": st["phys"]["friction_skin"],
-            "friction_cloth": st["phys"]["friction_cloth"],
+            "damping": st["phys"]["damping"], "friction_skin": st["phys"]["friction_skin"], "friction_cloth": st["phys"]["friction_cloth"],
             "pre_body_clipped_verts": st["pre_clip"], "pre_body_penetration_mm": st["pre_pen"],
             "post_body_clipped_verts": b_clip, "post_body_penetration_mm": b_pen_mm,
             "pre_inter_layer_clipped_verts": st["pre_l_clip"], "pre_inter_layer_penetration_mm": st["pre_l_pen"],
@@ -486,15 +482,16 @@ def solve_multilayer_cloth(
             **grain_rec, "out_of_physical_range": st["phys"]["out_of_physical_range"],
         })
 
-    return solved_out, {
-        "layers": per_layer_receipt, "substeps_run": substeps_run, "converged": converged,
-        "variant_seed": int(variant_seed),
+    receipt = {
+        "layers": per_layer_receipt, "substeps_run": substeps_run, "converged": converged, "variant_seed": int(variant_seed),
         "post_body_clipped_verts": total_body_clip, "post_body_penetration_mm": round(max_body_pen_mm, 3),
         "pre_inter_layer_clipped_verts": pre_layer_clip_total, "pre_inter_layer_penetration_mm": pre_layer_pen_max,
         "post_inter_layer_clipped_verts": total_layer_clip, "post_inter_layer_penetration_mm": round(max_layer_pen_mm, 3),
         "self_collision_pairs_resolved": int(self_pairs_total), "self_pairs_truncated": self_pairs_truncated,
         "vt_pairs_resolved": int(vt_pairs), "ee_pairs_resolved": int(ee_pairs),
         "dat_truncations": int(dat_truncs), "proxy_cage_used": False,
-        "out_of_physical_range": any_oob, "physical_warnings": all_warnings,
-        "solver_backend": solver_backend,
+        "out_of_physical_range": any_oob, "physical_warnings": all_warnings, "solver_backend": solver_backend,
     }
+    if vels_out is not None:
+        receipt["layer_velocities"] = vels_out
+    return solved_out, receipt

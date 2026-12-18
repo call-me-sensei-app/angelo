@@ -114,8 +114,9 @@ def agent_capabilities(family, names=None, controller=None):
         return dict(result,**validation_capabilities())
     if family=='RECIPES':
         return dict(result,**recipe_capabilities())
+    limits = {k: v for k, v in copy.deepcopy(CAPABILITIES).items() if k != 'kinds'}
     return dict(result,families=['ACTIONS','QUERIES','CHECKS','RECIPES','TOOLS','FEATURES'],action_kinds=list(ACTION_SCHEMAS),
-                limits=copy.deepcopy(CAPABILITIES),runtime=_runtime_facts(),
+                limits=limits,runtime=_runtime_facts(),
                 workflow=['Observe exact document handles/revisions','Apply a tested recipe in one call, or expand it to review or extend',
                           'Submit a bounded program with expected checks','Inspect staged preview or verified commit'],
                 cancellation='Cooperative between staged operations; a running native kernel or privileged script remains atomic.',

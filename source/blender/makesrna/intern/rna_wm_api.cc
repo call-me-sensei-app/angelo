@@ -846,12 +846,17 @@ static wmEvent *rna_Window_event_add_simulate(wmWindow *win,
 
 /* Angelo: a script's own text field and the window's input method
  * (#bke::wmIMEOwnerType::Script). Without IME support they do nothing. */
-static bool rna_Window_ime_attach(wmWindow *win, const int x, const int y, const int height)
+static bool rna_Window_ime_attach(wmWindow *win,
+                                  const int x,
+                                  const int y,
+                                  const int height,
+                                  const int selection_start,
+                                  const int selection_end)
 {
 #  ifdef WITH_INPUT_IME
-  return WM_window_IME_script_attach(win, x, y, height);
+  return WM_window_IME_script_attach(win, x, y, height, selection_start, selection_end);
 #  else
-  UNUSED_VARS(win, x, y, height);
+  UNUSED_VARS(win, x, y, height, selection_start, selection_end);
   return false;
 #  endif
 }
@@ -1132,6 +1137,8 @@ void RNA_api_window(StructRNA *srna)
   RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
   parm = RNA_def_int(func, "height", 1, 1, INT_MAX, "", "", 1, INT_MAX);
   RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  RNA_def_int(func, "selection_start", -1, -1, INT_MAX, "", "Selection start in UTF-16 units", -1, INT_MAX);
+  RNA_def_int(func, "selection_end", -1, -1, INT_MAX, "", "Selection end in UTF-16 units", -1, INT_MAX);
   parm = RNA_def_boolean(func,
                          "attached",
                          false,

@@ -113,23 +113,32 @@ def _find(context, obj, params, target=None):
 
 def _copy(context, material, name):
     """An independent copy for ``copy_as``: a new datablock under ``name``, its nested groups resolved at commit."""
+    from .program_material_facts import record_copy
+    private = derived_material(context, material, name, "material_assign")
+    record_copy(context, material, private, name)
+    return private
+
+
+def derived_material(context, material, name, kind):
+    """A new shader derived from an owned stage material, with its own identity and the same nested groups."""
     from .node_edit_spec import EDITED, MODE, SOURCE
+    from .program_material_provenance import CLONE_MARKER, MARKER
+    if material not in context.owned_ids:
+        raise RefusalError(f"{kind} requires a staged source material", code="UNSUPPORTED")
     animation = material.animation_data
     if animation is not None and (animation.action is not None or len(animation.drivers)):
-        raise RefusalError("material_assign ANIMATED_MATERIAL: copying an animated material is reviewed Python",
+        raise RefusalError(f"{kind} ANIMATED_MATERIAL: copying an animated material is reviewed Python",
                            code="UNSUPPORTED")
     private = context.track_id(material.copy())
     if private.node_tree is not None:
         context.owned_ids.add(private.node_tree)  # Embedded: removed with its material.
-    for key in (SOURCE, EDITED, MODE):
+    for key in (SOURCE, EDITED, MODE, CLONE_MARKER, MARKER):
         if key in private.keys():
             del private[key]
     private.name = name
     if private.name != name:
-        raise name_taken("material_assign", name)
+        raise name_taken(kind, name)
     private[COPY] = 1
-    from .program_material_facts import record_copy
-    record_copy(context, material, private, name)
     return private
 
 

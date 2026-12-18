@@ -9,6 +9,7 @@ import hashlib
 import math
 
 from .cloth_refit_spec import ORIG_COORDS_ATTR, ORIG_FP_PROP, REFIT_KEY_PROP, REFIT_KEYS_MAP_PROP
+from . import mesh_buffers
 
 _DEFORM_ONLY_MODIFIERS = frozenset({
     "ARMATURE", "CAST", "CORRECTIVE_SMOOTH", "CURVE", "DISPLACE", "HOOK",
@@ -54,7 +55,7 @@ def check_mesh_finite_coords(mesh, label):
     if n == 0:
         return
     buf = np.empty(n * 3, dtype=np.float32)
-    mesh.vertices.foreach_get("co", buf)
+    mesh_buffers.read_positions(mesh, buf)
     if not np.all(np.isfinite(buf)):
         raise ValueError("'%s' contains non-finite vertex coordinates" % label)
 
@@ -130,7 +131,7 @@ def read_mesh_rest_coords(garment_obj):
     if n == 0:
         return np.zeros((0, 3), dtype=np.float64)
     buf = np.empty(n * 3, dtype=np.float32)
-    mesh.vertices.foreach_get("co", buf)
+    mesh_buffers.read_positions(mesh, buf)
     return buf.reshape(n, 3).astype(np.float64)
 
 
@@ -375,11 +376,11 @@ def add_rest_delta_to_garment(garment_obj, delta_local):
                 continue
             write_key_block_coords(kb, read_key_block_coords(kb, n) + delta_local)
     co = np.empty(n * 3, dtype=np.float32)
-    garment_obj.data.vertices.foreach_get("co", co)
+    mesh_buffers.read_positions(garment_obj.data, co)
     flat = (co.reshape(n, 3).astype(np.float64) + delta_local).astype(np.float32).ravel()
     if not np.all(np.isfinite(flat)):
         raise ValueError("Non-finite garment coordinates after rest-space clipping correction")
-    garment_obj.data.vertices.foreach_set("co", flat)
+    mesh_buffers.write_positions(garment_obj.data, flat)
     garment_obj.data.update()
     if fp_was_valid:
         garment_obj.data[ORIG_FP_PROP] = coords_fingerprint(effective_garment_local_coords(garment_obj))

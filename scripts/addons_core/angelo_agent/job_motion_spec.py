@@ -10,7 +10,10 @@ character (``motion_checks``), so the agent verifies the result instead of trust
 
 Or an in-between instead of words: ``between`` [from, to] (scene frames where the character already has poses) asks
 MotionBricks for the motion that leads from the pose at ``from`` to the pose at ``to`` (job_motion_between).
+A third source, ``combo``, connects an ordered list of poses from the rig (motion_combo_spec).
 """
+
+from . import motion_combo_spec
 
 KIND = "MOTION"
 MAX_SEGMENTS = 8
@@ -24,6 +27,7 @@ POSE_KEEPS = ("body", "left_hand", "right_hand", "left_foot", "right_foot")
 MAX_POSES = 8
 BETWEEN_SECONDS = (17 / 30.0, 57 / 30.0)   # MotionBricks: 17 to 57 model frames from one pose to the next.
 
+
 def schema(handle):
     """The job tool's properties for this kind. Bounds and handles are checked by ``validate`` (as every job field
     is: the declaration is sent on every turn, so it carries only the shapes; ``handle`` is kept for the caller's
@@ -35,6 +39,7 @@ def schema(handle):
         "path": {"type": "string"},
         "reach": {"type": "array", "items": {"type": "object", "properties": {
             "segment": {"type": "integer"}, "to": {"type": "string"}}, "required": ["segment", "to"]}},
+        "combo": motion_combo_spec.schema(),
         "between": {"type": "array", "items": {"type": "integer"}},
         "poses": {"type": "array", "items": {"type": "object", "properties": {
             "frame": {"type": "integer"}, "keep": {"type": "string", "enum": list(POSE_KEEPS)}},
@@ -44,16 +49,25 @@ def schema(handle):
     }
 
 
-FIELDS = ("target", "segments", "between", "poses", "path", "reach", "root_motion", "seed")
+FIELDS = ("target", "segments", "combo", "between", "poses", "path", "reach", "root_motion", "seed")
 # Sent with every request, so only what the agent chooses by; ai_motion.rst has the rest.
 DESCRIPTION = ("MOTION animates armature target from segments (seconds<=10 each), along curve path or reaching "
                "objects at segment ends (reach); poses hold target pose at frame; or between [from,to] (%.2g-%.2g s) "
-               "fills in-between motion. " % BETWEEN_SECONDS)   # The schema gives each field's shape; only what it can't say is here.
+               "fills in-between motion. Or combo.poses connects action frames with gap, hold and ease. " % BETWEEN_SECONDS)
 
 
 def validate(args, request, handle, refuse):
     """Check and normalize the job's own fields into ``request``; ``handle(value, name)`` resolves an object handle
     (``job_spec._handle``), ``refuse(message)`` raises the job's refusal."""
+    if "combo" in args:
+        for field in ("segments", "path", "reach", "poses", "between", "seed", "root_motion"):
+            if field in args:
+                refuse("combo makes a complete motion and cannot take " + field)
+        try:
+            request["combo"] = motion_combo_spec.recipe(args["combo"])
+        except ValueError as error:
+            refuse(str(error))
+        return
     if "between" in args:
         _validate_between(args, request, refuse)
         return

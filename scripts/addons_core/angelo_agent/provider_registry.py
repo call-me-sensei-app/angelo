@@ -15,7 +15,7 @@ from .ui_text import n_
 # Section titles and descriptions in Preferences > AI Providers (marked for translation, translated where drawn).
 GROUPS = ((CODING, n_("Coding agents"), n_("Models that operate Angelo through the native agent runtime")),
           (GENAI, n_("Media generation"), n_("Image, 3D and video providers used by Media Studio and Generation Flows")))
-PROVIDER_NAMES = {"OPENAI": "OpenAI", "ANTHROPIC": "Anthropic", "XAI": "Grok / xAI",
+PROVIDER_NAMES = {"OPENCODE": "OpenCode", "OPENAI": "OpenAI", "ANTHROPIC": "Anthropic", "XAI": "Grok / xAI",
                   "MINIMAX": "MiniMax", "KIMI": "Kimi / Moonshot", "DEEPSEEK": "DeepSeek",
                   "QWEN": "Qwen / Alibaba", "GOOGLE": "Google Gemini",
                   "BYTEPLUS": "BytePlus", "TRIPO": "Tripo", "MESHY": "Meshy", "FAL": "fal",
@@ -432,10 +432,11 @@ USAGE_SEPARATOR = " · "
 API_BILLING, TEAM_BILLING, SUBSCRIPTION = n_("API billing"), n_("Angelo team"), n_("Subscription")
 UNVERIFIED, STANDING_CONSENT, PRICE_UNKNOWN = n_("unverified access"), n_("standing consent"), n_("price unknown")
 SUBSCRIPTION_USAGE = n_("subscription usage")   # The AI Enhance label's (studio_host.enhancer).
-USAGE_WORDS = frozenset({API_BILLING, TEAM_BILLING, SUBSCRIPTION, UNVERIFIED, STANDING_CONSENT, PRICE_UNKNOWN,
+LOCAL_ACCOUNT = n_("OpenCode account")
+USAGE_WORDS = frozenset({LOCAL_ACCOUNT, API_BILLING, TEAM_BILLING, SUBSCRIPTION, UNVERIFIED, STANDING_CONSENT, PRICE_UNKNOWN,
                          SUBSCRIPTION_USAGE})
 
 
 def billing_label(mode):
     method = spec_for(mode)["method"]
-    return {"API_KEY": API_BILLING, TEAM: TEAM_BILLING, ENDPOINT: API_BILLING}.get(method, SUBSCRIPTION)
+    return {"LOCAL": LOCAL_ACCOUNT, "API_KEY": API_BILLING, TEAM: TEAM_BILLING, ENDPOINT: API_BILLING}.get(method, SUBSCRIPTION)

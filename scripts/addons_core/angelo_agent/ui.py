@@ -20,7 +20,7 @@ from . import grant_guard  # noqa: E402  (only the person grants: grant_guard.gr
 from . import console, docking, preferences_ui, chat_popovers, chat_titles, chat_view, saved_keys_ui, state_paths, native_suggestions, team_account_ui
 from . import antigravity_provider, antigravity_signin, gemini_subscription, mcp_sessions, script_access, shared_keys_ui
 from . import agent_runtime, camera_preview_setting, runtime_bindings, document_identity, document_scene, external_ui, fab_preferences, job_desktop_prefs, live_windows, parallel_setting, pending_delivery, preference_definitions, script_errors, strict_protection, text_layout, worker_consent_lead, worker_dispatch, worker_mirror_reader, worker_resume
-from . import agent_changes_forget, approval_wait, changes_popup, chat_changes, chat_guard, chat_pending, chat_start_states, chat_workspace_notice, conversations_ui, edit_tool_hold, goal_loop, main_wake, model_picker_ui, layout_hold, timer_jobs
+from . import agent_changes_forget, approval_wait, changes_popup, chat_changes, chat_guard, chat_pending, chat_start_states, chat_workspace_notice, conversations_ui, edit_tool_hold, goal_loop, main_wake, model_picker_ui, layout_hold, new_chat_model, project_folder_ui, timer_jobs
 from .ui_kit import paragraph   # Dialog sentences wrap, so a longer translation is never clipped.
 from .pump_guard import keep_alive
 from .connection_access import (collaborators_allowed, connection_records, find_connection, gemini_text_binding,  # noqa: F401
@@ -163,6 +163,7 @@ def choose_model_connection(controller, connection_id, model="", remember=True):
         _memory_keys.get(record["id"], ""), connection_id, models, model)
     if remember:
         remember_preferred_mode(record["mode"])
+        new_chat_model.remember(state_directory(), connection_id, model or "")   # Next new chat starts on it.
     refresh_connected_models()
 
 
@@ -320,7 +321,9 @@ def create_session(mode=None, connection_id=None):
     controller.state["connection_id"] = connection_id
     controller.api_key = _memory_keys.get(connection_id, "")
     if record and connection_ready(record):   # Its models with it: a new chat never asks for one its connection has.
-        chat_start_states.bind_models(controller, connection_settings(record["mode"], record=record), catalogs().entries.get(record["id"]))
+        offered = catalogs().entries.get(record["id"])
+        new_chat_model.apply_new_chat(getattr(getattr(controller, "store", None), "directory", None), current, controller, record, offered)
+        chat_start_states.bind_models(controller, connection_settings(record["mode"], record=record), offered)
     controller.save()
     return controller
 
@@ -330,13 +333,16 @@ def connection_settings(mode, prefs=None, record=None):
     # The executables chosen in Preferences go to the launches by ``cli_runtime.choose``, never in settings, which a
     # chat keeps for its lifetime (where a script could change them in place).
     from . import cli_runtime
-    cli_runtime.choose(prefs.codex_path if prefs else "", prefs.claude_path if prefs else "")
+    cli_runtime.choose(prefs.codex_path if prefs else "", prefs.claude_path if prefs else "",
+                       getattr(prefs, "opencode_path", ""))
     settings = {
         "model": (prefs.claude_model if mode.startswith("claude_") else prefs.codex_model) if prefs and not custom_provider(mode) else "",
         "reuse_codex_login": prefs.reuse_codex_login if prefs else True,
         "reasoning": prefs.reasoning if prefs else "low", "extended_context_1m": False,
         "auth_directory": connection_directory(),
     }
+    if mode == "opencode":
+        settings.update(model="", opencode_agent=getattr(prefs, "opencode_agent", "build"))
     if record:
         settings.update(reuse_codex_login=record["reuse_native"], extended_context_1m=record.get("extended_context_1m") is True, connection_id=None if record["reuse_native"] else record["id"], record=record, model=migrate_model(record.get("model") or "", record["mode"]), native_profile=record.get("native_profile"))
     return settings
@@ -396,11 +402,7 @@ def prepare_controller(controller=None):   # An app's External conversation (ext
                       _memory_keys.get(record["id"] if record else mode, ""),
                       record["id"] if record else None,
                       catalogs().entries.get(record["id"]) if record else None)
-    from .files import FileWorkspace
-    from .private_roots import private_roots   # Every active and retained application-state folder.
-    project_path = bpy.data.filepath   # The file tools' folder: anchored by checkpoint_filesystem (document_folder),
-    controller.files = FileWorkspace(Path(project_path).parent if project_path else controller.workspace, own=controller.workspace,
-                                    excluded=private_roots(state_directory(), connection_directory(), connections().records.values()))
+    project_folder_ui.bind_workspace(controller, prefs)
     refresh_connected_models()
     controller.collaborators = [{"connection_id": r["id"], "name": r["name"], "provider": r["mode"],
         "billing": {"API billing": "API account"}.get(billing_label(r["mode"]), billing_label(r["mode"])),
@@ -441,6 +443,7 @@ def draw_ai_providers(layout, context):
             layout.prop(prefs, "helper_standing_consent")
         if group == CODING:
             draw_native_suggestions(layout, store)
+            layout.operator("angelo.connect_opencode", text="Connect OpenCode")
         from .providers_page_model import visible_records   # The feed's rule, as on the canvas.
         records = [r for r in visible_records(sys.modules[__name__], store) if spec_for(r["mode"])["group"] == group]
         if not records:
@@ -455,6 +458,8 @@ def draw_ai_providers(layout, context):
                 (edit := row.operator("angelo.new_connection", text="", icon='GREASEPENCIL')).connection_id, edit.group = record["id"], group
             row.operator("angelo.connection_menu", text="", icon='DOWNARROW_HLT').connection_id = record["id"]
             method = n_("Subscription") if record["method"] == "SUBSCRIPTION" else n_("API key")
+            if record["mode"] == "opencode":
+                method = n_("OpenCode account")
             box.label(text=iface_("{provider} · {method} · {status}", provider=PROVIDER_NAMES[record["provider"]],
                                   method=iface_(method), status=shown(connection_status(record))), translate=False)
             terms = plan_terms(record["mode"])
@@ -471,6 +476,7 @@ def draw_ai_providers(layout, context):
     if prefs is not None:
         layout.prop(prefs, "strict_script_protection")
     agent_changes_forget.draw_preferences(layout)
+    project_folder_ui.draw_preferences(layout, prefs)
     from . import studio
     studio.draw_enhancer_settings(layout)
     layout.separator()
@@ -505,8 +511,12 @@ class ANGELO_Preferences(fab_preferences.FabPreferences, job_desktop_prefs.JobDe
     # click paths, never a script, an add-on or a keymap entry, never in background); narrowing is always taken.
     codex_path: StringProperty(name="Codex executable", subtype="FILE_PATH",
                                update=grant_guard.setting("codex_path"))
+    opencode_path: StringProperty(name="OpenCode executable", subtype="FILE_PATH",
+                                   update=grant_guard.setting("opencode_path"))
+    opencode_agent: StringProperty(name="OpenCode agent", default="build", update=grant_guard.setting("opencode_agent"))
     claude_path: StringProperty(name="Claude Code executable", subtype="FILE_PATH",
                                 update=grant_guard.setting("claude_path"))
+    default_project_folder: StringProperty(name="Default project folder", subtype="DIR_PATH", default="", update=grant_guard.setting("default_project_folder"), description="Default folder where Angelo saves renders, exports and files for new unsaved scenes")
     reuse_codex_login: BoolProperty(name="Use existing native Codex sign-in", default=True,
                                    update=grant_guard.setting("reuse_codex_login"),
                                    description="Use your CLI's existing login; configuration overrides are process-local. API-key mode always uses its own profile")
@@ -2040,7 +2050,7 @@ CLASSES = [ANGELO_Preferences, ANGELO_OT_settings, ANGELO_OT_api_key, ANGELO_OT_
            ANGELO_OT_approval_policy,
            ANGELO_OT_attach_reference, ANGELO_FH_references, ANGELO_OT_remove_reference, ANGELO_OT_changes, ANGELO_OT_restore_checkpoint,
            ANGELO_OT_stop, ANGELO_OT_approve, ANGELO_OT_apply_approved_tool, script_errors.grouped(ANGELO_OT_apply_approved_tool), ANGELO_OT_review_tool, ANGELO_OT_decline, ANGELO_OT_multiline,
-           ANGELO_MT_chat, ANGELO_MT_view, *external_ui.CLASSES, *agent_changes_forget.CLASSES]
+           ANGELO_MT_chat, ANGELO_MT_view, *external_ui.CLASSES, *agent_changes_forget.CLASSES, *project_folder_ui.CLASSES]
 
 
 def register():
@@ -2092,17 +2102,17 @@ def register():
     bpy.utils.unregister_class(header_type)
     header_type.draw = draw_header
     bpy.utils.register_class(header_type)
-    from . import editor_types
+    from . import editor_types, snapshot_service
     editor_types.register()
     bpy.app.handlers.load_pre.append(document_load_pre)
     bpy.app.handlers.load_post.append(document_load_post)
     bpy.app.handlers.save_post.append(document_save_post)
+    project_folder_ui.register_hooks()
     bpy.app.handlers.undo_post.append(workspace_undo_post)
     bpy.app.handlers.redo_post.append(workspace_redo_post)
     bpy.app.handlers.depsgraph_update_post.append(track_scene_changes)
     bpy.app.timers.register(pump, first_interval=0.1, persistent=True)
     main_wake.bind_timer(pump)
-    from . import snapshot_service
     snapshot_service.start(state_directory())
     keyconfig = bpy.context.window_manager.keyconfigs.addon
     if keyconfig:
@@ -2137,17 +2147,16 @@ def start_native_checks():
 
 def unregister():
     global _controller, _layout_timer, _sessions, _transient_preferences, _connections, _catalogs
-    from . import always_allow, external_host, references
+    from . import always_allow, chat_paint, director, external_host, references, worker_routing
     always_allow.detach()  # A disabled add-on keeps no consent; registering again reads the saved choice.
     strict_protection.unregister()
+    project_folder_ui.unregister_hooks()
     references.refresh_readers(reset=True)
     external_host.shutdown()
-    from . import worker_routing
     worker_routing.stop_all()   # Each worker exits when its connection closes; none outlives the add-on.
     if _layout_timer is not None and bpy.app.timers.is_registered(_layout_timer):
         bpy.app.timers.unregister(_layout_timer)
     _layout_timer = None
-    from . import chat_paint, director
     chat_paint.unregister()   # A dock waiting for the chat's first draw stops watching.
     director.unregister()
     _dock_widened.clear()

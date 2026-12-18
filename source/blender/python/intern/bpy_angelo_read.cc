@@ -171,15 +171,37 @@ static const PointerRNA *live_pointer(PyObject *object, const StructRNA *type, b
   return ptr;
 }
 
-static PyObject *read_vertex_groups(PyObject * /*self*/, PyObject *args)
+static PyObject *read_vertex_groups(PyObject * /*self*/, PyObject *const *args, Py_ssize_t nargs)
 {
-  PyObject *object;
-  int vertex_index, offset, limit;
-  if (!require_main_thread() ||
-      !PyArg_ParseTuple(args, "Oiii:vertex_groups", &object, &vertex_index, &offset, &limit))
-  {
+  if (!require_main_thread()) {
     return nullptr;
   }
+  if (nargs != 4) {
+    PyErr_Format(PyExc_TypeError, "vertex_groups() takes exactly 4 arguments (%zd given)", nargs);
+    return nullptr;
+  }
+  PyObject *object = args[0];
+  const long v_idx = PyLong_AsLong(args[1]);
+  if (v_idx == -1 && PyErr_Occurred()) {
+    return nullptr;
+  }
+  const long off_l = PyLong_AsLong(args[2]);
+  if (off_l == -1 && PyErr_Occurred()) {
+    return nullptr;
+  }
+  const long lim_l = PyLong_AsLong(args[3]);
+  if (lim_l == -1 && PyErr_Occurred()) {
+    return nullptr;
+  }
+  if (v_idx < INT_MIN || v_idx > INT_MAX || off_l < INT_MIN || off_l > INT_MAX ||
+      lim_l < INT_MIN || lim_l > INT_MAX)
+  {
+    PyErr_SetString(PyExc_OverflowError, "Python int too large to convert to C int");
+    return nullptr;
+  }
+  const int vertex_index = int(v_idx);
+  const int offset = int(off_l);
+  const int limit = int(lim_l);
   const PointerRNA *ptr = live_pointer(object, RNA_Mesh, true);
   if (ptr == nullptr) {
     return nullptr;
@@ -207,16 +229,35 @@ static PyObject *read_vertex_groups(PyObject * /*self*/, PyObject *args)
   }
   for (int index = 0; index < count; index++) {
     const MDeformWeight &weight = vertex->dw[offset + index];
-    PyObject *item = Py_BuildValue("(if)", weight.def_nr, weight.weight);
-    if (item == nullptr) {
+    PyObject *item = PyTuple_New(2);
+    PyObject *py_nr = PyLong_FromLong(weight.def_nr);
+    PyObject *py_w = PyFloat_FromDouble(double(weight.weight));
+    if (item == nullptr || py_nr == nullptr || py_w == nullptr) {
+      Py_XDECREF(item);
+      Py_XDECREF(py_nr);
+      Py_XDECREF(py_w);
       Py_DECREF(items);
       return nullptr;
     }
+    PyTuple_SET_ITEM(item, 0, py_nr);
+    PyTuple_SET_ITEM(item, 1, py_w);
     PyList_SET_ITEM(items, index, item);
   }
-  return Py_BuildValue("{s:i,s:N,s:O}",
-                       "length", length, "items", items,
-                       "storage_present", vertices.is_empty() ? Py_False : Py_True);
+  PyObject *dict = PyDict_New();
+  PyObject *py_len = PyLong_FromLong(length);
+  if (dict == nullptr || py_len == nullptr ||
+      PyDict_SetItemString(dict, "length", py_len) == -1 ||
+      PyDict_SetItemString(dict, "items", items) == -1 ||
+      PyDict_SetItemString(dict, "storage_present", vertices.is_empty() ? Py_False : Py_True) == -1)
+  {
+    Py_XDECREF(py_len);
+    Py_DECREF(items);
+    Py_XDECREF(dict);
+    return nullptr;
+  }
+  Py_DECREF(py_len);
+  Py_DECREF(items);
+  return dict;
 }
 
 static PyObject *read_image_tile_metadata(PyObject * /*self*/, PyObject *args)
@@ -6096,13 +6137,17 @@ static PyObject *abi_describe(PyObject * /*self*/, PyObject *args)
   });
 }
 
-static PyObject *abi_fetch(PyObject * /*self*/, PyObject *args)
+static PyObject *abi_fetch(PyObject * /*self*/, PyObject *const *args, Py_ssize_t nargs)
 {
   return allocation_guard([&]() -> PyObject * {
-    PyObject *capsule, *address, *allowance, *expected_object;
-    if (!PyArg_ParseTuple(args, "OOOO:fetch", &capsule, &address, &allowance, &expected_object)) {
+    if (nargs != 4) {
+      PyErr_Format(PyExc_TypeError, "fetch() takes exactly 4 arguments (%zd given)", nargs);
       return nullptr;
     }
+    PyObject *capsule = args[0];
+    PyObject *address = args[1];
+    PyObject *allowance = args[2];
+    PyObject *expected_object = args[3];
     int64_t expected;
     if (!parse_expected(expected_object, expected)) {
       return nullptr;
@@ -6320,13 +6365,17 @@ static Value fetch_many_target(const Context &context,
   return success("VALUES", Value::tuple(std::move(results)));
 }
 
-static PyObject *abi_fetch_many(PyObject * /*self*/, PyObject *args)
+static PyObject *abi_fetch_many(PyObject * /*self*/, PyObject *const *args, Py_ssize_t nargs)
 {
   return allocation_guard([&]() -> PyObject * {
-    PyObject *capsule, *address, *allowance, *groups_object;
-    if (!PyArg_ParseTuple(args, "OOOO:fetch_many", &capsule, &address, &allowance, &groups_object)) {
+    if (nargs != 4) {
+      PyErr_Format(PyExc_TypeError, "fetch_many() takes exactly 4 arguments (%zd given)", nargs);
       return nullptr;
     }
+    PyObject *capsule = args[0];
+    PyObject *address = args[1];
+    PyObject *allowance = args[2];
+    PyObject *groups_object = args[3];
     std::vector<FetchGroup> groups;
     bool valid = PyTuple_CheckExact(groups_object) && PyTuple_GET_SIZE(groups_object) <= read_items_max;
     for (Py_ssize_t index = 0; valid && index < PyTuple_GET_SIZE(groups_object); index++) {
@@ -6997,59 +7046,161 @@ static void hash_idp_scene_check(StreamHasher &hasher,
   }
 }
 
+static const char *scene_check_id_kind_name(const ID_Type code)
+{
+  switch (code) {
+    case ID_OB:
+      return "object";
+    case ID_ME:
+      return "mesh";
+    case ID_CU_LEGACY:
+      return "curve";
+    case ID_MA:
+      return "material";
+    case ID_WO:
+      return "world";
+    case ID_LA:
+      return "light";
+    case ID_CA:
+      return "camera";
+    case ID_NT:
+      return "node_group";
+    case ID_GR:
+      return "collection";
+    case ID_SCE:
+      return "scene";
+    case ID_TE:
+      return "texture";
+    case ID_IM:
+      return "image";
+    case ID_AC:
+      return "action";
+    case ID_AR:
+      return "armature";
+    case ID_GP:
+    case ID_GD_LEGACY:
+      return "grease_pencil";
+    case ID_PA:
+      return "particle";
+    case ID_LT:
+      return "lattice";
+    case ID_MB:
+      return "metaball";
+    case ID_VO:
+      return "volume";
+    case ID_PT:
+      return "pointcloud";
+    case ID_CV:
+      return "hair_curve";
+    case ID_SPK:
+      return "speaker";
+    case ID_LP:
+      return "lightprobe";
+    case ID_TXT:
+      return "text";
+    case ID_LS:
+      return "linestyle";
+    case ID_MSK:
+      return "mask";
+    case ID_MC:
+      return "movieclip";
+    case ID_SO:
+      return "sound";
+    case ID_CF:
+      return "cache_file";
+    case ID_VF:
+      return "font";
+    default:
+      return "data-block";
+  }
+}
+
+struct CachedSceneCheckProp {
+  PropertyRNA *prop = nullptr;
+  StringRef ident;
+  PropertyType ptype = PROP_BOOLEAN;
+  bool is_array = false;
+  int len = 0;
+};
+
+using SceneCheckPropCache = Map<const StructRNA *, Vector<CachedSceneCheckProp>>;
+
+static const Vector<CachedSceneCheckProp> &scene_check_props_for(StructRNA *srna,
+                                                                 PointerRNA &ptr,
+                                                                 SceneCheckPropCache &cache)
+{
+  return cache.lookup_or_add_cb(srna, [&]() {
+    Vector<CachedSceneCheckProp> list;
+    RnaIterGuard prop_iter;
+    prop_iter.begin(&ptr, RNA_struct_iterator_property(srna));
+    for (; prop_iter.iter.valid; RNA_property_collection_next(&prop_iter.iter)) {
+      PropertyRNA *prop = static_cast<PropertyRNA *>(prop_iter.iter.ptr.data);
+      if (prop == nullptr || RNA_property_is_idprop(prop) || RNA_property_is_runtime(prop)) {
+        continue;
+      }
+      const int flag = RNA_property_flag(prop);
+      if ((flag & PROP_EDITABLE) == 0) {
+        continue;
+      }
+      const char *ident_c = RNA_property_identifier(prop);
+      if (ident_c == nullptr) {
+        continue;
+      }
+      const StringRef ident(ident_c);
+      if (ident == "rna_type" || ident == "name") {
+        continue;
+      }
+      /* A cache fill is not a document edit. Buffer-backed settings also acquire the image. */
+      if (address_read::image_buffer_field(srna, *prop)) {
+        continue;
+      }
+      if (BPY_rna_property_has_python_getter(prop) || BPY_rna_property_has_python_enum_items(prop))
+      {
+        continue;
+      }
+      const PropertyType ptype = RNA_property_type(prop);
+      const bool is_array = RNA_property_array_check(prop);
+      /* The length getter of a dynamic array can load data, even if no values are read. */
+      if (is_array && (prop->getlength || (flag & PROP_DYNAMIC) != 0)) {
+        continue;
+      }
+      const int len = prop->totarraylength;
+      if (ELEM(ptype, PROP_BOOLEAN, PROP_INT, PROP_FLOAT)) {
+        if (is_array && !(len > 0 && len <= 16)) {
+          continue;
+        }
+      }
+      else if (!ELEM(ptype, PROP_ENUM, PROP_STRING, PROP_POINTER)) {
+        continue;
+      }
+      list.append({prop, ident, ptype, is_array, len});
+    }
+    return list;
+  });
+}
+
 static void hash_id_writable_native_rna(StreamHasher &hasher,
                                         ID *id,
                                         int64_t &remaining_reads,
-                                        bool &complete)
+                                        bool &complete,
+                                        SceneCheckPropCache &prop_cache)
 {
   PointerRNA ptr = RNA_id_pointer_create(id);
   if (ptr.type == nullptr || ptr.data == nullptr) {
     return;
   }
-  RnaIterGuard prop_iter;
-  prop_iter.begin(&ptr, RNA_struct_iterator_property(ptr.type));
-  for (; prop_iter.iter.valid; RNA_property_collection_next(&prop_iter.iter)) {
-    PropertyRNA *prop = static_cast<PropertyRNA *>(prop_iter.iter.ptr.data);
-    if (prop == nullptr || RNA_property_is_idprop(prop) || RNA_property_is_runtime(prop)) {
-      continue;
-    }
-    const int flag = RNA_property_flag(prop);
-    if ((flag & PROP_EDITABLE) == 0) {
-      continue;
-    }
-    const char *ident_c = RNA_property_identifier(prop);
-    if (ident_c == nullptr) {
-      continue;
-    }
-    const StringRef ident(ident_c);
-    if (ident == "rna_type" || ident == "name") {
-      continue;
-    }
-    /* A cache fill is not a document edit. Buffer-backed settings also acquire the image. */
-    if (address_read::image_buffer_field(ptr.type, *prop)) {
-      continue;
-    }
-    if (BPY_rna_property_has_python_getter(prop) || BPY_rna_property_has_python_enum_items(prop)) {
-      continue;
-    }
-
-    const PropertyType ptype = RNA_property_type(prop);
-    const bool is_array = RNA_property_array_check(prop);
-    /* The length getter of a dynamic array can load data, even if no values are read. */
-    if (is_array && (prop->getlength || (flag & PROP_DYNAMIC) != 0)) {
-      continue;
-    }
-    const int len = prop->totarraylength;
-    switch (ptype) {
+  const Vector<CachedSceneCheckProp> &props = scene_check_props_for(ptr.type, ptr, prop_cache);
+  for (const CachedSceneCheckProp &entry : props) {
+    PropertyRNA *prop = entry.prop;
+    const StringRef ident = entry.ident;
+    switch (entry.ptype) {
       case PROP_BOOLEAN:
-        if (is_array) {
-          if (len > 0 && len <= 16) {
-            bool vals[16];
-            RNA_property_boolean_get_array(&ptr, prop, vals);
-            hasher.update_str(ident);
-            for (int i = 0; i < len; i++) {
-              hasher.update_pod(uint8_t(vals[i] ? 1 : 0));
-            }
+        if (entry.is_array) {
+          bool vals[16];
+          RNA_property_boolean_get_array(&ptr, prop, vals);
+          hasher.update_str(ident);
+          for (int i = 0; i < entry.len; i++) {
+            hasher.update_pod(uint8_t(vals[i] ? 1 : 0));
           }
         }
         else {
@@ -7058,13 +7209,11 @@ static void hash_id_writable_native_rna(StreamHasher &hasher,
         }
         break;
       case PROP_INT:
-        if (is_array) {
-          if (len > 0 && len <= 16) {
-            int vals[16];
-            RNA_property_int_get_array(&ptr, prop, vals);
-            hasher.update_str(ident);
-            hasher.update(vals, size_t(len) * sizeof(int));
-          }
+        if (entry.is_array) {
+          int vals[16];
+          RNA_property_int_get_array(&ptr, prop, vals);
+          hasher.update_str(ident);
+          hasher.update(vals, size_t(entry.len) * sizeof(int));
         }
         else {
           hasher.update_str(ident);
@@ -7072,13 +7221,11 @@ static void hash_id_writable_native_rna(StreamHasher &hasher,
         }
         break;
       case PROP_FLOAT:
-        if (is_array) {
-          if (len > 0 && len <= 16) {
-            float vals[16];
-            RNA_property_float_get_array(&ptr, prop, vals);
-            hasher.update_str(ident);
-            hasher.update_floats_nan_canon(vals, size_t(len));
-          }
+        if (entry.is_array) {
+          float vals[16];
+          RNA_property_float_get_array(&ptr, prop, vals);
+          hasher.update_str(ident);
+          hasher.update_floats_nan_canon(vals, size_t(entry.len));
         }
         else {
           hasher.update_str(ident);
@@ -7131,47 +7278,59 @@ static void hash_id_writable_native_rna(StreamHasher &hasher,
   }
 }
 
-static PyObject *scene_check_snapshot(PyObject * /*self*/, PyObject *args)
-{
-  if (!require_main_thread()) {
-    return nullptr;
-  }
-  PyObject *py_scene = nullptr;
-  int deep = 0;
-  int with_status = 0;
-  long long max_objects = 10000;
-  long long max_vertices = 10000000;
-  long long max_reads = 200000;
-  if (!PyArg_ParseTuple(args,
-                        "O|ppLLL:scene_check_snapshot",
-                        &py_scene,
-                        &deep,
-                        &with_status,
-                        &max_objects,
-                        &max_vertices,
-                        &max_reads))
+struct SceneCheckNativeEntry {
+  int16_t code = 0;
+  uint32_t uid = 0;
+  uint32_t name_off = 0;
+  uint32_t name_len = 0;
+  XXH128_hash_t hash{0, 0};
+
+  uint64_t key() const
   {
-    return nullptr;
+    return (uint64_t(uint16_t(code)) << 32) | uint64_t(uid);
   }
-  const Scene *scene = validated_scene(py_scene);
-  if (scene == nullptr) {
-    return nullptr;
+};
+
+struct SceneCheckNativeSnapshot {
+  Vector<SceneCheckNativeEntry> entries;
+  Map<uint64_t, uint32_t> index_by_key;
+  std::string name_arena;
+  bool complete = true;
+
+  StringRef name_of(const SceneCheckNativeEntry &entry) const
+  {
+    return StringRef(name_arena.data() + entry.name_off, entry.name_len);
   }
+};
+
+static constexpr const char *SCENE_CHECK_CAPSULE_NAME = "_bpy._angelo_read.SceneCheckSnapshot";
+
+static void scene_check_capsule_free(PyObject *capsule)
+{
+  delete static_cast<SceneCheckNativeSnapshot *>(
+      PyCapsule_GetPointer(capsule, SCENE_CHECK_CAPSULE_NAME));
+}
+
+static bool populate_scene_check_snapshot(const Scene *scene,
+                                          const bool deep,
+                                          const int64_t max_objects,
+                                          const int64_t max_vertices,
+                                          const int64_t max_reads,
+                                          SceneCheckNativeSnapshot &out)
+{
   if (G_MAIN == nullptr) {
-    PyObject *empty = PyDict_New();
-    if (empty == nullptr) {
-      return nullptr;
-    }
-    return with_status ? Py_BuildValue("(NO)", empty, Py_True) : empty;
+    out.complete = true;
+    return true;
   }
 
   StreamHasher hasher;
   if (!hasher.ok()) {
-    return PyErr_NoMemory();
+    PyErr_NoMemory();
+    return false;
   }
 
   Set<const Object *> scene_objs;
-  if (deep != 0) {
+  if (deep) {
     FOREACH_SCENE_OBJECT_BEGIN (const_cast<Scene *>(scene), ob) {
       if (ob != nullptr) {
         scene_objs.add(ob);
@@ -7180,15 +7339,14 @@ static PyObject *scene_check_snapshot(PyObject * /*self*/, PyObject *args)
     FOREACH_SCENE_OBJECT_END;
   }
 
-  PyObject *result = PyDict_New();
-  if (result == nullptr) {
-    return nullptr;
-  }
-
-  int64_t remaining_verts = int64_t(max_vertices);
-  int64_t remaining_reads = int64_t(max_reads);
+  SceneCheckPropCache prop_cache;
+  int64_t remaining_verts = max_vertices;
+  int64_t remaining_reads = max_reads;
   int64_t scene_obj_count = 0;
   bool complete = true;
+
+  out.entries.reserve(256);
+  out.name_arena.reserve(8192);
 
   ListBaseT<ID> *lb = nullptr;
   ID *id = nullptr;
@@ -7205,10 +7363,13 @@ static PyObject *scene_check_snapshot(PyObject * /*self*/, PyObject *args)
         }
       }
 
+      const char *id_name = id->name + 2;
+      const size_t id_name_len = std::strlen(id_name);
+
       hasher.reset();
       hasher.update_pod(int16_t(code));
       hasher.update_pod(id->session_uid);
-      hasher.update_str(id->name + 2);
+      hasher.update_str(StringRef(id_name, id_name_len));
       hasher.update_pod(id->lib ? id->lib->id.session_uid : uint32_t(0));
 
       if (code == ID_OB) {
@@ -7217,7 +7378,7 @@ static PyObject *scene_check_snapshot(PyObject * /*self*/, PyObject *args)
         hasher.update_floats_nan_canon(&world[0][0], 16);
         hasher.update_pod(uint8_t((ob->visibility_flag & OB_HIDE_RENDER) != 0 ? 1 : 0));
 
-        if (deep != 0 && scene_objs.contains(ob)) {
+        if (deep && scene_objs.contains(ob)) {
           scene_obj_count++;
           if (scene_obj_count > max_objects) {
             complete = false;
@@ -7248,7 +7409,7 @@ static PyObject *scene_check_snapshot(PyObject * /*self*/, PyObject *args)
         }
       }
 
-      if (deep != 0) {
+      if (deep) {
         if (code == ID_ME) {
           const Mesh *mesh = reinterpret_cast<const Mesh *>(id);
           if (mesh->verts_num <= remaining_verts) {
@@ -7262,7 +7423,7 @@ static PyObject *scene_check_snapshot(PyObject * /*self*/, PyObject *args)
             complete = false;
           }
         }
-        hash_id_writable_native_rna(hasher, id, remaining_reads, complete);
+        hash_id_writable_native_rna(hasher, id, remaining_reads, complete, prop_cache);
         if (id->properties != nullptr) {
           hasher.update_str("custom_properties");
           hash_idp_scene_check(
@@ -7274,37 +7435,284 @@ static PyObject *scene_check_snapshot(PyObject * /*self*/, PyObject *args)
         }
       }
 
-      const XXH128_hash_t h = hasher.digest();
-      PyObject *py_key = Py_BuildValue("(ik)", int(code), (unsigned long)id->session_uid);
-      if (py_key == nullptr) {
-        Py_DECREF(result);
-        return nullptr;
-      }
-      PyObject *py_val = Py_BuildValue("(sKK)",
-                                       id->name + 2,
-                                       static_cast<unsigned long long>(h.high64),
-                                       static_cast<unsigned long long>(h.low64));
-      if (py_val == nullptr) {
-        Py_DECREF(py_key);
-        Py_DECREF(result);
-        return nullptr;
-      }
-      const int rc = PyDict_SetItem(result, py_key, py_val);
-      Py_DECREF(py_key);
-      Py_DECREF(py_val);
-      if (rc == -1) {
-        Py_DECREF(result);
-        return nullptr;
-      }
+      SceneCheckNativeEntry entry;
+      entry.code = int16_t(code);
+      entry.uid = id->session_uid;
+      entry.name_off = uint32_t(out.name_arena.size());
+      entry.name_len = uint32_t(id_name_len);
+      entry.hash = hasher.digest();
+      out.name_arena.append(id_name, id_name_len);
+      const uint32_t idx = uint32_t(out.entries.size());
+      out.entries.append(entry);
+      out.index_by_key.add_overwrite(entry.key(), idx);
     }
     FOREACH_MAIN_LISTBASE_ID_END;
   }
   FOREACH_MAIN_LISTBASE_END;
 
+  out.complete = complete;
+  return true;
+}
+
+static PyObject *scene_check_snapshot(PyObject * /*self*/, PyObject *args)
+{
+  if (!require_main_thread()) {
+    return nullptr;
+  }
+  PyObject *py_scene = nullptr;
+  int deep = 0;
+  int with_status = 0;
+  long long max_objects = 10000;
+  long long max_vertices = 10000000;
+  long long max_reads = 200000;
+  if (!PyArg_ParseTuple(args,
+                        "O|ppLLL:scene_check_snapshot",
+                        &py_scene,
+                        &deep,
+                        &with_status,
+                        &max_objects,
+                        &max_vertices,
+                        &max_reads))
+  {
+    return nullptr;
+  }
+  const Scene *scene = validated_scene(py_scene);
+  if (scene == nullptr) {
+    return nullptr;
+  }
+  SceneCheckNativeSnapshot snap;
+  if (!populate_scene_check_snapshot(
+          scene, deep != 0, int64_t(max_objects), int64_t(max_vertices), int64_t(max_reads), snap))
+  {
+    return nullptr;
+  }
+
+  PyObject *result = PyDict_New();
+  if (result == nullptr) {
+    return nullptr;
+  }
+  for (const SceneCheckNativeEntry &entry : snap.entries) {
+    PyObject *py_key = PyTuple_New(2);
+    PyObject *py_code = PyLong_FromLong(int(entry.code));
+    PyObject *py_uid = PyLong_FromUnsignedLong((unsigned long)entry.uid);
+    PyObject *py_val = PyTuple_New(3);
+    PyObject *py_name = PyUnicode_FromStringAndSize(
+        snap.name_arena.data() + entry.name_off, Py_ssize_t(entry.name_len));
+    PyObject *py_hi = PyLong_FromUnsignedLongLong(static_cast<unsigned long long>(entry.hash.high64));
+    PyObject *py_lo = PyLong_FromUnsignedLongLong(static_cast<unsigned long long>(entry.hash.low64));
+    if (!py_key || !py_code || !py_uid || !py_val || !py_name || !py_hi || !py_lo) {
+      Py_XDECREF(py_key);
+      Py_XDECREF(py_code);
+      Py_XDECREF(py_uid);
+      Py_XDECREF(py_val);
+      Py_XDECREF(py_name);
+      Py_XDECREF(py_hi);
+      Py_XDECREF(py_lo);
+      Py_DECREF(result);
+      return nullptr;
+    }
+    PyTuple_SET_ITEM(py_key, 0, py_code);
+    PyTuple_SET_ITEM(py_key, 1, py_uid);
+    PyTuple_SET_ITEM(py_val, 0, py_name);
+    PyTuple_SET_ITEM(py_val, 1, py_hi);
+    PyTuple_SET_ITEM(py_val, 2, py_lo);
+    const int rc = PyDict_SetItem(result, py_key, py_val);
+    Py_DECREF(py_key);
+    Py_DECREF(py_val);
+    if (rc == -1) {
+      Py_DECREF(result);
+      return nullptr;
+    }
+  }
+
   if (with_status != 0) {
-    return Py_BuildValue("(NO)", result, complete ? Py_True : Py_False);
+    return Py_BuildValue("(NO)", result, snap.complete ? Py_True : Py_False);
   }
   return result;
+}
+
+static PyObject *scene_check_capture(PyObject * /*self*/, PyObject *args)
+{
+  if (!require_main_thread()) {
+    return nullptr;
+  }
+  PyObject *py_scene = nullptr;
+  int deep = 0;
+  long long max_objects = 10000;
+  long long max_vertices = 10000000;
+  long long max_reads = 200000;
+  if (!PyArg_ParseTuple(args,
+                        "O|pLLL:scene_check_capture",
+                        &py_scene,
+                        &deep,
+                        &max_objects,
+                        &max_vertices,
+                        &max_reads))
+  {
+    return nullptr;
+  }
+  const Scene *scene = validated_scene(py_scene);
+  if (scene == nullptr) {
+    return nullptr;
+  }
+  auto snap = std::make_unique<SceneCheckNativeSnapshot>();
+  if (!populate_scene_check_snapshot(scene,
+                                     deep != 0,
+                                     int64_t(max_objects),
+                                     int64_t(max_vertices),
+                                     int64_t(max_reads),
+                                     *snap))
+  {
+    return nullptr;
+  }
+  const bool complete = snap->complete;
+  PyObject *capsule = PyCapsule_New(
+      snap.get(), SCENE_CHECK_CAPSULE_NAME, scene_check_capsule_free);
+  if (capsule == nullptr) {
+    return nullptr;
+  }
+  snap.release();
+  PyObject *pair = PyTuple_New(2);
+  if (pair == nullptr) {
+    Py_DECREF(capsule);
+    return nullptr;
+  }
+  PyTuple_SET_ITEM(pair, 0, capsule);
+  PyTuple_SET_ITEM(pair, 1, Py_NewRef(complete ? Py_True : Py_False));
+  return pair;
+}
+
+static PyObject *strings_to_pylist(const Vector<std::string> &items, const int64_t limit)
+{
+  const int64_t count = std::min<int64_t>(int64_t(items.size()), std::max<int64_t>(0, limit));
+  PyObject *list = PyList_New(Py_ssize_t(count));
+  if (list == nullptr) {
+    return nullptr;
+  }
+  for (int64_t i = 0; i < count; i++) {
+    PyObject *s = PyUnicode_FromStringAndSize(items[i].data(), Py_ssize_t(items[i].size()));
+    if (s == nullptr) {
+      Py_DECREF(list);
+      return nullptr;
+    }
+    PyList_SET_ITEM(list, Py_ssize_t(i), s);
+  }
+  return list;
+}
+
+static PyObject *scene_check_diff(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *py_before = nullptr;
+  PyObject *py_after = nullptr;
+  PyObject *py_bound_uid = Py_None;
+  int deep = 0;
+  long long max_listed = 20;
+  if (!PyArg_ParseTuple(
+          args, "OO|OpL:scene_check_diff", &py_before, &py_after, &py_bound_uid, &deep, &max_listed))
+  {
+    return nullptr;
+  }
+  const auto *before = static_cast<const SceneCheckNativeSnapshot *>(
+      PyCapsule_GetPointer(py_before, SCENE_CHECK_CAPSULE_NAME));
+  const auto *after = static_cast<const SceneCheckNativeSnapshot *>(
+      PyCapsule_GetPointer(py_after, SCENE_CHECK_CAPSULE_NAME));
+  if (before == nullptr || after == nullptr) {
+    return nullptr;
+  }
+  bool has_bound_uid = false;
+  uint32_t bound_uid = 0;
+  if (py_bound_uid != Py_None) {
+    const unsigned long v = PyLong_AsUnsignedLong(py_bound_uid);
+    if (v == static_cast<unsigned long>(-1) && PyErr_Occurred()) {
+      return nullptr;
+    }
+    has_bound_uid = true;
+    bound_uid = uint32_t(v);
+  }
+
+  /* Fast O(N) identity check: zero hash lookups and zero std::string allocations when unchanged. */
+  bool identical = (before->entries.size() == after->entries.size());
+  if (identical) {
+    for (const int64_t i : before->entries.index_range()) {
+      const SceneCheckNativeEntry &a = before->entries[i];
+      const SceneCheckNativeEntry &b = after->entries[i];
+      if (a.code != b.code || a.uid != b.uid || a.hash.high64 != b.hash.high64 ||
+          a.hash.low64 != b.hash.low64 || a.name_len != b.name_len ||
+          (a.name_len > 0 && std::memcmp(before->name_arena.data() + a.name_off,
+                                         after->name_arena.data() + b.name_off,
+                                         a.name_len) != 0))
+      {
+        identical = false;
+        break;
+      }
+    }
+  }
+
+  Vector<std::string> added;
+  Vector<std::string> removed;
+  Vector<std::string> moved;
+  Vector<std::string> changed_blocks;
+
+  if (!identical) {
+    for (const SceneCheckNativeEntry &ae : after->entries) {
+      if (!before->index_by_key.contains(ae.key())) {
+        std::string label(scene_check_id_kind_name(ID_Type(ae.code)));
+        label.push_back(' ');
+        label.append(after->name_arena.data() + ae.name_off, ae.name_len);
+        added.append(std::move(label));
+      }
+    }
+    for (const SceneCheckNativeEntry &be : before->entries) {
+      const uint32_t *after_idx_p = after->index_by_key.lookup_ptr(be.key());
+      if (after_idx_p == nullptr) {
+        std::string label(scene_check_id_kind_name(ID_Type(be.code)));
+        label.push_back(' ');
+        label.append(before->name_arena.data() + be.name_off, be.name_len);
+        removed.append(std::move(label));
+        continue;
+      }
+      const SceneCheckNativeEntry &ae = after->entries[*after_idx_p];
+      const bool same = (be.hash.high64 == ae.hash.high64 && be.hash.low64 == ae.hash.low64 &&
+                         be.name_len == ae.name_len &&
+                         (be.name_len == 0 ||
+                          std::memcmp(before->name_arena.data() + be.name_off,
+                                      after->name_arena.data() + ae.name_off,
+                                      be.name_len) == 0));
+      if (same) {
+        continue;
+      }
+      if (ID_Type(ae.code) == ID_OB) {
+        moved.append(std::string(after->name_arena.data() + ae.name_off, ae.name_len));
+      }
+      else if (deep != 0 && !(ID_Type(ae.code) == ID_SCE && has_bound_uid && ae.uid == bound_uid))
+      {
+        changed_blocks.append(std::string(after->name_arena.data() + ae.name_off, ae.name_len));
+      }
+    }
+    std::sort(added.begin(), added.end());
+    std::sort(removed.begin(), removed.end());
+    std::sort(moved.begin(), moved.end());
+    std::sort(changed_blocks.begin(), changed_blocks.end());
+  }
+
+  PyObject *py_added = strings_to_pylist(added, int64_t(max_listed));
+  PyObject *py_removed = strings_to_pylist(removed, int64_t(max_listed));
+  PyObject *py_moved = strings_to_pylist(moved, int64_t(max_listed));
+  PyObject *py_changed = strings_to_pylist(changed_blocks, int64_t(max_listed));
+  PyObject *out = PyTuple_New(4);
+  if (!py_added || !py_removed || !py_moved || !py_changed || !out) {
+    Py_XDECREF(py_added);
+    Py_XDECREF(py_removed);
+    Py_XDECREF(py_moved);
+    Py_XDECREF(py_changed);
+    Py_XDECREF(out);
+    return nullptr;
+  }
+  PyTuple_SET_ITEM(out, 0, py_added);
+  PyTuple_SET_ITEM(out, 1, py_removed);
+  PyTuple_SET_ITEM(out, 2, py_moved);
+  PyTuple_SET_ITEM(out, 3, py_changed);
+  return out;
 }
 
 /* -------------------------------------------------------------------- */
@@ -8021,6 +8429,39 @@ static PyObject *scene_pass_capture(PyObject * /*self*/, PyObject *args)
   int64_t used_items = 0;
   int64_t used_bytes = 0;
   bool timed_out = false;
+  bool item_budget_reached = false;
+
+  /* Precompute the 6 constant field digests & Python hex strings once per pass. */
+  struct ConstDigest {
+    XXH128_hash_t hash{0, 0};
+    PyObject *hex = nullptr;
+    ~ConstDigest()
+    {
+      Py_XDECREF(hex);
+    }
+    bool init(StreamHasher &sh, const StringRef tag)
+    {
+      sh.reset();
+      sh.update_str(tag);
+      hash = sh.digest();
+      hex = xxh128_to_prefixed_hex(hash);
+      return hex != nullptr;
+    }
+    PyObject *borrow_and_mix(StreamHasher &sh_scene) const
+    {
+      sh_scene.update_pod(hash.high64);
+      sh_scene.update_pod(hash.low64);
+      return Py_NewRef(hex);
+    }
+  };
+  ConstDigest c_mode_obj, c_asset_none, c_geom_none, c_mods_empty, c_anim_empty, c_deps_empty;
+  if (!c_mode_obj.init(h, "OBJECT") || !c_asset_none.init(h, "asset:none") ||
+      !c_geom_none.init(h, "geom:none") || !c_mods_empty.init(h, "mods:empty") ||
+      !c_anim_empty.init(h, "anim:empty") || !c_deps_empty.init(h, "deps:empty"))
+  {
+    Py_DECREF(rows);
+    return nullptr;
+  }
 
   auto hash_and_hex = [&](const auto &fn) -> PyObject * {
     h.reset();
@@ -8033,8 +8474,65 @@ static PyObject *scene_pass_capture(PyObject * /*self*/, PyObject *args)
     return xxh128_to_prefixed_hex(d);
   };
 
+  auto build_data_info = [&](const Object *ob) -> PyObject * {
+    if (ob->data == nullptr) {
+      return Py_NewRef(Py_None);
+    }
+    const bool linked = ID_IS_LINKED(ob->data);
+    PyObject *info = PyTuple_New(4);
+    PyObject *p_uid = PyLong_FromUnsignedLong((unsigned long)ob->data->session_uid);
+    PyObject *p_name = PyUnicode_FromString(ob->data->name + 2);
+    if (!info || !p_uid || !p_name) {
+      Py_XDECREF(info);
+      Py_XDECREF(p_uid);
+      Py_XDECREF(p_name);
+      return nullptr;
+    }
+    PyTuple_SET_ITEM(info, 0, p_uid);
+    PyTuple_SET_ITEM(info, 1, p_name);
+    PyTuple_SET_ITEM(info, 2, Py_NewRef(linked ? Py_True : Py_False));
+    PyTuple_SET_ITEM(info, 3, Py_NewRef((!linked) ? Py_True : Py_False));
+    return info;
+  };
+
+  auto build_col_names = [&](const Vector<const Collection *> *cols_ptr,
+                             const int64_t col_count) -> PyObject * {
+    const int64_t shown_cols = std::min<int64_t>(col_count, 32);
+    PyObject *py_col_names = PyList_New(Py_ssize_t(shown_cols));
+    if (py_col_names == nullptr) {
+      return nullptr;
+    }
+    for (int64_t ci = 0; ci < shown_cols; ci++) {
+      PyObject *cname = PyUnicode_FromString((*cols_ptr)[ci]->id.name + 2);
+      if (cname == nullptr) {
+        Py_DECREF(py_col_names);
+        return nullptr;
+      }
+      PyList_SET_ITEM(py_col_names, Py_ssize_t(ci), cname);
+    }
+    return py_col_names;
+  };
+
+  auto append_row_tuple = [&](const uint32_t row_uid, PyObject *fast_bool, PyObject *payload_owned) -> bool {
+    PyObject *row = PyTuple_New(3);
+    PyObject *py_uid = PyLong_FromUnsignedLong((unsigned long)row_uid);
+    if (!row || !py_uid) {
+      Py_XDECREF(row);
+      Py_XDECREF(py_uid);
+      Py_XDECREF(payload_owned);
+      return false;
+    }
+    PyTuple_SET_ITEM(row, 0, py_uid);
+    PyTuple_SET_ITEM(row, 1, Py_NewRef(fast_bool));
+    PyTuple_SET_ITEM(row, 2, payload_owned);
+    const int rc = PyList_Append(rows, row);
+    Py_DECREF(row);
+    return rc == 0;
+  };
+
+  int64_t obj_idx = 0;
   for (const Object *ob : targets) {
-    if (expired()) {
+    if ((obj_idx++ & 15) == 0 && expired()) {
       timed_out = true;
       break;
     }
@@ -8044,26 +8542,139 @@ static PyObject *scene_pass_capture(PyObject * /*self*/, PyObject *args)
     /* Zero-overhead DNA pointer checks for fast-path eligibility. */
     const bool simple_kind = (ob->type == OB_MESH && ob->data != nullptr) ||
                              (ob->type == OB_EMPTY && ob->data == nullptr);
-    const bool fast_eligible =
+    const bool header_base_eligible =
         !membership_overflow && simple_kind && ob->mode == OB_MODE_OBJECT &&
-        ob->rigidbody_object == nullptr && ob->rigidbody_constraint == nullptr &&
-        ob->particlesystem.is_empty() &&
+        ob->id.asset_data == nullptr && ob->id.override_library == nullptr &&
+        (ob->data == nullptr ||
+         (ob->data->asset_data == nullptr && ob->data->override_library == nullptr));
+    const bool fast_eligible =
+        header_base_eligible && ob->rigidbody_object == nullptr &&
+        ob->rigidbody_constraint == nullptr && ob->particlesystem.is_empty() &&
         (ob->pd == nullptr || ob->pd->forcefield == PFIELD_NULL) &&
         (ob->transflag & OB_DUPLI) == 0 && ob->instance_collection == nullptr &&
         ob->modifiers.is_empty() && ob->constraints.is_empty() && ob->adt == nullptr &&
-        ob->parent == nullptr && ob->id.asset_data == nullptr &&
-        ob->id.override_library == nullptr &&
-        (ob->data == nullptr || ob->data->override_library == nullptr);
+        ob->parent == nullptr;
 
     auto append_fallback = [&]() -> bool {
-      PyObject *item = Py_BuildValue("(kOO)", (unsigned long)uid, Py_False, Py_None);
-      if (item == nullptr) {
+      return append_row_tuple(uid, Py_False, Py_NewRef(Py_None));
+    };
+
+    const Vector<const Collection *> *cols_ptr = memberships.lookup_ptr(uid);
+    const int64_t col_count = cols_ptr ? cols_ptr->size() : 0;
+
+    auto append_budget_header_fallback = [&]() -> bool {
+      if (!header_base_eligible || col_count > budgets.max_list) {
+        return append_fallback();
+      }
+      const Base *base = base_map.lookup_default(uid, nullptr);
+      const bool selected = (base != nullptr && (base->flag & BASE_SELECTED) != 0);
+      const bool visible = (base != nullptr && BASE_VISIBLE(nullptr, base));
+      const bool active = uid == active_uid;
+      const char *ob_name = ob->id.name + 2;
+      const char *ob_type_str = (ob->type == OB_MESH) ? "MESH" : "EMPTY";
+
+      PyObject *d_name = hash_and_hex([&](StreamHasher &sh) {
+        sh.update_str("name");
+        sh.update_str(ob_name);
+        return true;
+      });
+      PyObject *d_selection = hash_and_hex([&](StreamHasher &sh) {
+        sh.update_str("sel");
+        sh.update_pod(uint8_t(selected ? 1 : 0));
+        sh.update_pod(uint8_t(active ? 1 : 0));
+        return true;
+      });
+      PyObject *d_visibility = hash_and_hex([&](StreamHasher &sh) {
+        sh.update_str("vis");
+        sh.update_pod(uint8_t(visible ? 1 : 0));
+        sh.update_pod(uint8_t((ob->visibility_flag & OB_HIDE_VIEWPORT) != 0 ? 1 : 0));
+        sh.update_pod(uint8_t((ob->visibility_flag & OB_HIDE_RENDER) != 0 ? 1 : 0));
+        sh.update_pod(uint8_t((ob->visibility_flag & OB_HIDE_SELECT) != 0 ? 1 : 0));
+        return true;
+      });
+      PyObject *d_collections = hash_and_hex([&](StreamHasher &sh) {
+        sh.update_str("cols");
+        sh.update_pod(col_count);
+        if (cols_ptr != nullptr) {
+          for (const Collection *c : *cols_ptr) {
+            sh.update_pod(c->id.session_uid);
+            sh.update_str(c->id.name + 2);
+          }
+        }
+        return true;
+      });
+      PyObject *d_mode = c_mode_obj.borrow_and_mix(scene_h);
+      PyObject *d_data = hash_and_hex([&](StreamHasher &sh) {
+        sh.update_str("data");
+        if (ob->data != nullptr) {
+          sh.update_pod(uint8_t(1));
+          sh.update_pod(ob->data->session_uid);
+          sh.update_str(ob->data->name + 2);
+          sh.update_pod(uint8_t(ID_IS_LINKED(ob->data) ? 1 : 0));
+        }
+        else {
+          sh.update_pod(uint8_t(0));
+        }
+        return true;
+      });
+      PyObject *d_asset = c_asset_none.borrow_and_mix(scene_h);
+      PyObject *hdr_fields = PyTuple_New(7);
+      if (!hdr_fields || !d_name || !d_selection || !d_visibility || !d_collections || !d_mode ||
+          !d_data || !d_asset)
+      {
+        Py_XDECREF(hdr_fields);
+        Py_XDECREF(d_name);
+        Py_XDECREF(d_selection);
+        Py_XDECREF(d_visibility);
+        Py_XDECREF(d_collections);
+        Py_XDECREF(d_mode);
+        Py_XDECREF(d_data);
+        Py_XDECREF(d_asset);
         return false;
       }
-      const int rc = PyList_Append(rows, item);
-      Py_DECREF(item);
-      return rc == 0;
+      PyTuple_SET_ITEM(hdr_fields, 0, d_name);
+      PyTuple_SET_ITEM(hdr_fields, 1, d_selection);
+      PyTuple_SET_ITEM(hdr_fields, 2, d_visibility);
+      PyTuple_SET_ITEM(hdr_fields, 3, d_collections);
+      PyTuple_SET_ITEM(hdr_fields, 4, d_mode);
+      PyTuple_SET_ITEM(hdr_fields, 5, d_data);
+      PyTuple_SET_ITEM(hdr_fields, 6, d_asset);
+
+      PyObject *py_name = PyUnicode_FromString(ob_name);
+      PyObject *py_type = PyUnicode_FromString(ob_type_str);
+      PyObject *py_data_info = build_data_info(ob);
+      PyObject *py_col_names = build_col_names(cols_ptr, col_count);
+      PyObject *py_col_count = PyLong_FromLongLong(static_cast<long long>(col_count));
+      PyObject *payload = PyTuple_New(9);
+      if (!py_name || !py_type || !py_data_info || !py_col_names || !py_col_count || !payload) {
+        Py_XDECREF(py_name);
+        Py_XDECREF(py_type);
+        Py_XDECREF(py_data_info);
+        Py_XDECREF(py_col_names);
+        Py_XDECREF(py_col_count);
+        Py_XDECREF(payload);
+        Py_DECREF(hdr_fields);
+        return false;
+      }
+      PyTuple_SET_ITEM(payload, 0, py_name);
+      PyTuple_SET_ITEM(payload, 1, py_type);
+      PyTuple_SET_ITEM(payload, 2, Py_NewRef(selected ? Py_True : Py_False));
+      PyTuple_SET_ITEM(payload, 3, Py_NewRef(visible ? Py_True : Py_False));
+      PyTuple_SET_ITEM(payload, 4, Py_NewRef(active ? Py_True : Py_False));
+      PyTuple_SET_ITEM(payload, 5, py_data_info);
+      PyTuple_SET_ITEM(payload, 6, py_col_names);
+      PyTuple_SET_ITEM(payload, 7, py_col_count);
+      PyTuple_SET_ITEM(payload, 8, hdr_fields);
+      return append_row_tuple(uid, Py_False, payload);
     };
+
+    if (item_budget_reached) {
+      if (!append_budget_header_fallback()) {
+        Py_DECREF(rows);
+        return nullptr;
+      }
+      continue;
+    }
 
     if (!fast_eligible) {
       if (!append_fallback()) {
@@ -8073,12 +8684,16 @@ static PyObject *scene_pass_capture(PyObject * /*self*/, PyObject *args)
       continue;
     }
 
-    const Vector<const Collection *> *cols_ptr = memberships.lookup_ptr(uid);
-    const int64_t col_count = cols_ptr ? cols_ptr->size() : 0;
-    if (col_count > budgets.max_list ||
-        (budgets.max_items >= 0 && used_items + 1 > budgets.max_items))
-    {
+    if (col_count > budgets.max_list) {
       if (!append_fallback()) {
+        Py_DECREF(rows);
+        return nullptr;
+      }
+      continue;
+    }
+    if (budgets.max_items >= 0 && used_items + 1 > budgets.max_items) {
+      item_budget_reached = true;
+      if (!append_budget_header_fallback()) {
         Py_DECREF(rows);
         return nullptr;
       }
@@ -8174,9 +8789,16 @@ static PyObject *scene_pass_capture(PyObject * /*self*/, PyObject *args)
       }
     }
     const int64_t item_cost = 1 + mat_items_charge + group_count;
-    if (!mats_ok || (budgets.max_items >= 0 && item_cost > budgets.max_items - used_items))
-    {
+    if (!mats_ok) {
       if (!append_fallback()) {
+        Py_DECREF(rows);
+        return nullptr;
+      }
+      continue;
+    }
+    if (budgets.max_items >= 0 && item_cost > budgets.max_items - used_items) {
+      item_budget_reached = true;
+      if (!append_budget_header_fallback()) {
         Py_DECREF(rows);
         return nullptr;
       }
@@ -8300,10 +8922,7 @@ static PyObject *scene_pass_capture(PyObject * /*self*/, PyObject *args)
       }
       return true;
     });
-    PyObject *d_mode = hash_and_hex([&](StreamHasher &sh) {
-      sh.update_str("OBJECT");
-      return true;
-    });
+    PyObject *d_mode = c_mode_obj.borrow_and_mix(scene_h);
     PyObject *d_data = hash_and_hex([&](StreamHasher &sh) {
       sh.update_str("data");
       if (ob->data != nullptr) {
@@ -8317,10 +8936,7 @@ static PyObject *scene_pass_capture(PyObject * /*self*/, PyObject *args)
       }
       return true;
     });
-    PyObject *d_asset = hash_and_hex([&](StreamHasher &sh) {
-      sh.update_str("asset:none");
-      return true;
-    });
+    PyObject *d_asset = c_asset_none.borrow_and_mix(scene_h);
     PyObject *d_geometry = nullptr;
     if (mesh_info != nullptr) {
       d_geometry = hash_and_hex([&](StreamHasher &sh) {
@@ -8333,15 +8949,9 @@ static PyObject *scene_pass_capture(PyObject * /*self*/, PyObject *args)
       });
     }
     else {
-      d_geometry = hash_and_hex([&](StreamHasher &sh) {
-        sh.update_str("geom:none");
-        return true;
-      });
+      d_geometry = c_geom_none.borrow_and_mix(scene_h);
     }
-    PyObject *d_modifiers = hash_and_hex([&](StreamHasher &sh) {
-      sh.update_str("mods:empty");
-      return true;
-    });
+    PyObject *d_modifiers = c_mods_empty.borrow_and_mix(scene_h);
     const XXH128_hash_t mats_digest = mats_h.digest();
     scene_h.update_pod(mats_digest.high64);
     scene_h.update_pod(mats_digest.low64);
@@ -8358,10 +8968,7 @@ static PyObject *scene_pass_capture(PyObject * /*self*/, PyObject *args)
       }
       return true;
     });
-    PyObject *d_animation = hash_and_hex([&](StreamHasher &sh) {
-      sh.update_str("anim:empty");
-      return true;
-    });
+    PyObject *d_animation = c_anim_empty.borrow_and_mix(scene_h);
     PyObject *d_node_trees = nullptr;
     if (any_tree) {
       const XXH128_hash_t td = trees_h.digest();
@@ -8370,8 +8977,7 @@ static PyObject *scene_pass_capture(PyObject * /*self*/, PyObject *args)
       d_node_trees = xxh128_to_prefixed_hex(td);
     }
     else {
-      Py_INCREF(Py_None);
-      d_node_trees = Py_None;
+      d_node_trees = Py_NewRef(Py_None);
     }
     PyObject *d_op_state = hash_and_hex([&](StreamHasher &sh) {
       sh.update_str("op_state");
@@ -8386,10 +8992,7 @@ static PyObject *scene_pass_capture(PyObject * /*self*/, PyObject *args)
       }
       return true;
     });
-    PyObject *d_deps = hash_and_hex([&](StreamHasher &sh) {
-      sh.update_str("deps:empty");
-      return true;
-    });
+    PyObject *d_deps = c_deps_empty.borrow_and_mix(scene_h);
 
     PyObject *fields_tuple = PyTuple_New(17);
     if (fields_tuple == nullptr || d_name == nullptr || d_selection == nullptr ||
@@ -8438,43 +9041,19 @@ static PyObject *scene_pass_capture(PyObject * /*self*/, PyObject *args)
     PyTuple_SET_ITEM(fields_tuple, 15, d_op_state);
     PyTuple_SET_ITEM(fields_tuple, 16, d_deps);
 
-    PyObject *py_data_info = nullptr;
-    if (ob->data != nullptr) {
-      const bool linked = ID_IS_LINKED(ob->data);
-      py_data_info = Py_BuildValue("(ksOO)",
-                                   (unsigned long)ob->data->session_uid,
-                                   ob->data->name + 2,
-                                   linked ? Py_True : Py_False,
-                                   (!linked) ? Py_True : Py_False);
-    }
-    else {
-      Py_INCREF(Py_None);
-      py_data_info = Py_None;
-    }
+    PyObject *py_data_info = build_data_info(ob);
     if (py_data_info == nullptr) {
       Py_DECREF(fields_tuple);
       Py_DECREF(rows);
       return nullptr;
     }
 
-    const int64_t shown_cols = std::min<int64_t>(col_count, 32);
-    PyObject *py_col_names = PyList_New(Py_ssize_t(shown_cols));
+    PyObject *py_col_names = build_col_names(cols_ptr, col_count);
     if (py_col_names == nullptr) {
       Py_DECREF(py_data_info);
       Py_DECREF(fields_tuple);
       Py_DECREF(rows);
       return nullptr;
-    }
-    for (int64_t ci = 0; ci < shown_cols; ci++) {
-      PyObject *cname = PyUnicode_FromString((*cols_ptr)[ci]->id.name + 2);
-      if (cname == nullptr) {
-        Py_DECREF(py_col_names);
-        Py_DECREF(py_data_info);
-        Py_DECREF(fields_tuple);
-        Py_DECREF(rows);
-        return nullptr;
-      }
-      PyList_SET_ITEM(py_col_names, Py_ssize_t(ci), cname);
     }
 
     PyObject *py_inv_uids = PyTuple_New(Py_ssize_t(inv_uids.size()));
@@ -8500,16 +9079,31 @@ static PyObject *scene_pass_capture(PyObject * /*self*/, PyObject *args)
 
     PyObject *py_mesh_counts = nullptr;
     if (mesh_info != nullptr) {
-      py_mesh_counts = Py_BuildValue("(iiiii)",
-                                     mesh_info->verts,
-                                     mesh_info->edges,
-                                     mesh_info->faces,
-                                     mesh_info->corners,
-                                     mesh_info->shape_keys);
+      py_mesh_counts = PyTuple_New(5);
+      PyObject *mc0 = PyLong_FromLong(mesh_info->verts);
+      PyObject *mc1 = PyLong_FromLong(mesh_info->edges);
+      PyObject *mc2 = PyLong_FromLong(mesh_info->faces);
+      PyObject *mc3 = PyLong_FromLong(mesh_info->corners);
+      PyObject *mc4 = PyLong_FromLong(mesh_info->shape_keys);
+      if (!py_mesh_counts || !mc0 || !mc1 || !mc2 || !mc3 || !mc4) {
+        Py_XDECREF(py_mesh_counts);
+        Py_XDECREF(mc0);
+        Py_XDECREF(mc1);
+        Py_XDECREF(mc2);
+        Py_XDECREF(mc3);
+        Py_XDECREF(mc4);
+        py_mesh_counts = nullptr;
+      }
+      else {
+        PyTuple_SET_ITEM(py_mesh_counts, 0, mc0);
+        PyTuple_SET_ITEM(py_mesh_counts, 1, mc1);
+        PyTuple_SET_ITEM(py_mesh_counts, 2, mc2);
+        PyTuple_SET_ITEM(py_mesh_counts, 3, mc3);
+        PyTuple_SET_ITEM(py_mesh_counts, 4, mc4);
+      }
     }
     else {
-      Py_INCREF(Py_None);
-      py_mesh_counts = Py_None;
+      py_mesh_counts = Py_NewRef(Py_None);
     }
     if (py_mesh_counts == nullptr) {
       Py_DECREF(py_inv_uids);
@@ -8520,31 +9114,37 @@ static PyObject *scene_pass_capture(PyObject * /*self*/, PyObject *args)
       return nullptr;
     }
 
-    PyObject *payload = Py_BuildValue("(ssOOONNLONNN)",
-                                      ob_name,
-                                      ob_type_str,
-                                      selected ? Py_True : Py_False,
-                                      visible ? Py_True : Py_False,
-                                      active ? Py_True : Py_False,
-                                      py_data_info,
-                                      py_col_names,
-                                      static_cast<long long>(col_count),
-                                      Py_True, /* still_bool */
-                                      fields_tuple,
-                                      py_inv_uids,
-                                      py_mesh_counts);
-    if (payload == nullptr) {
+    PyObject *py_ob_name = PyUnicode_FromString(ob_name);
+    PyObject *py_ob_type = PyUnicode_FromString(ob_type_str);
+    PyObject *py_col_count = PyLong_FromLongLong(static_cast<long long>(col_count));
+    PyObject *payload = PyTuple_New(12);
+    if (!py_ob_name || !py_ob_type || !py_col_count || !payload) {
+      Py_XDECREF(py_ob_name);
+      Py_XDECREF(py_ob_type);
+      Py_XDECREF(py_col_count);
+      Py_XDECREF(payload);
+      Py_DECREF(py_mesh_counts);
+      Py_DECREF(py_inv_uids);
+      Py_DECREF(py_col_names);
+      Py_DECREF(py_data_info);
+      Py_DECREF(fields_tuple);
       Py_DECREF(rows);
       return nullptr;
     }
-    PyObject *row = Py_BuildValue("(kON)", (unsigned long)uid, Py_True, payload);
-    if (row == nullptr) {
-      Py_DECREF(rows);
-      return nullptr;
-    }
-    const int rc = PyList_Append(rows, row);
-    Py_DECREF(row);
-    if (rc == -1) {
+    PyTuple_SET_ITEM(payload, 0, py_ob_name);
+    PyTuple_SET_ITEM(payload, 1, py_ob_type);
+    PyTuple_SET_ITEM(payload, 2, Py_NewRef(selected ? Py_True : Py_False));
+    PyTuple_SET_ITEM(payload, 3, Py_NewRef(visible ? Py_True : Py_False));
+    PyTuple_SET_ITEM(payload, 4, Py_NewRef(active ? Py_True : Py_False));
+    PyTuple_SET_ITEM(payload, 5, py_data_info);
+    PyTuple_SET_ITEM(payload, 6, py_col_names);
+    PyTuple_SET_ITEM(payload, 7, py_col_count);
+    PyTuple_SET_ITEM(payload, 8, Py_NewRef(Py_True)); /* still_bool */
+    PyTuple_SET_ITEM(payload, 9, fields_tuple);
+    PyTuple_SET_ITEM(payload, 10, py_inv_uids);
+    PyTuple_SET_ITEM(payload, 11, py_mesh_counts);
+
+    if (!append_row_tuple(uid, Py_True, payload)) {
       Py_DECREF(rows);
       return nullptr;
     }
@@ -8579,10 +9179,13 @@ static PyMethodDef methods[] = {
      address_read::abi_describe,
      METH_VARARGS,
      "Copy the current declaration at an address."},
-    {"fetch", address_read::abi_fetch, METH_VARARGS, "Copy an admitted value."},
+    {"fetch",
+     reinterpret_cast<PyCFunction>(reinterpret_cast<void *>(address_read::abi_fetch)),
+     METH_FASTCALL,
+     "Copy an admitted value."},
     {"fetch_many",
-     address_read::abi_fetch_many,
-     METH_VARARGS,
+     reinterpret_cast<PyCFunction>(reinterpret_cast<void *>(address_read::abi_fetch_many)),
+     METH_FASTCALL,
      "Copy the admitted values of several members of one struct."},
     {"reference_many",
      address_read::abi_reference_many,
@@ -8607,8 +9210,8 @@ static PyMethodDef methods[] = {
      METH_O,
      "Close detached reader context without native access."},
     {"vertex_groups",
-     read_vertex_groups,
-     METH_VARARGS,
+     reinterpret_cast<PyCFunction>(reinterpret_cast<void *>(read_vertex_groups)),
+     METH_FASTCALL,
      "vertex_groups(mesh, vertex_index, offset, limit): copy at most 64 stored weights."},
     {"image_tile_metadata",
      read_image_tile_metadata,
@@ -8633,6 +9236,16 @@ static PyMethodDef methods[] = {
      METH_VARARGS,
      "scene_check_snapshot(scene, deep=False, with_status=False, ...): "
      "single-pass C++ Main XXH3-128 snapshot {(id_code, session_uid): (name, digest_hi, digest_lo)}."},
+    {"scene_check_capture",
+     bulk_scene_read::scene_check_capture,
+     METH_VARARGS,
+     "scene_check_capture(scene, deep=False, max_objects=10000, max_vertices=10000000, max_reads=200000): "
+     "(PyCapsule, complete) holding a compact C++ Main XXH3-128 snapshot with zero per-ID Python objects."},
+    {"scene_check_diff",
+     bulk_scene_read::scene_check_diff,
+     METH_VARARGS,
+     "scene_check_diff(before, after, bound_scene_uid=None, deep=False, max_listed=20): "
+     "(added, removed, moved, changed_blocks) sorted and bounded to max_listed in pure C++."},
     {nullptr, nullptr, 0, nullptr},
 };
 

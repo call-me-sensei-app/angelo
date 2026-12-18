@@ -166,7 +166,9 @@ static void angelo_note_input(const wmWindow *win, const wmEvent *event)
   if (event->type == MOUSEMOVE || (event->type == LEFTMOUSE && event->val == KM_PRESS)) {
     target = WM_angelo_pointer_region(win, event->xy);
   }
-  BPY_angelo_guard_note_input(win, event->xy[0], event->xy[1], event->type, event->val, target);
+  const bool tablet = event->tablet.active != EVT_TABLET_NONE;
+  BPY_angelo_guard_note_input(
+      win, event->xy[0], event->xy[1], event->type, event->val, target, tablet);
 #else
   UNUSED_VARS(win, event);
 #endif
@@ -352,6 +354,11 @@ static void wm_event_custom_free(wmEvent *event)
     ListBaseT<wmDrag> *lb = static_cast<ListBaseT<wmDrag> *>(event->customdata);
     WM_drag_free_list(lb);
   }
+#ifdef WITH_INPUT_IME
+  else if (event->custom == EVT_DATA_IME) {
+    MEM_delete(static_cast<wmIMEData *>(event->customdata));
+  }
+#endif
   else {
     MEM_delete_void(event->customdata);
   }
@@ -4782,6 +4789,30 @@ void wm_event_do_handlers(bContext *C)
         break;
       }
 
+#ifdef WITH_INPUT_IME
+      if (event->custom == EVT_DATA_IME) {
+        /* WM_window_IME_end canceled this input before it reached its original field. */
+        if (event->type == EVENT_NONE) {
+          BLI_remlink(&win.runtime->event_queue, event);
+          wm_event_free(event);
+          continue;
+        }
+        if (event->type == WM_IME_COMPOSITE_END) {
+          win.runtime->ime_data_is_composing = false;
+        }
+        else {
+          MEM_delete(win.runtime->ime_data);
+          win.runtime->ime_data = static_cast<wmIMEData *>(event->customdata);
+          if (event->type == WM_IME_COMPOSITE_START ||
+              (win.runtime->ime_data && !win.runtime->ime_data->composite.empty()))
+          {
+            win.runtime->ime_data_is_composing = true;
+          }
+        }
+        wm_event_custom_clear(event); /* The window now owns the strings. */
+      }
+#endif
+
       eHandlerActionFlag action = WM_HANDLER_CONTINUE;
 
       /* Force handling drag if a key is pressed even if the drag threshold has not been met.
@@ -6744,27 +6775,19 @@ void WM_event_IME_apply(wmWindow *win, const wmIMEPhase phase, const wmIMEData *
   wmEvent event = *win->runtime->eventstate;
   event.flag = eWM_EventFlag(0);
   event.val = KM_PRESS;
-  switch (phase) {
-    case wmIMEPhase::Start:
-    case wmIMEPhase::Update: {
-      /* A copy: GHOST's data may not outlive its event. Start replaces any previous data. */
-      BLI_assert(data != nullptr);
-      MEM_delete(win->runtime->ime_data);
-      win->runtime->ime_data = MEM_new<wmIMEData>(__func__, *data);
-      if (phase == wmIMEPhase::Start) {
-        win->runtime->ime_data_is_composing = true;
-        event.type = WM_IME_COMPOSITE_START;
-      }
-      else {
-        event.type = WM_IME_COMPOSITE_EVENT;
-      }
-      break;
-    }
-    case wmIMEPhase::End: {
-      win->runtime->ime_data_is_composing = false;
-      event.type = WM_IME_COMPOSITE_END;
-      break;
-    }
+  /* Dictation may deliver previews and several commits in one event loop. Publishing
+   * them all to the window here would make every handler read the last commit. */
+  event.custom = EVT_DATA_IME;
+  if (phase == wmIMEPhase::End) {
+    event.type = WM_IME_COMPOSITE_END;
+    event.customdata = nullptr;
+    event.customdata_free = false;
+  }
+  else {
+    BLI_assert(data != nullptr);
+    event.type = phase == wmIMEPhase::Start ? WM_IME_COMPOSITE_START : WM_IME_COMPOSITE_EVENT;
+    event.customdata = MEM_new<wmIMEData>(__func__, *data);
+    event.customdata_free = true;
   }
   wm_event_add_intern(win, &event);
 }
@@ -6880,6 +6903,7 @@ void wm_event_add_ghostevent(wmWindowManager *wm,
         copy_v2_v2_int(event_other.xy, event.xy);
         event_other.type = MOUSEMOVE;
         event_other.val = KM_NOTHING;
+        event_other.tablet = event.tablet;
         {
           wmEvent *event_new = wm_event_add_mousemove(win_other, &event_other);
           angelo_note_input(win_other, event_new);

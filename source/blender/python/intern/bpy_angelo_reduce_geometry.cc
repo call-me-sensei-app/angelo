@@ -61,8 +61,10 @@ static void nearest_on_triangle(void *userdata, int index, const float co[3], BV
 void Surface::nearest(Span<float3> points,
                       MutableSpan<float> r_distance,
                       MutableSpan<int> r_tri,
-                      MutableSpan<float3> r_point) const
+                      MutableSpan<float3> r_point,
+                      MutableSpan<float3> r_normal) const
 {
+  const bool want_normals = !r_normal.is_empty();
   threading::parallel_for(points.index_range(), 1024, [&](const IndexRange range) {
     for (const int i : range) {
       BVHTreeNearest nearest{};
@@ -76,11 +78,20 @@ void Surface::nearest(Span<float3> points,
         r_distance[i] = std::numeric_limits<float>::infinity();
         r_tri[i] = -1;
         r_point[i] = points[i];
+        if (want_normals) {
+          r_normal[i] = float3(0.0f, 0.0f, 1.0f);
+        }
         continue;
       }
       r_distance[i] = std::sqrt(nearest.dist_sq);
       r_tri[i] = nearest.index;
       r_point[i] = float3(nearest.co);
+      if (want_normals) {
+        const int3 tri = tris[nearest.index];
+        float n[3];
+        const float nlen = normal_tri_v3(n, positions[tri.x], positions[tri.y], positions[tri.z]);
+        r_normal[i] = (nlen > 1e-8f) ? float3(n[0], n[1], n[2]) : float3(0.0f, 0.0f, 1.0f);
+      }
     }
   });
 }

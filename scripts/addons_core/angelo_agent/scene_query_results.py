@@ -127,19 +127,43 @@ def payload_bound(result, max_payload_bytes):
     return result
 
 
-def object_matches(obj, args, selected, visible, collections_of):
-    """The literal search filters. Every search coverage applies exactly these."""
-    if args["query"].casefold() not in obj.name.casefold() or (args["types"] and obj.type not in args["types"]):
+def compile_filter(args):
+    """Pre-casefold literal filter arguments once per scene scan."""
+    return (
+        args["query"].casefold(),
+        args["types"],
+        "selected" in args,
+        args.get("selected"),
+        "visible" in args,
+        args.get("visible"),
+        "collection" in args,
+        args.get("collection"),
+        args["modifier"].casefold() if "modifier" in args else None,
+        args["material"].casefold() if "material" in args else None,
+    )
+
+
+def object_matches_compiled(obj, compiled, selected, visible, collections_of):
+    """Fast literal filter predicate accepting pre-casefolded criteria and lazy selection/visibility getters."""
+    query_cf, types, has_sel, want_sel, has_vis, want_vis, has_col, want_col, mod_cf, mat_cf = compiled
+    if (query_cf and query_cf not in obj.name.casefold()) or (types and obj.type not in types):
         return False
-    if args.get("selected", selected) != selected or args.get("visible", visible) != visible:
+    if has_sel and (selected() if callable(selected) else selected) != want_sel:
         return False
-    if "collection" in args and not any(c.name == args["collection"] for c in collections_of(obj)):
+    if has_vis and (visible() if callable(visible) else visible) != want_vis:
         return False
-    if "modifier" in args and not any(m.name.casefold() == args["modifier"].casefold() or m.type.casefold() == args["modifier"].casefold() for m in obj.modifiers):
+    if has_col and not any(c.name == want_col for c in collections_of(obj)):
         return False
-    if "material" in args and not any(s.material and args["material"].casefold() in s.material.name.casefold() for s in obj.material_slots):
+    if mod_cf is not None and not any(m.name.casefold() == mod_cf or m.type.casefold() == mod_cf for m in obj.modifiers):
+        return False
+    if mat_cf is not None and not any(s.material and mat_cf in s.material.name.casefold() for s in obj.material_slots):
         return False
     return True
+
+
+def object_matches(obj, args, selected, visible, collections_of):
+    """The literal search filters. Every search coverage applies exactly these."""
+    return object_matches_compiled(obj, compile_filter(args), selected, visible, collections_of)
 
 
 def matching_objects(window, args, snapshot, object_handle, scan_limit, collections_of):
@@ -148,7 +172,8 @@ def matching_objects(window, args, snapshot, object_handle, scan_limit, collecti
     index first, and without one (each object's collections walked one by one) checks the reader's read deadline before
     every such read, the first included, stopping with ``complete`` False so the result says its count is not exact."""
     matches, complete, unindexed_deadline = [], True, None
-    if "collection" in args and hasattr(collections_of, "ensure_index") and not collections_of.ensure_index():
+    compiled = compile_filter(args)
+    if compiled[6] and hasattr(collections_of, "ensure_index") and not collections_of.ensure_index():
         unindexed_deadline = getattr(collections_of, "deadline", None)
     for obj in islice(window.scene.objects, scan_limit):
         row = snapshot["objects"].get(object_handle(obj))
@@ -158,7 +183,7 @@ def matching_objects(window, args, snapshot, object_handle, scan_limit, collecti
             complete = False
             break
         summary = row["summary"]
-        if object_matches(obj, args, summary["selected"], summary["visible"], collections_of):
+        if object_matches_compiled(obj, compiled, summary["selected"], summary["visible"], collections_of):
             matches.append(summary)
     matches.sort(key=lambda o: int(o["object"].rsplit(":", 1)[1]))
     return matches, complete

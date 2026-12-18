@@ -87,12 +87,56 @@ class AvailabilityTests(unittest.TestCase):
             self.assertGreater(metrics["cycles"], 0)
             for name in ("pageins", "swapins", "swapouts", "compressions"):
                 self.assertIsInstance(metrics[name], int)
+        elif sys.platform.startswith("linux"):
+            self.assertIn(availability["instructions"], ("available", "unavailable"))
+            if availability["instructions"] == "available":
+                self.assertGreater(metrics["instructions"], 0)
+                self.assertGreater(metrics["cycles"], 0)
+            else:
+                self.assertIsNone(metrics["instructions"])
+                self.assertIsNone(metrics["cycles"])
         else:
             self.assertEqual(availability["instructions"], "unavailable")
             self.assertIn("macOS", availability["reason"])
             self.assertIsNone(metrics["instructions"])
             self.assertIsNone(metrics["cycles"])
             self.assertIsNone(perf_counters.read_rusage())
+
+    def test_linux_perf_event_open_mocked_success_and_denial(self):
+        import errno
+        import struct
+        from unittest import mock
+
+        self.assertEqual(perf_counters._linux_perf_syscall_nr("x86_64"), 298)
+        self.assertEqual(perf_counters._linux_perf_syscall_nr("aarch64"), 241)
+        self.assertIsNone(perf_counters._linux_perf_syscall_nr("riscv64"))
+
+        attr = perf_counters._build_perf_event_attr(perf_counters.PERF_COUNT_HW_INSTRUCTIONS, inherit=True)
+        self.assertEqual(len(attr), 128)
+        ptype, size, cfg = struct.unpack_from("<IIQ", attr, 0)
+        self.assertEqual((ptype, size, cfg), (0, 128, 1))
+
+        # Mocked Linux success path (no real kernel syscall).
+        readings = iter([(1000, 500), (6000, 2500)])
+        with mock.patch.object(perf_counters.sys, "platform", "linux"), \
+                mock.patch.object(perf_counters, "_linux_proc_fds", (101, 102)), \
+                mock.patch.object(perf_counters, "_linux_proc_error", ""), \
+                mock.patch.object(perf_counters, "_read_linux_fd_pair", side_effect=lambda _fds: next(readings)):
+            avail = perf_counters.availability()
+            self.assertEqual(avail["instructions"], "available")
+            self.assertIn("perf_event_open", avail["source"])
+            s1 = perf_counters.read()
+            self.assertEqual(s1["counters"]["instructions"], 6000)
+            self.assertEqual(s1["counters"]["cycles"], 2500)
+
+        # Mocked Linux EACCES denial path fails closed to None (never zero).
+        def deny_syscall(*_args):
+            ctypes.set_errno(errno.EACCES)
+            return -1
+
+        pair, reason = perf_counters._open_linux_perf_pair(inherit=True, syscall_fn=deny_syscall, machine="x86_64")
+        self.assertIsNone(pair)
+        self.assertIn("perf_event_open refused", reason)
 
     def test_missing_counters_stay_none_never_zero(self):
         start = {"wall_ns": 0, "cpu_ns": 0, "counters": None}

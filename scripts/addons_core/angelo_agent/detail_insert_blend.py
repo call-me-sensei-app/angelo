@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Blend the staged Insert Detail result at the Boolean seam."""
+from . import mesh_buffers
 
 def falloff(distance, blend):
     """Blend weight: 1 at the detail, 0 at ``blend`` away, smooth in between (smoothstep), 0 beyond."""
@@ -20,7 +21,7 @@ def shading_snapshot(obj, matrix=None):
     corner_vertex = np.empty(len(mesh.loops), dtype=np.int32)
     mesh.loops.foreach_get("vertex_index", corner_vertex)
     positions = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
-    mesh.vertices.foreach_get("co", positions)
+    mesh_buffers.read_positions(mesh, positions)
     starts = np.empty(len(mesh.polygons), dtype=np.int32)
     mesh.polygons.foreach_get("loop_start", starts)
     totals = np.empty(len(mesh.polygons), dtype=np.int32)
@@ -55,7 +56,7 @@ def world_positions(mesh, matrix):
     import numpy as np
 
     local = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
-    mesh.vertices.foreach_get("co", local)
+    mesh_buffers.read_positions(mesh, local)
     return local.reshape(-1, 3) @ np.array(matrix.to_3x3()).T + np.array(matrix.translation)
 
 

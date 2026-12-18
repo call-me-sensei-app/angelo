@@ -1,13 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""4-layer deterministic BVH-cleared anime hairstyle generator.
+"""Build a fitted anime hairstyle with optional scalp, fringe, side locks and custom guides.
 
-Builds:
-1. High-hairline fitted scalp base cap + radial crown whorl cover (zero tonsure crater, zero bandana strip).
-2. Depth-staggered sculptural 3D front bangs (6 styles: M_BANGS, SIDE_SWEEP, STRAIGHT_HIME, CENTER_PART, CURTAIN, SPIKY).
-3. Silky C2-continuous cheek/ear-framing side locks (NONE, SHORT, MEDIUM, LONG).
-4. Cohesive 2-tier inner hair cape + outer hero locks, OR sleek gathered ponytail/twintails + anchored ahoge.
-Followed by smooth spine-level clearance + Laplacian fairing (zero shoulder Z-kinks) and final ring BVH guarantee.
+Short growth, bob and freeform paths live in anime_char_hair_cuts. Long, gathered
+and layered styles live in anime_char_hair_parts. Both use the same sweep, target
+clearance, UVs, material and optional bone groups.
 """
 
 import math
@@ -19,7 +16,10 @@ from mathutils import Matrix, Vector
 
 from .action_edit_context import _edit_override
 from .anime_char_common import _clamp, _lerp, _smoothstep, build_local_bvh, cap_ring_with_quad_grid, read_landmarks
+from .anime_char_hair_cuts import build_cut_sheet, build_guides, build_short_growth
+from .anime_char_spec import SHORT_CUTS
 from .anime_char_hair_parts import (
+    build_ahoge,
     build_back_hair,
     build_bangs,
     build_crown_whorl_cover,
@@ -77,14 +77,16 @@ def clear_and_fair_spine(spine, target_bvh, head_center, margin, pin_root=True):
 
 
 def _add_volume_strand(bm, spine, width, thickness, uv_layer, mat_idx=0, v_start=0.0, v_end=1.0,
-                       root_taper=0.22, tip_taper=0.035, bone_vset=None, ref_center=None, ring_list=None):
+                       root_taper=0.22, tip_taper=0.035, bone_vset=None, ref_center=None, ring_list=None,
+                       roll=None):
     """Sweep a smooth 8-vert sculpted anime ribbon along ``spine`` with soft tapered root & sharp point tip."""
     n = len(spine)
     if n < 2:
         return
     rings = []
     safe_root = _clamp(float(root_taper), 0.14, 0.85)
-    safe_tip = _clamp(float(tip_taper), 0.022, 0.60)
+    safe_tip = _clamp(float(tip_taper), 0.022, 1.0)
+    previous = None
     for i, pos in enumerate(spine):
         t = i / (n - 1)
         tang = ((spine[1] - spine[0]) if i == 0 else (spine[-1] - spine[-2]) if i == n - 1
@@ -95,10 +97,20 @@ def _add_volume_strand(bm, spine, width, thickness, uv_layer, mat_idx=0, v_start
         else:
             rad = Vector((pos.x, pos.y, 0.0))
         out = rad.normalized() if rad.length > 1e-4 else Vector((0.0, 0.0, 1.0))
-        side = tang.cross(out)
-        if side.length < 1e-5:
-            side = tang.cross(Vector((1.0, 0.0, 0.0)))
-        side.normalize()
+        # Transport the initial cross section along a free guide. Recomputing a
+        # radial frame at every ring flips the ribbon at vertical or radial tips.
+        if roll is not None and previous is not None:
+            last_tangent, last_side = previous
+            side = last_tangent.rotation_difference(tang) @ last_side
+        else:
+            side = tang.cross(out)
+            if side.length < 1e-5:
+                side = tang.orthogonal()
+            side.normalize()
+            if roll:
+                side = Matrix.Rotation(roll, 3, tang) @ side
+        if roll is not None:
+            previous = tang, side
         out = side.cross(tang).normalized()
 
         # Soft seamless root emergence -> lush mid-strand body -> crisp sharp anime lock point!
@@ -142,13 +154,13 @@ def _add_volume_strand(bm, spine, width, thickness, uv_layer, mat_idx=0, v_start
             lp[uv_layer].uv = (0.5, v_end)
 
 
-def _add_scalp_cap(bm, lm, volume, clearance_m, uv_layer):
+def _add_scalp_cap(bm, lm, volume, clearance_m, uv_layer, *, cropped):
     """Layer 1: snug high-hairline scalp cap (recessed above forehead so zero swim-cap strip shows!)."""
     hc = Vector(lm['head_center'])
     rx, ry, rz = [float(v) for v in lm.get('head_radii', [0.10, 0.11, 0.12])]
     vol_s = 1.0 + 0.05 * (volume - 1.0)
     pad = clearance_m + 0.0038 * volume
-    n_u, n_v = 24, 10
+    n_u, n_v = (48, 14) if cropped else (24, 10)
     rings = []
     for j in range(n_v + 1):
         vf = j / n_v
@@ -162,6 +174,11 @@ def _add_scalp_cap(bm, lm, volume, clearance_m, uv_layer):
             back_w = _smoothstep(0.68, -0.10, cos_th)
             widows_peak = -0.04 * math.exp(-(th / 0.22) ** 2)
             phi_edge = _lerp(0.76 + widows_peak, -0.56, back_w)
+            if cropped:
+                # Raise the edge around the pinna, retaining a short sideburn in front.
+                temple = math.exp(-((cos_th - 0.28) / 0.13) ** 2)
+                ear = math.exp(-((cos_th + 0.31) / 0.38) ** 2)
+                phi_edge = _lerp(0.55 + widows_peak, -0.56, back_w) + 0.86 * ear - 0.17 * temple
             phi = _lerp(1.44, phi_edge, vf)
             cp = math.cos(phi)
             ring.append(bm.verts.new(Vector((
@@ -302,7 +319,7 @@ def _create_hair_physics_bones(context, hair_obj, target_obj, lm, bone_weights, 
 
 
 def create_anime_hair_style(context, target_obj, params):
-    """Generate the 4-layer zero-clipping anime hairstyle parented cleanly to ``target_obj``."""
+    """Generate a staged hairstyle in the target mesh's local frame."""
     lm = read_landmarks(target_obj)
     target_bvh = build_local_bvh(target_obj)
     rng = random.Random(int(params['seed']))
@@ -314,11 +331,30 @@ def create_anime_hair_style(context, target_obj, params):
     bm = bmesh.new()
     try:
         uv_layer = bm.loops.layers.uv.new('UVMap')
-        _add_scalp_cap(bm, lm, float(params['volume']), clearance_m, uv_layer)
-        build_crown_whorl_cover(bm, lm, params, rng, uv_layer, _add_volume_strand, clear_and_fair_spine, target_bvh, ring_list)
-        build_bangs(bm, lm, params, rng, uv_layer, bone_groups, _add_volume_strand, clear_and_fair_spine, target_bvh, ring_list)
-        build_side_locks(bm, lm, params, rng, uv_layer, bone_groups, _add_volume_strand, clear_and_fair_spine, target_bvh, ring_list)
-        build_back_hair(bm, lm, params, rng, uv_layer, bone_groups, _add_volume_strand, _add_hair_tie, clear_and_fair_spine, target_bvh, ring_list)
+        style = params['back_style']
+        if params['scalp_cap']:
+            _add_scalp_cap(bm, lm, float(params['volume']), clearance_m, uv_layer,
+                           cropped=style in SHORT_CUTS or style == 'CUSTOM')
+            if style not in ('BUZZ', 'CUSTOM'):
+                build_crown_whorl_cover(bm, lm, params, rng, uv_layer, _add_volume_strand,
+                                        clear_and_fair_spine, target_bvh, ring_list)
+        if params['bangs'] in ('COVER_LEFT', 'COVER_RIGHT'):
+            build_cut_sheet(bm, lm, params, uv_layer, bone_groups, _add_volume_strand, ring_list, fringe=True)
+        elif params['bangs'] != 'NONE':
+            build_bangs(bm, lm, params, rng, uv_layer, bone_groups, _add_volume_strand,
+                        clear_and_fair_spine, target_bvh, ring_list)
+        build_side_locks(bm, lm, params, rng, uv_layer, bone_groups, _add_volume_strand,
+                         clear_and_fair_spine, target_bvh, ring_list)
+        if style in SHORT_CUTS:
+            build_short_growth(bm, lm, params, rng, uv_layer, bone_groups, _add_volume_strand, ring_list)
+        elif style == 'SHORT_BOB':
+            build_cut_sheet(bm, lm, params, uv_layer, bone_groups, _add_volume_strand, ring_list, fringe=False)
+        elif style != 'CUSTOM':
+            build_back_hair(bm, lm, params, rng, uv_layer, bone_groups, _add_volume_strand,
+                            _add_hair_tie, clear_and_fair_spine, target_bvh, ring_list)
+        if params['ahoge']:
+            build_ahoge(bm, lm, params, uv_layer, bone_groups, _add_volume_strand, ring_list)
+        build_guides(bm, lm, params, uv_layer, bone_groups, _add_volume_strand, ring_list)
         _enforce_bvh_clearance(bm, target_bvh, Vector(lm['head_center']), clearance_m, ring_list)
         bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
         bm.verts.index_update()

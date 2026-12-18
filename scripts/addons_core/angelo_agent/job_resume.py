@@ -39,9 +39,10 @@ def missing_frames(names, saved):
     return (missing[0], missing[-1], len(missing)) if missing else None
 
 
-def resume_refusal(saved, *, blend, scene, signature=None, image_format=False):
+def resume_refusal(saved, *, blend, scene, signature=None, image_format=False, input_digest=None):
     """Why the rest can't be rendered here and now (a message id), or None. ``blend``: the open file's path;
-    ``scene``: the scene shown; ``signature``: the plan the scene would render now (``render_outputs.signature``)."""
+    ``scene``: the scene shown; ``signature``: the plan the scene would render now (``render_outputs.signature``);
+    ``input_digest``: optional content hash of scene geometry/lighting/textures to catch silent mid-job edits."""
     if not saved.get("blend"):
         return RESUME_UNSAVED
     if saved["blend"] != blend or saved.get("scene") != scene:
@@ -50,6 +51,10 @@ def resume_refusal(saved, *, blend, scene, signature=None, image_format=False):
         return RESUME_CHANGED
     if image_format is not False and image_format != saved.get("format"):   # The scene's own codec or depth changed.
         return RESUME_CHANGED
+    saved_digest = saved.get("input_digest")
+    if input_digest is not None:
+        if not saved_digest or str(input_digest) != str(saved_digest):
+            return RESUME_CHANGED
     return None
 
 

@@ -275,11 +275,58 @@ def colour_space(subject, facts, context):
     return [{"what": "%s colour space" % subject, "before": before, "after": image.colorspace_settings.name}]
 
 
+def recalc_normals(subject, facts, context):
+    """Reverse only the flagged flipped or inward polygons on the local mesh, preserving cavities and open shells."""
+    import bmesh
+    from . import engine_winding
+    obj = _object(subject)
+    if obj.type != "MESH" or obj.data is None:
+        raise FixRefused("%s is not a mesh" % subject)
+    mesh = obj.data
+    if mesh.library is not None or mesh.override_library is not None:
+        raise FixRefused("%s's mesh is linked or a library override" % subject)
+    if mesh.users != 1:
+        raise FixRefused("%s's mesh is shared across multiple objects" % subject)
+    if obj.matrix_world.determinant() < 0.0:
+        raise FixRefused("%s has negative scale; apply object scale before recalculating face normals" % subject)
+    if mesh.has_custom_normals or mesh.attributes.get("custom_normal") is not None:
+        raise FixRefused("%s carries custom split normals; clear them or fix winding in Edit Mode" % subject)
+    options = context.get("options") or {}
+    applies_modifiers = options.get("export_apply", options.get("use_mesh_modifiers", True))
+    if applies_modifiers and any(m.show_viewport for m in obj.modifiers):
+        raise FixRefused("%s has active viewport modifiers; fix the modifier stack or base mesh" % subject)
+
+    bad_polys, meta = engine_winding.find_bad_polygons(mesh)
+    if meta.get("skipped"):
+        raise FixRefused("%s exceeds the %d-triangle winding analysis cap" % (
+            subject, engine_winding.MAX_WINDING_TRIANGLES))
+    if meta.get("non_orientable"):
+        raise FixRefused("%s has a non-orientable surface that cannot be flipped automatically" % subject)
+    if not bad_polys:
+        raise FixRefused("%s has no flipped or inward faces to reverse" % subject)
+
+    bm = bmesh.new()
+    try:
+        bm.from_mesh(mesh)
+        bm.faces.ensure_lookup_table()
+        targets = [bm.faces[idx] for idx in bad_polys if 0 <= idx < len(bm.faces)]
+        if not targets:
+            raise FixRefused("%s has no flipped or inward faces to reverse" % subject)
+        bmesh.ops.reverse_faces(bm, faces=targets)
+        bm.to_mesh(mesh)
+        mesh.update()
+    finally:
+        bm.free()
+    return [{"what": "%s face normals" % subject,
+             "before": "%d flipped or inward %s" % (len(targets), "face" if len(targets) == 1 else "faces"),
+             "after": "reversed outward (cavities and healthy shells preserved)"}]
+
+
 FIX_FUNCTIONS = {"apply_transform": apply_transform, "apply_scale": apply_scale, "rename_armature": rename_armature,
                  "stash_action": stash_action, "loop_name": loop_name, "apply_modifier": apply_modifier,
                  "link_data": link_data, "collision_mesh": collision_mesh, "hide_collider": hide_collider,
                  "limit_influences": limit_influences, "colour_space": colour_space,
-                 "fit_scene_range": fit_scene_range}
+                 "fit_scene_range": fit_scene_range, "recalc_normals": recalc_normals}
 if set(FIX_FUNCTIONS) != set(engine_rules.FIXES.values()):
     raise RuntimeError("Every rule's fix needs its function, and only those")
 

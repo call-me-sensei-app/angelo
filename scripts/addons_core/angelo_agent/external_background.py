@@ -71,8 +71,9 @@ from .worker_script import SCRIPT
 
 BACKGROUND_NEXT = (
     "Angelo is running on this file in zero-UI --background mode (works even while Angelo's GUI is open). "
-    "Direct typed tools (scene queries, views, checks, recipes, scene programs) now run against this file "
-    "with zero inner LLM overhead. Call angelo_close_file when finished to save and stop the worker."
+    "Direct typed tools (scene queries, views, checks, recipes, scene programs) and angelo_export_file "
+    "(including target='ROBLOX'/'GODOT'/'UNITY'/'UNREAL' or raw GLB/FBX/USD/OBJ/ABC/BLEND) now run against "
+    "this file with zero inner LLM overhead. Call angelo_close_file when finished to save and stop the worker."
 )
 BACKGROUND_READ_ONLY_NEXT = (
     "Angelo is running on this file in zero-UI --background read-only mode (your approval mode or organization "
@@ -183,11 +184,13 @@ class BackgroundSession:
 
     def __init__(self, source, target, *, in_place=False, read_only=False, environ=None, state_directory=None,
                  client_label=None, worker_factory=None, idle_seconds=IDLE_SECONDS, on_expired=None,
-                 stage_blank=False, created_identity=None):
+                 stage_blank=False, created_identity=None, preview=False):
         self.source = Path(source)
         self.target = Path(target)
         self.in_place = bool(in_place)
         self.read_only = bool(read_only)
+        self.preview_enabled = bool(preview)
+        self._preview = None
         self.environ = os.environ if environ is None else environ
         self.state_directory = Path(state_directory) if state_directory else None
         self.client_label = client_label
@@ -296,7 +299,44 @@ class BackgroundSession:
         with self._lock:
             self.last_used = time.monotonic()
             self._schedule_idle_check()
+        if self.preview_enabled:
+            self._start_preview()
         return self.status()
+
+    def _start_preview(self):
+        with self._lock:
+            if self._closed or self._preview is not None:
+                return
+        from .headless_preview import LocalHeadlessPreview
+        preview = LocalHeadlessPreview()
+        with self._lock:
+            if self._closed or self._preview is not None:
+                discard = preview
+            else:
+                self._preview = preview
+                discard = None
+        if discard is not None:
+            try:
+                discard.close()
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        self._refresh_preview(force=True)
+
+    def _refresh_preview(self, *, force=False):
+        with self._lock:
+            preview = self._preview
+        if preview is None or preview.closed:
+            return
+        export_fn = getattr(self.client, "export_preview", None)
+        if not callable(export_fn):
+            return
+        try:
+            snap = export_fn(force=force)
+            if snap:
+                preview.publish_from_result(snap)
+        except Exception:  # noqa: BLE001 - preview refresh never fails a scene tool call
+            pass
 
     def status(self):
         with self._lock:
@@ -314,7 +354,7 @@ class BackgroundSession:
         denied = self._check_live_connection(steering=False)
         if denied is not None and denied[0] in ("not_connected", "unavailable"):
             return {"closed": True, "alive": False, "mode": "background", "revoked": denied[1]}
-        return {
+        info = {
             "file": str(self.source),
             "working_file": str(self.target),
             "mode": "background",
@@ -323,6 +363,12 @@ class BackgroundSession:
             "alive": self.client.alive(),
             "revision": self.client.revision,
         }
+        with self._lock:
+            preview = self._preview
+        if preview is not None and not preview.closed:
+            info["live_preview_url"] = preview.url
+            info["preview_version"] = preview.version
+        return info
 
     def call(self, tool, arguments, *, deliver_out=None):
         """Run one direct tool against this background file; returns a CLI-shaped envelope dict."""
@@ -358,10 +404,64 @@ class BackgroundSession:
         if steering and code == "ok":
             with self._lock:
                 self.dirty_calls += 1
+                has_preview = self._preview is not None
+            if has_preview:
+                self._refresh_preview(force=True)
         roots = _projection_roots(self.state_directory, self.environ)
         projected_result = external_requests.project(result, roots) if result is not None else None
         projected_message = _project_text(message, roots)
         return protocol.envelope(code, projected_message, toolset_version=TOOLSET_VERSION, result=projected_result)
+
+    def export_file(self, *, target=None, export_format="AUTO", output=None, selection_only=False):
+        """Export the background scene to a confined file beside the working ``.blend`` (Option A)."""
+        if self.is_expired():
+            self.close()
+            if callable(self._on_expired):
+                try:
+                    self._on_expired(self)
+                except Exception:  # noqa: BLE001
+                    pass
+            return protocol.envelope("unavailable", "This background file session closed after being idle.",
+                                     toolset_version=TOOLSET_VERSION, result={"reason": "no_file"})
+        if self.read_only:
+            return protocol.envelope("refused", "This background session is read-only; open the file in Angelo's window to export.", toolset_version=TOOLSET_VERSION)
+        denied = self._check_live_connection(steering=True)
+        if denied is not None:
+            code, message = denied
+            cli_code = "refused" if code == "organization_policy" else ("unavailable" if code not in protocol.EXIT_CODES else code)
+            return protocol.envelope(cli_code, message, toolset_version=TOOLSET_VERSION,
+                                     result={"reason": code} if code in ("organization_policy", "not_connected") else None)
+        from . import worker_export
+        try:
+            out_path, norm_target, fmt = worker_export.prepare_background_output(
+                self.target.parent, target=target, export_format=export_format, output=output,
+                state_directory=self.state_directory, environ=self.environ,
+            )
+        except ValueError as error:
+            return protocol.envelope("invalid", str(error), toolset_version=TOOLSET_VERSION)
+        with self._lock:
+            if self._closed:
+                return protocol.envelope("unavailable", "This background file session has closed.",
+                                         toolset_version=TOOLSET_VERSION)
+            self.last_used = time.monotonic()
+            self._schedule_idle_check()
+        try:
+            report = self.client.export_file(out_path, target=norm_target, export_format=fmt,
+                                             selection_only=bool(selection_only))
+        except Exception as error:  # noqa: BLE001
+            return protocol.envelope("unavailable", f"Background export failed: {error}",
+                                     toolset_version=TOOLSET_VERSION)
+        if isinstance(report, dict) and report.get("exported_path"):
+            try:
+                rel = Path(report["exported_path"]).resolve().relative_to(self.target.parent.resolve()).as_posix()
+                report = dict(report, relative_path=rel)
+            except (OSError, ValueError):
+                pass
+        roots = _projection_roots(self.state_directory, self.environ)
+        projected = external_requests.project(report, roots) if report is not None else None
+        shown_out = (projected or {}).get("relative_path") or (projected or {}).get("exported_path") or out_path.name
+        return protocol.envelope("ok", _project_text(f"Exported {fmt} to {shown_out}", roots),
+                                 toolset_version=TOOLSET_VERSION, result=projected)
 
     def close(self, *, save_on_close=True):
         with self._lock:
@@ -376,6 +476,13 @@ class BackgroundSession:
                 self._idle_timer.cancel()
                 self._idle_timer = None
             dirty = self.dirty_calls
+            preview = self._preview
+            self._preview = None
+        if preview is not None:
+            try:
+                preview.close()
+            except Exception:  # noqa: BLE001
+                pass
         # Re-verify connection stamp before saving on close so a disconnected app never flushes edits.
         if save_on_close and not self.read_only and self.state_directory is not None and self.client_label:
             stamp = app_connection_stamp(self.state_directory, self.client_label)

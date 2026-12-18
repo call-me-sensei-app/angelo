@@ -89,6 +89,28 @@ class RegistryTests(unittest.TestCase):
                                operator="angelo.anime_card"))
         cd.register(cd.Feature("takes", "Takes & Overrides", glyph="camera_look", order=60,
                                operator="angelo.takes_card"))
+        cd.register(cd.Feature("blockout_video", "Blockout Video Guides", glyph="blockout_video", order=62,
+                               operator="angelo.blockout_video_card"))
+        cd.register(cd.Feature("pbr_paint", "3D PBR Layer Painter", glyph="pbr_paint", order=66,
+                               operator="angelo.pbr_paint_card"))
+        cd.register(cd.Feature("openpbr_fx", "OpenPBR, MaterialX & POM", glyph="openpbr_fx", order=68,
+                               operator="angelo.openpbr_card"))
+        cd.register(cd.Feature("mograph_fields", "Fields & Motion Graphics", glyph="mograph_fields", order=68,
+                               operator="angelo.mograph_fields_card"))
+        cd.register(cd.Feature("pro_scene", "Scene Groups, Primitives & Splines", glyph="pro_scene", order=70,
+                               operator="angelo.pro_scene_card"))
+        cd.register(cd.Feature("skin_voxel", "Geodesic Skinning & Playback", glyph="skin_voxel", order=64,
+                               operator="angelo.skin_voxel_card"))
+        cd.register(cd.Feature("v27_physics", "Multi-Physics, Fracture & World", glyph="v27_physics", order=71,
+                               operator="angelo.v27_physics_card"))
+        cd.register(cd.Feature("v27_char", "Creature Rig, Groom & Flesh", glyph="v27_char", order=65,
+                               operator="angelo.v27_char_card"))
+        cd.register(cd.Feature("v30_fluids", "Fluids, Particles & Expressions", glyph="v30_fluids", order=72,
+                               operator="angelo.v30_fluids_card"))
+        cd.register(cd.Feature("v30_pipeline", "Pipeline, USD & Deep EXR", glyph="v30_pipeline", order=66,
+                               operator="angelo.v30_pipeline_card"))
+        cd.register(cd.Feature("jewelry_studio", "Jewelry Studio", glyph="jewelry_studio", order=75,
+                               operator="angelo.jewelry_studio_card"))
         cd.register(cd.Feature("light_mixer", "Light Mixer & Gobos", glyph="light_list", order=61,
                                operator="angelo.light_mixer_card"))
         cd.register(cd.Feature("animator_pack", "Animator Pack", glyph="rig", order=62,
@@ -98,6 +120,8 @@ class RegistryTests(unittest.TestCase):
         cd.register(cd.Feature("scatter", "Scatter", glyph="scatter", order=30, section="Create",
                                operator="angelo.scatter"))
         cd.register(cd.Feature("select_through", "Select Through", order=46, operator="angelo.select_through"))
+        cd.register(cd.Feature("lasso_target", "Lasso Target Area", glyph="lasso_target", order=45,
+                               operator="angelo.lasso_target_select"))
         cd.register(cd.Feature("tension_map", "Tension map", glyph="tension", order=47, operator="angelo.tension_map"))
         cd.register(cd.Feature("uv_checker", "UV checker", glyph="uv_checker", order=48, section="Check",
                                operator="angelo.uv_checker"))
@@ -128,11 +152,20 @@ class RegistryTests(unittest.TestCase):
                                section="Inspect", operator="angelo.skeleton_check"))
         cd.register(cd.Feature("engine_export", "Export for a game engine", glyph="engine_export", order=50,
                                section="Inspect", operator="angelo.engine_export"))
+        cd.register(cd.Feature("vrm_export", "VRM Avatar Export", glyph="engine_export", order=51,
+                               section="Inspect", operator="angelo.vrm_panel"))
+        cd.register(cd.Feature("game_dev", "Game Dev Studio", glyph="engine_export", order=68,
+                               section="Inspect", operator="angelo.game_dev_card"))
+        cd.register(cd.Feature("project_folder", "Project save folder…", glyph="folder", order=55,
+                               section="Manage", operator="angelo.choose_project_folder", opens="files"))
+        cd.register(cd.Feature("arch_cad", "CAD & Architecture Studio", glyph="pro_scene", order=69,
+                               operator="angelo.arch_cad_card"))
         cd.register(cd.Feature("splat_mesh", "Splats to mesh", order=24, section=cd.CREATE,
                                operator="angelo.splat_to_mesh"))
         cd.register(cd.Feature("collision_hulls", "Collision hulls", order=52, section="Share",
                                operator="angelo.fit_collision"))
         cd.register(cd.Feature("helpers", "Quick Helpers", glyph="helpers", order=34, operator="angelo.helper_wheel"))
+        cd.register(cd.Feature("foliage_studio", "Foliage Studio", glyph="foliage", order=46, operator="angelo.foliage_studio"))
         cd.register(cd.Feature("retopology", "Retopology", glyph="base_mesh", order=46, operator="angelo.retopology"))
         cd.register(cd.Feature("markup", "Mark up a picture…", glyph="markup", order=2, section=cd.ATTACH,
                                operator="angelo.markup_picture", placement="bar"))
@@ -150,6 +183,8 @@ class RegistryTests(unittest.TestCase):
             cd.register(cd.Feature(feature_id, feature_id, glyph="skeleton", order=order, operator=operator))
         cd.register(cd.Feature("ai_motion", "Motion from Words…", glyph="motion", order=46,   # motion_card (2.2.0).
                                operator="angelo.ai_motion"))
+        cd.register(cd.Feature("motion_combo", "Pose Connector…", glyph="motion", order=48,
+                               operator="angelo.motion_combo"))
         cd.register(cd.Feature("ai_inbetween", "In-between…", glyph="motion", order=47,   # motion_between_card.
                                operator="angelo.ai_inbetween"))
         cd.register(cd.Feature("anim_layers", "Animation layers", glyph="layers", order=58,   # anim_layers_ui.

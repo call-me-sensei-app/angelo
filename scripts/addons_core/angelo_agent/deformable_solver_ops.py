@@ -8,7 +8,7 @@ from pathlib import Path
 import bpy
 import numpy as np
 
-from . import card_scene
+from . import card_scene, mesh_buffers
 from .action_budget import _update_stage
 from .action_context import _mesh, _readback
 from .cloth_fabric_library import FABRIC_PRESETS
@@ -98,7 +98,7 @@ def reset_deformable_rest(obj):
         src = sks.key_blocks[DEFORMABLE_REST_SK].data
         coords = np.empty(len(obj.data.vertices) * 3, dtype=np.float32)
         src.foreach_get("co", coords)
-        obj.data.vertices.foreach_set("co", coords)
+        mesh_buffers.write_positions(obj.data, coords)
         if len(sks.key_blocks) > 0:
             sks.key_blocks[0].data.foreach_set("co", coords)
         for kb in [k for k in sks.key_blocks if k.name.startswith("AngeloSim_F")]:
@@ -123,8 +123,9 @@ def reset_deformable_rest(obj):
 def run_deformable_simulation(
     obj, scene, *, role="CLOTH", colliders=(), coupled_targets=(), pin_target=None,
     pin_group="", stiffness_group="", density_group="", bending_group="",
-    soft_attach=False, attach_stiffness=600.0, fabric_preset=None,
+    soft_attach=False, attach_stiffness=600.0, attach_max_force_n=0.0, fabric_preset=None,
     soft_body_preset="SQUISHY_RUBBER", tet_resolution=4, frames=12, substeps=4, iterations=6,
+    chebyshev_rho=0.0, strain_limit=0.0, crossing_repair=False,
     init_mode="ADAPTIVE", gravity_z=-9.81, air_damping=None, wind_strength=0.0,
     wind_dir=(0.0, 1.0, 0.0), preserve_rest_shape=True, body_thickness_mm=None,
     self_collision=True, enable_dat=True, joint_body_dat=True, dat_gamma=0.85,
@@ -159,21 +160,30 @@ def run_deformable_simulation(
         air_damping = overrides.get("damping", 0.12)
     if body_thickness_mm is None:
         body_thickness_mm = overrides.get("clearance_mm", 3.0)
+    self_friction = float(overrides.get("friction_cloth", 0.0)) if role_u == "CLOTH" else 0.0
     sess = DeformableSimSession(
         verts, tris, edges, role=role_u, loose_stitch_edges=loose_edges,
         fabric_preset=fabric_preset, soft_body_preset=soft_body_preset, tet_resolution=tet_resolution,
         fabric_overrides=overrides, coupled_fabrics=coupled_fabrics,
         pin_indices=pin_ids, pin_targets=pin_targets if role_u == "CLOTH" else None,
-        soft_attach=soft_attach, attach_stiffness=attach_stiffness,
+        soft_attach=soft_attach, attach_stiffness=attach_stiffness, attach_max_force=attach_max_force_n,
         stiffness_map=stiff_m, density_map=dens_m, bending_map=bend_m,
         gravity_z=gravity_z, air_damping=air_damping, wind_strength=wind_strength, wind_dir=wind_dir,
         preserve_rest_shape=preserve_rest_shape, body_thickness_mm=body_thickness_mm,
-        self_collision=self_collision, enable_dat=enable_dat, joint_body_dat=joint_body_dat,
-        dat_gamma=dat_gamma, stitch_stiffness=stitch_stiffness, enable_plasticity=enable_plasticity,
-        yield_strain=yield_strain, plastic_flow_rate=plastic_flow_rate,
+        self_collision=self_collision, self_friction=self_friction, enable_dat=enable_dat,
+        joint_body_dat=joint_body_dat, dat_gamma=dat_gamma, stitch_stiffness=stitch_stiffness,
+        chebyshev_rho=chebyshev_rho, strain_limit=strain_limit,
+        enable_crossing_repair=crossing_repair, report_crossings=bool(self_collision and role_u == "CLOTH"),
+        enable_plasticity=enable_plasticity, yield_strain=yield_strain, plastic_flow_rate=plastic_flow_rate,
         enable_tearing=enable_tearing, tear_stretch_ratio=tear_stretch_ratio, weights_npz=weights,
         compute_backend=compute_backend, optimizer_mode=optimizer_mode,
     )
+    if role_u == "CLOTH":
+        from .deformable_ortho_cloth import apply_mesh_panel_fabrics_to_session
+        for t_obj, v0, _v1, t0, _t1 in slices:
+            apply_mesh_panel_fabrics_to_session(
+                sess, t_obj, fallback_preset=fabric_preset or "COTTON_POPLIN", vert_offset=v0, tri_offset=t0,
+            )
 
     fps = float(getattr(scene.render, "fps", 24)) if scene is not None else 24.0
     dt = 1.0 / max(1.0, fps)
@@ -216,6 +226,7 @@ def run_deformable_simulation(
     peak_steps = int(substeps)
     first_output = int(scene.frame_start) if scene is not None and bake_req in ("SHAPE_KEYS", "POINT_CACHE_PC2") else sim_start_f
     peak_stretch, peak_frame = 1., first_output
+    peak_p95_stretch, max_crossings, frames_with_crossings = 1.0, 0, 0
     try:
         solver = moving_cloth_solver(sess, slices, colliders, n_frames, weights is not None, requested_fabric, bend_m)
         for f_idx in range(n_frames):
@@ -225,6 +236,11 @@ def run_deformable_simulation(
             peak_steps = max(peak_steps, last_stats.get("contact_steps", 0))
             if last_stats["max_stretch_ratio"] > peak_stretch:
                 peak_stretch, peak_frame = last_stats["max_stretch_ratio"], first_output + f_idx
+            peak_p95_stretch = max(peak_p95_stretch, float(last_stats.get("p95_stretch_ratio", 1.0)))
+            ce = int(last_stats.get("crossing_edges", -1))
+            if ce > 0:
+                frames_with_crossings += 1
+                max_crossings = max(max_crossings, ce)
             surf_w = solver.current_surface_positions()
             for idx, (_t_obj, v0, v1, _t0, _t1) in enumerate(slices):
                 r_inv_t, t_inv = inv_xforms[idx]
@@ -278,7 +294,15 @@ def run_deformable_simulation(
         "cache_path": cache_path,
     }
     if role_u == "CLOTH":
-        meta.update(peak_stretch_ratio=peak_stretch, peak_stretch_frame=peak_frame)
+        meta.update(
+            peak_stretch_ratio=peak_stretch,
+            peak_stretch_frame=peak_frame,
+            p95_stretch_ratio=round(float(last_stats.get("p95_stretch_ratio", peak_p95_stretch)), 4),
+            peak_p95_stretch_ratio=round(float(peak_p95_stretch), 4),
+            crossing_edges_final=int(last_stats.get("crossing_edges", -1)),
+            max_crossing_edges=int(max_crossings),
+            frames_with_crossings=int(frames_with_crossings),
+        )
     for t_obj, _v0, _v1, _t0, _t1 in slices:
         t_obj.data[DEFORMABLE_META_PROP] = json.dumps(meta)
     return meta
@@ -318,9 +342,14 @@ def apply_deformable_physics_sim(context, obj, operation):
                 pin_target=pin_target, pin_group=params["pin_group"] or "",
                 stiffness_group=params["stiffness_group"] or "", density_group=params["density_group"] or "",
                 bending_group=params["bending_group"] or "", soft_attach=params["soft_attach"],
-                attach_stiffness=params["attach_stiffness"], fabric_preset=params["fabric_preset"],
+                attach_stiffness=params["attach_stiffness"],
+                attach_max_force_n=params.get("attach_max_force_n", 0.0),
+                fabric_preset=params["fabric_preset"],
                 soft_body_preset=params["soft_body_preset"], tet_resolution=params["tet_resolution"],
                 frames=frames, substeps=params["substeps"], iterations=params["iterations"],
+                chebyshev_rho=params.get("chebyshev_rho", 0.0),
+                strain_limit=params.get("strain_limit", 0.0),
+                crossing_repair=params.get("crossing_repair", False),
                 init_mode=params["init_mode"], gravity_z=params["gravity_z"], air_damping=params["air_damping"],
                 wind_strength=params["wind_strength"], wind_dir=params["wind_dir"],
                 preserve_rest_shape=params["preserve_rest_shape"], body_thickness_mm=params["body_thickness_mm"],
@@ -373,8 +402,9 @@ class ANGELO_OT_deformable_simulate(bpy.types.Operator):
     fabric_preset: bpy.props.EnumProperty(name="Fabric", items=[(f, f.replace("_", " ").title(), "") for f in (*FABRIC_PRESETS, "AUTO")], default="AUTO", options={"SKIP_SAVE"})
     soft_body_preset: bpy.props.EnumProperty(name="Soft Body", items=[(s, s.replace("_", " ").title(), "") for s in SOFT_BODY_PRESETS], default="SQUISHY_RUBBER")
     frames: bpy.props.IntProperty(name="Frames", default=12, min=1, max=240)
-    substeps: bpy.props.IntProperty(name="Substeps", default=4, min=1, max=12)
+    substeps: bpy.props.IntProperty(name="Substeps", default=4, min=1, max=40)
     enable_dat: bpy.props.BoolProperty(name="Penetration-Free DAT", default=True)
+    crossing_repair: bpy.props.BoolProperty(name="Repair Self-Crossings", default=False)
     enable_plasticity: bpy.props.BoolProperty(name="Plasticity", default=False)
     enable_tearing: bpy.props.BoolProperty(name="Tearing / Fracture", default=False)
     wind_strength: bpy.props.FloatProperty(name="Wind", default=0.0, min=0.0, max=50.0)
@@ -393,7 +423,8 @@ class ANGELO_OT_deformable_simulate(bpy.types.Operator):
                 density_group=self.density_group, bending_group=self.bending_group,
                 fabric_preset=self.fabric_preset, soft_body_preset=self.soft_body_preset,
                 frames=self.frames, substeps=self.substeps,
-                enable_dat=self.enable_dat, enable_plasticity=self.enable_plasticity,
+                enable_dat=self.enable_dat, crossing_repair=self.crossing_repair,
+                enable_plasticity=self.enable_plasticity,
                 enable_tearing=self.enable_tearing, wind_strength=self.wind_strength,
                 bake_mode=self.bake_mode, view_layer=layer,
             )

@@ -53,6 +53,9 @@ def mirror_bone_name(name):
 
 def build_bvh_with_tri(verts, tris):
     """Build a BVH nearest-surface query returning ``(points, normals, tri_indices)``."""
+    from .bvh_nearest import try_native_bvh_nearest
+    if (native := try_native_bvh_nearest(verts, tris, with_tri=True)) is not None:
+        return native
     bvh = BVHTree.FromPolygons(
         [Vector(tuple(map(float, p))) for p in verts],
         [tuple(map(int, t)) for t in tris],

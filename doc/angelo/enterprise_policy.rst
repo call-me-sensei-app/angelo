@@ -537,7 +537,8 @@ download from the provider's own servers (Tripo, Meshy, fal, BytePlus), whose
 hosts change and multiply. An organization whose network allows only the list
 turns on re-hosting in the console: the gateway then copies each result into
 Angelo's storage once and hands Angelo a signed link there, at the cost of a
-few seconds per result (the hosted gateway's "Re-hosted results").
+few seconds per result (``docs/console/gateway.md`` in angelo-cloud,
+"Re-hosted results").
 
 Personal connections, when allowed, also reach their providers directly. While
 the policy refuses personal connections, a saved personal key is not even

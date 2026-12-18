@@ -11,7 +11,7 @@
 
 import numpy as np
 
-from . import rig_auto_transitions
+from . import rig_auto_transitions, mesh_buffers
 from .rig_auto_foot import blend_forefoot
 
 
@@ -22,7 +22,7 @@ def deform_names(rig):
 def _geometry(obj, rig):
     """Measure in world units about the mesh origin. The mesh and rig can have different unapplied scales."""
     co = np.empty((len(obj.data.vertices), 3), dtype=np.float32)
-    obj.data.vertices.foreach_get("co", co.ravel())
+    mesh_buffers.read_positions(obj.data, co.ravel())
     world = np.array(obj.matrix_world, dtype=np.float64)
     into = np.array(rig.matrix_world, dtype=np.float64)
     into[:3, 3] -= world[:3, 3]

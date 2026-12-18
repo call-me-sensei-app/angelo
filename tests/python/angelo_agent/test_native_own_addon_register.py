@@ -47,11 +47,12 @@ class OwnAddonTests(unittest.TestCase):
                "settings_import_ui", "studio_assets_host", "asset_shelf_add", "chat_launcher", "chat_toggle",
                "media_shelf", "studio_toggle", "shelf_empty", "export_baked", "web_export_ui", "web_shader_ui",
                "engine_export_ui", "engine_link_ui", "game_physics_ui", "media_shelf_cover",
+               "vrm_props", "vrm_ui", "extra_exports_ui",
                "shot_capture_ui", "codex_runtime", "session_rail_input", "timer_jobs", "layout_hold", "document_identity",
-               "render_engines", "ai_render_card", "bake_maps_card", "render_region", "photo_drop", "library_ui", "magnific_ops", "model_catalog_sync",
-               "tension_map", "flesh", "look_ui", "scatter_ui", "scatter_paint_ui", "detail_ui", "uv_checker", "uv_inspect", "retopology_ui", "skeleton_check_ui", "engine_suggest_ui", "director_select_through",
+               "render_engines", "unreal_render_engine", "ai_render_card", "bake_maps_card", "render_region", "photo_drop", "library_ui", "magnific_ops", "model_catalog_sync",
+               "tension_map", "flesh", "look_ui", "scatter_ui", "scatter_paint_ui", "foliage_ui", "detail_ui", "uv_checker", "uv_inspect", "retopology_ui", "skeleton_check_ui", "engine_suggest_ui", "director_select_through",
                "feedback_ui", "change_clock", "restored_document", "tool_specs", "write_turn", "fab_convert",
-               "version_carry_over", "learn_ui", "learn_viewport_guide", "learn_guide_presets", "script_confinement_blender", "write_roots", "grant_hints", "markup_ui", "rigging_ops",
+               "version_carry_over", "learn_ui", "learn_viewport_guide", "learn_guide_presets", "script_confinement_blender", "write_roots", "grant_hints", "markup_ui", "lasso_target_select", "rigging_ops",
                "hand_grab_ops", "hand_grab_ui", "shape_key_ops", "shape_key_ui", "cloth_refit_ops", "cloth_refit_ui",
                "cloth_multilayer_ops", "garment_draw_panel", "garment_fold_draw", "wrinkle_maps_ops",
                "garment_studio_ops", "garment_studio_ui", "poly_flow_extrude", "retopo_surface_draw",
@@ -63,7 +64,11 @@ class OwnAddonTests(unittest.TestCase):
                "bevel_edit_tool", "detail_insert_tool", "decal_ui", "helpers_ui", "pixel_art_ui", "preview_preparing", "fbx_textures",
                "headless_window", "headless_window_app", "headless_window_lock", "headless_window_busy",
                "headless_window_reveal", "desktop_linux",
-               "linux_apps_menu", "motion_card", "motion_between_card", "view3d_angelo_menu",
+               "linux_apps_menu", "motion_card", "motion_between_card", "motion_combo_card", "view3d_angelo_menu",
+               "blockout_video_ui", "pbr_paint_ui", "mograph_fields_ui", "pro_scene_ui", "skin_voxel_ui",
+               "v27_physics_ui", "v27_char_ui", "v30_fluids_ui", "v30_pipeline_ui", "openpbr_ui", "studio_command_palette",
+               "diagnostics_panel_ui", "arch_cad_ui", "game_dev_ui", "jewelry_ui", "model_import_ui", "places_card",
+               "surface_effects_ui",
                "wrapped_op_seal")   # Unregister releases the wrapped operations' seal (AUD-PB-01).
 
     def run_add_on(self, background, environ):
@@ -104,7 +109,8 @@ class OwnAddonTests(unittest.TestCase):
                              "pycache_retention.schedule", "studio_assets_host.register",
                              "shelf_empty.register", "export_baked.register", "web_shader_ui.register",
                              "web_export_ui.register", "engine_export_ui.register",
-                             "shot_capture_ui.register", "photo_drop.register", "tension_map.register", "flesh.register", "look_ui.register", "scatter_ui.register", "scatter_paint_ui.register", "detail_ui.register",
+                             "vrm_props.register", "vrm_ui.register", "extra_exports_ui.register",
+                             "shot_capture_ui.register", "photo_drop.register", "tension_map.register", "flesh.register", "look_ui.register", "scatter_ui.register", "scatter_paint_ui.register", "foliage_ui.register", "detail_ui.register",
                              "uv_checker.register", "uv_inspect.register", "retopology_ui.register",
                              "skeleton_check_ui.register", "engine_suggest_ui.register",
                              "director_select_through.register", "fab_convert.register", "learn_ui.register",
@@ -112,14 +118,16 @@ class OwnAddonTests(unittest.TestCase):
                              "planning_ui.register", "rigging_ops.register", "ik_controls.register",
                              "context_folder_ui.register", "rules_ui.register", "helpers_ui.register",
                              "decal_ui.register", "anime_ui.register", "hand_grab_ui.register", "shape_key_ui.register",
-                             "preview_preparing.register", "motion_card.register", "motion_between_card.register",
+                             "preview_preparing.register", "unreal_render_engine.register", "motion_card.register", "motion_between_card.register",
+                             "motion_combo_card.register",
                              "version_carry_over.carry_over_on_startup", "wrapped_ops.registry",
                              "wrapped_op_runner.seal"):
                 self.assertIn(expected, registered, environ)
             for expected in ("shelf_empty.unregister", "web_export_ui.unregister", "engine_export_ui.unregister",
+                             "vrm_props.unregister", "vrm_ui.unregister", "extra_exports_ui.unregister",
                              "shot_capture_ui.unregister",
                              "ui.unregister", "write_roots.unregister", "refused_saves.unregister", "photo_drop.unregister",
-                             "tension_map.unregister", "flesh.unregister", "look_ui.unregister", "scatter_ui.unregister", "scatter_paint_ui.unregister", "detail_ui.unregister", "uv_checker.unregister", "uv_inspect.unregister",
+                             "tension_map.unregister", "flesh.unregister", "look_ui.unregister", "scatter_ui.unregister", "scatter_paint_ui.unregister", "foliage_ui.unregister", "detail_ui.unregister", "uv_checker.unregister", "uv_inspect.unregister",
                              "retopology_ui.unregister", "edit_tool_status.unregister",
                              "skeleton_check_ui.unregister",
                              "codex_runtime.close_all", "layout_hold.unregister", "timer_jobs.unregister",
@@ -127,8 +135,8 @@ class OwnAddonTests(unittest.TestCase):
                              "learn_ui.unregister", "planning_ui.unregister", "rigging_ops.unregister", "ik_controls.unregister",
                              "context_folder_ui.unregister", "rules_ui.unregister", "helpers_ui.unregister",
                              "decal_ui.unregister", "anime_ui.unregister", "hand_grab_ui.unregister",
-                             "shape_key_ui.unregister", "preview_preparing.unregister", "motion_card.unregister",
-                             "motion_between_card.unregister", "app_notices.unregister"):
+                             "shape_key_ui.unregister", "preview_preparing.unregister", "unreal_render_engine.unregister", "motion_card.unregister",
+                             "motion_between_card.unregister", "motion_combo_card.unregister", "app_notices.unregister"):
                 self.assertIn(expected, unregistered, environ)
 
     def test_the_library_draws_before_the_preview_note(self):

@@ -23,6 +23,8 @@
 
 #include "BLT_translation.hh"
 
+#include "BKE_global.hh"
+#include "BKE_headless_guard.hh"
 #include "BKE_mesh.hh"
 #include "BKE_mesh_remesh_voxel_estimate.hh" /* own include */
 
@@ -144,11 +146,20 @@ static double unreserved_bytes_now()
 {
   const double physical = double(BLI_system_memory_physical_bytes());
   const double available = double(BLI_system_memory_available_bytes());
-  if (!(available > 0.0)) {
-    return ASSUMED_FREE_BYTES;
+  double budget = ASSUMED_FREE_BYTES;
+  if (available > 0.0) {
+    const double reserve = std::max(RESERVE_MIN_BYTES, physical * RESERVE_PHYSICAL_SHARE);
+    budget = std::max(0.0, available - reserve);
   }
-  const double reserve = std::max(RESERVE_MIN_BYTES, physical * RESERVE_PHYSICAL_SHARE);
-  return std::max(0.0, available - reserve);
+  if (G.background) {
+    const size_t limit = headless_guard_memory_limit_bytes();
+    if (limit > 0) {
+      const size_t current = BLI_system_memory_process_bytes();
+      const double headroom = limit > current ? double(limit - current) : 0.0;
+      budget = std::min(budget, headroom);
+    }
+  }
+  return budget;
 }
 
 VoxelRemeshEstimate voxel_remesh_estimate(const Mesh &mesh,

@@ -20,6 +20,7 @@ from .cloth_refit_pipeline import _mesh_world_arrays
 from .cloth_refit_weights import find_body_armature
 from .display_text import operator_reason, error_message
 from .ui_text import iface_, n_, plural_, rpt_
+from . import mesh_buffers
 
 TITLE = n_("Character Conform")
 WHY = n_("Wrap any clean head or body mesh, rig and shape keys to a 3D target or 2D turnaround silhouette")
@@ -406,7 +407,7 @@ def _restore_mesh_backup(obj, *, pre_world=None, pre_mw=None):
         rev_w = xfer.transfer_shape_key_deltas(cur_w, backup_w, edges, stack_w)
         for i, kb in enumerate(kbs):
             kb.data.foreach_set("co", (rev_w[i] @ inv_post[:3, :3].T + inv_post[:3, 3]).astype(np.float32).ravel())
-    sk.key_blocks[0].data.foreach_set("co", buf); mesh.vertices.foreach_set("co", buf); mesh.update()
+    sk.key_blocks[0].data.foreach_set("co", buf); mesh_buffers.write_positions(mesh, buf); mesh.update()
     return len(kbs)
 
 

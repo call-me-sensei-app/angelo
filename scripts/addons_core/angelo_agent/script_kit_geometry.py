@@ -21,6 +21,7 @@ raises.
 """
 
 import math
+from . import mesh_buffers
 
 MAX_CUT_VERTICES = 2000000
 GEOMETRY = frozenset({"MESH", "CURVE", "SURFACE", "FONT", "META"})
@@ -46,7 +47,7 @@ def world_points(mesh, matrix):
     import numpy
     count = len(mesh.vertices)
     flat = numpy.empty(count * 3, dtype=numpy.float32)   # Blender's own precision: read without a conversion.
-    mesh.vertices.foreach_get("co", flat)
+    mesh_buffers.read_positions(mesh, flat)
     points = flat.reshape(count, 3).astype(numpy.float64)
     rotation = numpy.array([[matrix[r][c] for c in range(3)] for r in range(3)])
     offset = numpy.array([matrix[r][3] for r in range(3)])

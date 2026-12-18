@@ -23,8 +23,10 @@ import copy
 import math
 import uuid
 
+from . import lasso_target_math as ltm
+
 SCHEMA = 1
-KINDS = ("pen", "arrow", "ellipse", "rect", "text")
+KINDS = ("pen", "lasso", "arrow", "ellipse", "rect", "text")
 # Named colours, red first (the reference's default). A colour's name goes to the model and into its tooltip, so
 # colour is never the only cue. RGBA in 0..1.
 COLOURS = {"red": (0.93, 0.26, 0.21, 1.0), "amber": (1.0, 0.72, 0.18, 1.0), "teal": (0.15, 0.74, 0.75, 1.0),
@@ -162,6 +164,15 @@ def normal_mark(kind, size, fields, *, drawn=True):
         if not points:
             return None
         mark["points"] = _cap(simplify(points) if drawn else points)
+    elif kind == "lasso":
+        points = [_point(p, size) for p in fields.get("points") or ()]
+        if drawn:
+            points = ltm.simplify_closed_polygon(points, tolerance=SIMPLIFY_PX, limit=MAX_POINTS)
+        elif len(points) > MAX_POINTS:
+            raise ValueError("A lasso mark over its point bound")
+        if len(points) < 3 or ltm.polygon_area(points) <= 0.0:
+            return None
+        mark["points"] = [[round(p[0], 1), round(p[1], 1)] for p in points]
     elif kind == "arrow":
         start, end = _point(fields["start"], size), _point(fields["end"], size)
         if start == end:
@@ -199,7 +210,7 @@ def _distance_to_segment(p, a, b):
 
 
 class MarkupDoc:
-    def __init__(self, image, size):
+    def __init__(self, image, size, spatial=None):
         self.image = reference_id(image)
         w, h = (int(v) for v in size)
         if not (0 < w <= MAX_SIDE and 0 < h <= MAX_SIDE):
@@ -207,6 +218,7 @@ class MarkupDoc:
         self.size = (w, h)
         self.marks, self.comments = [], []
         self.instructions = ""
+        self.spatial = ltm.validate_spatial(spatial)
         self.next_id = 1
         self._undo, self._redo = [], []
 
@@ -269,6 +281,12 @@ class MarkupDoc:
             if len(points) == 1:
                 return math.hypot(point[0] - points[0][0], point[1] - points[0][1]) <= tolerance
             return any(_distance_to_segment(point, a, b) <= tolerance for a, b in zip(points, points[1:]))
+        if kind == "lasso":
+            points = mark["points"]
+            if ltm.point_in_polygon(point[0], point[1], points):
+                return True
+            edges = zip(points, points[1:] + [points[0]])
+            return any(_distance_to_segment(point, a, b) <= tolerance for a, b in edges)
         if kind == "arrow":
             return _distance_to_segment(point, mark["start"], mark["end"]) <= tolerance
         if kind == "text":
@@ -400,9 +418,12 @@ class MarkupDoc:
     # -- saving ----------------------------------------------------------------------------------------------------
 
     def to_dict(self):
-        return {"schema": SCHEMA, "image": self.image, "size": list(self.size), "marks": copy.deepcopy(self.marks),
+        data = {"schema": SCHEMA, "image": self.image, "size": list(self.size), "marks": copy.deepcopy(self.marks),
                 "comments": copy.deepcopy(self.comments), "instructions": self.instructions,
                 "next_id": self.next_id}
+        if self.spatial is not None:
+            data["spatial"] = copy.deepcopy(self.spatial)
+        return data
 
     @classmethod
     def from_dict(cls, data):
@@ -410,7 +431,7 @@ class MarkupDoc:
         try:
             if data.get("schema") != SCHEMA:
                 raise ValueError("A markup draft of another version")
-            doc = cls(data["image"], data["size"])
+            doc = cls(data["image"], data["size"], spatial=data.get("spatial"))
             marks, comments = data.get("marks", []), data.get("comments", [])
             if not isinstance(marks, list) or not isinstance(comments, list):
                 raise ValueError("A damaged markup draft")

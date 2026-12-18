@@ -31,9 +31,9 @@ import traceback
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # Its sibling (``-I`` puts no folder on the path).
-from motionbricks_pose import (CONTACTS, FPS, J, JOINTS, MAX_GAP, MAX_TOKENS, MIN_GAP, MIN_TOKENS,  # noqa: E402
-                               PARENTS, POSES_PER_TOKEN, SOMA_REST, correct_endpoints, decode, encode, foot_slide,
-                               forward_kinematics, lock_feet, tokens_for)
+from motionbricks_pose import (CONTACTS, FPS, J, JOINTS, MAX_GAP, MIN_GAP, PARENTS, POSES_PER_TOKEN,  # noqa: E402
+                               SOMA_REST, correct_endpoints, decode, foot_slide, forward_kinematics, lock_feet,
+                               prediction_inputs)
 
 
 _protocol = None   # The answer channel: the process's own stdout, kept for answers alone (_own_stdout).
@@ -92,16 +92,14 @@ class Worker:
             return {"ok": False, "op": "generate", "error": "bad_request", "detail": "four context poses of 30 joints"}
         if not 1 <= len(target["positions"]) <= POSES_PER_TOKEN or target["positions"].shape[1:] != (J, 3):
             return {"ok": False, "op": "generate", "error": "bad_request", "detail": "one to four target poses"}
-        tokens = tokens_for(gap)
         start = time.perf_counter()
-        inputs, placement = encode(context, target)
-        allowed = np.zeros((1, MAX_TOKENS - MIN_TOKENS + 1), np.int32)
-        allowed[0, tokens - MIN_TOKENS] = 1
-        inputs["allowed_pred_num_tokens"] = allowed
+        inputs, placement, tokens, count = prediction_inputs(context, target, gap, request.get("seed", 0))
         names = [o.name for o in self.session.get_outputs()]
         outputs = dict(zip(names, self.session.run(None, inputs)))
         inferred = time.perf_counter()
         chosen = int(outputs["pred_num_tokens"][0])
+        if chosen != tokens:
+            return {"ok": False, "op": "generate", "error": "bad_duration", "detail": "unexpected token count"}
         root, rotations, contacts, drift = decode(outputs["pred_global_motions"], chosen, placement)
         root, rotations = correct_endpoints(root, rotations,
                                             (context["positions"][-1, 0], context["rotations"][-1]),
@@ -121,7 +119,7 @@ class Worker:
             json.dump(header, handle)
         finished = time.perf_counter()
         return {"ok": True, "op": "generate", "id": request.get("id"), "clip": out, "frames": int(len(root)),
-                "fps": round(fps, 4), "tokens": chosen, "drift": round(drift, 4),
+                "fps": round(fps, 4), "tokens": chosen, "target_poses": count, "drift": round(drift, 4),
                 "model_foot_slide": round(foot_slide(positions, contacts > 0.5), 4),
                 "model_foot_slide_before_lock": round(raw_slide, 4),
                 "timing": {"infer_s": round(inferred - start, 4), "total_s": round(finished - start, 4)}}

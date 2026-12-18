@@ -414,9 +414,63 @@ def test_full_hero_commit_and_undo():
             check('undo_poll_background_guarded', True)
 
 
+def test_hair_silhouettes():
+    """Rem regression: measure the fringe against eye landmarks, independently of the back hem."""
+    from angelo_agent.anime_char_common import build_local_bvh, read_landmarks
+    from angelo_agent.action_catalog import estimated_work
+
+    def coverage(tree, lm, side):
+        x, y, z = lm['eye_' + side]
+        w, h = lm['eye_size']
+        samples = [(x + i * w / 12, z + j * h / 12) for i in range(-6, 7) for j in range(-6, 7)
+                   if i * i + j * j <= 36]
+        return sum(tree.ray_cast((a, y - 1, b), (0, 1, 0), 1)[0] is not None
+                   for a, b in samples) / len(samples)
+
+    for style, body in (('GENSHIN_MEDIUM', 'FEMALE'), ('CHIBI', 'NEUTRAL'), ('SHONEN', 'MALE')):
+        ctx, _ = make_stage('Cuts')
+        try:
+            run_op(ctx, 'anime_character_base', dict(style=style, body_type=body, part='HEAD_ONLY',
+                                                     name='TestHead', alias='head'))
+            head = ctx.resolve('$head')
+            lm = read_landmarks(head)
+            before = _mesh_coords(head)
+            cases = [dict(back_style='SHORT_BOB', bangs='COVER_' + side) for side in ('RIGHT', 'LEFT')]
+            cases += [dict(back_style=cut) for cut in ('CROP', 'BUZZ', 'CURLY_TOP', 'SPIKY_SHONEN')]
+            cases.append(dict(back_style='CUSTOM', scalp_cap=False, guides=[
+                {'points': [[0, 0, 1], [0, 0, 1.3], [0.25, 0, 1.6]], 'roll': 25}]))
+            for i, case in enumerate(cases):
+                alias = f'cut{i}'
+                params = dict(case, name=f'Cut{i}', alias=alias)
+                run_op(ctx, 'anime_hair_style', params, target='$head')
+                obj = ctx.resolve('$' + alias)
+                bound = estimated_work(dict(kind='anime_hair_style', target='$head', parameters=params))
+                check(f'{style} {i} bounds', len(obj.data.vertices) <= bound['vertices'] and
+                      len(obj.data.polygons) <= bound['faces'] and len(obj.data.edges) <= bound['edges'])
+                check(f'{style} {i} UV', obj.data.uv_layers.active and all(p.area > 0 for p in obj.data.polygons))
+                qc = run_op(ctx, 'anime_character_check', {'hair': ['$' + alias]}, target='$head')
+                check(f'{style} {i} clearance', qc['hair_face_penetration_mm'] == 0.0)
+                low = min(v.co.z for v in obj.data.vertices)
+                if case['back_style'] == 'SHORT_BOB':
+                    tree = build_local_bvh(obj)
+                    covered, clear = ('r', 'l') if case['bangs'] == 'COVER_RIGHT' else ('l', 'r')
+                    check(f'{style} covered {covered}', coverage(tree, lm, covered) > 0.9)
+                    check(f'{style} clear {clear}', coverage(tree, lm, clear) < 0.1)
+                    check(f'{style} jaw', abs(low - lm['chin'][2]) < lm['head_height'] * 0.10)
+                elif case['back_style'] == 'CUSTOM':
+                    check(f'{style} free upward guide', len(obj.data.vertices) == 24 and
+                          max(v.co.z for v in obj.data.vertices) > lm['crown'][2] + 0.2 * lm['head_height'])
+                else:
+                    check(f'{style} short {i}', low > lm['chin'][2])
+            check(f'{style} unchanged head', before == _mesh_coords(head))
+        finally:
+            cleanup_stage(ctx)
+
+
 def main():
     test_base_presets_sliders_subdiv_and_reproducibility()
     test_eyes_hair_sdf_and_garments_staged()
+    test_hair_silhouettes()
     test_full_hero_commit_and_undo()
     print(f'ANGELO_W4_ANIME_CHARACTER_TEST_OK checks={len(checks)}')
 

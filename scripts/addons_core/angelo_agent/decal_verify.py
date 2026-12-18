@@ -23,7 +23,7 @@ import math
 import bpy
 import numpy as np
 
-from . import decal
+from . import decal, mesh_buffers
 
 
 def host_facts(host):
@@ -61,7 +61,7 @@ def decal_facts(obj, depsgraph=None):
     matrix = np.array(obj.matrix_world)
     count = len(mesh.vertices)
     local = np.empty(count * 3)
-    mesh.vertices.foreach_get("co", local)
+    mesh_buffers.read_positions(mesh, local)
     world = local.reshape(-1, 3) @ matrix[:3, :3].T + matrix[:3, 3]
     lifts = []
     graph = depsgraph or bpy.context.evaluated_depsgraph_get()

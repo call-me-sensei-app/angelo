@@ -94,7 +94,7 @@ def show_steer(controller, data):
     if isinstance(data.get("text"), str) and type(data.get("id")) is int:
         from_plan = data.get("from_plan") is True
         controller._append_row({"role": "user", "text": controller.redact(data["text"]), "steer": True,
-                                "steer_id": data["id"], **({"from_plan": True} if from_plan else {})})
+                                "steer_id": data["id"], "sent_at": time.time(), **({"from_plan": True} if from_plan else {})})
         from . import write_roots
         write_roots.on_person_message(controller, data["text"], from_plan=from_plan, consumes_draft=False)
 

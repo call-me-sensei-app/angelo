@@ -201,6 +201,31 @@ class ShippedBytecodeTests(unittest.TestCase):
                          sorted("%s.%s.pyc" % (n, sys.implementation.cache_tag)
                                 for n in ("no_writes", "no_writes_edited")))
 
+    def test_sealed_release_marker_skips_source_rehash_and_respects_override(self):
+        source = self.ship("sealed_mod", 11)
+        self.ship("sealed_stamped", 12, mode=py_compile.PycInvalidationMode.TIMESTAMP)
+        source.write_text(module_source(99))
+        marker = self.version / ".angelo_sealed_bytecode"
+        marker.write_text("sealed-checked-hash\n", encoding="utf-8")
+        try:
+            # Sealed mode trusts CHECKED_HASH .pyc without re-hashing source, but still rejects TIMESTAMP .pyc.
+            report = self.run_child(["sealed_mod", "sealed_stamped"])
+            self.assertEqual(report["sealed_mod"]["value"], 11)
+            self.assertEqual(report["sealed_stamped"]["value"], 12)
+            self.assertEqual(report["compiled"], ["sealed_stamped.py"])
+            # ANGELO_CHECK_SHIPPED_BYTECODE=1 forces full source-hash verification even when sealed.
+            orig_env = os.environ.copy()
+            os.environ["ANGELO_CHECK_SHIPPED_BYTECODE"] = "1"
+            try:
+                report_checked = self.run_child(["sealed_mod"])
+            finally:
+                os.environ.clear()
+                os.environ.update(orig_env)
+            self.assertEqual(report_checked["sealed_mod"]["value"], 99)
+            self.assertEqual(report_checked["compiled"], ["sealed_mod.py"])
+        finally:
+            marker.unlink(missing_ok=True)
+
 
 class StartupBytecodeTests(unittest.TestCase):
     """build_files/utils/angelo_python_bytecode.py: the modules an interpreter imports while it starts also get

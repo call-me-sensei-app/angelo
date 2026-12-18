@@ -103,6 +103,12 @@ def _run_stage_items(items, *, catch_errors):
             print(f"Angelo: deferred registration failed for {name}: {error}")
 
 
+def _freeze_startup_gc():
+    import gc
+    gc.collect()
+    gc.freeze()
+
+
 def _run_next_stage(*, catch_errors):
     """Register the next deferred stage and only then count it done (Mac 2 audit AUD-W4-08): a caller asking whether
     registration finished never hears yes while a stage's operators, or the seal, are still on their way. Asked again
@@ -117,6 +123,8 @@ def _run_next_stage(*, catch_errors):
     finally:
         _deferred_running = False
         _deferred_stages_done += 1   # Attempted: a failed item is reported, never registered twice.
+    if _deferred_stages_done == len(_deferred_stages) and _deferred_stages:
+        _freeze_startup_gc()
 
 
 def ensure_deferred_registered(*, catch_errors=False, from_load_handler=False):
@@ -206,55 +214,45 @@ def register():
     sys.modules["_console_angelo"] = console
     sys.modules["_console_angelo_genai"] = studio
     ui.register()
-    from . import script_confinement_blender   # Before any agent script: they run confined (script_confinement.rst).
+    from . import (document_identity, fab_convert, fbx_textures, restored_document,  # noqa: F401
+                   script_confinement_blender, tool_specs, wrapped_ops, write_roots)
     script_confinement_blender.install_app(bpy)
     script_confinement_blender.register_fixed_folders()   # Before any script region: C refuses it after.
-    from . import write_roots
     write_roots.register(bpy)
-    from . import fbx_textures  # noqa: F401  Before any script: the FBX importer's folder reader (import_fbx).
     ui.start_native_checks()   # After install_app: a check's private runtime profile is judged by C's folders.
-    from . import wrapped_ops
     wrapped_ops.registry()   # Typed operations' declarations, frozen before any agent script can edit them.
-    from . import document_identity
     document_identity.register()   # The document's saved id (save_pre) and a failed load (load_post_fail).
-    from . import restored_document   # Only a file under the state folder's checkpoints is a Restore's working copy.
     restored_document.set_state_root(ui.state_directory())
-    from . import fab_convert
     fab_convert.register()   # The Fab converter child is this app: its binary, read on the main thread.
-    from . import tool_specs
     tool_specs.refresh_worker_count()   # The start tool's count, now that Workers at once is readable (parallel_setting).
     # Registered here, not in ui.py (pinned at its size by test_native_module_size).
-    from . import session_rail_input
+    from . import edit_tool_status, font_watch, prefs_reload, refused_saves, session_rail_input
     session_rail_input.register()   # Concurrent sessions: the session rail and live views (before later overlays).
-    from . import font_watch, prefs_reload
     prefs_reload.install()   # Reading preferences again (factory, revert, a template) keeps Angelo enabled.
     font_watch.register()    # Rebinds the chat's fonts after Blender reloads its own (a theme preset, Text Rendering).
-    from . import edit_tool_status
     edit_tool_status.register()   # The status bar names the person's operation Angelo's work waits for.
-    from . import refused_saves
     refused_saves.register()   # A save another program keeps refusing (Windows) is told on a card.
     # Synchronous RNA property registrations, render_drivers.watch(), and load_post handlers.
-    from . import export_baked, game_physics_ui, job_ui, learn_viewport_guide, render_region, web_shader_ui
+    from . import export_baked, game_physics_ui, job_ui, learn_viewport_guide, render_region, vrm_props, web_shader_ui
     job_ui.register()          # Background jobs, render_drivers.watch(), and load_post driver tracking.
     render_region.register()   # Render region overlay & load_post cleanup handler.
     learn_viewport_guide.register()  # Non-destructive 3D viewport guide overlay & load_pre cleanup handler.
     export_baked.register()    # Object.angelo_baked RNA property (needed before any scene load/export).
     web_shader_ui.register()   # Material.angelo_web_shader RNA property and material panel.
     game_physics_ui.register() # Game physics RNA properties and Properties > Physics panel.
-    from . import asset_shelf_add, chat_launcher, chat_toggle, media_shelf, render_engines, studio_toggle
+    vrm_props.register()       # Armature.angelo_vrm and Material.angelo_vrm_mtoon RNA properties.
+    from . import (asset_shelf_add, chat_launcher, chat_toggle, library_ui, media_shelf, media_shelf_cover,
+                   preview_preparing, render_engines, shelf_empty, studio_toggle, unreal_render_engine)
     chat_toggle.register()   # Show or hide the chat from the top bar, or Ctrl+Option+N.
     studio_toggle.register()   # Media Studio from Director's top bar and the Angelo menu.
+    unreal_render_engine.register()   # Unreal Engine 5.9 out-of-process RenderEngine (doc/angelo/unreal_render.rst).
     render_engines.register()   # The render engine switcher: Director's top bar, Render > Render Engine (1.0.8).
     chat_launcher.register()   # Angelo in the 3D view's corner while the chat is hidden; a click opens it.
     asset_shelf_add.register()   # Generate on every Asset Shelf: Media Studio on the shelf's tab.
     media_shelf.register()   # Object mode's Asset Shelf: models and materials, Media Studio's included.
-    from . import media_shelf_cover
     media_shelf_cover.register()   # The shelf's samples while the start-up cover hides the 3D views.
-    from . import shelf_empty
     shelf_empty.register()   # A shelf that lists nothing says so and offers Media Studio.
-    from . import library_ui
     library_ui.register()   # The Angelo Library: the 3D view's search pill and browser (doc/angelo/library.rst).
-    from . import preview_preparing
     preview_preparing.register()   # "Preparing the preview…" while EEVEE compiles in a view without info text.
 
     def _mod_pair(mod_name, reg_attr="register", unreg_attr="unregister"):
@@ -327,6 +325,7 @@ def register():
             _mod_pair("bake_maps_card"),
             _mod_pair("motion_card"),
             _mod_pair("motion_between_card"),
+            _mod_pair("motion_combo_card"),
             _mod_pair("uv_checker"),
             _mod_pair("uv_inspect"),
             _mod_pair("look_ui"),
@@ -336,15 +335,21 @@ def register():
             _mod_pair("sky_ui"),
             _mod_pair("light_ui"),
             _mod_pair("takes_ui"),
+            _mod_pair("blockout_video_ui"),
+            _mod_pair("pbr_paint_ui"), _mod_pair("mograph_fields_ui"),
+            _mod_pair("pro_scene_ui"), _mod_pair("skin_voxel_ui"),
+            _mod_pair("v27_physics_ui"), _mod_pair("v27_char_ui"),
+            _mod_pair("v30_fluids_ui"), _mod_pair("v30_pipeline_ui"), _mod_pair("game_dev_ui"), _mod_pair("arch_cad_ui"),
+            _mod_pair("openpbr_ui"), _mod_pair("surface_effects_ui"), _mod_pair("foliage_ui"), _mod_pair("jewelry_ui"), _mod_pair("diagnostics_panel_ui"),
+            _mod_pair("studio_command_palette"), _mod_pair("places_card"),
             _mod_pair("light_mixer_ui"),
             _mod_pair("photo_drop"),
             _mod_pair("tension_map"),
             _mod_pair("retopology_ui"),
-            _mod_pair("markup_ui"),
-            _mod_pair("web_export_ui"),
-            _mod_pair("engine_export_ui"),
-            _mod_pair("shot_capture_ui"),
-            _mod_pair("magnific_ops"),
+            _mod_pair("markup_ui"), _mod_pair("lasso_target_select"), _mod_pair("web_export_ui"),
+            _mod_pair("engine_export_ui"), _mod_pair("vrm_ui"), _mod_pair("extra_exports_ui"),
+            _mod_pair("model_import_ui"),
+            _mod_pair("shot_capture_ui"), _mod_pair("magnific_ops"),
         ),
         (
             _mod_pair("engine_link_ui"),
@@ -396,9 +401,10 @@ def register():
 
 def unregister():
     global _deferred_stages_done, _deferred_timer, _deferred_stages
-    import os, bpy  # noqa: E401
+    import gc, os, bpy  # noqa: E401
     if bpy.app.background and os.environ.get("ANGELO_HEADLESS") == "1":   # The headless child registers its own.
         return
+    gc.unfreeze()
     import sys
     restart = sys.modules.get(__name__ + ".update_restart")   # First: a later step that raises (the add-on is
     if restart is not None:                                   # already disabled then) must not leave Restart to
@@ -434,7 +440,7 @@ def unregister():
     from . import (asset_shelf_add, chat_launcher, chat_toggle, codex_runtime, edit_tool_status, export_baked,
                    font_watch, game_physics_ui, job_ui, learn_viewport_guide, library_ui, media_shelf,
                    media_shelf_cover, prefs_reload, preview_preparing, refused_saves, render_engines, render_region,
-                   session_rail_input, shelf_empty, studio_toggle, ui, web_shader_ui)
+                   session_rail_input, shelf_empty, studio_toggle, ui, unreal_render_engine, vrm_props, web_shader_ui)
     library_ui.unregister()   # Its workers stop; nothing is downloading after the add-on.
     preview_preparing.unregister()
     shelf_empty.unregister()
@@ -442,9 +448,11 @@ def unregister():
     media_shelf.unregister()
     asset_shelf_add.unregister()
     render_engines.unregister()
+    unreal_render_engine.unregister()
     studio_toggle.unregister()
     chat_launcher.unregister()
     chat_toggle.unregister()
+    vrm_props.unregister()
     game_physics_ui.unregister()
     web_shader_ui.unregister()
     export_baked.unregister()
@@ -457,15 +465,19 @@ def unregister():
     font_watch.unregister()
     session_rail_input.unregister()
     ui.unregister()
-    from . import document_identity, write_roots
+    from . import document_identity, layout_hold, timer_jobs, write_roots, write_turn
     write_roots.unregister(bpy)
     document_identity.unregister()
     codex_runtime.close_all()  # Shared Codex app-servers outlive their chats until the add-on unloads.
-    from . import write_turn
     write_turn.close_all(2.0)   # Then the receipts their warm-ups left: nothing writes into the state folder after.
-    from . import layout_hold, timer_jobs
     layout_hold.unregister()
     timer_jobs.unregister()   # Last: each module above unregistered its own timers; the jobs left end, aborted.
+    for mod_name, fn_name in (("playback_cache_live", "reset_playback_cache_state"),
+                              ("neural_deformer_export", "reset_neural_hook_state"),
+                              ("shader_node_previews", "set_shader_node_previews")):
+        mod = sys.modules.get(__name__ + "." + mod_name)
+        if mod is not None and callable(getattr(mod, fn_name, None)):
+            getattr(mod, fn_name)(False) if fn_name == "set_shader_node_previews" else getattr(mod, fn_name)()
     sys.modules.pop("_console_angelo", None)
     sys.modules.pop("_console_angelo_genai", None)
     for mod_name in ("schema_compaction", "codex_reference", "tool_specs", "plan_schema", "action_catalog",

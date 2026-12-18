@@ -56,9 +56,9 @@ BAKE_TYPES = ("COMBINED", "AO", "SHADOW", "POSITION", "NORMAL", "UV", "ROUGHNESS
 DATA_MAPS = frozenset({"NORMAL", "POSITION", "UV", "ROUGHNESS", "AO", "SHADOW"})
 # Which optional fields each kind takes; any other field is refused, never ignored.
 FIELDS = {
-    "RENDER_STILL": {"output", "frame_start", "resolution", "samples", "format"},
+    "RENDER_STILL": {"output", "frame_start", "resolution", "samples", "format", "force_new"},
     # An animation renders on the scene's own frame step, as F12 does (property_set frame_step sets it).
-    "RENDER_ANIMATION": {"output", "frame_start", "frame_end", "name", "resolution", "samples", "format"},
+    "RENDER_ANIMATION": {"output", "frame_start", "frame_end", "name", "resolution", "samples", "format", "force_new"},
     "RENDER_REGION": {"region"},
     "BAKE_TEXTURE": {"target", "bake_type", "samples", "output", "sources", "cage", "extrusion", "ray_distance",
                      "image", "resolution"},
@@ -80,7 +80,7 @@ REQUIRED = {"RENDER_STILL": {"output"}, "RENDER_ANIMATION": {"output"}, "RENDER_
             "BAKE_TEXTURE": {"target"}, "BAKE_MAPS": {"output", "target"},
             "BAKE_SIMULATION": {"target"}, "EXPORT_USD": {"output"}, "EXPORT_ALEMBIC": {"output"},
             "RETOPOLOGY": {"target"},
-            "UV_LAYOUT": {"target"}, job_motion_spec.KIND: {"target"}}   # MOTION: segments or between.
+            "UV_LAYOUT": {"target"}, job_motion_spec.KIND: {"target"}}   # MOTION: segments, combo or between.
 
 DEFAULT_MINUTES = {"RENDER_STILL": 30, "RENDER_ANIMATION": 240, "RENDER_REGION": 30, "BAKE_TEXTURE": 60,
                    "BAKE_MAPS": bake_maps_spec.DEFAULT_MINUTES, "BAKE_PHYSICS": 120,
@@ -105,10 +105,10 @@ _FRAME = {"type": "integer", "minimum": -1048574, "maximum": 1048574}
 # Fields every kind takes besides its own (FIELDS): validate_job reads them for all kinds.
 SHARED_FIELDS = ("minutes", "queue")
 # The schema's property order, which the kinds' field lists follow.
-_ORDER = ("output", "frame_start", "frame_end", "name", "resolution", "samples", "format", "target", "bake_type",
+_ORDER = ("output", "frame_start", "frame_end", "name", "resolution", "samples", "format", "force_new", "target", "bake_type",
           "sources", "cage", "extrusion", "ray_distance", "image", "region", "packing", "for_engine", "for_link",
           "material", "mesh_maps", "light_maps", "node_maps", "pairs", "targets", "atlas", "pack_files", "faces",
-          "symmetry", "layout", "segments", "path", "reach", "poses", "between", "root_motion", "seed")
+          "symmetry", "layout", "segments", "path", "reach", "poses", "combo", "between", "root_motion", "seed")
 
 
 def fields_by_kind():
@@ -157,6 +157,7 @@ JOB_TOOLS = [
                            "minItems": 2, "maxItems": 2},
             "samples": {"type": "integer", "minimum": 1, "maximum": MAX_SAMPLES},
             "format": {"type": "string", "enum": list(FORMATS)},
+            "force_new": {"type": "boolean"},
             "target": dict(HANDLE),
             "bake_type": {"type": "string", "enum": list(BAKE_TYPES)},
             "sources": {"type": "array", "items": dict(HANDLE), "minItems": 1, "maxItems": MAX_SOURCES},
@@ -381,6 +382,11 @@ def validate_job(name, args, person=False):
         request["resolution"] = [width, height]
     if "samples" in args:
         request["samples"] = _integer(args["samples"], 1, MAX_SAMPLES, "samples")
+    if "force_new" in args:
+        if type(args["force_new"]) is not bool:
+            raise JobRequestError("force_new must be true or false", code="VALIDATION")
+        if args["force_new"]:
+            request["force_new"] = True
     if "format" in args:
         if args["format"] not in FORMATS:
             raise JobRequestError("format must be one of: " + ", ".join(FORMATS), code="VALIDATION")

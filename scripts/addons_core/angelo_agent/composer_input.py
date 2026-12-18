@@ -239,11 +239,18 @@ def fresh(event, window=None):
     return own_press(event, window)
 
 
-def insert(state, line, text, kind=None, session=None, controller=None):
-    """``text`` over the selection or at the caret, as one Undo step (a typed character joins its run)."""
-    draft = _draft(state, line)
-    history = _history(state, line, draft.value, session)
-    return _commit(state, line, history, draft, _insert_edit(state, draft, text, kind, controller))
+def insert(state, line, text, kind=None, session=None, controller=None, *, replacement=None):
+    """Insert over the selection or an explicit character span. Undo restores the user's actual selection."""
+    before = _draft(state, line)
+    history = _history(state, line, before.value, session)
+    draft = before
+    if replacement is not None:
+        start, end = replacement
+        draft = Draft(before.value, end, start)
+    edit = _insert_edit(state, draft, text, kind, controller)
+    if replacement is not None and edit.draft == draft:
+        return True   # An overflow attachment left the draft untouched.
+    return _commit(state, line, history, before, edit)
 
 
 def external_function(name):

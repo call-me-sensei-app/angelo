@@ -274,7 +274,7 @@ def _settings(route, kind, parameters, lookup, aliases):
     struct_setting = getattr(lookup, "struct_setting", None)
     format_value = getattr(lookup, "format_value", None)
     extras = _set.extract_extra_settings(kind, route, parameters, aliases, resolver=resolver,
-                                         angelo_fields=_angelo.param_fields(kind))
+                                         angelo_fields=_angelo.param_fields(kind, parameters))
     for struct_name, prop_name, label_key, value, unit in extras:
         pair = struct_setting(struct_name, prop_name, value, unit) if (struct_name and prop_name and callable(struct_setting)) else None
         if pair is None:

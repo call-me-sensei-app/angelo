@@ -46,6 +46,7 @@ from .cloth_refit_transaction import GarmentTransaction
 from .cloth_refit_weights import repaint_garment_weights
 from .ui_text import rpt_, n_
 from .display_text import Text
+from . import mesh_buffers
 
 
 def _effective_pin_groups(garment_obj, pin_groups):
@@ -107,7 +108,7 @@ def _write_world_verts_to_garment(garment_obj, world_verts):
                 continue
             write_key_block_coords(kb, read_key_block_coords(kb, n) + delta)
     mark_refit_export_key(garment_obj, None)
-    garment_obj.data.vertices.foreach_set("co", flat)
+    mesh_buffers.write_positions(garment_obj.data, flat)
     garment_obj.data.update()
 
 
@@ -132,7 +133,7 @@ def restore_garment_original(garment_obj):
                 continue
             write_key_block_coords(kb, read_key_block_coords(kb, n) + delta)
     mark_refit_export_key(garment_obj, None)
-    garment_obj.data.vertices.foreach_set("co", np.asarray(orig_co, dtype=np.float32).ravel())
+    mesh_buffers.write_positions(garment_obj.data, np.asarray(orig_co, dtype=np.float32).ravel())
     if ORIG_FP_PROP in garment_obj.data:
         del garment_obj.data[ORIG_FP_PROP]
     garment_obj.data.update()

@@ -9,6 +9,57 @@ The format is checked by `scripts/angelo/changelog.py` and described in
 [the updates and reports contract](doc/angelo/updates_and_reports.rst). Add the new release at the
 top; run `python3 scripts/angelo/changelog.py export` after editing.
 
+## 3.0.0 — 2026-12-17
+Based on Blender 5.3.1.
+
+Angelo 3.0 brings OpenCode to chat, adds layered texture painting and simulation tools, and connects character, game and architectural workflows to reusable assets and batch jobs.
+
+### Highlights
+- Connect OpenCode to Angelo chat, choose a model from your local setup, review scripts, approve scene edits and undo changes.
+- Paint color, roughness, metallic, height and normals together in a stack of editable layers.
+- Simulate layered clothing, hair and ropes, fracture rigid bodies and add smoke, fire, liquids and particles.
+- Prepare game assets with cage baking, levels of detail, collision hulls and checks before export.
+- Build architectural elements, exchange IFC models, generate drawings and study sunlight across a site.
+
+### New
+- Circle target areas directly in the 3D view with Lasso Target Area or draw closed Lasso regions on attached pictures to send both the highlighted view and 3D object, face and bounding-box coordinates to the agent.
+- Render interactive 3D viewports and final stills or animations through a local Unreal Engine 5.9 process (Unreal 5.9 render engine) over Metal, Direct3D 12 and Vulkan with live camera, light, material and viewport shading sync.
+- Use macOS Dictation to write and correct chat messages. Review your draft and undo changes before sending.
+- Paint and dress landscapes with Foliage Studio: a 6-mode viewport brush (Paint, Erase, Stamp, Fill, Select and Reapply), multi-species palettes with automatic LODs, and Photo-to-Foliage plant generation from local extraction or paid AI models.
+- Connect imported clips and sparse artist poses in Pose Connector with interactive timeline dragging, 3D ghost pose and root-path overlays, CPU gap generation and per-gap rerolls that keep your authored keys intact.
+- Choose approved Working, Renders, Exports and References folders in Startup Places so renders, exports and agent file writes stay neatly organized and confined to folders you trust.
+- Switch from third-party Blender MCP add-ons to Angelo's built-in MCP server in one guided step from Preferences or the detection notice.
+- Use cloners, effectors and fields for motion graphics. Share modifiers across a collection and refine shapes with editable primitives, polygon operations and spline sweeps.
+- Create materials with OpenPBR, exchange MaterialX files and preview surface depth with parallax occlusion.
+- Design and cast millimeter-scale jewelry with Jewelry Studio: US/EU/UK/JP ring shanks, 10 gemstone cuts with seat cutters, prong/bezel/pave settings, engraving, castability preflight, shrinkage-compensated STL/3MF export, Cycles dispersion presets, and Rhino .3dm import.
+- Bind layered garments with voxel weights, groom hair and feathers, rig creatures and train a local neural deformer on simulated poses.
+- Draft and sew custom multi-panel 2D garments in the split-pane 2D Pattern CAD Editor with millimeter dimensions, grainlines, snapping, color-coded seams, snapshots and live Metal or CUDA GPU draping with per-panel Linear and Non-Linear (KES) directional fabrics, puckering, buttons and zippers.
+- Pull and fold garments directly in 3D during Live Grab Drape and the 2D Pattern CAD Editor with force-limited grabbing (2 N cap) so stiff fabrics resist over-stretching, alongside dense 5 mm cloth stability with cloth-to-cloth friction, Chebyshev acceleration, strain limiting and crossing repair.
+- Match root motion across animation clips, polish keyframes, soften straight-leg knee popping and hyperextension while keeping planted feet locked, and cache rigged meshes for playback.
+- Polish character animation with 17 docked Animation Sliders (with chain stagger and shape keys), Temporary Pivots, World-Space Xform, global offset, 3D spline repathing, full-range animation mirroring, custom Selection Sets, and Camera-Space switching and arcs.
+- Shape 3D motion paths and Bezier tangent handles directly in the viewport with velocity-colored arcs, m/s speed badges, multi-mode onion-skin speed ghosts, 30 easing presets with shape-locked re-timing, uniform speed equalization and automatic travel-direction rotation with restore.
+- Shape terrain with erosion, guide crowds along walkable surfaces and scatter assets using terrain masks.
+- Compare parameter variations, package procedural assets, edit OpenUSD layers and variants, and run batch jobs across asset libraries.
+- Export synchronized camera passes for blockout videos and exchange Deep EXR images, cameras and render passes with compositors.
+- Export verified VRM 1.0 and VRM 0.x humanoid avatars (.vrm) and VRM Animations (.vrma) with auto-mapped skeletons, canonical bone normalization, preset and ARKit 52 expressions, MToon shaders, spring bones and colliders.
+- Export 3D models to five additional formats missing from stock Blender 5.x: 3MF (.3mf), COLLADA 1.4.1 (.dae), AutoCAD DXF (.dxf) with 2D projections, X3D 3.3 (.x3d) and MikuMikuDance PMX 2.0 (.pmx).
+- Run scene, rigging, cloth and rendering jobs on a self-hosted headless server with live job cancellation. Blockout renders can use a specific Cycles device.
+- Check and export assets for Roblox Studio with built-in triangle, dimension, texture, bone-influence and file-size preflight, plus headless export from both background MCP sessions and the headless server.
+- Read and import GIS maps directly from GeoPackage (.gpkg), GeoJSON, KML and GPX files in chat attachments, context folders and architectural site imports with automatic CRS and metric origin handling.
+- Choose a default project folder in Preferences (with an optional per-project override) so unsaved scenes save renders outside AppData, preview full frame and video output paths before approving a render, pause if an external drive is missing, and avoid accidental duplicate renders.
+
+### Improved
+- Bundled Codex agent runtime is now built with 2-stage LLVM Profile-Guided Optimization and ThinLTO, paired with compact action-catalog discovery that cuts MCP discovery responses by up to 93 percent and adds natural-language search across all studios.
+- Hard-surface retopology now preserves thin tubes, curved arches, welded handles and open shells instead of collapsing narrow cross-sections or capping open rims.
+- Engine export preflight now flags flipped polygons and inward-facing closed shells across Godot, Unity, Unreal, Roblox Studio and Web exports, with an approval-based targeted fix that reverses only defective faces while preserving interior cavities and open shells.
+- Headless background runs support memory limits, cross-process job queuing and automatic serialization for heavy retopology and voxel remesh jobs so concurrent multi-million-triangle jobs finish cleanly instead of exhausting RAM.
+- Tidy Mesh now clears custom split normals automatically when cleaning a mesh while marking sharp creases to preserve hard-surface shading, leaving clean meshes intact and offering an option to keep custom normals when needed.
+
+### Fixed
+- Fixed an intermittent Windows 11 issue where confirmed Japanese IME text could disappear after pressing Enter in the chat input.
+- Connect Gemini on Windows now shows live sign-in progress, a Cancel action and clear failure reasons instead of appearing unresponsive, and pen displays can tap Angelo buttons directly without first hovering with a mouse.
+- Backported four Blender 5.4 crash fixes covering cyclic shader links during USD export, background image undo edits on headless workers, out-of-range vertex group removals and rigid-body disk cache toggles.
+
 ## 2.5.0 — 2026-12-12
 Based on Blender 5.3.1.
 

@@ -1037,265 +1037,298 @@ static PyObject *py_extract_mesh_primitives(PyObject * /*self*/, PyObject *args)
     data.yup = yup;
 
     std::atomic<bool> has_non_finite{false};
-
-    if (use_normals) {
-      data.proc_normals.reinitialize(num_corners);
-      threading::parallel_for(IndexRange(num_corners), 4096, [&](const IndexRange range) {
-        if (has_non_finite.load(std::memory_order_relaxed)) {
-          return;
-        }
-        for (const int64_t i : range) {
-          const float3 n_raw = raw_normals[i];
-          if (!is_finite_float3(n_raw)) {
-            has_non_finite.store(true, std::memory_order_relaxed);
-            return;
-          }
-          const float3 n_proc = transform_normal(n_raw, yup);
-          if (!is_finite_float3(n_proc)) {
-            has_non_finite.store(true, std::memory_order_relaxed);
-            return;
-          }
-          data.proc_normals[i] = n_proc;
-        }
-      });
-      if (has_non_finite.load(std::memory_order_relaxed)) {
-        Py_RETURN_NONE;
-      }
-    }
-
-    data.proc_uvs.resize(raw_uv_spans.size());
-    for (const int64_t u : raw_uv_spans.index_range()) {
-      const Span<float2> src_uv = raw_uv_spans[u];
-      data.proc_uvs[u].reinitialize(num_corners);
-      MutableSpan<float2> dst_uv = data.proc_uvs[u];
-      threading::parallel_for(IndexRange(num_corners), 4096, [&](const IndexRange range) {
-        if (has_non_finite.load(std::memory_order_relaxed)) {
-          return;
-        }
-        for (const int64_t i : range) {
-          const float2 uv_raw = src_uv[i];
-          if (!is_finite_float2(uv_raw)) {
-            has_non_finite.store(true, std::memory_order_relaxed);
-            return;
-          }
-          const float2 uv_proc = transform_uv(uv_raw);
-          if (!is_finite_float2(uv_proc)) {
-            has_non_finite.store(true, std::memory_order_relaxed);
-            return;
-          }
-          dst_uv[i] = uv_proc;
-        }
-      });
-      if (has_non_finite.load(std::memory_order_relaxed)) {
-        Py_RETURN_NONE;
-      }
-    }
-
-    /* Bucket triangles by material index (ascending order to match `np.unique`).
-     * Negative material indices fall back to stock for exact material-slot parity. */
-    Vector<MaterialBucket> buckets;
-    if (!split_by_material) {
-      buckets.resize(1);
-      buckets[0].material_index = -1;
-      buckets[0].tris.resize(num_tris);
-      std::memcpy(buckets[0].tris.data(), corner_tris.data(), size_t(num_tris) * sizeof(int3));
-    }
-    else if (material_indices.is_empty()) {
-      buckets.resize(1);
-      buckets[0].material_index = 0;
-      buckets[0].tris.resize(num_tris);
-      std::memcpy(buckets[0].tris.data(), corner_tris.data(), size_t(num_tris) * sizeof(int3));
-    }
-    else {
-      int max_mat = 0;
-      for (const int64_t t : IndexRange(num_tris)) {
-        const int m = material_indices[corner_tri_faces[t]];
-        if (m < 0) {
-          Py_RETURN_NONE;
-        }
-        if (m > max_mat) {
-          max_mat = m;
-        }
-      }
-
-      if (max_mat < 256) {
-        int64_t counts[256] = {};
-        for (const int64_t t : IndexRange(num_tris)) {
-          counts[material_indices[corner_tri_faces[t]]]++;
-        }
-        int mat_to_bucket[256];
-        std::fill_n(mat_to_bucket, 256, -1);
-        for (int m = 0; m <= max_mat; ++m) {
-          if (counts[m] > 0) {
-            mat_to_bucket[m] = int(buckets.size());
-            MaterialBucket b;
-            b.material_index = m;
-            b.tris.reserve(counts[m]);
-            buckets.append(std::move(b));
-          }
-        }
-        for (const int64_t t : IndexRange(num_tris)) {
-          const int m = material_indices[corner_tri_faces[t]];
-          buckets[mat_to_bucket[m]].tris.append(corner_tris[t]);
-        }
-      }
-      else {
-        Map<int, Vector<int3>> mat_map;
-        for (const int64_t t : IndexRange(num_tris)) {
-          const int m = material_indices[corner_tri_faces[t]];
-          mat_map.lookup_or_add_default(m).append(corner_tris[t]);
-        }
-        Vector<int> sorted_mats;
-        sorted_mats.reserve(mat_map.size());
-        for (const int m : mat_map.keys()) {
-          sorted_mats.append(m);
-        }
-        std::sort(sorted_mats.begin(), sorted_mats.end());
-        buckets.reserve(sorted_mats.size());
-        for (const int m : sorted_mats) {
-          MaterialBucket b;
-          b.material_index = m;
-          b.tris = std::move(mat_map.lookup(m));
-          buckets.append(std::move(b));
-        }
-      }
-    }
-
-    Vector<ExtractedPrimitive> out_primitives(buckets.size());
+    Vector<ExtractedPrimitive> out_primitives;
     ExtractedAttributes shared_attrs;
     bool any_fallback = false;
 
-    if (!shared_accessors) {
-      threading::EnumerableThreadSpecific<Array<int32_t>> tls_vert_head;
-
-      auto extract_bucket = [&](const int64_t b_idx) {
-        const MaterialBucket &bucket = buckets[b_idx];
-        ExtractedPrimitive &prim = out_primitives[b_idx];
-        prim.material_index = bucket.material_index;
-
-        const int64_t b_tris = bucket.tris.size();
-        if (b_tris > int64_t(std::numeric_limits<uint32_t>::max()) / 3) {
-          prim.overflow = true;
-          return;
+    /* Pure C++/TBB compute on read-only mesh spans: release the GIL for dense meshes
+     * so background Python threads (RPC/heartbeat/UI polling) are never blocked. */
+    struct ScopedGilRelease {
+      PyThreadState *saved = nullptr;
+      explicit ScopedGilRelease(const bool release)
+      {
+        if (release) {
+          saved = PyEval_SaveThread();
         }
-        const int64_t est_verts = std::min(num_verts, b_tris * 3);
+      }
+      ~ScopedGilRelease()
+      {
+        if (saved != nullptr) {
+          PyEval_RestoreThread(saved);
+        }
+      }
+      ScopedGilRelease(const ScopedGilRelease &) = delete;
+      ScopedGilRelease &operator=(const ScopedGilRelease &) = delete;
+    };
 
-        /* Use compact O(bucket_verts) map for small buckets on multi-material meshes, avoiding
-         * O(materials * num_verts) memory and fill overhead. For dense buckets, reuse a single
-         * per-worker flat array with O(touched) cleanup. */
-        const bool use_compact = (buckets.size() > 1 && b_tris * 16 < num_verts);
+    {
+      ScopedGilRelease gil_guard(num_corners >= 4096);
 
-        Vector<uint32_t> raw_indices(b_tris * 3);
-        uint32_t max_idx = 0;
-
-        Vector<int32_t> reps;
-        auto run_dedup = [&](VertexDeduplicator &dedup) {
-          for (const int64_t t : IndexRange(b_tris)) {
-            const int3 tri = bucket.tris[t];
-            const uint32_t i0 = dedup.get_or_insert(tri.x);
-            const uint32_t i1 = dedup.get_or_insert(tri.y);
-            const uint32_t i2 = dedup.get_or_insert(tri.z);
-            raw_indices[t * 3 + 0] = i0;
-            raw_indices[t * 3 + 1] = i1;
-            raw_indices[t * 3 + 2] = i2;
-            max_idx = std::max({max_idx, i0, i1, i2});
+      if (use_normals) {
+        data.proc_normals.reinitialize(num_corners);
+        threading::parallel_for(IndexRange(num_corners), 4096, [&](const IndexRange range) {
+          if (has_non_finite.load(std::memory_order_relaxed)) {
+            return;
           }
-          reps = dedup.take_corner_reps();
-        };
-
-        if (use_compact) {
-          VertexDeduplicator dedup(data, est_verts);
-          run_dedup(dedup);
-        }
-        else {
-          Array<int32_t> &worker_head = tls_vert_head.local();
-          if (worker_head.is_empty()) {
-            worker_head.reinitialize(num_verts);
-            worker_head.fill(-1);
-          }
-          VertexDeduplicator dedup(data, worker_head.as_mutable_span(), est_verts);
-          run_dedup(dedup);
-        }
-        /* The deduplicator is gone, so this worker's table is clean again before the nested
-         * parallel work below: a bucket this thread picks up while it waits starts from `-1`s. */
-        const MutableSpan<uint32_t> bucket_indices = raw_indices.as_mutable_span();
-        order_like_stock(data, reps.as_mutable_span(), Span(&bucket_indices, 1));
-        pack_indices(raw_indices.as_span(), max_idx, prim);
-        if (!prim.overflow) {
-          if (!emit_attributes_from_reps(data, reps.as_span(), prim.attrs)) {
-            prim.overflow = true;
-          }
-        }
-      };
-
-      if (buckets.size() > 1 && num_tris >= 4096) {
-        threading::parallel_for(buckets.index_range(), 1, [&](const IndexRange range) {
-          for (const int64_t b_idx : range) {
-            extract_bucket(b_idx);
+          for (const int64_t i : range) {
+            const float3 n_raw = raw_normals[i];
+            if (!is_finite_float3(n_raw)) {
+              has_non_finite.store(true, std::memory_order_relaxed);
+              return;
+            }
+            const float3 n_proc = transform_normal(n_raw, yup);
+            if (!is_finite_float3(n_proc)) {
+              has_non_finite.store(true, std::memory_order_relaxed);
+              return;
+            }
+            data.proc_normals[i] = n_proc;
           }
         });
-      }
-      else {
-        for (const int64_t b_idx : buckets.index_range()) {
-          extract_bucket(b_idx);
+        if (has_non_finite.load(std::memory_order_relaxed)) {
+          any_fallback = true;
         }
       }
 
-      for (const ExtractedPrimitive &prim : out_primitives) {
-        if (prim.overflow || prim.attrs.has_non_finite) {
-          any_fallback = true;
-          break;
-        }
-      }
-    }
-    else {
-      /* Shared accessors across all material primitives. */
-      Array<int32_t> vert_head(num_verts, -1);
-      VertexDeduplicator dedup(
-          data, vert_head.as_mutable_span(), std::min(num_verts, num_tris * 3));
-      Array<Vector<uint32_t>> bucket_indices(buckets.size());
-      for (const int64_t b_idx : buckets.index_range()) {
-        const MaterialBucket &bucket = buckets[b_idx];
-        out_primitives[b_idx].material_index = bucket.material_index;
-
-        const int64_t b_tris = bucket.tris.size();
-        if (b_tris > int64_t(std::numeric_limits<uint32_t>::max()) / 3) {
-          any_fallback = true;
-          break;
-        }
-        Vector<uint32_t> &raw_indices = bucket_indices[b_idx];
-        raw_indices.resize(b_tris * 3);
-        for (const int64_t t : IndexRange(b_tris)) {
-          const int3 tri = bucket.tris[t];
-          raw_indices[t * 3 + 0] = dedup.get_or_insert(tri.x);
-          raw_indices[t * 3 + 1] = dedup.get_or_insert(tri.y);
-          raw_indices[t * 3 + 2] = dedup.get_or_insert(tri.z);
-        }
-      }
       if (!any_fallback) {
-        /* The stock exporter deduplicates every corner of the mesh at once, then indexes each
-         * material's corners into that one list. */
-        Vector<MutableSpan<uint32_t>> lists;
-        for (Vector<uint32_t> &raw_indices : bucket_indices) {
-          lists.append(raw_indices.as_mutable_span());
-        }
-        order_like_stock(data, dedup.corner_reps_for_write(), lists);
-        for (const int64_t b_idx : buckets.index_range()) {
-          const Span<uint32_t> raw_indices = bucket_indices[b_idx];
-          uint32_t max_idx = 0;
-          for (const uint32_t i : raw_indices) {
-            max_idx = std::max(max_idx, i);
-          }
-          pack_indices(raw_indices, max_idx, out_primitives[b_idx]);
-          if (out_primitives[b_idx].overflow) {
+        data.proc_uvs.resize(raw_uv_spans.size());
+        for (const int64_t u : raw_uv_spans.index_range()) {
+          const Span<float2> src_uv = raw_uv_spans[u];
+          data.proc_uvs[u].reinitialize(num_corners);
+          MutableSpan<float2> dst_uv = data.proc_uvs[u];
+          threading::parallel_for(IndexRange(num_corners), 4096, [&](const IndexRange range) {
+            if (has_non_finite.load(std::memory_order_relaxed)) {
+              return;
+            }
+            for (const int64_t i : range) {
+              const float2 uv_raw = src_uv[i];
+              if (!is_finite_float2(uv_raw)) {
+                has_non_finite.store(true, std::memory_order_relaxed);
+                return;
+              }
+              const float2 uv_proc = transform_uv(uv_raw);
+              if (!is_finite_float2(uv_proc)) {
+                has_non_finite.store(true, std::memory_order_relaxed);
+                return;
+              }
+              dst_uv[i] = uv_proc;
+            }
+          });
+          if (has_non_finite.load(std::memory_order_relaxed)) {
             any_fallback = true;
             break;
           }
         }
       }
-      if (!any_fallback && !out_primitives.is_empty()) {
-        if (!emit_attributes_from_reps(data, dedup.corner_reps(), shared_attrs)) {
-          any_fallback = true;
+
+      /* Bucket triangles by material index (ascending order to match `np.unique`).
+       * Negative material indices fall back to stock for exact material-slot parity. */
+      Vector<MaterialBucket> buckets;
+      if (!any_fallback) {
+        if (!split_by_material) {
+          buckets.resize(1);
+          buckets[0].material_index = -1;
+          buckets[0].tris.resize(num_tris);
+          std::memcpy(buckets[0].tris.data(), corner_tris.data(), size_t(num_tris) * sizeof(int3));
+        }
+        else if (material_indices.is_empty()) {
+          buckets.resize(1);
+          buckets[0].material_index = 0;
+          buckets[0].tris.resize(num_tris);
+          std::memcpy(buckets[0].tris.data(), corner_tris.data(), size_t(num_tris) * sizeof(int3));
+        }
+        else {
+          int max_mat = 0;
+          for (const int64_t t : IndexRange(num_tris)) {
+            const int m = material_indices[corner_tri_faces[t]];
+            if (m < 0) {
+              any_fallback = true;
+              break;
+            }
+            if (m > max_mat) {
+              max_mat = m;
+            }
+          }
+
+          if (!any_fallback && max_mat < 256) {
+            int64_t counts[256] = {};
+            for (const int64_t t : IndexRange(num_tris)) {
+              counts[material_indices[corner_tri_faces[t]]]++;
+            }
+            int mat_to_bucket[256];
+            std::fill_n(mat_to_bucket, 256, -1);
+            for (int m = 0; m <= max_mat; ++m) {
+              if (counts[m] > 0) {
+                mat_to_bucket[m] = int(buckets.size());
+                MaterialBucket b;
+                b.material_index = m;
+                b.tris.reserve(counts[m]);
+                buckets.append(std::move(b));
+              }
+            }
+            for (const int64_t t : IndexRange(num_tris)) {
+              const int m = material_indices[corner_tri_faces[t]];
+              buckets[mat_to_bucket[m]].tris.append(corner_tris[t]);
+            }
+          }
+          else if (!any_fallback) {
+            Map<int, Vector<int3>> mat_map;
+            for (const int64_t t : IndexRange(num_tris)) {
+              const int m = material_indices[corner_tri_faces[t]];
+              mat_map.lookup_or_add_default(m).append(corner_tris[t]);
+            }
+            Vector<int> sorted_mats;
+            sorted_mats.reserve(mat_map.size());
+            for (const int m : mat_map.keys()) {
+              sorted_mats.append(m);
+            }
+            std::sort(sorted_mats.begin(), sorted_mats.end());
+            buckets.reserve(sorted_mats.size());
+            for (const int m : sorted_mats) {
+              MaterialBucket b;
+              b.material_index = m;
+              b.tris = std::move(mat_map.lookup(m));
+              buckets.append(std::move(b));
+            }
+          }
+        }
+      }
+
+      if (!any_fallback) {
+        out_primitives.resize(buckets.size());
+
+        if (!shared_accessors) {
+          threading::EnumerableThreadSpecific<Array<int32_t>> tls_vert_head;
+
+          auto extract_bucket = [&](const int64_t b_idx) {
+            const MaterialBucket &bucket = buckets[b_idx];
+            ExtractedPrimitive &prim = out_primitives[b_idx];
+            prim.material_index = bucket.material_index;
+
+            const int64_t b_tris = bucket.tris.size();
+            if (b_tris > int64_t(std::numeric_limits<uint32_t>::max()) / 3) {
+              prim.overflow = true;
+              return;
+            }
+            const int64_t est_verts = std::min(num_verts, b_tris * 3);
+
+            /* Use compact O(bucket_verts) map for small buckets on multi-material meshes, avoiding
+             * O(materials * num_verts) memory and fill overhead. For dense buckets, reuse a single
+             * per-worker flat array with O(touched) cleanup. */
+            const bool use_compact = (buckets.size() > 1 && b_tris * 16 < num_verts);
+
+            Vector<uint32_t> raw_indices(b_tris * 3);
+            uint32_t max_idx = 0;
+
+            Vector<int32_t> reps;
+            auto run_dedup = [&](VertexDeduplicator &dedup) {
+              for (const int64_t t : IndexRange(b_tris)) {
+                const int3 tri = bucket.tris[t];
+                const uint32_t i0 = dedup.get_or_insert(tri.x);
+                const uint32_t i1 = dedup.get_or_insert(tri.y);
+                const uint32_t i2 = dedup.get_or_insert(tri.z);
+                raw_indices[t * 3 + 0] = i0;
+                raw_indices[t * 3 + 1] = i1;
+                raw_indices[t * 3 + 2] = i2;
+                max_idx = std::max({max_idx, i0, i1, i2});
+              }
+              reps = dedup.take_corner_reps();
+            };
+
+            if (use_compact) {
+              VertexDeduplicator dedup(data, est_verts);
+              run_dedup(dedup);
+            }
+            else {
+              Array<int32_t> &worker_head = tls_vert_head.local();
+              if (worker_head.is_empty()) {
+                worker_head.reinitialize(num_verts);
+                worker_head.fill(-1);
+              }
+              VertexDeduplicator dedup(data, worker_head.as_mutable_span(), est_verts);
+              run_dedup(dedup);
+            }
+            /* The deduplicator is gone, so this worker's table is clean again before the nested
+             * parallel work below: a bucket this thread picks up while it waits starts from `-1`s. */
+            const MutableSpan<uint32_t> bucket_indices = raw_indices.as_mutable_span();
+            order_like_stock(data, reps.as_mutable_span(), Span(&bucket_indices, 1));
+            pack_indices(raw_indices.as_span(), max_idx, prim);
+            if (!prim.overflow) {
+              if (!emit_attributes_from_reps(data, reps.as_span(), prim.attrs)) {
+                prim.overflow = true;
+              }
+            }
+          };
+
+          if (buckets.size() > 1 && num_tris >= 4096) {
+            threading::parallel_for(buckets.index_range(), 1, [&](const IndexRange range) {
+              for (const int64_t b_idx : range) {
+                extract_bucket(b_idx);
+              }
+            });
+          }
+          else {
+            for (const int64_t b_idx : buckets.index_range()) {
+              extract_bucket(b_idx);
+            }
+          }
+
+          for (const ExtractedPrimitive &prim : out_primitives) {
+            if (prim.overflow || prim.attrs.has_non_finite) {
+              any_fallback = true;
+              break;
+            }
+          }
+        }
+        else {
+          /* Shared accessors across all material primitives. */
+          Array<int32_t> vert_head(num_verts, -1);
+          VertexDeduplicator dedup(
+              data, vert_head.as_mutable_span(), std::min(num_verts, num_tris * 3));
+          Array<Vector<uint32_t>> bucket_indices(buckets.size());
+          for (const int64_t b_idx : buckets.index_range()) {
+            const MaterialBucket &bucket = buckets[b_idx];
+            out_primitives[b_idx].material_index = bucket.material_index;
+
+            const int64_t b_tris = bucket.tris.size();
+            if (b_tris > int64_t(std::numeric_limits<uint32_t>::max()) / 3) {
+              any_fallback = true;
+              break;
+            }
+            Vector<uint32_t> &raw_indices = bucket_indices[b_idx];
+            raw_indices.resize(b_tris * 3);
+            for (const int64_t t : IndexRange(b_tris)) {
+              const int3 tri = bucket.tris[t];
+              raw_indices[t * 3 + 0] = dedup.get_or_insert(tri.x);
+              raw_indices[t * 3 + 1] = dedup.get_or_insert(tri.y);
+              raw_indices[t * 3 + 2] = dedup.get_or_insert(tri.z);
+            }
+          }
+          if (!any_fallback) {
+            /* The stock exporter deduplicates every corner of the mesh at once, then indexes each
+             * material's corners into that one list. */
+            Vector<MutableSpan<uint32_t>> lists;
+            for (Vector<uint32_t> &raw_indices : bucket_indices) {
+              lists.append(raw_indices.as_mutable_span());
+            }
+            order_like_stock(data, dedup.corner_reps_for_write(), lists);
+            for (const int64_t b_idx : buckets.index_range()) {
+              const Span<uint32_t> raw_indices = bucket_indices[b_idx];
+              uint32_t max_idx = 0;
+              for (const uint32_t i : raw_indices) {
+                max_idx = std::max(max_idx, i);
+              }
+              pack_indices(raw_indices, max_idx, out_primitives[b_idx]);
+              if (out_primitives[b_idx].overflow) {
+                any_fallback = true;
+                break;
+              }
+            }
+          }
+          if (!any_fallback && !out_primitives.is_empty()) {
+            if (!emit_attributes_from_reps(data, dedup.corner_reps(), shared_attrs)) {
+              any_fallback = true;
+            }
+          }
         }
       }
     }

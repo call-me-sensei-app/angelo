@@ -61,7 +61,7 @@ DEVELOPED = {"BEVEL", "ARRAY", "TRACK_TO", "COPY_LOCATION", "LIMIT_LOCATION"}  #
 # Runtime state and identity: an edited material is a copy that commit swaps in under the same name.
 SKIPPED = {"rna_type", "execution_time", "persistent_uid", "is_active", "error_location", "error_rotation", "session_uid",
            "users"}
-NOT_LOOPED = {"adaptive", "clear", "mirror_object", "set_inverse"}  # Pinned elsewhere (subdivision, mirror tests).
+NOT_LOOPED = {"adaptive", "clear", "mirror_object", "origin", "set_inverse"}  # Pinned elsewhere (subdivision, mirror, deform tests).
 # A typed modifier setting that writes no RNA property of its own (MODIFIER_RNA_NAMES None: it is applied by its
 # writer, as with Mirror's clear, Subdivision's adaptive and Flesh's colliders) has no single property to loop here: its
 # writer's suite pins it. Recorded, so a new writer-only setting is reviewed here (it failed as a None attribute name on

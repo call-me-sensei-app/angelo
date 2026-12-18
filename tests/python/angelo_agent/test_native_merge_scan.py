@@ -193,6 +193,13 @@ class MergeScanTest(unittest.TestCase):
     def test_own_names_are_the_part_folders_never_a_path_component(self):
         self.assertEqual(self.private.names, [self.part.name])   # Not the temporary folder's nor the home's.
 
+    def test_windows_octal_prefix_uuid_workspace_not_corrupted(self):
+        """A Windows path separator before a UUID starting with octal digits (e.g. \\2652dbc5) must not decode as latin-1."""
+        sample = r"C:\Users\artist\state\workspaces\2652dbc5-4fb4-4a39-9c3d-5043ae3a0132\brick.png"
+        self.assertEqual(worker_merge_scan._escapes(sample), sample)
+        # Valid multi-byte UTF-8 git octal escapes (e.g. \303\204 -> Ä) still decode cleanly.
+        self.assertEqual(worker_merge_scan._escapes(r"Angelo Test \303\204/state"), "Angelo Test Ä/state")
+
 
 if __name__ == "__main__":
     unittest.main()

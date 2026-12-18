@@ -120,12 +120,13 @@ NLA_TRACKS_PLAY = (   # i18n: refusal template for card display; locale catalogs
 )
 
 
-def refuse_nla_playback(target, name):
+def refuse_nla_playback(target, name, *, allow_tracks=()):
     """Refused when NLA suppresses or blends the rig's (or its armature data's) active Action: tweak mode or stale
     ``action_tweak_storage``, animated NLA, soloed track (even empty/muted), or unmuted NLA strips while ``use_nla``
-    is on. Checked at admission and immediately before hand-over for both FK and control rigs."""
+    is on. Tracks listed in ``allow_tracks`` (e.g. Pose Connector's own clip track) are exempted."""
     from .job_motion import refusal
     from .motion_layers import nla_animated
+    allowed = set(allow_tracks or ())
     owners = (target, getattr(target, "data", None))
     for owner in owners:
         ad = getattr(owner, "animation_data", None)
@@ -140,7 +141,12 @@ def refuse_nla_playback(target, name):
         tracks = getattr(ad, "nla_tracks", ())
         if any(getattr(t, "is_solo", False) for t in tracks):
             raise refusal(NLA_SUPPRESSED, "VALIDATION", name=name)
-        if any(not getattr(t, "mute", False) and len(getattr(t, "strips", ())) for t in tracks):
+        if any(
+            not getattr(t, "mute", False)
+            and len(getattr(t, "strips", ()))
+            and getattr(t, "name", "") not in allowed
+            for t in tracks
+        ):
             raise refusal(NLA_TRACKS_PLAY, "UNSUPPORTED", name=name)
 
 
@@ -150,7 +156,8 @@ def hold(runner):
     scene = runner.scene
     refuse_stretched_time(scene)
     refuse_rest_position(runner.target, runner.target.name)
-    refuse_nla_playback(runner.target, runner.target.name)
+    allow_tracks = getattr(runner, "allow_nla_tracks", ())
+    refuse_nla_playback(runner.target, runner.target.name, allow_tracks=allow_tracks)
     old, new = job_fps(runner), fps(scene)
     disturbed = getattr(getattr(runner, "work", None), "rate_disturbed", None)
     if disturbed is not None:   # Set on the work scene during a slice (r11 MUST 3), whatever the ratio (r12 MUST 2).

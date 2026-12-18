@@ -144,6 +144,37 @@ def _access_on(context):
         context.preferences.is_dirty = True
 
 
+def _connect_app(operator, context, app):
+    """Record ``app`` in the registry, turn on local access, and write its MCP entry on a worker thread."""
+    if app in _busy:
+        return False
+    state = _state()
+    registry = AppRegistry(state)
+    known = DEFAULT_CLIENT[app] in registry.load()
+    try:
+        name = registry.connect(app)
+    except OSError:
+        if not known:   # Never a key without its record (break-it review N6).
+            try:
+                registry.disconnect(DEFAULT_CLIENT[app])
+            except OSError:
+                pass
+        if operator is not None:
+            operator.report({'ERROR'}, rpt_(NOT_SAVED))
+        else:
+            results[app] = (False, NOT_SAVED, {"app": APP_NAMES[app]})
+        return False
+    if context is not None:
+        _access_on(context)
+    python = _python()
+
+    def work():
+        previous = external_setup.elsewhere(app, python, state, name)   # Read before the entry is replaced.
+        external_setup.connect(app, python, state, name=name)
+        return previous
+    return _in_background(app, work, connect_done(app)) is not False
+
+
 class ANGELO_OT_external_app_connect(Operator):
     bl_idname = "angelo.external_app_connect"
     bl_label = "Connect App"
@@ -154,27 +185,9 @@ class ANGELO_OT_external_app_connect(Operator):
     def execute(self, context):
         if self.app not in OFFERED or _refused(self):
             return {'CANCELLED'}
-        state = _state()
-        registry = AppRegistry(state)
-        known = DEFAULT_CLIENT[self.app] in registry.load()
-        try:
-            name = registry.connect(self.app)
-        except OSError:
-            if not known:   # Never a key without its record (break-it review N6).
-                try:
-                    registry.disconnect(DEFAULT_CLIENT[self.app])
-                except OSError:
-                    pass
-            self.report({'ERROR'}, rpt_(NOT_SAVED))
+        third_party_mcp_ops.cancel_pending_switches(app=self.app)
+        if not _connect_app(self, context, self.app):
             return {'CANCELLED'}
-        _access_on(context)
-        python, app = _python(), self.app
-
-        def work():
-            previous = external_setup.elsewhere(app, python, state, name)   # Read before the entry is replaced.
-            external_setup.connect(app, python, state, name=name)
-            return previous
-        _in_background(app, work, connect_done(app))
         _redraw()
         return {'FINISHED'}
 
@@ -190,6 +203,7 @@ class ANGELO_OT_external_app_disconnect(Operator):
     def execute(self, context):
         if self.app not in COPYABLE:
             return {'CANCELLED'}
+        third_party_mcp_ops.cancel_pending_switches(app=self.app)
         registry = AppRegistry(_state())
         name = _client(self.app, self.client)
         registry.disconnect(name)
@@ -236,7 +250,9 @@ class ANGELO_OT_external_app_copy_setup(Operator):
         except OSError:
             self.report({'ERROR'}, rpt_(NOT_SAVED))
             return {'CANCELLED'}
+        third_party_mcp_ops.cancel_pending_switches(app=self.app)
         _access_on(context)
+        third_party_mcp_ops.clear_app_error(self.app)
         context.window_manager.clipboard = snippet
         self.report({'INFO'}, rpt_("Copied. Paste it into the app's MCP settings."))
         _redraw()
@@ -320,14 +336,22 @@ class ANGELO_OT_waiting_chat_open(Operator):
 
 def register_status():
     bpy.types.STATUSBAR_HT_header.append(draw_status)
+    from . import prefs_reload
+    if third_party_mcp_ops.on_prefs_reload not in prefs_reload.READ_LISTENERS:
+        prefs_reload.READ_LISTENERS.append(third_party_mcp_ops.on_prefs_reload)
 
 
 def unregister_status():
     bpy.types.STATUSBAR_HT_header.remove(draw_status)
+    from . import prefs_reload
+    if third_party_mcp_ops.on_prefs_reload in prefs_reload.READ_LISTENERS:
+        prefs_reload.READ_LISTENERS.remove(third_party_mcp_ops.on_prefs_reload)
 
+
+from . import third_party_mcp_ops  # noqa: E402  (split: 500-line rule)
 
 CLASSES = (ANGELO_OT_waiting_chat_open, ANGELO_OT_external_app_open, ANGELO_OT_external_app_connect, ANGELO_OT_external_app_disconnect,
-           ANGELO_OT_external_app_copy_setup)
+           ANGELO_OT_external_app_copy_setup, *third_party_mcp_ops.CLASSES)
 
 
 grant_guard.guard(ANGELO_OT_external_app_connect, ANGELO_OT_external_app_copy_setup)

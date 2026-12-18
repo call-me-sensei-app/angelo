@@ -124,6 +124,12 @@ def collect_shared(*, bpy=None, home=None, environ=None, platform=None):
         roots.append(_make_root("document", doc, True, **kw, ctx=pctx))
     roots += [_make_root("library", folder, True, **kw, ctx=pctx) for folder in libraries]
     roots += [_make_root("derived", folder, False, **kw, ctx=pctx) for folder in defaults]
+    try:
+        from . import places_card
+        for folder in places_card.approved_write_roots():
+            roots.append(_make_root("grant", folder, True, **kw, ctx=pctx))
+    except Exception:
+        pass
     return _dedupe_roots(roots, plat)
 
 

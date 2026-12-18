@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """A Windows live run leaves the VM's metadata as its owner left it, its own bucket and lock aside.
 
-The Codex run on a Windows test VM (2026-11-27, ea08c55d383) removed 14 ``angelo-bench-*`` keys (by design:
+The Codex run on angelo-win-aids-astra-a-c1 (2026-11-27, ea08c55d383) removed 14 ``angelo-bench-*`` keys (by design:
 a bench's leftovers must never turn the run's hold into a billed bench) and left the send's ``angelo-stages=gui``,
 ``angelo-src-commit``, ``angelo-src-nonce`` and ``angelo-hold-minutes`` behind, so the machine's next start would have
 run this run's stage. gcp_windows_mcp_live.sh now snapshots the metadata once it holds the lock and, once the machine

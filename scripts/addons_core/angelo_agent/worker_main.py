@@ -83,12 +83,13 @@ def main(argv, environ=None):
 def _serve(options):
     import bpy
     from . import live_windows, ui, worker_channel
-    from .headless_main import _prepare_preferences, _register
+    from .headless_main import _prepare_preferences, _register, apply_memory_budget
     from .worker_host import WorkerHost
     endpoint = worker_channel.connect(options.channel)
     try:
         headless_preferences.protect(bpy)   # First: nothing below can save preferences.
         _prepare_preferences(bpy)   # Before any load: Undo history (headless_main.UNDO_STEPS steps), no thumbnails.
+        apply_memory_budget(bpy, stateless=False)   # Cap undo_memory_limit & memory_cache_limit for low-RAM workers.
         _crash_folder(bpy, options.private)
         bpy.context.preferences.filepaths.save_version = 0
         _register(bpy, ui)

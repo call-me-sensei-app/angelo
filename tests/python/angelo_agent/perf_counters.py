@@ -5,58 +5,44 @@
 Standard library only, so the same module runs in host Python and in Angelo's
 bundled Python. Benchmarks import it from this directory.
 
-Why instructions: on a shared machine, wall time varies with every other
-process, and CPU time still varies with cache contention, frequency scaling and
-P/E-core placement. The number of retired instructions counts the work the
-process did, not how long the machine took to do it, so it is the steadiest
-signal for "did this change make the code do more or less work".
+Retired instructions count the work the process did rather than wall/CPU time,
+which vary with cache contention, frequency scaling and P/E-core placement.
+Counts still vary slightly (thread-pool spin-waiting, page faults, lazy caches,
+hash randomisation, GC); measure spread (``stability``) and compare only on the
+same CPU architecture and binary build.
 
-It is not perfectly deterministic. Counts cover every thread of the process,
-so thread-pool spin-waiting, page faults, lazily initialised caches, hash
-randomisation and garbage collection still add variation; measure the spread
-(``stability``) instead of assuming it. Counts are only comparable on the same
-CPU architecture and the same binary build.
+macOS: ``proc_pid_rusage(getpid(), RUSAGE_INFO_V4)`` from libproc reads
+``ri_instructions`` and ``ri_cycles`` from ``<sys/resource.h>`` (macOS 10.14+).
+CPU time uses ``time.process_time_ns``. Linux uses ``perf_event_open(2)``
+hardware counters when permitted. Other platforms report ``None``, never zero.
 
-macOS: ``proc_pid_rusage(getpid(), RUSAGE_INFO_V4)`` from libproc fills
-``struct rusage_info_v4`` declared in the SDK's ``<sys/resource.h>``; its
-``ri_instructions`` and ``ri_cycles`` fields (macOS 10.14+) are read here.
-``ri_user_time``/``ri_system_time`` are mach absolute-time ticks, not
-nanoseconds, so CPU time comes from ``time.process_time_ns`` instead. Other
-platforms report instructions and cycles as unavailable (``None``), never zero.
+``read_thread_counts`` reads the calling thread via ``thread_selfcounts(THSC_CPI)``
+on macOS (or per-thread ``perf_event_open`` on Linux) so work clocks do not count
+other threads (see ``benchmark_fixtures``).
 
-``read_thread_counts`` reads the calling thread's instructions and cycles with
-libsystem_kernel's ``thread_selfcounts(THSC_CPI)`` (xnu's ``struct thsc_cpi``:
-instructions, then cycles). It is not in the public SDK headers, so it is used
-only where a process-wide count would be wrong: the benchmarks' work clock,
-which must not count other threads (see ``benchmark_fixtures``). On a
-single-threaded workload it matched the process count within 0.02%; with a busy
-second thread it stayed at the workload's count while the process count doubled.
-
-Sample validity (rule set 2026-10-21, before any measurement with it):
-``measure`` also records the process's page-ins (``ri_pageins``) and the
-system's compressor swap-ins and swap-outs (``host_statistics64``, read just
-outside the counted window, so they add nothing to the counts). A sample with
-any of them, or with them unknown, is rejected (``rejection``): disk reads and
-swap put kernel work into the count that the code did not ask for.
-``summarize`` describes the counted metrics (instructions, cycles) over the
-valid samples only and reports what it rejected; wall and CPU time keep every
-sample. ``wait_for_quiet`` holds a measurement until the 1-minute load average
-is below 2.0.
+Sample validity (rule set 2026-10-21): ``measure`` records ``ri_pageins`` and
+system compressor swap-ins/swap-outs (``host_statistics64``, outside the counted
+window). Any non-zero or unknown value rejects the sample (``rejection``);
+``summarize`` describes counted metrics over valid samples only while wall and
+CPU time keep every sample. ``wait_for_quiet`` waits until 1-min load < 2.0.
 
 Usage::
 
     python3 tests/python/angelo_agent/perf_counters.py --repeats 15
-
-runs a fixed pure-Python workload and prints the spread of each metric.
 """
 
 import argparse
+import atexit
 import ctypes
+import errno
 import json
 import math
 import os
+import platform
 import statistics
+import struct
 import sys
+import threading
 import time
 
 RUSAGE_INFO_V4 = 4
@@ -103,6 +89,136 @@ _libproc = None
 _libproc_error = ""
 _host_statistics = None
 
+# Linux perf_event_open(2) hardware retired-instruction & CPU-cycle counters.
+PERF_TYPE_HARDWARE = 0
+PERF_COUNT_HW_CPU_CYCLES = 0
+PERF_COUNT_HW_INSTRUCTIONS = 1
+PERF_FLAG_FD_CLOEXEC = 8
+_PERF_SYSCALL_BY_ARCH = {"x86_64": 298, "amd64": 298, "aarch64": 241, "arm64": 241}
+_LINUX_PERF_ATTR_SIZE = 128
+_linux_proc_fds = None   # (insn_fd, cyc_fd) or False
+_linux_proc_error = ""
+_linux_thread_fds = {}   # tid -> (insn_fd, cyc_fd) or False
+_linux_thread_error = ""
+
+
+def _linux_perf_syscall_nr(machine=None):
+    return _PERF_SYSCALL_BY_ARCH.get((machine or platform.machine()).lower())
+
+
+def _build_perf_event_attr(config, *, inherit=False):
+    """Build a 128-byte ``struct perf_event_attr`` (type=HARDWARE, exclude_kernel=1, exclude_hv=1)."""
+    buf = bytearray(_LINUX_PERF_ATTR_SIZE)
+    flags = (1 << 5) | (1 << 6)  # exclude_kernel | exclude_hv
+    if inherit:
+        flags |= (1 << 1)        # inherit across child threads
+    struct.pack_into("<IIQQQ", buf, 0, PERF_TYPE_HARDWARE, _LINUX_PERF_ATTR_SIZE, config, 0, 0)
+    struct.pack_into("<Q", buf, 40, flags)
+    return bytes(buf)
+
+
+def _close_fd_list(fds):
+    for fd in fds:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _open_linux_perf_pair(*, inherit, syscall_fn=None, machine=None):
+    """Open (instructions_fd, cycles_fd) via perf_event_open, or return (None, reason)."""
+    nr = _linux_perf_syscall_nr(machine)
+    if nr is None:
+        return None, "perf_event_open syscall number unknown for architecture " + (machine or platform.machine())
+    if syscall_fn is None:
+        try:
+            syscall_fn = ctypes.CDLL(None, use_errno=True).syscall
+            syscall_fn.argtypes = [ctypes.c_long, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+                                   ctypes.c_int, ctypes.c_ulong]
+            syscall_fn.restype = ctypes.c_long
+        except (OSError, AttributeError) as error:
+            return None, "libc.syscall unavailable: " + str(error)
+    fds = []
+    for cfg in (PERF_COUNT_HW_INSTRUCTIONS, PERF_COUNT_HW_CPU_CYCLES):
+        attr = _build_perf_event_attr(cfg, inherit=inherit)
+        ctypes.set_errno(0)
+        fd = int(syscall_fn(nr, attr, 0, -1, -1, PERF_FLAG_FD_CLOEXEC))
+        if fd < 0:
+            err = ctypes.get_errno() or errno.EACCES
+            _close_fd_list(fds)
+            return None, "perf_event_open refused (%s; check perf_event_paranoid/seccomp)" % errno.errorcode.get(err, err)
+        fds.append(fd)
+    return (fds[0], fds[1]), ""
+
+
+def _close_linux_fds():
+    global _linux_proc_fds
+    if isinstance(_linux_proc_fds, tuple):
+        _close_fd_list(_linux_proc_fds)
+    _linux_proc_fds = None
+    for pair in list(_linux_thread_fds.values()):
+        if isinstance(pair, tuple):
+            _close_fd_list(pair)
+    _linux_thread_fds.clear()
+
+
+atexit.register(_close_linux_fds)
+
+
+def _read_linux_fd_pair(fds, reader=os.read):
+    try:
+        raw_i = reader(fds[0], 8)
+        raw_c = reader(fds[1], 8)
+        if len(raw_i) != 8 or len(raw_c) != 8:
+            return None
+        return struct.unpack("<Q", raw_i)[0], struct.unpack("<Q", raw_c)[0]
+    except OSError:
+        return None
+
+
+def _read_linux_rusage():
+    global _linux_proc_fds, _linux_proc_error
+    if _linux_proc_fds is None and not _linux_proc_error:
+        pair, err = _open_linux_perf_pair(inherit=True)
+        if pair is None:
+            _linux_proc_fds = False
+            _linux_proc_error = err
+        else:
+            _linux_proc_fds = pair
+    if not isinstance(_linux_proc_fds, tuple):
+        return None
+    counts = _read_linux_fd_pair(_linux_proc_fds)
+    if counts is None:
+        return None
+    pageins = None
+    try:
+        import resource
+        pageins = int(resource.getrusage(resource.RUSAGE_SELF).ru_majflt)
+    except (ImportError, OSError, AttributeError):
+        pass
+    return {"instructions": int(counts[0]), "cycles": int(counts[1]),
+            "disk_written_bytes": None, "disk_read_bytes": None, "pageins": pageins}
+
+
+def _read_linux_thread_counts():
+    global _linux_thread_error
+    tid = threading.get_ident()
+    pair = _linux_thread_fds.get(tid)
+    if pair is None:
+        opened, err = _open_linux_perf_pair(inherit=False)
+        if opened is None:
+            _linux_thread_fds[tid] = False
+            _linux_thread_error = err
+            return None
+        _linux_thread_fds[tid] = opened
+        pair = opened
+    if not isinstance(pair, tuple):
+        return None
+    counts = _read_linux_fd_pair(pair)
+    if counts is None:
+        return None
+    return {"instructions": int(counts[0]), "cycles": int(counts[1])}
+
 
 def _load_libproc():
     """The libproc handle, or None with a reason; loaded once per process."""
@@ -125,7 +241,9 @@ def _load_libproc():
 
 
 def read_rusage():
-    """Raw selected ``rusage_info_v4`` fields for this process, or None."""
+    """Raw selected ``rusage_info_v4`` (macOS) or ``perf_event_open`` (Linux) fields, or None."""
+    if sys.platform.startswith("linux"):
+        return _read_linux_rusage()
     function = _load_libproc()
     if function is None:
         return None
@@ -169,7 +287,9 @@ _thread_error = ""
 
 
 def read_thread_counts():
-    """``{"instructions", "cycles"}`` retired by the calling thread, or None (non-macOS or refused)."""
+    """``{"instructions", "cycles"}`` retired by the calling thread, or None (unsupported or refused)."""
+    if sys.platform.startswith("linux"):
+        return _read_linux_thread_counts()
     global _thread_selfcounts, _thread_error
     if _thread_selfcounts is None and not _thread_error:
         if sys.platform != "darwin":
@@ -192,6 +312,12 @@ def read_thread_counts():
 
 def availability():
     """Whether instruction/cycle counters work here, with the reason if not."""
+    if sys.platform.startswith("linux"):
+        if read_rusage() is None:
+            return {"instructions": "unavailable", "reason": _linux_proc_error or "perf_event_open failed",
+                    "platform": sys.platform}
+        return {"instructions": "available", "source": "perf_event_open(PERF_TYPE_HARDWARE)", "platform": sys.platform,
+                "scope": "this process and child threads"}
     if read_rusage() is None:
         return {"instructions": "unavailable", "reason": _libproc_error or "proc_pid_rusage failed",
                 "platform": sys.platform}
@@ -210,7 +336,8 @@ def difference(start, end):
     result = {"wall_ms": (end["wall_ns"] - start["wall_ns"]) / 1e6,
               "cpu_ms": (end["cpu_ns"] - start["cpu_ns"]) / 1e6}
     for name in ("instructions", "cycles", "disk_written_bytes", "pageins"):
-        if start["counters"] is None or end["counters"] is None:
+        if (start["counters"] is None or end["counters"] is None
+                or start["counters"].get(name) is None or end["counters"].get(name) is None):
             result[name] = None
         else:
             result[name] = end["counters"][name] - start["counters"][name]

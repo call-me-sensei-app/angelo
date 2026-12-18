@@ -261,7 +261,7 @@ def _events(response, started, key, format_id):
     return output
 
 
-def _models_finding(opener, endpoint, format_id, key):
+def _models_finding(opener, endpoint, format_id, key, payload_out=None):
     label = _label(format_id)
     try:
         path = MODELS_PATH[format_id]
@@ -276,6 +276,8 @@ def _models_finding(opener, endpoint, format_id, key):
     except (OSError, ValueError) as error:
         return Finding(WARNING, Text(BAD_REPLY, format=label, message=_clean(error, key)))
     value = value if isinstance(value, dict) else {}
+    if isinstance(payload_out, dict):
+        payload_out.update(value)
     listed = {m.get("id") for m in value.get("data") or () if isinstance(m, dict)}
     listed |= {str(m.get("name", "")).removeprefix("models/") for m in value.get("models") or () if isinstance(m, dict)}
     configured = [m.id for m in endpoint.models_in(format_id)]
@@ -384,7 +386,8 @@ def check_format(opener, endpoint, format_id, key, shapes=None, context_tokens=N
     step as it starts (a ``Text``), from the check's own thread."""
     label = _label(format_id)
     progress(Text(STEP_MODELS, format=label))
-    findings = [_models_finding(opener, endpoint, format_id, key)]
+    models_payload = {}
+    findings = [_models_finding(opener, endpoint, format_id, key, payload_out=models_payload)]
     if findings[0].level == ERROR:
         return findings
     cache_key = "angelo-check-" + uuid.uuid4().hex
@@ -407,21 +410,23 @@ def check_format(opener, endpoint, format_id, key, shapes=None, context_tokens=N
         findings.append(streaming_finding(format_id, [seconds for seconds, _ in events]))
     except _Failure as failure:
         findings.append(failure.finding)
+    from . import endpoint_capabilities as capabilities
+    from . import endpoint_check_window as served
+    ask = capabilities.cached_asker(served.asker(opener, endpoint, format_id, key))
+    context = None
     if context_tokens:
-        from . import endpoint_capabilities as capabilities
         from . import endpoint_check_context as context
-        from . import endpoint_check_window as served
-        ask = capabilities.cached_asker(served.asker(opener, endpoint, format_id, key))
-        for model in endpoint.models_in(format_id):
+    for model in endpoint.models_in(format_id):
+        if context is not None:
             findings.append(context.finding(context.sender(opener, endpoint, format_id, key, model.id), format_id,
                                             model.id, context_tokens, label,
                                             lambda name=model.id: served.read(ask, name), progress))
-            vision = capabilities.read(ask, model.id)
-            if vision is not None:
-                if isinstance(detected_images, dict):
-                    detected_images[model.id] = vision
-                findings.append(Finding(OK if vision else WARNING,
-                                        Text(VISION_OK if vision else VISION_TEXT_ONLY, format=label, model=model.id)))
+        vision = capabilities.read(ask, model.id, models_payload=models_payload or None)
+        if vision is not None:
+            if isinstance(detected_images, dict):
+                detected_images[model.id] = vision
+            findings.append(Finding(OK if vision else WARNING,
+                                    Text(VISION_OK if vision else VISION_TEXT_ONLY, format=label, model=model.id)))
     return findings
 
 

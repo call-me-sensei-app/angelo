@@ -44,7 +44,8 @@ state = {"phase": "startup", "checks": {}, "details": {}}
 CASES = (
     ("tension_map", "EXEC_DEFAULT", {}), ("anime_card", "EXEC_DEFAULT", {}), ("shape_key_card", "EXEC_DEFAULT", {}),
     ("hand_grab_card", "EXEC_DEFAULT", {}), ("render_engine_set", "EXEC_DEFAULT", {"engine": "CYCLES"}),
-    ("ai_inbetween", "EXEC_DEFAULT", {}), ("ai_motion", "EXEC_DEFAULT", {}), ("decals", "INVOKE_DEFAULT", {}),
+    ("motion_combo", "EXEC_DEFAULT", {}), ("ai_inbetween", "EXEC_DEFAULT", {}),
+    ("ai_motion", "EXEC_DEFAULT", {}), ("decals", "INVOKE_DEFAULT", {}),
     ("uv_checker", "EXEC_DEFAULT", {}), ("photo_drop", "INVOKE_DEFAULT", {"filepath": "PICTURE"}),
     ("bake_maps", "EXEC_DEFAULT", {}), ("detail_card", "EXEC_DEFAULT", {}), ("detail_panels", "INVOKE_DEFAULT", {}),
     ("detail_cables", "INVOKE_DEFAULT", {}), ("detail_pieces", "INVOKE_DEFAULT", {}),
@@ -66,7 +67,8 @@ KITS = {"A Mesh", "A Rig"}
 EXPECT = {
     "tension_map": ("tension_map", {"A Mesh"}), "anime_card": ("anime_toolkit", {"A Mesh"}),
     "shape_key_card": ("shape_keys", {"A Mesh"}), "hand_grab_card": ("hand_grab", {"A Rig", "A Mesh"}),
-    "render_engine_set": (None, set()), "ai_inbetween": ("ai_inbetween", set()), "ai_motion": ("ai_motion", set()),
+    "render_engine_set": (None, set()), "motion_combo": ("motion_combo", set()),
+    "ai_inbetween": ("ai_inbetween", set()), "ai_motion": ("ai_motion", set()),
     "decals": ("decals", {"A Mesh"}), "bake_maps": ("bake_maps", {"A Mesh"}), "detail_card": ("detail_kit", KITS),
     "detail_panels": ("detail_kit", KITS), "detail_cables": ("detail_kit", KITS), "detail_pieces": ("detail_kit", KITS),
     "face_card": ("face_expressions", {"A Mesh"}), "light_list": ("light_list", set()),
@@ -82,7 +84,7 @@ EXPECT = {
 }
 # Each launch's own result (an INVOKE or a card that only opens ends CANCELLED: opening changes nothing, no Undo step).
 FINISHES = {"tension_map", "anime_card", "shape_key_card", "hand_grab_card", "render_engine_set", "ai_inbetween",
-            "ai_motion", "bake_maps", "face_card", "skeleton_check", "ai_render", "bevel_edit_tool",
+            "ai_motion", "motion_combo", "bake_maps", "face_card", "skeleton_check", "ai_render", "bevel_edit_tool",
             "stylized_hair_card", "cloth_refit_card", "garment_studio_card", "char_precision_card",
             "char_conform_card", "rig_transfer_card", "takes_card",
             "light_mixer_card", "animator_pack_card", "volume_array_card", "shelves_migrator_card"}

@@ -19,7 +19,7 @@ import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
-from . import bake_cage
+from . import bake_cage, mesh_buffers
 
 MAX_HITS = 256      # Surfaces one ray's walk counts; a 257th within its reach leaves it unfinished: nothing is measured.
 # How far past a hit the next cast starts, as a share of the hit's own coordinates (the precision Blender's
@@ -54,7 +54,7 @@ def _world(obj, depsgraph, normals=False):
         tris = np.empty(len(mesh.loop_triangles) * 3, dtype=np.int32)
         mesh.loop_triangles.foreach_get("vertices", tris)
         positions = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
-        mesh.vertices.foreach_get("co", positions)
+        mesh_buffers.read_positions(mesh, positions)
         if normals:
             local_normals = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
             mesh.vertex_normals.foreach_get("vector", local_normals)
@@ -305,9 +305,9 @@ def _make_cage(depsgraph, target, found, *, scene=None, records=None):
         placed = target.evaluated_get(depsgraph).matrix_world   # The frame and scene the step bakes, as measured.
         m = np.asarray(placed, dtype=np.float64)
         local = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
-        mesh.vertices.foreach_get("co", local)
+        mesh_buffers.read_positions(mesh, local)
         moved = local.reshape(-1, 3).astype(np.float64) + (offsets[:, None] * normals) @ np.linalg.inv(m[:3, :3]).T
-        mesh.vertices.foreach_set("co", moved.astype(np.float32).ravel())
+        mesh_buffers.write_positions(mesh, moved.astype(np.float32).ravel())
         mesh.update()
         cage = bpy.data.objects.new(CAGE_NAME, mesh)
         cage.matrix_world = placed.copy()

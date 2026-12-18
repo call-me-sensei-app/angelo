@@ -39,7 +39,7 @@ import numpy as np
 import bpy
 from mathutils import Matrix
 
-from . import scatter_nodes, scatter_realize_checks as checks, scatter_spec, scatter_system, scatter_wind
+from . import scatter_nodes, scatter_realize_checks as checks, scatter_spec, scatter_system, scatter_wind, mesh_buffers
 from .id_session import original_uid
 from .scatter_realize_read import evaluate  # noqa: F401  (also read by the card through plan)
 from .scatter_restore import ARRANGED_FIRST, _arrangement, _put_back, _remove, _switches, restore  # noqa: F401
@@ -313,7 +313,7 @@ def _vertices(obj, depsgraph):
         return np.array([tuple(corner) for corner in evaluated.bound_box])
     try:
         co = np.zeros(len(mesh.vertices) * 3)
-        mesh.vertices.foreach_get("co", co)
+        mesh_buffers.read_positions(mesh, co)
         return co.reshape(-1, 3)
     finally:
         evaluated.to_mesh_clear()

@@ -17,7 +17,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix
 
-from . import decal_collection, decal_geometry as geo, decal_images, decal_journal, decal_material
+from . import decal_collection, decal_geometry as geo, decal_images, decal_journal, decal_material, mesh_buffers
 from . import decal_sources, decal_spec
 from .decal_seat import _ray_to_surface, seat  # noqa: F401  (split for size: where a placement lands)
 from .decal_surface import HostSurface  # noqa: F401  (split for size: a host's surface and its queries)
@@ -86,7 +86,7 @@ def _new_mesh_data(obj, patch, host_surface, item, drawn=True):
         corner_vertex, corner_bary = corner_vertex[order], corner_bary[order]
     mesh.clear_geometry()
     mesh.vertices.add(len(positions))
-    mesh.vertices.foreach_set("co", positions.astype(np.float32).ravel())
+    mesh_buffers.write_positions(mesh, positions.astype(np.float32).ravel())
     mesh.loops.add(len(corner_vertex))
     mesh.loops.foreach_set("vertex_index", corner_vertex.astype(np.int32))
     mesh.polygons.add(len(patch.loop_total))

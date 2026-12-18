@@ -56,6 +56,8 @@ SDF_DETAIL_CHOICES = (
     ("0.04", n_("Coarse (4 cm)")),
     ("0.025", n_("Medium (2.5 cm)")),
     ("0.012", n_("Fine (1.2 cm)")),
+    ("0.001", n_("Micro (1 mm)")),
+    ("0.0002", n_("Jewelry (0.2 mm)")),
 )
 
 SDF_SMOOTH_CHOICES = (
@@ -67,7 +69,9 @@ SDF_SMOOTH_CHOICES = (
 
 SDF_DILATE_CHOICES = (
     ("-3.0", n_("-3 mm (Erode)")),
+    ("-0.25", n_("-0.25 mm (Erode)")),
     ("0.0", n_("0 mm")),
+    ("0.25", n_("+0.25 mm (Dilate)")),
     ("2.0", n_("+2 mm (Dilate)")),
     ("5.0", n_("+5 mm (Dilate)")),
 )
@@ -87,6 +91,9 @@ ARRAY_COUNT_CHOICES = (
 )
 
 ARRAY_SPAN_CHOICES = (
+    ("0.005", n_("5 mm")),
+    ("0.01", n_("10 mm")),
+    ("0.02", n_("20 mm")),
     ("0.5", n_("0.5 m")),
     ("1.0", n_("1.0 m")),
     ("1.5", n_("1.5 m")),

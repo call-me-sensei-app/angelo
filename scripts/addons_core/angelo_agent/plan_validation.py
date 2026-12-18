@@ -179,6 +179,13 @@ def refused_result(operation, error, budget=False):
         schemas = {}
     if schemas:
         result["exact_schemas"] = schemas
+    try:
+        from .agent_catalog_ux import build_recovery_hint
+        hint = build_recovery_hint(operation.get("tool"), operation.get("arguments"), str(error))
+        if hint:
+            result["recovery_hint"] = hint
+    except Exception:
+        pass
     return result
 
 

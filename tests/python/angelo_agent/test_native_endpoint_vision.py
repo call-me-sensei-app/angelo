@@ -40,8 +40,8 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from angelo_agent import (codex_text, custom_endpoints, endpoint_capabilities, endpoint_check,  # noqa: E402
-                          endpoint_connections, endpoint_discovery, personal_endpoint_ui, personal_endpoints,
-                          providers)
+                          endpoint_connections, endpoint_discovery, endpoint_ui, opencode_provider, opencode_session,
+                          personal_endpoint_ui, personal_endpoints, providers)
 from angelo_agent.endpoint_connections import mode_for  # noqa: E402
 from angelo_agent.protocol import RpcError  # noqa: E402
 from angelo_agent.provider_registry import spec_for  # noqa: E402
@@ -108,6 +108,48 @@ class CapabilityParserTests(unittest.TestCase):
             {"model_info": {"qwen2vl.vision.block_count": 32, "qwen2vl.context_length": 131072}}))
         self.assertIsNone(endpoint_capabilities.from_ollama_show(
             {"model_info": {"llama.context_length": 131072}}))
+
+    def test_capabilities_list_type_llm_exact_match_and_props_model_guard(self):
+        # Non-dict capabilities list ["tools"] must not hide input_modalities=["text", "image"].
+        self.assertTrue(endpoint_capabilities.images_from_model_entry(
+            {"id": "vl", "capabilities": ["tools"], "input_modalities": ["text", "image"]}))
+        self.assertIsNone(endpoint_capabilities.images_from_model_entry(
+            {"id": "plain", "capabilities": ["tools"]}))
+        self.assertTrue(endpoint_capabilities.images_from_model_entry(
+            {"id": "mm", "input_modalities": ["text", "multimodal"]}))
+
+        # /v1/models type="llm" is unknown (None) so /props or LM Studio v1 can still decide.
+        self.assertIsNone(endpoint_capabilities.images_from_model_entry({"id": "strata-vl", "type": "llm"}))
+        self.assertFalse(endpoint_capabilities.images_from_model_entry({"id": "lms0", "type": "llm"}, allow_llm_false=True))
+
+        # Exact model ID beats :latest alias match.
+        listed = {"data": [
+            {"id": "qwen:latest", "input_modalities": ["text"]},
+            {"id": "qwen", "input_modalities": ["text", "image"]},
+        ]}
+        self.assertTrue(endpoint_capabilities._from_models_payload(listed, "qwen"))
+        self.assertFalse(endpoint_capabilities._from_models_payload(listed, "qwen:latest"))
+
+        # /props with mismatched model_alias/model_path is ignored; matching alias or .gguf stem is accepted.
+        self.assertIsNone(endpoint_capabilities.from_props(
+            {"model_alias": "llama-3-8b", "modalities": {"vision": False}}, model="qwen4-vl"))
+        self.assertTrue(endpoint_capabilities.from_props(
+            {"model_alias": "default", "model_path": "/models/Qwen4-35B.gguf", "modalities": {"vision": True}},
+            model="Qwen4-35B"))
+
+        # Model-specific endpoints run before server-global /props in read().
+        def ask(path, body=None):
+            if path == "/v1/models":
+                return {"data": [{"id": "text-only", "type": "llm"}]}
+            if path == "/api/ps":
+                return {"models": [{"name": "text-only"}]}
+            if path == "/api/show":
+                return {"capabilities": ["completion", "tools"]}
+            if path == "/props":
+                return {"modalities": {"vision": True}}
+            return None
+
+        self.assertFalse(endpoint_capabilities.read(ask, "text-only"))
 
 
 class _FakeVisionServer(BaseHTTPRequestHandler):
@@ -337,6 +379,52 @@ class ProviderAndLiveRefreshTests(unittest.TestCase):
             self.assertTrue(controller.models[0]["images"])
             self.assertIsNone(controller.provider)
             self.assertTrue(closed.wait(host_waits.CAP_S))
+
+            # Persisted in personal_endpoints.json: survives a simulated restart (in-memory cache cleared).
+            endpoint_capabilities.clear_detected()
+            personal_endpoint_ui.refresh(fake_ui, force=True)
+            self.assertTrue(spec_for(mode)["models"][0]["images"])
+
+    def test_org_custom_endpoint_vision_detection_and_personal_prune_isolation(self):
+        org_ep = custom_endpoints.endpoint({
+            "id": ID, "name": "Org Strata", "baseUrl": "https://gateway.example.com", "server": "other",
+            "formats": {"openai-responses": {"path": "/v1"}}, "credential": "none",
+            "models": [{"id": QWEN_STRATA, "format": "openai-responses"}],
+        }, source="console")
+        mode = mode_for(org_ep.id, "openai-responses", personal=False)
+        fake_ui = SimpleNamespace(_memory_keys={}, _controllers={}, _catalogs=None)
+        self.addCleanup(endpoint_ui.close)
+        self.addCleanup(endpoint_connections.set_current, ())
+        endpoint_connections.set_current((org_ep,), True)
+        report = endpoint_check.Report((), detected_images=((QWEN_STRATA, False),))
+        with patch.object(endpoint_ui, "_ui", lambda: fake_ui):
+            with endpoint_ui._lock:
+                endpoint_ui._finished.append((org_ep.id, report))
+            endpoint_ui.pump()
+        self.assertFalse(spec_for(mode)["models"][0]["images"])
+        # Updating personal endpoints must not wipe organization endpoint detected vision.
+        endpoint_connections.set_personal((), True)
+        self.assertFalse(spec_for(mode)["models"][0]["images"])
+
+    def test_opencode_per_model_image_capability_and_turn_enforcement(self):
+        values = [{"id": "model", "category": "model", "type": "select", "currentValue": "local/text-only",
+                   "options": [
+                       {"value": "local/vl", "name": "Local VL", "input_modalities": ["text", "image"]},
+                       {"value": "local/text-only", "name": "Local Text", "input_modalities": ["text"]},
+                       {"value": "local/unknown", "name": "Local Unknown"},
+                   ]}]
+        models = {m["id"]: m["images"] for m in opencode_session.catalog(values, True)}
+        self.assertEqual(models, {"local/vl": True, "local/text-only": False, "local/unknown": True})
+        self.assertEqual({m["id"]: m["images"] for m in opencode_session.catalog(values, False)},
+                         {"local/vl": False, "local/text-only": False, "local/unknown": False})
+
+        provider = opencode_provider.OpenCodeProvider(SimpleNamespace(state={}, settings={}), {})
+        provider._images = True
+        provider._model_images = False
+        owner = SimpleNamespace(controller=SimpleNamespace(state={}, settings={}, workspace=Path(self.folder)))
+        with patch.object(provider, "_admit", return_value=None):
+            with self.assertRaisesRegex(RpcError, "does not accept images"):
+                provider._turn("s1", "hi", references=({"id": "r1"},), owner=owner)
 
 
 if __name__ == "__main__":

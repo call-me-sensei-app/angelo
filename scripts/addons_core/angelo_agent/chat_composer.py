@@ -30,7 +30,7 @@ TEXT_RECT = 24   # The draft's viewport (``composer_scroll.place``) starts here 
 # the raw key) and its size, in the case the catalogue writes them (no upper-casing: it breaks Turkish and means
 # nothing in caseless scripts).
 CHIP_META = n_("{kind} · {size}")
-KIND_LABELS = {"image": n_("Image"), "text": n_("Text"), "pdf": n_("PDF"), "asset": n_("3D asset"), None: n_("File")}
+KIND_LABELS = {"image": n_("Image"), "text": n_("Text"), "pdf": n_("PDF"), "gis": n_("GIS"), "asset": n_("3D asset"), None: n_("File")}
 UNREADABLE = n_("Its text can't be read")   # The chip's line; its tooltip says why and what to do (``problem``).
 # What each icon-only control is (``canvas_controls.label``): its tooltip, after a hover delay.
 LABELS = {"attach": n_("Attach files and more"), "voice": n_("Talk with the agent by voice"),
@@ -406,7 +406,7 @@ def _draw_field(view, state, controller, composer_bottom, composer_height, line,
         value, offset = draft_lines[caret_row] if caret_shown and draft_lines else ("", caret)
         composer_ime.place(state, column_x(value, caret - offset, size) if caret_shown else DRAFT_LEFT,
                            start_y - ((caret_row - first) * line_height if caret_shown else 0) - 3, line_height - 3,
-                           not waiting)
+                           not waiting, line)
 
 
 def _draw_draft(view, state, size, line_height, width):

@@ -131,6 +131,15 @@ def _load_ml_lib():
         ctypes.POINTER(_CMultilayerResult),
     ]
     lib.angelo_def_multilayer_solve.restype = ctypes.c_int32
+    if hasattr(lib, "angelo_def_multilayer_solve_stateful"):
+        lib.angelo_def_multilayer_solve_stateful.argtypes = [
+            ctypes.POINTER(_CMultilayerDesc),
+            _c_f32_p,
+            _c_f32_p,
+            _c_f32_p,
+            ctypes.POINTER(_CMultilayerResult),
+        ]
+        lib.angelo_def_multilayer_solve_stateful.restype = ctypes.c_int32
     _ML_LIB_CACHE = lib
     return lib
 
@@ -138,6 +147,12 @@ def _load_ml_lib():
 def multilayer_native_available():
     """Return True iff the bundled native library exports ``angelo_def_multilayer_solve``."""
     return _load_ml_lib() is not None
+
+
+def multilayer_stateful_available():
+    """Return True iff the native library exports ``angelo_def_multilayer_solve_stateful``."""
+    lib = _load_ml_lib()
+    return lib is not None and hasattr(lib, "angelo_def_multilayer_solve_stateful")
 
 
 def reset_multilayer_cache():
@@ -161,6 +176,9 @@ def solve_multilayer_native(
     enable_dat=True,
     dat_gamma=0.85,
     backend_pref=BACKEND_AUTO,
+    init_velocities=None,
+    return_velocities=False,
+    use_explicit_pin_targets=False,
 ):
     """Run the native C++17 / Metal GPU multi-layer coupled XPBD + VT/EE DAT solver.
 
@@ -182,7 +200,13 @@ def solve_multilayer_native(
     seam_parts, srest_parts = [], []
     tri_parts = []
     v_off = e_off = b_off = s_off = t_off = 0
-    dt2 = max(1e-6, min(float(dt_sub), 1.0 / 180.0)) ** 2
+    dt_clamped = max(1e-5, min(float(dt_sub), 1.0 / 180.0))
+    dt2 = dt_clamped * dt_clamped
+    if init_velocities is not None and len(init_velocities) != len(layer_states):
+        raise ValueError(
+            "init_velocities length (%d) must match layer_states length (%d)"
+            % (len(init_velocities), len(layer_states))
+        )
 
     for idx, st in enumerate(layer_states):
         x = np.ascontiguousarray(st["x"], dtype=np.float32).reshape(-1, 3)
@@ -258,6 +282,13 @@ def solve_multilayer_native(
     init_pos = np.ascontiguousarray(np.vstack(pos_parts), dtype=np.float32)
     inv_mass = np.ascontiguousarray(np.concatenate(invm_parts), dtype=np.float32)
     pin_w = np.ascontiguousarray(np.concatenate(pin_parts), dtype=np.float32)
+    pin_targets_arr = None
+    if use_explicit_pin_targets:
+        pt_parts = [
+            np.ascontiguousarray(st.get("pin_targets", st["x"]), dtype=np.float32).reshape(-1, 3)
+            for st in layer_states
+        ]
+        pin_targets_arr = np.ascontiguousarray(np.vstack(pt_parts), dtype=np.float32)
     cloth_mask = np.ascontiguousarray(np.concatenate(cmask_parts), dtype=np.uint8)
     edges = np.ascontiguousarray(np.vstack(edge_parts), dtype=np.int32) if edge_parts else np.zeros((0, 2), dtype=np.int32)
     edge_rest = np.ascontiguousarray(np.concatenate(erest_parts), dtype=np.float32) if erest_parts else np.zeros(0, dtype=np.float32)
@@ -276,7 +307,7 @@ def solve_multilayer_native(
         init_pos=_f32_ptr(init_pos),
         inv_mass=_f32_ptr(inv_mass),
         pin_weights=_f32_ptr(pin_w),
-        pin_targets=_c_f32_p(),
+        pin_targets=_f32_ptr(pin_targets_arr) if pin_targets_arr is not None else _c_f32_p(),
         cloth_mask=_u8_ptr(cloth_mask),
         total_edges=e_off,
         edges=_i32_ptr(edges),
@@ -293,7 +324,7 @@ def solve_multilayer_native(
         body_bvh=bvh_handle,
         substeps=max(0, int(substeps)),
         xpbd_iters=max(1, int(xpbd_iters)),
-        dt_sub=float(dt_sub),
+        dt_sub=float(dt_clamped),
         gravity_z=float(gravity_z),
         layer_gap=float(layer_gap_m),
         convergence_eps=float(convergence_eps_m),
@@ -303,18 +334,42 @@ def solve_multilayer_native(
         backend_pref=int(backend_pref),
     )
     c_res = _CMultilayerResult()
-    rc = lib.angelo_def_multilayer_solve(ctypes.byref(c_desc), _f32_ptr(out_pos), ctypes.byref(c_res))
-    if rc != 0 or not np.all(np.isfinite(out_pos)):
+    want_stateful = (init_velocities is not None) or bool(return_velocities)
+    out_vel = None
+    if want_stateful and hasattr(lib, "angelo_def_multilayer_solve_stateful"):
+        init_vel_arr = None
+        if init_velocities is not None:
+            v_parts = [
+                np.ascontiguousarray(v, dtype=np.float32).reshape(len(st["x"]), 3)
+                if v is not None else np.zeros((len(st["x"]), 3), dtype=np.float32)
+                for st, v in zip(layer_states, init_velocities)
+            ]
+            init_vel_arr = np.ascontiguousarray(np.vstack(v_parts), dtype=np.float32)
+        if return_velocities:
+            out_vel = np.empty_like(init_pos)
+        rc = lib.angelo_def_multilayer_solve_stateful(
+            ctypes.byref(c_desc),
+            _f32_ptr(init_vel_arr) if init_vel_arr is not None else _c_f32_p(),
+            _f32_ptr(out_pos),
+            _f32_ptr(out_vel) if out_vel is not None else _c_f32_p(),
+            ctypes.byref(c_res),
+        )
+    else:
+        rc = lib.angelo_def_multilayer_solve(ctypes.byref(c_desc), _f32_ptr(out_pos), ctypes.byref(c_res))
+    if rc != 0:
         raise RuntimeError("Native multi-layer XPBD solver returned error code %d" % int(rc))
 
     slices = []
+    vel_slices = [] if out_vel is not None else None
     cur = 0
     for st in layer_states:
         nv = len(st["x"])
         slices.append(out_pos[cur : cur + nv].astype(np.float64))
+        if vel_slices is not None:
+            vel_slices.append(out_vel[cur : cur + nv].astype(np.float64))
         cur += nv
     backend_name = "METAL_GPU_XPBD" if int(c_res.backend_used) == BACKEND_METAL else "NATIVE_CPU_XPBD"
-    return slices, {
+    stats = {
         "backend": backend_name,
         "substeps_run": int(c_res.substeps_run),
         "converged": bool(c_res.converged),
@@ -322,4 +377,8 @@ def solve_multilayer_native(
         "ee_pairs_resolved": int(c_res.ee_pairs_resolved),
         "dat_truncations": int(c_res.dat_truncations),
         "solve_ms": round(float(c_res.solve_ms), 3),
+        "stateful_velocity_handoff": bool(want_stateful and hasattr(lib, "angelo_def_multilayer_solve_stateful")),
     }
+    if vel_slices is not None:
+        stats["velocities"] = vel_slices
+    return slices, stats

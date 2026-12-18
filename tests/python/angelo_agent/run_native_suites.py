@@ -31,8 +31,8 @@ keeps the app memory-only in every suite, so none reads an OS key store or
 waits on its prompt (only the opt-in LIVE Keychain suite calls the macOS
 Keychain itself, prompt-free). ``ANGELO_AGENT_RUNTIME=off`` keeps an app that
 bundles its agent runtime on the stand-in CLIs. A LIVE suite that bills a real
-provider declares ``ANGELO_TEST_REAL_PROVIDERS`` (``eval-profile:<path>``, the
-dedicated evaluation-account profile; never ~/.codex or ~/.claude, refused when invalid):
+provider declares ``ANGELO_TEST_REAL_PROVIDERS`` (``account2-profile:<path>``, the
+dedicated account-2 profile; never ~/.codex or ~/.claude, refused when invalid):
 it keeps the caller's home folders (the login Keychain), its runtime's profile
 is that one and the other's an empty folder, and it runs the bundled runtime
 or the caller's ``ANGELO_AGENT_RUNTIME``. The Keychain suite keeps the caller's
@@ -303,7 +303,7 @@ def build_environment(suite, directory, binary, base_env, log_path, report_path=
 
 
 def real_provider_profile(suite, base_env):
-    """``(family, path)`` of the caller's evaluation-account opt-in for a LIVE suite that declares it, else None; raises
+    """``(family, path)`` of the caller's account-2 opt-in for a LIVE suite that declares it, else None; raises
     ``isolation.Refusal`` for an invalid one (``plan_suite`` turns it into a precondition)."""
     if suite.kind != manifest.LIVE or isolation.OPT_IN not in suite.live_env:
         return None

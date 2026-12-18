@@ -31,7 +31,7 @@ import hashlib
 import bpy
 import numpy as np
 
-from . import rig_auto_fingers, rig_auto_fit, rig_auto_landmarks
+from . import rig_auto_fingers, rig_auto_fit, rig_auto_landmarks, mesh_buffers
 from . import rig_auto_skin as skinning
 from .rig_edit import RigError
 
@@ -50,7 +50,7 @@ def mesh_arrays(obj, depsgraph, local=False):
     try:
         mesh.calc_loop_triangles()
         co = np.empty(len(mesh.vertices) * 3)
-        mesh.vertices.foreach_get("co", co)
+        mesh_buffers.read_positions(mesh, co)
         tris = np.empty(len(mesh.loop_triangles) * 3, dtype=np.int64)
         mesh.loop_triangles.foreach_get("vertices", tris)
     finally:

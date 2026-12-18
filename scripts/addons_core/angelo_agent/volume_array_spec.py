@@ -153,7 +153,7 @@ def snap_25d_project(source_xyz, hit_xyz, lock_plane="XY"):
 VOLUME_SDF_BUILD_SCHEMA = obj({
     "operation": enum(SDF_OPERATIONS, "UNION"),
     "operand": NULLABLE_POINTER,
-    "voxel_size": number(0.002, 0.5, 0.025),
+    "voxel_size": number(0.00005, 0.5, 0.025),
     "smooth_iters": integer(0, 16, 2),
     "dilate_mm": number(-50.0, 50.0, 0.0),
     "use_geometry_nodes": boolean(True),
@@ -166,7 +166,7 @@ PARAMETRIC_ARRAY_BUILD_SCHEMA = obj({
     "count_y": integer(1, 32, 1),
     "count_z": integer(1, 32, 1),
     "spacing": vector([1.0, 1.0, 1.0]),
-    "radius": number(0.01, 100.0, 1.5),
+    "radius": number(0.0005, 100.0, 1.5),
     "align_to_tangent": boolean(True),
     "jitter_scale": number(0.0, 0.8, 0.0),
     "jitter_rot_deg": number(0.0, 180.0, 0.0),

@@ -201,6 +201,8 @@ def tick():
             layout = Layout()
             ui.draw_ai_providers(layout, bpy.context)
             state["checks"]["both_groups_draw_in_native_preferences"] = "Coding agents" in layout.labels and "Media generation" in layout.labels   # provider_registry titles
+            state["checks"]["opencode_native_fallback"] = any(
+                op == "angelo.connect_opencode" for op, _ in layout.operators)
             state["checks"]["no_exclusive_provider_buttons"] = not any(name == "angelo.connection_use" for name,_ in layout.operators)
             probes = sum(bool(SPECS[m]["probe"]) + bool(SPECS[m].get("plan_probe")) + bool(SPECS[m].get("usage_probe"))
                          for m in HTTP_MODES)   # Free non-billable checks per mode.
@@ -276,6 +278,11 @@ def tick():
             drawn = page.states_drawn[-1] if page.states_drawn else {}
             plan = page.plan_for(region)
             state["checks"]["canvas_page_draws_both_groups"] = {"Coding agents", "Media generation"} <= set(drawn.get("sections", ()))
+            state["checks"]["opencode_is_a_native_coding_connection"] = (
+                "OpenCode" in drawn.get("rows", ()) and plan is not None
+                and any(action == "connect_opencode" for _, action, _ in plan.hits)
+                and not provider_registry.uses_key("opencode")
+                and "LOCAL" not in provider_registry.methods(CODING, "OPENCODE"))
             gemini_visible = remote_features.enabled(gemini_subscription.MODE, ui.state_directory())
             # Connect Gemini only where the feed shows it and the person can use it (CLI found, individual); else
             # its notice says why, with no action. Never in the New connection form's methods.
@@ -571,6 +578,18 @@ def tick():
             return .8
         if state["phase"] == "shared_page":
             capture("ai-providers-shared-google-key.png", preferences_window())
+            # Exercise the guarded operator without launching a CLI or fetching any user catalog.
+            from unittest.mock import patch
+            from angelo_agent import grant_guard
+            with patch.object(ui._authentication, "start") as start:
+                for agent in ("build", "plan"):
+                    outcome = grant_guard.stand_in().connect_opencode('EXEC_DEFAULT', agent=agent)
+                    assert 'FINISHED' in outcome and start.call_args.args[1]["opencode_agent"] == agent
+                records = [r for r in ui.connections().records.values() if r["mode"] == "opencode"]
+                state["checks"]["opencode_reconfigures_one_local_connection"] = (
+                    len(records) == 1 and records[0]["method"] == "LOCAL" and start.call_count == 2
+                    and start.call_args.kwargs["identity"] == records[0]["id"]
+                    and records[0]["id"] not in ui._memory_keys)
             state["checks"]["no_chat_draw_error"] = chat_view.last_error is None
             state["checks"]["scene_unchanged"] = before == [(o.name, tuple(o.location)) for o in bpy.context.scene.objects]
             state["success"] = all(state["checks"].values())

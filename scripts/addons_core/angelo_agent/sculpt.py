@@ -14,7 +14,7 @@ import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
-from . import color_spaces, owned_paths
+from . import color_spaces, owned_paths, mesh_buffers
 from .input_policy import tool_running
 from .legacy_names import SCULPT_REGIONS, read_property
 from .sculpt_preflight import SculptPreflightError, before_an_edit, named
@@ -132,7 +132,7 @@ def snapshot(window, obj, build_surface=False):
                 raise RuntimeError('The native topology observation is incomplete')
         else:
             positions = np.empty((count,3),dtype=np.float32)
-            mesh.vertices.foreach_get('co',positions.reshape(-1))
+            mesh_buffers.read_positions(mesh, positions.reshape(-1))
             corners = np.empty(len(mesh.loops),dtype=np.int32)
             sizes = np.empty(len(mesh.polygons),dtype=np.int32)
             mesh.loops.foreach_get('vertex_index',corners)

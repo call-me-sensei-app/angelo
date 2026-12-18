@@ -195,6 +195,35 @@ def tokens_for(gap):
     return min(range(MIN_TOKENS, MAX_TOKENS + 1), key=lambda t: (abs(POSES_PER_TOKEN * t - 7 - gap), t))
 
 
+def variation(gap, given, seed):
+    """Choose a distinct conditioning request on each retry. SOMA has no seed tensor.
+
+    Start with the original nearest duration and the entire target window. Try other durations within
+    one token of the requested span, then give the model less of the follow-through. Always retain the
+    target pose and its outgoing velocity when supplied. These are finite choices, so they cycle.
+    """
+    if type(seed) is not int or seed < 0:
+        raise ValueError("the variation seed must be a non-negative integer")
+    first = tokens_for(gap)
+    lengths = [first]
+    for other in (first - 1, first + 1):
+        span = POSES_PER_TOKEN * other - 2 * BOUNDARY - 1
+        if MIN_TOKENS <= other <= MAX_TOKENS and abs(span - gap) <= POSES_PER_TOKEN:
+            lengths.append(other)
+    window, length = divmod(seed, len(lengths))
+    return lengths[length], given - window % max(1, given - 1)
+
+
+def prediction_inputs(context, target, gap, seed):
+    """Build exactly the seven ONNX tensors. Frame fitting and endpoint correction use the original gap."""
+    tokens, count = variation(gap, len(target["positions"]), seed)
+    inputs, placement = encode(context, {k: values[:count] for k, values in target.items()})
+    allowed = np.zeros((1, MAX_TOKENS - MIN_TOKENS + 1), np.int32)
+    allowed[0, tokens - MIN_TOKENS] = 1
+    inputs["allowed_pred_num_tokens"] = allowed
+    return inputs, placement, tokens, count
+
+
 def forward_kinematics(root, rotations):
     """Joint world positions [F, J, 3] from the root's and every joint's world rotation on the SOMA skeleton."""
     positions = np.zeros(rotations.shape[:2] + (3,))

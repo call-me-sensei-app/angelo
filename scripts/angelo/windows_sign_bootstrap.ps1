@@ -126,7 +126,7 @@ function Stop-Here([string]$Why) { throw $Why }
 # Only the signer: the expected account, named *-signer@, and never the account the validation VMs share.
 $expected = [string](Get-Metadata "instance/attributes/angelo-sign-account")
 $account = [string](Get-Metadata "instance/service-accounts/default/email")
-if (-not $expected -or $account -cne $expected -or $account -notmatch "^[a-z][a-z0-9-]*-signer@" -or $account.StartsWith("win-build@")) {
+if (-not $expected -or $account -cne $expected -or $account -notmatch "^[a-z][a-z0-9-]*-signer@" -or $account.StartsWith("angelo-win-build@")) {
     Stop-Here "this VM runs as '$account', not the signing account '$expected' (*-signer@): the signing bootstrap refuses to run"
 }
 $bucket = [string](Get-Metadata "instance/attributes/angelo-bucket")

@@ -69,7 +69,18 @@ Editor and conversations
   calendar days, ``conversations_layout.GROUPS``); headings are never keyboard stops. Chat-list activity and deletion
   labels always include a day (Today, Yesterday or the full date via ``ui_formats.format_when``). On Windows, displayed
   times and calendar day grouping use the operating system's time zone rather than a process ``TZ`` override; other
-  hosts use the standard library's local clock.
+  hosts use the standard library's local clock. Without a search, a scope bar
+  at the top of the list (``conversation_scope``) filters between **This file**
+  and **All chats**: saved ``.blend`` files open on **This file** while unsaved
+  scenes open on **All chats**, and searching always covers every chat. Each
+  index record in ``conversations.json`` stores ``document`` (or ``""`` when
+  unbound) and ``document_id`` (the 32-hex ``_angelo_document_id`` when known);
+  matching prefers ``document_id`` (surviving renames, Save As, symlinks and
+  case differences without false-matching a different file at the same path) and
+  falls back to string-normalized paths without statting historical paths.
+  Legacy profiles without ``document`` are backfilled lazily once when the
+  Conversations popover opens via ``session_journal.read`` (zero startup I/O),
+  and Delete → Undo preserves scope membership.
 * **@-mentions** (2.1.0, ``composer_mentions``, ``composer_mention_ui``): typing ``@`` at the start of a word lists
   the chat scene's objects, collections and the file's own materials whose names match what follows (names starting
   with it first, at most eight). Up and Down move, Return, Tab or a click inserts ``@<name>`` through the composer's
@@ -165,6 +176,13 @@ Transcript
   draft again. Use a reply or code block’s Copy button to copy it in full.
   The range belongs to that message and area. Redrawing the same text with
   the same layout keeps the range, including after a wrap cache eviction.
+  User and assistant rows capture wall-clock ``sent_at`` timestamps
+  (``message_time``), validated fail-closed by ``session_validation.messages``
+  and formatted through ``ui_formats.format_clock`` (24-hour clock today,
+  localized date and time on earlier days; legacy rows without ``sent_at``
+  render no timestamp). User timestamps share the single footer baseline beside
+  ``Restore`` or a mid-turn steer caption; assistant timestamps sit in their own
+  row above hover ``Copy``.
   If the message or its text layout changes, the range expires and clipboard
   shortcuts leave the draft alone until focus changes. Recreating the input
   handler preserves the focused composer's range in the same conversation
@@ -554,6 +572,11 @@ Composer
   picker open, Escape closes the picker (or clears its search first). Keys pressed with the pointer over the chat
   go to the chat, as to any editor under the pointer. Media Studio's fields and the kit's fields
   (``ui_kit_field``) end editing on Escape the same way; ``test_native_field_escape`` drives each one.
+* **Dictate a draft on Mac.** Enable Dictation in System Settings → Keyboard. Put the caret in the
+  message field or select words to replace, then press the microphone key or your Dictation shortcut.
+  Stop dictating with the same shortcut. Review the draft, edit or undo it, then choose Send when ready.
+  If you use Voice Control, use its dictation mode instead. macOS handles speech recognition and its
+  permissions. You can leave **Experimental voice** off. That separate control starts a live Codex conversation.
 * Input methods (Japanese, Korean, Chinese): the composer holds the window's input method while it has the
   keyboard, wherever the pointer is (``composer_ime``, ``Window.ime_attach``: Angelo's ``wmIMEOwnerType::Script``
   session in ``wm_window.cc``). The candidate window opens at the composer's caret and follows it. The text being
@@ -572,6 +595,30 @@ Composer
   input method events take) pin it. The composition events are ``Event.type`` only, never a key-map's: no key
   press makes one, so the key-map editor and ``keymap_items.new`` refuse them (``test_blender_keymap_event_types``). A system input method's candidate window is checked by hand on macOS and
   Windows.
+
+  On Windows, an input method such as Microsoft Pinyin may keep its preedit in TSF without updating Blender's IMM
+  composition flag. ``composer_ime_windows`` queries the existing GUI thread's TSF manager before composition-editing
+  keys (Backspace, Delete, Return, arrows, Home/End, Escape and Space). Only a confirmed active composition owns these
+  keys, and only while an accepting, focused composer owns the window's ``SCRIPT`` IME session. A missing manager or
+  failed query leaves the existing handling unchanged. No TSF manager is created, focus changed, text read, keys
+  injected, or COM interface retained between queries. Normal deletion resumes as soon as no composition is present.
+  This protects the chat composer; it does not change the native Console. ``test_native_composer_ime.WindowsTsfKeys``
+  exercises the real chat modal; ``test_native_composer_ime_windows`` checks COM call signatures, result consistency,
+  failure fallback and reference cleanup without a GUI.
+
+  macOS Dictation uses the same text path. The Cocoa view accepts focused text service callbacks
+  outside a key press with any keyboard layout. Only callbacks inside one interpreted key share a
+  result, so a Korean syllable can still be committed in parts. Each queued input event hands its
+  own text to the window at dispatch. Ending the session clears both event queues for that field
+  and removes its preview. Typing accepts a pending phrase before inserting the key. Escape cancels
+  the preview and Return accepts it without sending. The composer reports its selection in UTF-16
+  units and maps explicit corrections back to draft characters. Undo restores the previous words
+  and selection together.
+
+  For a live check, dictate two phrases over a selection using an English keyboard. Verify the words
+  appear once in order without moving the mouse. Correct a word after an emoji, undo the correction
+  and check that nothing was sent. Try typing during a preview, then open and close a menu during
+  another preview. The canceled words should disappear.
 * A narrow chat never drops a name. A card's title (approval, preview, background job) wraps onto a second row
   rather than losing words (``chat_card_draw.title_rows``); only a title longer than two rows is cut, at the end
   of its second row. Its chips never run under the card's picture or past its edge: a chip that would starts

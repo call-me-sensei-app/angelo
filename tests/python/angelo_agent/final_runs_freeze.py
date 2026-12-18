@@ -125,7 +125,7 @@ def freeze_msi(source, into, msi_sha256):
     # Staged privately (tempfile's folder is owner-only, on Windows too since Python 3.13), so nothing another account
     # can change is launched while the copy is checked and its --version read; published by one rename, then given its
     # parent's access: the rename keeps the stage's owner-only list, and the bench user (another account) could not
-    # start the frozen app's Python (Opus gate dry on a Windows test VM, 2026-12-01).
+    # start the frozen app's Python (Opus gate dry on angelo-win-ab-opus, 2026-12-01).
     with tempfile.TemporaryDirectory(prefix=".msi-freeze-", dir=into.parent) as work:
         staged = Path(work) / "candidate"
         receipt = freeze(source, staged, require_version=True)

@@ -53,7 +53,9 @@ LANDS_NONE = {
     "settings, images and scratch data the bake held (defer_restore)",
     ("bake_maps_lifecycle.py", "edit_tool_hold.guarded(cleanup)"): "on the next tick after a save or copy put the "
     "visible state back (restore_before_copy): removes the scratch IDs and targets the bake made, or keeps them as "
-    "recovery evidence; it can run before JobManager._end"}
+    "recovery evidence; it can run before JobManager._end",
+    ("third_party_mcp_ops.py", "finish_pending_disable"): "runs the person's own click-queued third-party MCP add-on "
+    "disable or switch strictly after the click's grant scope exits; no background job result lands"}
 
 # Timers that are not persistent, by why they land nothing.
 TIMERS_NONE = {

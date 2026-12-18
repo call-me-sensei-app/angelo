@@ -9,6 +9,7 @@
 #ifndef WITH_PYTHON_MODULE
 
 #  include <cerrno>
+#  include <cmath>
 #  include <cstdint>
 #  include <cstdlib>
 #  include <cstring>
@@ -44,6 +45,7 @@
 #  include "BKE_context.hh"
 
 #  include "BKE_global.hh"
+#  include "BKE_headless_guard.hh"
 #  include "BKE_image_format.hh"
 #  include "BKE_lib_id.hh"
 #  include "BKE_main.hh"
@@ -676,6 +678,12 @@ static void print_help(bArgs *ba, bool all)
   BLI_args_print_arg_doc(ba, "--render-output");
   BLI_args_print_arg_doc(ba, "--engine");
   BLI_args_print_arg_doc(ba, "--threads");
+  PRINT("\n");
+  PRINT("Background / Headless Resource Options:\n");
+  BLI_args_print_arg_doc(ba, "--memory-limit");
+  BLI_args_print_arg_doc(ba, "--background-queue");
+  BLI_args_print_arg_doc(ba, "--background-queue-timeout");
+  BLI_args_print_arg_doc(ba, "--background-queue-dir");
 
   if (defs.with_cycles) {
     PRINT("Cycles Render Options:\n");
@@ -1122,6 +1130,107 @@ static int arg_handle_background_mode_set(int /*argc*/, const char ** /*argv*/, 
   }
   background_mode_set();
   return 0;
+}
+
+static const char arg_handle_memory_limit_set_doc[] =
+    "<megabytes>\n"
+    "\tSet a sampled physical memory limit in MiB for '--background' / '-b' runs\n"
+    "\t(also via ANGELO_MEMORY_LIMIT_MB). Requests cancellation on breach and\n"
+    "\texits with code 137 (hard-exiting if memory continues climbing; outputs\n"
+    "\tmay be incomplete on hard stop). Pass 0 to disable automatic memory guards.";
+static int arg_handle_memory_limit_set(int argc, const char **argv, void * /*data*/)
+{
+  const char *arg_id = "--memory-limit";
+  if (argc > 1) {
+    const char *err_msg = nullptr;
+    int limit_mb = 0;
+    if (!parse_int_strict_range(argv[1], nullptr, 0, 1024 * 1024, &limit_mb, &err_msg)) {
+      fprintf(stderr,
+              "\nError: %s '%s %s', expected integer MiB in [0..1048576].\n",
+              err_msg,
+              arg_id,
+              argv[1]);
+      BKE_blender_atexit();
+      exit(EXIT_FAILURE);
+    }
+    bke::headless_guard_set_memory_limit_mb(limit_mb);
+    return 1;
+  }
+  fprintf(stderr, "\nError: you must specify a limit in MiB for '%s'.\n", arg_id);
+  BKE_blender_atexit();
+  exit(EXIT_FAILURE);
+}
+
+static const char arg_handle_background_queue_set_doc[] =
+    "<slots>\n"
+    "\tLimit concurrent '--background' / '-b' processes to <slots> using a\n"
+    "\tcross-process OS file-lock queue (also via ANGELO_BACKGROUND_QUEUE).\n"
+    "\tPass 1 to serialize heavy headless jobs cleanly without exhausting RAM.";
+static int arg_handle_background_queue_set(int argc, const char **argv, void * /*data*/)
+{
+  const char *arg_id = "--background-queue";
+  if (argc > 1) {
+    const char *err_msg = nullptr;
+    int slots = 0;
+    if (!parse_int_strict_range(argv[1], nullptr, 0, 1024, &slots, &err_msg)) {
+      fprintf(stderr,
+              "\nError: %s '%s %s', expected integer in [0..1024].\n",
+              err_msg,
+              arg_id,
+              argv[1]);
+      BKE_blender_atexit();
+      exit(EXIT_FAILURE);
+    }
+    bke::headless_guard_set_queue_slots(slots);
+    return 1;
+  }
+  fprintf(stderr, "\nError: you must specify a slot count for '%s'.\n", arg_id);
+  BKE_blender_atexit();
+  exit(EXIT_FAILURE);
+}
+
+static const char arg_handle_background_queue_timeout_set_doc[] =
+    "<seconds>\n"
+    "\tMaximum seconds to wait for a '--background-queue' or automatic heavy-job\n"
+    "\tslot (0 waits indefinitely; also via ANGELO_BACKGROUND_QUEUE_TIMEOUT).";
+static int arg_handle_background_queue_timeout_set(int argc, const char **argv, void * /*data*/)
+{
+  const char *arg_id = "--background-queue-timeout";
+  if (argc > 1) {
+    char *end = nullptr;
+    const double seconds = strtod(argv[1], &end);
+    if (end == argv[1] || (end != nullptr && *end != '\0') || !std::isfinite(seconds) ||
+        seconds < 0.0)
+    {
+      fprintf(stderr,
+              "\nError: expected a non-negative number of seconds for '%s %s'.\n",
+              arg_id,
+              argv[1]);
+      BKE_blender_atexit();
+      exit(EXIT_FAILURE);
+    }
+    bke::headless_guard_set_queue_timeout_seconds(seconds);
+    return 1;
+  }
+  fprintf(stderr, "\nError: you must specify seconds for '%s'.\n", arg_id);
+  BKE_blender_atexit();
+  exit(EXIT_FAILURE);
+}
+
+static const char arg_handle_background_queue_dir_set_doc[] =
+    "<path>\n"
+    "\tDirectory storing '--background-queue' lock files\n"
+    "\t(also via ANGELO_BACKGROUND_QUEUE_DIR).";
+static int arg_handle_background_queue_dir_set(int argc, const char **argv, void * /*data*/)
+{
+  const char *arg_id = "--background-queue-dir";
+  if (argc > 1 && argv[1][0] != '\0') {
+    bke::headless_guard_set_queue_dir(argv[1]);
+    return 1;
+  }
+  fprintf(stderr, "\nError: you must specify a directory path for '%s'.\n", arg_id);
+  BKE_blender_atexit();
+  exit(EXIT_FAILURE);
 }
 
 static const char arg_handle_command_set_doc[] =
@@ -3193,6 +3302,15 @@ void main_args_setup(bContext *C, bArgs *ba, bool all)
 
   BLI_args_add(ba, "-q", "--quiet", CB(arg_handle_quiet_set), nullptr);
   BLI_args_add(ba, "-b", "--background", CB(arg_handle_background_mode_set), nullptr);
+  BLI_args_add(ba, nullptr, "--memory-limit", CB(arg_handle_memory_limit_set), nullptr);
+  BLI_args_add(ba, nullptr, "--background-queue", CB(arg_handle_background_queue_set), nullptr);
+  BLI_args_add(ba,
+               nullptr,
+               "--background-queue-timeout",
+               CB(arg_handle_background_queue_timeout_set),
+               nullptr);
+  BLI_args_add(
+      ba, nullptr, "--background-queue-dir", CB(arg_handle_background_queue_dir_set), nullptr);
   /* Command implies background mode (defers execution). */
   BLI_args_add(ba, "-c", "--command", CB(arg_handle_command_set), C);
 

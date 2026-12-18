@@ -16,7 +16,7 @@ import bpy
 import numpy as np
 from mathutils.bvhtree import BVHTree
 
-from . import splat_measure
+from . import splat_measure, mesh_buffers
 
 TEMP = "angelo_splat_mesh_temp"   # The name of every temporary data-block the splat tools make.
 
@@ -51,7 +51,7 @@ def _crossings(mesh, voxel):
     if not len(mesh.loop_triangles):
         return 0
     coords = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
-    mesh.vertices.foreach_get("co", coords)
+    mesh_buffers.read_positions(mesh, coords)
     coords = coords.reshape(-1, 3)
     triangles = np.empty(len(mesh.loop_triangles) * 3, dtype=np.int32)
     mesh.loop_triangles.foreach_get("vertices", triangles)
@@ -86,7 +86,7 @@ def _distances(mesh, samples):
     if samples is None or not len(samples) or not len(mesh.polygons):
         return np.zeros(1)
     coords = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
-    mesh.vertices.foreach_get("co", coords)
+    mesh_buffers.read_positions(mesh, coords)
     mesh.calc_loop_triangles()   # Read through NumPy: a Python loop over a first voxel's million faces took seconds.
     corners = np.empty(len(mesh.loop_triangles) * 3, dtype=np.int32)
     mesh.loop_triangles.foreach_get("vertices", corners)

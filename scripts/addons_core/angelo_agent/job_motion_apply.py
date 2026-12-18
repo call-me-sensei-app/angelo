@@ -215,17 +215,21 @@ def hand_over_ready(runner, push_undo):
     _check_ready(runner)
     ready = runner.ready
     live = _Live(runner.target, ready["action"])
+    shot = getattr(runner, "shot", None)
     try:
         runner.work.release(ready["action"])   # The person's now: no rollback or sweep may remove it.
         runner._hand_over(ready)
         runner.work.close()
         runner.work = None
+        if shot is not None:
+            runner.apply_slices.result["shot"] = shot.publish(runner.scene, runner.target)
         if 'FINISHED' not in push_undo():
             raise RuntimeError("the Undo step wasn't pushed")
     except BaseException as error:
         if runner.work is not None:   # Not handed over: the job's again, removed when its work scene closes (r6 M5).
             runner.work.own_again(ready["action"])
-        raise safety.ApplyFailed(error, live.restore()) from error
+        unrestored = shot.rollback() if shot is not None else []
+        raise safety.ApplyFailed(error, unrestored + live.restore()) from error
     runner.ready = None
 
 
@@ -323,10 +327,11 @@ def _clip_steps(runner, clip, settled, lifted):
     rested = result.pop("rested") if "rested" in result else motion_workspace.key_constant(copy, *rest)
     roles, _, _ = role_map(copy)
     desired = result.pop("desired", None)
+    knee_tracks = []
     if desired is not None:   # A control rig, measured to follow these on every frame (motion_control_bake).
         hips, feet = yield from _from_desired_steps(copy, roles, desired, frames)
     else:
-        hips, feet = yield from scaled(motion_checks.sample_steps(copy, roles, frames), 0.85, 1.0, len(frames))
+        hips, feet = yield from scaled(motion_checks.sample_steps(copy, roles, frames, knee_tracks=knee_tracks), 0.85, 1.0, len(frames))
     floor, height = motion_checks.rest_floor_and_height(copy)
     contacts = {}
     from .motion_workspace import scene_fps
@@ -336,7 +341,8 @@ def _clip_steps(runner, clip, settled, lifted):
             contacts[role] = motion_checks.contacts_on_frames(clip.contacts[:, column], clip.fps, fps, len(frames))
     clearance = motion_checks.rest_clearance(copy, roles, floor)
     world_path = _curve_points(runner.path_object) if runner.path_object is not None else None
-    checks = motion_checks.measure(feet, contacts, hips, height, floor, fps, path=world_path, clearance=clearance)
+    checks = motion_checks.measure(feet, contacts, hips, height, floor, fps, path=world_path, clearance=clearance,
+                                   knee_tracks=knee_tracks or None)
     checks["ground"].update(settled=round(settled, 4), lifted=round(lifted, 4))
     if runner.reach_objects:   # Each place, where its segment ends (model frames to scene frames).
         ends = spec.segment_frames(runner.request["segments"], clip.fps)

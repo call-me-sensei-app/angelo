@@ -8,7 +8,7 @@ import math
 
 from . import ui_tokens
 
-GLYPHS = ("sky", "light_place", "light_list", "autofocus", "autofocus_bake", "decal")
+GLYPHS = ("sky", "light_place", "light_list", "autofocus", "autofocus_bake", "decal", "foliage")
 
 
 def draw_tile(view, glyph, tx, ty):
@@ -54,4 +54,11 @@ def draw_tile(view, glyph, tx, ty):
                         ty - 4 + 14 * math.sin(a1), teal, 1.5)
         view.shape(tx + 10, ty + 12, 12, 12, teal, 2)
         view.stroke(tx + 17, ty + 24, tx + 22, ty + 19, ui_tokens.TEXT, 1.4)
+    elif glyph == "foliage":   # A curving botanical sprig with two leaves and a blossom bud: Foliage Studio.
+        view.stroke(tx + 16, ty + 6, tx + 16, ty + 24, teal, 1.8)
+        view.stroke(tx + 16, ty + 12, tx + 9, ty + 17, teal, 1.5)
+        view.stroke(tx + 16, ty + 15, tx + 23, ty + 20, teal, 1.5)
+        view.shape(tx + 6, ty + 14, 7, 5, teal, 2.5)
+        view.shape(tx + 19, ty + 17, 7, 5, teal, 2.5)
+        view.shape(tx + 13, ty + 22, 6, 6, teal, 3)
     return True

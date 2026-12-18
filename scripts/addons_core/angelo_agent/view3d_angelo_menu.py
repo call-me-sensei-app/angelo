@@ -15,20 +15,42 @@ from .ui_text import iface_
 def _draw_ops(layout, operators):
     layout.operator_context = 'INVOKE_REGION_WIN'
     for idname in operators:
+        if "." not in idname:
+            continue
         group, name = idname.split(".", 1)
-        if hasattr(bpy.types, f"{group.upper()}_OT_{name}"):
+        if hasattr(bpy.types, f"{group.upper()}_OT_{name}") and getattr(getattr(bpy.ops, group, None), name, None) is not None:
             layout.operator(idname)
 
 
+HUB_OPS = (
+    "angelo.studio_command_palette",
+    "angelo.places_card",
+)
+
 MODEL_OPS = (
     "angelo.scatter",
+    "angelo.foliage_studio",
+    "angelo.jewelry_studio_card",
+    "angelo.jewelry_mm_scene",
+    "angelo.jewelry_ring_build",
+    "angelo.jewelry_gem_build",
+    "angelo.jewelry_preflight",
     "angelo.shape_cut",
     "angelo.bevel_edit_tool",
     "angelo.insert_detail",
     "angelo.decals",
     "angelo.pixel_art",
+    "angelo.pbr_paint_card",
+    "angelo.pro_scene_card",
+    "angelo.mograph_fields_card",
     "angelo.stylized_hair_card",
     "angelo.stylized_hair_draw",
+    "angelo.hair_texture_show",
+    "angelo.garment_studio_card",
+    "angelo.char_conform_card",
+    "angelo.char_precision_card",
+    "angelo.volume_array_card",
+    "angelo.shelves_migrator_card",
     "angelo.uv_layout",
     "angelo.splat_to_mesh",
     "angelo.export_splat_ply",
@@ -70,11 +92,36 @@ RIG_OPS = (
     "angelo.set_twist_limits",
     "angelo.ai_motion",
     "angelo.ai_inbetween",
+    "angelo.motion_combo",
     "angelo.hand_grab_card",
     "angelo.shape_key_card",
     "angelo.cloth_refit_card",
+    "angelo.rig_transfer_card",
+    "angelo.animator_pack_card",
+    "angelo.anim_leg_antipop",
+    "angelo.anim_slider_scrub",
+    "angelo.anim_slider_apply",
+    "angelo.anim_sliders_toggle",
+    "angelo.anim_temp_pivot_create",
+    "angelo.anim_temp_pivot_bake",
+    "angelo.anim_xform",
+    "angelo.anim_global_offset",
+    "angelo.anim_repath_extract",
+    "angelo.anim_repath_apply",
+    "angelo.anim_apply_ease_preset",
+    "angelo.anim_even_speed",
+    "angelo.anim_face_travel",
+    "angelo.anim_mirror_animation",
+    "angelo.anim_selection_set",
+    "angelo.skin_voxel_card",
+    "angelo.v27_char_card",
     "angelo.flesh",
     "angelo.anim_layers_show",
+)
+
+PHYSICS_OPS = (
+    "angelo.v27_physics_card",
+    "angelo.v30_fluids_card",
 )
 
 FACE_OPS = (
@@ -83,6 +130,13 @@ FACE_OPS = (
     "angelo.face_expressions",
     "angelo.face_controls",
     "angelo.face_capture",
+)
+
+MMD_OPS = (
+    "angelo.import_pmx",
+    "angelo.import_vmd",
+    "angelo.export_vmd",
+    "angelo.export_pmx",
 )
 
 RENDER_OPS = (
@@ -94,12 +148,36 @@ RENDER_OPS = (
     "angelo.light_place",
     "angelo.light_rig",
     "angelo.light_list",
+    "angelo.light_mixer_card",
+    "angelo.takes_card",
+    "angelo.openpbr_card",
+    "angelo.blockout_video_card",
     "angelo.anime_card",
+)
+
+PIPELINE_OPS = (
+    "angelo.game_dev_card",
+    "angelo.arch_cad_card",
+    "angelo.v30_pipeline_card",
+    "angelo.places_card",
 )
 
 INSPECT_OPS = (
     "angelo.skeleton_check",
     "angelo.engine_export",
+    "angelo.vrm_panel",
+    "angelo.export_vrm",
+    "angelo.export_vrma",
+    "angelo.vrm_auto_setup",
+    "angelo.vrm_validate",
+    "angelo.export_3mf",
+    "angelo.export_dae",
+    "angelo.export_dxf",
+    "angelo.export_x3d",
+    "angelo.export_pmx",
+    "angelo.import_pmx",
+    "angelo.import_vmd",
+    "angelo.export_vmd",
     "angelo.tension_map",
 )
 
@@ -158,6 +236,14 @@ class ANGELO_MT_view3d_face(bpy.types.Menu):
             op.action = "STOP" if recording else "START"
 
 
+class ANGELO_MT_view3d_mmd(bpy.types.Menu):
+    bl_idname = "ANGELO_MT_view3d_mmd"
+    bl_label = "MikuMikuDance (PMX / VMD)"
+
+    def draw(self, _context):
+        _draw_ops(self.layout, MMD_OPS)
+
+
 class ANGELO_MT_view3d_rig(bpy.types.Menu):
     bl_idname = "ANGELO_MT_view3d_rig"
     bl_label = "Rig"
@@ -167,6 +253,15 @@ class ANGELO_MT_view3d_rig(bpy.types.Menu):
         _draw_ops(layout, RIG_OPS)
         layout.separator()
         layout.menu(ANGELO_MT_view3d_face.bl_idname)
+        layout.menu(ANGELO_MT_view3d_mmd.bl_idname)
+
+
+class ANGELO_MT_view3d_physics(bpy.types.Menu):
+    bl_idname = "ANGELO_MT_view3d_physics"
+    bl_label = "Physics & Fluids"
+
+    def draw(self, _context):
+        _draw_ops(self.layout, PHYSICS_OPS)
 
 
 class ANGELO_MT_view3d_render(bpy.types.Menu):
@@ -175,6 +270,14 @@ class ANGELO_MT_view3d_render(bpy.types.Menu):
 
     def draw(self, _context):
         _draw_ops(self.layout, RENDER_OPS)
+
+
+class ANGELO_MT_view3d_pipeline(bpy.types.Menu):
+    bl_idname = "ANGELO_MT_view3d_pipeline"
+    bl_label = "Game, Arch & Pipeline"
+
+    def draw(self, _context):
+        _draw_ops(self.layout, PIPELINE_OPS)
 
 
 class ANGELO_MT_view3d_inspect(bpy.types.Menu):
@@ -199,9 +302,13 @@ class ANGELO_MT_view3d_tools(bpy.types.Menu):
 
     def draw(self, _context):
         layout = self.layout
+        _draw_ops(layout, HUB_OPS)
+        layout.separator()
         layout.menu(ANGELO_MT_view3d_model.bl_idname)
         layout.menu(ANGELO_MT_view3d_rig.bl_idname)
+        layout.menu(ANGELO_MT_view3d_physics.bl_idname)
         layout.menu(ANGELO_MT_view3d_render.bl_idname)
+        layout.menu(ANGELO_MT_view3d_pipeline.bl_idname)
         layout.menu(ANGELO_MT_view3d_inspect.bl_idname)
         layout.separator()
         layout.menu(ANGELO_MT_view3d_learn.bl_idname)
@@ -211,9 +318,12 @@ CLASSES = (
     ANGELO_MT_view3d_detail,
     ANGELO_MT_view3d_helpers,
     ANGELO_MT_view3d_face,
+    ANGELO_MT_view3d_mmd,
     ANGELO_MT_view3d_model,
     ANGELO_MT_view3d_rig,
+    ANGELO_MT_view3d_physics,
     ANGELO_MT_view3d_render,
+    ANGELO_MT_view3d_pipeline,
     ANGELO_MT_view3d_inspect,
     ANGELO_MT_view3d_learn,
     ANGELO_MT_view3d_tools,

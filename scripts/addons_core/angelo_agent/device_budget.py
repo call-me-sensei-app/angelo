@@ -44,6 +44,7 @@ BUDGETS = {
     "bones": "bones in the largest skin",
     "influences": "bone influences per vertex",
     "morph_targets": "morph targets on the largest mesh",
+    "animation_memory_mb": "MiB of decoded animation",
     "file_mb": "MiB",
 }
 APP_BUDGET = "app_mb"
@@ -78,7 +79,7 @@ def validate_profile(profile):
         if not isinstance(profile.get(field), str) or not profile[field].strip():
             raise ProfileError(f"{field} must be a non-empty text")
     fps = profile.get("fps")
-    if not isinstance(fps, (int, float)) or fps <= 0:
+    if isinstance(fps, bool) or not isinstance(fps, (int, float)) or not math.isfinite(fps) or fps <= 0:
         raise ProfileError("fps must be a positive number")
     formats = profile.get("texture_formats") or {"default": "RGBA8"}
     if not isinstance(formats, dict) or "default" not in formats:
@@ -94,13 +95,13 @@ def validate_profile(profile):
     for name, value in budgets.items():
         if name not in BUDGETS and name != APP_BUDGET:
             raise ProfileError(f"budgets: unknown budget {name}; known: {', '.join(sorted(BUDGETS) + [APP_BUDGET])}")
-        if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0):
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0):
             raise ProfileError(f"budgets.{name} must be a number of at least 0, or null")
     passes = profile.get("passes_per_primitive", 1)
-    if not isinstance(passes, (int, float)) or passes < 1:
+    if isinstance(passes, bool) or not isinstance(passes, (int, float)) or not math.isfinite(passes) or passes < 1:
         raise ProfileError("passes_per_primitive must be at least 1")
     limit = profile.get("max_texture_size")
-    if limit is not None and (not isinstance(limit, int) or limit < 1):
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
         raise ProfileError("max_texture_size must be a positive whole number")
     return dict(profile, texture_formats=formats, budgets=budgets, passes_per_primitive=passes)
 
@@ -180,10 +181,31 @@ def measure_bytes(data):
     for index, image in enumerate(found["textures"]["images"]):
         image["index"] = index
         image["roles"] = roles.get(index, [])
+    # Measure decoded animation sampler memory (inputs + outputs decoded to float32 in runtime memory).
+    _TYPE_COMPS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT2": 4, "MAT3": 9, "MAT4": 16}
+    anim_bytes = anim_keyframes = anim_channels = 0
+    seen_anim_acc = set()
+    animations = document.get("animations", [])
+    for anim in animations:
+        anim_channels += len(anim.get("channels", []))
+        for sampler in anim.get("samplers", []):
+            for role_k in ("input", "output"):
+                ai = sampler.get(role_k)
+                if isinstance(ai, int) and 0 <= ai < len(accessors) and ai not in seen_anim_acc:
+                    seen_anim_acc.add(ai)
+                    acc = accessors[ai]
+                    cnt = int(acc.get("count", 0))
+                    comps = _TYPE_COMPS.get(str(acc.get("type", "SCALAR")), 1)
+                    anim_bytes += cnt * comps * 4  # Decoded float32 runtime array footprint.
+                    if role_k == "input":
+                        anim_keyframes += cnt
     found.update(vertices=vertices, influences=influences,
                  bones={"largest_skin": max((len(skin.get("joints", [])) for skin in skins), default=0),
                         "skins": len(skins)},
-                 morph_targets={"largest_mesh": largest_morphs, "total": total_morphs, "vertices": morph_vertices})
+                 morph_targets={"largest_mesh": largest_morphs, "total": total_morphs, "vertices": morph_vertices},
+                 animation_memory={"clips": len(animations), "channels": anim_channels,
+                                   "keyframes": anim_keyframes, "decoded_bytes": anim_bytes,
+                                   "decoded_mb": round(anim_bytes / 2 ** 20, 3)})
     return found
 
 
@@ -233,6 +255,8 @@ def check(measured, profile):
         _row("bones", measured["bones"]["largest_skin"], budgets.get("bones")),
         _row("influences", measured["influences"], budgets.get("influences")),
         _row("morph_targets", measured["morph_targets"]["largest_mesh"], budgets.get("morph_targets")),
+        _row("animation_memory_mb", (measured.get("animation_memory") or {}).get("decoded_mb", 0.0),
+             budgets.get("animation_memory_mb")),
         _row("file_mb", round(measured["bytes"] / 2 ** 20, 2), budgets.get("file_mb")),
     ]
     limit = profile.get("max_texture_size")
@@ -243,7 +267,9 @@ def check(measured, profile):
     passed = None if not judged else not failed and not oversize
     return {"profile": profile["id"], "name": profile["name"], "fps": profile["fps"],
             "basis": profile.get("basis", ""), "rows": rows, "oversize_textures": oversize,
-            "max_texture_size": limit, "failed": failed, "passed": passed}
+            "max_texture_size": limit, "failed": failed, "passed": passed,
+            "animation_memory": measured.get("animation_memory"),
+            "estimated_decoded_mb": round((gpu + (measured.get("animation_memory") or {}).get("decoded_bytes", 0)) / 2 ** 20, 3)}
 
 
 def check_app(paths, profile):

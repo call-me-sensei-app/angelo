@@ -244,7 +244,7 @@ def saved_by_2_1():
     """The file Angelo 2.1.0 saved: its own graph, record and camera, taken off every way, wherever its camera went,
     and with a new look applied over it."""
     if not ASSET.exists() or ASSET.stat().st_size < 1024:
-        REPORT["details"]["asset_2_1_0_skipped"] = "vintage 2.1.0 fixture omitted in public snapshot"
+        check("asset_2_1_0_present", False, "%s missing or an LFS pointer" % ASSET)
         return
 
     def load():

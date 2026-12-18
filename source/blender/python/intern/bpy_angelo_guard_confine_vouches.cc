@@ -122,7 +122,7 @@ std::string parent_of(const std::string &key)
  * folders by being registered at startup only. */
 bool kept_for_the_process(const Entry &entry)
 {
-  return entry.scope == Scope::Run || entry.scope == Scope::Root;
+  return entry.scope == Scope::Run || entry.scope == Scope::Root || entry.scope == Scope::Project;
 }
 
 /** The oldest entries past KEPT go, never one kept for the process (`kept_for_the_process`). */
@@ -502,6 +502,36 @@ bool program_changed(const std::string &key, const Facts &now)
     }
   }
   return false;
+}
+
+bool pick_matches(const std::string &key)
+{
+  if (key.empty()) {
+    return false;
+  }
+  std::lock_guard<std::mutex> guard(lock);
+  for (const Entry &entry : entries) {
+    if (entry.scope == Scope::Pick && entry.folder && entry.key == key) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void forget_project(const std::string &key)
+{
+  if (key.empty()) {
+    return;
+  }
+  std::lock_guard<std::mutex> guard(lock);
+  for (auto it = entries.begin(); it != entries.end();) {
+    if (it->scope == Scope::Project && it->folder && it->key == key) {
+      it = erase_entry(it);
+    }
+    else {
+      ++it;
+    }
+  }
 }
 
 void forget(const std::string &key, bool folder, bool calls_only)

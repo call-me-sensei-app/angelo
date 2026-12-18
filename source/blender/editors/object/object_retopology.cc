@@ -11,7 +11,9 @@
  * it runs at once. By default the result is a new object beside the source, which stays untouched.
  */
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <string>
 
 #include "MEM_guardedalloc.h"
@@ -28,6 +30,7 @@
 
 #include "BKE_context.hh"
 #include "BKE_global.hh"
+#include "BKE_headless_guard.hh"
 #include "BKE_idprop.hh"
 #include "BKE_layer.hh"
 #include "BKE_lib_id.hh"
@@ -75,6 +78,7 @@ struct RetopologyJob {
   bool use_job = false;
   /** Written with the facts on the result, so a script or the agent's job finds its own result. */
   std::string tag;
+  std::string guard_error;
   geometry::RetopologyResult result;
   wmJobWorkerStatus *worker_status = nullptr;
   bContext *undo_context = nullptr;
@@ -104,17 +108,48 @@ static void retopology_startjob(void *customdata, wmJobWorkerStatus *worker_stat
   RetopologyJob *job = static_cast<RetopologyJob *>(customdata);
   job->worker_status = worker_status;
   worker_status->progress = 0.01f;
+  bke::HeadlessHeavyJobGuard heavy_guard;
+  if (G.background) {
+    /* Working mesh, hierarchy, orientation/position fields and BVH peak near ~1.4 KB per working
+     * triangle (bounded below by both source triangles and refinement for target_faces) plus
+     * fixed overhead: serialize or refuse safely in `-b` mode before swapping. */
+    const int64_t source_tris = std::max<int64_t>(
+        0, int64_t(job->source->corners_num) - 2 * int64_t(job->source->faces_num));
+    const int64_t est_work_tris = std::max<int64_t>(
+        source_tris, std::min<int64_t>(int64_t(job->options.target_faces) * 8, 24'000'000));
+    const size_t estimated_peak_bytes = (256ULL * 1024ULL * 1024ULL) +
+                                        size_t(est_work_tris) * 1400ULL;
+    auto cancel_check = [&]() { return G.is_break || (job->use_job && worker_status->stop); };
+    if (!heavy_guard.acquire(estimated_peak_bytes, "retopology", job->guard_error, cancel_check)) {
+      job->result.status = cancel_check() ? geometry::retopo::Status::Cancelled :
+                                            geometry::retopo::Status::Failed;
+      worker_status->progress = 1.0f;
+      worker_status->do_update = true;
+      return;
+    }
+  }
+  auto is_cancelled = [&]() { return G.is_break || (job->use_job && worker_status->stop); };
   job->result = geometry::mesh_retopology(
       *job->source,
       job->options,
       {},
-      [&]() { return job->use_job ? (G.is_break || worker_status->stop) : false; },
+      is_cancelled,
       [&](const float progress) {
         worker_status->progress = progress;
         worker_status->do_update = true;
       });
-  if (job->result.mesh && job->preserve_attributes) {
+  if (job->result.mesh && is_cancelled()) {
+    BKE_id_free(nullptr, job->result.mesh);
+    job->result.mesh = nullptr;
+    job->result.status = geometry::retopo::Status::Cancelled;
+  }
+  else if (job->result.mesh && job->preserve_attributes) {
     bke::mesh_remesh_reproject_attributes(*job->source, *job->result.mesh);
+    if (is_cancelled()) {
+      BKE_id_free(nullptr, job->result.mesh);
+      job->result.mesh = nullptr;
+      job->result.status = geometry::retopo::Status::Cancelled;
+    }
   }
   worker_status->progress = 1.0f;
   worker_status->do_update = true;
@@ -125,17 +160,49 @@ static void report_result(ReportList *reports, const geometry::RetopologyResult 
 {
   switch (r.status) {
     case geometry::retopo::Status::Ok:
-      BKE_reportf(reports,
-                  RPT_INFO,
-                  RPT_("Retopology: %d faces, %.0f%% quads, %d irregular vertices, deviation "
-                       "%.2f%% of the size"),
-                  r.facts.faces,
-                  r.facts.quad_ratio * 100.0,
-                  r.facts.irregular_vertices,
-                  r.facts.hausdorff_max_of_diag * 100.0);
+      if (r.recovered_parts > 0) {
+        BKE_reportf(
+            reports,
+            RPT_INFO,
+            RPT_("Retopology: %d faces, %.0f%% quads, %d irregular vertices, deviation %.2f%% of "
+                 "the size (%d thin/open parts preserved)"),
+            r.facts.faces,
+            r.facts.quad_ratio * 100.0,
+            r.facts.irregular_vertices,
+            r.facts.hausdorff_max_of_diag * 100.0,
+            r.recovered_parts);
+      }
+      else {
+        BKE_reportf(reports,
+                    RPT_INFO,
+                    RPT_("Retopology: %d faces, %.0f%% quads, %d irregular vertices, deviation "
+                         "%.2f%% of the size"),
+                    r.facts.faces,
+                    r.facts.quad_ratio * 100.0,
+                    r.facts.irregular_vertices,
+                    r.facts.hausdorff_max_of_diag * 100.0);
+      }
+      if (r.uncovered_parts_skipped == 1) {
+        BKE_report(reports,
+                   RPT_WARNING,
+                   RPT_("Retopology: 1 thin part stayed below the face budget; raise Faces "
+                        "or separate it to remesh cleanly"));
+      }
+      else if (r.uncovered_parts_skipped > 1) {
+        BKE_reportf(reports,
+                    RPT_WARNING,
+                    RPT_("Retopology: %d thin parts stayed below the face budget; raise Faces "
+                         "or separate them to remesh cleanly"),
+                    r.uncovered_parts_skipped);
+      }
       break;
     case geometry::retopo::Status::Cancelled:
-      BKE_report(reports, RPT_WARNING, RPT_("Retopology canceled"));
+      if (bke::headless_guard_memory_aborted()) {
+        BKE_report(reports, RPT_ERROR, RPT_("Retopology aborted: headless memory limit exceeded"));
+      }
+      else {
+        BKE_report(reports, RPT_WARNING, RPT_("Retopology canceled"));
+      }
       break;
     case geometry::retopo::Status::EmptyInput:
       BKE_report(reports,
@@ -193,6 +260,20 @@ static void store_facts(Object &target, const RetopologyJob &job)
   IDP_AddToGroup(g, idprop::create("milliseconds_orientation", r.times.orientation_ms).release());
   IDP_AddToGroup(g, idprop::create("milliseconds_hierarchy", r.times.hierarchy_ms).release());
   IDP_AddToGroup(g, idprop::create("field_solves", int32_t(r.field_solves)).release());
+  IDP_AddToGroup(g, idprop::create("recovered_parts", int32_t(r.recovered_parts)).release());
+  IDP_AddToGroup(
+      g, idprop::create("uncovered_parts_skipped", int32_t(r.uncovered_parts_skipped)).release());
+  IDP_AddToGroup(g, idprop::create("spacing_adapted", int32_t(r.spacing_adapted ? 1 : 0)).release());
+  if (!r.notes.is_empty()) {
+    std::string joined;
+    for (const int64_t i : r.notes.index_range()) {
+      if (i > 0) {
+        joined += '\n';
+      }
+      joined += r.notes[i];
+    }
+    IDP_AddToGroup(g, idprop::create("notes", StringRefNull(joined.c_str())).release());
+  }
   IDP_ReplaceInGroup(IDP_EnsureProperties(&target.id), group.release());
 }
 
@@ -202,7 +283,12 @@ static void retopology_endjob(void *customdata)
   ReportList *reports = job->worker_status && job->worker_status->reports ?
                             job->worker_status->reports :
                             job->reports;
-  report_result(reports, job->result);
+  if (!job->guard_error.empty()) {
+    BKE_reportf(reports, RPT_ERROR, RPT_("Retopology: %s"), job->guard_error.c_str());
+  }
+  else {
+    report_result(reports, job->result);
+  }
   Mesh *new_mesh = job->result.mesh;
   job->result.mesh = nullptr;
   if (new_mesh == nullptr) {
@@ -285,7 +371,9 @@ static wmOperatorStatus retopology_exec(bContext *C, wmOperator *op)
   job->keep_original = RNA_boolean_get(op->ptr, "keep_original");
   job->use_job = (op->flag & OP_IS_INVOKE) != 0 || RNA_boolean_get(op->ptr, "as_background_job");
   job->tag = RNA_string_get(op->ptr, "tag");
-  G.is_break = false;
+  if (!bke::headless_guard_memory_aborted()) {
+    G.is_break = false;
+  }
 
   if (job->use_job) {
     /* One Undo step, pushed when the result is in place, however the job was started (a click, the

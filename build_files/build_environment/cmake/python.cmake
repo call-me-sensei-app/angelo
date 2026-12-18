@@ -2,6 +2,11 @@
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 
+option(WITH_PYTHON_PGO "Build bundled CPython with Profile-Guided Optimization in Release mode" ON)
+option(WITH_PYTHON_LTO "Build bundled CPython with Link-Time Optimization in Release mode" ON)
+option(WITH_PYTHON_TAIL_CALL "Build bundled CPython with backported tail-calling interpreter when supported by compiler" ON)
+set(PYTHON_PGO_WORKLOAD "${CMAKE_CURRENT_LIST_DIR}/python_pgo_workload.py")
+
 set(PYTHON_POSTFIX "")
 set(PYTHON_EXTRA_INSTALL_FLAGS "")
 if(BUILD_MODE STREQUAL Debug)
@@ -45,6 +50,11 @@ if(WIN32)
   cmake_to_dos_path(${SQLITE_SOURCE_FOLDER} SQLITE_SOURCE_FOLDER_DOS)
   cmake_to_dos_path(${DOWNLOADS_EXTERNALS_FOLDER} DOWNLOADS_EXTERNALS_FOLDER_DOS)
 
+  set(PYTHON_WIN_PGO_FLAG "")
+  if(WITH_PYTHON_PGO AND BUILD_MODE STREQUAL Release)
+    set(PYTHON_WIN_PGO_FLAG "--pgo")
+  endif()
+
   ExternalProject_Add(external_python
     URL file://${PACKAGE_DIR}/${PYTHON_FILE}
     DOWNLOAD_DIR ${DOWNLOAD_DIR}
@@ -74,7 +84,7 @@ if(WIN32)
       set IncludeTkinter=false &&
       set LDFLAGS=/DEBUG &&
       call prepare_ssl.bat &&
-      call build.bat -e -p ${PYTHON_BAT_ARCH} -c ${BUILD_MODE}
+      call build.bat -e -p ${PYTHON_BAT_ARCH} -c ${BUILD_MODE} ${PYTHON_WIN_PGO_FLAG}
 
     INSTALL_COMMAND ${PYTHON_BINARY_INTERNAL} ${PYTHON_SRC}/PC/layout/main.py
       -b ${PYTHON_INSTALL_ARCH_FOLDER}
@@ -114,11 +124,17 @@ else()
       export ac_cv_func_mkostemp=no &&
       export ac_cv_func_mkostemps=no &&
       export ac_cv_func_timingsafe_bcmp=no &&
+      export ac_cv_func_pipe2=no &&
+      export ac_cv_func_dup3=no &&
       export ac_cv_header_libintl_h=no &&
       export ac_cv_lib_intl_textdomain=no
     )
     if("${CMAKE_OSX_ARCHITECTURES}" STREQUAL "arm64")
       set(PYTHON_FUNC_CONFIGS ${PYTHON_FUNC_CONFIGS} && export PYTHON_DECIMAL_WITH_MACHINE=ansi64)
+    endif()
+    if((WITH_PYTHON_LTO OR WITH_PYTHON_TAIL_CALL) AND BUILD_MODE STREQUAL Release)
+      # CPython's configure checks $CC for *clang* before enabling --with-lto=thin / --with-tail-call-interp.
+      set(PYTHON_FUNC_CONFIGS ${PYTHON_FUNC_CONFIGS} && export CC=clang && export CXX=clang++)
     endif()
     set(PYTHON_CONFIGURE_ENV ${CONFIGURE_ENV} && ${PYTHON_FUNC_CONFIGS})
   else()
@@ -164,12 +180,25 @@ ${LIBDIR}/ssl/lib64/pkgconfig:${LIBDIR}/lzma/lib/pkgconfig:${LIBDIR}/zlib/share/
     export TCLTK_CFLAGS="--non-existing-flag"
   )
 
+  set(PYTHON_BUILD_EXTRA_ARGS "")
   if(APPLE)
     # Prevent linking against Homebrew's libmpdec if it exists.
     set(PYTHON_CONFIGURE_EXTRA_ARGS
       ${PYTHON_CONFIGURE_EXTRA_ARGS}
       --without-system-libmpdec
     )
+    if(WITH_PYTHON_PGO AND BUILD_MODE STREQUAL Release)
+      set(PYTHON_CONFIGURE_EXTRA_ARGS ${PYTHON_CONFIGURE_EXTRA_ARGS} --enable-optimizations)
+      set(PYTHON_BUILD_EXTRA_ARGS "PROFILE_TASK=${PYTHON_PGO_WORKLOAD}")
+    endif()
+    if(WITH_PYTHON_LTO AND BUILD_MODE STREQUAL Release)
+      set(PYTHON_CONFIGURE_EXTRA_ARGS ${PYTHON_CONFIGURE_EXTRA_ARGS} --with-lto=thin)
+    endif()
+    if(WITH_PYTHON_TAIL_CALL AND BUILD_MODE STREQUAL Release AND
+       CMAKE_C_COMPILER_ID STREQUAL "AppleClang" AND
+       CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL "17.0")
+      set(PYTHON_CONFIGURE_EXTRA_ARGS ${PYTHON_CONFIGURE_EXTRA_ARGS} --with-tail-call-interp)
+    endif()
 
     # Override library paths for SQLite and zlib on macOS (which are normally provided by pkg-config).
     # Redefining these prevents Python from wrongly trying to dynamically link zlib in SQLite and various built-in modules.
@@ -180,18 +209,23 @@ ${LIBDIR}/ssl/lib64/pkgconfig:${LIBDIR}/lzma/lib/pkgconfig:${LIBDIR}/zlib/share/
       export ZLIB_CFLAGS=-I${LIBDIR}/zlib/include
       export ZLIB_LIBS=${LIBDIR}/zlib/lib/${ZLIB_LIBRARY}
     )
-  endif()
-
-  # NOTE: untested on APPLE so far.
-  if(NOT APPLE)
-    set(PYTHON_CONFIGURE_EXTRA_ARGS
-      ${PYTHON_CONFIGURE_EXTRA_ARGS}
-      # We disable optimizations as this flag turns on PGO which leads to non-reproducible builds.
-      --disable-optimizations
-      # While LTO is OK when building on the same system, it's incompatible across GCC versions,
-      # making it impractical for developers to build against, so keep it disabled.
-      # `--with-lto`
-    )
+  else()
+    if(WITH_PYTHON_PGO AND BUILD_MODE STREQUAL Release)
+      set(PYTHON_CONFIGURE_EXTRA_ARGS ${PYTHON_CONFIGURE_EXTRA_ARGS} --enable-optimizations)
+      set(PYTHON_BUILD_EXTRA_ARGS "PROFILE_TASK=${PYTHON_PGO_WORKLOAD}")
+    else()
+      set(PYTHON_CONFIGURE_EXTRA_ARGS ${PYTHON_CONFIGURE_EXTRA_ARGS} --disable-optimizations)
+    endif()
+    if(WITH_PYTHON_LTO AND BUILD_MODE STREQUAL Release)
+      set(PYTHON_CONFIGURE_EXTRA_ARGS ${PYTHON_CONFIGURE_EXTRA_ARGS} --with-lto)
+      # Fat LTO objects keep libpython3.13.a linkable across GCC versions and non-LTO callers.
+      set(PYTHON_CFLAGS "${PYTHON_CFLAGS} -ffat-lto-objects ")
+    endif()
+    if(WITH_PYTHON_TAIL_CALL AND BUILD_MODE STREQUAL Release AND
+       CMAKE_C_COMPILER_ID STREQUAL "Clang" AND
+       CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL "19.0")
+      set(PYTHON_CONFIGURE_EXTRA_ARGS ${PYTHON_CONFIGURE_EXTRA_ARGS} --with-tail-call-interp)
+    endif()
   endif()
 
   ExternalProject_Add(external_python
@@ -208,7 +242,7 @@ ${LIBDIR}/ssl/lib64/pkgconfig:${LIBDIR}/lzma/lib/pkgconfig:${LIBDIR}/zlib/share/
 
     BUILD_COMMAND ${PYTHON_CONFIGURE_ENV} &&
       cd ${BUILD_DIR}/python/src/external_python/ &&
-      make -j${MAKE_THREADS}
+      make -j${MAKE_THREADS} ${PYTHON_BUILD_EXTRA_ARGS}
 
     INSTALL_COMMAND ${PYTHON_CONFIGURE_ENV} &&
       cd ${BUILD_DIR}/python/src/external_python/ &&

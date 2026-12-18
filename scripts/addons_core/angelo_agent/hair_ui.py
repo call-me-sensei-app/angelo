@@ -24,6 +24,7 @@ from . import (
     hair_sculpt_mesh_brush as mesh_brush,
     hair_sculpt_ops as ops,
     hair_sculpt_tool as tool,
+    hair_texture_ui as texture,
     live_windows,
 )
 from .display_text import operator_reason
@@ -31,7 +32,7 @@ from .hair_sculpt_spec import HAIR_COLOR_PALETTE, PANEL_TAG, WALL_TAG
 from .ui_text import iface_, n_, plural_
 
 TITLE = n_("Stylized Hair")
-WHY = n_("Draw hair curves, bridge walls, edit 2D profiles, curve-brush tips, inspect and highlight")
+WHY = n_("Draw hair curves, bridge walls, edit 2D profiles, curve-brush tips, inspect, highlight and paint strand textures")
 GLYPH = "stylized_hair"
 FAILED = n_("That hair action could not run")
 NO_VIEW_ERR = n_("Open a 3D Viewport to draw hair guides interactively")
@@ -157,6 +158,11 @@ class Live:
         if action == "edit_profile" and area is not None:
             prof_ed.start(window, area)
             return True, iface_(n_("Opened 2D Hair Profile Editor"))
+        if action == "hair_texture":
+            if area is None:
+                return False, iface_("Open a 3D Viewport to paint hair")
+            texture.show(window, area)
+            return True, ""
 
         targets = self._resolve_targets(layer)
         outer = {"window": window} if window is not None else {}
@@ -344,7 +350,7 @@ class ANGELO_OT_stylized_hair_card(bpy.types.Operator):
 
 CLASSES = (
     *ops.CLASSES, *artist_ops.CLASSES, *mesh_brush.CLASSES,
-    *prof_ed.CLASSES, *inspect_mod.CLASSES, *cam_trace.CLASSES, *tool.CLASSES,
+    *prof_ed.CLASSES, *inspect_mod.CLASSES, *cam_trace.CLASSES, *tool.CLASSES, *texture.CLASSES,
     ANGELO_OT_stylized_hair_card,
 )
 
@@ -355,6 +361,7 @@ def register():
         bpy.utils.register_class(cls)
     hlive.register()
     inspect_mod.register()
+    bpy.types.WindowManager.angelo_hair_brush = bpy.props.PointerProperty(type=texture.ANGELO_PG_hair_brush)
     chat_destinations.register(chat_destinations.Feature(
         "stylized_hair", TITLE, WHY, glyph=GLYPH, order=48, section=n_("Model"),
         operator="angelo.stylized_hair_card", owner="hair_ui", opens="card",
@@ -371,5 +378,6 @@ def unregister():
     if card_host.is_active(card_mod.KIND):
         card_host.close("done")
     card_host.withdraw(card_mod.KIND)
+    del bpy.types.WindowManager.angelo_hair_brush
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)

@@ -49,5 +49,7 @@ PyObject *guard_vouch_path(PyObject *self, PyObject *args);
 PyObject *guard_vouch_program(PyObject *self, PyObject *arg);
 PyObject *guard_unvouch_path(PyObject *self, PyObject *args);
 PyObject *guard_register_writable(PyObject *self, PyObject *arg);
+PyObject *guard_vouch_project_folder(PyObject *self, PyObject *arg);
+PyObject *guard_unvouch_project_folder(PyObject *self, PyObject *arg);
 
 }  // namespace blender::angelo_guard::writable

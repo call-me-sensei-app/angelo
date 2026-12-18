@@ -4,7 +4,7 @@
 
 gcp_windows_mcp_live.sh removes a bench's leftover ``angelo-bench-*`` keys (so a hold can never become a billed bench)
 and the VM tool's send sets ``angelo-stages``, ``angelo-src-commit``, ``angelo-src-nonce`` and ``angelo-hold-minutes``.
-The Codex run on a Windows test VM (2026-11-27) left all of that behind: 14 bench keys gone and
+The Codex run on angelo-win-aids-astra-a-c1 (2026-11-27) left all of that behind: 14 bench keys gone and
 ``angelo-stages`` at ``gui``, so the machine's next start would have run this run's stage instead of its owner's.
 Keys the driver hands back itself (``--leave``: its lock, and a bucket it moves only when that is safe) are never
 touched.

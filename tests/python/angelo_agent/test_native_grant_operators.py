@@ -41,8 +41,10 @@ import qa_operator  # noqa: E402  (an operator's self for its own code)
 # automatic decision (an approval the chat's Auto policy or a headless session makes).
 AUDIT = {
     "angelo.external_app_connect": False, "angelo.external_app_copy_setup": False,
+    "angelo.external_addon_disable": False, "angelo.external_addon_switch": False,
     "angelo.new_connection": False, "angelo.api_key": False, "angelo.endpoint_key": False,
     "angelo.connection_use": False, "angelo.use_connection": False, "angelo.connection_signin": False,
+    "angelo.connect_opencode": False,
     "angelo.native_signin": False, "angelo.quick_connect": False, "angelo.connection_load_key": False,
     "angelo.team_sign_in": False, "angelo.fab_connection": False,
     "angelo.select_model": False, "angelo.custom_model": False, "angelo.set_effort": False,
@@ -69,6 +71,10 @@ AUDIT = {
     "angelo.face_live": False,   # 2.2.0: opens a UDP port on the local networks for a phone's face tracking.
     "angelo.face_markers_confirm": False,   # 2.2.0: vouches for a face's markers (the landmark check trusts them).
     "angelo.personal_endpoint": False,   # 2.2.0: the chat's requests go to a model server the person adds.
+    "angelo.choose_default_project_folder": False,   # 3.0.0: sets default project save folder in Preferences.
+    "angelo.choose_project_folder": False,   # 3.0.0: sets per-project save folder override.
+    "angelo.places_pick_folder": False,   # 3.0.0: picks an approved startup project folder for PlacesCard.
+    "angelo.voice_dictate": False,   # 3.0.0: opens the microphone for on-device macOS Speech dictation.
 }
 
 
@@ -78,6 +84,9 @@ AUDIT = {
 ENTRY_FOR = {
     "angelo.external_app_connect": (["external_clients.AppRegistry.connect", "external_setup.connect"], "connect"),
     "angelo.external_app_copy_setup": (["external_copy.copy_setup"], "copy_setup"),
+    "angelo.external_addon_disable": (["third_party_mcp.disable_addon"], "_queue_disable"),
+    "angelo.external_addon_switch": (["third_party_mcp.disable_addon", "grant_guard.commit_setting",
+                                      "external_clients.AppRegistry.connect", "external_setup.connect"], "_queue_disable"),
     "angelo.new_connection": (["connections.ConnectionStore.add"], ".add("),
     "angelo.api_key": (["ui.prepare_controller"], "prepare_controller"),
     "angelo.endpoint_key": (["endpoint_sheet.EndpointSheet.submit"], "EndpointSheet"),
@@ -87,6 +96,7 @@ ENTRY_FOR = {
     "angelo.use_connection": (["ui.prepare_controller"], "prepare_controller"),
     "angelo.connection_signin": (["authentication.NativeAuthentication.start"], "_authentication.start"),
     "angelo.native_signin": (["authentication.NativeAuthentication.start"], "_authentication.start"),
+    "angelo.connect_opencode": (["connections.ConnectionStore.add", "authentication.NativeAuthentication.start"], ".add("),
     "angelo.quick_connect": (["quick_connect.start"], "start("),
     "angelo.connection_load_key": (["saved_keys_ui.load"], "saved_keys_ui.load"),
     "angelo.team_sign_in": (["team_account.TeamAccount.begin_sign_in"], "begin_sign_in"),
@@ -122,6 +132,10 @@ ENTRY_FOR = {
     "angelo.context_folder": (["context_folder_host.attach"], "context_folder_host.attach"),
     "angelo.face_live": (["face_rig_live.start"], "start("),
     "angelo.face_markers_confirm": (["face_rig_confirm.confirm_markers"], "confirm_markers("),
+    "angelo.choose_default_project_folder": (["project_folder_ui.set_default_folder"], "set_default_folder("),
+    "angelo.choose_project_folder": (["project_folder_ui.set_project_folder"], "set_project_folder("),
+    "angelo.places_pick_folder": (["places_store.apply_approved_places"], "PlacesCard"),
+    "angelo.voice_dictate": (["voice.run_dictation_capture"], "run_dictation_capture"),
 }
 PACKAGE = "angelo_agent."   # ENTRIES names each entry by its full module name (r2 N4); the tables above omit it.
 
@@ -632,7 +646,7 @@ class SettingTests(unittest.TestCase):
         angelo_guard_twin.reset()
         self.addCleanup(angelo_guard_twin.reset)
         self.prefs = SimpleNamespace(allow_local_cli=False, helper_standing_consent=True, reuse_codex_login=True,
-                                     codex_path="", claude_path="")
+                                     codex_path="", claude_path="", opencode_path="", opencode_agent="build")
         grant_guard.remember(self.prefs)
 
     def change(self, name, value):
@@ -651,6 +665,41 @@ class SettingTests(unittest.TestCase):
         self.assertFalse(self.change("allow_local_cli", False))
         angelo_guard_twin.press("prop.codex_path", self.guard.UI_TICKET)
         self.assertFalse(self.change("allow_local_cli", True), "another setting's ticket is not its")
+
+    def test_commit_setting_uses_held_non_granting_prop_ticket_and_honors_invalidation(self):
+        # A held C prop.<name> ticket authorizes only commit_setting(), never GUARD.grant() (Scope::PERSON).
+        angelo_guard_twin.harness(angelo_guard_twin.hold_dialog, "prop.allow_local_cli", "commit-1")
+        with self.assertRaises(PermissionError):
+            angelo_guard_twin.grant("prop.allow_local_cli", "commit-1", lambda: None)
+        angelo_guard_twin.harness(angelo_guard_twin.hold_dialog, "deferred.external_addon", "def-1")
+        with self.assertRaises(PermissionError):
+            angelo_guard_twin.grant("deferred.external_addon", "def-1", lambda: None)
+        self.assertTrue(self.guard.commit_setting(self.prefs, "allow_local_cli", True, "commit-1"))
+        self.assertTrue(self.prefs.allow_local_cli)
+        self.assertFalse(self.change("allow_local_cli", False))
+        # Single-use: reusing the consumed digest fails closed.
+        self.assertFalse(self.guard.commit_setting(self.prefs, "allow_local_cli", True, "commit-1"))
+        self.assertFalse(self.prefs.allow_local_cli)
+        # Invalidation via agent_changed / outside_work revokes the held ticket before commit.
+        for invalidate in (angelo_guard_twin.agent_changed, angelo_guard_twin.outside_work):
+            angelo_guard_twin.harness(angelo_guard_twin.hold_dialog, "prop.allow_local_cli", "commit-2")
+            invalidate()
+            self.assertFalse(self.guard.commit_setting(self.prefs, "allow_local_cli", True, "commit-2"))
+            self.assertFalse(self.prefs.allow_local_cli)
+        # Refused for UI_TICKET, non-widening properties, or inside agent code.
+        with self.assertRaises(self.guard.Refused):
+            self.guard.commit_setting(self.prefs, "allow_local_cli", True, self.guard.UI_TICKET)
+        # commit_setting() must NOT fall through to an unrelated UI_TICKET when its own commit digest is missing.
+        angelo_guard_twin.press("prop.allow_local_cli", self.guard.UI_TICKET)
+        self.assertFalse(self.guard.commit_setting(self.prefs, "allow_local_cli", True, "wrong-commit-digest"))
+        self.assertFalse(self.prefs.allow_local_cli)
+        self.assertTrue(angelo_guard_twin.take("prop.allow_local_cli", self.guard.UI_TICKET), "UI_TICKET untouched")
+        with self.assertRaises(self.guard.Refused):
+            self.guard.commit_setting(self.prefs, "not_a_widening_pref", True, "commit-3")
+        angelo_guard_twin.harness(angelo_guard_twin.hold_dialog, "prop.allow_local_cli", "commit-4")
+        with self.guard.agent_script(), self.assertRaises(self.guard.Refused):
+            self.guard.commit_setting(self.prefs, "allow_local_cli", True, "commit-4")
+        self.assertFalse(self.prefs.allow_local_cli)
 
     def test_never_while_an_agent_script_runs_or_in_background(self):
         for patched in ("script_running", "_background"):

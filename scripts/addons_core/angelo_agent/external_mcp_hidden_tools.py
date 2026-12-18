@@ -5,47 +5,54 @@
 
 HIDDEN_TOOLS = [
     {"name": "angelo_open_file", "title": "Work on a .blend without Angelo's window",
-     "description": ("Work on a .blend file without opening Angelo's GUI. mode='background' (macOS/Linux/Windows, "
-                     "works even while Angelo's GUI is open): starts an isolated --background Blender worker for fast "
-                     "direct typed tools (zero inner LLM; saves to a working copy unless output or in_place is set). "
-                     "mode='hidden' (default, macOS/Windows, refused while Angelo is already open): starts Angelo "
-                     "with its window hidden for full agent/export work on a working copy."),
+     "description": ("Open a .blend without Angelo's GUI. mode='background' starts an isolated --background worker "
+                     "for direct tools (saves to a working copy unless output or in_place is set). mode='hidden' "
+                     "(default, macOS/Windows) starts hidden-window Angelo for agent/export work on a working copy."),
      "inputSchema": {"type": "object", "properties": {
-         "file": {"type": "string", "description": "Absolute path to the .blend file."},
+         "file": {"type": "string", "description": "Absolute .blend path."},
          "mode": {"type": "string", "enum": ["hidden", "background"],
-                  "description": "hidden (default): hidden Angelo window; background: lightweight --background worker for direct tools."},
-         "output": {"type": "string",
-                    "description": "With mode='background': optional .blend path to save edits to instead of a working copy."},
-         "in_place": {"type": "boolean",
-                      "description": "With mode='background': save edits directly back to file (default false)."},
-         "caps": {"type": "object", "description": "With mode='hidden': lower the session's limits (minutes, usd, tokens); never raise.",
+                  "description": "hidden (default) or background worker."},
+         "output": {"type": "string", "description": "mode='background' output .blend path."},
+         "in_place": {"type": "boolean", "description": "mode='background': save back to file (default false)."},
+         "preview": {"type": "boolean",
+                     "description": "mode='background': start local Three.js live preview URL (127.0.0.1)."},
+         "caps": {"type": "object", "description": "mode='hidden': lower session limits (minutes, usd, tokens).",
                   "properties": {"minutes": {"type": "number"}, "usd": {"type": "number"},
                                  "tokens": {"type": "integer"}}, "additionalProperties": False}},
          "required": ["file"], "additionalProperties": False},
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}},
     {"name": "angelo_file_status", "title": "The file Angelo works on without its window",
-     "description": "The .blend this session works on without Angelo's window, if any.",
+     "description": "Report the .blend currently open without Angelo's window, if any.",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
      "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}},
     {"name": "angelo_close_file", "title": "End the session without Angelo's window",
-     "description": ("End the session angelo_open_file started: Angelo stops its turn, saves next to the file and "
-                     "quits."),
+     "description": "End the angelo_open_file session, save next to the source file, and quit.",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}},
+    {"name": "angelo_export_file", "title": "Export from a headless background file",
+     "description": ("Export the open mode='background' scene to a confined file beside the working .blend "
+                     "(supports GLB, FBX, USD, OBJ, ABC, BLEND and engine targets ROBLOX, GODOT, UNITY, UNREAL with "
+                     "preflight checks). Returns the exported file path ready for upload (e.g. Roblox Studio API)."),
+     "inputSchema": {"type": "object", "properties": {
+         "target": {"type": "string", "enum": ["ROBLOX", "GODOT", "UNITY", "UNREAL"],
+                    "description": "Optional game engine target (runs preflight + applies engine preset)."},
+         "format": {"type": "string", "enum": ["AUTO", "GLB", "FBX", "USD", "OBJ", "ABC", "BLEND"],
+                    "description": "Output format (default AUTO: GLB for ROBLOX/GODOT, FBX for UNITY/UNREAL)."},
+         "output": {"type": "string", "description": "Relative output filename inside the working .blend folder."},
+         "selection_only": {"type": "boolean", "description": "Export only selected objects (default false)."}},
+         "additionalProperties": False},
+     "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}},
     {"name": "angelo_answer_approval", "title": "Decline a waiting approval",
-     "description": ("Only after angelo_open_file: decline the card angelo_read shows in "
-                     "state.approval (its card). You can only decline: approve answers needs_person, because only "
-                     "the person approves, in Angelo (angelo_show brings the window up)."),
+     "description": ("Decline the waiting state.approval card from angelo_read after angelo_open_file. "
+                     "You can only decline: approve answers needs_person (use angelo_show for human approval)."),
      "inputSchema": {"type": "object", "properties": {
          "card": {"type": "string", "description": "state.approval.card from angelo_read."},
          "answer": {"type": "string", "enum": ["decline", "approve"]}},
          "required": ["card", "answer"], "additionalProperties": False},
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}},
     {"name": "angelo_show", "title": "Show Angelo's window",
-     "description": ("Only after angelo_open_file (Angelo working with its window hidden): bring "
-                     "Angelo's window up on that file so the person can answer an approval angelo_read shows in "
-                     "state.approval, or take over. Tell your human first. Afterwards it is the person's window: "
-                     "they answer approvals there and your calls go to it."),
+     "description": ("Bring hidden-window Angelo to the foreground so the person can answer state.approval or take over. "
+                     "Tell your human first."),
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}},
 ]

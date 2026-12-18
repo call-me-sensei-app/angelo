@@ -473,12 +473,14 @@ def diagnose_garment_cloth(garment_obj, body_obj=None, *, install_overlay=False)
     if install_overlay:
         install_diagnosis_overlay(pen_points=pen_points[:500], seam_lines=seam_lines[:500])
 
+    from .garment_pattern_editor_audit import extra_cloth_diagnosis
+    extra = extra_cloth_diagnosis(garment_obj)
     return {
         "max_stretch_ratio": max_stretch, "over_stretched_verts": over_stretched,
         "penetrating_verts": len(pen_points), "max_penetration_mm": round(max_pen_mm, 3),
         "flipped_faces": flipped_faces, "self_intersections": self_intersections,
         "stretch_attribute": ATTR_STRETCH_MAP, "face_side_attribute": "angelo_face_side",
-        "overlay_active": diagnosis_overlay_active(),
+        "overlay_active": diagnosis_overlay_active(), **extra,
     }
 
 

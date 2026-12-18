@@ -27,10 +27,22 @@ SLICE_WAIT = 15.0        # Per-request long-poll slice while waiting on approval
 MAX_DIRECT_WAIT = 600.0  # Total MCP launcher wait cap across long-poll slices (approval timeout governs in host).
 
 
-def _direct_result(envelope):
+def _direct_result(envelope, *, tool=None, arguments=None):
     """Turn a direct ``call`` envelope into an MCP tool result (native image blocks + JSON text)."""
     code = envelope.get("code")
     if code != "ok":
+        if tool and (code == "invalid" or (isinstance(envelope.get("result"), dict)
+                                           and envelope["result"].get("error_code") == "VALIDATION")):
+            res = dict(envelope.get("result")) if isinstance(envelope.get("result"), dict) else {}
+            if "recovery_hint" not in res:
+                try:
+                    from .agent_catalog_ux import build_recovery_hint
+                    hint = build_recovery_hint(tool, arguments, str(envelope.get("message") or res.get("error") or ""))
+                    if hint:
+                        res["recovery_hint"] = hint
+                        envelope = dict(envelope, result=res)
+                except Exception:  # noqa: BLE001
+                    pass
         return _agent_failure(envelope)
     raw = envelope.get("result")
     value = dict(raw) if isinstance(raw, dict) else {"value": raw}
@@ -83,8 +95,8 @@ class DirectTools:
                 envelope = self.background_call(name, call_args, deliver_out=hooks)
                 if hooks and hasattr(self, "_register_delivery_hook"):
                     self._register_delivery_hook(identity, hooks[0])
-                return _direct_result(envelope)
-            return _direct_result(self.background_call(name, call_args))
+                return _direct_result(envelope, tool=name, arguments=call_args)
+            return _direct_result(self.background_call(name, call_args), tool=name, arguments=call_args)
         if part is None and name in DIRECT_NAMES and getattr(self, "_background_expired", False):
             return _direct_result({
                 "code": "no_file",
@@ -108,7 +120,7 @@ class DirectTools:
             if self._cancelled_request(identity):
                 return None
             if envelope.get("code") != "pending":
-                return _direct_result(envelope)
+                return _direct_result(envelope, tool=name, arguments=call_args)
             if time.monotonic() >= deadline:
                 return _agent_failure(envelope)
             polls += 1

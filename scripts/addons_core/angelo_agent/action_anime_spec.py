@@ -207,7 +207,7 @@ ANIME_NOTES = {
 
 ANIME_CAPABILITIES = (
     'Stylized 3D: anime_* (character/eyes/hair/sdf/garment/check + cel/outline/normals/lineart/lighting), '
-    'stylized_hair_* (panel/wall/braid/highlight/spec)'
+    'stylized_hair_* (panel/wall/braid/highlight/spec/texture)'
 )
 
 

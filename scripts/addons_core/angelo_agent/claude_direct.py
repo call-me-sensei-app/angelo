@@ -59,7 +59,7 @@ import json
 import queue
 import threading
 
-from . import claude_direct_notes, model_results, product_env, query_observations, request_path, worker_news
+from . import agent_catalog_ux, claude_direct_notes, model_results, product_env, query_observations, request_path, worker_news
 from .call_order import CallOrder
 from .claude_direct_text import CLAUDE_TOOLS_INSTRUCTIONS
 from .claude_evidence import ClaudeVisualEvidence
@@ -409,8 +409,8 @@ class DirectRequest:
             schemas = deferred_schemas(operation["tool"], operation["arguments"], CLAUDE_CORE_ACTIONS)
         except Exception:  # noqa: BLE001 - untrusted arguments: the error alone still stands.
             schemas = {}
-        if schemas:
-            value["exact_schemas"] = schemas
+        if schemas: value["exact_schemas"] = schemas
+        agent_catalog_ux.attach_recovery_hint(value, operation["tool"], operation["arguments"], value["error"])
         compact = getattr(self.context, "compact_identifiers", None)
         value = compact(value) if callable(compact) else value
         return {"content": _content(json.dumps(value, ensure_ascii=False, separators=(",", ":"))), "isError": True}

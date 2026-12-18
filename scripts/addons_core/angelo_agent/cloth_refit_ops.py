@@ -35,6 +35,7 @@ ALIGN_ITEMS = (
 )
 POSE_ITEMS = (
     ("STANDARD", n_("Standard Poses"), n_("Arms, torso twist, crouch, and shrug")),
+    ("PRE_SIM_SCREEN", n_("Pre-Sim Screen"), n_("Fast 3-pose arm, cross-reach, and seated clearance screen")),
     ("UPPER_BODY", n_("Upper Body"), n_("Arms, torso twist, cross-reach, and shrug")),
     ("LOWER_BODY", n_("Lower Body"), n_("Crouch, stride, seated, and deep squat poses")),
     ("FULL", n_("Full Pose Battery"), n_("All standard movement test poses")),

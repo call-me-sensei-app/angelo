@@ -158,11 +158,21 @@ def approval_message(name, args):
         taken = file_place.taken(args["output"])   # Named when it exists: a new file goes next to it (FX-2).
         counts = dict(meshes=args["meshes"], textures=args["textures"],
                       merge=iface_("Yes") if args["merge"] else iface_("No"))
+        place = file_place.effective_kind()
+        if place == "override":
+            body = iface_("One .glb for Three.js in this project's custom save folder: {meshes} meshes, {textures} "
+                          "textures, draw calls merged: {merge}.", **counts)
+        elif place == "default_project":
+            body = iface_("One .glb for Three.js in your default project folder: {meshes} meshes, {textures} "
+                          "textures, draw calls merged: {merge}.", **counts)
+        elif place == "blend":
+            body = iface_("One .glb for Three.js in your .blend file's folder: {meshes} meshes, {textures} "
+                          "textures, draw calls merged: {merge}.", **counts)
+        else:
+            body = iface_("One .glb for Three.js in this chat's own folder: {meshes} meshes, {textures} textures, "
+                          "draw calls merged: {merge}.", **counts)
         return {"title": iface_("Export {output} for the web", output=args["output"]),
-                "body": iface_("One .glb for Three.js in your .blend file's folder: {meshes} meshes, {textures} "
-                               "textures, draw calls merged: {merge}.", **counts) if file_place.in_blend_folder() else
-                iface_("One .glb for Three.js in this chat's own folder: {meshes} meshes, {textures} textures, "
-                       "draw calls merged: {merge}.", **counts),
+                "body": body,
                 "warning": iface_("{output} already exists: this writes a new file next to it, never over it. The "
                                   "scene doesn't change.", output=args["output"]) if taken else
                 iface_("Nothing is overwritten. The scene doesn't change.")}

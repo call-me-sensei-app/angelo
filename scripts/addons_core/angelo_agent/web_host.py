@@ -45,6 +45,8 @@ def _web_failure(phase, error, publication=None, written=None):
 
 
 def _workspace(controller):
+    from . import project_folder
+    project_folder.require_available_workspace(controller, as_refusal=True)
     files = getattr(controller, "files", None)
     if files is None or getattr(files, "root", None) is None:
         raise RefusalError("This conversation has no file workspace to export into; save the .blend file first",

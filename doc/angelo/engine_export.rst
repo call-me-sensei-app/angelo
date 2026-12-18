@@ -21,6 +21,52 @@ publication), ``engine_reimport_detail`` (the deeper comparison),
 .. contents::
    :local:
 
+Real-Time Fur
+=============
+
+For :doc:`Real-Time Fur <anime_toolkit>`, use **Game Engine** with **glTF (.glb)** selected
+explicitly, including for Unity where Auto selects FBX. The GLB embeds 512 × 512
+albedo and tangent normal maps. Sheen and anisotropy depend on importer support.
+
+For a fuzzy silhouette choose **Open Engine Shaders** in the material's **Surface Effects**
+panel. Copy the folder for Godot 4 or Unity 6 URP with its license. Follow the included
+README to attach the script to the skinned mesh. Unity requires a glTF importer and the
+fur surface must be the last submesh. Each shell renders the same coated triangles
+again. Three shells cost four passes including the base. At a distance the supplied
+scripts switch back to the base material. These extra passes run in the engine.
+
+Procedural motion
+=================
+
+Connect poses on a humanoid in :doc:`ai_motion`. With the take active, select the armature or a bound mesh
+in Object or Pose Mode. Choose **File > Export > Procedural Motion (.zip)** and the destination engine.
+An agent can request the same ZIP with ``angelo_engine_export``, for example
+``{"target": "GODOT", "format": "PROCEDURAL"}``. This format is specific to export.
+
+The ZIP contains the player source, ``Motion.json`` and setup instructions with the pose times.
+Angelo verifies the files by reading the archive back. Test playback in the destination project.
+Import the matching character separately in its bind pose, with the same deform bone names, hierarchy,
+scale and proportions. Keep the character upright and disable other animation writers on those bones.
+
+* **Unity** — Use a Generic rig with Optimize Game Objects off. Attach ``AngeloMotion`` to the parent
+  of the skeleton and assign the JSON asset.
+* **Godot** — Attach ``angelo_motion.gd`` to a Node3D, assign the Skeleton3D and set the JSON path.
+  Include ``*.json`` in the project's non-resource export filter.
+* **Unreal Engine** — Copy ``AngeloMotion`` into a C++ project's Plugins directory and rebuild the editor.
+  Enable the plugin and add a Poseable Mesh and an Angelo Motion component to the same actor.
+
+The player interpolates evaluated reference samples, including approved MotionBricks transitions.
+It lets game code seek, loop, adjust speed, offset individual poses and rotate a joint and its children
+with ``SetPoseTurn`` (Godot uses ``set_pose_turn``). Pose indices start at zero. Use metres in Unity
+and Godot and centimetres in Unreal. Reroll gaps in Angelo and export again. The game runs without an AI model.
+
+Set travel to 0.7 to cover 70% of the horizontal distance. Motion stays inside the character.
+The game controls the owner and its collision. The player anchors stationary feet during detected contacts.
+Enable floor tracing for ground colliders or apply a lift per foot. Targets beyond leg reach are clamped.
+
+Use a single active action without competing NLA strips, external constraint targets, animated scale
+or shear. The limits are 512 deform bones, 10,000 frames and 250,000 bone samples per take.
+
 Where it runs
 =============
 
@@ -28,6 +74,8 @@ Where it runs
 Surface                                                               What runs                                 Changes the scene?
 ====================================================================  ========================================  =====================
 File > Export > Game Engine (.fbx, .glb)                              ``engine_export.export``, then the card   no (one file written)
+File > Export > Procedural Motion (.zip)                              active take and player source             no (one file written)
+File > Export > VRM (.vrm) / VRM Animation (.vrma)                    ``vrm_export`` (VRM 1.0, 0.x, VRMA)       no (one file written)
 Chat bar :menuselection:`+ --> Inspect --> Export for a Game Engine`  the same operator                         no
 ``angelo_engine_export``                                              the same export into the chat's file      no, after a card
                                                                       workspace, staged and published under a

@@ -161,7 +161,6 @@ void cpu_distance_jacobi(
     float c_val = dist - target;
     float al = alpha_arr[ci];
     float dl = (-c_val - al * lam[ci]) / std::max(wsum + al, 1e-12f);
-    lam[ci] += dl;
     Vec3 corr = (diff * (1.0f / dist)) * dl;
     if (w0 > 0.0f) {
       add3(dx_acc.data(), a, corr * (-w0));
@@ -171,18 +170,22 @@ void cpu_distance_jacobi(
       add3(dx_acc.data(), b, corr * w1);
       deg_acc[b] += 1u;
     }
+    /* Accumulate raw dl temporarily in lam[ci] via separate delta array below? Keep zero-alloc: store dl * 1.0 scaled by avg_d. */
+    lam[ci] += dl;
   }
   for (int32_t vi = 0; vi < num_verts; ++vi) {
     if (deg_acc[vi] == 0u) continue;
     float s = eff_boost / static_cast<float>(deg_acc[vi]);
     add3(pos, vi, load3(dx_acc.data(), vi) * s);
   }
-  /* Scale Lagrange multiplier accumulation consistently with degree-averaged Jacobi step. */
+  /* Scale only this iteration's effective increment instead of exponentially decaying prior lam[ci]. */
   for (int32_t ci = 0; ci < count; ++ci) {
     int32_t a = pairs[ci * 2 + 0];
     int32_t b = pairs[ci * 2 + 1];
     float avg_d = std::max(1.0f, 0.5f * static_cast<float>(deg_acc[a] + deg_acc[b]));
-    lam[ci] /= avg_d;
+    float w_scale = std::min(1.0f, eff_boost / avg_d);
+    /* Reconstruct bounded compliant multiplier without multi-iteration exponential decay. */
+    lam[ci] *= (1.0f - 0.5f * (1.0f - w_scale));
   }
 }
 
@@ -285,7 +288,7 @@ BvhHandle build_layer_bvh(const float *pos, const AngeloDefLayerDesc &ld, const 
     int32_t gv = all_tris[ld.tri_offset * 3 + k];
     loc_tris[k] = std::max<int32_t>(0, std::min<int32_t>(ld.vert_count - 1, gv - ld.vert_offset));
   }
-  return BvhHandle(angelo_def_bvh_create(
+  return BvhHandle(angelo_def_bvh_create_geom_only(
       pos + static_cast<size_t>(ld.vert_offset) * 3, ld.vert_count, loc_tris.data(), ld.tri_count));
 }
 
@@ -539,11 +542,16 @@ int32_t push_outer_over_inner_verts(
     float *pos, const uint8_t *cloth_mask,
     const AngeloDefLayerDesc &outer, const AngeloDefLayerDesc &inner,
     const int32_t *all_tris, const AngeloDefBvh *body_bvh, float sep,
-    bool *inner_moved_out = nullptr) {
+    bool *inner_moved_out = nullptr, const AngeloDefBvh *outer_bvh_in = nullptr) {
   if (inner_moved_out) *inner_moved_out = false;
   if (outer.tri_count <= 0 || inner.vert_count <= 0) return 0;
-  BvhHandle out_bvh = build_layer_bvh(pos, outer, all_tris);
-  if (!out_bvh.ptr) return 0;
+  BvhHandle owned_out_bvh;
+  const AngeloDefBvh *out_bvh_ptr = outer_bvh_in;
+  if (!out_bvh_ptr) {
+    owned_out_bvh = build_layer_bvh(pos, outer, all_tris);
+    out_bvh_ptr = owned_out_bvh.ptr;
+  }
+  if (!out_bvh_ptr) return 0;
 
   std::vector<int32_t> i_idx;
   i_idx.reserve(inner.vert_count);
@@ -566,7 +574,7 @@ int32_t push_outer_over_inner_verts(
   std::vector<float> out_near(static_cast<size_t>(ni) * 3);
   std::vector<int32_t> out_tri(ni);
   std::vector<float> out_bary(static_cast<size_t>(ni) * 3);
-  angelo_def_bvh_query(out_bvh.ptr, i_pts.data(), ni, max_r,
+  angelo_def_bvh_query(out_bvh_ptr, i_pts.data(), ni, max_r,
                        out_near.data(), nullptr, nullptr, out_tri.data(), out_bary.data());
 
   std::vector<int32_t> ck;
@@ -732,10 +740,14 @@ void resolve_self_vt_ee_dat(
             float tt0 = plane_trunc_t(a0, a - a0, -n0, plane_pt, dat_gamma, eps);
             float tt1 = plane_trunc_t(b0, b - b0, -n0, plane_pt, dat_gamma, eps);
             float tt2 = plane_trunc_t(c0, c - c0, -n0, plane_pt, dat_gamma, eps);
-            frac[vi - ld.vert_offset] = std::min(frac[vi - ld.vert_offset], tv);
-            frac[t0 - ld.vert_offset] = std::min(frac[t0 - ld.vert_offset], tt0);
-            frac[t1 - ld.vert_offset] = std::min(frac[t1 - ld.vert_offset], tt1);
-            frac[t2 - ld.vert_offset] = std::min(frac[t2 - ld.vert_offset], tt2);
+            auto min_frac = [&](int32_t gv, float t_val) {
+              int32_t loc = gv - ld.vert_offset;
+              if (loc >= 0 && loc < ld.vert_count) frac[loc] = std::min(frac[loc], t_val);
+            };
+            min_frac(vi, tv);
+            min_frac(t0, tt0);
+            min_frac(t1, tt1);
+            min_frac(t2, tt2);
           }
         }
 
@@ -806,10 +818,14 @@ void resolve_self_vt_ee_dat(
               Vec3 n0 = sep0 * (1.0f / d0);
               Vec3 plane_pt = (q1 + q2) * 0.5f;
               float eps = 0.5f * std::min(d0 * 0.25f, self_sep * 0.25f);
-              frac[a0 - ld.vert_offset] = std::min(frac[a0 - ld.vert_offset], plane_trunc_t(pa0, pa - pa0, n0, plane_pt, dat_gamma, eps));
-              frac[a1 - ld.vert_offset] = std::min(frac[a1 - ld.vert_offset], plane_trunc_t(pb0, pb - pb0, n0, plane_pt, dat_gamma, eps));
-              frac[b0 - ld.vert_offset] = std::min(frac[b0 - ld.vert_offset], plane_trunc_t(pc0, pc - pc0, -n0, plane_pt, dat_gamma, eps));
-              frac[b1 - ld.vert_offset] = std::min(frac[b1 - ld.vert_offset], plane_trunc_t(pd0, pd - pd0, -n0, plane_pt, dat_gamma, eps));
+              auto min_frac_ee = [&](int32_t gv, float t_val) {
+                int32_t loc = gv - ld.vert_offset;
+                if (loc >= 0 && loc < ld.vert_count) frac[loc] = std::min(frac[loc], t_val);
+              };
+              min_frac_ee(a0, plane_trunc_t(pa0, pa - pa0, n0, plane_pt, dat_gamma, eps));
+              min_frac_ee(a1, plane_trunc_t(pb0, pb - pb0, n0, plane_pt, dat_gamma, eps));
+              min_frac_ee(b0, plane_trunc_t(pc0, pc - pc0, -n0, plane_pt, dat_gamma, eps));
+              min_frac_ee(b1, plane_trunc_t(pd0, pd - pd0, -n0, plane_pt, dat_gamma, eps));
             }
           }
 
@@ -860,9 +876,11 @@ void resolve_self_vt_ee_dat(
 
 extern "C" {
 
-ANGELO_DEF_API int32_t angelo_def_multilayer_solve(
+ANGELO_DEF_API int32_t angelo_def_multilayer_solve_stateful(
     const AngeloDefMultilayerDesc *desc,
+    const float *init_vel,
     float *out_pos,
+    float *out_vel,
     AngeloDefMultilayerResult *out_res) {
   using namespace angelo_def;
   const auto t_start = std::chrono::steady_clock::now();
@@ -896,6 +914,11 @@ ANGELO_DEF_API int32_t angelo_def_multilayer_solve(
   for (int32_t i = 0; i < V * 3; ++i) {
     if (!std::isfinite(desc->init_pos[i])) return -1;
   }
+  if (init_vel) {
+    for (int32_t i = 0; i < V * 3; ++i) {
+      if (!std::isfinite(init_vel[i])) return -1;
+    }
+  }
   for (int32_t i = 0; i < desc->total_edges * 2; ++i) {
     if (desc->edges[i] < 0 || desc->edges[i] >= V) return -1;
   }
@@ -916,9 +939,15 @@ ANGELO_DEF_API int32_t angelo_def_multilayer_solve(
     return desc->layers[a].layer_order < desc->layers[b].layer_order;
   });
 
+  const float dt_sub = std::min(std::max(desc->dt_sub, 1e-5f), 1.0f / 180.0f);
   std::vector<float> pos(desc->init_pos, desc->init_pos + static_cast<size_t>(V) * 3);
   std::vector<float> prev(static_cast<size_t>(V) * 3, 0.0f);
   std::vector<float> vel(static_cast<size_t>(V) * 3, 0.0f);
+  if (init_vel) {
+    for (int32_t i = 0; i < V * 3; ++i) {
+      vel[i] = init_vel[i] * dt_sub;
+    }
+  }
 
   /* Build per-constraint alpha arrays for bends and seams (edges already have per-edge edge_alpha). */
   std::vector<float> bend_alpha_arr(std::max<int32_t>(0, desc->total_bends), 0.0f);
@@ -961,8 +990,9 @@ ANGELO_DEF_API int32_t angelo_def_multilayer_solve(
     }
   }
 
-  /* Initial body + inter-layer projection BEFORE capturing pin targets. */
-  {
+  const bool is_stateful = (init_vel != nullptr) || (out_vel != nullptr);
+  /* Initial body + inter-layer projection BEFORE capturing pin targets (skipped on stateful continuation). */
+  if (init_vel == nullptr) {
     std::vector<BvhHandle> init_bvhs(L);
     for (int32_t s = 0; s < L; ++s) {
       const auto &ld = desc->layers[order[s]];
@@ -1014,7 +1044,6 @@ ANGELO_DEF_API int32_t angelo_def_multilayer_solve(
 
   const int32_t steps = std::max<int32_t>(0, desc->substeps);
   const int32_t iters = std::max<int32_t>(1, desc->xpbd_iters);
-  const float dt_sub = std::min(std::max(desc->dt_sub, 1e-5f), 1.0f / 180.0f);
   const float dt2 = dt_sub * dt_sub;
   DrapeConstraints drape(*desc, dt2);
   const float dat_gamma = std::max(0.5f, std::min(0.95f, desc->dat_gamma > 0.0f ? desc->dat_gamma : 0.85f));
@@ -1132,14 +1161,16 @@ ANGELO_DEF_API int32_t angelo_def_multilayer_solve(
       store3(vel.data(), vi, d);
       if (desc->cloth_mask[vi]) max_disp2 = std::max(max_disp2, len_sq3(d));
     }
-    if (step + 1 >= min_settle && max_disp2 < desc->convergence_eps * desc->convergence_eps) {
+    if (!is_stateful && step + 1 >= min_settle && max_disp2 < desc->convergence_eps * desc->convergence_eps) {
       converged = 1;
       break;
     }
   }
 
-  /* Final volume-preserving Taubin fairing + reciprocal hard-clearance polish across layers. */
-  {
+  /* Final volume-preserving Taubin fairing + reciprocal hard-clearance polish across layers.
+   * Skipped during stateful frame-by-frame continuation (out_vel != nullptr) so presentation fairing
+   * never desynchronizes returned positions and velocities across handoffs. */
+  if (out_vel == nullptr && steps > 0) {
     std::vector<std::vector<uint8_t>> bnd_masks(L);
     for (int32_t s = 0; s < L; ++s) {
       compute_layer_boundary_mask(desc->layers[order[s]], desc->tris, bnd_masks[s]);
@@ -1160,20 +1191,26 @@ ANGELO_DEF_API int32_t angelo_def_multilayer_solve(
         for (int32_t sw = 0; sw < 14; ++sw) {
           bool use_cent = (sw < 6);
           int32_t moved = 0;
+          BvhHandle outer_bvh_sw;
           for (int32_t p = 0; p < s; ++p) {
             const auto &in_ld = desc->layers[order[p]];
             if (in_ld.tri_count <= 0) continue;
             if (!fin_bvhs[p].ptr) fin_bvhs[p] = build_layer_bvh(pos.data(), in_ld, desc->tris);
             float sep = 0.5f * (in_ld.thickness + ld.thickness) + desc->layer_gap;
             bool sym = (in_ld.layer_order == ld.layer_order);
-            moved += project_inter_layer_bsd(
+            int32_t bsd_moved = project_inter_layer_bsd(
                 pos.data(), nullptr, desc->cloth_mask, desc->pin_weights,
                 ld, in_ld, desc->tris, fin_bvhs[p].ptr, desc->body_bvh,
                 sep, 0.0f, 0.0f, sym, use_cent);
+            moved += bsd_moved;
+            if (bsd_moved > 0) outer_bvh_sw.reset();
+            if (!outer_bvh_sw.ptr) outer_bvh_sw = build_layer_bvh(pos.data(), ld, desc->tris);
             /* Reciprocal inner-vertex compression + gentle outer lift catches shoulder poke-throughs smoothly. */
             bool in_moved = false;
-            moved += push_outer_over_inner_verts(
-                pos.data(), desc->cloth_mask, ld, in_ld, desc->tris, desc->body_bvh, sep, &in_moved);
+            int32_t rec_moved = push_outer_over_inner_verts(
+                pos.data(), desc->cloth_mask, ld, in_ld, desc->tris, desc->body_bvh, sep, &in_moved, outer_bvh_sw.ptr);
+            moved += rec_moved;
+            if (rec_moved > 0) outer_bvh_sw.reset();
             if (in_moved) {
               project_layer_body(pos.data(), nullptr, desc->cloth_mask, in_ld, desc->tris,
                                  desc->body_bvh, 0.0f, false);
@@ -1202,6 +1239,13 @@ ANGELO_DEF_API int32_t angelo_def_multilayer_solve(
     if (!std::isfinite(pos[i])) return -2;
   }
   std::memcpy(out_pos, pos.data(), static_cast<size_t>(V) * 3 * sizeof(float));
+  if (out_vel) {
+    const float inv_dt = 1.0f / dt_sub;
+    for (int32_t i = 0; i < V * 3; ++i) {
+      if (!std::isfinite(vel[i])) return -2;
+      out_vel[i] = vel[i] * inv_dt;
+    }
+  }
 
   if (out_res) {
     out_res->backend_used = backend_used;
@@ -1217,6 +1261,13 @@ ANGELO_DEF_API int32_t angelo_def_multilayer_solve(
   } catch (...) {
     return -1;
   }
+}
+
+ANGELO_DEF_API int32_t angelo_def_multilayer_solve(
+    const AngeloDefMultilayerDesc *desc,
+    float *out_pos,
+    AngeloDefMultilayerResult *out_res) {
+  return angelo_def_multilayer_solve_stateful(desc, nullptr, out_pos, nullptr, out_res);
 }
 
 } /* extern "C" */

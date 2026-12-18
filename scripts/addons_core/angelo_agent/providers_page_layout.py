@@ -331,7 +331,7 @@ def _row(page, row, top):
                 fx, y, line = x, y + line + 2 * s, 20 * s
             color = tones()[tone][0] if tone != "muted" else tk.MUTED
             page.items.append(("glyph", glyph, fx, y + 2.5 * s, 12 * s, color))
-            line = max(line, page.text_block(label, fx + 18 * s, y, w - fx - pad, 12, color) + 2 * s)
+            line = max(line, page.text_block(label, fx + 18 * s, y, max(40 * s, w - fx - pad - 18 * s), 12, color) + 2 * s)
             fx += fw + 16 * s
         y += line
     if row.get("choices"):   # One value of a few (Workers at once): a button each below the text, the chosen one primary.
@@ -488,8 +488,7 @@ def _place(page, x0, y_top, region_w):
 
 
 def press_lands(ui, x, y, target=None):
-    """Whether a press at (x, y) on ``target`` may land on the page: no connection control moved there lately
-    (connect_settle); an ordinary control keeps its click."""
+    """Whether a press at (x, y) on ``target`` may land on the page (``connect_settle``)."""
     return connect_settle.tracker(ui, connect_settle.AI_PROVIDERS).lands(x, y, action=target[0] if target else None)
 
 

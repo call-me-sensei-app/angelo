@@ -2,15 +2,17 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Closed native Stylized Hair Toolkit specs, presets, and validation rules (pure Python, no bpy, no numpy).
 
-Defines the 5 deferred staged stylized-hair scene-program operations:
+Defines the deferred staged stylized-hair scene-program operations:
 - ``stylized_hair_panel``: 3D floating Drawing Panel guide ribbon/shell anchored to a head or standalone
 - ``stylized_hair_wall``: curve-to-wall quad loft (F) + optional tapered volume extrusion (E) + optional Pose Lock LBS unpose
 - ``stylized_hair_braid``: modular all-quad link-based braid array swept along a guide curve
 - ``stylized_hair_highlight``: EEVEE Next & Cycles stylized anime hair angel-ring highlight shader
 - ``stylized_hair_spec``: build an editable assembly from declarative layer and lock JSON
+- ``stylized_hair_texture``: strand-local fills, gradients, brushes, masks and layer anchors
 """
 
 from . import read_only
+from .hair_texture_spec import TEXTURE_SCHEMA, validate_edit
 from .action_schema_types import (
     ALIAS,
     ANGLES,
@@ -263,6 +265,7 @@ HAIR_SCHEMAS = {
     'stylized_hair_braid': STYLIZED_HAIR_BRAID_SCHEMA,
     'stylized_hair_highlight': STYLIZED_HAIR_HIGHLIGHT_SCHEMA,
     'stylized_hair_spec': STYLIZED_HAIR_SPEC_SCHEMA,
+    'stylized_hair_texture': TEXTURE_SCHEMA,
 }
 
 HAIR_CREATE_KINDS = frozenset({'stylized_hair_panel', 'stylized_hair_wall', 'stylized_hair_braid', 'stylized_hair_spec'})
@@ -273,6 +276,7 @@ HAIR_MUTATIONS = {
     'stylized_hair_braid': ('object', 'mesh'),
     'stylized_hair_highlight': ('object', 'mesh', 'materials', 'modifiers'),
     'stylized_hair_spec': ('object', 'mesh', 'materials'),
+    'stylized_hair_texture': ('object', 'mesh', 'materials', 'images'),
 }
 
 HAIR_CREATES = {
@@ -281,11 +285,19 @@ HAIR_CREATES = {
     'stylized_hair_braid': ['object', 'mesh'],
     'stylized_hair_highlight': ['material'],
     'stylized_hair_spec': ['object', 'mesh', 'material'],
+    'stylized_hair_texture': ['material', 'image'],
 }
 
 HAIR_GEOMETRY_KEEPS = frozenset(HAIR_SCHEMAS)
 
 HAIR_NOTES = {
+    'stylized_hair_texture': (
+        "Edit hair texture layers on a mesh material slot. STROKE takes stroke.points in normalized "
+        "[u across, v root to tip] on one strand (UV islands in face order, zero based). TIP/ROOT fill "
+        "to the edge, LOOP fills inside, LINE brushes. HIDE/REVEAL edit masks. ADD a GRADIENT, FILL or "
+        "MARKS layer via settings.layer_type. settings.anchor clips to a lower layer by name. MOVE indexes "
+        "from the bottom. Writes a separate UV atlas and packed image over the original shader."
+    ),
     'stylized_hair_panel': (
         "stylized_hair_panel: builds a curved 3D Drawing Panel guide shell (FRONT_BANGS, SIDE_LOCKS, BACK_SHELL, "
         "CROWN_CAP, LAYER_SHELL, FREE_RIBBON) anchored to optional head_object with clearance_mm (up to 80mm for "
@@ -421,6 +433,7 @@ def canonical_stylized_hair_spec(result, _raw):
 
 def hair_spec_rules():
     return {
+        'stylized_hair_texture': lambda result, raw: validate_edit(result['parameters']),
         'stylized_hair_wall': canonical_stylized_hair_wall,
         'stylized_hair_braid': canonical_stylized_hair_braid,
         'stylized_hair_spec': canonical_stylized_hair_spec,

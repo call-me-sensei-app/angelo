@@ -56,6 +56,7 @@ def explain(error):
                 else rpt_("The rig could not be built: {step} failed", step=step))
     messages = {
         "no_action": rpt_("The source armature plays no action"),
+        "range_too_large": rpt_("The frame range is too large to bake in one pass (maximum 50,000 frames)"),
         "too_long": rpt_("Retargeting onto this rig would take about {names} s, more than one turn allows: retarget a "
                          "shorter clip, or ask the person to run Retarget animation themselves", names=names),
         "pose_too_long": rpt_("Posing this rig through its own controls would take about {names} s, more than one "

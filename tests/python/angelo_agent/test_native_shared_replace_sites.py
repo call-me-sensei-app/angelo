@@ -159,6 +159,7 @@ READERS = {
     ("update_download.py", "_digest_of"): "the downloaded file its replace puts in place",
     ("usage_meter.py", "_saved"): "usage.json",
     ("worker_routing.py", "registry"): "worker-chats.json",
+    ("project_folder_store.py", "_load"): "project-folders.json",
     ("custom_shelves_store.py", "load_shelves"): "custom_shelves.json",
 }
 

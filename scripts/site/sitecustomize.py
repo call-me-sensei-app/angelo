@@ -128,6 +128,13 @@ def _angelo_shipped_bytecode(version_folder):
     root = os.path.normcase(os.path.join(os.path.realpath(version_folder), ""))
     magic = importlib.util.MAGIC_NUMBER
     source_hash = importlib.util.source_hash
+    # Sealed release installs place a marker file in <version_folder> (angelo_python_bytecode.py --seal):
+    # shipped CHECKED_HASH .pyc files are then loaded in a single file open without re-reading and
+    # hashing the sibling .py source. Set ANGELO_CHECK_SHIPPED_BYTECODE=1 to force full source hashing.
+    sealed = (
+        os.path.isfile(os.path.join(version_folder, ".angelo_sealed_bytecode"))
+        and os.environ.get("ANGELO_CHECK_SHIPPED_BYTECODE") != "1"
+    )
 
     python_get_code = machinery.SourceFileLoader.get_code
 
@@ -142,7 +149,7 @@ def _angelo_shipped_bytecode(version_folder):
                 data = b""
             # PEP 552 flags 0b11: hash-based and checked, the only kind the install step writes.
             if data[:4] == magic and data[4:8] == b"\x03\x00\x00\x00":
-                if data[8:16] == source_hash(self.get_data(source_path)):
+                if sealed or data[8:16] == source_hash(self.get_data(source_path)):
                     try:
                         code = marshal.loads(memoryview(data)[16:])
                     except (EOFError, ValueError, TypeError):

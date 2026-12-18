@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The Windows live harness writes only into a bucket no other machine reads, read on any host.
 
-A clone VM (a Windows test VM, 2026-11-27) keeps its parent's bucket in its ``angelo-bucket`` metadata. First
+A clone VM (angelo-win-aids-astra-a-c1, 2026-11-27) keeps its parent's bucket in its ``angelo-bucket`` metadata. First
 the driver assumed ``gs://<project>-<vm>``, which did not exist for it; then it followed the metadata into the PARENT's
 bucket (final-head review of b62dfc4c7b7, SHOULD-2), where its redo deletes ``result/``, ``live/`` and the pending
 ``input/send-*``, replaces ``tools/``, and queues commands any machine polling that bucket runs. The run uses the

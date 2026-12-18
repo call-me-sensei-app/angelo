@@ -52,7 +52,9 @@ def find_result(candidates, tag):
 
 def receipt(name, facts):
     """The facts as the agent reads them: the new object's name and what was measured on it."""
-    return {
+    raw_notes = facts.get("notes") or ""
+    notes = [line for line in str(raw_notes).splitlines() if line.strip()] if isinstance(raw_notes, str) else list(raw_notes)
+    out = {
         "object": name,
         "faces": facts.get("faces"),
         "target_faces": facts.get("target_faces"),
@@ -66,3 +68,12 @@ def receipt(name, facts):
                   "left_out": facts.get("shells_dropped") or 0},
         "seconds": round((facts.get("milliseconds") or 0.0) / 1000.0, 1),
     }
+    if facts.get("recovered_parts"):
+        out["recovered_parts"] = int(facts["recovered_parts"])
+    if facts.get("uncovered_parts_skipped"):
+        out["uncovered_parts_skipped"] = int(facts["uncovered_parts_skipped"])
+    if facts.get("spacing_adapted"):
+        out["spacing_adapted"] = True
+    if notes:
+        out["notes"] = notes
+    return out

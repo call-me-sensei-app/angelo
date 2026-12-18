@@ -26,12 +26,17 @@ POT = LOCALE_DIR / "angelo.pot"
 
 UI_MODULES = frozenset("""
 headless_busy_card headless_window_busy headless_window_lock headless_window_relay
-learn_card_draw learn_cards learn_chip learn_guide_presets learn_resolver learn_routes learn_routes_angelo_text learn_rows learn_ui
-takes_card takes_ui light_mixer_card light_mixer_ui animator_pack_card animator_pack_ui volume_array_card volume_array_ui shelves_migrator_card shelves_migrator_ui
-animator_trails_ghost char_conform_card char_conform_ops char_conform_overlay char_conform_pin_modal char_conform_ui char_precision_card char_precision_extra_ops char_precision_ui cloth_fabric_ops cloth_multilayer_ops deformable_solver_ops rig_transfer_card rig_transfer_joints_draw rig_transfer_joints_modal rig_transfer_live rig_transfer_ops rig_transfer_refit rig_transfer_ui
+learn_card_draw learn_cards learn_chip learn_guide_presets learn_resolver learn_routes learn_routes_angelo_text learn_routes_v300 learn_rows learn_ui
+takes_card takes_ui light_mixer_card light_mixer_ui animator_pack_card animator_pack_card_sections animator_pack_card_text animator_pack_ops animator_pack_ui animator_pack_ui_actions animator_pack_ui_tools volume_array_card volume_array_ui shelves_migrator_card shelves_migrator_ui
+animator_trails_draw animator_trails_ghost animator_sliders animator_pivot_xform animator_repath_offset animator_path_timing animator_selection_sets char_conform_card char_conform_ops char_conform_overlay char_conform_pin_modal char_conform_ui char_precision_card char_precision_extra_ops char_precision_ui cloth_fabric_ops cloth_multilayer_ops deformable_solver_ops rig_transfer_card rig_transfer_joints_draw rig_transfer_joints_modal rig_transfer_live rig_transfer_ops rig_transfer_refit rig_transfer_ui
 garment_draw_panel garment_flat_retopo_ops garment_fold_draw garment_live_drape garment_pattern_ops garment_procedural_ops
+garment_pattern_editor_draw garment_pattern_editor_input garment_pattern_editor_layout garment_pattern_editor_modal garment_pattern_graph_ops
 garment_studio_card garment_studio_ops garment_studio_ui poly_flow_extrude puppet_pose_modal puppet_pose_ops
 ref_board_overlay retopo_surface_draw tactile_hand_feel_modal wrinkle_maps_ops
+blockout_video_card blockout_video_ui pbr_paint_card pbr_paint_ui pbr_brush_tool openpbr_card openpbr_ui
+mograph_fields_card mograph_fields_ui pro_scene_card pro_scene_ui skin_voxel_card skin_voxel_ui
+v27_physics_card v27_physics_ui v27_char_card v27_char_ui v30_fluids_card v30_fluids_ui
+v30_pipeline_card v30_pipeline_ui game_dev_card game_dev_ui arch_cad_card arch_cad_ui studio_command_palette ui_kit_studio model_import_ui
 rules_ui rules_sheet project_rules_host composer_mention_ui crash_resume_ui context_folder_ui context_folder_host
 context_folder_write attachment_approvals one_file_checkpoint one_file_feedback
 loops_menu view3d_angelo_menu chat_band_overflow
@@ -40,15 +45,15 @@ collision_fit splat_mesh
 face_rig_card face_rig_card_live face_rig_confirm face_rig_controls face_rig_live face_rig_ops face_rig_ui
 helpers_ui helpers_reports helper_wheel helper_wheel_draw helper_wheel_layout helper_wheel_spec
 chat_picker_draw chat_reconnect chat_welcome_model composer_chips
-markup_chrome markup_draw markup_edit markup_edit_host markup_layout markup_overlay markup_resize markup_send markup_ui
+markup_chrome markup_draw markup_edit markup_edit_host markup_layout markup_overlay markup_resize markup_send markup_ui lasso_target_select
 fab_preferences fab_settings fab_ui fab_overlay fab_overlay_footer fab_overlay_notice worker_mirror_events
-camera_preview_setting agent_changes_forget strict_protection
+camera_preview_setting agent_changes_forget strict_protection project_folder project_folder_ui
 about_card card_tips game_physics game_physics_ui agent_workspace_ui approvals approval_review canvas_controls chat_composer chat_drop clipboard_image chat_popovers chat_settings chat_titles chat_view
 chat_welcome checkpoint_images checkpoint_restore_ui checkpoint_seal connect_hero team_access
 chat_selection chat_replies chat_notices chat_resend chat_pending turn_end call_ended review_again chat_start_states chat_toggle chat_hint chat_launcher asset_shelf_add media_shelf shelf_empty studio_toggle studio_video studio_video_ui studio_3d_price studio_media_tiles flow_video_node flow_open flow_window flow_start flow_menu studio_to_flow flow_text_field flow_setup asset_browser_entry asset_browser_states studio_workspaces chat_destinations
 checkpoint_review_ui checkpoint_settings_ui console director director_select_through feedback_ui uv_checker uv_checker_card uv_inspect display_text editor_types first_run flow_approvals
 flow_chat flow_drop flow_nodes flow_recipe_ui flow_ui intro key_store managed_policy preferences_ui preview_branding
-project_brief_rebind_ui quick_connect saved_keys_ui shared_keys_ui settings_import_card settings_import_ui snapshot_blocks splash_setup setup_card start_card firstlaunch_controls studio studio_draw studio_input studio_ops studio_asset_ops studio_library_ops studio_provider_ui media_drop studio_item_menu media_menus studio_approvals magnific_ops magnific_run
+project_brief_rebind_ui quick_connect opencode_ui saved_keys_ui shared_keys_ui settings_import_card settings_import_ui snapshot_blocks splash_setup setup_card start_card places_card places_store firstlaunch_controls studio studio_draw studio_input studio_ops studio_asset_ops studio_library_ops studio_provider_ui media_drop studio_item_menu media_menus studio_approvals magnific_ops magnific_run
 studio_chat team_account_ui team_offline connection_access policy_notes team_chat team_connections team_errors team_library_approvals team_pages
 team_status_bar team_token_store mcp_sessions ui voice_ui welcome_screen welcome_slides welcome_art flow_character_nodes flow_character_ui studio_workflow_ops studio_workflows
 app_notices card_draw card_host card_host_input card_host_query card_scene card_kit card_kit_header card_kit_rows card_kit_section crash_card crash_ui update_card update_card_addons update_restart update_restart_save_as update_ui updates_prefs whatsnew_card
@@ -65,13 +70,13 @@ app_feature_approvals engine_link_tool_approvals engine_fix_approvals download_a
 chat_usage usage_view
 providers_menu providers_page_draw providers_page_groups providers_page_host providers_page_model providers_page_team providers_sheet providers_page_rail connection_form
 providers_page_actions
-providers_page_external external_ui external_access app_policy external_setup_text
+providers_page_external external_ui external_access app_policy external_setup_text third_party_mcp_ops
 endpoint_check endpoint_connections endpoint_keys endpoint_routes endpoint_sheet endpoint_ui providers_page_endpoints
 personal_endpoints personal_endpoint_ui personal_endpoint_sheet providers_page_personal endpoint_discovery endpoint_check_context endpoint_pin tool_text_notice endpoint_network_reason
 session_rail session_rail_draw rail_minimized live_view_draw worker_approval worker_dispatch document_scene document_identity document_offer
 worker_consent_lead worker_mirror_cards worker_mirror_opens
 photo_drop photo_drop_card photo_drop_choices photo_drop_jobs
-render_engines ai_render ai_render_card engine_setup engine_status
+render_engines ai_render ai_render_card engine_setup engine_status unreal_render_engine unreal_render_ui
 bake_maps_card bake_maps_card_corner bake_maps_card_pack bake_maps_card_light bake_maps_card_output bake_maps_card_targets bake_maps_nodes
 bake_maps_text
 render_region render_region_card render_region_draw render_region_pills shape_cut_tool
@@ -81,6 +86,7 @@ tension_map tension_map_card tension_map_logic retopology_ui anim_layers_ui
 flesh flesh_card flesh_logic
 scatter_ui scatter_card scatter_card_system scatter_text scatter_spec scatter_system scatter_rebuild
 scatter_wind scatter_realize scatter_realize_checks scatter_restore scatter_paint scatter_paint_ui
+foliage_ui foliage_ops foliage_props foliage_brush foliage_brush_draw foliage_spec foliage_system foliage_points foliage_stroke foliage_library foliage_gen_spec foliage_gen_build foliage_gen_ops
 detail_ui detail_card detail_counts detail_pieces_ui detail_frame_life
 look_ui look_card look_autofocus look_autofocus_bake look_autofocus_first_key
 sky_ui sky_card sky_card_dates sky_card_weather light_ui light_card light_place_tool light_place_card
@@ -88,14 +94,17 @@ skeleton_report_card skeleton_check_ui skeleton_menu
 engine_export_ui engine_export_card engine_export_menu
 rigging_ops hand_grab_ops hand_grab_verdict hand_grab_card hand_grab_ui shape_key_ops shape_key_card shape_key_ui cloth_refit_ops cloth_refit_pipeline cloth_refit_card cloth_refit_ui ik_controls rig_edit rig_auto_markers rig_auto_draw rig_auto_receipt rig_auto_hands rig_auto_session
 anime_card anime_card_ops anime_ui
-hair_card hair_card_sections hair_ui hair_sculpt_draw hair_sculpt_ops hair_sculpt_tool
+hair_card hair_card_sections hair_ui hair_sculpt_draw hair_sculpt_ops hair_sculpt_tool hair_texture_tool hair_texture_ui
 rig_auto_skin rig_twist_ui rig_twist_read
 motion_card motion_card_actions motion_card_checks motion_text motion_between_card motion_between_text
-version_carry_over_ui safe_start_notice carry_over_finish addon_server_notice
-conversations conversations_delete conversations_layout conversations_popover conversations_ui model_picker_ui
+motion_combo_card motion_combo_checks_ui motion_combo_ops motion_combo_text motion_combo_preview
+version_carry_over_ui safe_start_notice carry_over_finish addon_server_notice third_party_mcp_notice
+conversations conversation_scope conversations_delete conversations_layout conversations_popover conversations_ui message_time model_picker_ui
 agent_target_labels surface_focus
 
 checkpoint_store_text refused_saves moved_state_notice restored_document viewport_hud
+diagnostics_panel_ui extra_exports_ui jewelry_card jewelry_card_spec jewelry_ui jewelry_ui_actions
+realtime_fur_ui surface_effects_ui vrm_panels vrm_ui
 """.split())
 
 # Modules whose text a model reads (tool specs, schemas, guidance, observations, prompts). They never translate:
@@ -109,13 +118,16 @@ read_spec data_path data_read data_read_rows data_read_values data_read_policy
 blend_file blend_file_listing blend_file_paths
 external_mcp_tools
 worker_spec visibility_facts
-library_spec library_agent blender_assets_agent blender_asset_previews char_conform_spec rig_transfer_spec
+library_spec library_agent blender_assets_agent blender_asset_previews char_conform_spec rig_transfer_spec foliage_program garment_pattern_graph_spec
 """.split())
 
 # Modules with UI-looking code that never shows translatable chrome, and why.
 NON_UI_MODULES = {
     "program_objects": "stages native program kernels (no drawing): its refusals are n_ constants raised as English "
                        "ProgramError text, translated where the chat shows a tool's error (display_text.shown)",
+    "mograph_fields_gizmo": "draws 3D wireframe field gizmo spheres/axes in the viewport (GPU geometry only, no text)",
+    "playback_cache_live": "draws colored cached-frame timeline strips via GPU shader (no UI text)",
+    "shader_node_previews": "draws GPU thumbnail previews above shader nodes (no UI text)",
     "program_preimages": "binds and seals native settings storage (no drawing): its refusals are n_ templates raised "
                          "as display_text.Text, translated where the chat shows a tool's error",
     "program_undo": "settles native settings Undo (no drawing): its refusals and the restore-check error are n_ "
@@ -186,6 +198,7 @@ NON_UI_MODULES = {
     "magnific_models": "Magnific / Freepik upscaler, relight and style transfer request builder (no drawing): refusal "
                        "strings are n_ templates translated where Studio renders notices",
     "bake_maps_headless": "headless synchronous bake_maps executor (no drawing): operator status reports use rpt_/plural_",
+    "bake_maps_operator": "lightweight headless/GUI registration wrapper for angelo.bake_maps (no drawing): operator label, description and EnumProperty items are Blender RNA class text",
     "magnific_media": "Magnific / Freepik async image-finishing worker (no drawing): status/error strings are n_ "
                       "templates translated where Media Studio renders job cards and notices",
     "mcp_store": "OS credential-store persistence for provider MCP OAuth token bundles (no drawing): OS service/label "
@@ -522,6 +535,7 @@ NON_UI_MODULES = {
                      "where the Motion from words card shows them",
     "job_motion": "the MOTION job: refusals are model-facing English; its marked notes are translated where the "
                   "job card shows them",
+    "job_motion_combo": "the local MOTION recipe's admission errors are translated by its card",
     "job_motion_between": "the MOTION job's in-between: refusals are model-facing English; its marked notes are "
                           "translated where the job card shows them",
     "motion_conditions": "what a motion job holds to its hand-over: refusals are model-facing English; their "
@@ -586,6 +600,11 @@ NON_UI_MODULES = {
                     "own text is engine_fix_approvals",
     "engine_collision_rules": "the preflight's collision naming rules produce model-facing English findings",
     "engine_facts": "reads a scene into plain facts for engine_rules; no text of its own",
+    "engine_winding": "vectorized mesh face-winding and inward-shell analysis for engine_facts; no text of its own",
+    "engine_winding_rules": "engine preflight flipped/inward-face rules: model-facing English findings; card text is in engine_export_card",
+    "job_retopology_spec": "retopology long-job parameter bounds and receipt builders; no text of its own",
+    "server_pool_worker": "headless server worker command, environment, and RSS helpers; no text of its own",
+    "server_worker_pool": "headless server warm worker pool scheduling and memory admission; no text of its own",
     "engine_fixes": "the preflight's typed fixes: changes and refusals are model-facing English",
     "engine_reimport": "the re-import comparison: findings are model-facing English; its collection name is data",
     "engine_preflight": "the preflight's profiles and reports: model-facing English",
@@ -716,6 +735,18 @@ NON_UI_MODULES = {
     "cloth_refit_pipeline": "clothing refit alignment and drape pipeline; draws nothing, its rpt_ templates are reported by operators",
     "deformable_solver_spec": "unified deformable physics specs and typed schemas; marks only card/solver labels with n_, draws nothing",
     "garment_studio_spec": "Garment Studio specs and typed schemas; marks only garment block labels with n_, draws nothing",
+    "cloth_fabric_kes": "KES-inspired orthotropic directional cloth parameter library and solver conversion; no drawing, no interface text",
+    "deformable_native_ctypes": "ctypes ABI bindings for libbf_intern_angelo_deformable; no drawing, no interface text",
+    "deformable_ortho_cloth": "orthotropic UV membrane, directional bending, GSM mass and seam puckering buffers; no drawing, no interface text",
+    "deformable_solver_numpy": "vectorized NumPy fallback cloth and dihedral bending solver; no drawing, no interface text",
+    "garment_pattern_editor": "pure-Python 2D Pattern CAD Editor state, undo/redo and picking; draws nothing (UI strings live in garment_pattern_editor_layout/draw/input)",
+    "garment_pattern_editor_sim": "live 2D<->3D GPU drape session and force-grab bridge for the 2D Pattern CAD Editor; no drawing, no interface text",
+    "garment_pattern_graph": "2D CDT pattern tessellation, curve smoothing and seam pairing engine; no drawing, no interface text",
+    "garment_pattern_graph_mesh": "multi-panel Blender garment mesh builder and topology-aware snapshot store; no drawing, no interface text",
+    "garment_pattern_placement": "3D body-frame garment panel placement and slice-conforming wrap geometry; no drawing, no interface text",
+    "garment_pattern_sim": "unified GPU/CPU pattern cloth simulation builder and drape quality verdict; no drawing, no interface text",
+    "garment_pattern_templates": "declarative 2D garment starter templates and graph connectivity checks; no drawing, no interface text",
+    "vrm_validate": "pre-export VRM 1.0/0.x model validator (no drawing): validation findings are English diagnostics; its 8 morph-target titles/fixes are n_ constants translated where VRM panels show them",
 }
 
 # C/C++ files that differ from Blender 5.2.2 and carry interface text (repo-relative, as the extractor records them).

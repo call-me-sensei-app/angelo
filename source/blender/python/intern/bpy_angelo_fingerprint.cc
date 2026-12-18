@@ -191,6 +191,7 @@ struct NativeBudget {
   int64_t used_bytes = 0;
   int64_t used_elements = 0;
   int64_t used_items = 0;
+  mutable uint32_t clock_ticks = 0;
   bool has_deadline = false;
   std::chrono::steady_clock::time_point deadline{};
 
@@ -209,9 +210,15 @@ struct NativeBudget {
     return has_deadline && std::chrono::steady_clock::now() > deadline;
   }
 
-  bool check_time() const
+  bool check_time(const bool force = true) const
   {
-    if (expired()) {
+    if (!has_deadline) {
+      return true;
+    }
+    if (!force && ((clock_ticks++ & 31u) != 0u)) {
+      return true;
+    }
+    if (std::chrono::steady_clock::now() > deadline) {
       PyErr_SetString(PyExc_TimeoutError, "deadline");
       return false;
     }
@@ -229,7 +236,7 @@ struct NativeBudget {
       return false;
     }
     used_bytes += bytes;
-    return check_time();
+    return check_time(bytes >= 65536);
   }
 
   bool charge_elements(const int64_t elements)
@@ -243,7 +250,7 @@ struct NativeBudget {
       return false;
     }
     used_elements += elements;
-    return check_time();
+    return check_time(elements >= 4096);
   }
 
   bool charge_items(const int64_t items)
@@ -257,7 +264,7 @@ struct NativeBudget {
       return false;
     }
     used_items += items;
-    return check_time();
+    return check_time(items >= 256);
   }
 };
 
@@ -336,17 +343,19 @@ class ExactHasher {
     return true;
   }
 
-  /** Fast chunked finite check + `-0.0f` canonicalization over contiguous floats. */
-  bool update_floats(const float *data,
-                     const size_t count,
-                     const NativeBudget *budget = nullptr,
-                     const bool keep_signed_zero = false)
+  enum class FloatStatus { Ok, NonFinite, Expired };
+
+  /** GIL-free chunked finite check + `-0.0f` canonicalization over contiguous floats. */
+  template<bool KeepSignedZero>
+  FloatStatus update_floats_status_impl(const float *data,
+                                        const size_t count,
+                                        const NativeBudget *budget = nullptr)
   {
     static constexpr size_t kChunkFloats = 65536;
     size_t offset = 0;
     while (offset < count) {
-      if (budget != nullptr && offset > 0 && !budget->check_time()) {
-        return false;
+      if (budget != nullptr && offset > 0 && budget->expired()) {
+        return FloatStatus::Expired;
       }
       const size_t span = std::min<size_t>(count - offset, kChunkFloats);
       const float *ptr = data + offset;
@@ -354,30 +363,63 @@ class ExactHasher {
       for (size_t i = 0; i < span; i++) {
         const float v = ptr[i];
         if (!std::isfinite(v)) {
-          PyErr_SetString(PyExc_ValueError, "non_finite");
-          return false;
+          return FloatStatus::NonFinite;
         }
-        if (!keep_signed_zero && v == 0.0f && std::signbit(v)) {
-          has_neg_zero = true;
+        if constexpr (!KeepSignedZero) {
+          if (v == 0.0f && std::signbit(v)) {
+            has_neg_zero = true;
+          }
         }
       }
-      if (!has_neg_zero) {
-        update(ptr, span * sizeof(float));
+      if constexpr (!KeepSignedZero) {
+        if (!has_neg_zero) {
+          update(ptr, span * sizeof(float));
+        }
+        else {
+          float norm[256];
+          size_t pos = 0;
+          while (pos < span) {
+            const size_t n = std::min<size_t>(span - pos, 256);
+            for (size_t i = 0; i < n; i++) {
+              const float v = ptr[pos + i];
+              norm[i] = (v == 0.0f) ? 0.0f : v;
+            }
+            update(norm, n * sizeof(float));
+            pos += n;
+          }
+        }
       }
       else {
-        float norm[256];
-        size_t pos = 0;
-        while (pos < span) {
-          const size_t n = std::min<size_t>(span - pos, 256);
-          for (size_t i = 0; i < n; i++) {
-            const float v = ptr[pos + i];
-            norm[i] = (v == 0.0f) ? 0.0f : v;
-          }
-          update(norm, n * sizeof(float));
-          pos += n;
-        }
+        update(ptr, span * sizeof(float));
       }
       offset += span;
+    }
+    return FloatStatus::Ok;
+  }
+
+  FloatStatus update_floats_status(const float *data,
+                                   const size_t count,
+                                   const NativeBudget *budget = nullptr,
+                                   const bool keep_signed_zero = false)
+  {
+    return keep_signed_zero ? update_floats_status_impl<true>(data, count, budget) :
+                              update_floats_status_impl<false>(data, count, budget);
+  }
+
+  /** Fast chunked finite check + `-0.0f` canonicalization over contiguous floats. */
+  bool update_floats(const float *data,
+                     const size_t count,
+                     const NativeBudget *budget = nullptr,
+                     const bool keep_signed_zero = false)
+  {
+    const FloatStatus status = update_floats_status(data, count, budget, keep_signed_zero);
+    if (status == FloatStatus::NonFinite) {
+      PyErr_SetString(PyExc_ValueError, "non_finite");
+      return false;
+    }
+    if (status == FloatStatus::Expired) {
+      PyErr_SetString(PyExc_TimeoutError, "deadline");
+      return false;
     }
     return true;
   }
@@ -812,44 +854,43 @@ static PyObject *fingerprint_mesh_digest(PyObject * /*self*/, PyObject *args)
   int64_t total_bytes = 0;
 
   const Span<float3> positions = mesh.vert_positions();
-  if (!budget.charge_bytes(positions.size_in_bytes())) {
-    return nullptr;
-  }
-  if (!hasher.update_floats(reinterpret_cast<const float *>(positions.data()),
-                            size_t(positions.size()) * 3,
-                            &budget))
+  const Span<int2> edges = mesh.edges();
+  const Span<int> face_offsets = mesh.face_offsets();
+  const Span<int> corner_verts = mesh.corner_verts();
+  const Span<int> corner_edges = mesh.corner_edges();
+
+  if (!budget.charge_bytes(positions.size_in_bytes()) ||
+      !budget.charge_bytes(edges.size_in_bytes()) ||
+      !budget.charge_bytes(face_offsets.size_in_bytes()) ||
+      !budget.charge_bytes(corner_verts.size_in_bytes()) ||
+      !budget.charge_bytes(corner_edges.size_in_bytes()))
   {
     return nullptr;
   }
-  total_bytes += positions.size_in_bytes();
-
-  const Span<int2> edges = mesh.edges();
-  if (!budget.charge_bytes(edges.size_in_bytes())) {
+  const int64_t bulk_bytes = positions.size_in_bytes() + edges.size_in_bytes() +
+                             face_offsets.size_in_bytes() + corner_verts.size_in_bytes() +
+                             corner_edges.size_in_bytes();
+  PyThreadState *saved_thread = (bulk_bytes >= 65536) ? PyEval_SaveThread() : nullptr;
+  const ExactHasher::FloatStatus pos_status = hasher.update_floats_status_impl<false>(
+      reinterpret_cast<const float *>(positions.data()), size_t(positions.size()) * 3, &budget);
+  if (pos_status == ExactHasher::FloatStatus::Ok) {
+    hasher.update(edges.data(), size_t(edges.size_in_bytes()));
+    hasher.update(face_offsets.data(), size_t(face_offsets.size_in_bytes()));
+    hasher.update(corner_verts.data(), size_t(corner_verts.size_in_bytes()));
+    hasher.update(corner_edges.data(), size_t(corner_edges.size_in_bytes()));
+  }
+  if (saved_thread != nullptr) {
+    PyEval_RestoreThread(saved_thread);
+  }
+  if (pos_status == ExactHasher::FloatStatus::NonFinite) {
+    PyErr_SetString(PyExc_ValueError, "non_finite");
     return nullptr;
   }
-  hasher.update(edges.data(), size_t(edges.size_in_bytes()));
-  total_bytes += edges.size_in_bytes();
-
-  const Span<int> face_offsets = mesh.face_offsets();
-  if (!budget.charge_bytes(face_offsets.size_in_bytes())) {
+  if (pos_status == ExactHasher::FloatStatus::Expired) {
+    PyErr_SetString(PyExc_TimeoutError, "deadline");
     return nullptr;
   }
-  hasher.update(face_offsets.data(), size_t(face_offsets.size_in_bytes()));
-  total_bytes += face_offsets.size_in_bytes();
-
-  const Span<int> corner_verts = mesh.corner_verts();
-  if (!budget.charge_bytes(corner_verts.size_in_bytes())) {
-    return nullptr;
-  }
-  hasher.update(corner_verts.data(), size_t(corner_verts.size_in_bytes()));
-  total_bytes += corner_verts.size_in_bytes();
-
-  const Span<int> corner_edges = mesh.corner_edges();
-  if (!budget.charge_bytes(corner_edges.size_in_bytes())) {
-    return nullptr;
-  }
-  hasher.update(corner_edges.data(), size_t(corner_edges.size_in_bytes()));
-  total_bytes += corner_edges.size_in_bytes();
+  total_bytes += bulk_bytes;
 
   /* Sparse vertex-group deform weights in exact vertex order. */
   hasher.update_str("deform_verts");

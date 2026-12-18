@@ -13,7 +13,7 @@ import bpy
 import numpy as np
 from mathutils.bvhtree import BVHTree
 
-from . import flesh_logic as logic
+from . import flesh_logic as logic, mesh_buffers
 
 
 def has_armature(obj):
@@ -54,7 +54,7 @@ def is_measured(obj):
 def _rest_arrays(mesh):
     count = len(mesh.vertices)
     co = np.empty(count * 3, dtype=np.float32)
-    mesh.vertices.foreach_get("co", co)
+    mesh_buffers.read_positions(mesh, co)
     normals = np.empty(count * 3, dtype=np.float32)
     mesh.vertices.foreach_get("normal", normals)
     edges = np.empty(len(mesh.edges) * 2, dtype=np.int32)

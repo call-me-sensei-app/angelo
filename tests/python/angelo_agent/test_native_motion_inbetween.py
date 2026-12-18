@@ -38,6 +38,89 @@ def refuse(message):
 
 
 @unittest.skipIf(np is None, required_skip("NumPy is not installed"))
+class ContactPlanning(unittest.TestCase):
+    def test_short_stride_transfers_support_in_direction_of_travel(self):
+        from angelo_agent.motion_contact_plan import support
+        left = np.linspace([4., 7.1, .1], [4., 6.4, .1], 11)
+        right = np.linspace([4.2, 6.9, .1], [4.2, 6.6, .1], 11)
+        for pair, lead in (((left, right), 0), ((right, left), 1)):
+            flags = support(pair, [.1, .1], [1., 1.])
+            np.testing.assert_array_equal(flags[lead], np.arange(11) >= 5)
+            np.testing.assert_array_equal(flags[1 - lead], np.arange(11) <= 5)
+        # No inferred stance in the air or for two motionless controls.
+        still = np.tile([0., 0., .1], (len(left), 1))
+        for pair in ((left + 1., right + 1.), (still, still)):
+            self.assertFalse(np.any(support(pair, [.1, .1], [1., 1.])))
+
+    def test_swing_rejects_a_spike_and_preserves_boundary_and_rotation(self):
+        from angelo_agent.motion_contact_plan import smooth_swing
+        p = np.zeros((15, 3))
+        p[7, 2] = 1.
+        q = np.tile([1., 0., 0., 0.], (len(p), 1))
+        q[1::2] *= -1.
+        xyz, rotations = smooth_swing(p, q, 60.)
+        np.testing.assert_array_equal(xyz[[0, -1]], p[[0, -1]])
+        np.testing.assert_allclose(np.abs(rotations), np.abs(q))
+        self.assertGreater(xyz[:, 2].max(), .1)
+        self.assertLess(xyz[:, 2].max(), .25)
+        self.assertEqual(p[7, 2], 1.)
+
+    def test_knee_bend_preserves_distance_and_ignores_a_single_inverted_pole(self):
+        from angelo_agent.motion_contact_plan import smooth_pole
+        joint = np.tile([0., 0., 1.], (13, 1))
+        ankle = np.zeros_like(joint)
+        pole = np.tile([0., -.5, .4], (len(joint), 1))
+        pole[6, 1] *= -1
+        actual = smooth_pole(joint, ankle, pole, 60.)
+        np.testing.assert_allclose(actual, np.tile(pole[0], (len(joint), 1)))
+
+    def test_reach_only_adjusts_for_stance_and_keeps_endpoints(self):
+        from angelo_agent.motion_contact_plan import pelvis_offset
+        hip = np.zeros((21, 3))
+        foot = np.tile([0., 0., -1.2], (len(hip), 1))
+        on = np.zeros(len(hip), dtype=bool)
+        leg = hip, foot, 1., on
+        self.assertFalse(np.any(pelvis_offset([leg], 60.)))
+        on[8:13] = True
+        delta = pelvis_offset([leg], 60.)
+        np.testing.assert_allclose(delta[on, 2], -.2)
+        np.testing.assert_array_equal(delta[[0, -1]], 0.)
+        self.assertTrue(-.2 < delta[7, 2] < 0.)
+
+    def test_soft_reach_eases_straight_leg_while_preserving_endpoints(self):
+        from angelo_agent import animator_leg_antipop_math as leg_math
+        from angelo_agent.motion_contact_plan import pelvis_offset
+        hip_static = np.zeros((21, 3))
+        foot_straight = np.tile([0., 0., -1.0], (len(hip_static), 1))
+        on = np.ones(len(hip_static), dtype=bool)
+        # Static A -> A straight hold must NOT invent a phantom mid-strip dip.
+        self.assertFalse(np.any(pelvis_offset([(hip_static, foot_straight, 1., on)], 60.)))
+        self.assertFalse(np.any(pelvis_offset([(hip_static, foot_straight, 1., on)], 60., soft_ratio=0.96, max_ratio=0.995)))
+        # Moving near-straight stride eases smoothly without boundary snap.
+        t = np.linspace(0., 1., 25)
+        hip_move = np.column_stack([np.zeros(25), 0.35 * np.sin(np.pi * t), np.full(25, 0.99)])
+        foot_move = np.zeros((25, 3))
+        on_m = np.ones(25, dtype=bool)
+        soft = pelvis_offset([(hip_move, foot_move, 1., on_m)], 30., soft_ratio=0.965, max_ratio=0.996)
+        np.testing.assert_array_equal(soft[[0, -1]], 0.)
+        self.assertLess(soft[12, 2], -0.01)
+        det = leg_math.detect_knee_pops([
+            {"name": "L", "hips": (hip_move + soft).tolist(), "ankles": foot_move.tolist(), "upper_len": 0.5, "lower_len": 0.5},
+        ], fps=30.0)
+        self.assertEqual(det["pop_frames"], 0)
+        self.assertLess(det["max_knee_snap_deg"], 2.5)
+        # Symmetric 2-leg moving pass has zero L/R lateral bias.
+        foot_l = np.tile([0., 0.35, 0.], (25, 1))
+        foot_r = np.tile([0., -0.35, 0.], (25, 1))
+        hip_sym = np.column_stack([0.20 * np.sin(np.pi * t), np.zeros(25), np.full(25, 0.94)])
+        sym = pelvis_offset([(hip_sym, foot_l, 1., on_m), (hip_sym, foot_r, 1., on_m)], 30., soft_ratio=0.965, max_ratio=0.996)
+        self.assertLess(float(np.max(np.abs(sym[:, 1]))), 1e-6)
+        # Comfortably bent leg (d = 0.90 < soft_ratio) stays untouched.
+        foot_bent = np.tile([0., 0., -0.90], (len(hip_static), 1))
+        self.assertFalse(np.any(pelvis_offset([(hip_static, foot_bent, 1., on)], 60., soft_ratio=0.96, max_ratio=0.995)))
+
+
+@unittest.skipIf(np is None, required_skip("NumPy is not installed"))
 class FitToGap(unittest.TestCase):
     """The clip's last sample lands exactly on the gap's last frame at any scene rate (2.2.0 v6 review r5 MUST 3)."""
 
@@ -146,6 +229,55 @@ class Worker(unittest.TestCase):
             self.assertTrue(W.MIN_TOKENS <= tokens <= W.MAX_TOKENS)
             self.assertLessEqual(abs(4 * tokens - 7 - gap), 2, gap)
         self.assertEqual((W.tokens_for(W.MIN_GAP), W.tokens_for(W.MAX_GAP)), (W.MIN_TOKENS, W.MAX_TOKENS))
+
+    def test_retry_changes_real_model_inputs_and_preserves_the_boundary_conditions(self):
+        from unittest.mock import Mock, patch
+        with patch.object(sys, "path", sys.path[:]), patch.dict(sys.modules, {"motionbricks_pose": W}):
+            from angelo_agent.motion_worker.motionbricks_worker import Worker as ModelWorker
+        subject = ModelWorker()
+        subject.session = Mock()
+        subject.session.get_outputs.return_value = []
+        subject.session.run.side_effect = StopIteration  # Stop just as the request reaches ONNX.
+        p, r = _walk_poses(72, turn=.7)
+        ctx = dict(positions=p[:4], rotations=r[:4])
+        for gap in (W.MIN_GAP, 26, 31, W.MAX_GAP):
+            for given in range(1, 5):
+                stop = 3 + gap
+                target = dict(positions=p[stop:stop + given], rotations=r[stop:stop + given])
+                original, _ = W.encode(ctx, target)
+                previous = None
+                for seed in range(12):
+                    with self.assertRaises(StopIteration):
+                        subject.generate(dict(context=ctx, target=target, frames=gap, seed=seed))
+                    inputs = subject.session.run.call_args.args[1]
+                    tokens, used = W.variation(gap, given, seed)
+                    self.assertEqual(len(inputs), 7)
+                    self.assertEqual(np.flatnonzero(inputs["allowed_pred_num_tokens"]).tolist(),
+                                     [tokens - W.MIN_TOKENS])
+                    self.assertGreaterEqual(used, min(2, given))
+                    self.assertLessEqual(used, given)
+                    for key, values in original.items():
+                        np.testing.assert_array_equal(inputs[key][:, :4], values[:, :4])
+                        if seed == 0:
+                            np.testing.assert_array_equal(inputs[key], values)
+                    np.testing.assert_array_equal(inputs["local_poses"][:, 4], original["local_poses"][:, 4])
+                    self.assertEqual(inputs["has_local_poses"].sum(), 4 + used)
+                    if previous is not None:
+                        self.assertTrue(any(not np.array_equal(inputs[k], previous[k]) for k in inputs))
+                    previous = inputs
+
+    def test_variation_bounds_repeatability_and_default_for_every_gap_length(self):
+        for gap in range(W.MIN_GAP, W.MAX_GAP + 1):
+            self.assertEqual(W.variation(gap, 4, 0), (W.tokens_for(gap), 4))
+            for seed in (*range(20), 2 ** 31 - 1):
+                option = W.variation(gap, 4, seed)
+                self.assertEqual(option, W.variation(gap, 4, seed))
+                self.assertNotEqual(option, W.variation(gap, 4, seed + 1))
+                self.assertLessEqual(abs(4 * option[0] - 7 - gap), 4)
+                self.assertTrue(W.MIN_TOKENS <= option[0] <= W.MAX_TOKENS)
+        for seed in (True, -1, 1.5, None):
+            with self.assertRaises(ValueError):
+                W.variation(29, 4, seed)
 
     def test_inputs_are_aligned_to_the_last_context_pose_facing_plus_x(self):
         positions, rotations = _walk_poses(40, turn=1.1)

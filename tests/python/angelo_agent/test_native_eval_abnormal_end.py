@@ -459,8 +459,7 @@ class TraceExportTests(unittest.TestCase):
         """``eval_live_agent.main`` (the Mac harness and the VM bench alike): the app died mid-task."""
         identity = ConnectionStore(self.root / "source").add("OPENAI", "SUBSCRIPTION")["id"]
         home = self.root / "bench" / "codex-profile" / identity
-        # The evaluation account's made-up claims: only its id_token's claims are read.
-        account_fixtures.codex_sign_in(home)
+        account_fixtures.codex_sign_in(home)   # Account 2's made-up claims: only its id_token's claims are read.
         now = time.time()
         logs_database(home / "logs_2.sqlite", [(now - 30, "response.created", "thread-A"),
                                                (now - 29, "websocket: waiting for the next event", None)])
@@ -491,7 +490,7 @@ class TraceExportTests(unittest.TestCase):
         self.assertEqual(len(lines_of(output / "trial-01" / trace.TRACE_FILE)), 2)
 
 
-def setUpModule():   # Billed starts here check the fixture evaluation account, named as a kit names the real one.
+def setUpModule():   # Billed starts here check the fixture account 2, named as a kit names the real one.
     account_fixtures.name_account_2()
 
 

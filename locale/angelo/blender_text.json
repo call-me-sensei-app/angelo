@@ -2,7 +2,7 @@
  "generated_by": "scripts/angelo/i18n/extract_pot.py",
  "upstream": {
   "upstream/blender-v5.3-release": "6dba84d904e6d8ed72ba6c96396bd0417bf821b5",
-  "upstream/main": "7946f97e8a802c8f24e322da956340a1ee17bafc"
+  "upstream/main": "a6a8985276d4c75c045848341abc5234a449e620"
  },
  "note": "Text Blender's own sources write that Blender's catalogues lack: never Angelo's to translate.",
  "msgids": [
@@ -2494,6 +2494,7 @@
   "Vertex group to remove",
   "Vertex position in armature pose space",
   "Vertex weight",
+  "VertexGroup.remove(): list contains invalid index %i (expected between 0 and %i)",
   "View coordinates",
   "View layer the layer collection belongs to",
   "View layer the pass belongs to",

@@ -20,6 +20,7 @@ import contextvars
 import numpy as np
 
 import bpy
+from . import mesh_buffers
 
 COMPONENTS = ("mesh", "pointcloud", "curves")
 DEFAULT_RADIUS = {"pointcloud": 0.01, "curves": 0.01}   # Blender's radius where the attribute is absent.
@@ -245,7 +246,7 @@ def _mesh_area(mesh, matrix):
     if mesh is None or not len(mesh.polygons):
         return 0.0
     co = np.zeros(len(mesh.vertices) * 3)
-    mesh.vertices.foreach_get("co", co)
+    mesh_buffers.read_positions(mesh, co)
     co = co.reshape(-1, 3) @ matrix[:3, :3].T
     tri = np.zeros(len(mesh.loop_triangles) * 3, dtype=np.int32)
     mesh.loop_triangles.foreach_get("vertices", tri)

@@ -12,7 +12,7 @@ vertex counts, excluding only ``hand_skin.region`` triangles.
 import bpy
 import numpy as np
 
-from . import hand_grab_spec as spec, hand_prop_contact as P
+from . import hand_grab_spec as spec, hand_prop_contact as P, mesh_buffers
 from .refusal_codes import RefusalError
 from .rig_read import _armature_modifier
 
@@ -62,7 +62,7 @@ def _deformed_rig_cage(armature, rig_mesh, skel, depsgraph):
     if n_t > MAX_PROP_TRIANGLES:
         raise RefusalError("Self-body cage exceeds %d triangles" % MAX_PROP_TRIANGLES, code="LIMIT_EXCEEDED")
     co = np.empty(n_v * 3, dtype=np.float64)
-    data.vertices.foreach_get("co", co)
+    mesh_buffers.read_positions(data, co)
     _, inv_arm = _invert_evaluated(armature, depsgraph, "Armature")
     mesh_mat = np.array(rig_mesh.evaluated_get(depsgraph).matrix_world, dtype=np.float64)
     to_arm = inv_arm @ mesh_mat
@@ -110,7 +110,7 @@ def _read_mesh_arrays(prop_obj, depsgraph, total_verts, total_tris):
         if not n_t:
             return np.zeros((0, 3), dtype=np.float64), np.zeros((0, 3), dtype=np.int64), total_verts + n_v, total_tris
         co = np.empty(n_v * 3, dtype=np.float64)
-        temp.vertices.foreach_get("co", co)
+        mesh_buffers.read_positions(temp, co)
         tris = np.empty(n_t * 3, dtype=np.int64)
         temp.loop_triangles.foreach_get("vertices", tris)
         return co.reshape(n_v, 3), tris.reshape(n_t, 3), total_verts + n_v, total_tris + n_t

@@ -6,8 +6,8 @@ background Blender.
 Blender 5.3 imports Gaussian splats from PLY as a point cloud (``io/ply/importer/ply_import_gsplat.cc``: attributes
 ``radiance:base`` with the decoded opacity in ``w``, ``scale`` already exponentiated, ``rotation``) and renders them,
 but gives nothing a game engine, a physics engine or a modeller can use, and cannot write them back (Blender
-#159470). The Blender 5.3 launch thread asked for clean collision geometry from splats (the Blender 5.3 launch
-feedback notes of 2026-11-14, item 6; the 2.1.0 release plan, section 4.3).
+#159470). The Blender 5.3 launch thread asked for clean collision geometry from splats (angelo-cloud
+``docs/roadmap-2.x/blender-5.3-launch-feedback-2026-11-14.md``, item 6; plan ``release-2.1.0-plan.md``, section 4.3).
 
 The contract, checked on every shape below, each imported through Blender's own PLY importer from a file this suite
 writes in the standard 3D Gaussian Splatting layout:

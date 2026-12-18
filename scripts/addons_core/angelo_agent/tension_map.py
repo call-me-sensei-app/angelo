@@ -17,7 +17,7 @@ through its typed ``modifier_add`` (type ``TENSION``).
 import bpy
 from bpy.types import Operator
 
-from . import tension_map_logic as logic
+from . import tension_map_logic as logic, mesh_buffers
 from .ui_text import iface_, n_
 
 MENU_LABEL = n_("Tension Map")   # The feature's name, as its operator and overlay spell it.
@@ -98,7 +98,7 @@ def capture_rest(obj):
     else:
         mesh = obj.data
         coords = [0.0] * (3 * len(mesh.vertices))
-        mesh.vertices.foreach_get("co", coords)
+        mesh_buffers.read_positions(mesh, coords)
         attribute = mesh.attributes.get(logic.REST_ATTRIBUTE)
         if attribute is not None and (attribute.domain != 'POINT' or attribute.data_type != 'FLOAT_VECTOR'):
             mesh.attributes.remove(attribute)

@@ -79,7 +79,9 @@ int close_holes(PolyMesh &m,
                 const Surface &input,
                 const ClosestPointTree &surface,
                 double edge,
-                int symmetry_axes);
+                int symmetry_axes,
+                bool allow_odd_ngons = true,
+                bool protect_symmetry_cuts = false);
 
 /** Split, project, snap and relax `extracted` on `surface`. */
 PolyMesh finish(const Surface &surface,

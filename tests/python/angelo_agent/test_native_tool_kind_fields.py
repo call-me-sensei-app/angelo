@@ -135,7 +135,7 @@ class ToolKindFieldTests(unittest.TestCase):
         statement = job_spec.fields_by_kind()
         for kind in job_spec.KINDS:
             self.assertRegex(statement, r"(^|[ /])%s[/:]" % kind)
-        self.assertIn("RENDER_STILL: output* frame_start resolution samples format;", statement)
+        self.assertIn("RENDER_STILL: output* frame_start resolution samples format force_new;", statement)
         self.assertIn("name", statement.split("RENDER_ANIMATION:")[1].split(";")[0])
         self.assertNotIn("name", statement.split("RENDER_STILL:")[1].split(";")[0])
         self.assertIn("EXPORT_USD/EXPORT_ALEMBIC: output* frame_start frame_end", statement)

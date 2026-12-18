@@ -24,6 +24,7 @@ SUBTITLE = n_("Pick up a scene where you left it, or start something new.")
 RECENT = n_("Continue where you left off")
 NO_RECENT = n_("Scenes you save appear here.")
 NEW, OPEN, WHATS_NEW = n_("New scene"), n_("Open…"), n_("What's New", "Operator")   # The About card's msgid and context.
+PLACES = n_("Project Folders…")
 
 
 def recent_scenes(history_path, exists=os.path.isfile, limit=MAX_TILES):
@@ -88,9 +89,10 @@ class StartCard(kit.BaseCard):
     pictures = property(lambda self: fc.banner_pictures())
     cancel_action, default_action, outside_dismisses = "new", "new", True
 
-    def __init__(self, scenes, act, titles=None, mtimes=None):
+    def __init__(self, scenes, act, titles=None, mtimes=None, show_places=False):
         self.scenes, self.on_act = list(scenes)[:MAX_TILES], act
         self.titles, self.mtimes = titles or {}, mtimes or {}
+        self.show_places = bool(show_places)
 
     def opened(self, host):
         for path in self.scenes:   # Each tile's preview, read outside drawing; a reopened panel reads them again.
@@ -134,9 +136,12 @@ class StartCard(kit.BaseCard):
         else:
             b.paragraph(iface_(NO_RECENT), tokens.TYPE_BODY, kit.TEXT, leading=1.5)
         b.gap(24)
+        left = [("whats_new", None, iface_(WHATS_NEW, "Operator"), "secondary", True)]
+        if self.show_places:
+            left.append(("places", None, iface_(PLACES), "secondary", True))
         b.buttons([("open", None, iface_(OPEN), "secondary", True), ("new", None, iface_(NEW), "primary", True)],
                   # Outlined like Open…: a borderless label read as stray, indented text (maintainer, 2026-11-09).
-                  left=[("whats_new", None, iface_(WHATS_NEW, "Operator"), "secondary", True)], size=14, height=40)
+                  left=left, size=14, height=40)
         b.close_button("new")
         return b
 

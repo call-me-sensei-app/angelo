@@ -58,8 +58,37 @@ def _load_bvh_lib():
         _c_f32_p,
     ]
     lib.angelo_def_bvh_query.restype = ctypes.c_int32
+    if hasattr(lib, "angelo_def_count_mesh_crossings"):
+        lib.angelo_def_count_mesh_crossings.argtypes = [
+            _c_f32_p, ctypes.c_int32, _c_i32_p, ctypes.c_int32, _c_i32_p, ctypes.c_int32,
+        ]
+        lib.angelo_def_count_mesh_crossings.restype = ctypes.c_int32
     _BVH_LIB_CACHE = lib
     return lib
+
+
+def try_count_mesh_crossings(verts, tris, *, max_pairs=256):
+    """Run C++ meshlet-accelerated self-crossing check if exported; return dict or None."""
+    lib = _load_bvh_lib()
+    if lib is None or not hasattr(lib, "angelo_def_count_mesh_crossings"):
+        return None
+    import numpy as np
+
+    v_arr = np.ascontiguousarray(verts, dtype=np.float32).reshape(-1, 3)
+    t_arr = np.ascontiguousarray(tris, dtype=np.int32).reshape(-1, 3)
+    if len(v_arr) == 0 or len(t_arr) == 0:
+        return {"crossing_count": 0, "pairs": [], "backend": "NATIVE_CPP_MESHLET"}
+    mp = max(0, int(max_pairs))
+    pair_buf = np.empty((mp, 2), dtype=np.int32) if mp > 0 else np.zeros((0, 2), dtype=np.int32)
+    rc = int(lib.angelo_def_count_mesh_crossings(
+        _f32_ptr(v_arr), len(v_arr), _i32_ptr(t_arr), len(t_arr),
+        _i32_ptr(pair_buf) if mp > 0 else _c_i32_p(), mp,
+    ))
+    if rc < 0:
+        return None
+    n_pairs = min(rc, mp)
+    pairs = [(int(pair_buf[i, 0]), int(pair_buf[i, 1])) for i in range(n_pairs)]
+    return {"crossing_count": rc, "pairs": pairs, "backend": "NATIVE_CPP_MESHLET"}
 
 
 def bvh_native_available():

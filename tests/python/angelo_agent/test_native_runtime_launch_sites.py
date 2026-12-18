@@ -42,6 +42,8 @@ STARTERS = {
 NOT_THE_RUNTIME = "never the agent runtime: "
 # Every process start that bypasses child_process, and why it never starts Angelo's runtime.
 CLASSIFIED = {
+    "server_pool.py:start": NOT_THE_RUNTIME + "Angelo itself running the bundled headless server worker on POSIX",
+    "cad_nurbs_binary.py:convert_binary_dwg_to_dxf_text": NOT_THE_RUNTIME + "LibreDWG's dwg2dxf after require_runnable",
     "cli_windows.py:node_has_hooks": NOT_THE_RUNTIME + "the node.exe an npm CLI would run, asked one question with -p "
                                      "(is module.register there), after C's start check (require_runnable)",
     "cli_runtime.py:_run_login_shell": NOT_THE_RUNTIME + "the person's login shell, read for its PATH",

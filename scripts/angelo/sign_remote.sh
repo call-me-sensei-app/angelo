@@ -17,8 +17,8 @@
 # signs, powers off; this waits until it is TERMINATED, removes the job from its metadata, fetches signed/<job>/ and
 # prints what it cost (the ledger). Refuses a VM that is not TERMINATED and a job name used before.
 #
-# Settings (names, not secrets): ANGELO_SIGN_PROJECT (angelo-signing), ANGELO_SIGN_VM (win-sign),
-# ANGELO_SIGN_ZONE (us-central1-a), ANGELO_SIGN_BUCKET (gs://<project>-win-sign),
+# Settings (names, not secrets): ANGELO_SIGN_PROJECT (angelo-signing), ANGELO_SIGN_VM (angelo-win-sign),
+# ANGELO_SIGN_ZONE (us-central1-a), ANGELO_SIGN_BUCKET (gs://<project>-angelo-win-sign),
 # ANGELO_SIGN_ESIGNER_USERNAME, ANGELO_SIGN_ESIGNER_CREDENTIAL_ID, ANGELO_SIGN_ESIGNER_SECRET_PROJECT
 # (default: the project), ANGELO_SIGN_WAIT_HOURS (4). ANGELO_SIGN_DRY_RUN=1 prints what it would send and start.
 set -euo pipefail
@@ -45,9 +45,9 @@ done
 [[ ! -e "$out" || -z "$(ls -A "$out" 2>/dev/null)" ]] || { echo "--out $out must be new or empty" >&2; exit 2; }
 
 project=${ANGELO_SIGN_PROJECT:-angelo-signing}
-vm=${ANGELO_SIGN_VM:-win-sign}
+vm=${ANGELO_SIGN_VM:-angelo-win-sign}
 zone=${ANGELO_SIGN_ZONE:-us-central1-a}
-bucket=${ANGELO_SIGN_BUCKET:-gs://$project-win-sign}
+bucket=${ANGELO_SIGN_BUCKET:-gs://$project-angelo-win-sign}
 username=${ANGELO_SIGN_ESIGNER_USERNAME:?set ANGELO_SIGN_ESIGNER_USERNAME (the SSL.com user name)}
 credential=${ANGELO_SIGN_ESIGNER_CREDENTIAL_ID:?set ANGELO_SIGN_ESIGNER_CREDENTIAL_ID}
 secrets=${ANGELO_SIGN_ESIGNER_SECRET_PROJECT:-$project}

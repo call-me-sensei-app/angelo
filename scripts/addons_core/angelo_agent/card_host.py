@@ -434,7 +434,10 @@ class ANGELO_OT_card_host(Operator):
                 ui.popover_swallow = event.type
             _redraw()   # A card that edits text (ui_kit_field) takes the key first; Tab and the rest fall through.
             return {'RUNNING_MODAL'}
-        if modal and event.value == 'PRESS' and card_input.key(event, state, area, lambda a, v: self._act(a, v, state)):
+        focused = card_input.editing(card) or (state.keyboard and ui.focus is not None)
+        nav_ok = modal or ((focused or kit.over(plan, x, y)) and (focused or getattr(card, "keyboard_nav", False) or card.kind not in {"update", "chat_hint", "notice", "third_party_mcp"})
+                           and (event.type in {'TAB', 'RET', 'NUMPAD_ENTER'} or (event.type == 'SPACE' and focused) or (event.type == 'ESC' and not (getattr(event, "is_repeat", False) or getattr(plan, "covers", None)))))
+        if nav_ok and event.value == 'PRESS' and ((event.type != 'TAB' or card_input.end_editing(card) or True) and card_input.key(event, state, area, lambda a, v: self._act(a, v, state))):
             return {'RUNNING_MODAL'}
         return {'RUNNING_MODAL'} if captures else {'PASS_THROUGH'}
 

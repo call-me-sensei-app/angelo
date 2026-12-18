@@ -22,15 +22,10 @@ ENGINE, PACK = "kimodo", "kimodo"
 MODEL_FPS = 30.0
 NOT_INSTALLED = n_("Motion from Words isn't set up on this computer yet: open it from the + menu to download it")
 DRIVEN = n_("{name}'s body follows controls of its own that Angelo couldn't work out ({bones}), so keys written to it "
-            "wouldn't show. Animate a deform-only copy (Rig > Make Game Rig), or bake its controls into its bones "
-            "first.")
-CONTROL_ROOT = n_("{name} moves through controls of its own, so its travel stays on them: choose Moves or In Place, "
-                  "not On the Root Bone")
-SCALE_CHANGES = n_("{name}'s size or place in the world can change while it plays in a way Angelo can't follow "
-                   "({why}), so its controls can't be held to the motion within 1 cm. Keep them fixed for the "
-                   "motion's frames, or animate a deform-only copy (Rig > Make Game Rig).")
-
-# Admission refusals: the agent reads them in English, the card shows them in the person's language (``refusal``).
+            "wouldn't show. Animate a deform-only copy (Rig > Make Game Rig), or bake its controls into its bones first.")
+CONTROL_ROOT = n_("{name} moves through controls of its own, so its travel stays on them: choose Moves or In Place, not On the Root Bone")
+SCALE_CHANGES = n_("{name}'s size or place in the world can change while it plays in a way Angelo can't follow ({why}), "
+                   "so its controls can't be held to the motion within 1 cm. Keep them fixed for the motion's frames, or animate a deform-only copy (Rig > Make Game Rig).")
 REMOVED = n_("The character was removed")
 NOT_ARMATURE = n_("{name} isn't an armature; motion goes on an armature (the character's rig)")
 LINKED = n_("{name} is linked from another file; motion needs a rig of this file")
@@ -38,8 +33,7 @@ NOT_HUMANOID = n_("{name} isn't a humanoid rig Angelo can read (no hips and legs
 NO_POSES = n_("{name} has no animation to take poses from: key its pose at those frames first")
 PATH_NOT_CURVE = n_("The path is a curve object; {name} isn't a curve")
 POSE_OUTSIDE = n_("The pose at frame {frame} is outside the motion (frames {start} to {last})")
-TIME_STRETCHED = n_("The scene stretches time (Time Stretching {old} to {new}), and motion is made in the scene's own "
-                    "time: set Time Stretching back to equal values, then try again")
+TIME_STRETCHED = n_("The scene stretches time (Time Stretching {old} to {new}), and motion is made in the scene's own time: set Time Stretching back to equal values, then try again")
 
 
 def refusal(template, code, **fields):
@@ -50,8 +44,8 @@ def refusal(template, code, **fields):
     return error
 
 
-def admit_rig(target):
-    """The rig checks both motion jobs make before anything is generated; returns the rig's name."""
+def admit_rig(target, *, humanoid=True, allow_nla_tracks=()):
+    """Check the target and return its name. Connecting the rig's own poses needs no humanoid mapping."""
     from .game_rig import role_map
     try:
         name, kind = target.name, target.type
@@ -61,6 +55,10 @@ def admit_rig(target):
         raise refusal(NOT_ARMATURE, "VALIDATION", name=name)
     if target.library is not None or target.override_library is not None:
         raise refusal(LINKED, "UNSUPPORTED", name=name)
+    if not humanoid:
+        refuse_rest_position(target, name)
+        refuse_nla_playback(target, name, allow_tracks=allow_nla_tracks)
+        return name
     from .skeleton_facts import FactsError
     try:
         roles, _, _ = role_map(target)
@@ -69,7 +67,7 @@ def admit_rig(target):
     if "Hips" not in roles or not ({"LeftUpperLeg", "RightUpperLeg"} <= set(roles)):
         raise refusal(NOT_HUMANOID, "VALIDATION", name=name)
     refuse_rest_position(target, name)
-    refuse_nla_playback(target, name)
+    refuse_nla_playback(target, name, allow_tracks=allow_nla_tracks)
     return name
 
 
@@ -118,6 +116,7 @@ class MotionRunner(Runner):
     publishes = "file"
     UNDO_STEP = "Motion from Words"   # i18n: undo history entry, named in English as Blender's own are.
     replaces_action = True
+    uses_worker = True
 
     def __init__(self, window, request, workspace, target, path=None, reach=()):
         super().__init__(window, request, workspace)
@@ -355,7 +354,8 @@ class MotionRunner(Runner):
             if slices.done and getattr(self, "ready", None) is not None:
                 from .job_motion_apply import hand_over_waits   # Made: handed over once an Undo step can record it.
                 return {"progress": 0.99} if hand_over_waits(slices) else None
-            return None if slices.done else {"progress": 0.96 + 0.04 * slices.progress}
+            start = .96 if self.uses_worker else .02
+            return None if slices.done else {"progress": start + (1 - start) * slices.progress}
         if self.stage == "probe":
             if not self.probed:
                 return {"progress": 0.01}
@@ -415,7 +415,8 @@ class MotionRunner(Runner):
             if getattr(self, "ready", None) is not None:   # Made, not yet handed over: never handed over now.
                 self.cancelled_in = "apply_slices"
         finally:
-            motion_runtime.stop_all()   # The process ends; the next request starts a new one.
+            if getattr(self, "uses_worker", True):
+                motion_runtime.stop_all()
 
     def abandon(self):
         """File load, snapshot restore, or quit ends this job at load_pre/exit_pre: slices stop, worker stops, clip
@@ -433,7 +434,8 @@ class MotionRunner(Runner):
             if getattr(self, "stage", "") == "apply" and getattr(self, "rollback", None) is not None:
                 self.rollback.undo()
         finally:
-            motion_runtime.stop_all()
+            if getattr(self, "uses_worker", True):
+                motion_runtime.stop_all()
             if getattr(self, "clip_stem", None) is not None:
                 safety.remove_clip(self.clip_stem)
                 self.clip_stem = None
@@ -449,6 +451,8 @@ class MotionRunner(Runner):
         answer = self.pending.answer if self.pending is not None else None
         if getattr(self, "start_error", ""):
             receipt = {"note": FAILED, "error": "start", "scene_changed": False}
+            if not getattr(self, "uses_worker", True):
+                receipt.update(note=APPLY_FAILED, error="apply_failed")
             if getattr(self, "start_refusal", None):   # The card says it in the person's language.
                 receipt.update(error="control_rig", refusal=self.start_refusal)
             return "failed", self.start_error[:300], receipt
@@ -470,8 +474,7 @@ class MotionRunner(Runner):
         if getattr(error.cause, "template", None):   # A refusal (motion_conditions): the card says it translated.
             receipt["refusal"] = {"template": error.cause.template, "fields": dict(error.cause.fields)}
         if error.unrestored:
-            receipt.update(partial_changes_possible=True, unrestored=[safety.path_free(u, self.base)
-                                                                       for u in error.unrestored])
+            receipt.update(partial_changes_possible=True, unrestored=[safety.path_free(u, self.base) for u in error.unrestored])
         else:
             receipt["scene_changed"] = False
         return "failed", safety.path_free(detail, self.base)[:300], receipt
@@ -481,8 +484,8 @@ class MotionRunner(Runner):
         if "No space left on device" in str(answer.get("detail", "")) or "Errno 28" in str(answer.get("detail", "")):
             code = "disk_full"
         safety.log_failure(self.UNDO_STEP, code, answer.get("detail", ""), answer.get("log") or ())
-        reason = "%s: %s" % (code, safety.path_free(answer.get("detail", ""), self.base))
-        return "failed", reason[:300], {"note": FAILED, "error": code, "scene_changed": False}
+        return "failed", ("%s: %s" % (code, safety.path_free(answer.get("detail", ""), self.base)))[:300], {
+            "note": FAILED, "error": code, "scene_changed": False}
 
     def finish(self, stopped):
         try:

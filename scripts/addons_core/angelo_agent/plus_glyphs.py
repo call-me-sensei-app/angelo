@@ -56,6 +56,17 @@ def _markup(p):
     p.ring(19, 18, 4.5, 3.5)
 
 
+def _lasso_target(p):   # A freehand lasso loop with its knot, trailing cord and centre target dot.
+    pts = ((10.5, 13.0), (7.0, 16.5), (7.5, 21.5), (11.5, 25.5), (17.5, 26.5),
+           (23.5, 24.5), (25.5, 20.0), (24.0, 15.0), (19.5, 12.5), (14.5, 12.0))
+    for a, b in zip(pts, (*pts[1:], pts[0])):
+        p.line(*a, *b, 1.6)
+    p.box(9.5, 10.0, 3.0, 3.0, 1.5)
+    p.line(10.4, 10.0, 7.0, 5.8, 1.6)
+    p.line(7.0, 5.8, 13.0, 5.2, 1.6)
+    p.box(15.2, 18.0, 2.8, 2.8, 1.4)
+
+
 def _photo_3d(p):
     p.box(3, 9, 13, 12, 2)
     p.box(4.4, 10.4, 10.2, 9.2, 1.2, cut=True)
@@ -360,7 +371,8 @@ def _app_settings(p):
         p.box(x, y, 8, 8, 2)
 
 
-DRAWINGS = {"markup": _markup, "photo_3d": _photo_3d, "workflow": _workflow, "web_preview": _web_preview,
+DRAWINGS = {"markup": _markup, "lasso_target": _lasso_target, "photo_3d": _photo_3d, "workflow": _workflow,
+            "web_preview": _web_preview,
             "folder": _folder, "rules": _rules, "bug": _bug, "idea": _idea,
             "rig_retarget": _rig_retarget, "rig_game": _rig_game, "rig_root": _rig_root, "rig_clips": _rig_clips,
             "rig_ik": _rig_ik, "rig_ik_fk": _rig_ik_fk,

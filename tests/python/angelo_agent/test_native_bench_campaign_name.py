@@ -57,7 +57,7 @@ class LauncherTests(unittest.TestCase):
 
 
     def test_the_store_is_written_on_every_send_and_only_a_connections_folder_name_passes(self):
-        """A second sign-in kept in a store of its own (a Windows test VM's claude2-connections, 2026-11-26): a
+        """A second sign-in kept in a store of its own (angelo-win-ab-opus's claude2-connections, 2026-11-26): a
         request names it, and an earlier send's store never carries over."""
         code, meta, _ = inputs(None)
         self.assertEqual(code, 0)

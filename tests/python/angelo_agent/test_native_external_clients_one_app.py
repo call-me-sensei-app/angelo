@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """A machine signed in to only one app runs that app's prompts in the live client check, on launch models.
 
-The Codex live run on a Windows test VM (2026-11-27 17:10, ea08c55d383) never reached Codex: that machine has
+The Codex live run on angelo-win-aids-astra-a-c1 (2026-11-27 17:10, ea08c55d383) never reached Codex: that machine has
 a Codex sign-in only, the Windows harness required a Claude profile (``apps_found``) and then passed the missing
 profile's empty values to check_external_mcp_clients.py, which shifted every argument after them (``clients``: a usage
 error). The check now needs an app's program and profile only when a selected prompt launches it; Angelo's own agent
@@ -91,7 +91,7 @@ class OneAppMachines(unittest.TestCase):
 
 class SharedScene(unittest.TestCase):
     """The prompts share one scene, in PROMPTS order: a run of a later prompt alone gets what an earlier one makes
-    (2.2.0, a Windows test VM: ``--only codex_agent codex_stop`` found no MCPProbe to move, and the check then
+    (2.2.0, angelo-win-aids-sol-a-c1: ``--only codex_agent codex_stop`` found no MCPProbe to move, and the check then
     raised on the missing object, so no report was written)."""
 
     @classmethod
@@ -150,7 +150,7 @@ class WindowsHarness(unittest.TestCase):
                         self.text.index('Step "clients"'))
 
     def test_a_codex_older_than_the_pinned_runtime_stops_the_run_before_the_clients(self):
-        """2.2.0, a Windows test VM: stock Codex 0.163.0 (an older bench prep) knew no launch model, and ChatGPT
+        """2.2.0, angelo-win-ab-sol: stock Codex 0.163.0 (an older bench prep) knew no launch model, and ChatGPT
         refused gpt-6.2-sol only once the billed clients ran."""
         self.assertIn('scripts\\addons_core\\angelo_agent\\agent_runtime.json', self.text)
         self.assertIn("[version]$codexVersion -ge [version]$codexPinned", self.text)

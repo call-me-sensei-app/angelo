@@ -68,8 +68,8 @@ class Stop(RuntimeError):
 
 
 def dedicated_profile(codex_home, connection_id):
-    """A validated dedicated Codex profile, never ``~/.codex``, signed in to the evaluation account
-    (``provider_accounts``: only its id_token's claims are read)."""
+    """A validated dedicated Codex profile, never ``~/.codex``, signed in to account 2 (``provider_accounts``: only
+    its id_token's claims are read)."""
     path = Path(codex_home).expanduser().resolve()
     if path == (Path.home() / ".codex").resolve():
         raise SystemExit("--codex-home must be a dedicated profile, never ~/.codex")

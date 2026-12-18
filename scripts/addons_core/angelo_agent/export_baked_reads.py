@@ -36,7 +36,7 @@ import os
 import bpy
 import numpy
 
-from . import attribute_types, change_keys, export_baked_hidden as hidden
+from . import attribute_types, change_keys, export_baked_hidden as hidden, mesh_buffers
 from .blend_file_paths import node_file_places
 from .export_baked_images import READ_KEYS as KEYS, image_digest, image_key, image_path
 
@@ -303,7 +303,7 @@ class Reader:
         hasher.update(starts.tobytes())
         if not full:
             positions = numpy.empty(counts[0] * 3, dtype=numpy.float32)
-            mesh.vertices.foreach_get("co", positions)
+            mesh_buffers.read_positions(mesh, positions)
             hasher.update(positions.tobytes())
             return
         for attribute in sorted(mesh.attributes, key=lambda item: item.name):

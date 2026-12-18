@@ -147,12 +147,17 @@ entry that states the measured size (doc/angelo/agent_integration.rst).
 # Procedural Garment Shell, Deformable Physics, Wrinkle Maps, Char Precision, Takes, Light Mixer, Animator Pack,
 # Tactile Hand Feel, Puppet Pose, Volume SDF, Parametric Array, Metric UV):
 # measured 59,749 B legacy OFF / 59,819 B legacy ON; lean stays 2,685 B OFF / 2,755 B ON (+0 B).
-PLAN_BUDGET_BYTES = 59860
+# v3.0.0 integrated (+72 deferred action kinds -> 203 total: 7 core, 196 deferred; Jewelry Studio, CAD/BIM/IFC,
+# Game Dev Pipeline, Sparse Smoke/Fire & PBF Liquid, OpenUSD/Batch/Engine Bridges, Mesh-to-Hair, Foliage,
+# Layered 3D PBR/OpenPBR/MaterialX/POM, MoGraph Fields, Pro Scene, Voxel Skinning, Flesh, Time Editor,
+# Pose Connector, Motion Combo, Multi-Physics/Fracture, Neural Deformer, VRM/Extra Exports, Blockout Video):
+# measured 61,262 B legacy (+1,443 B = ~20 B/kind for +72 deferred names); lean stays 2,685 B OFF / 2,755 B ON (+0 B).
+PLAN_BUDGET_BYTES = 61350
 # v2.4.0 opt-r2: schema factoring (factor_object_oneof) + lossless description tightening + prompt/reference prose tightening:
-# lean plan schema stays 2,685 B OFF / 2,755 B ON; v2.5.0 128 kinds Claude lean appended instructions measured
-# 34,807 B OFF / 35,368 B ON incl. lead announcement (+539 B for 25 deferred action kind names).
+# lean plan schema stays 2,685 B OFF / 2,755 B ON; v3.0.0 203 kinds Claude lean appended instructions measured
+# 36,349 B OFF / 36,910 B ON incl. lead announcement (+1,542 B for +72 deferred action kind names).
 LEAN_PLAN_BUDGET_BYTES = 2800
-CLAUDE_LEAN_INSTRUCTION_BUDGET_BYTES = 35420
+CLAUDE_LEAN_INSTRUCTION_BUDGET_BYTES = 37000
 # Claude's instructions with the plan.
 # Raised 10,680 -> 10,720: the background-job sentence took the instructions 10,617 -> 10,714 B
 # (+97, measured; long_jobs.rst, "Model-visible bytes").
@@ -189,7 +194,8 @@ CLAUDE_LEAN_INSTRUCTION_BUDGET_BYTES = 35420
 # Integration restamp (candidate L 12-01): measured 16,136 B on the merged tree = ai-motion's 15,921 + gap-bake's +215
 # (light_maps and node_maps in angelo_job_start's arguments); both in BUDGET-LEDGER-2.2.0.md.
 # v2.4.0 opt-r2 lossless instruction prose tightening (measured 12,903 B + parallel ON <= 13,550 B).
-CLAUDE_INSTRUCTION_BUDGET_BYTES = 13550
+# v3.0.0 integrated (measured 13,175 B OFF / 13,700 B ON incl. 525 B lead announcement; still -2,436 B below v2.2.0's 16,136 B).
+CLAUDE_INSTRUCTION_BUDGET_BYTES = 13750
 # Every tool declared in full, as voice and external Codex threads declare them.
 # Raised 100,000 -> 101,200 with toolset 37: angelo_view's description states what each picture
 # shows, costs and leaves out (+1,632 B) and its schema gains region, image and frame (+256 B):
@@ -323,4 +329,6 @@ CLAUDE_INSTRUCTION_BUDGET_BYTES = 13550
 # measured 93,856 B (+1,342 B; still -21,001 B / -18.3% below v2.3.0's 114,857 B; lean plan +21 B = 2,685 B OFF / 2,755 B ON).
 # v2.5.0 integrated (+25 deferred action kind names -> 128 total kinds):
 # measured 94,401 B (+545 B; still -20,456 B / -17.8% below v2.3.0's 114,857 B; lean plan unchanged at 2,685 B OFF / 2,755 B ON).
-DECLARED_TOOLS_BUDGET_BYTES = 94460
+# v3.0.0 integrated (+72 deferred action kind names -> 203 total kinds):
+# measured 95,433 B (+1,032 B; still -19,424 B / -16.9% below v2.3.0's 114,857 B; lean plan unchanged at 2,685 B OFF / 2,755 B ON).
+DECLARED_TOOLS_BUDGET_BYTES = 95500

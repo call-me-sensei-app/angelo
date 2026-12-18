@@ -14,6 +14,7 @@ from .cloth_refit_state import (
     write_key_block_coords,
     write_original_coords,
 )
+from . import mesh_buffers
 
 _FMOD_SKIP_PROPS = frozenset({"rna_type", "type", "active", "show_expanded", "is_valid"})
 
@@ -259,7 +260,7 @@ def restore_garment_geom(garment_obj, snap):
                 kb.relative_key = rel
         restore_drivers(dst_keys, None, sk_snap["drivers"])
 
-    mesh.vertices.foreach_set("co", np.asarray(snap["verts"], dtype=np.float32).ravel())
+    mesh_buffers.write_positions(mesh, np.asarray(snap["verts"], dtype=np.float32).ravel())
     if snap["orig_attr"] is not None:
         write_original_coords(garment_obj, snap["orig_attr"])
     else:

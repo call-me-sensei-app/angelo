@@ -260,7 +260,7 @@ class CliFolderContract(unittest.TestCase):
     def test_no_function_assigns_a_variable_named_like_a_parameter_in_another_case(self):
         """PowerShell variable names ignore case: `$verdict = ...` in a function with a `$Verdict` parameter overwrote the
         path the session's verdict is written to, and the session died writing it (unbilled Opus dry on
-        a Windows test VM, 2026-12-01). A different spelling of a parameter is never a new variable."""
+        angelo-win-ab-opus at 37e24658eab, 2026-12-01). A different spelling of a parameter is never a new variable."""
         import re
         for name in ("windows_bench_cli.ps1", "windows_bench_tools.ps1", "windows_bench_preboot.ps1", "windows_final_runs.ps1",
                      "windows_bench_session_command.ps1", "windows_session_start.ps1"):

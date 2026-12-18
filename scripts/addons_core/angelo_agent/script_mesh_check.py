@@ -52,6 +52,7 @@ No ``bpy`` import; the executor passes it.
 """
 
 import contextlib
+from . import mesh_buffers
 
 MAX_ROWS = 16
 SEALED = "is_geometry_sealed"        # Topology and positions as Blender last found them.
@@ -96,7 +97,7 @@ def _finite(mesh):
         try:   # The position attribute's own array: one copy. A vertex at a time is ten times slower.
             mesh.attributes["position"].data.foreach_get("vector", values)
         except Exception:   # noqa: BLE001 - no such attribute to read here (a stand-in, an older Blender).
-            mesh.vertices.foreach_get("co", values)
+            mesh_buffers.read_positions(mesh, values)
         return bool(numpy.isfinite(values).all())
     except Exception:   # noqa: BLE001 - a scan that cannot be made is a validation, never a pass.
         return False

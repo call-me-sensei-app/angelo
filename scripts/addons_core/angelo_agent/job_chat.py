@@ -43,6 +43,7 @@ TITLES = {"RENDER_STILL": n_("Rendering a still"), "RENDER_ANIMATION": n_("Rende
           "EXPORT_ALEMBIC": n_("Exporting Alembic"),
           "UV_LAYOUT": n_("Laying out UVs"),
           "MOTION": n_("Making motion from words"),
+          "MOTION_COMBO": n_("Pose Connector"),
           "MOTION_BETWEEN": n_("Making an in-between"),   # A MOTION job with ``between`` (heading()).
           # angelo_view's RENDERED shading (job_spec.PREVIEW): the agent's look at the scene camera.
           "RENDER_PREVIEW": n_("Rendering a preview for the agent")}
@@ -85,6 +86,8 @@ def heading(record):
     kind = record["kind"]
     if kind == "MOTION" and "between" in (record.get("request") or {}):
         kind = "MOTION_BETWEEN"
+    elif kind == "MOTION" and "combo" in (record.get("request") or {}):
+        kind = "MOTION_COMBO"
     return _LABELS.get(record.get("id")) or TITLES.get(kind, kind)
 
 

@@ -117,6 +117,15 @@ class Receipt(unittest.TestCase):
         self.assertEqual(spec.find_result([("A_retopo", dict(self.FACTS, tag="j6")),
                                            ("B_retopo", self.FACTS)], "j7")[0], "B_retopo")
 
+    def test_receipt_surfaces_thin_part_recovery_and_notes(self):
+        enriched = dict(self.FACTS, recovered_parts=2, uncovered_parts_skipped=1, spacing_adapted=1,
+                        notes="2 thin or open part(s) were remeshed at finer local spacing.\n1 skipped.")
+        receipt = spec.receipt("Assembly_retopo", enriched)
+        self.assertEqual(receipt["recovered_parts"], 2)
+        self.assertEqual(receipt["uncovered_parts_skipped"], 1)
+        self.assertTrue(receipt["spacing_adapted"])
+        self.assertEqual(len(receipt["notes"]), 2)
+
 
 class Wiring(unittest.TestCase):
     def test_dispatch_builds_the_retopology_runner(self):

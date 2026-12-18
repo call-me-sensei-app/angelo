@@ -7,7 +7,7 @@ on torso/lower garments, refreshes stale synced keys & covered-body masks on re-
 multi-avatar ``Refit_*`` keys, and enforces body topology-modifier safety before masking.
 """
 
-from . import shape_key_sync as sk
+from . import shape_key_sync as sk, mesh_buffers
 from .cloth_body_eval import find_body_armature, mesh_world_arrays_fast
 from .cloth_refit_mask import update_covered_body_mask
 from .cloth_refit_rigid import (
@@ -236,7 +236,7 @@ def export_refit_shape_key(
                 write_key_block_coords(other, read_key_block_coords(other, n) + basis_shift)
 
         write_key_block_coords(basis, new_basis)
-        garment_obj.data.vertices.foreach_set("co", new_basis.astype(np.float32).ravel())
+        mesh_buffers.write_positions(garment_obj.data, new_basis.astype(np.float32).ravel())
         if original_key:
             write_key_block_coords(kb, orig_co)
             kb.value = 0.0

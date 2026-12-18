@@ -295,7 +295,7 @@ def status(settings, state_dir, cancelled=None):
     return gemini_subscription.CONNECTED, False
 
 
-def sign_in(settings, state_dir, cancelled=None):
+def sign_in(settings, state_dir, cancelled=None, *, on_browser=None):
     """The person's click: module docstring 1-3; ``(status, logged_in)``."""
     connection_id = settings.get("connection_id")
     if not connection_id:
@@ -309,7 +309,7 @@ def sign_in(settings, state_dir, cancelled=None):
         _published.pop(connection_id, None)   # A newer click: the older result is no longer the page's to settle.
     _attempt.token = token
     try:
-        return _sign_in(connection_id, state_dir, cancelled)
+        return _sign_in(connection_id, state_dir, cancelled, on_browser=on_browser)
     except Exception as error:   # The attempt's boundary: ended by the poll, whatever stopped it says the poll's reason.
         ended = _take_ended(connection_id)
         if ended is not None:
@@ -325,13 +325,13 @@ def sign_in(settings, state_dir, cancelled=None):
         _attempt.token = None
 
 
-def _sign_in(connection_id, state_dir, cancelled):
+def _sign_in(connection_id, state_dir, cancelled, *, on_browser=None):
     executable, base = inputs()
     antigravity_home.forget_mark(state_dir, connection_id)
     earlier = antigravity_home.generations(state_dir, connection_id)
     generation, home = antigravity_home.new_home(state_dir, connection_id)
     try:
-        _signed_in(connection_id, state_dir, cancelled, executable, base, generation, home)
+        _signed_in(connection_id, state_dir, cancelled, executable, base, generation, home, on_browser=on_browser)
     except BaseException:   # A sign-in that didn't finish leaves no home behind, signed in or not.
         antigravity_home.retire(state_dir, connection_id, [generation])
         raise
@@ -340,7 +340,7 @@ def _sign_in(connection_id, state_dir, cancelled):
     return gemini_subscription.CONNECTED, True
 
 
-def _signed_in(connection_id, state_dir, cancelled, executable, base, generation, home):
+def _signed_in(connection_id, state_dir, cancelled, executable, base, generation, home, *, on_browser=None):
     checked_version(executable, base, home)
     with Launch(executable, base, home, connection_id, sign_in=True, cancelled=cancelled) as launch:
         if not launch.signed_out_exactly():   # A new home must be signed out, by the protocol's own answer.
@@ -351,6 +351,8 @@ def _signed_in(connection_id, state_dir, cancelled, executable, base, generation
             ticket = antigravity_session.send_authenticate(launch.connection) if refused is None else None   # Browser.
         if ticket is None:
             raise gemini_subscription.failure(refused)
+        if on_browser is not None:
+            on_browser()
         try:   # Its process may end on the way (the eligibility poll): the reason it ended for (r20, r21).
             try:
                 launch.connection.wait(ticket, antigravity_session.SIGN_IN_SECONDS)

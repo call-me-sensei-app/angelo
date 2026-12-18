@@ -52,7 +52,7 @@ GIT_BASH_MISSING = ("Claude Code on Windows runs its commands through Git Bash, 
                     "Install Git for Windows (https://git-scm.com/downloads/win, or run: winget install Git.Git), "
                     "then reconnect. If Git is installed in another folder, set CLAUDE_CODE_GIT_BASH_PATH to its "
                     "bash.exe and restart Angelo.")
-INSTALL = {"claude": "npm install -g @anthropic-ai/claude-code", "codex": "npm install -g @openai/codex",
+INSTALL = {"opencode": "npm install -g opencode-ai", "claude": "npm install -g @anthropic-ai/claude-code", "codex": "npm install -g @openai/codex",
            "agy": "irm https://antigravity.google/cli/install.ps1 | iex"}
 
 

@@ -39,6 +39,7 @@ from .hand_grab_stack import (  # noqa: F401  re-exported for callers of hand_gr
     _RigidBody, armature_unpredicted, drawn_particles, particle_sources, shows_self, simulated, staged_blocker,
     stateful, unpredicted,
 )
+from . import mesh_buffers
 
 # Modifier types that keep the mesh's vertices, their count and order: on top of them the evaluated mesh is the skin,
 # vertex for vertex. Blender's own classification decides it (``ModifierTypeType::OnlyDeform`` and
@@ -406,7 +407,7 @@ def _evaluated(win, mesh_obj, names, with_triangles):
         if n > MAX_DISPLAYED_VERTICES:
             raise Unverifiable("the displayed mesh has more than %d vertices" % MAX_DISPLAYED_VERTICES)
         co = np.empty(n * 3)
-        temporary.vertices.foreach_get("co", co)
+        mesh_buffers.read_positions(temporary, co)
         found = {}
         for name in names:
             attribute = temporary.attributes.get(name)

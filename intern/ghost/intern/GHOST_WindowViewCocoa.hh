@@ -26,8 +26,13 @@
     NSRect candidate_window_position;
 
     /* Event data. */
-    GHOST_TEventImeData event;
-    std::string combined_result;
+    bool interpreting_key;
+    bool service_mark;
+    NSRange selection;
+    NSRange marked_range;
+    NSRange marked_selection;
+    NSRange replacement;
+    std::shared_ptr<GHOST_TEventImeData> event;
   } ime;
 #endif
 }
@@ -42,6 +47,7 @@
 #ifdef WITH_INPUT_IME
 - (void)beginIME:(int32_t)x y:(int32_t)y w:(int32_t)w h:(int32_t)h completed:(bool)completed;
 
+- (void)setImeSelection:(NSRange)selection;
 - (void)endIME;
 #endif
 
@@ -68,9 +74,7 @@
 #ifdef WITH_INPUT_IME
     ime.state_flag = 0;
     ime.candidate_window_position = NSZeroRect;
-    ime.event.cursor_position = -1;
-    ime.event.target_start = -1;
-    ime.event.target_end = -1;
+    ime.interpreting_key = false;
 
     /* Register a function to be executed when Input Method is changed using
      * "Control + Space" or language-specific keys (such as "EISU / KANA" key for Japanese). */
@@ -101,6 +105,20 @@
 - (void)keyDown:(NSEvent *)event
 {
 #ifdef WITH_INPUT_IME
+  /* Resolve a text service's preview before dispatching an ordinary key. Its
+   * insertText during interpretation would otherwise clear the mark silently.
+   * Leave keyboard-driven composition to the active input method. */
+  if (ime.service_mark) {
+    if (event.keyCode == kVK_Escape) {
+      [self setMarkedText:@"" selectedRange:NSMakeRange(0, 0)
+                         replacementRange:NSMakeRange(NSNotFound, 0)];
+      return;
+    }
+    [self unmarkText];
+    if (event.keyCode == kVK_Return || event.keyCode == kVK_ANSI_KeypadEnter) {
+      return; /* Accepting the phrase must not submit the draft. */
+    }
+  }
   [self checkKeyCodeIsControlChar:event];
   const bool ime_process = [self isProcessedByIme];
 #else
@@ -117,22 +135,25 @@
   {
     composing = YES;
 
+#ifdef WITH_INPUT_IME
+    ime.interpreting_key = true;
+    ime.event.reset();
+#endif
     /* Interpret event to call insertText. */
     @autoreleasepool {
       [self interpretKeyEvents:[NSArray arrayWithObject:event]]; /* Calls insertText. */
     }
 
 #ifdef WITH_INPUT_IME
+    ime.interpreting_key = false;
     // For Korean input, control characters are also processed by handleKeyEvent.
     const int controlCharForKorean = (GHOST_IME_COMPOSITION_EVENT | GHOST_IME_RESULT_EVENT |
                                       GHOST_IME_KEY_CONTROL_CHAR);
-    if (((ime.state_flag & controlCharForKorean) == controlCharForKorean)) {
+    if (ime.event && (ime.state_flag & controlCharForKorean) == controlCharForKorean) {
       system_cocoa_->handleKeyEvent(event);
     }
 
-    ime.state_flag &= ~(GHOST_IME_COMPOSITION_EVENT | GHOST_IME_RESULT_EVENT);
-
-    ime.combined_result.clear();
+    ime.event.reset();
 #endif
 
     return;
@@ -205,11 +226,64 @@ HANDLE_TABLET_EVENT(tabletProximity)
 - (void)composing_free
 {
   composing = NO;
+#ifdef WITH_INPUT_IME
+  ime.service_mark = false;
+#endif
 
   if (composing_text) {
     [composing_text release];
     composing_text = nil;
   }
+}
+
+#ifdef WITH_INPUT_IME
+/* Dictation and other text services call NSTextInputClient outside keyDown, even for an
+ * ASCII keyboard. During keyDown the ordinary keyboard path already handles ASCII and
+ * dead keys. Keep the input-source check for those synchronous callbacks only. */
+- (bool)beginImeCallback
+{
+  if (!(ime.state_flag & GHOST_IME_INPUT_FOCUSED) ||
+      (ime.interpreting_key && !(ime.state_flag & GHOST_IME_ENABLED)))
+  {
+    return false;
+  }
+  if (!ime.interpreting_key || !ime.event) {
+    ime.state_flag &= ~(GHOST_IME_COMPOSITION_EVENT | GHOST_IME_RESULT_EVENT);
+    ime.event = std::make_shared<GHOST_TEventImeData>();
+    ime.event->cursor_position = ime.event->target_start = ime.event->target_end = -1;
+  }
+  return true;
+}
+
+/* Repeated updates and unmarkText replace the original document span even
+ * when the marked string has a different length from the replaced text. */
+- (void)setImeReplacement:(NSRange)range
+{
+  /* The service can explicitly refer to the current mark in the displayed
+   * document. In the underlying draft that span still has its original length. */
+  if (!(ime.state_flag & GHOST_IME_COMPOSING) ||
+      (range.location != NSNotFound && !NSEqualRanges(range, ime.marked_range)))
+  {
+    ime.replacement = range;
+  }
+  if (ime.replacement.location != NSNotFound) {
+    /* Never wrap an out-of-range offset into a valid edit. */
+    const NSUInteger start = MIN(ime.replacement.location, NSUInteger(INT_MAX));
+    ime.event->replacement_start = int(start);
+    ime.event->replacement_end = int(start + MIN(ime.replacement.length, INT_MAX - start));
+  }
+}
+#endif
+
+- (NSString *)plainText:(id)chars
+{
+  return [chars isKindOfClass:[NSAttributedString class]] ? [chars string] : chars;
+}
+
+/* NSResponder services may use the single-argument variant. */
+- (void)insertText:(id)chars
+{
+  [self insertText:chars replacementRange:NSMakeRange(NSNotFound, 0)];
 }
 
 // Processes the Result String sent from the Input Method.
@@ -218,20 +292,20 @@ HANDLE_TABLET_EVENT(tabletProximity)
   [self composing_free];
 
 #ifdef WITH_INPUT_IME
-  if (ime.state_flag & GHOST_IME_ENABLED) {
+  if ([self beginImeCallback]) {
+    [self setImeReplacement:replacementRange];
     if (!(ime.state_flag & GHOST_IME_COMPOSING)) {
       [self processImeEvent:GHOST_kEventImeCompositionStart];
     }
 
     /* For Chinese and Korean input, insertText may be executed twice with a single keyDown. */
-    if (ime.state_flag & GHOST_IME_RESULT_EVENT) {
-      ime.combined_result += [self convertNSString:chars];
-    }
-    else {
-      ime.combined_result = [self convertNSString:chars];
-    }
-
-    [self setImeResult:ime.combined_result];
+    NSString *text = [self plainText:chars];
+    const NSUInteger start = ime.replacement.location == NSNotFound ? ime.selection.location :
+                                                                     ime.replacement.location;
+    ime.selection = NSMakeRange(MIN(start, NSUInteger(INT_MAX)) + text.length, 0);
+    ime.event->result += [self convertNSString:text];
+    ime.event->composite.clear();
+    ime.event->cursor_position = ime.event->target_start = ime.event->target_end = -1;
 
     /* For Korean input, both "Result Event" and "Composition Event"
      * can occur in a single keyDown. */
@@ -256,8 +330,8 @@ HANDLE_TABLET_EVENT(tabletProximity)
   if ([chars length] == 0) {
 #ifdef WITH_INPUT_IME
     /* Processes when the last Composition String is deleted. */
-    if (ime.state_flag & GHOST_IME_COMPOSING) {
-      [self setImeResult:std::string()];
+    if ((ime.state_flag & GHOST_IME_COMPOSING) && [self beginImeCallback]) {
+      ime.event->composite.clear();
       [self processImeEvent:GHOST_kEventImeComposition];
       [self processImeEvent:GHOST_kEventImeCompositionEnd];
       ime.state_flag &= ~GHOST_IME_COMPOSING;
@@ -267,14 +341,14 @@ HANDLE_TABLET_EVENT(tabletProximity)
     return;
   }
 
+#ifdef WITH_INPUT_IME
+  if (!ime.interpreting_key && !(ime.state_flag & GHOST_IME_INPUT_FOCUSED)) {
+    return;
+  }
+#endif
   /* Start composing. */
   composing = YES;
-  composing_text = [chars copy];
-
-  /* Chars of markedText by Input Method is an instance of NSAttributedString */
-  if ([chars isKindOfClass:[NSAttributedString class]]) {
-    composing_text = [[chars string] copy];
-  }
+  composing_text = [[self plainText:chars] copy];
 
   /* If empty, cancel. */
   if ([composing_text length] == 0) {
@@ -282,7 +356,18 @@ HANDLE_TABLET_EVENT(tabletProximity)
   }
 
 #ifdef WITH_INPUT_IME
-  if (ime.state_flag & GHOST_IME_ENABLED) {
+  if ([self beginImeCallback]) {
+    ime.service_mark = !ime.interpreting_key;
+    [self setImeReplacement:replacementRange];
+    const NSUInteger start = ime.replacement.location == NSNotFound ? ime.selection.location :
+                                                                     ime.replacement.location;
+    ime.marked_range = NSMakeRange(MIN(start, NSUInteger(INT_MAX)), composing_text.length);
+    ime.marked_selection = range;
+    if (range.location > composing_text.length ||
+        range.length > composing_text.length - range.location)
+    {
+      ime.marked_selection = NSMakeRange(composing_text.length, 0);
+    }
     if (!(ime.state_flag & GHOST_IME_COMPOSING)) {
       ime.state_flag |= GHOST_IME_COMPOSING;
       [self processImeEvent:GHOST_kEventImeCompositionStart];
@@ -301,6 +386,14 @@ HANDLE_TABLET_EVENT(tabletProximity)
 
 - (void)unmarkText
 {
+#ifdef WITH_INPUT_IME
+  /* AppKit may finish a provisional phrase by removing the mark without another insert.
+   * endIME clears the flags first when focus leaves, so it never commits a stale preview. */
+  if ((ime.state_flag & GHOST_IME_COMPOSING) && composing_text && !ime.interpreting_key) {
+    [self insertText:[[composing_text retain] autorelease]];
+    return;
+  }
+#endif
   [self composing_free];
 }
 
@@ -329,6 +422,11 @@ HANDLE_TABLET_EVENT(tabletProximity)
   unsigned int length = (composing_text) ? [composing_text length] : 0;
 
   if (composing) {
+#ifdef WITH_INPUT_IME
+    if (ime.state_flag & GHOST_IME_COMPOSING) {
+      return ime.marked_range;
+    }
+#endif
     return NSMakeRange(0, length);
   }
 
@@ -337,6 +435,15 @@ HANDLE_TABLET_EVENT(tabletProximity)
 
 - (NSRange)selectedRange
 {
+#ifdef WITH_INPUT_IME
+  if (ime.state_flag & GHOST_IME_COMPOSING) {
+    return NSMakeRange(ime.marked_range.location + ime.marked_selection.location,
+                       ime.marked_selection.length);
+  }
+  if (ime.state_flag & GHOST_IME_INPUT_FOCUSED) {
+    return ime.selection;
+  }
+#endif
   unsigned int length = (composing_text) ? [composing_text length] : 0;
   return NSMakeRange(0, length);
 }
@@ -345,12 +452,28 @@ HANDLE_TABLET_EVENT(tabletProximity)
 - (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actualRange
 {
 #ifdef WITH_INPUT_IME
-  if (ime.state_flag & GHOST_IME_ENABLED) {
+  if (ime.state_flag & GHOST_IME_INPUT_FOCUSED) {
+    if (actualRange) {
+      *actualRange = range;
+    }
     return ime.candidate_window_position;
   }
 #endif
   return NSZeroRect;
 }
+
+#ifdef WITH_INPUT_IME
+/* AppKit uses both screen rectangles to place the Dictation indicator in a custom view. */
+- (NSRect)unionRectInVisibleSelectedRange
+{
+  return [self firstRectForCharacterRange:self.selectedRange actualRange:nullptr];
+}
+
+- (NSRect)documentVisibleRect
+{
+  return [self.window convertRectToScreen:[self convertRect:self.visibleRect toView:nil]];
+}
+#endif
 
 - (NSUInteger)characterIndexForPoint:(NSPoint)point
 {
@@ -402,62 +525,74 @@ HANDLE_TABLET_EVENT(tabletProximity)
   [self setImeCandidateWinPos:x y:y w:w h:h];
 }
 
+- (void)setImeSelection:(NSRange)selection
+{
+  ime.selection = selection;
+}
+
 - (void)endIME
 {
+  /* A new field can take focus before the next dispatch. Cancel this window's
+   * pending callbacks here, as well as those already in the WM queue. */
+  auto *events = system_cocoa_->getEventManager();
+  events->removeTypeEvents(GHOST_kEventImeCompositionStart, window_cocoa_);
+  events->removeTypeEvents(GHOST_kEventImeComposition, window_cocoa_);
+  events->removeTypeEvents(GHOST_kEventImeCompositionEnd, window_cocoa_);
+
+  const bool had_mark = ime.state_flag & GHOST_IME_COMPOSING;
   ime.state_flag = 0;
-  ime.event.result.clear();
-  ime.event.composite.clear();
+  ime.selection = NSMakeRange(0, 0);
+  ime.event.reset();
 
   [self unmarkText];
-  @autoreleasepool {
-    [[NSTextInputContext currentInputContext] discardMarkedText];
+  if (had_mark) {
+    [self.inputContext discardMarkedText];
   }
 }
 
 - (void)processImeEvent:(GHOST_TEventType)imeEventType
 {
   auto event = std::make_unique<GHOST_EventIME>(
-      system_cocoa_->getMilliSeconds(), imeEventType, window_cocoa_, &ime.event);
+      system_cocoa_->getMilliSeconds(), imeEventType, window_cocoa_, ime.event);
   system_cocoa_->pushEvent(std::move(event));
+  if (!ime.interpreting_key) {
+    /* No NSEvent may follow a Dictation callback to trigger dispatch. */
+    system_cocoa_->notifyExternalEventProcessed();
+  }
 }
 
 - (std::string)convertNSString:(NSString *)inString
 {
   @autoreleasepool {
-    std::string str(inString.UTF8String);
-    return str;
+    const char *utf8 = inString.UTF8String;
+    return utf8 ? utf8 : "";
   }
 }
 
 - (void)setImeComposition:(NSString *)inString selectedRange:(NSRange)range
 {
-  ime.event.composite = [self convertNSString:inString];
+  ime.event->composite = [self convertNSString:inString];
 
   /* For Korean input, both "Result Event" and "Composition Event" can occur in a single keyDown.
    */
   if (!(ime.state_flag & GHOST_IME_RESULT_EVENT)) {
-    ime.event.result.clear();
+    ime.event->result.clear();
   }
 
   /* The target string is equivalent to the string in selectedRange of setMarkedText.
    * The cursor is displayed at the beginning of the target string. */
   @autoreleasepool {
-    char *front_string = (char *)[[inString substringWithRange:NSMakeRange(0, range.location)]
-        UTF8String];
-    char *selected_string = (char *)[[inString substringWithRange:range] UTF8String];
-    ime.event.cursor_position = strlen(front_string);
-    ime.event.target_start = ime.event.cursor_position;
-    ime.event.target_end = ime.event.target_start + strlen(selected_string);
+    if (range.location > inString.length || range.length > inString.length - range.location) {
+      ime.event->cursor_position = ime.event->target_start = ime.event->target_end = -1;
+      return;
+    }
+    NSString *front = [inString substringToIndex:range.location];
+    NSString *selected = [inString substringWithRange:range];
+    ime.event->cursor_position = [front lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    ime.event->target_start = ime.event->cursor_position;
+    ime.event->target_end = ime.event->target_start +
+                            [selected lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
   }
-}
-
-- (void)setImeResult:(std::string)result
-{
-  ime.event.result = result;
-  ime.event.composite.clear();
-  ime.event.cursor_position = -1;
-  ime.event.target_start = -1;
-  ime.event.target_end = -1;
 }
 
 - (void)checkKeyCodeIsControlChar:(NSEvent *)event

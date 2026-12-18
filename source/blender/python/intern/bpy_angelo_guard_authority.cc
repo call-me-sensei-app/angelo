@@ -166,7 +166,7 @@ static PyObject *guard_grant(PyObject * /*self*/, PyObject *args, PyObject *kwar
   if (confined()) {
     return refuse(SCRIPT_RUNS);
   }
-  if (!authority().take(idname, digest, now())) {
+  if (!authority().take_grant(idname, digest, now())) {
     return refuse(NOT_CLICKED);
   }
   const Scope::Control control(idname + "\n" + digest); /* Which control: Scope::control(). */

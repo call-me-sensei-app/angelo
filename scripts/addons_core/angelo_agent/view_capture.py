@@ -311,12 +311,19 @@ def _shaders_pending(window, area):
     return bool(bpy.app.is_job_running("SHADER_COMPILATION"))
 
 
-def _write_views(references, plans, encoded, shading):
-    """Write each PNG to a new private chat reference; discard all on failure."""
+def _write_views(references, plans, encoded, shading, provenance=None):
+    """Write each PNG to a new private chat reference (with optional iTXt provenance); discard all on failure."""
+    from . import review_provenance
     views, written = [], []
     try:
         for index, plan in enumerate(plans):
             png = plan["cached"]["png"] if plan["cached"] else encoded[index]
+            if provenance is not None and png:
+                try:
+                    view_prov = dict(provenance, extra={**(provenance.get("extra") or {}), "view_camera": _public_camera(plan["camera"])})
+                    png = review_provenance.embed_png_provenance(png, view_prov)
+                except ValueError:
+                    pass
             kind = framing_kind(plan["item"])
             label = view_free_camera.label(plan) or f"{plan['item'] if kind != 'REUSE' else 'Reused'} view"
             reference = references.new_observation(f"{label} · {shading.lower()}")
@@ -412,7 +419,24 @@ def execute(window, args, references, controller=None, wait_shaders=False):
         if scene_queries.document_epoch() != epoch:
             raise coded(RuntimeError("Document IDs were replaced during capture; search the scene and view again"),
                         "STALE_REVISION")
-    views = _write_views(references, plans, capture["encoded"], checked["shading"])
+    provenance, provenance_error = None, None
+    try:
+        from . import review_provenance
+        provenance = review_provenance.capture_scene_provenance(
+            window.scene, objects=objects if objects else None,
+        )
+    except Exception as exc:  # noqa: BLE001 - capture never fails due to optional provenance metadata.
+        provenance_error = f"{type(exc).__name__}: {exc}"
+    views = _write_views(references, plans, capture["encoded"], checked["shading"], provenance=provenance)
+    prov_summary = (
+        {
+            "input_digest": provenance["input_digest"], "frame": provenance["inputs"].get("frame"),
+            "meshes": len(provenance["inputs"].get("meshes") or ()),
+            "atlases": len(provenance["inputs"].get("atlases") or ()),
+            "where": "png_itxt",
+        }
+        if provenance is not None else None
+    )
     # LIT also depends on the scene's colour management and film settings, which no depsgraph update reports.
     _remember(plans, views, capture["encoded"],
               cacheable=not uncertainty and checked["shading"] not in (LIT, WEIGHT, DEPTH))
@@ -435,6 +459,8 @@ def execute(window, args, references, controller=None, wait_shaders=False):
                    "draw_wall_ms": round(capture["draw_wall_ms"], 3),
                    "encode_wait_wall_ms": round(capture["encode_wait_wall_ms"], 3)},
         "cache": view_cache.images.stats(),
+        "provenance": prov_summary,
+        "provenance_error": provenance_error,
         "note": ("Actual native pixels. Visible neighbors may appear; nearer geometry is cut away for fitted views. "
                  "Not a final render, and not authority for edits or sculpt pixel targeting."),
     }

@@ -56,7 +56,7 @@ for _path in (str(ROOT / "scripts/addons_core"), str(HERE)):
         sys.path.insert(0, _path)
 
 import bench_addon_pin as addon_pin  # noqa: E402  (the add-on the trials import and its stamp)
-import provider_isolation as isolation  # noqa: E402  (the trials' evaluation-account opt-in: connection_opt_in)
+import provider_isolation as isolation  # noqa: E402  (the trials' account-2 opt-in: connection_opt_in)
 import bench_gpu  # noqa: E402  (the GPU test VMs' Cycles preference)
 import bench_workdirs as workdirs  # noqa: E402
 import eval_answers  # noqa: E402

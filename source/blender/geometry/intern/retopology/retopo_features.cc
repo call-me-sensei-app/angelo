@@ -118,6 +118,12 @@ struct ScaleSides {
       for (const int f : et.tri_edges[size_t(t)]) {
         for (int i = et.offsets[size_t(f)]; i < et.offsets[size_t(f) + 1]; i++) {
           const int u = et.tris[size_t(i)];
+          /* Never wrap around to the opposite side of a thin plate, strut or tube. */
+          if (dot(normals[size_t(u)], normals[size_t(t0)]) < 0.1 &&
+              dot(normals[size_t(u)], normals[size_t(t1)]) < 0.1)
+          {
+            continue;
+          }
           if (distance_squared(centroids[size_t(u)], middle) <= r2 && seen.insert(u).second) {
             stack.push_back(u);
           }

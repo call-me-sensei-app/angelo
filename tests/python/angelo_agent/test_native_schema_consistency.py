@@ -68,10 +68,13 @@ POINTER_FIELDS = frozenset({"parent", "mirror_object", "operand", "object", "tar
                             "light_target", "garment_object", "eyes", "hair", "garments",
                             "body_object", "source_body", "curve", "curves", "head_object", "scalp_object",
                             "anatomy_colliders", "attachments", "cameras", "cascade_garments", "colliders",
-                            "collision_objects", "coupled_targets", "donor_armature", "donor_mesh", "guide_object",
-                            "light", "pin_target", "target_body_object", "target_mesh"})
+                            "collision_objects", "coupled_targets", "crown_objects", "curve_object", "donor_armature",
+                            "donor_mesh", "gem_object", "guide_object", "host_object", "host_ring", "light",
+                            "pin_target", "target_body_object", "target_mesh", "target_object", "target_objects",
+                            "target_ring", "origin"})
 # Enums spelled other than as Blender identifiers (UPPER_CASE), each for its own reason.
 SPELLINGS = {
+    "region": "anime hair guide regions (back, bangs, side_l, side_r), not RNA identifiers",
     "source": "library backend identifiers (angelo, blender, fab), not Blender RNA enums",
     "property": "RNA property names (location, rotation_euler, scale)",
     "interpolation": "a node's own RNA items where Blender spells them so (TEX_IMAGE: Linear, Closest...)",
@@ -82,7 +85,8 @@ SPELLINGS = {
     "code": "the engine preflight's finding codes, as angelo_engine_check returns them (transform_unapplied...)",
     "digits": "hand digit roles as hand_rig names them (thumb, index, middle, ring, little)",
     "view_transform": "Blender OCIO view transform names (Standard, AgX)",
-    "up_axis": "signed object up axis for object_place_on_surface (Z, Y, X, -Z, -Y, -X)",
+    "up_axis": "signed object up axis for object_place_on_surface and anim_motion_tools FACE_TRAVEL (Z, +Z, Y, +Y, X, +X, -Z, -Y, -X)",
+    "forward_axis": "signed travel forward axis for anim_motion_tools FACE_TRAVEL (+Y, -Y, +X, -X, +Z, -Z)",
     "keep": "what a MOTION pose holds: the whole body or one hand or foot (body, left_hand...), as its receipt says",
     "role": "humanoid skeletal joint role names (Hips, Spine, LeftHand...) matching puppet_pose_spec.ROLE_ORDER",
     **{name: "the backend's own vocabulary (Media Studio, team library)"

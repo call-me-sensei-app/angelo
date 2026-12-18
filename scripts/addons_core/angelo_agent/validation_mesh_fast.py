@@ -8,6 +8,7 @@ single C passes into NumPy arrays. Falls back cleanly on mock/non-RNA meshes.
 """
 
 import numpy as np
+from . import mesh_buffers
 
 
 class MeshObservation(dict):
@@ -65,7 +66,7 @@ def read_mesh_fast(data, nv, ne, nf, nl):
     try:
         coords32 = np.empty(nv * 3, dtype=np.float32)
         if nv and not _get_attr(data, "position", "POINT", "FLOAT_VECTOR", "vector", coords32):
-            data.vertices.foreach_get("co", coords32)
+            mesh_buffers.read_positions(data, coords32)
         coords = coords32.astype(np.float64).reshape(nv, 3)
 
         edges = np.empty(ne * 2, dtype=np.int32)

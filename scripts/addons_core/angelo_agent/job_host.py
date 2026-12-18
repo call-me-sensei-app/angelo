@@ -28,6 +28,8 @@ LOCKED_TURN = n_("Angelo is locked while job {job} runs. Send your message when 
 # The start receipt's ``workspace``: which folder ``output`` is relative to, said without a local path. It is the
 # file tools' workspace, whose root the context names once (context_ledger.TurnBlocks.workspace).
 WORKSPACE_PROJECT = "the file tools' workspace: the folder the open .blend file is saved in"
+WORKSPACE_DEFAULT_PROJECT = "the file tools' workspace: your default project folder from Preferences"
+WORKSPACE_OVERRIDE = "the file tools' workspace: this project's custom save folder"
 WORKSPACE_CHAT = ("the file tools' workspace: Angelo's own folder for this chat, because the .blend file is not saved "
                   "yet (the job's card has an Open button for the result)")
 
@@ -101,6 +103,9 @@ def _admit(controller, window, arguments, person=False, *, bake_outputs=None):
     if staging():
         raise JobRequestError("A staged change is still in progress; finish or stop it before starting a job", code="WRITER_BUSY")
     request = validate_job("angelo_job_start", arguments, person=person)
+    if request.get("output"):
+        from . import project_folder
+        project_folder.require_available_workspace(controller)
     target, resolved = None, {}
     if request["kind"] == "BAKE_MAPS" and bake_outputs is not None:
         resolved["approved_outputs"] = bake_outputs
@@ -180,8 +185,43 @@ def output_location(controller, output, identity, publishes, skip_requested=Fals
     writes, if_taken = free_names(output, identity, publishes, taken)
     location = {"writes": writes, "if_taken": if_taken}
     if root is not None:
-        location["workspace"] = (WORKSPACE_CHAT if own is not None and Path(root) == Path(own) else WORKSPACE_PROJECT)
+        res = getattr(controller, "project_folder_resolution", None)
+        src = getattr(res, "source", None) if res is not None and getattr(res, "available", True) else None
+        if src == "override":
+            location["workspace"] = WORKSPACE_OVERRIDE
+        elif src == "default_project":
+            location["workspace"] = WORKSPACE_DEFAULT_PROJECT
+        else:
+            location["workspace"] = (WORKSPACE_CHAT if own is not None and Path(root) == Path(own) else WORKSPACE_PROJECT)
     return location
+
+
+def _check_duplicate_render(controller, window, request, runner, facts, manager):
+    from . import project_folder
+    root = getattr(getattr(controller, "files", None), "root", None)
+    scene = getattr(window, "scene", None)
+    scene_name = getattr(runner, "scene_name", None) or getattr(scene, "name", "")
+    blend_path = getattr(runner, "blend_path", "") or ""
+    scene_fp = project_folder.scene_render_fingerprint(
+        scene, blend_path=blend_path, still=(request.get("kind") == "RENDER_STILL"),
+    )
+    sig = project_folder.render_signature(
+        request, facts or {}, root, blend_path=blend_path, scene_name=scene_name, scene_fingerprint=scene_fp,
+    )
+    if not sig:
+        return None, None
+    records = getattr(getattr(manager, "store", None), "records", None)
+    try:
+        from . import job_ui
+        exists_fn = lambda rec: job_ui.output_path(rec) is not None
+        path_fn = lambda rec: job_ui.output_path(rec)
+    except Exception:  # noqa: BLE001
+        exists_fn = None
+        path_fn = None
+    existing = project_folder.find_existing_render(records, sig, output_exists=exists_fn, published_path=path_fn)
+    if existing is not None and not request.get("force_new"):
+        raise project_folder.duplicate_render_error(existing)
+    return sig, existing
 
 
 def next_identity():
@@ -218,12 +258,19 @@ def precondition(controller, window, name, arguments):
     call = next((call for call in pending.values() if call.name == name and call.arguments is arguments), None)
     approved = getattr(getattr(call, "precondition", None), "bake_outputs", None)
     request, runner = _admit(controller, window, arguments, **({"bake_outputs": approved} if approved is not None else {}))
-    from . import job_ui, render_extensions
-    job_ui.manager().admit(request)  # Never offer an approval the queue would refuse.
-    # The extension code it would run, with its fingerprint: a change before dispatch is a changed precondition. Where
-    # a taken name's output goes is shown only (Precondition.shown).
+    from . import job_ui, project_folder, render_extensions
+    manager = job_ui.manager()
+    # Check duplicate renders BEFORE queue busy admission so an identical running render surfaces
+    # duplicate_render ("View progress") instead of a generic busy refusal.
     facts = dict(runner.describe(), **render_extensions.facts(runner))
+    _sig, existing = _check_duplicate_render(controller, window, request, runner, facts, manager)
+    manager.admit(request)  # Never offer an approval the queue would refuse.
     shown, name = {}, getattr(runner, "output_name", None) or request.get("output")
+    if existing is not None:
+        shown["existing_render"] = existing
+    res = getattr(controller, "project_folder_resolution", None)
+    if res is not None and getattr(res, "available", True):
+        shown["workspace_source"] = res.source
     if node_maps := facts.get("node_maps"):
         shown["node_maps"] = node_maps
         facts["node_maps"] = [{key: value for key, value in row.items() if key != "material"} for row in node_maps]
@@ -239,13 +286,33 @@ def precondition(controller, window, name, arguments):
         identity = _reservation(controller, request)
         shown.update(job=identity, taken=os.path.lexists(runner.output), writes=output_location(
             controller, name, identity, getattr(runner, "publishes", "folder"), True)["writes"])
+    full_paths = None
+    if name:
+        path_facts = dict(facts)
+        if getattr(runner, "plan_main_file", None):
+            path_facts["plan_main_file"] = runner.plan_main_file
+        full_paths = project_folder.render_output_paths(
+            getattr(getattr(controller, "files", None), "root", None), name, path_facts,
+            kind=request["kind"], request=request, writes=shown.get("writes") or name)
+        if full_paths:
+            shown["full_paths"] = full_paths
     checks = list(getattr(controller, "open_self_checks", None) or ())[:8]
     if checks:   # A build whose own checks fail now: the approval states it, as a fact (self_checks).
         facts["open_checks"] = checks
     bound_request = json.dumps(request, sort_keys=True)
+    ws_root = getattr(getattr(controller, "files", None), "root", None)
+    ws_binding = (
+        str(ws_root) if ws_root is not None else "",
+        getattr(res, "source", None) if res is not None else None,
+        getattr(res, "identity", None) if res is not None else None,
+        getattr(runner, "blend_path", "") or "",
+        json.dumps(full_paths, sort_keys=True) if full_paths else "",
+    ) if name else None
     if request["kind"] == "BAKE_MAPS":
         # Approval details read the facts JSON, while dispatch compares the full tuple.
-        bound_request = bound_request, (runner.node_bindings, runner.output_files)
+        bound_request = bound_request, (runner.node_bindings, runner.output_files), ws_binding
+    elif ws_binding is not None:
+        bound_request = bound_request, None, ws_binding
     result = Precondition((window.scene.session_uid, bound_request, json.dumps(facts, sort_keys=True)))
     result.shown = shown or None
     return result
@@ -269,12 +336,18 @@ def _execute(controller, window, name, arguments):
     approved = getattr(call, "precondition", None)
     outputs = getattr(approved, "bake_outputs", None)
     request, runner = _admit(controller, window, arguments, **({"bake_outputs": outputs} if outputs is not None else {}))
+    describe = getattr(runner, "describe", None)
+    sig, _existing = _check_duplicate_render(
+        controller, window, request, runner, describe() if callable(describe) else {}, manager)
     shown = getattr(approved, "shown", None) or {}
     if shown.get("writes") and getattr(runner, "output", None) is not None:
         runner.skip_requested = True   # A name the approval said is taken is never written, even if freed since.
     reserved = _reservation(controller, request, take=True) if shown.get("job") else None
     record = manager.submit(controller.state["id"], getattr(call, "id", ""), request, runner,
                             **({"identity": reserved} if reserved else {}))
+    if sig and isinstance(record.get("detail"), dict):
+        record["detail"]["render_signature"] = sig
+        getattr(getattr(manager, "store", None), "save", lambda: None)()
     result = {"job": record["id"], "status": record["status"], "kind": request["kind"],
               "note": "Runs in the background. Its progress and result arrive in a later message's jobs block; "
                       "do not sleep or poll. Scene changes are refused until it ends."}

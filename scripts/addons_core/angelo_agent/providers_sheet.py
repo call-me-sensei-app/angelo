@@ -27,7 +27,7 @@ class ConnectionSheet(BaseCard):
     priority = 60
     cancel_action = "cancel"
     default_action = "submit"
-    grants = frozenset({"submit"})   # Reaches new_connection: card_host shields it and never runs it as a default.
+    grants = frozenset({"submit", "connect_gemini"})   # Reaches new_connection / quick_connect: shielded in card_host.
 
     def __init__(self, group=CODING, connection_id="", provider="", method="", reuse_existing=None):
         from . import saved_keys_ui, ui
@@ -82,15 +82,8 @@ class ConnectionSheet(BaseCard):
             self.reuse = native_suggestions.reuse_by_default(self.provider, ui._authentication.status)
 
     def _subscription_note(self):
-        """The welcome card's words for what Connect does: reuse the sign-in found here, or open the browser."""
-        from . import first_run, native_suggestions, ui
-        from .provider_registry import MODE_BY_CONNECTION
-        mode = MODE_BY_CONNECTION.get((CODING, self.provider, "SUBSCRIPTION"))
-        if mode not in first_run.CONNECT:
-            return ""
-        found = native_suggestions.reuse_by_default(self.provider, ui._authentication.status)
-        note = first_run.CONNECT[mode]["signed_in" if found and self.reuse else "browser"]  # A marked message id.
-        return iface_(note)
+        from . import providers_page_groups
+        return providers_page_groups.subscription_note(self.provider, self.reuse)
 
     def _fix_method(self):
         supported = self._methods()
@@ -126,13 +119,14 @@ class ConnectionSheet(BaseCard):
             self.wipe()   # Destination changed out from under a buffered key: drop it rather than rebind it.
 
     def version(self):
-        from . import native_suggestions, ui
+        from . import native_suggestions, providers_page_groups, ui
         found = native_suggestions.reuse_by_default(self.provider, ui._authentication.status)  # A check that finishes.
         sec = getattr(self, "secret", None)
         return (self._version, self.key.text, sec.text if sec else "", self.name.text, self.model.text, self.workspace.text,
                 self.region, self.key.editing, sec.editing if sec else False, self.name.editing, self.model.editing,
                 self.workspace.editing, self.key.revealed, sec.revealed if sec else False, self.key.cursor, sec.cursor if sec else None,
-                self.name.cursor, self.model.cursor, self.workspace.cursor, self.select_open, self.region_open, self.highlight, found)
+                self.name.cursor, self.model.cursor, self.workspace.cursor, self.select_open, self.region_open, self.highlight, found,
+                providers_page_groups.gemini_subscription_available(self, bool(self.connection_id)))
 
     def _changed(self, host):
         self._version += 1
@@ -198,6 +192,9 @@ class ConnectionSheet(BaseCard):
                 b.gap(4)
                 sub_lbl = iface_("Subscription (MCP)") if self.group == GENAI else iface_("Subscription")
                 b.segmented("method", [("SUBSCRIPTION", sub_lbl), ("API_KEY", iface_("API key"))], self.method, width=b.inner)
+        busy = bool(self.status and self.status[0] in {"info", "success"})
+        from . import providers_page_groups
+        providers_page_groups.plan_gemini_subscription(self, b, editing, busy)
         b.gap(14)
         b.text_field("field", "name", self.name, placeholder=provider, label=iface_("Name (optional)"))
         connection_form.plan_workspace_fields(self, b, editing)
@@ -236,25 +233,12 @@ class ConnectionSheet(BaseCard):
         b.gap(12)
         b.disclosure("advanced", iface_("Advanced"), self.advanced)
         if self.advanced:
-            from .provider_registry import SPECS
-            models = (SPECS.get(self._mode()) or {}).get("models", ())
-            default_m = next((m for m in models if m.get("default")), models[0] if models else None)
-            placeholder = iface_("Default: {model}", model=default_m["name"]) if default_m else iface_("Runtime default")
-            b.gap(6)
-            b.text_field("field", "model", self.model, placeholder=placeholder, label=iface_("Model ID"))
-            b.gap(4)
-            hint = iface_("Blank uses {model}.", model=default_m["name"]) if default_m else iface_("Blank uses the runtime's default model.")
-            b.paragraph(hint, 12, tk.MUTED)
-            if any(not m.get("images", True) for m in models) and any(m.get("images") for m in models):
-                no_img = ", ".join(m["name"] for m in models if not m.get("images"))
-                b.gap(2)
-                b.paragraph(iface_("{models} is text-only (no viewport screenshots).", models=no_img), 12, tk.MUTED)
+            providers_page_groups.plan_advanced_model(self, b)
         if self.status:
             b.gap(14)
             kind, title, body = self.status
             b.notice(kind, title, body)
         b.gap(18)
-        busy = bool(self.status and self.status[0] in {"info", "success"})
         confirm = iface_("Save") if self.editing else iface_("Connect")
         b.buttons([("cancel", None, iface_("Close") if busy else iface_("Cancel"), "secondary", True), ("submit", None, confirm, "primary", not busy)])
         height = b.height()
@@ -317,7 +301,7 @@ class ConnectionSheet(BaseCard):
                 field.paste(target, clip)
                 if target in (self.key, getattr(self, "secret", None)):
                     self._key_target = self._target() if self._has_secret() else None
-        elif action in {"remember", "reuse", "advanced", "submit", "get_key"}:
+        elif action in {"remember", "reuse", "advanced", "submit", "get_key", "connect_gemini"}:
             self._close_select()
             self._end_editing()
             if action == "remember":
@@ -328,6 +312,9 @@ class ConnectionSheet(BaseCard):
                 self.advanced = not self.advanced
             elif action == "submit":
                 self.submit(host)
+            elif action == "connect_gemini":
+                if self._connect_gemini(host):
+                    return
             elif self._key_url():
                 bpy.ops.wm.url_open(url=self._key_url())
         if self._target() != before:
@@ -434,6 +421,25 @@ class ConnectionSheet(BaseCard):
         self.started = time.monotonic()
         self._check(host)
 
+    def _connect_gemini(self, host):
+        """Start Connect Gemini from Add connection and restore a previously dismissed offer row."""
+        from . import gemini_subscription, grant_hints, providers_page_groups, ui
+        if (self.status and self.status[0] in {"info", "success"}) or not providers_page_groups.gemini_subscription_available(self, bool(self.connection_id)):
+            return False
+        error_detail = ""
+        try:
+            result = grant_guard.clicked(bpy.ops.angelo).quick_connect('EXEC_DEFAULT', mode=gemini_subscription.MODE)
+        except RuntimeError as error:
+            result, error_detail = {'CANCELLED'}, str(error).strip().split("\n")[-1].strip()
+        if 'FINISHED' in result:
+            providers_page_groups.gemini_connected(ui.connections())
+            self.wipe()
+            host.close("done")
+            return True
+        if not grant_hints.answered():
+            self.status = ("error", iface_("Not connected yet"), error_detail)
+        return False
+
     def _start_signin(self, ui):
         """Retry subscription sign-in for a saved record through its guarded Sign in again action."""
         from . import grant_hints
@@ -479,6 +485,9 @@ class ConnectionSheet(BaseCard):
 
     def closed(self, how):
         self.wipe()
+        if how in {"cancel", "lost"}:
+            from . import providers_page_groups
+            providers_page_groups.clear_key_form()
 
 
 def open_over_chat(**values):

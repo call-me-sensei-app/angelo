@@ -225,7 +225,9 @@ class NewChatModelTests(unittest.TestCase):
         wanted = {"create_session"}
         body = [node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef) and node.name in wanted]
         self.assertEqual({node.name for node in body}, wanted)
+        from angelo_agent import new_chat_model
         self.ui = {"__name__": "angelo_agent.ui", "__package__": "angelo_agent", "chat_start_states": states,
+                   "new_chat_model": new_chat_model,
                    "get_controller": lambda: self.current, "find_connection": self.records.get,
                    "connection_ready": lambda record: record["id"] in self.ready,
                    "ready_connections": lambda: [self.records[i] for i in self.ready],

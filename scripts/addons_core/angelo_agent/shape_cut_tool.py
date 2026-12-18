@@ -18,7 +18,7 @@ import gpu
 from bpy_extras import view3d_utils
 from gpu_extras.batch import batch_for_shader
 
-from . import input_policy, shape_cut, shape_cut_geometry as geo, shape_cut_spec as spec_mod, timer_jobs, ui_tokens
+from . import input_policy, shape_cut, shape_cut_geometry as geo, shape_cut_spec as spec_mod, timer_jobs, ui_tokens, mesh_buffers
 from .ui_text import iface_, n_
 
 TITLE = n_("Shape Cut")
@@ -268,7 +268,7 @@ class ANGELO_OT_shape_cut(bpy.types.Operator):
                 if cut["depth"] == spec_mod.THROUGH else None
             for name, solid in zip(self.made["cutters"], spec_mod.solids(cut, through)):
                 mesh = bpy.data.objects[name].data
-                mesh.vertices.foreach_set("co", [c for vert in solid["verts"] for c in vert])
+                mesh_buffers.write_positions(mesh, [c for vert in solid["verts"] for c in vert])
                 mesh.update()
             return
         try:

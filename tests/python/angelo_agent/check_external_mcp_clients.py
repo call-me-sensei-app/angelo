@@ -74,7 +74,7 @@ EXPECT = {"claude_agent": lambda objects, calls: "MCPProbe" in objects and "ange
 # What a prompt acts on that an earlier prompt makes (the scene is shared, prompts run in PROMPTS order), and where
 # that prompt leaves it. A run that selects the later prompt without the earlier one gets the object made for it
 # before the first prompt (``fixtures``), as that prompt would have left it: a Codex-only machine's run
-# (``--only codex_agent codex_stop``, 2.2.0 on a Windows test VM) found no MCPProbe to move and failed.
+# (``--only codex_agent codex_stop``, 2.2.0 on angelo-win-aids-sol-a-c1) found no MCPProbe to move and failed.
 MAKES = {"claude_agent": {"MCPProbe": (0, 0, 2)}}
 NEEDS = {"codex_agent": ("MCPProbe",)}
 

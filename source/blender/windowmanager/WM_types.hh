@@ -1283,6 +1283,9 @@ struct wmIMEData {
   int sel_start;
   /** End of the selection. */
   int sel_end;
+  /** Half-open document range in UTF-16 units, or -1 for the current selection. */
+  int replacement_start = -1;
+  int replacement_end = -1;
 };
 #endif
 

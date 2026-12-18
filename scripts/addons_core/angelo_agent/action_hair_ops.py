@@ -252,6 +252,18 @@ def apply_stylized_hair_braid(context, operation):
     )
 
 
+def apply_stylized_hair_texture(context, obj, operation):
+    from .hair_texture_ops import apply_texture
+    _mesh(context, obj)
+    try:
+        receipt = apply_texture(obj, operation["parameters"], stage=context)
+    except RefusalError:
+        raise
+    except ValueError as error:
+        raise RefusalError(str(error), code="VALIDATION") from error
+    return _readback(obj, operation, **receipt)
+
+
 def apply_stylized_hair_highlight(context, obj, operation):
     """Build and assign an EEVEE Next + Cycles stylized anime hair highlight material on ``obj``."""
     mesh = _mesh(context, obj, slots=True)
@@ -430,12 +442,20 @@ def apply_stylized_hair_spec(context, operation):
     _update_stage(context)
 
     audit = hrunner.audit_spec_build(context.scene, result, depsgraph=context.view_layer.depsgraph)
+    from . import hair_sculpt_spec_deep_audit as hdeep
+    audit.update(hdeep.audit_built_hair_geometry(result, spec))
+    hdeep.annotate_observed_and_viewport_links(audit, result['built_by_layer'], inferred_locks=audit.get('inferred_locks', ()))
     preflight = hrunner.preflight_spec_widths(spec)
-    # Bind to temporary IDs while building, but keep reproducible names in the JSON and hash.
     saved_spec = dict(spec, head_object=live_colliders[0], anatomy_colliders=live_colliders, cameras=live_cameras)
     spec_sha256 = hashlib.sha256(json.dumps(saved_spec, sort_keys=True).encode('utf-8')).hexdigest()
     quality_fields = ('hard_gates', 'silhouette_smoothness', 'silhouette_fairing', 'mask_warnings')
     quality = {key: audit[key] for key in quality_fields if key in audit}
+    rw = audit.get('all_layer_root_widths') or {}
+    hu = audit.get('hidden_undersides') or {}
+    quality['deep_hair_audit'] = {
+        'pinched_roots': int(rw.get('pinched_count', 0)), 'min_root_width_mm': rw.get('min_root_width_mm', 0.0),
+        'hollow_undersides': int(hu.get('hollow_underside_count', 0)), 'inferred_locks': len(audit.get('inferred_locks', ())),
+    }
     persisted = False
     if params.get('persist_datablock', True):
         # Store directly on the staged root Empty so previews, commits, and Blender Undo stay 100% atomic.

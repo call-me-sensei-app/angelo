@@ -48,6 +48,8 @@ PRESETS = {
     ("UNITY", "FBX"): dict(_FBX),
     ("UNREAL", "FBX"): dict(_FBX, mesh_smooth_type="FACE"),
     ("GODOT", "FBX"): dict(_FBX),
+    # Roblox Studio imports embedded PBR textures from FBX; STRIP would drop every image texture.
+    ("ROBLOX", "FBX"): dict(_FBX, path_mode="COPY", embed_textures=True, apply_unit_scale=True),
 }
 # Which Blender importer reads the file back as the engine's does: Unity and Unreal read FBX with Autodesk's SDK,
 # which Blender's Python importer follows; Godot reads FBX with ufbx, Blender's native importer.
@@ -212,6 +214,21 @@ def export(window, path, request, params=None):
     try:
         with preserve(window, object_mode=True, animation=True) as context:
             target = request["target"]
+            if request.get("format") == "PROCEDURAL":
+                from .motion_package import export_take
+                return export_take(context, path, request)
+            if request.get("format") in ("VRM", "VRM0"):
+                from . import vrm_export
+                vrm_fmt = request["format"]
+                spec = "1.0" if vrm_fmt == "VRM" else "0.0"
+                phase = "write"
+                report = vrm_export.export_vrm(
+                    window, path, spec_version=spec, selection_only=bool(request.get("selection_only", False)),
+                    readback_hook=witness_readback,
+                )
+                if report.get("verified") is not True:
+                    raise ExportFailure("report")
+                return dict(report, target=target, format=vrm_fmt, engine_version=request.get("engine_version"))
             fmt = engine_preflight.resolve_format(target, request.get("format", "AUTO"))
             selection_only = bool(request.get("selection_only", False))
             report, facts, options = engine_preflight.run(window, target, fmt, request.get("engine_version"),
@@ -228,10 +245,27 @@ def export(window, path, request, params=None):
             size, skipped_tracks = _write(window, path, fmt, options, selection_only)
             export_ms = round((time.perf_counter() - started) * 1000.0, 1)
             phase = "report"
+            artifact_sha256 = None
+            decoded_budget = None
             with witness_readback(path, size):
+                import hashlib
+                with open(path, "rb") as fh:
+                    raw_written = fh.read()
+                artifact_sha256 = hashlib.sha256(raw_written).hexdigest()
+                if fmt == "GLB":
+                    try:
+                        from . import device_budget
+                        decoded_budget = device_budget.measure_bytes(raw_written)
+                    except Exception:  # noqa: BLE001
+                        decoded_budget = None
                 checked = checked or readback(window, path, fmt, target, objects, context.scene, source=source,
                                               _animation_protected=True)
                 checked["findings"].extend(skipped_tracks)
+                if target == "ROBLOX":
+                    from . import engine_roblox_rules
+                    oversize = engine_roblox_rules.file_size_finding(size)
+                    if oversize is not None:
+                        checked["findings"].append(oversize)
     except UnsupportedMode as error:
         diagnostic("mode", error)
         raise ExportFailure("mode") from None
@@ -242,16 +276,40 @@ def export(window, path, request, params=None):
         raise ExportFailure(phase) from None
     verified = checked["verified"]
     verdict = _worst(report["findings"] + checked["findings"]) if verified is True else "unverified"
-    return {"target": target, "format": fmt, "engine_version": request.get("engine_version"),
-            "preset": {key: options[key] for key in sorted(options) if key in PRESETS.get((target, fmt), {})
-                       or key in ("apply_scale_options", "bake_anim_use_all_actions", "mesh_smooth_type")},
-            "preflight": report, "readback": checked, "verdict": verdict, "verified": verified,
-            "exported_objects": len(objects), "bytes": size, "export_ms": export_ms}
+    out = {"target": target, "format": fmt, "engine_version": request.get("engine_version"),
+           "preset": {key: options[key] for key in sorted(options) if key in PRESETS.get((target, fmt), {})
+                      or key in ("apply_scale_options", "bake_anim_use_all_actions", "mesh_smooth_type")},
+           "preflight": report, "readback": checked, "verdict": verdict, "verified": verified,
+           "exported_objects": len(objects), "bytes": size, "export_ms": export_ms}
+    if artifact_sha256:
+        out["artifact_sha256"] = artifact_sha256
+    if decoded_budget is not None:
+        out["decoded_budget"] = decoded_budget
+    return out
 
 
 def for_agent(report):
     """``report`` as a tool result: the preflight and read-back findings grouped by rule (``engine_findings``)."""
     from .engine_findings import EXAMPLES, summarize
+    if report.get("format") == "PROCEDURAL":
+        return dict(report, note="Verified the runtime archive and motion data. Bind to the matching skeleton "
+                                 "as described in README.txt. Game playback is not tested by this export.")
+    if report.get("format") in ("VRM", "VRM0"):
+        preflight = summarize((report.get("preflight") or {}).get("findings") or ())
+        checked = report.get("readback") or {}
+        rb = dict(summarize(checked.get("findings") or ()), importer=checked.get("importer", "VRM"),
+                  ms=checked.get("ms", 0.0), clips=[])
+        answer = {k: v for k, v in report.items() if k not in {"preflight", "readback"}}
+        if report.get("verified") is not True:
+            note = "VRM verification could not verify the file; inspect readback findings."
+        elif report.get("verdict") == "errors":
+            note = "VRM export reported errors; inspect preflight and readback findings."
+        elif report.get("verdict") == "warnings":
+            note = "Verified VRM binary container with warnings; inspect preflight and readback findings."
+        else:
+            note = "Verified VRM binary container, humanoid bones, expressions, MToon materials, and spring bones."
+        answer.update(preflight=preflight, readback=rb, note=note)
+        return answer
     preflight = engine_preflight.for_agent(report["preflight"])
     preflight.pop("target", None)
     preflight.pop("format", None)

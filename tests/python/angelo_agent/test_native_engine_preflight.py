@@ -219,6 +219,186 @@ class RuleScopeTests(unittest.TestCase):
         self.assertEqual(where(facts(obj("Box"), images=[raw]), "colour_space"), set())
         self.assertEqual(where(facts(obj("Box"), images=[dict(raw, roles=["colour"])]), "colour_space"), ALL)
 
+    def test_flipped_and_inward_faces_warn_everywhere(self):
+        inward = obj("Crate", winding={"flipped_faces": 0, "inward_shells": 1, "inward_faces": 6,
+                                       "non_orientable": False, "fix_safe": True, "fix_blocker": None})
+        self.assertEqual(where(facts(inward), "flipped_faces"), ALL)
+        finding = next(item for item in evaluate(facts(inward), "GODOT", "GLB", PROFILES[("GODOT", "GLB")])
+                       if item["code"] == "flipped_faces")
+        self.assertEqual(finding["severity"], "warn")
+        self.assertEqual(finding["fixable"], "recalc_normals")
+        self.assertIn("inward-facing closed shell", finding["message"])
+        self.assertEqual(finding["facts"]["inward_faces"], 6)
+        self.assertEqual(finding["facts"]["inward_shells"], 1)
+        self.assertTrue(finding["facts"]["fix_safe"])
+
+        # Double-sided glTF material adjusts impact wording cleanly.
+        ds_crate = obj("LeafBox", winding={"flipped_faces": 2, "inward_shells": 0, "inward_faces": 0,
+                                           "non_orientable": False, "fix_safe": True, "fix_blocker": None,
+                                           "double_sided": True})
+        ds_finding = next(item for item in evaluate(facts(ds_crate), "GODOT", "GLB", PROFILES[("GODOT", "GLB")])
+                          if item["code"] == "flipped_faces")
+        self.assertIn("double-sided", ds_finding["message"])
+
+        # Blocked auto-fix carries tailored remediation & structured fix_blocker.
+        unsafe = obj("Trim", winding={"flipped_faces": 2, "inward_shells": 0, "inward_faces": 0,
+                                      "non_orientable": False, "fix_safe": False, "fix_blocker": "negative_scale",
+                                      "negative_scale": True})
+        finding2 = next(item for item in evaluate(facts(unsafe), "UNITY", "FBX", PROFILES[("UNITY", "FBX")])
+                        if item["code"] == "flipped_faces")
+        self.assertIsNone(finding2["fixable"])
+        self.assertIn("2 faces with flipped winding", finding2["message"])
+        self.assertIn("Ctrl+A", finding2["fix"])
+        self.assertEqual(finding2["facts"]["fix_blocker"], "negative_scale")
+
+        # Over-cap mesh emits explicit INFO flipped_faces_skipped instead of silent pass.
+        huge = obj("Sculpt", winding={"skipped": True, "skip_reason": "triangle_limit",
+                                      "triangles": 500_004, "limit": 500_000})
+        skip_finding = next(item for item in evaluate(facts(huge), "GODOT", "GLB", PROFILES[("GODOT", "GLB")])
+                            if item["code"] == "flipped_faces_skipped")
+        self.assertEqual(skip_finding["severity"], "info")
+        self.assertIsNone(skip_finding["fixable"])
+        self.assertTrue(skip_finding["facts"]["skipped"])
+        self.assertEqual(skip_finding["facts"]["triangles"], 500_004)
+
+    def test_winding_analysis_detects_inward_flipped_and_ignores_cavities_and_open_shells(self):
+        import time
+        import numpy as np
+        from angelo_agent import engine_winding
+
+        def box_tris(lo, hi, invert=False):
+            x0, y0, z0 = lo
+            x1, y1, z1 = hi
+            pts = np.array([
+                [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+                [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+            ], dtype=np.float64)
+            tris = np.array([
+                [0, 3, 2], [0, 2, 1], [4, 5, 6], [4, 6, 7],
+                [0, 1, 5], [0, 5, 4], [2, 3, 7], [2, 7, 6],
+                [0, 4, 7], [0, 7, 3], [1, 2, 6], [1, 6, 5],
+            ], dtype=np.int32)
+            polys = np.array([0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5], dtype=np.int32)
+            if invert:
+                tris = tris[:, [0, 2, 1]]
+            return pts, tris, polys
+
+        def tet_tris(offset, invert=False):
+            ox, oy, oz = offset
+            pts = np.array([[ox, oy, oz], [ox + 1, oy, oz], [ox, oy + 1, oz], [ox, oy, oz + 1]], dtype=np.float64)
+            tris = np.array([[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]], dtype=np.int32)
+            if invert:
+                tris = tris[:, [0, 2, 1]]
+            return pts, tris
+
+        # Clean outward box -> None.
+        p, t, polys = box_tris((-1, -1, -1), (1, 1, 1))
+        self.assertIsNone(engine_winding.analyze_triangles(p, t, poly_indices=polys))
+
+        # Inside-out 6-quad box -> reports 6 polygons (not 12 triangles!).
+        p_in, t_in, polys_in = box_tris((-1, -1, -1), (1, 1, 1), invert=True)
+        res_in = engine_winding.analyze_triangles(p_in, t_in, poly_indices=polys_in, return_bad_polys=True)
+        self.assertIsNotNone(res_in)
+        self.assertEqual(res_in["inward_shells"], 1)
+        self.assertEqual(res_in["inward_faces"], 6)
+        self.assertEqual(res_in["bad_poly_indices"], [0, 1, 2, 3, 4, 5])
+
+        # Split-vertex flat-shaded inward box (unique verts per triangle) -> welded & caught!
+        flat_p = p_in[t_in.reshape(-1)]
+        flat_t = np.arange(len(flat_p), dtype=np.int32).reshape(-1, 3)
+        res_flat = engine_winding.analyze_triangles(flat_p, flat_t, poly_indices=polys_in)
+        self.assertIsNotNone(res_flat)
+        self.assertEqual(res_flat["inward_shells"], 1)
+        self.assertEqual(res_flat["inward_faces"], 6)
+
+        # Single flipped quad on an outward box -> flipped_faces == 1 (1 polygon).
+        t_one = t.copy()
+        t_one[0] = t_one[0][[0, 2, 1]]
+        t_one[1] = t_one[1][[0, 2, 1]]
+        res_one = engine_winding.analyze_triangles(p, t_one, poly_indices=polys, return_bad_polys=True)
+        self.assertIsNotNone(res_one)
+        self.assertEqual(res_one["flipped_faces"], 1)
+        self.assertEqual(res_one["bad_poly_indices"], [0])
+
+        # Hollow shell (outer outward box + inner inward cavity) -> clean.
+        p_cav, t_cav, polys_cav = box_tris((-0.5, -0.5, -0.5), (0.5, 0.5, 0.5), invert=True)
+        p_hol = np.vstack([p, p_cav])
+        t_hol = np.vstack([t, t_cav + len(p)])
+        polys_hol = np.concatenate([polys, polys_cav + 6])
+        self.assertIsNone(engine_winding.analyze_triangles(p_hol, t_hol, poly_indices=polys_hol))
+
+        # 1 reversed triangle on the ENCLOSING outer shell -> valid cavity NOT falsely flagged inward!
+        t_hol_outer_bad = t_hol.copy()
+        t_hol_outer_bad[0] = t_hol_outer_bad[0][[0, 2, 1]]
+        t_hol_outer_bad[1] = t_hol_outer_bad[1][[0, 2, 1]]
+        res_ob = engine_winding.analyze_triangles(p_hol, t_hol_outer_bad, poly_indices=polys_hol, return_bad_polys=True)
+        self.assertEqual(res_ob["flipped_faces"], 1)
+        self.assertEqual(res_ob["inward_shells"], 0)
+        self.assertEqual(res_ob["bad_poly_indices"], [0])
+
+        # 1 reversed quad on the nested INWARD cavity -> reports 1 flipped polygon (not 5!).
+        t_hol_cav_bad = t_hol.copy()
+        t_hol_cav_bad[12] = t_hol_cav_bad[12][[0, 2, 1]]
+        t_hol_cav_bad[13] = t_hol_cav_bad[13][[0, 2, 1]]
+        res_cb = engine_winding.analyze_triangles(p_hol, t_hol_cav_bad, poly_indices=polys_hol, return_bad_polys=True)
+        self.assertEqual(res_cb["flipped_faces"], 1)
+        self.assertEqual(res_cb["inward_shells"], 0)
+        self.assertEqual(res_cb["bad_poly_indices"], [6])
+
+        # Intersecting inward box sticking out of outer box -> order-independent inward detection!
+        p_int, t_int, _ = box_tris((0.2, -0.5, -0.5), (1.8, 0.5, 0.5), invert=True)
+        p_mix = np.vstack([p, p_int])
+        t_mix_a = np.vstack([t, t_int + len(p)])
+        t_mix_b = np.vstack([t, t_int[::-1] + len(p)])
+        res_a = engine_winding.analyze_triangles(p_mix, t_mix_a)
+        res_b = engine_winding.analyze_triangles(p_mix, t_mix_b)
+        self.assertEqual(res_a["inward_shells"], 1)
+        self.assertEqual(res_b["inward_shells"], 1)
+
+        # Two inward unit tetrahedra separated by 10,000 units -> BOTH caught (local per-component vol_eps).
+        pa, ta = tet_tris((0, 0, 0), invert=True)
+        pb, tb = tet_tris((10_000, 0, 0), invert=True)
+        res_far = engine_winding.analyze_triangles(np.vstack([pa, pb]), np.vstack([ta, tb + len(pa)]))
+        self.assertEqual(res_far["inward_shells"], 2)
+
+        # Inward tetrahedron with an attached non-manifold fin -> inward tet STILL caught!
+        fin_p = np.vstack([pa, [[0.5, -1.0, 0.0]]])
+        fin_t = np.vstack([ta, [[0, 1, 4]]])
+        res_fin = engine_winding.analyze_triangles(fin_p, fin_t)
+        self.assertIsNotNone(res_fin)
+        self.assertEqual(res_fin["inward_shells"], 1)
+        self.assertGreaterEqual(res_fin["non_manifold_edges"], 1)
+
+        # Over-cap triangle count -> returns explicit skipped dict, NEVER silent None!
+        big_p = np.zeros((4, 3), dtype=np.float64)
+        big_t = np.zeros((engine_winding.MAX_WINDING_TRIANGLES + 4, 3), dtype=np.int32)
+        res_cap = engine_winding.analyze_triangles(big_p, big_t)
+        self.assertTrue(res_cap and res_cap.get("skipped") is True)
+        self.assertEqual(res_cap["triangles"], engine_winding.MAX_WINDING_TRIANGLES + 4)
+
+        # 2,000 separated tetrahedra (half inward) -> O(N) performance (< 1.5s) and exact count!
+        pts_list, tris_list = [], []
+        for idx in range(2000):
+            tp, tt = tet_tris((idx * 3.0, 0.0, 0.0), invert=(idx % 2 == 0))
+            pts_list.append(tp)
+            tris_list.append(tt + idx * 4)
+        t0_time = time.monotonic()
+        res_many = engine_winding.analyze_triangles(np.vstack(pts_list), np.vstack(tris_list))
+        elapsed = time.monotonic() - t0_time
+        self.assertEqual(res_many["inward_shells"], 1000)
+        self.assertLess(elapsed, 2.0, "O(N) multi-component winding analysis took %.2fs" % elapsed)
+
+        # Consistently wound open sheet -> clean; flipping one triangle on it -> flagged.
+        sheet_p = np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 1, 0], [1, 1, 0], [2, 1, 0]], dtype=np.float64)
+        sheet_t = np.array([[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4]], dtype=np.int32)
+        self.assertIsNone(engine_winding.analyze_triangles(sheet_p, sheet_t))
+        sheet_bad = sheet_t.copy()
+        sheet_bad[3] = sheet_bad[3][[0, 2, 1]]
+        res_open = engine_winding.analyze_triangles(sheet_p, sheet_bad)
+        self.assertIsNotNone(res_open)
+        self.assertEqual(res_open["flipped_faces"], 1)
+        self.assertEqual(res_open["inward_shells"], 0)
+
     def test_objects_not_exported_never_produce_findings(self):
         scene = facts(obj("Rig", "ARMATURE", scale=[2, 2, 2]), armatures=[armature("Rig")])
         scene["exported"] = []

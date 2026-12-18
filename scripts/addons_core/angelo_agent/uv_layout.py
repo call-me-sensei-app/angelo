@@ -18,7 +18,7 @@ import bmesh
 import bpy
 from bpy_extras import bmesh_utils
 
-from . import live_target, uv_layout_math as uvm
+from . import live_target, uv_layout_math as uvm, uv_layout_native as uvn
 from .uv_layout_snapshot import (edit_lifetime as _edit_lifetime, edit_mode_meshes as _edit_mode_meshes,
                                  mesh_topology as _topology, restore as _restore, snapshot as _snapshot,
                                  verify_sessions as _verify_sessions)
@@ -101,11 +101,13 @@ def _rebind(objects, fixed, shapes=None):
     if shapes is not None:
         _verify_shapes(objects, shapes)
     meshes, by_name = _open_meshes(objects)
+    metrics = uvn.measure_fixed(by_name, meshes, fixed)
     out = []
-    for name, indices in fixed:
+    for pos_i, (name, indices) in enumerate(fixed):
         obj = by_name[name]
         bm, uv_layer = meshes[obj]
-        out.append(_Island(obj, [bm.faces[k] for k in indices], uv_layer, obj.matrix_world))
+        ua, wa = metrics.get(pos_i, (None, None))
+        out.append(_Island(obj, [bm.faces[k] for k in indices], uv_layer, obj.matrix_world, uv_area=ua, world_area=wa))
     return out, meshes
 
 
@@ -123,6 +125,7 @@ def _open_meshes(objects):
     for obj in objects:
         bm = bmesh.from_edit_mesh(obj.data)
         bm.faces.ensure_lookup_table()
+        bm.faces.index_update()
         meshes[obj] = (bm, bm.loops.layers.uv.active)
     return meshes, {obj.name: obj for obj in objects}
 
@@ -131,17 +134,16 @@ def _rebind_subset(objects, fixed, subset, world_areas, *, uv_areas=None, shapes
     """Rebind only ``subset`` island indices (active UDIM tile), verifying topology on yield boundaries."""
     if shapes is not None:
         _verify_shapes(objects, shapes)
-    if meshes is None:
-        meshes, by_name = _open_meshes(objects)
-    else:
-        by_name = {obj.name: obj for obj in objects}
+    meshes, by_name = _open_meshes(objects) if meshes is None else (meshes, {obj.name: obj for obj in objects})
+    metrics = uvn.measure_fixed(by_name, meshes, fixed, subset) if uv_areas is None else {}
     out = []
     for k in subset:
         name, indices = fixed[k]
         obj = by_name[name]
         bm, uv_layer = meshes[obj]
+        ua = metrics[k][0] if (uv_areas is None and k in metrics) else (None if uv_areas is None else uv_areas[k])
         out.append(_Island(obj, [bm.faces[idx] for idx in indices], uv_layer, obj.matrix_world,
-                           uv_area=None if uv_areas is None else uv_areas[k], world_area=world_areas[k]))
+                           uv_area=ua, world_area=world_areas[k]))
     return out, meshes
 
 
@@ -151,38 +153,26 @@ def _islands(objects):
         bm = bmesh.from_edit_mesh(obj.data)
         uv_layer = bm.loops.layers.uv.active or bm.loops.layers.uv.new("UVMap")
         meshes[obj] = (bm, uv_layer)
-        for faces in bmesh_utils.bmesh_linked_uv_islands(bm, uv_layer):
-            out.append(_Island(obj, faces, uv_layer, obj.matrix_world))
+        groups = list(bmesh_utils.bmesh_linked_uv_islands(bm, uv_layer))
+        bm.faces.index_update()
+        metrics = uvn.islands_metrics(obj, [[f.index for f in fs] for fs in groups], uv_layer.name)
+        for idx, faces in enumerate(groups):
+            ua, wa = metrics[idx] if (metrics is not None and idx < len(metrics)) else (None, None)
+            out.append(_Island(obj, faces, uv_layer, obj.matrix_world, uv_area=ua, world_area=wa))
     return out, meshes
 
 
 def _scale(island, layer, factor, offset=(0.0, 0.0)):
-    loops = [l for f in island.faces for l in f.loops]
-    cu = sum(l[layer].uv.x for l in loops) / len(loops)
-    cv = sum(l[layer].uv.y for l in loops) / len(loops)
-    for loop in loops:
-        uv = loop[layer].uv
-        uv.x = (uv.x - cu) * factor + cu + offset[0]
-        uv.y = (uv.y - cv) * factor + cv + offset[1]
-    island.uv_area *= factor * factor
+    uvn.scale_island(island, layer, factor, offset)
 
 
 def _move_to(island, layer, tile):
-    loops = [l for f in island.faces for l in f.loops]
-    cu = sum(l[layer].uv.x for l in loops) / len(loops)
-    cv = sum(l[layer].uv.y for l in loops) / len(loops)
     u, v = uvm.udim_offset(tile)
-    _scale(island, layer, 1.0, (u + 0.5 - cu, v + 0.5 - cv))
+    uvn.move_island(island, layer, u, v)
 
 
 def _select(objects, meshes, islands):
-    chosen = {id(f) for island in islands for f in island.faces}
-    for obj in objects:
-        bm = meshes[obj][0]
-        for face in bm.faces:
-            face.select_set(id(face) in chosen)
-        bm.uv_select_sync_valid = False   # UV operators must use our new mesh selection with Sync on.
-        bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
+    uvn.select_islands(objects, meshes, islands, bmesh.update_edit_mesh)
 
 
 def pack(spec, step, job=False):
@@ -192,18 +182,13 @@ def pack(spec, step, job=False):
                    merge_overlap=step["merge"], margin_method="FRACTION",
                    margin=uvm.mip_margin(spec["texture_size"], spec["mips"]),
                    shape_method=uvm.PACKERS[spec["packer"]], search=spec["search"])
-    if job:   # Invoked without its confirm dialog (confirm=False): the pack starts as a job at once.
-        result = bpy.ops.uv.pack_islands("INVOKE_DEFAULT", False, confirm=False, **options)
-    else:
-        result = bpy.ops.uv.pack_islands(**options)
+    result = bpy.ops.uv.pack_islands("INVOKE_DEFAULT", False, confirm=False, **options) if job else bpy.ops.uv.pack_islands(**options)
     if "CANCELLED" in result:   # No selected UVs: its context's 3D view skipped the mesh. Refused, the layout rolls
         raise Refusal(NOTHING_PACKED)   # back, the map it made included (W-20 final review MUST).
 
 
 def _bounds(island, layer):
-    us = [l[layer].uv.x for f in island.faces for l in f.loops]
-    vs = [l[layer].uv.y for f in island.faces for l in f.loops]
-    return min(us), min(vs), max(us), max(vs)
+    return uvn.island_bounds(island, layer)
 
 
 _UNSET = object()

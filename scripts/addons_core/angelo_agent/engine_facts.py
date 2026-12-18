@@ -18,7 +18,7 @@ import re
 
 import bpy
 
-from . import color_spaces
+from . import color_spaces, engine_roblox_rules
 
 SKIN_VERTICES = 250_000      # Vertices read for weights over all meshes; past it, every n-th vertex (``sampled``).
 CAPS = (4, 8, 12)            # The influence limits engine_rules uses (ENGINE_INFLUENCES and glTF's default).
@@ -307,7 +307,32 @@ def _replace_safe(obj):
     return True
 
 
-def _object(obj, view_layer, in_layer, by_object, depsgraph, geometry, omi=None):
+def _mesh_metrics(obj, depsgraph, applies_modifiers, editable):
+    """Evaluate a MESH object's modifier stack once for both triangle count and winding analysis."""
+    if obj.type != "MESH" or getattr(obj, "data", None) is None:
+        return None, None
+    from . import engine_winding
+    evaluated = None
+    try:
+        if applies_modifiers and depsgraph is not None and obj.modifiers:
+            evaluated = obj.evaluated_get(depsgraph)
+            try:
+                target = evaluated.to_mesh()
+            except RuntimeError:
+                target = None
+            if target is None:
+                target = obj.data
+        else:
+            target = obj.data
+        triangles = sum(max(0, len(poly.vertices) - 2) for poly in target.polygons)
+        winding = engine_winding.inspect_mesh(obj, target, applies_modifiers, editable)
+        return triangles, winding
+    finally:
+        if evaluated is not None:
+            evaluated.to_mesh_clear()
+
+
+def _object(obj, view_layer, in_layer, by_object, depsgraph, geometry, omi=None, applies_modifiers=True):
     rotation = obj.matrix_basis.to_euler()
     bone_constraints = []
     if obj.type == "ARMATURE" and obj.pose is not None:
@@ -315,6 +340,8 @@ def _object(obj, view_layer, in_layer, by_object, depsgraph, geometry, omi=None)
                             for constraint in bone.constraints if constraint.enabled and constraint.influence > 0]
     animation = obj.animation_data
     data = getattr(obj, "data", None)
+    editable = _editable(obj)
+    triangles, winding = _mesh_metrics(obj, depsgraph, applies_modifiers, editable)
     return {
         "name": obj.name, "type": obj.type, "data": data.name if data is not None else None,
         "parent": obj.parent.name if obj.parent else None, "hidden": _hidden(obj, view_layer, in_layer),
@@ -329,12 +356,15 @@ def _object(obj, view_layer, in_layer, by_object, depsgraph, geometry, omi=None)
         "actions": [id_key(action) for action in by_object.get(obj.name, ())], "play_range": play_range(obj),
         "modifiers": _modifiers(obj), "faces": _faces(obj, depsgraph),
         "geometry_key": geometry.get(obj.name), "link_safe": obj.library is None and obj.override_library is None,
-        "apply_scale_safe": obj.type == "MESH" and _editable(obj),
+        "apply_scale_safe": obj.type == "MESH" and editable,
         "empty_display": obj.empty_display_type if obj.type == "EMPTY" else None,
         "replace_safe": obj.type == "EMPTY" and _replace_safe(obj),
         "path_properties": _path_properties(obj, data),
         "omi_physics": bool(omi is not None and omi(obj)),
         "shape_keys": _shape_key_count(obj), "deformed": deform_armature(obj) is not None,
+        "winding": winding,
+        "triangles": triangles,
+        "dimensions": [round(float(value), 4) for value in getattr(obj, "dimensions", (0.0, 0.0, 0.0))],
     }
 
 
@@ -427,10 +457,15 @@ def _images(objects):
                 roles[node.image.as_pointer()] |= _roles(node)
     out = []
     for pointer, image in sorted(used.items(), key=lambda item: id_key(item[1])):
+        size = getattr(image, "size", None)
+        dims = [int(size[0]), int(size[1])] if size is not None and len(size) >= 2 else [0, 0]
+        if dims == [0, 0]:
+            dims = engine_roblox_rules.probe_image_dims(image, abspath=bpy.path.abspath)
         out.append({"name": id_key(image), "packed": image.packed_file is not None, "used_by_export": True,
                     "file": image.source in {"FILE", "SEQUENCE", "TILED"} and bool(image.filepath),
                     "roles": sorted(roles[pointer]), "colorspace": image.colorspace_settings.name,
                     "colorspace_kind": color_spaces.kind(image.colorspace_settings),
+                    "size": dims,
                     "editable": image.library is None and image.override_library is None})
     return out
 
@@ -448,11 +483,13 @@ def gather(scene, view_layer, fmt, options, selection_only=False, depsgraph=None
         actions.append({"name": name, "users": action.users, "fake_user": action.use_fake_user,
                         "owners": by_action[name], "cyclic": _cyclic(action),
                         "editable": action.library is None and action.override_library is None})
+    applies_modifiers = bool(options.get("export_apply", options.get("use_mesh_modifiers", True)))
     return {
         "scene": {"unit_scale": scene.unit_settings.scale_length, "unit_system": scene.unit_settings.system,
                   "frame_start": scene.frame_start, "frame_end": scene.frame_end},
         "exported": [obj.name for obj in exported],
-        "objects": [_object(obj, view_layer, in_layer, by_object, depsgraph, geometry, omi) for obj in exported],
+        "objects": [_object(obj, view_layer, in_layer, by_object, depsgraph, geometry, omi, applies_modifiers)
+                    for obj in exported],
         "armatures": [_armature(obj, by_object, scene) for obj in exported if obj.type == "ARMATURE"],
         "actions": actions,
         "images": _images(exported),

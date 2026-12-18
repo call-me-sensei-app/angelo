@@ -258,6 +258,8 @@ def remember(chat, ui, *, saved=False, persist=False):
         return False
     with chat.lock:
         chat.state["document_file"] = record
+    if getattr(ui, "_sessions", None) is not None and chat.state.get("id") in ui._sessions.records:
+        ui._sessions.note(chat.state)
     if persist:
         from .document_work import save_quietly
         save_quietly(chat)

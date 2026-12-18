@@ -24,8 +24,9 @@ SCALE_LABEL = n_("{percent}%")
 CARD_W, CARD_TITLE, CARD_LINE, CARD_BUTTONS = 420, 44, 22, 60
 CARD_TITLE_SIZE, CARD_TEXT_SIZE, CARD_TITLE_LINE = 16, 12, 22   # ui_tokens.TYPE_HEADING / TYPE_SMALL; title row pitch.
 CARD_ENLARGE = n_("Make this view larger to read what this edit does and costs.")
-TOOL_NAMES = {"select": n_("Select and move"), "pen": n_("Pen"), "arrow": n_("Arrow"), "ellipse": n_("Ellipse"),
-              "rect": n_("Rectangle"), "text": n_("Text"), "eraser": n_("Eraser"), "comment": n_("Comment")}
+TOOL_NAMES = {"select": n_("Select and move"), "pen": n_("Pen"), "lasso": n_("Lasso"), "arrow": n_("Arrow"),
+              "ellipse": n_("Ellipse"), "rect": n_("Rectangle"), "text": n_("Text"), "eraser": n_("Eraser"),
+              "comment": n_("Comment")}
 COLOUR_NAMES = {"red": n_("Red"), "amber": n_("Amber"), "teal": n_("Teal"), "blue": n_("Blue"), "white": n_("White"),
                 "black": n_("Black")}
 WIDTH_NAMES = {1: n_("Thin"), 2: n_("Medium"), 3: n_("Thick")}
@@ -40,9 +41,9 @@ LABELS = {"palette": n_("Colour and width"), "undo": n_("Undo"), "redo": n_("Red
           "paste_hint": n_("To write Chinese, Japanese or Korean here, paste it: input methods don't type here yet")}
 KEYS = {tool: key for key, tool in mt.TOOL_KEYS.items()}
 # The markup bar, left to right; None is a separator.
-MARKUP_BAR = (("tool", "select"), ("tool", "pen"), ("tool", "text"), ("tool", "arrow"), ("tool", "ellipse"),
-              ("tool", "rect"), None, ("palette", None), ("tool", "eraser"), None, ("undo", None), ("redo", None),
-              None, ("mode", "view"))
+MARKUP_BAR = (("tool", "select"), ("tool", "pen"), ("tool", "lasso"), ("tool", "text"), ("tool", "arrow"),
+              ("tool", "ellipse"), ("tool", "rect"), None, ("palette", None), ("tool", "eraser"), None,
+              ("undo", None), ("redo", None), None, ("mode", "view"))
 COMMENT_BAR = (("undo", None), ("redo", None), None, ("mode", "view"))
 VIEW_BAR = (("mode", "markup"), ("mode", "comment"), ("ask", "remove_bg"), ("mode", "erase"), ("mode", "resize"))
 ERASE_BAR = (("width", 1), ("width", 2), ("width", 3), None, ("undo", None), ("clear", None), None, ("ask", "erase"),

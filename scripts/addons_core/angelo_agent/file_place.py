@@ -12,15 +12,32 @@ from pathlib import Path
 from .ui_text import iface_, plural_
 
 
-def in_blend_folder(controller=None):
-    """Whether ``controller``'s (default: the shown chat's) file tools write in the saved .blend's folder."""
+def place_kind(controller=None):
+    """Where ``controller``'s file tools write: ``'override'``, ``'blend'``, ``'default_project'``, or ``'chat'``."""
     try:
         if controller is None:
             from .ui import get_controller
             controller = get_controller()
-        return Path(controller.files.root).resolve() != Path(controller.workspace).resolve()
+        res = getattr(controller, "project_folder_resolution", None)
+        if res is not None and getattr(res, "available", True) and res.source in ("override", "blend", "default_project", "chat"):
+            return res.source
+        return "blend" if Path(controller.files.root).resolve() != Path(controller.workspace).resolve() else "chat"
     except Exception:  # noqa: BLE001 - no chat (a host test, a closing window): the chat's own folder.
-        return False
+        return "chat"
+
+
+def in_blend_folder(controller=None):
+    """Whether ``controller``'s (default: the shown chat's) file tools write outside the chat's own folder."""
+    return place_kind(controller) != "chat"
+
+
+def effective_kind(controller=None):
+    """``place_kind``, honoring callers/tests that patch ``in_blend_folder`` directly."""
+    saved = in_blend_folder(controller)
+    if not saved:
+        return "chat"
+    kind = place_kind(controller)
+    return "blend" if kind == "chat" else kind
 
 
 def taken(relative, controller=None):
@@ -39,10 +56,16 @@ def taken(relative, controller=None):
 
 def approval_message(name, args):
     """The workspace file tools' approval copy, with a whole sentence for each location."""
-    saved = in_blend_folder()
+    kind = effective_kind()
     if name == "angelo_write_file":
         size = len(args["content"].encode("utf-8"))
-        if saved:
+        if kind == "override":
+            body = plural_(size, "Save {count:,} byte of text in this project's custom save folder.",
+                           "Save {count:,} bytes of text in this project's custom save folder.")
+        elif kind == "default_project":
+            body = plural_(size, "Save {count:,} byte of text in your default project folder.",
+                           "Save {count:,} bytes of text in your default project folder.")
+        elif kind == "blend":
             body = plural_(size, "Save {count:,} byte of text in your .blend file's folder.",
                            "Save {count:,} bytes of text in your .blend file's folder.")
         else:
@@ -51,7 +74,13 @@ def approval_message(name, args):
         return {"title": iface_("Write {path}", path=args["path"]), "body": body,
                 "warning": iface_("Existing contents will be replaced. Restoring a snapshot reverts this file; "
                                   "Undo doesn't.")}
-    body = (iface_("Remove this file from your .blend file's folder.") if saved else
-            iface_("Remove this file from this chat's own folder."))
+    if kind == "override":
+        body = iface_("Remove this file from this project's custom save folder.")
+    elif kind == "default_project":
+        body = iface_("Remove this file from your default project folder.")
+    elif kind == "blend":
+        body = iface_("Remove this file from your .blend file's folder.")
+    else:
+        body = iface_("Remove this file from this chat's own folder.")
     return {"title": iface_("Delete {path}", path=args["path"]), "body": body,
             "warning": iface_("A copy is kept, so restoring a snapshot brings the file back. Undo doesn't.")}

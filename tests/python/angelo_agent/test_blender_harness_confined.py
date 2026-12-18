@@ -74,6 +74,20 @@ def main():
         check("refused_" + name, not outcome.get("ran"), outcome)
     check("nothing_granted", (always_allow.enabled(), grant_authority.chat_in_auto("harness-confined")) == before
           and not always_allow.enabled(), before)
+    # Non-granting ticket prefixes ("prop.*", "deferred.*") must be refused by grant() even when valid tickets are
+    # held, and the refused grant() must leave each ticket intact for take() (exercises C's take_grant() binding).
+    for prefix, target in (("prop.allow_local_cli", "t-prop"), ("deferred.external_addon", "t-def")):
+        held = grant_guard.harness(lambda p=prefix, t=target: grant_authority.GUARD.hold_dialog(p, t, False))
+        check("held_" + target, held is True, held)
+        refused = False
+        try:
+            grant_authority.GUARD.grant(prefix, target, lambda: None)
+        except PermissionError:
+            refused = True
+        check("grant_refuses_" + target, refused)
+        check("peek_preserved_" + target, grant_authority.GUARD.peek(prefix, target) is True)
+        check("take_succeeds_" + target, grant_authority.GUARD.take(prefix, target) is True)
+        check("take_once_" + target, grant_authority.GUARD.take(prefix, target) is False)
 
 
 try:

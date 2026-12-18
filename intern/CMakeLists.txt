@@ -88,3 +88,4 @@ if(WITH_KTX)
 endif()
 
 add_subdirectory(angelo_deformable)
+add_subdirectory(angelo_gpu_sim)

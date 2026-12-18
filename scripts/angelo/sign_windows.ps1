@@ -188,7 +188,7 @@ if ($Backend -ne "Esigner" -and ($EsignerHome -or $EsignerUsername -or $EsignerC
 }
 # Service accounts other VMs share, never a signer: the Windows validation and bench VMs all run as this one, and run
 # agents' scripts (gcp_windows_validate.sh's SA).
-$SharedValidationAccounts = @("win-build@")
+$SharedValidationAccounts = @("angelo-win-build@")
 $Provider = "Google Cloud KMS Provider"
 $CodeSigningEku = "1.3.6.1.5.5.7.3.3"
 $KeyPattern = "^projects/[^/]+/locations/[^/]+/keyRings/[^/]+/cryptoKeys/[^/]+/cryptoKeyVersions/\d+\z"

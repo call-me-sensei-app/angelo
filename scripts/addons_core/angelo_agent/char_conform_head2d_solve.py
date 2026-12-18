@@ -102,14 +102,13 @@ def _diffuse_disp_into_mask(disp, mask, edges, steps=24):
         return out
     n = len(disp)
     u, w = edges[:, 0], edges[:, 1]
-    deg = np.zeros(n, dtype=np.float64)
-    np.add.at(deg, u, 1.0); np.add.at(deg, w, 1.0)
+    deg = (np.bincount(u, minlength=n) + np.bincount(w, minlength=n)).astype(np.float64)
     inv_d = np.where(deg > 0.0, 1.0 / np.maximum(deg, 1.0), 0.0)
     idx = np.flatnonzero(mask & (deg > 0.0))
+    uw, wu = np.concatenate((u, w)), np.concatenate((w, u))
     for _ in range(steps):
-        acc = np.zeros_like(out)
-        np.add.at(acc, u, out[w]); np.add.at(acc, w, out[u])
-        out[idx] = acc[idx] * inv_d[idx, None]
+        src = out[wu]
+        out[idx] = np.column_stack([np.bincount(uw, weights=src[:, c], minlength=n)[idx] for c in range(out.shape[1])]) * inv_d[idx, None]
     return out
 
 

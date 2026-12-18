@@ -23,9 +23,14 @@ RIGGING_GUIDES = (
           "(optional JSON of WRIST_L, KNEE_R, ..., fingertips THUMB_TIP_L..PINKY_TIP_L/_R, HAND_TIP_L to world [x, y, z]; "
           "tell the person which markers to check — they open Rig from Markers and build), retarget_animation(source=, "
           "target=, root_motion=, limbs=, limits=), make_game_rig(source=, target_engine=UNREAL|UNITY|GODOT), "
-          "extract_root_motion(armature=, mode=, yaw=), add_ik_controls(armature=), set_ik_fk(armature=, mode=IK|FK, "
-          "limb=ALL|ARMS|LEGS), pose_body(armature=, targets=, ...), set_twist_limits(armature=). Exporting clips writes "
-          "files: the person picks the file in its browser.",
+          "extract_root_motion(armature=, mode=, yaw=), add_ik_controls(armature=, limb=ALL|ARMS|LEGS|AUTO), "
+          "set_ik_fk(armature=, mode=IK|FK, limb=ALL|ARMS|LEGS, bake_range=False, frame_start=, frame_end=, "
+          "step=1, hide_inactive_ik=False), pose_body(armature=, targets=, ...), set_twist_limits(armature=). "
+          "For MikuMikuDance workflows: import_pmx(filepath=, scale=0.08, english=False), "
+          "import_vmd(filepath=, frame_offset=1, fps_mode=RAW_FRAMES|RESAMPLE|SET_30FPS, layer_in_time_editor=True), "
+          "export_vmd(filepath=, use_scene_range=True, export_ik_states=True), and typed time_editor_clips "
+          "(operation LAYER_CLIPS with clip_a_action, face_action, camera_action, face_mesh, camera_object). "
+          "Exporting clips writes files: the person picks the file in its browser.",
           paths=(('Rig', ('Rig from Markers',
                           'Pose Body',
                           'Retarget animation',
@@ -69,14 +74,30 @@ RIGGING_GUIDES = (
               "root_motion": "IN_PLACE"}},),
           menu=("ai_motion",), doc="ai_motion", heading="Motion from Words", requires=("angelo.ai_motion",),
           suggest="The person wants a character to move or act (walk somewhere, gesture, dance) and has a rig."),
+    Guide("motion_combo", "Pose Connector",
+          "Capture rig controls and armature location, arrange poses, edit timing and holds, and make a new "
+          "action. Keeps the previous action. Works locally with existing constraints, including Angelo IK.",
+          "Chat bar §1 or F3 > Pose Connector. Start with a few poses and choose Connect Poses. Select a "
+          "destination to refine its gap or key a pose inside it. Reroll Gap varies only that transition.",
+          "angelo_job_start kind MOTION with target set to the armature handle and combo.poses listing at least "
+          "two source frames in its action. Each item takes frame and optionally gap (duration in frames), hold "
+          "(frames) and ease (FLOW, EASE, LINEAR or STEP). Set combo.start for a new starting frame. Only when "
+          "requested on a humanoid, combo.effects lists TRAILS, ECHOES, ACCENTS or CAMERA. Check the markers "
+          "in the receipt. Use combo alone without segments, root_motion, between, seed, poses, path or reach.",
+          paths=(("Rig", "Pose Connector…"),),
+          examples=({"tool": "angelo_job_start", "arguments": {
+              "kind": "MOTION", "target": H,
+              "combo": {"poses": [{"frame": 1}, {"frame": 30, "gap": 15, "hold": 4, "ease": "EASE"}]}}},),
+          menu=("motion_combo",), doc="ai_motion", heading="Pose Connector", requires=("angelo.motion_combo",),
+          suggest="The person wants to sequence their own poses, retime a gesture or connect key poses on a rig."),
     Guide("ai_inbetween", "In-between",
           "Fills the motion between two of a humanoid character's poses: from its pose at one frame to its pose at a "
           "later one 0.57-1.9 s on (MotionBricks, on the CPU, about a second), carrying on from the motion before and "
           "into the motion after. Only keys strictly between the two frames change, in a copy of the action; the "
           "poses at both frames stay exact and the previous action is kept.",
-          "Chat bar §1; F3 > Fill an In-between.",
+          "Chat bar §1 or F3 > Fill an In-between. In Pose Connector, use Refine Gap and then Reroll Gap.",
           "angelo_job_start kind MOTION with the rig's handle as target and between [from, to] (scene frames where "
-          "the character already has the poses it should pass through; key them first) and seed; no segments. The "
+          "the character already has the poses it should pass through). Increment seed to vary that gap. The "
           "receipt has the action and checks: ends (0 by construction), foot_slide, ground. A longer gap: key a pose "
           "in the middle and fill each half. Refused when the gap is outside 0.57-1.9 s, the rig has no animation, "
           "or the model isn't downloaded (the person sets it up on its card, reached as \"where\" says).",

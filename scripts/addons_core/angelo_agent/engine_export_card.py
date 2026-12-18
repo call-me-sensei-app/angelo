@@ -17,6 +17,7 @@ from .engine_export_menu import GLYPH
 from .engine_findings import EXAMPLES
 from .engine_rules import DISPLAY
 from .ui_text import iface_, list_join, n_
+from .vrm_validate import VRM_CARD_FIXES, VRM_CARD_TITLES
 
 KIND = "engine_export"
 WIDTH = 460
@@ -64,6 +65,12 @@ TITLES = {
     "collision_empty": n_("Collision empty"), "collision_unmatched": n_("Collision mesh without a render mesh"),
     "collision_foreign": n_("Collision names this engine doesn't read"), "influences": n_("Too many bone weights"),
     "suffix_numbered": n_("Suffix before a number"), "colour_space": n_("Image colour space"),
+    "flipped_faces": n_("Flipped or inward faces"),
+    "flipped_faces_skipped": n_("Face winding check skipped"),
+    "roblox_mesh_triangles": n_("Mesh over Roblox 20,000-triangle limit"),
+    "roblox_mesh_size": n_("Mesh over Roblox 2048-stud size limit"),
+    "roblox_texture_resolution": n_("Texture resolution for Roblox Studio"),
+    "roblox_file_size": n_("File over Roblox 20 MB upload limit"),
     "reimport_missing": n_("Objects missing from the file"), "reimport_extra": n_("Extra objects in the file"),
     "reimport_kind": n_("Objects arrive as another kind"), "reimport_parent": n_("Parent changed"),
     "reimport_bounds": n_("Size or place changed"), "reimport_units": n_("Units changed"),
@@ -84,6 +91,7 @@ TITLES = {
     "reimport_nla_track_skipped": n_("NLA tracks skipped in Actions mode"),
     "reimport_skipped": n_("Not read back in this mode"), "path_in_file": n_("Paths of this computer in the file"),
     "reimport_media_missing": n_("Texture data missing from the file"),
+    "morph_channel_range": n_("Shape-key weights or deltas out of safe range"),
 }
 OTHER = n_("Other finding")
 # What to do, one line per code (the rules' own fix, as a person reads it). test_native_engine_export keeps it complete.
@@ -114,6 +122,12 @@ FIXES = {
     "influences": n_("Limit each vertex to the engine's bone weights and normalize"),
     "suffix_numbered": n_("Rename it so the suffix ends the name"),
     "colour_space": n_("Set the image's colour space (sRGB for colour, Non-Color for data)"),
+    "flipped_faces": n_("Recalculate face normals outward (Edit Mode > Mesh > Normals > Recalculate Outside)"),
+    "flipped_faces_skipped": n_("Inspect face orientation in Viewport Overlays > Face Orientation, or decimate before export"),
+    "roblox_mesh_triangles": n_("Decimate the mesh below 20,000 triangles or split it into separate MeshParts"),
+    "roblox_mesh_size": n_("Scale the mesh below 573 m (2048 studs) per axis or split it into pieces"),
+    "roblox_texture_resolution": n_("Resize textures to 1024x1024 px for SurfaceAppearance (max 8000x8000 px upload)"),
+    "roblox_file_size": n_("Reduce triangles or texture resolution so the exported .glb or .fbx stays under 20 MB"),
     "reimport_missing": n_("Check that these objects are in the view layer and of a kind the format writes"),
     "reimport_extra": n_("The file has objects the scene doesn't: check hidden helpers"),
     "reimport_kind": n_("Give meshes faces, or expect empties in the engine"),
@@ -148,7 +162,20 @@ FIXES = {
     "reimport_skipped": n_("Switch to Object Mode and export again to check the file"),
     "path_in_file": n_("Export with image names only, or pack the images"),
     "reimport_media_missing": n_("Supply the textures to the engine or export a format that includes them"),
+    "morph_channel_range": n_("Keep morph weights within [0, 1] (or apply dyadic unit scaling) and bound vertex deltas"),
 }
+
+
+_WINDING_BLOCKER_FIXES = {
+    "negative_scale": n_("Apply object scale first (Ctrl+A > Scale), then recalculate normals outward"),
+    "custom_normals": n_("Clear custom split normals or fix winding in Edit Mode (Mesh > Normals > Recalculate Outside)"),
+    "modifier_generated": n_("Check modifiers that flip or generate geometry (Mirror, Solidify), or fix the base mesh"),
+    "shared_mesh": n_("Make the mesh single-user or fix face winding on the shared mesh in Edit Mode"),
+    "linked_or_override": n_("Fix face winding in the linked source file"),
+    "non_orientable": n_("Split or repair the non-orientable surface in Edit Mode before recalculating normals"),
+}
+WINDING_COUNTS = n_("{faces} affected faces across {shells} inward shells")
+WINDING_FACES_ONLY = n_("{faces} affected faces")
 
 
 def groups(report):
@@ -163,9 +190,17 @@ def groups(report):
         group["subject"] = group["subject"] or finding["subject"]
         if listed is not None:
             examples = finding.get("animation_examples", ())
+            if finding.get("winding_detail") and not group.get("winding_detail"):
+                group["winding_detail"] = finding["winding_detail"]
         else:
             facts = finding.get("facts") or {}
             examples = (dict(facts, subject=finding["subject"]),) if facts.get("take") or facts.get("track") else ()
+            if finding["code"] == "flipped_faces":
+                w = group.setdefault("winding", {"faces": 0, "shells": 0, "blocker": None})
+                w["faces"] += int(facts.get("flipped_faces", 0)) + int(facts.get("inward_faces", 0))
+                w["shells"] += int(facts.get("inward_shells", 0))
+                if facts.get("fix_blocker") and w["blocker"] is None:
+                    w["blocker"] = facts["fix_blocker"]
         for example in examples:
             if example.get("take") or example.get("track"):
                 shown = group.setdefault("animation_examples", [])
@@ -173,6 +208,22 @@ def groups(report):
                     shown.append({key: example.get(key) for key in ("subject", "take", "channels", "slot", "track")})
     rank = {"error": 0, "warn": 1, "info": 2}
     return sorted(found.values(), key=lambda group: (rank.get(group["severity"], 3), group["code"]))
+
+
+DECODED_BUDGET_LINE = n_("Decoded runtime footprint: {tris} tris · {anim_mb} MiB anim")
+ARTIFACT_SHA_LINE = n_("Artifact SHA-256: #{sha}")
+
+
+def _status_telemetry(report):
+    lines = []
+    budget = report.get("decoded_budget")
+    if isinstance(budget, dict):
+        anim_mb = ((budget.get("animation_memory") or {}).get("decoded_mb", 0.0))
+        lines.append(iface_(DECODED_BUDGET_LINE, tris=int(budget.get("triangles", 0)), anim_mb=anim_mb))
+    sha = report.get("artifact_sha256")
+    if isinstance(sha, str) and len(sha) >= 8:
+        lines.append(iface_(ARTIFACT_SHA_LINE, sha=sha[:12]))
+    return lines
 
 
 def _where(group):
@@ -202,7 +253,17 @@ def _finding_lines(group):
             lines.append(iface_(WHERE_COUNT, count=group["count"]))
     elif where := _where(group):
         lines.append(where)
-    if fix := FIXES.get(group["code"]):
+    winding = group.get("winding")
+    if winding and winding["faces"] > 0:
+        if winding["shells"] > 0:
+            lines.append(iface_(WINDING_COUNTS, faces=winding["faces"], shells=winding["shells"]))
+        else:
+            lines.append(iface_(WINDING_FACES_ONLY, faces=winding["faces"]))
+    elif detail := group.get("winding_detail"):
+        lines.append(detail)
+    blocker = winding.get("blocker") if winding else None
+    fix = (_WINDING_BLOCKER_FIXES.get(blocker) if blocker else None) or FIXES.get(group["code"]) or VRM_CARD_FIXES.get(group["code"])
+    if fix:
         lines.append(iface_(fix))
     return lines
 
@@ -217,6 +278,13 @@ class EngineExportCard(kit.BaseCard):
 
     def _publication_text(self):
         if self.file_name:
+            if self.report.get("format") == "PROCEDURAL":
+                return iface_("Saved {file} with the active take and runtime source.", file=self.file_name)
+            if self.report.get("format") in ("VRM", "VRM0"):
+                ver = "1.0" if self.report.get("format") == "VRM" else "0.x"
+                if self.report.get("verified") is True and self.report.get("verdict") != "errors":
+                    return iface_("Saved {file} as verified VRM {ver}.", file=self.file_name, ver=ver)
+                return iface_("Saved {file} as VRM {ver}.", file=self.file_name, ver=ver)
             return iface_(SUBTITLE, file=self.file_name)
         if names := self.report.get("left_published"):
             return iface_(AFFECTED_FILES, files=list_join(names))
@@ -257,9 +325,16 @@ class EngineExportCard(kit.BaseCard):
         problems = [group for group in found if group["severity"] in {"error", "warn"}]
         notes = [group for group in found if group["severity"] not in {"error", "warn"}]
         if not found and self.report.get("verified") is True:
-            b.paragraph(iface_(CHECKED), 12.5, kit.MUTED, leading=1.45)
+            if self.report.get("format") == "PROCEDURAL":
+                label = n_("Verified the archive and motion data. Follow README.txt to bind the player to your rig.")
+            elif self.report.get("format") in ("VRM", "VRM0"):
+                label = n_("Verified VRM binary container, humanoid bone mapping, expressions, MToon shaders and spring bones.")
+            else:
+                label = CHECKED
+            b.paragraph(iface_(label), 12.5, kit.MUTED, leading=1.45)
         for group in problems + (notes if self.notes_open else []):
-            b.notice(NOTICE_KIND.get(group["severity"], "info"), iface_(TITLES.get(group["code"], OTHER)),
+            title = TITLES.get(group["code"]) or VRM_CARD_TITLES.get(group["code"]) or OTHER
+            b.notice(NOTICE_KIND.get(group["severity"], "info"), iface_(title),
                      "\n".join(_finding_lines(group)))
             b.gap(8)
         if notes:
@@ -277,7 +352,8 @@ class EngineExportCard(kit.BaseCard):
         lines.extend((iface_(VERDICT[self.report["verdict"]][1]), *self._status_text(), ""))
         for group in groups(self.report):
             mark = {"error": "x", "warn": "!"}.get(group["severity"], "i")
-            lines.append("[%s] %s" % (mark, iface_(TITLES.get(group["code"], OTHER))))
+            title = TITLES.get(group["code"]) or VRM_CARD_TITLES.get(group["code"]) or OTHER
+            lines.append("[%s] %s" % (mark, iface_(title)))
             lines.extend("    " + line for line in _finding_lines(group))
         return "\n".join(lines)
 
@@ -288,6 +364,7 @@ class EngineExportCard(kit.BaseCard):
         lines = [iface_(line) for line in (reason, cleanup, verification) if line]
         if limit := (self.report.get("readback") or {}).get("motion_sample_offsets"):
             lines.append(iface_(MOTION_LIMIT, count=limit))
+        lines.extend(_status_telemetry(self.report))
         return lines
 
     def act(self, action, value, host):
@@ -325,9 +402,12 @@ def from_step(result, context, controller=None):
         for rule in (result.get(part) or {}).get("rules") or ():
             if isinstance(rule, dict) and rule.get("code") and rule.get("severity"):
                 examples = [example for example in (rule.get("examples") or ()) if isinstance(example, dict)]
-                grouped.append({"code": rule["code"], "severity": rule["severity"], "count": int(rule.get("count", 1)),
-                                "subject": examples[0].get("subject") if examples else None,
-                                "animation_examples": examples})
+                entry = {"code": rule["code"], "severity": rule["severity"], "count": int(rule.get("count", 1)),
+                         "subject": examples[0].get("subject") if examples else None,
+                         "animation_examples": examples}
+                if rule["code"] in {"flipped_faces", "flipped_faces_skipped"} and examples and examples[0].get("found"):
+                    entry["winding_detail"] = examples[0]["found"]
+                grouped.append(entry)
     output = str(result.get("output") or "")
     names = result.get("left_published")
     left = [name for name in names if isinstance(name, str) and name] if isinstance(names, (list, tuple)) else []
@@ -344,6 +424,7 @@ def from_step(result, context, controller=None):
         verdict = "unverified"
     cleanup = result.get("cleanup_error")
     return EngineExportCard({"target": result["target"], "verdict": verdict, "grouped": grouped,
+                             "format": result.get("format"),
                              "published": result.get("published", bool(output or left)), "verified": verified,
                              "readback": {"motion_sample_offsets": (result.get("readback") or {}).get(
                                  "motion_sample_offsets")},

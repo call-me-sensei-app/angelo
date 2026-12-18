@@ -536,9 +536,9 @@ is refused. ``final_runs_plan.py needs --platform P [--only GLOB ...]`` prints
 whether a selection runs the MCP side, without a campaign.
 
 Every billed step reads its profile's account first (``provider_accounts.py``):
-the Codex profile must be signed in to the dedicated evaluation account, and a
-Claude step's profile to the account ``ANGELO_TEST_CLAUDE_ACCOUNT`` (an email or
-account UUID) names. Export it before ``run`` or ``dry-run --depth preflight``; nothing
+the Codex profile must be signed in to account 2, and a Claude step's profile
+to the account ``ANGELO_TEST_CLAUDE_ACCOUNT`` (an email or account UUID)
+names. Export it before ``run`` or ``dry-run --depth preflight``; nothing
 records which Claude account is right, so a Claude step without it refuses.
 
 ``init --discover-connections`` uses the one Claude and the one ChatGPT
@@ -596,7 +596,7 @@ value that is not one key each stop the session with a message saying which.
 
 Secret Manager accepts only the ``cloud-platform`` access scope, and any process
 on a VM can ask its metadata server for the VM's token, trial agents included.
-So only the VM that runs the account's gate (the Windows test VM for
+So only the VM that runs the account's gate (a Windows test machine of its own for
 Carbon) has that scope; the others keep ``devstorage.read_write``. On that VM,
 any process of any request (an Astra-only one included, which loads no key)
 can read the secret itself once the VM has the scope: loading by selection

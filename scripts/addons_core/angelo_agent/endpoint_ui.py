@@ -23,7 +23,7 @@ Nothing here does network or key-store I/O on the main thread; draw code only re
 import threading
 import time
 
-from . import credential_binding, endpoint_connections, endpoint_keys, endpoint_routes
+from . import credential_binding, endpoint_capabilities, endpoint_connections, endpoint_keys, endpoint_routes
 from .display_text import Text
 from .endpoint_connections import account_admits, key_identity, needs_key
 from .ui_text import n_
@@ -156,6 +156,7 @@ def _route_changed(ui, endpoint, why):
     new one. A member enters theirs again (``why`` names the change); a program's key is made again for it."""
     _forget_memory(ui, endpoint.id)
     _key_problems.pop(endpoint.id, None)
+    endpoint_capabilities.clear_detected(endpoint.id)
     endpoint_keys.forget(endpoint.id)
     if endpoint.credential == "member_key":
         _moved[endpoint.id] = why
@@ -474,6 +475,8 @@ def pump():
         _running.discard(endpoint_id)
         if endpoint_connections.find(endpoint_id) is not None:
             _checks[endpoint_id] = report
+            endpoint_capabilities.apply_detected(endpoint_id, getattr(report, "detected_images", ()),
+                                                 _ui(), _endpoint_records(endpoint_id))
     return bool(finished) or sourced
 
 

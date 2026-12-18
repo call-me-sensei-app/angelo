@@ -84,7 +84,7 @@ IMAGE_STATUS = {
 }
 MODEL_NOTE = "objects are the model's objects, in collection; work on them by name. It is one Undo step."   # i18n: model-facing
 TEXT_SUFFIXES = frozenset({".txt", ".md", ".rst", ".py", ".json", ".csv", ".yaml", ".yml", ".mtl", ".svg", ".gltf",
-                           ".pdf"})
+                           ".pdf", ".gpkg", ".geojson", ".kml", ".gpx"})
 
 
 class Lost(ValueError):

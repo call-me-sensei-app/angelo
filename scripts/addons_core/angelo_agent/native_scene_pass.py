@@ -11,6 +11,7 @@ Provides:
   while preserving `ObservationStore` `bytes` invariants, count/byte limits, and eviction.
 """
 
+from contextlib import contextmanager
 import hashlib
 import json
 import sys
@@ -28,6 +29,7 @@ _FAST_FIELD_NAMES = (
     "transform", "settings", "geometry", "modifiers", "materials", "rig",
     "animation", "node_trees", "operator_state", "dependencies",
 )
+_HEADER_FIELD_NAMES = _FAST_FIELD_NAMES[:7]
 _REVISION_FIELD_ORDER = (
     "name", "selection", "visibility", "collections", "mode", "data", "asset",
     "transform", "settings", "geometry", "modifiers", "materials", "rig",
@@ -36,6 +38,7 @@ _REVISION_FIELD_ORDER = (
 
 _STUB_PREFIX = b"ANGS1:"
 _snapshots = {}  # token -> (snapshot_dict, estimated_bytes)
+_batch_prefetch = None  # (scene_uid, layer_name, {uid: payload}) during multi-handle batch detail
 
 
 def bridge():
@@ -61,41 +64,73 @@ def fast_object_revision(handle, fields):
     return hashlib.blake2b("|".join(parts).encode("utf-8"), digest_size=32).hexdigest()
 
 
+def _data_res(data_info, ob_type, epoch):
+    if data_info is None:
+        return None
+    d_uid, d_name, d_linked, d_editable = data_info
+    d_kind = "MESH" if ob_type == "MESH" else ob_type
+    return {"id": f"dat:{epoch}:{d_kind}:{d_uid}", "kind": d_kind,
+            "name": label(d_name), "linked": bool(d_linked), "editable": bool(d_editable)}
+
+
 def _build_fast_state(uid, payload, epoch, ctx_still, object_handle_from_uid):
     (name, ob_type, selected, visible, active, data_info, col_names, col_count,
      still_bool, field_vals, inv_uids, mesh_counts) = payload
     handle = object_handle_from_uid(uid)
-    data_res = None
-    if data_info is not None:
-        d_uid, d_name, d_linked, d_editable = data_info
-        d_kind = "MESH" if ob_type == "MESH" else ob_type
-        data_res = {"id": f"dat:{epoch}:{d_kind}:{d_uid}", "kind": d_kind,
-                    "name": label(d_name), "linked": bool(d_linked), "editable": bool(d_editable)}
-    fields = {}
-    for key, digest in zip(_FAST_FIELD_NAMES, field_vals):
-        if digest is not None:
-            fields[key] = digest
+    fields = {k: d for k, d in zip(_FAST_FIELD_NAMES, field_vals) if d is not None}
     fields["context"] = ctx_still
     rev = fast_object_revision(handle, fields)
     summary = {
-        "object": handle, "name": label(name), "type": ob_type, "data": data_res,
+        "object": handle, "name": label(name), "type": ob_type, "data": _data_res(data_info, ob_type, epoch),
         "selected": bool(selected), "visible": bool(visible), "mode": "OBJECT",
         "collections": [label(c) for c in col_names], "collection_count": int(col_count),
         "active": bool(active), "asset": None, "revision_exact": True,
-        "object_revision": rev, "program_revision_supported": True,
-        "revision_limitations": [],
+        "object_revision": rev, "program_revision_supported": True, "revision_limitations": [],
     }
     captured = {"invalidation_ids": list(inv_uids), "dependency_ids": [], "dependencies": []}
     if mesh_counts is not None:
         verts, edges, faces, corners, shape_keys = mesh_counts
-        captured["mesh"] = {
-            "source": "ORIGINAL_MESH", "vertices": verts, "edges": edges, "faces": faces,
-            "corners": corners, "geometry_revision": fields["geometry"],
-            "shape_key_count": shape_keys, "revision_limitations": [],
-        }
+        captured["mesh"] = {"source": "ORIGINAL_MESH", "vertices": verts, "edges": edges, "faces": faces,
+                            "corners": corners, "geometry_revision": fields["geometry"],
+                            "shape_key_count": shape_keys, "revision_limitations": []}
     return {"summary": summary, "fields": fields, "captured": captured,
             "exact": True, "still": bool(still_bool), "native_fast": True,
             "encoding": field_encodings.NATIVE_FAST, "encodings": dict(field_encodings.FAST_ENCODINGS)}
+
+
+def _build_budget_partial_state(uid, payload, epoch, ctx_unproven, object_handle_from_uid):
+    """Build an exact budget-exhausted partial row directly from C++ header payload (zero Python RNA)."""
+    name, ob_type, selected, visible, active, data_info, col_names, col_count, hdr_vals = payload
+    fields = dict(zip(_HEADER_FIELD_NAMES, hdr_vals))
+    fields["context"] = ctx_unproven
+    summary = {
+        "object": object_handle_from_uid(uid), "name": label(name), "type": ob_type,
+        "data": _data_res(data_info, ob_type, epoch), "selected": bool(selected), "visible": bool(visible),
+        "mode": "OBJECT", "collections": [label(c) for c in col_names], "collection_count": int(col_count),
+        "active": bool(active), "asset": None, "revision_exact": False, "object_revision": None,
+        "program_revision_supported": False, "revision_limitations": [],
+        "uncertain_reason": "original_state_work_budget",
+    }
+    return {"summary": summary, "fields": fields, "captured": {}, "exact": False, "still": False,
+            "encoding": field_encodings.NATIVE_FAST, "encodings": {"context": "context:unproven"}}
+
+
+@contextmanager
+def batch_prefetch(window, uids, *, max_list=4096, max_membership_links=80000, timeout_s=3.0):
+    """Share one native `scene_pass_capture` across a multi-handle `angelo_scene_object` batch."""
+    global _batch_prefetch
+    prev, scene, layer = _batch_prefetch, getattr(window, "scene", None), getattr(window, "view_layer", None)
+    if scene is not None and layer is not None and uids:
+        budgets = {"max_objects": len(uids), "max_elements": 2000000, "max_items": 200000,
+                   "max_packed_bytes": 256000000, "max_list": max_list, "max_membership_links": max_membership_links}
+        outcome = _call_native(window, tuple(uids), budgets, type("_W", (), {"deadline": time.monotonic() + timeout_s})())
+        if outcome is not None and not outcome[6]:
+            _batch_prefetch = (original_uid(scene), getattr(layer, "name", ""),
+                               {uid: payload for uid, fast_ok, payload in outcome[0] if fast_ok})
+    try:
+        yield
+    finally:
+        _batch_prefetch = prev
 
 
 def _call_native(window, object_uids, budgets, work):
@@ -142,16 +177,22 @@ def _call_native(window, object_uids, budgets, work):
 def capture_single_object(window, obj, work, epoch, object_handle_fn, context_hash_fn,
                           counters, max_list, max_membership_links):
     """Capture a single object via C++ `scene_pass_capture` so its revision matches bulk passes 100%."""
-    budgets = {
-        "max_objects": 1,
-        "max_elements": getattr(work, "elements", 2000000),
-        "max_items": getattr(work, "items", 200000),
-        "max_packed_bytes": getattr(work, "packed", 256000000),
-        "max_list": max_list,
-        "max_membership_links": max_membership_links,
-    }
     obj = original_id(obj)
     uid = original_uid(obj)
+    scene = getattr(window, "scene", None)
+    layer = getattr(window, "view_layer", None)
+    if _batch_prefetch is not None and scene is not None and layer is not None:
+        if _batch_prefetch[0] == original_uid(scene) and _batch_prefetch[1] == getattr(layer, "name", ""):
+            prefetched = _batch_prefetch[2].pop(uid, None)
+            if prefetched is not None:
+                work.take(items=1)
+                counters["exact_checks"] += 1
+                ctx_still = context_hash_fn(window, True, scene.frame_current,
+                                            read_optional(scene, "frame_subframe", 0.0))
+                return _build_fast_state(uid, prefetched, epoch, ctx_still, lambda _u: object_handle_fn(obj))
+    budgets = {"max_objects": 1, "max_elements": getattr(work, "elements", 2000000),
+               "max_items": getattr(work, "items", 200000), "max_packed_bytes": getattr(work, "packed", 256000000),
+               "max_list": max_list, "max_membership_links": max_membership_links}
     outcome = _call_native(window, (uid,), budgets, work)
     if outcome is None:
         return None
@@ -202,14 +243,9 @@ def capture_scene_pass(window, deps, epoch, initial_scope, work):
     (max_objects, max_list, max_membership_links, counters, fingerprinter, cached_fn, remember_fn,
      object_handle_fn, context_hash_fn, membership_fn, membership_reader_fn, dependency_ids_fn,
      observe_identity_fn) = deps
-    budgets = {
-        "max_objects": max_objects,
-        "max_elements": getattr(work, "elements", 2000000),
-        "max_items": getattr(work, "items", 200000),
-        "max_packed_bytes": getattr(work, "packed", 256000000),
-        "max_list": max_list,
-        "max_membership_links": max_membership_links,
-    }
+    budgets = {"max_objects": max_objects, "max_elements": getattr(work, "elements", 2000000),
+               "max_items": getattr(work, "items", 200000), "max_packed_bytes": getattr(work, "packed", 256000000),
+               "max_list": max_list, "max_membership_links": max_membership_links}
     outcome = _call_native(window, None, budgets, work)
     if outcome is None:
         return None
@@ -220,11 +256,15 @@ def capture_scene_pass(window, deps, epoch, initial_scope, work):
     if mem_over:
         counters["membership_fallbacks"] += 1
 
-    ctx_still = context_hash_fn(window, True, window.scene.frame_current,
-                                read_optional(window.scene, "frame_subframe", 0.0))
+    from . import recovery_evidence
+    frame_cur = window.scene.frame_current
+    frame_sub = read_optional(window.scene, "frame_subframe", 0.0)
+    ctx_still = context_hash_fn(window, True, frame_cur, frame_sub)
+    ctx_unproven = None
+    rec_active = recovery_evidence.active()
     entries = {}
     fallback_uids = [uid for uid, fast_ok, _payload in rows if not fast_ok]
-    obj_by_uid = {}
+    obj_by_uid = None
     # One collection index for the pass, over exactly the rows it scanned (bounded by max_objects, as the Python pass
     # before Wave 4): read once, on first use, by a fallback row's capture or by the caller's filter
     # (scene_queries._search). An index of the fallback rows alone, handed back, gave every other object no
@@ -232,14 +272,18 @@ def capture_scene_pass(window, deps, epoch, initial_scope, work):
     collections_of = _LazyMembership(lambda: membership_fn(scanned_uids(rows), work.deadline, max_membership_links),
                                      membership_reader_fn, counters, work.deadline)
 
-    if fallback_uids:
-        wanted = set(fallback_uids)
-        for obj in window.scene.objects:
-            u = original_uid(obj)
-            if u in wanted:
-                obj_by_uid[u] = obj
-                if len(obj_by_uid) == len(wanted):
-                    break
+    def _resolve_fallback_obj(target_uid):
+        nonlocal obj_by_uid
+        if obj_by_uid is None:
+            obj_by_uid = {}
+            wanted = set(fallback_uids)
+            for obj in window.scene.objects:
+                u = original_uid(obj)
+                if u in wanted:
+                    obj_by_uid[u] = obj
+                    if len(obj_by_uid) == len(wanted):
+                        break
+        return obj_by_uid.get(target_uid)
 
     handle_prefix = f"scn:{epoch}:"
     all_fast = not fallback_uids
@@ -250,15 +294,20 @@ def capture_scene_pass(window, deps, epoch, initial_scope, work):
                                       lambda u, p=handle_prefix: p + str(u))
             row = field_encodings.tagged({"summary": state["summary"], "fields": state["fields"], "exact": True}, state)
             entries[state["summary"]["object"]] = row
+        elif payload is not None and getattr(work, "items", 0) < 1 and not rec_active:
+            if time.monotonic() > work.deadline:
+                continue
+            if ctx_unproven is None:
+                ctx_unproven = context_hash_fn(window, False, frame_cur, frame_sub)
+            counters["exact_checks"] += 1
+            state = _build_budget_partial_state(uid, payload, epoch, ctx_unproven,
+                                                lambda u, p=handle_prefix: p + str(u))
+            row = field_encodings.tagged({"summary": state["summary"], "fields": state["fields"], "exact": False}, state)
+            entries[state["summary"]["object"]] = row
         else:
-            obj = obj_by_uid.get(uid)
+            obj = _resolve_fallback_obj(uid)
             if obj is None or time.monotonic() > work.deadline:
                 continue
-            # A row declined for itself is captured in Python straight away: offering it to the native pass again one
-            # object at a time (each call walks the scene: quadratic in the declined rows, AUD-W4-13b) gives the same
-            # decline. A row declined only because the whole batch passed the collection-link cap (mem_over) is read
-            # natively on its own, as before: the revision and field digests a standalone read gives (one walk per
-            # such row, only past the cap: a stated limit, as in R2).
             state = fingerprinter.capture(window, obj, work, collections_of, native=mem_over)
             row = field_encodings.tagged({"summary": state["summary"], "fields": state["fields"],
                                           "exact": state["exact"]}, state)
@@ -300,14 +349,9 @@ def capture_objects_observation(window, objects, work, collections_of, *, epoch,
     native_by_uid = {}
     overflowed = False
     if objects:
-        budgets = {
-            "max_objects": len(objects),
-            "max_elements": getattr(work, "elements", 2000000),
-            "max_items": getattr(work, "items", 200000),
-            "max_packed_bytes": getattr(work, "packed", 256000000),
-            "max_list": max_list,
-            "max_membership_links": max_membership_links,
-        }
+        budgets = {"max_objects": len(objects), "max_elements": getattr(work, "elements", 2000000),
+                   "max_items": getattr(work, "items", 200000), "max_packed_bytes": getattr(work, "packed", 256000000),
+                   "max_list": max_list, "max_membership_links": max_membership_links}
         outcome = _call_native(window, tuple(original_uid(o) for o in objects), budgets, work)
         if outcome is not None:
             raw_rows, _total, _sd, used_elems, used_items, used_bytes, timed_out, overflowed = outcome

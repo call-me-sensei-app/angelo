@@ -91,8 +91,12 @@ Save Version writes files that persist when you Undo scene changes.
   uses the world metric on plain geometry. Meshes with authored data use a compatible short-edge collapse.
   Loose edges and points stay by default. ``loose=True`` removes them from meshes with faces.
   Tidy preflights the entire batch. Shared meshes, indexed bindings (such as hooks, vertex parents or bound Surface
-  Deform), custom split normals and unsupported attributes refuse the batch with a reason. Targets must be in the
-  current scene and view layer. Edit Mode further restricts cleanup to selected geometry in the current edit set.
+  Deform) and unsupported attributes refuse the batch with a reason. By default (``clear_custom_normals=True``), Tidy
+  clears custom split normals whenever cleanup modifies a mesh — marking edges where custom normals disagree as sharp
+  so hard-surface creases survive — while leaving custom normals untouched on meshes with no changes (including
+  unselected members in multi-object Edit Mode). Pass ``clear_custom_normals=False`` to refuse any mesh carrying custom
+  normals instead. Targets must be in the current scene and view layer. Edit Mode
+  further restricts cleanup to selected geometry in the current edit set.
   Tidy prepares detached BMeshes and restores the original mode and edit set after writing. Before leaving Edit
   Mode it checks whether the whole set can re-enter using view-layer visibility or the invoking viewport. The
   view-layer route preserves edit members hidden by the invoking view's Local View or Local Collections. If neither

@@ -1,0 +1,5 @@
+{
+    "FileVersion": 3, "Version": 1, "VersionName": "1.0",
+    "FriendlyName": "Angelo Motion", "Category": "Animation",
+    "Modules": [{"Name": "AngeloMotion", "Type": "Runtime", "LoadingPhase": "Default"}]
+}

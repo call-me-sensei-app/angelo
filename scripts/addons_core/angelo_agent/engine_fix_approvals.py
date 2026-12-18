@@ -20,6 +20,7 @@ FIX_LINES = {
     "limit_influences": n_("Limit and normalize the bone weights of {subject}"),
     "colour_space": n_("Set the colour space of image {subject}"),
     "fit_scene_range": n_("Widen the scene's frame range to hold the animation of {subject}"),
+    "recalc_normals": n_("Recalculate face normals outward on {subject}"),
 }
 if set(FIX_LINES) != set(FIXES.values()):
     raise RuntimeError("Every typed fix needs its card line")

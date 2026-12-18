@@ -622,3 +622,24 @@ Extras; it has no menu entry), and from an approved agent script is one Undo ste
 back with its inputs and a second takes the system away. A suite never stands in for the person with a bare
 ``bpy.ops.angelo.scatter_rebuild()`` call: Blender pushes no Undo step for an operator a script calls
 (``WM_operator_call_py``), so the next Undo would go past it.
+
+Foliage Studio
+--------------
+
+Foliage Studio (``foliage_spec``, ``foliage_points``, ``foliage_system``, ``foliage_stroke``, ``foliage_brush``,
+``foliage_brush_draw``, ``foliage_props``, ``foliage_ops``, ``foliage_ui``, ``foliage_library``,
+``foliage_gen_spec``, ``foliage_gen_build``, ``foliage_gen_ops``, ``foliage_program``) layers a multi-species palette,
+a 6-mode viewport brush, and a Photo-to-Foliage asset pipeline directly onto Scatter's native point cloud and Geometry
+Nodes group:
+
+* **Palette & sync**: species metadata lives on the Scatter system object as JSON (``angelo_foliage_palette``) with
+  atomic rebuilds that preserve painted instances and wind settings.
+* **Headless & agent contract**: ``angelo.foliage_stroke`` runs Paint, Erase (with target density), Single, Fill, and
+  Reapply programmatically and writes a JSON receipt to ``system["angelo_foliage_stroke"]``; typed v3.0.0 actions
+  ``foliage_studio`` and ``foliage_generate`` expose every workflow without raw scripts.
+* **Confined library & safe billing**: saved plant ``.blend`` assets and thumbnails live strictly under
+  ``studio_state.library_directory() / "foliage_library"`` (honoring ``ANGELO_LIBRARY_DIR`` and ``owned_paths``).
+  Programmatic calls default to free Local Cutout and never run paid AI providers while an agent script is running.
+* **Verification**: ``test_native_foliage.py`` (host math, cutout, flood-fill, botanicals, schema) and
+  ``test_blender_foliage.py`` (real Angelo background verification of all 6 modes, strokes, library, LODs, cutout
+  materials, typed actions, and Undo/Redo).

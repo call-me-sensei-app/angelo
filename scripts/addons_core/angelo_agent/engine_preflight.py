@@ -22,8 +22,8 @@ from pathlib import Path
 
 from . import engine_rules, owned_paths, shared_replace
 
-TARGET_FOR_ENGINE = {"godot": "GODOT", "unity": "UNITY", "unreal": "UNREAL"}
-DEFAULT_FORMAT = {"GODOT": "GLB", "UNITY": "FBX", "UNREAL": "GLB", "WEB": "GLB"}
+TARGET_FOR_ENGINE = {"godot": "GODOT", "unity": "UNITY", "unreal": "UNREAL", "roblox": "ROBLOX"}
+DEFAULT_FORMAT = {"GODOT": "GLB", "UNITY": "FBX", "UNREAL": "GLB", "ROBLOX": "GLB", "WEB": "GLB"}
 # Angelo's web export (web_export._operator_settings) as the rules read it.
 WEB_PROFILE = {"use_visible": True, "export_apply": True, "export_gpu_instances": True, "export_extras": False}
 # Blender's FBX exporter defaults that the rules read (io_scene_fbx 5.2), for an FBX that no adapter writes.
@@ -93,6 +93,134 @@ def profile(target, fmt, params=None):
     return dict(FBX_DEFAULTS) if fmt == "FBX" else dict(GLTF_DURABLE)
 
 
+def _extract_slot_fcurves(act, slot_handle=None):
+    """Return fcurves from a Blender 5.x slotted action restricted to ``slot_handle`` when available."""
+    if hasattr(act, "layers") and act.layers:
+        fcurves = []
+        for layer in act.layers:
+            for strip in getattr(layer, "strips", ()):
+                bags = list(getattr(strip, "channelbags", ()))
+                if slot_handle is not None and any(getattr(b, "slot_handle", None) is not None for b in bags):
+                    bags = [b for b in bags if getattr(b, "slot_handle", None) == slot_handle]
+                for bag in bags:
+                    fcurves.extend(bag.fcurves)
+        return fcurves
+    if hasattr(act, "fcurves"):
+        return list(act.fcurves)
+    return []
+
+
+def _morph_channel_range_findings(scene, facts):
+    """Flag static/animated shape-key channels exceeding [0, 1] or unphysical morph deltas on export."""
+    from . import morph_channel_units as mcu
+    out = []
+    exported = {o["name"] if isinstance(o, dict) else str(o) for o in (facts.get("exported") or ())}
+    for obj in getattr(scene, "objects", ()):
+        if obj.name not in exported or getattr(obj, "type", None) != "MESH" or obj.data is None:
+            continue
+        sk = getattr(obj.data, "shape_keys", None)
+        if sk is None:
+            continue
+        curves = {}
+        ad = getattr(sk, "animation_data", None)
+        sources = []
+        if ad is not None:
+            if getattr(ad, "action", None) is not None:
+                sources.append((ad.action, getattr(ad, "action_slot_handle", None)))
+            for trk in getattr(ad, "nla_tracks", ()):
+                if getattr(trk, "mute", False):
+                    continue
+                for st in getattr(trk, "strips", ()):
+                    if getattr(st, "action", None) is not None and not getattr(st, "mute", False):
+                        sources.append((st.action, getattr(st, "action_slot_handle", None)))
+        for act, s_handle in sources:
+            for fc in _extract_slot_fcurves(act, s_handle):
+                dp = getattr(fc, "data_path", "")
+                if dp.startswith('key_blocks["') and dp.endswith('"].value'):
+                    kname = dp[len('key_blocks["'):-len('"].value')]
+                    pts = [float(kp.co[1]) for kp in getattr(fc, "keyframe_points", ())]
+                    if pts:
+                        curves.setdefault(kname, []).extend(pts)
+        # Also include static shape-key weights so non-animated out-of-range keys are caught too.
+        kbs = list(getattr(sk, "key_blocks", ()))
+        for kb in kbs[1:]:
+            val = float(getattr(kb, "value", 0.0))
+            if val > 1.0 + 1e-6 or val < -1e-6 or val != val:
+                curves.setdefault(kb.name, []).append(val)
+        morph_deltas = {}
+        if len(kbs) > 1 and len(kbs[0].data) > 0:
+            import numpy as np
+            n_v = len(kbs[0].data)
+            base_co = np.empty(n_v * 3, dtype=np.float32)
+            kbs[0].data.foreach_get("co", base_co)
+            base_3 = base_co.reshape(n_v, 3)
+            buf = np.empty(n_v * 3, dtype=np.float32)
+            for kb in kbs[1:]:
+                if len(kb.data) == n_v:
+                    kb.data.foreach_get("co", buf)
+                    morph_deltas[kb.name] = buf.reshape(n_v, 3) - base_3
+        if not curves and not morph_deltas:
+            continue
+        audit = mcu.audit_morph_channel_ranges(curves, morph_deltas=morph_deltas or None)
+        for iss in audit["issues"]:
+            code = iss["code"].lower()
+            ch = iss["channel"]
+            rec_scale = iss.get("recommended_dyadic_scale")
+            if rec_scale:
+                detail = f"{obj.name}.{ch} reaches {iss.get('max')} (> 1.0); use dyadic scale {rec_scale}x to avoid clipping"
+                fix = f"Scale morph deltas by {rec_scale}x and divide driver weights by {rec_scale}x (dyadic unit scaling)"
+            elif iss["code"] == "UNPHYSICAL_MORPH_DELTA":
+                detail = f"{obj.name}.{ch} delta reaches {iss.get('max_delta_m')} m (> {iss.get('limit_m')} m)"
+                fix = "Inspect and clamp extreme shape-key vertex offsets before exporting"
+            else:
+                detail = f"{obj.name}.{ch} failed morph range check ({code})"
+                fix = "Keep morph weights finite within [0, 1] and vertex deltas physically bounded"
+            out.append({
+                "code": "morph_channel_range",
+                "severity": iss.get("severity", "warn"),
+                "subject": f"{obj.name}.{ch}",
+                "message": detail,
+                "fix": fix,
+                "facts": dict(iss, object=obj.name),
+                "source": "glTF 2.0 / FBX morph target weight [0, 1] and finite delta contract",
+                "versions": None,
+                "fixable": None,
+            })
+    return out
+
+
+def _pose_connector_section(window, facts):
+    """Read-only preflight section summarizing stored Pose Connector timeline join health if present."""
+    import bpy
+    from . import motion_combo_timeline as mct
+    scene = window.scene if window is not None else getattr(bpy.context, "scene", None)
+    if scene is None:
+        return None
+    exported = {o["name"] if isinstance(o, dict) else str(o) for o in (facts.get("exported") or ())}
+    rigs = []
+    for obj in getattr(scene, "objects", ()):
+        if obj.name not in exported or getattr(obj, "type", None) != "ARMATURE":
+            continue
+        raw = obj.get("angelo_motion_combo_timeline") if hasattr(obj, "get") else None
+        if not raw:
+            continue
+        try:
+            tl = json.loads(str(raw))
+            rep = mct.validate_slot_joins(tl)
+            rigs.append({
+                "armature": obj.name,
+                "ok": rep["ok"],
+                "issue_count": rep["issue_count"],
+                "issues": rep["issues"][:5],
+            })
+        except Exception:  # noqa: BLE001
+            continue
+    return {"rigs": rigs} if rigs else None
+
+
+add_section("pose_connector", _pose_connector_section, 50)
+
+
 def _counts(findings):
     counts = {severity: 0 for severity in engine_rules.SEVERITIES}
     for finding in findings:
@@ -121,6 +249,7 @@ def run(window, target, fmt="AUTO", engine_version=None, selection_only=False, p
     view_layer = window.view_layer if window is not None else bpy.context.view_layer
     facts = gather(window, scene, view_layer, fmt, options, selection_only)
     findings = engine_rules.evaluate(facts, target, fmt, options, engine_version)
+    findings.extend(_morph_channel_range_findings(scene, facts))
     report = {"target": target, "format": fmt, "engine_version": engine_version, "findings": findings,
               "counts": _counts(findings), "exported_objects": len(facts["exported"])}
     if engine_version and not engine_rules.in_range(target, engine_version):

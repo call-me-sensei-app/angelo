@@ -84,15 +84,74 @@ def hands(rig, view, hips, legs, mapping):
 
 def arms_spine_head(rig, view, hips, legs, hands, mapping):
     in_legs = set(b for path in legs.values() for i in path for b in view.subtree(i))
-    upper = [b for b in view.subtree(hips) if b not in in_legs and b != hips]
+    hips_sub = set(view.subtree(hips))
+    trunk_root = hips
+    excluded = in_legs
+    upper = [b for b in hips_sub if b not in in_legs and b != hips]
+    height = max(float(np.ptp(rig.heads[view.bones][:, 2])), 1e-6)
+    hips_z = float(rig.heads[hips][2])
+    hand_bones = [hb for _, hb, _ in hands]
+    hands_in_hips = bool(hand_bones) and all(hb in hips_sub for hb in hand_bones)
+    hands_lca = (
+        view.lowest_common(hand_bones[0], hand_bones[1])
+        if len(hand_bones) == 2
+        else (hand_bones[0] if hand_bones else None)
+    )
+    rises_above_hips = any(float(rig.heads[b][2]) > hips_z + 0.1 * height for b in upper)
+
+    detached_root = None
+    need_climb = (
+        (not upper)
+        or (bool(hand_bones) and not hands_in_hips)
+        or (not hand_bones and not rises_above_hips)
+    )
+    if need_climb:
+        # Split lower-body/upper-body rigs (e.g. MMD センター -> 下半身 & 上半身, even when 下半身 carries
+        # skirt bones, D-bones, or 腰キャンセル): climb to the lowest ancestor of Hips whose subtree outside
+        # Hips's entire subtree contains the hands' common ancestor (or genuine upper-body bones rising above Hips).
+        parent = view.parent.get(hips, -1)
+        climbed = False
+        while parent >= 0:
+            sub_p = set(view.subtree(parent))
+            cand = [b for b in sub_p if b not in hips_sub and b not in in_legs and b != parent]
+            has_hands = bool(hand_bones) and (
+                (hands_lca is not None and (hands_lca == parent or hands_lca in sub_p))
+                or any(hb in cand for hb in hand_bones)
+            )
+            cand_rises = any(float(rig.heads[b][2]) > hips_z + 0.1 * height for b in cand)
+            if cand and (has_hands or (not hand_bones and cand_rises)):
+                trunk_root = parent
+                excluded = in_legs | hips_sub
+                upper = cand
+                climbed = True
+                break
+            parent = view.parent.get(parent, -1)
+        if not climbed and hands_lca is not None and hands_lca not in hips_sub and hands_lca not in in_legs:
+            # Detached upper trunk (e.g. MMD センター is non-deforming and stripped from the deform view,
+            # leaving 下半身 and 上半身 as sibling roots): start the spine at the root carrying hands_lca.
+            root_cur = hands_lca
+            while view.parent.get(root_cur, -1) >= 0:
+                nxt = view.parent[root_cur]
+                if nxt in hips_sub or nxt in in_legs:
+                    break
+                root_cur = nxt
+            if root_cur not in hips_sub and root_cur not in in_legs:
+                detached_root = root_cur
+                excluded = in_legs | hips_sub
+                upper = [b for b in view.subtree(detached_root) if b not in excluded]
     if not upper:
         mapping.notes.append("nothing above Hips: no spine")
         return
-    spine_path = _trunk(rig, view, hips, in_legs, hands)
+    if detached_root is not None:
+        spine_path = [detached_root] + _trunk(rig, view, detached_root, excluded, hands)
+        trunk_scope = set(view.subtree(detached_root))
+    else:
+        spine_path = _trunk(rig, view, trunk_root, excluded, hands)
+        trunk_scope = set(view.subtree(trunk_root))
     branch = None
     if len(hands) == 2:
         branch = view.lowest_common(hands[0][1], hands[1][1])
-        if branch is not None and branch != hips and branch not in view.subtree(hips):
+        if branch is not None and branch != trunk_root and branch not in trunk_scope:
             branch = None
     if branch is not None and branch in spine_path:
         branch = _below_shoulders(rig, view, spine_path, hands, branch)

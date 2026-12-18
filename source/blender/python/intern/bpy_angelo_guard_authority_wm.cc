@@ -33,21 +33,26 @@ using angelo_guard::Scope;
 using angelo_guard::SetResult;
 using angelo_guard::Value;
 
-void BPY_angelo_guard_note_input(
-    const void *window, int x, int y, int event_type, int event_value, const void *target)
+void BPY_angelo_guard_note_input(const void *window,
+                                 int x,
+                                 int y,
+                                 int event_type,
+                                 int event_value,
+                                 const void *target,
+                                 const bool tablet)
 {
   if (BPY_angelo_guard_thread_confined()) {
     return; /* Input an agent script's own run feeds in never counts. */
   }
   const uintptr_t key = uintptr_t(window);
   if (event_type == MOUSEMOVE) {
-    authority().note_move(key, x, y, uint64_t(uintptr_t(target)), now());
+    authority().note_move(key, x, y, uint64_t(uintptr_t(target)), now(), tablet);
   }
   else if (event_type == WINDEACTIVATE) {
     authority().note_deactivate(key, now());
   }
   else if (event_type == LEFTMOUSE && event_value == KM_PRESS) {
-    authority().note_press(key, x, y, uint64_t(uintptr_t(target)), now());
+    authority().note_press(key, x, y, uint64_t(uintptr_t(target)), now(), tablet);
   }
   else if (event_type == LEFTMOUSE && event_value == KM_RELEASE) {
     authority().note_release(key, now()); /* A drag's hold ends at the next move. */

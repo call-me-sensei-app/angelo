@@ -1,0 +1,107 @@
+# SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Self-hostable open-source slim CPU headless Angelo server (`angelo-server-cpu`).
+# Target image size (from `angelo_server_cpu.cmake` headless build): ~250-350 MB
+# compressed (CPU Cycles + Embree + OIDN + OpenVDB + USD + Alembic + FFmpeg +
+# Python/NumPy + native C++17 deformable & GPU-sim fallback libraries).
+#
+# Build from the repository root:
+#   docker build -f build_files/docker/angelo-server/Dockerfile.cpu \
+#     --build-arg ANGELO_INSTALL_DIR=<path-to-portable-server-install> \
+#     -t angelo-server:cpu .
+
+ARG RUNTIME_BASE=docker.io/library/rockylinux:8-minimal
+
+FROM ${RUNTIME_BASE} AS stage
+
+RUN microdnf -y install --nodocs findutils \
+    && microdnf clean all \
+    && rm -rf /var/cache/dnf
+
+ARG ANGELO_INSTALL_DIR=build-angelo-server-cpu/install
+ARG ANGELO_INCLUDE_AGENT_RUNTIME=1
+
+COPY ${ANGELO_INSTALL_DIR}/ /opt/angelo/
+COPY scripts/angelo/angelo_server.py /opt/angelo/angelo_server.py
+COPY scripts/angelo/server_async_api.py /opt/angelo/server_async_api.py
+COPY scripts/angelo/angelo_server_mcp.py /opt/angelo/angelo_server_mcp.py
+COPY scripts/angelo/angelo_headless_app.py /opt/angelo/angelo_headless_app.py
+
+# Trim non-runtime desktop sidecars, locales, brushes, headers, dev packages, and test fixtures
+# in a staging layer so removed files never inflate final runtime layers. Bundled Codex
+# agent-runtime is preserved by default (0 MB RAM when idle / stateless mode) so the single
+# server image supports both stateless compute and prompt-driven agentic sessions.
+# Keep precompiled runtime __pycache__/*.pyc files so cold container/worker startups
+# skip parsing/compiling ~3,400 shipped Python modules on read-only /opt/angelo.
+RUN find /opt/angelo -type f \( -name "*.a" -o -name "*.h" -o -name "*.hpp" -o -name "*.pdb" \) -delete \
+    && if [ "${ANGELO_INCLUDE_AGENT_RUNTIME}" = "0" ]; then \
+         rm -rf /opt/angelo/agent-runtime /opt/angelo/agent-runtime-release.json; \
+       fi \
+    && rm -rf /opt/angelo/blender-thumbnailer \
+              /opt/angelo/*/datafiles/locale \
+              /opt/angelo/*/datafiles/assets/brushes \
+              /opt/angelo/*/datafiles/studiolights \
+              /opt/angelo/*/scripts/addons_core/viewport_vr_preview \
+              /opt/angelo/*/scripts/addons_core/node_wrangler \
+              /opt/angelo/*/scripts/addons_core/ui_translate \
+              /opt/angelo/*/scripts/addons_core/angelo_agent/unity_package \
+              /opt/angelo/*/scripts/addons_core/angelo_agent/unreal_plugin \
+              /opt/angelo/*/scripts/addons_core/angelo_agent/godot_addon \
+              /opt/angelo/*/python/lib/python*/test \
+              /opt/angelo/*/python/lib/python*/idlelib \
+              /opt/angelo/*/python/lib/python*/tkinter \
+              /opt/angelo/*/python/lib/python*/ensurepip \
+              /opt/angelo/*/python/lib/python*/site-packages/pip \
+              /opt/angelo/*/python/lib/python*/site-packages/setuptools \
+              /opt/angelo/*/python/lib/python*/site-packages/Cython \
+              /opt/angelo/*/python/lib/python*/site-packages/docutils \
+              /opt/angelo/angelo.desktop \
+              /opt/angelo/*.svg
+
+FROM ${RUNTIME_BASE} AS runtime
+
+LABEL org.opencontainers.image.title="angelo-server-cpu" \
+      org.opencontainers.image.description="Open-source slim headless Angelo server (CPU Cycles, cloud cloth sim, rigging & blockout video guides)" \
+      org.opencontainers.image.licenses="GPL-2.0-or-later"
+
+RUN microdnf -y install --nodocs \
+      ca-certificates \
+      libglvnd-glx \
+      libgomp \
+      libstdc++ \
+      shadow-utils \
+      zlib \
+    && useradd --create-home --home-dir /var/lib/angelo --uid 10001 angelo \
+    && mkdir -p /var/lib/angelo/jobs /var/lib/angelo/state \
+    && chown -R angelo:angelo /var/lib/angelo \
+    && microdnf clean all \
+    && rm -rf /var/cache/dnf
+
+COPY --from=stage /opt/angelo/ /opt/angelo/
+COPY --chmod=0755 scripts/angelo/angelo_server_entrypoint.sh /usr/local/bin/angelo-server
+
+USER angelo
+WORKDIR /var/lib/angelo
+
+ENV HOME=/var/lib/angelo \
+    ANGELO_HEADLESS=1 \
+    ANGELO_DISABLE_KEYCHAIN=1 \
+    ANGELO_DISABLE_LOCAL_CLI=1 \
+    ANGELO_SERVER_BINARY=/opt/angelo/blender \
+    ANGELO_SERVER_HOST=0.0.0.0 \
+    ANGELO_SERVER_PORT=8420 \
+    ANGELO_SERVER_MODE=both \
+    ANGELO_SERVER_WORKERS=2 \
+    ANGELO_SERVER_MIN_WORKERS=1 \
+    ANGELO_SERVER_IDLE_SECONDS=300 \
+    ANGELO_SERVER_MAX_WORKER_RSS_MB=1536 \
+    ANGELO_AGENT_IDLE_SECONDS=300 \
+    ANGELO_SERVER_WORKSPACE=/var/lib/angelo/jobs
+
+EXPOSE 8420
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD ["/usr/local/bin/angelo-server", "--healthcheck"]
+
+ENTRYPOINT ["/usr/local/bin/angelo-server"]

@@ -89,6 +89,9 @@ RetopologyResult mesh_retopology(const Mesh &mesh,
   result.times = core.times;
   result.field_solves = core.field_solves;
   result.target_edge_length = core.target_edge_length;
+  result.recovered_parts = core.recovered_parts;
+  result.uncovered_parts_skipped = core.uncovered_parts_skipped;
+  result.spacing_adapted = core.spacing_adapted;
   for (std::string &note : core.notes) {
     result.notes.append(std::move(note));
   }

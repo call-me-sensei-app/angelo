@@ -31,6 +31,9 @@ def _model(identity, name, *, efforts=(), images=False, fast=None, context=0, de
 
 
 BASE_SPECS = {
+    "opencode": {"group": CODING, "provider": "OPENCODE", "method": "LOCAL", "runtime": "opencode",
+                 "name": "OpenCode", "connect_only": True, "person_turns_only": True,
+                 "docs": "https://opencode.ai/docs/cli/acp/"},
     "codex_subscription": {"group": CODING, "provider": "OPENAI", "method": "SUBSCRIPTION", "runtime": "codex", "name": "ChatGPT"},
     "codex_api": {"group": CODING, "provider": "OPENAI", "method": "API_KEY", "runtime": "codex", "name": "OpenAI API"},
     "claude_subscription": {"group": CODING, "provider": "ANTHROPIC", "method": "SUBSCRIPTION", "runtime": "claude", "name": "Claude"},

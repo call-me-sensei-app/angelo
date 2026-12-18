@@ -1,0 +1,487 @@
+# SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Validated minimal example synthesis and fail-closed read-only program execution (NO_NUMPY_OK)."""
+
+import copy
+
+from .agent_catalog_data import (
+    SAMPLE_OBJECT_HANDLE,
+    SAMPLE_REF_HANDLE,
+    SAMPLE_REF_HANDLE_2,
+    SAMPLE_SCENE_HANDLE,
+)
+
+# Cross-field minimal parameter overrides for actions with semantic validation rules
+# that JSON Schema alone cannot capture (conditional mode fields, nonzero vectors, acyclic graphs).
+_MINIMAL_PARAM_OVERRIDES = {
+    "create_primitive": {"primitive": "CUBE", "size": 2.0, "alias": "cube_1"},
+    "transform": {"mode": "SET", "location": [0.0, 0.0, 0.0]},
+    "mesh_extrude": {"face_indices": [0], "translation": [0.0, 0.0, 1.0]},
+    "mesh_inset": {"face_indices": [0], "thickness": 0.1},
+    "mesh_bevel": {"edge_indices": [0], "offset": 0.05, "segments": 1},
+    "mesh_merge_by_distance": {"vertex_indices": [0, 1], "distance": 0.001},
+    "mesh_subdivide": {"face_indices": [0], "cuts": 1},
+    "mesh_delete": {"face_indices": [0], "mode": "FACES"},
+    "mesh_bend": {"rise": 0.5, "up": "Z", "segments": 8},
+    "modifier_add": {"type": "BEVEL", "settings": {"width": 0.05, "segments": 2}},
+    "modifier_configure": {"modifier": "Bevel", "type": "BEVEL", "settings": {"width": 0.05}},
+    "shader_nodes": {
+        "nodes": [{"id": "bsdf", "type": "BSDF_PRINCIPLED"}, {"id": "out", "type": "OUTPUT_MATERIAL"}],
+        "links": [{"from_node": "bsdf", "from_socket": "BSDF", "to_node": "out", "to_socket": "Surface"}],
+    },
+    "geometry_nodes": {
+        "nodes": [{"id": "in", "type": "GROUP_INPUT"}, {"id": "out", "type": "GROUP_OUTPUT"}],
+        "links": [{"from_node": "in", "from_socket": "Geometry", "to_node": "out", "to_socket": "Geometry"}],
+    },
+    "constraint_add": {"type": "COPY_LOCATION", "target": SAMPLE_REF_HANDLE},
+    "constraint_configure": {"constraint": "Copy Location", "influence": 1.0},
+    "keyframe_insert": {"property": "location", "value": [0.0, 0.0, 0.0], "frame": 1},
+    "armature_create": {"alias": "rig_1", "bones": [{"name": "Root", "head": [0.0, 0.0, 0.0], "tail": [0.0, 0.0, 1.0]}]},
+    "armature_bind": {"armature": SAMPLE_REF_HANDLE, "groups": [{"bone": "Root", "weights": [{"vertex": 0, "weight": 1.0}]}]},
+    "camera_configure": {"settings": {"lens": 50.0}},
+    "light_configure": {"settings": {"energy": 100.0}},
+    "property_set": {"values": {"show_wire": False}},
+    "world_configure": {"strength": 1.0},
+    "object_duplicate": {"source": SAMPLE_REF_HANDLE, "alias": "dup_1"},
+    "visibility_set": {"hidden": False},
+    "curve_points": {"points": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], "spline_type": "BEZIER"},
+    "object_convert": {"source": SAMPLE_REF_HANDLE, "alias": "mesh_1"},
+    "object_join": {"sources": [SAMPLE_REF_HANDLE]},
+    "transform_apply": {"scale": True},
+    "property_keyframe": {"values": {"hide_render": False}, "frame": 1},
+    "keyframe_delete": {"property": "location", "frame": 1},
+    "keyframe_configure": {"interpolation": "BEZIER"},
+    "fcurve_modifier": {"property": "location", "mode": "ADD", "type": "CYCLES"},
+    "keyframe_copy": {"source": SAMPLE_REF_HANDLE},
+    "nla_edit": {"operation": "TRACK_ADD", "track": "BaseTrack"},
+    "marker_edit": {"operation": "ADD", "name": "Beat1", "frame": 1},
+    "anim_layer": {"operation": "ADD", "layer": "AdditiveLayer"},
+    "shape_key_add": {"name": "Smile", "value": 0.0, "slider_min": 0.0, "slider_max": 1.0},
+    "shape_key_value": {"name": "Smile", "value": 0.5},
+    "shape_key_sync": {"targets": [SAMPLE_REF_HANDLE]},
+    "shape_key_batch": {"mode": "SET_VALUES", "values": {"Smile": 0.5}},
+    "create_object": {"type": "EMPTY", "alias": "empty_1"},
+    "bone_set": {"bone": "Root", "location": [0.0, 0.0, 0.0]},
+    "hand_grab_prop": {"props": [SAMPLE_REF_HANDLE], "mode": "WRAP"},
+    "particle_set": {"modifier": "ParticleSystem", "settings": {"count": 100}},
+    "operator_run": {"operator": "object.shade_smooth"},
+    "node_edit": {"material": "Material", "edits": [{"op": "add", "node": "HueSat", "type": "ShaderNodeHueSaturation"}]},
+    "batch": {"sources": [SAMPLE_REF_HANDLE], "at": [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]]},
+    "object_align": {"mode": "ON", "reference": SAMPLE_REF_HANDLE},
+    "mesh_boolean": {"operation": "DIFFERENCE", "cutter": SAMPLE_REF_HANDLE},
+    "pattern_linear": {"count": 2, "offset": [1.0, 0.0, 0.0]},
+    "anime_garment_fit": {"garment_preset": "PLEATED_SKIRT"},
+    "stylized_hair_wall": {"guide_points": [[[0.0, 0.0, 1.0], [0.0, 0.0, 0.5], [0.0, 0.0, 0.0]],
+                                            [[0.1, 0.0, 1.0], [0.1, 0.0, 0.5], [0.1, 0.0, 0.0]]]},
+    "stylized_hair_spec": {
+        "head_object": SAMPLE_REF_HANDLE, "cameras": [SAMPLE_REF_HANDLE_2], "camera_views": ["front"], "alias": "hair_1",
+        "spec_json": '{"layers":[{"name":"Fringe","locks":[{"id":"Lock1","view":"front","center_px":[[0,1],[4,10]],"widths_px":[3,0]}]}]}',
+    },
+    "create_lathe": {"profile": [[0.2, 0.0], [0.2, 1.0]], "alias": "lathe_1"},
+    "create_sweep": {"path": [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]], "alias": "sweep_1"},
+    "scene_studio_setup": {"subjects": [SAMPLE_REF_HANDLE]},
+    "object_place_on_surface": {"surface": SAMPLE_REF_HANDLE},
+    "object_arrange": {"sources": [SAMPLE_REF_HANDLE], "mode": "RING", "count": 4, "radius": 1.0},
+    "cloth_refit_avatar": {"body_object": SAMPLE_REF_HANDLE},
+    "cloth_refit_multilayer": {"body_object": SAMPLE_REF_HANDLE, "garments": [SAMPLE_REF_HANDLE_2]},
+    "cloth_refit_clipping_fix": {"body_object": SAMPLE_REF_HANDLE},
+    "cloth_refit_export_toggle": {"body_object": SAMPLE_REF_HANDLE},
+    "garment_pattern_create": {"body_object": SAMPLE_REF_HANDLE, "alias": "garment_1"},
+    "garment_sew_drape": {"body_object": SAMPLE_REF_HANDLE},
+    "garment_quad_finalize": {"body_object": SAMPLE_REF_HANDLE},
+    "garment_procedural_shell": {"operation": "EXTRACT_BODY_SHELL", "body_object": SAMPLE_REF_HANDLE},
+    "character_conform": {"operation": "INSPECT"},
+    "rig_transfer": {"operation": "INSPECT"},
+    "anim_leg_antipop": {"operation": "INSPECT"},
+    "anim_sliders": {"mode": "SMOOTH_HARSH", "factor": -0.35},
+    "anim_motion_tools": {"operation": "SELECTION_SET_INSPECT"},
+    "scene_take_manage": {"operation": "LIST"},
+    "mograph_tracer": {"target_objects": [SAMPLE_REF_HANDLE]},
+    "instanced_modifier_sync": {"operation": "LINK_MODIFIER", "source_object": "HeroMesh", "target_objects": ["CopyMesh"]},
+    "multi_object_property_edit": {"target_objects": ["HeroMesh"], "property_name": "SHOW_WIRE", "bool_value": True},
+    "multiphysics_coupled_sim": {"cloth_objects": [SAMPLE_REF_HANDLE], "frames": 16},
+    "cad_import_ops": {"format": "STEP", "filepath": "/tmp/part.step"},
+    "batch_pipeline_flow": {"input_files": ["/tmp/asset.blend"], "output_dir": "/tmp/angelo_out"},
+    "engine_asset_link": {"operation": "INSPECT_PARAMS", "target_object": "HeroMesh"},
+    "time_editor_clips": {"operation": "TIME_WARP", "armature": "Rig", "clip_a_action": "Walk"},
+    "scene_checkpoint": {"operation": "SAVE", "checkpoint_name": "before_edit"},
+    "action_catalog_search": {"query": "extrude", "limit": 6},
+    "garment_pattern_graph": {"operation": "INSPECT", "garment_object": SAMPLE_REF_HANDLE},
+    "body_pose": {"targets": ["HIPS"]},
+    "rig_retarget": {"source": SAMPLE_REF_HANDLE},
+    "root_motion_extract": {"mode": "ROOT"},
+}
+
+# Explicit, fail-closed allow-list of pure read-only scene-program operations.
+# Any action or sub-operation not listed here remains gated by Angelo's approval & staging system.
+READ_ONLY_ALWAYS_KINDS = frozenset({"action_catalog_search", "anime_character_check"})
+READ_ONLY_OP_VALUES = {
+    "scene_checkpoint": ("operation", frozenset({"LIST", "DIFF"})),
+    "character_conform": ("operation", frozenset({"INSPECT"})),
+    "rig_transfer": ("operation", frozenset({"INSPECT"})),
+    "anim_leg_antipop": ("operation", frozenset({"INSPECT"})),
+    "anim_motion_tools": ("operation", frozenset({"SELECTION_SET_INSPECT", "PATH_INSPECT"})),
+    "scene_take_manage": ("operation", frozenset({"LIST"})),
+    "light_mixer_adjust": ("operation", frozenset({"LIST"})),
+    "openpbr_material": ("operation", frozenset({"INSPECT"})),
+    "playback_cache_manage": ("operation", frozenset({"STATUS"})),
+    "usd_stage_edit": ("operation", frozenset({"INSPECT_STAGE", "INSPECT_TREE"})),
+    "engine_asset_link": ("operation", frozenset({"INSPECT_PARAMS"})),
+    "arch_ifc_io": ("operation", frozenset({"INSPECT_IFC"})),
+    "digital_asset_package": ("operation", frozenset({"INSPECT_ASSET"})),
+    "foliage_studio": ("operation", frozenset({"LIST_LIBRARY", "DESCRIBE"})),
+    "garment_pattern_graph": ("operation", frozenset({"INSPECT"})),
+    "garment_pattern_tools": ("operation", frozenset({"MEASURE_EASE", "MEASURE_TAPE"})),
+    "game_preflight_export": ("operation", frozenset({"PREFLIGHT_AUDIT"})),
+    "arch_sun_study": ("operation", frozenset({"ANNUAL_SOLSTICE_AUDIT"})),
+    "jewelry_preflight": ("operation", frozenset({"METAL_WEIGHT"})),
+}
+
+
+def _unwrap_schema(spec):
+    if isinstance(spec, dict) and "oneOf" in spec:
+        for opt in spec["oneOf"]:
+            if isinstance(opt, dict) and opt.get("type") != "null":
+                return opt
+    return spec if isinstance(spec, dict) else {}
+
+
+def _primary_object_schema(schema):
+    """Return the main object schema for either a plain object schema or a top-level oneOf union."""
+    if not isinstance(schema, dict):
+        return {}
+    if "properties" in schema:
+        return schema
+    if "oneOf" in schema and isinstance(schema["oneOf"], list):
+        for variant in schema["oneOf"]:
+            if isinstance(variant, dict) and "properties" in variant:
+                return variant
+    return schema
+
+
+def _pick_number(sp, is_int=False):
+    lo, hi = sp.get("minimum"), sp.get("maximum")
+    if lo is not None and hi is not None:
+        if lo <= 1 <= hi:
+            val = 1 if is_int else 1.0
+        elif lo > 0:
+            val = lo
+        elif hi < 0:
+            val = hi
+        else:
+            val = (lo + hi) / 2.0
+    elif lo is not None:
+        val = max(lo, 1) if lo <= 1 else lo
+    elif hi is not None:
+        val = min(hi, 1) if hi >= 1 else hi
+    else:
+        val = 1 if is_int else 1.0
+    return int(val) if is_int else float(val)
+
+
+def _synthesize_string(sp, field_name=""):
+    pat = sp.get("pattern") or ""
+    low_name = str(field_name or "").lower()
+    if "dat:" in pat:
+        return "dat:" + "0" * 32 + ":ACTION:1"
+    if "[a-f0-9]{64}" in pat:
+        return "0" * 64
+    if pat.startswith("^(?:mesh|curve|armature"):
+        return "object.shade_smooth"
+    if pat.startswith("^(?:\\$[A-Za-z]") or "scn:" in pat:
+        return SAMPLE_REF_HANDLE
+    if pat == r"^[A-Za-z][A-Za-z0-9_]{0,31}$" or low_name == "alias":
+        return "item_1"
+    if pat == r"^[A-Z][A-Z0-9_]{1,31}$":
+        return "CUSTOM_TYPE"
+    if "path" in low_name or "file" in low_name:
+        return "/tmp/example.blend"
+    if "dir" in low_name:
+        return "/tmp/angelo_out"
+    if "handle" in low_name or low_name in {
+        "source", "target", "armature", "body_object", "surface", "cutter", "reference", "parent", "operand",
+    }:
+        return SAMPLE_REF_HANDLE
+    min_len = max(1, int(sp.get("minLength", 1)))
+    max_len = int(sp.get("maxLength", 64))
+    base = (field_name or "value").replace("-", "_")
+    if len(base) < min_len:
+        base = (base + "_example")[:max(min_len, 8)]
+    return base[:max_len]
+
+
+def _synthesize_value(raw_spec, field_name="", depth=0):
+    if depth > 4 or not isinstance(raw_spec, dict):
+        return "example"
+    if "const" in raw_spec:
+        return copy.deepcopy(raw_spec["const"])
+    sp = _unwrap_schema(raw_spec)
+    if "const" in sp:
+        return copy.deepcopy(sp["const"])
+    if "enum" in sp and sp["enum"]:
+        return copy.deepcopy(sp["enum"][0])
+    if "default" in raw_spec and raw_spec["default"] is not None:
+        dv = raw_spec["default"]
+        min_items = int(sp.get("minItems", 0)) if sp.get("type") == "array" else 0
+        min_len = int(sp.get("minLength", 0)) if sp.get("type") == "string" else 0
+        if not (isinstance(dv, list) and len(dv) < min_items) and not (isinstance(dv, str) and len(dv) < min_len):
+            return copy.deepcopy(dv)
+    t = sp.get("type")
+    if isinstance(t, list):
+        t = next((x for x in t if x != "null"), t[0] if t else "string")
+    if t == "integer":
+        return _pick_number(sp, is_int=True)
+    if t == "number":
+        return _pick_number(sp, is_int=False)
+    if t == "boolean":
+        return True
+    if t == "array":
+        min_items = max(1, int(sp.get("minItems", 1)))
+        item_sp = sp.get("items") or {"type": "number"}
+        unique = bool(sp.get("uniqueItems"))
+        items = []
+        for idx in range(min_items):
+            if unique and isinstance(item_sp, dict):
+                iu = _unwrap_schema(item_sp)
+                if "enum" in iu and idx < len(iu["enum"]):
+                    items.append(copy.deepcopy(iu["enum"][idx]))
+                    continue
+                if iu.get("type") == "integer":
+                    items.append(int(iu.get("minimum", 0)) + idx)
+                    continue
+                if iu.get("type") == "string":
+                    pat = iu.get("pattern") or ""
+                    if "scn:" in pat or "^(?:\\$[A-Za-z]" in pat:
+                        items.append(f"scn:{'0' * 32}:{idx + 3}")
+                        continue
+            items.append(_synthesize_value(item_sp, field_name=field_name, depth=depth + 1))
+        return items
+    if t == "object":
+        props = sp.get("properties") or {}
+        req = list(sp.get("required") or ())
+        out_obj = {rk: _synthesize_value(props[rk], field_name=rk, depth=depth + 1) for rk in req if rk in props}
+        if not out_obj and sp.get("minProperties", 0) > 0 and props:
+            first_k = next(iter(props))
+            out_obj[first_k] = _synthesize_value(props[first_k], field_name=first_k, depth=depth + 1)
+        return out_obj
+    return _synthesize_string(sp, field_name=field_name)
+
+
+def _compact_param_summary(schema):
+    """Build compact parameter map and synthesized minimal required parameters."""
+    obj_sc = _primary_object_schema(schema)
+    props = obj_sc.get("properties", {}) if isinstance(obj_sc, dict) else {}
+    req = set(obj_sc.get("required", ())) if isinstance(obj_sc, dict) else set()
+    variant_tags = {}
+    if isinstance(schema, dict) and "oneOf" in schema and isinstance(schema["oneOf"], list):
+        for var in schema["oneOf"]:
+            vprops = var.get("properties") if isinstance(var, dict) else None
+            if isinstance(vprops, dict):
+                for pk, pv in vprops.items():
+                    if isinstance(pv, dict) and "const" in pv:
+                        variant_tags.setdefault(pk, []).append(pv["const"])
+    params_out = {}
+    example = {}
+    for k, raw_spec in props.items():
+        sp = _unwrap_schema(raw_spec)
+        t = sp.get("type", "any")
+        entry = {"type": t}
+        if k in req:
+            entry["required"] = True
+        if k in variant_tags and len(variant_tags[k]) > 1:
+            entry["type"] = "string"
+            entry["enum"] = list(dict.fromkeys(variant_tags[k]))
+            if k in req:
+                example[k] = entry["enum"][0]
+        elif "const" in sp:
+            entry["const"] = sp["const"]
+            if k in req:
+                example[k] = copy.deepcopy(sp["const"])
+        elif "enum" in sp:
+            entry["enum"] = list(sp["enum"])
+            if k in req:
+                example[k] = copy.deepcopy(sp["enum"][0])
+        elif "default" in raw_spec:
+            entry["default"] = copy.deepcopy(raw_spec["default"])
+            if k in req:
+                example[k] = _synthesize_value(raw_spec, field_name=k)
+        elif k in req:
+            example[k] = _synthesize_value(raw_spec, field_name=k)
+        if "minimum" in sp and "maximum" in sp:
+            entry["range"] = [sp["minimum"], sp["maximum"]]
+        params_out[k] = entry
+    return params_out, example
+
+
+def minimal_example_for_action(kind, schema=None, *, scene_kinds=None, create_kinds=None):
+    """Return a valid, copy-pasteable minimal operation dict for ``kind``."""
+    if schema is None or scene_kinds is None or create_kinds is None:
+        from . import agent_catalog_ux as ux
+        all_schemas, _notes, all_scene = ux._collect_all_actions()
+        if schema is None:
+            schema = all_schemas.get(kind, {})
+        if scene_kinds is None:
+            scene_kinds = all_scene
+        if create_kinds is None:
+            create_kinds = ux._create_kinds()
+    if kind in _MINIMAL_PARAM_OVERRIDES:
+        ex_params = copy.deepcopy(_MINIMAL_PARAM_OVERRIDES[kind])
+    else:
+        _p_out, ex_params = _compact_param_summary(schema)
+    target = None if kind in create_kinds else (SAMPLE_SCENE_HANDLE if kind in scene_kinds else SAMPLE_OBJECT_HANDLE)
+    return {"kind": kind, "target": target, "parameters": ex_params}
+
+
+def is_read_only_operation(operation):
+    """Conservative, fail-closed check: True ONLY for pure read-only program operations."""
+    if not isinstance(operation, dict):
+        return False
+    kind = operation.get("kind")
+    if not isinstance(kind, str):
+        return False
+    params = operation.get("parameters") if isinstance(operation.get("parameters"), dict) else {}
+    if kind in READ_ONLY_ALWAYS_KINDS:
+        return True
+    if kind == "scene_verify_snapshot":
+        return not params.get("contact_sheet_path")
+    if kind == "garment_pattern_graph" and str(params.get("operation") or "").upper() == "SNAPSHOT":
+        return str(params.get("snapshot_mode") or "").upper() == "LIST"
+    if kind == "garment_pattern_tools" and str(params.get("operation") or "").upper() == "DIAGNOSE_CLOTH":
+        return not params.get("install_overlay")
+    if kind == "jewelry_preflight":
+        op_u = str(params.get("operation") or "").upper()
+        if op_u == "PREFLIGHT_CHECK":
+            return params.get("create_heatmap") is False
+        if op_u == "SPEC_REPORT":
+            return not params.get("output_dir")
+    rule = READ_ONLY_OP_VALUES.get(kind)
+    if rule is not None:
+        field, allowed_vals = rule
+        val = params.get(field)
+        return isinstance(val, str) and val.upper() in allowed_vals
+    return False
+
+
+def is_pure_catalog_program(arguments):
+    """True iff ``arguments`` is a scene program consisting strictly of ``action_catalog_search`` ops."""
+    if not isinstance(arguments, dict) or arguments.get("post_views"):
+        return False
+    ops = arguments.get("operations")
+    return isinstance(ops, list) and bool(ops) and all(
+        isinstance(op, dict) and op.get("kind") == "action_catalog_search" for op in ops
+    )
+
+
+def is_read_only_program(arguments):
+    """True iff every operation in an ``angelo_scene_program`` is strictly read-only."""
+    if not isinstance(arguments, dict) or arguments.get("post_views"):
+        return False
+    ops = arguments.get("operations")
+    return isinstance(ops, list) and bool(ops) and all(is_read_only_operation(op) for op in ops)
+
+
+def is_read_only_tool_call(name, arguments, read_only_tools):
+    """True for declared read-only tools or strictly read-only ``angelo_scene_program`` calls."""
+    return name in read_only_tools or (name == "angelo_scene_program" and is_read_only_program(arguments))
+
+
+def _catalog_summary_pointer(res):
+    """Tiny non-duplicating catalog pointer; full match payloads live in ``operation_results[0]['result']``."""
+    return {
+        "ok": bool(res.get("ok")), "total_actions": int(res.get("total_actions", 0)), "query": str(res.get("query", "")),
+        "matches": [{"kind": m["kind"], "target_scope": m["target_scope"]} for m in (res.get("matches") or ())],
+        "details_in": "operation_results[0].result",
+    }
+
+
+def run_pure_catalog_program(arguments):
+    """Execute an ``action_catalog_search``-only program in pure Python (no stage, approval, or Undo)."""
+    from .agent_catalog_ux import search_action_catalog
+    ops = arguments.get("operations") or []
+    op_results = []
+    for idx, op in enumerate(ops):
+        p = op.get("parameters") if isinstance(op, dict) and isinstance(op.get("parameters"), dict) else {}
+        try:
+            lim = max(1, min(25, int(p.get("limit", 6))))
+        except (TypeError, ValueError):
+            lim = 6
+        res = search_action_catalog(
+            query=p.get("query", ""),
+            category=p.get("category"),
+            limit=lim,
+            compact=p.get("compact"),
+            include_schema=bool(p.get("include_schema", False)),
+        )
+        op_results.append({"index": idx, "kind": "action_catalog_search", "result": res})
+    out = {"success": True, "status": "completed", "read_only": True, "scene_changed": False, "operation_results": op_results}
+    if len(op_results) == 1:
+        out["catalog"] = _catalog_summary_pointer(op_results[0]["result"])
+    return out
+
+
+class _ReadOnlySceneContext:
+    """Minimal live-scene read-only context for non-mutating inspection operations (no stage, no Undo)."""
+
+    def __init__(self, window):
+        self.window = window
+        self.scene = window.scene
+        self.view_layer = getattr(window, "view_layer", None)
+        self.is_live_card = True
+        self.extras = {}
+
+    def resolve(self, handle):
+        if handle is None:
+            return None
+        from . import scene_queries
+        return scene_queries.resolve_object(self.window, handle)
+
+    def assert_staged(self, obj):
+        if obj is None:
+            from .refusal_codes import RefusalError
+            raise RefusalError("Read-only target object was not found", code="VALIDATION")
+        return obj
+
+    def require_owned(self, block):
+        return block
+
+    def require_private(self, _block):
+        from .refusal_codes import RefusalError
+        raise RefusalError("Read-only context forbids scene mutation", code="READ_ONLY")
+
+
+def execute_read_only_program(window, arguments):
+    """Run a strictly read-only ``angelo_scene_program`` directly without staging, approval cards, or Undo."""
+    if not is_read_only_program(arguments):
+        return None
+    if is_pure_catalog_program(arguments):
+        return run_pure_catalog_program(arguments)
+    if window is None or getattr(window, "scene", None) is None:
+        return None
+    from .agent_catalog_ux import search_action_catalog
+    scene = window.scene
+    ro_ctx = _ReadOnlySceneContext(window)
+    op_results = []
+    for idx, op in enumerate(arguments.get("operations") or ()):
+        kind, p = op["kind"], op.get("parameters") or {}
+        if kind == "action_catalog_search":
+            res = search_action_catalog(
+                query=p.get("query", ""),
+                category=p.get("category"),
+                limit=max(1, min(25, int(p.get("limit", 6)))),
+                compact=p.get("compact"),
+                include_schema=bool(p.get("include_schema", False)),
+            )
+        elif kind == "scene_checkpoint" and str(p.get("operation", "")).upper() in {"LIST", "DIFF"}:
+            from .scene_checkpoint_ops import execute_scene_checkpoint
+            res = execute_scene_checkpoint(scene, p)
+        elif kind == "scene_verify_snapshot" and not p.get("contact_sheet_path"):
+            from .agent_verify_ux import run_scene_verify
+            res = run_scene_verify(scene, p, is_staged=False)
+        else:
+            from .action_kernels import apply_operation
+            res = apply_operation(ro_ctx, op)
+        op_results.append({"index": idx, "kind": kind, "result": res})
+    out = {"success": True, "status": "completed", "read_only": True, "scene_changed": False, "operation_results": op_results}
+    if len(op_results) == 1 and op_results[0]["kind"] == "action_catalog_search":
+        out["catalog"] = _catalog_summary_pointer(op_results[0]["result"])
+    return out
