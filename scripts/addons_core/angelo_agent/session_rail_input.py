@@ -375,7 +375,7 @@ def _watch():
     """Starts the handler where it is missing, follows the active session and keeps the pictures going."""
     from . import live_view_draw, parallel_sessions, rail_pictures
     if not parallel_sessions.sessions():
-        return WATCH
+        return 2.0
     for window in live_windows.windows(bpy.context.window_manager):
         try:
             live_view_draw.follow(window)

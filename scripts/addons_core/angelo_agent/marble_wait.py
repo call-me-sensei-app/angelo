@@ -27,9 +27,6 @@ reads the controller without changing it.
 import math
 from collections import namedtuple
 
-from .claude_stream import PLAN_TOOL, STATUS_PLAN, STATUS_THINKING
-from .marble_carving import Block
-
 HERO, HERO_COMPACT, ICON = 112.0, 56.0, 22.0  # Pixels at a UI scale of 1.
 HERO_GRID, ICON_GRID, HERO_INSET = 8, 4, 5.0  # The inset is each chip's darker edge, in mark units.
 FPS = 24  # Scheduling granularity for the clock, blinks and transitions; redraw cadence is bounded separately.
@@ -57,6 +54,7 @@ IDLE = Progress(False, False, 0, "", False, None)
 
 def is_step(message):
     """Whether a transcript row is a step of the turn: any tool row, a plan call only once it was accepted."""
+    from .claude_stream import PLAN_TOOL
     return message.get("role") == "activity" and (message.get("tool") != PLAN_TOOL
                                                    or message.get("status") == "completed")
 
@@ -68,6 +66,7 @@ def progress(controller, steps=True):
     transcript; reply_overlay reads the same private state). Only rows after it count, so a step of an earlier
     turn is never this turn's. ``steps=False`` skips that scan once the raven is revealed.
     """
+    from .claude_stream import STATUS_PLAN, STATUS_THINKING
     from .plan_progress import split
     from .plan_steps import rows
     status = str(controller.status)
@@ -89,10 +88,12 @@ def _smooth(value):
 
 def hero_block():
     """A new hero block: an 8 x 8 grid with edges and veins (the chips are built once, ``marble_carving.chips``)."""
+    from .marble_carving import Block
     return Block(HERO_GRID, HERO_GRID, inset=HERO_INSET, veins=True, dust=True)
 
 
 def icon_block():
+    from .marble_carving import Block
     return Block(ICON_GRID, ICON_GRID)
 
 

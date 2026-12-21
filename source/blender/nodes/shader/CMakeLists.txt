@@ -170,9 +170,13 @@ if(WITH_MATERIALX)
 
   if(WITH_USD)
     add_definitions(-DWITH_USD)
-    list(APPEND LIB
-      PRIVATE bf::dependencies::optional::usd
-    )
+    if(WITH_USD_LAZY_DLOPEN)
+      add_definitions(-DWITH_USD_LAZY_DLOPEN)
+    else()
+      list(APPEND LIB
+        PRIVATE bf::dependencies::optional::usd
+      )
+    endif()
   endif()
 endif()
 

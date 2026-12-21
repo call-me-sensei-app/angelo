@@ -29,7 +29,6 @@ import json
 import queue
 import secrets
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import worker_news
 
@@ -58,6 +57,7 @@ class ToolServer:
         self.publishing = threading.Lock()   # One proving answer written and published at a time (``proved``).
 
     def start(self):
+        _Server = _server_class()
         httpd = _Server(("127.0.0.1", 0), _handler(self))
         try:
             threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.25}, daemon=True,
@@ -166,17 +166,28 @@ class ToolServer:
                 self.listed.set()
 
 
-class _Server(ThreadingHTTPServer):
-    daemon_threads = True
+_SERVER_CLS = None
 
-    def server_bind(self):
-        from . import addon_servers
-        # Angelo's own server: AllowAddOnServers never refuses it. Only this exact class, its own handler and a
-        # loopback port (as team_signin's): a subclass or another handler an add-on brings is an add-on's server.
-        if (type(self) is _Server and getattr(self.RequestHandlerClass, "angelo_tool_server", False) is True
-                and self.server_address == ("127.0.0.1", 0)):
-            addon_servers.permit(self.socket)
-        super().server_bind()
+
+def _server_class():
+    global _SERVER_CLS
+    if _SERVER_CLS is None:
+        from http.server import ThreadingHTTPServer
+
+        class _Server(ThreadingHTTPServer):
+            daemon_threads = True
+
+            def server_bind(self):
+                from . import addon_servers
+                # Angelo's own server: AllowAddOnServers never refuses it. Only this exact class, its own handler and a
+                # loopback port (as team_signin's): a subclass or another handler an add-on brings is an add-on's server.
+                if (type(self) is _Server and getattr(self.RequestHandlerClass, "angelo_tool_server", False) is True
+                        and self.server_address == ("127.0.0.1", 0)):
+                    addon_servers.permit(self.socket)
+                super().server_bind()
+
+        _SERVER_CLS = _Server
+    return _SERVER_CLS
 
 
 def _result(identity, value):
@@ -184,6 +195,7 @@ def _result(identity, value):
 
 
 def _handler(server):
+    from http.server import BaseHTTPRequestHandler
     class Handler(BaseHTTPRequestHandler):
         angelo_tool_server = True
         protocol_version = "HTTP/1.1"

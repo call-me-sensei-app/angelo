@@ -29,7 +29,7 @@ if(NOT EXISTS \"\${_angelo_python}\")\n\
   message(STATUS \"Angelo bytecode: no bundled Python at \${_angelo_python}, skipped\")\n\
 else()\n\
   execute_process(\n\
-    COMMAND \"\${_angelo_python}\" -I -B \"${ANGELO_PYTHON_BYTECODE_SCRIPT}\"\n\
+    COMMAND \"\${_angelo_python}\" -I -B \"${ANGELO_PYTHON_BYTECODE_SCRIPT}\" --seal\n\
     RESULT_VARIABLE _angelo_result\n\
   )\n\
   if(NOT _angelo_result EQUAL 0)\n\

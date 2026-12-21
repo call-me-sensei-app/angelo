@@ -6,15 +6,7 @@ The main thread only queues work and reads sanitized results. Keys are supplied
 by the connection manager, not discovered in environment variables or files.
 """
 
-import hashlib
-import json
-import math
-import queue
-import ssl
-import threading
-import time
-import urllib.error
-import urllib.request
+import hashlib, json, math, queue, threading, time  # noqa: E401
 from dataclasses import dataclass, field
 
 from . import credential_binding
@@ -22,7 +14,6 @@ from .display_text import Text
 from .provider_registry import HTTP_MODES, spec_for
 from .provider_specs import KIMI_CODE_DEFAULT_WINDOW, KIMI_CODE_PRO_WINDOW
 from .team_errors import untrusted_text
-from .team_http import tls_context
 from .ui_text import n_
 
 # Verified Kimi Code plan context limits (kimi.com/code/docs/en/kimi-code/models.html, /membership.html):
@@ -62,12 +53,8 @@ def clean_key(value, mode=None, *, route=None, endpoint=None):
     return credential_binding.clean_key(value, mode, route=route, endpoint=endpoint)
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise ConnectionCheckError("Provider redirected the check; credentials were not forwarded")
-
-
 def _get_request(spec, target, key):
+    import urllib.request
     header = spec.get("auth_header", "Authorization")
     # A probe is a path under the service's base URL, or an absolute HTTPS URL on the provider's own API host (fal).
     url = target if target.startswith("https://") else spec["base_url"] + target
@@ -280,7 +267,9 @@ def _verify_plan_entitlement(mode, data):
 def read_probe(request):
     # Default TLS verification stays on. Never send credentials to a user-supplied
     # host or follow an authentication redirect. A check reads at most 1 MiB.
-    opener = urllib.request.build_opener(_NoRedirect(), urllib.request.HTTPSHandler(context=tls_context()))
+    import ssl, urllib.error, urllib.request
+    from .team_http import tls_context
+    opener = urllib.request.build_opener(_no_redirect()(), urllib.request.HTTPSHandler(context=tls_context()))
     try:
         with opener.open(request, timeout=15) as response:
             payload = response.read(1048577)
@@ -453,7 +442,7 @@ class ApiConnections:
             self.invalidate(identity)
             self.running.add(identity)
             self.results[identity] = CheckResult("checking", "Checking API connection…")
-            self.events.put((identity, self.generations[identity], refused))
+            self.events.put((identity, self.generations[identity], refused)); from . import main_wake; main_wake.wake()
             return
         self.invalidate(identity)
         generation = self.generations[identity]
@@ -473,7 +462,7 @@ class ApiConnections:
             except Exception:
                 # Never expose a library exception that might include headers.
                 result = CheckResult("failed", "Connection check failed; retry or check the provider's API settings")
-            self.events.put((identity, generation, result))
+            self.events.put((identity, generation, result)); from . import main_wake; main_wake.wake()
         try:
             threading.Thread(target=run, daemon=True, name="AngeloApiConnectionCheck").start()
         except Exception:   # noqa: BLE001 - no thread to check on (``thread_start``): failed, and a retry may start.
@@ -497,3 +486,15 @@ class ApiConnections:
         self.closed = True
         self.running.clear()
         self.results.clear()
+
+
+_NO_REDIRECT = None
+def _no_redirect():
+    global _NO_REDIRECT
+    if _NO_REDIRECT is None:
+        import urllib.request
+        _NO_REDIRECT = type("_NoRedirect", (urllib.request.HTTPRedirectHandler,), {"redirect_request": lambda *_: (_ for _ in ()).throw(ConnectionCheckError("Provider redirected the check; credentials were not forwarded"))})
+    return _NO_REDIRECT
+def __getattr__(name):
+    if name == "_NoRedirect": return _no_redirect()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

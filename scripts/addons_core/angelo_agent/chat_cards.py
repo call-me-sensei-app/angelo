@@ -13,7 +13,6 @@ scripts part here: its standing-consent note and buttons, Allow for this session
 
 import sys
 
-from .job_spec import PREVIEW
 from .legacy_names import current_tool_name
 from .ui_text import iface_, n_, notice
 
@@ -27,6 +26,7 @@ def job_record(message):
     if jobs is None:
         return None
     if tool == "angelo_view":
+        from .job_spec import PREVIEW
         # A RENDERED look (view_render) is a job only while it renders: found by its call, gone when it ends.
         active = jobs.active() if message.get("status") == "running" else None
         return active if active is not None and active["kind"] == PREVIEW and active["call_id"] == message.get("call_id") else None

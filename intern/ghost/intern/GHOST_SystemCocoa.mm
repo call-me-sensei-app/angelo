@@ -38,7 +38,11 @@
 /* For the currently not ported to Cocoa keyboard layout functions (64bit & 10.6 compatible) */
 #include <Carbon/Carbon.h>
 #include <algorithm>
+#include <atomic>
 #include <sys/time.h>
+
+static std::atomic<bool> g_cocoa_runloop_ready{false};
+static constexpr short kAngeloWakeEventSubtype = 0x4147; /* 'AG' */
 
 /* --------------------------------------------------------------------
  * Keymaps, mouse converters.
@@ -722,6 +726,7 @@ GHOST_SystemCocoa::GHOST_SystemCocoa(const bool background)
 
 GHOST_SystemCocoa::~GHOST_SystemCocoa()
 {
+  g_cocoa_runloop_ready.store(false, std::memory_order_release);
   /* The application delegate integrates the Cocoa application with the GHOST system.
    *
    * Since the GHOST system is about to be fully destroyed release the application delegate as
@@ -882,6 +887,9 @@ GHOST_TSuccess GHOST_SystemCocoa::init()
       }
 
       [NSApp finishLaunching];
+      if (!background_mode_) {
+        g_cocoa_runloop_ready.store(true, std::memory_order_release);
+      }
     }
   }
   return success;
@@ -1267,6 +1275,13 @@ bool GHOST_SystemCocoa::processEvents(bool /*waitForEvent*/)
                                    dequeue:YES];
       if (event == nil) {
         break;
+      }
+
+      if (event.type == NSEventTypeApplicationDefined &&
+          event.subtype == kAngeloWakeEventSubtype)
+      {
+        /* Synthetic main-loop wake sentinel posted by WM_angelo_wake_main(). */
+        continue;
       }
 
       anyProcessed = true;
@@ -2453,5 +2468,56 @@ extern "C" void GHOST_Cocoa_angelo_active_work_end(void *token)
     id activity = static_cast<id>(token);
     [[NSProcessInfo processInfo] endActivity:activity];
     [activity release];
+  }
+}
+
+/* Deadline-aware native Cocoa idle wait: parks inside NSApp's run loop until either an OS input/
+ * window event arrives, WM_angelo_wake_main() posts a synthetic ApplicationDefined event, or
+ * sleep_us elapses. Returns false in headless/background mode so caller falls back to cv.wait_for. */
+extern "C" bool GHOST_Cocoa_angelo_wait_event_us(const int sleep_us)
+{
+  if (!g_cocoa_runloop_ready.load(std::memory_order_acquire) || NSApp == nil) {
+    return false;
+  }
+  if (sleep_us <= 0) {
+    return true;
+  }
+  @autoreleasepool {
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:double(sleep_us) / 1000000.0];
+    NSEvent *ev = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                     untilDate:until
+                                        inMode:NSDefaultRunLoopMode
+                                       dequeue:NO];
+    if (ev != nil && ev.type == NSEventTypeApplicationDefined &&
+        ev.subtype == kAngeloWakeEventSubtype)
+    {
+      /* Drain our synthetic wake sentinel so processEvents doesn't observe a stale wake. */
+      [NSApp nextEventMatchingMask:NSEventMaskApplicationDefined
+                         untilDate:[NSDate distantPast]
+                            inMode:NSDefaultRunLoopMode
+                           dequeue:YES];
+    }
+  }
+  return true;
+}
+
+extern "C" void GHOST_Cocoa_angelo_post_wake()
+{
+  if (!g_cocoa_runloop_ready.load(std::memory_order_acquire) || NSApp == nil) {
+    return;
+  }
+  @autoreleasepool {
+    NSEvent *wake_event = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                             location:NSZeroPoint
+                                        modifierFlags:0
+                                            timestamp:0
+                                         windowNumber:0
+                                              context:nil
+                                              subtype:kAngeloWakeEventSubtype
+                                                data1:0
+                                                data2:0];
+    if (wake_event != nil) {
+      [NSApp postEvent:wake_event atStart:NO];
+    }
   }
 }

@@ -38,6 +38,11 @@ _ERROR_CODES = {
     "READ_ONLY": "refused",
     "CONFINEMENT": "refused",
     "OWNERSHIP": "refused",
+    "RNA_LINKED": "invalid",
+    "RNA_DRIVEN": "invalid",
+    "RNA_VALUE": "invalid",
+    "RNA_RANGE": "invalid",
+    "RNA_TYPO": "invalid",
 }
 
 
@@ -59,24 +64,38 @@ def _estimate_bytes(value):
 
 
 def extract_images(controller, tool, raw_result):
-    """Read inline base64 images produced by visual tools via ``controller.references`` (no disk paths)."""
-    if tool not in VISUAL_TOOLS or not isinstance(raw_result, dict):
+    """Read inline base64 images produced by visual tools or ``post.preview`` via ``controller.references``."""
+    if not isinstance(raw_result, dict):
+        return []
+    post_prev = (raw_result.get("post") or {}).get("preview") if isinstance(raw_result.get("post"), dict) else None
+    has_post_views = (
+        isinstance(post_prev, dict)
+        and bool(post_prev.get("attached"))
+        and isinstance(post_prev.get("views"), list)
+        and bool(post_prev["views"])
+    )
+    if tool not in VISUAL_TOOLS and not has_post_views:
         return []
     references = getattr(controller, "references", None)
     if references is None:
         return []
     candidates = []
-    views = raw_result.get("views")
-    if isinstance(views, list):
-        for item in views:
+    if tool in VISUAL_TOOLS:
+        views = raw_result.get("views")
+        if isinstance(views, list):
+            for item in views:
+                if isinstance(item, dict) and isinstance(item.get("id"), str):
+                    candidates.append((item["id"], item.get("label") or item.get("view") or item.get("name") or ""))
+        image = raw_result.get("image")
+        if isinstance(image, dict) and isinstance(image.get("id"), str):
+            candidates.append((image["id"], image.get("label") or image.get("name") or tool))
+        for key in ("id", "image_id"):
+            if isinstance(raw_result.get(key), str):
+                candidates.append((raw_result[key], raw_result.get("label") or tool))
+    if has_post_views:
+        for item in post_prev["views"]:
             if isinstance(item, dict) and isinstance(item.get("id"), str):
-                candidates.append((item["id"], item.get("label") or item.get("view") or item.get("name") or ""))
-    image = raw_result.get("image")
-    if isinstance(image, dict) and isinstance(image.get("id"), str):
-        candidates.append((image["id"], image.get("label") or image.get("name") or tool))
-    for key in ("id", "image_id"):
-        if isinstance(raw_result.get(key), str):
-            candidates.append((raw_result[key], raw_result.get("label") or tool))
+                candidates.append((item["id"], item.get("label") or item.get("view") or item.get("name") or "post_preview"))
     images, total, seen = [], 0, set()
     for identity, label in candidates:
         if identity in seen:
@@ -146,6 +165,13 @@ def format_result(tool, raw_result, *, table=None, controller=None, moved=False,
         return (*out, None) if defer_observe else out
     images = extract_images(controller, tool, raw_result) if controller is not None else []
     cleaned = _strip_paths(raw_result) if tool in VISUAL_TOOLS else raw_result
+    if (tool not in VISUAL_TOOLS and isinstance(cleaned, dict)
+            and isinstance((cleaned.get("post") or {}).get("preview"), dict)
+            and isinstance(cleaned["post"]["preview"].get("views"), list)):
+        cleaned = dict(cleaned, post=dict(
+            cleaned["post"],
+            preview=dict(cleaned["post"]["preview"], views=_strip_paths(cleaned["post"]["preview"]["views"])),
+        ))
     if defer_observe:
         shown, promote = prepare_observation(table, tool, cleaned)
     else:

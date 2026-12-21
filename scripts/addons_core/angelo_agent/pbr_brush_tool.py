@@ -73,13 +73,21 @@ def project_world_points_to_uvs(obj, world_points, mirror_x=False):
 
 
 def dab_multichannel_uvs(obj, lay, res, uv_points, base_color, roughness, metallic, height_offset,
-                         brush_radius, brush_hardness, brush_flow, opacity, paint_target="CHANNELS", context=None):
-    """Apply smooth antialiased multi-channel dabs (Color + Rough/Metal/Height OR Mask) onto ``lay``."""
+                         brush_radius, brush_hardness, brush_flow, opacity, paint_target="CHANNELS", context=None,
+                         *, aspect=1.0, angle_rad=0.0, pack=True):
+    """Apply smooth antialiased multi-channel dabs (Color + Rough/Metal/Height OR Mask) onto ``lay``.
+
+    v3.1.0: Supports elliptical tilt shaping (``aspect``, ``angle_rad``), 4K/8K UDIM tile routing
+    via ``UdimTileStreamCache``, and deferred image packing (``pack=False`` during live drags).
+    """
+    from .pbr_udim_stream import _GLOBAL_UDIM_CACHE, dab_elliptical_tile, udim_tile_for_uv
+
     if not uv_points:
         return 0
     rad_px = max(1.0, float(brush_radius) * res)
     hard = max(0.0, min(0.99, float(brush_hardness)))
     flow = max(0.01, min(1.0, float(brush_flow))) * max(0.0, min(1.0, float(opacity)))
+    asp = max(1.0, min(4.0, float(aspect)))
 
     # Interpolate dense sub-dabs along multi-point strokes so fast mouse drags never skip gaps
     dabs = [uv_points[0]]
@@ -91,64 +99,74 @@ def dab_multichannel_uvs(obj, lay, res, uv_points, base_color, roughness, metall
             t = k / float(n_sub)
             dabs.append((p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t))
 
-    if paint_target == "MASK":
-        mname = lay.get("mask_image") or f"{obj.name[:16]}_Mask_{lay['name'][:16]}"
-        mbuf = load_image_hw4(mname, res, res) if lay.get("mask_image") else np.ones((res, res, 4), dtype=np.float32)
-        target_val = float(base_color[0])
-        for u, v in dabs:
-            cx, cy = u * (res - 1), v * (res - 1)
-            x0, x1 = max(0, int(cx - rad_px - 1)), min(res, int(cx + rad_px + 2))
-            y0, y1 = max(0, int(cy - rad_px - 1)), min(res, int(cy + rad_px + 2))
-            if x1 <= x0 or y1 <= y0:
-                continue
-            yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32)
-            d = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2) / rad_px
-            fall = np.clip((1.0 - d) / max(0.01, 1.0 - hard), 0.0, 1.0)
-            a = fall * flow
-            mbuf[y0:y1, x0:x1, :3] = mbuf[y0:y1, x0:x1, :3] * (1.0 - a[..., None]) + target_val * a[..., None]
-            mbuf[y0:y1, x0:x1, 3] = 1.0
-        saved_m = save_image_data(mname, mbuf, non_color=True, context=context)
-        if hasattr(saved_m, "update"):
-            saved_m.update()
-        lay["mask_image"] = saved_m.name
-        return len(dabs)
-
-    cname = lay.get("paint_image") or f"{obj.name[:16]}_Paint_{lay['name'][:16]}"
-    rmh_name = lay.get("paint_rmh_image") or f"{obj.name[:16]}_RMH_{lay['name'][:16]}"
-    cbuf = load_image_hw4(cname, res, res) if lay.get("paint_image") else np.zeros((res, res, 4), dtype=np.float32)
-    if lay.get("paint_rmh_image"):
-        rbuf = load_image_hw4(rmh_name, res, res)
-    else:
-        rbuf = np.zeros((res, res, 4), dtype=np.float32)
-        rbuf[..., 0] = float(roughness)
-        rbuf[..., 1] = float(metallic)
-        rbuf[..., 2] = 0.5 + 0.5 * float(height_offset)
-
-    col_rgb = np.array(base_color[:3], dtype=np.float32)
-    rmh_vec = np.array([float(roughness), float(metallic), 0.5 + 0.5 * float(height_offset)], dtype=np.float32)
+    # Group dabs by UDIM tile so UVs >= 1.0 stream into dedicated LRU-cached tiles without clamping!
+    by_tile = {}
     for u, v in dabs:
-        cx, cy = u * (res - 1), v * (res - 1)
-        x0, x1 = max(0, int(cx - rad_px - 1)), min(res, int(cx + rad_px + 2))
-        y0, y1 = max(0, int(cy - rad_px - 1)), min(res, int(cy + rad_px + 2))
-        if x1 <= x0 or y1 <= y0:
-            continue
-        yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32)
-        d = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2) / rad_px
-        fall = np.clip((1.0 - d) / max(0.01, 1.0 - hard), 0.0, 1.0)
-        a = fall * flow * float(base_color[3])
-        cbuf[y0:y1, x0:x1, :3] = cbuf[y0:y1, x0:x1, :3] * (1.0 - a[..., None]) + col_rgb * a[..., None]
-        cbuf[y0:y1, x0:x1, 3] = np.clip(np.maximum(cbuf[y0:y1, x0:x1, 3], a), 0.0, 1.0)
-        rbuf[y0:y1, x0:x1, :3] = rbuf[y0:y1, x0:x1, :3] * (1.0 - a[..., None]) + rmh_vec * a[..., None]
-        rbuf[y0:y1, x0:x1, 3] = cbuf[y0:y1, x0:x1, 3]
+        tile, ul, vl = udim_tile_for_uv(u, v)
+        by_tile.setdefault(tile, []).append((ul, vl))
 
-    saved_c = save_image_data(cname, cbuf, non_color=False, context=context)
-    saved_r = save_image_data(rmh_name, rbuf, non_color=True, context=context)
-    if hasattr(saved_c, "update"):
-        saved_c.update()
-    if hasattr(saved_r, "update"):
-        saved_r.update()
-    lay["paint_image"] = saved_c.name
-    lay["paint_rmh_image"] = saved_r.name
+    touched_tiles = []
+    for tile, tile_dabs in by_tile.items():
+        suffix = "" if tile == 1001 else f".{tile}"
+        if paint_target == "MASK":
+            existing_m = lay.get("mask_image") if tile == 1001 else (lay.get("udim_mask_images") or {}).get(str(tile))
+            mname = existing_m or f"{obj.name[:16]}_Mask_{lay['name'][:16]}{suffix}"
+            mbuf = _GLOBAL_UDIM_CACHE.get(mname, tile, res)
+            if mbuf is None:
+                mbuf = load_image_hw4(mname, res, res) if (existing_m or bpy.data.images.get(mname) is not None) else np.ones((res, res, 4), dtype=np.float32)
+            target_val = float(base_color[0])
+            col_m = (target_val, target_val, target_val, 1.0)
+            for ul, vl in tile_dabs:
+                dab_elliptical_tile(mbuf, ul, vl, col_m, radius=brush_radius, hardness=hard, flow=flow, aspect=asp, angle_rad=angle_rad)
+            _GLOBAL_UDIM_CACHE.put(mname, tile, mbuf)
+            saved_m = save_image_data(mname, mbuf, non_color=True, context=context, pack=pack)
+            if hasattr(saved_m, "update"):
+                saved_m.update()
+            if tile == 1001:
+                lay["mask_image"] = saved_m.name
+            else:
+                lay.setdefault("udim_mask_images", {})[str(tile)] = saved_m.name
+            touched_tiles.append(tile)
+            continue
+
+        existing_c = lay.get("paint_image") if tile == 1001 else (lay.get("udim_paint_images") or {}).get(str(tile))
+        existing_r = lay.get("paint_rmh_image") if tile == 1001 else (lay.get("udim_rmh_images") or {}).get(str(tile))
+        cname = existing_c or f"{obj.name[:16]}_Paint_{lay['name'][:16]}{suffix}"
+        rmh_name = existing_r or f"{obj.name[:16]}_RMH_{lay['name'][:16]}{suffix}"
+        cbuf = _GLOBAL_UDIM_CACHE.get(cname, tile, res)
+        if cbuf is None:
+            cbuf = load_image_hw4(cname, res, res) if (existing_c or bpy.data.images.get(cname) is not None) else np.zeros((res, res, 4), dtype=np.float32)
+        rbuf = _GLOBAL_UDIM_CACHE.get(rmh_name, tile, res)
+        if rbuf is None:
+            if existing_r or bpy.data.images.get(rmh_name) is not None:
+                rbuf = load_image_hw4(rmh_name, res, res)
+            else:
+                rbuf = np.zeros((res, res, 4), dtype=np.float32)
+                rbuf[..., 0] = float(roughness)
+                rbuf[..., 1] = float(metallic)
+                rbuf[..., 2] = 0.5 + 0.5 * float(height_offset)
+
+        col_rgba = (float(base_color[0]), float(base_color[1]), float(base_color[2]), 1.0)
+        rmh_rgba = (float(roughness), float(metallic), 0.5 + 0.5 * float(height_offset), 1.0)
+        eff_flow = flow * float(base_color[3])
+        for ul, vl in tile_dabs:
+            dab_elliptical_tile(cbuf, ul, vl, col_rgba, radius=brush_radius, hardness=hard, flow=eff_flow, aspect=asp, angle_rad=angle_rad)
+            dab_elliptical_tile(rbuf, ul, vl, rmh_rgba, radius=brush_radius, hardness=hard, flow=eff_flow, aspect=asp, angle_rad=angle_rad)
+        _GLOBAL_UDIM_CACHE.put(cname, tile, cbuf)
+        _GLOBAL_UDIM_CACHE.put(rmh_name, tile, rbuf)
+        saved_c = save_image_data(cname, cbuf, non_color=False, context=context, pack=pack)
+        saved_r = save_image_data(rmh_name, rbuf, non_color=True, context=context, pack=pack)
+        if hasattr(saved_c, "update"):
+            saved_c.update()
+        if hasattr(saved_r, "update"):
+            saved_r.update()
+        if tile == 1001:
+            lay["paint_image"] = saved_c.name
+            lay["paint_rmh_image"] = saved_r.name
+        else:
+            lay.setdefault("udim_paint_images", {})[str(tile)] = saved_c.name
+            lay.setdefault("udim_rmh_images", {})[str(tile)] = saved_r.name
+        touched_tiles.append(tile)
     return len(dabs)
 
 
@@ -242,11 +260,13 @@ class ANGELO_OT_pbr_brush_paint(bpy.types.Operator):
 
     def _restore_snapshots(self, context):
         from .pbr_paint_ops import compile_pbr_stack
+        from .pbr_udim_stream import _GLOBAL_UDIM_CACHE
         modal_snap = getattr(self, "_modal_snapshots", {}) or {}
         stroke_snap = getattr(self, "_stroke_snapshots", {}) or {}
         merged_imgs = dict(stroke_snap.get("images") or {})
         merged_imgs.update(modal_snap.get("images") or {})
         for iname, buf in merged_imgs.items():
+            _GLOBAL_UDIM_CACHE.invalidate(iname)
             _restore_image_pixels(iname, buf)
         stack_rec = modal_snap.get("_stack_snapshot") or stroke_snap.get("_stack_snapshot")
         if stack_rec is not None:
@@ -254,11 +274,12 @@ class ANGELO_OT_pbr_brush_paint(bpy.types.Operator):
             if obj is not None and obj.type == "MESH":
                 save_pbr_stack(obj, stack_rec["stack"])
                 if getattr(self, "_compiled_key", None) is not None:
-                    compile_pbr_stack(obj, context=None)
+                    compile_pbr_stack(obj, context=None, pack=True, rebuild_nodes=True)
 
     def _raycast_dab(self, context, event):
         from bpy_extras import view3d_utils
         from .pbr_paint_ops import compile_pbr_stack
+        from .pbr_udim_stream import _GLOBAL_STROKE_PROJ, apply_tablet_dynamics
         obj = context.active_object
         if obj is None or obj.type != "MESH":
             return
@@ -273,9 +294,18 @@ class ANGELO_OT_pbr_brush_paint(bpy.types.Operator):
         if not ok:
             return
         world_hit = obj.matrix_world @ hit_loc
-        uvs = project_world_points_to_uvs(obj, [tuple(world_hit)], mirror_x=self.mirror_x)
+        # v3.1.0: Cached stroke BVH/UV projection (zero per-MOUSEMOVE BMesh rebuild!).
+        uvs = _GLOBAL_STROKE_PROJ.project(obj, [tuple(world_hit)], mirror_x=self.mirror_x)
         if not uvs:
             return
+        # v3.1.0: Real stylus pressure & tilt curve shaping!
+        is_tab = bool(getattr(event, "is_tablet", False))
+        dyn = apply_tablet_dynamics(
+            self.brush_radius, self.brush_flow, self.brush_hardness,
+            pressure=float(getattr(event, "pressure", 1.0)) if is_tab else 1.0,
+            tilt=tuple(getattr(event, "tilt", (0.0, 0.0))) if is_tab else (0.0, 0.0),
+            is_tablet=is_tab,
+        )
         stack = load_pbr_stack(obj)
         res = int(stack.get("resolution") or 256)
         lay = next((l for l in stack["layers"] if l["name"] == self.layer_name), None)
@@ -294,20 +324,40 @@ class ANGELO_OT_pbr_brush_paint(bpy.types.Operator):
         dab_multichannel_uvs(
             obj, lay, res, uvs, lay.get("base_color", [0.85, 0.35, 0.25, 1.0]),
             self.roughness, self.metallic, self.height_offset,
-            self.brush_radius, self.brush_hardness, self.brush_flow, 1.0,
+            dyn["radius"], dyn["hardness"], dyn["flow"], 1.0,
             paint_target=self.paint_target, context=None,
+            aspect=dyn["aspect"], angle_rad=dyn["angle_rad"], pack=False,
         )
         new_img_tuple = (lay.get("paint_image"), lay.get("paint_rmh_image"), lay.get("mask_image"))
         for iname in new_img_tuple:
             if iname:
+                self._dirty_pack_names.add(iname)
                 img = bpy.data.images.get(iname)
                 if img is not None and hasattr(img, "update"):
                     img.update()
+        for udict in (lay.get("udim_paint_images"), lay.get("udim_rmh_images"), lay.get("udim_mask_images")):
+            if isinstance(udict, dict):
+                self._dirty_pack_names.update(udict.values())
         compile_key = (obj.name, self.layer_name, self.paint_target, new_img_tuple)
-        if created_layer or new_img_tuple != prev_img_tuple or getattr(self, "_compiled_key", None) != compile_key:
+        need_rebuild = (
+            created_layer or new_img_tuple != prev_img_tuple or getattr(self, "_compiled_key", None) != compile_key
+        )
+        if need_rebuild:
             save_pbr_stack(obj, stack)
-            compile_pbr_stack(obj, context=None)
             self._compiled_key = compile_key
+        summary = compile_pbr_stack(obj, context=None, pack=False, rebuild_nodes=need_rebuild)
+        self._dirty_pack_names.update((summary.get("channels") or {}).values())
+
+    def _pack_dirty_images(self):
+        for iname in list(getattr(self, "_dirty_pack_names", ())):
+            img = bpy.data.images.get(iname)
+            if img is not None and hasattr(img, "pack"):
+                try:
+                    img.pack()
+                except Exception:
+                    pass
+        if hasattr(self, "_dirty_pack_names"):
+            self._dirty_pack_names.clear()
 
     def invoke(self, context, event):
         if context.area is None or context.area.type != "VIEW_3D" or context.active_object is None:
@@ -316,6 +366,7 @@ class ANGELO_OT_pbr_brush_paint(bpy.types.Operator):
         self._compiled_key = None
         self._modal_snapshots = {}
         self._stroke_snapshots = {}
+        self._dirty_pack_names = set()
         self._capture_snapshot(context.active_object, self._modal_snapshots, record_stack=True)
         context.window_manager.modal_handler_add(self)
         return {"RUNNING_MODAL"}
@@ -325,10 +376,12 @@ class ANGELO_OT_pbr_brush_paint(bpy.types.Operator):
             return {"PASS_THROUGH"}
         if event.type == "ESC":
             self._painting = False
+            self._dirty_pack_names.clear()
             self._restore_snapshots(context)
             return {"CANCELLED"}
         if event.type == "RIGHTMOUSE":
             self._painting = False
+            self._pack_dirty_images()
             return {"FINISHED"}
         if event.type == "LEFTMOUSE":
             if event.value == "PRESS":
@@ -341,6 +394,7 @@ class ANGELO_OT_pbr_brush_paint(bpy.types.Operator):
                 return {"RUNNING_MODAL"}
             if self._painting:
                 self._painting = False
+                self._pack_dirty_images()
                 return {"RUNNING_MODAL"}
             return {"PASS_THROUGH"}
         if event.type == "MOUSEMOVE" and self._painting:

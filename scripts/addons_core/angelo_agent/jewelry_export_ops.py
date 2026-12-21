@@ -199,6 +199,13 @@ def export_casting_mesh(window, scene, target_objs, filepath, fmt="STL", shrinka
             export_objs = metals
 
     try:
+        if fmt_u in {"STEP", "IGES", "3DM"}:
+            from .cad_step_iges_writer import export_object_cad
+            lin_scale = shrinkage_linear_scale(shrinkage_pct) * 1000.0
+            rep = export_object_cad(export_objs[0], str(out_p), fmt=fmt_u, units_scale=lin_scale, scene=scene)
+            rep["filepath"] = str(out_p)
+            rep["shrinkage_pct"] = float(shrinkage_pct)
+            return rep
         if fmt_u == "3MF":
             lin_scale = shrinkage_linear_scale(shrinkage_pct)
             rep = export_3mf(

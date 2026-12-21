@@ -22,7 +22,6 @@ fails on one that does not go through here. Without ``_bpy._angelo_guard`` (host
 the same.
 """
 
-import concurrent.futures
 import queue
 import threading
 import time
@@ -32,6 +31,15 @@ import weakref
 from . import script_confinement
 
 _guard = script_confinement._guard
+_FUTURE_TYPE = None
+
+
+def _future_type():
+    global _FUTURE_TYPE
+    if _FUTURE_TYPE is None:
+        from concurrent.futures import Future
+        _FUTURE_TYPE = Future
+    return _FUTURE_TYPE
 
 
 class _PythonWorkItem:
@@ -96,7 +104,7 @@ def _clear_frames(tracebacks, clear_frames=traceback.clear_frames, base=BaseExce
 
 
 def _worker(jobs):
-    run_work, item_type, future_type = run, WorkItem, concurrent.futures.Future   # Fixed for this loop's life.
+    run_work, item_type, future_type = run, WorkItem, _future_type()   # Fixed for this loop's life.
     run_next, cleanup = _run_next, (_tracebacks, _clear_frames)
     while run_next(jobs, run_work, item_type, future_type, cleanup):
         pass
@@ -207,10 +215,11 @@ class Pool:
 
     def submit(self, function, *args, **kwargs):
         item = work(function, *args, **kwargs)
+        future_type = _future_type()
         with self._lock:   # Checked and queued at once: a shutdown never puts its markers in between.
             if self._closed:
                 raise RuntimeError("cannot schedule new futures after shutdown")
-            future = concurrent.futures.Future()
+            future = future_type()
             self._jobs.put((future, item))
         return future
 
@@ -243,7 +252,7 @@ class Pool:
                     job = self._jobs.get_nowait()
                 except queue.Empty:
                     break
-                if isinstance(job, tuple) and job and type(job[0]) is concurrent.futures.Future:
+                if isinstance(job, tuple) and job and _FUTURE_TYPE is not None and type(job[0]) is _FUTURE_TYPE:
                     drained.append(job[0])
         # One end marker per worker on every call: a drain above may have taken an earlier call's, and a marker more
         # than a worker needs is never read.

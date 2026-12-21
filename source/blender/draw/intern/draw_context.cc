@@ -1431,12 +1431,15 @@ void DRWContext::engines_init_and_sync(iter_callback_t iter_callback)
   /* Only retain for pure 3D viewport / offscreen-viewport Object-Mode renders with
    * Workbench/EEVEE (+ optional Overlay), no active preview mesh leases, and valid manager. */
   constexpr uint32_t kRetainableEnginesMask = (1u << 0) | (1u << 1) | (1u << 6);
+  const bool sculpt_idle_retainable =
+      (this->object_mode == OB_MODE_SCULPT) && (this->rv3d != nullptr) &&
+      ((this->rv3d->rflag & RV3D_PAINTING) == 0);
   const bool eligible_context =
       (manager != nullptr) && (this->viewport != nullptr) && (this->v3d != nullptr) &&
       (this->rv3d != nullptr) && (this->depsgraph != nullptr) &&
       ELEM(this->mode, DRWContext::VIEWPORT, DRWContext::VIEWPORT_RENDER) &&
       (this->object_edit == nullptr) && (this->object_pose == nullptr) &&
-      (this->object_mode == OB_MODE_OBJECT) && (engines_mask != 0) &&
+      ((this->object_mode == OB_MODE_OBJECT) || sculpt_idle_retainable) && (engines_mask != 0) &&
       ((engines_mask & ~kRetainableEnginesMask) == 0) && !bke::angelo_preview_mesh_any_active() &&
       !gpulight_update;
 

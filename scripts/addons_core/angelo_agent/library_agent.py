@@ -214,6 +214,9 @@ class LibraryService:
         if args['item_id'].startswith('blender:'):
             from . import blender_assets_agent
             return blender_assets_agent.precondition(self, args)
+        if args['item_id'].startswith('semantic:'):
+            from . import semantic_asset_agent
+            return semantic_asset_agent.precondition(self, args)
         _lib, item = self._item(args)
         targets = self._targets(item, args)
         self._require_view()
@@ -247,6 +250,9 @@ class LibraryService:
         if args.get('source') == 'blender':
             from . import blender_assets_agent
             return blender_assets_agent.search(self, args)
+        if args.get('source') == 'semantic':
+            from . import semantic_asset_agent
+            return semantic_asset_agent.search(self, args)
         lib = library_host.library()
         lib.ensure_catalog()
         if lib.catalog is not None and not args.get("preview"):
@@ -312,6 +318,9 @@ class LibraryService:
         if args['item_id'].startswith('blender:'):
             from . import blender_assets_agent
             return blender_assets_agent.use(self, args)
+        if args['item_id'].startswith('semantic:'):
+            from . import semantic_asset_agent
+            return semantic_asset_agent.import_item(self, args)
         lib, item = self._item(args)
         target_ids = [o.session_uid for o in self._targets(item, args)]
         self._require_view()

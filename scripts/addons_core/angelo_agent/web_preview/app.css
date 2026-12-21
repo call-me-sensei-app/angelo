@@ -134,3 +134,18 @@ font:500 .66rem var(--mono);letter-spacing:.06em;text-transform:uppercase;color:
 .compare .side.right{right:16px}}
 @media (prefers-reduced-motion:reduce){.eyebrow.live::before,.loading span,.reopen{animation:none}
 .panel,.panel.away{transition:none}}
+/* v3.2.0 Review Pins & Visual 3D Diff UI */
+#view.pin-cursor{cursor:crosshair}
+.pin-layer{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:5}
+.pin-marker{position:absolute;left:0;top:0;pointer-events:auto;min-width:24px;height:24px;padding:0 6px;border-radius:12px;border:2px solid #fff;background:#e53935;color:#fff;font:600 11px/20px system-ui,sans-serif;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.45)}
+.pin-marker.resolved{background:#4caf50;opacity:.72}
+.pin-composer{position:absolute;left:50%;bottom:64px;transform:translateX(-50%);z-index:12;width:min(340px,90vw);padding:10px;border-radius:10px;background:rgba(24,25,28,.96);border:1px solid rgba(255,255,255,.16);display:flex;flex-direction:column;gap:6px;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+.pin-composer input,.pin-composer textarea{background:rgba(255,255,255,.08);color:#fff;border:1px solid rgba(255,255,255,.18);border-radius:6px;padding:6px 8px;font:12px/1.4 system-ui,sans-serif}
+.pin-actions{display:flex;gap:6px;justify-content:flex-end}
+.pin-list{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:6px}
+.pin-item{padding:6px 8px;border-radius:6px;background:rgba(255,255,255,.05);cursor:pointer;font-size:12px}
+.pin-item.resolved{opacity:.55;text-decoration:line-through}
+.pin-head{display:flex;align-items:center;gap:6px;justify-content:space-between;margin-bottom:2px}
+.pin-resolve{font-size:11px;padding:2px 6px;border-radius:4px}
+.diff-row{font-size:11px;padding:3px 6px;border-radius:4px;background:rgba(255,180,50,.12);margin-bottom:4px}
+.diff-empty{font-size:11px;opacity:.65;margin:4px 0}

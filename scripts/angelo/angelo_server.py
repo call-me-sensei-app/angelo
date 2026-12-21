@@ -19,6 +19,7 @@ import shutil
 import signal
 import sys
 import threading
+import time
 import urllib.parse
 
 
@@ -44,7 +45,12 @@ ADDONS_CORE = _discover_addons_core()
 if str(ADDONS_CORE) not in sys.path:
     sys.path.insert(0, str(ADDONS_CORE))
 
-from angelo_agent import external_cli_protocol as protocol  # noqa: E402
+from angelo_agent import (  # noqa: E402
+    cas_chunk_sync,
+    external_cli_protocol as protocol,
+    frame_store,
+    server_v320_routes,
+)
 from angelo_agent.headless_main import self_rss_mb  # noqa: E402
 from angelo_agent.server_agent import (  # noqa: E402
     DEFAULT_AGENT_IDLE_SECONDS,
@@ -75,6 +81,7 @@ from server_async_api import (  # noqa: E402
 
 
 MAX_HTTP_BODY_BYTES = 16 * 1024 * 1024
+MAX_UPLOAD_BYTES = 256 * 1024 * 1024
 MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024
 VALID_SERVER_MODES = frozenset({"stateless", "agent", "both"})
 _PLACEHOLDER_TOKENS = frozenset({
@@ -88,6 +95,8 @@ ROUTES = {
     "/v1/batch-rig-export": "batch_rig_export",
     "/v1/geonodes-recook": "geonodes_recook",
     "/v1/mesh-to-hair": "mesh_to_hair",
+    "/v1/bake-maps": "bake_maps",
+    "/v1/fluid-sim": "fluid_sim",
 }
 
 
@@ -126,6 +135,13 @@ class AngeloHTTPServer(ThreadingHTTPServer):
         self.jobs = AsyncJobManager(pool)
         self.mode = eff_mode
         self.sessions = sessions
+        ws_root = Path(getattr(pool, "workspace_root", Path.cwd())).resolve()
+        self.max_upload_bytes = MAX_UPLOAD_BYTES
+        self.cas_store = cas_chunk_sync.CasChunkStore(ws_root / "_cas_chunks")
+        self.frame_store = frame_store.FrameStore(ws_root / "_frame_store")
+        self._conform_engines = {}
+        self._conform_lock = threading.Lock()
+        self._uploads_lock = threading.Lock()
         self._closing = False
         super().__init__(server_address, AngeloServerHandler)
 
@@ -365,12 +381,45 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
             session_rss = float(s_info.get("total_session_rss_mb") or 0.0)
             codex_info = s_info.get("codex") or {}
             codex_rss = float(codex_info.get("rss_mb") or 0.0)
+            gpu_info = s_info.get("gpu_pool") if isinstance(s_info.get("gpu_pool"), dict) else None
+            gpu_rss = 0.0
+            if gpu_info is not None:
+                for rep in gpu_info.get("replicas") or ():
+                    val = rep.get("rss_mb") if isinstance(rep, dict) else None
+                    if isinstance(val, (int, float)):
+                        gpu_rss += float(val)
             minimal["active_sessions"] = s_info.get("active_sessions", 0)
+            minimal["parked_sessions"] = s_info.get("parked_sessions", 0)
+            minimal["parked_bytes"] = s_info.get("parked_bytes", 0)
+            minimal["cpu_author"] = bool(s_info.get("cpu_author", False))
+            minimal["park_on_idle"] = bool(s_info.get("park_on_idle", False))
             minimal["sessions_rss_mb"] = round(session_rss, 2)
             minimal["agent_available"] = bool(codex_info.get("available"))
             minimal["agent_running"] = bool(codex_info.get("running"))
             minimal["codex_rss_mb"] = round(codex_rss, 2)
-        minimal["total_rss_mb"] = round(pool_rss + session_rss + codex_rss + sup_rss, 2)
+            if gpu_info is not None:
+                minimal["gpu_pool"] = {
+                    "gpu_slots": gpu_info.get("gpu_slots", 0),
+                    "active_gpu_renders": gpu_info.get("active_gpu_renders", 0),
+                    "max_gpu_sessions": gpu_info.get("max_gpu_sessions", 0),
+                    "warm_gpu_workers": gpu_info.get("warm_gpu_workers", 0),
+                    "total_gpu_renders": gpu_info.get("total_gpu_renders", 0),
+                    "scene_cache_hits": gpu_info.get("scene_cache_hits", 0),
+                    "crashes_isolated": gpu_info.get("crashes_isolated", 0),
+                    "gpu_rss_mb": round(gpu_rss, 2),
+                }
+            minimal["total_rss_mb"] = round(pool_rss + session_rss + codex_rss + gpu_rss + sup_rss, 2)
+        else:
+            minimal["total_rss_mb"] = round(pool_rss + session_rss + codex_rss + sup_rss, 2)
+        if getattr(self.server, "cas_store", None) is not None:
+            cs = self.server.cas_store.stats()
+            minimal["cas_chunks"] = int(cs.get("chunks") or 0)
+            minimal["cas_dedup_hits"] = int(cs.get("dedup_hits") or 0)
+        if getattr(self.server, "frame_store", None) is not None:
+            fs = self.server.frame_store.stats()
+            minimal["frame_store_entries"] = int(fs.get("entries") or 0)
+            minimal["frame_store_bytes"] = int(fs.get("total_bytes") or 0)
+            minimal["frame_store_hits"] = int(fs.get("hits") or 0)
         return minimal
 
     def do_HEAD(self):
@@ -432,18 +481,40 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
             return
         if path == "/capabilities":
             routes = list(ROUTES.keys()) + ["/healthz", "/readyz", "/v1/jobs", "/v1/jobs/{job_id}/cancel",
-                                            "/v1/jobs/{job_id}/files/{name}", "/v1/openapi.json", "/v1/catalog"]
+                                            "/v1/jobs/{job_id}/files/{name}", "/v1/openapi.json", "/v1/catalog",
+                                            "/v1/uploads", "/v1/cas/missing", "/v1/cas/chunks/{sha256}",
+                                            "/v1/cas/assemble", "/v1/frame-store/stats", "/v1/frame-store/clear",
+                                            "/v1/conform", "/v1/conform/{project}/files/{name}"]
             if self.server.sessions is not None:
                 routes.extend([
                     "/v1/sessions", "/v1/sessions/{id}", "/v1/sessions/{id}/chat",
                     "/v1/sessions/{id}/tool", "/v1/sessions/{id}/export", "/v1/sessions/{id}/save",
+                    "/v1/sessions/{id}/park", "/v1/sessions/{id}/wake",
                     "/v1/sessions/{id}/preview/refresh", "/v1/sessions/{id}/events",
                     "/v1/sessions/{id}/files/{name}", "/v1/preview/{token}/",
                 ])
-            body = {"ok": True, "mode": self.server.mode, "routes": sorted(routes), "pool": self.server.pool.health()}
+            body = {
+                "ok": True,
+                "mode": self.server.mode,
+                "routes": sorted(routes),
+                "pool": self.server.pool.health(),
+                "cas": self.server.cas_store.stats(),
+                "frame_store": self.server.frame_store.stats(),
+            }
             if self.server.sessions is not None:
                 body["sessions"] = self.server.sessions.status()
             self._send_json(200, body)
+            return
+        if path == "/v1/frame-store/stats":
+            server_v320_routes.handle_frame_store_stats(self)
+            return
+        if path.startswith("/v1/conform/"):
+            rest = path[len("/v1/conform/"):].strip("/")
+            parts = [pt for pt in rest.split("/") if pt]
+            if len(parts) >= 3 and parts[1] == "files":
+                server_v320_routes.handle_conform_file_get(self, parts[0], "/".join(parts[2:]))
+                return
+            self._send_json(404, {"ok": False, "error": f"Unknown route: {path}", "error_code": "NOT_FOUND"})
             return
         if path == "/v1/openapi.json":
             self._send_json(200, build_openapi_schema(ROUTES))
@@ -494,7 +565,12 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
                 self._send_json(404, {"ok": False, "error": "Session not found", "error_code": "NOT_FOUND"})
                 return
             if len(parts) == 1:
-                self._send_json(200, {"ok": True, "session": sess.summary(), "scene": sess.state()})
+                scene_info = (
+                    sess.scene_state_if_awake()
+                    if hasattr(sess, "scene_state_if_awake")
+                    else (None if getattr(sess, "parked", False) else sess.state())
+                )
+                self._send_json(200, {"ok": True, "session": sess.summary(), "scene": scene_info})
                 return
             if len(parts) == 2 and parts[1] == "events":
                 try:
@@ -522,7 +598,7 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.server.jobs.stream_sse(jid, self.wfile, max_wait_s=60.0)
                 return
-            if len(parts) == 3 and parts[1] == "files":
+            if len(parts) >= 3 and parts[1] == "files":
                 jid = parts[0]
                 snap = self.server.jobs.snapshot(jid)
                 job_dir = None
@@ -535,7 +611,7 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
                 if not job_dir:
                     self._send_json(404, {"ok": False, "error": "Job workspace not found", "error_code": "NOT_FOUND"})
                     return
-                self._serve_confined_file(job_dir, parts[2])
+                self._serve_confined_file(job_dir, "/".join(parts[2:]))
                 return
             if len(parts) == 1:
                 snap = self.server.jobs.snapshot(parts[0])
@@ -579,10 +655,13 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
             413 if code == "PAYLOAD_TOO_LARGE"
             else 400 if code == "INVALID_INPUT"
             else 507 if code == "MEMORY_LIMIT_EXCEEDED"
-            else 503 if code in {"POOL_BUSY", "POOL_CLOSED"}
+            else 503 if code in {"POOL_BUSY", "POOL_CLOSED", "GPU_WORKER_FAILED"}
             else 504
         )
         body = {"ok": False, "error": str(exc), "error_code": code}
+        if code == "GPU_WORKER_FAILED":
+            body["retryable"] = True
+            body["author_intact"] = bool(getattr(exc, "author_intact", True))
         if code == "MEMORY_LIMIT_EXCEEDED":
             body["retryable"] = False
             body["recovery_hint"] = (
@@ -636,6 +715,22 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"ok": False, "error": "Session not found", "error_code": "NOT_FOUND"})
             return
         action = "/".join(parts[1:])
+        if action == "park":
+            try:
+                res = self.server.sessions.park_session(sess.session_id)
+                self._send_json(200, res)
+            except SessionBusyError as exc:
+                self._send_json(409, {"ok": False, "error": str(exc), "error_code": "SESSION_BUSY"})
+            except Exception as exc:
+                self._send_json(500, {"ok": False, "error": str(exc), "error_code": "INTERNAL_ERROR"})
+            return
+        if action == "wake":
+            try:
+                status = self.server.sessions.wake_session(sess.session_id)
+                self._send_json(200, {"ok": True, "session": status})
+            except Exception as exc:
+                self._send_json(500, {"ok": False, "error": str(exc), "error_code": "INTERNAL_ERROR"})
+            return
         if action == "chat":
             if self.server.mode == "stateless" or not sess.enable_agent:
                 self._send_json(403, {
@@ -737,6 +832,122 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
             return
         self._send_json(404, {"ok": False, "error": f"Unknown route: {path}", "error_code": "NOT_FOUND"})
 
+    def _uploads_root(self):
+        root = (Path(self.server.pool.workspace_root).resolve() / "_uploads").resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+
+    def _sweep_uploads(self, *, ttl_seconds=3600.0, max_total_bytes=1024 * 1024 * 1024):
+        """Expire stale uploads and enforce a bounded LRU disk quota on ``workspace/_uploads``."""
+        with self.server._uploads_lock:
+            root = self._uploads_root()
+            now = time.time()
+            entries = []
+            total = 0
+            for p in root.iterdir():
+                if p.name.startswith(".angelo_") or not p.is_file():
+                    continue
+                try:
+                    st = p.stat()
+                except OSError:
+                    continue
+                if now - st.st_mtime > ttl_seconds:
+                    p.unlink(missing_ok=True)
+                    continue
+                entries.append((st.st_mtime, st.st_size, p))
+                total += st.st_size
+            if total > max_total_bytes:
+                entries.sort(key=lambda item: item[0])
+                for _mtime, sz, p in entries:
+                    if total <= max_total_bytes:
+                        break
+                    p.unlink(missing_ok=True)
+                    total -= sz
+
+    def _handle_binary_upload(self):
+        """Stream a large binary .blend/.glb/.usd file (up to 256 MiB) into confined workspace/_uploads."""
+        import secrets
+        self._sweep_uploads()
+        try:
+            clen = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._send_json(400, {"ok": False, "error": "Invalid Content-Length", "error_code": "BAD_REQUEST"}, close=True)
+            return
+        if clen <= 0:
+            self._send_json(400, {"ok": False, "error": "Empty upload body", "error_code": "BAD_REQUEST"}, close=True)
+            return
+        if clen > MAX_UPLOAD_BYTES:
+            self._send_json(413, {"ok": False, "error": f"Upload exceeds {MAX_UPLOAD_BYTES} bytes", "error_code": "PAYLOAD_TOO_LARGE"}, close=True)
+            return
+        raw_ext = str(self.headers.get("X-Angelo-Ext") or ".blend").strip().lower()
+        if raw_ext not in {".blend", ".glb", ".gltf", ".obj", ".usd", ".usda", ".usdc"}:
+            raw_ext = ".blend"
+        uid = secrets.token_hex(16)
+        dest = (self._uploads_root() / f"{uid}{raw_ext}").resolve()
+        if not dest.is_relative_to(self._uploads_root()):
+            self._send_json(400, {"ok": False, "error": "Invalid upload path", "error_code": "BAD_REQUEST"}, close=True)
+            return
+        remaining = clen
+        written = 0
+        try:
+            with open(dest, "wb") as fh:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    written += len(chunk)
+                    remaining -= len(chunk)
+        except OSError as exc:
+            dest.unlink(missing_ok=True)
+            self._send_json(500, {"ok": False, "error": str(exc), "error_code": "INTERNAL_ERROR"}, close=True)
+            return
+        if written != clen:
+            dest.unlink(missing_ok=True)
+            self._send_json(400, {"ok": False, "error": "Truncated upload stream", "error_code": "BAD_REQUEST"}, close=True)
+            return
+        self._sweep_uploads()
+        self._send_json(201, {"ok": True, "upload_id": f"{uid}{raw_ext}", "bytes": written})
+
+    def _resolve_upload_id_in_payload(self, payload):
+        if not isinstance(payload, dict):
+            return
+        forbidden = [k for k in list(payload.keys()) if str(k).startswith("_staged_")]
+        for k in forbidden:
+            payload.pop(k, None)
+        if forbidden:
+            raise ValueError("Client payload must not contain internal '_staged_*' keys")
+        self._sweep_uploads()
+        uid = str(payload.pop("upload_id", "") or "").strip()
+        if not uid:
+            return
+        if "/" in uid or "\\" in uid or ".." in uid:
+            raise ValueError("Invalid upload_id")
+        uploads = self._uploads_root()
+        cand = (uploads / uid).resolve()
+        if not cand.is_relative_to(uploads) or not cand.is_file():
+            raise ValueError(f"Unknown or expired upload_id: {uid!r}")
+        payload["_staged_upload_path"] = str(cand)
+        payload["_staged_upload_ext"] = cand.suffix.lower()
+
+    def do_PUT(self):
+        if not self._host_ok():
+            self._send_json(403, {"ok": False, "error": "Invalid Host header", "error_code": "FORBIDDEN"}, close=True)
+            return
+        if not self._authorized():
+            self._send_json(401, {"ok": False, "error": "Unauthorized", "error_code": "UNAUTHORIZED"}, close=True)
+            return
+        ok_csrf, csrf_msg = self._csrf_ok(require_json=False)
+        if not ok_csrf:
+            self._send_json(403, {"ok": False, "error": csrf_msg, "error_code": "FORBIDDEN"}, close=True)
+            return
+        path = self.path.split("?", 1)[0]
+        if path.startswith("/v1/cas/chunks/"):
+            sha = path[len("/v1/cas/chunks/"):].strip("/")
+            server_v320_routes.handle_cas_put_chunk(self, sha)
+            return
+        self._send_json(404, {"ok": False, "error": f"Unknown route: {path}", "error_code": "NOT_FOUND"}, close=True)
+
     def do_POST(self):
         if not self._host_ok():
             self._send_json(403, {"ok": False, "error": "Invalid Host header", "error_code": "FORBIDDEN"}, close=True)
@@ -760,9 +971,28 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
         if not self._authorized():
             self._send_json(401, {"ok": False, "error": "Unauthorized", "error_code": "UNAUTHORIZED"}, close=True)
             return
+        if path == "/v1/uploads":
+            ok_csrf, csrf_msg = self._csrf_ok(require_json=False)
+            if not ok_csrf:
+                self._send_json(403, {"ok": False, "error": csrf_msg, "error_code": "FORBIDDEN"}, close=True)
+                return
+            self._handle_binary_upload()
+            return
         ok_csrf, csrf_msg = self._csrf_ok(require_json=True)
         if not ok_csrf:
             self._send_json(403, {"ok": False, "error": csrf_msg, "error_code": "FORBIDDEN"}, close=True)
+            return
+        if path == "/v1/cas/missing":
+            server_v320_routes.handle_cas_missing(self)
+            return
+        if path == "/v1/cas/assemble":
+            server_v320_routes.handle_cas_assemble(self)
+            return
+        if path == "/v1/frame-store/clear":
+            server_v320_routes.handle_frame_store_clear(self)
+            return
+        if path == "/v1/conform":
+            server_v320_routes.handle_conform_post(self)
             return
         if path == "/v1/sessions" or path.startswith("/v1/sessions/"):
             self._handle_session_post(path)
@@ -814,8 +1044,9 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
             if raw_jp is not None and not isinstance(raw_jp, dict):
                 self._send_json(400, {"ok": False, "error": "'payload' must be a JSON object", "error_code": "BAD_REQUEST"})
                 return
-            job_payload = raw_jp if isinstance(raw_jp, dict) else payload
+            job_payload = dict(raw_jp if isinstance(raw_jp, dict) else payload)
             try:
+                self._resolve_upload_id_in_payload(job_payload)
                 if job_op == "geonodes_recook":
                     job_op = "scene_program"
                     job_payload = build_geonodes_recook_payload(job_payload)
@@ -844,6 +1075,11 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._send_json(400, {"ok": False, "error": str(exc), "error_code": "BAD_REQUEST"})
                 return
+        try:
+            self._resolve_upload_id_in_payload(payload)
+        except ValueError as exc:
+            self._send_json(400, {"ok": False, "error": str(exc), "error_code": "BAD_REQUEST"})
+            return
         deferred_cleanup = is_recook and cleanup_dir
         out = None
         try:
@@ -932,6 +1168,27 @@ def parse_args(argv=None):
                         default=int(os.environ.get("ANGELO_SERVER_MAX_SESSIONS", str(DEFAULT_MAX_SESSIONS))))
     parser.add_argument("--session-idle-seconds", type=float,
                         default=float(os.environ.get("ANGELO_SERVER_SESSION_IDLE_SECONDS", str(DEFAULT_SESSION_IDLE_SECONDS))))
+    parser.add_argument("--cpu-author", action="store_true",
+                        default=os.environ.get("ANGELO_SERVER_CPU_AUTHOR", "") == "1",
+                        help="Keep session authoring workers CPU-only and isolate GPU renders into disposable GPU workers")
+    parser.add_argument("--gpu-slots", type=int,
+                        default=int(os.environ.get("ANGELO_SERVER_GPU_SLOTS", "2")),
+                        help="Max concurrent active GPU renders/bakes in isolated GPU pool")
+    parser.add_argument("--max-gpu-sessions", type=int,
+                        default=int(os.environ.get("ANGELO_SERVER_MAX_GPU_SESSIONS", "3")),
+                        help="Max warm disposable GPU render workers kept resident (LRU eviction)")
+    parser.add_argument("--park-on-idle", action="store_true",
+                        default=os.environ.get("ANGELO_SERVER_PARK_ON_IDLE", "") == "1",
+                        help="Checkpoint idle sessions to disk and exit Blender instead of closing them")
+    parser.add_argument("--parked-ttl-seconds", type=float,
+                        default=float(os.environ.get("ANGELO_SERVER_PARKED_TTL_SECONDS", "86400")),
+                        help="Seconds before expired parked session checkpoints are collected (0 = never)")
+    parser.add_argument("--max-parked-mb", type=float,
+                        default=float(os.environ.get("ANGELO_SERVER_MAX_PARKED_MB", "4096")),
+                        help="Max total disk MiB for parked session checkpoints (LRU eviction)")
+    parser.add_argument("--shader-cache-dir",
+                        default=os.environ.get("ANGELO_CACHE_DIR", ""),
+                        help="Shared cross-platform shader/kernel cache directory for GPU workers")
     return parser.parse_args(argv)
 
 
@@ -964,9 +1221,23 @@ def serve(args):
         max_jobs_per_worker=args.max_jobs_per_worker,
     )
     sessions = None
+    gpu_pool = None
     httpd = None
     try:
         pool.start()
+        if getattr(args, "cpu_author", False):
+            from angelo_agent.server_gpu_pool import GpuRenderPool
+            gpu_pool = GpuRenderPool(
+                binary=args.binary,
+                workspace_root=pool.workspace_root,
+                allowed_input_roots=args.allow_input_root,
+                gpu_slots=getattr(args, "gpu_slots", 2),
+                max_gpu_sessions=getattr(args, "max_gpu_sessions", 3),
+                max_worker_rss_mb=getattr(args, "max_worker_rss_mb", DEFAULT_MAX_WORKER_RSS_MB),
+                hard_worker_rss_mb=getattr(args, "hard_worker_rss_mb", DEFAULT_HARD_WORKER_RSS_MB),
+                job_timeout=args.job_timeout,
+                shader_cache_dir=getattr(args, "shader_cache_dir", "") or None,
+            )
         codex_rt = None
         if mode in {"agent", "both"}:
             codex_rt = SharedCodexRuntime(
@@ -988,6 +1259,11 @@ def serve(args):
             max_worker_rss_mb=getattr(args, "max_worker_rss_mb", DEFAULT_MAX_WORKER_RSS_MB),
             hard_worker_rss_mb=getattr(args, "hard_worker_rss_mb", DEFAULT_HARD_WORKER_RSS_MB),
             job_timeout=args.job_timeout,
+            gpu_pool=gpu_pool,
+            cpu_author=getattr(args, "cpu_author", False),
+            park_on_idle=getattr(args, "park_on_idle", False),
+            parked_ttl_seconds=getattr(args, "parked_ttl_seconds", 86400.0),
+            max_parked_bytes=int(max(0.0, float(getattr(args, "max_parked_mb", 4096.0))) * 1024 * 1024),
         )
         httpd = AngeloHTTPServer(
             (args.host, args.port), pool, auth_token=clean_token, mode=mode, sessions=sessions,
@@ -1007,6 +1283,8 @@ def serve(args):
             httpd.server_close()
         if sessions is not None:
             sessions.close()
+        if gpu_pool is not None:
+            gpu_pool.close()
         pool.close()
 
 

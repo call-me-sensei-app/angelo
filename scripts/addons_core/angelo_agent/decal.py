@@ -32,6 +32,22 @@ _cache = {}          # Host session_uid -> HostSurface, dropped when the host's 
 AS_DRAWN = "faces_as_drawn"
 
 
+_MAX_SURFACE_CACHE_ENTRIES = 8
+_MAX_SURFACE_CACHE_BYTES = 256 * 1024 * 1024
+
+
+def _surface_bytes(surf):
+    total = 0
+    for attr in ("world", "triangles", "corner_normals", "tri_vertices", "tri_loops", "tri_polygons", "tri_materials", "_local"):
+        arr = getattr(surf, attr, None)
+        if hasattr(arr, "nbytes"):
+            total += int(arr.nbytes)
+    for b in getattr(surf, "bounds", ()) or ():
+        if hasattr(b, "nbytes"):
+            total += int(b.nbytes)
+    return total
+
+
 def surface(host, depsgraph=None):
     """The host's ``HostSurface``, read again when the depsgraph watch dropped it (``decal_props._flag``: any geometry
     or transform update of the mesh, an edit that keeps its vertex count included) or when it no longer matches the
@@ -39,7 +55,13 @@ def surface(host, depsgraph=None):
     watch, never by the match."""
     found = _cache.get(host.session_uid)
     if found is None or not found.matches(host):
-        found = _cache[host.session_uid] = HostSurface(host, depsgraph or bpy.context.evaluated_depsgraph_get())
+        found = HostSurface(host, depsgraph or bpy.context.evaluated_depsgraph_get())
+        _cache.pop(host.session_uid, None)
+        _cache[host.session_uid] = found
+        total_b = sum(_surface_bytes(s) for s in _cache.values())
+        while len(_cache) > 1 and (len(_cache) > _MAX_SURFACE_CACHE_ENTRIES or total_b > _MAX_SURFACE_CACHE_BYTES):
+            evicted = _cache.pop(next(iter(_cache)))
+            total_b -= _surface_bytes(evicted)
     return found
 
 

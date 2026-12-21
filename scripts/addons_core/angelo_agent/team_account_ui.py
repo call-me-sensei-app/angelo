@@ -32,7 +32,6 @@ from .key_store import store_text
 from .provider_registry import PROVIDER_NAMES, is_coding
 from .runtime_bindings import end_connection
 from .saved_keys import profile_id
-from .team_account import TeamAccount
 from .team_view import LOST_ENDS, OFFLINE, RESTORING, SIGNED_IN, SIGNING_IN
 from .team_offline import offline_retry
 from .ui_text import iface_, n_
@@ -96,6 +95,7 @@ def start(ui, *, background, environ=None, platform=None, backend=None, grant_ba
     access_vault = (team_token_store.TokenVault(access_backend, console.url, profile,
                                                 label="Angelo team access")  # i18n: label of the OS item
                     if access_backend is not None and vault is not None else None)
+    from .team_account import TeamAccount
     _account = TeamAccount(console.url, vault=vault, grant_vault=grant_vault, access_vault=access_vault,
                            storage_reason=storage_reason, process_lock=team_lock.factory(directory),
                            record_directory=directory, usage_buffer=team_usage_buffer.UsageBuffer(directory))

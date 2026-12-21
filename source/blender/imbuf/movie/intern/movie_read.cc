@@ -39,6 +39,7 @@
 #include "movie_read.hh"
 
 #ifdef WITH_FFMPEG
+#  include "angelo_ffmpeg_fast.hh"
 #  include "ffmpeg_swscale.hh"
 #  include "movie_util.hh"
 
@@ -382,8 +383,8 @@ static constexpr AVHWDeviceType ffmpeg_hw_device_types[] = {AV_HWDEVICE_TYPE_VID
 static constexpr AVHWDeviceType ffmpeg_hw_device_types[] = {
     AV_HWDEVICE_TYPE_D3D11VA, AV_HWDEVICE_TYPE_CUDA, AV_HWDEVICE_TYPE_VULKAN};
 #  else
-static constexpr AVHWDeviceType ffmpeg_hw_device_types[] = {AV_HWDEVICE_TYPE_CUDA,
-                                                            AV_HWDEVICE_TYPE_VULKAN};
+static constexpr AVHWDeviceType ffmpeg_hw_device_types[] = {
+    AV_HWDEVICE_TYPE_CUDA, AV_HWDEVICE_TYPE_VAAPI, AV_HWDEVICE_TYPE_VULKAN};
 #  endif
 
 static bool ffmpeg_hw_codec_supports_device(const AVCodec *codec, const AVHWDeviceType device_type)
@@ -418,18 +419,73 @@ static AVHWDeviceType ffmpeg_hw_device_type_forced()
   return AV_HWDEVICE_TYPE_NONE;
 }
 
+static bool ffmpeg_hw_pix_fmt_supported(const AVCodec *codec,
+                                        const AVCodecContext *codec_ctx)
+{
+  const AVPixelFormat pix_fmt = codec_ctx->pix_fmt;
+  if (ELEM(codec->id, AV_CODEC_ID_VP8, AV_CODEC_ID_VP9) &&
+      (STREQ(codec->name, "libvpx") || STREQ(codec->name, "libvpx-vp9")))
+  {
+    return false;
+  }
+  switch (codec->id) {
+    case AV_CODEC_ID_H264:
+      /* 8-bit 4:2:0 only across all HW decoders (reject unknown, 4:4:4 lossless, 4:2:2, 10-bit). */
+      return ELEM(pix_fmt, AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUVJ420P, AV_PIX_FMT_NV12);
+    case AV_CODEC_ID_H265:
+    case AV_CODEC_ID_VP9:
+    case AV_CODEC_ID_AV1:
+      /* 8-bit and 10-bit 4:2:0 only across all HW decoders (reject unknown, 4:4:4, 12-bit). */
+      return ELEM(pix_fmt,
+                  AV_PIX_FMT_YUV420P,
+                  AV_PIX_FMT_YUVJ420P,
+                  AV_PIX_FMT_NV12,
+                  AV_PIX_FMT_YUV420P10LE,
+                  AV_PIX_FMT_P010LE);
+    case AV_CODEC_ID_PRORES: {
+      /* Reject ProRes alpha formats (e.g. ProRes 4444 YUVA444P10LE) or unknown formats. */
+      const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(pix_fmt);
+      if (desc == nullptr || (desc->flags & AV_PIX_FMT_FLAG_ALPHA) != 0) {
+        return false;
+      }
+      return true;
+    }
+    default:
+      return true;
+  }
+}
+
 static void ffmpeg_hw_setup_decode(const MovieReader *anim,
                                    AVCodecContext *codec_ctx,
                                    const AVCodec *codec)
 {
-  if ((U.gpu_flag & USER_GPU_FLAG_VIDEO_DECODING) == 0 ||
+  if (anim->hw_decode_disabled || !angelo_ffmpeg_hw_decode_enabled() ||
       flag_is_set(anim->ib_flags, ImBufFlags::Deinterlace))
   {
+    return;
+  }
+  const bool is_angelo_hw_codec = ELEM(codec->id,
+                                       AV_CODEC_ID_H264,
+                                       AV_CODEC_ID_H265,
+                                       AV_CODEC_ID_PRORES,
+                                       AV_CODEC_ID_VP9,
+                                       AV_CODEC_ID_AV1);
+  if (!is_angelo_hw_codec && (U.gpu_flag & USER_GPU_FLAG_VIDEO_DECODING) == 0) {
     return;
   }
   const char *pix_fmt_name = av_get_pix_fmt_name(codec_ctx->pix_fmt);
   if (pix_fmt_name == nullptr) {
     pix_fmt_name = "unknown";
+  }
+  if (!ffmpeg_hw_pix_fmt_supported(codec, codec_ctx)) {
+    CLOG_INFO(&LOG,
+              "Using software decoding for %s %s %dx%d (%s)",
+              codec->name,
+              pix_fmt_name,
+              codec_ctx->width,
+              codec_ctx->height,
+              anim->filepath);
+    return;
   }
   const AVHWDeviceType forced_device_type = ffmpeg_hw_device_type_forced();
   const Span<AVHWDeviceType> device_types = forced_device_type != AV_HWDEVICE_TYPE_NONE ?
@@ -468,6 +524,9 @@ static AVPixelFormat ffmpeg_codec_pix_fmt_get(const AVCodecContext *codec_ctx)
    * to the hardware frame format. However, we can't just always choose #sw_pix_fmt, as it's not
    * set until the first frame is decoded. */
   const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(codec_ctx->pix_fmt);
+  if (desc == nullptr) {
+    return codec_ctx->pix_fmt;
+  }
   return (desc->flags & AV_PIX_FMT_FLAG_HWACCEL) ? codec_ctx->sw_pix_fmt : codec_ctx->pix_fmt;
 }
 
@@ -491,6 +550,28 @@ static void ffmpeg_free_decoder(MovieReader *anim)
   }
 }
 
+static void ffmpeg_configure_decode_ctx(AVCodecContext *ctx,
+                                        const AVCodec *codec,
+                                        const AVStream *video_stream)
+{
+  avcodec_parameters_to_context(ctx, video_stream->codecpar);
+  ctx->workaround_bugs = FF_BUG_AUTODETECT;
+
+  if (codec->capabilities & AV_CODEC_CAP_OTHER_THREADS) {
+    ctx->thread_count = 0;
+  }
+  else {
+    ctx->thread_count = MOV_thread_count();
+  }
+
+  if (codec->capabilities & AV_CODEC_CAP_FRAME_THREADS) {
+    ctx->thread_type = FF_THREAD_FRAME;
+  }
+  else if (codec->capabilities & AV_CODEC_CAP_SLICE_THREADS) {
+    ctx->thread_type = FF_THREAD_SLICE;
+  }
+}
+
 static int startffmpeg(MovieReader *anim)
 {
   if (anim == nullptr) {
@@ -506,31 +587,34 @@ static int startffmpeg(MovieReader *anim)
     return -1;
   }
 
-  AVCodecContext *codec_ctx = avcodec_alloc_context3(nullptr);
   AVStream *video_stream = format_ctx->streams[video_stream_index];
-  avcodec_parameters_to_context(codec_ctx, video_stream->codecpar);
-  codec_ctx->workaround_bugs = FF_BUG_AUTODETECT;
-
-  if (codec->capabilities & AV_CODEC_CAP_OTHER_THREADS) {
-    codec_ctx->thread_count = 0;
-  }
-  else {
-    codec_ctx->thread_count = MOV_thread_count();
-  }
-
-  if (codec->capabilities & AV_CODEC_CAP_FRAME_THREADS) {
-    codec_ctx->thread_type = FF_THREAD_FRAME;
-  }
-  else if (codec->capabilities & AV_CODEC_CAP_SLICE_THREADS) {
-    codec_ctx->thread_type = FF_THREAD_SLICE;
-  }
+  AVCodecContext *codec_ctx = avcodec_alloc_context3(nullptr);
+  ffmpeg_configure_decode_ctx(codec_ctx, codec, video_stream);
 
   ffmpeg_hw_setup_decode(anim, codec_ctx, codec);
 
   if (avcodec_open2(codec_ctx, codec, nullptr) < 0) {
-    avcodec_free_context(&codec_ctx);
-    avformat_close_input(&format_ctx);
-    return -1;
+    if (codec_ctx->hw_device_ctx != nullptr) {
+      /* Transparent CPU software decode fallback if HW decoder initialization failed. */
+      CLOG_INFO(&LOG,
+                "Hardware decoder open failed for %s (%s), falling back to CPU decoding",
+                codec->name,
+                anim->filepath);
+      anim->hw_decode_disabled = true;
+      avcodec_free_context(&codec_ctx);
+      codec_ctx = avcodec_alloc_context3(nullptr);
+      ffmpeg_configure_decode_ctx(codec_ctx, codec, video_stream);
+      if (avcodec_open2(codec_ctx, codec, nullptr) < 0) {
+        avcodec_free_context(&codec_ctx);
+        avformat_close_input(&format_ctx);
+        return -1;
+      }
+    }
+    else {
+      avcodec_free_context(&codec_ctx);
+      avformat_close_input(&format_ctx);
+      return -1;
+    }
   }
   if (codec_ctx->pix_fmt == AV_PIX_FMT_NONE) {
     avcodec_free_context(&codec_ctx);
@@ -837,6 +921,62 @@ static void ffmpeg_postprocess(MovieReader *anim, AVFrame *input, ImBuf *ibuf)
     }
     else {
       input = anim->frame_deinterlaced;
+    }
+  }
+
+  /* Fast SIMD path: fused YUV (NV12 / YUV420P / YUVJ420P) -> bottom-up RGBA conversion +
+   * vertical flip directly into Blender's ImBuf, bypassing libswscale on 1:1 8-bit frames. */
+  if (!anim->is_float && anim->frame_rgb->format == AV_PIX_FMT_RGBA && input->width == ibuf->x &&
+      input->height == ibuf->y)
+  {
+    const AVPixelFormat in_fmt = AVPixelFormat(input->format);
+    const AVColorRange frame_range = (input->color_range != AVCOL_RANGE_UNSPECIFIED) ?
+                                         input->color_range :
+                                         anim->codec_ctx->color_range;
+    const bool full_range = (in_fmt == AV_PIX_FMT_YUVJ420P) || (frame_range == AVCOL_RANGE_JPEG);
+    const AVColorSpace frame_cs = (input->colorspace != AVCOL_SPC_UNSPECIFIED) ?
+                                      input->colorspace :
+                                      anim->codec_ctx->colorspace;
+
+    if (angelo_can_fast_yuv_to_rgba(ibuf->x, ibuf->y, in_fmt, frame_cs)) {
+      uint8_t *dst_rgba = ibuf->byte_data_for_write();
+      const int dst_stride = ibuf->x * 4;
+      bool converted = false;
+      if (in_fmt == AV_PIX_FMT_NV12) {
+        converted = angelo_nv12_to_rgba_flipped(input->data[0],
+                                                input->linesize[0],
+                                                input->data[1],
+                                                input->linesize[1],
+                                                dst_rgba,
+                                                dst_stride,
+                                                ibuf->x,
+                                                ibuf->y,
+                                                frame_cs,
+                                                full_range);
+      }
+      else if (ELEM(in_fmt, AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUVJ420P)) {
+        converted = angelo_yuv420p_to_rgba_flipped(input->data[0],
+                                                   input->linesize[0],
+                                                   input->data[1],
+                                                   input->linesize[1],
+                                                   input->data[2],
+                                                   input->linesize[2],
+                                                   dst_rgba,
+                                                   dst_stride,
+                                                   ibuf->x,
+                                                   ibuf->y,
+                                                   frame_cs,
+                                                   full_range);
+      }
+      if (converted) {
+        if (filter_y) {
+          IMB_filtery(ibuf);
+        }
+        if (ELEM(anim->video_rotation, 90, 180, 270)) {
+          IMB_rotate_orthogonal(ibuf, anim->video_rotation);
+        }
+        return;
+      }
     }
   }
 
@@ -1332,6 +1472,37 @@ static bool ffmpeg_must_seek(const MovieReader *anim, int frame_index, int64_t t
   return key_frame->timestamp > anim->cur_pts + flush_cost_pts;
 }
 
+static bool ffmpeg_fallback_to_cpu_decoder(MovieReader *anim)
+{
+  anim->hw_decode_disabled = true;
+  if (anim->format_ctx == nullptr || anim->codec == nullptr) {
+    return false;
+  }
+  AVStream *video_stream = anim->format_ctx->streams[anim->video_stream_index];
+  AVCodecContext *cpu_ctx = avcodec_alloc_context3(nullptr);
+  if (cpu_ctx == nullptr) {
+    return false;
+  }
+  ffmpeg_configure_decode_ctx(cpu_ctx, anim->codec, video_stream);
+  if (avcodec_open2(cpu_ctx, anim->codec, nullptr) < 0) {
+    avcodec_free_context(&cpu_ctx);
+    return false;
+  }
+  avcodec_free_context(&anim->codec_ctx);
+  anim->codec_ctx = cpu_ctx;
+  av_frame_unref(anim->frame);
+  av_frame_unref(anim->frame_sw);
+  anim->frame_complete = false;
+  ffmpeg_double_buffer_backup_frame_clear(anim);
+  ffmpeg_cur_packet_clear(anim);
+  anim->cur_pts = -1;
+  anim->cur_key_frame_pts = -1;
+  if (anim->never_seek_decode_one_frame) {
+    av_seek_frame(anim->format_ctx, anim->video_stream_index, 0, AVSEEK_FLAG_BACKWARD);
+  }
+  return true;
+}
+
 static ImBuf *ffmpeg_fetchibuf(MovieReader *anim, int frame_index)
 {
   av_log(anim->format_ctx, AV_LOG_DEBUG, "FETCH: frame_index=%d\n", frame_index);
@@ -1373,7 +1544,7 @@ static ImBuf *ffmpeg_fetchibuf(MovieReader *anim, int frame_index)
       ffmpeg_codec_pix_fmt_get(anim->codec_ctx));
 
   ImColorMode color_mode = ImColorMode::RGBA;
-  if ((pix_fmt_descriptor->flags & AV_PIX_FMT_FLAG_ALPHA) == 0) {
+  if (pix_fmt_descriptor != nullptr && (pix_fmt_descriptor->flags & AV_PIX_FMT_FLAG_ALPHA) == 0) {
     color_mode = ImColorMode::RGB;
   }
 
@@ -1399,14 +1570,21 @@ static ImBuf *ffmpeg_fetchibuf(MovieReader *anim, int frame_index)
     final_frame = ffmpeg_double_buffer_frame_fallback_get(anim);
   }
 
-  /* If the final frame is a GPU surface, transfer only this frame to system RAM */
+  /* If the final frame is a GPU surface, transfer only this frame to system RAM. */
   if (final_frame != nullptr && final_frame->hw_frames_ctx != nullptr) {
     av_frame_unref(anim->frame_sw);
     const int ret = av_hwframe_transfer_data(anim->frame_sw, final_frame, 0);
     if (ret < 0) {
       char error_str[AV_ERROR_MAX_STRING_SIZE];
       av_make_error_string(error_str, AV_ERROR_MAX_STRING_SIZE, ret);
-      CLOG_ERROR(&LOG, "ffmpeg: couldn't transfer frame from the decoding device: %s", error_str);
+      CLOG_ERROR(&LOG,
+                 "ffmpeg: couldn't transfer frame from the decoding device (%s); "
+                 "falling back to CPU decoding",
+                 error_str);
+      if (!anim->hw_decode_disabled && ffmpeg_fallback_to_cpu_decoder(anim)) {
+        IMB_freeImBuf(cur_frame_final);
+        return ffmpeg_fetchibuf(anim, frame_index);
+      }
       final_frame = nullptr;
     }
     else {

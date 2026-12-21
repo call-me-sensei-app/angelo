@@ -43,7 +43,7 @@ import time
 import uuid
 import weakref
 
-from . import antigravity_home, claude_direct, gemini_subscription
+from . import antigravity_home, gemini_subscription
 from .antigravity_launch import MODEL, Launches  # noqa: F401  (MODEL: re-exported)
 from .antigravity_mcp import run_call
 from .antigravity_turns import Turns, instructions  # noqa: F401  (instructions: re-exported)
@@ -218,6 +218,7 @@ class AcpProvider:
                         tool["name"] for tool in self._tool_list()}:   # Only a call the request allows now may
                     boundary.served(name, arguments)   # earn the one completion of it that counts as Angelo's.
         if not admitted:
+            from . import claude_direct
             return claude_direct._error(NOT_CURRENT)
         _calling.turn = turn
         try:

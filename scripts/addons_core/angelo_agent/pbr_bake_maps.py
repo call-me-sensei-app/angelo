@@ -71,7 +71,7 @@ def _track(context, block):
     return block
 
 
-def save_image_data(name, rgba_hw4, non_color=False, context=None):
+def save_image_data(name, rgba_hw4, non_color=False, context=None, *, pack=True):
     h, w, _ = rgba_hw4.shape
     img = bpy.data.images.get(name)
     owned = getattr(context, "owned_ids", ()) if context is not None else ()
@@ -94,7 +94,8 @@ def save_image_data(name, rgba_hw4, non_color=False, context=None):
     else:
         color_spaces.mark_srgb(img.colorspace_settings)
     img.pixels.foreach_set(np.clip(rgba_hw4, 0.0, 1.0).astype(np.float32).ravel())
-    img.pack()
+    if pack:
+        img.pack()
     return img
 
 
@@ -156,12 +157,16 @@ def rasterize_vertex_scalar_to_uv(obj, vert_vals, res, face_colors=None):
     for _ in range(2):
         if not np.any(~cov):
             break
-        for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-            sc = np.roll(np.roll(cov, dy, axis=0), dx, axis=1)
-            so = np.roll(np.roll(out, dy, axis=0), dx, axis=1)
+        pc = np.pad(cov, 1, mode="constant", constant_values=False)
+        po = np.pad(out, ((1, 1), (1, 1), (0, 0)), mode="edge")
+        h, w = cov.shape
+        for sy, sx in ((0, 1), (2, 1), (1, 0), (1, 2)):
+            sc = pc[sy:sy + h, sx:sx + w]
+            so = po[sy:sy + h, sx:sx + w]
             take = (~cov) & sc
-            out[take] = so[take]
-            cov |= take
+            if np.any(take):
+                out[take] = so[take]
+                cov |= take
     out[~cov, 3] = 1.0
     return out
 
@@ -180,7 +185,6 @@ def bake_support_maps(obj, resolution=256, context=None):
     curv = np.full(n_v, 0.5, dtype=np.float32)
     ao = np.full(n_v, 1.0, dtype=np.float32)
     thick = np.full(n_v, 1.0, dtype=np.float32)
-    bvh = BVHTree.FromBMesh(bm)
 
     for v in bm.verts:
         if v.link_edges:
@@ -193,19 +197,56 @@ def bake_support_maps(obj, resolution=256, context=None):
                     concavity -= dv.dot(v.normal) / el
             curv[v.index] = float(np.clip(0.5 + concavity * 0.45 / max(1, len(v.link_edges)), 0.0, 1.0))
 
-        n = v.normal.normalized() if v.normal.length > 1e-6 else Vector((0, 0, 1))
-        t1 = n.orthogonal().normalized()
-        t2 = n.cross(t1).normalized()
-        rays = (n, (n + t1 * 0.6).normalized(), (n - t1 * 0.6).normalized(),
-                (n + t2 * 0.6).normalized(), (n - t2 * 0.6).normalized())
-        occ = 0.0
-        for rd in rays:
-            loc, _hn, _hi, dist = bvh.ray_cast(v.co + n * 1e-3, rd, 0.65)
-            if loc is not None and dist < 0.65:
-                occ += (1.0 - dist / 0.65)
-        ao[v.index] = float(np.clip(1.0 - occ / len(rays), 0.05, 1.0))
-        _l, _n, _i, tdist = bvh.ray_cast(v.co - n * 1e-3, -n, 2.0)
-        thick[v.index] = float(np.clip((tdist / 0.5) if tdist is not None else 1.0, 0.0, 1.0))
+    # v3.1.0: Single shared NativeBvh for both AO + Thickness (avoids duplicate BVH build/teardown).
+    native_ok = False
+    try:
+        from .bake_maps_dirty import bake_vertex_ao_native
+        from .deformable_bvh_bridge import try_create_native_bvh
+
+        mesh = obj.data
+        mesh.calc_loop_triangles()
+        nt = len(mesh.loop_triangles)
+        if nt > 0:
+            v_co = np.empty(n_v * 3, dtype=np.float32)
+            mesh.vertices.foreach_get("co", v_co)
+            v_co = v_co.reshape(n_v, 3)
+            v_no = np.empty(n_v * 3, dtype=np.float32)
+            mesh.vertices.foreach_get("normal", v_no)
+            v_no = v_no.reshape(n_v, 3)
+            tris = np.empty(nt * 3, dtype=np.int32)
+            mesh.loop_triangles.foreach_get("vertices", tris)
+            nbvh = try_create_native_bvh(v_co, tris.reshape(nt, 3))
+            if nbvh is not None:
+                try:
+                    ao_nat = bake_vertex_ao_native(obj, samples=8, ao_distance=0.65, bvh=nbvh)
+                    if ao_nat is not None and len(ao_nat) == n_v:
+                        ao = np.clip(ao_nat, 0.05, 1.0)
+                        tres = nbvh.raycast_batch(v_co - v_no * 1e-3, -v_no, max_dist=2.0)
+                        if tres is not None:
+                            t_dist, t_tri = tres[2], tres[3]
+                            thick = np.where(t_tri >= 0, np.clip(t_dist / 0.5, 0.0, 1.0), 1.0).astype(np.float32)
+                            native_ok = True
+                finally:
+                    nbvh.close()
+    except Exception:
+        native_ok = False
+
+    if not native_ok:
+        bvh = BVHTree.FromBMesh(bm)
+        for v in bm.verts:
+            n = v.normal.normalized() if v.normal.length > 1e-6 else Vector((0, 0, 1))
+            t1 = n.orthogonal().normalized()
+            t2 = n.cross(t1).normalized()
+            rays = (n, (n + t1 * 0.6).normalized(), (n - t1 * 0.6).normalized(),
+                    (n + t2 * 0.6).normalized(), (n - t2 * 0.6).normalized())
+            occ = 0.0
+            for rd in rays:
+                loc, _hn, _hi, dist = bvh.ray_cast(v.co + n * 1e-3, rd, 0.65)
+                if loc is not None and dist < 0.65:
+                    occ += (1.0 - dist / 0.65)
+            ao[v.index] = float(np.clip(1.0 - occ / len(rays), 0.05, 1.0))
+            _l, _n, _i, tdist = bvh.ray_cast(v.co - n * 1e-3, -n, 2.0)
+            thick[v.index] = float(np.clip((tdist / 0.5) if tdist is not None else 1.0, 0.0, 1.0))
     bm.free()
 
     mat_palette = [

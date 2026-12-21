@@ -77,6 +77,7 @@ MEM_CacheLimiterHandleC *MEM_CacheLimiter_insert(MEM_CacheLimiterC *This, void *
  */
 
 void MEM_CacheLimiter_enforce_limits(MEM_CacheLimiterC *This);
+bool MEM_CacheLimiter_enforce_limits_ex(MEM_CacheLimiterC *This);
 
 /**
  * Unmanage object previously inserted object.

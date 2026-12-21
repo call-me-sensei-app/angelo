@@ -387,11 +387,13 @@ def compact_receipt(tool, result):
         if changes.get("truncated"):
             summary["truncated"] = True
         receipt["changes"] = summary
-    views, _ = _receipt_rows(result.get("views"), ("id", "view_id", "name"))
+    views, _ = _receipt_rows(result.get("views"), ("id", "view_id", "name", "reference_guide"))
     if views:
         receipt["views"] = views
     if _shared_edits(result):
         receipt["shared_edits"] = [dict(row, users=row["users"][:8]) for row in _shared_edits(result)[:4]]
+    from . import post_review_hooks
+    post_review_hooks.compact_v320_fields(receipt, result, _receipt_rows)
     return dict(receipt, **commit_facts(result))
 
 
@@ -448,13 +450,11 @@ def terse_receipt(tool, result, *, accepted=False, currency=None):
         where = "live"
     entry = {"verified": head + ". Checks passed %s (%d/%d): " % (where, len(rows), len(rows)) + "; ".join(lines)}
     for key in ("preview_id", "views"):
-        if key in receipt:
-            entry[key] = receipt[key]
-    entry.update(commit_facts(result))   # The result's facts, as every compact entry keeps them (one list).
+        if key in receipt: entry[key] = receipt[key]
+    entry.update(commit_facts(result))
     live = receipt.get("live_revisions") or {}
-    live_rows(entry, live.get("objects", ()), currency)  # A revision left out keeps its handle and reason.
-    if live.get("truncated"):
-        entry["live_truncated"] = True
+    live_rows(entry, live.get("objects", ()), currency)
+    if live.get("truncated"): entry["live_truncated"] = True
     return entry
 
 

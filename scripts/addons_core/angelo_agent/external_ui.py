@@ -18,8 +18,7 @@ from bpy.props import StringProperty
 from bpy.types import Operator
 
 from . import grant_guard  # noqa: E402  (only the person grants: grant_guard.grant)
-from . import external_setup, live_windows
-from .external_agent import waiting
+from . import live_windows
 from .external_app_names import display_name
 from .external_clients import APP_NAMES, AppRegistry, DEFAULT_CLIENT
 
@@ -169,6 +168,7 @@ def _connect_app(operator, context, app):
     python = _python()
 
     def work():
+        from . import external_setup
         previous = external_setup.elsewhere(app, python, state, name)   # Read before the entry is replaced.
         external_setup.connect(app, python, state, name=name)
         return previous
@@ -208,8 +208,11 @@ class ANGELO_OT_external_app_disconnect(Operator):
         name = _client(self.app, self.client)
         registry.disconnect(name)
         app = self.app
+        def _disconnect():
+            from . import external_setup
+            return external_setup.disconnect(app)
         # Says what happened: the app's settings changed, or only Angelo's side did (break-it review N2).
-        _in_background(app, lambda: external_setup.disconnect(app), lambda removed: REMOVED if removed
+        _in_background(app, _disconnect, lambda removed: REMOVED if removed
                        else DISCONNECTED_ONLY, key=name if app == "other" else app)
         _redraw()
         return {'FINISHED'}
@@ -271,7 +274,11 @@ def refresh(ui):
     controllers = tuple(ui._controllers.values())
     active = ui._sessions.active if ui._sessions else None
     visible = chat_toggle.chat_shown()
-    now = tuple(waiting(controllers, active, chat_shown=visible))
+    if controllers:
+        from .external_agent import waiting
+        now = tuple(waiting(controllers, active, chat_shown=visible))
+    else:
+        now = ()
     unseen = approval_wait.unseen(controllers, active, visible)
     local = next((c for c in unseen if not getattr(c, "external_client", "")), None)
     local = (local.state["id"], approval_wait.awaiting(local).id, launcher_waiting.label(local, active)) if local else ()

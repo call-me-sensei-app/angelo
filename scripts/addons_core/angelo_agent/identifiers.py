@@ -60,7 +60,6 @@ from collections import OrderedDict
 import re
 import threading
 from .binding_refusals import listing_only, not_a_handle, omission, refusal
-from .scene_binding import implicit_targets, named_targets
 from .open_values import open_reference
 
 TABLE_VERSION = 1
@@ -498,6 +497,7 @@ def _infer(name, arguments, table):
     """Inferred bindings (module docstring); only where the model left them out."""
     arguments = _named_objects(name, arguments, table)
     if name == "angelo_scene_program":
+        from .scene_binding import implicit_targets
         return _infer_program(implicit_targets(arguments, table), table)  # No target: the observed scene.
     if name == "angelo_scene_verify":
         return _infer_verification(arguments, table)
@@ -524,6 +524,7 @@ def expand_call(name, arguments, table):
         return arguments
     table = _NO_TABLE if table is None else table
     handles, check_types = _frozen_reference_schemas() if type(schema) is MappingProxyType else _reference_schemas()
+    from .scene_binding import named_targets
     expanded = _expand(named_targets(name, arguments), schema, table, handles, check_types)
     return expanded if table is _NO_TABLE else _infer(name, expanded, table)
 

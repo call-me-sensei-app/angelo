@@ -2246,10 +2246,15 @@ void gpu::MTLTexture::ensure_baked()
     /* Format and mip levels (TODO(Metal): Optimize mipmaps counts, specify up-front). */
     MTLPixelFormat mtl_format = gpu_texture_format_to_metal(format_);
 
-    /* SRGB textures require a texture view for reading data and when rendering with SRGB
-     * disabled. Enabling the texture_view or texture_read usage flags disables lossless
-     * compression, so the situations in which it is used should be limited. */
-    if (format_ == TextureFormat::SRGBA_8_8_8_8) {
+    /* SRGB textures require a texture view for host readback (`read_internal`) and when rendering
+     * with SRGB disabled (`GPU_framebuffer_bind_no_srgb`). Enabling pixel-format-view disables
+     * Apple Silicon lossless texture compression, so only set it when those usages are requested,
+     * preserving lossless compression on all read-only sRGB textures. */
+    if (format_ == TextureFormat::SRGBA_8_8_8_8 &&
+        (internal_gpu_image_usage_flags_ &
+         (GPU_TEXTURE_USAGE_ATTACHMENT | GPU_TEXTURE_USAGE_HOST_READ |
+          GPU_TEXTURE_USAGE_SHADER_WRITE)) != 0)
+    {
       internal_gpu_image_usage_flags_ |= GPU_TEXTURE_USAGE_FORMAT_VIEW;
     }
 
@@ -2586,51 +2591,39 @@ MTLPixelBuffer::MTLPixelBuffer(size_t size) : PixelBuffer(size)
    * data between buffers and textures. As specified in:
    * https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf */
   BLI_assert(size >= 256);
-  buffer_ = nil;
+  metal_buffer_ = nullptr;
 }
 
 MTLPixelBuffer::~MTLPixelBuffer()
 {
-  if (buffer_) {
-    [buffer_ release];
-    buffer_ = nil;
+  if (metal_buffer_ != nullptr) {
+    metal_buffer_->free();
+    metal_buffer_ = nullptr;
   }
 }
 
 void *MTLPixelBuffer::map()
 {
-  /* Duplicate the existing buffer and release original to ensure we do not directly modify data
-   * in-flight on the GPU. */
-  MTLContext *ctx = MTLContext::get();
-  BLI_assert(ctx);
-  MTLResourceOptions resource_options = ([ctx->device hasUnifiedMemory]) ?
-                                            MTLResourceStorageModeShared :
-                                            MTLResourceStorageModeManaged;
-
-  if (buffer_ != nil) {
-    id<MTLBuffer> new_buffer = [ctx->device newBufferWithBytes:[buffer_ contents]
-                                                        length:size_
-                                                       options:resource_options];
-    [buffer_ release];
-    buffer_ = new_buffer;
+  /* Allocate from the global MTLBufferPool and defer-release any previous backing buffer via
+   * MTLSafeFreeList so in-flight GPU reads complete safely while avoiding per-frame kernel VM
+   * allocation churn (e.g., Cycles viewport display driver). */
+  if (metal_buffer_ != nullptr) {
+    metal_buffer_->free();
+    metal_buffer_ = nullptr;
   }
-  else {
-    buffer_ = [ctx->device newBufferWithLength:size_ options:resource_options];
-  }
-
-  return [buffer_ contents];
+  metal_buffer_ = MTLContext::get_global_memory_manager()->allocate_aligned(size_, 256, true);
+  BLI_assert(metal_buffer_ != nullptr);
+  return metal_buffer_->get_host_ptr();
 }
 
 void MTLPixelBuffer::unmap()
 {
-  if (buffer_ == nil) {
+  if (metal_buffer_ == nullptr) {
     return;
   }
 
-  /* Ensure changes are synchronized. */
-  if (buffer_.resourceOptions & MTLResourceStorageModeManaged) {
-    [buffer_ didModifyRange:NSMakeRange(0, size_)];
-  }
+  /* Ensure changes are synchronized on discrete/managed storage. */
+  metal_buffer_->flush_range(0, size_);
 }
 
 GPUPixelBufferNativeHandle MTLPixelBuffer::get_native_handle()
@@ -2646,7 +2639,7 @@ GPUPixelBufferNativeHandle MTLPixelBuffer::get_native_handle()
 
   /* Just get pointer to unified memory. No need to unmap. */
   map();
-  native_handle.handle = reinterpret_cast<int64_t>(buffer_);
+  native_handle.handle = reinterpret_cast<int64_t>(metal_buffer_->get_metal_buffer());
   native_handle.size = size_;
 
   return native_handle;
@@ -2659,7 +2652,20 @@ size_t MTLPixelBuffer::get_size()
 
 id<MTLBuffer> MTLPixelBuffer::get_metal_buffer()
 {
-  return buffer_;
+  return (metal_buffer_ != nullptr) ? metal_buffer_->get_metal_buffer() : nil;
+}
+
+bool MTLTexture::set_purgeable(bool make_volatile)
+{
+  if (!is_baked_ || texture_ == nil || source_texture_ != nullptr) {
+    return true;
+  }
+  if (make_volatile) {
+    [texture_ setPurgeableState:MTLPurgeableStateVolatile];
+    return true;
+  }
+  const MTLPurgeableState prev = [texture_ setPurgeableState:MTLPurgeableStateNonVolatile];
+  return prev != MTLPurgeableStateEmpty;
 }
 
 /** \} */

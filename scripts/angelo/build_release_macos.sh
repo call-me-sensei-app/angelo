@@ -128,15 +128,68 @@ BUILD="$(cd "$BUILD" && pwd)"   # absolute, as CMake records it: the linker laun
 python3 "$TOOLCHAIN" check "$BUILD"   # a cache from another Xcode, or with a vanished SDK, goes aside first
 LINK_CHECK="python3;$TOOLCHAIN;link;$BUILD;--"
 
+# Optional Angelo compiler-toolchain (Clang 24 + ld64.lld + PGO/ThinLTO/tail-call CPython 3.13.13):
+# auto-detected under $HOME/.compiler-toolchain (or COMPILER_TOOLCHAIN_PREFIX) unless disabled via
+# ANGELO_USE_COMPILER_TOOLCHAIN=0.
+TOOLCHAIN_CMAKE_ARGS=()
+if [[ "${ANGELO_USE_COMPILER_TOOLCHAIN:-1}" != "0" ]]; then
+  TC_ROOT="${COMPILER_TOOLCHAIN_PREFIX:-$HOME/.compiler-toolchain}"
+  TC_LLVM="${COMPILER_TOOLCHAIN_LLVM_DIR:-$TC_ROOT/llvm}"
+  TC_CPYTHON="${COMPILER_TOOLCHAIN_CPYTHON_DIR:-$TC_ROOT/cpython}"
+  if [[ -x "$TC_LLVM/bin/clang" && -x "$TC_LLVM/bin/clang++" ]]; then
+    TOOLCHAIN_CMAKE_ARGS+=(
+      -DCMAKE_C_COMPILER="$TC_LLVM/bin/clang"
+      -DCMAKE_CXX_COMPILER="$TC_LLVM/bin/clang++"
+    )
+    [[ -x "$TC_LLVM/bin/llvm-ar" ]] && TOOLCHAIN_CMAKE_ARGS+=(-DCMAKE_AR="$TC_LLVM/bin/llvm-ar")
+    [[ -x "$TC_LLVM/bin/llvm-ranlib" ]] && TOOLCHAIN_CMAKE_ARGS+=(-DCMAKE_RANLIB="$TC_LLVM/bin/llvm-ranlib")
+    echo "Compiler toolchain LLVM: $TC_LLVM"
+  fi
+  if [[ "${ANGELO_USE_TOOLCHAIN_PYTHON:-1}" != "0" && -f "$TC_CPYTHON/lib/libpython3.13.a" && -x "$TC_CPYTHON/bin/python3.13" ]]; then
+    TOOLCHAIN_CMAKE_ARGS+=(
+      -DPYTHON_ROOT_DIR="$TC_CPYTHON"
+      -DPYTHON_INCLUDE_DIR="$TC_CPYTHON/include/python3.13"
+      -DPYTHON_INCLUDE_CONFIG_DIR="$TC_CPYTHON/include/python3.13"
+      -DPYTHON_LIBRARY="$TC_CPYTHON/lib/libpython3.13.a"
+      -DPYTHON_LIBPATH="$TC_CPYTHON/lib"
+      -DPYTHON_EXECUTABLE="$TC_CPYTHON/bin/python3.13"
+    )
+    echo "Compiler toolchain CPython: $TC_CPYTHON"
+  fi
+fi
+
+# Optional Wave 5 optimized dependency overlay (merged single-LLVM OSL, Zstd-shuffled OIDN,
+# lazy-ustring OIIO_Util). Lazy OSL dlopen requires the merged single-LLVM OSL overlay so
+# liboslcomp and liboslexec do not collide on duplicate static LLVM AnalysisKeys.
+DEPS_OVERLAY="${ANGELO_DEPS_OVERLAY_LIB_DIR:-}"
+if [[ -z "$DEPS_OVERLAY" ]]; then
+  for cand in "$SOURCE/../../build-v300-deps-opt.noindex/overlay/lib" "$SOURCE/../build-v300-deps-opt.noindex/overlay/lib"; do
+    if [[ -f "$cand/liboslexec.dylib" && -f "$cand/liboslcomp.dylib" ]]; then
+      DEPS_OVERLAY="$(cd "$cand" && pwd)"
+      break
+    fi
+  done
+fi
+if [[ -n "${ANGELO_OSL_LAZY_DLOPEN:-}" ]]; then
+  OSL_LAZY_FLAG="$ANGELO_OSL_LAZY_DLOPEN"
+elif [[ -n "$DEPS_OVERLAY" && -f "$DEPS_OVERLAY/liboslexec.dylib" ]]; then
+  OSL_LAZY_FLAG="ON"
+else
+  OSL_LAZY_FLAG="OFF"
+fi
+
 # A release carries no GTest seam (WITH_GTESTS sources), even from a build folder whose cache had the tests on.
 cmake -S "$SOURCE" -B "$BUILD" -G Ninja \
   -C "$SOURCE/build_files/cmake/config/blender_release.cmake" \
   -DWITH_GTESTS=OFF \
+  -DWITH_USD_LAZY_DLOPEN="${ANGELO_USD_LAZY_DLOPEN:-ON}" \
+  -DWITH_OSL_LAZY_DLOPEN="$OSL_LAZY_FLAG" \
   -DLIBDIR="$LIBDIR" \
   -DANGELO_AGENT_RUNTIME_DIR="$AGENT_RUNTIME" -DANGELO_REQUIRE_AGENT_RUNTIME=ON \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
   -DCMAKE_C_LINKER_LAUNCHER="$LINK_CHECK" -DCMAKE_CXX_LINKER_LAUNCHER="$LINK_CHECK" \
-  -DCMAKE_OBJC_LINKER_LAUNCHER="$LINK_CHECK" -DCMAKE_OBJCXX_LINKER_LAUNCHER="$LINK_CHECK"
+  -DCMAKE_OBJC_LINKER_LAUNCHER="$LINK_CHECK" -DCMAKE_OBJCXX_LINKER_LAUNCHER="$LINK_CHECK" \
+  "${TOOLCHAIN_CMAKE_ARGS[@]}"
 # Refused when the configure still names other libraries, or these are not at the source's pin.
 "$SOURCE/scripts/angelo/release_libdir_cache.sh" record "$BUILD" "$LIBDIR" "$ACTUAL" "$PINNED"
 python3 "$TOOLCHAIN" record "$BUILD"
@@ -146,11 +199,46 @@ if [[ "${ANGELO_RELEASE_CONFIGURE_ONLY:-}" == "1" ]]; then
 fi
 cmake --build "$BUILD" --target install --parallel "$JOBS"
 python3 "$TOOLCHAIN" verify "$BUILD" end
-# Bundle Angelo's on-device macOS Speech dictation helper in Contents/Helpers (signed alongside other helpers).
+if [[ -n "$DEPS_OVERLAY" && -d "$DEPS_OVERLAY" ]]; then
+  echo "Installing optimized dependency overlay from $DEPS_OVERLAY..."
+  for lib in liboslexec.dylib liboslcomp.dylib libOpenImageDenoise_core.dylib libOpenImageIO_Util.dylib; do
+    if [[ -f "$DEPS_OVERLAY/$lib" ]]; then
+      cp -f "$DEPS_OVERLAY/$lib" "$BUILD/bin/Angelo.app/Contents/Resources/lib/$lib"
+      codesign --force --sign - "$BUILD/bin/Angelo.app/Contents/Resources/lib/$lib" >/dev/null 2>&1 || true
+    fi
+  done
+fi
+# Bundle Angelo's on-device macOS Speech dictation & Vision facecam helpers in Contents/Helpers.
 if [[ -f "$SOURCE/scripts/angelo/macos/angelo_dictate.swift" ]]; then
   "$SOURCE/scripts/angelo/macos/build_dictate_helper.sh" \
     "$BUILD/bin/Angelo.app/Contents/Helpers/angelo_dictate"
 fi
+if [[ -f "$SOURCE/scripts/angelo/macos/angelo_facecam.swift" ]]; then
+  "$SOURCE/scripts/angelo/macos/build_facecam_helper.sh" \
+    "$BUILD/bin/Angelo.app/Contents/Helpers/angelo_facecam"
+fi
+if [[ -f "$SOURCE/scripts/angelo/build_angelo_lite.sh" && -d "$SOURCE/intern/angelo_lite" ]]; then
+  JOBS="$JOBS" "$SOURCE/scripts/angelo/build_angelo_lite.sh" "$BUILD"
+fi
+# Bundle minimal VTK-free native OpenCASCADE library (replaces 382 MiB OCP+VTK wheels with ~36 MiB).
+if [[ "${ANGELO_BUNDLE_NATIVE_OCCT:-1}" == "1" && -f "$SOURCE/scripts/angelo/macos/build_occt_helper.sh" ]] && \
+   [[ -d "${ANGELO_OCCT_PREFIX:-/opt/homebrew/opt/opencascade}/include/opencascade" ]]; then
+  "$SOURCE/scripts/angelo/macos/build_occt_helper.sh" \
+    "$BUILD/bin/Angelo.app/Contents/Resources/lib/occt"
+fi
+# v3.1.0 + v3.2.0: Extract external dSYM for crash symbolication, prune unreferenced OCP/VTK
+# and unused transitive wheel payload, and strip local/debug symbols before rpath/codesign passes
+# (~500+ MB smaller app bundle on disk; opt-out of stripping via ANGELO_KEEP_DEBUG_SYMS=1).
+PRUNE_ARGS=(--apply)
+if [[ "${ANGELO_HFS_COMPRESS:-0}" == "1" ]]; then
+  PRUNE_ARGS+=(--hfs-compress)
+fi
+if [[ "${ANGELO_KEEP_DEBUG_SYMS:-0}" == "1" ]]; then
+  PRUNE_ARGS+=(--skip-strip)
+elif command -v dsymutil >/dev/null 2>&1; then
+  dsymutil "$BUILD/bin/Angelo.app/Contents/MacOS/Angelo" -o "$BUILD/Angelo.dSYM" >/dev/null 2>&1 || true
+fi
+python3 "$SOURCE/scripts/angelo/prune_app_bundle.py" "$BUILD/bin/Angelo.app" "${PRUNE_ARGS[@]}"
 # A file Git LFS never checked out would ship as a text stub: refuse the bundle (release_checks.lfs_pointer_files).
 python3 "$SOURCE/scripts/angelo/release_checks.py" lfs-pointers "$BUILD/bin/Angelo.app"
 # The app's per-version folder ("5.3"), from the source's BKE_blender_version.h (as source_release.py reads it).

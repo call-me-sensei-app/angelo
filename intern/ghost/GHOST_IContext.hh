@@ -63,6 +63,16 @@ class GHOST_IContext {
    */
   virtual GHOST_TSuccess swapBufferRelease() = 0;
 
+  /**
+   * Request HDR/wide-gamut vs SDR swapchain format when supported by the backend.
+   * Defaults to a no-op on backends that do not dynamically switch swapchain precision.
+   */
+  virtual void setHDRMode(bool /*hdr*/) {}
+  virtual bool isHDRMode() const
+  {
+    return true;
+  }
+
 #ifdef WITH_VULKAN_BACKEND
   /**
    * Get Vulkan handles for the given context.

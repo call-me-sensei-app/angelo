@@ -17,9 +17,13 @@ from . import (
     card_keep_clear,
     card_scene,
     chat_destinations,
+    node_graph_coauthor,
     sculpt_proc_ops as proc_ops,
+    semantic_asset_agent,
+    semantic_asset_index,
     studio_command_palette as pal,
     v260_card_ctx as card_ctx,
+    visual_3d_diff,
 )
 from .refusal_codes import RefusalError
 from .ui_text import iface_, n_, rpt_
@@ -84,7 +88,11 @@ class _ArchCadSource:
         sel = _selected_meshes(self.scope)
         kc = card_keep_clear.view_screen(sel or ([mesh] if mesh is not None else []))
         out_dir = pal.resolve_project_output_dir("Exports/ArchCAD")
-        return card_mod.Snapshot(mesh.name if mesh else "", len(sel), out_dir, kc)
+        is_cad = False
+        if mesh is not None:
+            prop = "angelo_cad_feature_tree_v1"
+            is_cad = bool(mesh.get(prop) or (getattr(mesh, "data", None) is not None and mesh.data.get(prop)))
+        return card_mod.Snapshot(mesh.name if mesh else "", len(sel), out_dir, kc, is_cad)
 
     def browse_file(self, _host=None):
         global _ACTIVE_CARD
@@ -121,6 +129,36 @@ class _ArchCadSource:
                 })
                 card_ctx.push_undo(iface_(TITLE))
                 return (True, "success", rpt_(_MSG_CAD_OK, fmt=res.get("format", ""), name=res.get("object_name", stem), verts=res.get("vertices", 0)), "")
+
+            if action in {"cad_new_box", "cad_new_ring", "cad_fillet", "cad_chamfer", "cad_shell"}:
+                from . import cad_brep_kernel as ckernel
+                if action in {"cad_new_box", "cad_new_ring"}:
+                    tree = ckernel.new_feature_tree("Parametric_Ring" if action == "cad_new_ring" else "Parametric_Box")
+                    if action == "cad_new_ring":
+                        ckernel.add_feature(tree, "PRIMITIVE_RING_BAND", {"inner_radius": 0.0085, "thickness": 0.002, "width": 0.004, "profile": "COMFORT"})
+                    else:
+                        ckernel.add_feature(tree, "PRIMITIVE_BOX", {"sx": 0.04, "sy": 0.03, "sz": 0.02})
+                    obj, rep = ckernel.materialize_parametric_part(ctx.scene, tree)
+                else:
+                    if mesh is None:
+                        return (False, "warn", rpt_(_MSG_NO_SEL), "")
+                    ft_map = {"cad_fillet": ("FILLET", {"radius": 0.0015}),
+                              "cad_chamfer": ("CHAMFER", {"distance": 0.0012}),
+                              "cad_shell": ("SHELL", {"thickness": 0.0015, "open_top": True})}
+                    ft, fp = ft_map[action]
+                    obj, rep = ckernel.add_feature_to_object(ctx.scene, mesh, ft, fp)
+                card_ctx.push_undo(iface_(TITLE))
+                return (True, "success", rpt_(_MSG_CAD_OK, fmt=rep.get("backend", "BREP"), name=obj.name, verts=len(obj.data.vertices)), "")
+
+            if action in {"export_step", "export_iges", "export_3dm"}:
+                if mesh is None:
+                    return (False, "warn", rpt_(_MSG_NO_SEL), "")
+                from .cad_step_iges_writer import export_object_cad
+                fmt_u = action.split("_", 1)[1].upper()
+                ext = {"STEP": ".step", "IGES": ".igs", "3DM": ".3dm"}[fmt_u]
+                out_f = pal.resolve_project_output_dir("Exports/ArchCAD", custom_path=p.get("output_dir", ""), filename=f"{mesh.name}{ext}")
+                res = export_object_cad(mesh, out_f, fmt=fmt_u, units_scale=1000.0, scene=ctx.scene)
+                return (True, "success", rpt_(_MSG_IFC_OUT_OK, path=res.get("path", out_f)), "")
 
             if action == "export_dxf":
                 targets = [o.name for o in sel]
@@ -258,7 +296,7 @@ class _ArchCadSource:
                 if action == "solar_sky":
                     return (True, "success", rpt_(_MSG_SUN_OK, alt=res.get("altitude_deg", 0), az=res.get("azimuth_deg", 0)), "")
                 return (True, "success", rpt_(_MSG_LUX_OK, name=mesh.name, hours=res.get("mean_direct_sun_hours", 0)), "")
-        except RefusalError as exc:
+        except (RefusalError, RuntimeError, ValueError) as exc:
             return (False, "warn", rpt_(_MSG_ERR, reason=str(exc)), "")
         return (False, "warn", rpt_(_MSG_ERR, reason=str(action)), "")
 
@@ -308,7 +346,7 @@ class ANGELO_OT_arch_cad_card(bpy.types.Operator):
         return {"FINISHED"}
 
 
-CLASSES = (ANGELO_OT_arch_cad_pick_file, ANGELO_OT_arch_cad_card)
+CLASSES = (ANGELO_OT_arch_cad_pick_file, ANGELO_OT_arch_cad_card, *node_graph_coauthor.COAUTHOR_CLASSES, *visual_3d_diff.DIFF_CLASSES, *semantic_asset_index.SEMANTIC_CLASSES, *semantic_asset_agent.SEMANTIC_AGENT_CLASSES)
 
 
 def register():

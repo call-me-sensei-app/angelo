@@ -8,6 +8,7 @@ without clipping via exact BVH signed-distance bisection, and provides an intera
 modal ("Move the hand — every finger feels the surface").
 """
 
+from collections import OrderedDict
 import math
 
 import bpy
@@ -26,7 +27,8 @@ _DIGIT_KEYWORDS = (
     ("little", ("pinky", "little", "f_pinky", "f_little")),
 )
 
-_BVH_CACHE = {}
+_BVH_CACHE = OrderedDict()
+_MAX_BVH_CACHE = 24
 
 
 def _clear_bvh_cache(*_args):
@@ -36,6 +38,14 @@ def _clear_bvh_cache(*_args):
 @bpy.app.handlers.persistent
 def _on_load_pre(_dummy):
     _clear_bvh_cache()
+
+
+_lp = getattr(getattr(getattr(bpy, "app", None), "handlers", None), "load_pre", None)
+if _lp is not None and _on_load_pre not in _lp:
+    try:
+        _lp.append(_on_load_pre)
+    except Exception:
+        pass
 
 
 def _surface_signature(obj):
@@ -49,6 +59,7 @@ def _get_world_bvh(obj, depsgraph=None):
     sig = _surface_signature(obj)
     cached = _BVH_CACHE.get(obj.name)
     if cached is not None and cached[0] == sig:
+        _BVH_CACHE.move_to_end(obj.name)
         return cached[1]
     ev = obj.evaluated_get(depsgraph) if depsgraph is not None else obj
     mw = ev.matrix_world
@@ -66,8 +77,8 @@ def _get_world_bvh(obj, depsgraph=None):
     aabb_max = Vector((max(xs), max(ys), max(zs)))
     bvh = BVHTree.FromPolygons(verts, tris, all_triangles=True)
     entry = (bvh, aabb_min, aabb_max)
-    if len(_BVH_CACHE) > 64:
-        _BVH_CACHE.clear()
+    while len(_BVH_CACHE) >= _MAX_BVH_CACHE:
+        _BVH_CACHE.popitem(last=False)
     _BVH_CACHE[obj.name] = (sig, entry)
     return entry
 

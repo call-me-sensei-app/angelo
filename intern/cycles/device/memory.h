@@ -685,6 +685,9 @@ class device_image : public device_memory {
 
   uint image_info_id = 0;
   KernelImageInfo info;
+  /* Immutable full 2D images on unified-memory Metal can drop their duplicate CPU host buffer
+   * immediately after uploading into the shared MTLTexture. */
+  bool host_can_free_after_copy = false;
 
  protected:
   size_t size(const size_t width, const size_t height)

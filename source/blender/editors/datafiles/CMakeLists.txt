@@ -1082,7 +1082,29 @@ if(WITH_BLENDER)
 
     # Blend files.
     data_to_c_simple(../../../../release/datafiles/preview.blend SRC)
-    data_to_c_simple(../../../../release/datafiles/preview_grease_pencil.blend SRC)
+    find_program(ANGELO_ZSTD_EXECUTABLE zstd)
+    if(ANGELO_ZSTD_EXECUTABLE)
+      set(_gp_src "${CMAKE_SOURCE_DIR}/release/datafiles/preview_grease_pencil.blend")
+      set(_gp_zst "${CMAKE_CURRENT_BINARY_DIR}/preview_grease_pencil.blend")
+      set(_gp_c "${CMAKE_CURRENT_BINARY_DIR}/preview_grease_pencil.blend.c")
+      add_custom_command(
+        OUTPUT "${_gp_zst}"
+        COMMAND "${ANGELO_ZSTD_EXECUTABLE}" -q -19 -f "${_gp_src}" -o "${_gp_zst}"
+        DEPENDS "${_gp_src}"
+      )
+      add_custom_command(
+        OUTPUT "${_gp_c}"
+        COMMAND "$<TARGET_FILE:datatoc>" "${_gp_zst}" "${_gp_c}"
+        DEPENDS "${_gp_zst}" datatoc
+      )
+      set_source_files_properties("${_gp_c}" PROPERTIES GENERATED TRUE)
+      list(APPEND SRC "${_gp_c}" "../../../../release/datafiles/preview_grease_pencil.blend")
+      unset(_gp_src)
+      unset(_gp_zst)
+      unset(_gp_c)
+    else()
+      data_to_c_simple(../../../../release/datafiles/preview_grease_pencil.blend SRC)
+    endif()
 
     # Images.
     data_to_c_simple(../../../../release/datafiles/splash.png SRC)

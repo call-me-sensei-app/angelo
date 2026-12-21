@@ -148,11 +148,18 @@ get_target_property(OPENIMAGEIO_TOOL OpenImageIO::oiiotool LOCATION)
 
 add_library(bf_deps_optional_usd INTERFACE)
 add_library(bf::dependencies::optional::usd ALIAS bf_deps_optional_usd)
+add_library(bf_deps_optional_usd_runtime INTERFACE)
+add_library(bf::dependencies::optional::usd_runtime ALIAS bf_deps_optional_usd_runtime)
 
 if(WITH_USD)
   target_compile_definitions(bf_deps_optional_usd INTERFACE WITH_USD)
   target_include_directories(bf_deps_optional_usd SYSTEM INTERFACE ${USD_INCLUDE_DIRS})
-  target_link_libraries(bf_deps_optional_usd INTERFACE ${USD_LIBRARIES})
+  target_compile_definitions(bf_deps_optional_usd_runtime INTERFACE WITH_USD)
+  target_include_directories(bf_deps_optional_usd_runtime SYSTEM INTERFACE ${USD_INCLUDE_DIRS})
+  target_link_libraries(bf_deps_optional_usd_runtime INTERFACE ${USD_LIBRARIES})
+  if(NOT WITH_USD_LAZY_DLOPEN)
+    target_link_libraries(bf_deps_optional_usd INTERFACE ${USD_LIBRARIES})
+  endif()
 endif()
 
 # -----------------------------------------------------------------------------
@@ -469,19 +476,34 @@ add_library(bf::dependencies::fmt ALIAS fmt::fmt)
 # Configure OSL
 
 if(WITH_CYCLES_OSL)
+  add_library(bf_deps_optional_osl_runtime INTERFACE)
+  target_link_libraries(bf_deps_optional_osl_runtime INTERFACE OSL::oslcomp OSL::oslquery OSL::oslnoise OSL::oslexec)
+  add_library(bf::dependencies::optional::osl_runtime ALIAS bf_deps_optional_osl_runtime)
+
   add_library(bf_deps_optional_osl INTERFACE)
-  target_link_libraries(bf_deps_optional_osl INTERFACE OSL::oslcomp OSL::oslquery OSL::oslnoise)
-  # Link oslexec with the -force_load flag on macOS.
-  if(APPLE)
-    target_link_libraries(bf_deps_optional_osl INTERFACE -force_load OSL::oslexec)
+  if(WITH_OSL_LAZY_DLOPEN)
+    # Headers-only for the main Angelo executable; runtime dylibs live behind libangelo_osl_bridge.dylib.
+    target_include_directories(bf_deps_optional_osl SYSTEM INTERFACE
+      $<TARGET_PROPERTY:OSL::oslexec,INTERFACE_INCLUDE_DIRECTORIES>
+      $<TARGET_PROPERTY:OSL::oslcomp,INTERFACE_INCLUDE_DIRECTORIES>
+      $<TARGET_PROPERTY:OSL::oslquery,INTERFACE_INCLUDE_DIRECTORIES>
+    )
   else()
-    target_link_libraries(bf_deps_optional_osl INTERFACE OSL::oslexec)
+    target_link_libraries(bf_deps_optional_osl INTERFACE OSL::oslcomp OSL::oslquery OSL::oslnoise)
+    # Link oslexec with the -force_load flag on macOS.
+    if(APPLE)
+      target_link_libraries(bf_deps_optional_osl INTERFACE -force_load OSL::oslexec)
+    else()
+      target_link_libraries(bf_deps_optional_osl INTERFACE OSL::oslexec)
+    endif()
   endif()
   add_library(bf::dependencies::optional::osl ALIAS bf_deps_optional_osl)
   get_target_property(OSL_COMPILER OSL::oslc LOCATION)
 else()
   add_library(bf_deps_optional_osl INTERFACE)
   add_library(bf::dependencies::optional::osl ALIAS bf_deps_optional_osl)
+  add_library(bf_deps_optional_osl_runtime INTERFACE)
+  add_library(bf::dependencies::optional::osl_runtime ALIAS bf_deps_optional_osl_runtime)
 endif()
 
 # -----------------------------------------------------------------------------

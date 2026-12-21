@@ -373,23 +373,29 @@ class ProgramJob:
         elif self.phase == "READBACK":
             self.delta = self._verified(self.backend.delta, self.stage)
             self._verified(self.backend.verify, self.binding)
-            if self.program["mode"] == "PREVIEW":
-                record = self.previews.retain(self.backend, self.stage, self.binding, self.program, self.delta, self.owner,
-                                             self.checks, self.obligations)
-                self.stage = None  # The PreviewStore owns cleanup from now on.
+            if self.program.get("rollback"):
+                stage, self.stage = self.stage, None
+                if stage is not None: self.backend.discard(stage)
+                self._release_writer()
+                self.phase, self.closed = "ROLLED_BACK", True
+                self.result = {"success": True, "status": "rolled_back", "final": True, "dry_run": True, "rolled_back": True,
+                               "program_id": self.id, "delta": copy.deepcopy(self.delta), "scene_changed": False,
+                               "partial_changes_possible": False, "checks": self.check_results, "operation_results": self.operation_results,
+                               "readable_summary": self.delta.get("summary", "Dry-run probe completed and rolled back; no live scene edits")}
+                self._summarize_checks()
+            elif self.program["mode"] == "PREVIEW":
+                record = self.previews.retain(self.backend, self.stage, self.binding, self.program, self.delta, self.owner, self.checks, self.obligations)
+                self.stage = None
                 self._release_writer()
                 self.phase, self.closed = "PREVIEW", True
-                self.result = {"success": True, "status": "preview", "final": True, "program_id": self.id,
-                               "preview_id": record["id"], **self._preview_live_revisions(),
-                               "delta": copy.deepcopy(self.delta),
-                               "scene_changed": False, "partial_changes_possible": False,
-                               "readable_summary": self.delta.get("summary", "Native staged preview; no live scene edits"),
-                               "checks": self.check_results, "operation_results": self.operation_results}
+                self.result = {"success": True, "status": "preview", "final": True, "program_id": self.id, "preview_id": record["id"],
+                               **self._preview_live_revisions(), "delta": copy.deepcopy(self.delta), "scene_changed": False,
+                               "partial_changes_possible": False, "checks": self.check_results, "operation_results": self.operation_results,
+                               "readable_summary": self.delta.get("summary", "Native staged preview; no live scene edits")}
                 report_kept(self.result, record["stage"])
                 self._summarize_checks()
                 for key in ("views", "preview_note"):
-                    if key in self.delta:
-                        self.result[key] = copy.deepcopy(self.delta[key])
+                    if key in self.delta: self.result[key] = copy.deepcopy(self.delta[key])
             else:
                 self.phase, self.ready_to_commit = "READY_TO_COMMIT", True
         elif self.phase == "REVALIDATE":
@@ -406,8 +412,7 @@ class ProgramJob:
 
     def commit(self, *, before_apply=None):
         """The sole live mutation entry point; invoke from the host UNDO operator."""
-        if self.closed:
-            return self.result
+        if self.closed: return self.result
         if not self.ready_to_commit or self.phase != "READY_TO_COMMIT":
             raise ProgramError("A staged program must finish validation before commit", code="INTERNAL_ERROR")
         self.backend.ensure_main_thread()
@@ -465,14 +470,12 @@ class ProgramJob:
             return self._error(error)
 
     def cancel(self):
-        if self.closed:
-            return self.result  # A completed commit is never automatically undone.
+        if self.closed: return self.result
         self.backend.ensure_main_thread()
         cancel_error, torn_down = None, self.stage
         try:
             self.backend.ensure_main_thread()
-            if self.stage is not None:
-                self.backend.discard(self.stage)
+            if self.stage is not None: self.backend.discard(self.stage)
         except Exception as error:
             cancel_error = error
         finally:
@@ -482,8 +485,7 @@ class ProgramJob:
         self.result = {"success": False, "status": "cancelled", "final": True, "program_id": self.id,
                        "cancelled": True, "scene_changed": False, "partial_changes_possible": False,
                        "message": "Stopped before commit; the staged edits were discarded. No live changes were applied."}
-        if cancel_error is not None:
-            cancel_cleanup_error(self.result, cancel_error, prepared=self._native_preparation_owner is not None)
+        if cancel_error is not None: cancel_cleanup_error(self.result, cancel_error, prepared=self._native_preparation_owner is not None)
         report_kept(self.result, torn_down)
         if getattr(self.backend, "cleanup_pending", False):
             self.result.update(cleanup_pending=True, partial_changes_possible=True,
@@ -491,8 +493,7 @@ class ProgramJob:
         return self.result
 
     def suspend(self):
-        """Remove staged Blender Main IDs before a project/checkpoint save; rehydrated lazily on the next safe poll
-        without authorizing live edits, and suspended previews own no Main IDs."""
+        """Remove staged Blender Main IDs before a project/checkpoint save; rehydrated lazily on the next safe poll."""
         if not self.closed and self.stage is not None and hasattr(self.backend, "suspend_stage"):
             self.backend.ensure_main_thread()
             self.stage = self.backend.suspend_stage(self.stage)

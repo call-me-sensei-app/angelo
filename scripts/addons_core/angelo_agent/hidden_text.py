@@ -25,7 +25,15 @@ Allowed in the context that needs them, as real text uses them:
 Bidirectional embeddings, overrides and isolates, tag characters and every other ignorable stay hidden. No bpy.
 """
 
-import unicodedata
+_unicodedata = None
+
+
+def _ud():
+    global _unicodedata
+    if _unicodedata is None:
+        import unicodedata as _mod
+        _unicodedata = _mod
+    return _unicodedata
 
 # Default_Ignorable_Code_Point, Unicode 15.1 DerivedCoreProperties.txt (ranges inclusive).
 DEFAULT_IGNORABLE = ((0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5),
@@ -59,7 +67,7 @@ def _ignorable(char):
 def _emoji(char):
     """An emoji or a symbol an emoji sequence joins (So, and the skin-tone modifiers); a coarse reading of
     Extended_Pictographic, which unicodedata does not expose either."""
-    return bool(char) and (unicodedata.category(char) == "So" or 0x1F3FB <= ord(char) <= 0x1F3FF)
+    return bool(char) and (_ud().category(char) == "So" or 0x1F3FB <= ord(char) <= 0x1F3FF)
 
 
 def _allowed(text, index):
@@ -74,7 +82,8 @@ def _allowed(text, index):
             return True
         return char == ZWJ and (_emoji(before) or before in (VS16,)) and _emoji(after)
     if char in (LRM, RLM, ALM):   # Only in text with right-to-left letters (never counting the marks themselves).
-        return any(unicodedata.bidirectional(c) in ("R", "AL") and unicodedata.category(c).startswith("L")
+        ud = _ud()
+        return any(ud.bidirectional(c) in ("R", "AL") and ud.category(c).startswith("L")
                    for c in text)
     if char in (VS15, VS16):
         return _emoji(before) or (before != "" and before in "0123456789#*")   # Never at the start ("" is in every str).
@@ -85,7 +94,12 @@ def hidden(char, newlines=False):
     """Whether ``char`` is never seen, out of context (``find`` decides in context)."""
     if char == "\n":
         return not newlines
-    return unicodedata.category(char) in HIDDEN_CATEGORIES or _ignorable(char)
+    code = ord(char)
+    if 0x20 <= code <= 0x7E:
+        return False
+    if code < 0x20 or code == 0x7F:
+        return True
+    return _ud().category(char) in HIDDEN_CATEGORIES or _ignorable(char)
 
 
 def find(text, newlines=False):
@@ -103,7 +117,7 @@ BLANK = "\u2800"   # BRAILLE PATTERN BLANK: a printable symbol with no ink (Code
 def visible(text):
     """Whether ``text`` draws at least one glyph a person sees: not only fillers, joiners or blanks. A licence, title
     or publisher that must be read before an add needs one (Fab metadata, the Library's licence: Codex r14 #2)."""
-    return isinstance(text, str) and any(unicodedata.category(c)[0] in "LNPS" and not hidden(c) and c not in BLANK
+    return isinstance(text, str) and any(_ud().category(c)[0] in "LNPS" and not hidden(c) and c not in BLANK
                                          for c in text)
 
 

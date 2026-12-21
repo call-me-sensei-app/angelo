@@ -229,6 +229,8 @@ class MTLCircularBuffer {
   /* Usage information. */
   uint64_t used_frame_index_;
   uint64_t last_flush_base_offset_;
+  uint64_t recent_peak_offset_ = 0;
+  uint low_usage_resets_ = 0;
 
  public:
   MTLCircularBuffer(MTLContext &ctx, uint64_t initial_size, bool allow_grow);
@@ -239,6 +241,8 @@ class MTLCircularBuffer {
 
   /* Reset pointer back to start of circular buffer. */
   void reset();
+  /* Shrink oversized buffer back toward initial/working size once guaranteed idle. */
+  void shrink_if_oversized(bool force_immediate = false);
 };
 
 /* Wrapper struct used by Memory Manager to sort and compare gpu::MTLBuffer resources inside the
@@ -454,6 +458,9 @@ class MTLBufferPool {
   /* Flush MTLSafeFreeList buffers, for completed lists in `completed_safelist_queue_`,
    * back to memory pools. */
   void update_memory_pools();
+  /* Reclaim idle pooled MTLBuffers immediately (e.g., on macOS memory pressure or scene switch).
+   * When `force_all` is false, trims buffers idle >2s or down to a 32 MiB warm ceiling. */
+  uint64_t purge_idle_pools(bool force_all = true);
   bool has_completed_safe_lists();
   /* The number of sweeps for stale allocations so far (statistics, and what the sweep's test reads). */
   uint64_t stale_sweep_count();
@@ -504,8 +511,10 @@ class MTLScratchBufferManager {
    * buffers from the memory pools on the fly. */
   static constexpr uint mtl_scratch_buffer_max_size_ = 128 * 1024 * 1024;
 
-  /* Initial size of circular scratch buffers prior to growth. */
-  static constexpr uint mtl_scratch_buffer_initial_size_ = 16 * 1024 * 1024;
+  /* Initial size of circular scratch buffers prior to growth (4 MiB x 4 safe frames = 16 MiB
+   * per active context, lazily allocated on first use so shader-compiler / idle contexts keep
+   * 0 MiB; grows dynamically up to 128 MiB when a frame needs more and shrinks back when cold). */
+  static constexpr uint mtl_scratch_buffer_initial_size_ = 4 * 1024 * 1024;
 
  private:
   /* Parent MTLContext. */
@@ -515,8 +524,10 @@ class MTLScratchBufferManager {
   /* Scratch buffer currently in-use. */
   uint current_scratch_buffer_ = 0;
 
-  /* Scratch buffer pool. */
-  MTLCircularBuffer *scratch_buffers_[mtl_max_scratch_buffers_];
+  /* Scratch buffer pool (lazily populated per slot on first use). */
+  MTLCircularBuffer *scratch_buffers_[mtl_max_scratch_buffers_] = {nullptr};
+
+  MTLCircularBuffer *ensure_scratch_buffer(uint index);
 
  public:
   MTLScratchBufferManager(MTLContext &context) : context_(context) {};
@@ -526,6 +537,7 @@ class MTLScratchBufferManager {
    * Initialization must occur after device creation. */
   void init();
   void free();
+  void shrink_idle();
 
   /* Allocation functions for creating temporary allocations from active circular buffer. */
   MTLTemporaryBuffer scratch_buffer_allocate_range(uint64_t alloc_size);

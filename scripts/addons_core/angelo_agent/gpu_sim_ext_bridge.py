@@ -7,7 +7,7 @@ import ctypes
 
 import numpy as np
 
-from .gpu_sim_native_bridge import BACKEND_CODES, BACKEND_NAMES, _f32_ptr, _load_library
+from .gpu_sim_native_bridge import BACKEND_CODES, BACKEND_NAMES, _f32_ptr, _load_library, _record_fallback
 
 _c_f32_p = ctypes.POINTER(ctypes.c_float)
 _c_i32_p = ctypes.POINTER(ctypes.c_int32)
@@ -221,10 +221,11 @@ def run_crowd_rvo_native(pos_xy, vel_xy, goals_xy, frames=24, dt=1.0 / 12.0, rad
 
 
 def run_geodesic_voxel_native(solid_mask, bone_seed_voxels, bone_seed_offsets, vert_pos,
-                              domain_min, voxel_size, falloff=2.5):
-    """Dispatch 26-connected multi-source Geodesic Voxel Dijkstra skin binding to native C++17."""
+                              domain_min, voxel_size, falloff=2.5, backend="AUTO"):
+    """Dispatch 26-connected multi-source Geodesic Voxel skin binding to Metal/CUDA/HIP/oneAPI/C++."""
     lib = _ensure_ext_bindings()
     if lib is None:
+        _record_fallback("geodesic_voxel", backend)
         return None
     mask = np.ascontiguousarray(solid_mask, dtype=np.uint8)
     if mask.ndim != 3 or not (mask.shape[0] == mask.shape[1] == mask.shape[2]):
@@ -246,8 +247,11 @@ def run_geodesic_voxel_native(solid_mask, bone_seed_voxels, bone_seed_offsets, v
     rc = lib.angelo_gpu_sim_geodesic_voxel_run(
         ctypes.byref(desc), mask.ctypes.data_as(_c_u8_p),
         seeds.ctypes.data_as(_c_i32_p), offs.ctypes.data_as(_c_i32_p),
-        _f32_ptr(vpos), _f32_ptr(weights), 3,
+        _f32_ptr(vpos), _f32_ptr(weights), BACKEND_CODES.get(str(backend).upper(), 0),
     )
     if rc <= 0:
+        _record_fallback("geodesic_voxel", backend, rc=rc)
         return None
-    return weights, BACKEND_NAMES.get(int(rc), "CPU")
+    used = BACKEND_NAMES.get(int(rc), "CPU")
+    _record_fallback("geodesic_voxel", backend, actual=used)
+    return weights, used

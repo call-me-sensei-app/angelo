@@ -220,15 +220,23 @@ def signing_plan(app, code):
     """``[(path, kind)]`` in signing order: loose code deepest first, then nested bundles, then the app.
 
     ``kind`` is ``library`` (dylibs and Python modules), ``executable`` (a standalone program such as the
-    bundled ``python3.13``), ``agent_runtime`` (the agent runtime's executables, by path), ``appex`` or
-    ``app``. A bundle's own main executable is signed with its bundle.
+    bundled ``python3.13``), ``lite`` (the standalone ``angelo-lite`` CLI/MCP binary, hardened runtime with
+    no entitlements), ``agent_runtime`` (the agent runtime's executables, by path), ``appex`` or ``app``.
+    A bundle's own main executable is signed with its bundle.
     """
     bundles = sorted({p for p in app.rglob("*") if p.is_dir() and p.suffix in SIGNED_BUNDLES},
                      key=lambda p: (-len(p.parts), str(p)))
     mains = {bundle_executable(b)[0] for b in bundles + [app]}
     runtime = agent_runtime_paths(app)
-    loose = [(p, "agent_runtime" if p in runtime else "executable" if info.file_type == "executable" else "library")
-             for p, info in code.items() if p not in mains]
+    lite_bin = app / "Contents/MacOS/angelo-lite"
+    loose = [
+        (p,
+         "agent_runtime" if p in runtime else
+         "lite" if p == lite_bin and info.file_type == "executable" else
+         "executable" if info.file_type == "executable" else
+         "library")
+        for p, info in code.items() if p not in mains
+    ]
     loose.sort(key=lambda item: (-len(item[0].parts), str(item[0])))
     return loose + [(b, b.suffix.lstrip(".")) for b in bundles] + [(app, "app")]
 
@@ -289,6 +297,9 @@ def verify_signatures(app, plan, identity, runner):
         if kind in ENTITLEMENTS and kind != "app":  # The app's own are checked below, after the deep check.
             if signed_entitlements(path, runner) != plistlib.loads(ENTITLEMENTS[kind].read_bytes()):
                 raise ReleaseError("%s's entitlements differ from %s" % (path, ENTITLEMENTS[kind].name))
+        elif kind == "lite":
+            if signed_entitlements(path, runner):
+                raise ReleaseError("%s must be signed without entitlements" % path)
         if identity != "-":
             if not details["Authority"] or not details["Authority"][0].startswith("Developer ID Application: "):
                 raise ReleaseError("%s is not signed by a Developer ID Application identity" % path)

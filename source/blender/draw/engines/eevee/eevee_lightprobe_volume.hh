@@ -240,6 +240,8 @@ class VolumeProbeModule {
   bool display_grids_enabled_ = false;
   PassSimple display_grids_ps_ = {"VolumeProbeModule.Display Grids"};
 
+  /** True when irradiance_atlas_tx_ is a minimal 1-brick world-only atlas (no baked grids). */
+  bool atlas_minimal_ = false;
   /** True if world irradiance need to be updated. */
   bool do_update_world_ = true;
   /** True if probe UBO/SSBO or atlas contents need to be synced on the next `set_view()`. */
@@ -275,6 +277,7 @@ class VolumeProbeModule {
   }
 
  private:
+  void allocate_atlas(bool minimal);
   void debug_pass_draw(View &view, gpu::FrameBuffer *view_fb);
   void display_pass_draw(View &view, gpu::FrameBuffer *view_fb);
 

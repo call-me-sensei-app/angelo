@@ -34,6 +34,7 @@ OUT_LABEL = n_("Output Folder")
 OUT_PH = n_("Project Exports/Blockout folder")
 DEPTH_INVERT_LABEL = n_("Invert Depth (Near=Bright)")
 EDGE_INVERT_LABEL = n_("White Edges on Black")
+USE_CACHE_LABEL = n_("Use Frame Cache")
 EXPORT_MP4_LABEL = n_("Stitch H.264 MP4s")
 BURN_COUNTER_LABEL = n_("Burn Frame Counter & Hash")
 ADVANCED_LABEL = n_("Advanced Render & Edge Options")
@@ -114,6 +115,7 @@ class BlockoutGuideCard(kit.BaseCard):
         self.edge_threshold = 0.18
         self.invert_depth = True
         self.edge_invert = True
+        self.use_frame_store = True
         self.export_mp4 = True
         self.burn_frame_counter = False
         self.advanced_open = False
@@ -149,7 +151,7 @@ class BlockoutGuideCard(kit.BaseCard):
         return (
             snap.camera_name, snap.frame_start, snap.frame_end, snap.fps, snap.keep_clear,
             tuple(sorted(self.passes)), self.preset, self.camera_move, self.res_preset,
-            self.fps, self.edge_threshold, self.invert_depth, self.edge_invert, self.export_mp4,
+            self.fps, self.edge_threshold, self.invert_depth, self.edge_invert, self.use_frame_store, self.export_mp4,
             self.burn_frame_counter, self.advanced_open,
             self.output_field.text, self.output_field.editing,
             self.open_choice, self.status, self.error, self.fold.folded, SESSION["anchor"], self._version, language(),
@@ -250,6 +252,8 @@ class BlockoutGuideCard(kit.BaseCard):
 
         b.toggle("toggle_counter", None, iface_(BURN_COUNTER_LABEL), self.burn_frame_counter)
         b.gap(2)
+        b.toggle("toggle_cache", None, iface_(USE_CACHE_LABEL), self.use_frame_store)
+        b.gap(2)
         b.toggle("toggle_mp4", None, iface_(EXPORT_MP4_LABEL), self.export_mp4)
         b.gap(3)
         b.disclosure("toggle_advanced", iface_(ADVANCED_LABEL), self.advanced_open)
@@ -321,6 +325,8 @@ class BlockoutGuideCard(kit.BaseCard):
             self.edge_invert = not self.edge_invert
         elif action == "toggle_mp4":
             self.export_mp4 = not self.export_mp4
+        elif action == "toggle_cache":
+            self.use_frame_store = not self.use_frame_store
         elif action == "toggle_counter":
             self.burn_frame_counter = not self.burn_frame_counter
         elif action == "toggle_advanced":
@@ -343,6 +349,7 @@ class BlockoutGuideCard(kit.BaseCard):
                     "output_dir": self.output_field.text.strip(),
                     "invert_depth": self.invert_depth,
                     "edge_invert": self.edge_invert,
+                    "use_frame_store": self.use_frame_store,
                     "export_mp4": self.export_mp4,
                     "burn_frame_counter": self.burn_frame_counter,
                 },

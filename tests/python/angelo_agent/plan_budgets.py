@@ -152,12 +152,15 @@ entry that states the measured size (doc/angelo/agent_integration.rst).
 # Layered 3D PBR/OpenPBR/MaterialX/POM, MoGraph Fields, Pro Scene, Voxel Skinning, Flesh, Time Editor,
 # Pose Connector, Motion Combo, Multi-Physics/Fracture, Neural Deformer, VRM/Extra Exports, Blockout Video):
 # measured 61,262 B legacy (+1,443 B = ~20 B/kind for +72 deferred names); lean stays 2,685 B OFF / 2,755 B ON (+0 B).
-PLAN_BUDGET_BYTES = 61350
+# v3.2.0 Pillar 1 (+post and +rollback on angelo_scene_program & angelo_execute_python):
+# measured 61,372 B OFF / 61,442 B ON (+110 B); lean stays 2,685 B OFF / 2,755 B ON (+0 B);
+# lean instructions measured 37,002 B ON (+2 B).
+PLAN_BUDGET_BYTES = 61460
 # v2.4.0 opt-r2: schema factoring (factor_object_oneof) + lossless description tightening + prompt/reference prose tightening:
 # lean plan schema stays 2,685 B OFF / 2,755 B ON; v3.0.0 203 kinds Claude lean appended instructions measured
 # 36,349 B OFF / 36,910 B ON incl. lead announcement (+1,542 B for +72 deferred action kind names).
 LEAN_PLAN_BUDGET_BYTES = 2800
-CLAUDE_LEAN_INSTRUCTION_BUDGET_BYTES = 37000
+CLAUDE_LEAN_INSTRUCTION_BUDGET_BYTES = 37050
 # Claude's instructions with the plan.
 # Raised 10,680 -> 10,720: the background-job sentence took the instructions 10,617 -> 10,714 B
 # (+97, measured; long_jobs.rst, "Model-visible bytes").
@@ -331,4 +334,6 @@ CLAUDE_INSTRUCTION_BUDGET_BYTES = 13750
 # measured 94,401 B (+545 B; still -20,456 B / -17.8% below v2.3.0's 114,857 B; lean plan unchanged at 2,685 B OFF / 2,755 B ON).
 # v3.0.0 integrated (+72 deferred action kind names -> 203 total kinds):
 # measured 95,433 B (+1,032 B; still -19,424 B / -16.9% below v2.3.0's 114,857 B; lean plan unchanged at 2,685 B OFF / 2,755 B ON).
-DECLARED_TOOLS_BUDGET_BYTES = 95500
+# v3.2.0 Pillar 1 (+post and +rollback on angelo_scene_program & angelo_execute_python):
+# measured 95,543 B (+110 B; still -19,314 B / -16.8% below v2.3.0's 114,857 B; lean plan unchanged).
+DECLARED_TOOLS_BUDGET_BYTES = 95600

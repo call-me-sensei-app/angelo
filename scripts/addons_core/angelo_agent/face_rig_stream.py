@@ -21,6 +21,7 @@ frame with its arrival time, for ``take`` to turn into a ``face_rig_capture.Take
 """
 
 import json
+import math
 import socket
 import struct
 import threading
@@ -49,28 +50,50 @@ FORMATS = ("Live Link Face", "text", "JSON", "OSC")
 
 def _clamp(value):
     value = float(value)
-    return min(max(value, 0.0), 1.0) if value == value else None   # NaN is no value.
+    return min(max(value, 0.0), 1.0) if math.isfinite(value) else None
 
 
-def _live_link(data):
-    """{shape: value} of a Live Link Face packet, or None when the bytes are not one."""
+LIVE_LINK_POSE = (
+    "headYaw", "headPitch", "headRoll",
+    "leftEyeYaw", "leftEyePitch", "leftEyeRoll",
+    "rightEyeYaw", "rightEyePitch", "rightEyeRoll",
+)
+_POSE_KEY_SET = frozenset(LIVE_LINK_POSE)
+_MAX_VMC_BONES = 128
+
+
+def _live_link_full(data):
+    """({shape: value}, {pose_key: float}) of a Live Link Face packet, or (None, None)."""
     try:
         at = 1
         for _name in range(2):   # The device's and the subject's names.
             (length,) = struct.unpack_from(">I", data, at)
             if length > 1024:
-                return None
+                return None, None
             at += 4 + length
         at += 16   # Frame, sub-frame, rate numerator, rate denominator.
         count = data[at]
         at += 1
         if count < len(LIVE_LINK) or len(data) != at + 4 * count:
-            return None
+            return None, None
         values = struct.unpack_from(">%df" % count, data, at)
     except (struct.error, IndexError):
-        return None
+        return None, None
     out = {name: _clamp(v) for name, v in zip(LIVE_LINK, values)}
-    return {k: v for k, v in out.items() if v is not None}
+    shapes = {k: v for k, v in out.items() if v is not None}
+    pose = {}
+    if count >= len(LIVE_LINK) + len(LIVE_LINK_POSE):
+        for name, val in zip(LIVE_LINK_POSE, values[len(LIVE_LINK):len(LIVE_LINK) + len(LIVE_LINK_POSE)]):
+            fv = float(val)
+            if math.isfinite(fv):
+                pose[name] = fv
+    return shapes, pose
+
+
+def _live_link(data):
+    """{shape: value} of a Live Link Face packet, or None when the bytes are not one."""
+    shapes, _pose = _live_link_full(data)
+    return shapes
 
 
 def _text(text, units=None):
@@ -95,7 +118,7 @@ def _text(text, units=None):
             value = float(number)
         except ValueError:
             continue
-        if shape is not None and value == value:
+        if shape is not None and math.isfinite(value):
             out[shape] = value
             whole = whole and number.strip().lstrip("+-").isdigit()
     if not out:
@@ -108,15 +131,21 @@ def _text(text, units=None):
     return {k: _clamp(v / 100.0 if percent else v) for k, v in out.items()}
 
 
-def _json(text):
+def _json_full(text):
     try:
         found = json.loads(text)
     except (ValueError, RecursionError):   # Deeply nested brackets raise RecursionError, not ValueError.
-        return None
+        return None, {}
+    pose = {}
+    if isinstance(found, dict) and isinstance(found.get("pose"), dict):
+        for pk, pv in found["pose"].items():
+            key = str(pk)
+            if key in _POSE_KEY_SET and isinstance(pv, (int, float)) and not isinstance(pv, bool) and math.isfinite(pv):
+                pose[key] = float(pv)
     if isinstance(found, dict) and isinstance(found.get("blendshapes"), dict):
         found = found["blendshapes"]
     if not isinstance(found, dict):
-        return None
+        return None, {}
     out = {}
     for name, value in found.items():
         shape = canonical(str(name))
@@ -124,7 +153,12 @@ def _json(text):
             clamped = _clamp(value)
             if clamped is not None:
                 out[shape] = clamped
-    return out or None
+    return (out or None), pose
+
+
+def _json(text):
+    shapes, _pose = _json_full(text)
+    return shapes
 
 
 def _osc_string(data, at):
@@ -133,7 +167,7 @@ def _osc_string(data, at):
     return text, (end + 4) & ~3
 
 
-def _osc_message(data, out):
+def _osc_message(data, out, pose=None):
     address, at = _osc_string(data, 0)
     if at >= len(data) or data[at:at + 1] != b",":
         return
@@ -158,6 +192,14 @@ def _osc_message(data, out):
             return   # A type it cannot step over: the rest of the message is unreadable.
     numbers = [a for a in args if isinstance(a, (int, float))]
     names = [a for a in args if isinstance(a, str)]
+    if pose is not None and address in ("/VMC/Ext/Bone/Pos", "/VMC/Ext/Root/Pos") and names and len(numbers) >= 7:
+        vals = [float(v) for v in numbers[:7]]
+        bname = names[0][:64]
+        if bname and all(math.isfinite(v) for v in vals):
+            bones = pose.setdefault("vmc_bones", {})
+            if bname in bones or len(bones) < _MAX_VMC_BONES:
+                bones[bname] = {"pos": vals[:3], "quat_xyzw": vals[3:7]}
+        return
     shape = canonical(names[0]) if names else canonical(address.rstrip("/").rsplit("/", 1)[-1])
     if shape is not None and numbers:
         value = _clamp(numbers[0])
@@ -165,7 +207,7 @@ def _osc_message(data, out):
             out[shape] = value
 
 
-def _osc(data, out, depth=0):
+def _osc(data, out, depth=0, pose=None):
     if depth > 8:
         raise ValueError("bundles nested too deep")
     if data.startswith(b"#bundle\0"):
@@ -174,33 +216,42 @@ def _osc(data, out, depth=0):
             (size,) = struct.unpack_from(">i", data, at)
             if size <= 0 or at + 4 + size > len(data):
                 raise ValueError("a bundle element runs past the packet")
-            _osc(data[at + 4:at + 4 + size], out, depth + 1)
+            _osc(data[at + 4:at + 4 + size], out, depth + 1, pose=pose)
             at += 4 + size
     else:
-        _osc_message(data, out)
+        _osc_message(data, out, pose=pose)
+
+
+def read_packet_full(data, units=None):
+    """(format, {shape: value}, pose_dict) including Live Link head/eye & VMC bone poses (v3.2.0)."""
+    if not data or len(data) > MAX_PACKET:
+        return None, None, {}
+    if data[:1] in (b"/", b"#"):
+        out, pose = {}, {}
+        try:
+            _osc(bytes(data), out, pose=pose)
+        except (ValueError, struct.error, UnicodeDecodeError, IndexError):
+            out, pose = {}, {}
+        return ("OSC", out, pose) if (out or pose) else (None, None, {})
+    found, pose = _live_link_full(data)
+    if found:
+        return "Live Link Face", found, pose
+    try:
+        text = bytes(data).decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return None, None, {}
+    if text.startswith("{"):
+        found, pose = _json_full(text)
+        return ("JSON", found, pose) if found else (None, None, {})
+    found = _text(text, units)
+    return ("text", found, {}) if found else (None, None, {})
 
 
 def read_packet(data, units=None):
     """(format, {shape: value}) of one packet's bytes, or (None, None) when it is none of the readable formats.
     ``units`` is the stream's own (``_text``)."""
-    if not data or len(data) > MAX_PACKET:
-        return None, None
-    if data[:1] in (b"/", b"#"):
-        out = {}
-        try:
-            _osc(bytes(data), out)
-        except (ValueError, struct.error, UnicodeDecodeError, IndexError):
-            out = {}
-        return ("OSC", out) if out else (None, None)
-    found = _live_link(data)
-    if found:
-        return "Live Link Face", found
-    try:
-        text = bytes(data).decode("utf-8").strip()
-    except UnicodeDecodeError:
-        return None, None
-    found = _json(text) if text.startswith("{") else _text(text, units)
-    return (("JSON" if text.startswith("{") else "text"), found) if found else (None, None)
+    kind, shapes, _pose = read_packet_full(data, units)
+    return (kind, shapes) if (kind and shapes) else (None, None)
 
 
 def addresses():
@@ -227,7 +278,7 @@ class Receiver:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = self._socket = None
-        self._values, self._frame = {}, 0
+        self._values, self._pose, self._frame = {}, {}, 0
         self.packets = self.unreadable = 0
         self.format = self.sender = None
         self.last = None   # time.monotonic() of the last readable packet.
@@ -282,19 +333,62 @@ class Receiver:
             if sender is not None and self.pinned is not None and sender != self.pinned:
                 self.other, self.others = sender, self.others + 1   # Another device on the network: left out.
                 return
-        kind, values = read_packet(data, self._units)
+        kind, values, pose = read_packet_full(data, self._units)
         with self._lock:
-            if values is None:
+            if values is None and not pose:
                 self.unreadable += 1
                 return
             if sender is not None and self.pinned is None:
                 self.pinned = sender
-            self._values.update(values)
+            if values:
+                self._values.update(values)
+            if pose:
+                if "vmc_bones" in pose:
+                    dst = self._pose.setdefault("vmc_bones", {})
+                    for bk, bv in pose["vmc_bones"].items():
+                        if bk in dst or len(dst) < _MAX_VMC_BONES:
+                            dst[bk] = bv
+                for pk, pv in pose.items():
+                    if pk != "vmc_bones" and pk in _POSE_KEY_SET:
+                        self._pose[pk] = pv
             self._frame += 1
             self.packets += 1
             self.format, self.sender, self.last = kind, sender, stamp
-            if self._recording is not None:
+            if self._recording is not None and values:
                 self._keep(stamp, values)
+
+    def ingest_dict(self, shapes, pose=None, sender="webcam", now=None):
+        """Ingest pre-parsed blendshapes and pose directly without JSON serialization round-trip."""
+        stamp = time.monotonic() if now is None else now
+        clean_s = {}
+        for k, v in (shapes or {}).items():
+            sh = canonical(str(k))
+            if sh is not None and isinstance(v, (int, float)) and not isinstance(v, bool):
+                cv = _clamp(v)
+                if cv is not None:
+                    clean_s[sh] = cv
+        clean_p = {}
+        for k, v in (pose or {}).items():
+            sk = str(k)
+            if sk in _POSE_KEY_SET and isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+                clean_p[sk] = float(v)
+        if not clean_s and not clean_p:
+            return
+        with self._lock:
+            if sender is not None and self.pinned is not None and sender != self.pinned:
+                self.other, self.others = sender, self.others + 1
+                return
+            if sender is not None and self.pinned is None:
+                self.pinned = sender
+            if clean_s:
+                self._values.update(clean_s)
+            if clean_p:
+                self._pose.update(clean_p)
+            self._frame += 1
+            self.packets += 1
+            self.format, self.sender, self.last = "JSON", sender, stamp
+            if self._recording is not None and clean_s:
+                self._keep(stamp, clean_s)
 
     def _keep(self, stamp, values):
         times, rows, count = self._recording
@@ -322,6 +416,14 @@ class Receiver:
         """(frame number, {shape: value}): the number grows with each readable packet."""
         with self._lock:
             return self._frame, dict(self._values)
+
+    def latest_pose(self):
+        """(frame number, pose_dict): latest Live Link head/eye rotations and VMC bone transforms."""
+        with self._lock:
+            out = dict(self._pose)
+            if "vmc_bones" in out:
+                out["vmc_bones"] = dict(out["vmc_bones"])
+            return self._frame, out
 
     def status(self, now=None):
         now = time.monotonic() if now is None else now

@@ -39,6 +39,8 @@ set(LIB
 
 if(WITH_CODEC_FFMPEG)
   list(APPEND SRC
+    intern/angelo_ffmpeg_fast.cc
+    intern/angelo_ffmpeg_fast.hh
     intern/ffmpeg_swscale.cc
     intern/ffmpeg_swscale.hh
   )

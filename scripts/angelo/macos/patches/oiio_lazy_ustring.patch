@@ -1,0 +1,109 @@
+--- a/src/libutil/ustring.cpp
++++ b/src/libutil/ustring.cpp
+@@ -56,13 +56,11 @@
+                   "BASE_CAPACITY must be a power of 2");
+ 
+     TableRepMap()
+-        : entries(static_cast<ustring::TableRep**>(
+-            calloc(BASE_CAPACITY, sizeof(ustring::TableRep*))))
+-        , pool(static_cast<char*>(malloc(POOL_SIZE)))
+-        , memory_usage(sizeof(*this) + POOL_SIZE
+-                       + sizeof(ustring::TableRep*) * BASE_CAPACITY)
++        : entries(nullptr)
++        , pool(nullptr)
++        , pool_offset(POOL_SIZE)
++        , memory_usage(sizeof(*this))
+     {
+-        pool_allocs.push_back(pool);
+     }
+ 
+     ~TableRepMap()
+@@ -71,11 +69,13 @@
+             // If requested, take the time to properly destroy all the entries
+             // and everything we malloced.
+             ustring_write_lock_t lock(mutex);
+-            for (size_t i = 0; i <= mask; ++i) {
+-                if (entries[i])
+-                    entries[i]->~TableRep();
++            if (entries) {
++                for (size_t i = 0; i <= mask; ++i) {
++                    if (entries[i])
++                        entries[i]->~TableRep();
++                }
++                free(entries);
+             }
+-            free(entries);
+             for (auto p : pool_allocs)
+                 free(p);
+         } else {
+@@ -106,6 +106,8 @@
+     const char* lookup(string_view str, uint64_t hash)
+     {
+         ustring_read_lock_t lock(mutex);
++        if (!entries)
++            return nullptr;
+ #ifdef USTRING_TRACK_NUM_LOOKUPS
+         // NOTE: this simple increment adds a substantial amount of overhead
+         // so keep it off by default, unless the user really wants it
+@@ -133,6 +135,8 @@
+     const char* lookup(uint64_t hash)
+     {
+         ustring_read_lock_t lock(mutex);
++        if (!entries)
++            return nullptr;
+ #ifdef USTRING_TRACK_NUM_LOOKUPS
+         // NOTE: this simple increment adds a substantial amount of overhead
+         // so keep it off by default, unless the user really wants it
+@@ -154,6 +158,12 @@
+     const char* insert(string_view str, uint64_t hash)
+     {
+         ustring_write_lock_t lock(mutex);
++        if (!entries) {
++            entries = static_cast<ustring::TableRep**>(
++                calloc(BASE_CAPACITY, sizeof(ustring::TableRep*)));
++            mask = BASE_CAPACITY - 1;
++            memory_usage += sizeof(ustring::TableRep*) * BASE_CAPACITY;
++        }
+         size_t pos = hash & mask, dist = 0;
+         for (;;) {
+             if (entries[pos] == 0)
+@@ -225,7 +235,7 @@
+             pool_allocs.push_back(r);
+             return r;
+         }
+-        if (pool_offset + len > POOL_SIZE) {
++        if (!pool || pool_offset + len > POOL_SIZE) {
+             // NOTE: old pool will leak - this is ok because ustrings cannot be freed
+             memory_usage += POOL_SIZE;
+             pool        = (char*)malloc(POOL_SIZE);
+@@ -238,11 +248,11 @@
+     }
+ 
+     OIIO_CACHE_ALIGN mutable ustring_mutex_t mutex;
+-    size_t mask = BASE_CAPACITY - 1;
++    size_t mask = 0;
+     ustring::TableRep** entries;
+     size_t num_entries = 0;
+     char* pool;
+-    size_t pool_offset = 0;
++    size_t pool_offset;
+     size_t memory_usage;
+     std::vector<char*> pool_allocs;
+ #ifdef USTRING_TRACK_NUM_LOOKUPS
+@@ -300,12 +310,14 @@
+ private:
+     enum {
+         // NOTE: this guarantees NUM_BINS is a power of 2
+-        BIN_SHIFT = 12,
++        // Angelo Wave 5: 256 lazily-allocated shards (matching ReverseMap's 256 bins)
++        // avoids 24.9 MiB of eager startup calloc/malloc across 4096 untouched bins.
++        BIN_SHIFT = 8,
+         NUM_BINS  = 1 << BIN_SHIFT,
+         TOP_SHIFT = 8 * sizeof(size_t) - BIN_SHIFT
+     };
+ 
+-    typedef TableRepMap<(1 << 20) / NUM_BINS, (16 << 20) / NUM_BINS> Bin;
++    typedef TableRepMap<64, 4096> Bin;
+ 
+     Bin bins[NUM_BINS];
+ 

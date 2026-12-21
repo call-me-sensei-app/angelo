@@ -3290,5 +3290,122 @@
       "Windows",
       false
     ]
+  ],
+  "Angelo 3.2 brings live two-way engine sync, parametric B-Rep CAD, facial capture, VRM preview, 3DGS editing, node co-authoring, visual diffs and major whole-app speed, memory and disk gains.": [],
+  "Sync transforms, MaterialX shaders, rigs and cameras both ways with open Unreal Engine, Unity and Godot editor sessions.": [
+    [
+      "Unreal Engine",
+      false
+    ]
+  ],
+  "Model with a parametric B-Rep and NURBS CAD kernel featuring fillets, chamfers, shelling and lossless STEP, IGES and 3DM exchange.": [],
+  "Generate multilingual audio-to-ARKit-52 lip-sync, track webcam and VMC motion and preview VRM 1.0 avatars with live SpringBones.": [],
+  "Crop, prune floaters, composite with Spherical Harmonics rotation, relight with Principled BSDF and convert 3DGS to and from meshes.": [
+    [
+      "Principled BSDF",
+      false
+    ],
+    [
+      "Spherical",
+      false
+    ]
+  ],
+  "Launch faster, render EEVEE and Cycles faster, and cut installed disk, RAM, undo and GPU memory use across the whole app.": [],
+  "Extend Live-Link with bidirectional coordinate conversion, loop suppression and live delta sync for Godot, Unity and Unreal plugins.": [],
+  "Add OpenCASCADE acceleration plus pure-Python NURBS derivatives, parametric feature trees and STEP AP214, IGES 5.3 and 3DM export.": [],
+  "Add native VRM 1.0 import, Verlet SpringBone physics with sphere and capsule colliders, webcam ARKit-52 estimation and audio lip-sync.": [
+    [
+      "Verlet",
+      false
+    ]
+  ],
+  "Add native 3DGS Box/Sphere/Plane cropping, Wigner-D SH compositing, PGSR relighting, Mesh-to-3DGS conversion and compact SPZ v2 I/O.": [
+    [
+      "Box",
+      false
+    ],
+    [
+      "Plane",
+      false
+    ],
+    [
+      "Sphere",
+      false
+    ]
+  ],
+  "Add single-call post-edit saves, preview captures with exposure, color and alignment checks against references, iteration logs and dry-run previews for agent edits.": [],
+  "Add lightweight headless authoring with a shared GPU render pool, persistent shader cache, idle session parking and wake controls, and Compute Server status in Preferences and the 3D View sidebar.": [
+    [
+      "3D View",
+      false
+    ],
+    [
+      "Preferences",
+      false
+    ]
+  ],
+  "Add fast exact clearance checks between meshes, multi-frame timeline quality sweeps, saved quality baselines and a 3D View Scene QA & Clearance sidebar panel.": [
+    [
+      "3D View",
+      false
+    ],
+    [
+      "Scene QA & Clearance",
+      null
+    ]
+  ],
+  "Add automatic frame caching with missing-frame repair, incremental scene uploads, multi-worker sequence rendering with cross-machine color checks and fast video conform with loudness mastering.": [],
+  "Accelerate video encoding, decoding and color conversion with hardware encoders and decoders across macOS, Windows and Linux plus parallel pixel processing.": [
+    [
+      "Windows",
+      false
+    ]
+  ],
+  "Cut installed app footprint by more than half with native VTK-free OpenCASCADE, packed shipped bytecode, on-demand loading for OpenUSD, Hydra and Cycles OSL, and leaner release binaries.": [],
+  "Speed up startup, EEVEE and Cycles while lowering RAM, undo and GPU memory use with dynamic SDR and HDR Metal swapchains, volatile idle GPU texture pools, ProMotion static-TAA pacing, compressed cold undo history and inactive-scene cleanup.": [
+    [
+      "Metal",
+      false
+    ]
+  ],
+  "Auto-arrange Geometry Nodes and MaterialX graphs cleanly with frames, reroutes and artist sliders while keeping SPZ captures and float16 asset indexes compact on disk.": [
+    [
+      "Geometry Nodes",
+      false
+    ]
+  ],
+  "Catch silent property errors inside agent scripts, add Preferences switches for Strict Script Checks and Automatic Scene QA, and restore modified workspace files if a script fails or runs as a dry run.": [
+    [
+      "Automatic Scene QA",
+      null
+    ],
+    [
+      "Preferences",
+      false
+    ],
+    [
+      "Script",
+      false
+    ],
+    [
+      "Strict",
+      false
+    ]
+  ],
+  "Compare 3D checkpoints across vertices, shaders and keyframes, turn web review pins into Lasso chat tasks and search local assets with a fast visual and text index.": [
+    [
+      "Lasso",
+      false
+    ]
+  ],
+  "Keep Connect Gemini personal Google sign-ins isolated inside each Angelo connection instead of reading or writing the shared OS keyring on Windows, macOS and Linux.": [
+    [
+      "Connect Gemini",
+      null
+    ],
+    [
+      "Windows",
+      false
+    ]
   ]
 }

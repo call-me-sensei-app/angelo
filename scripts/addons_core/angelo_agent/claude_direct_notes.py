@@ -8,7 +8,6 @@ one call, without their plan sentences (``call_note``).
 """
 
 from . import request_recovery
-from .tool_specs import READ_ONLY_TOOLS
 
 NOT_CURRENT = "This request no longer owns the turn; this call did not run. Inspect before retrying."
 # A call refused because an earlier call ended the request, and the ending said in the call that ended it. Each says
@@ -38,6 +37,7 @@ def change_state(tool, result, unchanged, dispatched):
         return NOT_RUN
     if request_recovery.may_have_changed(result):
         return MAY_HAVE_CHANGED
+    from .tool_specs import READ_ONLY_TOOLS
     if unchanged is not None or request_recovery.unchanged(result) or tool in READ_ONLY_TOOLS:
         return UNCHANGED
     if "The user declined" in str(result.get("error", "")):   # plan_recovery's decision: the approval was refused.

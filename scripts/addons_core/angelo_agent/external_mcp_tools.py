@@ -49,7 +49,7 @@ prove what changed.""" % RELEASE
 DEFERRED_INSTRUCTIONS = """Angelo (Hyperbond Studio) is a 3D app built on Blender %s (deferred compact MCP mode).
 Discovery: call angelo_action_catalog_search first to search all 200+ scene-program actions (returns compact schemas, \
 routing hints, and copy-pasteable valid examples with zero approval/Undo). Call angelo_agent_capabilities for exact \
-schemas of any deferred Angelo tool (all 80 direct/agent/part tools remain callable once discovered); call \
+schemas of any deferred Angelo tool (all 81 direct/agent/part tools remain callable once discovered); call \
 angelo_blender_api before angelo_execute_python.
 Core workflow: inspect with angelo_inspect_scene / angelo_scene_object / angelo_scene_settings / angelo_view, edit \
 with angelo_scene_program (short o<n> handles and inferred bindings work across calls), or run parallel workers via \
@@ -314,6 +314,8 @@ _COMPACT_PROGRAM_SCHEMA = {
         },
         "expected_checks": {"type": "array", "items": {"type": "object"}},
         "post_views": {"type": "array", "items": {"type": "object"}},
+        "post": {"type": "object"},
+        "rollback": {"type": "boolean"},
         "part": dict(_PART_PARAM),
     },
     "required": ["mode", "operations"],
@@ -365,7 +367,7 @@ def mcp_mode(environ=None):
 def app_tools(mode=None):
     """The ``tools`` answer for a connected app: its MCP tool list and server instructions.
 
-    Defaults to full mode (all 80 tools) unless ``mode='deferred'`` or ``ANGELO_MCP_MODE=deferred``.
+    Defaults to full mode (all 81 tools) unless ``mode='deferred'`` or ``ANGELO_MCP_MODE=deferred``.
     """
     resolved = str(mode or mcp_mode()).strip().lower()
     if resolved in {"deferred", "compact"}:

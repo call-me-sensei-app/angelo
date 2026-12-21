@@ -23,6 +23,7 @@
 
 #include "DNA_listBase.h"
 #include "DNA_screen_types.h"
+#include "DNA_sequence_types.h"
 #include "DNA_windowmanager_types.h"
 #include "DNA_workspace_types.h"
 
@@ -58,6 +59,7 @@
 #include "BKE_main.hh"
 #include "BKE_recents.hh"
 #include "BKE_report.hh"
+#include "BKE_scene.hh"
 #include "BKE_screen.hh"
 #include "BKE_undo_system.hh"
 #include "BKE_wm_runtime.hh"
@@ -2364,15 +2366,30 @@ void wm_window_events_process(const bContext *C)
   bool has_event = g_system->processEvents(false); /* `false` is no wait. */
 
   if (has_event) {
+    wm_draw_note_user_input();
     g_system->dispatchEvents();
   }
 
   wm_jobs_handle_finished(C);
 
-  /* When there is no event, sleep 5 milliseconds not to use too much CPU when idle. */
+  /* When there is no event, wait until the next timer deadline or incoming OS/agent event.
+   * On macOS Cocoa, WM_angelo_sleep_or_wake_us waits directly in NSApp's run loop and wakes
+   * instantaneously (<0.1ms) on HID input, window events, completed jobs, and agent wakes, so
+   * the idle fallback ceiling can be 50ms (20 Hz max) instead of 5ms (200 Hz). */
+#if defined(__APPLE__) && !defined(WITH_HEADLESS) && !defined(WITH_GHOST_SDL) && \
+    !defined(WITH_GHOST_X11)
+  const int sleep_us_default = 50000;
+#else
   const int sleep_us_default = 5000;
+#endif
   int sleep_us = has_event ? 0 : sleep_us_default;
   has_event |= wm_window_timers_process(C, &sleep_us);
+  if (!has_event && sleep_us > 0) {
+    const int taa_sleep_us = wm_draw_taa_settle_sleep_us();
+    if (taa_sleep_us > 0 && taa_sleep_us < sleep_us) {
+      sleep_us = taa_sleep_us;
+    }
+  }
 #ifdef WITH_XR_OPENXR
   /* XR events don't use the regular window queues. So here we don't only trigger
    * processing/dispatching but also handling. */
@@ -3513,10 +3530,48 @@ Scene *WM_window_get_active_scene(const wmWindow *win)
   return win->scene;
 }
 
+static bool wm_strip_list_references_scene(const ListBaseT<Strip> *seqbase, const Scene *target)
+{
+  if (seqbase == nullptr) {
+    return false;
+  }
+  for (const Strip &strip : *seqbase) {
+    if (strip.scene == target) {
+      return true;
+    }
+    if (!BLI_listbase_is_empty(&strip.seqbase) &&
+        wm_strip_list_references_scene(&strip.seqbase, target))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool wm_scene_is_referenced_by_windows(const wmWindowManager *wm, const Scene *target)
+{
+  for (const wmWindow &win : wm->windows) {
+    const Scene *active = WM_window_get_active_scene(&win);
+    if (active == nullptr) {
+      continue;
+    }
+    for (const Scene *s = active; s != nullptr; s = s->set) {
+      if (s == target) {
+        return true;
+      }
+      if (s->ed != nullptr && wm_strip_list_references_scene(&s->ed->seqbase, target)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 void WM_window_set_active_scene(Main *bmain, bContext *C, wmWindow *win, Scene *scene)
 {
   wmWindowManager *wm = CTX_wm_manager(C);
   wmWindow *win_parent = (win->parent) ? win->parent : win;
+  Scene *old_scene = win_parent->scene;
   bool changed = false;
 
   /* Set scene in parent and its child windows. */
@@ -3536,6 +3591,15 @@ void WM_window_set_active_scene(Main *bmain, bContext *C, wmWindow *win, Scene *
     /* Update depsgraph and renderers for scene change. */
     ViewLayer *view_layer = WM_window_get_active_view_layer(win_parent);
     ED_scene_change_update(bmain, scene, view_layer);
+
+    /* Retire evaluated depsgraphs of the previous scene once unreferenced by any window,
+     * background set, active sequencer strip, or background job (rebuilt lazily on switch back). */
+    if (!G.background && old_scene != nullptr && old_scene != scene &&
+        old_scene->depsgraph_hash != nullptr && !WM_jobs_has_pending_or_running(wm) &&
+        !wm_scene_is_referenced_by_windows(wm, old_scene))
+    {
+      BKE_scene_free_depsgraph_hash(old_scene);
+    }
 
     /* Complete redraw. */
     WM_event_add_notifier(C, NC_WINDOW, nullptr);

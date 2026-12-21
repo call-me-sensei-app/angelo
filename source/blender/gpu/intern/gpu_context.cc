@@ -354,6 +354,20 @@ void GPU_render_step(bool force_resource_release)
   GPU_pass_cache_update();
 }
 
+void GPU_memory_pressure_reclaim(bool critical)
+{
+  GPUBackend *backend = GPUBackend::get();
+  if (backend) {
+    backend->reclaim_memory(critical);
+  }
+}
+
+bool GPU_has_pending_housekeeping()
+{
+  GPUBackend *backend = GPUBackend::get();
+  return backend != nullptr && backend->has_pending_housekeeping();
+}
+
 /** \} */
 
 /* -------------------------------------------------------------------- */

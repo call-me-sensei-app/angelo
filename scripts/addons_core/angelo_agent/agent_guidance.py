@@ -186,12 +186,32 @@ _SCENE_FACTS = [fact for fact, present in (
     ("material_principled's also gives the same material to further objects", "also" in _MATERIAL_FIELDS)) if present]
 WHOLE_SCENE = ";\n".join(_SCENE_FACTS) + ". " if _SCENE_FACTS else ""
 
+POST_ROLLBACK_GUIDANCE = """
+Both angelo_scene_program and angelo_execute_python accept optional rollback and post fields:
+- rollback: true runs the edit as a dry-run probe and restores scene data (and modified workspace files for scripts) automatically; cannot be combined with post.
+- post: {save: {path}, preview: {path, views, width, height, target, targets, shading, compare, attach}, log: {path, entry}} runs save/preview/log atomically after commit on Blender's main thread. preview.attach ("small"|"full"|"none") controls vision attachment; compare ("PAIR"|"OVERLAY"|"OUTLINE") returns reference_guide metrics (exposure EV, silhouette IoU, crop centroid shift).
+- Confined Python enforces strict RNA guardrails ([RNA_LINKED], [RNA_DRIVEN], [RNA_VALUE], [RNA_RANGE], [RNA_TYPO]) and rolls back modified workspace files on script error.
+- Spatial check mesh_clearance accepts optional frames (list of ints or {start, end, step}), contact_mm, near_gap_mm, and fail_on_states for multi-frame BVH4 clearance sweeps.
+"""
+
+VIDEO_PIPELINE_NAMES = frozenset({
+    "blockout_video_render", "video_conform", "frame_store", "cas", "angelo_ffmpeg_hw", "ffmpeg",
+})
+VIDEO_PIPELINE_GUIDANCE = """
+Multi-shot sequence rendering, CAS offload, NLE conform, and hardware FFmpeg (v3.2.0):
+- blockout_video_render defaults use_frame_store=true: unchanged frames reuse verified cached PNGs from ANGELO_FRAME_STORE and stitch via hardware FFmpeg (VideoToolbox/NVENC/QSV/AMF).
+- On angelo-server: /v1/cas/missing + PUT /v1/cas/chunks/{sha256} + /v1/cas/assemble upload only changed DNA blocks; /v1/frame-store/stats and /v1/frame-store/clear manage the server frame cache; POST /v1/conform assembles shots and masters BS.1770-4 audio without Blender (download via GET /v1/conform/{project}/files/{name}).
+- Native Blender FFmpeg switches: ANGELO_FFMPEG_HW=0 disables HW encode, ANGELO_FFMPEG_HW_DEC=0 disables HW decode, ANGELO_FFMPEG_FAST_CSC=0 disables SIMD RGBA/YUV conversion.
+"""
+
 # Tool family -> (its tool names, the guidance that accompanies their schemas).
 FAMILY_GUIDANCE = {"SCULPT": (SCULPT_NAMES, SCULPT_GUIDANCE), "STUDIO": (STUDIO_NAMES, STUDIO_GUIDANCE),
                    "FLOW": (FLOW_NAMES, FLOW_GUIDANCE), "TEAM": (TEAM_NAMES, TEAM_GUIDANCE),
                    "JOBS": (JOB_NAMES, JOB_GUIDANCE), "WORKERS": (WORKER_NAMES, WORKER_GUIDANCE),
                    "RIG": (RIG_NAMES, HAND_GUIDANCE), "LIBRARY": (LIBRARY_NAMES, LIBRARY_GUIDANCE),
-                   "DOWNLOAD": (DOWNLOAD_NAMES, DOWNLOAD_GUIDANCE)}
+                   "DOWNLOAD": (DOWNLOAD_NAMES, DOWNLOAD_GUIDANCE),
+                   "POST_ROLLBACK": (frozenset({"angelo_scene_program", "angelo_execute_python"}),
+                                     POST_ROLLBACK_GUIDANCE)}
 # Follows a provider's base instructions ("Native web search, where the connection has it, ...") on a Codex
 # connection or Claude session that has no native web search.
 NO_WEB_SEARCH = "\nNative web search is unavailable on this connection; never pretend to look things up."

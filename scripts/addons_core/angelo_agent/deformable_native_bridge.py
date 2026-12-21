@@ -10,6 +10,7 @@ from .deformable_native_ctypes import (  # noqa: F401
     BACKEND_NAMES,
     INIT_MODE_CODES,
     _BackendInfoC,
+    _BackendInfoV2C,
     _MeshDescC,
     _ParamsC,
     _StepResultC,
@@ -30,15 +31,33 @@ def native_backend_info():
     if lib is None:
         return {
             "available": False, "has_metal": False, "has_cuda": False,
+            "has_hip": False, "has_oneapi": False,
             "has_accelerate": False, "unified_memory": False,
             "recommended_backend": "NUMPY", "device_name": "NumPy CPU",
             "cpu_cores": os.cpu_count() or 1, "library_path": "", "load_error": load_err,
+        }
+    if hasattr(lib, "angelo_def_query_backend_v2"):
+        lib.angelo_def_query_backend_v2.argtypes = [ctypes.POINTER(_BackendInfoV2C)]
+        lib.angelo_def_query_backend_v2.restype = ctypes.c_int32
+        info2 = _BackendInfoV2C()
+        lib.angelo_def_query_backend_v2(ctypes.byref(info2))
+        return {
+            "available": True,
+            "has_metal": bool(info2.has_metal), "has_cuda": bool(info2.has_cuda),
+            "has_hip": bool(info2.has_hip), "has_oneapi": bool(info2.has_oneapi),
+            "has_accelerate": bool(info2.has_accelerate), "unified_memory": bool(info2.unified_memory),
+            "recommended_backend": BACKEND_NAMES.get(int(info2.recommended_backend), "CPU"),
+            "device_name": info2.device_name.decode("utf-8", errors="replace"),
+            "cpu_cores": int(info2.cpu_cores),
+            "gpu_max_threads_per_group": int(info2.gpu_max_threads_per_group),
+            "library_path": lib_path, "load_error": "",
         }
     info = _BackendInfoC()
     lib.angelo_def_query_backend(ctypes.byref(info))
     return {
         "available": True,
         "has_metal": bool(info.has_metal), "has_cuda": bool(info.has_cuda),
+        "has_hip": False, "has_oneapi": False,
         "has_accelerate": bool(info.has_accelerate), "unified_memory": bool(info.unified_memory),
         "recommended_backend": BACKEND_NAMES.get(int(info.recommended_backend), "CPU"),
         "device_name": info.device_name.decode("utf-8", errors="replace"),

@@ -16,6 +16,7 @@
 #include "bpy_angelo_guard_confine_paths.hh"
 #include "bpy_angelo_guard_confine_remote.hh"
 #include "bpy_angelo_guard_confine_write_roots.hh"
+#include "bpy_angelo_guard_file_rollback.hh"
 
 #ifndef _WIN32
 #  include <fcntl.h>
@@ -199,6 +200,15 @@ Refusal Folders::judge_impl(const std::string &path,
   }
   if (trace.write_info && !write_allowed(*resolved, intent, change, use, trace, chain, file.has_value(), property)) {
     return Refusal::Outside;
+  }
+  /* Snapshot before write for active file-effect rollback transactions (skip PathUse::Preview
+   * read-only probes so scripts calling judge_path cannot exhaust the backup budget, and run
+   * BEFORE changes_note so a refused backup never pollutes angelo_agent_changed.txt). */
+  if (write && use != PathUse::Preview && (confined_now() || writer) &&
+      !file_rollback_before_write(*resolved, change))
+  {
+    judged_unrecorded = true;
+    return Refusal::Private;
   }
   if (write && !changes_note(trimmed_key(*resolved), change, [this](const std::string &folder) {
         return compactable(folder);

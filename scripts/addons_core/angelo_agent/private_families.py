@@ -46,6 +46,7 @@ SCRATCH_PREFIXES = (
     "angelo-vrm-stage-",   # vrm_export: staged intermediate glTF during VRM build.
     "angelo-vrma-stage-",   # vrm_export: staged intermediate glTF during VRMA build.
     "angelo-vrm-img-",   # vrm_materials: temporary PNG encoding of packed/dirty VRM images.
+    "angelo-offload-",   # server_offload_ui: packaged scene copy staged for angelo-server upload.
 )
 
 # (prefix, parent or None for the temporary folder) of every family.

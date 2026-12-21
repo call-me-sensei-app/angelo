@@ -321,6 +321,43 @@ def _exact(schema):
     return json.loads(_exact_json(serialized))
 
 
+def _lookup_tool_schema(name, schema):
+    """Expand compact on-demand ``post`` schema when a model explicitly looks up scene program or Python execution."""
+    if name not in {"angelo_scene_program", "angelo_execute_python"}:
+        return schema
+    expanded = copy.deepcopy(schema)
+    props = expanded.get("properties")
+    if isinstance(props, dict) and "post" in props:
+        props["post"] = {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "save": {"type": "string", "description": "Fresh relative .blend path inside workspace"},
+                "preview": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "out": {"type": "string"},
+                        "views": {"type": "array", "minItems": 1, "maxItems": 4},
+                        "resolution": {"type": "integer", "minimum": 64, "maximum": 2048},
+                        "target": {"type": "string"}, "targets": {"type": "array", "items": {"type": "string"}},
+                        "shading": {"enum": ["SOLID", "MATERIAL", "RENDERED"]},
+                        "reference": {"type": "string"},
+                        "compare": {"enum": ["PAIR", "OVERLAY", "OUTLINE"]},
+                        "attach": {"enum": ["small", "full", "none"]},
+                        "frame": {"type": "integer"},
+                    },
+                },
+                "log": {
+                    "type": "object", "additionalProperties": False,
+                    "properties": {"path": {"type": "string"}, "entry": {"type": "object"}},
+                    "required": ["path"],
+                },
+            },
+        }
+    return expanded
+
+
 def clear_caches():
     """Clear bounded exact-schema lookup caches (called on add-on unregister)."""
     _exact_json.cache_clear()
@@ -345,14 +382,18 @@ def lookup(family, names, hidden=frozenset(), features_available=None, engines=N
         found = [name for name in names if name in TOOL_MAP and name not in hidden]
         result = {"tools": [{"name": name, "description": TOOL_MAP[name]["description"],
                              "read_only": name in READ_ONLY_TOOLS,
-                             "input_schema": _exact(TOOL_MAP[name]["inputSchema"])} for name in found]}
+                             "input_schema": _exact(_lookup_tool_schema(name, TOOL_MAP[name]["inputSchema"]))}
+                            for name in found]}
         guidance = {key: text for key, (members, text) in FAMILY_GUIDANCE.items() if members & set(found)}
         if guidance:
             result["guidance"] = guidance
     elif family == "ACTIONS":
         from .action_catalog import catalog_meta
+        from .agent_guidance import VIDEO_PIPELINE_GUIDANCE, VIDEO_PIPELINE_NAMES
         found = [name for name in names if name in ACTION_SCHEMAS]
         result = {"actions": [dict(catalog_meta(kind), parameters=_exact(ACTION_SCHEMAS[kind])) for kind in found]}
+        if "blockout_video_render" in found or (VIDEO_PIPELINE_NAMES & {str(n).lower() for n in names}):
+            result["guidance"] = {"VIDEO_PIPELINE": VIDEO_PIPELINE_GUIDANCE}
     elif family == "CHECKS":
         # "modifier" names every modifier check variant; "modifier:BEVEL" one of them.
         variants = {_check_kind(variant): variant for variant in CHECK_VARIANTS}

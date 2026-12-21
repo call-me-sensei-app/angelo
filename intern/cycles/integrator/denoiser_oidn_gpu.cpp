@@ -261,8 +261,35 @@ bool OIDNDenoiserGPU::denoise_create_if_needed(DenoiseContext &context)
 
   oidnCommitDevice(base_.oidn_device_);
   base_.load_custom_weights();
-  return base_.create_filters(
-      params_.quality, use_pass_albedo, use_pass_normal, prefilter_guides);
+  if (!base_.create_filters(
+          params_.quality, use_pass_albedo, use_pass_normal, prefilter_guides))
+  {
+    return false;
+  }
+
+  /* On unified-memory Metal devices, OIDN's default scratch limit (3000 MB) can force swap
+   * pressure without tripping an explicit OOM error. Proactively cap scratch memory while
+   * allowing CYCLES_OIDN_MAX_MEMORY_MB override. */
+  if (denoiser_device_->info.type == DEVICE_METAL) {
+    int metal_max_mem = max_mem_;
+    if (const char *env = getenv("CYCLES_OIDN_MAX_MEMORY_MB")) {
+      const int parsed = atoi(env);
+      if (parsed >= 128) {
+        metal_max_mem = parsed;
+      }
+    }
+    max_mem_ = metal_max_mem;
+    if (base_.oidn_filter_) {
+      oidnSetFilterInt(base_.oidn_filter_, "maxMemoryMB", max_mem_);
+    }
+    if (base_.albedo_filter_) {
+      oidnSetFilterInt(base_.albedo_filter_, "maxMemoryMB", max_mem_);
+    }
+    if (base_.normal_filter_) {
+      oidnSetFilterInt(base_.normal_filter_, "maxMemoryMB", max_mem_);
+    }
+  }
+  return true;
 }
 
 bool OIDNDenoiserGPU::denoise_configure_if_needed(DenoiseContext &context)

@@ -334,6 +334,11 @@ def _detect_and_parse_cad(filepath, cad_text, fmt, scale, segs=32):
         else:
             resolved = "DXF"
 
+    if resolved in {"STEP", "IGES"} and fp is not None:
+        from . import cad_occt_backend as _occt
+        oc_res = _occt.occt_read_step_or_iges(fp, chord_tol=max(0.01, 0.25 / max(1, segs // 8)))
+        if oc_res is not None and oc_res[0]:
+            return resolved, [(x * scale, y * scale, z * scale) for x, y, z in oc_res[0]], oc_res[1], []
     if resolved == "STEP":
         return resolved, *_parse_step_brep(text, scale, segs=segs)
     if resolved == "IGES":

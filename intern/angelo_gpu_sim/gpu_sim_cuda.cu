@@ -5,11 +5,15 @@
 
 #include "angelo_gpu_sim_api.h"
 
-#include <cuda_runtime.h>
+#if !defined(ANGELO_GPUSIM_HIP_BUILD) && !defined(__HIP_PLATFORM_AMD__)
+#  include <cuda_runtime.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <mutex>
 #include <vector>
 
 namespace {
@@ -46,7 +50,8 @@ __global__ void cu_smoke_inject_burn(float *u, float *v, float *w, float *dens, 
   float dx = -0.5f * dom + (float(x) + 0.5f) * cell - ep0;
   float dy = -0.5f * dom + (float(y) + 0.5f) * cell - ep1;
   float dz = (float(z) + 0.5f) * cell - ep2;
-  float d = dens[i], t = temp[i], fl = fuel[i];
+  float d = dens[i], t = temp[i];
+  float fl = (is_fire && fuel) ? fuel[i] : 0.0f;
   if (dx * dx + dy * dy + dz * dz <= er2) {
     d = d_clamp(d + 0.65f * inj, 0.0f, 2.0f);
     t = d_clamp(t + (is_fire ? 1.8f : 0.9f) * inj, 0.0f, 4.0f);
@@ -60,7 +65,8 @@ __global__ void cu_smoke_inject_burn(float *u, float *v, float *w, float *dens, 
   }
   wi += dt * (buoy * t - 0.35f * d);
   u[i] = ui; v[i] = vi; w[i] = wi;
-  dens[i] = d; temp[i] = t; fuel[i] = fl;
+  dens[i] = d; temp[i] = t;
+  if (is_fire && fuel) fuel[i] = fl;
 }
 
 __global__ void cu_smoke_vort_curl(const float *u, const float *v, const float *w,
@@ -546,26 +552,104 @@ int32_t angelo_gpu_sim_cuda_available(char *name_out, int32_t name_cap, int32_t 
   return 1;
 }
 
+struct CudaPoolEntry {
+  void *ptr;
+  size_t bytes;
+};
+
+struct CudaPoolState {
+  std::mutex mtx;
+  std::vector<CudaPoolEntry> entries;
+  size_t cached_bytes = 0;
+  static constexpr size_t kMaxCachedBytes = 512ull * 1024ull * 1024ull;
+
+  void *acquire(size_t need_bytes)
+  {
+    const size_t req = std::max<size_t>(256, need_bytes);
+    {
+      std::lock_guard<std::mutex> lk(mtx);
+      size_t best_i = entries.size();
+      size_t best_sz = SIZE_MAX;
+      for (size_t i = 0; i < entries.size(); ++i) {
+        if (entries[i].bytes >= req && entries[i].bytes <= req * 2 && entries[i].bytes < best_sz) {
+          best_i = i;
+          best_sz = entries[i].bytes;
+        }
+      }
+      if (best_i < entries.size()) {
+        void *p = entries[best_i].ptr;
+        cached_bytes -= entries[best_i].bytes;
+        entries.erase(entries.begin() + ptrdiff_t(best_i));
+        return p;
+      }
+    }
+    void *p = nullptr;
+    if (cudaMalloc(&p, req) != cudaSuccess) {
+      return nullptr;
+    }
+    return p;
+  }
+
+  void release(void *ptr, size_t alloc_bytes)
+  {
+    if (!ptr) return;
+    const size_t sz = std::max<size_t>(256, alloc_bytes);
+    std::lock_guard<std::mutex> lk(mtx);
+    if (cached_bytes + sz <= kMaxCachedBytes) {
+      entries.push_back({ptr, sz});
+      cached_bytes += sz;
+      return;
+    }
+    cudaFree(ptr);
+  }
+
+  void purge()
+  {
+    std::lock_guard<std::mutex> lk(mtx);
+    for (auto &e : entries) {
+      if (e.ptr) cudaFree(e.ptr);
+    }
+    entries.clear();
+    cached_bytes = 0;
+    cudaDeviceSynchronize();
+  }
+};
+
+CudaPoolState &cuda_pool()
+{
+  static CudaPoolState st;
+  return st;
+}
+
 int32_t angelo_gpu_sim_cuda_smoke(const AngeloSmokeDesc *d, float *out_dens, float *out_temp, float *out_max_div)
 {
   const int n = d->grid_res;
-  const size_t bytes = size_t(n) * size_t(n) * size_t(n) * sizeof(float);
+  const size_t n3 = size_t(n) * size_t(n) * size_t(n);
+  const size_t bytes = n3 * sizeof(float);
   const float cell = d->domain_size_m / float(n);
   const float er = std::max(cell * 1.1f, d->emitter_radius);
+  const bool need_fire = (d->is_fire != 0);
+  const bool need_vort = (d->vorticity > 1e-5f && n > 2);
   float *u = nullptr, *v = nullptr, *w = nullptr, *u2 = nullptr, *v2 = nullptr, *w2 = nullptr;
   float *dens = nullptr, *temp = nullptr, *fuel = nullptr, *tmp = nullptr, *div = nullptr, *p0 = nullptr, *p1 = nullptr;
   float *wx = nullptr, *wy = nullptr, *wz = nullptr, *omag = nullptr;
   auto free_all = [&]() {
+    auto &pool = cuda_pool();
     for (float *ptr : {u, v, w, u2, v2, w2, dens, temp, fuel, tmp, div, p0, p1, wx, wy, wz, omag}) {
-      if (ptr) cudaFree(ptr);
+      if (ptr) pool.release(ptr, bytes);
     }
   };
   auto alloc_z = [&](float **pp) -> bool {
-    return cudaMalloc(pp, bytes) == cudaSuccess && cudaMemset(*pp, 0, bytes) == cudaSuccess;
+    void *p = cuda_pool().acquire(bytes);
+    if (!p) return false;
+    *pp = static_cast<float *>(p);
+    return cudaMemset(*pp, 0, bytes) == cudaSuccess;
   };
   if (!alloc_z(&u) || !alloc_z(&v) || !alloc_z(&w) || !alloc_z(&u2) || !alloc_z(&v2) || !alloc_z(&w2) ||
-      !alloc_z(&dens) || !alloc_z(&temp) || !alloc_z(&fuel) || !alloc_z(&tmp) || !alloc_z(&div) ||
-      !alloc_z(&p0) || !alloc_z(&p1) || !alloc_z(&wx) || !alloc_z(&wy) || !alloc_z(&wz) || !alloc_z(&omag)) {
+      !alloc_z(&dens) || !alloc_z(&temp) || (need_fire && !alloc_z(&fuel)) || !alloc_z(&tmp) || !alloc_z(&div) ||
+      !alloc_z(&p0) || !alloc_z(&p1) ||
+      (need_vort && (!alloc_z(&wx) || !alloc_z(&wy) || !alloc_z(&wz) || !alloc_z(&omag))))
+  {
     free_all();
     return -21;
   }
@@ -575,7 +659,7 @@ int32_t angelo_gpu_sim_cuda_smoke(const AngeloSmokeDesc *d, float *out_dens, flo
     float inj = (!d->is_fire || f < std::max(4, d->frames / 2)) ? 1.0f : 0.25f;
     cu_smoke_inject_burn<<<grd, blk>>>(u, v, w, dens, temp, fuel, n, d->is_fire, d->domain_size_m, cell, d->dt,
                                        d->buoyancy, d->fuel_rate, inj, er * er, d->emitter_pos[0], d->emitter_pos[1], d->emitter_pos[2]);
-    if (d->vorticity > 1e-5f) {
+    if (need_vort) {
       cu_smoke_vort_curl<<<grd, blk>>>(u, v, w, wx, wy, wz, omag, n, cell);
       cu_smoke_vort_force<<<grd, blk>>>(u, v, w, wx, wy, wz, omag, n, cell, d->dt, d->vorticity);
     }
@@ -605,7 +689,25 @@ int32_t angelo_gpu_sim_cuda_smoke(const AngeloSmokeDesc *d, float *out_dens, flo
   }
   bool ok = (cudaMemcpy(out_dens, dens, bytes, cudaMemcpyDeviceToHost) == cudaSuccess &&
              cudaMemcpy(out_temp, temp, bytes, cudaMemcpyDeviceToHost) == cudaSuccess);
-  if (out_max_div) *out_max_div = 0.0f;
+  if (ok && out_max_div) {
+    /* Compute actual final velocity divergence (parity with Metal/CPU). */
+    cu_smoke_div<<<grd, blk>>>(u, v, w, div, p0, n, cell);
+    std::vector<float> hdiv(n3, 0.0f);
+    if (cudaDeviceSynchronize() == cudaSuccess &&
+        cudaMemcpy(hdiv.data(), div, bytes, cudaMemcpyDeviceToHost) == cudaSuccess)
+    {
+      float md = 0.0f;
+      const float inv_c = 1.0f / std::max(1e-6f, cell);
+      for (size_t i = 0; i < n3; ++i) {
+        float vabs = std::fabs(hdiv[i]) * inv_c;
+        if (vabs > md) md = vabs;
+      }
+      *out_max_div = md;
+    }
+    else {
+      *out_max_div = 0.0f;
+    }
+  }
   free_all();
   return ok ? ANGELO_GPUSIM_BACKEND_CUDA : -23;
 }
@@ -1028,7 +1130,9 @@ __global__ void cu_mpm_g2p(float *pos, float *vel, float *Cbuf, const float *gv,
   pos[p * 3 + 2] = fminf(P.dmin2 + P.domain_size - 2.01f * P.dx, fmaxf(P.dmin2 + 2.0f * P.dx, pos[p * 3 + 2] + P.dt * nv2));
 }
 
-__global__ void cu_xpbd_strand_substep(float *pos, float *vel, const float *rest_lens, const float *spheres,
+/* Global-memory ping-pong avoids 3 KB/thread local-memory register spill on CUDA/HIP. */
+__global__ void cu_xpbd_strand_substep(float *pos, float *vel, float *old_pos,
+                                       const float *rest_lens, const float *spheres,
                                        int ns, int np, int iters, int nsph, float dt, float inv_dt, float damp,
                                        float alpha_s, float alpha_b, float floor_z,
                                        float gx, float gy, float gz, float wx, float wy, float wz)
@@ -1036,56 +1140,65 @@ __global__ void cu_xpbd_strand_substep(float *pos, float *vel, const float *rest
   int s = blockIdx.x * blockDim.x + threadIdx.x;
   if (s >= ns) return;
   int base = s * np * 3, rbase = s * (np - 1);
-  float px[128], py[128], pz[128], ox[128], oy[128], oz[128];
   for (int i = 0; i < np; ++i) {
-    ox[i] = px[i] = pos[base + i * 3 + 0];
-    oy[i] = py[i] = pos[base + i * 3 + 1];
-    oz[i] = pz[i] = pos[base + i * 3 + 2];
+    float x = pos[base + i * 3 + 0];
+    float y = pos[base + i * 3 + 1];
+    float z = pos[base + i * 3 + 2];
+    old_pos[base + i * 3 + 0] = x;
+    old_pos[base + i * 3 + 1] = y;
+    old_pos[base + i * 3 + 2] = z;
     if (i > 0) {
       float vx = (vel[base + i * 3 + 0] + (gx + wx) * dt) * damp;
       float vy = (vel[base + i * 3 + 1] + (gy + wy) * dt) * damp;
       float vz = (vel[base + i * 3 + 2] + (gz + wz) * dt) * damp;
-      px[i] += vx * dt; py[i] += vy * dt; pz[i] += vz * dt;
+      pos[base + i * 3 + 0] = x + vx * dt;
+      pos[base + i * 3 + 1] = y + vy * dt;
+      pos[base + i * 3 + 2] = z + vz * dt;
     }
   }
   for (int it = 0; it < iters; ++it) {
     for (int i = 0; i < np - 1; ++i) {
       float w0 = (i == 0) ? 0.0f : 1.0f;
-      float dx = px[i + 1] - px[i], dy = py[i + 1] - py[i], dz = pz[i + 1] - pz[i];
+      int i0 = base + i * 3, i1 = base + (i + 1) * 3;
+      float dx = pos[i1] - pos[i0], dy = pos[i1 + 1] - pos[i0 + 1], dz = pos[i1 + 2] - pos[i0 + 2];
       float len = sqrtf(dx * dx + dy * dy + dz * dz);
       if (len > 1e-6f) {
         float err = (len - rest_lens[rbase + i]) / ((w0 + 1.0f + alpha_s) * len);
-        px[i] += w0 * err * dx; py[i] += w0 * err * dy; pz[i] += w0 * err * dz;
-        px[i + 1] -= err * dx; py[i + 1] -= err * dy; pz[i + 1] -= err * dz;
+        pos[i0] += w0 * err * dx; pos[i0 + 1] += w0 * err * dy; pos[i0 + 2] += w0 * err * dz;
+        pos[i1] -= err * dx; pos[i1 + 1] -= err * dy; pos[i1 + 2] -= err * dz;
       }
     }
     for (int i = 0; i < np - 2; ++i) {
       float w0 = (i == 0) ? 0.0f : 1.0f;
+      int i0 = base + i * 3, i2 = base + (i + 2) * 3;
       float rest2 = rest_lens[rbase + i] + rest_lens[rbase + i + 1];
-      float dx = px[i + 2] - px[i], dy = py[i + 2] - py[i], dz = pz[i + 2] - pz[i];
+      float dx = pos[i2] - pos[i0], dy = pos[i2 + 1] - pos[i0 + 1], dz = pos[i2 + 2] - pos[i0 + 2];
       float len = sqrtf(dx * dx + dy * dy + dz * dz);
       if (len > 1e-6f && len < rest2) {
         float err = (len - rest2) / ((w0 + 1.0f + alpha_b) * len);
-        px[i] += w0 * err * dx; py[i] += w0 * err * dy; pz[i] += w0 * err * dz;
-        px[i + 2] -= err * dx; py[i + 2] -= err * dy; pz[i + 2] -= err * dz;
+        pos[i0] += w0 * err * dx; pos[i0 + 1] += w0 * err * dy; pos[i0 + 2] += w0 * err * dz;
+        pos[i2] -= err * dx; pos[i2 + 1] -= err * dy; pos[i2 + 2] -= err * dz;
       }
     }
     for (int i = 1; i < np; ++i) {
-      if (pz[i] < floor_z) pz[i] = floor_z;
+      int ii = base + i * 3;
+      if (pos[ii + 2] < floor_z) pos[ii + 2] = floor_z;
       for (int k = 0; k < nsph; ++k) {
         float cx = spheres[k * 4 + 0], cy = spheres[k * 4 + 1], cz = spheres[k * 4 + 2], cr = spheres[k * 4 + 3];
-        float rx = px[i] - cx, ry = py[i] - cy, rz = pz[i] - cz, d = sqrtf(rx * rx + ry * ry + rz * rz);
-        if (d < cr && d > 1e-6f) { float sc = cr / d; px[i] = cx + rx * sc; py[i] = cy + ry * sc; pz[i] = cz + rz * sc; }
+        float rx = pos[ii] - cx, ry = pos[ii + 1] - cy, rz = pos[ii + 2] - cz;
+        float d = sqrtf(rx * rx + ry * ry + rz * rz);
+        if (d < cr && d > 1e-6f) {
+          float sc = cr / d;
+          pos[ii] = cx + rx * sc; pos[ii + 1] = cy + ry * sc; pos[ii + 2] = cz + rz * sc;
+        }
       }
     }
   }
-  for (int i = 0; i < np; ++i) {
-    pos[base + i * 3 + 0] = px[i]; pos[base + i * 3 + 1] = py[i]; pos[base + i * 3 + 2] = pz[i];
-    if (i > 0) {
-      vel[base + i * 3 + 0] = fminf(25.0f, fmaxf(-25.0f, (px[i] - ox[i]) * inv_dt));
-      vel[base + i * 3 + 1] = fminf(25.0f, fmaxf(-25.0f, (py[i] - oy[i]) * inv_dt));
-      vel[base + i * 3 + 2] = fminf(25.0f, fmaxf(-25.0f, (pz[i] - oz[i]) * inv_dt));
-    }
+  for (int i = 1; i < np; ++i) {
+    int ii = base + i * 3;
+    vel[ii + 0] = fminf(25.0f, fmaxf(-25.0f, (pos[ii + 0] - old_pos[ii + 0]) * inv_dt));
+    vel[ii + 1] = fminf(25.0f, fmaxf(-25.0f, (pos[ii + 1] - old_pos[ii + 1]) * inv_dt));
+    vel[ii + 2] = fminf(25.0f, fmaxf(-25.0f, (pos[ii + 2] - old_pos[ii + 2]) * inv_dt));
   }
 }
 
@@ -1129,7 +1242,7 @@ __global__ void cu_crowd_rvo_step(const float *pos_in, const float *vel_in, cons
   for (int k = 0; k < no; ++k) {
     float ox = obs[k * 3 + 0] - px, oy = obs[k * 3 + 1] - py, orad = obs[k * 3 + 2] + radius * 1.15f;
     float dist = sqrtf(ox * ox + oy * oy);
-    if (dist < orad + radius * 2.0f && dist > 1e-5f) {
+    if (dist < orad + radius && dist > 1e-5f) {
       float nx = ox / dist, ny = oy / dist, push = fmaxf(0.0f, orad + radius - dist) * inv_tau * 2.0f;
       avx += (-nx * 0.85f - ny * 0.52f) * push; avy += (-ny * 0.85f + nx * 0.52f) * push;
     }
@@ -1198,9 +1311,10 @@ int32_t angelo_gpu_sim_cuda_xpbd_strands(const AngeloXpbdStrandsDesc *d, float *
   if (!d || d->pts_per_strand < 2 || d->pts_per_strand > 128) return -1;
   const size_t bp = size_t(d->num_strands) * size_t(d->pts_per_strand) * 3 * sizeof(float);
   const size_t br = size_t(d->num_strands) * size_t(d->pts_per_strand - 1) * sizeof(float);
-  float *pos = nullptr, *vel = nullptr, *rl = nullptr, *sph = nullptr;
-  auto free_all = [&]() { for (float *p : {pos, vel, rl, sph}) if (p) cudaFree(p); };
-  if (cudaMalloc(&pos, bp) != cudaSuccess || cudaMalloc(&vel, bp) != cudaSuccess || cudaMalloc(&rl, br) != cudaSuccess) {
+  float *pos = nullptr, *vel = nullptr, *old_pos = nullptr, *rl = nullptr, *sph = nullptr;
+  auto free_all = [&]() { for (float *p : {pos, vel, old_pos, rl, sph}) if (p) cudaFree(p); };
+  if (cudaMalloc(&pos, bp) != cudaSuccess || cudaMalloc(&vel, bp) != cudaSuccess ||
+      cudaMalloc(&old_pos, bp) != cudaSuccess || cudaMalloc(&rl, br) != cudaSuccess) {
     free_all(); return -21;
   }
   if (cudaMemcpy(pos, inout_pos, bp, cudaMemcpyHostToDevice) != cudaSuccess ||
@@ -1220,7 +1334,7 @@ int32_t angelo_gpu_sim_cuda_xpbd_strands(const AngeloXpbdStrandsDesc *d, float *
   const float as = d->compliance_stretch / (sdt * sdt), ab = d->compliance_bend / (sdt * sdt);
   for (int s = 0; s < d->frames * d->substeps; ++s) {
     cu_xpbd_strand_substep<<<(d->num_strands + 127) / 128, 128>>>(
-        pos, vel, rl, sph, d->num_strands, d->pts_per_strand, d->iters, ns_c, sdt, inv_dt, damp, as, ab, d->floor_z,
+        pos, vel, old_pos, rl, sph, d->num_strands, d->pts_per_strand, d->iters, ns_c, sdt, inv_dt, damp, as, ab, d->floor_z,
         d->gravity[0], d->gravity[1], d->gravity[2], d->wind[0], d->wind[1], d->wind[2]);
   }
   if (cudaGetLastError() != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess) { free_all(); return -22; }
@@ -1266,6 +1380,641 @@ int32_t angelo_gpu_sim_cuda_crowd_rvo(const AngeloCrowdRvoDesc *d, float *inout_
              cudaMemcpy(inout_vel, v0, ba, cudaMemcpyDeviceToHost) == cudaSuccess &&
              (!out_traj || cudaMemcpy(out_traj, tr, bt, cudaMemcpyDeviceToHost) == cudaSuccess) &&
              (!out_viol || cudaMemcpy(out_viol, vc, sizeof(int32_t), cudaMemcpyDeviceToHost) == cudaSuccess));
+  free_all();
+  return ok ? ANGELO_GPUSIM_BACKEND_CUDA : -23;
+}
+
+/* ==================== v3.1.0 CUDA KERNELS (GEODESIC, RETOPO, UV PACK, PROC DAG) ==================== */
+
+__global__ void cu_geodesic_relax(const uint8_t *solid, const float *dist_in, float *dist_out,
+                                  uint32_t *changed, int n, float vs)
+{
+  int x = blockIdx.x * blockDim.x + threadIdx.x;
+  int y = blockIdx.y * blockDim.y + threadIdx.y;
+  int z = blockIdx.z * blockDim.z + threadIdx.z;
+  if (x >= n || y >= n || z >= n) return;
+  int n2 = n * n;
+  int idx = z * n2 + y * n + x;
+  float best = dist_in[idx];
+  if (!solid[idx]) { dist_out[idx] = best; return; }
+  float orig = best;
+  for (int dz = -1; dz <= 1; ++dz) {
+    int nz = z + dz; if (nz < 0 || nz >= n) continue;
+    for (int dy = -1; dy <= 1; ++dy) {
+      int ny = y + dy; if (ny < 0 || ny >= n) continue;
+      for (int dx = -1; dx <= 1; ++dx) {
+        if (!dx && !dy && !dz) continue;
+        int nx = x + dx; if (nx < 0 || nx >= n) continue;
+        int nidx = nz * n2 + ny * n + nx;
+        if (!solid[nidx]) continue;
+        int manh = abs(dx) + abs(dy) + abs(dz);
+        if (manh > 1) {
+          bool bridge = (dx && solid[z * n2 + y * n + nx]) ||
+                        (dy && solid[z * n2 + ny * n + x]) ||
+                        (dz && solid[nz * n2 + y * n + x]);
+          if (!bridge) continue;
+        }
+        float step = (manh == 1) ? vs : ((manh == 2) ? (vs * 1.41421356f) : (vs * 1.73205081f));
+        float cand = dist_in[nidx] + step;
+        if (cand < best) best = cand;
+      }
+    }
+  }
+  dist_out[idx] = best;
+  if (best + 1e-6f < orig && *changed == 0u) atomicExch(changed, 1u);
+}
+
+__global__ void cu_retopo_smooth_orient(const int32_t *csr_row, const int32_t *csr_nbr,
+                                        const int32_t *color_verts, const float *normals,
+                                        const uint8_t *fixed_mask, float *orient,
+                                        int nv, int c0, int cnt, float damp)
+{
+  int tid = blockIdx.x * blockDim.x + threadIdx.x;
+  if (tid >= cnt) return;
+  int v = color_verts[c0 + tid];
+  if (v < 0 || v >= nv || (fixed_mask && fixed_mask[v])) return;
+  int r0 = csr_row[v], r1 = csr_row[v + 1];
+  if (r1 <= r0) return;
+  float nx = normals[v * 3], ny = normals[v * 3 + 1], nz = normals[v * 3 + 2];
+  float rx = orient[v * 3], ry = orient[v * 3 + 1], rz = orient[v * 3 + 2];
+  float ax = rx * (1.0f - damp), ay = ry * (1.0f - damp), az = rz * (1.0f - damp);
+  float wn = damp / float(r1 - r0);
+  for (int e = r0; e < r1; ++e) {
+    int nb = csr_nbr[e];
+    float ox = orient[nb * 3], oy = orient[nb * 3 + 1], oz = orient[nb * 3 + 2];
+    float dn = ox * nx + oy * ny + oz * nz;
+    float c0x = ox - nx * dn, c0y = oy - ny * dn, c0z = oz - nz * dn;
+    float l0 = sqrtf(c0x * c0x + c0y * c0y + c0z * c0z);
+    if (l0 > 1e-7f) { c0x /= l0; c0y /= l0; c0z /= l0; } else { c0x = rx; c0y = ry; c0z = rz; }
+    float c1x = ny * c0z - nz * c0y, c1y = nz * c0x - nx * c0z, c1z = nx * c0y - ny * c0x;
+    float d0 = rx * c0x + ry * c0y + rz * c0z;
+    float d1 = rx * c1x + ry * c1y + rz * c1z;
+    if (fabsf(d0) >= fabsf(d1)) {
+      float s = (d0 >= 0.0f) ? wn : -wn;
+      ax += c0x * s; ay += c0y * s; az += c0z * s;
+    } else {
+      float s = (d1 >= 0.0f) ? wn : -wn;
+      ax += c1x * s; ay += c1y * s; az += c1z * s;
+    }
+  }
+  float dn = ax * nx + ay * ny + az * nz;
+  ax -= nx * dn; ay -= ny * dn; az -= nz * dn;
+  float len = sqrtf(ax * ax + ay * ay + az * az);
+  if (len > 1e-7f) { orient[v * 3] = ax / len; orient[v * 3 + 1] = ay / len; orient[v * 3 + 2] = az / len; }
+}
+
+__global__ void cu_retopo_smooth_pos(const int32_t *csr_row, const int32_t *csr_nbr,
+                                     const int32_t *color_verts, const float *normals,
+                                     const uint8_t *fixed_mask, const float *orient, float *pos,
+                                     int nv, int c0, int cnt, float sc, float isc, float damp)
+{
+  int tid = blockIdx.x * blockDim.x + threadIdx.x;
+  if (tid >= cnt) return;
+  int v = color_verts[c0 + tid];
+  if (v < 0 || v >= nv || (fixed_mask && fixed_mask[v])) return;
+  int r0 = csr_row[v], r1 = csr_row[v + 1];
+  if (r1 <= r0) return;
+  float nx = normals[v * 3], ny = normals[v * 3 + 1], nz = normals[v * 3 + 2];
+  float ox = orient[v * 3], oy = orient[v * 3 + 1], oz = orient[v * 3 + 2];
+  float tx = ny * oz - nz * oy, ty = nz * ox - nx * oz, tz = nx * oy - ny * ox;
+  float px = pos[v * 3], py = pos[v * 3 + 1], pz = pos[v * 3 + 2];
+  float ax = 0.0f, ay = 0.0f, az = 0.0f;
+  for (int e = r0; e < r1; ++e) {
+    int nb = csr_nbr[e];
+    float pnx = pos[nb * 3], pny = pos[nb * 3 + 1], pnz = pos[nb * 3 + 2];
+    float dx = px - pnx, dy = py - pny, dz = pz - pnz;
+    float ku = rintf((dx * ox + dy * oy + dz * oz) * isc);
+    float kv = rintf((dx * tx + dy * ty + dz * tz) * isc);
+    ax += pnx + (ku * ox + kv * tx) * sc;
+    ay += pny + (ku * oy + kv * ty) * sc;
+    az += pnz + (ku * oz + kv * tz) * sc;
+  }
+  float inv_u = 1.0f / float(r1 - r0);
+  float ddx = (ax * inv_u - px) * damp, ddy = (ay * inv_u - py) * damp, ddz = (az * inv_u - pz) * damp;
+  float dn = ddx * nx + ddy * ny + ddz * nz;
+  pos[v * 3] = px + ddx - nx * dn;
+  pos[v * 3 + 1] = py + ddy - ny * dn;
+  pos[v * 3 + 2] = pz + ddz - nz * dn;
+}
+
+__global__ void cu_uv_pack_scan(const uint32_t *canvas, const uint32_t *bm, uint32_t *best_packed,
+                                int res, int cw, int bw, int bh, int bwords, int step, int mux, int muy)
+{
+  int ox = (blockIdx.x * blockDim.x + threadIdx.x) * step;
+  int oy = (blockIdx.y * blockDim.y + threadIdx.y) * step;
+  if (ox + bw > res || oy + bh > res) return;
+  int ws = ox >> 5, bs = ox & 31;
+  for (int y = 0; y < bh; ++y) {
+    int crow = (oy + y) * cw, brow = y * bwords;
+    for (int w = 0; w < bwords; ++w) {
+      uint32_t m = bm[brow + w];
+      if (!m) continue;
+      int dw = ws + w;
+      if (bs == 0) { if (canvas[crow + dw] & m) return; }
+      else {
+        if (canvas[crow + dw] & (m << bs)) return;
+        if (dw + 1 < cw && (canvas[crow + dw + 1] & (m >> (32 - bs)))) return;
+      }
+    }
+  }
+  uint32_t ext = uint32_t(max(muy, oy + bh) + max(mux, ox + bw));
+  uint32_t key = ((ext & 0xFFFu) << 20u) | ((uint32_t(oy) & 0x3FFu) << 10u) | (uint32_t(ox) & 0x3FFu);
+  atomicMin(best_packed, key);
+}
+
+__device__ inline uint32_t cu_pcg(uint32_t x) {
+  uint32_t s = x * 747796405u + 2891336453u;
+  uint32_t w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+  return (w >> 22u) ^ w;
+}
+__device__ inline float cu_h2f(int ix, int iy, uint32_t seed) {
+  uint32_t h = cu_pcg(uint32_t(ix) * 374761393u + uint32_t(iy) * 668265263u + seed * 1442695041u);
+  return float(h & 0x00FFFFFFu) * (1.0f / 16777216.0f);
+}
+__device__ inline float cu_tnoise(float u, float v, int per, uint32_t seed) {
+  float x = u * float(per), y = v * float(per);
+  int x0 = int(floorf(x)), y0 = int(floorf(y));
+  float fx = x - float(x0), fy = y - float(y0);
+  float sx = fx * fx * (3.0f - 2.0f * fx), sy = fy * fy * (3.0f - 2.0f * fy);
+  int wx0 = ((x0 % per) + per) % per, wx1 = (wx0 + 1) % per;
+  int wy0 = ((y0 % per) + per) % per, wy1 = (wy0 + 1) % per;
+  float nx0 = cu_h2f(wx0, wy0, seed) * (1.0f - sx) + cu_h2f(wx1, wy0, seed) * sx;
+  float nx1 = cu_h2f(wx0, wy1, seed) * (1.0f - sx) + cu_h2f(wx1, wy1, seed) * sx;
+  return nx0 * (1.0f - sy) + nx1 * sy;
+}
+__device__ inline float cu_sample_wrap(const float *img, int res, float u, float v) {
+  float fu = u - floorf(u), fv = v - floorf(v);
+  float x = fu * float(res), y = fv * float(res);
+  int x0 = int(floorf(x)) % res, y0 = int(floorf(y)) % res;
+  int x1 = (x0 + 1) % res, y1 = (y0 + 1) % res;
+  float tx = x - floorf(x), ty = y - floorf(y);
+  float c0 = img[y0 * res + x0] * (1.0f - tx) + img[y0 * res + x1] * tx;
+  float c1 = img[y1 * res + x0] * (1.0f - tx) + img[y1 * res + x1] * tx;
+  return c0 * (1.0f - ty) + c1 * ty;
+}
+
+__global__ void cu_proc_dag_op(const float *in_a, const float *in_b, float *out_buf,
+                               int op_kind, int res, uint32_t seed, int octaves, int blend_mode,
+                               float scale, float p0, float p1, float p2, float p3, float p4)
+{
+  int x = blockIdx.x * blockDim.x + threadIdx.x;
+  int y = blockIdx.y * blockDim.y + threadIdx.y;
+  if (x >= res || y >= res) return;
+  int idx = y * res + x;
+  float inv_res = 1.0f / float(res), u = float(x) * inv_res, v = float(y) * inv_res;
+  if (op_kind == 0) {
+    int oct = max(1, min(8, octaves));
+    float pers = fminf(0.95f, fmaxf(0.1f, p0 > 0.0f ? p0 : 0.5f));
+    float lac = fminf(4.0f, fmaxf(1.2f, p1 > 0.0f ? p1 : 2.0f));
+    int per = max(2, int(rintf(fmaxf(1.0f, scale))));
+    float amp = 1.0f, norm = 0.0f, acc = 0.0f;
+    for (int o = 0; o < oct; ++o) {
+      acc += amp * cu_tnoise(u, v, per, seed + uint32_t(o) * 97u);
+      norm += amp; amp *= pers;
+      per = max(per + 1, int(rintf(float(per) * lac)));
+    }
+    out_buf[idx] = fminf(1.0f, fmaxf(0.0f, acc / fmaxf(1e-6f, norm)));
+  } else if (op_kind == 1) {
+    int cells = max(2, int(rintf(fmaxf(1.0f, scale))));
+    float jitter = fminf(1.0f, fmaxf(0.0f, p3 > 0.0f ? p3 : 0.85f));
+    float gx = u * float(cells), gy = v * float(cells);
+    int cx = int(floorf(gx)), cy = int(floorf(gy));
+    float d1 = 1e9f, d2 = 1e9f;
+    for (int oy = -1; oy <= 1; ++oy)
+      for (int ox = -1; ox <= 1; ++ox) {
+        int nx = ((cx + ox) % cells + cells) % cells, ny = ((cy + oy) % cells + cells) % cells;
+        float px = float(cx + ox) + 0.5f + (cu_h2f(nx, ny, seed) - 0.5f) * jitter;
+        float py = float(cy + oy) + 0.5f + (cu_h2f(nx, ny, seed + 19937u) - 0.5f) * jitter;
+        float dist = hypotf(gx - px, gy - py);
+        if (dist < d1) { d2 = d1; d1 = dist; } else if (dist < d2) { d2 = dist; }
+      }
+    out_buf[idx] = fminf(1.0f, fmaxf(0.0f, (p0 >= 0.5f) ? (d2 - d1) : d1));
+  } else if (op_kind == 2) {
+    int xp = (x + 1) % res, xm = (x + res - 1) % res, yp = (y + 1) % res, ym = (y + res - 1) % res;
+    float gx = (in_b[y * res + xp] - in_b[y * res + xm]) * 0.5f;
+    float gy = (in_b[yp * res + x] - in_b[ym * res + x]) * 0.5f;
+    out_buf[idx] = fminf(1.0f, fmaxf(0.0f, cu_sample_wrap(in_a, res, u + gx * p0 * 0.1f, v + gy * p0 * 0.1f)));
+  } else if (op_kind == 3) {
+    float intensity = p0 * 0.02f;
+    int samples = max(2, min(16, int(rintf(p2))));
+    float cu = u, cv = v, acc = in_a[idx];
+    for (int s = 1; s < samples; ++s) {
+      int ix = int(floorf((cu - floorf(cu)) * float(res))) % res;
+      int iy = int(floorf((cv - floorf(cv)) * float(res))) % res;
+      float gx = (in_b[iy * res + ((ix + 1) % res)] - in_b[iy * res + ((ix + res - 1) % res)]) * 0.5f;
+      float gy = (in_b[((iy + 1) % res) * res + ix] - in_b[((iy + res - 1) % res) * res + ix]) * 0.5f;
+      cu += gx * intensity; cv += gy * intensity;
+      acc += cu_sample_wrap(in_a, res, cu, cv);
+    }
+    out_buf[idx] = fminf(1.0f, fmaxf(0.0f, acc / float(samples)));
+  } else if (op_kind == 4) {
+    float t = fminf(1.0f, fmaxf(0.0f, (in_a[idx] - p0) / fmaxf(1e-5f, p1 - p0)));
+    t = powf(t, 1.0f / fminf(10.0f, fmaxf(0.05f, p2 > 0.0f ? p2 : 1.0f)));
+    out_buf[idx] = fminf(1.0f, fmaxf(0.0f, p3 + t * (p4 - p3)));
+  } else if (op_kind == 5) {
+    float hw = fmaxf(1e-4f, (1.0f - fminf(0.999f, fmaxf(0.0f, p1))) * 0.5f);
+    out_buf[idx] = fminf(1.0f, fmaxf(0.0f, (in_a[idx] - (p0 - hw)) / fmaxf(1e-5f, 2.0f * hw)));
+  } else if (op_kind == 6) {
+    float a = in_a ? in_a[idx] : 0.0f, b = in_b ? in_b[idx] : 0.0f, f = fminf(1.0f, fmaxf(0.0f, p2));
+    float rv = b;
+    if (blend_mode == 1) rv = a + b;
+    else if (blend_mode == 2) rv = a * b;
+    else if (blend_mode == 3) rv = 1.0f - (1.0f - a) * (1.0f - b);
+    else if (blend_mode == 4) rv = fmaxf(a, b);
+    else if (blend_mode == 5) rv = fminf(a, b);
+    else if (blend_mode == 6) rv = (a < 0.5f) ? (2.0f * a * b) : (1.0f - 2.0f * (1.0f - a) * (1.0f - b));
+    out_buf[idx] = fminf(1.0f, fmaxf(0.0f, a * (1.0f - f) + rv * f));
+  } else if (op_kind == 7) {
+    float str = (p0 > 0.0f) ? p0 : 2.4f;
+    int xp = (x + 1) % res, xm = (x + res - 1) % res, yp = (y + 1) % res, ym = (y + res - 1) % res;
+    float dhx = (in_a[y * res + xp] - in_a[y * res + xm]) * str;
+    float dhy = (in_a[yp * res + x] - in_a[ym * res + x]) * str;
+    float il = rsqrtf(dhx * dhx + dhy * dhy + 1.0f);
+    out_buf[idx * 3 + 0] = 0.5f * (-dhx * il) + 0.5f;
+    out_buf[idx * 3 + 1] = 0.5f * (-dhy * il) + 0.5f;
+    out_buf[idx * 3 + 2] = 0.5f * il + 0.5f;
+  } else if (op_kind == 8) {
+    float str = (p0 > 0.0f) ? p0 : 1.0f;
+    int rad = max(1, min(32, int(rintf(p1 > 0.0f ? p1 : 8.0f))));
+    float h0 = in_a[idx], occ = 0.0f;
+    for (int dir = 0; dir < 8; ++dir) {
+      float ang = float(dir) * (2.0f * kPi / 8.0f);
+      float dx = cosf(ang), dy = sinf(ang), ms = 0.0f;
+      for (int step = 1; step <= rad; ++step) {
+        int sx = ((x + int(rintf(dx * float(step)))) % res + res) % res;
+        int sy = ((y + int(rintf(dy * float(step)))) % res + res) % res;
+        float sl = (in_a[sy * res + sx] - h0) / (float(step) * inv_res * 8.0f + 1e-4f);
+        if (sl > ms) ms = sl;
+      }
+      occ += ms * rsqrtf(1.0f + ms * ms);
+    }
+    out_buf[idx] = fminf(1.0f, fmaxf(0.0f, 1.0f - (occ * 0.125f) * str));
+  }
+}
+
+void angelo_gpu_sim_cuda_purge_pool(void)
+{
+  cuda_pool().purge();
+}
+
+void angelo_gpu_sim_cuda_pool_stats(int64_t *bytes_cached, int32_t *buffers_cached)
+{
+  auto &pool = cuda_pool();
+  std::lock_guard<std::mutex> lk(pool.mtx);
+  if (bytes_cached) *bytes_cached = int64_t(pool.cached_bytes);
+  if (buffers_cached) *buffers_cached = int32_t(pool.entries.size());
+}
+
+int32_t angelo_gpu_sim_cuda_geodesic_voxel(const AngeloGeodesicVoxelDesc *d, const uint8_t *solid_mask,
+                                           const int32_t *bone_seed_voxels, const int32_t *bone_seed_offsets,
+                                           const float *vert_pos, float *out_weights)
+{
+  const int n = d->grid_res, n2 = n * n, n3 = n2 * n, nb = d->num_bones, nv = d->num_verts;
+  const float inv_vs = 1.0f / std::max(1e-6f, d->voxel_size);
+  std::vector<int32_t> vert_vox(size_t(nv), 0);
+  for (int v = 0; v < nv; ++v) {
+    const float vx = vert_pos[v * 3 + 0];
+    const float vy = vert_pos[v * 3 + 1];
+    const float vz = vert_pos[v * 3 + 2];
+    int gx = int(std::clamp((vx - d->domain_min[0]) * inv_vs, 0.0f, float(n - 1)));
+    int gy = int(std::clamp((vy - d->domain_min[1]) * inv_vs, 0.0f, float(n - 1)));
+    int gz = int(std::clamp((vz - d->domain_min[2]) * inv_vs, 0.0f, float(n - 1)));
+    int idx = gz * n2 + gy * n + gx;
+    if (!solid_mask[idx]) {
+      float best = 1e30f;
+      for (int oz = -2; oz <= 2; ++oz) {
+        const int nz = gz + oz;
+        if (nz < 0 || nz >= n) continue;
+        const float dz = (d->domain_min[2] + (float(nz) + 0.5f) * d->voxel_size) - vz;
+        for (int oy = -2; oy <= 2; ++oy) {
+          const int ny = gy + oy;
+          if (ny < 0 || ny >= n) continue;
+          const float dy = (d->domain_min[1] + (float(ny) + 0.5f) * d->voxel_size) - vy;
+          for (int ox = -2; ox <= 2; ++ox) {
+            const int nx = gx + ox;
+            if (nx < 0 || nx >= n) continue;
+            const int ni = nz * n2 + ny * n + nx;
+            if (solid_mask[ni]) {
+              const float dx = (d->domain_min[0] + (float(nx) + 0.5f) * d->voxel_size) - vx;
+              const float dd = dx * dx + dy * dy + dz * dz;
+              if (dd < best) { best = dd; idx = ni; }
+            }
+          }
+        }
+      }
+    }
+    vert_vox[v] = idx;
+  }
+  uint8_t *d_solid = nullptr;
+  float *d_d0 = nullptr, *d_d1 = nullptr;
+  uint32_t *d_chg = nullptr;
+  auto free_all = [&]() {
+    if (d_solid) cudaFree(d_solid); if (d_d0) cudaFree(d_d0);
+    if (d_d1) cudaFree(d_d1); if (d_chg) cudaFree(d_chg);
+  };
+  if (cudaMalloc(&d_solid, size_t(n3)) != cudaSuccess ||
+      cudaMalloc(&d_d0, size_t(n3) * sizeof(float)) != cudaSuccess ||
+      cudaMalloc(&d_d1, size_t(n3) * sizeof(float)) != cudaSuccess ||
+      cudaMalloc(&d_chg, sizeof(uint32_t)) != cudaSuccess ||
+      cudaMemcpy(d_solid, solid_mask, size_t(n3), cudaMemcpyHostToDevice) != cudaSuccess) {
+    free_all(); return -21;
+  }
+  dim3 blk(4, 4, 4), grd((n + 3) / 4, (n + 3) / 4, (n + 3) / 4);
+  std::vector<float> hdist(static_cast<size_t>(n3)), raw_w(size_t(nv) * size_t(nb), 0.0f);
+  const float pwr = std::clamp(d->falloff, 0.5f, 8.0f);
+  const int max_waves = std::min(n * 3, 256);
+  for (int b = 0; b < nb; ++b) {
+    std::fill(hdist.begin(), hdist.end(), 1e20f);
+    int s0 = std::max(0, std::min(d->num_seeds, bone_seed_offsets[b]));
+    int s1 = std::max(s0, std::min(d->num_seeds, bone_seed_offsets[b + 1]));
+    for (int s = s0; s < s1; ++s) {
+      int vi = bone_seed_voxels[s];
+      if (vi >= 0 && vi < n3) hdist[vi] = 0.0f;
+    }
+    if (cudaMemcpy(d_d0, hdist.data(), size_t(n3) * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess) {
+      free_all(); return -21;
+    }
+    float *cur = d_d0, *nxt = d_d1;
+    for (int w = 0; w < max_waves; w += 12) {
+      if (cudaMemset(d_chg, 0, sizeof(uint32_t)) != cudaSuccess) {
+        free_all(); return -22;
+      }
+      for (int k = 0; k < std::min(12, max_waves - w); ++k) {
+        cu_geodesic_relax<<<grd, blk>>>(d_solid, cur, nxt, d_chg, n, d->voxel_size);
+        std::swap(cur, nxt);
+      }
+      uint32_t hchg = 0;
+      if (cudaGetLastError() != cudaSuccess ||
+          cudaMemcpy(&hchg, d_chg, sizeof(uint32_t), cudaMemcpyDeviceToHost) != cudaSuccess)
+      {
+        free_all(); return -22;
+      }
+      if (hchg == 0u) break;
+    }
+    if (cudaMemcpy(hdist.data(), cur, size_t(n3) * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess) {
+      free_all(); return -23;
+    }
+    for (int v = 0; v < nv; ++v) {
+      float gd = hdist[vert_vox[v]];
+      raw_w[size_t(v) * size_t(nb) + size_t(b)] = (gd < 1e10f) ? (1.0f / std::pow(gd + d->voxel_size * 0.25f, pwr)) : 0.0f;
+    }
+  }
+  free_all();
+  bool any_unreached = false;
+  for (int v = 0; v < nv && !any_unreached; ++v) {
+    float s = 0.0f;
+    for (int b = 0; b < nb; ++b) s += raw_w[size_t(v) * size_t(nb) + size_t(b)];
+    if (s <= 1e-12f) any_unreached = true;
+  }
+  if (any_unreached) {
+    std::vector<float> bctr(size_t(nb) * 3, 0.0f);
+    std::vector<uint8_t> has_seed(size_t(nb), 0);
+    for (int b = 0; b < nb; ++b) {
+      int s0 = std::max(0, std::min(d->num_seeds, bone_seed_offsets[b]));
+      int s1 = std::max(s0, std::min(d->num_seeds, bone_seed_offsets[b + 1]));
+      int cnt_s = 0;
+      for (int s = s0; s < s1; ++s) {
+        int vi = bone_seed_voxels[s];
+        if (vi < 0 || vi >= n3) continue;
+        int sz = vi / n2, srem = vi - sz * n2, sy = srem / n, sx = srem - sy * n;
+        bctr[size_t(b) * 3 + 0] += d->domain_min[0] + (float(sx) + 0.5f) * d->voxel_size;
+        bctr[size_t(b) * 3 + 1] += d->domain_min[1] + (float(sy) + 0.5f) * d->voxel_size;
+        bctr[size_t(b) * 3 + 2] += d->domain_min[2] + (float(sz) + 0.5f) * d->voxel_size;
+        cnt_s++;
+      }
+      if (cnt_s > 0) {
+        has_seed[size_t(b)] = 1;
+        bctr[size_t(b) * 3 + 0] /= float(cnt_s);
+        bctr[size_t(b) * 3 + 1] /= float(cnt_s);
+        bctr[size_t(b) * 3 + 2] /= float(cnt_s);
+      }
+    }
+    for (int v = 0; v < nv; ++v) {
+      float s = 0.0f;
+      for (int b = 0; b < nb; ++b) s += raw_w[size_t(v) * size_t(nb) + size_t(b)];
+      if (s > 1e-12f) continue;
+      for (int b = 0; b < nb; ++b) {
+        if (!has_seed[size_t(b)]) continue;
+        float ex = vert_pos[v * 3 + 0] - bctr[size_t(b) * 3 + 0];
+        float ey = vert_pos[v * 3 + 1] - bctr[size_t(b) * 3 + 1];
+        float ez = vert_pos[v * 3 + 2] - bctr[size_t(b) * 3 + 2];
+        float ed = std::sqrt(ex * ex + ey * ey + ez * ez);
+        raw_w[size_t(v) * size_t(nb) + size_t(b)] = 1.0f / std::pow(ed + d->voxel_size * 0.25f, pwr);
+      }
+    }
+  }
+  for (int v = 0; v < nv; ++v) {
+    float s = 0.0f;
+    for (int b = 0; b < nb; ++b) s += raw_w[size_t(v) * size_t(nb) + size_t(b)];
+    float inv_s = (s > 1e-12f) ? (1.0f / s) : 0.0f;
+    for (int b = 0; b < nb; ++b) out_weights[size_t(v) * size_t(nb) + size_t(b)] = raw_w[size_t(v) * size_t(nb) + size_t(b)] * inv_s;
+  }
+  return ANGELO_GPUSIM_BACKEND_CUDA;
+}
+
+int32_t angelo_gpu_sim_cuda_retopo_smooth(const AngeloRetopoSmoothDesc *d, const int32_t *csr_row_ptr,
+                                          const int32_t *csr_nbrs, const int32_t *color_offsets,
+                                          const int32_t *color_verts, const float *normals,
+                                          const uint8_t *fixed_mask, float *inout_orient, float *inout_pos)
+{
+  const int nv = d->num_verts, ne = csr_row_ptr[nv], ncv = color_offsets[d->num_colors];
+  int32_t *d_row = nullptr, *d_nbr = nullptr, *d_cv = nullptr;
+  float *d_nrm = nullptr, *d_ori = nullptr, *d_pos = nullptr;
+  uint8_t *d_fix = nullptr;
+  auto free_all = [&]() {
+    if (d_row) cudaFree(d_row); if (d_nbr) cudaFree(d_nbr); if (d_cv) cudaFree(d_cv);
+    if (d_nrm) cudaFree(d_nrm); if (d_ori) cudaFree(d_ori); if (d_pos) cudaFree(d_pos);
+    if (d_fix) cudaFree(d_fix);
+  };
+  if (cudaMalloc(&d_row, size_t(nv + 1) * sizeof(int32_t)) != cudaSuccess ||
+      cudaMalloc(&d_nbr, size_t(std::max(1, ne)) * sizeof(int32_t)) != cudaSuccess ||
+      cudaMalloc(&d_cv, size_t(std::max(1, ncv)) * sizeof(int32_t)) != cudaSuccess ||
+      cudaMalloc(&d_nrm, size_t(nv) * 3 * sizeof(float)) != cudaSuccess ||
+      cudaMalloc(&d_ori, size_t(nv) * 3 * sizeof(float)) != cudaSuccess ||
+      (d->mode == 1 && cudaMalloc(&d_pos, size_t(nv) * 3 * sizeof(float)) != cudaSuccess) ||
+      (fixed_mask && cudaMalloc(&d_fix, size_t(nv)) != cudaSuccess)) {
+    free_all(); return -21;
+  }
+  cudaMemcpy(d_row, csr_row_ptr, size_t(nv + 1) * sizeof(int32_t), cudaMemcpyHostToDevice);
+  if (ne > 0) cudaMemcpy(d_nbr, csr_nbrs, size_t(ne) * sizeof(int32_t), cudaMemcpyHostToDevice);
+  if (ncv > 0) cudaMemcpy(d_cv, color_verts, size_t(ncv) * sizeof(int32_t), cudaMemcpyHostToDevice);
+  cudaMemcpy(d_nrm, normals, size_t(nv) * 3 * sizeof(float), cudaMemcpyHostToDevice);
+  cudaMemcpy(d_ori, inout_orient, size_t(nv) * 3 * sizeof(float), cudaMemcpyHostToDevice);
+  if (d->mode == 1) cudaMemcpy(d_pos, inout_pos, size_t(nv) * 3 * sizeof(float), cudaMemcpyHostToDevice);
+  if (fixed_mask) cudaMemcpy(d_fix, fixed_mask, size_t(nv), cudaMemcpyHostToDevice);
+  const float sc = std::max(1e-6f, d->scale), isc = d->inv_scale > 0.0f ? d->inv_scale : (1.0f / sc);
+  const float damp = std::clamp(d->damping, 0.1f, 1.0f);
+  for (int it = 0; it < d->iterations; ++it) {
+    for (int c = 0; c < d->num_colors; ++c) {
+      int c0 = color_offsets[c], cnt = color_offsets[c + 1] - c0;
+      if (cnt <= 0) continue;
+      if (d->mode == 0)
+        cu_retopo_smooth_orient<<<(cnt + 255) / 256, 256>>>(d_row, d_nbr, d_cv, d_nrm, d_fix, d_ori, nv, c0, cnt, damp);
+      else
+        cu_retopo_smooth_pos<<<(cnt + 255) / 256, 256>>>(d_row, d_nbr, d_cv, d_nrm, d_fix, d_ori, d_pos, nv, c0, cnt, sc, isc, damp);
+    }
+  }
+  bool ok = (cudaGetLastError() == cudaSuccess && cudaDeviceSynchronize() == cudaSuccess);
+  if (ok) {
+    if (d->mode == 0) ok = (cudaMemcpy(inout_orient, d_ori, size_t(nv) * 3 * sizeof(float), cudaMemcpyDeviceToHost) == cudaSuccess);
+    else ok = (cudaMemcpy(inout_pos, d_pos, size_t(nv) * 3 * sizeof(float), cudaMemcpyDeviceToHost) == cudaSuccess);
+  }
+  free_all();
+  return ok ? ANGELO_GPUSIM_BACKEND_CUDA : -23;
+}
+
+int32_t angelo_gpu_sim_cuda_uv_pack(const AngeloUvPackDesc *d, const float *uv_tris,
+                                    const int32_t *island_tri_offsets, const int32_t *island_order,
+                                    float *out_transforms, float *out_efficiency)
+{
+  const int ni = d->num_islands, res = std::clamp(d->grid_res, 64, 1024);
+  const int rot_steps = d->allow_rotate ? std::clamp(d->rotation_steps, 1, 16) : 1;
+  const float margin = std::clamp(d->margin, 0.0f, 0.1f);
+  const int margin_px = std::max(0, int(std::ceil(margin * float(res) * 0.5f)));
+  const int cw = (res + 31) / 32, step = (res >= 256) ? 2 : 1;
+  uint32_t *d_canvas = nullptr, *d_bm = nullptr, *d_best = nullptr;
+  auto free_all = [&]() { if (d_canvas) cudaFree(d_canvas); if (d_bm) cudaFree(d_bm); if (d_best) cudaFree(d_best); };
+  if (cudaMalloc(&d_canvas, size_t(res) * size_t(cw) * sizeof(uint32_t)) != cudaSuccess ||
+      cudaMalloc(&d_bm, size_t(res) * size_t(cw) * sizeof(uint32_t)) != cudaSuccess ||
+      cudaMalloc(&d_best, sizeof(uint32_t)) != cudaSuccess) { free_all(); return -21; }
+  double total_area = 0.0; float max_span = 1e-6f;
+  std::vector<float> areas(size_t(ni), 0.0f);
+  for (int i = 0; i < ni; ++i) {
+    float mnu = 1e20f, mnv = 1e20f, mxu = -1e20f, mxv = -1e20f; double a = 0.0;
+    for (int t = island_tri_offsets[i]; t < island_tri_offsets[i + 1]; ++t) {
+      const float *tp = uv_tris + t * 6;
+      a += 0.5 * std::fabs(double(tp[2] - tp[0]) * double(tp[5] - tp[1]) - double(tp[4] - tp[0]) * double(tp[3] - tp[1]));
+      for (int k = 0; k < 3; ++k) {
+        mnu = std::min(mnu, tp[k * 2]); mnv = std::min(mnv, tp[k * 2 + 1]);
+        mxu = std::max(mxu, tp[k * 2]); mxv = std::max(mxv, tp[k * 2 + 1]);
+      }
+    }
+    areas[i] = float(a); total_area += a;
+    if (island_tri_offsets[i + 1] > island_tri_offsets[i]) max_span = std::max(max_span, std::max(mxu - mnu, mxv - mnv));
+  }
+  std::vector<int32_t> order(static_cast<size_t>(ni));
+  for (int i = 0; i < ni; ++i) order[i] = island_order ? island_order[i] : i;
+  if (!island_order) std::sort(order.begin(), order.end(), [&](int a, int b) { return areas[a] > areas[b]; });
+  float base_sc = std::min(total_area > 1e-9 ? float(std::sqrt(0.88 / total_area)) : 1.0f, (1.0f - 2.0f * margin) / max_span);
+  float lo = base_sc * 0.15f, hi = base_sc * 1.15f, best_sc = lo;
+  bool found = false;
+  std::vector<float> best_x(size_t(ni) * 4, 0.0f), trial_x(size_t(ni) * 4, 0.0f);
+  std::vector<uint32_t> hcanvas(size_t(res) * size_t(cw), 0u), hbm(size_t(res) * size_t(cw), 0u), win_bits;
+  for (int iter = 0; iter < 6; ++iter) {
+    float mid = (iter == 0) ? base_sc : 0.5f * (lo + hi);
+    float sc_px = mid * float(res);
+    std::fill(hcanvas.begin(), hcanvas.end(), 0u);
+    bool all_fit = true; int mux = 0, muy = 0;
+    for (int idx = 0; idx < ni; ++idx) {
+      int isl = order[idx], t0 = island_tri_offsets[isl], t1 = island_tri_offsets[isl + 1];
+      cudaMemcpy(d_canvas, hcanvas.data(), hcanvas.size() * sizeof(uint32_t), cudaMemcpyHostToDevice);
+      uint32_t win_key = 0xFFFFFFFFu; float win_ang = 0.0f, win_mnu = 0.0f, win_mnv = 0.0f;
+      int win_bw = 0, win_bh = 0, win_bwords = 0;
+      for (int r = 0; r < rot_steps; ++r) {
+        float ang = float(r) * (2.0f * kPi / float(rot_steps)), ca = std::cos(ang), sa = std::sin(ang);
+        float mnu = 1e20f, mnv = 1e20f, mxu = -1e20f, mxv = -1e20f;
+        for (int t = t0; t < t1; ++t) {
+          const float *tp = uv_tris + t * 6;
+          for (int k = 0; k < 3; ++k) {
+            float ru = tp[k * 2] * ca - tp[k * 2 + 1] * sa, rv = tp[k * 2] * sa + tp[k * 2 + 1] * ca;
+            mnu = std::min(mnu, ru); mnv = std::min(mnv, rv); mxu = std::max(mxu, ru); mxv = std::max(mxv, rv);
+          }
+        }
+        int bw = std::clamp(int(std::ceil((mxu - mnu) * sc_px)) + margin_px * 2 + 1, 1, res);
+        int bh = std::clamp(int(std::ceil((mxv - mnv) * sc_px)) + margin_px * 2 + 1, 1, res);
+        int bwords = (bw + 31) / 32;
+        std::fill_n(hbm.begin(), size_t(bh) * size_t(bwords), 0u);
+        for (int t = t0; t < t1; ++t) {
+          const float *tp = uv_tris + t * 6; float px[3], py[3];
+          for (int k = 0; k < 3; ++k) {
+            px[k] = ((tp[k * 2] * ca - tp[k * 2 + 1] * sa) - mnu) * sc_px + float(margin_px);
+            py[k] = ((tp[k * 2] * sa + tp[k * 2 + 1] * ca) - mnv) * sc_px + float(margin_px);
+          }
+          int x0 = std::max(0, int(std::floor(std::min({px[0], px[1], px[2]}))) - margin_px);
+          int x1 = std::min(bw - 1, int(std::ceil(std::max({px[0], px[1], px[2]}))) + margin_px);
+          int y0 = std::max(0, int(std::floor(std::min({py[0], py[1], py[2]}))) - margin_px);
+          int y1 = std::min(bh - 1, int(std::ceil(std::max({py[0], py[1], py[2]}))) + margin_px);
+          for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x)
+              hbm[size_t(y) * size_t(bwords) + size_t(x >> 5)] |= (1u << (x & 31));
+        }
+        uint32_t init_k = 0xFFFFFFFFu;
+        cudaMemcpy(d_bm, hbm.data(), size_t(bh) * size_t(bwords) * sizeof(uint32_t), cudaMemcpyHostToDevice);
+        cudaMemcpy(d_best, &init_k, sizeof(uint32_t), cudaMemcpyHostToDevice);
+        dim3 b2(16, 16), g2(((res - bw) / step + 16) / 16, ((res - bh) / step + 16) / 16);
+        cu_uv_pack_scan<<<g2, b2>>>(d_canvas, d_bm, d_best, res, cw, bw, bh, bwords, step, mux, muy);
+        uint32_t key = 0xFFFFFFFFu;
+        cudaMemcpy(&key, d_best, sizeof(uint32_t), cudaMemcpyDeviceToHost);
+        if (key < win_key) {
+          win_key = key; win_ang = ang; win_mnu = mnu; win_mnv = mnv;
+          win_bw = bw; win_bh = bh; win_bwords = bwords;
+          win_bits.assign(hbm.begin(), hbm.begin() + size_t(bh) * size_t(bwords));
+        }
+      }
+      if (win_key == 0xFFFFFFFFu) { all_fit = false; break; }
+      int ox = int(win_key & 0x3FFu), oy = int((win_key >> 10u) & 0x3FFu), ws = ox >> 5, bs = ox & 31;
+      for (int y = 0; y < win_bh; ++y)
+        for (int w = 0; w < win_bwords; ++w) {
+          uint32_t m = win_bits[size_t(y) * size_t(win_bwords) + size_t(w)];
+          if (!m) continue;
+          if (bs == 0) hcanvas[size_t(oy + y) * size_t(cw) + size_t(ws + w)] |= m;
+          else {
+            hcanvas[size_t(oy + y) * size_t(cw) + size_t(ws + w)] |= (m << bs);
+            if (ws + w + 1 < cw) hcanvas[size_t(oy + y) * size_t(cw) + size_t(ws + w + 1)] |= (m >> (32 - bs));
+          }
+        }
+      mux = std::max(mux, ox + win_bw); muy = std::max(muy, oy + win_bh);
+      float inv_r = 1.0f / float(res);
+      trial_x[isl * 4 + 0] = float(ox + margin_px) * inv_r - win_mnu * mid;
+      trial_x[isl * 4 + 1] = float(oy + margin_px) * inv_r - win_mnv * mid;
+      trial_x[isl * 4 + 2] = win_ang; trial_x[isl * 4 + 3] = mid;
+    }
+    if (all_fit) { found = true; best_sc = mid; best_x = trial_x; lo = mid; } else hi = mid;
+  }
+  free_all();
+  if (!found) return -25;
+  std::memcpy(out_transforms, best_x.data(), size_t(ni) * 4 * sizeof(float));
+  if (out_efficiency) *out_efficiency = std::clamp(float(total_area * double(best_sc) * double(best_sc)), 0.0f, 1.0f);
+  return ANGELO_GPUSIM_BACKEND_CUDA;
+}
+
+int32_t angelo_gpu_sim_cuda_proc_dag(const AngeloProcDagOpDesc *d, const float *in_a,
+                                     const float *in_b, float *out_buf)
+{
+  if ((d->op_kind == ANGELO_PROCDAG_WARP || d->op_kind == ANGELO_PROCDAG_SLOPE_BLUR) && (!in_a || !in_b)) {
+    return -2;
+  }
+  if ((d->op_kind == ANGELO_PROCDAG_LEVELS || d->op_kind == ANGELO_PROCDAG_HISTOGRAM_SCAN ||
+       d->op_kind == ANGELO_PROCDAG_HEIGHT_TO_NORMAL || d->op_kind == ANGELO_PROCDAG_HEIGHT_TO_AO) &&
+      !in_a)
+  {
+    return -2;
+  }
+  const int res = d->resolution;
+  const size_t n2 = size_t(res) * size_t(res);
+  const size_t in_bytes = n2 * sizeof(float);
+  const size_t out_bytes = (d->op_kind == ANGELO_PROCDAG_HEIGHT_TO_NORMAL) ? (n2 * 3 * sizeof(float)) : in_bytes;
+  float *da = nullptr, *db = nullptr, *dout = nullptr;
+  auto free_all = [&]() {
+    auto &pool = cuda_pool();
+    if (da) pool.release(da, in_bytes);
+    if (db) pool.release(db, in_bytes);
+    if (dout) pool.release(dout, out_bytes);
+  };
+  if (in_a) da = static_cast<float *>(cuda_pool().acquire(in_bytes));
+  if (in_b) db = static_cast<float *>(cuda_pool().acquire(in_bytes));
+  dout = static_cast<float *>(cuda_pool().acquire(out_bytes));
+  if ((in_a && !da) || (in_b && !db) || !dout) { free_all(); return -21; }
+  if ((in_a && cudaMemcpy(da, in_a, in_bytes, cudaMemcpyHostToDevice) != cudaSuccess) ||
+      (in_b && cudaMemcpy(db, in_b, in_bytes, cudaMemcpyHostToDevice) != cudaSuccess))
+  {
+    free_all(); return -21;
+  }
+  dim3 blk(16, 16), grd((res + 15) / 16, (res + 15) / 16);
+  cu_proc_dag_op<<<grd, blk>>>(da, db, dout, d->op_kind, res, uint32_t(d->seed), d->octaves, d->blend_mode,
+                               d->scale, d->param0, d->param1, d->param2, d->param3, d->param4);
+  bool ok = (cudaGetLastError() == cudaSuccess && cudaDeviceSynchronize() == cudaSuccess &&
+             cudaMemcpy(out_buf, dout, out_bytes, cudaMemcpyDeviceToHost) == cudaSuccess);
   free_all();
   return ok ? ANGELO_GPUSIM_BACKEND_CUDA : -23;
 }

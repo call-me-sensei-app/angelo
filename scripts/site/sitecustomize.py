@@ -115,9 +115,12 @@ def _angelo_shipped_bytecode(version_folder):
     bytecode folder, so nothing is ever written next to a shipped source.
     """
     import _imp
+    import _thread
     import importlib.machinery as machinery
     import importlib.util
+    import io
     import marshal
+    import struct
     import types
 
     cache_tag = sys.implementation.cache_tag
@@ -126,6 +129,7 @@ def _angelo_shipped_bytecode(version_folder):
     if cache_tag is None or sys.flags.optimize:
         return
     root = os.path.normcase(os.path.join(os.path.realpath(version_folder), ""))
+    root_len = len(root)
     magic = importlib.util.MAGIC_NUMBER
     source_hash = importlib.util.source_hash
     # Sealed release installs place a marker file in <version_folder> (angelo_python_bytecode.py --seal):
@@ -136,6 +140,135 @@ def _angelo_shipped_bytecode(version_folder):
         and os.environ.get("ANGELO_CHECK_SHIPPED_BYTECODE") != "1"
     )
 
+    # Optional packed shipped-bytecode archive (<version_folder>/.angelo_bytecode.pak, format ANGBC01):
+    # consolidates thousands of small __pycache__/*.pyc files into chunked zlib/lzma blocks while keeping
+    # every .py source file intact on disk (tracebacks, inspect.getsource, tracked-scripts). Opened via
+    # io.open_code so PEP 578 confinement audits the archive path like any loose .pyc file.
+    pak_path = os.path.join(version_folder, ".angelo_bytecode.pak")
+    pak_lock = _thread.allocate_lock()
+    pak_state = [0, None, None, None, {}]  # [init_flag (0=uninit, 1=ready, -1=absent/bad), fh, chunks, entries, lru]
+    pak_codecs = [None, None]  # [zlib_decompress, lzma_decompress]
+    win32 = sys.platform == "win32"
+
+    def _pak_key(rel):
+        if "\\" in rel:
+            rel = rel.replace("\\", "/")
+        return rel.lower() if win32 else rel
+
+    def _pak_load():
+        if pak_state[0] != 0:
+            return pak_state[0] == 1
+        if not os.path.isfile(pak_path):
+            pak_state[0] = -1
+            return False
+        try:
+            import zlib
+        except Exception:
+            pak_state[0] = -1
+            return False
+        with pak_lock:
+            if pak_state[0] != 0:
+                return pak_state[0] == 1
+            fh = None
+            try:
+                pak_codecs[0] = zlib.decompress
+                fh = io.open_code(pak_path)
+                header = fh.read(24)
+                if len(header) != 24 or header[:8] != b"ANGBC01\x00":
+                    raise ValueError("bad pak magic")
+                index_offset, index_comp_len, chunk_count = struct.unpack("<QII", header[8:24])
+                fh.seek(index_offset)
+                index_raw = zlib.decompress(fh.read(index_comp_len))
+                pos = 0
+                (tag_len,) = struct.unpack_from("<H", index_raw, pos)
+                pos += 2
+                pak_tag = index_raw[pos:pos + tag_len].decode("utf-8")
+                pos += tag_len
+                if pak_tag != cache_tag:
+                    raise ValueError("cache_tag mismatch")
+                (idx_chunks,) = struct.unpack_from("<I", index_raw, pos)
+                pos += 4
+                if idx_chunks != chunk_count:
+                    raise ValueError("chunk_count mismatch")
+                chunks = []
+                for _ in range(chunk_count):
+                    chunks.append(struct.unpack_from("<QIB", index_raw, pos))
+                    pos += 13
+                (entry_count,) = struct.unpack_from("<I", index_raw, pos)
+                pos += 4
+                entries = {}
+                for _ in range(entry_count):
+                    (plen,) = struct.unpack_from("<H", index_raw, pos)
+                    pos += 2
+                    rel = index_raw[pos:pos + plen].decode("utf-8")
+                    pos += plen
+                    cid, off, length = struct.unpack_from("<HII", index_raw, pos)
+                    pos += 10
+                    if cid >= chunk_count:
+                        raise ValueError("bad chunk id")
+                    entries[_pak_key(rel)] = (cid, off, length)
+                pak_state[1] = fh
+                pak_state[2] = chunks
+                pak_state[3] = entries
+                pak_state[0] = 1
+                return True
+            except Exception:
+                if fh is not None:
+                    try:
+                        fh.close()
+                    except OSError:
+                        pass
+                pak_state[0] = -1
+                return False
+
+    def _pak_read(source_path):
+        if pak_state[0] == -1:
+            return None
+        if pak_state[0] == 0 and not _pak_load():
+            return None
+        norm = os.path.normcase(source_path)
+        if norm.startswith(root):
+            rel = norm[root_len:]
+        else:
+            real_norm = os.path.normcase(os.path.realpath(source_path))
+            if not real_norm.startswith(root):
+                return None
+            rel = real_norm[root_len:]
+        entry = pak_state[3].get(_pak_key(rel))
+        if entry is None:
+            return None
+        cid, off, length = entry
+        lru = pak_state[4]
+        raw = None
+        codec = 0
+        with pak_lock:
+            chunk = lru.get(cid)
+            if chunk is None:
+                c_off, c_len, codec = pak_state[2][cid]
+                fh = pak_state[1]
+                fh.seek(c_off)
+                raw = fh.read(c_len)
+        if chunk is None:
+            if codec == 0:
+                chunk = raw
+            elif codec == 1:
+                chunk = pak_codecs[0](raw)
+            elif codec == 2:
+                if pak_codecs[1] is None:
+                    import _lzma
+                    pak_codecs[1] = _lzma.LZMADecompressor
+                chunk = pak_codecs[1]().decompress(raw)
+            else:
+                return None
+            with pak_lock:
+                if cid not in lru:
+                    if len(lru) >= 8:
+                        del lru[next(iter(lru))]
+                    lru[cid] = chunk
+        if off + length > len(chunk):
+            return None
+        return memoryview(chunk)[off:off + length]
+
     python_get_code = machinery.SourceFileLoader.get_code
 
     def get_code(self, fullname):
@@ -143,12 +276,18 @@ def _angelo_shipped_bytecode(version_folder):
         source_path = self.get_filename(fullname)
         folder, name = os.path.split(source_path)
         if name.endswith(".py"):
+            data = None
             try:
-                data = self.get_data(os.path.join(folder, "__pycache__", "%s.%s.pyc" % (name[:-3], cache_tag)))
-            except OSError:
-                data = b""
+                data = _pak_read(source_path)
+            except Exception:
+                data = None
+            if data is None:
+                try:
+                    data = self.get_data(os.path.join(folder, "__pycache__", "%s.%s.pyc" % (name[:-3], cache_tag)))
+                except OSError:
+                    data = b""
             # PEP 552 flags 0b11: hash-based and checked, the only kind the install step writes.
-            if data[:4] == magic and data[4:8] == b"\x03\x00\x00\x00":
+            if len(data) >= 16 and data[:4] == magic and data[4:8] == b"\x03\x00\x00\x00":
                 if sealed or data[8:16] == source_hash(self.get_data(source_path)):
                     try:
                         code = marshal.loads(memoryview(data)[16:])

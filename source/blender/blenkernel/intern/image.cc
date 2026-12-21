@@ -738,10 +738,12 @@ void BKE_image_free_old_buffers(Main *bmain)
   const int64_t ctime = BLI_time_now_seconds_i();
 
   /*
-   * Run garbage collector once for every collecting period of time
-   * if textimeout is 0, that's the option to NOT run the collector
+   * Run garbage collector once per collecting period of elapsed time (not modulo wall-clock
+   * seconds, which skipped collection whenever redraws missed the exact modulo second).
+   * If textimeout is 0, that's the option to NOT run the collector.
    */
-  if (U.textimeout == 0 || ctime % U.texcollectrate || ctime == lasttime) {
+  const int collect_rate = max_ii(U.texcollectrate, 1);
+  if (U.textimeout == 0 || (lasttime != 0 && (ctime - lasttime) < collect_rate)) {
     return;
   }
 
@@ -987,6 +989,21 @@ bool BKE_image_cached_tile_metadata(
   r_size[0] = buffer->x;
   r_size[1] = buffer->y;
   *r_channels = buffer->channels;
+  IMB_freeImBuf(buffer);
+  return true;
+}
+
+bool BKE_image_has_cached_ibuf_for_tile(Image *image, const int tile_number)
+{
+  if (image == nullptr || image->runtime == nullptr || image->runtime->cache == nullptr) {
+    return false;
+  }
+  std::scoped_lock lock(image->runtime->cache_mutex);
+  const int index = BKE_image_has_multiple_ibufs(image) ? 0 : IMA_NO_INDEX;
+  ImBuf *buffer = image_get_cached_ibuf_for_index_entry(image, index, tile_number, nullptr);
+  if (buffer == nullptr) {
+    return false;
+  }
   IMB_freeImBuf(buffer);
   return true;
 }
@@ -5314,8 +5331,13 @@ static ImBuf *image_acquire_ibuf(Image *ima,
       }
     }
 
-    /* We only want movies and sequences to be memory limited. */
-    if (ibuf != nullptr && !ELEM(ima->source, IMA_SRC_MOVIE, IMA_SRC_SEQUENCE)) {
+    /* We want movies, sequences, and clean disk-backed UDIM tiles to participate in LRU memory
+     * eviction so 4K/8K UDIM painting does not pin every tile permanently in CPU RAM. */
+    const bool is_evictable_udim = (ibuf != nullptr) && (ima->source == IMA_SRC_TILED) &&
+                                   !(ibuf->userflags & IB_BITMAPDIRTY) &&
+                                   !BKE_image_has_packedfile(ima);
+    if (ibuf != nullptr && !ELEM(ima->source, IMA_SRC_MOVIE, IMA_SRC_SEQUENCE) && !is_evictable_udim)
+    {
       ibuf->userflags |= IB_PERSISTENT;
     }
   }

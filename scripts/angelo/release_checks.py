@@ -424,7 +424,12 @@ def agent_runtime_problems(folder, platform, runner=None, exclusive=False):
     if not problems:
         problems += _config_key_problems(folder / files["required"][0], pin)
     if exclusive:
-        app_helpers = {"angelo_dictate"} if platform == "macos" else set()
+        app_helpers = (
+            {"angelo_dictate", "angelo_facecam"} if platform == "macos"
+            else {"angelo_dictate"} if platform == "linux"
+            else {"angelo_dictate.exe"} if platform == "windows"
+            else set()
+        )
         for name in sorted(app_helpers):
             if (folder / name).is_file() and _code_problem(folder / name, platform):
                 problems.append(_code_problem(folder / name, platform))

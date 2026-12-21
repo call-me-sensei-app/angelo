@@ -93,17 +93,22 @@ class OSLManager {
   void tag_update();
   bool need_update() const;
 
+#ifdef WITH_OSL
+  void destroy_state();
+#endif
+
  private:
 #ifdef WITH_OSL
+  struct State;
+  State &ensure_state();
+
   void shading_system_free();
 
   void foreach_shading_system(const std::function<void(OSL::ShadingSystem *)> &callback);
   void foreach_render_services(const std::function<void(OSLRenderServices *)> &callback);
 
   Device *device_;
-  map<string, OSLShaderInfo> loaded_shaders;
-
-  map<DeviceType, std::shared_ptr<OSL::ShadingSystem>> ss_map;
+  State *state_ = nullptr;
 
   bool need_update_;
 #endif
@@ -117,6 +122,8 @@ class OSLShaderManager : public ShaderManager {
  public:
   OSLShaderManager() = default;
   ~OSLShaderManager() override = default;
+
+  static unique_ptr<ShaderManager> create_instance();
 
   bool use_osl() override
   {

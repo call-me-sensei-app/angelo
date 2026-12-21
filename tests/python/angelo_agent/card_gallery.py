@@ -719,6 +719,7 @@ FACTORIES = {
     ("pbr_paint_card", "PbrPaintCard"): _v30_corner_card("pbr_paint_card", "PbrPaintCard", object_name="Hero", layer_count=2),
     ("v30_fluids_card", "V30FluidsCard"): _v30_corner_card("v30_fluids_card", "V30FluidsCard", mesh_name="Domain"),
     ("v30_pipeline_card", "V30PipelineCard"): _v30_corner_card("v30_pipeline_card", "V30PipelineCard", mesh_name="Hero", scene_meshes=4),
+    ("agent_macro_card", "AgentMacroCard"): _v30_corner_card("agent_macro_card", "AgentMacroCard", mesh_name="Hero", selected_count=1, recorded_steps=3),
     ("blockout_video_card", "BlockoutGuideCard"): _v30_corner_card("blockout_video_card", "BlockoutGuideCard", camera_name="Camera"),
     ("pro_scene_card", "ProSceneCard"): _v30_corner_card("pro_scene_card", "ProSceneCard", object_name="Gear", object_type="MESH", selected_count=2),
     ("v27_physics_card", "V27PhysicsCard"): _v30_corner_card("v27_physics_card", "V27PhysicsCard", mesh_name="Wall", selected_count=1),

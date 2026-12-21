@@ -191,9 +191,12 @@ class ReferenceStore:
 
     def tool_images(self, result):
         """Only admitted native observation UUIDs, never arbitrary output paths."""
-        records = result.get('views', [])
-        # Three views, or angelo_view's six reference pairs (view_spec.MAX_PAIRS), each one picture.
-        if not isinstance(records, list) or len(records) > MAX_TOOL_IMAGES:
+        raw_views = result.get('views', [])
+        if not isinstance(raw_views, list):
+            raise ValueError('A native observation returns at most %d images' % MAX_TOOL_IMAGES)
+        from . import post_review_hooks
+        records = post_review_hooks.collect_post_preview_views(result, list(raw_views))
+        if len(records) > MAX_TOOL_IMAGES:
             raise ValueError('A native observation returns at most %d images' % MAX_TOOL_IMAGES)
         for record in records:
             self.checked_path(record)
@@ -490,9 +493,7 @@ def record_codex_result(context, result, content, *, scope, params, delivery_own
                    if isinstance(record, dict) and str(record.get("mime", "")).startswith("image/")]
         digests = [url_digest(url) for url in urls] if proving(context) is not None else []
         if len(digests) == len(records) and all(digests):
-            # The SHA-256 of the exact bytes each returned data URL carries, paired in packing order.
             expected(context, records, digests)
             return
         record = getattr(context, "record_unconfirmed_images", None)
-        if callable(record):
-            record(context.references.tool_images(result))
+        if callable(record): record(context.references.tool_images(result))

@@ -232,13 +232,45 @@ set_source_files_properties(intern/usd_confined_resolver.cc PROPERTIES
   COMPILE_DEFINITIONS "MFB_PACKAGE_NAME=blender_confined_resolver;MFB_ALT_PACKAGE_NAME=blender_confined_resolver"
 )
 
-blender_add_lib(bf_io_usd "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")
+if(WITH_USD_LAZY_DLOPEN)
+  add_definitions(-DWITH_USD_LAZY_DLOPEN)
+  set(STUB_SRC
+    intern/usd_lazy_stub.cc
+    intern/usd_lazy_bridge_api.hh
+    usd.hh
+    usd_confined_resolver.hh
+    usd_api_hook.hh
+    usd_api_modifier.hh
+  )
+  set(STUB_LIB
+    PRIVATE bf::blenlib
+    PRIVATE bf::depsgraph
+    PRIVATE bf::dna
+    PRIVATE bf::intern::guardedalloc
+    PRIVATE bf::dependencies::optional::usd
+  )
+  blender_add_lib(bf_io_usd "${STUB_SRC}" "${INC}" "${INC_SYS}" "${STUB_LIB}")
 
-# RNA_prototypes.hh
-add_dependencies(bf_io_usd bf_rna)
+  # Real USD + Hydra implementation built as OBJECT library and linked only into libangelo_usd_bridge.dylib.
+  add_library(bf_io_usd_impl OBJECT ${SRC})
+  target_include_directories(bf_io_usd_impl PRIVATE ${INC})
+  target_include_directories(bf_io_usd_impl SYSTEM PRIVATE ${INC_SYS})
+  target_link_libraries(bf_io_usd_impl ${LIB})
+  target_compile_options(bf_io_usd_impl PRIVATE -fPIC)
+  set_target_properties(bf_io_usd_impl PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  add_dependencies(bf_io_usd_impl bf_rna)
+  if(COMMAND target_precompile_headers)
+    target_precompile_headers(bf_io_usd_impl PRIVATE intern/usd_precomp.hh)
+  endif()
+else()
+  blender_add_lib(bf_io_usd "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")
 
-if(COMMAND target_precompile_headers)
-  target_precompile_headers(bf_io_usd PRIVATE intern/usd_precomp.hh)
+  # RNA_prototypes.hh
+  add_dependencies(bf_io_usd bf_rna)
+
+  if(COMMAND target_precompile_headers)
+    target_precompile_headers(bf_io_usd PRIVATE intern/usd_precomp.hh)
+  endif()
 endif()
 
 if(WITH_GTESTS)

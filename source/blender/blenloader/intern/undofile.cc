@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <zstd.h>
 
 /* open/close */
 #ifndef _WIN32
@@ -95,6 +96,77 @@ void BLO_memfile_free(MemFile *memfile)
   MEM_SAFE_DELETE(memfile->shared_storage);
   MEM_SAFE_DELETE(memfile->stored_ids);
   memfile->size = 0;
+  memfile->has_compressed_chunks = false;
+}
+
+size_t BLO_memfile_compress_cold(MemFile *memfile)
+{
+  if (memfile == nullptr || memfile->has_compressed_chunks) {
+    return 0;
+  }
+  constexpr size_t kMinCompressBytes = 4096;
+  size_t total_saved = 0;
+  bool any_compressed = false;
+  char *scratch = nullptr;
+  size_t scratch_cap = 0;
+
+  for (MemFileChunk &chunk : memfile->chunks) {
+    /* Only compress chunks exclusively owned by this step and NOT aliased by any future step.
+     * `!is_identical` guarantees this step owns `buf`; `!is_identical_future` guarantees the next
+     * step did not reuse `buf`, so replacing `buf` cannot dangle any pointer in another step. */
+    if (chunk.is_identical || chunk.is_identical_future || chunk.compressed_size != 0 ||
+        chunk.size < kMinCompressBytes || chunk.buf == nullptr)
+    {
+      continue;
+    }
+    const size_t bound = ZSTD_compressBound(chunk.size);
+    if (bound > scratch_cap) {
+      MEM_SAFE_DELETE(scratch);
+      scratch = MEM_new_array_uninitialized<char>(bound, "MemFileZstdScratch");
+      scratch_cap = bound;
+    }
+    const size_t csize = ZSTD_compress(scratch, bound, chunk.buf, chunk.size, 1);
+    if (ZSTD_isError(csize) || csize == 0 || csize + 64 >= (chunk.size * 7) / 8) {
+      continue;
+    }
+    char *packed = MEM_new_array_uninitialized<char>(csize, "MemFileChunkZstd");
+    memcpy(packed, scratch, csize);
+    MEM_delete(chunk.buf);
+    chunk.buf = packed;
+    chunk.compressed_size = csize;
+    const size_t saved = chunk.size - csize;
+    memfile->size = (memfile->size >= saved) ? (memfile->size - saved) : 0;
+    total_saved += saved;
+    any_compressed = true;
+  }
+
+  MEM_SAFE_DELETE(scratch);
+  if (any_compressed) {
+    memfile->has_compressed_chunks = true;
+  }
+  return total_saved;
+}
+
+void BLO_memfile_decompress(MemFile *memfile)
+{
+  if (memfile == nullptr || !memfile->has_compressed_chunks) {
+    return;
+  }
+  for (MemFileChunk &chunk : memfile->chunks) {
+    if (chunk.compressed_size == 0 || chunk.buf == nullptr) {
+      continue;
+    }
+    BLI_assert(!chunk.is_identical);
+    char *raw = MEM_new_array_uninitialized<char>(chunk.size, "Chunk buffer");
+    const size_t decoded = ZSTD_decompress(raw, chunk.size, chunk.buf, chunk.compressed_size);
+    BLI_assert(!ZSTD_isError(decoded) && decoded == chunk.size);
+    UNUSED_VARS_NDEBUG(decoded);
+    MEM_delete(chunk.buf);
+    chunk.buf = raw;
+    memfile->size += (chunk.size - chunk.compressed_size);
+    chunk.compressed_size = 0;
+  }
+  memfile->has_compressed_chunks = false;
 }
 
 void BLO_memfile_stored_id_add(MemFile *memfile, const ID &id)
@@ -139,6 +211,7 @@ void BLO_memfile_merge(MemFile *first, MemFile *second)
     if (!fc.is_identical) {
       if (MemFileChunk *sc = buffer_to_second_memchunk.lookup_default(fc.buf, nullptr)) {
         BLI_assert(sc->is_identical);
+        BLI_assert(fc.compressed_size == 0);
         sc->is_identical = false;
         fc.is_identical = true;
         second->size += sc->size;
@@ -165,6 +238,10 @@ void BLO_memfile_write_init(WriteData *wd,
                             MemFile *reference_memfile)
 {
   wd->use_memfile = true;
+
+  if (reference_memfile != nullptr && reference_memfile->has_compressed_chunks) {
+    BLO_memfile_decompress(reference_memfile);
+  }
 
   mem_data->written_memfile = written_memfile;
   mem_data->reference_memfile = reference_memfile;
@@ -241,6 +318,7 @@ void BLO_memfile_chunk_add(MemFileWriteData *mem_data, const char *buf, size_t s
     curchunk = memfile->chunk_pool->alloc();
   }
   curchunk->size = size;
+  curchunk->compressed_size = 0;
   curchunk->buf = nullptr;
   curchunk->is_identical = false;
   /* This is unsafe in the sense that an app handler or other code that does not
@@ -343,7 +421,27 @@ static int64_t undo_read(FileReader *reader, void *buffer, size_t size)
         readsize = chunk->size - chunkoffset;
       }
 
-      memcpy(POINTER_OFFSET(buffer, totread), chunk->buf + chunkoffset, readsize);
+      const char *src_buf = chunk->buf;
+      if (chunk->compressed_size != 0) {
+        if (undo->decompressed_chunk != chunk) {
+          if (chunk->size > undo->decompressed_cap) {
+            MEM_SAFE_DELETE(undo->decompressed_buf);
+            undo->decompressed_buf = MEM_new_array_uninitialized<char>(
+                chunk->size, "UndoReaderZstdScratch");
+            undo->decompressed_cap = chunk->size;
+          }
+          const size_t decoded = ZSTD_decompress(
+              undo->decompressed_buf, chunk->size, chunk->buf, chunk->compressed_size);
+          if (ZSTD_isError(decoded) || decoded != chunk->size) {
+            printf("illegal zstd undo chunk read\n");
+            return 0;
+          }
+          undo->decompressed_chunk = chunk;
+        }
+        src_buf = undo->decompressed_buf;
+      }
+
+      memcpy(POINTER_OFFSET(buffer, totread), src_buf + chunkoffset, readsize);
       totread += readsize;
       undo->reader.offset += off64_t(readsize);
       seek += readsize;
@@ -364,7 +462,9 @@ static int64_t undo_read(FileReader *reader, void *buffer, size_t size)
 
 static void undo_close(FileReader *reader)
 {
-  MEM_delete(reader);
+  UndoReader *undo = reinterpret_cast<UndoReader *>(reader);
+  MEM_SAFE_DELETE(undo->decompressed_buf);
+  MEM_delete(undo);
 }
 
 FileReader *BLO_memfile_new_filereader(MemFile *memfile, int undo_direction)

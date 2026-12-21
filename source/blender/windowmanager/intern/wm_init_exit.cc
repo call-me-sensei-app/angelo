@@ -543,9 +543,8 @@ void WM_init(bContext *C, int argc, const char **argv)
 
   ED_render_clear_mtex_copybuf();
 
-  wm_history_file_read();
-
   if (!G.background) {
+    wm_history_file_read();
     ui::string_search::read_recent_searches_file();
   }
 

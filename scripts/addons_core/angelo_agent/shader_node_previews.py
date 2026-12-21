@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Live Shader Editor node preview thumbnails drawn directly above shader nodes via GPU overlay."""
 
+from collections import OrderedDict
 import hashlib
 import math
 
@@ -10,7 +11,20 @@ import numpy as np
 
 _NODE_PREVIEW_HANDLE = None
 _NODE_PREVIEW_ENABLED = False
-_PREVIEW_TEX_CACHE = {}
+_PREVIEW_TEX_CACHE = OrderedDict()
+_MAX_PREVIEW_TEX = 96
+
+
+def clear_preview_cache(*_args):
+    _PREVIEW_TEX_CACHE.clear()
+    _NODE_FP_CACHE.clear()
+
+
+_persistent = getattr(getattr(getattr(bpy, "app", None), "handlers", None), "persistent", None)
+if callable(_persistent):
+    _on_load_post_clear = _persistent(clear_preview_cache)
+else:
+    _on_load_post_clear = clear_preview_cache
 
 
 def _node_fingerprint(node):
@@ -42,6 +56,23 @@ def render_node_preview_pixels(node, size=64):
     if ntype == "TEX_IMAGE" and getattr(node, "image", None) is not None and node.image.size[0] > 0:
         img = node.image
         iw, ih = int(img.size[0]), int(img.size[1])
+        # v3.1.0: Never allocate 256MB-1GB float32 pixel copies on the main thread for 4K/8K textures!
+        # Use Blender's lightweight preview icon when available for >1MP images.
+        if iw * ih > 1024 * 1024:
+            prev = getattr(img, "preview", None)
+            if prev is not None and getattr(prev, "image_size", (0, 0))[0] > 0:
+                pw, ph = int(prev.image_size[0]), int(prev.image_size[1])
+                raw_p = getattr(prev, "image_pixels_float", None)
+                if raw_p is not None and len(raw_p) == pw * ph * 4:
+                    arr = np.asarray(raw_p, dtype=np.float32).reshape((ph, pw, 4))
+                    iy = np.clip((yy * (ph - 1)).astype(np.int32), 0, ph - 1)
+                    ix = np.clip((xx * (pw - 1)).astype(np.int32), 0, pw - 1)
+                    return arr[iy, ix]
+            # Fast visual placeholder if preview icon isn't generated yet (avoids main-thread hitch).
+            out[..., 0] = 0.25 + 0.5 * xx
+            out[..., 1] = 0.25 + 0.5 * yy
+            out[..., 2] = 0.35
+            return out
         pix = np.empty(iw * ih * 4, dtype=np.float32)
         img.pixels.foreach_get(pix)
         arr = pix.reshape((ih, iw, 4))
@@ -137,10 +168,35 @@ _PREVIEW_TYPES = frozenset({
 })
 
 
+_CACHED_IMG_SHADER = None
+_NODE_FP_CACHE = {}   # (tree_ptr, node_ptr) -> (timestamp, fp)
+_FP_RECHECK_S = 0.25
+_MAX_RENDERS_PER_DRAW = 4
+_REDRAW_QUEUED = False
+
+
+def _redraw_node_editors():
+    global _REDRAW_QUEUED
+    _REDRAW_QUEUED = False
+    wm = getattr(bpy.context, "window_manager", None)
+    if wm is None:
+        return None
+    for win in wm.windows:
+        scr = getattr(win, "screen", None)
+        if scr is None:
+            continue
+        for area in scr.areas:
+            if area.type == "NODE_EDITOR":
+                area.tag_redraw()
+    return None
+
+
 def _draw_shader_node_previews():
+    global _CACHED_IMG_SHADER, _REDRAW_QUEUED
     if not _NODE_PREVIEW_ENABLED or bpy.app.background:
         return
     try:
+        import time
         import gpu
         from gpu_extras.batch import batch_for_shader
     except Exception:
@@ -153,7 +209,13 @@ def _draw_shader_node_previews():
     if nt is None:
         return
     v2d = region.view2d
-    img_shader = gpu.shader.from_builtin("IMAGE")
+    if _CACHED_IMG_SHADER is None:
+        _CACHED_IMG_SHADER = gpu.shader.from_builtin("IMAGE")
+    img_shader = _CACHED_IMG_SHADER
+    now = time.monotonic()
+    tree_ptr = nt.as_pointer()
+    renders_this_frame = 0
+    needs_more = False
     gpu.state.blend_set("ALPHA")
     for node in nt.nodes:
         if node.type not in _PREVIEW_TYPES or node.hide:
@@ -163,15 +225,29 @@ def _draw_shader_node_previews():
         w, h = abs(x1 - x0), abs(y1 - y0)
         if w < 18 or h < 18 or x1 < 0 or y1 < 0 or x0 > region.width or y0 > region.height:
             continue
-        fp = _node_fingerprint(node)
+        nkey = (tree_ptr, node.as_pointer())
+        cached_fp = _NODE_FP_CACHE.get(nkey)
+        if cached_fp is not None and (now - cached_fp[0]) < _FP_RECHECK_S:
+            fp = cached_fp[1]
+        else:
+            fp = _node_fingerprint(node)
+            if len(_NODE_FP_CACHE) > 2048:
+                _NODE_FP_CACHE.clear()
+            _NODE_FP_CACHE[nkey] = (now, fp)
         tex = _PREVIEW_TEX_CACHE.get(fp)
-        if tex is None:
+        if tex is not None:
+            _PREVIEW_TEX_CACHE.move_to_end(fp)
+        elif renders_this_frame < _MAX_RENDERS_PER_DRAW:
             rgba = render_node_preview_pixels(node, size=64)
             buf = gpu.types.Buffer("FLOAT", 64 * 64 * 4, rgba.ravel())
             tex = gpu.types.GPUTexture((64, 64), format="RGBA16F", data=buf)
-            if len(_PREVIEW_TEX_CACHE) > 96:
-                _PREVIEW_TEX_CACHE.clear()
+            while len(_PREVIEW_TEX_CACHE) >= _MAX_PREVIEW_TEX:
+                _PREVIEW_TEX_CACHE.popitem(last=False)
             _PREVIEW_TEX_CACHE[fp] = tex
+            renders_this_frame += 1
+        else:
+            needs_more = True
+            continue
         pos = ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
         uv = ((0, 0), (1, 0), (1, 1), (0, 1))
         batch = batch_for_shader(img_shader, "TRI_FAN", {"pos": pos, "texCoord": uv})
@@ -179,6 +255,9 @@ def _draw_shader_node_previews():
         img_shader.uniform_sampler("image", tex)
         batch.draw(img_shader)
     gpu.state.blend_set("NONE")
+    if needs_more and not _REDRAW_QUEUED:
+        _REDRAW_QUEUED = True
+        bpy.app.timers.register(_redraw_node_editors, first_interval=0.016)
 
 
 def set_shader_node_previews(enabled=True):
@@ -199,4 +278,18 @@ def set_shader_node_previews(enabled=True):
             except Exception:
                 pass
             _NODE_PREVIEW_HANDLE = None
+            clear_preview_cache()
+        handlers = getattr(getattr(bpy, "app", None), "handlers", None)
+        lp = getattr(handlers, "load_post", None)
+        if lp is not None:
+            if _NODE_PREVIEW_ENABLED and _on_load_post_clear not in lp:
+                try:
+                    lp.append(_on_load_post_clear)
+                except Exception:
+                    pass
+            elif not _NODE_PREVIEW_ENABLED and _on_load_post_clear in lp:
+                try:
+                    lp.remove(_on_load_post_clear)
+                except Exception:
+                    pass
     return {"enabled": _NODE_PREVIEW_ENABLED, "cached_thumbnails": len(_PREVIEW_TEX_CACHE)}

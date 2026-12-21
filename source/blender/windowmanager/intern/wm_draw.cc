@@ -28,15 +28,18 @@
 #include "BLI_math_vector_c.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLI_rect.hh"
+#include "BLI_time.hh"
 #include "BLI_vector.hh"
 #include "BLI_utildefines.hh"
 
 #include "BKE_context.hh"
+#include "BKE_global.hh"
 #include "BKE_image.hh"
 #include "BKE_layer.hh"
 #include "BKE_scene.hh"
 #include "BKE_screen.hh"
 
+#include "GHOST_IContext.hh"
 #include "GHOST_ISystem.hh"
 #include "GHOST_IWindow.hh"
 #include "GHOST_Rect.hh"
@@ -540,7 +543,31 @@ static void wm_region_test_gizmo_do_draw(bContext *C,
   }
 }
 
-static void wm_region_test_render_do_draw(const Scene *scene,
+static double g_wm_draw_last_input_time = 0.0;
+static double g_wm_draw_last_taa_settle_time = 0.0;
+static double g_wm_draw_taa_next_due_time = 0.0;
+
+void wm_draw_note_user_input()
+{
+  g_wm_draw_last_input_time = BLI_time_now_seconds();
+  g_wm_draw_taa_next_due_time = 0.0;
+}
+
+int wm_draw_taa_settle_sleep_us()
+{
+  if (g_wm_draw_taa_next_due_time <= 0.0) {
+    return 0;
+  }
+  const double remaining = g_wm_draw_taa_next_due_time - BLI_time_now_seconds();
+  if (remaining <= 0.0002) {
+    return 1000;
+  }
+  const int us = int(remaining * 1000000.0);
+  return (us > 16500) ? 16500 : us;
+}
+
+static void wm_region_test_render_do_draw(const wmWindowManager *wm,
+                                          const Scene *scene,
                                           Depsgraph *depsgraph,
                                           ScrArea *area,
                                           ARegion *region)
@@ -566,6 +593,32 @@ static void wm_region_test_render_do_draw(const Scene *scene,
       engine->flag &= ~RE_ENGINE_DO_DRAW;
     }
     else if (viewport && GPU_viewport_do_update(viewport)) {
+#ifdef __APPLE__
+      /* ProMotion 120 Hz static TAA settle pacing: while the user is actively orbiting,
+       * sculpting, or playing animation, run at full display refresh; once idle for >150 ms
+       * with only static TAA accumulation remaining, pace at 60 Hz (-35-55% GPU power). */
+      static const bool disable_taa_pace =
+          (getenv("ANGELO_DISABLE_TAA_SETTLE_PACE") != nullptr &&
+           getenv("ANGELO_DISABLE_TAA_SETTLE_PACE")[0] == '1');
+      if (!disable_taa_pace && !G.background && !(G.f & G_FLAG_EVENT_SIMULATE) &&
+          wm != nullptr && !ED_screen_animation_playing(wm))
+      {
+        const double now = BLI_time_now_seconds();
+        if ((now - g_wm_draw_last_input_time) > 0.15) {
+          constexpr double kSettleIntervalSec = 1.0 / 60.0;
+          const double elapsed = now - g_wm_draw_last_taa_settle_time;
+          if (elapsed < (kSettleIntervalSec - 0.0005)) {
+            GPU_viewport_tag_update(viewport);
+            g_wm_draw_taa_next_due_time = g_wm_draw_last_taa_settle_time + kSettleIntervalSec;
+            return;
+          }
+          g_wm_draw_last_taa_settle_time = now;
+          g_wm_draw_taa_next_due_time = 0.0;
+        }
+      }
+#else
+      UNUSED_VARS(wm);
+#endif
       ED_region_tag_redraw_no_rebuild(region);
     }
   }
@@ -1743,7 +1796,7 @@ static bool wm_draw_update_test_window(Main *bmain, bContext *C, wmWindow *win)
   ED_screen_areas_iter (win, screen, area) {
     for (ARegion &region : area->regionbase) {
       wm_region_test_gizmo_do_draw(C, area, &region, true);
-      wm_region_test_render_do_draw(scene, depsgraph, area, &region);
+      wm_region_test_render_do_draw(wm, scene, depsgraph, area, &region);
 #ifdef WITH_XR_OPENXR
       wm_region_test_xr_do_draw(wm, area, &region);
 #endif
@@ -1832,6 +1885,33 @@ void wm_draw_update(bContext *C)
 
   CTX_rna_disallow_write_set_p(C, &rna_disallow_writes);
 
+  /* Clean-idle fast path: test which non-minimized windows actually need redraw before taking
+   * the main GPU lock, allocating an autorelease pool, or rotating Metal safe-free lists. */
+  Vector<wmWindow *, 4> windows_to_draw;
+  for (wmWindow &win : wm->windows) {
+#if defined(WIN32) || defined(__APPLE__)
+    const GHOST_IWindow *ghost_window = static_cast<GHOST_IWindow *>(win.runtime->ghostwin);
+    if (ghost_window != nullptr && ghost_window->getState() == GHOST_kWindowStateMinimized) {
+      /* Do not render minimized windows (saves GPU/CPU burn and avoids macOS nextDrawable stalls). */
+      continue;
+    }
+#endif
+    CTX_wm_window_set(C, &win);
+    if (wm_draw_update_test_window(bmain, C, &win)) {
+      windows_to_draw.append(&win);
+    }
+  }
+  CTX_wm_window_set(C, nullptr);
+
+  const bool needs_context_restore = (wm->runtime->windrawable == nullptr &&
+                                      GPU_context_active_get() == nullptr);
+  if (windows_to_draw.is_empty() && wm_surfaces_is_empty() && !needs_context_restore &&
+      !GPU_has_pending_housekeeping())
+  {
+    CTX_rna_disallow_write_set_p(C, nullptr);
+    return;
+  }
+
   GPU_context_main_lock();
 
   GPU_render_begin();
@@ -1843,46 +1923,49 @@ void wm_draw_update(bContext *C)
   GPU_shader_compiler_reset_frame_pipeline_tracking();
 
 #ifdef WITH_METAL_BACKEND
-  /* Reset drawable to ensure GPU context activation happens at least once per frame if only a
-   * single context exists. This is required to ensure the default framebuffer is updated
-   * to be the latest backbuffer. */
-  wm_window_clear_drawable(wm);
+  if (!windows_to_draw.is_empty()) {
+    /* Reset drawable to ensure GPU context activation happens at least once per frame if only a
+     * single context exists. This is required to ensure the default framebuffer is updated
+     * to be the latest backbuffer. */
+    wm_window_clear_drawable(wm);
+  }
 #endif
 
-  for (wmWindow &win : wm->windows) {
-#ifdef WIN32
-    const GHOST_IWindow *ghost_window = static_cast<GHOST_IWindow *>(win.runtime->ghostwin);
-    const GHOST_TWindowState state = ghost_window->getState();
-
-    if (state == GHOST_kWindowStateMinimized) {
-      /* Do not update minimized windows, gives issues on Intel (see #33223)
-       * and AMD (see #50856). it seems logical to skip update for invisible window anyway. */
-      continue;
+  for (wmWindow *win : windows_to_draw) {
+    CTX_wm_window_set(C, win);
+    PRF_frame_mark_start("Window Drawing"_ustr);
+#ifdef WITH_METAL_BACKEND
+    if (win->runtime->ghostwin) {
+      Scene *scene = WM_window_get_active_scene(win);
+      const bool want_hdr =
+          (get_hdr_framebuffer_format(scene) == gpu::TextureFormat::SFLOAT_16_16_16_16);
+      GHOST_IContext *ghost_ctx =
+          static_cast<GHOST_IWindow *>(win->runtime->ghostwin)->getDrawingContext();
+      if (ghost_ctx != nullptr && ghost_ctx->isHDRMode() != want_hdr) {
+        if (GPU_context_active_get() != nullptr) {
+          GPU_finish();
+        }
+        ghost_ctx->setHDRMode(want_hdr);
+      }
     }
 #endif
+    /* Sets context window+screen. */
+    wm_window_make_drawable(wm, win);
+    wm_window_swap_buffer_acquire(win);
 
-    CTX_wm_window_set(C, &win);
+    /* Notifiers for screen redraw. */
+    ED_screen_ensure_updated(C, wm, win);
 
-    if (wm_draw_update_test_window(bmain, C, &win)) {
-      PRF_frame_mark_start("Window Drawing"_ustr);
-      /* Sets context window+screen. */
-      wm_window_make_drawable(wm, &win);
-      wm_window_swap_buffer_acquire(&win);
+    wm_draw_window(C, win);
+    wm_draw_update_clear_window(C, win);
 
-      /* Notifiers for screen redraw. */
-      ED_screen_ensure_updated(C, wm, &win);
-
-      wm_draw_window(C, &win);
-      wm_draw_update_clear_window(C, &win);
-
-      wm_window_swap_buffer_release(&win);
+    wm_window_swap_buffer_release(win);
 #ifdef WITH_PYTHON
-      BPY_angelo_guard_note_presented(&win); /* Angelo: its controls count their arm from now. */
+    BPY_angelo_guard_note_presented(win); /* Angelo: its controls count their arm from now. */
 #endif
-      /* Angelo: the GPU backend got as far as a frame (`wm_angelo_gpu_startup.cc`). */
-      WM_angelo_gpu_startup_frame_presented();
-      PRF_frame_mark_end("Window Drawing"_ustr);
-    }
+    /* Angelo: the GPU backend got as far as a frame (`wm_angelo_gpu_startup.cc`). */
+    WM_angelo_gpu_startup_frame_presented();
+    PRF_frame_mark_end("Window Drawing"_ustr);
   }
 
   CTX_wm_window_set(C, nullptr);

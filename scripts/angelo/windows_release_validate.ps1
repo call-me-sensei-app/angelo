@@ -221,7 +221,7 @@ Test-Check "release: the app is clang-cl's build (release_checks.py windows-tool
     if (-not $buildOk -or -not (Test-Path $exe)) { throw "no full build" }
     # Run after the seal check, which must see the install folder before any other launch.
     $identity = Get-Content (Join-Path $SourceDir "scripts\modules\angelo_identity.json") -Raw | ConvertFrom-Json
-    $images = @(($identity.windows.exe_stem + $identity.windows.launcher_suffix + ".exe"), "BlendThumb.dll") | ForEach-Object { "--pe"; (Join-Path (Split-Path $exe) $_) }
+    $images = @(($identity.windows.exe_stem + $identity.windows.launcher_suffix + ".exe"), "angelo-lite.exe", "BlendThumb.dll") | ForEach-Object { "--pe"; (Join-Path (Split-Path $exe) $_) }
     $report = Join-Path $ResultsDir "toolset-check.json"
     $ran = Invoke-NativeCapture $python (@((Join-Path $SourceDir "scripts\angelo\release_checks.py"), "windows-toolset", "--binary", $exe) + @($images) + @("--report", $report))
     if ($ran.Code -ne 0) { throw ((($ran.Text -split "`r`n") | Select-Object -First 4) -join " / ") }

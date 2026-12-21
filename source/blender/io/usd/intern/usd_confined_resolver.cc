@@ -226,6 +226,11 @@ PXR_NAMESPACE_CLOSE_SCOPE
 
 namespace blender::io::usd {
 
+void confined_resolver_prefer()
+{
+  pxr::ArSetPreferredResolver("BlenderConfinedResolver");
+}
+
 bool confined_resolver_active()
 {
   /* Read only when USD makes its resolver: too late (ignored) when something made it already. */

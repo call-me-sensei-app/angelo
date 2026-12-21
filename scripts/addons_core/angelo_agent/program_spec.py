@@ -17,6 +17,7 @@ SET_SCHEMA = {"type": "array", "maxItems": MAX_INPUT_OBJECTS, "items": {
     "type": "object", "properties": {"handle": REFERENCE_SCHEMA, "revision": REVISION_SCHEMA},
     "required": ["handle", "revision"], "additionalProperties": False}}
 POST_VIEWS_SCHEMA = {"type": "array", "maxItems": MAX_POST_VIEWS, "items": {"type": "object"}}
+POST_SCHEMA = {"type": "object"}
 
 
 def _operation_schema():
@@ -45,7 +46,9 @@ def tools():
                                      "description": "Only requested results no operation states (post-modifier/scale "
                                                     "dimensions, counts, relations). The host checks what the "
                                                     "operations imply itself: never restate it."},
-                 "post_views": POST_VIEWS_SCHEMA},
+                 "post_views": POST_VIEWS_SCHEMA,
+                 "post": POST_SCHEMA,
+                 "rollback": {"type": "boolean"}},
                  "required": ["mode", "operations"], "additionalProperties": False},
              "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}}] + [
         {"name": name, "description": description,
@@ -223,7 +226,7 @@ def validate_program(name, arguments=None, *, derive_checks=False):
                                           if RECOVERY_FIELD in arguments else {})}
     required = {"mode", "operations"}
     from .camera_guards import FIELD as MEASURED, validate as validate_measured  # Host-written (orbits), unpublished.
-    if set(arguments) - (required | {"read_set", "write_set", "expected_checks", "post_views", RECOVERY_FIELD, MEASURED}) or required - set(arguments):
+    if set(arguments) - (required | {"read_set", "write_set", "expected_checks", "post_views", "post", "rollback", RECOVERY_FIELD, MEASURED}) or required - set(arguments):
         raise ValueError("Declare mode and operations (with read_set/write_set for existing objects); "
                          "no unexpected program fields")
     if type(arguments["mode"]) is not str or arguments["mode"] not in {"APPLY", "PREVIEW"}:
@@ -331,9 +334,19 @@ def validate_program(name, arguments=None, *, derive_checks=False):
             raise ValueError("An object_name check cannot expect a private staged name (__angelo_...): expect the "
                              "name the object has after commit, as results report it")
     normalized["expected_checks"] = copy.deepcopy(checks)
+    if "rollback" in arguments:
+        if type(arguments["rollback"]) is not bool:
+            raise ValueError("rollback must be a boolean")
+        if arguments["rollback"]:
+            if "post" in arguments or "post_views" in arguments:
+                raise ValueError("rollback: true dry-run probes cannot include post or post_views")
+            normalized["rollback"] = True
     if "post_views" in arguments:
         from .program_run import validate_post_views
         normalized["post_views"] = validate_post_views(arguments["post_views"], aliases=aliases, consumed=consumed)
+    if "post" in arguments:
+        from .post_review import validate_post
+        normalized["post"] = validate_post(arguments["post"], rollback=bool(normalized.get("rollback")))
     if MEASURED in arguments:
         normalized[MEASURED] = validate_measured(arguments[MEASURED], aliases)
     from .program_checks import admit_obligations

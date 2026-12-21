@@ -65,10 +65,15 @@ endif()
 # directory as well as PYTHON_ROOT_DIR.
 set(CMAKE_FIND_FRAMEWORK NEVER)
 
-# Optionally use system Python if PYTHON_ROOT_DIR is specified.
+# Optionally use an explicit Python runtime (e.g. ~/.compiler-toolchain/cpython) if PYTHON_ROOT_DIR is specified.
 if(WITH_PYTHON)
-  if(WITH_PYTHON_MODULE AND PYTHON_ROOT_DIR)
+  if(PYTHON_ROOT_DIR)
     find_package(PythonLibsUnix REQUIRED)
+    if(DEFINED LIBDIR AND
+       EXISTS "${LIBDIR}/python/lib/python${PYTHON_VERSION}/site-packages/numpy/_core/include")
+      set(PYTHON_NUMPY_PATH "${LIBDIR}/python/lib/python${PYTHON_VERSION}/site-packages" CACHE PATH "" FORCE)
+      set(PYTHON_NUMPY_INCLUDE_DIRS "${LIBDIR}/python/lib/python${PYTHON_VERSION}/site-packages/numpy/_core/include" CACHE PATH "" FORCE)
+    endif()
   endif()
 else()
   # Python executable is needed as part of the build-process,
@@ -129,7 +134,7 @@ if(WITH_CODEC_SNDFILE)
 endif()
 
 if(WITH_PYTHON)
-  if(NOT (WITH_PYTHON_MODULE AND PYTHON_ROOT_DIR))
+  if(NOT PYTHON_ROOT_DIR)
     find_package(PythonLibsUnix REQUIRED)
   endif()
 endif()
@@ -421,10 +426,48 @@ endif()
 # Clang has too low template depth of 128 for libmv.
 string(APPEND CMAKE_CXX_FLAGS " -ftemplate-depth=1024")
 
-# Avoid conflicts with Luxrender, and other plug-ins that may use the same
-# libraries as Blender with a different version or build options.
-set(PLATFORM_SYMBOLS_MAP ${CMAKE_SOURCE_DIR}/source/creator/symbols_apple.map)
-set(PLATFORM_LINKFLAGS_SYMBOL_HIDING "-Wl,-unexported_symbols_list,'${PLATFORM_SYMBOLS_MAP}'")
+# Export only the entry point and embedded CPython C API for the main Angelo executable,
+# hiding ~150k internal C/C++ symbols so plugins never collide and -Wl,-dead_strip can
+# eliminate unreachable static library code. (Keep blocklist when building bpy as a Python module.)
+if(WITH_PYTHON_MODULE)
+  set(PLATFORM_SYMBOLS_MAP ${CMAKE_SOURCE_DIR}/source/creator/symbols_apple.map)
+  set(PLATFORM_LINKFLAGS_SYMBOL_HIDING "-Wl,-unexported_symbols_list,'${PLATFORM_SYMBOLS_MAP}'")
+elseif(WITH_USD_LAZY_DLOPEN OR WITH_OSL_LAZY_DLOPEN)
+  set(PLATFORM_SYMBOLS_MAP ${CMAKE_SOURCE_DIR}/source/creator/symbols_apple_exported.map)
+  set(ANGELO_GENERATED_SYMBOLS_MAP "${CMAKE_BINARY_DIR}/angelo_exported_symbols.map")
+  set(ANGELO_GENERATED_BRIDGE_RSP "${CMAKE_BINARY_DIR}/angelo_bridge_undefs.rsp")
+  set(PLATFORM_LINKFLAGS_SYMBOL_HIDING "-Wl,-exported_symbols_list,'${ANGELO_GENERATED_SYMBOLS_MAP}' @${ANGELO_GENERATED_BRIDGE_RSP} -Wl,-dead_strip -Wl,-dead_strip_dylibs")
+else()
+  set(PLATFORM_SYMBOLS_MAP ${CMAKE_SOURCE_DIR}/source/creator/symbols_apple_exported.map)
+  set(PLATFORM_LINKFLAGS_SYMBOL_HIDING "-Wl,-exported_symbols_list,'${PLATFORM_SYMBOLS_MAP}' -Wl,-dead_strip -Wl,-dead_strip_dylibs")
+endif()
+
+# Auto-detect Angelo's PGO+ThinLTO+Ext-TSP ld64.lld toolchain for faster linking,
+# safe ICF template folding, and string deduplication on Apple Silicon.
+set(ANGELO_USING_LLD OFF)
+if("${CMAKE_OSX_ARCHITECTURES}" STREQUAL "arm64" AND NOT "$ENV{ANGELO_USE_LLD}" STREQUAL "0")
+  set(_angelo_lld_candidates)
+  if(DEFINED ENV{ANGELO_LLD_PATH} AND NOT "$ENV{ANGELO_LLD_PATH}" STREQUAL "")
+    list(APPEND _angelo_lld_candidates "$ENV{ANGELO_LLD_PATH}")
+  endif()
+  if(DEFINED ENV{HOME} AND NOT "$ENV{HOME}" STREQUAL "")
+    list(APPEND _angelo_lld_candidates "$ENV{HOME}/.compiler-toolchain/llvm/bin/ld64.lld")
+  endif()
+  foreach(_lld_cand IN LISTS _angelo_lld_candidates)
+    if(EXISTS "${_lld_cand}")
+      set(ANGELO_LLD_BIN "${_lld_cand}")
+      set(ANGELO_USING_LLD ON)
+      # Pass --ld-path via CMAKE_*_LINKER_FLAGS (not PLATFORM_LINKFLAGS) so buildinfo.c never
+      # embeds the local toolchain path into BUILD_LINKFLAGS / --version (builder-paths gate).
+      string(APPEND CMAKE_EXE_LINKER_FLAGS " --ld-path=${ANGELO_LLD_BIN}")
+      string(APPEND CMAKE_SHARED_LINKER_FLAGS " --ld-path=${ANGELO_LLD_BIN}")
+      string(APPEND CMAKE_MODULE_LINKER_FLAGS " --ld-path=${ANGELO_LLD_BIN}")
+      string(APPEND PLATFORM_LINKFLAGS " -Wl,--icf=safe_thunks -Wl,--deduplicate-strings")
+      message(STATUS "Angelo macOS linker: ${ANGELO_LLD_BIN} (--icf=safe_thunks --deduplicate-strings)")
+      break()
+    endif()
+  endforeach()
+endif()
 
 if("${CMAKE_OSX_ARCHITECTURES}" STREQUAL "x86_64" AND WITH_LEGACY_MACOS_X64_LINKER)
   # Silence "no platform load command found in <static library>, assuming: macOS".
@@ -445,8 +488,8 @@ else()
 
   # Silence: ld: warning: reducing alignment of section __DATA,__common from 0x8000
   #          to 0x4000 because it exceeds segment maximum alignment
-  # The flag to silence this warning is only available on Xcode 26.4 and above.
-  if(${XCODE_VERSION} VERSION_GREATER_EQUAL 26.4)
+  # The flag to silence this warning is only available on Xcode 26.4 and above (Apple ld only).
+  if(${XCODE_VERSION} VERSION_GREATER_EQUAL 26.4 AND NOT ANGELO_USING_LLD)
     string(APPEND PLATFORM_LINKFLAGS " -Xlinker -no_warn_reduced_section_align")
   endif()
 endif()

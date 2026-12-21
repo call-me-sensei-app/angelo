@@ -311,7 +311,7 @@ class FrameCache:
         with tempfile.NamedTemporaryFile(dir=file_path.parent, delete=False) as fp:
             tmp = Path(fp.name)
             try:
-                np.savez(fp, signature=np.array(h), value=arr)
+                np.savez_compressed(fp, signature=np.array(h), value=arr)
                 fp.flush()
                 os.fsync(fp.fileno())
             except BaseException:

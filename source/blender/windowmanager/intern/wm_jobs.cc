@@ -37,6 +37,7 @@
 #include "SEQ_prefetch.hh"
 
 #include "WM_angelo_job_reports.hh"
+#include "WM_angelo_wake.hh"
 #include "WM_api.hh"
 #include "WM_types.hh"
 #include "wm.hh"
@@ -688,6 +689,7 @@ static void *do_job_thread(void *job_v)
     wm_job->startjob(wm_job->run_customdata, &wm_job->worker_status);
   }
   wm_job->ready = true;
+  WM_angelo_wake_main();
 
   return nullptr;
 }

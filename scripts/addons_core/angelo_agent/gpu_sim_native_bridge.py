@@ -14,8 +14,8 @@ from pathlib import Path
 
 import numpy as np
 
-BACKEND_CODES = {"AUTO": 0, "METAL": 1, "CUDA": 2, "CPU": 3}
-BACKEND_NAMES = {0: "AUTO", 1: "METAL", 2: "CUDA", 3: "CPU"}
+BACKEND_CODES = {"AUTO": 0, "METAL": 1, "CUDA": 2, "CPU": 3, "HIP": 4, "ONEAPI": 5}
+BACKEND_NAMES = {0: "AUTO", 1: "METAL", 2: "CUDA", 3: "CPU", 4: "HIP", 5: "ONEAPI"}
 PATTERN_CODES = {
     "BRICK_MORTAR": 0,
     "FABRIC_WEAVE": 1,
@@ -125,7 +125,7 @@ def _record_fallback(op_name, requested, *, actual=None, rc=None):
         else:
             _LAST_FALLBACK_REASON = f"{op_name}:native_{req.lower()}_failed_rc_{int(rc)}:fallback_to_numpy"
         return
-    if req in {"METAL", "CUDA"} and actual != req:
+    if req in {"METAL", "CUDA", "HIP", "ONEAPI"} and actual != req:
         _LAST_FALLBACK_REASON = f"{op_name}:requested_{req}_fallback_to_{actual}"
     elif req == "AUTO" and actual == "CPU" and _HAS_GPU:
         _LAST_FALLBACK_REASON = f"{op_name}:auto_gpu_fallback_to_cpu"
@@ -276,28 +276,28 @@ def _load_library():
 
 
 def gpu_sim_backend_info():
-    """Return hardware GPU compute capabilities for Angelo's native simulation library."""
+    """Return hardware GPU compute capabilities (Metal/CUDA/HIP/oneAPI/CPU) and pool stats."""
     lib = _load_library()
     if lib is None:
         return {
-            "available": False, "has_metal": False, "has_cuda": False,
-            "recommended_backend": "NUMPY", "cpu_cores": os.cpu_count() or 1,
-            "max_threads_per_group": 0, "device_name": "NumPy Fallback", "library_path": "",
-            "load_error": _LIB_LOAD_ERROR, "fallback_reason": _LAST_FALLBACK_REASON,
+            "available": False, "has_metal": False, "has_cuda": False, "has_hip": False, "has_oneapi": False,
+            "recommended_backend": "NUMPY", "cpu_cores": os.cpu_count() or 1, "max_threads_per_group": 0,
+            "pool_bytes_cached": 0, "pool_buffers_cached": 0, "device_name": "NumPy Fallback",
+            "library_path": "", "load_error": _LIB_LOAD_ERROR, "fallback_reason": _LAST_FALLBACK_REASON,
         }
+    from .gpu_sim_v31_bridge import query_backend_info_v2
+    v2 = query_backend_info_v2(lib, _LIB_PATH, _LAST_FALLBACK_REASON)
+    if v2 is not None:
+        return v2
     info = _BackendInfoC()
     lib.angelo_gpu_sim_backend_info(ctypes.byref(info))
     return {
-        "available": True,
-        "has_metal": bool(info.has_metal),
-        "has_cuda": bool(info.has_cuda),
+        "available": True, "has_metal": bool(info.has_metal), "has_cuda": bool(info.has_cuda),
+        "has_hip": False, "has_oneapi": False, "pool_bytes_cached": 0, "pool_buffers_cached": 0,
         "recommended_backend": BACKEND_NAMES.get(int(info.recommended_backend), "CPU"),
-        "cpu_cores": int(info.cpu_cores),
-        "max_threads_per_group": int(info.max_threads_per_group),
+        "cpu_cores": int(info.cpu_cores), "max_threads_per_group": int(info.max_threads_per_group),
         "device_name": info.device_name.decode("utf-8", errors="replace").strip(),
-        "library_path": _LIB_PATH,
-        "load_error": "",
-        "fallback_reason": _LAST_FALLBACK_REASON,
+        "library_path": _LIB_PATH, "load_error": "", "fallback_reason": _LAST_FALLBACK_REASON,
     }
 
 

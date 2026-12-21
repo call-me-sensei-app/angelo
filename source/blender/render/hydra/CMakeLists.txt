@@ -100,7 +100,27 @@ set(SRC
   viewport_engine.hh
 )
 
-blender_add_lib(bf_render_hydra "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")
+if(WITH_USD_LAZY_DLOPEN)
+  set(STUB_SRC
+    hydra_lazy_stub.cc
+  )
+  set(STUB_LIB
+    PRIVATE bf::depsgraph
+    PRIVATE bf::dependencies::optional::python
+    bf_io_usd
+  )
+  blender_add_lib(bf_render_hydra "${STUB_SRC}" "${INC}" "${INC_SYS}" "${STUB_LIB}")
 
-# RNA_prototypes.hh
-add_dependencies(bf_render_hydra bf_rna)
+  add_library(bf_render_hydra_impl OBJECT ${SRC})
+  target_include_directories(bf_render_hydra_impl PRIVATE ${INC})
+  target_include_directories(bf_render_hydra_impl SYSTEM PRIVATE ${INC_SYS})
+  target_link_libraries(bf_render_hydra_impl ${LIB})
+  target_compile_options(bf_render_hydra_impl PRIVATE -fPIC)
+  set_target_properties(bf_render_hydra_impl PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  add_dependencies(bf_render_hydra_impl bf_rna)
+else()
+  blender_add_lib(bf_render_hydra "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")
+
+  # RNA_prototypes.hh
+  add_dependencies(bf_render_hydra bf_rna)
+endif()

@@ -229,12 +229,19 @@ class ANGELO_RENDER_UNREAL(RenderEngine):
         import gpu
         from gpu_extras.presets import draw_texture_2d
 
-        w, h, pixels = frame_data
-        if vp.texture is None or vp.tex_size != (w, h) or vp.drawn_seq != frame_seq:
-            buf = gpu.types.Buffer("FLOAT", len(pixels), pixels)
-            vp.texture = gpu.types.GPUTexture((w, h), format="RGBA16F", data=buf)
-            vp.tex_size = (w, h)
-            vp.drawn_seq = frame_seq
+        if frame_data is not None:
+            w, h, pixels = frame_data
+            if vp.texture is None or vp.tex_size != (w, h) or vp.drawn_seq != frame_seq:
+                buf = gpu.types.Buffer("FLOAT", len(pixels), pixels)
+                vp.texture = gpu.types.GPUTexture((w, h), format="RGBA16F", data=buf)
+                vp.tex_size = (w, h)
+                vp.drawn_seq = frame_seq
+            # v3.1.0: Drop duplicate CPU float32 copy once uploaded to GPU texture!
+            with vp.lock:
+                if vp.frame_seq == frame_seq:
+                    vp.frame = None
+        if vp.texture is None:
+            return
         region = context.region
         gpu.state.blend_set("ALPHA_PREMULT")
         self.bind_display_space_shader(depsgraph.scene)
@@ -296,11 +303,11 @@ class ANGELO_RENDER_UNREAL(RenderEngine):
                     })
         if error:
             self.update_stats(ENGINE_LABEL, error)
-        elif frame_data is None:
+        elif frame_data is None and vp.texture is None:
             self.update_stats(ENGINE_LABEL, iface_(RENDERING_STATUS))
         else:
             self.update_stats("", "")
-        if frame_data is not None:
+        if frame_data is not None or vp.texture is not None:
             self._draw_cached_texture(vp, context, depsgraph, frame_seq, frame_data)
 
 
@@ -324,6 +331,8 @@ def register():
     load_pre = getattr(handlers, "load_pre", None)
     if load_pre is not None:
         app_hooks.add_handler(load_pre, _on_load_pre)
+    # v3.1.0: Reclaim stale crashed Unreal scratch workspaces (>24h) off the main thread.
+    threading.Thread(target=uio.sweep_orphaned_scratch_dirs, daemon=True, name="AngeloUEScratchSweep").start()
 
 
 def unregister():

@@ -151,6 +151,16 @@ void GPU_render_end();
  * For operations which need to run exactly once per frame -- even if there are no render updates.
  */
 void GPU_render_step(bool force_resource_release = false);
+/**
+ * Explicitly reclaim idle GPU buffer/texture pools across all contexts (e.g., on document switch
+ * or OS memory pressure), separate from per-frame #GPU_render_step.
+ */
+void GPU_memory_pressure_reclaim(bool critical = true);
+/**
+ * Returns true if the active GPU backend has completed deferred frees or pending memory-pressure
+ * reclamation that require a #GPU_render_step even when no windows need redrawing.
+ */
+bool GPU_has_pending_housekeeping();
 
 /** For when we need access to a system context in order to create a GPU context. */
 void GPU_backend_ghost_system_set(GHOST_ISystem *ghost_system_handle);

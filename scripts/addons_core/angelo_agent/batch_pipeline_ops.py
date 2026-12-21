@@ -38,6 +38,13 @@ def _validate_worker_url(worker_url):
     origin = f"{pu.scheme}://{pu.netloc}".lower()
     raw_allow = os.environ.get("ANGELO_BATCH_WORKER_ALLOWLIST", "").strip()
     allowed = {a.strip().rstrip("/").lower() for a in raw_allow.split(",") if a.strip()}
+    try:
+        from . import server_offload_prefs
+        cfg_origin = server_offload_prefs.configured_origin()
+        if cfg_origin:
+            allowed.add(cfg_origin)
+    except Exception:
+        pass
     if origin not in allowed:
         raise RefusalError(
             f"Remote batch worker {origin!r} is not in ANGELO_BATCH_WORKER_ALLOWLIST",
@@ -88,23 +95,32 @@ def _file_digest(fp):
     return h.hexdigest()[:16]
 
 
-def _dispatch_remote_batch_asset(server_url, fp_str, out_dir, steps, max_tris, dec_ratio):
+def _dispatch_remote_batch_asset(server_url, fp_str, out_dir, steps, max_tris, dec_ratio,
+                                 macro_name="", macro_params=None):
     origin = _validate_worker_url(server_url)
     endpoint = origin + "/v1/scene-program"
+    op_params = {
+        "input_files": [fp_str], "output_dir": str(out_dir),
+        "steps": steps, "max_triangles": max_tris, "decimate_ratio": dec_ratio,
+    }
+    if macro_name:
+        op_params["macro_name"] = str(macro_name)
+        op_params["macro_params"] = dict(macro_params or {})
     body = json.dumps({
         "program": {
             "mode": "APPLY",
-            "operations": [{
-                "kind": "batch_pipeline_flow",
-                "parameters": {
-                    "input_files": [fp_str], "output_dir": str(out_dir),
-                    "steps": steps, "max_triangles": max_tris, "decimate_ratio": dec_ratio,
-                },
-            }],
+            "operations": [{"kind": "batch_pipeline_flow", "parameters": op_params}],
         },
     }).encode("utf-8")
     headers = {"Content-Type": "application/json"}
     tok = os.environ.get("ANGELO_SERVER_AUTH_TOKEN", "").strip()
+    if not tok:
+        try:
+            from . import server_offload_prefs
+            if origin == server_offload_prefs.configured_origin():
+                tok = server_offload_prefs.load_token()
+        except Exception:
+            tok = ""
     if tok:
         headers["Authorization"] = f"Bearer {tok}"
     req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
@@ -127,11 +143,13 @@ def run_batch_pipeline_live(p):
 
     if worker_url:
         _validate_worker_url(worker_url)
+        macro_name = str(p.get("macro_name") or "")
+        macro_params = dict(p.get("macro_params") or {})
         t0 = time.perf_counter()
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
             futs = [
                 pool.submit(_dispatch_remote_batch_asset, worker_url, str(require_read_path(raw_fp)),
-                            out_dir, steps, max_tris, dec_ratio)
+                            out_dir, steps, max_tris, dec_ratio, macro_name, macro_params)
                 for raw_fp in p["input_files"]
             ]
             results = [f.result() for f in futs]
@@ -178,9 +196,16 @@ def run_batch_pipeline_live(p):
             results.append(rec)
             continue
         in_digest = sha256_file_checked(fp)
+        macro_name = str(p.get("macro_name") or "").strip()
+        macro_digest_val = ""
+        if macro_name and "RUN_MACRO" in steps:
+            from . import agent_macro_library as _mlib
+            macro_digest_val = _mlib.load_macro(macro_name).get("digest", "")
         settings_payload = {
             "steps": steps, "max_triangles": max_tris, "decimate_ratio": dec_ratio,
             "drape_frames": int(p.get("drape_frames", 8)),
+            "macro_name": macro_name, "macro_digest": macro_digest_val,
+            "macro_params": dict(p.get("macro_params") or {}),
         }
         settings_digest = canonical_digest(settings_payload)
         ckey = f"{out_stem}:{fp.name}:{in_digest[:16]}:{settings_digest[:16]}"
@@ -298,6 +323,19 @@ def run_batch_pipeline_live(p):
                             bake_support_maps(m, resolution=128)
                             baked += 1
                         rec["steps"]["PBR_BAKE_MAPS"] = {"baked_meshes": baked}
+                    elif st == "RUN_MACRO":
+                        from . import agent_macro_runner
+                        m_name = str(p.get("macro_name") or "").strip()
+                        if not m_name:
+                            raise ValueError("RUN_MACRO step requires 'macro_name'")
+                        m_res = agent_macro_runner.run_macro_on_scene(
+                            bpy.context, m_name, target_objects=meshes or None,
+                            params=p.get("macro_params") or {}, push_undo=False,
+                        )
+                        rec["steps"]["RUN_MACRO"] = {
+                            "macro": m_res["macro"], "steps_executed": m_res["steps_executed"],
+                            "tokens_used": 0, "elapsed_ms": m_res["elapsed_ms"],
+                        }
                     elif st == "EXPORT_GLB":
                         out_glb = require_write_path(out_dir / f"{out_stem}_processed.glb")
                         res = bpy.ops.export_scene.gltf(filepath=str(out_glb), export_format="GLB", use_active_scene=True)

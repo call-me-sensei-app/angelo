@@ -29,6 +29,7 @@ class ANGELO_PT_vrm_export(bpy.types.Panel):
         arm = vrm_export.find_target_armature(context)
         if arm is None:
             layout.label(text=iface_("Select or add a humanoid armature."), icon='ARMATURE_DATA', translate=False)
+            layout.operator("angelo.import_vrm", text=iface_("Import VRM (.vrm)"), icon='IMPORT', translate=False)
             layout.operator("angelo.export_vrm", text=iface_("Export VRM (.vrm)"), icon='EXPORT', translate=False)
             return
 
@@ -42,8 +43,15 @@ class ANGELO_PT_vrm_export(bpy.types.Panel):
 
         exp_row = layout.row(align=True)
         exp_row.scale_y = 1.25
+        exp_row.operator("angelo.import_vrm", text=iface_("Import VRM"), icon='IMPORT', translate=False)
         exp_row.operator("angelo.export_vrm", text=iface_("Export VRM (.vrm)"), icon='EXPORT', translate=False)
         layout.operator("angelo.export_vrma", text=iface_("Export VRM Animation (.vrma)"), icon='ACTION', translate=False)
+        from . import vrm_sandbox
+        sb_lbl = iface_("Stop VTuber Sandbox") if vrm_sandbox.sandbox_active() else iface_("Live VTuber Sandbox")
+        sb_row = layout.row(align=True)
+        sb_row.operator("angelo.vrm_sandbox_toggle", text=sb_lbl, icon='PLAY', translate=False).use_webcam = False
+        sb_row.operator("angelo.vrm_sandbox_toggle", text=iface_("Webcam VTuber"), icon='CAMERA_DATA', translate=False).use_webcam = True
+        layout.operator("angelo.face_audio_lipsync", text=iface_("Audio Lip-Sync (WAV/VSE)"), icon='SPEAKER', translate=False)
 
         rep = vrm_export.last_validation(arm.name)
         if rep is not None:

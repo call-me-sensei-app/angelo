@@ -51,6 +51,7 @@
 
 #  include "CLG_log.h"
 
+#  include "angelo_ffmpeg_fast.hh"
 #  include "ffmpeg_swscale.hh"
 #  include "movie_util.hh"
 #endif
@@ -344,6 +345,9 @@ static bool write_video_frame(MovieWriter *context, AVFrame *frame, ReportList *
   AVCodecContext *c = context->video_codec;
 
   frame->pts = context->video_time;
+#  if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(57, 30, 100)
+  frame->duration = 1;
+#  endif
   context->video_time++;
 
   char error_str[AV_ERROR_MAX_STRING_SIZE];
@@ -369,6 +373,9 @@ static bool write_video_frame(MovieWriter *context, AVFrame *frame, ReportList *
     }
 
     packet->stream_index = context->video_stream->index;
+    if (packet->duration <= 0) {
+      packet->duration = 1;
+    }
     av_packet_rescale_ts(packet, c->time_base, context->video_stream->time_base);
 #  ifdef FFMPEG_USE_DURATION_WORKAROUND
     my_guess_pkt_duration(context->outfile, context->video_stream, packet);
@@ -443,14 +450,47 @@ static ImBuf *alloc_imbuf_for_colorspace_transform(const ImBuf *input_ibuf)
   return result_ibuf;
 }
 
+static bool ensure_sws_convert_resources(MovieWriter *context)
+{
+  if (!context->needs_pix_fmt_convert) {
+    return true;
+  }
+  if (context->img_convert_frame != nullptr && context->sws_ctx != nullptr) {
+    return true;
+  }
+  AVCodecContext *c = context->video_codec;
+  const AVPixelFormat src_format = context->use_float_input ? AV_PIX_FMT_GBRAPF32LE :
+                                                              AV_PIX_FMT_RGBA;
+  if (context->img_convert_frame == nullptr) {
+    context->img_convert_frame = alloc_frame(src_format, c->width, c->height);
+    if (context->img_convert_frame == nullptr) {
+      return false;
+    }
+  }
+  if (context->sws_ctx == nullptr) {
+    context->sws_ctx = ffmpeg_sws_get_context(c->width,
+                                              c->height,
+                                              src_format,
+                                              true,
+                                              -1,
+                                              c->width,
+                                              c->height,
+                                              c->pix_fmt,
+                                              c->color_range == AVCOL_RANGE_JPEG,
+                                              c->colorspace != AVCOL_SPC_RGB ? c->colorspace : -1,
+                                              SWS_BICUBIC);
+    if (context->sws_ctx == nullptr) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /* read and encode a frame of video from the buffer */
 static AVFrame *generate_video_frame(MovieWriter *context, const ImBuf *input_ibuf)
 {
   /* Use float input if needed. */
-  const bool use_float =
-      context->img_convert_frame != nullptr &&
-      !(context->img_convert_frame->format == AV_PIX_FMT_RGBA &&
-        ELEM(context->img_convert_frame->colorspace, AVCOL_SPC_RGB, AVCOL_SPC_UNSPECIFIED));
+  const bool use_float = context->use_float_input;
 
   const ImBuf *image = (use_float && input_ibuf->float_data() == nullptr) ?
                            alloc_imbuf_for_colorspace_transform(input_ibuf) :
@@ -466,12 +506,69 @@ static AVFrame *generate_video_frame(MovieWriter *context, const ImBuf *input_ib
     return nullptr;
   }
 
+  AVCodecContext *c = context->video_codec;
   AVCodecParameters *codec = context->video_stream->codecpar;
   int height = codec->height;
+
+  /* Fast SIMD path: fuse bottom-up RGBA vertical flip + color conversion directly into
+   * NV12 or YUV420P AVFrame, skipping intermediate flipped RGBA buffer and libswscale. */
+  if (!use_float && context->needs_pix_fmt_convert && context->current_frame != nullptr &&
+      input_ibuf->x == c->width && input_ibuf->y == c->height &&
+      angelo_can_fast_rgba_to_yuv(
+          c->width, c->height, AVPixelFormat(context->current_frame->format), c->colorspace))
+  {
+    if (angelo_make_frame_writable_discard(context->current_frame) >= 0) {
+      context->current_frame->color_range = c->color_range;
+      context->current_frame->colorspace = c->colorspace;
+      context->current_frame->color_primaries = c->color_primaries;
+      context->current_frame->color_trc = c->color_trc;
+      const bool full_range = (c->color_range == AVCOL_RANGE_JPEG);
+      bool converted = false;
+      if (context->current_frame->format == AV_PIX_FMT_NV12) {
+        converted = angelo_rgba_to_nv12_flipped(pixels,
+                                                c->width * 4,
+                                                context->current_frame->data[0],
+                                                context->current_frame->linesize[0],
+                                                context->current_frame->data[1],
+                                                context->current_frame->linesize[1],
+                                                c->width,
+                                                c->height,
+                                                c->colorspace,
+                                                full_range);
+      }
+      else if (context->current_frame->format == AV_PIX_FMT_YUV420P) {
+        converted = angelo_rgba_to_yuv420p_flipped(pixels,
+                                                   c->width * 4,
+                                                   context->current_frame->data[0],
+                                                   context->current_frame->linesize[0],
+                                                   context->current_frame->data[1],
+                                                   context->current_frame->linesize[1],
+                                                   context->current_frame->data[2],
+                                                   context->current_frame->linesize[2],
+                                                   c->width,
+                                                   c->height,
+                                                   c->colorspace,
+                                                   full_range);
+      }
+      if (converted) {
+        if (image != input_ibuf) {
+          IMB_freeImBuf(const_cast<ImBuf *>(image));
+        }
+        return context->current_frame;
+      }
+    }
+  }
+
   AVFrame *rgb_frame;
 
-  if (context->img_convert_frame != nullptr) {
-    /* Pixel format conversion is needed. */
+  if (context->needs_pix_fmt_convert) {
+    /* Pixel format conversion is needed (lazily allocate sws resources if skipped at open). */
+    if (!ensure_sws_convert_resources(context)) {
+      if (image != input_ibuf) {
+        IMB_freeImBuf(const_cast<ImBuf *>(image));
+      }
+      return nullptr;
+    }
     rgb_frame = context->img_convert_frame;
   }
   else {
@@ -479,9 +576,13 @@ static AVFrame *generate_video_frame(MovieWriter *context, const ImBuf *input_ib
     rgb_frame = context->current_frame;
   }
 
-  /* Ensure frame is writable. Some video codecs might have made previous frame
-   * shared (i.e. not writable). */
-  av_frame_make_writable(rgb_frame);
+  /* Ensure frame is writable without copying stale pixels (full frame will be overwritten). */
+  if (angelo_make_frame_writable_discard(rgb_frame) < 0) {
+    if (image != input_ibuf) {
+      IMB_freeImBuf(const_cast<ImBuf *>(image));
+    }
+    return nullptr;
+  }
 
   const size_t linesize_dst = rgb_frame->linesize[0];
   if (use_float) {
@@ -538,10 +639,19 @@ static AVFrame *generate_video_frame(MovieWriter *context, const ImBuf *input_ib
   }
 
   /* Convert to the output pixel format, if it's different that Blender's internal one. */
-  if (context->img_convert_frame != nullptr) {
+  if (context->needs_pix_fmt_convert) {
     BLI_assert(context->sws_ctx != nullptr);
-    /* Ensure the frame we are scaling to is writable as well. */
-    av_frame_make_writable(context->current_frame);
+    /* Ensure the frame we are scaling to is writable without copying stale pixels. */
+    if (angelo_make_frame_writable_discard(context->current_frame) < 0) {
+      if (image != input_ibuf) {
+        IMB_freeImBuf(const_cast<ImBuf *>(image));
+      }
+      return nullptr;
+    }
+    context->current_frame->color_range = c->color_range;
+    context->current_frame->colorspace = c->colorspace;
+    context->current_frame->color_primaries = c->color_primaries;
+    context->current_frame->color_trc = c->color_trc;
     ffmpeg_sws_scale_frame(context->sws_ctx, context->current_frame, rgb_frame);
   }
 
@@ -934,53 +1044,83 @@ static void set_colorspace_options(AVCodecContext *c, const ColorSpace *colorspa
   }
 }
 
-static AVStream *alloc_video_stream(MovieWriter *context,
-                                    const Scene &scene,
-                                    const ImageFormatData *imf,
-                                    AVCodecID codec_id,
-                                    AVFormatContext *of,
-                                    int rectx,
-                                    int recty,
-                                    char *error,
-                                    int error_maxncpy)
+static bool can_try_hw_encoder(const MovieWriter *context,
+                               const AVCodecID codec_id,
+                               const ImageFormatData *imf,
+                               const int rectx,
+                               const int recty)
 {
-  AVStream *st;
-  const AVCodec *codec;
-  AVDictionary *opts = nullptr;
-  const RenderData *rd = &scene.r;
-
-  error[0] = '\0';
-
-  st = avformat_new_stream(of, nullptr);
-  if (!st) {
-    return nullptr;
+  if (!angelo_ffmpeg_hw_encode_enabled()) {
+    return false;
   }
-  st->id = 0;
-
-  /* Set up the codec context */
-
-  if (codec_id == AV_CODEC_ID_AV1) {
-    /* Use get_av1_encoder() to get the ideal (hopefully) encoder for AV1 based
-     * on given parameters, and also set up opts. */
-    codec = get_av1_encoder(context, rd, &opts, rectx, recty);
+  if (!ELEM(codec_id, AV_CODEC_ID_H264, AV_CODEC_ID_H265, AV_CODEC_ID_PRORES)) {
+    return false;
   }
-  else if (codec_id == AV_CODEC_ID_PRORES) {
-    codec = get_prores_encoder(imf, rectx, recty);
-  }
-  else {
-    codec = avcodec_find_encoder(codec_id);
-  }
-  if (!codec) {
-    CLOG_ERROR(&LOG, "Couldn't find valid video codec");
-    context->video_codec = nullptr;
-    return nullptr;
+  if (rectx < 64 || recty < 64 || (rectx & 1) != 0 || (recty & 1) != 0) {
+    return false;
   }
 
-  context->video_codec = avcodec_alloc_context3(codec);
-  AVCodecContext *c = context->video_codec;
+  const bool is_10_bpp = imf->depth == R_IMF_CHAN_DEPTH_10;
+  const bool is_12_bpp = imf->depth == R_IMF_CHAN_DEPTH_12;
+  const bool is_16_bpp = imf->depth == R_IMF_CHAN_DEPTH_16;
 
-  /* Get some values from the current render settings */
+  if (codec_id == AV_CODEC_ID_PRORES) {
+    if (imf->color_mode == ImColorMode::RGBA) {
+      return false;
+    }
+    return (context->ffmpeg_profile >= FFM_PRORES_PROFILE_422_PROXY &&
+            context->ffmpeg_profile <= FFM_PRORES_PROFILE_422_HQ);
+  }
 
+  /* Skip HW for lossless (requires 4:4:4), >8-bit HDR, or alpha formats. */
+  if (context->ffmpeg_crf == FFM_CRF_LOSSLESS) {
+    return false;
+  }
+  if (is_10_bpp || is_12_bpp || is_16_bpp) {
+    return false;
+  }
+  if (MOV_codec_supports_alpha(codec_id, context->ffmpeg_profile) &&
+      imf->color_mode == ImColorMode::RGBA)
+  {
+    return false;
+  }
+  return true;
+}
+
+static int map_crf_to_videotoolbox_quality(const MovieWriter *context)
+{
+  if (!context->custom_crf) {
+    switch (context->ffmpeg_crf) {
+      case FFM_CRF_PERC_LOSSLESS:
+        return 82;
+      case FFM_CRF_HIGH:
+        return 73;
+      case FFM_CRF_MEDIUM:
+        return 65;
+      case FFM_CRF_LOW:
+        return 55;
+      case FFM_CRF_VERYLOW:
+        return 45;
+      case FFM_CRF_LOWEST:
+        return 35;
+      default:
+        break;
+    }
+  }
+  const int q = int(std::lround(108.0 - double(context->ffmpeg_crf) * 1.9));
+  return clamp_i(q, 15, 95);
+}
+
+static void configure_common_video_context(AVCodecContext *c,
+                                           AVStream *st,
+                                           const MovieWriter *context,
+                                           const RenderData *rd,
+                                           const ImageFormatData *imf,
+                                           const AVCodecID codec_id,
+                                           const AVFormatContext *of,
+                                           const int rectx,
+                                           const int recty)
+{
   c->width = rectx;
   c->height = recty;
 
@@ -1018,262 +1158,507 @@ static AVStream *alloc_video_stream(MovieWriter *context,
   c->gop_size = context->ffmpeg_gop_size;
   c->max_b_frames = context->ffmpeg_max_b_frames;
 
-  set_quality_rate_options(context, codec_id, &rd->ffcodecdata, imf, &opts);
-
-  if (context->ffmpeg_preset) {
-    /* 'preset' is used by h.264, 'deadline' is used by WEBM/VP9. I'm not
-     * setting those properties conditionally based on the video codec,
-     * as the FFmpeg encoder simply ignores unknown settings anyway. */
-    char const *preset_name = nullptr;   /* Used by h.264. */
-    char const *deadline_name = nullptr; /* Used by WEBM/VP9. */
-    switch (context->ffmpeg_preset) {
-      case FFM_PRESET_GOOD:
-        preset_name = "medium";
-        deadline_name = "good";
-        break;
-      case FFM_PRESET_BEST:
-        preset_name = "slower";
-        deadline_name = "best";
-        break;
-      case FFM_PRESET_REALTIME:
-        preset_name = "superfast";
-        deadline_name = "realtime";
-        break;
-      default:
-        CLOG_WARN(&LOG, "Unknown preset number %i, ignoring.", context->ffmpeg_preset);
-    }
-    /* "codec_id != AV_CODEC_ID_AV1" is required due to "preset" already being set by an AV1 codec.
-     */
-    if (preset_name != nullptr && codec_id != AV_CODEC_ID_AV1) {
-      av_dict_set(&opts, "preset", preset_name, 0);
-    }
-    if (deadline_name != nullptr) {
-      av_dict_set(&opts, "deadline", deadline_name, 0);
-    }
-  }
-
-  /* Be sure to use the correct pixel format(e.g. RGB, YUV) */
-
-  const enum AVPixelFormat *pix_fmts = ffmpeg_get_pix_fmts(c, codec);
-  if (pix_fmts) {
-    c->pix_fmt = pix_fmts[0];
-  }
-  else {
-    /* makes HuffYUV happy ... */
-    c->pix_fmt = AV_PIX_FMT_YUV422P;
-  }
-
-  const bool is_10_bpp = imf->depth == R_IMF_CHAN_DEPTH_10;
-  const bool is_12_bpp = imf->depth == R_IMF_CHAN_DEPTH_12;
-  const bool is_16_bpp = imf->depth == R_IMF_CHAN_DEPTH_16;
-
-  if (is_10_bpp) {
-    c->pix_fmt = AV_PIX_FMT_YUV420P10LE;
-  }
-  else if (is_12_bpp) {
-    c->pix_fmt = AV_PIX_FMT_YUV420P12LE;
-  }
-
-  if (context->ffmpeg_type == FFMPEG_XVID) {
-    /* Alas! */
-    c->pix_fmt = AV_PIX_FMT_YUV420P;
-    c->codec_tag = (('D' << 24) + ('I' << 16) + ('V' << 8) + 'X');
-  }
-
-  if (codec_id == AV_CODEC_ID_H265) {
-    /* H.265 needs hvc1 tag for Apple compatibility, see
-     * https://trac.ffmpeg.org/wiki/Encode/H.265#FinalCutandApplestuffcompatibility
-     * Note that in case we are doing H.265 into an XviD container,
-     * this overwrites the tag set above. But that should not be what anyone does. */
-    c->codec_tag = MKTAG('h', 'v', 'c', '1');
-  }
-
-  /* Keep lossless encodes in the RGB domain. */
-  if (codec_id == AV_CODEC_ID_HUFFYUV) {
-    if (imf->color_mode == ImColorMode::RGBA) {
-      c->pix_fmt = AV_PIX_FMT_BGRA;
-    }
-    else {
-      c->pix_fmt = AV_PIX_FMT_RGB32;
-    }
-  }
-
-  if (codec_id == AV_CODEC_ID_DNXHD) {
-    if (rd->ffcodecdata.flags & FFMPEG_LOSSLESS_OUTPUT) {
-      /* Set the block decision algorithm to be of the highest quality ("rd" == 2). */
-      c->mb_decision = 2;
-    }
-  }
-
-  if (codec_id == AV_CODEC_ID_FFV1) {
-    if (imf->color_mode == ImColorMode::BW) {
-      c->pix_fmt = AV_PIX_FMT_GRAY8;
-      if (is_10_bpp) {
-        c->pix_fmt = AV_PIX_FMT_GRAY10;
-      }
-      else if (is_12_bpp) {
-        c->pix_fmt = AV_PIX_FMT_GRAY12;
-      }
-      else if (is_16_bpp) {
-        c->pix_fmt = AV_PIX_FMT_GRAY16;
-      }
-    }
-    else if (imf->color_mode == ImColorMode::RGBA) {
-      c->pix_fmt = AV_PIX_FMT_RGB32;
-      if (is_10_bpp) {
-        c->pix_fmt = AV_PIX_FMT_GBRAP10;
-      }
-      else if (is_12_bpp) {
-        c->pix_fmt = AV_PIX_FMT_GBRAP12;
-      }
-      else if (is_16_bpp) {
-        c->pix_fmt = AV_PIX_FMT_GBRAP16;
-      }
-    }
-    else { /* RGB */
-      c->pix_fmt = AV_PIX_FMT_0RGB32;
-      if (is_10_bpp) {
-        c->pix_fmt = AV_PIX_FMT_GBRP10;
-      }
-      else if (is_12_bpp) {
-        c->pix_fmt = AV_PIX_FMT_GBRP12;
-      }
-      else if (is_16_bpp) {
-        c->pix_fmt = AV_PIX_FMT_GBRP16;
-      }
-    }
-  }
-
-  if (codec_id == AV_CODEC_ID_QTRLE) {
-    if (imf->color_mode == ImColorMode::BW) {
-      c->pix_fmt = AV_PIX_FMT_GRAY8;
-    }
-    else if (imf->color_mode == ImColorMode::RGBA) {
-      c->pix_fmt = AV_PIX_FMT_ARGB;
-    }
-    else { /* RGB */
-      c->pix_fmt = AV_PIX_FMT_RGB24;
-    }
-  }
-
-  if (codec_id == AV_CODEC_ID_VP9 && imf->color_mode == ImColorMode::RGBA) {
-    c->pix_fmt = AV_PIX_FMT_YUVA420P;
-  }
-  else if (ELEM(codec_id, AV_CODEC_ID_H264, AV_CODEC_ID_H265, AV_CODEC_ID_VP9, AV_CODEC_ID_AV1) &&
-           (context->ffmpeg_crf == 0))
-  {
-    /* Use 4:4:4 instead of 4:2:0 pixel format for lossless rendering. */
-    c->pix_fmt = AV_PIX_FMT_YUV444P;
-    if (is_10_bpp) {
-      c->pix_fmt = AV_PIX_FMT_YUV444P10LE;
-    }
-    else if (is_12_bpp) {
-      c->pix_fmt = AV_PIX_FMT_YUV444P12LE;
-    }
-  }
-
-  if (codec_id == AV_CODEC_ID_PNG) {
-    if (imf->color_mode == ImColorMode::BW) {
-      c->pix_fmt = AV_PIX_FMT_GRAY8;
-    }
-    else if (imf->color_mode == ImColorMode::RGBA) {
-      c->pix_fmt = AV_PIX_FMT_RGBA;
-    }
-    else { /* RGB */
-      c->pix_fmt = AV_PIX_FMT_RGB24;
-    }
-  }
-  if (codec_id == AV_CODEC_ID_PRORES) {
-    if ((context->ffmpeg_profile >= FFM_PRORES_PROFILE_422_PROXY) &&
-        (context->ffmpeg_profile <= FFM_PRORES_PROFILE_422_HQ))
-    {
-      c->profile = context->ffmpeg_profile;
-      c->pix_fmt = AV_PIX_FMT_YUV422P10LE;
-    }
-    else if ((context->ffmpeg_profile >= FFM_PRORES_PROFILE_4444) &&
-             (context->ffmpeg_profile <= FFM_PRORES_PROFILE_4444_XQ))
-    {
-      c->profile = context->ffmpeg_profile;
-      c->pix_fmt = AV_PIX_FMT_YUV444P10LE;
-
-      if (imf->color_mode == ImColorMode::RGBA) {
-        c->pix_fmt = AV_PIX_FMT_YUVA444P10LE;
-      }
-    }
-    else {
-      CLOG_ERROR(&LOG, "ffmpeg: invalid profile %d", context->ffmpeg_profile);
-    }
-  }
-
   if (of->oformat->flags & AVFMT_GLOBALHEADER) {
     CLOG_STR_INFO(&LOG, "ffmpeg: using global video header");
     c->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
   }
 
-  /* Set colorspace based on display space of image. */
+  st->sample_aspect_ratio = c->sample_aspect_ratio = av_d2q((double(rd->xasp) / double(rd->yasp)),
+                                                            255);
+  c->framerate = st->avg_frame_rate = av_inv_q(c->time_base);
+
   const ColorSpace *display_colorspace = IMB_colormangement_display_get_color_space(
       &imf->view_settings, &imf->display_settings);
   set_colorspace_options(c, display_colorspace);
+}
 
-  /* xasp & yasp got float lately... */
-
-  st->sample_aspect_ratio = c->sample_aspect_ratio = av_d2q((double(rd->xasp) / double(rd->yasp)),
-                                                            255);
-  st->avg_frame_rate = av_inv_q(c->time_base);
-
-  if (codec->capabilities & AV_CODEC_CAP_OTHER_THREADS) {
-    c->thread_count = 0;
-  }
-  else {
-    c->thread_count = MOV_thread_count();
-  }
-
-  if (codec->capabilities & AV_CODEC_CAP_FRAME_THREADS) {
-    c->thread_type = FF_THREAD_FRAME;
-  }
-  else if (codec->capabilities & AV_CODEC_CAP_SLICE_THREADS) {
-    c->thread_type = FF_THREAD_SLICE;
+static AVCodecContext *try_open_hw_video_encoder(MovieWriter *context,
+                                                 const RenderData *rd,
+                                                 const ImageFormatData *imf,
+                                                 const AVCodecID codec_id,
+                                                 const AVFormatContext *of,
+                                                 AVStream *st,
+                                                 const int rectx,
+                                                 const int recty)
+{
+  if (!can_try_hw_encoder(context, codec_id, imf, rectx, recty)) {
+    return nullptr;
   }
 
-  int ret = avcodec_open2(c, codec, &opts);
+  AngeloHwEncoderCandidate candidates[8];
+  const int num_candidates = angelo_ffmpeg_hw_encoder_candidates(
+      codec_id, candidates, ARRAY_SIZE(candidates));
 
-  if (ret < 0) {
+  for (int i = 0; i < num_candidates; i++) {
+    const AVCodec *hw_codec = avcodec_find_encoder_by_name(candidates[i].name);
+    if (hw_codec == nullptr) {
+      continue;
+    }
+
+    AVCodecContext *c = avcodec_alloc_context3(hw_codec);
+    if (c == nullptr) {
+      continue;
+    }
+
+    const AVPixelFormat hw_pix_fmt = angelo_ffmpeg_hw_pick_pix_fmt(c, hw_codec, codec_id);
+    if (hw_pix_fmt == AV_PIX_FMT_NONE) {
+      avcodec_free_context(&c);
+      continue;
+    }
+
+    c->pix_fmt = hw_pix_fmt;
+    if (codec_id == AV_CODEC_ID_H265) {
+      c->codec_tag = MKTAG('h', 'v', 'c', '1');
+    }
+
+    configure_common_video_context(c, st, context, rd, imf, codec_id, of, rectx, recty);
+
+    AVDictionary *opts = nullptr;
+    const FFMpegCodecData *ffcodecdata = &rd->ffcodecdata;
+    const bool use_cbr = (!MOV_codec_supports_crf(codec_id) || context->ffmpeg_crf < 0);
+    int mapped_crf = context->ffmpeg_crf;
+    if (codec_id == AV_CODEC_ID_H265 && !context->custom_crf && !use_cbr) {
+      mapped_crf = remap_crf_to_h265_crf(mapped_crf, false);
+    }
+
+    auto apply_hw_cbr_limits = [&](const bool force_max_rate_if_unset) {
+      c->bit_rate = int64_t(context->ffmpeg_video_bitrate) * 1000;
+      if (ffcodecdata->rc_max_rate > 0) {
+        c->rc_max_rate = std::max<int64_t>(int64_t(ffcodecdata->rc_max_rate) * 1000, c->bit_rate);
+      }
+      else if (force_max_rate_if_unset) {
+        c->rc_max_rate = c->bit_rate;
+      }
+      const int64_t buf_size = int64_t(ffcodecdata->rc_buffer_size) * 1024;
+      c->rc_buffer_size = int(std::min<int64_t>(buf_size, INT_MAX));
+    };
+
+    switch (candidates[i].kind) {
+      case AngeloHwEncoderKind::VideoToolbox: {
+        av_dict_set_int(&opts, "realtime", 0, 0);
+        if (codec_id == AV_CODEC_ID_PRORES) {
+          /* Require real hardware ProRes engine; otherwise fall back to prores_aw. */
+          c->profile = context->ffmpeg_profile;
+        }
+        else {
+          /* Require real hardware VideoToolbox encoder so hosts without HW cleanly fail
+           * avcodec_open2 and fall back to multi-threaded libx264/libx265. */
+          av_dict_set_int(&opts, "allow_sw", 0, 0);
+          if (codec_id == AV_CODEC_ID_H264) {
+            av_dict_set(&opts, "profile", "high", 0);
+          }
+          else if (codec_id == AV_CODEC_ID_H265) {
+            av_dict_set(&opts, "profile", "main", 0);
+          }
+          if (context->ffmpeg_preset == FFM_PRESET_REALTIME) {
+            av_dict_set_int(&opts, "prio_speed", 1, 0);
+          }
+          else if (context->ffmpeg_preset) {
+            av_dict_set_int(&opts, "prio_speed", 0, 0);
+          }
+
+          if (use_cbr) {
+            apply_hw_cbr_limits(false);
+          }
+          else {
+            c->bit_rate = 0;
+            c->flags |= AV_CODEC_FLAG_QSCALE;
+            c->global_quality = map_crf_to_videotoolbox_quality(context) * FF_QP2LAMBDA;
+          }
+        }
+        break;
+      }
+      case AngeloHwEncoderKind::Nvenc: {
+        const char *nvenc_preset = "p4";
+        if (context->ffmpeg_preset == FFM_PRESET_REALTIME) {
+          nvenc_preset = "p2";
+        }
+        else if (context->ffmpeg_preset == FFM_PRESET_BEST) {
+          nvenc_preset = "p6";
+        }
+        av_dict_set(&opts, "preset", nvenc_preset, 0);
+        if (use_cbr) {
+          apply_hw_cbr_limits(true);
+          av_dict_set(&opts, "rc", "cbr", 0);
+        }
+        else {
+          c->bit_rate = 0;
+          av_dict_set(&opts, "rc", "vbr", 0);
+          av_dict_set_int(&opts, "cq", mapped_crf, 0);
+        }
+        break;
+      }
+      case AngeloHwEncoderKind::Qsv: {
+        const char *qsv_preset = "medium";
+        if (context->ffmpeg_preset == FFM_PRESET_REALTIME) {
+          qsv_preset = "veryfast";
+        }
+        else if (context->ffmpeg_preset == FFM_PRESET_BEST) {
+          qsv_preset = "slow";
+        }
+        av_dict_set(&opts, "preset", qsv_preset, 0);
+        if (use_cbr) {
+          apply_hw_cbr_limits(false);
+        }
+        else {
+          c->bit_rate = 0;
+          av_dict_set_int(&opts, "global_quality", mapped_crf, 0);
+        }
+        break;
+      }
+      case AngeloHwEncoderKind::Amf: {
+        const char *amf_quality = "balanced";
+        if (context->ffmpeg_preset == FFM_PRESET_REALTIME) {
+          amf_quality = "speed";
+        }
+        else if (context->ffmpeg_preset == FFM_PRESET_BEST) {
+          amf_quality = "quality";
+        }
+        av_dict_set(&opts, "quality", amf_quality, 0);
+        if (use_cbr) {
+          apply_hw_cbr_limits(false);
+        }
+        else {
+          c->bit_rate = 0;
+          av_dict_set(&opts, "rc", "cqp", 0);
+          av_dict_set_int(&opts, "qp_i", mapped_crf, 0);
+          av_dict_set_int(&opts, "qp_p", mapped_crf, 0);
+          if (codec_id == AV_CODEC_ID_H264) {
+            av_dict_set_int(&opts, "qp_b", mapped_crf, 0);
+          }
+        }
+        break;
+      }
+      case AngeloHwEncoderKind::None:
+        break;
+    }
+
+    if (hw_codec->capabilities & AV_CODEC_CAP_OTHER_THREADS) {
+      c->thread_count = 0;
+    }
+    else {
+      c->thread_count = MOV_thread_count();
+    }
+
+    const int ret = avcodec_open2(c, hw_codec, &opts);
+    av_dict_free(&opts);
+    if (ret >= 0) {
+      CLOG_INFO(&LOG,
+                "ffmpeg: using hardware video encoder %s (%s, %dx%d)",
+                hw_codec->name,
+                av_get_pix_fmt_name(c->pix_fmt),
+                rectx,
+                recty);
+      return c;
+    }
+
     char error_str[AV_ERROR_MAX_STRING_SIZE];
     av_make_error_string(error_str, AV_ERROR_MAX_STRING_SIZE, ret);
-    CLOG_ERROR(&LOG, "Couldn't initialize video codec: %s\n", error_str);
-    BLI_strncpy(error, ffmpeg_last_error(), error_maxncpy);
+    CLOG_INFO(&LOG,
+              "ffmpeg: hardware encoder %s failed to open (%s), falling back to software",
+              hw_codec->name,
+              error_str);
+    avcodec_free_context(&c);
+  }
+
+  return nullptr;
+}
+
+static AVStream *alloc_video_stream(MovieWriter *context,
+                                    const Scene &scene,
+                                    const ImageFormatData *imf,
+                                    AVCodecID codec_id,
+                                    AVFormatContext *of,
+                                    int rectx,
+                                    int recty,
+                                    char *error,
+                                    int error_maxncpy)
+{
+  AVStream *st;
+  const AVCodec *codec = nullptr;
+  AVDictionary *opts = nullptr;
+  const RenderData *rd = &scene.r;
+
+  error[0] = '\0';
+
+  st = avformat_new_stream(of, nullptr);
+  if (!st) {
+    return nullptr;
+  }
+  st->id = 0;
+
+  const bool is_10_bpp = imf->depth == R_IMF_CHAN_DEPTH_10;
+  const bool is_12_bpp = imf->depth == R_IMF_CHAN_DEPTH_12;
+  const bool is_16_bpp = imf->depth == R_IMF_CHAN_DEPTH_16;
+
+  /* Try platform hardware encoder first; transparently fall back to software on any failure. */
+  AVCodecContext *c = try_open_hw_video_encoder(context, rd, imf, codec_id, of, st, rectx, recty);
+  if (c != nullptr) {
+    context->video_codec = c;
+  }
+  else {
+    /* Set up the software codec context */
+    if (codec_id == AV_CODEC_ID_AV1) {
+      /* Use get_av1_encoder() to get the ideal (hopefully) encoder for AV1 based
+       * on given parameters, and also set up opts. */
+      codec = get_av1_encoder(context, rd, &opts, rectx, recty);
+    }
+    else if (codec_id == AV_CODEC_ID_PRORES) {
+      codec = get_prores_encoder(imf, rectx, recty);
+    }
+    else {
+      codec = avcodec_find_encoder(codec_id);
+    }
+    if (!codec) {
+      CLOG_ERROR(&LOG, "Couldn't find valid video codec");
+      av_dict_free(&opts);
+      context->video_codec = nullptr;
+      return nullptr;
+    }
+
+    context->video_codec = avcodec_alloc_context3(codec);
+    c = context->video_codec;
+
+    /* Be sure to use the correct pixel format(e.g. RGB, YUV) */
+
+    const enum AVPixelFormat *pix_fmts = ffmpeg_get_pix_fmts(c, codec);
+    if (pix_fmts) {
+      c->pix_fmt = pix_fmts[0];
+    }
+    else {
+      /* makes HuffYUV happy ... */
+      c->pix_fmt = AV_PIX_FMT_YUV422P;
+    }
+
+    if (is_10_bpp) {
+      c->pix_fmt = AV_PIX_FMT_YUV420P10LE;
+    }
+    else if (is_12_bpp) {
+      c->pix_fmt = AV_PIX_FMT_YUV420P12LE;
+    }
+
+    if (context->ffmpeg_type == FFMPEG_XVID) {
+      /* Alas! */
+      c->pix_fmt = AV_PIX_FMT_YUV420P;
+      c->codec_tag = (('D' << 24) + ('I' << 16) + ('V' << 8) + 'X');
+    }
+
+    if (codec_id == AV_CODEC_ID_H265) {
+      /* H.265 needs hvc1 tag for Apple compatibility, see
+       * https://trac.ffmpeg.org/wiki/Encode/H.265#FinalCutandApplestuffcompatibility
+       * Note that in case we are doing H.265 into an XviD container,
+       * this overwrites the tag set above. But that should not be what anyone does. */
+      c->codec_tag = MKTAG('h', 'v', 'c', '1');
+    }
+
+    /* Keep lossless encodes in the RGB domain. */
+    if (codec_id == AV_CODEC_ID_HUFFYUV) {
+      if (imf->color_mode == ImColorMode::RGBA) {
+        c->pix_fmt = AV_PIX_FMT_BGRA;
+      }
+      else {
+        c->pix_fmt = AV_PIX_FMT_RGB32;
+      }
+    }
+
+    if (codec_id == AV_CODEC_ID_DNXHD) {
+      if (rd->ffcodecdata.flags & FFMPEG_LOSSLESS_OUTPUT) {
+        /* Set the block decision algorithm to be of the highest quality ("rd" == 2). */
+        c->mb_decision = 2;
+      }
+    }
+
+    if (codec_id == AV_CODEC_ID_FFV1) {
+      if (imf->color_mode == ImColorMode::BW) {
+        c->pix_fmt = AV_PIX_FMT_GRAY8;
+        if (is_10_bpp) {
+          c->pix_fmt = AV_PIX_FMT_GRAY10;
+        }
+        else if (is_12_bpp) {
+          c->pix_fmt = AV_PIX_FMT_GRAY12;
+        }
+        else if (is_16_bpp) {
+          c->pix_fmt = AV_PIX_FMT_GRAY16;
+        }
+      }
+      else if (imf->color_mode == ImColorMode::RGBA) {
+        c->pix_fmt = AV_PIX_FMT_RGB32;
+        if (is_10_bpp) {
+          c->pix_fmt = AV_PIX_FMT_GBRAP10;
+        }
+        else if (is_12_bpp) {
+          c->pix_fmt = AV_PIX_FMT_GBRAP12;
+        }
+        else if (is_16_bpp) {
+          c->pix_fmt = AV_PIX_FMT_GBRAP16;
+        }
+      }
+      else { /* RGB */
+        c->pix_fmt = AV_PIX_FMT_0RGB32;
+        if (is_10_bpp) {
+          c->pix_fmt = AV_PIX_FMT_GBRP10;
+        }
+        else if (is_12_bpp) {
+          c->pix_fmt = AV_PIX_FMT_GBRP12;
+        }
+        else if (is_16_bpp) {
+          c->pix_fmt = AV_PIX_FMT_GBRP16;
+        }
+      }
+    }
+
+    if (codec_id == AV_CODEC_ID_QTRLE) {
+      if (imf->color_mode == ImColorMode::BW) {
+        c->pix_fmt = AV_PIX_FMT_GRAY8;
+      }
+      else if (imf->color_mode == ImColorMode::RGBA) {
+        c->pix_fmt = AV_PIX_FMT_ARGB;
+      }
+      else { /* RGB */
+        c->pix_fmt = AV_PIX_FMT_RGB24;
+      }
+    }
+
+    if (codec_id == AV_CODEC_ID_VP9 && imf->color_mode == ImColorMode::RGBA) {
+      c->pix_fmt = AV_PIX_FMT_YUVA420P;
+    }
+    else if (ELEM(codec_id, AV_CODEC_ID_H264, AV_CODEC_ID_H265, AV_CODEC_ID_VP9, AV_CODEC_ID_AV1) &&
+             (context->ffmpeg_crf == 0))
+    {
+      /* Use 4:4:4 instead of 4:2:0 pixel format for lossless rendering. */
+      c->pix_fmt = AV_PIX_FMT_YUV444P;
+      if (is_10_bpp) {
+        c->pix_fmt = AV_PIX_FMT_YUV444P10LE;
+      }
+      else if (is_12_bpp) {
+        c->pix_fmt = AV_PIX_FMT_YUV444P12LE;
+      }
+    }
+
+    if (codec_id == AV_CODEC_ID_PNG) {
+      if (imf->color_mode == ImColorMode::BW) {
+        c->pix_fmt = AV_PIX_FMT_GRAY8;
+      }
+      else if (imf->color_mode == ImColorMode::RGBA) {
+        c->pix_fmt = AV_PIX_FMT_RGBA;
+      }
+      else { /* RGB */
+        c->pix_fmt = AV_PIX_FMT_RGB24;
+      }
+    }
+    if (codec_id == AV_CODEC_ID_PRORES) {
+      if ((context->ffmpeg_profile >= FFM_PRORES_PROFILE_422_PROXY) &&
+          (context->ffmpeg_profile <= FFM_PRORES_PROFILE_422_HQ))
+      {
+        c->profile = context->ffmpeg_profile;
+        c->pix_fmt = AV_PIX_FMT_YUV422P10LE;
+      }
+      else if ((context->ffmpeg_profile >= FFM_PRORES_PROFILE_4444) &&
+               (context->ffmpeg_profile <= FFM_PRORES_PROFILE_4444_XQ))
+      {
+        c->profile = context->ffmpeg_profile;
+        c->pix_fmt = AV_PIX_FMT_YUV444P10LE;
+
+        if (imf->color_mode == ImColorMode::RGBA) {
+          c->pix_fmt = AV_PIX_FMT_YUVA444P10LE;
+        }
+      }
+      else {
+        CLOG_ERROR(&LOG, "ffmpeg: invalid profile %d", context->ffmpeg_profile);
+      }
+    }
+
+    configure_common_video_context(c, st, context, rd, imf, codec_id, of, rectx, recty);
+    set_quality_rate_options(context, codec_id, &rd->ffcodecdata, imf, &opts);
+
+    if (context->ffmpeg_preset) {
+      /* 'preset' is used by h.264, 'deadline' is used by WEBM/VP9. I'm not
+       * setting those properties conditionally based on the video codec,
+       * as the FFmpeg encoder simply ignores unknown settings anyway. */
+      char const *preset_name = nullptr;   /* Used by h.264. */
+      char const *deadline_name = nullptr; /* Used by WEBM/VP9. */
+      switch (context->ffmpeg_preset) {
+        case FFM_PRESET_GOOD:
+          preset_name = "medium";
+          deadline_name = "good";
+          break;
+        case FFM_PRESET_BEST:
+          preset_name = "slower";
+          deadline_name = "best";
+          break;
+        case FFM_PRESET_REALTIME:
+          preset_name = "superfast";
+          deadline_name = "realtime";
+          break;
+        default:
+          CLOG_WARN(&LOG, "Unknown preset number %i, ignoring.", context->ffmpeg_preset);
+      }
+      /* "codec_id != AV_CODEC_ID_AV1" is required due to "preset" already being set by an AV1
+       * codec. */
+      if (preset_name != nullptr && codec_id != AV_CODEC_ID_AV1) {
+        av_dict_set(&opts, "preset", preset_name, 0);
+      }
+      if (deadline_name != nullptr) {
+        av_dict_set(&opts, "deadline", deadline_name, 0);
+      }
+    }
+
+    if (codec->capabilities & AV_CODEC_CAP_OTHER_THREADS) {
+      c->thread_count = 0;
+    }
+    else {
+      c->thread_count = MOV_thread_count();
+    }
+
+    if (codec->capabilities & AV_CODEC_CAP_FRAME_THREADS) {
+      c->thread_type = FF_THREAD_FRAME;
+    }
+    else if (codec->capabilities & AV_CODEC_CAP_SLICE_THREADS) {
+      c->thread_type = FF_THREAD_SLICE;
+    }
+
+    int ret = avcodec_open2(c, codec, &opts);
+
+    if (ret < 0) {
+      char error_str[AV_ERROR_MAX_STRING_SIZE];
+      av_make_error_string(error_str, AV_ERROR_MAX_STRING_SIZE, ret);
+      CLOG_ERROR(&LOG, "Couldn't initialize video codec: %s\n", error_str);
+      BLI_strncpy(error, ffmpeg_last_error(), error_maxncpy);
+      av_dict_free(&opts);
+      avcodec_free_context(&c);
+      context->video_codec = nullptr;
+      return nullptr;
+    }
     av_dict_free(&opts);
+  }
+
+  /* FFMPEG expects its data in the output pixel format. */
+  context->current_frame = alloc_frame(c->pix_fmt, c->width, c->height);
+  if (context->current_frame == nullptr) {
+    CLOG_ERROR(&LOG, "Couldn't allocate video frame buffer");
     avcodec_free_context(&c);
     context->video_codec = nullptr;
     return nullptr;
   }
-  av_dict_free(&opts);
-
-  /* FFMPEG expects its data in the output pixel format. */
-  context->current_frame = alloc_frame(c->pix_fmt, c->width, c->height);
+  context->img_convert_frame = nullptr;
+  context->sws_ctx = nullptr;
 
   if (c->pix_fmt == AV_PIX_FMT_RGBA && ELEM(c->colorspace, AVCOL_SPC_RGB, AVCOL_SPC_UNSPECIFIED)) {
     /* Output pixel format and colorspace is the same we use internally, no conversion needed. */
-    context->img_convert_frame = nullptr;
-    context->sws_ctx = nullptr;
+    context->needs_pix_fmt_convert = false;
+    context->use_float_input = false;
   }
   else {
-    /* Output pixel format is different, allocate frame for conversion.
-     * Setup RGB->YUV conversion with proper coefficients, depending on range and colorspace. */
-    const AVPixelFormat src_format = is_10_bpp || is_12_bpp || is_16_bpp ? AV_PIX_FMT_GBRAPF32LE :
-                                                                           AV_PIX_FMT_RGBA;
-    context->img_convert_frame = alloc_frame(src_format, c->width, c->height);
-    context->sws_ctx = ffmpeg_sws_get_context(c->width,
-                                              c->height,
-                                              src_format,
-                                              true,
-                                              -1,
-                                              c->width,
-                                              c->height,
-                                              c->pix_fmt,
-                                              c->color_range == AVCOL_RANGE_JPEG,
-                                              c->colorspace != AVCOL_SPC_RGB ? c->colorspace : -1,
-                                              SWS_BICUBIC);
+    context->needs_pix_fmt_convert = true;
+    context->use_float_input = is_10_bpp || is_12_bpp || is_16_bpp;
+    /* Defer intermediate RGBA buffer & swscale context creation when our fused SIMD
+     * converter handles the frame directly; lazily allocated if fallback is ever triggered. */
+    const bool fast_csc_ready =
+        !context->use_float_input &&
+        angelo_can_fast_rgba_to_yuv(c->width, c->height, c->pix_fmt, c->colorspace);
+    if (!fast_csc_ready) {
+      ensure_sws_convert_resources(context);
+    }
   }
 
   avcodec_parameters_from_context(st->codecpar, c);
@@ -1590,6 +1975,9 @@ static void flush_delayed_frames(AVCodecContext *c, AVStream *stream, AVFormatCo
     }
 
     packet->stream_index = stream->index;
+    if (c->codec_type == AVMEDIA_TYPE_VIDEO && packet->duration <= 0) {
+      packet->duration = 1;
+    }
     av_packet_rescale_ts(packet, c->time_base, stream->time_base);
 #  ifdef FFMPEG_USE_DURATION_WORKAROUND
     my_guess_pkt_duration(outfile, stream, packet);
@@ -1844,6 +2232,8 @@ static void end_ffmpeg_impl(MovieWriter *context, bool is_autosplit)
 
   av_frame_free(&context->current_frame);
   av_frame_free(&context->img_convert_frame);
+  context->needs_pix_fmt_convert = false;
+  context->use_float_input = false;
 
   if (context->outfile != nullptr && context->outfile->oformat) {
     if (!(context->outfile->oformat->flags & AVFMT_NOFILE)) {

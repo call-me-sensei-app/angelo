@@ -32,7 +32,7 @@ _DEPTH_ITEMS = (
 _SCRIPT_TRIGGER_PROPS = (
     "output", "resolution", "resolution_y", "packing", "maps", "format", "depth", "samples", "margin",
     "use_selected_to_active", "cage_object", "extrusion", "ray_distance", "create_material",
-    "assign_material", "atlas", "run_now",
+    "assign_material", "atlas", "incremental", "send_to_server", "run_now",
 )
 
 
@@ -103,6 +103,14 @@ class BakeMapsProps:
         name="Shared Atlas", default=False, options={'SKIP_SAVE'},
         description="Bake all selected targets into one shared texture set",
     )
+    incremental: BoolProperty(
+        name="Dirty Tiles Only", default=True, options={'SKIP_SAVE'},
+        description="Rebake only touched/changed UDIM tiles and keep clean tiles on disk",
+    )
+    send_to_server: BoolProperty(
+        name="Send to Server", default=False, options={'SKIP_SAVE'},
+        description="Offload this bake to the configured studio/cloud angelo-server in the background",
+    )
     run_now: BoolProperty(
         name="Run Synchronously", default=False, options={'SKIP_SAVE'},
         description="Run synchronously without opening the interactive Bake Maps card",
@@ -137,6 +145,33 @@ class ANGELO_OT_bake_maps(Operator):
                       "normal, emission, alpha, AO, height) into a texture set")
 
     def execute(self, context):
+        if getattr(self, "send_to_server", False):
+            import json
+            params = {
+                "resolution": int(self.resolution),
+                "resolution_y": int(self.resolution_y),
+                "packing": str(self.packing),
+                "maps": str(self.maps),
+                "format": str(self.format),
+                "depth": str(self.depth),
+                "samples": int(self.samples),
+                "margin": int(self.margin),
+                "incremental": bool(self.incremental),
+                "atlas": bool(self.atlas),
+                "use_selected_to_active": bool(self.use_selected_to_active),
+                "cage_object": str(self.cage_object),
+                "extrusion": float(self.extrusion),
+                "ray_distance": float(self.ray_distance),
+            }
+            if getattr(bpy.app, "background", False):
+                self.report({"ERROR"}, "Remote compute server offload requires interactive human confirmation.")
+                return {"CANCELLED"}
+            return bpy.ops.angelo.server_offload_run(
+                "INVOKE_DEFAULT",
+                job_kind="BAKE",
+                output_dir=str(self.output or ""),
+                params_json=json.dumps(params),
+            )
         if wants_headless(self):
             from . import bake_maps_headless
             return bake_maps_headless.execute_operator(self, context)

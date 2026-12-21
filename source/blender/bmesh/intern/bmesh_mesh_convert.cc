@@ -1006,7 +1006,12 @@ static void bm_to_mesh_shape(BMesh *bm,
         /* Use memory in-place. */
       }
       else {
-        currkey.data = MEM_realloc_uninitialized(currkey.data, key->elemsize * bm->totvert);
+        /* Every coordinate is immediately overwritten below from the BMesh layer / vertex coords,
+         * so discard the old block instead of copying stale coordinates via realloc. */
+        MEM_SAFE_DELETE_VOID(currkey.data);
+        currkey.data = (bm->totvert > 0) ?
+                           MEM_new_uninitialized(key->elemsize * bm->totvert, "currkey->data") :
+                           nullptr;
         currkey.totelem = bm->totvert;
       }
       currkey_data = static_cast<float (*)[3]>(currkey.data);

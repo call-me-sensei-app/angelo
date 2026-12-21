@@ -31,6 +31,7 @@ namespace blender {
 
 namespace gpu {
 class FrameBuffer;
+class MTLBuffer;
 }  // namespace gpu
 
 /* Texture Update system structs. */
@@ -331,6 +332,7 @@ class MTLTexture : public Texture {
   id<MTLTexture> get_metal_handle_base();
   id<MTLTexture> get_non_srgb_handle();
   MTLSamplerState get_sampler_state();
+  bool set_purgeable(bool make_volatile) override;
 
  protected:
   bool init_internal() override;
@@ -489,7 +491,7 @@ class MTLTexture : public Texture {
 
 class MTLPixelBuffer : public PixelBuffer {
  private:
-  id<MTLBuffer> buffer_ = nil;
+  gpu::MTLBuffer *metal_buffer_ = nullptr;
 
  public:
   MTLPixelBuffer(size_t size);

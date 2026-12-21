@@ -11,6 +11,7 @@
 
 #include <Python.h>
 
+#include <atomic>
 #include <cstring>
 #include <deque>
 #include <string>
@@ -18,6 +19,9 @@
 
 #include "bpy_angelo_guard_confine_intern.hh"
 #include "bpy_angelo_guard_confine_pipeline.hh"
+#ifdef WITH_USD_LAZY_DLOPEN
+#  include "usd_confined_resolver.hh"
+#endif
 
 namespace blender::angelo_guard {
 
@@ -349,6 +353,16 @@ static PyObject *hooked(PyObject *index, PyObject *args, PyObject *kwargs)
       confine_ask_always();
     }
   }
+#ifdef WITH_USD_LAZY_DLOPEN
+  if (create && (name == "pxr" || name.rfind("pxr.", 0) == 0)) {
+    /* Load the USD bridge, sync confinement judges, and set BlenderConfinedResolver as preferred
+     * without invoking ArGetUnderlyingResolver()/PlugRegistry mid-import, releasing the GIL to
+     * avoid lock inversion with concurrent threads loading USD. */
+    Py_BEGIN_ALLOW_THREADS
+    io::usd::confined_resolver_prepare_bridge();
+    Py_END_ALLOW_THREADS
+  }
+#endif
   if (create && !usd_confined && name.rfind("pxr.", 0) == 0 && confined_now()) {
     /* Without the confined resolver USD's composition would read any file: no USD for scripts (fail closed). */
     Py_DECREF(call_args);

@@ -33,9 +33,7 @@ import base64
 import hashlib
 import secrets
 import socket
-import socketserver
 import threading
-from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from . import thread_start
@@ -91,75 +89,94 @@ def authorize_url(console_url, redirect_uri, challenge, state, device, org_hint=
     return console_url + "/oauth/authorize?" + urlencode(values)
 
 
-class _Server(socketserver.ThreadingTCPServer):
-    # TCPServer, not HTTPServer: HTTPServer.server_bind resolves the host's
-    # fully qualified name, which can stall on a misconfigured network.
-    address_family = socket.AF_INET
-    allow_reuse_address = False
-    daemon_threads = True
-
-    def __init__(self, listener):
-        self.listener = listener
-        super().__init__(("127.0.0.1", 0), _Handler)
-
-    def server_bind(self):
-        from . import addon_servers
-        # Angelo's own server: AllowAddOnServers never refuses it. Only this exact class, handler and loopback port:
-        # a subclass or another handler an add-on brings is an add-on's server (delta review of 1cf0673c950, N1).
-        if type(self) is _Server and self.RequestHandlerClass is _Handler and self.server_address == ("127.0.0.1", 0):
-            addon_servers.permit(self.socket)
-        super().server_bind()
+_HTTP_TYPES = None
 
 
-class _Handler(BaseHTTPRequestHandler):
-    timeout = CONNECTION_TIMEOUT
-    server_version = "Angelo"
-    sys_version = ""
+def _http_classes():
+    global _HTTP_TYPES
+    if _HTTP_TYPES is None:
+        import socketserver
+        from http.server import BaseHTTPRequestHandler
 
-    def log_message(self, format, *args):  # noqa: A002 - BaseHTTPRequestHandler's signature.
-        pass  # Never log: the query carries the authorization code.
+        class _Server(socketserver.ThreadingTCPServer):
+            # TCPServer, not HTTPServer: HTTPServer.server_bind resolves the host's
+            # fully qualified name, which can stall on a misconfigured network.
+            address_family = socket.AF_INET
+            allow_reuse_address = False
+            daemon_threads = True
 
-    def _page(self, kind, **fields):
-        status, headers, data = self.server.listener.pages.render(kind, **fields)
-        self.send_response(status)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
-        for name, value in headers.items():
-            self.send_header(name, value)
-        self.end_headers()
-        self.wfile.write(data)
+            def __init__(self, listener):
+                self.listener = listener
+                super().__init__(("127.0.0.1", 0), _Handler)
 
-    def _see_other(self, path):
-        self.send_response(303)
-        self.send_header("Location", path)
-        self.send_header("Content-Length", "0")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.end_headers()
+            def server_bind(self):
+                from . import addon_servers
+                # Angelo's own server: AllowAddOnServers never refuses it. Only this exact class, handler and loopback port:
+                # a subclass or another handler an add-on brings is an add-on's server (delta review of 1cf0673c950, N1).
+                if type(self) is _Server and self.RequestHandlerClass is _Handler and self.server_address == ("127.0.0.1", 0):
+                    addon_servers.permit(self.socket)
+                super().server_bind()
 
-    def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler's name.
-        listener, path = self.server.listener, urlsplit(self.path).path
-        if path == CALLBACK_PATH:
-            values = parse_qs(urlsplit(self.path).query, keep_blank_values=True, max_num_fields=16)
-            verdict = listener._accept({key: items[0] for key, items in values.items() if items})
-            self._see_other({"accepted": "/result", "repeat": "/already"}.get(verdict, "/mismatch"))
-            if verdict == "accepted":
-                listener._answered()
-        elif path == "/result" and listener._accepted.is_set():
-            kind, fields = listener._outcome_for_page()
-            self._page(kind, **fields)
-            listener._served()
-        elif path == "/mismatch":
-            self._page("mismatch")
-        elif path == "/already" and listener._accepted.is_set():
-            self._page("already_used")
-        else:
-            self._page("not_found")
+        class _Handler(BaseHTTPRequestHandler):
+            timeout = CONNECTION_TIMEOUT
+            server_version = "Angelo"
+            sys_version = ""
 
-    def _refuse(self):
-        self.send_error(405)
+            def log_message(self, format, *args):  # noqa: A002 - BaseHTTPRequestHandler's signature.
+                pass  # Never log: the query carries the authorization code.
 
-    do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = _refuse
+            def _page(self, kind, **fields):
+                status, headers, data = self.server.listener.pages.render(kind, **fields)
+                self.send_response(status)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(data)
+
+            def _see_other(self, path):
+                self.send_response(303)
+                self.send_header("Location", path)
+                self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.end_headers()
+
+            def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler's name.
+                listener, path = self.server.listener, urlsplit(self.path).path
+                if path == CALLBACK_PATH:
+                    values = parse_qs(urlsplit(self.path).query, keep_blank_values=True, max_num_fields=16)
+                    verdict = listener._accept({key: items[0] for key, items in values.items() if items})
+                    self._see_other({"accepted": "/result", "repeat": "/already"}.get(verdict, "/mismatch"))
+                    if verdict == "accepted":
+                        listener._answered()
+                elif path == "/result" and listener._accepted.is_set():
+                    kind, fields = listener._outcome_for_page()
+                    self._page(kind, **fields)
+                    listener._served()
+                elif path == "/mismatch":
+                    self._page("mismatch")
+                elif path == "/already" and listener._accepted.is_set():
+                    self._page("already_used")
+                else:
+                    self._page("not_found")
+
+            def _refuse(self):
+                self.send_error(405)
+
+            do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = _refuse
+
+        _HTTP_TYPES = (_Server, _Handler)
+        globals()["_Server"], globals()["_Handler"] = _Server, _Handler
+    return _HTTP_TYPES
+
+
+def __getattr__(name):
+    if name in ("_Server", "_Handler"):
+        server_cls, handler_cls = _http_classes()
+        return server_cls if name == "_Server" else handler_cls
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class LoopbackListener:
@@ -187,7 +204,8 @@ class LoopbackListener:
         self._stopped = threading.Event()  # Set once the socket is closed.
 
     def start(self):
-        self._server = _Server(self)
+        server_cls, _ = _http_classes()
+        self._server = server_cls(self)
         self._port = self._server.server_address[1]
         self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.2},
                                         daemon=True, name="AngeloSignInCallback")

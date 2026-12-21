@@ -120,12 +120,22 @@ def _reset_scene(bpy, *, stateless=True, environ=None):
         bpy.context.preferences.filepaths.file_preview_type = "NONE"
     except Exception:  # noqa: BLE001
         pass
+    if _is_cpu_only(environ):
+        from .server_worker_ops import enforce_cpu_cycles
+        enforce_cpu_cycles(bpy, environ=environ)
     headless_main.reclaim_memory(bpy)
     return budget
 
 
-def _detect_render_engines(bpy):
+def _is_cpu_only(environ=None):
+    env = os.environ if environ is None else environ
+    return str(env.get("ANGELO_CPU_ONLY") or "").strip().lower() in {"1", "true", "yes"}
+
+
+def _detect_render_engines(bpy, *, environ=None):
     engines = ["CYCLES"]
+    if _is_cpu_only(environ):
+        return engines
     try:
         build_opt = getattr(bpy.app, "build_options", None)
         has_gpu = bool(
@@ -140,13 +150,13 @@ def _detect_render_engines(bpy):
     return engines
 
 
-def _capabilities(bpy, *, stateful=False, memory_budget=None):
+def _capabilities(bpy, *, stateful=False, memory_budget=None, environ=None):
     from . import deformable_native_bridge, headless_main
     info = deformable_native_bridge.native_backend_info()
     live_budget = _read_effective_budget(bpy)
     ops = [
         "ping", "capabilities", "scene_program", "blockout_render",
-        "cloth_sim", "batch_rig_export", "mesh_to_hair",
+        "cloth_sim", "batch_rig_export", "mesh_to_hair", "bake_maps", "fluid_sim",
     ]
     if stateful:
         ops.extend([
@@ -156,9 +166,10 @@ def _capabilities(bpy, *, stateful=False, memory_budget=None):
     return {
         "pid": os.getpid(),
         "stateful": bool(stateful),
+        "cpu_only": _is_cpu_only(environ),
         "blender_version": list(bpy.app.version),
         "ffmpeg_supported": bool(getattr(bpy.app.ffmpeg, "supported", False)),
-        "render_engines": _detect_render_engines(bpy),
+        "render_engines": _detect_render_engines(bpy, environ=environ),
         "deformable_backend": info,
         "memory_budget": live_budget or dict(memory_budget or {}),
         "rss_mb": headless_main.self_rss_mb(),
@@ -195,6 +206,11 @@ class ServerWorkerHost:
         self.unhealthy_reason = ""
 
     def ensure_gpu(self):
+        if _is_cpu_only(self.environ):
+            raise RuntimeError(
+                "Offscreen GPU viewport capture is disabled on CPU-only authoring workers (ANGELO_CPU_ONLY=1); "
+                "route GPU renders through the isolated GPU render pool"
+            )
         if self._gpu_ready:
             return
         if self._gpu_verdict is None:
@@ -259,7 +275,9 @@ class ServerWorkerHost:
         job_id = str(req.get("job_id") or "")
         payload = req.get("payload") or {}
         if op in {"ping", "capabilities"}:
-            caps = _capabilities(self.bpy, stateful=self.stateful, memory_budget=self.memory_budget)
+            caps = _capabilities(
+                self.bpy, stateful=self.stateful, memory_budget=self.memory_budget, environ=self.environ,
+            )
             caps["healthy"] = not self.unhealthy
             if self.unhealthy:
                 caps["unhealthy_reason"] = self.unhealthy_reason
@@ -288,6 +306,12 @@ class ServerWorkerHost:
                     res = _op_batch_rig_export(self.bpy, payload, job_dir, self.allowed_roots)
                 elif op == "mesh_to_hair":
                     res = _op_mesh_to_hair(self.bpy, payload, job_dir, self.allowed_roots)
+                elif op == "bake_maps":
+                    from .server_worker_offload_ops import op_bake_maps
+                    res = op_bake_maps(self.bpy, payload, job_dir, self.allowed_roots)
+                elif op == "fluid_sim":
+                    from .server_worker_offload_ops import op_fluid_sim
+                    res = op_fluid_sim(self.bpy, payload, job_dir, self.allowed_roots)
                 elif op == "session_state":
                     res = session_state_snapshot(self.bpy)
                 elif op == "session_load":
@@ -361,7 +385,12 @@ class ServerWorkerHost:
 
     def run(self):
         self.start_reader()
-        self.endpoint.send({"seq": 0, "ready": _capabilities(self.bpy, stateful=self.stateful, memory_budget=self.memory_budget)})
+        self.endpoint.send({
+            "seq": 0,
+            "ready": _capabilities(
+                self.bpy, stateful=self.stateful, memory_budget=self.memory_budget, environ=self.environ,
+            ),
+        })
         while True:
             kind, item = self.inbox.get()
             if kind == "ended":

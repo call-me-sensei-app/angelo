@@ -8,7 +8,6 @@ from types import SimpleNamespace
 from pathlib import Path
 
 from . import owned_paths
-from .providers import CodexProvider, ClaudeProvider, provider_type
 from .chat_settings import clean_options
 from .routing import TOOLSET_VERSION
 from .provider_registry import billing_label, is_coding, runtime_kind, PROVIDER_NAMES
@@ -54,19 +53,20 @@ class ModelCatalogs:
         def load():
             provider = None
             try:
+                from .providers import CodexProvider, ClaudeProvider, provider_type
                 provider_class = provider_type(record["mode"], CodexProvider, ClaudeProvider)
                 provider = provider_class(probe, probe.settings)
                 with self._lock:
                     if self.closed:
                         return
                     self._providers.add(provider)
-                self.events.put((identity, generation, provider.list_models(), ""))
+                self.events.put((identity, generation, provider.list_models(), "")); from . import main_wake; main_wake.wake()
             except Exception as error:
                 value = str(error).replace(api_key, "[REDACTED]") if api_key else str(error)
                 reason = error.args[0] if error.args else None
                 from .display_text import Text   # Keep translatable refusals (policy_deny_read) translated.
                 kept = reason if isinstance(reason, Text) and value == str(reason) and len(value) <= 4000 else value[:400]
-                self.events.put((identity, generation, [], kept))
+                self.events.put((identity, generation, [], kept)); from . import main_wake; main_wake.wake()
             finally:
                 if provider:
                     provider.close()
@@ -75,7 +75,7 @@ class ModelCatalogs:
         try:
             threading.Thread(target=load, daemon=True, name="AngeloConnectionCatalog").start()
         except RuntimeError as error:   # No thread to list on (``thread_start``): a failed catalog, said by ``pump``.
-            self.events.put((identity, generation, [], str(error)[:400]))
+            self.events.put((identity, generation, [], str(error)[:400])); from . import main_wake; main_wake.wake()
 
     def pump(self):
         changed = False

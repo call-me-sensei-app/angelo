@@ -356,7 +356,8 @@ def _run(provider, context, fence, operations, own, evidence=None):
     committed programs, and executes optional ``post_views`` inline after an APPLY commit.
     """
     from .claude_outcomes import native_result_problem
-    from .program_run import extract_created_aliases, record_view_budget, resolve_plan_aliases, run_post_views
+    from .program_run import (extract_created_aliases, record_view_budget, resolve_plan_aliases,
+                              run_post_actions, run_post_views)
     if (cubes := cube_batch(planned := operations)) is not None:   # Reports aside (N2), shown once it commits (P5).
         operations = [{"tool": "angelo_apply_batch", "arguments": {"operations": cubes}}]
     operations, results, plan_aliases = list(operations), [], {}
@@ -380,6 +381,14 @@ def _run(provider, context, fence, operations, own, evidence=None):
                     operation, result,
                     lambda op: _native_call(provider, context, fence, op["tool"], op["arguments"]),
                     lambda: _current(provider, context, fence), evidence=evidence, in_place=True)
+                if result is None:
+                    return operations, results, ("Stopped before the rest of the plan ran.", "interrupted")
+            if operation["arguments"].get("post") and "post" not in result:
+                result = run_post_actions(
+                    operation, result,
+                    lambda op: _native_call(provider, context, fence, op["tool"], op["arguments"]),
+                    lambda: _current(provider, context, fence),
+                    references=getattr(context, "references", None), in_place=True)
                 if result is None:
                     return operations, results, ("Stopped before the rest of the plan ran.", "interrupted")
         results.append(result)

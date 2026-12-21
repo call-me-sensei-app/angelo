@@ -1,0 +1,206 @@
+--- a/src/liboslcomp/oslcomp.cpp
++++ b/src/liboslcomp/oslcomp.cpp
+@@ -28,11 +28,22 @@
+ #endif
+ 
+ //
++#include <clang/Basic/Diagnostic.h>
++#include <clang/Basic/DiagnosticOptions.h>
++#include <clang/Basic/FileManager.h>
++#include <clang/Basic/LangOptions.h>
++#include <clang/Basic/SourceManager.h>
+ #include <clang/Basic/TargetInfo.h>
+-#include <clang/Frontend/CompilerInstance.h>
++#include <clang/Basic/TargetOptions.h>
++#include <clang/Frontend/PreprocessorOutputOptions.h>
+ #include <clang/Frontend/TextDiagnosticPrinter.h>
+ #include <clang/Frontend/Utils.h>
++#include <clang/Lex/HeaderSearch.h>
++#include <clang/Lex/HeaderSearchOptions.h>
++#include <clang/Lex/ModuleLoader.h>
++#include <clang/Lex/Preprocessor.h>
+ #include <clang/Lex/PreprocessorOptions.h>
++#include <llvm/Support/VirtualFileSystem.h>
+ #if OSL_LLVM_VERSION < 160
+ #    include <llvm/Support/Host.h>
+ #else
+@@ -171,66 +182,42 @@
+     std::unique_ptr<llvm::MemoryBuffer> mbuf(
+         llvm::MemoryBuffer::getMemBuffer(instring, filename));
+ 
+-    clang::CompilerInstance inst;
+-
+-    // Set up error capture for the preprocessor
++    // Angelo Wave 5: drive clang::Preprocessor directly without clang::CompilerInstance
++    // so libclangSema/libclangAST/libclangDriver/libclangSerialization are never linked.
+     std::string preproc_errors;
+     llvm::raw_string_ostream errstream(preproc_errors);
+-    clang::DiagnosticOptions* diagOptions = new clang::DiagnosticOptions();
+-    clang::TextDiagnosticPrinter* diagPrinter
+-#if OSL_LLVM_VERSION < 210
+-        = new clang::TextDiagnosticPrinter(errstream, diagOptions);
+-#else
+-        = new clang::TextDiagnosticPrinter(errstream, *diagOptions);
+-#endif
++    clang::DiagnosticOptions diagOptions;
++    clang::TextDiagnosticPrinter diagPrinter(errstream, diagOptions);
+     llvm::IntrusiveRefCntPtr<clang::DiagnosticIDs> diagIDs(
+         new clang::DiagnosticIDs);
+-    clang::DiagnosticsEngine* diagEngine
+-#if OSL_LLVM_VERSION < 210
+-        = new clang::DiagnosticsEngine(diagIDs, diagOptions, diagPrinter);
+-#else
+-        = new clang::DiagnosticsEngine(diagIDs, *diagOptions, diagPrinter);
+-#endif
+-    inst.setDiagnostics(diagEngine);
++    clang::DiagnosticsEngine diagEngine(diagIDs, diagOptions, &diagPrinter,
++                                        /*ShouldOwnClient=*/false);
+ 
+-    const std::shared_ptr<clang::TargetOptions> targetopts
+-        = std::make_shared<clang::TargetOptions>(inst.getTargetOpts());
+-    targetopts->Triple = llvm::sys::getDefaultTargetTriple();
+-    clang::TargetInfo* target
+-#if OSL_LLVM_VERSION < 210
+-        = clang::TargetInfo::CreateTargetInfo(inst.getDiagnostics(),
+-                                              targetopts);
+-#else
+-        = clang::TargetInfo::CreateTargetInfo(inst.getDiagnostics(),
+-                                              *targetopts);
+-#endif
++    clang::TargetOptions targetopts;
++    targetopts.Triple = llvm::sys::getDefaultTargetTriple();
++    llvm::IntrusiveRefCntPtr<clang::TargetInfo> target(
++        clang::TargetInfo::CreateTargetInfo(diagEngine, targetopts));
+ 
+-    inst.setTarget(target);
+-
+-#if OSL_LLVM_VERSION >= 220
+-    inst.createVirtualFileSystem();
+-#endif
+-    inst.createFileManager();
+-#if OSL_LLVM_VERSION >= 220
+-    inst.createSourceManager();
+-#else
+-    inst.createSourceManager(inst.getFileManager());
+-#endif
+-    clang::SourceManager& sm = inst.getSourceManager();
++    clang::FileSystemOptions fsOpts;
++    clang::FileManager fileMgr(fsOpts, llvm::vfs::getRealFileSystem());
++    clang::SourceManager sm(diagEngine, fileMgr);
+     sm.setMainFileID(sm.createFileID(std::move(mbuf), clang::SrcMgr::C_User));
+ 
+-    inst.getPreprocessorOutputOpts().ShowCPP               = 1;
+-    inst.getPreprocessorOutputOpts().ShowMacros            = 0;
+-    inst.getPreprocessorOutputOpts().ShowComments          = 0;
+-    inst.getPreprocessorOutputOpts().ShowLineMarkers       = 1;
+-    inst.getPreprocessorOutputOpts().ShowMacroComments     = 0;
+-    inst.getPreprocessorOutputOpts().ShowIncludeDirectives = 0;
++    clang::LangOptions langOpts;
++    langOpts.LineComment = 1;
+ 
+-    clang::HeaderSearchOptions& headerOpts = inst.getHeaderSearchOpts();
+-    headerOpts.UseBuiltinIncludes          = 0;
+-    headerOpts.UseStandardSystemIncludes   = 0;
+-    headerOpts.UseStandardCXXIncludes      = 0;
+-    // headerOpts.Verbose = 1;
++    clang::PreprocessorOutputOptions ppOutOpts;
++    ppOutOpts.ShowCPP               = 1;
++    ppOutOpts.ShowMacros            = 0;
++    ppOutOpts.ShowComments          = 0;
++    ppOutOpts.ShowLineMarkers       = 1;
++    ppOutOpts.ShowMacroComments     = 0;
++    ppOutOpts.ShowIncludeDirectives = 0;
++
++    clang::HeaderSearchOptions headerOpts;
++    headerOpts.UseBuiltinIncludes        = 0;
++    headerOpts.UseStandardSystemIncludes = 0;
++    headerOpts.UseStandardCXXIncludes    = 0;
+     std::string directory = OIIO::Filesystem::parent_path(filename);
+     if (directory.empty())
+         directory = OIIO::Filesystem::current_path();
+@@ -241,30 +228,45 @@
+                            true /* ignore sys root */);
+     }
+ 
+-    clang::PreprocessorOptions& preprocOpts = inst.getPreprocessorOpts();
+-    preprocOpts.UsePredefines               = 0;
+-    preprocOpts.addMacroDef(
+-        format("OSL_VERSION_MAJOR={}", OSL_LIBRARY_VERSION_MAJOR));
+-    preprocOpts.addMacroDef(
+-        format("OSL_VERSION_MINOR={}", OSL_LIBRARY_VERSION_MINOR));
+-    preprocOpts.addMacroDef(
+-        format("OSL_VERSION_PATCH={}", OSL_LIBRARY_VERSION_PATCH));
+-    preprocOpts.addMacroDef(format("OSL_VERSION={}", OSL_LIBRARY_VERSION_CODE));
++    clang::HeaderSearch headerSearch(headerOpts, sm, diagEngine, langOpts,
++                                     target.get());
++    clang::ApplyHeaderSearchOptions(headerSearch, headerOpts, langOpts,
++                                    target->getTriple());
++
++    clang::PreprocessorOptions preprocOpts;
++    preprocOpts.UsePredefines = 0;
++    std::string predefines;
++    auto append_define = [&](const std::string& def) {
++        size_t eq = def.find('=');
++        if (eq == std::string::npos) {
++            predefines += "#define " + def + " 1\n";
++        } else {
++            predefines += "#define " + def.substr(0, eq) + " "
++                          + def.substr(eq + 1) + "\n";
++        }
++    };
++    append_define(format("OSL_VERSION_MAJOR={}", OSL_LIBRARY_VERSION_MAJOR));
++    append_define(format("OSL_VERSION_MINOR={}", OSL_LIBRARY_VERSION_MINOR));
++    append_define(format("OSL_VERSION_PATCH={}", OSL_LIBRARY_VERSION_PATCH));
++    append_define(format("OSL_VERSION={}", OSL_LIBRARY_VERSION_CODE));
+     for (auto&& d : defines) {
+-        if (d[1] == 'D')
+-            preprocOpts.addMacroDef(d.c_str() + 2);
+-        else if (d[1] == 'U')
+-            preprocOpts.addMacroUndef(d.c_str() + 2);
++        if (d.size() > 2 && d[1] == 'D')
++            append_define(d.substr(2));
++        else if (d.size() > 2 && d[1] == 'U')
++            predefines += "#undef " + d.substr(2) + "\n";
+     }
+ 
+-    inst.getLangOpts().LineComment = 1;
+-    inst.createPreprocessor(clang::TU_Prefix);
++    clang::TrivialModuleLoader moduleLoader;
++    clang::Preprocessor pp(preprocOpts, diagEngine, langOpts, sm, headerSearch,
++                           moduleLoader, /*IILookup=*/nullptr,
++                           /*OwnsHeaderSearch=*/false, clang::TU_Prefix);
++    pp.Initialize(*target);
++    pp.setPredefines(std::move(predefines));
+ 
+     llvm::raw_string_ostream ostream(result);
+-    diagPrinter->BeginSourceFile(inst.getLangOpts(), &inst.getPreprocessor());
+-    clang::DoPrintPreprocessedInput(inst.getPreprocessor(), &ostream,
+-                                    inst.getPreprocessorOutputOpts());
+-    diagPrinter->EndSourceFile();
++    diagPrinter.BeginSourceFile(langOpts, &pp);
++    clang::DoPrintPreprocessedInput(pp, &ostream, ppOutOpts);
++    diagPrinter.EndSourceFile();
+ 
+     if (preproc_errors.size()) {
+         while (preproc_errors.size()
+--- a/src/liboslexec/llvm_util.cpp
++++ b/src/liboslexec/llvm_util.cpp
+@@ -617,11 +617,18 @@
+         return;
+     // Some global LLVM initialization for the first thread that
+     // gets here.
++#if defined(__APPLE__) && defined(__aarch64__)
++    // Angelo Wave 5: initialize only the native AArch64 target (drops unused 32-bit ARM backend).
++    llvm::InitializeNativeTarget();
++    llvm::InitializeNativeTargetAsmPrinter();
++    llvm::InitializeNativeTargetAsmParser();
++#else
+     llvm::InitializeAllTargets();
+     llvm::InitializeAllTargetMCs();
+     llvm::InitializeAllDisassemblers();
+     llvm::InitializeAllAsmPrinters();
+     llvm::InitializeAllAsmParsers();
++#endif
+     LLVMLinkInMCJIT();
+     llvm::PassRegistry& registry = *llvm::PassRegistry::getPassRegistry();
+     llvm::initializeCore(registry);

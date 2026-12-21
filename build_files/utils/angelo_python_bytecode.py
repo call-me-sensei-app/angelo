@@ -152,7 +152,17 @@ def precompile(root, anchor=None):
 
 
 def seal_version_folder(version_folder):
-    """Write the sealed-release bytecode marker inside ``version_folder`` (opt-in single-open .pyc fast path)."""
+    """Write the sealed-release bytecode marker inside ``version_folder`` (opt-in single-open .pyc fast path).
+
+    Removes any stale ``.angelo_bytecode.pak`` left behind by an earlier bundle-pruning run so incremental
+    ``ninja install`` runs never load outdated packed bytecode over newly compiled ``__pycache__/*.pyc`` files.
+    """
+    stale_pak = os.path.join(version_folder, ".angelo_bytecode.pak")
+    if os.path.lexists(stale_pak):
+        try:
+            os.unlink(stale_pak)
+        except OSError:
+            pass
     marker = os.path.join(version_folder, SEALED_MARKER)
     with open(marker, "w", encoding="utf-8") as handle:
         handle.write("sealed-checked-hash\n")

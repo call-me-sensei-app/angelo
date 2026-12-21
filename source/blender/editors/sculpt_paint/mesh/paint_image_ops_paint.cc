@@ -701,8 +701,17 @@ void ExperimentalTexturePaintStroke::update_step(wmOperator * /*op*/, const Stro
   const float pressure = BKE_brush_use_alpha_pressure(brush) ?
                              BKE_curvemapping_evaluateF(brush->curve_strength, 0, cache.pressure) :
                              1.0f;
-  /* TODO: Remove hardcoded square pressure, this should be controlled by the user. */
-  cache.base_brush_strength = pressure * pressure * overlap;
+  /* Angelo v3.1.0: Honor user strength curve directly when customized (avoid forced double-squaring),
+   * and apply tablet tilt magnitude modulation when tilt_strength_factor > 0. */
+  const bool has_custom_strength_curve =
+      (brush->curve_strength != nullptr && brush->curve_strength->cm[0].totpoint > 2);
+  float strength_factor = has_custom_strength_curve ? pressure : (pressure * pressure);
+  if (brush->tilt_strength_factor > 0.0f) {
+    const float tilt_mag = std::clamp(math::length(cache.tilt), 0.0f, 1.0f);
+    const float tilt_scale = 1.0f - (0.5f * brush->tilt_strength_factor * tilt_mag);
+    strength_factor *= std::clamp(tilt_scale, 0.1f, 1.0f);
+  }
+  cache.base_brush_strength = strength_factor * overlap;
 
   do_symmetrical_brush_actions_with_tiling_and_feathering(
       *this->depsgraph, *this->scene, *this->paint, object, do_brush_action, &mode_data);

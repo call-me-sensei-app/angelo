@@ -38,6 +38,7 @@
 #include "bpy.hh"
 #include "bpy_angelo_clipboard.hh"
 #include "bpy_angelo_jobs.hh"
+#include "bpy_angelo_gltf.hh"
 #include "bpy_angelo_reduce.hh"
 #include "bpy_angelo_scatter_paint.hh"
 #include "bpy_angelo_uv_inspect.hh"
@@ -902,6 +903,7 @@ void BPy_init_modules(bContext *C)
   PyModule_AddObject(mod, "_angelo_stage", BPY_angelo_stage_module());
   PyModule_AddObject(mod, "_angelo_jobs", BPY_angelo_jobs_module());
   PyModule_AddObject(mod, "_angelo_reduce", BPY_angelo_reduce_module());
+  PyModule_AddObject(mod, "_angelo_gltf", BPY_angelo_gltf_module());
   PyModule_AddObject(mod, "_angelo_scatter_paint", BPY_angelo_scatter_paint_module());
   PyModule_AddObject(mod, "_angelo_uv_inspect", BPY_angelo_uv_inspect_module());
   PyModule_AddObject(mod, "_angelo_live", BPY_angelo_live_module());

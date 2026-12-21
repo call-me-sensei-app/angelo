@@ -48,7 +48,7 @@ from . import script_errors
 from .claude_evidence import VISUAL_IMAGE_TOOLS
 from .claude_outcomes import correctable_failure, native_result_problem
 from .plan_schema import CLAUDE_CORE_ACTIONS, staged_rejection_prompt
-from .program_run import extract_created_aliases, resolve_plan_aliases, run_post_views
+from .program_run import extract_created_aliases, resolve_plan_aliases, run_post_actions, run_post_views
 from .rig_spec import RIG_IMAGE_TOOLS
 from .tool_specs import READ_ONLY_TOOLS
 from .ui_text import n_, notice
@@ -205,6 +205,10 @@ def _run(operations, call, current, evidence, references, completion, before, ru
                 result = run_post_views(operation, result, call, current, evidence=evidence, in_place=True)
                 if result is None:
                     return None
+            if operation["arguments"].get("post") and "post" not in result:
+                result = run_post_actions(operation, result, call, current, references=references, in_place=True)
+                if result is None:
+                    return None
         if tool in VISUAL_IMAGE_TOOLS and not result.get("error"):
             evidence.admit(operation, result)
         if screened is not None and index in screened.companions:
@@ -217,6 +221,12 @@ def _run(operations, call, current, evidence, references, completion, before, ru
                 evidence.feedback["result/" + record["id"]] = record
                 if tool in PROGRAM_RESULT_TOOLS:
                     run.program_images.add("result/" + record["id"])
+        elif (isinstance(result, dict) and not result.get("error") and references is not None
+              and isinstance((result.get("post") or {}).get("preview"), dict)
+              and result["post"]["preview"].get("attached")
+              and isinstance(result["post"]["preview"].get("views"), list)):
+            for record in references.tool_images({"views": result["post"]["preview"]["views"]}):
+                evidence.feedback["post/" + record["id"]] = record
         if tool == "angelo_job_cancel" and index + 1 < len(operations):
             result = until_stopped(result, current)
         run.results.append(result)
@@ -469,15 +479,7 @@ STOPPED = n_("The request stopped before it was finished: {problem}")
 
 
 def ended_row(operations, run, problem, controller=None, results=None):
-    """The system row of a failure that ends the turn, or None when the person has read it already.
-
-    The request context shows a script's error, what became of its changes and that the corrections are used
-    (``script_errors.ScriptBudget``). The request's host (``controller``, or the context's ``host``) says whether any
-    edit of this request changed the scene (``_turn_mutated``) and its snapshot (``request_checkpoint``), so the row
-    says what stays and can undo it; the step's own facts name what failed (``stopped_request``). The person's own
-    Decline is said to them (``stopped_request.decision_row``; ``results``: the step results when ``run`` holds none,
-    as a cube batch's), never as something Angelo couldn't do.
-    """
+    """The system row of a failure that ends the turn, or None when the person has read it already."""
     if raised_script(operations, run.results) is not None:
         marked = run.results[-1].get("script_corrections_used")
         return None if marked else dict(notice(script_errors.USED_UP), role="system")

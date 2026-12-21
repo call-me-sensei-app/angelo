@@ -24,6 +24,8 @@
 
 #include "BLI_math_matrix.hh"
 
+#include "DEG_depsgraph.hh"
+
 #include "bmesh_class.hh"
 
 #include "DRW_pbvh.hh"
@@ -81,20 +83,33 @@ static Vector<SculptBatch> sculpt_batches_get_ex(const Object *ob,
     draw_frustum_planes[i] = tmat * draw_frustum_planes[i];
   }
 
-  /* Fast mode to show low poly multires while navigating. */
+  /* Fast mode to show low poly multires while navigating or when exceeding 12ms 60fps frame budget. */
   bool fast_mode = false;
   if (paint && (paint->flags & PAINT_FAST_NAVIGATE)) {
     fast_mode = navigating;
   }
+  const float prev_sync_time = drwctx->v3d ? drwctx->v3d->runtime.last_sync_time : 0.0f;
+  const bool over_frame_budget = (prev_sync_time > 0.012f);
+  if (over_frame_budget && (navigating || (rv3d && (rv3d->rflag & RV3D_PAINTING)))) {
+    fast_mode = true;
+  }
 
-  /* Update draw buffers only for visible nodes while painting.
-   * But do update them otherwise so navigating stays smooth. */
-  bool update_only_visible = rv3d && !(rv3d->rflag & RV3D_PAINTING);
+  /* Update draw buffers only for visible nodes while painting (v3.1.0: fixed inverted RV3D_PAINTING check).
+   * Do update all nodes otherwise so navigating stays smooth. */
+  bool update_only_visible = rv3d && (rv3d->rflag & RV3D_PAINTING);
   if (paint && (paint->flags & PAINT_SCULPT_DELAY_UPDATES)) {
     update_only_visible = true;
   }
 
-  bke::pbvh::update_normals_from_eval(*const_cast<Object *>(ob), *pbvh);
+  /* Deduplicate PBVH normal updates across Workbench + Overlay passes in the same depsgraph frame. */
+  const uint64_t deg_count = drwctx->depsgraph ? DEG_get_update_count(drwctx->depsgraph) : 0;
+  thread_local const Object *last_nrm_ob = nullptr;
+  thread_local uint64_t last_nrm_deg = 0;
+  if (deg_count == 0 || ob != last_nrm_ob || deg_count != last_nrm_deg) {
+    bke::pbvh::update_normals_from_eval(*const_cast<Object *>(ob), *pbvh);
+    last_nrm_ob = ob;
+    last_nrm_deg = deg_count;
+  }
 
   pbvh::DrawCache &draw_data = pbvh::ensure_draw_data(pbvh->draw_data);
 
@@ -105,6 +120,10 @@ static Vector<SculptBatch> sculpt_batches_get_ex(const Object *ob,
                bke::pbvh::node_frustum_contain_aabb(node, draw_frustum_planes);
       });
 
+  /* Under 10M+ high-poly load during active painting, cap off-budget per-frame updates to visible nodes. */
+  if (visible_nodes.size() >= 64 && over_frame_budget) {
+    update_only_visible = true;
+  }
   const IndexMask nodes_to_update = update_only_visible ? visible_nodes :
                                                           bke::pbvh::all_leaf_nodes(*pbvh, memory);
 

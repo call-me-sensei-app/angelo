@@ -69,6 +69,7 @@ struct MovieReader {
 
   AVFrame *frame_sw = nullptr;
   AVPixelFormat src_pix_fmt = AV_PIX_FMT_NONE;
+  bool hw_decode_disabled = false;
 
   int64_t cur_pts = 0;
   int64_t cur_key_frame_pts = 0;

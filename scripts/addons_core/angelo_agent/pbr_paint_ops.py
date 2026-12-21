@@ -37,7 +37,7 @@ def _blend(dst, src, mask, mode, opacity):
     return np.clip(dst * (1.0 - alpha) + blended * alpha, 0.0, 1.0)
 
 
-def compile_pbr_stack(obj, context=None):
+def compile_pbr_stack(obj, context=None, *, pack=True, rebuild_nodes=True):
     """Composite all visible non-destructive PBR layers into channels and wire shader node tree."""
     ensure_uv_map(obj)
     stack = load_pbr_stack(obj)
@@ -52,13 +52,28 @@ def compile_pbr_stack(obj, context=None):
     thick = load_image_hw4(smaps["THICKNESS"], res, res)[..., 0]
     mat_id_rgb = load_image_hw4(smaps["MATERIAL_ID"], res, res)[..., :3] if "MATERIAL_ID" in smaps else None
 
-    comp_color = np.full((res, res, 3), (0.55, 0.55, 0.58), dtype=np.float32)
-    comp_rough = np.full((res, res, 3), 0.50, dtype=np.float32)
-    comp_metal = np.full((res, res, 3), 0.00, dtype=np.float32)
-    comp_height = np.full((res, res, 3), 0.50, dtype=np.float32)
+    # v3.1.0 RAM optimization: keep scalar channels 1-channel (H, W) instead of 3-channel (H, W, 3)
+    # -> 3x lower peak RAM & 3x faster compositing at 4K/8K; compute meshgrid lazily only if needed.
+    comp_color = np.empty((res, res, 3), dtype=np.float32)
+    comp_color[..., 0], comp_color[..., 1], comp_color[..., 2] = 0.55, 0.55, 0.58
+    comp_rough = np.full((res, res), 0.50, dtype=np.float32)
+    comp_metal = np.zeros((res, res), dtype=np.float32)
+    comp_height = np.full((res, res), 0.50, dtype=np.float32)
+    proc_wave = None
 
-    gy, gx = np.meshgrid(np.linspace(0, 1, res, dtype=np.float32), np.linspace(0, 1, res, dtype=np.float32), indexing="ij")
-    proc_wave = 0.5 + 0.5 * np.sin(gx * 24.0 + np.cos(gy * 18.0))
+    def _blend_scalar(dst, src, msk, mode, opac):
+        a = np.clip(msk * float(opac), 0.0, 1.0)
+        if mode == "MULTIPLY":
+            res_v = dst * src
+        elif mode == "ADD":
+            res_v = np.clip(dst + src, 0.0, 1.0)
+        elif mode == "SCREEN":
+            res_v = 1.0 - (1.0 - dst) * (1.0 - src)
+        elif mode == "OVERLAY":
+            res_v = np.where(dst < 0.5, 2.0 * dst * src, 1.0 - 2.0 * (1.0 - dst) * (1.0 - src))
+        else:
+            res_v = src
+        return np.clip(dst * (1.0 - a) + res_v * a, 0.0, 1.0)
 
     for lay in stack.get("layers", []):
         if not lay.get("visible", True):
@@ -88,10 +103,9 @@ def compile_pbr_stack(obj, context=None):
         opac = float(lay.get("opacity", 1.0))
         bmode = str(lay.get("blend_mode") or "MIX").upper()
 
-        src_r = np.full((res, res, 3), float(lay.get("roughness", 0.5)), dtype=np.float32)
-        src_m = np.full((res, res, 3), float(lay.get("metallic", 0.0)), dtype=np.float32)
-        h_val = 0.5 + 0.5 * float(lay.get("height_offset", 0.0))
-        src_h = np.full((res, res, 3), h_val, dtype=np.float32)
+        src_r = float(lay.get("roughness", 0.5))
+        src_m = float(lay.get("metallic", 0.0))
+        src_h = 0.5 + 0.5 * float(lay.get("height_offset", 0.0))
 
         if ltype == "PAINT" and lay.get("paint_image"):
             paint = load_image_hw4(lay["paint_image"], res, res)
@@ -99,44 +113,88 @@ def compile_pbr_stack(obj, context=None):
             src_c = paint[..., :3]
             if lay.get("paint_rmh_image"):
                 rmh = load_image_hw4(lay["paint_rmh_image"], res, res)
-                src_r = np.repeat(rmh[..., 0:1], 3, axis=-1)
-                src_m = np.repeat(rmh[..., 1:2], 3, axis=-1)
-                src_h = np.repeat(rmh[..., 2:3], 3, axis=-1)
+                src_r, src_m, src_h = rmh[..., 0], rmh[..., 1], rmh[..., 2]
         elif ltype == "PROCEDURAL":
+            if proc_wave is None:
+                lin = np.linspace(0, 1, res, dtype=np.float32)
+                gy, gx = np.meshgrid(lin, lin, indexing="ij")
+                proc_wave = 0.5 + 0.5 * np.sin(gx * 24.0 + np.cos(gy * 18.0))
             bc = np.array(lay.get("base_color", [0.4, 0.4, 0.4])[:3], dtype=np.float32)
             src_c = bc * (0.65 + 0.35 * proc_wave[..., None])
         elif ltype == "ADJUSTMENT":
             bc = np.array(lay.get("base_color", [1.0, 1.0, 1.0])[:3], dtype=np.float32)
             src_c = np.clip(comp_color * bc, 0.0, 1.0)
         else:
-            src_c = np.broadcast_to(np.array(lay.get("base_color", [0.55, 0.55, 0.58])[:3], dtype=np.float32), (res, res, 3)).copy()
+            src_c = np.array(lay.get("base_color", [0.55, 0.55, 0.58])[:3], dtype=np.float32)[None, None, :]
 
         comp_color = _blend(comp_color, src_c, mask, bmode, opac)
-        comp_rough = _blend(comp_rough, src_r, mask, bmode, opac)
-        comp_metal = _blend(comp_metal, src_m, mask, bmode, opac)
-        comp_height = _blend(comp_height, src_h, mask, bmode, opac)
+        comp_rough = _blend_scalar(comp_rough, src_r, mask, bmode, opac)
+        comp_metal = _blend_scalar(comp_metal, src_m, mask, bmode, opac)
+        comp_height = _blend_scalar(comp_height, src_h, mask, bmode, opac)
 
-    # Convert Height -> tangent-space Normal map via finite differences
-    hp = np.pad(comp_height[..., 0], 1, mode="edge")
-    dhx = (hp[1:-1, 2:] - hp[1:-1, :-2]) * 2.5
-    dhy = (hp[2:, 1:-1] - hp[:-2, 1:-1]) * 2.5
-    nx, ny, nz = -dhx, -dhy, np.ones_like(dhx)
-    nlen = np.sqrt(nx * nx + ny * ny + nz * nz)
-    nrm_rgb = np.stack([0.5 * (nx / nlen) + 0.5, 0.5 * (ny / nlen) + 0.5, 0.5 * (nz / nlen) + 0.5], axis=-1)
+    # Convert Height -> tangent-space Normal map (GPU/C++ native when available, else NumPy)
+    from .proc_texture_graph_engine import height_to_normal
+    nrm_rgb = height_to_normal(comp_height, strength=2.5)
 
     base = obj.name[:24]
-    def _rgba(rgb):
+    def _rgba(arr):
         out = np.ones((res, res, 4), dtype=np.float32)
-        out[..., :3] = rgb
+        if arr.ndim == 2:
+            out[..., 0] = arr
+            out[..., 1] = arr
+            out[..., 2] = arr
+        else:
+            out[..., :3] = arr
         return out
 
     ch_imgs = {
-        "BASE_COLOR": save_image_data(f"{base}_PBR_BaseColor", _rgba(comp_color), non_color=False, context=context),
-        "ROUGHNESS": save_image_data(f"{base}_PBR_Roughness", _rgba(comp_rough), non_color=True, context=context),
-        "METALLIC": save_image_data(f"{base}_PBR_Metallic", _rgba(comp_metal), non_color=True, context=context),
-        "HEIGHT": save_image_data(f"{base}_PBR_Height", _rgba(comp_height), non_color=True, context=context),
-        "NORMAL": save_image_data(f"{base}_PBR_Normal", _rgba(nrm_rgb), non_color=True, context=context),
+        "BASE_COLOR": save_image_data(f"{base}_PBR_BaseColor", _rgba(comp_color), non_color=False, context=context, pack=pack),
+        "ROUGHNESS": save_image_data(f"{base}_PBR_Roughness", _rgba(comp_rough), non_color=True, context=context, pack=pack),
+        "METALLIC": save_image_data(f"{base}_PBR_Metallic", _rgba(comp_metal), non_color=True, context=context, pack=pack),
+        "HEIGHT": save_image_data(f"{base}_PBR_Height", _rgba(comp_height), non_color=True, context=context, pack=pack),
+        "NORMAL": save_image_data(f"{base}_PBR_Normal", _rgba(nrm_rgb), non_color=True, context=context, pack=pack),
     }
+    for img in ch_imgs.values():
+        if hasattr(img, "update"):
+            img.update()
+
+    # Compile any extra painted UDIM tiles (>1001) into matching channel images so strokes are never dropped.
+    extra_tiles = sorted({
+        t for lay in stack.get("layers", []) if lay.get("visible", True)
+        for udict in (lay.get("udim_paint_images"), lay.get("udim_rmh_images"), lay.get("udim_mask_images"))
+        if isinstance(udict, dict) for t in udict.keys()
+    })
+    for t_str in extra_tiles:
+        tc, tr, tm, th = (
+            np.full((res, res, 3), (0.55, 0.55, 0.58), dtype=np.float32),
+            np.full((res, res), 0.50, dtype=np.float32),
+            np.zeros((res, res), dtype=np.float32),
+            np.full((res, res), 0.50, dtype=np.float32),
+        )
+        for lay in stack.get("layers", []):
+            if not lay.get("visible", True):
+                continue
+            p_name = (lay.get("udim_paint_images") or {}).get(t_str)
+            r_name = (lay.get("udim_rmh_images") or {}).get(t_str)
+            m_name = (lay.get("udim_mask_images") or {}).get(t_str)
+            if not (p_name or r_name or m_name):
+                continue
+            msk = load_image_hw4(m_name, res, res)[..., 0] if m_name else np.ones((res, res), dtype=np.float32)
+            opac = float(lay.get("opacity", 1.0))
+            bmode = str(lay.get("blend_mode") or "MIX").upper()
+            if p_name:
+                pa = load_image_hw4(p_name, res, res)
+                msk = msk * pa[..., 3]
+                tc = _blend(tc, pa[..., :3], msk, bmode, opac)
+            if r_name:
+                rm = load_image_hw4(r_name, res, res)
+                tr = _blend_scalar(tr, rm[..., 0], msk, bmode, opac)
+                tm = _blend_scalar(tm, rm[..., 1], msk, bmode, opac)
+                th = _blend_scalar(th, rm[..., 2], msk, bmode, opac)
+        save_image_data(f"{base}_PBR_BaseColor.{t_str}", _rgba(tc), non_color=False, context=context, pack=pack)
+        save_image_data(f"{base}_PBR_Roughness.{t_str}", _rgba(tr), non_color=True, context=context, pack=pack)
+        save_image_data(f"{base}_PBR_Metallic.{t_str}", _rgba(tm), non_color=True, context=context, pack=pack)
+        save_image_data(f"{base}_PBR_Height.{t_str}", _rgba(th), non_color=True, context=context, pack=pack)
 
     mat_name = f"Angelo_PBR_Layered_{base}"
     owned = getattr(context, "owned_ids", ()) if context is not None else ()
@@ -152,42 +210,45 @@ def compile_pbr_stack(obj, context=None):
     if context is not None and hasattr(context, "owned_ids"):
         context.owned_ids.add(mat.node_tree)
     nt = mat.node_tree
-    nt.nodes.clear()
-    out = nt.nodes.new("ShaderNodeOutputMaterial")
-    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-    nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+    existing_imgs = {getattr(n, "image", None) for n in nt.nodes if getattr(n, "type", "") == "TEX_IMAGE"}
+    can_reuse_nodes = (not rebuild_nodes) and all(img in existing_imgs for img in ch_imgs.values())
+    if not can_reuse_nodes:
+        nt.nodes.clear()
+        out = nt.nodes.new("ShaderNodeOutputMaterial")
+        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+        nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
 
-    def _add_tex(img, label, loc_y):
-        n = nt.nodes.new("ShaderNodeTexImage")
-        n.image = img
-        n.label = label
-        n.location = (-480, loc_y)
-        return n
+        def _add_tex(img, label, loc_y):
+            n = nt.nodes.new("ShaderNodeTexImage")
+            n.image = img
+            n.label = label
+            n.location = (-480, loc_y)
+            return n
 
-    t_col = _add_tex(ch_imgs["BASE_COLOR"], "Base Color", 260)
-    t_rgh = _add_tex(ch_imgs["ROUGHNESS"], "Roughness", 40)
-    t_met = _add_tex(ch_imgs["METALLIC"], "Metallic", -160)
-    t_nrm = _add_tex(ch_imgs["NORMAL"], "Normal", -380)
-    _add_tex(ch_imgs["HEIGHT"], "Height", -580)
-    for idx, (skey, sname) in enumerate(sorted(smaps.items())):
-        simg = bpy.data.images.get(sname)
-        if simg is not None:
-            sn = _add_tex(simg, f"Support {skey}", 260 - idx * 210)
-            sn.location = (-820, 260 - idx * 210)
-    for idx, lay in enumerate(stack.get("layers", [])):
-        for k_img, pref in (("paint_image", "Paint"), ("paint_rmh_image", "RMH"), ("mask_image", "Mask")):
-            if lay.get(k_img):
-                pimg = bpy.data.images.get(lay[k_img])
-                if pimg is not None:
-                    pn = _add_tex(pimg, f"{pref} {lay.get('name', idx)}", -600 - idx * 210)
-                    pn.location = (-820, -600 - idx * 210)
-    nmap = nt.nodes.new("ShaderNodeNormalMap")
-    nmap.location = (-200, -380)
-    nt.links.new(t_col.outputs["Color"], bsdf.inputs["Base Color"])
-    nt.links.new(t_rgh.outputs["Color"], bsdf.inputs["Roughness"])
-    nt.links.new(t_met.outputs["Color"], bsdf.inputs["Metallic"])
-    nt.links.new(t_nrm.outputs["Color"], nmap.inputs["Color"])
-    nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+        t_col = _add_tex(ch_imgs["BASE_COLOR"], "Base Color", 260)
+        t_rgh = _add_tex(ch_imgs["ROUGHNESS"], "Roughness", 40)
+        t_met = _add_tex(ch_imgs["METALLIC"], "Metallic", -160)
+        t_nrm = _add_tex(ch_imgs["NORMAL"], "Normal", -380)
+        _add_tex(ch_imgs["HEIGHT"], "Height", -580)
+        for idx, (skey, sname) in enumerate(sorted(smaps.items())):
+            simg = bpy.data.images.get(sname)
+            if simg is not None:
+                sn = _add_tex(simg, f"Support {skey}", 260 - idx * 210)
+                sn.location = (-820, 260 - idx * 210)
+        for idx, lay in enumerate(stack.get("layers", [])):
+            for k_img, pref in (("paint_image", "Paint"), ("paint_rmh_image", "RMH"), ("mask_image", "Mask")):
+                if lay.get(k_img):
+                    pimg = bpy.data.images.get(lay[k_img])
+                    if pimg is not None:
+                        pn = _add_tex(pimg, f"{pref} {lay.get('name', idx)}", -600 - idx * 210)
+                        pn.location = (-820, -600 - idx * 210)
+        nmap = nt.nodes.new("ShaderNodeNormalMap")
+        nmap.location = (-200, -380)
+        nt.links.new(t_col.outputs["Color"], bsdf.inputs["Base Color"])
+        nt.links.new(t_rgh.outputs["Color"], bsdf.inputs["Roughness"])
+        nt.links.new(t_met.outputs["Color"], bsdf.inputs["Metallic"])
+        nt.links.new(t_nrm.outputs["Color"], nmap.inputs["Color"])
+        nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
 
     if not obj.data.materials:
         obj.data.materials.append(mat)

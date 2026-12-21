@@ -67,11 +67,11 @@ struct SphereProbeAtlasCoord {
     return area_location() * area_extent(mip_lvl);
   }
 
-  SphereProbeUvArea as_sampling_coord() const
+  SphereProbeUvArea as_sampling_coord(int atlas_res = SPHERE_PROBE_ATLAS_RES) const
   {
     SphereProbeUvArea coord;
-    coord.scale = float(area_extent()) / SPHERE_PROBE_ATLAS_RES;
-    coord.offset = float2(area_offset()) / SPHERE_PROBE_ATLAS_RES;
+    coord.scale = float(area_extent()) / float(atlas_res);
+    coord.offset = float2(area_offset()) / float(atlas_res);
     coord.layer = atlas_layer;
     return coord;
   }
@@ -247,6 +247,7 @@ class LightProbeModule {
 
   /** Get the number of atlas layers needed to store light probe spheres. */
   int sphere_layer_count() const;
+  int sphere_atlas_resolution() const;
 
   /** Returns coordinates of an area in the atlas for a probe with the given subdivision level. */
   SphereProbeAtlasCoord find_empty_atlas_region(int subdivision_level) const;

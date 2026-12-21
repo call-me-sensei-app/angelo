@@ -31,7 +31,7 @@ def apply_operators(ui):
 
 def _register(bpy, ui):
     """Only what a worker's calls use; the add-on itself (chat, sign-in, timers) is never enabled here."""
-    from . import agent_workspace_ui, native_programs
+    from . import agent_workspace_ui, native_programs, rna_guard_prefs
     from .blender_tools import track_scene_changes
     from .program_cleanup import retire_native_residue_after_load
     ui.fresh_preference_definitions()   # As imported (preference_definitions).
@@ -39,6 +39,7 @@ def _register(bpy, ui):
         bpy.utils.register_class(cls)
     if ui.__package__ not in bpy.context.preferences.addons:
         bpy.context.preferences.addons.new().module = ui.__package__
+    rna_guard_prefs.sync_strict_rna()
     agent_workspace_ui.register()
     native_programs.register()
     from . import foliage_ops
@@ -146,15 +147,25 @@ def apply_memory_budget(bpy, *, stateless=False, undo_steps=None, undo_memory_mb
 
 
 def reclaim_memory(bpy):
-    """Drain offscreen GPU view pools, purge orphan datablocks, and collect Python garbage."""
-    pool_mod = sys.modules.get(f"{__package__}.view_capture_pool")
-    if pool_mod is not None:
-        drain = getattr(pool_mod, "drain", None)
-        if callable(drain):
-            try:
-                drain()
-            except Exception:  # noqa: BLE001
-                pass
+    """Drain offscreen GPU pools, C++/Metal sim scratch pools, Python caches, orphans & GC."""
+    for mod_name, fn_name in (
+        ("view_capture_pool", "drain"),
+        ("tactile_hand_feel", "_clear_bvh_cache"),
+        ("mograph_fields_audio", "_on_fields_load_post"),
+        ("shader_node_previews", "clear_preview_cache"),
+        ("scene_checkpoint_ops", "clear_all_checkpoints"),
+        ("hair_collision_native", "clear_hair_bvh_cache"),
+        ("pbr_udim_stream", "clear_pbr_stream_caches"),
+        ("gpu_sim_v31_bridge", "purge_gpu_sim_pool"),
+    ):
+        mod = sys.modules.get(f"{__package__}.{mod_name}")
+        if mod is not None:
+            fn = getattr(mod, fn_name, None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:  # noqa: BLE001
+                    pass
     data = getattr(bpy, "data", None)
     purge = getattr(data, "orphans_purge", None) if data is not None else None
     if callable(purge):
@@ -170,6 +181,36 @@ def reclaim_memory(bpy):
     gc.collect()
 
 
+def _darwin_task_rss_mb():
+    """Zero-fork Mach task_info(MACH_TASK_BASIC_INFO) RSS lookup on macOS (~100x faster than `ps`)."""
+    import ctypes
+
+    class _TimeValue(ctypes.Structure):
+        _fields_ = [("seconds", ctypes.c_int32), ("microseconds", ctypes.c_int32)]
+
+    class _MachTaskBasicInfo(ctypes.Structure):
+        _fields_ = [
+            ("virtual_size", ctypes.c_uint64),
+            ("resident_size", ctypes.c_uint64),
+            ("resident_size_max", ctypes.c_uint64),
+            ("user_time", _TimeValue),
+            ("system_time", _TimeValue),
+            ("policy", ctypes.c_int32),
+            ("suspend_count", ctypes.c_int32),
+        ]
+
+    lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    lib.mach_task_self.restype = ctypes.c_uint32
+    lib.task_info.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    lib.task_info.restype = ctypes.c_int
+    info = _MachTaskBasicInfo()
+    count = ctypes.c_uint32(ctypes.sizeof(info) // 4)
+    # MACH_TASK_BASIC_INFO == 20
+    if lib.task_info(lib.mach_task_self(), 20, ctypes.byref(info), ctypes.byref(count)) == 0 and info.resident_size:
+        return round(float(info.resident_size) / (1024.0 * 1024.0), 2)
+    return None
+
+
 def self_rss_mb():
     """Return this process's current Resident Set Size in MiB, or None if unavailable."""
     if sys.platform.startswith("linux"):
@@ -183,14 +224,9 @@ def self_rss_mb():
             pass
     if sys.platform == "darwin":
         try:
-            from . import child_process
-            proc = child_process.run(
-                ["ps", "-o", "rss=", "-p", str(os.getpid())],
-                capture_output=True, text=True, timeout=2.0,
-            )
-            out = (proc.stdout or "").strip()
-            if proc.returncode == 0 and out:
-                return round(int(out) / 1024.0, 2)
+            mb = _darwin_task_rss_mb()
+            if mb is not None:
+                return mb
         except Exception:  # noqa: BLE001
             pass
     try:

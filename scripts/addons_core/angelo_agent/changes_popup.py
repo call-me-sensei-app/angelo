@@ -13,6 +13,18 @@ def draw_message(box, message, title):
     if message["result"].get("partial_changes_possible"):
         box.label(text="Operation failed; partial changes may remain.", icon='ERROR')
         box.label(text="Inspect or restore the request snapshot before retrying.")
+    rb = message["result"].get("file_rollback")
+    if isinstance(rb, dict) and any(rb.get(k) for k in ("restored", "removed_created", "changed_outside", "failed")):
+        box.label(text="Rolled-back files:", icon='FILE_REFRESH')
+        for path in (rb.get("restored") or ())[:20]:
+            box.label(text=iface_("Restored: {path}", path=path), translate=False)
+        for path in (rb.get("removed_created") or ())[:20]:
+            box.label(text=iface_("Removed created: {path}", path=path), translate=False)
+        for path in (rb.get("changed_outside") or ())[:20]:
+            box.label(text=iface_("Changed outside (kept): {path}", path=path), icon='ERROR', translate=False)
+        for item in (rb.get("failed") or ())[:20]:
+            label = item.get("path", str(item)) if isinstance(item, dict) else str(item)
+            box.label(text=iface_("Restore failed: {path}", path=label), icon='ERROR', translate=False)
     files = file_report(message["result"])
     if files is not None:
         for path in files["written"]:
@@ -23,7 +35,8 @@ def draw_message(box, message, title):
             box.label(text="Restoring a snapshot reverts this file; Undo doesn't.")
         else:
             box.label(text="Check the workspace files and request snapshot journal.")
-        return
+        if scene_change_report(message["result"]) is None:
+            return
     changes = scene_change_report(message["result"])
     if changes is None:
         return

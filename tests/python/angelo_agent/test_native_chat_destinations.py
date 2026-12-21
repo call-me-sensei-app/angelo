@@ -109,6 +109,8 @@ class RegistryTests(unittest.TestCase):
                                operator="angelo.v30_fluids_card"))
         cd.register(cd.Feature("v30_pipeline", "Pipeline, USD & Deep EXR", glyph="v30_pipeline", order=66,
                                operator="angelo.v30_pipeline_card"))
+        cd.register(cd.Feature("agent_macros", "Agent Macros", glyph="v30_pipeline", order=67,
+                               operator="angelo.agent_macros_card"))
         cd.register(cd.Feature("jewelry_studio", "Jewelry Studio", glyph="jewelry_studio", order=75,
                                operator="angelo.jewelry_studio_card"))
         cd.register(cd.Feature("light_mixer", "Light Mixer & Gobos", glyph="light_list", order=61,

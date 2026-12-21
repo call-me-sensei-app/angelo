@@ -151,6 +151,7 @@ MTLShader::~MTLShader()
       if (pso_inst->compute) {
         [pso_inst->compute release];
       }
+      delete pso_inst;
     }
     compute_pso_cache_.clear();
     pso_cache_lock_.unlock();
@@ -224,13 +225,15 @@ std::string MTLShader::entry_point_name_get(const ShaderStage stage)
 /* Note: returns a retained object. */
 static ::MTLCompileOptions *get_compile_options(const bool use_subpass_input,
                                                 const bool use_texture_atomic,
-                                                const bool use_ray_query)
+                                                const bool use_ray_query,
+                                                const bool preserve_invariance)
 {
   ::MTLCompileOptions *options = [[MTLCompileOptions alloc] init];
   options.languageVersion = MTLLanguageVersion2_2;
   options.fastMathEnabled = YES;
-  /* TODO(fclem): Only use this on shaders that matters. */
-  options.preserveInvariance = YES;
+  /* Position invariance is only relevant for vertex shaders; disabling it on compute and fragment
+   * stages lets Metal optimize ALU scheduling without affecting depth-prepass Z-matching. */
+  options.preserveInvariance = preserve_invariance ? YES : NO;
   /* Raster order groups for tile data in struct require Metal 2.3.
    * Retaining Metal 2.2. for old shaders to maintain backwards
    * compatibility for existing features. */
@@ -319,11 +322,12 @@ id<MTLLibrary> MTLShader::create_shader_library(const shader::ShaderCreateInfo &
                        processed_source;
   }
 
-  {
+  @autoreleasepool {
     ::MTLCompileOptions *options = get_compile_options(
         !info.subpass_inputs_.is_empty(),
         flag_is_set(info.builtins_combined(), BuiltinBits::TEXTURE_ATOMIC),
-        flag_is_set(info.builtins_combined(), BuiltinBits::RAY_QUERY));
+        flag_is_set(info.builtins_combined(), BuiltinBits::RAY_QUERY),
+        stage == ShaderStage::VERTEX);
 
     NSError *error = nullptr;
     id<MTLLibrary> library = [context_->device
@@ -423,12 +427,24 @@ bool MTLShader::finalize(const shader::ShaderCreateInfo *info)
     MTLComputePipelineStateDescriptor compute_pipeline_descriptor(this->constants->values);
 
     this->bake_compute_pipeline_state(context_, compute_pipeline_descriptor);
+    /* Single-variant compute shaders (no specialization constants) never need the AIR MTLLibrary
+     * again once their sole PSO is baked. */
+    if (this->constants->values.is_empty() && !compute_pso_cache_.is_empty() &&
+        shader_library_comp_ != nil)
+    {
+      [shader_library_comp_ release];
+      shader_library_comp_ = nil;
+    }
   }
   else {
     /* Prepare Render pipeline descriptor. */
     pso_descriptor_ = [[MTLRenderPipelineDescriptor alloc] init];
     pso_descriptor_.label = [NSString stringWithUTF8String:this->name];
   }
+
+  /* Patched ShaderCreateInfo was only needed during compilation/finalization; release it now so
+   * every >=16-sampler EEVEE/surface shader does not keep a deep copy resident for its lifetime. */
+  patched_info_.reset();
 
   return true;
 }
@@ -942,226 +958,252 @@ MTLRenderPipelineStateInstance *MTLShader::bake_graphic_pipeline_state(
    * - If unspecialized does NOT exist, build specialized version straight away, as we pay the
    * cost of compilation in both cases regardless. */
 
-  /* Prepare Render Pipeline Descriptor. */
+  /* Prepare Render Pipeline Descriptor inside an autorelease pool so background prebuild/worker
+   * threads do not accumulate temporary NSString/NSError objects without a RunLoop drain. */
+  @autoreleasepool {
+    ::MTLFunctionConstantValues *values = populate_specialization_constant_values(
+        *this->constants, pipeline_descriptor.specialization_state);
 
-  ::MTLFunctionConstantValues *values = populate_specialization_constant_values(
-      *this->constants, pipeline_descriptor.specialization_state);
+    const double build_start = BLI_time_now_seconds();
 
-  const double build_start = BLI_time_now_seconds();
+    /* Prepare Vertex descriptor based on current pipeline vertex binding state. */
+    [desc reset];
+    desc.label = [NSString stringWithUTF8String:this->name];
 
-  /* Prepare Vertex descriptor based on current pipeline vertex binding state. */
-  [desc reset];
-  desc.label = [NSString stringWithUTF8String:this->name];
+    const MTLVertexDescriptor &gpu_vert_desc = pipeline_descriptor.vertex_descriptor;
+    ::MTLVertexDescriptor *mtl_vert_desc = desc.vertexDescriptor;
 
-  const MTLVertexDescriptor &gpu_vert_desc = pipeline_descriptor.vertex_descriptor;
-  ::MTLVertexDescriptor *mtl_vert_desc = desc.vertexDescriptor;
+    uint32_t vbo_bind_mask = 0;
 
-  uint32_t vbo_bind_mask = 0;
-
-  for (const uint i : IndexRange(gpu_vert_desc.max_attribute_value + 1)) {
-    const MTLVertexAttributeDescriptorPSO &attribute_desc = gpu_vert_desc.attributes[i];
-    /* Copy metal back-end attribute descriptor state into PSO descriptor.
-     * NOTE: need to copy each element due to direct assignment restrictions.
-     * Also note */
-    ::MTLVertexAttributeDescriptor *mtl_attribute = mtl_vert_desc.attributes[i];
-    mtl_attribute.format = attribute_desc.format;
-    mtl_attribute.offset = attribute_desc.offset;
-    mtl_attribute.bufferIndex = attribute_desc.buffer_index;
-  }
-
-  for (const uint i : IndexRange(gpu_vert_desc.num_vert_buffers)) {
-    const MTLVertexBufferLayoutDescriptorPSO &buf_layout = gpu_vert_desc.buffer_layouts[i];
-    /* Copy metal back-end buffer layout state into PSO descriptor.
-     * NOTE: need to copy each element due to copying from internal
-     * back-end descriptor to Metal API descriptor. */
-    MTLVertexBufferLayoutDescriptor *mtl_layout = mtl_vert_desc.layouts[buf_layout.buffer_slot];
-    mtl_layout.stepFunction = buf_layout.step_function;
-    mtl_layout.stepRate = buf_layout.step_rate;
-    mtl_layout.stride = buf_layout.stride;
-    vbo_bind_mask |= 1 << buf_layout.buffer_slot;
-  }
-
-  /* Null buffer index is used if an attribute is not found in the
-   * bound VBOs #VertexFormat. */
-  /* WATCH: Hope that it doesn't conflict with and existing buffer. */
-  const int null_buffer_index = 31 - bitscan_reverse_uint(get_interface().vertex_buffer_mask());
-  bool using_null_buffer = false;
-
-  for (const ShaderInput &attr : Span<ShaderInput>(interface->inputs_, interface->attr_len_)) {
-    ::MTLVertexAttributeDescriptor *mtl_attribute = mtl_vert_desc.attributes[attr.binding];
-    if (mtl_attribute.format == MTLVertexFormatInvalid) {
-      /* An attribute should be bound there but no buffer was provided.
-       * Mimic OpenGL behavior by binding a dummy buffer with 0 stride. */
-      shader::Type input_type = shader::Type(get_interface().attr_types_[attr.binding]);
-      mtl_attribute.format = gpu_type_to_metal_vertex_format(input_type);
-      mtl_attribute.offset = 0;
-      mtl_attribute.bufferIndex = null_buffer_index;
-      using_null_buffer = true;
+    for (const uint i : IndexRange(gpu_vert_desc.max_attribute_value + 1)) {
+      const MTLVertexAttributeDescriptorPSO &attribute_desc = gpu_vert_desc.attributes[i];
+      /* Copy metal back-end attribute descriptor state into PSO descriptor.
+       * NOTE: need to copy each element due to direct assignment restrictions.
+       * Also note */
+      ::MTLVertexAttributeDescriptor *mtl_attribute = mtl_vert_desc.attributes[i];
+      mtl_attribute.format = attribute_desc.format;
+      mtl_attribute.offset = attribute_desc.offset;
+      mtl_attribute.bufferIndex = attribute_desc.buffer_index;
     }
-  }
 
-  if (using_null_buffer) {
-    MTLVertexBufferLayoutDescriptor *mtl_layout = mtl_vert_desc.layouts[null_buffer_index];
-    /* Use constant step function such that null buffer can contain just a singular dummy
-     * attribute. */
-    mtl_layout.stepFunction = MTLVertexStepFunctionConstant;
-    mtl_layout.stepRate = 0;
-    mtl_layout.stride = 16; /* Doesn't matter as stepRate is 0. */
-    vbo_bind_mask |= 1 << null_buffer_index;
-  }
+    for (const uint i : IndexRange(gpu_vert_desc.num_vert_buffers)) {
+      const MTLVertexBufferLayoutDescriptorPSO &buf_layout = gpu_vert_desc.buffer_layouts[i];
+      /* Copy metal back-end buffer layout state into PSO descriptor.
+       * NOTE: need to copy each element due to copying from internal
+       * back-end descriptor to Metal API descriptor. */
+      MTLVertexBufferLayoutDescriptor *mtl_layout = mtl_vert_desc.layouts[buf_layout.buffer_slot];
+      mtl_layout.stepFunction = buf_layout.step_function;
+      mtl_layout.stepRate = buf_layout.step_rate;
+      mtl_layout.stride = buf_layout.stride;
+      vbo_bind_mask |= 1 << buf_layout.buffer_slot;
+    }
 
-  /* Primitive Topology. */
-  desc.inputPrimitiveTopology = pipeline_descriptor.vertex_descriptor.prim_topology_class;
+    /* Null buffer index is used if an attribute is not found in the
+     * bound VBOs #VertexFormat. */
+    /* WATCH: Hope that it doesn't conflict with and existing buffer. */
+    const int null_buffer_index = 31 - bitscan_reverse_uint(get_interface().vertex_buffer_mask());
+    bool using_null_buffer = false;
 
-  /* gl_PointSize constant. */
-  bool null_pointsize = true;
-  float MTL_pointsize = pipeline_descriptor.point_size;
-  if (pipeline_descriptor.vertex_descriptor.prim_topology_class == MTLPrimitiveTopologyClassPoint)
-  {
-    /* `if pointsize is > 0.0`, PROGRAM_POINT_SIZE is enabled, and `gl_PointSize` shader keyword
-     * overrides the value. Otherwise, if < 0.0, use global constant point size. */
-    if (MTL_pointsize < 0.0) {
-      MTL_pointsize = fabsf(MTL_pointsize);
+    for (const ShaderInput &attr : Span<ShaderInput>(interface->inputs_, interface->attr_len_)) {
+      ::MTLVertexAttributeDescriptor *mtl_attribute = mtl_vert_desc.attributes[attr.binding];
+      if (mtl_attribute.format == MTLVertexFormatInvalid) {
+        /* An attribute should be bound there but no buffer was provided.
+         * Mimic OpenGL behavior by binding a dummy buffer with 0 stride. */
+        shader::Type input_type = shader::Type(get_interface().attr_types_[attr.binding]);
+        mtl_attribute.format = gpu_type_to_metal_vertex_format(input_type);
+        mtl_attribute.offset = 0;
+        mtl_attribute.bufferIndex = null_buffer_index;
+        using_null_buffer = true;
+      }
+    }
+
+    if (using_null_buffer) {
+      MTLVertexBufferLayoutDescriptor *mtl_layout = mtl_vert_desc.layouts[null_buffer_index];
+      /* Use constant step function such that null buffer can contain just a singular dummy
+       * attribute. */
+      mtl_layout.stepFunction = MTLVertexStepFunctionConstant;
+      mtl_layout.stepRate = 0;
+      mtl_layout.stride = 16; /* Doesn't matter as stepRate is 0. */
+      vbo_bind_mask |= 1 << null_buffer_index;
+    }
+
+    /* Primitive Topology. */
+    desc.inputPrimitiveTopology = pipeline_descriptor.vertex_descriptor.prim_topology_class;
+
+    /* gl_PointSize constant. */
+    bool null_pointsize = true;
+    float MTL_pointsize = pipeline_descriptor.point_size;
+    if (pipeline_descriptor.vertex_descriptor.prim_topology_class ==
+        MTLPrimitiveTopologyClassPoint)
+    {
+      /* `if pointsize is > 0.0`, PROGRAM_POINT_SIZE is enabled, and `gl_PointSize` shader keyword
+       * overrides the value. Otherwise, if < 0.0, use global constant point size. */
+      if (MTL_pointsize < 0.0) {
+        MTL_pointsize = fabsf(MTL_pointsize);
+        [values setConstantValue:&MTL_pointsize
+                            type:MTLDataTypeFloat
+                        withName:@"MTL_global_pointsize"];
+        null_pointsize = false;
+      }
+    }
+
+    if (null_pointsize) {
+      MTL_pointsize = 0.0f;
       [values setConstantValue:&MTL_pointsize
                           type:MTLDataTypeFloat
                       withName:@"MTL_global_pointsize"];
-      null_pointsize = false;
     }
-  }
 
-  if (null_pointsize) {
-    MTL_pointsize = 0.0f;
-    [values setConstantValue:&MTL_pointsize
-                        type:MTLDataTypeFloat
-                    withName:@"MTL_global_pointsize"];
-  }
+    bool has_error = false;
+    id<MTLFunction> vert_fn = nil;
+    {
+      std::string function_name = entry_point_name_get(ShaderStage::VERTEX);
+      NSError *error = nullptr;
 
-  bool has_error = false;
-  {
-    std::string function_name = entry_point_name_get(ShaderStage::VERTEX);
-    NSError *error = nullptr;
+      vert_fn = [shader_library_vert_
+          newFunctionWithName:[NSString stringWithUTF8String:function_name.c_str()]
+               constantValues:values
+                        error:&error];
+      desc.vertexFunction = vert_fn;
+      if (error) {
+        has_error |= (
+            [[error localizedDescription] rangeOfString:@"Compilation succeeded"].location ==
+            NSNotFound);
 
-    desc.vertexFunction = [shader_library_vert_
-        newFunctionWithName:[NSString stringWithUTF8String:function_name.c_str()]
-             constantValues:values
-                      error:&error];
-    if (error) {
-      has_error |= (
-          [[error localizedDescription] rangeOfString:@"Compilation succeeded"].location ==
-          NSNotFound);
-
-      const char *errors_c_str = [[error localizedDescription] UTF8String];
-      MTL_LOG_ERROR("%s : %s", function_name.c_str(), errors_c_str);
+        const char *errors_c_str = [[error localizedDescription] UTF8String];
+        MTL_LOG_ERROR("%s : %s", function_name.c_str(), errors_c_str);
+      }
     }
-  }
 
-  {
-    std::string function_name = entry_point_name_get(ShaderStage::FRAGMENT);
-    NSError *error = nullptr;
+    id<MTLFunction> frag_fn = nil;
+    {
+      std::string function_name = entry_point_name_get(ShaderStage::FRAGMENT);
+      NSError *error = nullptr;
 
-    desc.fragmentFunction = [shader_library_frag_
-        newFunctionWithName:[NSString stringWithUTF8String:function_name.c_str()]
-             constantValues:values
-                      error:&error];
-    if (error) {
-      has_error |= (
-          [[error localizedDescription] rangeOfString:@"Compilation succeeded"].location ==
-          NSNotFound);
+      frag_fn = [shader_library_frag_
+          newFunctionWithName:[NSString stringWithUTF8String:function_name.c_str()]
+               constantValues:values
+                        error:&error];
+      desc.fragmentFunction = frag_fn;
+      if (error) {
+        has_error |= (
+            [[error localizedDescription] rangeOfString:@"Compilation succeeded"].location ==
+            NSNotFound);
 
-      const char *errors_c_str = [[error localizedDescription] UTF8String];
-      MTL_LOG_ERROR("%s : %s", function_name.c_str(), errors_c_str);
+        const char *errors_c_str = [[error localizedDescription] UTF8String];
+        MTL_LOG_ERROR("%s : %s", function_name.c_str(), errors_c_str);
+      }
     }
-  }
 
-  [values release];
+    [values release];
 
-  /* Only exit out if genuine error and not warning */
-  if (has_error) {
-    return nullptr;
-  }
+    /* Only exit out if genuine error and not warning */
+    if (has_error) {
+      desc.vertexFunction = nil;
+      desc.fragmentFunction = nil;
+      [vert_fn release];
+      [frag_fn release];
+      return nullptr;
+    }
 
-  /* Setup pixel format state */
-  for (int color_attachment = 0; color_attachment < GPU_FB_MAX_COLOR_ATTACHMENT;
-       color_attachment++)
-  {
-    /* Fetch color attachment pixel format in back-end pipeline state. */
-    MTLPixelFormat pixel_format = pipeline_descriptor.color_attachment_format[color_attachment];
-    /* Populate MTL API PSO attachment descriptor. */
-    MTLRenderPipelineColorAttachmentDescriptor *col_attachment =
-        desc.colorAttachments[color_attachment];
+    /* Setup pixel format state */
+    for (int color_attachment = 0; color_attachment < GPU_FB_MAX_COLOR_ATTACHMENT;
+         color_attachment++)
+    {
+      /* Fetch color attachment pixel format in back-end pipeline state. */
+      MTLPixelFormat pixel_format = pipeline_descriptor.color_attachment_format[color_attachment];
+      /* Populate MTL API PSO attachment descriptor. */
+      MTLRenderPipelineColorAttachmentDescriptor *col_attachment =
+          desc.colorAttachments[color_attachment];
 
-    col_attachment.pixelFormat = pixel_format;
-    if (pixel_format != MTLPixelFormatInvalid) {
-      bool format_supports_blending = mtl_format_supports_blending(pixel_format);
+      col_attachment.pixelFormat = pixel_format;
+      if (pixel_format != MTLPixelFormatInvalid) {
+        bool format_supports_blending = mtl_format_supports_blending(pixel_format);
 
-      if ((pipeline_descriptor.color_attachment_mask >> color_attachment) & 1) {
-        col_attachment.writeMask = pipeline_descriptor.color_write_mask;
-      }
-      else {
-        /* Attachment was transitioned to ignored. */
-        col_attachment.writeMask = MTLColorWriteMaskNone;
-      }
-      col_attachment.blendingEnabled = pipeline_descriptor.blending_enabled &&
-                                       format_supports_blending;
-      if (format_supports_blending && pipeline_descriptor.blending_enabled) {
-        col_attachment.alphaBlendOperation = pipeline_descriptor.alpha_blend_op;
-        col_attachment.rgbBlendOperation = pipeline_descriptor.rgb_blend_op;
-        col_attachment.destinationAlphaBlendFactor = pipeline_descriptor.dest_alpha_blend_factor;
-        col_attachment.destinationRGBBlendFactor = pipeline_descriptor.dest_rgb_blend_factor;
-        col_attachment.sourceAlphaBlendFactor = pipeline_descriptor.src_alpha_blend_factor;
-        col_attachment.sourceRGBBlendFactor = pipeline_descriptor.src_rgb_blend_factor;
-      }
-      else {
-        if (pipeline_descriptor.blending_enabled && !format_supports_blending) {
-          CLOG_WARN(&LOG,
-                    "Attempting to Bake PSO, but MTLPixelFormat %d does not support blending",
-                    (int)pixel_format);
+        if ((pipeline_descriptor.color_attachment_mask >> color_attachment) & 1) {
+          col_attachment.writeMask = pipeline_descriptor.color_write_mask;
+        }
+        else {
+          /* Attachment was transitioned to ignored. */
+          col_attachment.writeMask = MTLColorWriteMaskNone;
+        }
+        col_attachment.blendingEnabled = pipeline_descriptor.blending_enabled &&
+                                         format_supports_blending;
+        if (format_supports_blending && pipeline_descriptor.blending_enabled) {
+          col_attachment.alphaBlendOperation = pipeline_descriptor.alpha_blend_op;
+          col_attachment.rgbBlendOperation = pipeline_descriptor.rgb_blend_op;
+          col_attachment.destinationAlphaBlendFactor =
+              pipeline_descriptor.dest_alpha_blend_factor;
+          col_attachment.destinationRGBBlendFactor = pipeline_descriptor.dest_rgb_blend_factor;
+          col_attachment.sourceAlphaBlendFactor = pipeline_descriptor.src_alpha_blend_factor;
+          col_attachment.sourceRGBBlendFactor = pipeline_descriptor.src_rgb_blend_factor;
+        }
+        else {
+          if (pipeline_descriptor.blending_enabled && !format_supports_blending) {
+            CLOG_WARN(&LOG,
+                      "Attempting to Bake PSO, but MTLPixelFormat %d does not support blending",
+                      (int)pixel_format);
+          }
         }
       }
     }
-  }
-  desc.depthAttachmentPixelFormat = pipeline_descriptor.depth_attachment_format;
-  desc.stencilAttachmentPixelFormat = pipeline_descriptor.stencil_attachment_format;
+    desc.depthAttachmentPixelFormat = pipeline_descriptor.depth_attachment_format;
+    desc.stencilAttachmentPixelFormat = pipeline_descriptor.stencil_attachment_format;
 
-  /* Bind-point range validation.
-   * We need to ensure that the PSO will have valid bind-point ranges, or is using the
-   * appropriate bindless fallback path if any bind limits are exceeded. */
+    /* Bind-point range validation.
+     * We need to ensure that the PSO will have valid bind-point ranges, or is using the
+     * appropriate bindless fallback path if any bind limits are exceeded. */
 #ifdef NDEBUG
-  /* Ensure Buffer bindings are within range. */
-  BLI_assert_msg((MTL_uniform_buffer_base_index + get_max_ubo_index() + 2) <
-                     MTL_MAX_BUFFER_BINDINGS,
-                 "UBO and SSBO bindings exceed the fragment bind table limit.");
+    /* Ensure Buffer bindings are within range. */
+    BLI_assert_msg((MTL_uniform_buffer_base_index + get_max_ubo_index() + 2) <
+                       MTL_MAX_BUFFER_BINDINGS,
+                   "UBO and SSBO bindings exceed the fragment bind table limit.");
 #endif
 
-  @autoreleasepool {
     MTLAutoreleasedRenderPipelineReflection reflection_data;
     NSError *error = nullptr;
 
-    /* Compile PSO */
-    id<MTLRenderPipelineState> pso = [device
-        newRenderPipelineStateWithDescriptor:desc
-                                     options:MTLPipelineOptionBufferTypeInfo
-                                  reflection:&reflection_data
-                                       error:&error];
+    /* Compile PSO (using persistent MTLBinaryArchive cache when available). */
+    id<MTLRenderPipelineState> pso = MTLBackend::binary_archive_new_render_pso(
+        device, desc, &reflection_data, &error);
+    /* Detach functions from the reusable descriptor so it never pins AIR bitcode between bakes. */
+    desc.vertexFunction = nil;
+    desc.fragmentFunction = nil;
     if (error) {
       CLOG_ERROR(&LOG,
                  "Failed to create PSO for shader: %s error %s",
                  this->name,
                  [[error localizedDescription] UTF8String]);
+      [pso release];
+      [vert_fn release];
+      [frag_fn release];
       BLI_assert(false);
       return nullptr;
     }
     if (!pso) {
       CLOG_ERROR(
           &LOG, "Failed to create PSO for shader: %s, but no error was provided!", this->name);
+      [vert_fn release];
+      [frag_fn release];
       BLI_assert(false);
       return nullptr;
     }
 
-    /* Prepare pipeline state instance. */
+    /* Prepare pipeline state instance. Only retain MTLFunctions when the shader exceeds 16
+     * samplers and lazily builds a sampler MTLArgumentEncoder from them; releasing them for all
+     * other shaders avoids pinning compiled AIR bitcode for the lifetime of the PSO cache. */
+    const bool keep_functions = get_interface().use_samplers_argument_buffer();
     MTLRenderPipelineStateInstance *pso_inst = new MTLRenderPipelineStateInstance();
-    pso_inst->vert = desc.vertexFunction;
-    pso_inst->frag = desc.fragmentFunction;
+    if (keep_functions) {
+      pso_inst->vert = vert_fn;
+      pso_inst->frag = frag_fn;
+    }
+    else {
+      pso_inst->vert = nil;
+      pso_inst->frag = nil;
+      [vert_fn release];
+      [frag_fn release];
+    }
     pso_inst->pso = pso;
     pso_inst->null_attribute_buffer_index = (using_null_buffer) ? null_buffer_index : -1;
     pso_inst->prim_type = prim_type;
@@ -1176,12 +1218,17 @@ MTLRenderPipelineStateInstance *MTLShader::bake_graphic_pipeline_state(
     pso_cache_lock_.lock();
     MTLRenderPipelineStateInstance **built = pso_cache_.lookup_ptr(pipeline_descriptor);
     if (built) {
-      /* Built meanwhile on another thread (a draw while a compile-ahead draw's build ran): that one is kept. */
+      /* Built meanwhile on another thread (a draw while a compile-ahead draw's build ran): that
+       * one is kept. */
       MTLRenderPipelineStateInstance *kept = *built;
       pso_cache_lock_.unlock();
       [pso_inst->pso release];
-      [pso_inst->vert release];
-      [pso_inst->frag release];
+      if (pso_inst->vert) {
+        [pso_inst->vert release];
+      }
+      if (pso_inst->frag) {
+        [pso_inst->frag release];
+      }
       delete pso_inst;
       return kept;
     }
@@ -1215,104 +1262,121 @@ MTLComputePipelineStateInstance *MTLShader::bake_compute_pipeline_state(
     BLI_assert(pipeline_state->pso != nil);
     return pipeline_state;
   }
-  /* Prepare Compute Pipeline Descriptor. */
+  /* Prepare Compute Pipeline Descriptor inside an autorelease pool for worker-thread hygiene. */
+  @autoreleasepool {
+    /* Setup function specialization constants, used to modify and optimize
+     * generated code based on current render pipeline configuration. */
+    ::MTLFunctionConstantValues *values = populate_specialization_constant_values(
+        *this->constants, compute_pipeline_descriptor.specialization_state);
 
-  /* Setup function specialization constants, used to modify and optimize
-   * generated code based on current render pipeline configuration. */
-  ::MTLFunctionConstantValues *values = populate_specialization_constant_values(
-      *this->constants, compute_pipeline_descriptor.specialization_state);
+    /* TODO: Compile specialized shader variants asynchronously. */
 
-  /* TODO: Compile specialized shader variants asynchronously. */
+    std::string function_name = entry_point_name_get(ShaderStage::COMPUTE);
+    NSError *error = nullptr;
 
-  std::string function_name = entry_point_name_get(ShaderStage::COMPUTE);
-  NSError *error = nullptr;
+    /* Compile compute function. */
+    id<MTLFunction> compute_function = [shader_library_comp_
+        newFunctionWithName:[NSString stringWithUTF8String:function_name.c_str()]
+             constantValues:values
+                      error:&error];
+    compute_function.label = [NSString stringWithUTF8String:this->name];
 
-  /* Compile compute function. */
-  id<MTLFunction> compute_function = [shader_library_comp_
-      newFunctionWithName:[NSString stringWithUTF8String:function_name.c_str()]
-           constantValues:values
-                    error:&error];
-  compute_function.label = [NSString stringWithUTF8String:this->name];
+    [values release];
 
-  [values release];
+    if (error) {
+      CLOG_WARN(&LOG,
+                "Metal Shader compute function, error %s",
+                [[error localizedDescription] UTF8String]);
 
-  if (error) {
-    CLOG_WARN(&LOG,
-              "Metal Shader compute function, error %s",
-              [[error localizedDescription] UTF8String]);
+      /* Only exit out if genuine error and not warning */
+      if ([[error localizedDescription] rangeOfString:@"Compilation succeeded"].location ==
+          NSNotFound)
+      {
+        [compute_function release];
+        return nullptr;
+      }
+    }
 
-    /* Only exit out if genuine error and not warning */
-    if ([[error localizedDescription] rangeOfString:@"Compilation succeeded"].location ==
-        NSNotFound)
-    {
+    /* Compile PSO. */
+    ::MTLComputePipelineDescriptor *desc = [[MTLComputePipelineDescriptor alloc] init];
+    desc.label = [NSString stringWithUTF8String:this->name];
+    desc.computeFunction = compute_function;
+
+    id<MTLComputePipelineState> pso = MTLBackend::binary_archive_new_compute_pso(
+        ctx->device, desc, &error);
+
+    /* If PSO has compiled but max theoretical threads-per-threadgroup is lower than required
+     * dispatch size, recompile with increased limit. NOTE: This will result in a performance drop,
+     * ideally the source shader should be modified to reduce local register pressure, or, local
+     * work-group size should be reduced.
+     * Similarly, the custom tuning parameter "mtl_max_total_threads_per_threadgroup" can be
+     * specified to a sufficiently large value to avoid this. */
+    if (pso) {
+      uint num_required_threads_per_threadgroup = compute_pso_common_state_.threadgroup_x_len *
+                                                  compute_pso_common_state_.threadgroup_y_len *
+                                                  compute_pso_common_state_.threadgroup_z_len;
+      if (pso.maxTotalThreadsPerThreadgroup < num_required_threads_per_threadgroup) {
+        MTL_LOG_WARNING(
+            "Shader '%s' requires %u threads per threadgroup, but PSO limit is: %lu. Recompiling "
+            "with increased limit on descriptor.\n",
+            this->name,
+            num_required_threads_per_threadgroup,
+            (unsigned long)pso.maxTotalThreadsPerThreadgroup);
+        [pso release];
+        pso = nil;
+        desc.maxTotalThreadsPerThreadgroup = 1024;
+        pso = MTLBackend::binary_archive_new_compute_pso(ctx->device, desc, &error);
+      }
+    }
+
+    [desc release];
+
+    if (error) {
+      CLOG_ERROR(&LOG,
+                 "Failed to create PSO for compute shader: %s error %s",
+                 this->name,
+                 [[error localizedDescription] UTF8String]);
+      [pso release];
+      [compute_function release];
       return nullptr;
     }
-  }
-
-  /* Compile PSO. */
-  ::MTLComputePipelineDescriptor *desc = [[MTLComputePipelineDescriptor alloc] init];
-  desc.label = [NSString stringWithUTF8String:this->name];
-  desc.computeFunction = compute_function;
-
-  id<MTLComputePipelineState> pso = [ctx->device
-      newComputePipelineStateWithDescriptor:desc
-                                    options:MTLPipelineOptionNone
-                                 reflection:nullptr
-                                      error:&error];
-
-  /* If PSO has compiled but max theoretical threads-per-threadgroup is lower than required
-   * dispatch size, recompile with increased limit. NOTE: This will result in a performance drop,
-   * ideally the source shader should be modified to reduce local register pressure, or, local
-   * work-group size should be reduced.
-   * Similarly, the custom tuning parameter "mtl_max_total_threads_per_threadgroup" can be
-   * specified to a sufficiently large value to avoid this. */
-  if (pso) {
-    uint num_required_threads_per_threadgroup = compute_pso_common_state_.threadgroup_x_len *
-                                                compute_pso_common_state_.threadgroup_y_len *
-                                                compute_pso_common_state_.threadgroup_z_len;
-    if (pso.maxTotalThreadsPerThreadgroup < num_required_threads_per_threadgroup) {
-      MTL_LOG_WARNING(
-          "Shader '%s' requires %u threads per threadgroup, but PSO limit is: %lu. Recompiling "
-          "with increased limit on descriptor.\n",
-          this->name,
-          num_required_threads_per_threadgroup,
-          (unsigned long)pso.maxTotalThreadsPerThreadgroup);
-      [pso release];
-      pso = nil;
-      desc.maxTotalThreadsPerThreadgroup = 1024;
-      pso = [ctx->device newComputePipelineStateWithDescriptor:desc
-                                                       options:MTLPipelineOptionNone
-                                                    reflection:nullptr
-                                                         error:&error];
+    if (!pso) {
+      CLOG_ERROR(&LOG,
+                 "Failed to create PSO for compute shader: %s, but no error was provided!",
+                 this->name);
+      [compute_function release];
+      return nullptr;
     }
+
+    /* Gather reflection data and create MTLComputePipelineStateInstance to store results. */
+    MTLComputePipelineStateInstance *compute_pso_instance = new MTLComputePipelineStateInstance();
+    if (get_interface().use_samplers_argument_buffer()) {
+      compute_pso_instance->compute = compute_function;
+    }
+    else {
+      compute_pso_instance->compute = nil;
+      [compute_function release];
+    }
+    compute_pso_instance->pso = pso;
+    pso_cache_lock_.lock();
+    MTLComputePipelineStateInstance *const *existing = compute_pso_cache_.lookup_ptr(
+        compute_pipeline_descriptor);
+    if (existing) {
+      MTLComputePipelineStateInstance *kept = *existing;
+      pso_cache_lock_.unlock();
+      [compute_pso_instance->pso release];
+      if (compute_pso_instance->compute) {
+        [compute_pso_instance->compute release];
+      }
+      delete compute_pso_instance;
+      return kept;
+    }
+    compute_pso_instance->shader_pso_index = compute_pso_cache_.size();
+    compute_pso_cache_.add_new(compute_pipeline_descriptor, compute_pso_instance);
+    pso_cache_lock_.unlock();
+
+    return compute_pso_instance;
   }
-
-  [desc release];
-
-  if (error) {
-    CLOG_ERROR(&LOG,
-               "Failed to create PSO for compute shader: %s error %s",
-               this->name,
-               [[error localizedDescription] UTF8String]);
-    return nullptr;
-  }
-  if (!pso) {
-    CLOG_ERROR(&LOG,
-               "Failed to create PSO for compute shader: %s, but no error was provided!",
-               this->name);
-    return nullptr;
-  }
-
-  /* Gather reflection data and create MTLComputePipelineStateInstance to store results. */
-  MTLComputePipelineStateInstance *compute_pso_instance = new MTLComputePipelineStateInstance();
-  compute_pso_instance->compute = compute_function;
-  compute_pso_instance->pso = pso;
-  pso_cache_lock_.lock();
-  compute_pso_instance->shader_pso_index = compute_pso_cache_.size();
-  compute_pso_cache_.add(compute_pipeline_descriptor, compute_pso_instance);
-  pso_cache_lock_.unlock();
-
-  return compute_pso_instance;
 }
 /** \} */
 

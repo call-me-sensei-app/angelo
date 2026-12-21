@@ -127,6 +127,10 @@ struct BLI_mempool {
   uint maxchunks;
   /** Number of elements currently in use. */
   uint totused;
+  /** Number of currently allocated chunks in `chunks` list. */
+  uint chunk_count;
+  /** Hysteresis threshold on `totused` before triggering another empty-chunk trim scan. */
+  uint trim_threshold;
 };
 
 #define MEMPOOL_ELEM_SIZE_MIN (sizeof(void *) * 2)
@@ -211,6 +215,8 @@ static BLI_freenode *mempool_chunk_add(BLI_mempool *pool,
 
   mpchunk->next = nullptr;
   pool->chunk_tail = mpchunk;
+  pool->chunk_count++;
+  pool->trim_threshold = std::numeric_limits<uint>::max();
 
   if (pool->free == nullptr) [[unlikely]] {
     pool->free = curnode;
@@ -369,6 +375,8 @@ BLI_mempool *BLI_mempool_create(uint esize, uint elem_num, uint pchunk, uint fla
   pool->free = nullptr; /* mempool_chunk_add assigns */
   pool->maxchunks = maxchunks;
   pool->totused = 0;
+  pool->chunk_count = 0;
+  pool->trim_threshold = std::numeric_limits<uint>::max();
 
   if (elem_num) {
     /* Allocate the actual chunks. */
@@ -490,6 +498,8 @@ void BLI_mempool_free(BLI_mempool *pool, void *addr)
     mempool_chunk_free_all(first->next, pool);
     first->next = nullptr;
     pool->chunk_tail = first;
+    pool->chunk_count = 1;
+    pool->trim_threshold = std::numeric_limits<uint>::max();
 
     /* Temporary allocation so VALGRIND doesn't complain when setting freed blocks 'next'. */
 #ifdef WITH_MEM_VALGRIND
@@ -521,6 +531,81 @@ void BLI_mempool_free(BLI_mempool *pool, void *addr)
     VALGRIND_MEMPOOL_FREE(pool, CHUNK_DATA(first));
 #endif
   }
+  else if (UNLIKELY((pool->flag & BLI_MEMPOOL_ALLOW_ITER) != 0 && pool->chunk_count > 8 &&
+                    pool->totused <= pool->trim_threshold &&
+                    uint64_t(pool->totused) * 4 < uint64_t(pool->chunk_count) * uint64_t(pool->pchunk)))
+  {
+    BLI_mempool_trim_empty_chunks(pool);
+  }
+}
+
+uint BLI_mempool_trim_empty_chunks(BLI_mempool *pool)
+{
+  if ((pool->flag & BLI_MEMPOOL_ALLOW_ITER) == 0 || pool->chunks == nullptr ||
+      pool->chunks->next == nullptr)
+  {
+    return 0;
+  }
+
+  const uint esize = pool->esize;
+  const uint pchunk = pool->pchunk;
+
+  /* Pass 1: unlink and free completely empty chunks (preserving the first chunk so the pool
+   * stays warm and valid). */
+  uint freed_chunks = 0;
+  BLI_mempool_chunk *prev = pool->chunks;
+  BLI_mempool_chunk *chunk = prev->next;
+  while (chunk != nullptr) {
+    BLI_mempool_chunk *next_chunk = chunk->next;
+    bool all_free = true;
+    BLI_freenode *node = CHUNK_DATA(chunk);
+    for (uint j = 0; j < pchunk; j++) {
+      BLI_asan_unpoison(node, esize - POISON_REDZONE_SIZE);
+      const bool is_free = (node->freeword == FREEWORD);
+      if (is_free) {
+        BLI_asan_poison(node, esize);
+      }
+      if (!is_free) {
+        all_free = false;
+        break;
+      }
+      node = NODE_STEP_NEXT(node);
+    }
+    if (all_free) {
+      prev->next = next_chunk;
+      mempool_chunk_free(chunk, pool);
+      freed_chunks++;
+      pool->chunk_count--;
+    }
+    else {
+      prev = chunk;
+    }
+    chunk = next_chunk;
+  }
+  pool->chunk_tail = prev;
+  pool->trim_threshold = pool->totused / 2;
+
+  if (freed_chunks == 0) {
+    return 0;
+  }
+
+  /* Pass 2: rebuild the free-list cleanly across surviving chunks so no freed chunk node remains
+   * reachable in `pool->free`. */
+  BLI_freenode *new_free = nullptr;
+  for (BLI_mempool_chunk *c = pool->chunks; c != nullptr; c = c->next) {
+    BLI_freenode *node = CHUNK_DATA(c);
+    for (uint j = 0; j < pchunk; j++) {
+      BLI_asan_unpoison(node, esize - POISON_REDZONE_SIZE);
+      if (node->freeword == FREEWORD) {
+        node->next = new_free;
+        new_free = node;
+        BLI_asan_poison(node, esize);
+      }
+      node = NODE_STEP_NEXT(node);
+    }
+  }
+  pool->free = new_free;
+  return freed_chunks;
 }
 
 int BLI_mempool_len(const BLI_mempool *pool)
@@ -922,6 +1007,8 @@ void BLI_mempool_clear_ex(BLI_mempool *pool, const int elem_num_reserve)
   /* re-initialize */
   pool->free = nullptr;
   pool->totused = 0;
+  pool->chunk_count = 0;
+  pool->trim_threshold = std::numeric_limits<uint>::max();
   chunks_temp = pool->chunks;
   pool->chunks = nullptr;
   pool->chunk_tail = nullptr;

@@ -32,7 +32,10 @@ MAX_CLIENTS = 8            # Authenticated editors.
 MAX_PENDING = 4            # Connections still proving the token; the oldest makes way for a new one.
 SEND_SECONDS = 120.0       # A frame not taken by the editor in this long ends the connection.
 FLUSH_SECONDS = 1.0        # How long close() waits for queued frames (Godot's "ended") to leave.
-CLIENT_TYPES = frozenset({"open", "close", "status", "ping"})
+CLIENT_TYPES = frozenset({
+    "open", "close", "status", "ping",
+    "sync_delta", "transform_sync", "camera_sync", "material_sync", "param_update",
+})
 MAX_CAPABILITIES = 8
 MAX_CAPTURE = 8 * 1024 * 1024   # Bytes of the one PNG a client may send in reply to a capture request.
 MAX_DELTAS = 8   # Delta scenes waiting for one editor; past it they go and the editor gets a full scene (``lagging``).
@@ -171,6 +174,18 @@ class LinkServer:
                     client.lagging = True
                     client.wake.notify_all()
                     return False
+            elif header.get("type") == "scene_delta":
+                # Bound queued bidirectional deltas so slow clients never cause unbounded memory growth.
+                queued_deltas = sum(1 for item in client.queue if item[0].get("type") == "scene_delta")
+                if queued_deltas >= MAX_DELTAS:
+                    dropped = 0
+                    kept = collections.deque()
+                    for item in client.queue:
+                        if item[0].get("type") == "scene_delta" and dropped <= queued_deltas - MAX_DELTAS:
+                            dropped += 1
+                            continue
+                        kept.append(item)
+                    client.queue = kept
             client.queue.append(frame)
             client.wake.notify_all()
         return True

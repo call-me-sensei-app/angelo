@@ -20,7 +20,7 @@ USD_OPS = (
 )
 BATCH_STEPS = (
     "VALIDATE_BUDGET", "RETOPOLOGY_DECIMATE", "DRAPING", "UV_REAL_WORLD",
-    "PBR_BAKE_MAPS", "EXPORT_GLB", "EXPORT_USD",
+    "PBR_BAKE_MAPS", "RUN_MACRO", "EXPORT_GLB", "EXPORT_USD",
 )
 ENGINE_TARGETS = ("UNITY", "UNREAL", "GODOT", "ALL")
 
@@ -40,11 +40,12 @@ USD_STAGE_SCHEMA = obj({
 }, required=("operation", "stage_path"))
 
 BATCH_PIPELINE_SCHEMA = obj({
-    "input_files": array(text(512), 1, 64),
+    "input_files": array(text(512), 1, 512),
     "output_dir": text(512),
     "steps": array(enum(BATCH_STEPS, "VALIDATE_BUDGET"), 1, 16, ["VALIDATE_BUDGET", "EXPORT_GLB"]),
     "max_triangles": integer(100, 2000000, 50000),
     "decimate_ratio": number(0.05, 1.0, 0.5),
+    "macro_name": nullable(text(96)),
     "worker_server_url": nullable(text(256)),
     "max_workers": integer(1, 8, 2),
     "skip_cached": boolean(False),

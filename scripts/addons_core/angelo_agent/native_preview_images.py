@@ -49,6 +49,21 @@ def _decode(controller, descriptor):
             bpy.data.images.remove(image)
 
 
+def _controller_preview_descriptors(controller):
+    """Lightweight view of retained previews without full JSON round-trip cloning per idle tick."""
+    cards = getattr(controller, "_native_preview_cards", None)
+    if not isinstance(cards, Mapping):
+        return controller.native_previews()
+    out = []
+    for pid, card in list(cards.items()):
+        try:
+            record = card["store"].get(pid, card["owner"])
+            out.append({"changes": record.get("delta", {})})
+        except Exception:
+            continue
+    return out
+
+
 def prepare(controllers, *, limit=1):
     """Decode at most one private image per UI-pump tick, never on a worker.
 
@@ -60,7 +75,7 @@ def prepare(controllers, *, limit=1):
         raise RuntimeError('Native preview pixels must be prepared on the main thread')
     requests = {}
     for controller in controllers:
-        for descriptor in reversed(controller.native_previews()):
+        for descriptor in reversed(_controller_preview_descriptors(controller)):
             key = cache_key(descriptor, controller)
             if key is not None and key not in requests and len(requests) < CACHE_LIMIT:
                 requests[key] = (controller, descriptor)
@@ -90,8 +105,11 @@ def draw(descriptor, rect, controller):
     width, height = entry['size']
     texture = entry['texture']
     if texture is None:
+        if entry['pixels'] is None:
+            return False
         texture = entry['texture'] = gpu.types.GPUTexture((width, height), format='RGBA16F',
             data=gpu.types.Buffer('FLOAT', [width * height * 4], entry['pixels']))
+        entry['pixels'] = None  # Release duplicate CPU float pixels once uploaded to GPU.
     x, y, w, h = rect
     scale = min(w / width, h / height)
     iw, ih = width * scale, height * scale

@@ -9,7 +9,7 @@ docstring ("A turn", "Stop"). No bpy.
 import threading
 import time
 
-from . import antigravity_home, antigravity_session, claude_direct, gemini_subscription, steering_delivery, unsent_loss
+from . import antigravity_home, antigravity_session, gemini_subscription, steering_delivery, unsent_loss
 from .provider_usage import record_runtime_round
 from .antigravity_rpc import MALFORMED, AcpEnded, AcpError
 from .antigravity_session import Refused, TurnText, stop_reason
@@ -66,6 +66,7 @@ class Turns:
         return self.run_request(self.controller, native_id, text, observation=observation)
 
     def run_request(self, context, native_id, text, observation=None):
+        from . import claude_direct
         from .claude_transport import ClaudeRequest
         from .self_checks import SelfChecks
         from .turn_endings import TurnEndings

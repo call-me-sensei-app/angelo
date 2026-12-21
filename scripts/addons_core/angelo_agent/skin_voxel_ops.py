@@ -80,130 +80,70 @@ def _is_interior_voxel(bvh, p, max_d):
     return odd_votes >= 2
 
 
-def bind_geodesic_voxel_weights(mesh_obj, arm_obj, voxel_res=24, falloff=4.0, max_influences=4, add_modifier=True):
-    """Bind skin weights by interior/mesh geodesic Dijkstra heat diffusion (prevents cross-gap bleed)."""
+def bind_geodesic_voxel_weights(mesh_obj, arm_obj, voxel_res=24, falloff=4.0, max_influences=4,
+                                add_modifier=True, bind_mode="GEODESIC_VOXEL", compute_backend="AUTO"):
+    """Bind skin weights via native C++/GPU voxelization + geodesic diffusion (zero Python ray loops)."""
     deform_bones = [b for b in arm_obj.data.bones if b.use_deform]
     if not deform_bones:
         raise RefusalError("skin_voxel_bind: armature has no deform bones", code="VALIDATION")
-
-    bm = bmesh.new()
-    bm.from_mesh(mesh_obj.data)
-    bm.verts.ensure_lookup_table()
-    bm.edges.ensure_lookup_table()
-    bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
-    n_verts = len(bm.verts)
+    mesh = mesh_obj.data
+    n_verts = len(mesh.vertices)
     if n_verts == 0:
-        bm.free()
         return {"bound_bones": 0, "vertices": 0}
-    bvh = BVHTree.FromBMesh(bm)
-
     if abs(mesh_obj.matrix_world.determinant()) < 1e-12:
-        bm.free()
         raise RefusalError("skin_voxel_bind: target mesh has singular (zero-scale) transform", code="VALIDATION")
+
     arm_to_mesh = mesh_obj.matrix_world.inverted() @ arm_obj.matrix_world
     bone_segs = [(b.name, arm_to_mesh @ b.head_local, arm_to_mesh @ b.tail_local) for b in deform_bones]
-
-    mesh_adj = [[] for _ in range(n_verts)]
-    for e in bm.edges:
-        i, j = e.verts[0].index, e.verts[1].index
-        el = (e.verts[0].co - e.verts[1].co).length
-        mesh_adj[i].append((j, el))
-        mesh_adj[j].append((i, el))
-
-    pts_v = [v.co for v in bm.verts]
-    mn = Vector((min(p.x for p in pts_v), min(p.y for p in pts_v), min(p.z for p in pts_v)))
-    mx = Vector((max(p.x for p in pts_v), max(p.y for p in pts_v), max(p.z for p in pts_v)))
-    max_s = max(0.02, max((mx - mn).x, (mx - mn).y, (mx - mn).z))
-    pad = max_s / max(4, voxel_res)
-    mn -= Vector((pad, pad, pad))
-    mx += Vector((pad, pad, pad))
-    step = (max_s + 2.0 * pad) / max(4, int(voxel_res))
-    nx = max(3, min(72, int(math.ceil((mx.x - mn.x) / step))))
-    ny = max(3, min(72, int(math.ceil((mx.y - mn.y) / step))))
-    nz = max(3, min(72, int(math.ceil((mx.z - mn.z) / step))))
-
-    def _vox_center(ix, iy, iz):
-        return Vector((mn.x + (ix + 0.5) * step, mn.y + (iy + 0.5) * step, mn.z + (iz + 0.5) * step))
-
-    solid_idx, vox_coords = {}, []
-    ray_cap = max_s * 2.5
-    for ix in range(nx):
-        for iy in range(ny):
-            for iz in range(nz):
-                p = _vox_center(ix, iy, iz)
-                if _is_interior_voxel(bvh, p, ray_cap):
-                    solid_idx[(ix, iy, iz)] = len(vox_coords)
-                    vox_coords.append((ix, iy, iz, p))
-
-    n_vox = len(vox_coords)
-    vox_adj = [[] for _ in range(n_vox)]
-    for vid, (ix, iy, iz, cu) in enumerate(vox_coords):
-        for dx, dy, dz in ((1, 0, 0), (0, 1, 0), (0, 0, 1)):
-            nb = solid_idx.get((ix + dx, iy + dy, iz + dz))
-            if nb is not None:
-                cv = vox_coords[nb][3]
-                if _ray_unobstructed(bvh, cu, cv, shrink=1e-4) and _ray_unobstructed(bvh, cv, cu, shrink=1e-4):
-                    vox_adj[vid].append((nb, step))
-                    vox_adj[nb].append((vid, step))
-
-    # Map each bone to its best topological mesh seed(s) and interior voxel seed(s)
-    kdt = KDTree(n_verts)
-    for idx, v in enumerate(bm.verts):
-        kdt.insert(v.co, idx)
-    kdt.balance()
-
-    # Map each mesh vertex to closest reachable interior voxel for volumetric heat coupling
-    v_to_vox = [-1] * n_verts
-    if n_vox:
-        vkdt = KDTree(n_vox)
-        for vid, (_ix, _iy, _iz, cv) in enumerate(vox_coords):
-            vkdt.insert(cv, vid)
-        vkdt.balance()
-        for i, v in enumerate(bm.verts):
-            inward = v.co - v.normal.normalized() * (step * 0.25) if v.normal.length > 1e-6 else v.co
-            _co, vox_id, vdist = vkdt.find(inward)
-            if vdist <= step * 1.6:
-                v_to_vox[i] = vox_id
-
     n_bones = len(bone_segs)
-    raw_w = None
-    backend = "PYTHON"
-    g_res = max(4, min(72, max(nx, ny, nz)))
-    if n_vox > 0:
-        solid_mask = np.zeros((g_res, g_res, g_res), dtype=np.uint8)
-        for ix, iy, iz, _cv in vox_coords:
-            solid_mask[iz, iy, ix] = 1
-        vkdt_nat = KDTree(n_vox)
-        for vid, (_ix, _iy, _iz, cv) in enumerate(vox_coords):
-            vkdt_nat.insert(cv, vid)
-        vkdt_nat.balance()
-        seeds_l, offs_l = [], [0]
-        for _bname, ha, hb in bone_segs:
-            b_seeds = [
-                iz * g_res * g_res + iy * g_res + ix
-                for ix, iy, iz, cv in vox_coords
-                if _point_seg_closest(cv, ha, hb)[1] <= step * 1.4 and _ray_unobstructed(bvh, _point_seg_closest(cv, ha, hb)[0], cv, shrink=1e-4)
-            ]
-            if not b_seeds:
-                _co, near_vid, _d = vkdt_nat.find((ha + hb) * 0.5)
-                ix, iy, iz, _cv = vox_coords[near_vid]
-                b_seeds = [iz * g_res * g_res + iy * g_res + ix]
-            seeds_l.extend(b_seeds)
-            offs_l.append(len(seeds_l))
-        vpos_f32 = np.array(
-            [
-                tuple(v.co - v.normal.normalized() * (step * 0.25)) if v.normal.length > 1e-6 else tuple(v.co)
-                for v in bm.verts
-            ],
-            dtype=np.float32,
-        )
-        nat = run_geodesic_voxel_native(solid_mask, seeds_l, offs_l, vpos_f32, (mn.x, mn.y, mn.z), step, falloff=float(falloff))
-        if nat is not None and np.all(nat[0].sum(axis=1) > 1e-6):
-            raw_w = nat[0].astype(np.float64)
-            backend = nat[1]
 
-    dists_vb = np.full((n_verts, n_bones), 1e6, dtype=np.float64)
+    # Fast native path: zero BMesh/BVHTree/Python-raycast waste!
+    v_co = np.empty(n_verts * 3, dtype=np.float32)
+    mesh.vertices.foreach_get("co", v_co)
+    v_co = v_co.reshape(n_verts, 3)
+    mesh.calc_loop_triangles()
+    n_tris = len(mesh.loop_triangles)
+    raw_w, n_vox, backend = None, 0, "PYTHON"
+    mn_arr = v_co.min(axis=0)
+    mx_arr = v_co.max(axis=0)
+    max_s = max(0.02, float(np.max(mx_arr - mn_arr)))
+    g_res = max(8, min(96, int(voxel_res)))
+    pad = max_s / max(4.0, float(g_res))
+    dmin = mn_arr - pad
+    step = (max_s + 2.0 * pad) / float(g_res)
+
+    if n_tris > 0:
+        tris = np.empty(n_tris * 3, dtype=np.int32)
+        mesh.loop_triangles.foreach_get("vertices", tris)
+        b_heads = np.array([[h.x, h.y, h.z] for _, h, _ in bone_segs], dtype=np.float32)
+        b_tails = np.array([[t.x, t.y, t.z] for _, _, t in bone_segs], dtype=np.float32)
+        from .gpu_sim_v31_bridge import run_voxelize_and_geodesic_native
+        nat = run_voxelize_and_geodesic_native(
+            v_co, tris.reshape(n_tris, 3), b_heads, b_tails, v_co,
+            (float(dmin[0]), float(dmin[1]), float(dmin[2])), step, g_res,
+            falloff=float(falloff), bind_mode=bind_mode, backend=compute_backend,
+        )
+        if nat is not None and np.all(nat[0].sum(axis=1) > 1e-6):
+            raw_w, n_vox, backend = nat[0], int(nat[1]), str(nat[2])
+
+    dists_vb = None
     if raw_w is None:
+        bm = bmesh.new()
+        bm.from_mesh(mesh)
+        bm.verts.ensure_lookup_table()
+        bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+        bvh = BVHTree.FromBMesh(bm)
+        mesh_adj = [[] for _ in range(n_verts)]
+        for e in bm.edges:
+            i, j = e.verts[0].index, e.verts[1].index
+            el = (e.verts[0].co - e.verts[1].co).length
+            mesh_adj[i].append((j, el))
+            mesh_adj[j].append((i, el))
+        kdt = KDTree(n_verts)
+        for idx, v in enumerate(bm.verts):
+            kdt.insert(v.co, idx)
+        kdt.balance()
+        dists_vb = np.full((n_verts, n_bones), 1e6, dtype=np.float32)
         scale_norm = max(0.05, max_s * 0.35)
         for b_idx, (_bname, ha, hb) in enumerate(bone_segs):
             mesh_seed_d, v_dist = [], np.full(n_verts, 1e9, dtype=np.float64)
@@ -214,49 +154,41 @@ def bind_geodesic_voxel_weights(mesh_obj, arm_obj, voxel_res=24, falloff=4.0, ma
                     heapq.heappush(mesh_seed_d, (d0, v.index))
             if not mesh_seed_d:
                 mid = (ha + hb) * 0.5
-                for _co, near_v, d0 in kdt.find_n(mid, min(16, n_verts)):
-                    if _ray_unobstructed(bvh, mid, bm.verts[near_v].co, shrink=1e-3):
-                        v_dist[near_v] = d0
-                        heapq.heappush(mesh_seed_d, (d0, near_v))
-                        break
-                if not mesh_seed_d:
-                    _co, near_v, d0 = kdt.find(mid)
-                    v_dist[near_v] = d0
-                    heapq.heappush(mesh_seed_d, (d0, near_v))
+                _co, near_v, d0 = kdt.find(mid)
+                v_dist[near_v] = d0
+                heapq.heappush(mesh_seed_d, (d0, near_v))
             _dijkstra(mesh_adj, v_dist, mesh_seed_d)
-
-            vox_d, pq = np.full(n_vox, 1e9, dtype=np.float64), []
-            if n_vox:
-                for vid, (_ix, _iy, _iz, cv) in enumerate(vox_coords):
-                    bp, d0 = _point_seg_closest(cv, ha, hb)
-                    if d0 <= step * 1.4 and _ray_unobstructed(bvh, bp, cv, shrink=1e-4):
-                        vox_d[vid] = d0
-                        heapq.heappush(pq, (d0, vid))
-                _dijkstra(vox_adj, vox_d, pq)
-
-            for i in range(n_verts):
-                vid = v_to_vox[i]
-                dv = vox_d[vid] if (vid >= 0 and vox_d[vid] < 1e8) else v_dist[i]
-                dists_vb[i, b_idx] = max(v_dist[i] * 0.5, min(dv, v_dist[i]))
-        raw_w = np.exp(-float(falloff) * (dists_vb / scale_norm))
+            dists_vb[:, b_idx] = v_dist.astype(np.float32)
+        bm.free()
+        raw_w = np.exp(-float(falloff) * (dists_vb / scale_norm)).astype(np.float32)
         raw_w[dists_vb > 1e5] = 0.0
-    bm.free()
 
     k_max, all_vids = max(1, min(n_bones, int(max_influences))), list(range(n_verts))
-    vgroups = {}
+    vgroups = []
     for bname, _ha, _hb in bone_segs:
         vg = mesh_obj.vertex_groups.get(bname) or mesh_obj.vertex_groups.new(name=bname)
         vg.remove(all_vids)
-        vgroups[bname] = vg
+        vgroups.append(vg)
+
+    # Vectorized top-K pruning + normalization before writing vertex groups.
+    if k_max < n_bones:
+        part_idx = np.argpartition(raw_w, -k_max, axis=1)[:, -k_max:]
+        top_vals = np.take_along_axis(raw_w, part_idx, axis=1)
+    else:
+        part_idx = np.broadcast_to(np.arange(n_bones, dtype=np.int32), (n_verts, n_bones))
+        top_vals = raw_w
+    row_sum = top_vals.sum(axis=1)
     for vid in range(n_verts):
-        row = raw_w[vid]
-        top_idx = np.argpartition(row, -k_max)[-k_max:] if k_max < n_bones else np.arange(n_bones)
-        vals = row[top_idx]
-        s = float(np.sum(vals))
-        top_idx, vals = ([int(np.argmin(dists_vb[vid]))], np.array([1.0])) if s <= 1e-12 else (top_idx, vals / s)
-        for bi, wv in zip(top_idx, vals):
-            if wv > 1e-5:
-                vgroups[bone_segs[int(bi)][0]].add([vid], float(wv), "REPLACE")
+        s = float(row_sum[vid])
+        if s <= 1e-12:
+            bi = int(np.argmin(dists_vb[vid])) if dists_vb is not None else 0
+            vgroups[bi].add([vid], 1.0, "REPLACE")
+        else:
+            inv_s = 1.0 / s
+            for bi, wv in zip(part_idx[vid], top_vals[vid]):
+                w = float(wv) * inv_s
+                if w > 1e-5:
+                    vgroups[int(bi)].add([vid], w, "REPLACE")
     if add_modifier:
         mod = next((m for m in mesh_obj.modifiers if m.type == "ARMATURE"), None) or mesh_obj.modifiers.new("Armature", "ARMATURE")
         mod.object = arm_obj
@@ -273,6 +205,7 @@ def apply_skin_voxel_bind(context, obj, operation):
     res = bind_geodesic_voxel_weights(
         obj, arm, voxel_res=int(p["voxel_resolution"]), falloff=float(p["falloff"]),
         max_influences=int(p["max_influences"]), add_modifier=bool(p.get("add_armature_modifier", True)),
+        bind_mode=str(p.get("bind_mode") or "GEODESIC_VOXEL"),
     )
     if hasattr(context, "extras") and operation.get("target"):
         context.extras.setdefault("v260_skin_binds", []).append((operation["target"], p["armature"], bool(p.get("add_armature_modifier", True))))
@@ -291,21 +224,35 @@ def _mirror_bone_name(name):
 
 def _load_skin_layers(obj):
     raw = (obj.data.get(SKIN_LAYERS_PROP) if obj.data else None) or obj.get(SKIN_LAYERS_PROP)
-    if isinstance(raw, str) and raw.startswith("{"):
-        try:
-            d = json.loads(raw)
-            if isinstance(d.get("layers"), list):
-                return d
-        except ValueError:
-            pass
+    if isinstance(raw, str):
+        text = raw
+        if raw.startswith("Z1:"):
+            try:
+                import base64, zlib
+                text = zlib.decompress(base64.b64decode(raw[3:].encode("ascii"))).decode("utf-8")
+            except Exception:
+                text = ""
+        if text.startswith("{"):
+            try:
+                d = json.loads(text)
+                if isinstance(d.get("layers"), list):
+                    return d
+            except ValueError:
+                pass
     return {"version": 1, "base_weights": {}, "layers": []}
 
 
 def _save_skin_layers(obj, data):
-    raw = json.dumps(data)
-    obj[SKIN_LAYERS_PROP] = raw
+    raw_json = json.dumps(data, separators=(",", ":"))
+    if len(raw_json) > 1024:
+        import base64, zlib
+        stored = "Z1:" + base64.b64encode(zlib.compress(raw_json.encode("utf-8"), 6)).decode("ascii")
+    else:
+        stored = raw_json
+    obj[SKIN_LAYERS_PROP] = stored
     if obj.data is not None:
-        obj.data[SKIN_LAYERS_PROP] = raw
+        obj.data[SKIN_LAYERS_PROP] = stored
+    return stored
 
 
 def _snapshot_vg_weights(obj):
@@ -354,12 +301,12 @@ def _bake_skin_layers_to_mesh(obj, data):
     for b_idx, bname in enumerate(bones_list):
         vg = obj.vertex_groups.get(bname) or obj.vertex_groups.new(name=bname)
         col = mat[:, b_idx]
-        for vid in range(n_v):
-            w = float(col[vid])
-            if w > 1e-5:
-                vg.add([vid], w, "REPLACE")
-            elif any(g.group == vg.index for g in obj.data.vertices[vid].groups):
-                vg.remove([vid])
+        zero_ids = np.flatnonzero(col <= 1e-5)
+        if len(zero_ids) > 0:
+            vg.remove(zero_ids.tolist())
+        nz_ids = np.flatnonzero(col > 1e-5)
+        for vid in nz_ids.tolist():
+            vg.add([vid], float(col[vid]), "REPLACE")
     return len(bones_list)
 
 
@@ -412,10 +359,10 @@ def apply_skin_weight_layer(context, obj, operation):
         for lay in data["layers"]:
             _mirror_dict(lay.get("bones", {}))
 
-    _save_skin_layers(obj, data)
+    stored_raw = _save_skin_layers(obj, data)
     baked_bones = _bake_skin_layers_to_mesh(obj, data)
     if hasattr(context, "extras") and operation.get("target"):
-        context.extras.setdefault("v260_skin_layer_targets", []).append((operation["target"], SKIN_LAYERS_PROP, json.dumps(data)))
+        context.extras.setdefault("v260_skin_layer_targets", []).append((operation["target"], SKIN_LAYERS_PROP, stored_raw))
     _update_stage(context)
     return _readback(obj, operation, skin_weight_layers={
         "layer_count": len(data["layers"]), "baked_bones": baked_bones,

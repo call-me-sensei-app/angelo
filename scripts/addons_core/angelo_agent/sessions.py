@@ -18,9 +18,7 @@ from . import context_ledger, document_identity, external_access, identifiers, k
 from .journal_checks import enabled, first_difference
 from .session_guard import GuardedWriter
 from .runtime_environment import PROMPT_CACHE_TTLS
-from .ui_text import n_, notice
-
-UNTITLED = n_("New chat")  # The title of a conversation with no request yet; stored in English and translated where it is shown.
+from .ui_text import UNTITLED, n_, notice
 # Host tests and native suites (journal_checks.enabled): every save then reads its file back and requires it to
 # reproduce the state a whole-file save would have written (session_journal, session_writer). Off in the product.
 VERIFY_JOURNAL = enabled("ANGELO_JOURNAL_VERIFY")

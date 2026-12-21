@@ -7,10 +7,22 @@
  */
 
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <shared_mutex>
+#include <string>
+#include <unistd.h>
 
+#include "BLI_fileops.hh"
+#include "BLI_hash.hh"
+#include "BLI_memory_cache.hh"
+#include "BLI_path_utils.hh"
 #include "BLI_threads.hh"
 
+#include "BKE_appdir.hh"
+#include "BKE_blender_version.h"
 #include "BKE_global.hh"
 
 #include "gpu_backend.hh"
@@ -37,6 +49,8 @@
 #include <Cocoa/Cocoa.h>
 #include <Metal/Metal.h>
 #include <QuartzCore/QuartzCore.h>
+#include <dispatch/dispatch.h>
+#include <malloc/malloc.h>
 #include <sys/sysctl.h>
 
 namespace blender::gpu {
@@ -51,16 +65,329 @@ thread_local int g_autoreleasepool_depth = 0;
 /** \name Metal Backend
  * \{ */
 
-static std::atomic<MTLPipelinePrebuilder *> g_pipeline_prebuilder = nullptr;
+  static std::atomic<MTLPipelinePrebuilder *> g_pipeline_prebuilder = nullptr;
+static dispatch_queue_t g_memory_pressure_queue = nullptr;
+static dispatch_source_t g_memory_pressure_source = nullptr;
+static std::atomic<bool> g_memory_pressure_active = false;
+static std::atomic<uint64_t> g_memory_pressure_generation = 0;
+
+/* Persistent on-disk MTLBinaryArchive cache for compiled Metal render/compute PSOs.
+ * Shared-locked on read (new*PipelineStateWithDescriptor), exclusive-locked on add/serialize. */
+static std::shared_mutex g_pso_archive_mutex;
+static id<MTLBinaryArchive> g_pso_archive = nil;
+static id<MTLDevice> g_pso_archive_device = nil;
+static std::string g_pso_archive_path;
+static std::atomic<bool> g_pso_archive_init_attempted = false;
+static uint32_t g_pso_archive_dirty_count = 0;
+
+static std::string mtl_pso_cache_dir_get()
+{
+  if (const char *env_dir = std::getenv("ANGELO_METAL_BINARY_ARCHIVE_DIR")) {
+    if (env_dir[0] != '\0') {
+      return std::string(env_dir);
+    }
+  }
+  char cache_dir[FILE_MAX] = "";
+  BKE_appdir_folder_caches(cache_dir, sizeof(cache_dir));
+  if (cache_dir[0] == '\0') {
+    return "";
+  }
+  BLI_path_join(cache_dir, sizeof(cache_dir), cache_dir, "metal_pso_cache");
+  return std::string(cache_dir);
+}
+
+static bool mtl_pso_archive_enabled()
+{
+  if (const char *env = std::getenv("ANGELO_METAL_PSO_CACHE")) {
+    if (std::atoi(env) == 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static void mtl_pso_archive_ensure_locked(id<MTLDevice> device)
+{
+  if (g_pso_archive_init_attempted.load(std::memory_order_acquire)) {
+    return;
+  }
+  if (!mtl_pso_archive_enabled() || device == nil) {
+    g_pso_archive_init_attempted.store(true, std::memory_order_release);
+    return;
+  }
+  if (@available(macOS 11.0, *)) {
+    const std::string dir = mtl_pso_cache_dir_get();
+    if (dir.empty() || !BLI_dir_create_recursive(dir.c_str())) {
+      return;
+    }
+    @autoreleasepool {
+      NSString *os_ver = [[NSProcessInfo processInfo] operatingSystemVersionString];
+      std::string key = std::string(device.name ? [device.name UTF8String] : "metal") + "|" +
+                        (os_ver ? [os_ver UTF8String] : "macos") + "|" +
+                        std::to_string(BLENDER_VERSION) + "." +
+                        std::to_string(BLENDER_VERSION_PATCH);
+      const uint64_t hash = get_default_hash(key);
+      char filename[96];
+      std::snprintf(filename,
+                    sizeof(filename),
+                    "angelo_pso_%016llx.metallib",
+                    static_cast<unsigned long long>(hash));
+      char fullpath[FILE_MAX];
+      BLI_path_join(fullpath, sizeof(fullpath), dir.c_str(), filename);
+      g_pso_archive_path = fullpath;
+
+      MTLBinaryArchiveDescriptor *desc = [[MTLBinaryArchiveDescriptor alloc] init];
+      NSError *err = nil;
+      if (BLI_exists(fullpath)) {
+        desc.url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:fullpath]];
+        g_pso_archive = [device newBinaryArchiveWithDescriptor:desc error:&err];
+        if (g_pso_archive == nil) {
+          /* Stale or corrupt cache file (e.g. OS driver update): remove and recreate empty. */
+          BLI_delete(fullpath, false, false);
+          desc.url = nil;
+          err = nil;
+          g_pso_archive = [device newBinaryArchiveWithDescriptor:desc error:&err];
+        }
+      }
+      else {
+        g_pso_archive = [device newBinaryArchiveWithDescriptor:desc error:&err];
+      }
+      [desc release];
+      if (g_pso_archive != nil) {
+        g_pso_archive_device = device;
+      }
+    }
+  }
+  g_pso_archive_init_attempted.store(true, std::memory_order_release);
+}
+
+static void mtl_pso_archive_flush_locked()
+{
+  if (@available(macOS 11.0, *)) {
+    if (g_pso_archive == nil || g_pso_archive_dirty_count == 0 || g_pso_archive_path.empty()) {
+      return;
+    }
+    @autoreleasepool {
+      const std::string tmp_path = g_pso_archive_path + ".tmp." + std::to_string(getpid());
+      NSURL *tmp_url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:tmp_path.c_str()]];
+      NSError *err = nil;
+      if ([g_pso_archive serializeToURL:tmp_url error:&err]) {
+        if (std::rename(tmp_path.c_str(), g_pso_archive_path.c_str()) == 0) {
+          g_pso_archive_dirty_count = 0;
+        }
+        else {
+          BLI_delete(tmp_path.c_str(), false, false);
+        }
+      }
+      else {
+        BLI_delete(tmp_path.c_str(), false, false);
+      }
+    }
+  }
+}
+
+static void mtl_pso_archive_shutdown()
+{
+  std::unique_lock<std::shared_mutex> lock(g_pso_archive_mutex);
+  mtl_pso_archive_flush_locked();
+  if (g_pso_archive != nil) {
+    [g_pso_archive release];
+    g_pso_archive = nil;
+  }
+  g_pso_archive_device = nil;
+  g_pso_archive_init_attempted.store(false, std::memory_order_release);
+  g_pso_archive_dirty_count = 0;
+}
+
+id<MTLRenderPipelineState> MTLBackend::binary_archive_new_render_pso(
+    id<MTLDevice> device,
+    MTLRenderPipelineDescriptor *desc,
+    MTLAutoreleasedRenderPipelineReflection *reflection,
+    NSError **error)
+{
+  if (@available(macOS 11.0, *)) {
+    if (mtl_pso_archive_enabled() && device != nil) {
+      if (!g_pso_archive_init_attempted.load(std::memory_order_acquire)) {
+        std::unique_lock<std::shared_mutex> init_lock(g_pso_archive_mutex);
+        mtl_pso_archive_ensure_locked(device);
+      }
+      {
+        std::shared_lock<std::shared_mutex> read_lock(g_pso_archive_mutex);
+        if (g_pso_archive != nil && g_pso_archive_device == device) {
+          desc.binaryArchives = @[ g_pso_archive ];
+          NSError *miss_err = nil;
+          id<MTLRenderPipelineState> cached = [device
+              newRenderPipelineStateWithDescriptor:desc
+                                           options:(MTLPipelineOptionBufferTypeInfo |
+                                                    MTLPipelineOptionFailOnBinaryArchiveMiss)
+                                        reflection:reflection
+                                             error:&miss_err];
+          desc.binaryArchives = nil;
+          if (cached != nil) {
+            return cached;
+          }
+        }
+      }
+      id<MTLRenderPipelineState> pso = [device
+          newRenderPipelineStateWithDescriptor:desc
+                                       options:MTLPipelineOptionBufferTypeInfo
+                                    reflection:reflection
+                                         error:error];
+      if (pso != nil) {
+        std::unique_lock<std::shared_mutex> write_lock(g_pso_archive_mutex);
+        if (g_pso_archive != nil && g_pso_archive_device == device) {
+          NSError *add_err = nil;
+          if ([g_pso_archive addRenderPipelineFunctionsWithDescriptor:desc error:&add_err]) {
+            g_pso_archive_dirty_count++;
+            if (g_pso_archive_dirty_count >= 64) {
+              mtl_pso_archive_flush_locked();
+            }
+          }
+        }
+      }
+      return pso;
+    }
+  }
+  return [device newRenderPipelineStateWithDescriptor:desc
+                                              options:MTLPipelineOptionBufferTypeInfo
+                                           reflection:reflection
+                                                error:error];
+}
+
+id<MTLComputePipelineState> MTLBackend::binary_archive_new_compute_pso(
+    id<MTLDevice> device,
+    MTLComputePipelineDescriptor *desc,
+    NSError **error)
+{
+  if (@available(macOS 11.0, *)) {
+    if (mtl_pso_archive_enabled() && device != nil) {
+      if (!g_pso_archive_init_attempted.load(std::memory_order_acquire)) {
+        std::unique_lock<std::shared_mutex> init_lock(g_pso_archive_mutex);
+        mtl_pso_archive_ensure_locked(device);
+      }
+      {
+        std::shared_lock<std::shared_mutex> read_lock(g_pso_archive_mutex);
+        if (g_pso_archive != nil && g_pso_archive_device == device) {
+          desc.binaryArchives = @[ g_pso_archive ];
+          NSError *miss_err = nil;
+          id<MTLComputePipelineState> cached = [device
+              newComputePipelineStateWithDescriptor:desc
+                                            options:MTLPipelineOptionFailOnBinaryArchiveMiss
+                                         reflection:nullptr
+                                              error:&miss_err];
+          desc.binaryArchives = nil;
+          if (cached != nil) {
+            return cached;
+          }
+        }
+      }
+      id<MTLComputePipelineState> pso = [device newComputePipelineStateWithDescriptor:desc
+                                                                              options:MTLPipelineOptionNone
+                                                                           reflection:nullptr
+                                                                                error:error];
+      if (pso != nil) {
+        std::unique_lock<std::shared_mutex> write_lock(g_pso_archive_mutex);
+        if (g_pso_archive != nil && g_pso_archive_device == device) {
+          NSError *add_err = nil;
+          if ([g_pso_archive addComputePipelineFunctionsWithDescriptor:desc error:&add_err]) {
+            g_pso_archive_dirty_count++;
+            if (g_pso_archive_dirty_count >= 64) {
+              mtl_pso_archive_flush_locked();
+            }
+          }
+        }
+      }
+      return pso;
+    }
+  }
+  return [device newComputePipelineStateWithDescriptor:desc
+                                               options:MTLPipelineOptionNone
+                                            reflection:nullptr
+                                                 error:error];
+}
+
+void MTLBackend::shader_cache_dir_clear_old()
+{
+  const std::string dir = mtl_pso_cache_dir_get();
+  if (dir.empty() || !BLI_is_dir(dir.c_str())) {
+    return;
+  }
+  direntry *entries = nullptr;
+  const uint32_t dir_len = BLI_filelist_dir_contents(dir.c_str(), &entries);
+  const time_t ts_now = std::time(nullptr);
+  const time_t delete_threshold = 60 * 60 * 24 * 30; /* 30 days */
+  for (uint32_t i = 0; i < dir_len; i++) {
+    const direntry &entry = entries[i];
+    if (S_ISDIR(entry.s.st_mode)) {
+      continue;
+    }
+    if (entry.s.st_mtime + delete_threshold < ts_now) {
+      BLI_delete(entry.path, false, false);
+    }
+  }
+  BLI_filelist_free(entries, dir_len);
+}
+
+uint64_t MTLBackend::memory_pressure_generation()
+{
+  return g_memory_pressure_generation.load(std::memory_order_acquire);
+}
 
 void MTLBackend::init_resources()
 {
   compiler_ = MEM_new<MTLShaderCompiler>(__func__);
   g_pipeline_prebuilder = MEM_new<MTLPipelinePrebuilder>(__func__, 0);
+
+  /* Respond to macOS unified-memory pressure events (WARN / CRITICAL) by immediately purging
+   * idle Metal buffer pools, BLI memory caches, and libmalloc free pages, and flagging the
+   * main thread to flush TexturePool render targets on its next render step. */
+  if (g_memory_pressure_source == nullptr) {
+    g_memory_pressure_active.store(true, std::memory_order_release);
+    g_memory_pressure_queue = dispatch_queue_create(
+        "studio.hyperbond.angelo.memory_pressure", DISPATCH_QUEUE_SERIAL);
+    g_memory_pressure_source = dispatch_source_create(
+        DISPATCH_SOURCE_TYPE_MEMORYPRESSURE,
+        0,
+        DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
+        g_memory_pressure_queue);
+    if (g_memory_pressure_source != nullptr) {
+      dispatch_source_set_event_handler(g_memory_pressure_source, ^{
+        if (!g_memory_pressure_active.load(std::memory_order_acquire)) {
+          return;
+        }
+        const unsigned long flags = dispatch_source_get_data(g_memory_pressure_source);
+        const bool critical = (flags & DISPATCH_MEMORYPRESSURE_CRITICAL) != 0;
+        MTLBufferPool *memory_manager = MTLContext::global_memory_manager_try_acquire_ref();
+        if (memory_manager != nullptr) {
+          memory_manager->purge_idle_pools(critical);
+          MTLContext::global_memory_manager_release_ref();
+        }
+        blender::memory_cache::clear();
+        malloc_zone_pressure_relief(nullptr, 0);
+        g_memory_pressure_generation.fetch_add(1, std::memory_order_acq_rel);
+      });
+      dispatch_resume(g_memory_pressure_source);
+    }
+  }
 }
 
 void MTLBackend::delete_resources()
 {
+  /* Stop and synchronize the macOS memory-pressure responder before tearing down GPU state. */
+  g_memory_pressure_active.store(false, std::memory_order_release);
+  if (g_memory_pressure_source != nullptr) {
+    dispatch_source_cancel(g_memory_pressure_source);
+    if (g_memory_pressure_queue != nullptr) {
+      dispatch_sync(g_memory_pressure_queue, ^{});
+    }
+    dispatch_release(g_memory_pressure_source);
+    g_memory_pressure_source = nullptr;
+  }
+  if (g_memory_pressure_queue != nullptr) {
+    dispatch_release(g_memory_pressure_queue);
+    g_memory_pressure_queue = nullptr;
+  }
+
   /* The compiler first: its threads may still free shaders, which take their queued builds back from the
    * prebuilder. Once they are joined no thread but this one frees a shader: every material's was freed by
    * #GPU_pass_cache_free and the built-in ones by #GPU_shader_free_builtin_shaders, both before this (#GPU_exit,
@@ -69,6 +396,7 @@ void MTLBackend::delete_resources()
    * waits for the running builds: one that did would skip #MTLPipelinePrebuilder::forget while its build ran. */
   MEM_delete(compiler_);
   MEM_delete(g_pipeline_prebuilder.exchange(nullptr));
+  mtl_pso_archive_shutdown();
 }
 
 MTLPipelinePrebuilder *MTLBackend::pipeline_prebuilder()
@@ -199,6 +527,37 @@ void MTLBackend::render_end()
   }
 }
 
+void MTLBackend::reclaim_memory(bool critical)
+{
+  MTLBufferPool *memory_manager = MTLContext::global_memory_manager_try_acquire_ref();
+  if (memory_manager != nullptr) {
+    memory_manager->purge_idle_pools(critical);
+    MTLContext::global_memory_manager_release_ref();
+  }
+  /* Bump global generation so every context (main UI, DRW viewport_context, preview_context,
+   * offscreen) flushes its TexturePool and shrinks oversized scratch buffers on next activate. */
+  const uint64_t gen = g_memory_pressure_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
+  if (MTLContext *ctx = MTLContext::get()) {
+    ctx->handle_memory_pressure(gen);
+  }
+}
+
+bool MTLBackend::has_pending_housekeeping()
+{
+  if (MTLBufferPool *memory_manager = MTLContext::global_memory_manager) {
+    if (memory_manager->has_completed_safe_lists()) {
+      return true;
+    }
+  }
+  if (MTLContext *ctx = MTLContext::get()) {
+    const uint64_t gen = g_memory_pressure_generation.load(std::memory_order_acquire);
+    if (ctx->needs_memory_pressure_reclaim(gen)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void MTLBackend::render_step(bool force_resource_release)
 {
   /* NOTE(Metal): Primarily called from main thread, but below data-structures
@@ -214,7 +573,16 @@ void MTLBackend::render_step(bool force_resource_release)
    * released. */
   MTLContext::get_global_memory_manager()->begin_new_safe_list(true);
 
-  if (force_resource_release && g_autoreleasepool) {
+  if (MTLContext *ctx = MTLContext::get()) {
+    const uint64_t gen = g_memory_pressure_generation.load(std::memory_order_acquire);
+    if (ctx->needs_memory_pressure_reclaim(gen)) {
+      ctx->handle_memory_pressure(gen);
+    }
+  }
+
+  /* Only drain the global autoreleasepool when outside nested render_begin() scopes to avoid
+   * prematurely releasing autoreleased Metal objects owned by an active render scope. */
+  if (force_resource_release && g_autoreleasepool && g_autoreleasepool_depth == 0) {
     [g_autoreleasepool drain];
     g_autoreleasepool = [[NSAutoreleasePool alloc] init];
   }

@@ -45,11 +45,31 @@ std::atomic<int> OSLCompiler::texture_shared_unique_id = 0;
 
 /* Shader Manager */
 
-OSLManager::OSLManager(Device *device) : device_(device), need_update_(true) {}
+struct OSLManager::State {
+  map<string, OSLShaderInfo> loaded_shaders;
+  map<DeviceType, std::shared_ptr<OSL::ShadingSystem>> ss_map;
+};
+
+OSLManager::State &OSLManager::ensure_state()
+{
+  if (state_ == nullptr) {
+    state_ = new State();
+  }
+  return *state_;
+}
+
+void OSLManager::destroy_state()
+{
+  shading_system_free();
+  delete state_;
+  state_ = nullptr;
+}
+
+OSLManager::OSLManager(Device *device) : device_(device), state_(nullptr), need_update_(true) {}
 
 OSLManager::~OSLManager()
 {
-  shading_system_free();
+  destroy_state();
 }
 
 void OSLManager::free_memory()
@@ -72,19 +92,25 @@ void OSLManager::reset(Scene * /*scene*/)
 
 OSL::ShadingSystem *OSLManager::get_shading_system(Device *sub_device)
 {
-  return ss_map[sub_device->info.type].get();
+  return ensure_state().ss_map[sub_device->info.type].get();
 }
 
 void OSLManager::foreach_shading_system(const std::function<void(OSL::ShadingSystem *)> &callback)
 {
-  for (const auto &[device_type, ss] : ss_map) {
+  if (state_ == nullptr) {
+    return;
+  }
+  for (const auto &[device_type, ss] : state_->ss_map) {
     callback(ss.get());
   }
 }
 
 void OSLManager::foreach_render_services(const std::function<void(OSLRenderServices *)> &callback)
 {
-  for (const auto &[device_type, ss] : ss_map) {
+  if (state_ == nullptr) {
+    return;
+  }
+  for (const auto &[device_type, ss] : state_->ss_map) {
     callback(static_cast<OSLRenderServices *>(ss->renderer()));
   }
 }
@@ -323,8 +349,11 @@ void OSLManager::device_update_post(Device *device,
       TaskPool pool;
 
       foreach_osl_device(device, [&](Device *sub_device, OSLGlobals *og) {
-        const auto ss_it = ss_map.find(sub_device->info.type);
-        if (ss_it == ss_map.end()) {
+        if (state_ == nullptr) {
+          return;
+        }
+        const auto ss_it = state_->ss_map.find(sub_device->info.type);
+        if (ss_it == state_->ss_map.end()) {
           return;
         }
         OSL::ShadingSystem *ss = ss_it->second.get();
@@ -393,7 +422,8 @@ void OSLManager::device_free(Device *device, DeviceScene * /*dscene*/, Scene *sc
 void OSLManager::shading_system_init(const string &colorspace_interop_id)
 {
   /* No need to do anything if we already have shading systems. */
-  if (!ss_map.empty()) {
+  State &st = ensure_state();
+  if (!st.ss_map.empty()) {
     return;
   }
 
@@ -503,13 +533,15 @@ void OSLManager::shading_system_init(const string &colorspace_interop_id)
       OSLRenderServices::register_closures(ss.get());
       ss_shared[device_type] = std::move(ss);
     }
-    ss_map[device_type] = ss_shared[device_type];
+    ensure_state().ss_map[device_type] = ss_shared[device_type];
   });
 }
 
 void OSLManager::shading_system_free()
 {
-  ss_map.clear();
+  if (state_ != nullptr) {
+    state_->ss_map.clear();
+  }
 
   /* if ss_shared is the only reference to the underlying shading system,
    * no users remain, so free it. */
@@ -520,7 +552,9 @@ void OSLManager::shading_system_free()
     }
   }
 
-  loaded_shaders.clear();
+  if (state_ != nullptr) {
+    state_->loaded_shaders.clear();
+  }
 }
 
 bool OSLManager::osl_compile(const string &inputfile, const string &outputfile)
@@ -569,14 +603,20 @@ static string shader_filepath_hash(const string &filepath, const uint64_t modifi
 
 const char *OSLManager::shader_test_loaded(const string &hash)
 {
-  const map<string, OSLShaderInfo>::iterator it = loaded_shaders.find(hash);
-  return (it == loaded_shaders.end()) ? nullptr : it->first.c_str();
+  if (state_ == nullptr) {
+    return nullptr;
+  }
+  const map<string, OSLShaderInfo>::iterator it = state_->loaded_shaders.find(hash);
+  return (it == state_->loaded_shaders.end()) ? nullptr : it->first.c_str();
 }
 
 OSLShaderInfo *OSLManager::shader_loaded_info(const string &hash)
 {
-  const map<string, OSLShaderInfo>::iterator it = loaded_shaders.find(hash);
-  return (it == loaded_shaders.end()) ? nullptr : &it->second;
+  if (state_ == nullptr) {
+    return nullptr;
+  }
+  const map<string, OSLShaderInfo>::iterator it = state_->loaded_shaders.find(hash);
+  return (it == state_->loaded_shaders.end()) ? nullptr : &it->second;
 }
 
 const char *OSLManager::shader_load_filepath(string filepath)
@@ -638,7 +678,7 @@ const char *OSLManager::shader_load_filepath(string filepath)
   if (!path_read_text(filepath, bytecode)) {
     LOG_ERROR << "Shader graph: failed to read file " << filepath;
     const OSLShaderInfo info;
-    loaded_shaders[bytecode_hash] = info; /* to avoid repeat tries */
+    ensure_state().loaded_shaders[bytecode_hash] = info; /* to avoid repeat tries */
     return nullptr;
   }
 
@@ -663,9 +703,15 @@ const char *OSLManager::shader_load_bytecode(const string &hash, const string &b
   info.has_surface_transparent = (bytecode.find("\"transparent\"") != string::npos);
   info.has_surface_bssrdf = (bytecode.find("\"bssrdf\"") != string::npos);
 
-  loaded_shaders[hash] = info;
+  State &st = ensure_state();
+  st.loaded_shaders[hash] = info;
 
-  return loaded_shaders.find(hash)->first.c_str();
+  return st.loaded_shaders.find(hash)->first.c_str();
+}
+
+unique_ptr<ShaderManager> OSLShaderManager::create_instance()
+{
+  return make_unique<OSLShaderManager>();
 }
 
 uint64_t OSLShaderManager::get_attribute_id(ustring name)

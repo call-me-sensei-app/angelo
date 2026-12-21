@@ -68,22 +68,20 @@ def apply_game_uv_kit(context, obj, operation):
     tex_res = int(p["texture_resolution"])
 
     if op == "PACK_ORM_CHANNELS":
-        def _ch(img_name, default_val):
-            if img_name and bpy.data.images.get(img_name) is not None:
-                return load_image_hw4(img_name, tex_res, tex_res)[..., 0]
-            return np.full((tex_res, tex_res), float(default_val), dtype=np.float32)
-
-        ao = _ch(p.get("ao_image"), 1.0)
-        rgh = _ch(p.get("roughness_image"), 0.5)
-        met = _ch(p.get("metallic_image"), 0.0)
         layout = p["orm_layout"]
         packed = np.ones((tex_res, tex_res, 4), dtype=np.float32)
-        if layout == "RMA":
-            packed[..., 0], packed[..., 1], packed[..., 2] = rgh, met, ao
-        elif layout == "MRA":
-            packed[..., 0], packed[..., 1], packed[..., 2] = met, rgh, ao
-        else:  # ORM
-            packed[..., 0], packed[..., 1], packed[..., 2] = ao, rgh, met
+        slots = (
+            ((0, p.get("roughness_image"), 0.5), (1, p.get("metallic_image"), 0.0), (2, p.get("ao_image"), 1.0))
+            if layout == "RMA" else
+            ((0, p.get("metallic_image"), 0.0), (1, p.get("roughness_image"), 0.5), (2, p.get("ao_image"), 1.0))
+            if layout == "MRA" else
+            ((0, p.get("ao_image"), 1.0), (1, p.get("roughness_image"), 0.5), (2, p.get("metallic_image"), 0.0))
+        )
+        for ch_idx, img_name, default_val in slots:
+            if img_name and bpy.data.images.get(img_name) is not None:
+                packed[..., ch_idx] = load_image_hw4(img_name, tex_res, tex_res)[..., 0]
+            else:
+                packed[..., ch_idx] = float(default_val)
         from .scene_checkpoint_ops import _canonical_obj_name
         base_nm = _canonical_obj_name(obj.name)
         img = save_image_data(f"{base_nm}_{layout}", packed, non_color=True, context=context)
@@ -91,7 +89,7 @@ def apply_game_uv_kit(context, obj, operation):
         if p.get("output_path"):
             out_f = require_write_path(p["output_path"])
             if hasattr(context, "track_id") and hasattr(context, "extras"):
-                context.extras.setdefault("v300_image_saves", []).append((img.name, str(out_f), packed.copy()))
+                context.extras.setdefault("v300_image_saves", []).append((img.name, str(out_f), packed))
             else:
                 out_f.parent.mkdir(parents=True, exist_ok=True)
                 img.filepath_raw = str(out_f)
@@ -102,97 +100,144 @@ def apply_game_uv_kit(context, obj, operation):
         return _readback(obj, operation, game_uv_kit={"operation": op, "layout": layout, "image": img.name, "output_path": saved_p})
 
     ensure_uv_map(obj)
+    if op == "TRIM_SHEET_SNAP":
+        strips = max(2, int(p["trim_strips"]))
+        s_idx = min(strips - 1, max(0, int(p["trim_strip_index"])))
+        v0, v1 = s_idx / float(strips), (s_idx + 1) / float(strips)
+        uv_layer = obj.data.uv_layers.active
+        nl = len(obj.data.loops)
+        if uv_layer is not None and nl > 0:
+            uvs = np.empty(nl * 2, dtype=np.float32)
+            uv_layer.data.foreach_get("uv", uvs)
+            uvs = uvs.reshape(nl, 2)
+            mn_u, mx_u = float(uvs[:, 0].min()), float(uvs[:, 0].max())
+            mn_v, mx_v = float(uvs[:, 1].min()), float(uvs[:, 1].max())
+            uvs[:, 0] = (uvs[:, 0] - mn_u) / max(1e-6, mx_u - mn_u)
+            uvs[:, 1] = v0 + ((uvs[:, 1] - mn_v) / max(1e-6, mx_v - mn_v)) * (v1 - v0)
+            uv_layer.data.foreach_set("uv", uvs.ravel())
+            obj.data.update()
+        _update_stage(context)
+        return _readback(obj, operation, game_uv_kit={
+            "operation": op, "trim_strips": strips, "strip_index": s_idx, "v_range": [round(v0, 4), round(v1, 4)],
+        })
+
     bm = bmesh.new()
     bm.from_mesh(obj.data)
     bm.normal_update()
 
     if op == "LIGHTMAP_UV2":
-        # Create dedicated non-overlapping pixel-padded UVMap_Lightmap via deterministic box-projection shelf packing
+        # Group connected coplanar/low-angle faces into UV charts before GPU/C++ bit-packed occupancy packing.
         uv2 = bm.loops.layers.uv.get("UVMap_Lightmap") or bm.loops.layers.uv.new("UVMap_Lightmap")
         pad = float(p["lightmap_padding_px"]) / float(max(32, tex_res))
         faces = list(bm.faces)
-        n_f = max(1, len(faces))
-        cols = max(1, int(math.ceil(math.sqrt(n_f))))
-        rows = max(1, int(math.ceil(n_f / float(cols))))
-        cell_w = (1.0 - pad * (cols + 1)) / float(cols)
-        cell_h = (1.0 - pad * (rows + 1)) / float(rows)
+        bm.faces.index_update()
+        visited = [False] * len(faces)
+        charts = []
+        cos_thresh = 0.7071  # ~45 deg chart split
+        for f in faces:
+            if visited[f.index]:
+                continue
+            seed_n = f.normal.normalized() if f.normal.length > 1e-6 else Vector((0, 0, 1))
+            stack, chart = [f], []
+            visited[f.index] = True
+            while stack:
+                cur = stack.pop()
+                chart.append(cur)
+                for e in cur.edges:
+                    if e.seam:
+                        continue
+                    for nf in e.link_faces:
+                        if not visited[nf.index]:
+                            nn = nf.normal.normalized() if nf.normal.length > 1e-6 else seed_n
+                            if nn.dot(seed_n) >= cos_thresh:
+                                visited[nf.index] = True
+                                stack.append(nf)
+            charts.append((seed_n, chart))
+        proj_charts = []
+        tri_uvs, island_offs = [], [0]
+        for seed_n, chart in charts:
+            t1 = seed_n.orthogonal().normalized()
+            t2 = seed_n.cross(t1).normalized()
+            c_faces = []
+            for f in chart:
+                pts = [(lp.vert.co.dot(t1), lp.vert.co.dot(t2)) for lp in f.loops]
+                c_faces.append((f, pts))
+                for k in range(1, len(pts) - 1):
+                    tri_uvs.append([pts[0][0], pts[0][1], pts[k][0], pts[k][1], pts[k + 1][0], pts[k + 1][1]])
+            proj_charts.append(c_faces)
+            island_offs.append(len(tri_uvs))
+        packed_backend = "SHELF"
         chart_aabbs = []
-        for idx, f in enumerate(faces):
-            r, c = divmod(idx, cols)
-            u_base = pad + c * (cell_w + pad)
-            v_base = pad + r * (cell_h + pad)
-            n = f.normal.normalized() if f.normal.length > 1e-6 else Vector((0, 0, 1))
-            t1 = n.orthogonal().normalized()
-            t2 = n.cross(t1).normalized()
-            proj = [(lp.vert.co.dot(t1), lp.vert.co.dot(t2)) for lp in f.loops]
-            mn_u, mx_u = min(q[0] for q in proj), max(q[0] for q in proj)
-            mn_v, mx_v = min(q[1] for q in proj), max(q[1] for q in proj)
-            du, dv = max(1e-6, mx_u - mn_u), max(1e-6, mx_v - mn_v)
-            f_us, f_vs = [], []
-            for lp, (pu, pv) in zip(f.loops, proj):
-                u_val = u_base + ((pu - mn_u) / du) * cell_w
-                v_val = v_base + ((pv - mn_v) / dv) * cell_h
-                lp[uv2].uv = (u_val, v_val)
-                f_us.append(u_val)
-                f_vs.append(v_val)
-            if f_us and f_vs:
-                chart_aabbs.append((min(f_us), min(f_vs), max(f_us), max(f_vs)))
+        from .gpu_sim_v31_bridge import run_uv_pack_native
+        nat_pack = run_uv_pack_native(tri_uvs, island_offs, grid_res=min(256, max(64, tex_res // 4)),
+                                      rotation_steps=4, margin=min(0.08, pad), allow_rotate=True) if tri_uvs else None
+        if nat_pack is not None:
+            xforms, _eff, packed_backend = nat_pack
+            for idx, c_faces in enumerate(proj_charts):
+                tx, ty, ang, sc = (float(xforms[idx, 0]), float(xforms[idx, 1]), float(xforms[idx, 2]), float(xforms[idx, 3]))
+                ca, sa = math.cos(ang), math.sin(ang)
+                f_us, f_vs = [], []
+                for f, pts in c_faces:
+                    for lp, (pu, pv) in zip(f.loops, pts):
+                        u_val = tx + (pu * ca - pv * sa) * sc
+                        v_val = ty + (pu * sa + pv * ca) * sc
+                        lp[uv2].uv = (u_val, v_val)
+                        f_us.append(u_val)
+                        f_vs.append(v_val)
+                if f_us and f_vs:
+                    chart_aabbs.append((min(f_us), min(f_vs), max(f_us), max(f_vs)))
+        else:
+            n_c = max(1, len(proj_charts))
+            cols = max(1, int(math.ceil(math.sqrt(n_c))))
+            rows = max(1, int(math.ceil(n_c / float(cols))))
+            cell_w = (1.0 - pad * (cols + 1)) / float(cols)
+            cell_h = (1.0 - pad * (rows + 1)) / float(rows)
+            for idx, c_faces in enumerate(proj_charts):
+                r, c = divmod(idx, cols)
+                u_base, v_base = pad + c * (cell_w + pad), pad + r * (cell_h + pad)
+                all_p = [q for _f, pts in c_faces for q in pts]
+                mn_u, mx_u = min(q[0] for q in all_p), max(q[0] for q in all_p)
+                mn_v, mx_v = min(q[1] for q in all_p), max(q[1] for q in all_p)
+                du, dv = max(1e-6, mx_u - mn_u), max(1e-6, mx_v - mn_v)
+                f_us, f_vs = [], []
+                for f, proj in c_faces:
+                    for lp, (pu, pv) in zip(f.loops, proj):
+                        u_val, v_val = u_base + ((pu - mn_u) / du) * cell_w, v_base + ((pv - mn_v) / dv) * cell_h
+                        lp[uv2].uv = (u_val, v_val)
+                        f_us.append(u_val)
+                        f_vs.append(v_val)
+                if f_us and f_vs:
+                    chart_aabbs.append((min(f_us), min(f_vs), max(f_us), max(f_vs)))
         overlaps = _count_uv_chart_overlaps(chart_aabbs)
         bm.to_mesh(obj.data)
         bm.free()
         obj.data.update()
         _update_stage(context)
         return _readback(obj, operation, game_uv_kit={
-            "operation": op, "uv_layer": "UVMap_Lightmap", "packed_charts": len(faces),
+            "operation": op, "uv_layer": "UVMap_Lightmap", "packed_charts": len(proj_charts),
             "padding_px": int(p["lightmap_padding_px"]), "overlaps_detected": overlaps,
+            "backend": packed_backend,
         })
 
     uv_lay = bm.loops.layers.uv.active
-    if op == "EQUALIZE_TEXEL_DENSITY":
-        target_td = float(p["target_texel_density_px_per_m"])
-        area_3d = sum(f.calc_area() for f in bm.faces)
-        area_uv = sum(_poly_uv_area([(lp[uv_lay].uv.x, lp[uv_lay].uv.y) for lp in f.loops]) for f in bm.faces)
-        cur_td = math.sqrt(max(1e-12, area_uv) / max(1e-12, area_3d)) * float(tex_res)
-        scale_f = max(0.05, min(20.0, target_td / max(1e-4, cur_td)))
-        for f in bm.faces:
-            for lp in f.loops:
-                lp[uv_lay].uv *= scale_f
-        new_uv = sum(_poly_uv_area([(lp[uv_lay].uv.x, lp[uv_lay].uv.y) for lp in f.loops]) for f in bm.faces)
-        new_td = math.sqrt(max(1e-12, new_uv) / max(1e-12, area_3d)) * float(tex_res)
-        bm.to_mesh(obj.data)
-        bm.free()
-        obj.data.update()
-        _update_stage(context)
-        return _readback(obj, operation, game_uv_kit={
-            "operation": op, "before_px_per_m": round(cur_td, 2),
-            "after_px_per_m": round(new_td, 2), "scale_factor": round(scale_f, 4),
-        })
-
-    # TRIM_SHEET_SNAP
-    strips = max(2, int(p["trim_strips"]))
-    s_idx = min(strips - 1, max(0, int(p["trim_strip_index"])))
-    v0 = s_idx / float(strips)
-    v1 = (s_idx + 1) / float(strips)
-    all_u = [lp[uv_lay].uv.x for f in bm.faces for lp in f.loops]
-    all_v = [lp[uv_lay].uv.y for f in bm.faces for lp in f.loops]
-    if not all_u or not all_v:
-        bm.free()
-        _update_stage(context)
-        return _readback(obj, operation, game_uv_kit={"operation": op, "trim_strips": strips, "strip_index": s_idx, "v_range": [round(v0, 4), round(v1, 4)]})
-    mn_u, mx_u = min(all_u), max(all_u)
-    mn_v, mx_v = min(all_v), max(all_v)
-    du, dv = max(1e-6, mx_u - mn_u), max(1e-6, mx_v - mn_v)
+    # EQUALIZE_TEXEL_DENSITY
+    target_td = float(p["target_texel_density_px_per_m"])
+    area_3d = sum(f.calc_area() for f in bm.faces)
+    area_uv = sum(_poly_uv_area([(lp[uv_lay].uv.x, lp[uv_lay].uv.y) for lp in f.loops]) for f in bm.faces)
+    cur_td = math.sqrt(max(1e-12, area_uv) / max(1e-12, area_3d)) * float(tex_res)
+    scale_f = max(0.05, min(20.0, target_td / max(1e-4, cur_td)))
     for f in bm.faces:
         for lp in f.loops:
-            nu = (lp[uv_lay].uv.x - mn_u) / du
-            nv = v0 + ((lp[uv_lay].uv.y - mn_v) / dv) * (v1 - v0)
-            lp[uv_lay].uv = (nu, nv)
+            lp[uv_lay].uv *= scale_f
+    new_uv = area_uv * (scale_f * scale_f)
+    new_td = math.sqrt(max(1e-12, new_uv) / max(1e-12, area_3d)) * float(tex_res)
     bm.to_mesh(obj.data)
     bm.free()
     obj.data.update()
     _update_stage(context)
     return _readback(obj, operation, game_uv_kit={
-        "operation": op, "trim_strips": strips, "strip_index": s_idx, "v_range": [round(v0, 4), round(v1, 4)],
+        "operation": op, "before_px_per_m": round(cur_td, 2),
+        "after_px_per_m": round(new_td, 2), "scale_factor": round(scale_f, 4),
     })
 
 
@@ -221,21 +266,23 @@ _HUMANOID_BONE_MAPS = {
 
 
 def _prune_max_bone_influences(obj, max_inf):
-    """Enforce hard <= max_inf bone weights per vertex and renormalize cleanly."""
+    """Enforce hard <= max_inf bone weights per vertex and renormalize cleanly (batched per group)."""
     pruned_verts = 0
+    to_remove = {}
     for v in obj.data.vertices:
         if len(v.groups) <= max_inf:
             continue
         pairs = sorted([(g.group, g.weight) for g in v.groups], key=lambda x: -x[1])
         keep = pairs[:max_inf]
-        drop = pairs[max_inf:]
-        for gid, _w in drop:
-            obj.vertex_groups[gid].remove([v.index])
+        for gid, _w in pairs[max_inf:]:
+            to_remove.setdefault(gid, []).append(v.index)
         s = sum(w for _, w in keep)
         if s > 1e-6:
             for gid, w in keep:
                 obj.vertex_groups[gid].add([v.index], w / s, "REPLACE")
         pruned_verts += 1
+    for gid, vids in to_remove.items():
+        obj.vertex_groups[gid].remove(vids)
     return pruned_verts
 
 

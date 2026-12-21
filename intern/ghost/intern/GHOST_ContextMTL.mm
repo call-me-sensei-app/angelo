@@ -25,6 +25,8 @@
 #include <vector>
 
 static const MTLPixelFormat METAL_FRAMEBUFFERPIXEL_FORMAT_EDR = MTLPixelFormatRGBA16Float;
+static const MTLPixelFormat METAL_FRAMEBUFFERPIXEL_FORMAT_SDR = MTLPixelFormatRGBA8Unorm;
+static const MTLPixelFormat METAL_LAYER_PIXEL_FORMAT_SDR = MTLPixelFormatBGRA8Unorm;
 
 static void ghost_fatal_error_dialog(const char *msg)
 {
@@ -53,9 +55,12 @@ GHOST_ContextMTL::GHOST_ContextMTL(const GHOST_ContextParams &context_params,
     : GHOST_Context(context_params),
       metal_view_(metalView),
       metal_layer_(metalLayer),
-      metal_render_pipeline_(nil)
+      metal_render_pipeline_(nil),
+      metal_render_pipeline_hdr_(nil)
 {
   @autoreleasepool {
+    const char *triple_buf_env = getenv("ANGELO_METAL_TRIPLE_BUFFER");
+    swapchain_size_ = (triple_buf_env != nullptr && triple_buf_env[0] == '1') ? 3 : 2;
     /* Initialize Metal Swap-chain. */
     current_swapchain_index = 0;
     for (int i = 0; i < METAL_SWAPCHAIN_SIZE; i++) {
@@ -65,9 +70,11 @@ GHOST_ContextMTL::GHOST_ContextMTL(const GHOST_ContextParams &context_params,
 
     if (metal_view_) {
       owns_metal_device_ = false;
+      hdr_mode_ = (metal_layer_ && metal_layer_.pixelFormat == METAL_FRAMEBUFFERPIXEL_FORMAT_EDR);
       metalInit();
     }
     else {
+      hdr_mode_ = true;
       /* Prepare offscreen GHOST Context Metal device. */
       id<MTLDevice> metalDevice = MTLCreateSystemDefaultDevice();
 
@@ -193,13 +200,51 @@ GHOST_TSuccess GHOST_ContextMTL::updateDrawingContext()
 id<MTLTexture> GHOST_ContextMTL::metalOverlayTexture()
 {
   /* Increment Swap-chain - Only needed if context is requesting a new texture */
-  current_swapchain_index = (current_swapchain_index + 1) % METAL_SWAPCHAIN_SIZE;
+  current_swapchain_index = (current_swapchain_index + 1) % swapchain_size_;
 
   /* Ensure backing texture is ready for current swapchain index */
   updateDrawingContext();
 
   /* Return texture. */
   return default_framebuffer_metal_texture_[current_swapchain_index].texture;
+}
+
+void GHOST_ContextMTL::setHDRMode(bool hdr)
+{
+  if (!metal_view_ || !metal_layer_) {
+    return;
+  }
+  const char *force_hdr_env = getenv("ANGELO_METAL_FORCE_HDR");
+  if (force_hdr_env != nullptr && force_hdr_env[0] == '1') {
+    hdr = true;
+  }
+  if (hdr == hdr_mode_) {
+    return;
+  }
+  @autoreleasepool {
+    hdr_mode_ = hdr;
+    if (hdr) {
+      metal_layer_.wantsExtendedDynamicRangeContent = YES;
+      metal_layer_.pixelFormat = METAL_FRAMEBUFFERPIXEL_FORMAT_EDR;
+      CGColorSpaceRef colorspace = CGColorSpaceCreateWithName(kCGColorSpaceExtendedSRGB);
+      metal_layer_.colorspace = colorspace;
+      CGColorSpaceRelease(colorspace);
+    }
+    else {
+      metal_layer_.wantsExtendedDynamicRangeContent = NO;
+      metal_layer_.pixelFormat = METAL_LAYER_PIXEL_FORMAT_SDR;
+      CGColorSpaceRef colorspace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+      metal_layer_.colorspace = colorspace;
+      CGColorSpaceRelease(colorspace);
+    }
+    /* Release existing overlay textures so they reallocate cleanly in the new format. */
+    for (int i = 0; i < METAL_SWAPCHAIN_SIZE; i++) {
+      if (default_framebuffer_metal_texture_[i].texture) {
+        [default_framebuffer_metal_texture_[i].texture release];
+        default_framebuffer_metal_texture_[i].texture = nil;
+      }
+    }
+  }
 }
 
 MTLCommandQueue *GHOST_ContextMTL::metalCommandQueue()
@@ -258,6 +303,11 @@ void GHOST_ContextMTL::metalInit()
     [s_sharedMetalCommandQueue retain];
     s_sharedCount++;
 
+    /* Offscreen contexts never present to a CAMetalLayer; skip compiling the blit shader/PSO. */
+    if (metal_view_ == nil) {
+      return;
+    }
+
     /* Create shaders for blit operation. */
     NSString *source = @R"msl(
       using namespace metal;
@@ -305,23 +355,33 @@ void GHOST_ContextMTL::metalInit()
           "GHOST_ContextMTL::metalInit: newLibraryWithSource:options:error: failed!");
     }
 
-    /* Create a render pipeline for blit operation. */
+    /* Create render pipelines for SDR (BGRA8Unorm) and HDR (RGBA16Float) present blits. */
     MTLRenderPipelineDescriptor *desc = [[[MTLRenderPipelineDescriptor alloc] init] autorelease];
 
     desc.fragmentFunction = [library newFunctionWithName:@"fragment_shader"];
     desc.vertexFunction = [library newFunctionWithName:@"vertex_shader"];
-    [desc.colorAttachments objectAtIndexedSubscript:0].pixelFormat =
-        METAL_FRAMEBUFFERPIXEL_FORMAT_EDR;
 
     /* Ensure library is released. */
     [library autorelease];
 
+    [desc.colorAttachments objectAtIndexedSubscript:0].pixelFormat =
+        METAL_LAYER_PIXEL_FORMAT_SDR;
     metal_render_pipeline_ = (MTLRenderPipelineState *)[device
         newRenderPipelineStateWithDescriptor:desc
                                        error:&error];
     if (error) {
       ghost_fatal_error_dialog(
-          "GHOST_ContextMTL::metalInit: newRenderPipelineStateWithDescriptor:error: failed!");
+          "GHOST_ContextMTL::metalInit: newRenderPipelineStateWithDescriptor (SDR) failed!");
+    }
+
+    [desc.colorAttachments objectAtIndexedSubscript:0].pixelFormat =
+        METAL_FRAMEBUFFERPIXEL_FORMAT_EDR;
+    metal_render_pipeline_hdr_ = (MTLRenderPipelineState *)[device
+        newRenderPipelineStateWithDescriptor:desc
+                                       error:&error];
+    if (error) {
+      ghost_fatal_error_dialog(
+          "GHOST_ContextMTL::metalInit: newRenderPipelineStateWithDescriptor (HDR) failed!");
     }
 
     [desc.fragmentFunction release];
@@ -334,6 +394,10 @@ void GHOST_ContextMTL::metalFree()
   if (metal_render_pipeline_) {
     [metal_render_pipeline_ release];
     metal_render_pipeline_ = nil;
+  }
+  if (metal_render_pipeline_hdr_) {
+    [metal_render_pipeline_hdr_ release];
+    metal_render_pipeline_hdr_ = nil;
   }
 
   for (int i = 0; i < METAL_SWAPCHAIN_SIZE; i++) {
@@ -356,9 +420,14 @@ void GHOST_ContextMTL::metalUpdateFramebuffer()
     const size_t width = size_t(drawableSize.width);
     const size_t height = size_t(drawableSize.height);
 
+    const MTLPixelFormat overlay_format = hdr_mode_ ? METAL_FRAMEBUFFERPIXEL_FORMAT_EDR :
+                                                      METAL_FRAMEBUFFERPIXEL_FORMAT_SDR;
+
     if (default_framebuffer_metal_texture_[current_swapchain_index].texture &&
         default_framebuffer_metal_texture_[current_swapchain_index].texture.width == width &&
-        default_framebuffer_metal_texture_[current_swapchain_index].texture.height == height)
+        default_framebuffer_metal_texture_[current_swapchain_index].texture.height == height &&
+        default_framebuffer_metal_texture_[current_swapchain_index].texture.pixelFormat ==
+            overlay_format)
     {
       return;
     }
@@ -368,7 +437,7 @@ void GHOST_ContextMTL::metalUpdateFramebuffer()
 
     id<MTLDevice> device = metal_layer_.device;
     MTLTextureDescriptor *overlayDesc = [MTLTextureDescriptor
-        texture2DDescriptorWithPixelFormat:METAL_FRAMEBUFFERPIXEL_FORMAT_EDR
+        texture2DDescriptorWithPixelFormat:overlay_format
                                      width:width
                                     height:height
                                  mipmapped:NO];
@@ -429,15 +498,20 @@ void GHOST_ContextMTL::metalSwapBuffers()
     {
       auto attachment = [passDescriptor.colorAttachments objectAtIndexedSubscript:0];
       attachment.texture = drawable.texture;
-      attachment.loadAction = MTLLoadActionClear;
-      attachment.clearColor = MTLClearColorMake(1.0, 0.294, 0.294, 1.000);
+      /* The present pass draws an opaque fullscreen triangle covering 100% of the drawable. */
+      attachment.loadAction = MTLLoadActionDontCare;
       attachment.storeAction = MTLStoreActionStore;
     }
 
     assert(contextPresentCallback);
     assert(default_framebuffer_metal_texture_[current_swapchain_index].texture != nil);
+    id<MTLRenderPipelineState> present_pso = hdr_mode_ ?
+                                                 (id<MTLRenderPipelineState>)
+                                                     metal_render_pipeline_hdr_ :
+                                                 (id<MTLRenderPipelineState>)
+                                                     metal_render_pipeline_;
     (*contextPresentCallback)(passDescriptor,
-                              (id<MTLRenderPipelineState>)metal_render_pipeline_,
+                              present_pso,
                               default_framebuffer_metal_texture_[current_swapchain_index].texture,
                               drawable);
   }

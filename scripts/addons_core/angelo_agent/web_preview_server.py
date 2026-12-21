@@ -1,17 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Angelo's one local web server: loopback only, each page behind its own random path. No Blender dependency.
+"""Angelo's local loopback web server: live web preview (``/<token>/``) & session pages (``/s/<token>/``).
 
-It serves sites (2.0.1): the live web preview (``PreviewServer``, ``/<token>/``) and each app session's live page
-(``session_page_site``, ``/s/<token>/``), on one listener that starts with the first site and stops with the last.
-Every site shares the guards below (the Host check, ``no-store``, ``nosniff``, no referrer, a strict policy).
-
-It serves the branded page and the Three.js build bundled with the add-on (``web_preview/``, nothing from a CDN),
-the latest export (``scene.glb``), its report (``report.json``), Angelo's viewport from the page's camera for the
-Compare view (``viewport.png``, ``viewport.json``) and a server-sent event stream that says when a new export (or
-viewport picture) is ready, so the page reloads it. Every URL starts with a random token, and a request whose Host
-header is not this loopback address is refused, so another site in the browser (DNS rebinding included) cannot read the
-scene. Threads never touch Blender: the main thread publishes each export with ``publish``.
+Serves bundled Three.js assets, ``scene.glb``, ``report.json``, ``viewport.png``, ``pins.json``,
+``diff.json``, and SSE events behind random per-site tokens with Host/CSP guards.
 """
 
 import base64
@@ -37,18 +29,14 @@ MAX_FEEDBACK = 64 * 1024        # Bytes of the page's report on its web shaders.
 MAX_COMPARE = 4 * 1024          # Bytes of the page's camera when the person asks to compare (web_compare).
 PNG = b"\x89PNG\r\n\x1a\n"
 CONNECTION_TIMEOUT = 30.0
-# Connections the kernel holds until the accept thread takes them. That thread needs Python's lock, which Blender's
-# main thread keeps through long C calls (an export, an image encode) while a World bake loads every core, and a
-# browser opens a page's files over several connections at once. Past the backlog Windows refuses a connection
-# (ERR_CONNECTION_REFUSED) and macOS and Linux drop it for a second; socketserver's default is 5.
+# Connections held until accept takes them (Windows/macOS/Linux drop under burst with default 5).
 BACKLOG = 128
-# A browser that reloads or closes the page aborts its requests: the reply's write then fails, which is no error.
+# A browser closing aborts in-flight replies (no error).
 ABORTED = {errno.EPIPE, errno.ECONNRESET, errno.ECONNABORTED, errno.ESHUTDOWN, errno.ENOTCONN,
-           getattr(errno, "EPROTOTYPE", errno.EPIPE)}   # macOS: a write racing the peer's close.
+           getattr(errno, "EPROTOTYPE", errno.EPIPE)}
 TYPES = {".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".html": "text/html",
          ".wasm": "application/wasm", ".json": "application/json", ".svg": "image/svg+xml", ".woff2": "font/woff2"}
-# The page's one inline script is its import map, allowed by its hash; WebAssembly decoders need wasm-unsafe-eval,
-# the loaders' workers and embedded images blob: URLs.
+# CSP: inline import map allowed by hash; WebAssembly needs wasm-unsafe-eval; workers/images use blob:.
 POLICY = ("default-src 'none'; script-src 'self' 'sha256-%s' 'wasm-unsafe-eval'; style-src 'self'; "
           "img-src 'self' blob: data:; connect-src 'self' blob: data:; worker-src 'self' blob:; font-src 'self'; "
           "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
@@ -392,6 +380,9 @@ class PreviewServer:
             return handler._send(200, self.focus_bytes(), "application/json; charset=utf-8", head)
         if name == "viewport.json":
             return handler._send(200, self.viewport_report(), "application/json; charset=utf-8", head)
+        from . import review_pins
+        if review_pins.handle_preview_get(self, handler, name, head):
+            return
         body, kind = self.static(name)
         if body is None:
             return handler._send(404, b"Not found", head=head)
@@ -403,6 +394,9 @@ class PreviewServer:
         origins = {"http://127.0.0.1:%d" % port, "http://localhost:%d" % port}
         if not handler.own_host() or handler.headers.get("Origin") not in origins:
             return handler._send(403, b"Forbidden")
+        from . import review_pins
+        if review_pins.handle_preview_post(self, handler, name):
+            return
         limit = {"capture": MAX_CAPTURE, "feedback": MAX_FEEDBACK, "compare": MAX_COMPARE,
                  "frame": web_preview_frame.MAX_BYTES}.get(name)
         try:

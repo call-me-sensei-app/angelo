@@ -47,6 +47,14 @@ def dispose(owner=None):
     chat_rows_details.clear_cache()
 
 
+def _active_changes(result):
+    if not isinstance(result, dict):
+        return None
+    if (result.get("dry_run") or result.get("status") == "rolled_back") and result.get("scene_changed") is False:
+        return None
+    return result.get("changes")
+
+
 def scene_change_report(result):
     """Return the result's mutation report, its rows as the chat reads them, or None when it has none.
 
@@ -56,7 +64,7 @@ def scene_change_report(result):
     Any dict that names one of the groups is a report (``_is_report``): a group it lacks or cannot hold is empty, an
     entry it cannot read is still a row, so a drifting report never vanishes from the summary (REVIEW-CHAT-GUARD M3).
     """
-    changes = result.get("changes") if isinstance(result, dict) else None
+    changes = _active_changes(result)
     if not _is_report(changes):
         return None
     return dict(changes, truncated=bool(changes.get("truncated")),
@@ -111,13 +119,33 @@ def _row(entry, group):
     return row
 
 
+def _post_written_paths(result):
+    post = result.get("post") if isinstance(result, dict) else None
+    if not isinstance(post, dict):
+        return []
+    written = []
+    for key in ("save", "preview", "log"):
+        item = post.get(key)
+        if isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"]:
+            written.append(item["path"])
+    return written
+
+
 def file_report(result):
-    """The result's ``file_changes`` as ``{"written": [str], "deleted": [str]}``, or None when it reports none."""
+    """The result's ``file_changes`` (plus committed ``post`` output files) as ``{"written": [str], "deleted": [str]}``."""
     files = result.get("file_changes") if isinstance(result, dict) else None
-    if not isinstance(files, dict) or not files:
+    post_written = _post_written_paths(result)
+    has_files = isinstance(files, dict) and bool(files)
+    if not has_files and not post_written:
         return None
-    return {key: [str(path) for path in files[key]] if isinstance(files.get(key), (list, tuple)) else []
-            for key in ("written", "deleted")}
+    written = [str(path) for path in files["written"]] if has_files and isinstance(files.get("written"), (list, tuple)) else []
+    deleted = [str(path) for path in files["deleted"]] if has_files and isinstance(files.get("deleted"), (list, tuple)) else []
+    seen = set(written)
+    for path in post_written:
+        if path not in seen:
+            written.append(path)
+            seen.add(path)
+    return {"written": written, "deleted": deleted}
 
 
 def recorded(message):
@@ -194,7 +222,7 @@ def _direct_change_counts(messages):
     identities, added, removed = set(), 0, 0
     for message in messages:
         result = message.get("result") if isinstance(message, dict) and not message.get("reverted") else None
-        changes = result.get("changes") if isinstance(result, dict) else None
+        changes = _active_changes(result)
         if not _is_report(changes):
             continue
         names, plus, minus = _names(changes)
@@ -225,12 +253,12 @@ def _scan_slice(messages, start, stop, change_entries, file_entries, pending):
         if message.get("status") == "running" or (message.get("role") in ("tool", "activity") and result is None):
             pending.append((message, result))
         if isinstance(result, dict):
-            changes = result.get("changes")
+            changes = _active_changes(result)
             if _is_report(changes):
                 change_entries.append([message, bool(message.get("reverted")), changes, _group_sizes(changes)])
                 added_change = True
-            files = result.get("file_changes")
-            if isinstance(files, dict) and files:
+            files = file_report(result)
+            if files is not None:
                 file_entries.append([message, bool(message.get("reverted")), files, _file_sizes(files)])
                 added_file = True
     return added_change, added_file
@@ -243,7 +271,7 @@ def _recompute_changes(change_entries):
         message = entry[0]
         reverted = bool(message.get("reverted"))
         result = message.get("result")
-        changes = result.get("changes") if isinstance(result, dict) else None
+        changes = _active_changes(result)
         if not _is_report(changes):
             continue
         entry[1] = reverted
@@ -266,19 +294,17 @@ def _recompute_files(file_entries):
         message = entry[0]
         reverted = bool(message.get("reverted"))
         result = message.get("result")
-        files = result.get("file_changes") if isinstance(result, dict) else None
-        if not isinstance(files, dict) or not files:
+        parsed = file_report(result)
+        if parsed is None:
             continue
         entry[1] = reverted
-        entry[2] = files
-        entry[3] = _file_sizes(files)
+        entry[2] = parsed
+        entry[3] = _file_sizes(parsed)
         kept.append(entry)
         if reverted:
             continue
-        parsed = file_report(result)
-        if parsed is not None:
-            written.update(parsed["written"])
-            deleted.update(parsed["deleted"])
+        written.update(parsed["written"])
+        deleted.update(parsed["deleted"])
     file_entries[:] = kept
     return len(written | deleted), len(written), len(deleted)
 
@@ -300,13 +326,13 @@ def _transcript_entry(messages):
                 cur_res = msg.get("result")
                 if cur_res is not prev_res or msg.get("status") != "running":
                     if isinstance(cur_res, dict):
-                        changes = cur_res.get("changes")
+                        changes = _active_changes(cur_res)
                         if _is_report(changes) and id(msg) not in seen_change:
                             entry["change_entries"].append([msg, bool(msg.get("reverted")), changes, _group_sizes(changes)])
                             seen_change.add(id(msg))
                             dirty_change = True
-                        files = cur_res.get("file_changes")
-                        if isinstance(files, dict) and files and id(msg) not in seen_file:
+                        files = file_report(cur_res)
+                        if files is not None and id(msg) not in seen_file:
                             entry["file_entries"].append([msg, bool(msg.get("reverted")), files, _file_sizes(files)])
                             seen_file.add(id(msg))
                             dirty_file = True
@@ -373,7 +399,7 @@ def change_counts(messages):
             for item in entry["change_entries"]:
                 msg, rev, ch, sizes = item
                 res = msg.get("result")
-                cur_ch = res.get("changes") if isinstance(res, dict) else None
+                cur_ch = _active_changes(res)
                 if bool(msg.get("reverted")) != rev or cur_ch is not ch or not _is_report(cur_ch) or (
                         _group_sizes(cur_ch) != sizes):
                     result = None
@@ -399,9 +425,9 @@ def file_counts(messages):
             for item in entry["file_entries"]:
                 msg, rev, fl, sizes = item
                 res = msg.get("result")
-                cur_fl = res.get("file_changes") if isinstance(res, dict) else None
-                if bool(msg.get("reverted")) != rev or cur_fl is not fl or not isinstance(cur_fl, dict) or (
-                        not cur_fl or _file_sizes(cur_fl) != sizes):
+                cur_fl = file_report(res)
+                if bool(msg.get("reverted")) != rev or cur_fl != fl or cur_fl is None or (
+                        _file_sizes(cur_fl) != sizes):
                     result = None
                     break
         if result is None:

@@ -38,7 +38,7 @@ and source capture are implemented in ``rtl_isolate``.
 """
 
 import re
-import unicodedata
+_unicodedata, _tables_built = None, False
 
 from . import rtl_layout
 from .format_tokens import spans as _format_spans
@@ -92,9 +92,18 @@ def bound_fields(text):
             if kind == "brace" and (start, end) != (first, last)]
 
 
+def _ud():
+    global _unicodedata
+    if _unicodedata is None:
+        import unicodedata as _mod; _unicodedata = _mod
+    return _unicodedata
+
 def _build_tables():
+    global _tables_built
+    if _tables_built: return
+    ud = _ud()
     for code in list(range(0xFB50, 0xFDFF)) + list(range(0xFE70, 0xFEFD)):
-        decomposition = unicodedata.decomposition(chr(code))
+        decomposition = ud.decomposition(chr(code))
         if not decomposition.startswith("<"):
             continue
         tag, _, rest = decomposition.partition("> ")
@@ -118,9 +127,7 @@ def _build_tables():
     _JOINS_NEXT.update(("\u0640", ZWJ))
     _JOINS_PREV.update(("\u0640", ZWJ))
     _FORMS.pop("\u0621", None)
-
-
-_build_tables()
+    _tables_built = True
 
 
 def is_visual(text):
@@ -129,22 +136,20 @@ def is_visual(text):
     Only those blocks: variation selectors ("❤️"), vertical, half-mark, compatibility and small forms and the byte
     order mark (U+FE00-U+FE6F, U+FEFF) sit between them and are not Arabic.
     """
-    return _PRESENTATION.search(text) is not None
+    return bool(text) and not text.isascii() and _PRESENTATION.search(text) is not None
 
 
 def has_rtl(text):
     """True when ``text`` has right-to-left letters, raw or pre-shaped."""
-    return any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in text)
-
+    return bool(text) and not text.isascii() and any(_ud().bidirectional(ch) in ("R", "AL") for ch in text)
 
 def _transparent(ch):
-    # Unicode nonspacing and enclosing marks are transparent to joining. Format
-    # controls keep their boundary behavior, including the explicit ZWJ/ZWNJ rules.
-    return unicodedata.category(ch) in ("Mn", "Me")
-
+    # Unicode nonspacing and enclosing marks are transparent to joining. Format controls keep their boundary behavior.
+    return _ud().category(ch) in ("Mn", "Me")
 
 def shape(text, origins=None):
     """Shape in logical order, optionally recording the source span of each emitted glyph."""
+    if not _tables_built: _build_tables()
     out, count, skip = [], len(text), set()
     for index, ch in enumerate(text):
         if index in skip:
@@ -187,6 +192,7 @@ def unshape(text):
     between the two letters. Text that put a mark after the alef ("ـلاً") comes back as "ـلًا", the same
     word drawn the same way.
     """
+    if not _tables_built: _build_tables()
     out, index, count = [], 0, len(text)
     while index < count:
         ch = text[index]
@@ -227,7 +233,7 @@ def _classify(text, paragraph="R", fixed=None, cut_spans=None, clusters=None):
     for position, ch in enumerate(text):
         if classes[position] is not None:
             continue
-        bidi = unicodedata.bidirectional(ch)
+        bidi = _ud().bidirectional(ch)
         if bidi in ("R", "AL"):
             classes[position] = "R"
         elif bidi == "L":

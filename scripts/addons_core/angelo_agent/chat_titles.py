@@ -12,9 +12,8 @@ named-placeholder templates and translated here, at display time
 from .canvas_rtl import visual
 from .flow_tool_spec import FLOW_USAGE
 from .legacy_names import current_tool_name
-from .sessions import UNTITLED
 from .studio_spec import STUDIO_USAGE
-from .ui_text import iface_, n_
+from .ui_text import UNTITLED, iface_, n_
 
 # Every tool title has three forms: (done, in progress, not done). A row whose step happened reads in the past
 # ("Ran Blender Python"); one in progress (running, a plan being written, a generation in flight) in the
@@ -152,7 +151,7 @@ STATES = {"queued": n_("{action} · queued"), "running": n_("{action} · running
           "approval": n_("{action} · needs your approval"), "usage": n_("{action} · needs usage approval"),
           "failed": n_("{action} · failed"), "declined": n_("{action} · declined"), "stopped": n_("{action} · stopped"),
           "stopped_watching": n_("{action} · stopped watching"), "reverted": n_("{action} · reverted"),
-          "expired": n_("{action} · expired, nothing ran"),
+          "expired": n_("{action} · expired, nothing ran"), "dry_run": n_("{action} · dry-run, rolled back"),
           "preview": n_("{action} · preview, not applied yet"), "committed": n_("{action} · applied, Undo available")}
 
 
@@ -238,6 +237,8 @@ def tool_title(message):
     if name in NATIVE:
         result = message.get("result", {})
         title = title_form(NATIVE[name], message)
+        if result.get("dry_run") or result.get("status") == "rolled_back":
+            return _with_state(title, "dry_run")
         if result.get("status") in {"preview", "committed"}:
             return _with_state(title, result["status"])
         if result.get("progress"):
@@ -263,6 +264,9 @@ def tool_title(message):
     title = attachment_title(message) if name == "angelo_attachment_file" else title_form(forms, message)
     if message.get("collaborator"):
         title = iface_("{collaborator} · {action}", collaborator=message["collaborator"], action=title)
+    result = message.get("result") if isinstance(message.get("result"), dict) else {}
+    if result.get("dry_run") or result.get("status") == "rolled_back":
+        return _with_state(title, "dry_run")
     if message.get("reverted"):
         return _with_state(title, "reverted")
     state = _state(message, {"queued": "queued", "running": "running", "approval": "approval", "failed": "failed"})

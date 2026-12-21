@@ -131,7 +131,7 @@ void LightProbeModule::sync_sphere(const ObjectRef &ob_ref)
       cube.atlas_coord = find_empty_atlas_region(subdivision_lvl);
       SphereProbeData &cube_data = *static_cast<SphereProbeData *>(&cube);
       /* Update gpu data sampling coordinates. */
-      cube_data.atlas_coord = cube.atlas_coord.as_sampling_coord();
+      cube_data.atlas_coord = cube.atlas_coord.as_sampling_coord(sphere_atlas_resolution());
       /* Coordinates have changed. Area might contain random data. Do not use for rendering. */
       cube.use_for_render = false;
     }
@@ -215,7 +215,8 @@ void LightProbeModule::sync_world(const blender::World *world, bool has_update)
     world_sphere_.atlas_coord.free();
     world_sphere_.atlas_coord = find_empty_atlas_region(subdivision_lvl);
     SphereProbeData &world_data = *static_cast<SphereProbeData *>(&world_sphere_);
-    world_data.atlas_coord = world_sphere_.atlas_coord.as_sampling_coord();
+    world_data.atlas_coord = world_sphere_.atlas_coord.as_sampling_coord(
+        sphere_atlas_resolution());
     has_update = true;
   }
 
@@ -286,6 +287,19 @@ int LightProbeModule::sphere_layer_count() const
   }
   int layer_count = max_layer + 1;
   return layer_count;
+}
+
+int LightProbeModule::sphere_atlas_resolution() const
+{
+  /* When only the world probe is active at origin (0,0) on layer 0, size the octahedral atlas
+   * tightly to the world probe's own resolution (e.g. 1024 -> 10.6 MiB instead of 4096 -> 170.5 MiB).
+   * Once any local reflection probe exists, expand to full SPHERE_PROBE_ATLAS_RES for quadtree packing. */
+  if (sphere_map_.is_empty() && world_sphere_.atlas_coord.atlas_layer == 0 &&
+      world_sphere_.atlas_coord.area_index == 0)
+  {
+    return clamp_i(world_sphere_.atlas_coord.area_extent(), 256, SPHERE_PROBE_ATLAS_RES);
+  }
+  return SPHERE_PROBE_ATLAS_RES;
 }
 
 /** \} */

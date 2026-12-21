@@ -1592,8 +1592,14 @@ UserDef *BKE_blendfile_userdef_from_defaults()
     BLI_path_slash_ensure(userdef->fontdir, sizeof(userdef->fontdir));
   }
 
-  userdef->memcachelimit = min_ii(BLI_system_memory_max_in_megabytes_int() / 2,
-                                  userdef->memcachelimit);
+  const uint64_t phys_bytes = BLI_system_memory_physical_bytes();
+  const int phys_mb = (phys_bytes > 0) ?
+                          int(min_ulul(phys_bytes / (1024ULL * 1024ULL), uint64_t(INT_MAX))) :
+                          BLI_system_memory_max_in_megabytes_int();
+  userdef->memcachelimit = min_ii(max_ii(256, phys_mb / 4),
+                                  min_ii(2048, userdef->memcachelimit));
+  userdef->textimeout = min_ii(userdef->textimeout, 60);
+  userdef->texcollectrate = min_ii(userdef->texcollectrate, 20);
 
   /* Init weight paint range. */
   BKE_colorband_init(&userdef->coba_weight, true);

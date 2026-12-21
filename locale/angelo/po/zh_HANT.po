@@ -404,6 +404,10 @@ msgstr "/（數字鍵盤斜線）"
 msgid "0 (Off)"
 msgstr "0（關閉）"
 
+#. src: angelo_agent/agent_macro_card.py
+msgid "0 LLM tokens on replay"
+msgstr "重播時消耗 0 個 LLM Token"
+
 #. src: angelo_agent/voice_ui.py
 msgid "0 is AVFoundation's first microphone; use another index/name if needed."
 msgstr "0 代表 AVFoundation 的第一個麥克風；如有需要，請改用其他索引或名稱。"
@@ -634,6 +638,10 @@ msgstr "2 mm"
 msgid "2 selects Edges"
 msgstr "按 2 選取邊"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "2-Mesh Clearance"
+msgstr "雙網格間隙"
+
 #. src: angelo_agent/volume_array_card.py
 msgid "2.5 m"
 msgstr "2.5 m"
@@ -827,6 +835,10 @@ msgstr "3D 花苞：{name}"
 msgid "3D Cursor"
 msgstr "3D 游標"
 
+#. src: angelo_agent/visual_3d_diff.py
+msgid "3D Diff: {geom} geom, {shader} shader, {anim} anim changes ({painted} heatmaps painted)."
+msgstr "3D 差異：{geom} 項幾何、{shader} 項著色器、{anim} 項動畫變更（已繪製 {painted} 張熱力圖）。"
+
 #. src: angelo_agent/mograph_fields_card.py
 msgid "3D Grid Cloner"
 msgstr "3D 網格複製器"
@@ -911,6 +923,7 @@ msgstr "各部件 3D"
 msgid "3D renders"
 msgstr "3D 算繪"
 
+#. src: angelo_agent/lasso_target_select.py
 #. src: angelo_agent/markup_ui.py
 msgid "3D view"
 msgstr "3D 檢視"
@@ -918,6 +931,15 @@ msgstr "3D 檢視"
 #. src: bpy.types.ANGELO_OT_export_dxf.entity_mode:'FACES'
 msgid "3DFACE (Surfaces)"
 msgstr "3DFACE（曲面）"
+
+#. src: angelo_agent/semantic_asset_agent.py
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind:'splat'
+msgid "3DGS Splats"
+msgstr "3DGS 高斯潑濺"
+
+#. src: angelo_agent/gsplat_quad_pbr.py
+msgid "3DGS quad PBR conversion failed: {error}"
+msgstr "3DGS 轉四邊面 PBR 網格失敗：{error}"
 
 #. src: angelo_agent/arch_cad_card.py
 msgid "3DM"
@@ -2254,10 +2276,18 @@ msgstr "絕對世界座標"
 msgid "Absorbed"
 msgstr "已吸收"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate video encoding, decoding and color conversion with hardware encoders and decoders across macOS, Windows and Linux plus parallel pixel processing."
+msgstr "在 macOS、Windows 與 Linux 上透過硬體編解碼器與平行像素處理加速視訊編碼、解碼與色彩轉換。"
+
 #. src: angelo_agent/chat_card_draw.py
 #. src: angelo_agent/review_card.py
 msgid "Accept"
 msgstr "接受"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Accept Baseline"
+msgstr "接受基準"
 
 #. src: angelo_agent/chat_card_draw.py
 msgid "Accept applies it as one Undo step. Nothing in your scene changes until then."
@@ -2267,9 +2297,26 @@ msgstr "「接受」會將其作為一個復原步驟套用。在此之前，場
 msgid "Accept applies this preview as one Undo step, after checking your scene has not changed since."
 msgstr "「接受」會先確認場景此後未曾變更，再將此預覽作為單一復原步驟套用。"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Accept current QA findings as the known baseline so only new regressions alert"
+msgstr "將目前 QA 檢查結果接受為已知基準，以便僅在出現新回歸問題時發出警示"
+
 #. src: angelo_agent/review_card.py
 msgid "Accept this preview?"
 msgstr "要接受此預覽嗎？"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Accepted QA baseline and saved to {path}"
+msgstr "已接受 QA 基準並儲存至 {path}"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Accepted current Scene QA findings as session baseline"
+msgstr "已將目前場景 QA 結果接受為工作階段基準"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Access denied by server"
+msgstr "伺服器拒絕存取"
 
 #. src: angelo_agent/external_access.py
 msgid "Access for '{label}' ended, so its work here stopped. Messages it left waiting are not sent."
@@ -2504,6 +2551,10 @@ msgstr "新增"
 msgid "Add \"{}\""
 msgstr "新增「{}」"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add AMD HIP/ROCm and Intel oneAPI GPU parity alongside Metal and CUDA, plus native C++/GPU retopo, UV, skinning and hair."
+msgstr "在 Metal 與 CUDA 之外新增對等的 AMD HIP/ROCm 與 Intel oneAPI GPU 支援，以及原生 C++/GPU 重拓撲、UV、蒙皮與毛髮處理。"
+
 #. src: angelo_agent/engine_link_ui.py
 msgid "Add Angelo Link to a Godot project…"
 msgstr "將 Angelo Link 新增至 Godot 專案…"
@@ -2637,6 +2688,10 @@ msgstr "新增修改器"
 #. src: bpy.types.ANGELO_OT_garment_pattern_edit.operation:'ADD_NOTCH'
 msgid "Add Notch"
 msgstr "新增剪口"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add OpenCASCADE acceleration plus pure-Python NURBS derivatives, parametric feature trees and STEP AP214, IGES 5.3 and 3DM export."
+msgstr "新增 OpenCASCADE 加速以及純 Python NURBS 導數、參數化特徵樹與 STEP AP214、IGES 5.3 及 3DM 匯出。"
 
 #. src: angelo_agent/detail_card.py
 msgid "Add Panels"
@@ -2829,6 +2884,10 @@ msgstr "請先將至少一株植物新增至面板，或從照片生成一株"
 msgid "Add at least one valid plant object to the Foliage palette"
 msgstr "請將至少一個有效的植物物件新增至植被面板"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add automatic frame caching with missing-frame repair, incremental scene uploads, multi-worker sequence rendering with cross-machine color checks and fast video conform with loudness mastering."
+msgstr "新增含缺影格修復的自動影格快取、增量場景上傳、支援跨機色彩校驗的多工作節點序列算繪，以及含響度母帶處理的快速視訊整合。"
+
 #. src: angelo_agent/garment_studio_ops.py
 msgid "Add clamped rolled hems, collar, seam piping, rigid hardware, stylized fabric shader, and weighted outline"
 msgstr "新增夾緊捲邊、衣領、縫線滾邊、剛性五金配件、風格化布料著色器與加權外框線"
@@ -2857,6 +2916,10 @@ msgstr "將每張影像新增為「影像」步驟"
 #. src: bpy.types.ANGELO_FH_movie_empty
 msgid "Add empty image"
 msgstr "新增空圖像"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add fast exact clearance checks between meshes, multi-frame timeline quality sweeps, saved quality baselines and a 3D View Scene QA & Clearance sidebar panel."
+msgstr "新增快速的網格間精確間隙檢查、多影格時間軸品質掃描、可儲存的品質基準以及 3D 檢視場景 QA 與間隙 側邊欄面板。"
 
 #. src: angelo_agent/studio_video_ui.py
 msgid "Add first frame…"
@@ -2903,6 +2966,18 @@ msgstr "請在主控台 → 金鑰中新增金鑰"
 msgid "Add last frame…"
 msgstr "新增尾影格…"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add lightweight headless authoring with a shared GPU render pool, persistent shader cache, idle session parking and wake controls, and Compute Server status in Preferences and the 3D View sidebar."
+msgstr "新增輕量級無頭創作模式，配備共用 GPU 算繪池、持久性著色器快取、閒置工作階段休眠與喚醒控制，並在偏好設定與 3D 檢視側邊欄顯示運算伺服器狀態。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add native 3DGS Box/Sphere/Plane cropping, Wigner-D SH compositing, PGSR relighting, Mesh-to-3DGS conversion and compact SPZ v2 I/O."
+msgstr "新增原生 3DGS 方塊/球體/平面裁切、Wigner-D 球諧合成、PGSR 重打光、網格轉 3DGS 以及精簡型 SPZ v2 讀寫支援。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add native VRM 1.0 import, Verlet SpringBone physics with sphere and capsule colliders, webcam ARKit-52 estimation and audio lip-sync."
+msgstr "新增原生 VRM 1.0 匯入、含球體與膠囊體碰撞器的 Verlet SpringBone 物理、網路攝影機 ARKit-52 臉部捕捉以及音訊唇形同步。"
+
 #. src: angelo_agent/decal_picture_ops.py
 msgid "Add one or many PNG, JPEG or OpenEXR pictures of your own to Decals, to place on any surface like the library's"
 msgstr "將一張或多張您自己的 PNG、JPEG 或 OpenEXR 圖片新增到貼花,像庫中的貼花一樣放到任何表面上"
@@ -2930,6 +3005,10 @@ msgstr "為面加入帶種子的螺絲、螺栓或鉚釘，由孔或槽組成的
 #. src: angelo_agent/personal_endpoint_sheet.py
 msgid "Add server"
 msgstr "新增伺服器"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add single-call post-edit saves, preview captures with exposure, color and alignment checks against references, iteration logs and dry-run previews for agent edits."
+msgstr "為代理編輯新增單次呼叫編輯後儲存、含曝光/色彩/參考對齊檢查的預覽擷取、疊代紀錄以及試運行預覽。"
 
 #. src: angelo_agent/animator_sliders.py
 #. src: bpy.types.ANGELO_OT_anim_slider_apply.mode:'WAVE_NOISE'
@@ -3349,6 +3428,14 @@ msgstr "還原後，您會繼續在自己的檔案中工作，首次儲存會在
 msgid "After a start that crashed, Angelo names the add-on that was loading when it stopped, and the add-ons it turned off stay off until you turn them on. An add-on that fails to load is named at each start with its error and a Turn off button."
 msgstr "啟動時當機後，Angelo 會指出停止時正在載入的附加元件，被它關閉的附加元件會保持關閉，直到您重新開啟。載入失敗的附加元件會在每次啟動時連同其錯誤與「關閉」按鈕一起列出。"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "After commit: {items}"
+msgstr "套用後：{items}"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "After script: {items}"
+msgstr "腳本後：{items}"
+
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "After the update, Angelo 1.0 no longer shows your chats: they are in Angelo 2.0. Angelo 1.0.10 and later say so once."
 msgstr "更新後，Angelo 1.0不再顯示您的聊天：它們在Angelo 2.0中。Angelo 1.0.10及更新版本會提示一次。"
@@ -3392,6 +3479,11 @@ msgstr "代理程式"
 #. src: angelo_agent/providers_page_groups.py
 msgid "Agent & performance"
 msgstr "代理與效能"
+
+#. src: angelo_agent/agent_macro_card.py
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Agent Macros"
+msgstr "代理巨集"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Agent file tools can no longer read or list Angelo's private data (settings, account profiles, checkpoint scene maps, background-process folders), even when a project folder sits inside them; such a project gets no file tools."
@@ -3546,6 +3638,10 @@ msgstr "對齊至表面"
 msgid "Align using inferred body frame"
 msgstr "使用推斷的身體座標架對齊"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Aligned"
+msgstr "已對齊"
+
 #. src: angelo_agent/animator_path_timing.py
 msgid "Aligned {target} rotation to travel direction across {count} frames."
 msgstr "已將 {target} 在 {count} 個影格內的旋轉對齊至行進方向。"
@@ -3561,6 +3657,7 @@ msgstr "對齊標記"
 #. src: angelo_agent/fab_overlay.py
 #. src: angelo_agent/foliage_ui.py
 #. src: angelo_agent/library_overlay_draw.py
+#. src: angelo_agent/semantic_asset_agent.py
 #. src: angelo_agent/shelves_migrator_card.py
 #. src: angelo_agent/web_preview.py
 #. src: bpy.types.ANGELO_OT_add_ik_controls.limb:'ALL'
@@ -3568,6 +3665,7 @@ msgstr "對齊標記"
 #. src: bpy.types.ANGELO_OT_detail_pieces.faces:'ALL'
 #. src: bpy.types.ANGELO_OT_flow_run.scope:'ALL'
 #. src: bpy.types.ANGELO_OT_library_open.kind:'ANY'
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind:'ALL'
 #. src: bpy.types.ANGELO_OT_set_ik_fk.limb:'ALL'
 msgid "All"
 msgstr "全部"
@@ -3710,6 +3808,10 @@ msgstr "您的全部 {count} 個附加元件已知可在 Angelo {version} 上運
 msgid "All {slots} slot joins and clearances passed"
 msgstr "全部 {slots} 個插槽銜接與間隙檢查皆已通過"
 
+#. src: angelo_agent/bake_maps_headless.py
+msgid "All {tiles} are already up to date in {dest}"
+msgstr "{dest} 中的全部 {tiles} 均已是最新狀態"
+
 #. src: angelo_agent/chat_goal.py
 msgid "Allow"
 msgstr "允許"
@@ -3735,6 +3837,10 @@ msgstr "允許反社會/仇恨內容"
 #. src: bpy.types.ANGELO_OT_anim_apply_ease_preset.overshoot_mode:'EXTEND_TANGENT'
 msgid "Allow Back/Elastic presets to anticipate or overshoot along entry/exit tangents"
 msgstr "允許回拉/彈性預設沿起點與終點切線產生預備動作或過衝"
+
+#. src: bpy.types.ANGELO_OT_server_offload_config.allow_insecure_http
+msgid "Allow Insecure HTTP (LAN only)"
+msgstr "允許不安全的 HTTP（僅限區網）"
 
 #. src: angelo_agent/face_rig_card.py
 #. src: angelo_agent/face_rig_ops.py
@@ -4262,7 +4368,9 @@ msgstr "另外還有 {more} 個。「偏好設定 > 附加元件」中列出了�
 #. src: bpy.types.ANGELO_MT_view3d_tools
 #. src: bpy.types.ANGELO_MT_workspace_add
 #. src: bpy.types.ANGELO_PT_asset_recovery
+#. src: bpy.types.ANGELO_PT_compute_server
 #. src: bpy.types.ANGELO_PT_fit_rig_diagnostics
+#. src: bpy.types.ANGELO_PT_scene_qa
 #. src: scripts/startup/bl_ui/space_topbar.py
 msgid "Angelo"
 msgstr "Angelo"
@@ -4344,6 +4452,14 @@ msgstr "Angelo 2.5 帶來角色貼合、骨架轉移、多層服裝重新貼合�
 msgid "Angelo 3.0 brings OpenCode to chat, adds layered texture painting and simulation tools, and connects character, game and architectural workflows to reusable assets and batch jobs."
 msgstr "Angelo 3.0 將 OpenCode 帶入聊天室，新增圖層紋理繪製與模擬工具，並將角色、遊戲與建築流程銜接至可重複使用的資產與批次工作。"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 3.1 focuses on speed, cross-platform parity and lower memory, GPU and disk usage across the Angelo 3.0 toolset."
+msgstr "Angelo 3.1 專注於提升整個 Angelo 3.0 工具組的速度與跨平台一致性，並降低記憶體、GPU 與磁碟佔用。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 3.2 brings live two-way engine sync, parametric B-Rep CAD, facial capture, VRM preview, 3DGS editing, node co-authoring, visual diffs and major whole-app speed, memory and disk gains."
+msgstr "Angelo 3.2 帶來即時雙向引擎同步、參數化 B-Rep CAD、臉部捕捉、VRM 預覽、3DGS 編輯、節點協作編修、視覺化差異比對，以及全應用程式的速度、記憶體與磁碟佔用大幅最佳化。"
+
 #. src: bpy.types.ANGELO_MT_team_account
 msgid "Angelo Account"
 msgstr "Angelo 帳戶"
@@ -4403,6 +4519,10 @@ msgstr "Angelo 專用"
 #. src: bpy.types.ANGELO_FH_photo_drop
 msgid "Angelo Photo Drop"
 msgstr "Angelo 照片拖放"
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Angelo Pipeline Macro"
+msgstr "Angelo 管線巨集"
 
 #. src: bpy.types.WindowManager.angelo_save_answer
 msgid "Angelo Save Answer"
@@ -4477,10 +4597,12 @@ msgstr "Angelo 可以與它連結：在 {engine} 中對模型選擇 Edit in Ange
 msgid "Angelo can look at the 3D view while it works, to check that a change came out as you asked."
 msgstr "Angelo 可在工作時查看 3D 視圖，確認變更是否符合您的要求。"
 
+#. src: angelo_agent/chat_notices.py
 #. src: angelo_agent/context_folder_host.py
 msgid "Angelo can read the folder “{name}” in this chat. It only reads it, never changes it."
 msgstr "Angelo 可以在此對話中讀取資料夾「{name}」。它只讀取，從不變更。"
 
+#. src: angelo_agent/chat_notices.py
 #. src: angelo_agent/context_folder_host.py
 msgid "Angelo can use the folder “{name}” in this chat."
 msgstr "Angelo 可以在此對話中使用資料夾「{name}」。"
@@ -5937,11 +6059,11 @@ msgstr "任何人都可以使用此虛擬化身"
 msgid "Appended and packed items are not affected."
 msgstr "追加和封裝的項目不受影響。"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'METAL'
 msgid "Apple Metal"
 msgstr "Apple Metal"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'METAL'
 msgid "Apple Metal RHI (macOS)"
 msgstr "Apple Metal RHI（macOS）"
 
@@ -6931,6 +7053,10 @@ msgstr "附加至 Angelo 對話"
 msgid "Attach to Scalp Surface"
 msgstr "附著於頭皮表面"
 
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "Attached relightable shader '{name}'."
+msgstr "已附加可重打光著色器「{name}」。"
+
 #. src: angelo_agent/hair_ui.py
 msgid "Attached roots to Crown Parting"
 msgstr "已將髮根附著至頭頂分線"
@@ -6961,6 +7087,10 @@ msgstr "音訊"
 msgid "Audio FPS"
 msgstr "音訊 FPS"
 
+#. src: angelo_agent/vrm_panels.py
+msgid "Audio Lip-Sync (WAV/VSE)"
+msgstr "音訊唇形同步（WAV/VSE）"
+
 #. src: bpy.types.DepsgraphUpdate.angelo_recalc:'AUDIO_LISTENER'
 msgid "Audio Listener"
 msgstr "音訊聆聽者"
@@ -6977,6 +7107,10 @@ msgstr "音訊音量"
 #. src: angelo_agent/higgsfield_models.py
 msgid "Audio is on or off"
 msgstr "音訊開啟或關閉"
+
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Audio lip-sync failed: {error}"
+msgstr "音訊唇形同步失敗：{error}"
 
 #. src: angelo_agent/studio_video_ui.py
 msgid "Audio · Off"
@@ -7018,6 +7152,11 @@ msgstr "試看剪輯"
 #. src: angelo_agent/game_dev_card.py
 msgid "Auth Token (Optional)"
 msgstr "驗證權杖（選填）"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Authentication token rejected"
+msgstr "驗證權杖被拒絕"
 
 #. src: angelo_agent/garment_studio_ui.py
 msgid "Author clean tailored garments from parametric 2D patterns or 3D surface panels"
@@ -7199,6 +7338,10 @@ msgstr "自動設定"
 msgid "Auto-approve validated object edits, native sculpt passes and library imports: a free Fab asset is added to your Fab library and its license accepted. Python trust is separate."
 msgstr "自動核准已驗證的物體編輯、原生雕塑處理和資料庫匯入：免費的 Fab 資產會新增至您的 Fab 資料庫，並接受其授權。對 Python 指令稿的信任須另行授予。"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Auto-arrange Geometry Nodes and MaterialX graphs cleanly with frames, reroutes and artist sliders while keeping SPZ captures and float16 asset indexes compact on disk."
+msgstr "使用框架、轉接點與藝術家滑桿整潔地自動排列幾何節點與 MaterialX 圖表，同時在磁碟上精簡儲存 SPZ 擷取檔與 float16 資產索引。"
+
 #. src: angelo_agent/game_dev_card.py
 msgid "Auto-detect first Geometry Nodes modifier"
 msgstr "自動偵測第一個幾何節點修改器"
@@ -7292,8 +7435,13 @@ msgstr "自動對焦取樣使用原始資料，而非已評估的副本"
 #. src: bpy.types.ANGELO_OT_web_export.meshes:'AUTO'
 #. src: bpy.types.ANGELO_OT_web_export.textures:'AUTO'
 #. src: bpy.types.AngeloDecalSettings.mask:'AUTO'
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'AUTO'
 msgid "Automatic"
 msgstr "自動"
+
+#. src: bpy.types.ANGELO_Preferences.auto_qa_enabled
+msgid "Automatic Scene QA"
+msgstr "自動場景 QA"
 
 #. src: bpy.types.ANGELO_OT_bake_maps.depth:'AUTO'
 msgid "Automatic bit depth per map"
@@ -7383,6 +7531,10 @@ msgstr "避免軀幹穿插"
 msgid "Avoids trees; keeps ground cover clear"
 msgstr "避開樹木；保持地被植物清晰"
 
+#. src: angelo_agent/server_offload_panel.py
+msgid "Awake"
+msgstr "喚醒中"
+
 #. src: angelo_agent/helpers_ui.py
 msgid "Axes"
 msgstr "軸"
@@ -7395,6 +7547,14 @@ msgstr "軸"
 #. src: angelo_agent/skeleton_report_card.py
 msgid "B-Bones"
 msgstr "B 骨骼"
+
+#. src: angelo_agent/arch_cad_card.py
+msgid "B-Rep Box"
+msgstr "B-Rep 方塊"
+
+#. src: angelo_agent/arch_cad_card.py
+msgid "B-Rep Ring"
+msgstr "B-Rep 圓環"
 
 #. src: source/blender/blenloader/intern/writefile.cc
 msgid "BASE descriptor must be at offset zero"
@@ -7573,6 +7733,8 @@ msgid "Bake Light Mixer exposure, tint, solo, and mute values back into scene li
 msgstr "將燈光混合器的曝光、色調、獨奏與靜音值烘培回場景燈光並重設合成器增益"
 
 #. src: angelo_agent/pbr_paint_card.py
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'BAKE'
 msgid "Bake Maps"
 msgstr "烘焙貼圖"
 
@@ -8068,7 +8230,7 @@ msgstr "基礎色"
 msgid "Base color, metallic and roughness, plus normal, emission, alpha, AO, height, transmission, coat, sheen, specular and subsurface where present"
 msgstr "基礎色、金屬度和粗糙度，以及存在時的法向、自發光、Alpha、AO、高度、穿透、塗層、光澤、鏡面反射和次表面"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'UNLIT'
 msgid "Base colour without scene lighting"
 msgstr "無場景光照的基礎顏色"
 
@@ -8114,13 +8276,38 @@ msgstr "基於 {product:s} {version:s}"
 msgid "Batch & Presets"
 msgstr "批次處理與預設"
 
+#. src: angelo_agent/agent_macro_card.py
+msgid "Batch Asset Folder (100+ files)"
+msgstr "批次資產資料夾（100+ 檔案）"
+
 #. src: angelo_agent/learn_routes_angelo_text.py
 msgid "Batch Edit Shape Keys"
 msgstr "批次編輯形態鍵"
 
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'BATCH_EXPORT'
+msgid "Batch Export"
+msgstr "批次匯出"
+
+#. src: angelo_agent/agent_macro_card.py
+msgid "Batch Output Folder"
+msgstr "批次輸出資料夾"
+
 #. src: angelo_agent/takes_card.py
 msgid "Batch Render Marked ({count})"
 msgstr "批次算繪已標記項目（{count}）"
+
+#. src: angelo_agent/agent_macro_card.py
+msgid "Batch Run Folder"
+msgstr "批次執行資料夾"
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Batch macro '{name}': {ok}/{tot} assets (0 tokens)"
+msgstr "批次巨集「{name}」：{ok}/{tot} 個資產（0 Token）"
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Batch ran '{name}': {passed}/{total} passed (0 tokens)."
+msgstr "已批次執行「{name}」：通過 {passed}/{total}（0 Token）。"
 
 #. src: angelo_agent/takes_ui.py
 msgid "Batch render all marked scene takes sequentially into a confined folder and restore the active take"
@@ -8137,6 +8324,10 @@ msgstr "海灘草"
 #. src: angelo_agent/scatter_text.py
 msgid "Beach grass in clumps above the shoreline, driftwood and shells lower down."
 msgstr "海岸線以上成叢的海灘草，更低處是漂流木和貝殼。"
+
+#. src: bpy.types.ANGELO_OT_server_offload_config.auth_token
+msgid "Bearer Token (Keychain)"
+msgstr "Bearer 權杖（鑰匙圈）"
 
 #. src: angelo_agent/game_dev_card.py
 msgid "Bearer token for Angelo Link recook"
@@ -8515,6 +8706,10 @@ msgstr "Blender 的原生 FBX 匯入器會拒絕匯入巢狀結構超過 128 層
 msgid "Block"
 msgstr "封鎖"
 
+#. src: bpy.types.ANGELO_Preferences.strict_rna_guardrails
+msgid "Block confined agent scripts from mutating linked library assets, driven properties, NaN/Inf numbers, out-of-range settings, or misspelled RNA attributes"
+msgstr "阻止受限代理腳本修改已連結的藏庫資產、受驅動屬性、NaN/Inf 數值、超出範圍的設定或拼寫錯誤的 RNA 屬性"
+
 #. src: bpy.types.AngeloVRMExpressionItem.override_blink:'block'
 #. src: bpy.types.AngeloVRMExpressionItem.override_look_at:'block'
 #. src: bpy.types.AngeloVRMExpressionItem.override_mouth:'block'
@@ -8772,8 +8967,10 @@ msgid "Bounding Stack"
 msgstr "邊界盒堆疊"
 
 #. src: angelo_agent/game_dev_card.py
+#. src: angelo_agent/gsplat_edit_ops.py
 #. src: angelo_agent/mograph_fields_card.py
 #. src: angelo_agent/shape_cut_tool.py
+#. src: bpy.types.ANGELO_OT_gsplat_crop.mode:'BOX'
 #. src: bpy.types.ANGELO_OT_shape_cut.shape:'BOX'
 msgid "Box"
 msgstr "矩形"
@@ -8905,6 +9102,10 @@ msgstr "帶入附加檔案"
 msgid "Bring in from the team library"
 msgstr "從團隊素材庫匯入"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Bring offline voice dictation to Windows and Linux, and offload heavy jobs to a headless Angelo server with one click."
+msgstr "為 Windows 與 Linux 帶來離線語音聽寫，並可一鍵將繁重作業卸載至無頭 Angelo 伺服器。"
+
 #. src: angelo_agent/settings_import_ui.py
 msgid "Bring your preferences, shortcuts, add-ons and presets over from Blender. Angelo backs up its own settings first, so the import can be undone"
 msgstr "從 Blender 帶入您的偏好設定、快速鍵、附加元件和預設集。Angelo 會先備份自己的設定，因此可以復原這次匯入"
@@ -9024,6 +9225,11 @@ msgstr "筆刷大小（紋素）"
 #. src: angelo_agent/garment_studio_card.py
 msgid "Buckles"
 msgstr "扣環"
+
+#. src: angelo_agent/gsplat_quad_pbr.py
+#. src: bpy.types.ANGELO_OT_gsplat_to_quad_pbr.max_triangles
+msgid "Budget Triangles"
+msgstr "預算三角面數"
 
 #. src: bpy.types.ANGELO_OT_send_feedback.kind:'BUG'
 msgid "Bug Report"
@@ -9182,6 +9388,10 @@ msgstr "已建置參數化 {elem} 構件。"
 msgid "Built pattern graph '{name}': {panels} panels, {seams} seams"
 msgstr "已建置版型圖「{name}」：{panels} 塊裁片，{seams} 條縫線"
 
+#. src: angelo_agent/gsplat_quad_pbr.py
+msgid "Built quad PBR asset '{name}' ({quads}/{polygons} quads, {tex_res}px maps)."
+msgstr "已建置四邊面 PBR 資產「{name}」（{quads}/{polygons} 個四邊面，{tex_res}px 貼圖）。"
+
 #. src: source/blender/makesrna/intern/rna_wm_api.cc
 msgid "Built without input method (IME) support"
 msgstr "建置時未包含輸入法（IME）支援"
@@ -9216,6 +9426,11 @@ msgstr "內建 Codex 代理執行階段現已採用兩階段 LLVM 設定檔導�
 #. src: bpy.types.ANGELO_OT_blockout_video_render.burn_frame_counter
 msgid "Burn Frame Counter & Hash"
 msgstr "燒錄影格計數器與雜湊值"
+
+#. src: angelo_agent/node_graph_coauthor.py
+#. src: bpy.types.ANGELO_OT_node_graph_coauthor_tidy.add_reroutes
+msgid "Bus Reroutes"
+msgstr "匯流排轉接點"
 
 #. src: source/blender/makesrna/intern/rna_scene_api.cc
 msgid "Busy"
@@ -9350,6 +9565,11 @@ msgstr "BytePlus 傳回了未知的工作狀態"
 msgid "BytePlus's video link can't be used (links last 24 hours); find task {task} in your BytePlus console"
 msgstr "無法使用 BytePlus 的影片連結（連結有效期為 24 小時）；請在 BytePlus 主控台中尋找工作 {task}"
 
+#. src: angelo_agent/semantic_asset_agent.py
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind:'cad'
+msgid "CAD"
+msgstr "CAD"
+
 #. src: angelo_agent/shelves_migrator_card.py
 msgid "CAD & Architectural"
 msgstr "CAD 與建築"
@@ -9436,6 +9656,10 @@ msgstr "{file} 的 COLLADA 驗證失敗"
 #. src: angelo_agent/studio_workflows.py
 msgid "COMPARED WITH YOUR IMAGE"
 msgstr "與您的影像比對"
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "CPU-only authoring enabled"
+msgstr "已啟用純 CPU 創作模式"
 
 #. src: angelo_agent/volume_array_card.py
 msgid "CSG Operation"
@@ -9734,6 +9958,7 @@ msgstr "暫時無法測試"
 #. src: angelo_agent/review_card.py
 #. src: angelo_agent/rules_sheet.py
 #. src: angelo_agent/scatter_card.py
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/settings_import_card.py
 #. src: angelo_agent/shelves_migrator_card.py
 #. src: angelo_agent/sky_card.py
@@ -9765,6 +9990,7 @@ msgid "Cancel job {job}"
 msgstr "取消工作 {job}"
 
 #. src: angelo_agent/job_chat.py
+#. src: angelo_agent/server_offload_panel.py
 msgid "Cancelled"
 msgstr "已取消"
 
@@ -9828,6 +10054,7 @@ msgstr "已取消；部分烘焙已刪除，因此模擬會即時執行。"
 msgid "Cancelled; the partial bake was removed, so the simulation runs live."
 msgstr "已取消；部分烘焙已移除，因此模擬會即時執行。"
 
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/studio_state.py
 msgid "Cancelling"
 msgstr "正在取消"
@@ -9978,6 +10205,11 @@ msgstr "膠囊彈簧碰撞體（VRM 1.0 原生支援；VRM 0.x 轉為三球鏈�
 msgid "Capture"
 msgstr "擷取時機"
 
+#. src: angelo_agent/visual_3d_diff.py
+#. src: bpy.types.ANGELO_OT_visual_3d_diff.capture_baseline
+msgid "Capture Baseline"
+msgstr "擷取基準"
+
 #. src: bpy.types.ANGELO_OT_take_manage.action:'CAPTURE_CURRENT'
 msgid "Capture Current"
 msgstr "擷取目前狀態"
@@ -10001,6 +10233,10 @@ msgstr "擷取速度殘影"
 #. src: angelo_agent/takes_card.py
 msgid "Capture Take"
 msgstr "擷取場次"
+
+#. src: angelo_agent/visual_3d_diff.py
+msgid "Capture a 3D diff baseline or compare current vertices, shaders & keyframes with heatmap"
+msgstr "擷取 3D 差異基準，或以熱力圖比對目前頂點、著色器與關鍵影格"
 
 #. src: source/blender/editors/screen/screendump.cc
 msgid "Capture a picture of the whole Angelo window"
@@ -10051,6 +10287,10 @@ msgstr "已記錄"
 #. src: angelo_agent/animator_pack_ops.py
 msgid "Captured 3D Mesh Ghosts across {count} frames."
 msgstr "已跨 {count} 個影格擷取 3D 網格殘影。"
+
+#. src: angelo_agent/visual_3d_diff.py
+msgid "Captured 3D diff baseline ({count} objects)."
+msgstr "已擷取 3D 差異基準（{count} 個物體）。"
 
 #. src: angelo_agent/char_precision_ui.py
 msgid "Captured RBF corrective '{key}'"
@@ -10219,6 +10459,10 @@ msgstr "所顯示分頁的目錄路徑，「全部」分頁為空"
 msgid "Catalog path, such as \"Models/Rocks\""
 msgstr "資產目錄路徑，例如 \"Models/Rocks\""
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Catch silent property errors inside agent scripts, add Preferences switches for Strict Script Checks and Automatic Scene QA, and restore modified workspace files if a script fails or runs as a dry run."
+msgstr "攔截代理腳本中的無聲屬性錯誤，在偏好設定中新增嚴格腳本檢查與自動場景 QA 開關，並在腳本失敗或試運行時還原已修改的工作空間檔案。"
+
 #. src: angelo_agent/learn_cards.py
 msgid "Categories"
 msgstr "類別"
@@ -10261,10 +10505,12 @@ msgstr "賽璐珞著色器、輪廓線、平滑臉部法線、線條畫、頭髮
 msgid "Cell Size"
 msgstr "單元格大小"
 
+#. src: angelo_agent/gsplat_edit_ops.py
 #. src: angelo_agent/hair_card_sections.py
 #. src: angelo_agent/helper_wheel_spec.py
 #. src: angelo_agent/helpers_ui.py
 #. src: bpy.types.ANGELO_OT_distribute.anchor:'CENTER'
+#. src: bpy.types.ANGELO_OT_gsplat_crop.center
 #. src: bpy.types.ANGELO_OT_line_up.anchor:'CENTER'
 #. src: bpy.types.ANGELO_OT_line_up.anchor_to:'CENTER'
 #. src: bpy.types.ANGELO_OT_place_origin.where:'CENTER'
@@ -10313,6 +10559,10 @@ msgstr "陶瓷"
 #. src: angelo_agent/welcome_slides.py
 msgid "Chain generation steps into a flow you can rerun."
 msgstr "將生成步驟串連成可以重新執行的流程。"
+
+#. src: angelo_agent/arch_cad_card.py
+msgid "Chamfer"
+msgstr "倒角"
 
 #. src: angelo_agent/job_motion_combo.py
 msgid "Change a control before capturing the next pose."
@@ -10367,6 +10617,10 @@ msgstr "變更、重建或移除網格中已有的倒角"
 #. src: angelo_agent/chat_titles.py
 msgid "Changed an Angelo feature"
 msgstr "已變更 Angelo 功能"
+
+#. src: angelo_agent/changes_popup.py
+msgid "Changed outside (kept): {path}"
+msgstr "已在外部變更（保留）：{path}"
 
 #. src: angelo_agent/activity_text.py
 msgid "Changes applied"
@@ -10646,8 +10900,8 @@ msgid "Check and export assets for Roblox Studio with built-in triangle, dimensi
 msgstr "透過內建三角面數、尺寸、貼圖、骨骼影響與檔案大小預檢，檢查並匯出適用於 Roblox Studio 的資產，同時支援從背景 MCP 工作階段與無介面伺服器執行無介面匯出。"
 
 #. src: angelo_agent/voice_ui.py
-msgid "Check and run on-device macOS Speech dictation or view cross-platform cloud STT fallback status"
-msgstr "檢查並執行裝置端 macOS 語音聽寫，或檢視跨平台雲端語音轉文字 (STT) 備援狀態"
+msgid "Check and run on-device offline speech dictation (macOS, Windows, Linux) or view cloud STT fallback status"
+msgstr "檢查並執行裝置端離線語音聽寫（macOS、Windows、Linux）或檢視雲端語音轉文字備援狀態"
 
 #. src: bpy.types.ANGELO_OT_engine_export.check_existing
 #. src: bpy.types.ANGELO_OT_export_3mf.check_existing
@@ -10901,6 +11155,14 @@ msgstr "正在為遊戲檢查網格"
 msgid "Checking a rig for a game engine"
 msgstr "正在檢查骨架是否適用於遊戲引擎"
 
+#. src: angelo_agent/server_offload_ui.py
+msgid "Checking compute server status…"
+msgstr "正在檢查運算伺服器狀態…"
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Checking compute server…"
+msgstr "正在檢查運算伺服器…"
+
 #. src: angelo_agent/project_folder.py
 msgid "Checking folder availability…"
 msgstr "正在檢查資料夾可用性…"
@@ -10959,6 +11221,7 @@ msgstr "正在檢查您的 Claude 登入…"
 msgid "Checking your Gemini sign-in…"
 msgstr "正在檢查您的 Gemini 登入…"
 
+#. src: angelo_agent/providers_page_compute.py
 #. src: angelo_agent/providers_page_groups.py
 #. src: angelo_agent/providers_page_model.py
 #. src: angelo_agent/providers_page_team.py
@@ -11748,6 +12011,14 @@ msgstr "全部網格白模覆寫"
 msgid "Clean"
 msgstr "潔淨"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Clean ({n} meshes · {s} suppressed)"
+msgstr "正常（{n} 個網格 · 已忽略 {s} 項）"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Clean ({n} meshes)"
+msgstr "正常（{n} 個網格）"
+
 #. src: angelo_agent/garment_studio_card.py
 msgid "Clean Quads"
 msgstr "整潔四邊面"
@@ -11787,6 +12058,8 @@ msgstr "清理與整理"
 
 #. src: angelo_agent/foliage_ui.py
 #. src: angelo_agent/project_folder.py
+#. src: angelo_agent/scene_qa_ui.py
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/studio_provider_ui.py
 #. src: bpy.types.ANGELO_OT_flesh_colliders.action:'CLEAR'
 msgid "Clear"
@@ -11856,6 +12129,10 @@ msgstr "清除搜尋"
 msgid "Clear solo first, so that every playing layer is merged"
 msgstr "請先取消獨奏，以便合併所有正在播放的圖層"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Clear the accepted Scene QA baseline so all findings are reported again"
+msgstr "清除已接受的場景 QA 基準，以重新回報所有發現的問題"
+
 #. src: angelo_agent/learn_guide_presets.py
 msgid "Clear the active 3D viewport reference guide overlay"
 msgstr "清除作用中的 3D 視圖區參考引導覆蓋層"
@@ -11920,6 +12197,10 @@ msgstr "已清除 {light} 上的 Gobo/IES 投影器。"
 msgid "Cleared Hair Pose Lock"
 msgstr "已解除頭髮姿勢鎖定"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Cleared Scene QA baseline"
+msgstr "已清除場景 QA 基準"
+
 #. src: angelo_agent/arch_cad_ui.py
 msgid "Cleared attribute visualizer overlay on '{name}'."
 msgstr "已清除「{name}」上的屬性視覺化疊加層。"
@@ -11932,6 +12213,10 @@ msgstr "已清除布料診斷疊加層"
 #. src: source/blender/blenkernel/intern/collection.cc
 msgid "Cleared the instance collection '%s' of object '%s': a dependency cycle"
 msgstr "已清除實例集合 '%s'（物件 '%s'）：相依循環"
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Clearing compute server frame cache…"
+msgstr "正在清除運算伺服器影格快取…"
 
 #. src: angelo_agent/garment_pattern_editor_layout.py
 msgid "Click 1st edge then 2nd edge to sew · R: Reverse · K: Kind (Stitch/Zip/Btn/Fold) · X: Delete"
@@ -12141,6 +12426,7 @@ msgstr "複製器預設集"
 #. src: angelo_agent/render_region_card.py
 #. src: angelo_agent/rules_sheet.py
 #. src: angelo_agent/scatter_card.py
+#. src: angelo_agent/scene_qa_ui.py
 #. src: angelo_agent/sky_card.py
 msgid "Close"
 msgstr "關閉"
@@ -12201,6 +12487,11 @@ msgstr "布料/軟體材質"
 msgid "Cloth Diagnosis: max stretch {s}x, {pen} penetrating verts"
 msgstr "布料診斷：最大拉伸 {s}x，{pen} 個穿插頂點"
 
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'CLOTH'
+msgid "Cloth Simulation"
+msgstr "布料模擬"
+
 #. src: angelo_agent/garment_studio_card.py
 msgid "Clothing"
 msgstr "服裝"
@@ -12221,13 +12512,9 @@ msgstr "服裝重新貼合無需身形設定檔即可在角色上對齊、收縮
 msgid "Clothing refit action could not run"
 msgstr "服裝重新貼合操作無法執行"
 
-#. src: angelo_agent/voice.py
+#. src: angelo_agent/voice_dictate.py
 msgid "Cloud speech-to-text fallback"
 msgstr "雲端語音轉文字備援"
-
-#. src: angelo_agent/voice.py
-msgid "Cloud speech-to-text fallback (not configured)"
-msgstr "雲端語音轉文字備援（尚未設定）"
 
 #. src: angelo_agent/sky_card.py
 msgid "Clouds"
@@ -12667,6 +12954,10 @@ msgstr "精簡低面數剖面"
 msgid "Compare"
 msgstr "比對"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Compare 3D checkpoints across vertices, shaders and keyframes, turn web review pins into Lasso chat tasks and search local assets with a fast visual and text index."
+msgstr "跨頂點、著色器與關鍵影格比對 3D 檢查點，將網頁審閱釘選轉換為套索對話任務，並透過快速視覺與文字索引搜尋本機資產。"
+
 #. src: angelo_agent/diagnostics_panel_ui.py
 msgid "Compare live scene against the pinned provenance digest and list stale input categories"
 msgstr "將即時場景與釘選的來源摘要進行比較，並列出過期的輸入類別"
@@ -12746,6 +13037,10 @@ msgstr "已完成的動畫影格會保留；工作寫入的其他所有內容都
 msgid "Compose multi-step image and 3D generation"
 msgstr "組合多步驟的影像與 3D 生成"
 
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "Composited {sources} clouds into '{name}' ({splats} splats)."
+msgstr "已將 {sources} 個點雲合成為「{name}」（{splats} 個高斯潑濺）。"
+
 #. src: angelo_agent/studio_provider_ui.py
 msgid "Composition only"
 msgstr "僅保留構圖"
@@ -12777,6 +13072,18 @@ msgstr "顯示為全藍的壓縮（0.25 表示比靜止時短 25%）"
 #. src: bpy.types.ANGELO_OT_garment_procedural_shell.operation:'COMPUTE_FACTORS'
 msgid "Compute Factors"
 msgstr "計算係數"
+
+#. src: bpy.types.ANGELO_PT_compute_server
+msgid "Compute Server & GPU Pool"
+msgstr "運算伺服器與 GPU 池"
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "Compute server"
+msgstr "運算伺服器"
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "Compute server & GPU pool"
+msgstr "運算伺服器與 GPU 池"
 
 #. src: angelo_agent/library_overlay_draw.py
 msgid "Concrete & plaster"
@@ -12822,6 +13129,10 @@ msgstr "設定世界環境"
 msgid "Configure humanoid bones, expressions, MToon, spring bones and export .vrm"
 msgstr "設定人形骨骼、表情、MToon、彈簧骨骼並匯出 .vrm"
 
+#. src: angelo_agent/providers_page_compute.py
+msgid "Configured"
+msgstr "已設定"
+
 #. src: angelo_agent/studio_approvals.py
 msgid "Configured AI Enhance account"
 msgstr "已設定的 AI 增強帳戶"
@@ -12830,7 +13141,9 @@ msgstr "已設定的 AI 增強帳戶"
 msgid "Configured VRM MToon on {name}"
 msgstr "已在 {name} 上設定 VRM MToon"
 
+#. src: angelo_agent/providers_page_compute.py
 #. src: angelo_agent/providers_page_model.py
+#. src: angelo_agent/server_offload_panel.py
 msgid "Configure…"
 msgstr "設定…"
 
@@ -13142,6 +13455,11 @@ msgstr "已連線至 {name} · 1 個 MCP 工具"
 msgid "Connected to {name} · {count} MCP tools"
 msgstr "已連線至 {name} · {count} 個 MCP 工具"
 
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Connected · {ms} ms"
+msgstr "已連線 · {ms} ms"
+
 #. src: angelo_agent/chat_titles.py
 msgid "Connecting"
 msgstr "正在連線"
@@ -13174,6 +13492,11 @@ msgstr "連線群組"
 #. src: angelo_agent/ui.py
 msgid "Connection setup lives here, not in the chat editor"
 msgstr "連線設定在這裡，不在對話編輯器中"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Connection timed out"
+msgstr "連線逾時"
 
 #. src: angelo_agent/ui.py
 msgid "Connections are in Preferences > AI Providers."
@@ -13318,9 +13641,17 @@ msgstr "將其轉換為網格（物件 > 轉換 > 網格）"
 msgid "Convert it to a mesh (Object > Convert > Mesh) if it should appear on the web"
 msgstr "如果它需要顯示在網頁上，請將其轉換為網格（物件 > 轉換 > 網格）"
 
+#. src: angelo_agent/gsplat_quad_pbr.py
+msgid "Convert selected 3D Gaussian Splats into a quad mesh with Auto-UV and baked Albedo/Normal/Roughness PBR maps"
+msgstr "將所選 3D 高斯潑濺轉換為含自動 UV 與烘焙反照率/法線/粗糙度 PBR 貼圖的四邊面網格"
+
 #. src: angelo_agent/hair_sculpt_curve_ops.py
 msgid "Convert selected or boundary edge chains on a mesh into editable Angelo hair guide curves"
 msgstr "將網格上所選或邊界邊鏈轉換為可編輯的 Angelo 頭髮引導曲線"
+
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "Convert the active mesh into a native relightable 3D Gaussian Splat cloud"
+msgstr "將使用中網格轉換為原生可重打光的 3D 高斯潑濺點雲"
 
 #. src: bpy.types.ANGELO_OT_export_vmd.fps_mode:'RESAMPLE'
 msgid "Convert to 30 fps"
@@ -13572,8 +13903,8 @@ msgid "Could not check for updates"
 msgstr "無法檢查更新"
 
 #. src: angelo_agent/voice_ui.py
-msgid "Could not check the macOS dictation helper: {detail}"
-msgstr "無法檢查 macOS 聽寫輔助程式：{detail}"
+msgid "Could not check the offline dictation helper: {detail}"
+msgstr "無法檢查離線聽寫小幫手：{detail}"
 
 #. src: source/blender/blenkernel/intern/fluid.cc
 msgid "Could not clear the fluid cache"
@@ -13606,6 +13937,15 @@ msgstr "無法開啟 {tool}：{reason}"
 #. src: angelo_agent/helpers_reports.py
 msgid "Could not preserve path {path} in the version"
 msgstr "無法在版本中保留路徑 {path}"
+
+#. src: angelo_agent/semantic_asset_agent.py
+msgid "Could not pull '{name}': {error}"
+msgstr "無法拉取「{name}」：{error}"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Could not reach compute server"
+msgstr "無法連線至運算伺服器"
 
 #. src: angelo_agent/foliage_gen_build.py
 msgid "Could not read valid image dimensions"
@@ -14012,6 +14352,10 @@ msgstr "建立無版權爭議的 Angelo Studio 人形來源網格與骨架（含
 msgid "Create, activate, mark, delete, or restore a non-destructive scene take"
 msgstr "建立、啟用、標記、刪除或恢復非破壞性場景場次"
 
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "Created 3DGS cloud '{name}' ({splats} splats)."
+msgstr "已建立 3DGS 點雲「{name}」（{splats} 個高斯潑濺）。"
+
 #. src: angelo_agent/hair_ui.py
 msgid "Created Crown Parting ({name})"
 msgstr "已建立頭頂分線（{name}）"
@@ -14190,6 +14534,14 @@ msgstr "挺直站姿（97%）"
 #. src: angelo_agent/animator_pack_card_text.py
 msgid "Crisp · 97%"
 msgstr "挺直 · 97%"
+
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "Crop or prune floaters directly on a 3D Gaussian Splat cloud"
+msgstr "直接在 3D 高斯潑濺點雲上裁切或修剪懸浮雜點"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Crop, prune floaters, composite with Spherical Harmonics rotation, relight with Principled BSDF and convert 3DGS to and from meshes."
+msgstr "裁切、修剪懸浮雜點、透過球諧函數旋轉進行合成、使用 Principled BSDF 重新打光，以及在 3DGS 與網格之間相互轉換。"
 
 #. src: angelo_agent/decal_spec.py
 msgid "Cross Screw"
@@ -14472,6 +14824,10 @@ msgstr "已在 {ring} 上切出寶石座槽。"
 msgid "Cut hair guide curves at cut_t (trimming or splitting) or split a hair wall lengthwise into two locks"
 msgstr "在 cut_t 處裁剪頭髮引導曲線（修剪或分割），或將髮牆縱向分割為兩束頭髮"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cut installed app footprint by more than half with native VTK-free OpenCASCADE, packed shipped bytecode, on-demand loading for OpenUSD, Hydra and Cycles OSL, and leaner release binaries."
+msgstr "透過無 VTK 的原生 OpenCASCADE、封裝隨附位元組碼、按需載入 OpenUSD、Hydra 與 Cycles OSL 以及更精簡的發行二進位檔，將應用程式安裝體積縮減一半以上。"
+
 #. src: angelo_agent/foliage_gen_spec.py
 msgid "Cut out the parts"
 msgstr "裁切部件"
@@ -14752,6 +15108,10 @@ msgstr "預設"
 msgid "Default 2 GiB. Parts of your scene that did not change are stored only once, so this usually holds many restore points. Raise it for very large scenes, or set 0 for no limit."
 msgstr "預設 2 GiB。場景中未變更的部分只會儲存一次，因此通常可容納許多還原點。若場景非常大，請調高此值；設為 0 則不設限制。"
 
+#. src: bpy.types.ANGELO_OT_server_offload_config.default_offload
+msgid "Default Heavy Jobs to Server"
+msgstr "預設將繁重作業傳送至伺服器"
+
 #. src: bpy.types.ANGELO_OT_cloth_refit_export.default_visible
 msgid "Default Visible"
 msgstr "預設可見"
@@ -14839,6 +15199,10 @@ msgstr "刪除"
 msgid "Delete '{name}'?"
 msgstr "確定要刪除「{name}」嗎？"
 
+#. src: angelo_agent/agent_macro_card.py
+msgid "Delete Macro"
+msgstr "刪除巨集"
+
 #. src: angelo_agent/animator_selection_sets.py
 #. src: bpy.types.ANGELO_OT_anim_selection_set.operation:'DELETE'
 msgid "Delete Set"
@@ -14902,6 +15266,10 @@ msgstr "刪除「{title}」？"
 #. src: angelo_agent/chat_titles.py
 msgid "Deleted a file"
 msgstr "已刪除檔案"
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Deleted macro '{name}'."
+msgstr "已刪除巨集「{name}」。"
 
 #. src: angelo_agent/animator_selection_sets.py
 msgid "Deleted selection set '{name}'."
@@ -15064,6 +15432,9 @@ msgid "Describe what your character does; get it on the rig"
 msgstr "描述您的角色做什麼；放到骨架綁定上"
 
 #. src: angelo_agent/flow_templates.py
+#. src: angelo_agent/semantic_asset_agent.py
+#. src: bpy.types.ANGELO_OT_macro_save_last.description
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.query
 msgid "Description"
 msgstr "描述"
 
@@ -15079,6 +15450,10 @@ msgstr "沙漠灌叢"
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Design and cast millimeter-scale jewelry with Jewelry Studio: US/EU/UK/JP ring shanks, 10 gemstone cuts with seat cutters, prong/bezel/pave settings, engraving, castability preflight, shrinkage-compensated STL/3MF export, Cycles dispersion presets, and Rhino .3dm import."
 msgstr "使用珠寶工作室設計與鑄造公釐級珠寶：美/歐/英/日戒圍戒身、10 種附鑲座切割體的寶石車工、爪鑲/包鑲/密釘鑲、刻字、可鑄造性預檢、收縮補償 STL/3MF 匯出、Cycles 色散預設集與 Rhino .3dm 匯入。"
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Desktop Offload"
+msgstr "桌面作業卸載"
 
 #. src: angelo_agent/hair_sculpt_curve_ops.py
 #. src: bpy.types.ANGELO_OT_stylized_hair_crown.action:'DETACH'
@@ -15116,7 +15491,7 @@ msgstr "您新增的「細節套件」面板現在會留在非矩形的面上，
 msgid "Detail Kit splits the faces you choose into seeded panels with greebles, hangs cables or runs pipes between objects, and adds its node groups to the file as modifiers you can reuse."
 msgstr "細節套件將所選面分成附種子的面板與細節件，在物件之間懸掛纜線或鋪設管線，並將其節點群組作為可重複使用的修改器加入檔案。"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'DETAIL_LIGHTING'
 msgid "Detail Lighting"
 msgstr "細節光照"
 
@@ -15270,7 +15645,7 @@ msgstr "直接照明"
 msgid "Direct MCP and CLI tools run Angelo's modeling, shading and rendering tools, parallel background parts and headless --file edits directly."
 msgstr "直接 MCP 與 CLI 工具可直接執行 Angelo 的建模、著色與算繪工具、背景平行部件及無介面 --file 編輯。"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'LIGHTING_ONLY'
 msgid "Direct and indirect lighting without albedo textures"
 msgstr "不含反照率貼圖的直接與間接光照"
 
@@ -15283,11 +15658,11 @@ msgstr "直接表面鄰近權重轉移"
 msgid "Direct the scene and Media Studio through chat"
 msgstr "透過對話指揮場景與 Media Studio"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'D3D12'
 msgid "Direct3D 12"
 msgstr "Direct3D 12"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'D3D12'
 msgid "Direct3D 12 RHI (Windows)"
 msgstr "Direct3D 12 RHI（Windows）"
 
@@ -15345,6 +15720,15 @@ msgstr "導演模式讓 3D 視圖和對話保持在最前面。Blender 的完整
 msgid "Directory"
 msgstr "目錄"
 
+#. src: angelo_agent/bake_maps_operator.py
+#. src: bpy.types.ANGELO_OT_bake_maps.incremental
+msgid "Dirty Tiles Only"
+msgstr "僅變動圖塊"
+
+#. src: source/blender/editors/object/object_bake_api.cc
+msgid "Dirty UDIM Tiles"
+msgstr "變動 UDIM 圖塊"
+
 #. src: angelo_agent/providers_page_external.py
 msgid "Disable"
 msgstr "停用"
@@ -15368,6 +15752,10 @@ msgstr "可隨時在此停用。已排入佇列的指令稿仍會要求核准。
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "DisableUpdateCheck turns update checks and downloads off, UpdateFeedURL points them at your own copy of the signed update file, and DisableCrashReporting turns crash reports off."
 msgstr "DisableUpdateCheck 會關閉更新檢查與下載，UpdateFeedURL 會將其指向您自己的已簽署更新檔副本，DisableCrashReporting 則會關閉當機報告。"
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "Disabled"
+msgstr "已停用"
 
 #. src: angelo_agent/shelves_migrator_ui.py
 msgid "Disabled Proportional Editing falloff."
@@ -15619,6 +16007,7 @@ msgid "Don't use"
 msgstr "不使用"
 
 #. src: angelo_agent/activity_text.py
+#. src: angelo_agent/agent_macro_card.py
 #. src: angelo_agent/animator_pack_card_text.py
 #. src: angelo_agent/anime_card.py
 #. src: angelo_agent/arch_cad_card.py
@@ -15643,6 +16032,7 @@ msgstr "不使用"
 #. src: angelo_agent/pixel_art_card.py
 #. src: angelo_agent/pro_scene_card.py
 #. src: angelo_agent/rig_transfer_card.py
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/session_page.py
 #. src: angelo_agent/shape_key_card.py
 #. src: angelo_agent/shelves_migrator_card.py
@@ -16201,6 +16591,26 @@ msgstr "僅試執行計畫"
 msgid "Dry grass"
 msgstr "枯草"
 
+#. src: angelo_agent/activity_text.py
+msgid "Dry-run"
+msgstr "試運行"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Dry-run probe · {summary}"
+msgstr "試運行探測 · {summary}"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Dry-run probe: Angelo restores scene data and modified workspace files automatically when the script finishes."
+msgstr "試運行探測：腳本結束時，Angelo 會自動還原場景資料與已修改的工作空間檔案。"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Dry-run probe: Angelo runs on a copy and rolls back automatically. Nothing changes in your scene."
+msgstr "試運行探測：Angelo 會在複本上執行並自動回復。您的場景不會有任何變更。"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Dry-run rolled back · scene unchanged"
+msgstr "試運行已回復 · 場景未變更"
+
 #. src: angelo_agent/scatter_text.py
 msgid "Dune grass"
 msgstr "沙丘草"
@@ -16320,6 +16730,10 @@ msgstr "EEVEE 賽璐璐與 NPR 光照使用 EEVEE 專用著色器節點。請切
 #. src: angelo_agent/jewelry_card_spec.py
 msgid "EU"
 msgstr "歐規 (EU)"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "EV {ev:+.1f}"
+msgstr "EV {ev:+.1f}"
 
 #. src: angelo_agent/bake_maps_card.py
 msgid "Each PBR map the materials use, as a texture set in {folder}. Your materials and images stay as they are."
@@ -16514,7 +16928,7 @@ msgstr "邊 → 曲線"
 msgid "Edit"
 msgstr "編輯"
 
-#. src: angelo_agent/animator_trails_ghost.py
+#. src: angelo_agent/animator_trails_draw.py
 msgid "Edit 3D Motion Trail — {target} | Knots: {count} | Active: {active}"
 msgstr "編輯 3D 動態軌跡 — {target} | 節點: {count} | 使用中: {active}"
 
@@ -16874,9 +17288,13 @@ msgstr "套用代理的場景變更前，請先啟用全域復原"
 msgid "Enable Keep Detail to preserve objects or scenes that depend on the detail."
 msgstr "啟用「保留細節」，以保留依賴此細節的物件或場景。"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.use_hardware_ray_tracing
 msgid "Enable Lumen hardware ray tracing on supported GPUs"
 msgstr "在支援的 GPU 上啟用 Lumen 硬體光線追蹤"
+
+#. src: bpy.types.ANGELO_OT_server_offload_config.enabled
+msgid "Enable Server Offload"
+msgstr "啟用伺服器卸載"
 
 #. src: angelo_agent/v27_physics_card.py
 msgid "Enable Strain-Threshold Tearing"
@@ -16886,6 +17304,11 @@ msgstr "啟用應變閾值撕裂"
 msgid "Enable VRM MToon settings and build a clean viewport shader on the active material"
 msgstr "啟用 VRM MToon 設定並在作用中材質上建立簡潔的檢視埠著色器"
 
+#. src: angelo_agent/vrm_sandbox.py
+#. src: bpy.types.ANGELO_OT_vrm_sandbox_toggle.use_webcam
+msgid "Enable Webcam MoCap"
+msgstr "啟用網路攝影機動作捕捉"
+
 #. src: angelo_agent/foliage_brush.py
 msgid "Enable at least one species in the Foliage palette first"
 msgstr "請先在植被面板中啟用至少一個品種"
@@ -16893,6 +17316,10 @@ msgstr "請先在植被面板中啟用至少一個品種"
 #. src: angelo_agent/foliage_stroke.py
 msgid "Enable at least one species in the foliage palette before painting"
 msgstr "繪製前請先在植被面板中啟用至少一個品種"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Enable incremental dirty-tile Cycles baking, tablet pressure and tilt curves, and LRU UDIM tile streaming up to 8K."
+msgstr "啟用增量變動圖塊 Cycles 烘焙、繪圖板壓感與傾斜曲線，以及最高 8K 的 LRU UDIM 圖塊串流載入。"
 
 #. src: angelo_agent/garment_studio_card.py
 msgid "Enable split-normal baking first"
@@ -17231,6 +17658,10 @@ msgstr "請輸入有效的 Scenario 專案 ID"
 msgid "Enter a valid Soul ID (letters, numbers, hyphens or underscores, up to 128 characters)"
 msgstr "請輸入有效的 Soul ID（英文字母、數字、連字號或底線，最多 128 個字元）"
 
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Enter a valid asset folder path first."
+msgstr "請先輸入有效的資產資料夾路徑。"
+
 #. src: angelo_agent/jewelry_card_spec.py
 msgid "Enter a valid size for the selected standard."
 msgstr "請輸入所選標準的有效戒圍尺寸。"
@@ -17399,6 +17830,7 @@ msgid ""
 msgstr ""
 "錯誤：曲線物體包含的點過多。請降低曲線解析度或減少曲線數量來解決此問題。\n"
 
+#. src: angelo_agent/lasso_target_select.py
 #. src: angelo_agent/render_region_draw.py
 msgid "Esc cancels"
 msgstr "Esc 取消"
@@ -17411,6 +17843,10 @@ msgstr "現在按 Escape 會結束對話輸入框中的輸入，下一個按鍵�
 #. src: angelo_agent/usage_view.py
 msgid "Estimate"
 msgstr "估計值"
+
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "Estimate planar normals and attach a Cycles/EEVEE Principled BSDF relighting shader"
+msgstr "估算平面法線並附加 Cycles/EEVEE Principled BSDF 重打光著色器"
 
 #. src: angelo_agent/planning_text.py
 msgid "Estimate: {estimate}"
@@ -17774,6 +18210,10 @@ msgstr "匯出含單位、多物件列印板與材質色彩的 3D 製造格式 (
 msgid "Export 3D models to five additional formats missing from stock Blender 5.x: 3MF (.3mf), COLLADA 1.4.1 (.dae), AutoCAD DXF (.dxf) with 2D projections, X3D 3.3 (.x3d) and MikuMikuDance PMX 2.0 (.pmx)."
 msgstr "將 3D 模型匯出為原生 Blender 5.x 未內建的五種額外格式：3MF (.3mf)、COLLADA 1.4.1 (.dae)、含 2D 投影的 AutoCAD DXF (.dxf)、X3D 3.3 (.x3d) 與 MikuMikuDance PMX 2.0 (.pmx)。"
 
+#. src: angelo_agent/arch_cad_card.py
+msgid "Export 3DM"
+msgstr "匯出 3DM"
+
 #. src: bpy.types.ANGELO_OT_export_vrm.include_arkit_custom
 msgid "Export ARKit 52 Custom Expressions"
 msgstr "匯出 ARKit 52 自訂表情"
@@ -17834,14 +18274,24 @@ msgstr "匯出 Deep EXR"
 msgid "Export FBX, glTF or a procedural motion player for Unity, Unreal, Godot or Roblox Studio"
 msgstr "為 Unity、Unreal、Godot 或 Roblox Studio 匯出 FBX、glTF 或程序化動作播放器"
 
+#. src: angelo_agent/gsplat_quad_pbr.py
+#. src: bpy.types.ANGELO_OT_gsplat_to_quad_pbr.output_dir
+msgid "Export Folder"
+msgstr "匯出資料夾"
+
 #. src: angelo_agent/cloth_refit_card.py
 #. src: bpy.types.ANGELO_OT_cloth_refit_export.export_mode
+#. src: bpy.types.ANGELO_OT_macro_batch_run.export_format
 msgid "Export Format"
 msgstr "匯出格式"
 
 #. src: angelo_agent/arch_cad_card.py
 msgid "Export IFC"
 msgstr "匯出 IFC"
+
+#. src: angelo_agent/arch_cad_card.py
+msgid "Export IGES"
+msgstr "匯出 IGES"
 
 #. src: bpy.types.ANGELO_OT_export_vmd.export_ik_states
 msgid "Export IK On/Off Switches"
@@ -17883,6 +18333,10 @@ msgstr "匯出版型"
 #. src: angelo_agent/pixel_art_export.py
 msgid "Export Pixel Art Texture"
 msgstr "匯出像素畫紋理"
+
+#. src: angelo_agent/arch_cad_card.py
+msgid "Export STEP"
+msgstr "匯出 STEP"
 
 #. src: bpy.types.ANGELO_OT_export_pmx.export_morphs
 #. src: bpy.types.ANGELO_OT_export_vmd.export_morphs
@@ -18132,6 +18586,10 @@ msgstr "已匯出 X3D（{file}）：{shapes} 個形狀，{verts} 個頂點"
 msgid "Exported blockout guides ({passes} passes, {frames} frames) to {folder}."
 msgstr "已將白模引導（{passes} 個通道，{frames} 個影格）匯出至 {folder}。"
 
+#. src: angelo_agent/blockout_video_ui.py
+msgid "Exported blockout guides ({passes} passes, {rendered} rendered, {cached} cached) to {folder}."
+msgstr "已將白模參考通道匯出至 {folder}（{passes} 個通道，算繪 {rendered}，快取 {cached}）。"
+
 #. src: angelo_agent/cloth_refit_ops.py
 msgid "Exported clothing setup ({mode}) for '{garment}'"
 msgstr "已為「{garment}」匯出服裝設定（{mode}）"
@@ -18246,10 +18704,18 @@ msgstr "延伸 (mm)"
 msgid "Extend Along Tangent"
 msgstr "沿切線延伸"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Extend Live-Link with bidirectional coordinate conversion, loop suppression and live delta sync for Godot, Unity and Unreal plugins."
+msgstr "為 Godot、Unity 與 Unreal 外掛程式的 Live-Link 擴充雙向座標轉換、迴圈抑制與即時增量同步功能。"
+
 #. src: angelo_agent/garment_studio_card.py
 #. src: bpy.types.ANGELO_OT_garment_pattern_edit.operation:'EXTEND_OUTLINE'
 msgid "Extend Outline"
 msgstr "延伸輪廓"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Extend native GPU kernels for deformable physics, smoke, fire, liquids, erosion and procedural textures to HIP/ROCm and oneAPI."
+msgstr "將可變形物理、煙霧、火焰、液體、侵蝕與程序化紋理的原生 GPU 核心擴充至 HIP/ROCm 與 oneAPI。"
 
 #. src: angelo_agent/retopo_surface_draw.py
 msgid "Extend selected or open boundary edges of a retopology mesh and snap onto the source surface"
@@ -18964,6 +19430,7 @@ msgstr "筆畫起點淡出"
 #. src: angelo_agent/flow_chat.py
 #. src: angelo_agent/job_chat.py
 #. src: angelo_agent/review_text.py
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/session_page.py
 #. src: angelo_agent/studio_state.py
 #. src: angelo_agent/studio_workflows.py
@@ -19011,6 +19478,10 @@ msgstr "快速 16x16x16"
 msgid "Fast 3-pose arm, cross-reach, and seated clearance screen"
 msgstr "快速 3 姿勢手臂、交叉伸展與坐姿間隙篩檢"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Fast 3D check"
+msgstr "快速 3D 檢查"
+
 #. src: angelo_agent/animator_path_timing.py
 #. src: bpy.types.ANGELO_OT_anim_apply_ease_preset.preset:'QUINT_OUT'
 msgid "Fast launch with long delicate settle"
@@ -19049,7 +19520,7 @@ msgstr "快速模式 · 開啟"
 msgid "Fast off"
 msgstr "關閉快速模式"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode:'LUMEN_REALTIME'
 msgid "Fast real-time Lumen global illumination and reflections"
 msgstr "快速即時 Lumen 全域光照與反射"
 
@@ -19203,12 +19674,14 @@ msgstr "檔案輸出 {node}：{slot}"
 #. src: bpy.types.ANGELO_OT_export_vrm.filepath
 #. src: bpy.types.ANGELO_OT_export_vrma.filepath
 #. src: bpy.types.ANGELO_OT_export_x3d.filepath
+#. src: bpy.types.ANGELO_OT_face_audio_lipsync.filepath
 #. src: bpy.types.ANGELO_OT_face_capture.filepath
 #. src: bpy.types.ANGELO_OT_garment_export_pattern.filepath
 #. src: bpy.types.ANGELO_OT_garment_import_pattern.filepath
 #. src: bpy.types.ANGELO_OT_import_cad.filepath
 #. src: bpy.types.ANGELO_OT_import_pmx.filepath
 #. src: bpy.types.ANGELO_OT_import_vmd.filepath
+#. src: bpy.types.ANGELO_OT_import_vrm.filepath
 #. src: bpy.types.ANGELO_OT_pixel_art_export.filepath
 #. src: bpy.types.ANGELO_OT_web_export.filepath
 msgid "File Path"
@@ -19266,11 +19739,13 @@ msgstr "檔案 › 匯入 › FBX 會旋轉骨骼，使其朝向子骨骼（「�
 msgid "Filepath used for exporting the file"
 msgstr "匯出檔案所用的路徑"
 
+#. src: bpy.types.ANGELO_OT_face_audio_lipsync.filepath
 #. src: bpy.types.ANGELO_OT_face_capture.filepath
 #. src: bpy.types.ANGELO_OT_garment_import_pattern.filepath
 #. src: bpy.types.ANGELO_OT_import_cad.filepath
 #. src: bpy.types.ANGELO_OT_import_pmx.filepath
 #. src: bpy.types.ANGELO_OT_import_vmd.filepath
+#. src: bpy.types.ANGELO_OT_import_vrm.filepath
 msgid "Filepath used for importing the file"
 msgstr "用於匯入檔案的檔案路徑"
 
@@ -19398,6 +19873,10 @@ msgstr "已填補頭皮空隙（{name}）"
 msgid "Filled {count} instances"
 msgstr "已填滿 {count} 個實例"
 
+#. src: angelo_agent/arch_cad_card.py
+msgid "Fillet"
+msgstr "圓角"
+
 #. src: angelo_agent/foliage_spec.py
 msgid "Fills spaces around trees and shrubs"
 msgstr "填補樹木與灌木周圍的空隙"
@@ -19410,7 +19889,7 @@ msgstr "電影與攝影"
 msgid "Filter"
 msgstr "篩選"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.final_settle_frames
 msgid "Final Settle Frames"
 msgstr "最終收斂影格數"
 
@@ -19641,6 +20120,7 @@ msgstr "請先完成您正在使用的工具，再重試。"
 msgid "Finish what is on screen, then drop the photo again"
 msgstr "請先完成畫面上的操作,再重新拖放照片"
 
+#. src: angelo_agent/lasso_target_select.py
 #. src: angelo_agent/markup_ui.py
 msgid "Finish what you're doing in the 3D view first"
 msgstr "請先完成您在 3D 檢視中的操作"
@@ -20153,6 +20633,16 @@ msgstr "流程以影像作為輸入。目前還不能將 3D 模型拖放到流�
 msgid "Flows: {names}"
 msgstr "流：{names}"
 
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'FLUID_LIQUID'
+msgid "Fluid Liquid"
+msgstr "流體液體"
+
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'FLUID_SMOKE'
+msgid "Fluid Smoke/Fire"
+msgstr "流體煙霧/火焰"
+
 #. src: angelo_agent/learn_routes_angelo_text.py
 #. src: angelo_agent/v30_fluids_card.py
 #. src: angelo_agent/v30_fluids_ui.py
@@ -20257,6 +20747,10 @@ msgstr "外部材質貼圖的資料夾，空白時使用 FBX 所在資料夾"
 #. src: bpy.types.ANGELO_OT_studio_folder.name
 msgid "Folder name"
 msgstr "資料夾名稱"
+
+#. src: angelo_agent/agent_macro_card.py
+msgid "Folder of .glb / .obj / .usd / .blend assets"
+msgstr "包含 .glb / .obj / .usd / .blend 資產的資料夾"
 
 #. src: source/blender/editors/io/io_fbx_ops.cc
 msgid "Folder textures are looked up beside, or the FBX folder when empty"
@@ -20441,6 +20935,7 @@ msgid "Fracture Shards"
 msgstr "破碎碎片"
 
 #. src: angelo_agent/learn_cards.py
+#. src: bpy.types.ANGELO_OT_scene_qa_jump_frame.frame
 msgid "Frame"
 msgstr "影格"
 
@@ -20769,7 +21264,7 @@ msgstr "全身"
 msgid "Full Eternity Band"
 msgstr "滿圈永恆戒"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'LIT'
 msgid "Full Lumen / lighting and post-processing"
 msgstr "完整 Lumen / 光照與後製處理"
 
@@ -20817,15 +21312,15 @@ msgstr "家具"
 msgid "Futuristic"
 msgstr "未來風格"
 
-#. src: angelo_agent/animator_trails_ghost.py
+#. src: angelo_agent/animator_trails_draw.py
 msgid "F{frame}"
 msgstr "F{frame}"
 
-#. src: angelo_agent/animator_trails_ghost.py
+#. src: angelo_agent/animator_trails_draw.py
 msgid "F{frame} ({side})"
 msgstr "F{frame} ({side})"
 
-#. src: angelo_agent/animator_trails_ghost.py
+#. src: angelo_agent/animator_trails_draw.py
 msgid "F{frame} · {speed:.2f} m/s"
 msgstr "F{frame} · {speed:.2f} m/s"
 
@@ -20860,6 +21355,11 @@ msgstr "GPU 細分狀態"
 #. src: source/blender/makesrna/intern/rna_userdef.cc
 msgid "GPU backend to use (requires restarting Angelo for changes to take effect)"
 msgstr "要使用的 GPU 後端（需重新啟動 Angelo 才會生效）"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "GPU pool: {a}/{m} active · {w} warm"
+msgstr "GPU 池：{a}/{m} 使用中 · {w} 待命"
 
 #. src: angelo_agent/web_export_ui.py
 #. src: bpy.types.ANGELO_OT_web_export.textures:'KTX2'
@@ -21275,6 +21775,14 @@ msgstr "生成媒體"
 #. src: angelo_agent/studio_approvals.py
 msgid "Generate media with API credits"
 msgstr "使用 API 點數生成媒體"
+
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Generate multilingual ARKit-52 lip-sync keyframes from a WAV file or VSE audio strip"
+msgstr "從 WAV 檔案或 VSE 音訊片段產生多語言 ARKit-52 唇形同步關鍵影格"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Generate multilingual audio-to-ARKit-52 lip-sync, track webcam and VMC motion and preview VRM 1.0 avatars with live SpringBones."
+msgstr "產生多語言音訊轉 ARKit-52 唇形同步、追蹤網路攝影機與 VMC 動作，並預覽含即時 SpringBone 的 VRM 1.0 虛擬化身。"
 
 #. src: angelo_agent/studio_ops.py
 msgid "Generate must be confirmed in Media Studio"
@@ -21911,7 +22419,7 @@ msgstr "布紋線"
 msgid "Graph Editor / Timeline > Sliders (or + > Rig > Animator Pack)"
 msgstr "圖形編輯器 / 時間軸 > 滑桿（或 + > 綁定 > 動畫師工具包）"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi
 msgid "Graphics RHI"
 msgstr "圖形 RHI"
 
@@ -22420,7 +22928,7 @@ msgstr "硬度"
 msgid "Hardware"
 msgstr "五金配件"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.use_hardware_ray_tracing
 msgid "Hardware Ray Tracing"
 msgstr "硬體光線追蹤"
 
@@ -22840,7 +23348,7 @@ msgstr "高 — 複雜規劃"
 msgid "Higher values resist folding. 1.0 uses the preset at this weight"
 msgstr "數值越高越抗拒彎摺。1.0 表示依此權重使用預設集"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode:'LUMEN_HIGH'
 msgid "Higher-quality Lumen GI, reflections, and Virtual Shadow Maps"
 msgstr "更高品質的 Lumen 全域光照、反射與虛擬陰影貼圖"
 
@@ -23296,6 +23804,10 @@ msgstr "輸入法取代"
 msgid "IME Result"
 msgstr "IME 結果"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "INTERSECTING: {a} ↔ {b} ({mm:.2f} mm penetration)"
+msgstr "相交：{a} ↔ {b}（穿透 {mm:.2f} mm）"
+
 #. src: angelo_agent/learn_cards.py
 msgid "IOR"
 msgstr "IOR"
@@ -23617,9 +24129,21 @@ msgstr "匯入 MikuMikuDance 動作 (.vmd) 或姿勢 (.vpd)，涵蓋骨骼、臉
 msgid "Import Rhino OpenNURBS .3dm (v2-v8), STEP, IGES, or DXF geometry with live dimension calipers"
 msgstr "匯入 Rhino OpenNURBS .3dm (v2-v8)、STEP、IGES 或 DXF 幾何體，並附帶即時尺寸卡尺"
 
+#. src: angelo_agent/vrm_panels.py
+msgid "Import VRM"
+msgstr "匯入 VRM"
+
+#. src: angelo_agent/vrm_panels.py
+msgid "Import VRM (.vrm)"
+msgstr "匯入 VRM (.vrm)"
+
 #. src: angelo_agent/model_import_ui.py
 msgid "Import a MikuMikuDance model: mesh, materials, armature with IK limits & inherited motion, weights and morphs as shape keys"
 msgstr "匯入 MikuMikuDance 模型：網格、材質、含 IK 限制與動作繼承的骨架、權重，以及作為形態鍵匯入的變形目標"
+
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Import a VRM 1.0 or 0.x avatar with humanoid bones, expressions, MToon and SpringBones"
+msgstr "匯入含人形骨骼、表情、MToon 與 SpringBone 的 VRM 1.0 或 0.x 虛擬化身"
 
 #. src: angelo_agent/flow_nodes.py
 #. src: bpy.types.ANGELO_FlowPlaceNode
@@ -23690,6 +24214,10 @@ msgstr "已匯入 CAD 模型「{name}」。"
 msgid "Imported MMD motion ({file}): {summary}"
 msgstr "已匯入 MMD 動作（{file}）：{summary}"
 
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Imported VRM {version} ({target})"
+msgstr "已匯入 VRM {version}（{target}）"
+
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Imported glTF/GLB models with shape keys no longer show seams when a shape key moves, when you add them through Media Studio, Flow, the Library or the team library: Angelo welds their split seam vertices."
 msgstr "透過 Media Studio、流程、素材庫或團隊素材庫新增並匯入的帶外形鍵的 glTF/GLB 模型，在外形鍵移動時不再顯示接縫：Angelo 會焊接其接縫處拆分的頂點。"
@@ -23747,7 +24275,7 @@ msgstr "改進"
 msgid "Improved prompt · original kept for Undo"
 msgstr "已改善提示詞 · 保留原始內容以供復原"
 
-#. src: angelo_agent/animator_trails_ghost.py
+#. src: angelo_agent/animator_trails_draw.py
 msgid "In"
 msgstr "入"
 
@@ -23971,6 +24499,10 @@ msgstr "包含即將推出的 Blender 5.3.1 中的修正：開啟損壞的 .blen
 msgid "Incompressible PBF Liquid Simulation"
 msgstr "不可壓縮 PBF 液體模擬"
 
+#. src: angelo_agent/semantic_asset_index.py
+msgid "Incrementally index local & studio 3D assets for semantic and visual search"
+msgstr "增量索引本機與工作室 3D 資產以供語意與視覺搜尋"
+
 #. src: angelo_agent/learn_cards.py
 #. src: bpy.types.ANGELO_OT_anim_layer.to_index
 #. src: bpy.types.ANGELO_OT_foliage_species_op.index
@@ -24050,6 +24582,14 @@ msgstr "墨線輪廓"
 #. src: angelo_agent/learn_routes_angelo_text.py
 msgid "Inline Math Expression Geometry Nodes"
 msgstr "內嵌數學運算式幾何節點"
+
+#. src: bpy.types.ANGELO_OT_macro_batch_run.input_dir
+msgid "Input Folder"
+msgstr "輸入資料夾"
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Input folder does not exist"
+msgstr "輸入資料夾不存在"
 
 #. src: angelo_agent/flow_chat.py
 #. src: angelo_agent/flow_recipe_ui.py
@@ -24315,6 +24855,10 @@ msgstr "安裝零 Python 即時邊線應變張力修改器、烘培物理/形態
 msgid "Install or build call-me-sensei-app/unreal-engine, or set the binary path below."
 msgstr "請安裝或建置 call-me-sensei-app/unreal-engine，或在下方設定執行檔路徑。"
 
+#. src: angelo_agent/voice_dictate.py
+msgid "Install or bundle Helpers/angelo_dictate for offline voice dictation, or configure a cloud speech-to-text provider fallback."
+msgstr "安裝或封裝 Helpers/angelo_dictate 以使用離線語音聽寫，或設定雲端語音轉文字供應商作為備援。"
+
 #. src: angelo_agent/light_mixer_ui.py
 msgid "Install or clear a procedural Gobo or IESNA LM-63 photometric projector on the active light"
 msgstr "在作用中燈光上安裝或清除程序化 Gobo 或 IESNA LM-63 光度學投影器"
@@ -24460,6 +25004,8 @@ msgstr "雕塑程式無效；未套用任何變更"
 msgid "Inverse Multiquadric"
 msgstr "反多二次函數"
 
+#. src: angelo_agent/gsplat_edit_ops.py
+#. src: bpy.types.ANGELO_OT_gsplat_crop.invert
 #. src: source/blender/makesrna/intern/rna_modifier.cc
 msgid "Invert"
 msgstr "反轉"
@@ -24857,6 +25403,10 @@ msgstr "珠寶工作室"
 msgid "Jewelry Studio (Rings, Gems, Settings, Casting)"
 msgstr "珠寶工作室（戒指、寶石、鑲嵌、鑄造）"
 
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind
+msgid "Job Type"
+msgstr "作業類型"
+
 #. src: angelo_agent/job_settings.py
 #. src: source/blender/blenkernel/intern/blendfile.cc
 #. src: source/blender/editors/object/object_bake_api.cc
@@ -24922,6 +25472,10 @@ msgstr "{rig} 的關節限制已開啟。請在「骨架資料 > 關節限制」
 msgid "Joints bend no further than a body's"
 msgstr "關節彎曲不超過身體的範圍"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Jump to Frame {f}"
+msgstr "跳至第 {f} 影格"
+
 #. src: angelo_agent/animator_pack_ops.py
 msgid "Jumped to frame {frame}."
 msgstr "已跳至第 {frame} 格。"
@@ -24967,6 +25521,10 @@ msgstr "保持間距"
 #. src: bpy.types.ANGELO_OT_light_place.keep_light
 msgid "Keep Brightness"
 msgstr "保持亮度"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Keep Connect Gemini personal Google sign-ins isolated inside each Angelo connection instead of reading or writing the shared OS keyring on Windows, macOS and Linux."
+msgstr "將「連線 Gemini」的個人 Google 登入隔離在每個 Angelo 連線內部，不再讀寫 Windows、macOS 與 Linux 上的共用系統鑰匙圈。"
 
 #. src: bpy.types.ANGELO_OT_insert_detail.keep_detail
 msgid "Keep Detail"
@@ -25366,6 +25924,10 @@ msgstr "此 Mac 上無法使用鑰匙圈"
 msgid "Keyed at frames {frames}: the sky moves between its keys"
 msgstr "已在第 {frames} 影格設關鍵影格：天空在關鍵影格之間變化"
 
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Keyed {count} lip-sync curves ({duration}s)."
+msgstr "已為 {count} 條唇形同步曲線設定關鍵影格（{duration} 秒）。"
+
 #. src: angelo_agent/learn_cards.py
 #. src: bpy.types.ANGELO_OT_puppet_pose_mirror.keyframe
 #. src: bpy.types.ANGELO_OT_puppet_pose_tween.keyframe
@@ -25432,7 +25994,9 @@ msgstr "透過 Codex 執行環境使用 Kimi K3.1 與 K3"
 msgid "Kimi K3.1 is now the default model on Kimi connections while Kimi K3 stays selectable, and Kimi Code subscriptions now connect with their own key in AI Providers."
 msgstr "Kimi K3.1 現已成為 Kimi 連線的預設模型，Kimi K3 仍可供選擇；Kimi Code 訂閱現可在 AI 供應商 中使用專屬金鑰連線。"
 
+#. src: angelo_agent/semantic_asset_agent.py
 #. src: bpy.types.ANGELO_OT_detail_pieces.kind
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind
 #. src: bpy.types.ANGELO_OT_send_feedback.kind
 #. src: bpy.types.ANGELO_OT_splat_to_mesh.kind
 msgid "Kind"
@@ -25498,7 +26062,7 @@ msgstr "L4 背帶與飾邊"
 msgid "LINE (Wireframe Edges)"
 msgstr "LINE（線框邊）"
 
-#. src: angelo_agent/animator_trails_ghost.py
+#. src: angelo_agent/animator_trails_draw.py
 msgid "LMB Drag: Move Knot/Handle (Shift: Aligned, Alt: Pull Handle) | X/Y/Z: Axis | L: Speed | RMB: Undo Drag | Enter: Commit | Esc: Cancel"
 msgstr "LMB 拖曳：移動節點/控制柄（Shift：對齊，Alt：拉出控制柄）| X/Y/Z：軸 | L：速度 | RMB：復原拖曳 | Enter：確定 | Esc：取消"
 
@@ -25522,6 +26086,10 @@ msgstr "LOD1 目標比率"
 msgid "Labels, panel lines, bolts and wear that sit on any surface and shade like it. The surface and its UVs stay as they are."
 msgstr "可貼在任意表面上並與其明暗一致的標籤、面板線、螺栓和磨損。表面及其 UV 保持不變。"
 
+#. src: angelo_agent/node_graph_coauthor.py
+msgid "Laid out {nodes} nodes ({frames} frames, {reroutes} reroutes)."
+msgstr "已自動排列 {nodes} 個節點（{frames} 個框架，{reroutes} 個轉接點）。"
+
 #. src: bpy.types.ANGELO_OT_face_expressions.landmarks
 msgid "Landmarks"
 msgstr "標記點"
@@ -25531,6 +26099,8 @@ msgid "Landmarks found on the face"
 msgstr "在臉部找到的特徵點"
 
 #. src: angelo_agent/setup_card.py
+#. src: angelo_agent/vrm_sandbox.py
+#. src: bpy.types.ANGELO_OT_face_audio_lipsync.language
 msgid "Language"
 msgstr "語言"
 
@@ -25553,6 +26123,10 @@ msgstr "套索"
 #. src: angelo_agent/lasso_target_select.py
 msgid "Lasso Target Area"
 msgstr "套索目標區域"
+
+#. src: angelo_agent/agent_macro_card.py
+msgid "Last AI turn: {count} steps ready"
+msgstr "上次 AI 輪次：{count} 個步驟已就緒"
 
 #. src: angelo_agent/vrm_panels.py
 msgid "Last Export: {tris} tris · {anim} MiB anim · #{sha}"
@@ -25615,13 +26189,17 @@ msgstr "最新檢視"
 msgid "Latitude"
 msgstr "緯度"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.low_memory
 msgid "Launch AgentEditor with -AgentEditorLowMem and a bounded texture pool"
 msgstr "使用 -AgentEditorLowMem 與受限紋理池啟動 AgentEditor"
 
 #. src: scripts/addons_core/bl_pkg/bl_extension_ops.py
 msgid "Launch Angelo without --offline-mode"
 msgstr "啟動 Angelo 時不使用 --offline-mode"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Launch faster, render EEVEE and Cycles faster, and cut installed disk, RAM, undo and GPU memory use across the whole app."
+msgstr "啟動更快，EEVEE 與 Cycles 算繪更快，並在整個應用程式中大幅減少安裝磁碟、記憶體、復原堆疊與 GPU 顯示記憶體佔用。"
 
 #. src: angelo_agent/anim_layers_ui.py
 #. src: angelo_agent/decal_props.py
@@ -26212,7 +26790,7 @@ msgstr "燈光 {subject}：柔和陰影半徑不會保留；除非頁面自行�
 msgid "Light {subject}: {kind} lights don't carry over"
 msgstr "燈光 {subject}：{kind} 燈光不會帶到網頁端"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'LIGHTING_ONLY'
 msgid "Lighting Only"
 msgstr "僅光照"
 
@@ -26466,6 +27044,7 @@ msgstr "正在列出檔案"
 #. src: angelo_agent/pixel_art_card.py
 #. src: angelo_agent/pixel_art_ui.py
 #. src: bpy.types.ANGELO_OT_pixel_art.shading:'LIT'
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'LIT'
 msgid "Lit"
 msgstr "受光"
 
@@ -26622,6 +27201,10 @@ msgstr "即時著色器節點預覽"
 #. src: angelo_agent/garment_studio_card.py
 msgid "Live Tension"
 msgstr "即時張力"
+
+#. src: angelo_agent/vrm_panels.py
+msgid "Live VTuber Sandbox"
+msgstr "即時 VTuber 沙盒"
 
 #. src: angelo_agent/web_shader_ui.py
 msgid "Live Web Preview is open"
@@ -26981,6 +27564,10 @@ msgstr "已鎖定 {name} 的姿勢"
 msgid "Log the channel list info in the terminal. This operator is only available in debug builds of Angelo"
 msgstr "在終端機中記錄通道清單資訊。此操作器僅在 Angelo 的除錯版本中可用"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Logged “{name}”"
+msgstr "已紀錄「{name}」"
+
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Long chats send the agent less text: after most edits, your next message no longer repeats the full summary of the last edit."
 msgstr "長對話傳送給代理的文字更少了：大多數編輯之後，您的下一則訊息不再重複上次編輯的完整摘要。"
@@ -27120,7 +27707,7 @@ msgstr "低模（約 1k 三角面）"
 msgid "Low — responsive edits"
 msgstr "低 — 快速回應的編輯"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.low_memory
 msgid "Low-Memory Mode"
 msgstr "低記憶體模式"
 
@@ -27157,11 +27744,11 @@ msgstr "最低"
 msgid "Lowest faces (-Z)"
 msgstr "最下方的面（-Z）"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode:'LUMEN_HIGH'
 msgid "Lumen High"
 msgstr "Lumen 高品質"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode:'LUMEN_REALTIME'
 msgid "Lumen Real-Time"
 msgstr "Lumen 即時"
 
@@ -27196,6 +27783,12 @@ msgstr "MLS-MPM 積雪、沙土與連續體物理"
 #. src: bpy.types.ANGELO_OT_export_pmx.mmd_scale
 msgid "MMD Scale"
 msgstr "MMD 縮放"
+
+#. src: angelo_agent/agent_macro_card.py
+#. src: bpy.types.ANGELO_OT_macro_batch_run.name
+#. src: bpy.types.ANGELO_OT_macro_run.name
+msgid "Macro Name"
+msgstr "巨集名稱"
 
 #. src: angelo_agent/jewelry_card_spec.py
 msgid "Macro Studio"
@@ -28123,7 +28716,9 @@ msgid "MaterialX Export Folder"
 msgstr "MaterialX 匯出資料夾"
 
 #. src: angelo_agent/library_overlay_draw.py
+#. src: angelo_agent/semantic_asset_agent.py
 #. src: bpy.types.ANGELO_OT_library_open.kind:'TEXTURE'
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind:'material'
 msgid "Materials"
 msgstr "材質"
 
@@ -28195,6 +28790,10 @@ msgstr "最大骨盆下沉"
 msgid "Max Ray Distance"
 msgstr "最大射線距離"
 
+#. src: bpy.types.ANGELO_OT_scene_qa_sweep.max_frames
+msgid "Max Sampled Frames"
+msgstr "最大取樣影格數"
+
 #. src: bpy.types.ANGELO_OT_voice_dictate.max_seconds
 msgid "Max Seconds"
 msgstr "最長秒數"
@@ -28265,6 +28864,10 @@ msgstr "測量鬆量"
 msgid "Measure Paper_mm grain stretch, KES range compliance, and display-surface crossings on active garment"
 msgstr "量測作用中服裝的 Paper_mm 經緯拉伸、KES 範圍合規性及顯示表面穿插"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Measure Selected Pair"
+msgstr "測量所選配對"
+
 #. src: bpy.types.ANGELO_OT_garment_pattern_edit.operation:'MEASURE_TAPE'
 msgid "Measure Tape"
 msgstr "捲尺"
@@ -28280,6 +28883,10 @@ msgstr "將角色身體與服裝圍度與標準尺碼表比對，以計算裁縫
 #. src: angelo_agent/flesh.py
 msgid "Measure body"
 msgstr "測量身體"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Measure exact BVH4 surface gap or penetration depth between two selected meshes"
+msgstr "測量兩個所選網格之間精確的 BVH4 表面間隙或穿透深度"
 
 #. src: bpy.types.Modifier.type:'TENSION'
 msgid "Measure stretch and compression against a rest shape as attributes"
@@ -28583,6 +29190,10 @@ msgstr "為帶有變形目標（形狀鍵）的檔案合併頂點，使形狀鍵
 msgid "Merge every playing layer into one in a single pass: the lowest playing layer is keyed over the frame range so that it alone plays what all did, becomes the bottom layer, and the others are removed (references to them must not be used afterwards)"
 msgstr "一次將所有正在播放的圖層合併為一個：最低的正在播放圖層會在影格範圍內設定關鍵影格，使其單獨播放所有圖層原本播放的內容，成為最底層，其餘圖層會被移除（之後不得再使用對它們的參照）"
 
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "Merge selected 3D Gaussian Splat clouds in world space with SH band rotation"
+msgstr "在世界空間中合併所選 3D 高斯潑濺點雲並執行球諧波段旋轉"
+
 #. src: source/blender/makesrna/intern/rna_action.cc
 msgid "Merge the layer into the layer below it and remove it: the layer below is keyed over the frame range so that it alone plays what both did"
 msgstr "將圖層合併到其下方的圖層並移除它：下方的圖層會在影格範圍內設定關鍵影格，使其單獨播放兩者原本播放的內容"
@@ -28754,12 +29365,14 @@ msgstr "金屬"
 msgid "Metal GPU · {name}"
 msgstr "Metal GPU · {name}"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'AUTO'
 msgid "Metal on macOS, Direct3D 12 on Windows, Vulkan on Linux"
 msgstr "macOS 使用 Metal，Windows 使用 Direct3D 12，Linux 使用 Vulkan"
 
 #. src: angelo_agent/bake_maps_text.py
+#. src: angelo_agent/gsplat_edit_ops.py
 #. src: angelo_agent/learn_cards.py
+#. src: bpy.types.ANGELO_OT_gsplat_relight.metallic
 msgid "Metallic"
 msgstr "金屬度"
 
@@ -29163,6 +29776,7 @@ msgstr "混合"
 msgid "Mixed temperate forest"
 msgstr "溫帶混合林"
 
+#. src: angelo_agent/gsplat_edit_ops.py
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 #. src: angelo_agent/hand_grab_card.py
 #. src: angelo_agent/learn_cards.py
@@ -29171,6 +29785,7 @@ msgstr "溫帶混合林"
 #. src: bpy.types.ANGELO_OT_extract_root_motion.mode
 #. src: bpy.types.ANGELO_OT_foliage_stroke.mode
 #. src: bpy.types.ANGELO_OT_garment_pattern_snapshot.mode
+#. src: bpy.types.ANGELO_OT_gsplat_crop.mode
 #. src: bpy.types.ANGELO_OT_hand_grab_prop.mode
 #. src: bpy.types.ANGELO_OT_parametric_array_build.mode
 #. src: bpy.types.ANGELO_OT_pixel_paint.mode
@@ -29270,6 +29885,10 @@ msgstr "模型伺服器已移除"
 msgid "Model unavailable"
 msgstr "模型無法使用"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Model with a parametric B-Rep and NURBS CAD kernel featuring fillets, chamfers, shelling and lossless STEP, IGES and 3DM exchange."
+msgstr "使用支援圓角、倒角、抽殼及無損 STEP、IGES 與 3DM 交換的參數化 B-Rep 與 NURBS CAD 核心進行建模。"
+
 #. src: angelo_agent/approvals.py
 msgid "Model: {model}"
 msgstr "模型：{model}"
@@ -29280,9 +29899,11 @@ msgstr "建模基礎"
 
 #. src: angelo_agent/flow_nodes.py
 #. src: angelo_agent/library_overlay_draw.py
+#. src: angelo_agent/semantic_asset_agent.py
 #. src: angelo_agent/studio_assets.py
 #. src: bpy.types.ANGELO_FlowSocketModels
 #. src: bpy.types.ANGELO_OT_library_open.kind:'MODEL'
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind:'model'
 msgid "Models"
 msgstr "模型"
 
@@ -29593,6 +30214,10 @@ msgstr "將指標移到按鈕上，然後點選"
 msgid "Move or close the card over this panel to add this asset."
 msgstr "移動或關閉此面板上方的卡片以新增此素材。"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Move quad retopology field smoothing, occupancy UV packing, geodesic voxel skinning and hair collision to native C++ and GPU."
+msgstr "將四邊面重拓撲方向場平滑、佔位 UV 打包、測地線體素蒙皮與毛髮碰撞遷移至原生 C++ 與 GPU。"
+
 #. src: angelo_agent/foliage_brush_draw.py
 msgid "Move selected · LMB/Enter confirm · Esc/RMB cancel"
 msgstr "移動選取項目 · LMB/Enter 確認 · Esc/RMB 取消"
@@ -29625,6 +30250,10 @@ msgstr "將根骨骼的頭部移到骨架原點，位於地面上"
 #. src: angelo_agent/helpers_ui.py
 msgid "Move the selected objects into a new collection, named after the active object"
 msgstr "把所選物體移到以作用中物體命名的新集盒中"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Move the timeline cursor to the frame flagged by Timeline QA"
+msgstr "將時間軸游標移動至時間軸 QA 標記的影格"
 
 #. src: angelo_agent/conversations_ui.py
 msgid "Move this chat to Recently Deleted, where you can restore it"
@@ -29804,6 +30433,7 @@ msgstr "西北"
 #. src: bpy.types.ANGELO_OT_collect.name
 #. src: bpy.types.ANGELO_OT_detail_cables.system_name
 #. src: bpy.types.ANGELO_OT_foliage_generate.name
+#. src: bpy.types.ANGELO_OT_macro_save_last.name
 #. src: bpy.types.ANGELO_OT_new_connection.connection_name
 #. src: bpy.types.ANGELO_OT_rename_conversation.name
 #. src: bpy.types.ANGELO_OT_scatter.system_name
@@ -29819,6 +30449,7 @@ msgstr "西北"
 #. src: bpy.types.ANGELO_PG_web_uniform.name
 #. src: bpy.types.AngeloDecalSettings.name
 #. src: bpy.types.AngeloPhysicsSettings.name
+#. src: bpy.types.AngeloUnrealRenderSettings.name
 #. src: bpy.types.AngeloVRMColliderItem.name
 #. src: bpy.types.AngeloVRMConfig.name
 #. src: bpy.types.AngeloVRMExpressionBind.name
@@ -30044,7 +30675,7 @@ msgstr "神經姿勢變形器、毛髮/羽毛梳理、生物運動、軟組織�
 msgid "Neutral"
 msgstr "中性"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'DETAIL_LIGHTING'
 msgid "Neutral diffuse lighting inspection with normal maps"
 msgstr "含法線貼圖的中性漫反射光照檢查"
 
@@ -30105,7 +30736,7 @@ msgstr "新增角色"
 
 #. src: angelo_agent/chat_notices.py
 #. src: angelo_agent/conversations_popover.py
-#. src: angelo_agent/sessions.py
+#. src: angelo_agent/ui_text.py
 msgid "New chat"
 msgstr "新對話"
 
@@ -30327,6 +30958,10 @@ msgstr "此卡片沒有可用的作用中場景。"
 msgid "No active scene available for viewport capture"
 msgstr "沒有可用於視圖區擷取的作用中場景"
 
+#. src: angelo_agent/agent_macro_ui.py
+msgid "No active scene available."
+msgstr "目前沒有可用的場景。"
+
 #. src: angelo_agent/approvals.py
 msgid "No additional face-set constraint."
 msgstr "無額外的面集限制。"
@@ -30421,6 +31056,15 @@ msgstr "無碰撞外形"
 #. src: angelo_agent/face_rig_capture.py
 msgid "No column is named after a face shape (eyeBlinkLeft, jawOpen...)"
 msgstr "沒有以臉部形狀命名的欄（eyeBlinkLeft、jawOpen...）"
+
+#. src: angelo_agent/server_offload_panel.py
+#. src: angelo_agent/server_offload_ui.py
+msgid "No compute server URL configured."
+msgstr "未設定運算伺服器 URL。"
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "No compute server configured"
+msgstr "未設定運算伺服器"
 
 #. src: angelo_agent/ui.py
 msgid "No connections yet."
@@ -30530,6 +31174,10 @@ msgstr "尚未快取膝蓋跳動問題影格 — 請先點選「檢查膝蓋」�
 #. src: angelo_agent/light_card.py
 msgid "No lights yet. Add Rig Lights, or Place Light from the + menu."
 msgstr "還沒有燈光。加入布光燈,或使用 + 選單中的放置燈光。"
+
+#. src: angelo_agent/semantic_asset_agent.py
+msgid "No local/studio assets matched '{query}'."
+msgstr "沒有符合「{query}」的本機/工作室資產。"
 
 #. src: angelo_agent/team_chat.py
 msgid "No longer a member · ask your admin"
@@ -30710,6 +31358,14 @@ msgstr "無星星和月亮"
 msgid "No such job"
 msgstr "沒有此工作"
 
+#. src: angelo_agent/agent_macro_ui.py
+msgid "No supported 3D assets (.glb/.obj/.usd/.blend) found in folder."
+msgstr "資料夾中找不到支援的 3D 資產（.glb/.obj/.usd/.blend）。"
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "No supported 3D assets found in input folder"
+msgstr "輸入資料夾中找不到支援的 3D 資產"
+
 #. src: angelo_agent/key_store.py
 msgid "No supported key store on this system"
 msgstr "此系統上沒有支援的金鑰儲存區"
@@ -30741,6 +31397,10 @@ msgstr "找不到轉面參考影像或 Angelo_Ref_* 平面"
 #. src: angelo_agent/fab_overlay_footer.py
 msgid "No version can be added."
 msgstr "沒有可新增的版本。"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "No visible mesh objects in the scene."
+msgstr "場景中沒有可見的網格物體。"
 
 #. src: angelo_agent/scatter_ui.py
 msgid "No wind on {system}"
@@ -30965,6 +31625,10 @@ msgstr "尚未檢查"
 #. src: angelo_agent/updates_prefs.py
 msgid "Not checked yet."
 msgstr "尚未檢查。"
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "Not configured"
+msgstr "未設定"
 
 #. src: angelo_agent/fab_overlay.py
 msgid "Not confirmed"
@@ -31400,10 +32064,18 @@ msgstr "物體「{name}」具有奇異世界變換矩陣"
 msgid "Object > Apply > All Transforms (or + > Model > Quick Helpers)"
 msgstr "物體 > 套用 > 全部變換（或 + > 建模 > 快速輔助）"
 
+#. src: bpy.types.ANGELO_OT_scene_qa_select.object_name
+msgid "Object Name"
+msgstr "物體名稱"
+
 #. src: angelo_agent/animator_pack_card_text.py
 #. src: bpy.types.ANGELO_OT_anim_space_switch.space_type:'OBJECT'
 msgid "Object Target"
 msgstr "物體目標"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Object not found: {name}"
+msgstr "找不到物體：{name}"
 
 #. src: source/blender/makesrna/intern/rna_object_api.cc
 msgid "Object space"
@@ -31562,11 +32234,63 @@ msgstr "關閉 · 保留 {size}"
 msgid "Off: memory only; enter it again after restarting."
 msgstr "關閉：僅存於記憶體；重新啟動後需再次輸入。"
 
+#. src: angelo_agent/providers_page_compute.py
 #. src: angelo_agent/providers_page_team.py
 msgid "Offline"
 msgstr "離線"
 
+#. src: angelo_agent/voice_dictate.py
+msgid "Offline Linux Speech dictation is ready via Angelo's bundled helper. Spoken audio stays on this machine."
+msgstr "透過 Angelo 隨附的小幫手，離線 Linux 語音聽寫已就緒。語音音訊僅保留在本機上。"
+
+#. src: angelo_agent/voice_dictate.py
+msgid "Offline Windows Speech dictation is ready via Angelo's bundled helper. Spoken audio stays on this PC."
+msgstr "透過 Angelo 隨附的小幫手，離線 Windows 語音聽寫已就緒。語音音訊僅保留在此電腦上。"
+
+#. src: angelo_agent/voice_dictate.py
+msgid "Offline dictation unavailable (cloud fallback not configured)"
+msgstr "離線聽寫無法使用（尚未設定雲端備援）"
+
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'FLUID_SMOKE'
+msgid "Offload 3D smoke and fire simulation to the compute server"
+msgstr "將 3D 煙霧與火焰模擬卸載至運算伺服器"
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "Offload Cycles bakes, fluid/cloth sims, and headless GPU renders to a dedicated server."
+msgstr "將 Cycles 烘焙、流體/布料模擬以及無頭 GPU 算繪卸載至專用伺服器。"
+
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'BAKE'
+msgid "Offload Cycles texture-set baking to the compute server"
+msgstr "將 Cycles 紋理集烘焙卸載至運算伺服器"
+
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'CLOTH'
+msgid "Offload cloth draping and simulation to the compute server"
+msgstr "將布料垂墜與模擬卸載至運算伺服器"
+
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'FLUID_LIQUID'
+msgid "Offload liquid simulation and meshing to the compute server"
+msgstr "將液體模擬與網格化卸載至運算伺服器"
+
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'BATCH_EXPORT'
+msgid "Offload multi-asset batch pipeline to the compute server"
+msgstr "將多資產批次管線卸載至運算伺服器"
+
+#. src: angelo_agent/bake_maps_operator.py
+#. src: bpy.types.ANGELO_OT_bake_maps.send_to_server
+msgid "Offload this bake to the configured studio/cloud angelo-server in the background"
+msgstr "在背景將此烘焙卸載至已設定的工作室/雲端 angelo-server"
+
+#. src: angelo_agent/server_offload_ui.py
+msgid "Offloaded {kind} to {url} — keep modeling while server runs (output: {out})"
+msgstr "已將 {kind} 卸載至 {url} —— 伺服器執行期間您可繼續建模（輸出：{out}）"
+
 #. src: angelo_agent/anim_layers_ui.py
+#. src: angelo_agent/chat_rows_v320.py
 #. src: angelo_agent/learn_cards.py
 #. src: angelo_agent/vrm_props.py
 #. src: bpy.types.ANGELO_OT_anim_layer.mix_mode:'OFFSET'
@@ -31837,37 +32561,53 @@ msgstr "在 {subject} 上"
 msgid "On · {size}"
 msgstr "開啟 · {size}"
 
-#. src: angelo_agent/voice.py
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device Linux Speech (offline local helper)"
+msgstr "裝置端 Linux 語音（離線本機小幫手）"
+
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device Windows Speech (offline SAPI helper)"
+msgstr "裝置端 Windows 語音（離線 SAPI 小幫手）"
+
+#. src: angelo_agent/voice_dictate.py
 msgid "On-device macOS Speech (bundled helper)"
 msgstr "裝置端 macOS 語音（內建輔助程式）"
 
-#. src: angelo_agent/voice.py
+#. src: angelo_agent/voice_dictate.py
 msgid "On-device macOS Speech dictation is ready via Angelo's bundled helper. Spoken audio stays on this Mac."
 msgstr "透過 Angelo 內建輔助程式即可使用裝置端 macOS 語音聽寫。語音音訊保留於此 Mac。"
 
 #. src: angelo_agent/voice_ui.py
-msgid "On-device macOS Speech dictation is unavailable ({locale})."
-msgstr "裝置端 macOS 語音聽寫無法使用（{locale}）。"
+msgid "On-device offline Speech dictation is unavailable ({locale})."
+msgstr "裝置端離線語音聽寫無法使用（{locale}）。"
 
 #. src: angelo_agent/voice_ui.py
-msgid "On-device macOS Speech helper detected and ready ({locale})."
-msgstr "已偵測到裝置端 macOS 語音輔助程式並已就緒（{locale}）。"
+msgid "On-device offline Speech helper detected and ready ({locale})."
+msgstr "已偵測到裝置端離線語音小幫手並準備就緒（{locale}）。"
 
-#. src: angelo_agent/voice.py
-msgid "On-device macOS Speech is available on macOS only. On Windows and Linux, voice dictation requires a configured cloud speech-to-text provider fallback."
-msgstr "裝置端 macOS 語音僅適用於 macOS。在 Windows 與 Linux 上，語音聽寫需要設定雲端語音轉文字備援供應商。"
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device offline dictation helper is not bundled. This platform uses your configured cloud speech-to-text provider fallback; spoken audio is sent to that provider."
+msgstr "未封裝裝置端離線聽寫小幫手。此平台將使用您設定的雲端語音轉文字供應商作為備援；語音音訊將傳送至該供應商。"
 
-#. src: angelo_agent/voice.py
-msgid "On-device macOS Speech is macOS-only. This platform uses your configured cloud speech-to-text provider fallback; spoken audio is sent to that provider."
-msgstr "裝置端 macOS 語音僅適用於 macOS。此平台使用您設定的雲端語音轉文字備援供應商；語音音訊將傳送至該供應商。"
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device speech model is unavailable for {locale}."
+msgstr "{locale} 的裝置端語音模型無法使用。"
 
-#. src: angelo_agent/voice.py
-msgid "On-device macOS Speech model is unavailable for {locale}."
-msgstr "裝置端 macOS 語音模型不支援 {locale}。"
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device speech model is unavailable."
+msgstr "裝置端語音模型無法使用。"
 
-#. src: angelo_agent/voice.py
-msgid "On-device macOS Speech model is unavailable."
-msgstr "裝置端 macOS 語音模型無法使用。"
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device speech recognition is currently unavailable."
+msgstr "裝置端語音辨識目前無法使用。"
+
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device speech recognition is unavailable for {locale}."
+msgstr "{locale} 的裝置端語音辨識無法使用。"
+
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device speech recognition is unavailable: {detail}"
+msgstr "裝置端語音辨識無法使用：{detail}"
 
 #. src: angelo_agent/ui.py
 msgid "On: saved in {location} for this profile."
@@ -32812,7 +33552,7 @@ msgstr "最佳化容許誤差"
 msgid "Optimized for"
 msgstr "最佳化對象"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.project_path
 msgid "Optional .uproject file (leave blank to use Angelo's temporary scratch host project)"
 msgstr "選用的 .uproject 檔案（留空則使用 Angelo 的暫存託管專案）"
 
@@ -32899,6 +33639,10 @@ msgstr "歸類整理"
 #. src: angelo_agent/chat_titles.py
 msgid "Organize a library asset"
 msgstr "整理素材庫素材"
+
+#. src: angelo_agent/node_graph_coauthor.py
+msgid "Organize the active Shader or Geometry Nodes graph with semantic frames and reroutes"
+msgstr "使用語意框架與轉接點整理目前使用中的著色器或幾何節點圖"
 
 #. src: angelo_agent/chat_titles.py
 msgid "Organized library asset"
@@ -33003,7 +33747,7 @@ msgstr "其他人可以變更此 Angelo 資料夾，因此 Angelo 不會自行�
 msgid "Our sun: 5,772 K"
 msgstr "我們的太陽：5,772 K"
 
-#. src: angelo_agent/animator_trails_ghost.py
+#. src: angelo_agent/animator_trails_draw.py
 msgid "Out"
 msgstr "出"
 
@@ -33097,6 +33841,8 @@ msgstr "輸出動作名稱"
 #. src: angelo_agent/v30_pipeline_card.py
 #. src: bpy.types.ANGELO_OT_bake_maps.output
 #. src: bpy.types.ANGELO_OT_blockout_video_render.output_dir
+#. src: bpy.types.ANGELO_OT_macro_batch_run.output_dir
+#. src: bpy.types.ANGELO_OT_server_offload_run.output_dir
 #. src: bpy.types.ANGELO_OT_take_batch_render.output_dir
 msgid "Output Folder"
 msgstr "輸出資料夾"
@@ -33162,7 +33908,7 @@ msgstr "陰天 · {kelvin} K"
 msgid "Overhead and soft"
 msgstr "頂部柔光"
 
-#. src: bpy.types.SpaceUVEditor.inspect_overlap
+#. src: angelo_agent/scene_qa_ui.py
 #. src: source/blender/makesrna/intern/rna_space.cc
 msgid "Overlapping"
 msgstr "重疊"
@@ -33421,6 +34167,10 @@ msgstr "沿筆畫繪製"
 msgid "Paint and dress landscapes with Foliage Studio: a 6-mode viewport brush (Paint, Erase, Stamp, Fill, Select and Reapply), multi-species palettes with automatic LODs, and Photo-to-Foliage plant generation from local extraction or paid AI models."
 msgstr "使用植被工作室（Foliage Studio）繪製並佈置景觀地形：提供 6 種檢視埠筆刷模式（繪製、擦除、圖章、填滿、選取與重新套用）、具備自動 LOD 的多物種色板，以及透過本機擷取或付費 AI 模型從照片生成植被。"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Paint and sculpt 10M+ meshes and 4K/8K UDIMs with dirty-tile baking, tilt curves, tile streaming and frame budgets."
+msgstr "利用變動圖塊烘焙、傾斜曲線、圖塊串流載入與影格預算，在千萬面以上網格及 4K/8K UDIM 上流暢繪製與雕塑。"
+
 #. src: angelo_agent/hair_texture_ui.py
 #. src: bpy.types.ANGELO_PG_hair_brush.target:'HIDE'
 msgid "Paint black on the layer mask"
@@ -33632,6 +34382,12 @@ msgstr "參數楔形相依圖"
 msgid "Parameters"
 msgstr "參數"
 
+#. src: bpy.types.ANGELO_OT_macro_batch_run.params_json
+#. src: bpy.types.ANGELO_OT_macro_run.params_json
+#. src: bpy.types.ANGELO_OT_server_offload_run.params_json
+msgid "Parameters JSON"
+msgstr "參數 JSON"
+
 #. src: angelo_agent/learn_routes_angelo_text.py
 #. src: angelo_agent/shelves_migrator_card.py
 #. src: angelo_agent/shelves_migrator_spec.py
@@ -33684,6 +34440,18 @@ msgstr "將變形骨骼的親代設為變形骨骼（單一變形階層），或
 #. src: angelo_agent/engine_export_card.py
 msgid "Parent the moving objects to an armature, or export one file per clip"
 msgstr "將移動的物件設為骨架的子物件，或每個片段匯出一個檔案"
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Park"
+msgstr "休眠"
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Parked"
+msgstr "已休眠"
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Parking remote session {sid}…"
+msgstr "正在休眠遠端工作階段 {sid}…"
 
 #. src: angelo_agent/learn_cards.py
 msgid "Part"
@@ -33908,11 +34676,11 @@ msgstr "路徑曲線"
 msgid "Path Easing & Even Speed"
 msgstr "路徑緩動與均勻速度"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode:'PATH_TRACER'
 msgid "Path Tracer"
 msgstr "路徑追蹤器"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.path_tracer_samples
 msgid "Path Tracer Samples"
 msgstr "路徑追蹤取樣數"
 
@@ -33924,7 +34692,7 @@ msgstr "代理程式指令碼填寫、指向某個位置的路徑設定（例如
 msgid "Path to .step, .iges, .dxf, .dwg, .3dm or .ifc"
 msgstr "指向 .step、.iges、.dxf、.dwg、.3dm 或 .ifc 的路徑"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.executable_path
 msgid "Path to AgentEditor / UnrealEditor binary or engine root folder (blank auto-detects)"
 msgstr "AgentEditor / UnrealEditor 執行檔或引擎根目錄路徑（留空則自動偵測）"
 
@@ -34108,6 +34876,10 @@ msgstr "適用於 EEVEE 的逐光源 NPR 著色"
 #. src: bpy.types.ANGELO_OT_checkpoint_retention.user_confirmed
 msgid "Permanently remove only the exact snapshots listed above"
 msgstr "僅永久移除上方列出的這些快照"
+
+#. src: bpy.types.ANGELO_OT_server_offload_config.allow_insecure_http
+msgid "Permit plaintext http:// for non-loopback studio LAN servers"
+msgstr "允許非迴圈的工作室區網伺服器使用明文 http://"
 
 #. src: bpy.types.AngeloVRMConfig.commercial_usage:'personalNonProfit'
 msgid "Personal Non-Profit"
@@ -34700,6 +35472,8 @@ msgstr "計畫 · {title}"
 msgid "Planar Fold Finish"
 msgstr "平面摺痕處理"
 
+#. src: angelo_agent/gsplat_edit_ops.py
+#. src: bpy.types.ANGELO_OT_gsplat_crop.mode:'PLANE'
 #. src: bpy.types.ANGELO_OT_snap_25d.lock_plane
 msgid "Plane"
 msgstr "平面"
@@ -34899,6 +35673,10 @@ msgstr "口袋側邊"
 msgid "Point"
 msgstr "點光"
 
+#. src: angelo_agent/providers_page_compute.py
+msgid "Point Angelo at a studio GPU machine or cloud compute server for remote rendering and offload."
+msgstr "將 Angelo 指向工作室 GPU 機器或雲端運算伺服器以進行遠端算繪與作業卸載。"
+
 #. src: bpy.types.DepsgraphUpdate.angelo_recalc:'POINT_CACHE'
 msgid "Point Cache"
 msgstr "點快取"
@@ -34998,6 +35776,10 @@ msgstr "多邊形數超出此 Tripo 模型支援的範圍"
 #. src: bpy.types.ANGELO_OT_shape_cut.shape:'POLYGON'
 msgid "Polygon"
 msgstr "多邊形"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Pool GPU buffers, alias FP16 activations and compress snapshots and checkpoints to cut peak RAM, VRAM and disk use."
+msgstr "池化 GPU 緩衝區、共用 FP16 啟用記憶體並壓縮快照與檢查點，以降低峰值記憶體、顯示記憶體與磁碟佔用。"
 
 #. src: angelo_agent/face_rig_live.py
 #. src: bpy.types.ANGELO_OT_face_live.port
@@ -35198,6 +35980,10 @@ msgstr "正值向轉彎內側傾斜，負值向外側傾斜"
 #. src: angelo_agent/shelves_migrator_spec.py
 msgid "Post-Render Light Mixer & Light Groups"
 msgstr "算繪後燈光混合器與燈光群組"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Post-action warning"
+msgstr "操作後警告"
 
 #. src: angelo_agent/learn_cards.py
 #. src: bpy.types.ANGELO_OT_hand_grab_prop.grip_style:'POWER'
@@ -35467,6 +36253,10 @@ msgstr "預覽 · 建立在場景的副本上"
 msgid "Preview · not applied"
 msgstr "預覽 · 未套用"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Preview “{name}”"
+msgstr "預覽「{name}」"
+
 #. src: angelo_agent/agent_workspace_ui.py
 msgid "Preview, controls or checks changed during review; reopen the exact preview"
 msgstr "檢閱期間預覽、控制項或檢查已變更；請重新開啟確切預覽"
@@ -35673,6 +36463,10 @@ msgstr "專案 Exports/GameDev 資料夾"
 msgid "Project Exports/Jewelry folder"
 msgstr "專案 Exports/Jewelry 資料夾"
 
+#. src: angelo_agent/agent_macro_card.py
+msgid "Project Exports/Macros folder"
+msgstr "專案 Exports/Macros 資料夾"
+
 #. src: angelo_agent/openpbr_card.py
 msgid "Project Exports/MaterialX folder"
 msgstr "專案 Exports/MaterialX 資料夾"
@@ -35698,7 +36492,7 @@ msgstr "專案資料夾控制 / 位置"
 msgid "Project Folders…"
 msgstr "專案資料夾…"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.project_path
 msgid "Project Override"
 msgstr "專案覆寫"
 
@@ -35931,6 +36725,11 @@ msgid ""
 msgstr ""
 "物體 %s（程式庫 <NONE>）的代理已遺失\n"
 
+#. src: angelo_agent/gsplat_edit_ops.py
+#. src: bpy.types.ANGELO_OT_gsplat_crop.prune_floaters
+msgid "Prune Floaters"
+msgstr "修剪懸浮雜點"
+
 #. src: angelo_agent/studio_provider_ui.py
 msgid "Psychedelia"
 msgstr "迷幻"
@@ -35996,6 +36795,11 @@ msgstr "鼓起"
 msgid "Pull Feet (Keep Hips)"
 msgstr "拉回腳部（固定骨盆）"
 
+#. src: angelo_agent/semantic_asset_agent.py
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.pull_top_match
+msgid "Pull Top Match Into Scene"
+msgstr "將最佳符合項拉入場景"
+
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Pull and fold garments directly in 3D during Live Grab Drape and the 2D Pattern CAD Editor with force-limited grabbing (2 N cap) so stiff fabrics resist over-stretching, alongside dense 5 mm cloth stability with cloth-to-cloth friction, Chebyshev acceleration, strain limiting and crossing repair."
 msgstr "在即時抓取垂墜與 2D 版型 CAD 編輯器中直接於 3D 空間拉扯與摺疊服裝，支援限力抓取（2 N 上限）防止硬挺布料過度拉伸，並結合布料間摩擦、Chebyshev 加速、應變限制與穿插修復，確保高密 5 mm 布料的穩定性。"
@@ -36009,6 +36813,10 @@ msgstr "將筆刷掃過的頂點依 offset_mm 拉附至頭部/耳朵/圖層碰�
 #. src: bpy.types.ANGELO_OT_anim_slider_scrub.mode:'BLEND_NEIGHBOR'
 msgid "Pull keys toward the left (< 0) or right (> 0) neighboring keyframe"
 msgstr "將關鍵影格拉向左側（< 0）或右側（> 0）相鄰關鍵影格"
+
+#. src: angelo_agent/semantic_asset_agent.py
+msgid "Pulled '{name}' (score {score}): {objects} obj, {materials} mat."
+msgstr "已拉取「{name}」（評分 {score}）：{objects} 個物體，{materials} 個材質。"
 
 #. src: bpy.types.ANGELO_OT_garment_pattern_template.template:'PULLOVER_HOODIE'
 msgid "Pullover Hoodie"
@@ -36184,6 +36992,7 @@ msgstr "四足生物（4 足）"
 #. src: angelo_agent/studio_provider_ui.py
 #. src: angelo_agent/uv_layout_ui.py
 #. src: bpy.types.ANGELO_OT_uv_layout.packer:'QUALITY'
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode
 msgid "Quality"
 msgstr "品質"
 
@@ -36199,6 +37008,7 @@ msgstr "在不匯出網格的情況下查詢即時雕刻 PBVH；方向為零時�
 #. src: angelo_agent/chat_pending.py
 #. src: angelo_agent/flow_chat.py
 #. src: angelo_agent/job_chat.py
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/session_page.py
 #. src: angelo_agent/studio_state.py
 msgid "Queued"
@@ -36330,12 +37140,14 @@ msgstr "放射狀環形"
 msgid "Radiating arched blades and seed stalks"
 msgstr "放射狀拱形葉片與籽莖"
 
+#. src: angelo_agent/gsplat_edit_ops.py
 #. src: angelo_agent/hair_sculpt_mesh_brush.py
 #. src: angelo_agent/learn_cards.py
 #. src: angelo_agent/volume_array_card.py
 #. src: angelo_agent/vrm_props.py
 #. src: bpy.types.ANGELO_OT_detail_cables.radius
 #. src: bpy.types.ANGELO_OT_foliage_stroke.radius
+#. src: bpy.types.ANGELO_OT_gsplat_crop.radius
 #. src: bpy.types.ANGELO_OT_parametric_array_build.radius
 #. src: bpy.types.ANGELO_OT_scatter_paint.radius
 #. src: bpy.types.ANGELO_OT_shape_cut.radius
@@ -36357,6 +37169,10 @@ msgstr "半徑變化"
 msgid "Raised"
 msgstr "凸起"
 
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Ran '{name}' on {targets} in {ms} ms (0 tokens)."
+msgstr "已在 {targets} 上執行「{name}」，耗時 {ms} ms（0 Token）。"
+
 #. src: angelo_agent/chat_titles.py
 msgid "Ran Blender Python"
 msgstr "已執行 Blender Python"
@@ -36372,6 +37188,10 @@ msgstr "已執行生成流程"
 #. src: angelo_agent/activity_text.py
 msgid "Ran a script"
 msgstr "已執行指令稿"
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Ran macro '{name}' on {targets} in {ms} ms (0 tokens)"
+msgstr "已在 {targets} 上執行巨集「{name}」，耗時 {ms} ms（0 Token）"
 
 #. src: angelo_agent/shelves_migrator_ui.py
 msgid "Ran shelf tool: {tool}."
@@ -36809,6 +37629,11 @@ msgstr "推理"
 msgid "Reasoning effort · independent of Fast mode"
 msgstr "推理強度 · 與快速模式無關"
 
+#. src: angelo_agent/bake_maps_operator.py
+#. src: bpy.types.ANGELO_OT_bake_maps.incremental
+msgid "Rebake only touched/changed UDIM tiles and keep clean tiles on disk"
+msgstr "僅重新烘焙曾修改/變更的 UDIM 圖塊，並保留磁碟上的未變更圖塊"
+
 #. src: angelo_agent/editor_types.py
 msgid "Rebuild Angelo before switching chats: this native editor lacks safe cached-draft access"
 msgstr "切換對話前請重新建置 Angelo：此原生編輯器缺少安全的快取草稿存取"
@@ -36980,6 +37805,10 @@ msgstr "為剛確認其有效的呼叫者，依目前狀態記錄網格的邊、
 #. src: source/blender/makesrna/intern/rna_mesh_api.cc
 msgid "Record the vertex positions too. Off, for a caller that knows only the topology to be as it was: the positions stay marked as written"
 msgstr "同時記錄頂點位置。關閉用於只知道拓撲保持不變的呼叫者：位置仍標記為已寫入"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Record verified AI sequences as reusable zero-token macros and batch-run them across 100+ assets at zero LLM cost."
+msgstr "將經過驗證的 AI 操作序列錄製為可重複使用的零 Token 巨集，並以零 LLM 成本批次執行於 100+ 資產。"
 
 #. src: bpy.types.Image.angelo_source_loads_supported
 msgid "Recorded loads have descriptor or packed witnesses; false for movies, unloaded sources and failed stats. Does not certify exact bytes or complete frame/tile coverage"
@@ -37198,6 +38027,10 @@ msgstr "已在「{target}」上重新貼合 {bones_text}（最大位移 {mm} mm�
 msgid "Refitted {garment} onto {body}: 0 clips (rest pose)"
 msgstr "已將 {garment} 重新貼合至 {body}：0 處穿模（靜止姿勢）"
 
+#. src: angelo_agent/server_offload_panel.py
+msgid "Refresh"
+msgstr "重新整理"
+
 #. src: bpy.types.ANGELO_Preferences.context_rebase_tokens
 msgid "Refresh Claude context at (tokens)"
 msgstr "Claude 上下文重新整理門檻（token）"
@@ -37339,6 +38172,11 @@ msgstr "放開 {armature} 的手部"
 #. src: bpy.types.AngeloDecalSettings.use:'RELIEF'
 msgid "Relief"
 msgstr "浮雕"
+
+#. src: angelo_agent/gsplat_edit_ops.py
+#. src: bpy.types.ANGELO_OT_gsplat_relight.relight_strength
+msgid "Relight Strength"
+msgstr "重打光強度"
 
 #. src: angelo_agent/web_compat.py
 msgid "Relink or pack the image (File > External Data)"
@@ -37632,6 +38470,10 @@ msgstr "已從 {app} 移除 Angelo。"
 #. src: source/blender/blenkernel/intern/collection.cc
 msgid "Removed child collection '%s' of '%s': a dependency cycle"
 msgstr "已移除子集合 '%s'（父集合 '%s'）：相依循環"
+
+#. src: angelo_agent/changes_popup.py
+msgid "Removed created: {path}"
+msgstr "已移除新建檔案：{path}"
 
 #. src: angelo_agent/hair_sculpt_tool.py
 msgid "Removed last guide curve"
@@ -38277,7 +39119,7 @@ msgstr "解析度"
 msgid "Resolution Y"
 msgstr "解析度 Y"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.viewport_scale
 msgid "Resolution scale factor for interactive Rendered viewport frames"
 msgstr "互動式算繪視埠影格的解析度縮放係數"
 
@@ -38342,10 +39184,6 @@ msgstr "重新啟動 Angelo 以完成更新。之後會重新開啟您的檔案�
 #. src: angelo_agent/web_export.py
 msgid "Restart Angelo to use it"
 msgstr "重新啟動 Angelo 以使用它"
-
-#. src: angelo_agent/unreal_render_ui.py
-msgid "Restart Unreal 5.9 Worker"
-msgstr "重新啟動 Unreal 5.9 工作程序"
 
 #. src: angelo_agent/update_restart.py
 msgid "Restart Windows to finish the update: a file that was in use is replaced when Windows starts again."
@@ -38420,6 +39258,10 @@ msgstr "將骨骼樞軸恢復至上次關節重新貼合前的狀態"
 #. src: angelo_agent/char_conform_ui.py
 msgid "Restore exact pre-conform mesh geometry, expression shape keys, attachments, and armature rest bones"
 msgstr "恢復精確的貼合前網格幾何、表情形態鍵、附件與骨架靜止骨骼"
+
+#. src: angelo_agent/changes_popup.py
+msgid "Restore failed: {path}"
+msgstr "恢復失敗：{path}"
 
 #. src: angelo_agent/checkpoint_restore_ui.py
 msgid "Restore failed; the document was reloaded from safety snapshot {snapshot}"
@@ -38581,6 +39423,10 @@ msgstr "已將文件還原到您套用該預覽之前的狀態，並撤銷了 {c
 #. src: angelo_agent/conversations_ui.py
 msgid "Restored “{title}”."
 msgstr "已還原「{title}」。"
+
+#. src: angelo_agent/changes_popup.py
+msgid "Restored: {path}"
+msgstr "已恢復：{path}"
 
 #. src: angelo_agent/providers_page_team.py
 msgid "Restoring"
@@ -39271,6 +40117,11 @@ msgstr "Rigify 無法建立骨架綁定：{names}"
 msgid "Rigify is off: turn it on in Preferences > Add-ons, or run Rig from Markers yourself (it turns Rigify on for you)"
 msgstr "Rigify 已關閉：請在 偏好設定 > 附加元件 中開啟，或親自執行從標記綁定（它會為您開啟 Rigify）"
 
+#. src: angelo_agent/semantic_asset_agent.py
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind:'rig'
+msgid "Rigs / VRM"
+msgstr "骨架 / VRM"
+
 #. src: angelo_agent/vrm_props.py
 #. src: bpy.types.AngeloVRMMToonConfig.rim_color
 msgid "Rim Color"
@@ -39412,6 +40263,10 @@ msgstr "滾轉"
 msgid "Rolled Hem (mm)"
 msgstr "捲邊 (mm)"
 
+#. src: angelo_agent/changes_popup.py
+msgid "Rolled-back files:"
+msgstr "已回復檔案："
+
 #. src: angelo_agent/arch_cad_card.py
 msgid "Roof"
 msgstr "屋頂"
@@ -39527,9 +40382,11 @@ msgid "Rotation changed"
 msgstr "旋轉已變更"
 
 #. src: angelo_agent/bake_maps_text.py
+#. src: angelo_agent/gsplat_edit_ops.py
 #. src: angelo_agent/job_chat.py
 #. src: angelo_agent/learn_cards.py
 #. src: angelo_agent/surface_effects_ui.py
+#. src: bpy.types.ANGELO_OT_gsplat_relight.roughness
 msgid "Roughness"
 msgstr "粗糙度"
 
@@ -39779,6 +40636,10 @@ msgstr "同步 3D 鏡像前請先執行準備 2D 引導"
 msgid "Run Rig from Markers from a 3D view: it shows the markers to check first"
 msgstr "請在 3D 視圖中執行 從標記綁定：它會先顯示要檢查的標記"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Run Scene QA"
+msgstr "執行場景 QA"
+
 #. src: angelo_agent/garment_fold_draw.py
 msgid "Run Stylized Fold Sketch from a 3D Viewport"
 msgstr "請從 3D 視圖區執行風格化摺痕素描"
@@ -39837,6 +40698,18 @@ msgstr "全部執行"
 msgid "Run as a background job with progress and Cancel instead of blocking Angelo"
 msgstr "以具備進度與取消的背景工作執行，而不阻擋 Angelo"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Run automatic geometry, UV and silhouette self-QA checks inside the agent loop before a turn finishes."
+msgstr "在輪次結束前於代理迴圈內部自動執行幾何、UV 與輪廓自我檢核 QA。"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Run fast BVH4 geometry integrity and inter-mesh clearance checks on the current scene"
+msgstr "在目前場景上執行快速 BVH4 幾何完整性與網格間間隙檢查"
+
+#. src: bpy.types.ANGELO_Preferences.auto_qa_enabled
+msgid "Run fast BVH4 mesh integrity and clearance QA after agent edits to catch self-intersections, degenerate faces, and contact regressions automatically"
+msgstr "在代理編輯後執行快速 BVH4 網格完整性與間隙 QA，自動偵測自相交、退化面與接觸回歸問題"
+
 #. src: bpy.types.ANGELO_Preferences.helper_standing_consent
 msgid "Run fast helper models without asking"
 msgstr "無須詢問即可執行快速輔助模型"
@@ -39844,6 +40717,10 @@ msgstr "無須詢問即可執行快速輔助模型"
 #. src: angelo_agent/garment_pattern_ops.py
 msgid "Run non-destructive 3D cloth stretch heatmap, body penetration, and face-orientation diagnosis"
 msgstr "執行非破壞性 3D 布料拉伸熱圖、身體穿插與面朝向診斷"
+
+#. src: angelo_agent/agent_macro_card.py
+msgid "Run on Selected (0 Tokens)"
+msgstr "於選取項目執行（0 Token）"
 
 #. src: angelo_agent/face_rig_ops.py
 #. src: bpy.types.ANGELO_OT_face_expressions.allow_large
@@ -39902,6 +40779,7 @@ msgstr "執行 {count} 項"
 #. src: angelo_agent/flow_chat.py
 #. src: angelo_agent/garment_live_drape.py
 #. src: angelo_agent/job_chat.py
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/session_page.py
 #. src: angelo_agent/ui_kit_status.py
 msgid "Running"
@@ -40038,6 +40916,10 @@ msgstr "從 Angelo 視窗取樣色彩並建立蠟筆材質"
 msgid "Sample a color from the Angelo window to store in a property"
 msgstr "從 Angelo 視窗取樣色彩以儲存至屬性"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Sample animation frames across the scene range and flag interpenetration or geometry regressions"
+msgstr "在場景影格範圍內取樣動畫影格並標記穿插或幾何退化問題"
+
 #. src: angelo_agent/bake_maps_operator.py
 #. src: angelo_agent/learn_cards.py
 #. src: bpy.types.ANGELO_OT_bake_maps.samples
@@ -40049,7 +40931,7 @@ msgstr "採樣數"
 msgid "Samples a texel"
 msgstr "每紋素採樣數"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.path_tracer_samples
 msgid "Samples per pixel when Quality is set to Path Tracer"
 msgstr "當品質設為路徑追蹤器時的每像素取樣數"
 
@@ -40105,6 +40987,10 @@ msgstr "「儲存當機報告」在為您輸入的名稱加上 .json 時，不�
 msgid "Save Fabric"
 msgstr "儲存布料"
 
+#. src: angelo_agent/agent_macro_card.py
+msgid "Save Last AI Sequence"
+msgstr "儲存最近 AI 操作序列"
+
 #. src: angelo_agent/shape_key_card.py
 msgid "Save Preset…"
 msgstr "儲存預設…"
@@ -40122,6 +41008,10 @@ msgstr "儲存所選骨骼"
 #. src: angelo_agent/animator_pack_card_text.py
 msgid "Save Selection"
 msgstr "儲存選取項目"
+
+#. src: angelo_agent/server_offload_ui.py
+msgid "Save Server"
+msgstr "儲存伺服器"
 
 #. src: angelo_agent/learn_cards.py
 msgid "Save Shape Key"
@@ -40256,6 +41146,10 @@ msgstr "將此流程儲存到流程庫，供其他專案使用"
 msgid "Save to Library"
 msgstr "儲存至素材庫"
 
+#. src: bpy.types.ANGELO_OT_scene_qa_baseline_accept.save_sidecar
+msgid "Save to Project Folder"
+msgstr "儲存至專案資料夾"
+
 #. src: angelo_agent/activity_text.py
 msgid "Save to the team library"
 msgstr "儲存到團隊素材庫"
@@ -40263,6 +41157,10 @@ msgstr "儲存到團隊素材庫"
 #. src: angelo_agent/team_library_approvals.py
 msgid "Save to your team library"
 msgstr "儲存至團隊素材庫"
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Save verified AI sequences as deterministic zero-token pipeline buttons for 1 or 100+ assets"
+msgstr "將經驗證的 AI 序列儲存為確定性的零 Token 管線按鈕，適用於 1 個或 100+ 資產"
 
 #. src: angelo_agent/engine_link_tool_approvals.py
 msgid "Save {asset} for {engine}"
@@ -40276,6 +41174,10 @@ msgstr "若要讓取消恢復分塊，請先儲存 {images}。"
 msgid "Save, and keep a numbered copy of what was saved in a versions folder beside the file"
 msgstr "儲存，並在檔案旁的版本資料夾裡保留一份有編號的副本"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Save, parameterize and batch-execute zero-token Angelo agent macros across asset libraries and headless server workers."
+msgstr "儲存、參數化並在資產庫與無頭伺服器工作節點上批次執行零 Token 的 Angelo 代理巨集。"
+
 #. src: angelo_agent/garment_pattern_graph_ops.py
 msgid "Save, restore, list, or delete a named 2D pattern and 3D drape snapshot on the active garment"
 msgstr "在作用中服裝上儲存、還原、列出或刪除命名的 2D 版型與 3D 垂墜快照"
@@ -40288,13 +41190,29 @@ msgstr "在作用中骨架上儲存、選取、插格、重設或自動建立命
 msgid "Saved"
 msgstr "已儲存"
 
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Saved '{name}' ({steps} steps, 0 tokens on replay)."
+msgstr "已儲存「{name}」（{steps} 步，重播消耗 0 Token）。"
+
 #. src: angelo_agent/mcp_media.py
 msgid "Saved MCP task record is invalid"
 msgstr "已儲存的 MCP 工作記錄無效"
 
+#. src: angelo_agent/agent_macro_card.py
+msgid "Saved Macro"
+msgstr "已儲存的巨集"
+
 #. src: angelo_agent/magnific_media.py
 msgid "Saved Magnific task record is invalid"
 msgstr "已儲存的 Magnific 工作記錄無效"
+
+#. src: angelo_agent/server_offload_ui.py
+msgid "Saved compute server settings"
+msgstr "已儲存運算伺服器設定"
+
+#. src: angelo_agent/server_offload_ui.py
+msgid "Saved compute server settings — checking connection…"
+msgstr "已儲存運算伺服器設定 —— 正在檢查連線…"
 
 #. src: angelo_agent/cloth_fabric_ops.py
 msgid "Saved fabric for {name}. Drape, refit or bake motion again."
@@ -40311,6 +41229,10 @@ msgstr "已清除已儲存的金鑰 · 此版本無法刪除空白的 {name} 項
 #. src: angelo_agent/saved_keys_ui.py
 msgid "Saved key is not a valid API key · re-enter the key"
 msgstr "已儲存的金鑰不是有效的 API 金鑰 · 請重新輸入金鑰"
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Saved macro '{name}' ({steps} steps)"
+msgstr "已儲存巨集「{name}」（{steps} 步）"
 
 #. src: angelo_agent/v30_pipeline_ui.py
 msgid "Saved scene checkpoint '{name}'."
@@ -40368,6 +41290,10 @@ msgstr "已將 {name} 儲存至植被素材庫"
 msgid "Saved {width} x {height} px"
 msgstr "已儲存 {width} x {height} 像素"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Saved “{name}”"
+msgstr "已儲存「{name}」"
+
 #. src: angelo_agent/helpers_ui.py
 msgid "Saved, and kept {name}"
 msgstr "已儲存，並保留 {name}"
@@ -40383,6 +41309,10 @@ msgstr "像 檔案 > 儲存 一樣儲存開啟的檔案，然後 {engine} 會重
 #. src: angelo_agent/engine_link_tool_approvals.py
 msgid "Saves the open file, as File > Save does. Angelo then writes {asset} into the {engine} project, and {engine} re-imports it."
 msgstr "像 檔案 > 儲存 一樣儲存開啟的檔案。接著 Angelo 將 {asset} 寫入 {engine} 專案，{engine} 會重新匯入它。"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Saves the scene file listed above after the edit commits."
+msgstr "編輯套用後儲存上方列出的場景檔案。"
 
 #. src: angelo_agent/job_approvals.py
 msgid "Saves to: {path}"
@@ -40728,6 +41658,31 @@ msgstr "場景檢查點名稱"
 msgid "Scene Groups, Primitives & Splines"
 msgstr "場景群組、基本體與樣條線"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Scene QA & Baseline"
+msgstr "場景 QA 與基準"
+
+#. src: angelo_agent/scene_qa_ui.py
+#. src: bpy.types.ANGELO_PT_scene_qa
+msgid "Scene QA & Clearance"
+msgstr "場景 QA 與間隙"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Scene QA clean ({n} meshes checked)"
+msgstr "場景 QA 通過（已檢查 {n} 個網格）"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Scene QA clean ({n} meshes · {s} baseline suppressed)"
+msgstr "場景 QA 通過（{n} 個網格 · 已忽略 {s} 項基準問題）"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Scene QA found issues"
+msgstr "場景 QA 發現問題"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Scene QA found {issues} across {meshes}"
+msgstr "場景 QA 在 {meshes} 中發現 {issues}"
+
 #. src: angelo_agent/animator_pack_card_text.py
 #. src: bpy.types.ANGELO_OT_camera_autofocus_bake.use_scene_range
 #. src: bpy.types.ANGELO_OT_camera_autofocus_key_and_bake.use_scene_range
@@ -41063,6 +42018,10 @@ msgstr "搜尋生成的內容…"
 msgid "Search installed and online Blender Essentials for models, materials, worlds, node groups and brushes, then approve their use in your file."
 msgstr "搜尋已安裝與線上Blender Essentials中的模型、材質、世界、節點群組和筆刷，再核准用於檔案中。"
 
+#. src: angelo_agent/semantic_asset_agent.py
+msgid "Search local and studio .blend, USD, material, rig, CAD & 3DGS libraries by description and pull into scene"
+msgstr "依描述搜尋本機與工作室的 .blend、USD、材質、骨架、CAD 與 3DGS 藏庫並拉入場景"
+
 #. src: angelo_agent/chat_picker_draw.py
 msgid "Search models or providers"
 msgstr "搜尋模型或供應商"
@@ -41220,6 +42179,11 @@ msgstr "Y 向剖面"
 #. src: angelo_agent/arch_cad_card.py
 msgid "Section, 2D & Sun"
 msgstr "剖面、2D 與日照"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Secure connection (HTTPS) verification failed"
+msgstr "安全連線（HTTPS）驗證失敗"
 
 #. src: angelo_agent/uv_checker.py
 msgid "See how textures land on every mesh: grid, texel density or stretch. Materials stay as they are"
@@ -41974,6 +42938,10 @@ msgstr "請選取要整理的網格"
 msgid "Select the newly generated plant in the Foliage palette and start painting immediately"
 msgstr "在植被面板中選取新生成的植物並立即開始繪製"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Select the object reported by Scene QA"
+msgstr "選取場景 QA 回報的物體"
+
 #. src: angelo_agent/scatter_card.py
 msgid "Select the objects for {layer} first (not the surface)."
 msgstr "請先選擇 {layer} 的物件（不是表面）。"
@@ -42026,6 +42994,10 @@ msgstr "穿透選取、查看拉伸、檢查 UV、檢查或為遊戲引擎匯出
 #. src: angelo_agent/hair_sculpt_curve_ops.py
 msgid "Select two hair walls to bridge the gap between them"
 msgstr "請選取兩面髮牆以橋接它們之間的空隙"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Select two mesh objects to measure clearance."
+msgstr "請選取兩個網格物體以測量間隙。"
 
 #. src: angelo_agent/detail_card.py
 msgid "Select two or more objects to connect, in a row"
@@ -42152,6 +43124,15 @@ msgstr "自身對稱"
 msgid "Self-Collision"
 msgstr "自我碰撞"
 
+#. src: angelo_agent/node_graph_coauthor.py
+#. src: bpy.types.ANGELO_OT_node_graph_coauthor_tidy.add_frames
+msgid "Semantic Frames"
+msgstr "語意框架"
+
+#. src: angelo_agent/semantic_asset_index.py
+msgid "Semantic asset index ready: {count} assets indexed."
+msgstr "語意資產索引已就緒：已索引 {count} 個資產。"
+
 #. src: angelo_agent/chat_destinations.py
 #. src: angelo_agent/chat_pending.py
 msgid "Send"
@@ -42160,6 +43141,22 @@ msgstr "傳送"
 #. src: angelo_agent/chat_composer.py
 msgid "Send (Enter)"
 msgstr "傳送 (Enter)"
+
+#. src: angelo_agent/v30_pipeline_card.py
+msgid "Send Bake to Server"
+msgstr "將烘焙傳送至伺服器"
+
+#. src: angelo_agent/v30_pipeline_card.py
+msgid "Send Cloth to Server"
+msgstr "將布料模擬傳送至伺服器"
+
+#. src: angelo_agent/v30_fluids_card.py
+msgid "Send Fluid Sim to angelo-server"
+msgstr "將流體模擬傳送至 angelo-server"
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Send Job…"
+msgstr "傳送作業…"
 
 #. src: angelo_agent/providers_page_endpoints.py
 msgid "Send a few short requests to your organization's model server with your key, and report what works"
@@ -42193,6 +43190,12 @@ msgstr "連同附件再次傳送同一則訊息。費用可能與上次相同。
 #. src: angelo_agent/markup_layout.py
 msgid "Send to Angelo"
 msgstr "傳送給 Angelo"
+
+#. src: angelo_agent/bake_maps_operator.py
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_bake_maps.send_to_server
+msgid "Send to Server"
+msgstr "傳送至伺服器"
 
 #. src: angelo_agent/chat_pending.py
 #. src: angelo_agent/chat_titles.py
@@ -42249,6 +43252,10 @@ msgstr "感測器高度"
 msgid "Sensor Width"
 msgstr "感測器寬度"
 
+#. src: angelo_agent/v30_fluids_card.py
+msgid "Sent fluid sim to angelo-server."
+msgstr "已將流體模擬傳送至 angelo-server。"
+
 #. src: angelo_agent/chat_pending.py
 msgid "Sent while Angelo worked"
 msgstr "在 Angelo 工作時傳送"
@@ -42272,6 +43279,34 @@ msgstr "序段片段"
 #. src: angelo_agent/v27_char_card.py
 msgid "Serpentine Spine"
 msgstr "蛇形脊柱"
+
+#. src: angelo_agent/v30_pipeline_card.py
+msgid "Server Setup"
+msgstr "伺服器設定"
+
+#. src: bpy.types.ANGELO_OT_server_offload_config.server_url
+msgid "Server URL"
+msgstr "伺服器 URL"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Server address could not be resolved"
+msgstr "無法解析伺服器位址"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Server is not listening at this address"
+msgstr "伺服器未於此位址監聽"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Server unreachable"
+msgstr "伺服器無法連線"
+
+#. src: bpy.types.ANGELO_OT_server_session_park.session_id
+#. src: bpy.types.ANGELO_OT_server_session_wake.session_id
+msgid "Session ID"
+msgstr "工作階段 ID"
 
 #. src: source/blender/makesrna/intern/rna_layer.cc
 msgid "Session UIDs (as ID.session_uid) of the materials, in slot order; 0 for faces that render with no material"
@@ -42833,6 +43868,10 @@ msgstr "「新增連線」等面板、較長的下拉清單和「歡迎使用 An
 #. src: angelo_agent/shelves_migrator_ui.py
 msgid "Shelf tool unavailable in current context: {tool}."
 msgstr "目前上下文中無法使用工具架工具：{tool}。"
+
+#. src: angelo_agent/arch_cad_card.py
+msgid "Shell"
+msgstr "抽殼"
 
 #. src: angelo_agent/scatter_text.py
 msgid "Shells"
@@ -44560,10 +45599,6 @@ msgstr "實體檢視會以節點賦予的顏色顯示由著色器節點建立的
 msgid "Solidify"
 msgstr "實體化"
 
-#. src: angelo_agent/connect_hero.py
-msgid "Solitaire rings on teal silk in a twilight atelier"
-msgstr "暮色工坊中青綠絲綢上的單鑽戒指"
-
 #. src: angelo_agent/learn_cards.py
 #. src: angelo_agent/light_card.py
 #. src: angelo_agent/light_mixer_card.py
@@ -44819,6 +45854,10 @@ msgstr "空間切換與動作圖層遮罩"
 msgid "Space switched {bone} to {space} ({pop:.2f} mm max pop)."
 msgstr "已將 {bone} 的空間切換至 {space}（最大跳變 {pop:.2f} mm）。"
 
+#. src: source/blender/editors/object/object_bake_api.cc
+msgid "Space-separated UDIM tile numbers (e.g. '1001 1004') for incremental dirty-tile baking"
+msgstr "以空格分隔的 UDIM 圖塊編號（例如「1001 1004」），用於增量變動圖塊烘焙"
+
 #. src: angelo_agent/setup_card.py
 msgid "Spacebar"
 msgstr "空白鍵"
@@ -44899,15 +45938,38 @@ msgstr "鏡面反射等級"
 msgid "Specular Roughness"
 msgstr "鏡面粗糙度"
 
+#. src: angelo_agent/voice_dictate.py
+msgid "Speech Recognition & Microphone permission has not been granted yet. Allow access when prompted or in system Privacy settings."
+msgstr "尚未授與語音辨識與麥克風權限。請於出現提示時或在系統隱私權設定中允許存取。"
+
+#. src: angelo_agent/voice_dictate.py
+#. src: angelo_agent/voice_ui.py
+msgid "Speech Recognition & Microphone permission is required ({authorization}). Enable access in system Privacy settings."
+msgstr "需要語音辨識與麥克風權限（{authorization}）。請在系統隱私權設定中啟用存取權限。"
+
+#. src: angelo_agent/voice_dictate.py
+msgid "Speech recognition probe returned invalid data."
+msgstr "語音辨識探測傳回無效資料。"
+
 #. src: angelo_agent/web_shader_ui.py
 msgid "Speed"
 msgstr "速度"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Speed up startup, EEVEE and Cycles while lowering RAM, undo and GPU memory use with dynamic SDR and HDR Metal swapchains, volatile idle GPU texture pools, ProMotion static-TAA pacing, compressed cold undo history and inactive-scene cleanup."
+msgstr "透過動態 SDR/HDR Metal 交換鏈、揮發性閒置 GPU 紋理池、ProMotion 靜態 TAA 節拍控制、壓縮冷復原紀錄與非使用中場景清理，加快啟動速度以及 EEVEE 與 Cycles 算繪，同時降低記憶體、復原堆疊與 GPU 顯示記憶體佔用。"
+
+#. src: angelo_agent/connect_hero.py
+msgid "Speedster lynx sprinting across a sunlit stone bridge"
+msgstr "疾馳在陽光石橋上的極速猞猁"
 
 #. src: angelo_agent/chat_goal.py
 msgid "Spend"
 msgstr "花費"
 
 #. src: angelo_agent/game_dev_card.py
+#. src: angelo_agent/gsplat_edit_ops.py
+#. src: bpy.types.ANGELO_OT_gsplat_crop.mode:'SPHERE'
 #. src: bpy.types.AngeloVRMColliderItem.shape:'sphere'
 msgid "Sphere"
 msgstr "球體"
@@ -44934,6 +45996,11 @@ msgstr "沿著髮束產生螺旋捲曲"
 #. src: bpy.types.ANGELO_PG_foliage_studio.gen_shape:'FERN'
 msgid "Spiraling arched fronds from a central crown"
 msgstr "從中心芽冠螺旋拱起的羽狀葉"
+
+#. src: angelo_agent/gsplat_edit_ops.py
+#. src: bpy.types.ANGELO_OT_mesh_to_gsplat.target_splats
+msgid "Splat Count"
+msgstr "高斯潑濺數量"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Splats to Mesh turns Gaussian splats into a collision mesh that fits its triangle budget and keeps the walls, or into a coloured mesh, and Export Splats writes them back as PLY."
@@ -45182,6 +46249,10 @@ msgstr "標準 CAD 裁縫版型 DXF-AAMA"
 msgid "Standard Poses"
 msgstr "標準姿勢"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Standard check"
+msgstr "標準檢查"
+
 #. src: angelo_agent/cloth_refit_ops.py
 #. src: bpy.types.ANGELO_OT_cloth_refit_clipping.pose_profile:'EXTENDED'
 msgid "Standard poses plus seated, squat, overhead, and cross-reach"
@@ -45223,6 +46294,7 @@ msgstr "夜幕降臨時星星和月亮出現"
 msgid "Start"
 msgstr "開始"
 
+#. src: angelo_agent/vrm_sandbox.py
 #. src: bpy.types.ANGELO_OT_anim_apply_ease_preset.frame_start
 #. src: bpy.types.ANGELO_OT_anim_even_speed.frame_start
 #. src: bpy.types.ANGELO_OT_anim_face_travel.frame_start
@@ -45239,6 +46311,7 @@ msgstr "開始"
 #. src: bpy.types.ANGELO_OT_cloth_refit_clipping.frame_start
 #. src: bpy.types.ANGELO_OT_export_vmd.frame_start
 #. src: bpy.types.ANGELO_OT_export_vrma.frame_start
+#. src: bpy.types.ANGELO_OT_face_audio_lipsync.start_frame
 #. src: bpy.types.ANGELO_OT_face_capture.start_frame
 #. src: bpy.types.ANGELO_OT_hand_grab_prop.frame_start
 #. src: bpy.types.ANGELO_OT_import_vmd.frame_offset
@@ -45325,6 +46398,10 @@ msgstr "從 Media Studio 開始"
 msgid "Start keeping the frames that arrive"
 msgstr "開始保留收到的影格"
 
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Start or stop live VRM 1.0 expressions and SpringBone physics preview in the viewport"
+msgstr "在視圖區中啟動或停止即時 VRM 1.0 表情與 SpringBone 物理預覽"
+
 #. src: angelo_agent/foliage_ops.py
 msgid "Start painting foliage in the 3D Viewport, or stop the active Foliage Brush"
 msgstr "在 3D 檢視埠中開始繪製植被，或停止目前作用中的植被筆刷"
@@ -45356,6 +46433,14 @@ msgstr "已啟動即時人偶姿勢 — 在 3D 視圖中拖曳控制柄或網格
 #. src: angelo_agent/animator_pack_ops.py
 msgid "Started Live Tactile Hand Feel — drag hand across surfaces, Enter to commit."
 msgstr "已啟動即時手部觸覺感應 — 在表面上拖曳手部，按 Enter 確定。"
+
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Started VTuber Sandbox preview on '{name}' (Webcam ON)."
+msgstr "已在「{name}」上啟動 VTuber 沙盒預覽（網路攝影機已開啟）。"
+
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Started VTuber Sandbox preview on '{name}'."
+msgstr "已在「{name}」上啟動 VTuber 沙盒預覽。"
 
 #. src: angelo_agent/animator_pack_ops.py
 msgid "Started Viewport Pose Tweener — move mouse to scrub, click/Enter to apply."
@@ -45620,9 +46705,9 @@ msgstr "降噪時提前停止"
 msgid "Stop Sooner When Denoising, a new Cycles sampling setting, can make final renders with denoising stop sampling sooner when their sampling settings allow it: faster, at the cost of a little fine detail. It is off by default, so by default Cycles decides when to stop sampling as stock Blender does."
 msgstr "新的 Cycles 取樣設定「降噪時提前停止」可在取樣設定允許時，讓啟用降噪的最終算圖更早停止取樣：速度更快，但會損失少許精細細節。它預設為關閉，因此預設情況下 Cycles 與 Blender 一樣決定何時停止取樣。"
 
-#. src: angelo_agent/unreal_render_ui.py
-msgid "Stop Unreal 5.9 Worker"
-msgstr "停止 Unreal 5.9 工作程序"
+#. src: angelo_agent/vrm_panels.py
+msgid "Stop VTuber Sandbox"
+msgstr "停止 VTuber 沙盒"
 
 #. src: angelo_agent/web_export_ui.py
 msgid "Stop Web Preview"
@@ -46064,7 +47149,9 @@ msgstr "將手機的臉部追蹤串流到這張臉：Live Link Face、iFacialMoc
 #. src: angelo_agent/hair_sculpt_curve_ops.py
 #. src: angelo_agent/hair_sculpt_mesh_brush.py
 #. src: angelo_agent/learn_cards.py
+#. src: angelo_agent/vrm_sandbox.py
 #. src: bpy.types.ANGELO_OT_anim_leg_antipop.strength
+#. src: bpy.types.ANGELO_OT_face_audio_lipsync.strength
 #. src: bpy.types.ANGELO_OT_face_capture.strength
 #. src: bpy.types.ANGELO_OT_flesh.strength
 #. src: bpy.types.ANGELO_OT_foliage_stroke.strength
@@ -46112,6 +47199,10 @@ msgstr "顯示為全紅的拉伸（0.25 表示比靜止時長 25%）"
 #. src: bpy.types.ANGELO_OT_fabric_physics.stretch_scale
 msgid "Stretch stiffness"
 msgstr "拉伸剛性"
+
+#. src: bpy.types.ANGELO_Preferences.strict_rna_guardrails
+msgid "Strict RNA guardrails"
+msgstr "嚴格 RNA 護欄"
 
 #. src: bpy.types.ANGELO_Preferences.strict_script_protection
 msgid "Strict script protection"
@@ -46628,6 +47719,10 @@ msgstr "搖擺按圖層給出：每個圖層的名稱和 0 到 1 之間的值"
 msgid "Sways in the wind"
 msgstr "隨風擺動"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Sweep Timeline QA"
+msgstr "掃描時間軸 QA"
+
 #. src: angelo_agent/cloth_refit_ops.py
 msgid "Sweep avatar poses to detect garment penetration and repair via rest push, corrective keys, or mask"
 msgstr "掃描角色姿勢以偵測服裝穿模，並透過靜止外推、修正形態鍵或遮罩進行修復"
@@ -46854,6 +47949,10 @@ msgstr "跨網格同步形態鍵、預覽並清理未用鍵、按類別排序與
 #. src: bpy.types.DepsgraphUpdate.angelo_recalc:'SYNC_TO_EVAL'
 msgid "Sync to Evaluated"
 msgstr "同步到已求值"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Sync transforms, MaterialX shaders, rigs and cameras both ways with open Unreal Engine, Unity and Godot editor sessions."
+msgstr "與已開啟的 Unreal Engine、Unity 與 Godot 編輯器工作階段雙向同步變換、MaterialX 著色器、骨架與攝影機。"
 
 #. src: angelo_agent/shape_key_card.py
 msgid "Sync {source} to {targets}"
@@ -47326,11 +48425,11 @@ msgstr "色溫"
 msgid "Template"
 msgstr "範本"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.final_settle_frames
 msgid "Temporal accumulation frames Unreal renders for F12 and animation frames"
 msgstr "Unreal 為 F12 與動畫影格算繪的時間累積影格數"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.viewport_settle_frames
 msgid "Temporal accumulation frames Unreal renders per viewport update"
 msgstr "Unreal 每次視埠更新算繪的時間累積影格數"
 
@@ -47378,6 +48477,14 @@ msgstr "地形侵蝕"
 #. src: angelo_agent/v27_physics_card.py
 msgid "Terrain Grid Size"
 msgstr "地形格網尺寸"
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "Test / Refresh"
+msgstr "測試 / 重新整理"
+
+#. src: bpy.types.ANGELO_OT_server_offload_config.test_connection
+msgid "Test Connection"
+msgstr "測試連線"
 
 #. src: angelo_agent/endpoint_sheet.py
 #. src: angelo_agent/personal_endpoint_sheet.py
@@ -47509,11 +48616,13 @@ msgstr "紋理節點"
 msgid "Texture Paint with the Pixel Pencil, once it is made"
 msgstr "完成後用像素鉛筆進入 Texture Paint"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.texture_pool_mb
 msgid "Texture Pool (MB)"
 msgstr "紋理池 (MB)"
 
+#. src: angelo_agent/gsplat_quad_pbr.py
 #. src: angelo_agent/pbr_paint_card.py
+#. src: bpy.types.ANGELO_OT_gsplat_to_quad_pbr.tex_res
 msgid "Texture Resolution"
 msgstr "紋理解析度"
 
@@ -47679,6 +48788,14 @@ msgstr "該算圖工作已無法檢視。"
 #. src: angelo_agent/chat_cards.py
 msgid "That result couldn't be chosen for its step. The flow may have changed since it ran."
 msgstr "無法為此步驟選擇該結果。流程可能在執行後發生變更。"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "That setting belongs to a linked library asset"
+msgstr "該設定屬於已連結的藏庫資產"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "That setting is controlled by a driver"
+msgstr "該設定由驅動器控制"
 
 #. src: angelo_agent/face_rig_card.py
 msgid "That step could not run"
@@ -49939,6 +51056,10 @@ msgstr "已在上次算繪上算繪該區域；區域外的通道皆未改變，
 msgid "The region, or None"
 msgstr "區塊，或 None"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "The remote GPU render worker stopped unexpectedly"
+msgstr "遠端 GPU 算繪工作進程非預期停止"
+
 #. src: angelo_agent/render_extensions.py
 msgid "The render engine, Python handlers or scripted drivers changed since this job was approved, so it would run other code; start it again"
 msgstr "此工作獲核准後，算繪引擎、Python 處理常式或指令稿驅動器已變更，將執行其他程式碼；請重新開始"
@@ -50182,9 +51303,21 @@ msgstr "指令稿有拼字錯誤"
 msgid "The script hit a problem partway through"
 msgstr "指令稿執行到一半時發生問題"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "The script hit a problem, so your scene and modified files were put back"
+msgstr "腳本遇到問題，因此已還原您的場景與修改的檔案"
+
 #. src: angelo_agent/activity_text.py
 msgid "The script hit a problem, so your scene was put back"
 msgstr "指令稿發生問題，因此場景已恢復原狀"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "The script hit a problem; some files couldn't be put back"
+msgstr "腳本遇到問題；部分檔案無法還原"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "The script passed a number outside the allowed range"
+msgstr "腳本傳入了超出允許範圍的數值"
 
 #. src: angelo_agent/activity_text.py
 msgid "The script passed the wrong kind of value"
@@ -50209,6 +51342,14 @@ msgid ""
 msgstr ""
 "命令稿因錯誤而停止。部分變更可能仍然存在；請在繼續之前檢查場景：\n"
 "{error}"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "The script tried to write an invalid number"
+msgstr "腳本嘗試寫入無效數值"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "The script used a misspelled property name"
+msgstr "腳本使用了拼寫錯誤的屬性名稱"
 
 #. src: angelo_agent/activity_text.py
 msgid "The script used a name it never defined"
@@ -52176,6 +53317,18 @@ msgstr "時間扭曲速度縮放"
 msgid "Timeline Bar"
 msgstr "時間軸滑桿列"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Timeline QA Sweep"
+msgstr "時間軸 QA 掃描"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Timeline QA clean across {n} sampled frames"
+msgstr "在 {n} 個取樣影格中時間軸 QA 檢查通過"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Timeline QA: {frames} failed (worst: frame {wf})"
+msgstr "時間軸 QA：{frames} 異常（最差：第 {wf} 影格）"
+
 #. src: angelo_agent/animator_pack_card_text.py
 msgid "Timing"
 msgstr "計時"
@@ -52465,6 +53618,10 @@ msgstr "戒頂寬度"
 msgid "Top faces"
 msgstr "頂面"
 
+#. src: angelo_agent/semantic_asset_agent.py
+msgid "Top matches: {names}"
+msgstr "最佳符合項：{names}"
+
 #. src: angelo_agent/learn_cards.py
 msgid "Top rim edges"
 msgstr "頂部邊緣線"
@@ -52518,6 +53675,10 @@ msgstr "項目總數"
 #. src: angelo_agent/engine_export_card.py
 msgid "Total: {count}"
 msgstr "總計：{count}"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Touching"
+msgstr "接觸"
 
 #. src: angelo_agent/scatter_text.py
 msgid "Tough grass"
@@ -52868,6 +54029,10 @@ msgstr "將散佈的實例轉為可逐一移動或刪除的物件"
 msgid "Turn a sketch or photo into a clean reference image first, then a 3D model"
 msgstr "先把草圖或照片變成乾淨的參考影像，再變成 3D 模型"
 
+#. src: angelo_agent/agent_macro_card.py
+msgid "Turn any verified AI sequence into a deterministic zero-token pipeline button for 1 or 100+ assets."
+msgstr "將任何經過驗證的 AI 操作序列轉化為適用於 1 個或 100+ 資產的確定性零 Token 管線按鈕。"
+
 #. src: angelo_agent/rig_edit.py
 msgid "Turn cannot rewrite Axis Angle rotation: switch {names} to Quaternion or XYZ Euler first"
 msgstr "旋轉無法重寫軸角旋轉：請先將 {names} 切換為四元數或 XYZ 尤拉"
@@ -53148,6 +54313,11 @@ msgstr "美規 {us} · 歐規 {eu} · 英規 {uk} · 日規 {jp} · 冠部 Z +{c
 msgid "US {us} · EU {eu} · UK {uk} · JP {jp} · {d} mm ID"
 msgstr "美規 {us} · 歐規 {eu} · 英規 {uk} · 日規 {jp} · 內徑 {d} mm"
 
+#. src: angelo_agent/semantic_asset_agent.py
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind:'usd'
+msgid "USD"
+msgstr "USD"
+
 #. src: angelo_agent/one_file_feedback.py
 msgid "USDZ packages need a package-only reader. Use GLB or static standalone USD."
 msgstr "USDZ 套件需要專用的套件讀取器。請使用 GLB 或獨立的靜態 USD 檔案。"
@@ -53285,7 +54455,7 @@ msgstr "無法使用"
 msgid "Unavailable: {reason}"
 msgstr "無法使用：{reason}"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode:'PATH_TRACER'
 msgid "Unbiased Unreal Engine 5.9 hardware ray-traced path tracer"
 msgstr "無偏 Unreal Engine 5.9 硬體光線追蹤路徑追蹤器"
 
@@ -53469,6 +54639,7 @@ msgstr "已為 {cut} 切工聯集水密鑲托。"
 #. src: bpy.types.ANGELO_PG_web_uniform.name
 #. src: bpy.types.AngeloDecalSettings.name
 #. src: bpy.types.AngeloPhysicsSettings.name
+#. src: bpy.types.AngeloUnrealRenderSettings.name
 #. src: bpy.types.AngeloVRMColliderItem.name
 #. src: bpy.types.AngeloVRMConfig.name
 #. src: bpy.types.AngeloVRMExpressionBind.name
@@ -53582,6 +54753,10 @@ msgstr "未知的植被筆畫模式 {mode}"
 msgid "Unknown landmarks: {names}"
 msgstr "未知的特徵點：{names}"
 
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Unknown macro action: {action}"
+msgstr "未知的巨集操作：{action}"
+
 #. src: angelo_agent/cloth_multilayer_ops.py
 msgid "Unknown weight_transfer_mode '{mode}'"
 msgstr "未知的 weight_transfer_mode「{mode}」"
@@ -53606,7 +54781,7 @@ msgstr "中斷驅動器"
 msgid "Unlinked shape key drivers on {targets}"
 msgstr "已取消 {targets} 上的形態鍵驅動器連結"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'UNLIT'
 msgid "Unlit"
 msgstr "無光照"
 
@@ -53665,11 +54840,12 @@ msgstr "Unreal（ORM、DirectX）"
 msgid "Unreal 5"
 msgstr "Unreal 5"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.ANGELO_PT_unreal_render
+#. src: bpy.types.ANGELO_UNREAL
 msgid "Unreal 5.9"
 msgstr "Unreal 5.9"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.executable_path
 msgid "Unreal 5.9 Binary"
 msgstr "Unreal 5.9 執行檔"
 
@@ -53697,15 +54873,15 @@ msgstr "Unreal DataAsset"
 msgid "Unreal Engine"
 msgstr "Unreal Engine"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode
 msgid "Unreal Engine 5.9 lighting and rendering pipeline"
 msgstr "Unreal Engine 5.9 光照與算繪管線"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode
 msgid "Unreal Engine 5.9 viewport shading mode"
 msgstr "Unreal Engine 5.9 視埠著色模式"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi
 msgid "Unreal Engine graphics backend"
 msgstr "Unreal Engine 圖形後端"
 
@@ -53725,7 +54901,7 @@ msgstr "Unreal 還有 Angelo 未建模的範本：{templates}"
 msgid "Unreal auto-retarget"
 msgstr "Unreal 自動重定向"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'WIREFRAME'
 msgid "Unreal wireframe shading"
 msgstr "Unreal 線框著色"
 
@@ -53979,6 +55155,7 @@ msgstr "將附加至此對話的影像（{target}）上傳為「{title}」 · {s
 msgid "Upload the scene image (view {target}) as “{title}” · {shared}"
 msgstr "將場景影像（檢視 {target}）上傳為「{title}」 · {shared}"
 
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/studio_state.py
 msgid "Uploading"
 msgstr "上傳中"
@@ -54100,6 +55277,11 @@ msgstr "使用目前姿勢"
 #. src: angelo_agent/ui.py
 msgid "Use Enter API Key for the selected API connection"
 msgstr "請為所選的 API 連線使用「輸入 API 金鑰」"
+
+#. src: angelo_agent/blockout_video_card.py
+#. src: bpy.types.ANGELO_OT_blockout_video_render.use_frame_store
+msgid "Use Frame Cache"
+msgstr "使用影格快取"
 
 #. src: bpy.types.ANGELO_OT_anim_slider_apply.use_frame_range
 msgid "Use Frame Range"
@@ -54296,7 +55478,7 @@ msgstr "請使用耳機：尚未實作回音消除。"
 msgid "Use macOS Dictation to write and correct chat messages. Review your draft and undo changes before sending."
 msgstr "使用 macOS 聽寫撰寫並修正聊天室訊息。傳送前請檢視您的草稿，必要時可復原變更。"
 
-#. src: angelo_agent/voice.py
+#. src: angelo_agent/voice_dictate.py
 msgid "Use macOS System Dictation in the chat composer, or bundle Helpers/angelo_dictate for in-app on-device Speech dictation."
 msgstr "在聊天室輸入框中使用 macOS 系統聽寫，或內嵌 Helpers/angelo_dictate 實現應用程式內裝置端語音聽寫。"
 
@@ -54566,7 +55748,7 @@ msgstr "VMD 或場景攝影機動作"
 msgid "VMD verification failed for {file}: {reason}"
 msgstr "{file} 的 VMD 驗證失敗：{reason}"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.texture_pool_mb
 msgid "VRAM texture streaming pool cap passed via -AgentEditorTexturePoolMB"
 msgstr "透過 -AgentEditorTexturePoolMB 傳入的顯示記憶體紋理串流池上限"
 
@@ -54618,6 +55800,10 @@ msgid "VRM Auto-Setup complete: {errors} errors, {warns} warnings"
 msgstr "VRM 自動設定完成：{errors} 個錯誤，{warns} 個警告"
 
 #. src: angelo_agent/vrm_ui.py
+msgid "VRM Avatar (.vrm)"
+msgstr "VRM 虛擬化身 (.vrm)"
+
+#. src: angelo_agent/vrm_ui.py
 #. src: bpy.types.ANGELO_PT_vrm_export
 msgid "VRM Avatar Export"
 msgstr "VRM 虛擬化身匯出"
@@ -54652,6 +55838,10 @@ msgstr "VRM 匯出失敗：{reason}"
 #. src: angelo_agent/vrm_ui.py
 msgid "VRM export verification failed for {file}"
 msgstr "{file} 的 VRM 匯出驗證失敗"
+
+#. src: angelo_agent/vrm_sandbox.py
+msgid "VRM import failed: {error}"
+msgstr "VRM 匯入失敗：{error}"
 
 #. src: angelo_agent/vrm_ui.py
 msgid "VRMA export failed: {reason}"
@@ -54856,7 +56046,7 @@ msgstr "檢視"
 msgid "View > Local View > Toggle Local View"
 msgstr "檢視 > 局部檢視 > 切換局部檢視"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode
 msgid "View Mode"
 msgstr "檢視模式"
 
@@ -54924,11 +56114,11 @@ msgstr "視圖區"
 msgid "Viewport Levels"
 msgstr "視圖區等級"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.viewport_scale
 msgid "Viewport Scale"
 msgstr "視埠縮放"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.viewport_settle_frames
 msgid "Viewport Settle Frames"
 msgstr "視埠收斂影格數"
 
@@ -55114,11 +56304,11 @@ msgstr "體素大小 %s 將產生約 %s 個頂點，需要約 %s 記憶體；可
 msgid "Voxel size to use, written to the mesh first (0: the mesh's own)"
 msgstr "要使用的體素大小，會先寫入網格（0：使用網格自身的值）"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'VULKAN'
 msgid "Vulkan"
 msgstr "Vulkan"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'VULKAN'
 msgid "Vulkan RHI (Linux / Windows)"
 msgstr "Vulkan RHI（Linux / Windows）"
 
@@ -55290,6 +56480,14 @@ msgstr "先等待執行中的工作完成"
 msgid "Waits for your answer until {time}"
 msgstr "等待您的回覆至 {time}"
 
+#. src: angelo_agent/server_offload_panel.py
+msgid "Wake"
+msgstr "喚醒"
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Waking remote session {sid}…"
+msgstr "正在喚醒遠端工作階段 {sid}…"
+
 #. src: angelo_agent/arch_cad_card.py
 msgid "Wall"
 msgstr "牆體"
@@ -55426,6 +56624,10 @@ msgstr "網頁著色器：為材質賦予卡通、邊緣輝光或全像圖外觀
 #. src: bpy.types.ANGELO_OT_web_export.textures:'WEBP'
 msgid "WebP"
 msgstr "WebP"
+
+#. src: angelo_agent/vrm_panels.py
+msgid "Webcam VTuber"
+msgstr "網路攝影機 VTuber"
 
 #. src: angelo_agent/usage_view.py
 msgid "Weekly Opus limit"
@@ -56171,11 +57373,15 @@ msgstr "翼展生物"
 msgid "Wipe"
 msgstr "分割畫面"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Wire 1-click desktop offload for baking, fluids, cloth simulation and batch exports into Angelo Preferences and tool cards."
+msgstr "將烘焙、流體、布料模擬與批次匯出的一鍵桌面卸載功能整合至 Angelo 偏好設定與工具卡片。"
+
 #. src: angelo_agent/detail_card.py
 msgid "Wire Mesh"
 msgstr "鐵絲網"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'WIREFRAME'
 msgid "Wireframe"
 msgstr "線框"
 
@@ -56544,6 +57750,10 @@ msgstr "左手腕"
 #. src: angelo_agent/rig_transfer_joints_draw.py
 msgid "Wrist R"
 msgstr "右手腕"
+
+#. src: bpy.types.ANGELO_OT_scene_qa_baseline_accept.save_sidecar
+msgid "Write .angelo_qa_baseline.json beside the saved .blend file"
+msgstr "在已儲存的 .blend 檔案旁寫入 .angelo_qa_baseline.json"
 
 #. src: angelo_agent/engine_export_ui.py
 msgid "Write a ZIP with the active rig's motion and game runtime source. No mesh is included."
@@ -57483,6 +58693,10 @@ msgstr "新增元綁定"
 msgid "allow_local_cli_access"
 msgstr "allow_local_cli_access"
 
+#. src: angelo_agent/voice_ui.py
+msgid "allow_voice"
+msgstr "allow_voice"
+
 #. src: angelo_agent/face_rig_card_live.py
 msgid "an OSC stream"
 msgstr "OSC 串流"
@@ -57519,6 +58733,10 @@ msgstr "另一個風物件也在搖動它"
 #. src: angelo_agent/skeleton_pose.py
 msgid "any rest pose ({engine} aligns poses when it retargets)"
 msgstr "任意靜止姿態（{engine} 在重定向時會對齊姿勢）"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "append log “{name}”"
+msgstr "附加紀錄「{name}」"
 
 #. src: angelo_agent/skeleton_checks.py
 msgid "applied"
@@ -57580,6 +58798,10 @@ msgstr "作者：{author}"
 msgid "camera move (MP4)"
 msgstr "攝影機運動（MP4）"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "capture preview"
+msgstr "擷取預覽"
+
 #. src: angelo_agent/skeleton_pose.py
 msgid "chain bones measured: {count}, all aligned"
 msgstr "已測量的鏈骨骼：{count}，全部對齊"
@@ -57623,6 +58845,10 @@ msgstr "完成"
 #. src: angelo_agent/model_import_ui.py
 msgid "duplicate or degenerate faces removed during validation"
 msgstr "驗證期間已移除重複面或退化面"
+
+#. src: angelo_agent/agent_macro_card.py
+msgid "e.g. Game Asset Prep (Retopo + UV + Bake)"
+msgstr "例如：遊戲資產準備（重拓撲 + UV + 烘焙）"
 
 #. src: angelo_agent/cloth_fabric_ops.py
 msgid "e.g. leather jacket"
@@ -58055,31 +59281,7 @@ msgstr "m 比例"
 msgid "macOS AVFoundation audio-device index or name"
 msgstr "macOS AVFoundation 音訊裝置索引或名稱"
 
-#. src: angelo_agent/voice.py
-msgid "macOS Speech Recognition permission has not been granted yet. Allow access when prompted or in System Settings > Privacy & Security."
-msgstr "尚未授予 macOS 語音辨識權限。請在系統提示時允許存取，或在「系統設定 > 隱私權與安全性」中開啟。"
-
-#. src: angelo_agent/voice_ui.py
-msgid "macOS Speech Recognition permission is required ({authorization}). Enable Speech Recognition and Microphone in System Settings > Privacy & Security."
-msgstr "需要 macOS 語音辨識權限（{authorization}）。請在「系統設定 > 隱私權與安全性」中啟用語音辨識與麥克風權限。"
-
-#. src: angelo_agent/voice.py
-msgid "macOS Speech Recognition permission is required ({authorization}). Enable access in System Settings > Privacy & Security."
-msgstr "需要 macOS 語音辨識權限（{authorization}）。請在「系統設定 > 隱私權與安全性」中啟用存取權限。"
-
-#. src: angelo_agent/voice.py
-msgid "macOS Speech recognition is currently unavailable."
-msgstr "macOS 語音辨識目前無法使用。"
-
-#. src: angelo_agent/voice.py
-msgid "macOS Speech recognition is unavailable for {locale}."
-msgstr "macOS 語音辨識不支援 {locale}。"
-
-#. src: angelo_agent/voice.py
-msgid "macOS Speech recognition probe returned invalid data."
-msgstr "macOS 語音辨識偵測回傳了無效資料。"
-
-#. src: angelo_agent/voice.py
+#. src: angelo_agent/voice_dictate.py
 msgid "macOS System Dictation"
 msgstr "macOS 系統聽寫"
 
@@ -58363,6 +59565,10 @@ msgstr "remove_chosen"
 msgid "remove_reference"
 msgstr "remove_reference"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "render preview “{name}”"
+msgstr "算繪預覽「{name}」"
+
 #. src: angelo_agent/engine_export_ui.py
 msgid "report"
 msgstr "report"
@@ -58402,6 +59608,10 @@ msgstr "根骨骼（{count}）：{bones}"
 #. src: angelo_agent/skeleton_checks.py
 msgid "rotation in degrees ({values})"
 msgstr "旋轉角度（{values}）"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "save “{name}”"
+msgstr "儲存「{name}」"
 
 #. src: angelo_agent/skeleton_checks.py
 msgid "scale ({values})"
@@ -58841,6 +60051,10 @@ msgstr "{action} · 已套用，可復原"
 #. src: angelo_agent/chat_titles.py
 msgid "{action} · declined"
 msgstr "{action} · 已拒絕"
+
+#. src: angelo_agent/chat_titles.py
+msgid "{action} · dry-run, rolled back"
+msgstr "{action} · 試運行，已回復"
 
 #. src: angelo_agent/chat_titles.py
 msgid "{action} · expired, nothing ran"
@@ -59951,6 +61165,14 @@ msgstr "{minutes} 分 {seconds} 秒"
 msgid "{minutes}m {seconds}s"
 msgstr "{minutes} 分 {seconds} 秒"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "{mm:.2f} mm gap"
+msgstr "{mm:.2f} mm 間隙"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "{mm:.2f} mm penetration"
+msgstr "{mm:.2f} mm 穿透"
+
 #. src: angelo_agent/providers_page_groups.py
 msgid "{models} is text-only (no viewport screenshots)."
 msgstr "{models} 僅支援純文字（不支援視圖區螢幕截圖）。"
@@ -60483,6 +61705,10 @@ msgstr "{name} 的 {setting} 帶有動畫（關鍵影格、驅動器或 NLA 播�
 msgid "{name}: even texel density per UV island, in the colors of one palette"
 msgstr "{name}：各 UV 島塊的紋素密度均勻，色彩取自同一份色版"
 
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "{name}: kept {kept} splats (removed {removed})."
+msgstr "{name}：已保留 {kept} 個高斯潑濺（移除了 {removed} 個）。"
+
 #. src: angelo_agent/splat_mesh.py
 msgid "{name}: this collision mesh may be missing part of the splats"
 msgstr "{name}：此碰撞網格可能缺少部分 splat"
@@ -60534,6 +61760,10 @@ msgstr "{number}. {step} · {target}"
 #. src: angelo_agent/approvals.py
 msgid "{number}. {summary}"
 msgstr "{number}. {summary}"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "{n} frames · {f} failing"
+msgstr "{n} 影格 · {f} 個異常"
 
 #. src: angelo_agent/face_rig_blender.py
 msgid "{objects} share one mesh but need different expression keys: make each a single user first (Object > Relations > Make Single User)"
@@ -60768,6 +61998,10 @@ msgstr "{reason}"
 msgid "{reason} {contact}"
 msgstr "{reason}{contact}"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "{reason}."
+msgstr "{reason}。"
+
 #. src: angelo_agent/activity_text.py
 msgid "{reason}. Angelo is finishing the remaining edits another way."
 msgstr "{reason}。Angelo 正在用其他方式完成剩餘的編輯。"
@@ -60775,6 +62009,10 @@ msgstr "{reason}。Angelo 正在用其他方式完成剩餘的編輯。"
 #. src: angelo_agent/activity_text.py
 msgid "{reason}. Angelo is trying another way."
 msgstr "{reason}。Angelo 正在嘗試其他方式。"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "{reason}. Check workspace files modified outside the script before continuing."
+msgstr "{reason}。繼續前請檢查在腳本外被修改的工作空間檔案。"
 
 #. src: angelo_agent/activity_text.py
 msgid "{reason}. Images and anything outside Angelo weren't checked."
@@ -60914,6 +62152,10 @@ msgstr "{spent} / {limit} 個 token"
 #. src: angelo_agent/chat_goal.py
 msgid "{spent} tokens"
 msgstr "{spent} 個 token"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "{state}: {a} ↔ {b} ({mm:.2f} mm gap)"
+msgstr "{state}：{a} ↔ {b}（{mm:.2f} mm 間隙）"
 
 #. src: angelo_agent/studio_asset_ops.py
 msgid "{status} · {percent}%"
@@ -61275,6 +62517,10 @@ msgstr "{tris} 三角面"
 #. src: angelo_agent/face_rig_spec.py
 msgid "{upper} must be above {lower}"
 msgstr "{upper} 必須在 {lower} 上方"
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "{url} · disabled"
+msgstr "{url} · 已停用"
 
 #. src: angelo_agent/chat_goal.py
 msgid "{used} / {limit} min"
@@ -63276,6 +64522,11 @@ msgctxt "Operator"
 msgid "3D PBR Layer Painter"
 msgstr "3D PBR 圖層繪製器"
 
+#. src: bpy.types.ANGELO_OT_gsplat_to_quad_pbr
+msgctxt "Operator"
+msgid "3DGS to Quad Mesh + PBR Maps"
+msgstr "3DGS 轉四邊面網格 + PBR 貼圖"
+
 #. src: bpy.types.ANGELO_OT_enhancer_settings
 msgctxt "Operator"
 msgid "AI Enhance Settings"
@@ -63303,6 +64554,11 @@ msgstr "AI 算繪"
 msgctxt "Operator"
 msgid "About Angelo"
 msgstr "關於 Angelo"
+
+#. src: bpy.types.ANGELO_OT_scene_qa_baseline_accept
+msgctxt "Operator"
+msgid "Accept as Baseline"
+msgstr "接受為基準"
 
 #. src: bpy.types.ANGELO_OT_anime_lighting
 msgctxt "Operator"
@@ -63423,6 +64679,11 @@ msgstr "調整燈光"
 msgctxt "Operator"
 msgid "Adjust Transfer Joints"
 msgstr "調整轉移關節"
+
+#. src: bpy.types.ANGELO_OT_agent_macros_card
+msgctxt "Operator"
+msgid "Agent Macros"
+msgstr "代理巨集"
 
 #. src: bpy.types.ANGELO_OT_pbr_brush_paint
 msgctxt "Operator"
@@ -63597,6 +64858,11 @@ msgctxt "Operator"
 msgid "Attach Files"
 msgstr "附加檔案"
 
+#. src: bpy.types.ANGELO_OT_face_audio_lipsync
+msgctxt "Operator"
+msgid "Audio to Lip-Sync (ARKit-52)"
+msgstr "音訊轉唇形同步（ARKit-52）"
+
 #. src: bpy.types.ANGELO_OT_diag_hair_audit
 msgctxt "Operator"
 msgid "Audit Hair Roots & Undersides"
@@ -63651,6 +64917,11 @@ msgstr "烘焙臨時樞軸"
 msgctxt "Operator"
 msgid "Batch Render Marked Takes"
 msgstr "批次算繪已標記場次"
+
+#. src: bpy.types.ANGELO_OT_macro_batch_run
+msgctxt "Operator"
+msgid "Batch Run Agent Macro"
+msgstr "批次執行代理巨集"
 
 #. src: bpy.types.ANGELO_OT_shape_key_batch
 msgctxt "Operator"
@@ -63752,6 +65023,11 @@ msgstr "取消工作"
 msgctxt "Operator"
 msgid "Cancel Native Sign-In"
 msgstr "取消原生登入"
+
+#. src: bpy.types.ANGELO_OT_server_offload_cancel
+msgctxt "Operator"
+msgid "Cancel Server Offload"
+msgstr "取消伺服器卸載"
 
 #. src: angelo_agent/team_status_bar.py
 #. src: bpy.types.ANGELO_OT_team_cancel_sign_in
@@ -63864,6 +65140,11 @@ msgctxt "Operator"
 msgid "Clean Up Shape Keys"
 msgstr "清理形狀鍵"
 
+#. src: bpy.types.ANGELO_OT_scene_qa_baseline_clear
+msgctxt "Operator"
+msgid "Clear Baseline"
+msgstr "清除基準"
+
 #. src: bpy.types.ANGELO_OT_clear_default_project_folder
 msgctxt "Operator"
 msgid "Clear Default Project Folder"
@@ -63873,6 +65154,11 @@ msgstr "清除預設專案資料夾"
 msgctxt "Operator"
 msgid "Clear Project Folder Override"
 msgstr "清除專案資料夾覆寫"
+
+#. src: bpy.types.ANGELO_OT_server_frame_store_clear
+msgctxt "Operator"
+msgid "Clear Server Frame Cache"
+msgstr "清除伺服器影格快取"
 
 #. src: bpy.types.ANGELO_OT_learn_guide_clear
 msgctxt "Operator"
@@ -63903,6 +65189,16 @@ msgstr "比較形態鍵與 A"
 msgctxt "Operator"
 msgid "Compare with My Image"
 msgstr "與我的影像比對"
+
+#. src: bpy.types.ANGELO_OT_gsplat_composite
+msgctxt "Operator"
+msgid "Composite 3DGS Captures"
+msgstr "合成 3DGS 擷取"
+
+#. src: bpy.types.ANGELO_OT_server_offload_config
+msgctxt "Operator"
+msgid "Configure Compute Server"
+msgstr "設定運算伺服器"
 
 #. src: bpy.types.ANGELO_OT_vrm_make_mtoon
 msgctxt "Operator"
@@ -63982,6 +65278,11 @@ msgstr "生物綁定、毛髮與肌肉"
 msgctxt "Operator"
 msgid "Credits"
 msgstr "貢獻者名單"
+
+#. src: bpy.types.ANGELO_OT_gsplat_crop
+msgctxt "Operator"
+msgid "Crop 3DGS Splats"
+msgstr "裁切 3DGS 高斯潑濺"
 
 #. src: bpy.types.ANGELO_OT_stylized_hair_crown
 msgctxt "Operator"
@@ -64170,6 +65471,11 @@ msgstr "編輯 VRM 清單"
 msgctxt "Operator"
 msgid "Editor Type"
 msgstr "編輯器類型"
+
+#. src: bpy.types.ANGELO_OT_gsplat_relight
+msgctxt "Operator"
+msgid "Enable 3DGS PBR Relighting"
+msgstr "啟用 3DGS PBR 重打光"
 
 #. src: scripts/startup/bl_ui/space_userpref.py
 msgctxt "Operator"
@@ -64640,6 +65946,11 @@ msgctxt "Operator"
 msgid "Import Rhino / CAD (.3dm, .step, .iges, .dxf)"
 msgstr "匯入 Rhino / CAD (.3dm, .step, .iges, .dxf)"
 
+#. src: bpy.types.ANGELO_OT_import_vrm
+msgctxt "Operator"
+msgid "Import VRM (.vrm)"
+msgstr "匯入 VRM (.vrm)"
+
 #. src: bpy.types.ANGELO_OT_multiline
 msgctxt "Operator"
 msgid "Insert Chat Line Break"
@@ -64670,6 +65981,11 @@ msgstr "珠寶鑄造預檢與稱重"
 msgctxt "Operator"
 msgid "Jewelry Studio"
 msgstr "珠寶工作室"
+
+#. src: bpy.types.ANGELO_OT_scene_qa_jump_frame
+msgctxt "Operator"
+msgid "Jump to Failing Frame"
+msgstr "跳至異常影格"
 
 #. src: bpy.types.ANGELO_OT_camera_autofocus_key_and_bake
 msgctxt "Operator"
@@ -64827,6 +66143,11 @@ msgctxt "Operator"
 msgid "Markers Look Right"
 msgstr "標記無誤"
 
+#. src: bpy.types.ANGELO_OT_scene_qa_clearance
+msgctxt "Operator"
+msgid "Measure 2-Mesh Clearance"
+msgstr "測量雙網格間隙"
+
 #. src: bpy.types.ANGELO_OT_flesh_measure
 msgctxt "Operator"
 msgid "Measure Body"
@@ -64863,6 +66184,11 @@ msgstr "合併全部動畫圖層"
 msgctxt "Operator"
 msgid "Merge Animation Layer Down"
 msgstr "向下合併動畫圖層"
+
+#. src: bpy.types.ANGELO_OT_mesh_to_gsplat
+msgctxt "Operator"
+msgid "Mesh to 3DGS Splats"
+msgstr "網格轉 3DGS 高斯潑濺"
 
 #. src: bpy.types.ANGELO_OT_mirror_across
 msgctxt "Operator"
@@ -65021,6 +66347,11 @@ msgstr "面板細節"
 msgctxt "Operator"
 msgid "Parametric Array"
 msgstr "參數化陣列"
+
+#. src: bpy.types.ANGELO_OT_server_session_park
+msgctxt "Operator"
+msgid "Park Remote Session"
+msgstr "休眠遠端工作階段"
 
 #. src: bpy.types.ANGELO_OT_puppet_pose_mirror
 msgctxt "Operator"
@@ -65232,6 +66563,11 @@ msgctxt "Operator"
 msgid "Refit Transferred Rig Joints"
 msgstr "重新貼合轉移骨架關節"
 
+#. src: bpy.types.ANGELO_OT_server_offload_probe
+msgctxt "Operator"
+msgid "Refresh Compute Server"
+msgstr "重新整理運算伺服器"
+
 #. src: bpy.types.ANGELO_OT_enhancer_refresh
 msgctxt "Operator"
 msgid "Refresh Connected Models"
@@ -65256,6 +66592,11 @@ msgstr "重新整理已連線的程式設計模型"
 msgctxt "Operator"
 msgid "Refresh status"
 msgstr "重新整理狀態"
+
+#. src: bpy.types.ANGELO_OT_semantic_asset_reindex
+msgctxt "Operator"
+msgid "Reindex Semantic Asset Library"
+msgstr "重建語意資產庫索引"
 
 #. src: bpy.types.ANGELO_OT_anim_layer_remove
 msgctxt "Operator"
@@ -65326,6 +66667,11 @@ msgstr "請求功能"
 msgctxt "Operator"
 msgid "Reset Deformable Simulation"
 msgstr "重設可變形模擬"
+
+#. src: bpy.types.ANGELO_OT_unreal_render_restart
+msgctxt "Operator"
+msgid "Restart Unreal 5.9 Worker"
+msgstr "重新啟動 Unreal 5.9 工作進程"
 
 #. src: angelo_agent/updates_prefs.py
 msgctxt "Operator"
@@ -65430,6 +66776,11 @@ msgctxt "Operator"
 msgid "Run 5-View Reference Silhouette Audit"
 msgstr "執行 5 視圖參考剪影稽核"
 
+#. src: bpy.types.ANGELO_OT_macro_run
+msgctxt "Operator"
+msgid "Run Agent Macro (Zero Tokens)"
+msgstr "執行代理巨集（零 Token）"
+
 #. src: bpy.types.ANGELO_OT_shelf_run_item
 msgctxt "Operator"
 msgid "Run Custom Shelf Item"
@@ -65449,6 +66800,11 @@ msgstr "執行生成流程"
 msgctxt "Operator"
 msgid "Run Rig & Skinning Transfer"
 msgstr "執行骨架與蒙皮轉移"
+
+#. src: bpy.types.ANGELO_OT_scene_qa_run
+msgctxt "Operator"
+msgid "Run Scene QA"
+msgstr "執行場景 QA"
 
 #. src: angelo_agent/flow_ui.py
 msgctxt "Operator"
@@ -65474,6 +66830,11 @@ msgstr "執行此步驟"
 msgctxt "Operator"
 msgid "Save Crash Report"
 msgstr "儲存當機報告"
+
+#. src: bpy.types.ANGELO_OT_macro_save_last
+msgctxt "Operator"
+msgid "Save Last AI Sequence as Macro"
+msgstr "將最近 AI 操作序列儲存為巨集"
 
 #. src: bpy.types.ANGELO_OT_shape_key_preset_save
 msgctxt "Operator"
@@ -65547,15 +66908,30 @@ msgctxt "Operator"
 msgid "Select Inspected"
 msgstr "選取檢查出的面"
 
+#. src: bpy.types.ANGELO_OT_scene_qa_select
+msgctxt "Operator"
+msgid "Select QA Object"
+msgstr "選取 QA 物體"
+
 #. src: bpy.types.ANGELO_OT_select_through
 msgctxt "Operator"
 msgid "Select Through"
 msgstr "穿透選取"
 
+#. src: bpy.types.ANGELO_OT_semantic_asset_search
+msgctxt "Operator"
+msgid "Semantic Local & Studio Asset Search"
+msgstr "語意本機與工作室資產搜尋"
+
 #. src: bpy.types.ANGELO_OT_send_feedback
 msgctxt "Operator"
 msgid "Send Feedback"
 msgstr "傳送意見回饋"
+
+#. src: bpy.types.ANGELO_OT_server_offload_run
+msgctxt "Operator"
+msgid "Send Job to Compute Server"
+msgstr "將作業傳送至運算伺服器"
 
 #. src: bpy.types.ANGELO_OT_set_approval
 msgctxt "Operator"
@@ -65755,6 +67131,11 @@ msgctxt "Operator"
 msgid "Stop Planning"
 msgstr "停止規劃"
 
+#. src: bpy.types.ANGELO_OT_unreal_render_stop
+msgctxt "Operator"
+msgid "Stop Unreal 5.9 Worker"
+msgstr "停止 Unreal 5.9 工作進程"
+
 #. src: angelo_agent/studio_asset_ops.py
 msgctxt "Operator"
 msgid "Stop local monitoring"
@@ -65774,6 +67155,11 @@ msgstr "風格化頭髮"
 msgctxt "Operator"
 msgid "Surface Effects"
 msgstr "表面效果"
+
+#. src: bpy.types.ANGELO_OT_scene_qa_sweep
+msgctxt "Operator"
+msgid "Sweep Timeline QA"
+msgstr "掃描時間軸 QA"
 
 #. src: bpy.types.ANGELO_OT_switch_session
 msgctxt "Operator"
@@ -65836,6 +67222,11 @@ msgctxt "Operator"
 msgid "Tidy Mesh"
 msgstr "整理網格"
 
+#. src: bpy.types.ANGELO_OT_node_graph_coauthor_tidy
+msgctxt "Operator"
+msgid "Tidy, Frame & Reroute Node Graph"
+msgstr "整理、加框與轉接節點圖"
+
 #. src: bpy.types.ANGELO_OT_anim_sliders_toggle
 msgctxt "Operator"
 msgid "Toggle Animation Sliders Bar"
@@ -65866,6 +67257,11 @@ msgstr "切換比例編輯"
 msgctxt "Operator"
 msgid "Toggle UV Checker"
 msgstr "切換 UV 檢查器"
+
+#. src: bpy.types.ANGELO_OT_vrm_sandbox_toggle
+msgctxt "Operator"
+msgid "Toggle VTuber Sandbox Preview"
+msgstr "切換 VTuber 沙盒預覽"
 
 #. src: bpy.types.ANGELO_OT_stylized_hair_trace_view
 msgctxt "Operator"
@@ -65993,6 +67389,11 @@ msgctxt "Operator"
 msgid "Viewport Pose Tweener"
 msgstr "視圖區姿勢補間器"
 
+#. src: bpy.types.ANGELO_OT_visual_3d_diff
+msgctxt "Operator"
+msgid "Visual 3D Checkpoint Diff"
+msgstr "視覺化 3D 檢查點差異"
+
 #. src: bpy.types.ANGELO_OT_voice_dictate
 msgctxt "Operator"
 msgid "Voice Dictation"
@@ -66012,6 +67413,11 @@ msgstr "體積建構器 SDF"
 msgctxt "Operator"
 msgid "Volume, Array & Metric UV"
 msgstr "體積、陣列與公制 UV"
+
+#. src: bpy.types.ANGELO_OT_server_session_wake
+msgctxt "Operator"
+msgid "Wake Remote Session"
+msgstr "喚醒遠端工作階段"
 
 #. src: angelo_agent/preview_branding.py
 #. src: bpy.types.ANGELO_OT_intro
@@ -66190,6 +67596,11 @@ msgstr ""
 msgctxt "plural:few"
 msgid "Becomes one material on the {count} objects named in the request."
 msgstr "成為請求中指定的 {count} 個物體上的一個材質。"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:few"
+msgid "Captured {count} previews"
+msgstr ""
 
 #. src: angelo_agent/rig_transfer_live.py
 msgctxt "plural:few"
@@ -66446,6 +67857,11 @@ msgctxt "plural:few"
 msgid "Replace the whole text of this file in your working folder ({count:,} bytes)."
 msgstr "取代您工作資料夾中此檔案的全部文字（位元組數：{count:,}）。"
 
+#. src: angelo_agent/server_offload_ui.py
+msgctxt "plural:few"
+msgid "Requested cancellation for {count} server jobs"
+msgstr ""
+
 #. src: angelo_agent/char_precision_ui.py
 msgctxt "plural:few"
 msgid "Restored all {count} hair layer objects"
@@ -66512,6 +67928,16 @@ msgstr ""
 #. src: angelo_agent/volume_array_ui.py
 msgctxt "plural:few"
 msgid "Scaled {count} UV islands to {tile:.2f} m/UV."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:few"
+msgid "Scene QA clean · {count} baseline issues suppressed"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:few"
+msgid "Scene QA: {count} issues"
 msgstr ""
 
 #. src: angelo_agent/media_disclosure.py
@@ -66651,6 +68077,16 @@ msgctxt "plural:few"
 msgid "{count} PARTS FOUND"
 msgstr "找到 {count} 個部件"
 
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:few"
+msgid "{count} Remote Sessions"
+msgstr ""
+
+#. src: angelo_agent/bake_maps_headless.py
+msgctxt "plural:few"
+msgid "{count} UDIM tiles"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_joints_modal.py
 msgctxt "plural:few"
 msgid "{count} adjusted joints"
@@ -66693,6 +68129,12 @@ msgstr ""
 msgctxt "plural:few"
 msgid "{count} bytes"
 msgstr "{count} 位元組"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:few"
+msgid "{count} cached frames"
+msgstr ""
 
 #. src: angelo_agent/job_chat.py
 msgctxt "plural:few"
@@ -66834,9 +68276,25 @@ msgctxt "plural:few"
 msgid "{count} files changed"
 msgstr "已變更 {count} 個檔案"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:few"
+msgid "{count} files changed outside"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:few"
+msgid "{count} files could not be restored"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:few"
+msgid "{count} files restored"
+msgstr ""
+
 #. src: angelo_agent/deformable_solver_ops.py
 #. src: angelo_agent/face_rig_card_live.py
 #. src: angelo_agent/hand_grab_ui.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:few"
 msgid "{count} frames"
 msgstr ""
@@ -66916,6 +68374,11 @@ msgctxt "plural:few"
 msgid "{count} islands are wider than a tile at {density} px/m (the widest spans {span} tiles): lower the density or the texture size"
 msgstr "在 {density} px/m 下有 {count} 個島比一個圖塊更寬（最寬的跨 {span} 個圖塊）：請降低密度或紋理尺寸"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgctxt "plural:few"
+msgid "{count} issues"
+msgstr ""
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgctxt "plural:few"
 msgid "{count} items"
@@ -66955,6 +68418,11 @@ msgctxt "plural:few"
 msgid "{count} limbs in {mode}"
 msgstr "{count} 條肢體切換為 {mode}"
 
+#. src: angelo_agent/agent_macro_card.py
+msgctxt "plural:few"
+msgid "{count} macros"
+msgstr ""
+
 #. src: angelo_agent/bake_maps_card_corner.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/bake_maps_text.py
@@ -66967,6 +68435,7 @@ msgstr "{count} 張貼圖"
 #. src: angelo_agent/hair_sculpt_ops.py
 #. src: angelo_agent/hair_ui.py
 #. src: angelo_agent/helpers_reports.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:few"
 msgid "{count} meshes"
 msgstr "{count} 個網格"
@@ -66999,6 +68468,11 @@ msgstr ""
 #. src: angelo_agent/model_import_ui.py
 msgctxt "plural:few"
 msgid "{count} morph tracks did not match ({sample})"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:few"
+msgid "{count} new files removed"
 msgstr ""
 
 #. src: angelo_agent/detail_counts.py
@@ -67085,6 +68559,12 @@ msgctxt "plural:few"
 msgid "{count} panels"
 msgstr ""
 
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:few"
+msgid "{count} parked sessions ({mb} MB)"
+msgstr ""
+
 #. src: angelo_agent/studio_workflows.py
 msgctxt "plural:few"
 msgid "{count} parts failed; retry makes them again (paid)"
@@ -67135,6 +68615,12 @@ msgstr "{count} 次採樣"
 msgctxt "plural:few"
 msgid "{count} samples ({engine})"
 msgstr "{count} 次採樣（{engine}）"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:few"
+msgid "{count} saved chunks"
+msgstr ""
 
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:few"
@@ -67191,6 +68677,7 @@ msgctxt "plural:few"
 msgid "{count} surfaces"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_ui.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/shape_key_card.py
 #. src: angelo_agent/shape_key_ui.py
@@ -67382,6 +68869,11 @@ msgctxt "plural:many"
 msgid "Becomes one material on the {count} objects named in the request."
 msgstr "成為請求中指定的 {count} 個物體上的一個材質。"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:many"
+msgid "Captured {count} previews"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_live.py
 msgctxt "plural:many"
 msgid "Cascade garment limit ({limit}) reached; skipped {count} garments: {names}"
@@ -67637,6 +69129,11 @@ msgctxt "plural:many"
 msgid "Replace the whole text of this file in your working folder ({count:,} bytes)."
 msgstr "取代您工作資料夾中此檔案的全部文字（位元組數：{count:,}）。"
 
+#. src: angelo_agent/server_offload_ui.py
+msgctxt "plural:many"
+msgid "Requested cancellation for {count} server jobs"
+msgstr ""
+
 #. src: angelo_agent/char_precision_ui.py
 msgctxt "plural:many"
 msgid "Restored all {count} hair layer objects"
@@ -67703,6 +69200,16 @@ msgstr ""
 #. src: angelo_agent/volume_array_ui.py
 msgctxt "plural:many"
 msgid "Scaled {count} UV islands to {tile:.2f} m/UV."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:many"
+msgid "Scene QA clean · {count} baseline issues suppressed"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:many"
+msgid "Scene QA: {count} issues"
 msgstr ""
 
 #. src: angelo_agent/media_disclosure.py
@@ -67842,6 +69349,16 @@ msgctxt "plural:many"
 msgid "{count} PARTS FOUND"
 msgstr "找到 {count} 個部件"
 
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:many"
+msgid "{count} Remote Sessions"
+msgstr ""
+
+#. src: angelo_agent/bake_maps_headless.py
+msgctxt "plural:many"
+msgid "{count} UDIM tiles"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_joints_modal.py
 msgctxt "plural:many"
 msgid "{count} adjusted joints"
@@ -67884,6 +69401,12 @@ msgstr ""
 msgctxt "plural:many"
 msgid "{count} bytes"
 msgstr "{count} 位元組"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:many"
+msgid "{count} cached frames"
+msgstr ""
 
 #. src: angelo_agent/job_chat.py
 msgctxt "plural:many"
@@ -68025,9 +69548,25 @@ msgctxt "plural:many"
 msgid "{count} files changed"
 msgstr "已變更 {count} 個檔案"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:many"
+msgid "{count} files changed outside"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:many"
+msgid "{count} files could not be restored"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:many"
+msgid "{count} files restored"
+msgstr ""
+
 #. src: angelo_agent/deformable_solver_ops.py
 #. src: angelo_agent/face_rig_card_live.py
 #. src: angelo_agent/hand_grab_ui.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:many"
 msgid "{count} frames"
 msgstr ""
@@ -68107,6 +69646,11 @@ msgctxt "plural:many"
 msgid "{count} islands are wider than a tile at {density} px/m (the widest spans {span} tiles): lower the density or the texture size"
 msgstr "在 {density} px/m 下有 {count} 個島比一個圖塊更寬（最寬的跨 {span} 個圖塊）：請降低密度或紋理尺寸"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgctxt "plural:many"
+msgid "{count} issues"
+msgstr ""
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgctxt "plural:many"
 msgid "{count} items"
@@ -68146,6 +69690,11 @@ msgctxt "plural:many"
 msgid "{count} limbs in {mode}"
 msgstr "{count} 條肢體切換為 {mode}"
 
+#. src: angelo_agent/agent_macro_card.py
+msgctxt "plural:many"
+msgid "{count} macros"
+msgstr ""
+
 #. src: angelo_agent/bake_maps_card_corner.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/bake_maps_text.py
@@ -68158,6 +69707,7 @@ msgstr "{count} 張貼圖"
 #. src: angelo_agent/hair_sculpt_ops.py
 #. src: angelo_agent/hair_ui.py
 #. src: angelo_agent/helpers_reports.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:many"
 msgid "{count} meshes"
 msgstr "{count} 個網格"
@@ -68190,6 +69740,11 @@ msgstr ""
 #. src: angelo_agent/model_import_ui.py
 msgctxt "plural:many"
 msgid "{count} morph tracks did not match ({sample})"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:many"
+msgid "{count} new files removed"
 msgstr ""
 
 #. src: angelo_agent/detail_counts.py
@@ -68276,6 +69831,12 @@ msgctxt "plural:many"
 msgid "{count} panels"
 msgstr ""
 
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:many"
+msgid "{count} parked sessions ({mb} MB)"
+msgstr ""
+
 #. src: angelo_agent/studio_workflows.py
 msgctxt "plural:many"
 msgid "{count} parts failed; retry makes them again (paid)"
@@ -68326,6 +69887,12 @@ msgstr "{count} 次採樣"
 msgctxt "plural:many"
 msgid "{count} samples ({engine})"
 msgstr "{count} 次採樣（{engine}）"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:many"
+msgid "{count} saved chunks"
+msgstr ""
 
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:many"
@@ -68382,6 +69949,7 @@ msgctxt "plural:many"
 msgid "{count} surfaces"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_ui.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/shape_key_card.py
 #. src: angelo_agent/shape_key_ui.py
@@ -68566,6 +70134,11 @@ msgstr ""
 #. src: angelo_agent/library_approvals.py
 msgctxt "plural:one"
 msgid "Becomes one material on the {count} object named in the request."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:one"
+msgid "Captured {count} preview"
 msgstr ""
 
 #. src: angelo_agent/rig_transfer_live.py
@@ -68823,6 +70396,11 @@ msgctxt "plural:one"
 msgid "Replace the whole text of this file in your working folder ({count:,} byte)."
 msgstr ""
 
+#. src: angelo_agent/server_offload_ui.py
+msgctxt "plural:one"
+msgid "Requested cancellation for {count} server job"
+msgstr ""
+
 #. src: angelo_agent/char_precision_ui.py
 msgctxt "plural:one"
 msgid "Restored {count} hair layer object"
@@ -68889,6 +70467,16 @@ msgstr ""
 #. src: angelo_agent/volume_array_ui.py
 msgctxt "plural:one"
 msgid "Scaled {count} UV island to {tile:.2f} m/UV."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:one"
+msgid "Scene QA clean · {count} baseline issue suppressed"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:one"
+msgid "Scene QA: {count} issue"
 msgstr ""
 
 #. src: angelo_agent/media_disclosure.py
@@ -69033,6 +70621,16 @@ msgctxt "plural:one"
 msgid "{count} PART FOUND"
 msgstr ""
 
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:one"
+msgid "{count} Remote Session"
+msgstr ""
+
+#. src: angelo_agent/bake_maps_headless.py
+msgctxt "plural:one"
+msgid "{count} UDIM tile"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_joints_modal.py
 msgctxt "plural:one"
 msgid "{count} adjusted joint"
@@ -69079,6 +70677,12 @@ msgstr "{count} 位元組"
 #. src: angelo_agent/job_chat.py
 msgctxt "plural:one"
 msgid "{count} cache"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:one"
+msgid "{count} cached frame"
 msgstr ""
 
 #. src: angelo_agent/model_import_ui.py
@@ -69216,9 +70820,25 @@ msgctxt "plural:one"
 msgid "{count} file changed"
 msgstr ""
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:one"
+msgid "{count} file changed outside"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:one"
+msgid "{count} file could not be restored"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:one"
+msgid "{count} file restored"
+msgstr ""
+
 #. src: angelo_agent/deformable_solver_ops.py
 #. src: angelo_agent/face_rig_card_live.py
 #. src: angelo_agent/hand_grab_ui.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:one"
 msgid "{count} frame"
 msgstr ""
@@ -69298,6 +70918,11 @@ msgctxt "plural:one"
 msgid "{count} island is wider than a tile at {density} px/m (the widest spans {span} tiles): lower the density or the texture size"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgctxt "plural:one"
+msgid "{count} issue"
+msgstr ""
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgctxt "plural:one"
 msgid "{count} item"
@@ -69337,6 +70962,11 @@ msgctxt "plural:one"
 msgid "{count} limb in {mode}"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_card.py
+msgctxt "plural:one"
+msgid "{count} macro"
+msgstr ""
+
 #. src: angelo_agent/bake_maps_card_corner.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/bake_maps_text.py
@@ -69349,6 +70979,7 @@ msgstr ""
 #. src: angelo_agent/hair_sculpt_ops.py
 #. src: angelo_agent/hair_ui.py
 #. src: angelo_agent/helpers_reports.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:one"
 msgid "{count} mesh"
 msgstr ""
@@ -69381,6 +71012,11 @@ msgstr ""
 #. src: angelo_agent/model_import_ui.py
 msgctxt "plural:one"
 msgid "{count} morph track did not match ({sample})"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:one"
+msgid "{count} new file removed"
 msgstr ""
 
 #. src: angelo_agent/detail_counts.py
@@ -69467,6 +71103,12 @@ msgctxt "plural:one"
 msgid "{count} panel"
 msgstr ""
 
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:one"
+msgid "{count} parked session ({mb} MB)"
+msgstr ""
+
 #. src: angelo_agent/studio_workflows.py
 msgctxt "plural:one"
 msgid "{count} part failed; retry makes it again (paid)"
@@ -69516,6 +71158,12 @@ msgstr ""
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:one"
 msgid "{count} sample ({engine})"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:one"
+msgid "{count} saved chunk"
 msgstr ""
 
 #. src: angelo_agent/job_approvals.py
@@ -69573,6 +71221,7 @@ msgctxt "plural:one"
 msgid "{count} surface"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_ui.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/shape_key_card.py
 #. src: angelo_agent/shape_key_ui.py
@@ -69763,6 +71412,11 @@ msgstr "已將 {count} 個已標記場次批次算繪至 {folder}。"
 msgctxt "plural:other"
 msgid "Becomes one material on the {count} objects named in the request."
 msgstr "成為請求中指定的 {count} 個物體上的一個材質。"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:other"
+msgid "Captured {count} previews"
+msgstr "已擷取 {count} 張預覽圖"
 
 #. src: angelo_agent/rig_transfer_live.py
 msgctxt "plural:other"
@@ -70019,6 +71673,11 @@ msgctxt "plural:other"
 msgid "Replace the whole text of this file in your working folder ({count:,} bytes)."
 msgstr "取代您工作資料夾中此檔案的全部文字（位元組數：{count:,}）。"
 
+#. src: angelo_agent/server_offload_ui.py
+msgctxt "plural:other"
+msgid "Requested cancellation for {count} server jobs"
+msgstr "已請求取消 {count} 個伺服器作業"
+
 #. src: angelo_agent/char_precision_ui.py
 msgctxt "plural:other"
 msgid "Restored all {count} hair layer objects"
@@ -70086,6 +71745,16 @@ msgstr "已儲存 {count} 組特徵釘選點對"
 msgctxt "plural:other"
 msgid "Scaled {count} UV islands to {tile:.2f} m/UV."
 msgstr "已將 {count} 個 UV 島縮放至 {tile:.2f} m/UV。"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:other"
+msgid "Scene QA clean · {count} baseline issues suppressed"
+msgstr "場景 QA 通過 · 已忽略 {count} 項基準問題"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:other"
+msgid "Scene QA: {count} issues"
+msgstr "場景 QA：{count} 個問題"
 
 #. src: angelo_agent/media_disclosure.py
 msgctxt "plural:other"
@@ -70224,6 +71893,16 @@ msgctxt "plural:other"
 msgid "{count} PARTS FOUND"
 msgstr "找到 {count} 個部件"
 
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:other"
+msgid "{count} Remote Sessions"
+msgstr "{count} 個遠端工作階段"
+
+#. src: angelo_agent/bake_maps_headless.py
+msgctxt "plural:other"
+msgid "{count} UDIM tiles"
+msgstr "{count} 個 UDIM 圖塊"
+
 #. src: angelo_agent/rig_transfer_joints_modal.py
 msgctxt "plural:other"
 msgid "{count} adjusted joints"
@@ -70266,6 +71945,12 @@ msgstr "{count} 根骨骼"
 msgctxt "plural:other"
 msgid "{count} bytes"
 msgstr "{count} 位元組"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:other"
+msgid "{count} cached frames"
+msgstr "{count} 個已快取影格"
 
 #. src: angelo_agent/job_chat.py
 msgctxt "plural:other"
@@ -70407,9 +72092,25 @@ msgctxt "plural:other"
 msgid "{count} files changed"
 msgstr "已變更 {count} 個檔案"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:other"
+msgid "{count} files changed outside"
+msgstr "{count} 個檔案在外部被變更"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:other"
+msgid "{count} files could not be restored"
+msgstr "{count} 個檔案無法還原"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:other"
+msgid "{count} files restored"
+msgstr "已還原 {count} 個檔案"
+
 #. src: angelo_agent/deformable_solver_ops.py
 #. src: angelo_agent/face_rig_card_live.py
 #. src: angelo_agent/hand_grab_ui.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:other"
 msgid "{count} frames"
 msgstr "{count} 個影格"
@@ -70489,6 +72190,11 @@ msgctxt "plural:other"
 msgid "{count} islands are wider than a tile at {density} px/m (the widest spans {span} tiles): lower the density or the texture size"
 msgstr "在 {density} px/m 下有 {count} 個島比一個圖塊更寬（最寬的跨 {span} 個圖塊）：請降低密度或紋理尺寸"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgctxt "plural:other"
+msgid "{count} issues"
+msgstr "{count} 個問題"
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgctxt "plural:other"
 msgid "{count} items"
@@ -70528,6 +72234,11 @@ msgctxt "plural:other"
 msgid "{count} limbs in {mode}"
 msgstr "{count} 條肢體切換為 {mode}"
 
+#. src: angelo_agent/agent_macro_card.py
+msgctxt "plural:other"
+msgid "{count} macros"
+msgstr "{count} 個巨集"
+
 #. src: angelo_agent/bake_maps_card_corner.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/bake_maps_text.py
@@ -70540,6 +72251,7 @@ msgstr "{count} 張貼圖"
 #. src: angelo_agent/hair_sculpt_ops.py
 #. src: angelo_agent/hair_ui.py
 #. src: angelo_agent/helpers_reports.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:other"
 msgid "{count} meshes"
 msgstr "{count} 個網格"
@@ -70573,6 +72285,11 @@ msgstr "{count} 條變形軌道"
 msgctxt "plural:other"
 msgid "{count} morph tracks did not match ({sample})"
 msgstr "{count} 條變形軌道未相符（{sample}）"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:other"
+msgid "{count} new files removed"
+msgstr "已移除 {count} 個新檔案"
 
 #. src: angelo_agent/detail_counts.py
 msgctxt "plural:other"
@@ -70658,6 +72375,12 @@ msgctxt "plural:other"
 msgid "{count} panels"
 msgstr "{count} 塊面板"
 
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:other"
+msgid "{count} parked sessions ({mb} MB)"
+msgstr "{count} 個已休眠工作階段（{mb} MB）"
+
 #. src: angelo_agent/studio_workflows.py
 msgctxt "plural:other"
 msgid "{count} parts failed; retry makes them again (paid)"
@@ -70708,6 +72431,12 @@ msgstr "{count} 次採樣"
 msgctxt "plural:other"
 msgid "{count} samples ({engine})"
 msgstr "{count} 次採樣（{engine}）"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:other"
+msgid "{count} saved chunks"
+msgstr "{count} 個已儲存分塊"
 
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:other"
@@ -70764,6 +72493,7 @@ msgctxt "plural:other"
 msgid "{count} surfaces"
 msgstr "{count} 個表面"
 
+#. src: angelo_agent/agent_macro_ui.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/shape_key_card.py
 #. src: angelo_agent/shape_key_ui.py
@@ -70955,6 +72685,11 @@ msgctxt "plural:two"
 msgid "Becomes one material on the {count} objects named in the request."
 msgstr "成為請求中指定的 {count} 個物體上的一個材質。"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:two"
+msgid "Captured {count} previews"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_live.py
 msgctxt "plural:two"
 msgid "Cascade garment limit ({limit}) reached; skipped {count} garments: {names}"
@@ -71210,6 +72945,11 @@ msgctxt "plural:two"
 msgid "Replace the whole text of this file in your working folder ({count:,} bytes)."
 msgstr "取代您工作資料夾中此檔案的全部文字（位元組數：{count:,}）。"
 
+#. src: angelo_agent/server_offload_ui.py
+msgctxt "plural:two"
+msgid "Requested cancellation for {count} server jobs"
+msgstr ""
+
 #. src: angelo_agent/char_precision_ui.py
 msgctxt "plural:two"
 msgid "Restored all {count} hair layer objects"
@@ -71276,6 +73016,16 @@ msgstr ""
 #. src: angelo_agent/volume_array_ui.py
 msgctxt "plural:two"
 msgid "Scaled {count} UV islands to {tile:.2f} m/UV."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:two"
+msgid "Scene QA clean · {count} baseline issues suppressed"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:two"
+msgid "Scene QA: {count} issues"
 msgstr ""
 
 #. src: angelo_agent/media_disclosure.py
@@ -71415,6 +73165,16 @@ msgctxt "plural:two"
 msgid "{count} PARTS FOUND"
 msgstr "找到 {count} 個部件"
 
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:two"
+msgid "{count} Remote Sessions"
+msgstr ""
+
+#. src: angelo_agent/bake_maps_headless.py
+msgctxt "plural:two"
+msgid "{count} UDIM tiles"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_joints_modal.py
 msgctxt "plural:two"
 msgid "{count} adjusted joints"
@@ -71457,6 +73217,12 @@ msgstr ""
 msgctxt "plural:two"
 msgid "{count} bytes"
 msgstr "{count} 位元組"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:two"
+msgid "{count} cached frames"
+msgstr ""
 
 #. src: angelo_agent/job_chat.py
 msgctxt "plural:two"
@@ -71598,9 +73364,25 @@ msgctxt "plural:two"
 msgid "{count} files changed"
 msgstr "已變更 {count} 個檔案"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:two"
+msgid "{count} files changed outside"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:two"
+msgid "{count} files could not be restored"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:two"
+msgid "{count} files restored"
+msgstr ""
+
 #. src: angelo_agent/deformable_solver_ops.py
 #. src: angelo_agent/face_rig_card_live.py
 #. src: angelo_agent/hand_grab_ui.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:two"
 msgid "{count} frames"
 msgstr ""
@@ -71680,6 +73462,11 @@ msgctxt "plural:two"
 msgid "{count} islands are wider than a tile at {density} px/m (the widest spans {span} tiles): lower the density or the texture size"
 msgstr "在 {density} px/m 下有 {count} 個島比一個圖塊更寬（最寬的跨 {span} 個圖塊）：請降低密度或紋理尺寸"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgctxt "plural:two"
+msgid "{count} issues"
+msgstr ""
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgctxt "plural:two"
 msgid "{count} items"
@@ -71719,6 +73506,11 @@ msgctxt "plural:two"
 msgid "{count} limbs in {mode}"
 msgstr "{count} 條肢體切換為 {mode}"
 
+#. src: angelo_agent/agent_macro_card.py
+msgctxt "plural:two"
+msgid "{count} macros"
+msgstr ""
+
 #. src: angelo_agent/bake_maps_card_corner.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/bake_maps_text.py
@@ -71731,6 +73523,7 @@ msgstr "{count} 張貼圖"
 #. src: angelo_agent/hair_sculpt_ops.py
 #. src: angelo_agent/hair_ui.py
 #. src: angelo_agent/helpers_reports.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:two"
 msgid "{count} meshes"
 msgstr "{count} 個網格"
@@ -71763,6 +73556,11 @@ msgstr ""
 #. src: angelo_agent/model_import_ui.py
 msgctxt "plural:two"
 msgid "{count} morph tracks did not match ({sample})"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:two"
+msgid "{count} new files removed"
 msgstr ""
 
 #. src: angelo_agent/detail_counts.py
@@ -71849,6 +73647,12 @@ msgctxt "plural:two"
 msgid "{count} panels"
 msgstr ""
 
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:two"
+msgid "{count} parked sessions ({mb} MB)"
+msgstr ""
+
 #. src: angelo_agent/studio_workflows.py
 msgctxt "plural:two"
 msgid "{count} parts failed; retry makes them again (paid)"
@@ -71899,6 +73703,12 @@ msgstr "{count} 次採樣"
 msgctxt "plural:two"
 msgid "{count} samples ({engine})"
 msgstr "{count} 次採樣（{engine}）"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:two"
+msgid "{count} saved chunks"
+msgstr ""
 
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:two"
@@ -71955,6 +73765,7 @@ msgctxt "plural:two"
 msgid "{count} surfaces"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_ui.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/shape_key_card.py
 #. src: angelo_agent/shape_key_ui.py
@@ -72146,6 +73957,11 @@ msgctxt "plural:zero"
 msgid "Becomes one material on the {count} objects named in the request."
 msgstr "成為請求中指定的 {count} 個物體上的一個材質。"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:zero"
+msgid "Captured {count} previews"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_live.py
 msgctxt "plural:zero"
 msgid "Cascade garment limit ({limit}) reached; skipped {count} garments: {names}"
@@ -72401,6 +74217,11 @@ msgctxt "plural:zero"
 msgid "Replace the whole text of this file in your working folder ({count:,} bytes)."
 msgstr "取代您工作資料夾中此檔案的全部文字（位元組數：{count:,}）。"
 
+#. src: angelo_agent/server_offload_ui.py
+msgctxt "plural:zero"
+msgid "Requested cancellation for {count} server jobs"
+msgstr ""
+
 #. src: angelo_agent/char_precision_ui.py
 msgctxt "plural:zero"
 msgid "Restored all {count} hair layer objects"
@@ -72467,6 +74288,16 @@ msgstr ""
 #. src: angelo_agent/volume_array_ui.py
 msgctxt "plural:zero"
 msgid "Scaled {count} UV islands to {tile:.2f} m/UV."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:zero"
+msgid "Scene QA clean · {count} baseline issues suppressed"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:zero"
+msgid "Scene QA: {count} issues"
 msgstr ""
 
 #. src: angelo_agent/media_disclosure.py
@@ -72606,6 +74437,16 @@ msgctxt "plural:zero"
 msgid "{count} PARTS FOUND"
 msgstr "找到 {count} 個部件"
 
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:zero"
+msgid "{count} Remote Sessions"
+msgstr ""
+
+#. src: angelo_agent/bake_maps_headless.py
+msgctxt "plural:zero"
+msgid "{count} UDIM tiles"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_joints_modal.py
 msgctxt "plural:zero"
 msgid "{count} adjusted joints"
@@ -72648,6 +74489,12 @@ msgstr ""
 msgctxt "plural:zero"
 msgid "{count} bytes"
 msgstr "{count} 位元組"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:zero"
+msgid "{count} cached frames"
+msgstr ""
 
 #. src: angelo_agent/job_chat.py
 msgctxt "plural:zero"
@@ -72789,9 +74636,25 @@ msgctxt "plural:zero"
 msgid "{count} files changed"
 msgstr "已變更 {count} 個檔案"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:zero"
+msgid "{count} files changed outside"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:zero"
+msgid "{count} files could not be restored"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:zero"
+msgid "{count} files restored"
+msgstr ""
+
 #. src: angelo_agent/deformable_solver_ops.py
 #. src: angelo_agent/face_rig_card_live.py
 #. src: angelo_agent/hand_grab_ui.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:zero"
 msgid "{count} frames"
 msgstr ""
@@ -72871,6 +74734,11 @@ msgctxt "plural:zero"
 msgid "{count} islands are wider than a tile at {density} px/m (the widest spans {span} tiles): lower the density or the texture size"
 msgstr "在 {density} px/m 下有 {count} 個島比一個圖塊更寬（最寬的跨 {span} 個圖塊）：請降低密度或紋理尺寸"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgctxt "plural:zero"
+msgid "{count} issues"
+msgstr ""
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgctxt "plural:zero"
 msgid "{count} items"
@@ -72910,6 +74778,11 @@ msgctxt "plural:zero"
 msgid "{count} limbs in {mode}"
 msgstr "{count} 條肢體切換為 {mode}"
 
+#. src: angelo_agent/agent_macro_card.py
+msgctxt "plural:zero"
+msgid "{count} macros"
+msgstr ""
+
 #. src: angelo_agent/bake_maps_card_corner.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/bake_maps_text.py
@@ -72922,6 +74795,7 @@ msgstr "{count} 張貼圖"
 #. src: angelo_agent/hair_sculpt_ops.py
 #. src: angelo_agent/hair_ui.py
 #. src: angelo_agent/helpers_reports.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:zero"
 msgid "{count} meshes"
 msgstr "{count} 個網格"
@@ -72954,6 +74828,11 @@ msgstr ""
 #. src: angelo_agent/model_import_ui.py
 msgctxt "plural:zero"
 msgid "{count} morph tracks did not match ({sample})"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:zero"
+msgid "{count} new files removed"
 msgstr ""
 
 #. src: angelo_agent/detail_counts.py
@@ -73040,6 +74919,12 @@ msgctxt "plural:zero"
 msgid "{count} panels"
 msgstr ""
 
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:zero"
+msgid "{count} parked sessions ({mb} MB)"
+msgstr ""
+
 #. src: angelo_agent/studio_workflows.py
 msgctxt "plural:zero"
 msgid "{count} parts failed; retry makes them again (paid)"
@@ -73090,6 +74975,12 @@ msgstr "{count} 次採樣"
 msgctxt "plural:zero"
 msgid "{count} samples ({engine})"
 msgstr "{count} 次採樣（{engine}）"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:zero"
+msgid "{count} saved chunks"
+msgstr ""
 
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:zero"
@@ -73146,6 +75037,7 @@ msgctxt "plural:zero"
 msgid "{count} surfaces"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_ui.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/shape_key_card.py
 #. src: angelo_agent/shape_key_ui.py
@@ -73231,6 +75123,78 @@ msgstr "{ref} · {count} 位元組"
 msgctxt "plural:zero"
 msgid "{rig}: {count} actions baked; rig check: {verdict}"
 msgstr "{rig}：已烘焙 {count} 個動作；骨架檢查：{verdict}"
+
+#~ msgid "Solitaire rings on teal silk in a twilight atelier"
+#~ msgstr "暮色工坊中青綠絲綢上的單鑽戒指"
+
+#~ msgid "All {n} UDIM tile(s) are already up to date in {dest}"
+#~ msgstr "{dest} 中的全部 {n} 個 UDIM 圖塊均已是最新狀態"
+
+#~ msgid "Ran '{name}' on {count} target(s) in {ms} ms (0 tokens)."
+#~ msgstr "已在 {count} 個目標上執行「{name}」，耗時 {ms} ms（0 Token）。"
+
+#~ msgid "Ran macro '{name}' on {n} target(s) in {ms} ms (0 tokens)"
+#~ msgstr "已在 {n} 個目標上執行巨集「{name}」，耗時 {ms} ms（0 Token）"
+
+#~ msgid "Scene QA found {i} issue(s) across {n} meshes"
+#~ msgstr "場景 QA 在 {n} 個網格中發現 {i} 個問題"
+
+#~ msgid "Timeline QA: {f} failing frame(s) (worst: frame {wf})"
+#~ msgstr "時間軸 QA：{f} 個異常影格（最差：第 {wf} 影格）"
+
+#~ msgid "{i} issue(s) · {n} meshes"
+#~ msgstr "{i} 個問題 · {n} 個網格"
+
+#~ msgid "Check and run on-device macOS Speech dictation or view cross-platform cloud STT fallback status"
+#~ msgstr "檢查並執行裝置端 macOS 語音聽寫，或檢視跨平台雲端語音轉文字 (STT) 備援狀態"
+
+#~ msgid "Cloud speech-to-text fallback (not configured)"
+#~ msgstr "雲端語音轉文字備援（尚未設定）"
+
+#~ msgid "Could not check the macOS dictation helper: {detail}"
+#~ msgstr "無法檢查 macOS 聽寫輔助程式：{detail}"
+
+#~ msgid "On-device macOS Speech dictation is unavailable ({locale})."
+#~ msgstr "裝置端 macOS 語音聽寫無法使用（{locale}）。"
+
+#~ msgid "On-device macOS Speech helper detected and ready ({locale})."
+#~ msgstr "已偵測到裝置端 macOS 語音輔助程式並已就緒（{locale}）。"
+
+#~ msgid "On-device macOS Speech is available on macOS only. On Windows and Linux, voice dictation requires a configured cloud speech-to-text provider fallback."
+#~ msgstr "裝置端 macOS 語音僅適用於 macOS。在 Windows 與 Linux 上，語音聽寫需要設定雲端語音轉文字備援供應商。"
+
+#~ msgid "On-device macOS Speech is macOS-only. This platform uses your configured cloud speech-to-text provider fallback; spoken audio is sent to that provider."
+#~ msgstr "裝置端 macOS 語音僅適用於 macOS。此平台使用您設定的雲端語音轉文字備援供應商；語音音訊將傳送至該供應商。"
+
+#~ msgid "On-device macOS Speech model is unavailable for {locale}."
+#~ msgstr "裝置端 macOS 語音模型不支援 {locale}。"
+
+#~ msgid "On-device macOS Speech model is unavailable."
+#~ msgstr "裝置端 macOS 語音模型無法使用。"
+
+#~ msgid "Restart Unreal 5.9 Worker"
+#~ msgstr "重新啟動 Unreal 5.9 工作程序"
+
+#~ msgid "Stop Unreal 5.9 Worker"
+#~ msgstr "停止 Unreal 5.9 工作程序"
+
+#~ msgid "macOS Speech Recognition permission has not been granted yet. Allow access when prompted or in System Settings > Privacy & Security."
+#~ msgstr "尚未授予 macOS 語音辨識權限。請在系統提示時允許存取，或在「系統設定 > 隱私權與安全性」中開啟。"
+
+#~ msgid "macOS Speech Recognition permission is required ({authorization}). Enable Speech Recognition and Microphone in System Settings > Privacy & Security."
+#~ msgstr "需要 macOS 語音辨識權限（{authorization}）。請在「系統設定 > 隱私權與安全性」中啟用語音辨識與麥克風權限。"
+
+#~ msgid "macOS Speech Recognition permission is required ({authorization}). Enable access in System Settings > Privacy & Security."
+#~ msgstr "需要 macOS 語音辨識權限（{authorization}）。請在「系統設定 > 隱私權與安全性」中啟用存取權限。"
+
+#~ msgid "macOS Speech recognition is currently unavailable."
+#~ msgstr "macOS 語音辨識目前無法使用。"
+
+#~ msgid "macOS Speech recognition is unavailable for {locale}."
+#~ msgstr "macOS 語音辨識不支援 {locale}。"
+
+#~ msgid "macOS Speech recognition probe returned invalid data."
+#~ msgstr "macOS 語音辨識偵測回傳了無效資料。"
 
 #~ msgid "3D Onion-Skin Speed Ghosts & Editable Motion Trails"
 #~ msgstr "3D 洋蔥皮速度殘影與可編輯動態軌跡"
@@ -74471,9 +76435,6 @@ msgstr "{rig}：已烘焙 {count} 個動作；骨架檢查：{verdict}"
 
 #~ msgid "Tension map"
 #~ msgstr "張力圖"
-
-#~ msgid "Test Connection"
-#~ msgstr "測試連線"
 
 #~ msgid "The agent can split a large job into parts that worker agents build at the same time, each shown live on the session rail."
 #~ msgstr "代理可以將大型工作拆分為多個部件，由工作代理同時建立，每個部件都會在工作階段列中即時顯示。"

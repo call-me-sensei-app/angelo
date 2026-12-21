@@ -27,7 +27,7 @@ never changed; everything here is display only.
 import re
 
 from . import canvas_controls, chat_resend, chat_welcome, document_offer, document_scene, drafts, first_run
-from . import chat_workspace_notice, context_folder_host, crash_resume_ui, notice_kinds, project_rules_host, session_page
+from . import chat_workspace_notice, crash_resume_ui, notice_kinds, project_rules_host, session_page
 from . import share_refusal_notice, stopped_request, write_refusal_notice
 from . import tool_text_notice, turn_tail, ui_kit_status
 from .ui_text import display_notice, iface_, n_, plural_
@@ -52,6 +52,10 @@ def _page_stopped(controller):
     from . import session_page
     return session_page.is_stopped(controller)
 PUT_BACK_LABEL = n_("Put message back")
+_FOLDER_ATTACHED = n_("Angelo can use the folder “{name}” in this chat.")
+_FOLDER_ATTACHED_BEFORE = n_("Angelo can read the folder “{name}” in this chat. It only reads it, never changes it.")
+_FOLDER_REMOVE_ACTION = "notice_context_folder_remove"
+_FOLDER_WORKING_ACTION = "notice_context_folder_working"
 # Angelo's own sentences that name a way out: template -> (mark, ((label, action), ...), whether it still stands).
 _OWN = {document_scene.CHANGED: ("warn", ((n_("New chat"), NEW_CHAT),),
                                  lambda controller: getattr(controller, "document_invalid", False)),
@@ -64,8 +68,8 @@ _OWN = {document_scene.CHANGED: ("warn", ((n_("New chat"), NEW_CHAT),),
         # A request cut off when Angelo closed (crash_resume): Continue, while it still stands.
         crash_resume_ui.CARD: ("warn", ((n_("Continue"), crash_resume_ui.ACTION),), crash_resume_ui.stands),
         # A folder this chat has as context (context_folder): its pills are its own (_folder_card), while attached.
-        context_folder_host.ATTACHED: ("info", (), None),
-        context_folder_host.ATTACHED_BEFORE: ("info", (), None),
+        _FOLDER_ATTACHED: ("info", (), None),
+        _FOLDER_ATTACHED_BEFORE: ("info", (), None),
         # Where the files every chat shared before 2.2.0 went (chat_workspace): Open Folder, while it is there.
         chat_workspace_notice.CARD: ("info", ((chat_workspace_notice.LABEL, chat_workspace_notice.ACTION),),
                                      chat_workspace_notice.stands),
@@ -78,7 +82,7 @@ _OWN = {document_scene.CHANGED: ("warn", ((n_("New chat"), NEW_CHAT),),
         write_refusal_notice.FOLDER_CHANGED: ("warn", (), None),
         # A reply that was only a tool call written as text, named to the person only (tool_text_notice).
         tool_text_notice.WROTE_CALL: ("warn", (), None)}
-_FOLDER_CARDS = (context_folder_host.ATTACHED, context_folder_host.ATTACHED_BEFORE)
+_FOLDER_CARDS = (_FOLDER_ATTACHED, _FOLDER_ATTACHED_BEFORE)
 # Own cards whose sentence is a title with one line under it: template -> the line (translated where drawn).
 _BODIES = {chat_workspace_notice.CARD: chat_workspace_notice.BODY}
 # Own cards the person may close: template -> (action, whether it was closed for this controller). A closed card is
@@ -239,6 +243,7 @@ def _folder_card(message, controller, items, body):
     recipe = message.get("i18n")
     if not (isinstance(recipe, (list, tuple)) and recipe and recipe[0] in _FOLDER_CARDS):
         return body
+    from . import context_folder_host
     record = context_folder_host.card_folder(controller, message)
     if record is None:
         return body
@@ -313,9 +318,11 @@ def dispatch(context, controller, state, action, value):
                             spaces=[space for _, space in ui.console_spaces()], saved=ui._drafts,
                             read=read_chat_draft, write=write_chat_draft)
             state["focus_request"] = True   # The composer takes the keyboard, as after a welcome example.
-    elif action == context_folder_host.REMOVE_ACTION:
+    elif action == _FOLDER_REMOVE_ACTION:
+        from . import context_folder_host
         context_folder_host.remove(controller, value if isinstance(value, str) else None)
-    elif action == context_folder_host.WORKING_ACTION and isinstance(value, str):
+    elif action == _FOLDER_WORKING_ACTION and isinstance(value, str):
+        from . import context_folder_host
         context_folder_host.make_working(controller, value)   # In this press's own C scope (grant_guard.by_click).
     elif action == chat_workspace_notice.ACTION:
         chat_workspace_notice.show(controller, value)

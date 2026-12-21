@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "deformable_internal.h"
+#include "deformable_plugin.h"
 #include "drape_constraints.h"
 
 #include <algorithm>
@@ -1086,13 +1087,37 @@ ANGELO_DEF_API int32_t angelo_def_multilayer_solve_stateful(
       }
     }
 
-    /* B. Coupled XPBD projection (Metal GPU or multi-layer CPU) */
+    /* B. Coupled XPBD projection (Metal / HIP / oneAPI GPU or multi-layer CPU) */
     bool gpu_ran = false;
 #if defined(__APPLE__)
     if (ml_gpu) {
       gpu_ran = metal_ml_xpbd_project(ml_gpu, pos.data(), iters, avg_s_boost, avg_b_boost, 1.15f);
     }
 #endif
+    if (!gpu_ran && (desc->backend_pref == ANGELO_DEF_BACKEND_HIP ||
+                     (desc->backend_pref == ANGELO_DEF_BACKEND_AUTO && V >= 1024)))
+    {
+      if (const AngeloDefGpuVTable *hip = angelo_def_hip_vtable()) {
+        if (hip->ml_xpbd_solve &&
+            hip->ml_xpbd_solve(desc, pos.data(), iters, avg_s_boost, avg_b_boost, 1.15f))
+        {
+          gpu_ran = true;
+          backend_used = ANGELO_DEF_BACKEND_HIP;
+        }
+      }
+    }
+    if (!gpu_ran && (desc->backend_pref == ANGELO_DEF_BACKEND_ONEAPI ||
+                     (desc->backend_pref == ANGELO_DEF_BACKEND_AUTO && V >= 1024)))
+    {
+      if (const AngeloDefGpuVTable *oa = angelo_def_oneapi_vtable()) {
+        if (oa->ml_xpbd_solve &&
+            oa->ml_xpbd_solve(desc, pos.data(), iters, avg_s_boost, avg_b_boost, 1.15f))
+        {
+          gpu_ran = true;
+          backend_used = ANGELO_DEF_BACKEND_ONEAPI;
+        }
+      }
+    }
     if (!gpu_ran) {
       std::fill(lam_e.begin(), lam_e.end(), 0.0f);
       std::fill(lam_b.begin(), lam_b.end(), 0.0f);

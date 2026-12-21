@@ -13,6 +13,8 @@ import numpy as np
 
 from .action_schema_types import MAX_FACES, MAX_VERTICES
 from .action_spatial_clearance import (  # noqa: F401 - re-exported for callers & tests.
+    measure_clearance_frames,
+    mesh_clearance_indexed,
     mesh_clearance_triangles,
     winding_numbers,
 )
@@ -36,14 +38,14 @@ def _check_mesh_budget(mesh, *, for_verify=False):
         raise Inconclusive(msg) if for_verify else RefusalError(msg, code='LIMIT_EXCEEDED')
 
 
-def _extract_world_triangles(obj, depsgraph=None, *, reader=None):
-    """Extract world-space (N, 3, 3) float64 triangles with consistent outward winding."""
+def _extract_world_indexed(obj, depsgraph=None, *, reader=None):
+    """Extract world-space (verts float64 (V, 3), tris int32 (T, 3)) with consistent outward winding."""
     for_verify = reader is not None
     if obj.type != 'MESH' or obj.data is None:
         msg = 'Spatial mesh inspection requires a MESH object'
         raise Inconclusive(msg) if for_verify else RefusalError(msg, code='VALIDATION')
     if for_verify:
-        cache = reader.__dict__.setdefault('_spatial_tris', {})
+        cache = reader.__dict__.setdefault('_spatial_indexed', {})
         uid = obj.session_uid
         if uid in cache:
             return cache[uid]
@@ -67,13 +69,12 @@ def _extract_world_triangles(obj, depsgraph=None, *, reader=None):
             eval_obj = obj.evaluated_get(depsgraph)
             if mat is None:
                 mat = np.asarray(eval_obj.matrix_world, dtype=np.float64)
-            # Check evaluated mesh counts before to_mesh() when available directly on eval_obj.data.
             pre_data = getattr(eval_obj, 'data', None)
             if pre_data is not None and hasattr(pre_data, 'vertices') and hasattr(pre_data, 'polygons'):
                 _check_mesh_budget(pre_data, for_verify=for_verify)
             mesh = eval_obj.to_mesh()
             if mesh is None:
-                return np.zeros((0, 3, 3), dtype=np.float64)
+                return np.zeros((0, 3), dtype=np.float64), np.zeros((0, 3), dtype=np.int32)
         elif mat is None:
             mat = np.asarray(obj.matrix_world, dtype=np.float64)
 
@@ -81,7 +82,7 @@ def _extract_world_triangles(obj, depsgraph=None, *, reader=None):
         n_verts = len(mesh.vertices)
         n_polys = len(mesh.polygons)
         if n_verts == 0 or n_polys == 0:
-            empty = np.zeros((0, 3, 3), dtype=np.float64)
+            empty = (np.zeros((0, 3), dtype=np.float64), np.zeros((0, 3), dtype=np.int32))
             if for_verify:
                 cache[uid] = empty
             return empty
@@ -93,7 +94,7 @@ def _extract_world_triangles(obj, depsgraph=None, *, reader=None):
             msg = 'Triangulated mesh exceeds bounded spatial inspection limits'
             raise Inconclusive(msg) if for_verify else RefusalError(msg, code='LIMIT_EXCEEDED')
         if n_tris == 0:
-            empty = np.zeros((0, 3, 3), dtype=np.float64)
+            empty = (np.zeros((0, 3), dtype=np.float64), np.zeros((0, 3), dtype=np.int32))
             if for_verify:
                 cache[uid] = empty
             return empty
@@ -111,15 +112,30 @@ def _extract_world_triangles(obj, depsgraph=None, *, reader=None):
             raise Inconclusive(msg) if for_verify else RefusalError(msg, code='VALIDATION')
         tri_idx = np.empty(n_tris * 3, dtype=np.int32)
         mesh.loop_triangles.foreach_get('vertices', tri_idx)
-        tris = world_verts[tri_idx.reshape(-1, 3)]
+        tri_idx = tri_idx.reshape(-1, 3)
         if np.linalg.det(mat[:3, :3]) < 0.0:
-            tris = tris[:, ::-1]
+            tri_idx = tri_idx[:, ::-1].copy()
+        out = (world_verts, tri_idx)
         if for_verify:
-            cache[uid] = tris
-        return tris
+            cache[uid] = out
+        return out
     finally:
         if eval_obj is not None:
             eval_obj.to_mesh_clear()
+
+
+def _extract_world_triangles(obj, depsgraph=None, *, reader=None):
+    """Extract world-space (N, 3, 3) float64 triangles with consistent outward winding."""
+    if reader is not None:
+        cache = reader.__dict__.setdefault('_spatial_tris', {})
+        uid = obj.session_uid
+        if uid in cache:
+            return cache[uid]
+    verts, tri_idx = _extract_world_indexed(obj, depsgraph=depsgraph, reader=reader)
+    tris = verts[tri_idx] if len(tri_idx) else np.zeros((0, 3, 3), dtype=np.float64)
+    if reader is not None:
+        cache[obj.session_uid] = tris
+    return tris
 
 
 def world_bounds(obj, depsgraph=None, *, require_geometry=False):
@@ -265,11 +281,11 @@ def mesh_section(obj, axis='Z', coord=0.0, *, depsgraph=None):
     return mesh_section_triangles(tris, axis=axis, coord=coord)
 
 
-def mesh_clearance(obj_a, obj_b, *, depsgraph=None):
-    """Read-only exact 3D surface clearance and intersection check between two Blender MESH objects."""
-    tris_a = _extract_world_triangles(obj_a, depsgraph=depsgraph)
-    tris_b = _extract_world_triangles(obj_b, depsgraph=depsgraph)
-    return mesh_clearance_triangles(tris_a, tris_b)
+def mesh_clearance(obj_a, obj_b, *, depsgraph=None, contact_mm=0.5, near_gap_mm=5.0):
+    """Read-only exact 3D surface clearance and intersection check (prefers Native C++ BVH4)."""
+    va, ta = _extract_world_indexed(obj_a, depsgraph=depsgraph)
+    vb, tb = _extract_world_indexed(obj_b, depsgraph=depsgraph)
+    return mesh_clearance_indexed(va, ta, vb, tb, contact_mm=contact_mm, near_gap_mm=near_gap_mm)
 
 
 def evaluate_spatial_check(reader, obj, check):
@@ -305,12 +321,91 @@ def evaluate_spatial_check(reader, obj, check):
         return False, {'other_exists': False}
     if other is obj:   # Two names for one object: a gap to itself is no clearance (Codex review of W-21 r2).
         raise Inconclusive('mesh_clearance measures one object against another, not against itself')
-    tris_a = _extract_world_triangles(obj, depsgraph=depsgraph, reader=reader)
-    tris_b = _extract_world_triangles(other, depsgraph=depsgraph, reader=reader)
-    if len(tris_a) == 0 or len(tris_b) == 0:
+
+    contact_mm = float(check.get('contact_mm', 0.5))
+    near_gap_mm = float(check.get('near_gap_mm', 5.0))
+    fail_on_states = tuple(check.get('fail_on_states') or ())
+    frames = check.get('frames')
+
+    if isinstance(frames, list) and frames:
+        scene = context_value(reader.context, 'scene')
+        if scene is None:
+            raise Inconclusive('mesh_clearance with frames requires an active scene')
+        from . import agent_auto_qa, change_feed
+        orig_frame = int(scene.frame_current)
+        static_names = []
+        if not agent_auto_qa.is_object_animated(obj):
+            static_names.append(obj.name)
+        if not agent_auto_qa.is_object_animated(other):
+            static_names.append(other.name)
+        eff_fail = fail_on_states or (('INTERSECTING',) if check.get('allow_intersecting') is False else ())
+
+        def _frame_pairs(fr):
+            scene.frame_set(fr)
+            try:
+                import bpy
+                dg = bpy.context.evaluated_depsgraph_get()
+            except Exception:
+                dg = depsgraph
+            va, ta = _extract_world_indexed(obj, depsgraph=dg)
+            vb, tb = _extract_world_indexed(other, depsgraph=dg)
+            if len(ta) == 0 or len(tb) == 0:
+                raise Inconclusive('mesh_clearance requires non-empty mesh geometry on both objects')
+            return [(obj.name, va, ta, other.name, vb, tb)]
+
+        try:
+            with change_feed.paused():
+                sweep = measure_clearance_frames(
+                    _frame_pairs,
+                    frames,
+                    contact_mm=contact_mm,
+                    near_gap_mm=near_gap_mm,
+                    static_names=static_names,
+                    fail_on_states=eff_fail or ('INTERSECTING',),
+                )
+        except (ValueError, RuntimeError) as error:
+            raise Inconclusive(str(error)) from error
+        finally:
+            try:
+                with change_feed.paused():
+                    scene.frame_set(orig_frame)
+            except Exception:
+                pass
+
+        passed = True
+        if 'min_gap' in check:
+            tol = check.get('tolerance')
+            tol = value_tolerance(check['min_gap']) if tol is None else tol
+            w_gap_m = (sweep['worst_gap_mm'] / 1000.0) if sweep['worst_gap_mm'] is not None else math.inf
+            passed = passed and (w_gap_m >= check['min_gap'] - tol) and (sweep['worst_state'] != 'INTERSECTING')
+        if check.get('allow_intersecting') is False:
+            passed = passed and sweep['worst_state'] != 'INTERSECTING'
+        if fail_on_states:
+            passed = passed and len(sweep['failing_frames']) == 0
+        public = {
+            'frames_evaluated': sweep['frames_evaluated'],
+            'failing_frames': sweep['failing_frames'],
+            'worst_frame': sweep['worst_frame'],
+            'state': sweep['worst_state'],
+            'gap_mm': sweep['worst_gap_mm'],
+            'penetration_mm': sweep['worst_penetration_mm'],
+            'intersecting': sweep['worst_state'] == 'INTERSECTING',
+        }
+        return passed, public
+
+    va, ta = _extract_world_indexed(obj, depsgraph=depsgraph, reader=reader)
+    vb, tb = _extract_world_indexed(other, depsgraph=depsgraph, reader=reader)
+    if len(ta) == 0 or len(tb) == 0:
         raise Inconclusive('mesh_clearance requires non-empty mesh geometry on both objects')
     try:
-        raw = mesh_clearance_triangles(tris_a, tris_b, spend=reader.spend)
+        from .deformable_bvh_bridge import bvh4_native_available
+        if bvh4_native_available():
+            raw = mesh_clearance_indexed(va, ta, vb, tb, contact_mm=contact_mm, near_gap_mm=near_gap_mm)
+            reader.spend(int(raw.get('tested_pairs') or 0))
+        else:
+            raw = mesh_clearance_triangles(
+                va[ta], vb[tb], spend=reader.spend, contact_mm=contact_mm, near_gap_mm=near_gap_mm,
+            )
     except (ValueError, RuntimeError) as error:
         raise Inconclusive(str(error)) from error
     passed = True
@@ -320,6 +415,9 @@ def evaluate_spatial_check(reader, obj, check):
         passed = passed and raw['_raw_min_distance'] >= check['min_gap'] - tol
     if check.get('allow_intersecting') is False:
         passed = passed and not raw['intersecting']
+    if fail_on_states:
+        passed = passed and raw.get('state') not in fail_on_states
     public = {k: raw[k] for k in ('min_distance', 'surface_distance', 'intersecting',
-                                  'touching', 'contained', 'aabb_gap')}
+                                  'touching', 'contained', 'aabb_gap',
+                                  'state', 'gap_mm', 'penetration_mm') if k in raw}
     return passed, public

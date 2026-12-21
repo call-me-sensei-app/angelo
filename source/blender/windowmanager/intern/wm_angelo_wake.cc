@@ -32,6 +32,8 @@
     !defined(WITH_GHOST_X11)
 extern "C" void *GHOST_Cocoa_angelo_active_work_begin();
 extern "C" void GHOST_Cocoa_angelo_active_work_end(void *token);
+extern "C" bool GHOST_Cocoa_angelo_wait_event_us(int sleep_us);
+extern "C" void GHOST_Cocoa_angelo_post_wake();
 #endif
 
 namespace blender {
@@ -129,6 +131,10 @@ void WM_angelo_wake_main()
     std::lock_guard<std::mutex> lock(state->mutex);
   }
   state->cv.notify_one();
+#  if defined(__APPLE__) && !defined(WITH_HEADLESS) && !defined(WITH_GHOST_SDL) && \
+      !defined(WITH_GHOST_X11)
+  GHOST_Cocoa_angelo_post_wake();
+#  endif
 #endif
 }
 
@@ -258,6 +264,14 @@ bool WM_angelo_sleep_or_wake_us(const int sleep_us)
   }
   return state->pending.load(std::memory_order_acquire);
 #else
+#  if defined(__APPLE__) && !defined(WITH_HEADLESS) && !defined(WITH_GHOST_SDL) && \
+      !defined(WITH_GHOST_X11)
+  if (GHOST_Cocoa_angelo_wait_event_us(sleep_us)) {
+    const bool woken = state->pending.load(std::memory_order_acquire);
+    WAKE_TEST_END(woken ? WMAngeloWakeEnd::Event : WMAngeloWakeEnd::Timeout);
+    return woken;
+  }
+#  endif
   std::unique_lock<std::mutex> lock(state->mutex);
   const bool woken = state->cv.wait_for(
       lock,

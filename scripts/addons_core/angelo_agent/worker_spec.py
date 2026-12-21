@@ -34,7 +34,30 @@ PART = {"type": "object", "properties": {
                              "its style and materials, where it sits."}},
     "required": ["name", "brief"], "additionalProperties": False}
 
-from .worker_merge import PART as MERGE_PART  # noqa: E402 - the merge's own schema, beside its checks.
+MERGE_MAX_PLACEMENTS = 64
+MERGE_PLACEMENT = {"type": "object", "properties": {
+    "location": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+    "rotation": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
+                 "description": "XYZ Euler, radians."},
+    "scale": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+    "materials": {"type": "object", "additionalProperties": {"anyOf": [
+        {"type": "string", "minLength": 1, "maxLength": 63},
+        {"type": "object", "properties": {
+            "name": {"type": "string", "minLength": 1, "maxLength": 63},
+            "base_color": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 4},
+            "roughness": {"type": "number", "minimum": 0, "maximum": 1},
+            "metallic": {"type": "number", "minimum": 0, "maximum": 1}},
+         "required": ["name"], "additionalProperties": False}]},
+                  "description": ("Material swaps for this placement only: a material of the part -> the name of a "
+                                  "material of this scene or the part, or a variant {name, base_color?, roughness?, "
+                                  "metallic?}: a copy of the part's material with those values.")}},
+    "additionalProperties": False}
+MERGE_PART = {"type": "object", "properties": {
+    "worker": {"type": "integer", "minimum": 1, "description": "The worker's number (angelo_workers_status)."},
+    "placements": {"type": "array", "minItems": 1, "maxItems": MERGE_MAX_PLACEMENTS, "items": MERGE_PLACEMENT,
+                   "description": "Where the part goes; one entry per copy. Omitted: once, where it was built."},
+    "again": {"type": "boolean", "description": "A part merged into this scene before merges again: another copy."}},
+    "required": ["worker"], "additionalProperties": False}
 
 def start_description(limit, where="on this computer"):
     """The start tool's text for a launch that runs ``limit`` workers at once: the lead splits for it before its first

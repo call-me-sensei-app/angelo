@@ -45,11 +45,14 @@ def create_mesh(gltf, mesh_idx, skin_idx):
     name = pymesh.name or 'Mesh_%d' % mesh_idx
     mesh = bpy.data.meshes.new(name)
 
-    # Temporarily parent the mesh to an object.
-    # This is used to set skin weights and shapekeys.
+    # Temporarily parent the mesh to an object only when skinning or shapekeys require it.
+    needs_tmp_ob = (skin_idx is not None) or any(
+        sk_name is not None for sk_name in pymesh.shapekey_names
+    )
     tmp_ob = None
     try:
-        tmp_ob = bpy.data.objects.new('##gltf-import:tmp-object##', mesh)
+        if needs_tmp_ob:
+            tmp_ob = bpy.data.objects.new('##gltf-import:tmp-object##', mesh)
         do_primitives(gltf, mesh_idx, skin_idx, mesh, tmp_ob)
         set_extras(mesh, gltf.data.meshes[mesh_idx].extras, exclude=['targetNames'])
         if pymesh.extras:
@@ -378,6 +381,7 @@ def do_primitives(gltf, mesh_idx, skin_idx, mesh, ob):
             ['COLOR_' + str(i) in attr for attr in prim.attributes]) for prim in pymesh.primitives]))
         vc_domains.append('POINT' if has_non_tri_vcs[i] else 'CORNER')
 
+    single_prim = len(pymesh.primitives) == 1
     for prim in pymesh.primitives:
         prim.num_faces = 0
 
@@ -393,12 +397,12 @@ def do_primitives(gltf, mesh_idx, skin_idx, mesh, ob):
 
         import_user_extensions('gather_import_decode_primitive', gltf, pymesh, prim, skin_idx)
 
+        num_pos = gltf.data.accessors[prim.attributes['POSITION']].count
         if prim.indices is not None:
             indices = BinaryData.decode_accessor(gltf, prim.indices)
             indices = indices.reshape(len(indices))
         else:
-            num_verts = gltf.data.accessors[prim.attributes['POSITION']].count
-            indices = np.arange(0, num_verts, dtype=np.uint32)
+            indices = np.arange(0, num_pos, dtype=np.uint32)
 
         mode = 4 if prim.mode is None else prim.mode
         points, edges, tris = points_edges_tris(mode, indices)
@@ -409,94 +413,126 @@ def do_primitives(gltf, mesh_idx, skin_idx, mesh, ob):
         else:
             indices = tris
 
-        # We'll add one vert to the arrays for each index used in indices
-        unique_indices, inv_indices = np.unique(indices, return_inverse=True)
+        # Fast O(V + M) unique vertex remap instead of O(M log M) sort-based np.unique.
+        use_all_verts = False
+        if indices.size > 0 and num_pos > 0:
+            idx_max = int(indices.max())
+            idx_min = 0 if np.issubdtype(indices.dtype, np.unsignedinteger) else int(indices.min())
+            if idx_min >= 0 and idx_max < num_pos:
+                used = np.zeros(num_pos, dtype=np.bool_)
+                used[indices] = True
+                if used.all():
+                    use_all_verts = True
+                    unique_indices = None
+                    num_unique = num_pos
+                    inv_indices = indices
+                else:
+                    unique_indices = np.flatnonzero(used)
+                    num_unique = len(unique_indices)
+                    remap = np.empty(num_pos, dtype=np.uint32)
+                    remap[unique_indices] = np.arange(num_unique, dtype=np.uint32)
+                    inv_indices = remap[indices]
+            else:
+                unique_indices, inv_indices = np.unique(indices, return_inverse=True)
+                num_unique = len(unique_indices)
+        else:
+            unique_indices, inv_indices = np.unique(indices, return_inverse=True)
+            num_unique = len(unique_indices)
 
-        vs = BinaryData.decode_accessor(gltf, prim.attributes['POSITION'], cache=True)
-        vert_locs = np.concatenate((vert_locs, vs[unique_indices]))
+        vs = BinaryData.decode_accessor(gltf, prim.attributes['POSITION'], cache=not single_prim)
+        prim_vs = np.array(vs, dtype=np.float32, copy=True) if use_all_verts else vs[unique_indices].astype(np.float32, copy=False)
+        vert_locs = prim_vs if single_prim else np.concatenate((vert_locs, prim_vs))
 
         if has_normals:
             if 'NORMAL' in prim.attributes:
-                ns = BinaryData.decode_accessor(gltf, prim.attributes['NORMAL'], cache=True)
-                ns = ns[unique_indices]
+                ns = BinaryData.decode_accessor(gltf, prim.attributes['NORMAL'], cache=not single_prim)
+                ns = np.array(ns, dtype=np.float32, copy=True) if use_all_verts else ns[unique_indices].astype(np.float32, copy=False)
             else:
-                ns = np.zeros((len(unique_indices), 3), dtype=np.float32)
-            vert_normals = np.concatenate((vert_normals, ns))
+                ns = np.zeros((num_unique, 3), dtype=np.float32)
+            vert_normals = ns if single_prim else np.concatenate((vert_normals, ns))
 
         for i in range(num_joint_sets):
             if ('JOINTS_%d' % i) in prim.attributes and ('WEIGHTS_%d' % i) in prim.attributes:
-                js = BinaryData.decode_accessor(gltf, prim.attributes['JOINTS_%d' % i], cache=True)
-                ws = BinaryData.decode_accessor(gltf, prim.attributes['WEIGHTS_%d' % i], cache=True)
-                js = js[unique_indices]
-                ws = ws[unique_indices]
+                js = BinaryData.decode_accessor(gltf, prim.attributes['JOINTS_%d' % i], cache=not single_prim)
+                ws = BinaryData.decode_accessor(gltf, prim.attributes['WEIGHTS_%d' % i], cache=not single_prim)
+                if use_all_verts:
+                    js = np.array(js, dtype=np.uint32, copy=True)
+                    ws = np.array(ws, dtype=np.float32, copy=True)
+                else:
+                    js = js[unique_indices].astype(np.uint32, copy=False)
+                    ws = ws[unique_indices].astype(np.float32, copy=False)
             else:
-                js = np.zeros((len(unique_indices), 4), dtype=np.uint32)
-                ws = np.zeros((len(unique_indices), 4), dtype=np.float32)
-            vert_joints[i] = np.concatenate((vert_joints[i], js))
-            vert_weights[i] = np.concatenate((vert_weights[i], ws))
+                js = np.zeros((num_unique, 4), dtype=np.uint32)
+                ws = np.zeros((num_unique, 4), dtype=np.float32)
+            vert_joints[i] = js if single_prim else np.concatenate((vert_joints[i], js))
+            vert_weights[i] = ws if single_prim else np.concatenate((vert_weights[i], ws))
 
         sk_i = 0
         for sk, sk_name in enumerate(pymesh.shapekey_names):
             if sk_name is None:
                 continue
             if prim.targets and 'POSITION' in prim.targets[sk]:
-                morph_vs = BinaryData.decode_accessor(gltf, prim.targets[sk]['POSITION'], cache=True)
-                morph_vs = morph_vs[unique_indices]
+                morph_vs = BinaryData.decode_accessor(gltf, prim.targets[sk]['POSITION'], cache=not single_prim)
+                morph_vs = np.array(morph_vs, dtype=np.float32, copy=True) if use_all_verts else morph_vs[unique_indices].astype(np.float32, copy=False)
             else:
-                morph_vs = np.zeros((len(unique_indices), 3), dtype=np.float32)
-            sk_vert_locs[sk_i] = np.concatenate((sk_vert_locs[sk_i], morph_vs))
+                morph_vs = np.zeros((num_unique, 3), dtype=np.float32)
+            sk_vert_locs[sk_i] = morph_vs if single_prim else np.concatenate((sk_vert_locs[sk_i], morph_vs))
             sk_i += 1
 
         # inv_indices are the indices into the verts just for this prim;
         # calculate indices into the overall verts array
-        prim_vidxs = inv_indices.astype(np.uint32, copy=False)
-        prim_vidxs += vert_index_base  # offset for verts from previous prims
+        prim_vidxs = inv_indices.astype(np.uint32, copy=bool(vert_index_base))
+        if vert_index_base:
+            prim_vidxs += vert_index_base  # offset for verts from previous prims
 
         if edges is not None:
-            edge_vidxs = np.concatenate((edge_vidxs, prim_vidxs))
+            edge_vidxs = prim_vidxs if single_prim else np.concatenate((edge_vidxs, prim_vidxs))
 
         if tris is not None:
             prim.num_faces = len(indices) // 3
             num_faces += prim.num_faces
 
-            loop_vidxs = np.concatenate((loop_vidxs, prim_vidxs))
+            loop_vidxs = prim_vidxs if single_prim else np.concatenate((loop_vidxs, prim_vidxs))
 
             # UV only if we have a face
             for uv_i in range(num_uvs):
                 if ('TEXCOORD_%d' % uv_i) in prim.attributes:
-                    uvs = BinaryData.decode_accessor(gltf, prim.attributes['TEXCOORD_%d' % uv_i], cache=True)
-                    uvs = uvs[indices]
+                    uvs = BinaryData.decode_accessor(gltf, prim.attributes['TEXCOORD_%d' % uv_i], cache=not single_prim)
+                    uvs = uvs[indices].astype(np.float32, copy=False)
                 else:
                     uvs = np.zeros((len(indices), 2), dtype=np.float32)
-                loop_uvs[uv_i] = np.concatenate((loop_uvs[uv_i], uvs))
+                loop_uvs[uv_i] = uvs if single_prim else np.concatenate((loop_uvs[uv_i], uvs))
 
         # We can have VC for points, lines, and tris
         for col_i in range(num_cols):
             if ('COLOR_%d' % col_i) in prim.attributes:
-                cols = BinaryData.decode_accessor(gltf, prim.attributes['COLOR_%d' % col_i], cache=True)
+                cols = BinaryData.decode_accessor(gltf, prim.attributes['COLOR_%d' % col_i], cache=not single_prim)
                 if vc_domains[col_i] == 'CORNER':
-                    cols = cols[indices]
+                    cols = cols[indices].astype(np.float32, copy=False)
+                elif use_all_verts:
+                    cols = np.array(cols, dtype=np.float32, copy=True)
                 else:
-                    cols = cols[unique_indices]
+                    cols = cols[unique_indices].astype(np.float32, copy=False)
                 if cols.shape[1] == 3:
                     cols = colors_rgb_to_rgba(cols)
             else:
                 if vc_domains[col_i] == 'CORNER':
                     cols = np.ones((len(indices), 4), dtype=np.float32)
                 else:
-                    cols = np.ones((len(unique_indices), 4), dtype=np.float32)
-            loop_cols[col_i] = np.concatenate((loop_cols[col_i], cols))
+                    cols = np.ones((num_unique, 4), dtype=np.float32)
+            loop_cols[col_i] = cols if single_prim else np.concatenate((loop_cols[col_i], cols))
 
         for idx, attr in enumerate(attributes):
             if attr in prim.attributes:
-                attr_data = BinaryData.decode_accessor(gltf, prim.attributes[attr], cache=True)
-                attribute_data[idx] = np.concatenate((attribute_data[idx], attr_data[unique_indices]))
+                attr_data = BinaryData.decode_accessor(gltf, prim.attributes[attr], cache=not single_prim)
+                prim_attr = attr_data if use_all_verts else attr_data[unique_indices]
+                attribute_data[idx] = prim_attr if single_prim else np.concatenate((attribute_data[idx], prim_attr))
             else:
                 attr_data = np.zeros(
-                    (len(unique_indices), DataType.num_elements(attribute_type[attr])),
+                    (num_unique, DataType.num_elements(attribute_type[attr])),
                     dtype=ComponentType.to_numpy_dtype(attribute_component_type[attr])
                 )
-                attribute_data[idx] = np.concatenate((attribute_data[idx], attr_data))
+                attribute_data[idx] = attr_data if single_prim else np.concatenate((attribute_data[idx], attr_data))
 
     # Accessors are cached in case they are shared between primitives; clear
     # the cache now that all prims are done.

@@ -3,8 +3,8 @@
 """Ensure ``bpy.ops.angelo.bake_maps`` is registered in headless ``--background`` runs even when
 ``angelo_agent`` has not been explicitly enabled in user preferences."""
 
+import os
 import sys
-from pathlib import Path
 
 import bpy
 
@@ -12,7 +12,7 @@ import bpy
 def _register_bake_operator():
     if hasattr(bpy.types, "ANGELO_OT_bake_maps"):
         return
-    addons_core = str(Path(__file__).resolve().parents[1] / "addons_core")
+    addons_core = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "addons_core")
     if addons_core not in sys.path:
         sys.path.append(addons_core)
     from angelo_agent.bake_maps_operator import ANGELO_OT_bake_maps

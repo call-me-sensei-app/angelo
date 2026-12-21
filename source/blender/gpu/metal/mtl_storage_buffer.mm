@@ -201,26 +201,47 @@ void MTLStorageBuf::update(const void *data)
       MTLContext *ctx = MTLContext::get();
       BLI_assert(ctx);
 
-      /* Prepare staging buffer. */
-      gpu::MTLBuffer *staging_buf = MTLContext::get_global_memory_manager()->allocate(
-          upload_size, true);
-      memcpy(staging_buf->get_host_ptr(), data, upload_size);
-      staging_buf->flush_range(0, upload_size);
-      id<MTLBuffer> staging_buf_mtl = staging_buf->get_metal_buffer();
-      BLI_assert(staging_buf_mtl != nil);
-
       /* Ensure destination buffer. */
       id<MTLBuffer> dst_buf = this->metal_buffer_->get_metal_buffer();
       BLI_assert(dst_buf != nil);
 
-      id<MTLBlitCommandEncoder> blit_encoder =
-          ctx->main_command_buffer.ensure_begin_blit_encoder();
-      [blit_encoder copyFromBuffer:staging_buf_mtl
-                      sourceOffset:0
-                          toBuffer:dst_buf
-                 destinationOffset:0
-                              size:upload_size];
-      staging_buf->free();
+      /* Route small staging uploads through the lock-free per-frame scratch ring buffer (matching
+       * MTLVertBuf::update_sub) to avoid MTLBufferPool mutex + SafeFreeList churn. */
+      constexpr size_t kScratchStagingLimit = 256 * 1024;
+      if (upload_size <= kScratchStagingLimit) {
+        id<MTLBlitCommandEncoder> blit_encoder =
+            ctx->main_command_buffer.ensure_begin_blit_encoder();
+        MTLTemporaryBuffer scratch =
+            ctx->get_scratch_buffer_manager().scratch_buffer_allocate_range_aligned(upload_size,
+                                                                                    256);
+        memcpy(scratch.data, data, upload_size);
+        if ([scratch.metal_buffer storageMode] == MTLStorageModeManaged) {
+          [scratch.metal_buffer didModifyRange:NSMakeRange(scratch.buffer_offset, upload_size)];
+        }
+        [blit_encoder copyFromBuffer:scratch.metal_buffer
+                        sourceOffset:scratch.buffer_offset
+                            toBuffer:dst_buf
+                   destinationOffset:0
+                                size:upload_size];
+      }
+      else {
+        /* Prepare staging buffer from global pool for larger uploads. */
+        gpu::MTLBuffer *staging_buf = MTLContext::get_global_memory_manager()->allocate(
+            upload_size, true);
+        memcpy(staging_buf->get_host_ptr(), data, upload_size);
+        staging_buf->flush_range(0, upload_size);
+        id<MTLBuffer> staging_buf_mtl = staging_buf->get_metal_buffer();
+        BLI_assert(staging_buf_mtl != nil);
+
+        id<MTLBlitCommandEncoder> blit_encoder =
+            ctx->main_command_buffer.ensure_begin_blit_encoder();
+        [blit_encoder copyFromBuffer:staging_buf_mtl
+                        sourceOffset:0
+                            toBuffer:dst_buf
+                   destinationOffset:0
+                                size:upload_size];
+        staging_buf->free();
+      }
     }
     else {
       /* Upload data. */
@@ -267,22 +288,39 @@ void MTLStorageBuf::update_sub(size_t offset, size_t size, const void *data)
   MTLContext *ctx = MTLContext::get();
   BLI_assert(ctx);
 
-  gpu::MTLBuffer *staging_buf = MTLContext::get_global_memory_manager()->allocate(size, true);
-  memcpy(staging_buf->get_host_ptr(), data, size);
-  staging_buf->flush_range(0, size);
-  id<MTLBuffer> staging_buf_mtl = staging_buf->get_metal_buffer();
-  BLI_assert(staging_buf_mtl != nil);
-
   id<MTLBuffer> dst_buf = this->metal_buffer_->get_metal_buffer();
   BLI_assert(dst_buf != nil);
 
-  id<MTLBlitCommandEncoder> blit_encoder = ctx->main_command_buffer.ensure_begin_blit_encoder();
-  [blit_encoder copyFromBuffer:staging_buf_mtl
-                  sourceOffset:0
-                      toBuffer:dst_buf
-             destinationOffset:offset
-                          size:size];
-  staging_buf->free();
+  constexpr size_t kScratchStagingLimit = 256 * 1024;
+  if (size <= kScratchStagingLimit) {
+    id<MTLBlitCommandEncoder> blit_encoder = ctx->main_command_buffer.ensure_begin_blit_encoder();
+    MTLTemporaryBuffer scratch =
+        ctx->get_scratch_buffer_manager().scratch_buffer_allocate_range_aligned(size, 256);
+    memcpy(scratch.data, data, size);
+    if ([scratch.metal_buffer storageMode] == MTLStorageModeManaged) {
+      [scratch.metal_buffer didModifyRange:NSMakeRange(scratch.buffer_offset, size)];
+    }
+    [blit_encoder copyFromBuffer:scratch.metal_buffer
+                    sourceOffset:scratch.buffer_offset
+                        toBuffer:dst_buf
+               destinationOffset:offset
+                            size:size];
+  }
+  else {
+    gpu::MTLBuffer *staging_buf = MTLContext::get_global_memory_manager()->allocate(size, true);
+    memcpy(staging_buf->get_host_ptr(), data, size);
+    staging_buf->flush_range(0, size);
+    id<MTLBuffer> staging_buf_mtl = staging_buf->get_metal_buffer();
+    BLI_assert(staging_buf_mtl != nil);
+
+    id<MTLBlitCommandEncoder> blit_encoder = ctx->main_command_buffer.ensure_begin_blit_encoder();
+    [blit_encoder copyFromBuffer:staging_buf_mtl
+                    sourceOffset:0
+                        toBuffer:dst_buf
+               destinationOffset:offset
+                            size:size];
+    staging_buf->free();
+  }
   has_data_ = true;
 }
 

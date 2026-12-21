@@ -3,6 +3,7 @@
 """Scene setup, state snapshot/restore, compositor rig, and VSE MP4 encoding for Blockout Video Guides."""
 
 import math
+import os
 from pathlib import Path
 
 import bpy
@@ -152,7 +153,31 @@ def save_rgb_png(path, rgb_hw3):
 
 
 def stitch_mp4(png_paths, dest_mp4, width, height, fps):
-    if len(png_paths) < 2 or not getattr(bpy.app.ffmpeg, "supported", False):
+    if len(png_paths) < 2:
+        return ""
+    # Fast zero-Blender hardware-accelerated FFmpeg stitch (VideoToolbox/NVENC/QSV) when available.
+    if os.environ.get("ANGELO_BLOCKOUT_FAST_FFMPEG", "1").strip().lower() not in {"0", "false", "off"}:
+        try:
+            from . import video_conform_ffmpeg as vff
+
+            ff_bin = vff.find_ffmpeg_binary("ffmpeg")
+            if ff_bin:
+                vouch(dest_mp4, persist=False)
+                res = vff.encode_image_sequence(
+                    png_paths,
+                    dest_mp4,
+                    width=int(width),
+                    height=int(height),
+                    fps=int(fps),
+                    codec="h264",
+                    crf=18,
+                    ffmpeg_bin=ff_bin,
+                )
+                if res.get("path") and Path(res["path"]).is_file():
+                    return str(res["path"])
+        except Exception:  # noqa: BLE001 - fall back seamlessly to Blender's built-in VSE encoder.
+            pass
+    if not getattr(bpy.app.ffmpeg, "supported", False):
         return ""
     enc_scene = bpy.data.scenes.new("__AngeloBlockoutEncode__")
     try:

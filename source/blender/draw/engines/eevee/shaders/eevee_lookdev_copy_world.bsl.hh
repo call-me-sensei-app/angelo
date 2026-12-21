@@ -42,7 +42,9 @@ struct CopyWorld {
     /* Multiplying with the inverse (which is also the transposed given the rotation matrix is
      * orthonormal) as we want the reversed transform. */
     float3 original_ws_direction = transpose(rotation_mat) * rotated_ws_direction;
-    float2 uv = lightprobe::sphere::direction_to_uv(original_ws_direction, float(mip), read_coord);
+    float atlas_res = float(textureSize(in_sphere_tx, 0).x);
+    float2 uv = lightprobe::sphere::direction_to_uv(
+        original_ws_direction, float(mip), read_coord, atlas_res);
     return textureLod(in_sphere_tx, float3(uv, read_coord.layer), float(mip));
   }
 };

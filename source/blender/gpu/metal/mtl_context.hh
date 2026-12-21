@@ -503,6 +503,11 @@ class MTLCommandBufferManager {
   /* State associated with active ComputeCommandEncoder. */
   MTLComputeState compute_state_;
 
+  /* GPU-only fence for render->subsequent-encoder shader image/storage hazards on Apple Silicon
+   * TBDR (e.g. attachment-less VSM shadow atomic texture writes on M5 / AGXMetalG17X). */
+  id<MTLFence> barrier_fence_ = nil;
+  bool pending_fence_wait_ = false;
+
   /* Workload heuristics - We may need to split command buffers to optimize workload and balancing.
    */
   int current_draw_call_count_ = 0;
@@ -519,6 +524,7 @@ class MTLCommandBufferManager {
  public:
   MTLCommandBufferManager(MTLContext &context)
       : context_(context), render_pass_state_(context, *this), compute_state_(context, *this) {};
+  ~MTLCommandBufferManager();
   void prepare(bool supports_render = true);
 
   /* If wait is true, CPU will stall until GPU work has completed. */
@@ -698,6 +704,7 @@ class MTLContext : public Context {
   /* Frame. */
   bool is_inside_frame_ = false;
   uint current_frame_index_;
+  uint64_t last_pressure_generation_ = 0;
 
   /* Visibility buffer for MTLQuery results. */
   gpu::MTLBuffer *visibility_buffer_ = nullptr;
@@ -917,6 +924,28 @@ class MTLContext : public Context {
     MTLContext::global_memory_manager_refcount++;
     MTLContext::global_memory_manager_reflock.unlock();
   }
+
+  /* Thread-safe acquire for async callers (e.g. macOS memory-pressure GCD handler): returns
+   * nullptr if the pool is not currently alive, otherwise increments refcount under reflock. */
+  static MTLBufferPool *global_memory_manager_try_acquire_ref()
+  {
+    MTLContext::global_memory_manager_reflock.lock();
+    MTLBufferPool *mgr = nullptr;
+    if (MTLContext::global_memory_manager != nullptr &&
+        MTLContext::global_memory_manager_refcount > 0)
+    {
+      MTLContext::global_memory_manager_refcount++;
+      mgr = MTLContext::global_memory_manager;
+    }
+    MTLContext::global_memory_manager_reflock.unlock();
+    return mgr;
+  }
+
+  bool needs_memory_pressure_reclaim(uint64_t generation) const
+  {
+    return last_pressure_generation_ != generation;
+  }
+  void handle_memory_pressure(uint64_t generation);
 
   static void global_memory_manager_release_ref()
   {

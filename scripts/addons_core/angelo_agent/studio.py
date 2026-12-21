@@ -418,15 +418,14 @@ def pump():
         changed = studio_workflow_ops.keep_fit(state, result.pop("workflow_fit", None)) or bool(state) or changed  # A fit is kept even with no view.
         if state:
             state.update(result, enhancing=False)
-    # Supports areas restored from a saved .blend and new/floating windows.
+    has_studio = False
     for window, area in live_windows.window_areas(bpy.context.window_manager):
         if is_studio(area):
-            view(area)
-            ensure_input(window, area)
+            has_studio = True; view(area); ensure_input(window, area)
     studio_views.track(_views, {int(p) for p in _enhancements if str(p).isdigit()})   # Closed windows', freed areas' states go.
     if changed:
         redraw()
-    return .1
+    return .1 if (changed or has_studio or _enhancements or (_jobs and (_jobs.active or not _jobs.events.empty()))) else 1.0
 
 
 # The split modules (their 500-line limit): imported last, as they import what is defined above. Every name

@@ -401,6 +401,10 @@ msgstr ""
 msgid "0 (Off)"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_card.py
+msgid "0 LLM tokens on replay"
+msgstr ""
+
 #. src: angelo_agent/voice_ui.py
 msgid "0 is AVFoundation's first microphone; use another index/name if needed."
 msgstr ""
@@ -631,6 +635,10 @@ msgstr ""
 msgid "2 selects Edges"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "2-Mesh Clearance"
+msgstr ""
+
 #. src: angelo_agent/volume_array_card.py
 msgid "2.5 m"
 msgstr ""
@@ -824,6 +832,10 @@ msgstr ""
 msgid "3D Cursor"
 msgstr ""
 
+#. src: angelo_agent/visual_3d_diff.py
+msgid "3D Diff: {geom} geom, {shader} shader, {anim} anim changes ({painted} heatmaps painted)."
+msgstr ""
+
 #. src: angelo_agent/mograph_fields_card.py
 msgid "3D Grid Cloner"
 msgstr ""
@@ -908,12 +920,22 @@ msgstr ""
 msgid "3D renders"
 msgstr ""
 
+#. src: angelo_agent/lasso_target_select.py
 #. src: angelo_agent/markup_ui.py
 msgid "3D view"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_export_dxf.entity_mode:'FACES'
 msgid "3DFACE (Surfaces)"
+msgstr ""
+
+#. src: angelo_agent/semantic_asset_agent.py
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind:'splat'
+msgid "3DGS Splats"
+msgstr ""
+
+#. src: angelo_agent/gsplat_quad_pbr.py
+msgid "3DGS quad PBR conversion failed: {error}"
 msgstr ""
 
 #. src: angelo_agent/arch_cad_card.py
@@ -2251,9 +2273,17 @@ msgstr ""
 msgid "Absorbed"
 msgstr ""
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate video encoding, decoding and color conversion with hardware encoders and decoders across macOS, Windows and Linux plus parallel pixel processing."
+msgstr ""
+
 #. src: angelo_agent/chat_card_draw.py
 #. src: angelo_agent/review_card.py
 msgid "Accept"
+msgstr ""
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Accept Baseline"
 msgstr ""
 
 #. src: angelo_agent/chat_card_draw.py
@@ -2264,8 +2294,25 @@ msgstr ""
 msgid "Accept applies this preview as one Undo step, after checking your scene has not changed since."
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Accept current QA findings as the known baseline so only new regressions alert"
+msgstr ""
+
 #. src: angelo_agent/review_card.py
 msgid "Accept this preview?"
+msgstr ""
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Accepted QA baseline and saved to {path}"
+msgstr ""
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Accepted current Scene QA findings as session baseline"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Access denied by server"
 msgstr ""
 
 #. src: angelo_agent/external_access.py
@@ -2501,6 +2548,10 @@ msgstr ""
 msgid "Add \"{}\""
 msgstr ""
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add AMD HIP/ROCm and Intel oneAPI GPU parity alongside Metal and CUDA, plus native C++/GPU retopo, UV, skinning and hair."
+msgstr ""
+
 #. src: angelo_agent/engine_link_ui.py
 msgid "Add Angelo Link to a Godot project…"
 msgstr ""
@@ -2633,6 +2684,10 @@ msgstr ""
 
 #. src: bpy.types.ANGELO_OT_garment_pattern_edit.operation:'ADD_NOTCH'
 msgid "Add Notch"
+msgstr ""
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add OpenCASCADE acceleration plus pure-Python NURBS derivatives, parametric feature trees and STEP AP214, IGES 5.3 and 3DM export."
 msgstr ""
 
 #. src: angelo_agent/detail_card.py
@@ -2826,6 +2881,10 @@ msgstr ""
 msgid "Add at least one valid plant object to the Foliage palette"
 msgstr ""
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add automatic frame caching with missing-frame repair, incremental scene uploads, multi-worker sequence rendering with cross-machine color checks and fast video conform with loudness mastering."
+msgstr ""
+
 #. src: angelo_agent/garment_studio_ops.py
 msgid "Add clamped rolled hems, collar, seam piping, rigid hardware, stylized fabric shader, and weighted outline"
 msgstr ""
@@ -2853,6 +2912,10 @@ msgstr ""
 
 #. src: bpy.types.ANGELO_FH_movie_empty
 msgid "Add empty image"
+msgstr ""
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add fast exact clearance checks between meshes, multi-frame timeline quality sweeps, saved quality baselines and a 3D View Scene QA & Clearance sidebar panel."
 msgstr ""
 
 #. src: angelo_agent/studio_video_ui.py
@@ -2900,6 +2963,18 @@ msgstr ""
 msgid "Add last frame…"
 msgstr ""
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add lightweight headless authoring with a shared GPU render pool, persistent shader cache, idle session parking and wake controls, and Compute Server status in Preferences and the 3D View sidebar."
+msgstr ""
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add native 3DGS Box/Sphere/Plane cropping, Wigner-D SH compositing, PGSR relighting, Mesh-to-3DGS conversion and compact SPZ v2 I/O."
+msgstr ""
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add native VRM 1.0 import, Verlet SpringBone physics with sphere and capsule colliders, webcam ARKit-52 estimation and audio lip-sync."
+msgstr ""
+
 #. src: angelo_agent/decal_picture_ops.py
 msgid "Add one or many PNG, JPEG or OpenEXR pictures of your own to Decals, to place on any surface like the library's"
 msgstr ""
@@ -2926,6 +3001,10 @@ msgstr ""
 
 #. src: angelo_agent/personal_endpoint_sheet.py
 msgid "Add server"
+msgstr ""
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add single-call post-edit saves, preview captures with exposure, color and alignment checks against references, iteration logs and dry-run previews for agent edits."
 msgstr ""
 
 #. src: angelo_agent/animator_sliders.py
@@ -3345,6 +3424,14 @@ msgstr ""
 msgid "After a start that crashed, Angelo names the add-on that was loading when it stopped, and the add-ons it turned off stay off until you turn them on. An add-on that fails to load is named at each start with its error and a Turn off button."
 msgstr ""
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "After commit: {items}"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "After script: {items}"
+msgstr ""
+
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "After the update, Angelo 1.0 no longer shows your chats: they are in Angelo 2.0. Angelo 1.0.10 and later say so once."
 msgstr ""
@@ -3387,6 +3474,11 @@ msgstr ""
 
 #. src: angelo_agent/providers_page_groups.py
 msgid "Agent & performance"
+msgstr ""
+
+#. src: angelo_agent/agent_macro_card.py
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Agent Macros"
 msgstr ""
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -3542,6 +3634,10 @@ msgstr ""
 msgid "Align using inferred body frame"
 msgstr ""
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Aligned"
+msgstr ""
+
 #. src: angelo_agent/animator_path_timing.py
 msgid "Aligned {target} rotation to travel direction across {count} frames."
 msgstr ""
@@ -3557,6 +3653,7 @@ msgstr ""
 #. src: angelo_agent/fab_overlay.py
 #. src: angelo_agent/foliage_ui.py
 #. src: angelo_agent/library_overlay_draw.py
+#. src: angelo_agent/semantic_asset_agent.py
 #. src: angelo_agent/shelves_migrator_card.py
 #. src: angelo_agent/web_preview.py
 #. src: bpy.types.ANGELO_OT_add_ik_controls.limb:'ALL'
@@ -3564,6 +3661,7 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_detail_pieces.faces:'ALL'
 #. src: bpy.types.ANGELO_OT_flow_run.scope:'ALL'
 #. src: bpy.types.ANGELO_OT_library_open.kind:'ANY'
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind:'ALL'
 #. src: bpy.types.ANGELO_OT_set_ik_fk.limb:'ALL'
 msgid "All"
 msgstr ""
@@ -3706,6 +3804,10 @@ msgstr ""
 msgid "All {slots} slot joins and clearances passed"
 msgstr ""
 
+#. src: angelo_agent/bake_maps_headless.py
+msgid "All {tiles} are already up to date in {dest}"
+msgstr ""
+
 #. src: angelo_agent/chat_goal.py
 msgid "Allow"
 msgstr ""
@@ -3730,6 +3832,10 @@ msgstr ""
 #. src: angelo_agent/animator_path_timing.py
 #. src: bpy.types.ANGELO_OT_anim_apply_ease_preset.overshoot_mode:'EXTEND_TANGENT'
 msgid "Allow Back/Elastic presets to anticipate or overshoot along entry/exit tangents"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_server_offload_config.allow_insecure_http
+msgid "Allow Insecure HTTP (LAN only)"
 msgstr ""
 
 #. src: angelo_agent/face_rig_card.py
@@ -4258,7 +4364,9 @@ msgstr ""
 #. src: bpy.types.ANGELO_MT_view3d_tools
 #. src: bpy.types.ANGELO_MT_workspace_add
 #. src: bpy.types.ANGELO_PT_asset_recovery
+#. src: bpy.types.ANGELO_PT_compute_server
 #. src: bpy.types.ANGELO_PT_fit_rig_diagnostics
+#. src: bpy.types.ANGELO_PT_scene_qa
 #. src: scripts/startup/bl_ui/space_topbar.py
 msgid "Angelo"
 msgstr ""
@@ -4339,6 +4447,14 @@ msgstr ""
 msgid "Angelo 3.0 brings OpenCode to chat, adds layered texture painting and simulation tools, and connects character, game and architectural workflows to reusable assets and batch jobs."
 msgstr ""
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 3.1 focuses on speed, cross-platform parity and lower memory, GPU and disk usage across the Angelo 3.0 toolset."
+msgstr ""
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 3.2 brings live two-way engine sync, parametric B-Rep CAD, facial capture, VRM preview, 3DGS editing, node co-authoring, visual diffs and major whole-app speed, memory and disk gains."
+msgstr ""
+
 #. src: bpy.types.ANGELO_MT_team_account
 msgid "Angelo Account"
 msgstr ""
@@ -4397,6 +4513,10 @@ msgstr ""
 
 #. src: bpy.types.ANGELO_FH_photo_drop
 msgid "Angelo Photo Drop"
+msgstr ""
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Angelo Pipeline Macro"
 msgstr ""
 
 #. src: bpy.types.WindowManager.angelo_save_answer
@@ -4472,10 +4592,12 @@ msgstr ""
 msgid "Angelo can look at the 3D view while it works, to check that a change came out as you asked."
 msgstr ""
 
+#. src: angelo_agent/chat_notices.py
 #. src: angelo_agent/context_folder_host.py
 msgid "Angelo can read the folder “{name}” in this chat. It only reads it, never changes it."
 msgstr ""
 
+#. src: angelo_agent/chat_notices.py
 #. src: angelo_agent/context_folder_host.py
 msgid "Angelo can use the folder “{name}” in this chat."
 msgstr ""
@@ -5932,11 +6054,11 @@ msgstr ""
 msgid "Appended and packed items are not affected."
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'METAL'
 msgid "Apple Metal"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'METAL'
 msgid "Apple Metal RHI (macOS)"
 msgstr ""
 
@@ -6923,6 +7045,10 @@ msgstr ""
 msgid "Attach to Scalp Surface"
 msgstr ""
 
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "Attached relightable shader '{name}'."
+msgstr ""
+
 #. src: angelo_agent/hair_ui.py
 msgid "Attached roots to Crown Parting"
 msgstr ""
@@ -6952,6 +7078,10 @@ msgstr ""
 msgid "Audio FPS"
 msgstr ""
 
+#. src: angelo_agent/vrm_panels.py
+msgid "Audio Lip-Sync (WAV/VSE)"
+msgstr ""
+
 #. src: bpy.types.DepsgraphUpdate.angelo_recalc:'AUDIO_LISTENER'
 msgid "Audio Listener"
 msgstr ""
@@ -6967,6 +7097,10 @@ msgstr ""
 #. src: angelo_agent/fal_models.py
 #. src: angelo_agent/higgsfield_models.py
 msgid "Audio is on or off"
+msgstr ""
+
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Audio lip-sync failed: {error}"
 msgstr ""
 
 #. src: angelo_agent/studio_video_ui.py
@@ -7008,6 +7142,11 @@ msgstr ""
 
 #. src: angelo_agent/game_dev_card.py
 msgid "Auth Token (Optional)"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Authentication token rejected"
 msgstr ""
 
 #. src: angelo_agent/garment_studio_ui.py
@@ -7190,6 +7329,10 @@ msgstr ""
 msgid "Auto-approve validated object edits, native sculpt passes and library imports: a free Fab asset is added to your Fab library and its license accepted. Python trust is separate."
 msgstr ""
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Auto-arrange Geometry Nodes and MaterialX graphs cleanly with frames, reroutes and artist sliders while keeping SPZ captures and float16 asset indexes compact on disk."
+msgstr ""
+
 #. src: angelo_agent/game_dev_card.py
 msgid "Auto-detect first Geometry Nodes modifier"
 msgstr ""
@@ -7283,7 +7426,12 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_web_export.meshes:'AUTO'
 #. src: bpy.types.ANGELO_OT_web_export.textures:'AUTO'
 #. src: bpy.types.AngeloDecalSettings.mask:'AUTO'
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'AUTO'
 msgid "Automatic"
+msgstr ""
+
+#. src: bpy.types.ANGELO_Preferences.auto_qa_enabled
+msgid "Automatic Scene QA"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_bake_maps.depth:'AUTO'
@@ -7374,6 +7522,10 @@ msgstr ""
 msgid "Avoids trees; keeps ground cover clear"
 msgstr ""
 
+#. src: angelo_agent/server_offload_panel.py
+msgid "Awake"
+msgstr ""
+
 #. src: angelo_agent/helpers_ui.py
 msgid "Axes"
 msgstr ""
@@ -7385,6 +7537,14 @@ msgstr ""
 
 #. src: angelo_agent/skeleton_report_card.py
 msgid "B-Bones"
+msgstr ""
+
+#. src: angelo_agent/arch_cad_card.py
+msgid "B-Rep Box"
+msgstr ""
+
+#. src: angelo_agent/arch_cad_card.py
+msgid "B-Rep Ring"
 msgstr ""
 
 #. src: source/blender/blenloader/intern/writefile.cc
@@ -7564,6 +7724,8 @@ msgid "Bake Light Mixer exposure, tint, solo, and mute values back into scene li
 msgstr ""
 
 #. src: angelo_agent/pbr_paint_card.py
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'BAKE'
 msgid "Bake Maps"
 msgstr ""
 
@@ -8059,7 +8221,7 @@ msgstr ""
 msgid "Base color, metallic and roughness, plus normal, emission, alpha, AO, height, transmission, coat, sheen, specular and subsurface where present"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'UNLIT'
 msgid "Base colour without scene lighting"
 msgstr ""
 
@@ -8105,12 +8267,37 @@ msgstr ""
 msgid "Batch & Presets"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_card.py
+msgid "Batch Asset Folder (100+ files)"
+msgstr ""
+
 #. src: angelo_agent/learn_routes_angelo_text.py
 msgid "Batch Edit Shape Keys"
 msgstr ""
 
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'BATCH_EXPORT'
+msgid "Batch Export"
+msgstr ""
+
+#. src: angelo_agent/agent_macro_card.py
+msgid "Batch Output Folder"
+msgstr ""
+
 #. src: angelo_agent/takes_card.py
 msgid "Batch Render Marked ({count})"
+msgstr ""
+
+#. src: angelo_agent/agent_macro_card.py
+msgid "Batch Run Folder"
+msgstr ""
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Batch macro '{name}': {ok}/{tot} assets (0 tokens)"
+msgstr ""
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Batch ran '{name}': {passed}/{total} passed (0 tokens)."
 msgstr ""
 
 #. src: angelo_agent/takes_ui.py
@@ -8127,6 +8314,10 @@ msgstr ""
 
 #. src: angelo_agent/scatter_text.py
 msgid "Beach grass in clumps above the shoreline, driftwood and shells lower down."
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_server_offload_config.auth_token
+msgid "Bearer Token (Keychain)"
 msgstr ""
 
 #. src: angelo_agent/game_dev_card.py
@@ -8506,6 +8697,10 @@ msgstr ""
 msgid "Block"
 msgstr ""
 
+#. src: bpy.types.ANGELO_Preferences.strict_rna_guardrails
+msgid "Block confined agent scripts from mutating linked library assets, driven properties, NaN/Inf numbers, out-of-range settings, or misspelled RNA attributes"
+msgstr ""
+
 #. src: bpy.types.AngeloVRMExpressionItem.override_blink:'block'
 #. src: bpy.types.AngeloVRMExpressionItem.override_look_at:'block'
 #. src: bpy.types.AngeloVRMExpressionItem.override_mouth:'block'
@@ -8763,8 +8958,10 @@ msgid "Bounding Stack"
 msgstr ""
 
 #. src: angelo_agent/game_dev_card.py
+#. src: angelo_agent/gsplat_edit_ops.py
 #. src: angelo_agent/mograph_fields_card.py
 #. src: angelo_agent/shape_cut_tool.py
+#. src: bpy.types.ANGELO_OT_gsplat_crop.mode:'BOX'
 #. src: bpy.types.ANGELO_OT_shape_cut.shape:'BOX'
 msgid "Box"
 msgstr ""
@@ -8896,6 +9093,10 @@ msgstr ""
 msgid "Bring in from the team library"
 msgstr ""
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Bring offline voice dictation to Windows and Linux, and offload heavy jobs to a headless Angelo server with one click."
+msgstr ""
+
 #. src: angelo_agent/settings_import_ui.py
 msgid "Bring your preferences, shortcuts, add-ons and presets over from Blender. Angelo backs up its own settings first, so the import can be undone"
 msgstr ""
@@ -9014,6 +9215,11 @@ msgstr ""
 
 #. src: angelo_agent/garment_studio_card.py
 msgid "Buckles"
+msgstr ""
+
+#. src: angelo_agent/gsplat_quad_pbr.py
+#. src: bpy.types.ANGELO_OT_gsplat_to_quad_pbr.max_triangles
+msgid "Budget Triangles"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_send_feedback.kind:'BUG'
@@ -9173,6 +9379,10 @@ msgstr ""
 msgid "Built pattern graph '{name}': {panels} panels, {seams} seams"
 msgstr ""
 
+#. src: angelo_agent/gsplat_quad_pbr.py
+msgid "Built quad PBR asset '{name}' ({quads}/{polygons} quads, {tex_res}px maps)."
+msgstr ""
+
 #. src: source/blender/makesrna/intern/rna_wm_api.cc
 msgid "Built without input method (IME) support"
 msgstr ""
@@ -9206,6 +9416,11 @@ msgstr ""
 #. src: angelo_agent/blockout_video_card.py
 #. src: bpy.types.ANGELO_OT_blockout_video_render.burn_frame_counter
 msgid "Burn Frame Counter & Hash"
+msgstr ""
+
+#. src: angelo_agent/node_graph_coauthor.py
+#. src: bpy.types.ANGELO_OT_node_graph_coauthor_tidy.add_reroutes
+msgid "Bus Reroutes"
 msgstr ""
 
 #. src: source/blender/makesrna/intern/rna_scene_api.cc
@@ -9341,6 +9556,11 @@ msgstr ""
 msgid "BytePlus's video link can't be used (links last 24 hours); find task {task} in your BytePlus console"
 msgstr ""
 
+#. src: angelo_agent/semantic_asset_agent.py
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind:'cad'
+msgid "CAD"
+msgstr ""
+
 #. src: angelo_agent/shelves_migrator_card.py
 msgid "CAD & Architectural"
 msgstr ""
@@ -9426,6 +9646,10 @@ msgstr ""
 
 #. src: angelo_agent/studio_workflows.py
 msgid "COMPARED WITH YOUR IMAGE"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "CPU-only authoring enabled"
 msgstr ""
 
 #. src: angelo_agent/volume_array_card.py
@@ -9725,6 +9949,7 @@ msgstr ""
 #. src: angelo_agent/review_card.py
 #. src: angelo_agent/rules_sheet.py
 #. src: angelo_agent/scatter_card.py
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/settings_import_card.py
 #. src: angelo_agent/shelves_migrator_card.py
 #. src: angelo_agent/sky_card.py
@@ -9756,6 +9981,7 @@ msgid "Cancel job {job}"
 msgstr ""
 
 #. src: angelo_agent/job_chat.py
+#. src: angelo_agent/server_offload_panel.py
 msgid "Cancelled"
 msgstr ""
 
@@ -9819,6 +10045,7 @@ msgstr ""
 msgid "Cancelled; the partial bake was removed, so the simulation runs live."
 msgstr ""
 
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/studio_state.py
 msgid "Cancelling"
 msgstr ""
@@ -9969,6 +10196,11 @@ msgstr ""
 msgid "Capture"
 msgstr ""
 
+#. src: angelo_agent/visual_3d_diff.py
+#. src: bpy.types.ANGELO_OT_visual_3d_diff.capture_baseline
+msgid "Capture Baseline"
+msgstr ""
+
 #. src: bpy.types.ANGELO_OT_take_manage.action:'CAPTURE_CURRENT'
 msgid "Capture Current"
 msgstr ""
@@ -9991,6 +10223,10 @@ msgstr ""
 
 #. src: angelo_agent/takes_card.py
 msgid "Capture Take"
+msgstr ""
+
+#. src: angelo_agent/visual_3d_diff.py
+msgid "Capture a 3D diff baseline or compare current vertices, shaders & keyframes with heatmap"
 msgstr ""
 
 #. src: source/blender/editors/screen/screendump.cc
@@ -10041,6 +10277,10 @@ msgstr ""
 
 #. src: angelo_agent/animator_pack_ops.py
 msgid "Captured 3D Mesh Ghosts across {count} frames."
+msgstr ""
+
+#. src: angelo_agent/visual_3d_diff.py
+msgid "Captured 3D diff baseline ({count} objects)."
 msgstr ""
 
 #. src: angelo_agent/char_precision_ui.py
@@ -10210,6 +10450,10 @@ msgstr ""
 msgid "Catalog path, such as \"Models/Rocks\""
 msgstr ""
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Catch silent property errors inside agent scripts, add Preferences switches for Strict Script Checks and Automatic Scene QA, and restore modified workspace files if a script fails or runs as a dry run."
+msgstr ""
+
 #. src: angelo_agent/learn_cards.py
 msgid "Categories"
 msgstr ""
@@ -10252,10 +10496,12 @@ msgstr ""
 msgid "Cell Size"
 msgstr ""
 
+#. src: angelo_agent/gsplat_edit_ops.py
 #. src: angelo_agent/hair_card_sections.py
 #. src: angelo_agent/helper_wheel_spec.py
 #. src: angelo_agent/helpers_ui.py
 #. src: bpy.types.ANGELO_OT_distribute.anchor:'CENTER'
+#. src: bpy.types.ANGELO_OT_gsplat_crop.center
 #. src: bpy.types.ANGELO_OT_line_up.anchor:'CENTER'
 #. src: bpy.types.ANGELO_OT_line_up.anchor_to:'CENTER'
 #. src: bpy.types.ANGELO_OT_place_origin.where:'CENTER'
@@ -10303,6 +10549,10 @@ msgstr ""
 
 #. src: angelo_agent/welcome_slides.py
 msgid "Chain generation steps into a flow you can rerun."
+msgstr ""
+
+#. src: angelo_agent/arch_cad_card.py
+msgid "Chamfer"
 msgstr ""
 
 #. src: angelo_agent/job_motion_combo.py
@@ -10357,6 +10607,10 @@ msgstr ""
 
 #. src: angelo_agent/chat_titles.py
 msgid "Changed an Angelo feature"
+msgstr ""
+
+#. src: angelo_agent/changes_popup.py
+msgid "Changed outside (kept): {path}"
 msgstr ""
 
 #. src: angelo_agent/activity_text.py
@@ -10637,7 +10891,7 @@ msgid "Check and export assets for Roblox Studio with built-in triangle, dimensi
 msgstr ""
 
 #. src: angelo_agent/voice_ui.py
-msgid "Check and run on-device macOS Speech dictation or view cross-platform cloud STT fallback status"
+msgid "Check and run on-device offline speech dictation (macOS, Windows, Linux) or view cloud STT fallback status"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_engine_export.check_existing
@@ -10892,6 +11146,14 @@ msgstr ""
 msgid "Checking a rig for a game engine"
 msgstr ""
 
+#. src: angelo_agent/server_offload_ui.py
+msgid "Checking compute server status…"
+msgstr ""
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Checking compute server…"
+msgstr ""
+
 #. src: angelo_agent/project_folder.py
 msgid "Checking folder availability…"
 msgstr ""
@@ -10950,6 +11212,7 @@ msgstr ""
 msgid "Checking your Gemini sign-in…"
 msgstr ""
 
+#. src: angelo_agent/providers_page_compute.py
 #. src: angelo_agent/providers_page_groups.py
 #. src: angelo_agent/providers_page_model.py
 #. src: angelo_agent/providers_page_team.py
@@ -11739,6 +12002,14 @@ msgstr ""
 msgid "Clean"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Clean ({n} meshes · {s} suppressed)"
+msgstr ""
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Clean ({n} meshes)"
+msgstr ""
+
 #. src: angelo_agent/garment_studio_card.py
 msgid "Clean Quads"
 msgstr ""
@@ -11778,6 +12049,8 @@ msgstr ""
 
 #. src: angelo_agent/foliage_ui.py
 #. src: angelo_agent/project_folder.py
+#. src: angelo_agent/scene_qa_ui.py
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/studio_provider_ui.py
 #. src: bpy.types.ANGELO_OT_flesh_colliders.action:'CLEAR'
 msgid "Clear"
@@ -11847,6 +12120,10 @@ msgstr ""
 msgid "Clear solo first, so that every playing layer is merged"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Clear the accepted Scene QA baseline so all findings are reported again"
+msgstr ""
+
 #. src: angelo_agent/learn_guide_presets.py
 msgid "Clear the active 3D viewport reference guide overlay"
 msgstr ""
@@ -11911,6 +12188,10 @@ msgstr ""
 msgid "Cleared Hair Pose Lock"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Cleared Scene QA baseline"
+msgstr ""
+
 #. src: angelo_agent/arch_cad_ui.py
 msgid "Cleared attribute visualizer overlay on '{name}'."
 msgstr ""
@@ -11922,6 +12203,10 @@ msgstr ""
 
 #. src: source/blender/blenkernel/intern/collection.cc
 msgid "Cleared the instance collection '%s' of object '%s': a dependency cycle"
+msgstr ""
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Clearing compute server frame cache…"
 msgstr ""
 
 #. src: angelo_agent/garment_pattern_editor_layout.py
@@ -12132,6 +12417,7 @@ msgstr ""
 #. src: angelo_agent/render_region_card.py
 #. src: angelo_agent/rules_sheet.py
 #. src: angelo_agent/scatter_card.py
+#. src: angelo_agent/scene_qa_ui.py
 #. src: angelo_agent/sky_card.py
 msgid "Close"
 msgstr ""
@@ -12192,6 +12478,11 @@ msgstr ""
 msgid "Cloth Diagnosis: max stretch {s}x, {pen} penetrating verts"
 msgstr ""
 
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'CLOTH'
+msgid "Cloth Simulation"
+msgstr ""
+
 #. src: angelo_agent/garment_studio_card.py
 msgid "Clothing"
 msgstr ""
@@ -12212,12 +12503,8 @@ msgstr ""
 msgid "Clothing refit action could not run"
 msgstr ""
 
-#. src: angelo_agent/voice.py
+#. src: angelo_agent/voice_dictate.py
 msgid "Cloud speech-to-text fallback"
-msgstr ""
-
-#. src: angelo_agent/voice.py
-msgid "Cloud speech-to-text fallback (not configured)"
 msgstr ""
 
 #. src: angelo_agent/sky_card.py
@@ -12658,6 +12945,10 @@ msgstr ""
 msgid "Compare"
 msgstr ""
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Compare 3D checkpoints across vertices, shaders and keyframes, turn web review pins into Lasso chat tasks and search local assets with a fast visual and text index."
+msgstr ""
+
 #. src: angelo_agent/diagnostics_panel_ui.py
 msgid "Compare live scene against the pinned provenance digest and list stale input categories"
 msgstr ""
@@ -12737,6 +13028,10 @@ msgstr ""
 msgid "Compose multi-step image and 3D generation"
 msgstr ""
 
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "Composited {sources} clouds into '{name}' ({splats} splats)."
+msgstr ""
+
 #. src: angelo_agent/studio_provider_ui.py
 msgid "Composition only"
 msgstr ""
@@ -12767,6 +13062,18 @@ msgstr ""
 
 #. src: bpy.types.ANGELO_OT_garment_procedural_shell.operation:'COMPUTE_FACTORS'
 msgid "Compute Factors"
+msgstr ""
+
+#. src: bpy.types.ANGELO_PT_compute_server
+msgid "Compute Server & GPU Pool"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "Compute server"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "Compute server & GPU pool"
 msgstr ""
 
 #. src: angelo_agent/library_overlay_draw.py
@@ -12813,6 +13120,10 @@ msgstr ""
 msgid "Configure humanoid bones, expressions, MToon, spring bones and export .vrm"
 msgstr ""
 
+#. src: angelo_agent/providers_page_compute.py
+msgid "Configured"
+msgstr ""
+
 #. src: angelo_agent/studio_approvals.py
 msgid "Configured AI Enhance account"
 msgstr ""
@@ -12821,7 +13132,9 @@ msgstr ""
 msgid "Configured VRM MToon on {name}"
 msgstr ""
 
+#. src: angelo_agent/providers_page_compute.py
 #. src: angelo_agent/providers_page_model.py
+#. src: angelo_agent/server_offload_panel.py
 msgid "Configure…"
 msgstr ""
 
@@ -13132,6 +13445,11 @@ msgstr ""
 msgid "Connected to {name} · {count} MCP tools"
 msgstr ""
 
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Connected · {ms} ms"
+msgstr ""
+
 #. src: angelo_agent/chat_titles.py
 msgid "Connecting"
 msgstr ""
@@ -13163,6 +13481,11 @@ msgstr ""
 
 #. src: angelo_agent/ui.py
 msgid "Connection setup lives here, not in the chat editor"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Connection timed out"
 msgstr ""
 
 #. src: angelo_agent/ui.py
@@ -13308,8 +13631,16 @@ msgstr ""
 msgid "Convert it to a mesh (Object > Convert > Mesh) if it should appear on the web"
 msgstr ""
 
+#. src: angelo_agent/gsplat_quad_pbr.py
+msgid "Convert selected 3D Gaussian Splats into a quad mesh with Auto-UV and baked Albedo/Normal/Roughness PBR maps"
+msgstr ""
+
 #. src: angelo_agent/hair_sculpt_curve_ops.py
 msgid "Convert selected or boundary edge chains on a mesh into editable Angelo hair guide curves"
+msgstr ""
+
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "Convert the active mesh into a native relightable 3D Gaussian Splat cloud"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_export_vmd.fps_mode:'RESAMPLE'
@@ -13562,7 +13893,7 @@ msgid "Could not check for updates"
 msgstr ""
 
 #. src: angelo_agent/voice_ui.py
-msgid "Could not check the macOS dictation helper: {detail}"
+msgid "Could not check the offline dictation helper: {detail}"
 msgstr ""
 
 #. src: source/blender/blenkernel/intern/fluid.cc
@@ -13595,6 +13926,15 @@ msgstr ""
 
 #. src: angelo_agent/helpers_reports.py
 msgid "Could not preserve path {path} in the version"
+msgstr ""
+
+#. src: angelo_agent/semantic_asset_agent.py
+msgid "Could not pull '{name}': {error}"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Could not reach compute server"
 msgstr ""
 
 #. src: angelo_agent/foliage_gen_build.py
@@ -14002,6 +14342,10 @@ msgstr ""
 msgid "Create, activate, mark, delete, or restore a non-destructive scene take"
 msgstr ""
 
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "Created 3DGS cloud '{name}' ({splats} splats)."
+msgstr ""
+
 #. src: angelo_agent/hair_ui.py
 msgid "Created Crown Parting ({name})"
 msgstr ""
@@ -14179,6 +14523,14 @@ msgstr ""
 
 #. src: angelo_agent/animator_pack_card_text.py
 msgid "Crisp · 97%"
+msgstr ""
+
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "Crop or prune floaters directly on a 3D Gaussian Splat cloud"
+msgstr ""
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Crop, prune floaters, composite with Spherical Harmonics rotation, relight with Principled BSDF and convert 3DGS to and from meshes."
 msgstr ""
 
 #. src: angelo_agent/decal_spec.py
@@ -14461,6 +14813,10 @@ msgstr ""
 msgid "Cut hair guide curves at cut_t (trimming or splitting) or split a hair wall lengthwise into two locks"
 msgstr ""
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cut installed app footprint by more than half with native VTK-free OpenCASCADE, packed shipped bytecode, on-demand loading for OpenUSD, Hydra and Cycles OSL, and leaner release binaries."
+msgstr ""
+
 #. src: angelo_agent/foliage_gen_spec.py
 msgid "Cut out the parts"
 msgstr ""
@@ -14741,6 +15097,10 @@ msgstr ""
 msgid "Default 2 GiB. Parts of your scene that did not change are stored only once, so this usually holds many restore points. Raise it for very large scenes, or set 0 for no limit."
 msgstr ""
 
+#. src: bpy.types.ANGELO_OT_server_offload_config.default_offload
+msgid "Default Heavy Jobs to Server"
+msgstr ""
+
 #. src: bpy.types.ANGELO_OT_cloth_refit_export.default_visible
 msgid "Default Visible"
 msgstr ""
@@ -14828,6 +15188,10 @@ msgstr ""
 msgid "Delete '{name}'?"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_card.py
+msgid "Delete Macro"
+msgstr ""
+
 #. src: angelo_agent/animator_selection_sets.py
 #. src: bpy.types.ANGELO_OT_anim_selection_set.operation:'DELETE'
 msgid "Delete Set"
@@ -14890,6 +15254,10 @@ msgstr ""
 
 #. src: angelo_agent/chat_titles.py
 msgid "Deleted a file"
+msgstr ""
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Deleted macro '{name}'."
 msgstr ""
 
 #. src: angelo_agent/animator_selection_sets.py
@@ -15053,6 +15421,9 @@ msgid "Describe what your character does; get it on the rig"
 msgstr ""
 
 #. src: angelo_agent/flow_templates.py
+#. src: angelo_agent/semantic_asset_agent.py
+#. src: bpy.types.ANGELO_OT_macro_save_last.description
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.query
 msgid "Description"
 msgstr ""
 
@@ -15067,6 +15438,10 @@ msgstr ""
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Design and cast millimeter-scale jewelry with Jewelry Studio: US/EU/UK/JP ring shanks, 10 gemstone cuts with seat cutters, prong/bezel/pave settings, engraving, castability preflight, shrinkage-compensated STL/3MF export, Cycles dispersion presets, and Rhino .3dm import."
+msgstr ""
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Desktop Offload"
 msgstr ""
 
 #. src: angelo_agent/hair_sculpt_curve_ops.py
@@ -15105,7 +15480,7 @@ msgstr ""
 msgid "Detail Kit splits the faces you choose into seeded panels with greebles, hangs cables or runs pipes between objects, and adds its node groups to the file as modifiers you can reuse."
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'DETAIL_LIGHTING'
 msgid "Detail Lighting"
 msgstr ""
 
@@ -15259,7 +15634,7 @@ msgstr ""
 msgid "Direct MCP and CLI tools run Angelo's modeling, shading and rendering tools, parallel background parts and headless --file edits directly."
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'LIGHTING_ONLY'
 msgid "Direct and indirect lighting without albedo textures"
 msgstr ""
 
@@ -15272,11 +15647,11 @@ msgstr ""
 msgid "Direct the scene and Media Studio through chat"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'D3D12'
 msgid "Direct3D 12"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'D3D12'
 msgid "Direct3D 12 RHI (Windows)"
 msgstr ""
 
@@ -15334,6 +15709,15 @@ msgstr ""
 msgid "Directory"
 msgstr ""
 
+#. src: angelo_agent/bake_maps_operator.py
+#. src: bpy.types.ANGELO_OT_bake_maps.incremental
+msgid "Dirty Tiles Only"
+msgstr ""
+
+#. src: source/blender/editors/object/object_bake_api.cc
+msgid "Dirty UDIM Tiles"
+msgstr ""
+
 #. src: angelo_agent/providers_page_external.py
 msgid "Disable"
 msgstr ""
@@ -15356,6 +15740,10 @@ msgstr ""
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "DisableUpdateCheck turns update checks and downloads off, UpdateFeedURL points them at your own copy of the signed update file, and DisableCrashReporting turns crash reports off."
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "Disabled"
 msgstr ""
 
 #. src: angelo_agent/shelves_migrator_ui.py
@@ -15608,6 +15996,7 @@ msgid "Don't use"
 msgstr ""
 
 #. src: angelo_agent/activity_text.py
+#. src: angelo_agent/agent_macro_card.py
 #. src: angelo_agent/animator_pack_card_text.py
 #. src: angelo_agent/anime_card.py
 #. src: angelo_agent/arch_cad_card.py
@@ -15632,6 +16021,7 @@ msgstr ""
 #. src: angelo_agent/pixel_art_card.py
 #. src: angelo_agent/pro_scene_card.py
 #. src: angelo_agent/rig_transfer_card.py
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/session_page.py
 #. src: angelo_agent/shape_key_card.py
 #. src: angelo_agent/shelves_migrator_card.py
@@ -16190,6 +16580,26 @@ msgstr ""
 msgid "Dry grass"
 msgstr ""
 
+#. src: angelo_agent/activity_text.py
+msgid "Dry-run"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Dry-run probe · {summary}"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Dry-run probe: Angelo restores scene data and modified workspace files automatically when the script finishes."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Dry-run probe: Angelo runs on a copy and rolls back automatically. Nothing changes in your scene."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Dry-run rolled back · scene unchanged"
+msgstr ""
+
 #. src: angelo_agent/scatter_text.py
 msgid "Dune grass"
 msgstr ""
@@ -16308,6 +16718,10 @@ msgstr ""
 
 #. src: angelo_agent/jewelry_card_spec.py
 msgid "EU"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "EV {ev:+.1f}"
 msgstr ""
 
 #. src: angelo_agent/bake_maps_card.py
@@ -16503,7 +16917,7 @@ msgstr ""
 msgid "Edit"
 msgstr ""
 
-#. src: angelo_agent/animator_trails_ghost.py
+#. src: angelo_agent/animator_trails_draw.py
 msgid "Edit 3D Motion Trail — {target} | Knots: {count} | Active: {active}"
 msgstr ""
 
@@ -16863,8 +17277,12 @@ msgstr ""
 msgid "Enable Keep Detail to preserve objects or scenes that depend on the detail."
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.use_hardware_ray_tracing
 msgid "Enable Lumen hardware ray tracing on supported GPUs"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_server_offload_config.enabled
+msgid "Enable Server Offload"
 msgstr ""
 
 #. src: angelo_agent/v27_physics_card.py
@@ -16875,12 +17293,21 @@ msgstr ""
 msgid "Enable VRM MToon settings and build a clean viewport shader on the active material"
 msgstr ""
 
+#. src: angelo_agent/vrm_sandbox.py
+#. src: bpy.types.ANGELO_OT_vrm_sandbox_toggle.use_webcam
+msgid "Enable Webcam MoCap"
+msgstr ""
+
 #. src: angelo_agent/foliage_brush.py
 msgid "Enable at least one species in the Foliage palette first"
 msgstr ""
 
 #. src: angelo_agent/foliage_stroke.py
 msgid "Enable at least one species in the foliage palette before painting"
+msgstr ""
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Enable incremental dirty-tile Cycles baking, tablet pressure and tilt curves, and LRU UDIM tile streaming up to 8K."
 msgstr ""
 
 #. src: angelo_agent/garment_studio_card.py
@@ -17220,6 +17647,10 @@ msgstr ""
 msgid "Enter a valid Soul ID (letters, numbers, hyphens or underscores, up to 128 characters)"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Enter a valid asset folder path first."
+msgstr ""
+
 #. src: angelo_agent/jewelry_card_spec.py
 msgid "Enter a valid size for the selected standard."
 msgstr ""
@@ -17387,6 +17818,7 @@ msgid ""
 "Error: Curves object contains too many points. Reduce curve resolution or curve count to fix this issue.\n"
 msgstr ""
 
+#. src: angelo_agent/lasso_target_select.py
 #. src: angelo_agent/render_region_draw.py
 msgid "Esc cancels"
 msgstr ""
@@ -17398,6 +17830,10 @@ msgstr ""
 #. src: angelo_agent/chat_usage.py
 #. src: angelo_agent/usage_view.py
 msgid "Estimate"
+msgstr ""
+
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "Estimate planar normals and attach a Cycles/EEVEE Principled BSDF relighting shader"
 msgstr ""
 
 #. src: angelo_agent/planning_text.py
@@ -17762,6 +18198,10 @@ msgstr ""
 msgid "Export 3D models to five additional formats missing from stock Blender 5.x: 3MF (.3mf), COLLADA 1.4.1 (.dae), AutoCAD DXF (.dxf) with 2D projections, X3D 3.3 (.x3d) and MikuMikuDance PMX 2.0 (.pmx)."
 msgstr ""
 
+#. src: angelo_agent/arch_cad_card.py
+msgid "Export 3DM"
+msgstr ""
+
 #. src: bpy.types.ANGELO_OT_export_vrm.include_arkit_custom
 msgid "Export ARKit 52 Custom Expressions"
 msgstr ""
@@ -17822,13 +18262,23 @@ msgstr ""
 msgid "Export FBX, glTF or a procedural motion player for Unity, Unreal, Godot or Roblox Studio"
 msgstr ""
 
+#. src: angelo_agent/gsplat_quad_pbr.py
+#. src: bpy.types.ANGELO_OT_gsplat_to_quad_pbr.output_dir
+msgid "Export Folder"
+msgstr ""
+
 #. src: angelo_agent/cloth_refit_card.py
 #. src: bpy.types.ANGELO_OT_cloth_refit_export.export_mode
+#. src: bpy.types.ANGELO_OT_macro_batch_run.export_format
 msgid "Export Format"
 msgstr ""
 
 #. src: angelo_agent/arch_cad_card.py
 msgid "Export IFC"
+msgstr ""
+
+#. src: angelo_agent/arch_cad_card.py
+msgid "Export IGES"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_export_vmd.export_ik_states
@@ -17870,6 +18320,10 @@ msgstr ""
 
 #. src: angelo_agent/pixel_art_export.py
 msgid "Export Pixel Art Texture"
+msgstr ""
+
+#. src: angelo_agent/arch_cad_card.py
+msgid "Export STEP"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_export_pmx.export_morphs
@@ -18120,6 +18574,10 @@ msgstr ""
 msgid "Exported blockout guides ({passes} passes, {frames} frames) to {folder}."
 msgstr ""
 
+#. src: angelo_agent/blockout_video_ui.py
+msgid "Exported blockout guides ({passes} passes, {rendered} rendered, {cached} cached) to {folder}."
+msgstr ""
+
 #. src: angelo_agent/cloth_refit_ops.py
 msgid "Exported clothing setup ({mode}) for '{garment}'"
 msgstr ""
@@ -18234,9 +18692,17 @@ msgstr ""
 msgid "Extend Along Tangent"
 msgstr ""
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Extend Live-Link with bidirectional coordinate conversion, loop suppression and live delta sync for Godot, Unity and Unreal plugins."
+msgstr ""
+
 #. src: angelo_agent/garment_studio_card.py
 #. src: bpy.types.ANGELO_OT_garment_pattern_edit.operation:'EXTEND_OUTLINE'
 msgid "Extend Outline"
+msgstr ""
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Extend native GPU kernels for deformable physics, smoke, fire, liquids, erosion and procedural textures to HIP/ROCm and oneAPI."
 msgstr ""
 
 #. src: angelo_agent/retopo_surface_draw.py
@@ -18952,6 +19418,7 @@ msgstr ""
 #. src: angelo_agent/flow_chat.py
 #. src: angelo_agent/job_chat.py
 #. src: angelo_agent/review_text.py
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/session_page.py
 #. src: angelo_agent/studio_state.py
 #. src: angelo_agent/studio_workflows.py
@@ -18999,6 +19466,10 @@ msgstr ""
 msgid "Fast 3-pose arm, cross-reach, and seated clearance screen"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Fast 3D check"
+msgstr ""
+
 #. src: angelo_agent/animator_path_timing.py
 #. src: bpy.types.ANGELO_OT_anim_apply_ease_preset.preset:'QUINT_OUT'
 msgid "Fast launch with long delicate settle"
@@ -19037,7 +19508,7 @@ msgstr ""
 msgid "Fast off"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode:'LUMEN_REALTIME'
 msgid "Fast real-time Lumen global illumination and reflections"
 msgstr ""
 
@@ -19190,12 +19661,14 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_export_vrm.filepath
 #. src: bpy.types.ANGELO_OT_export_vrma.filepath
 #. src: bpy.types.ANGELO_OT_export_x3d.filepath
+#. src: bpy.types.ANGELO_OT_face_audio_lipsync.filepath
 #. src: bpy.types.ANGELO_OT_face_capture.filepath
 #. src: bpy.types.ANGELO_OT_garment_export_pattern.filepath
 #. src: bpy.types.ANGELO_OT_garment_import_pattern.filepath
 #. src: bpy.types.ANGELO_OT_import_cad.filepath
 #. src: bpy.types.ANGELO_OT_import_pmx.filepath
 #. src: bpy.types.ANGELO_OT_import_vmd.filepath
+#. src: bpy.types.ANGELO_OT_import_vrm.filepath
 #. src: bpy.types.ANGELO_OT_pixel_art_export.filepath
 #. src: bpy.types.ANGELO_OT_web_export.filepath
 msgid "File Path"
@@ -19253,11 +19726,13 @@ msgstr ""
 msgid "Filepath used for exporting the file"
 msgstr ""
 
+#. src: bpy.types.ANGELO_OT_face_audio_lipsync.filepath
 #. src: bpy.types.ANGELO_OT_face_capture.filepath
 #. src: bpy.types.ANGELO_OT_garment_import_pattern.filepath
 #. src: bpy.types.ANGELO_OT_import_cad.filepath
 #. src: bpy.types.ANGELO_OT_import_pmx.filepath
 #. src: bpy.types.ANGELO_OT_import_vmd.filepath
+#. src: bpy.types.ANGELO_OT_import_vrm.filepath
 msgid "Filepath used for importing the file"
 msgstr ""
 
@@ -19385,6 +19860,10 @@ msgstr ""
 msgid "Filled {count} instances"
 msgstr ""
 
+#. src: angelo_agent/arch_cad_card.py
+msgid "Fillet"
+msgstr ""
+
 #. src: angelo_agent/foliage_spec.py
 msgid "Fills spaces around trees and shrubs"
 msgstr ""
@@ -19397,7 +19876,7 @@ msgstr ""
 msgid "Filter"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.final_settle_frames
 msgid "Final Settle Frames"
 msgstr ""
 
@@ -19627,6 +20106,7 @@ msgstr ""
 msgid "Finish what is on screen, then drop the photo again"
 msgstr ""
 
+#. src: angelo_agent/lasso_target_select.py
 #. src: angelo_agent/markup_ui.py
 msgid "Finish what you're doing in the 3D view first"
 msgstr ""
@@ -20139,6 +20619,16 @@ msgstr ""
 msgid "Flows: {names}"
 msgstr ""
 
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'FLUID_LIQUID'
+msgid "Fluid Liquid"
+msgstr ""
+
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'FLUID_SMOKE'
+msgid "Fluid Smoke/Fire"
+msgstr ""
+
 #. src: angelo_agent/learn_routes_angelo_text.py
 #. src: angelo_agent/v30_fluids_card.py
 #. src: angelo_agent/v30_fluids_ui.py
@@ -20242,6 +20732,10 @@ msgstr ""
 
 #. src: bpy.types.ANGELO_OT_studio_folder.name
 msgid "Folder name"
+msgstr ""
+
+#. src: angelo_agent/agent_macro_card.py
+msgid "Folder of .glb / .obj / .usd / .blend assets"
 msgstr ""
 
 #. src: source/blender/editors/io/io_fbx_ops.cc
@@ -20427,6 +20921,7 @@ msgid "Fracture Shards"
 msgstr ""
 
 #. src: angelo_agent/learn_cards.py
+#. src: bpy.types.ANGELO_OT_scene_qa_jump_frame.frame
 msgid "Frame"
 msgstr ""
 
@@ -20755,7 +21250,7 @@ msgstr ""
 msgid "Full Eternity Band"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'LIT'
 msgid "Full Lumen / lighting and post-processing"
 msgstr ""
 
@@ -20803,15 +21298,15 @@ msgstr ""
 msgid "Futuristic"
 msgstr ""
 
-#. src: angelo_agent/animator_trails_ghost.py
+#. src: angelo_agent/animator_trails_draw.py
 msgid "F{frame}"
 msgstr ""
 
-#. src: angelo_agent/animator_trails_ghost.py
+#. src: angelo_agent/animator_trails_draw.py
 msgid "F{frame} ({side})"
 msgstr ""
 
-#. src: angelo_agent/animator_trails_ghost.py
+#. src: angelo_agent/animator_trails_draw.py
 msgid "F{frame} · {speed:.2f} m/s"
 msgstr ""
 
@@ -20845,6 +21340,11 @@ msgstr ""
 #. src: bpy.types.PreferencesSystem.gpu_backend
 #. src: source/blender/makesrna/intern/rna_userdef.cc
 msgid "GPU backend to use (requires restarting Angelo for changes to take effect)"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "GPU pool: {a}/{m} active · {w} warm"
 msgstr ""
 
 #. src: angelo_agent/web_export_ui.py
@@ -21260,6 +21760,14 @@ msgstr ""
 
 #. src: angelo_agent/studio_approvals.py
 msgid "Generate media with API credits"
+msgstr ""
+
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Generate multilingual ARKit-52 lip-sync keyframes from a WAV file or VSE audio strip"
+msgstr ""
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Generate multilingual audio-to-ARKit-52 lip-sync, track webcam and VMC motion and preview VRM 1.0 avatars with live SpringBones."
 msgstr ""
 
 #. src: angelo_agent/studio_ops.py
@@ -21897,7 +22405,7 @@ msgstr ""
 msgid "Graph Editor / Timeline > Sliders (or + > Rig > Animator Pack)"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi
 msgid "Graphics RHI"
 msgstr ""
 
@@ -22406,7 +22914,7 @@ msgstr ""
 msgid "Hardware"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.use_hardware_ray_tracing
 msgid "Hardware Ray Tracing"
 msgstr ""
 
@@ -22826,7 +23334,7 @@ msgstr ""
 msgid "Higher values resist folding. 1.0 uses the preset at this weight"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode:'LUMEN_HIGH'
 msgid "Higher-quality Lumen GI, reflections, and Virtual Shadow Maps"
 msgstr ""
 
@@ -23278,6 +23786,10 @@ msgstr ""
 msgid "IME Result"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "INTERSECTING: {a} ↔ {b} ({mm:.2f} mm penetration)"
+msgstr ""
+
 #. src: angelo_agent/learn_cards.py
 msgid "IOR"
 msgstr ""
@@ -23599,8 +24111,20 @@ msgstr ""
 msgid "Import Rhino OpenNURBS .3dm (v2-v8), STEP, IGES, or DXF geometry with live dimension calipers"
 msgstr ""
 
+#. src: angelo_agent/vrm_panels.py
+msgid "Import VRM"
+msgstr ""
+
+#. src: angelo_agent/vrm_panels.py
+msgid "Import VRM (.vrm)"
+msgstr ""
+
 #. src: angelo_agent/model_import_ui.py
 msgid "Import a MikuMikuDance model: mesh, materials, armature with IK limits & inherited motion, weights and morphs as shape keys"
+msgstr ""
+
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Import a VRM 1.0 or 0.x avatar with humanoid bones, expressions, MToon and SpringBones"
 msgstr ""
 
 #. src: angelo_agent/flow_nodes.py
@@ -23672,6 +24196,10 @@ msgstr ""
 msgid "Imported MMD motion ({file}): {summary}"
 msgstr ""
 
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Imported VRM {version} ({target})"
+msgstr ""
+
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Imported glTF/GLB models with shape keys no longer show seams when a shape key moves, when you add them through Media Studio, Flow, the Library or the team library: Angelo welds their split seam vertices."
 msgstr ""
@@ -23729,7 +24257,7 @@ msgstr ""
 msgid "Improved prompt · original kept for Undo"
 msgstr ""
 
-#. src: angelo_agent/animator_trails_ghost.py
+#. src: angelo_agent/animator_trails_draw.py
 msgid "In"
 msgstr ""
 
@@ -23953,6 +24481,10 @@ msgstr ""
 msgid "Incompressible PBF Liquid Simulation"
 msgstr ""
 
+#. src: angelo_agent/semantic_asset_index.py
+msgid "Incrementally index local & studio 3D assets for semantic and visual search"
+msgstr ""
+
 #. src: angelo_agent/learn_cards.py
 #. src: bpy.types.ANGELO_OT_anim_layer.to_index
 #. src: bpy.types.ANGELO_OT_foliage_species_op.index
@@ -24031,6 +24563,14 @@ msgstr ""
 
 #. src: angelo_agent/learn_routes_angelo_text.py
 msgid "Inline Math Expression Geometry Nodes"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_macro_batch_run.input_dir
+msgid "Input Folder"
+msgstr ""
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Input folder does not exist"
 msgstr ""
 
 #. src: angelo_agent/flow_chat.py
@@ -24297,6 +24837,10 @@ msgstr ""
 msgid "Install or build call-me-sensei-app/unreal-engine, or set the binary path below."
 msgstr ""
 
+#. src: angelo_agent/voice_dictate.py
+msgid "Install or bundle Helpers/angelo_dictate for offline voice dictation, or configure a cloud speech-to-text provider fallback."
+msgstr ""
+
 #. src: angelo_agent/light_mixer_ui.py
 msgid "Install or clear a procedural Gobo or IESNA LM-63 photometric projector on the active light"
 msgstr ""
@@ -24442,6 +24986,8 @@ msgstr ""
 msgid "Inverse Multiquadric"
 msgstr ""
 
+#. src: angelo_agent/gsplat_edit_ops.py
+#. src: bpy.types.ANGELO_OT_gsplat_crop.invert
 #. src: source/blender/makesrna/intern/rna_modifier.cc
 msgid "Invert"
 msgstr ""
@@ -24839,6 +25385,10 @@ msgstr ""
 msgid "Jewelry Studio (Rings, Gems, Settings, Casting)"
 msgstr ""
 
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind
+msgid "Job Type"
+msgstr ""
+
 #. src: angelo_agent/job_settings.py
 #. src: source/blender/blenkernel/intern/blendfile.cc
 #. src: source/blender/editors/object/object_bake_api.cc
@@ -24904,6 +25454,10 @@ msgstr ""
 msgid "Joints bend no further than a body's"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Jump to Frame {f}"
+msgstr ""
+
 #. src: angelo_agent/animator_pack_ops.py
 msgid "Jumped to frame {frame}."
 msgstr ""
@@ -24948,6 +25502,10 @@ msgstr ""
 
 #. src: bpy.types.ANGELO_OT_light_place.keep_light
 msgid "Keep Brightness"
+msgstr ""
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Keep Connect Gemini personal Google sign-ins isolated inside each Angelo connection instead of reading or writing the shared OS keyring on Windows, macOS and Linux."
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_insert_detail.keep_detail
@@ -25348,6 +25906,10 @@ msgstr ""
 msgid "Keyed at frames {frames}: the sky moves between its keys"
 msgstr ""
 
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Keyed {count} lip-sync curves ({duration}s)."
+msgstr ""
+
 #. src: angelo_agent/learn_cards.py
 #. src: bpy.types.ANGELO_OT_puppet_pose_mirror.keyframe
 #. src: bpy.types.ANGELO_OT_puppet_pose_tween.keyframe
@@ -25414,7 +25976,9 @@ msgstr ""
 msgid "Kimi K3.1 is now the default model on Kimi connections while Kimi K3 stays selectable, and Kimi Code subscriptions now connect with their own key in AI Providers."
 msgstr ""
 
+#. src: angelo_agent/semantic_asset_agent.py
 #. src: bpy.types.ANGELO_OT_detail_pieces.kind
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind
 #. src: bpy.types.ANGELO_OT_send_feedback.kind
 #. src: bpy.types.ANGELO_OT_splat_to_mesh.kind
 msgid "Kind"
@@ -25480,7 +26044,7 @@ msgstr ""
 msgid "LINE (Wireframe Edges)"
 msgstr ""
 
-#. src: angelo_agent/animator_trails_ghost.py
+#. src: angelo_agent/animator_trails_draw.py
 msgid "LMB Drag: Move Knot/Handle (Shift: Aligned, Alt: Pull Handle) | X/Y/Z: Axis | L: Speed | RMB: Undo Drag | Enter: Commit | Esc: Cancel"
 msgstr ""
 
@@ -25504,6 +26068,10 @@ msgstr ""
 msgid "Labels, panel lines, bolts and wear that sit on any surface and shade like it. The surface and its UVs stay as they are."
 msgstr ""
 
+#. src: angelo_agent/node_graph_coauthor.py
+msgid "Laid out {nodes} nodes ({frames} frames, {reroutes} reroutes)."
+msgstr ""
+
 #. src: bpy.types.ANGELO_OT_face_expressions.landmarks
 msgid "Landmarks"
 msgstr ""
@@ -25513,6 +26081,8 @@ msgid "Landmarks found on the face"
 msgstr ""
 
 #. src: angelo_agent/setup_card.py
+#. src: angelo_agent/vrm_sandbox.py
+#. src: bpy.types.ANGELO_OT_face_audio_lipsync.language
 msgid "Language"
 msgstr ""
 
@@ -25534,6 +26104,10 @@ msgstr ""
 
 #. src: angelo_agent/lasso_target_select.py
 msgid "Lasso Target Area"
+msgstr ""
+
+#. src: angelo_agent/agent_macro_card.py
+msgid "Last AI turn: {count} steps ready"
 msgstr ""
 
 #. src: angelo_agent/vrm_panels.py
@@ -25597,12 +26171,16 @@ msgstr ""
 msgid "Latitude"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.low_memory
 msgid "Launch AgentEditor with -AgentEditorLowMem and a bounded texture pool"
 msgstr ""
 
 #. src: scripts/addons_core/bl_pkg/bl_extension_ops.py
 msgid "Launch Angelo without --offline-mode"
+msgstr ""
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Launch faster, render EEVEE and Cycles faster, and cut installed disk, RAM, undo and GPU memory use across the whole app."
 msgstr ""
 
 #. src: angelo_agent/anim_layers_ui.py
@@ -26194,7 +26772,7 @@ msgstr ""
 msgid "Light {subject}: {kind} lights don't carry over"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'LIGHTING_ONLY'
 msgid "Lighting Only"
 msgstr ""
 
@@ -26448,6 +27026,7 @@ msgstr ""
 #. src: angelo_agent/pixel_art_card.py
 #. src: angelo_agent/pixel_art_ui.py
 #. src: bpy.types.ANGELO_OT_pixel_art.shading:'LIT'
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'LIT'
 msgid "Lit"
 msgstr ""
 
@@ -26603,6 +27182,10 @@ msgstr ""
 
 #. src: angelo_agent/garment_studio_card.py
 msgid "Live Tension"
+msgstr ""
+
+#. src: angelo_agent/vrm_panels.py
+msgid "Live VTuber Sandbox"
 msgstr ""
 
 #. src: angelo_agent/web_shader_ui.py
@@ -26963,6 +27546,10 @@ msgstr ""
 msgid "Log the channel list info in the terminal. This operator is only available in debug builds of Angelo"
 msgstr ""
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Logged “{name}”"
+msgstr ""
+
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Long chats send the agent less text: after most edits, your next message no longer repeats the full summary of the last edit."
 msgstr ""
@@ -27102,7 +27689,7 @@ msgstr ""
 msgid "Low — responsive edits"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.low_memory
 msgid "Low-Memory Mode"
 msgstr ""
 
@@ -27139,11 +27726,11 @@ msgstr ""
 msgid "Lowest faces (-Z)"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode:'LUMEN_HIGH'
 msgid "Lumen High"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode:'LUMEN_REALTIME'
 msgid "Lumen Real-Time"
 msgstr ""
 
@@ -27177,6 +27764,12 @@ msgstr ""
 
 #. src: bpy.types.ANGELO_OT_export_pmx.mmd_scale
 msgid "MMD Scale"
+msgstr ""
+
+#. src: angelo_agent/agent_macro_card.py
+#. src: bpy.types.ANGELO_OT_macro_batch_run.name
+#. src: bpy.types.ANGELO_OT_macro_run.name
+msgid "Macro Name"
 msgstr ""
 
 #. src: angelo_agent/jewelry_card_spec.py
@@ -28103,7 +28696,9 @@ msgid "MaterialX Export Folder"
 msgstr ""
 
 #. src: angelo_agent/library_overlay_draw.py
+#. src: angelo_agent/semantic_asset_agent.py
 #. src: bpy.types.ANGELO_OT_library_open.kind:'TEXTURE'
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind:'material'
 msgid "Materials"
 msgstr ""
 
@@ -28173,6 +28768,10 @@ msgstr ""
 #. src: angelo_agent/bake_maps_operator.py
 #. src: bpy.types.ANGELO_OT_bake_maps.ray_distance
 msgid "Max Ray Distance"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_scene_qa_sweep.max_frames
+msgid "Max Sampled Frames"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_voice_dictate.max_seconds
@@ -28245,6 +28844,10 @@ msgstr ""
 msgid "Measure Paper_mm grain stretch, KES range compliance, and display-surface crossings on active garment"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Measure Selected Pair"
+msgstr ""
+
 #. src: bpy.types.ANGELO_OT_garment_pattern_edit.operation:'MEASURE_TAPE'
 msgid "Measure Tape"
 msgstr ""
@@ -28259,6 +28862,10 @@ msgstr ""
 
 #. src: angelo_agent/flesh.py
 msgid "Measure body"
+msgstr ""
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Measure exact BVH4 surface gap or penetration depth between two selected meshes"
 msgstr ""
 
 #. src: bpy.types.Modifier.type:'TENSION'
@@ -28563,6 +29170,10 @@ msgstr ""
 msgid "Merge every playing layer into one in a single pass: the lowest playing layer is keyed over the frame range so that it alone plays what all did, becomes the bottom layer, and the others are removed (references to them must not be used afterwards)"
 msgstr ""
 
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "Merge selected 3D Gaussian Splat clouds in world space with SH band rotation"
+msgstr ""
+
 #. src: source/blender/makesrna/intern/rna_action.cc
 msgid "Merge the layer into the layer below it and remove it: the layer below is keyed over the frame range so that it alone plays what both did"
 msgstr ""
@@ -28733,12 +29344,14 @@ msgstr ""
 msgid "Metal GPU · {name}"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'AUTO'
 msgid "Metal on macOS, Direct3D 12 on Windows, Vulkan on Linux"
 msgstr ""
 
 #. src: angelo_agent/bake_maps_text.py
+#. src: angelo_agent/gsplat_edit_ops.py
 #. src: angelo_agent/learn_cards.py
+#. src: bpy.types.ANGELO_OT_gsplat_relight.metallic
 msgid "Metallic"
 msgstr ""
 
@@ -29142,6 +29755,7 @@ msgstr ""
 msgid "Mixed temperate forest"
 msgstr ""
 
+#. src: angelo_agent/gsplat_edit_ops.py
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 #. src: angelo_agent/hand_grab_card.py
 #. src: angelo_agent/learn_cards.py
@@ -29150,6 +29764,7 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_extract_root_motion.mode
 #. src: bpy.types.ANGELO_OT_foliage_stroke.mode
 #. src: bpy.types.ANGELO_OT_garment_pattern_snapshot.mode
+#. src: bpy.types.ANGELO_OT_gsplat_crop.mode
 #. src: bpy.types.ANGELO_OT_hand_grab_prop.mode
 #. src: bpy.types.ANGELO_OT_parametric_array_build.mode
 #. src: bpy.types.ANGELO_OT_pixel_paint.mode
@@ -29249,6 +29864,10 @@ msgstr ""
 msgid "Model unavailable"
 msgstr ""
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Model with a parametric B-Rep and NURBS CAD kernel featuring fillets, chamfers, shelling and lossless STEP, IGES and 3DM exchange."
+msgstr ""
+
 #. src: angelo_agent/approvals.py
 msgid "Model: {model}"
 msgstr ""
@@ -29259,9 +29878,11 @@ msgstr ""
 
 #. src: angelo_agent/flow_nodes.py
 #. src: angelo_agent/library_overlay_draw.py
+#. src: angelo_agent/semantic_asset_agent.py
 #. src: angelo_agent/studio_assets.py
 #. src: bpy.types.ANGELO_FlowSocketModels
 #. src: bpy.types.ANGELO_OT_library_open.kind:'MODEL'
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind:'model'
 msgid "Models"
 msgstr ""
 
@@ -29572,6 +30193,10 @@ msgstr ""
 msgid "Move or close the card over this panel to add this asset."
 msgstr ""
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Move quad retopology field smoothing, occupancy UV packing, geodesic voxel skinning and hair collision to native C++ and GPU."
+msgstr ""
+
 #. src: angelo_agent/foliage_brush_draw.py
 msgid "Move selected · LMB/Enter confirm · Esc/RMB cancel"
 msgstr ""
@@ -29603,6 +30228,10 @@ msgstr ""
 
 #. src: angelo_agent/helpers_ui.py
 msgid "Move the selected objects into a new collection, named after the active object"
+msgstr ""
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Move the timeline cursor to the frame flagged by Timeline QA"
 msgstr ""
 
 #. src: angelo_agent/conversations_ui.py
@@ -29783,6 +30412,7 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_collect.name
 #. src: bpy.types.ANGELO_OT_detail_cables.system_name
 #. src: bpy.types.ANGELO_OT_foliage_generate.name
+#. src: bpy.types.ANGELO_OT_macro_save_last.name
 #. src: bpy.types.ANGELO_OT_new_connection.connection_name
 #. src: bpy.types.ANGELO_OT_rename_conversation.name
 #. src: bpy.types.ANGELO_OT_scatter.system_name
@@ -29798,6 +30428,7 @@ msgstr ""
 #. src: bpy.types.ANGELO_PG_web_uniform.name
 #. src: bpy.types.AngeloDecalSettings.name
 #. src: bpy.types.AngeloPhysicsSettings.name
+#. src: bpy.types.AngeloUnrealRenderSettings.name
 #. src: bpy.types.AngeloVRMColliderItem.name
 #. src: bpy.types.AngeloVRMConfig.name
 #. src: bpy.types.AngeloVRMExpressionBind.name
@@ -30023,7 +30654,7 @@ msgstr ""
 msgid "Neutral"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'DETAIL_LIGHTING'
 msgid "Neutral diffuse lighting inspection with normal maps"
 msgstr ""
 
@@ -30084,7 +30715,7 @@ msgstr ""
 
 #. src: angelo_agent/chat_notices.py
 #. src: angelo_agent/conversations_popover.py
-#. src: angelo_agent/sessions.py
+#. src: angelo_agent/ui_text.py
 msgid "New chat"
 msgstr ""
 
@@ -30306,6 +30937,10 @@ msgstr ""
 msgid "No active scene available for viewport capture"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_ui.py
+msgid "No active scene available."
+msgstr ""
+
 #. src: angelo_agent/approvals.py
 msgid "No additional face-set constraint."
 msgstr ""
@@ -30399,6 +31034,15 @@ msgstr ""
 
 #. src: angelo_agent/face_rig_capture.py
 msgid "No column is named after a face shape (eyeBlinkLeft, jawOpen...)"
+msgstr ""
+
+#. src: angelo_agent/server_offload_panel.py
+#. src: angelo_agent/server_offload_ui.py
+msgid "No compute server URL configured."
+msgstr ""
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "No compute server configured"
 msgstr ""
 
 #. src: angelo_agent/ui.py
@@ -30508,6 +31152,10 @@ msgstr ""
 
 #. src: angelo_agent/light_card.py
 msgid "No lights yet. Add Rig Lights, or Place Light from the + menu."
+msgstr ""
+
+#. src: angelo_agent/semantic_asset_agent.py
+msgid "No local/studio assets matched '{query}'."
 msgstr ""
 
 #. src: angelo_agent/team_chat.py
@@ -30689,6 +31337,14 @@ msgstr ""
 msgid "No such job"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_ui.py
+msgid "No supported 3D assets (.glb/.obj/.usd/.blend) found in folder."
+msgstr ""
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "No supported 3D assets found in input folder"
+msgstr ""
+
 #. src: angelo_agent/key_store.py
 msgid "No supported key store on this system"
 msgstr ""
@@ -30719,6 +31375,10 @@ msgstr ""
 
 #. src: angelo_agent/fab_overlay_footer.py
 msgid "No version can be added."
+msgstr ""
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "No visible mesh objects in the scene."
 msgstr ""
 
 #. src: angelo_agent/scatter_ui.py
@@ -30943,6 +31603,10 @@ msgstr ""
 
 #. src: angelo_agent/updates_prefs.py
 msgid "Not checked yet."
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "Not configured"
 msgstr ""
 
 #. src: angelo_agent/fab_overlay.py
@@ -31377,9 +32041,17 @@ msgstr ""
 msgid "Object > Apply > All Transforms (or + > Model > Quick Helpers)"
 msgstr ""
 
+#. src: bpy.types.ANGELO_OT_scene_qa_select.object_name
+msgid "Object Name"
+msgstr ""
+
 #. src: angelo_agent/animator_pack_card_text.py
 #. src: bpy.types.ANGELO_OT_anim_space_switch.space_type:'OBJECT'
 msgid "Object Target"
+msgstr ""
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Object not found: {name}"
 msgstr ""
 
 #. src: source/blender/makesrna/intern/rna_object_api.cc
@@ -31539,11 +32211,63 @@ msgstr ""
 msgid "Off: memory only; enter it again after restarting."
 msgstr ""
 
+#. src: angelo_agent/providers_page_compute.py
 #. src: angelo_agent/providers_page_team.py
 msgid "Offline"
 msgstr ""
 
+#. src: angelo_agent/voice_dictate.py
+msgid "Offline Linux Speech dictation is ready via Angelo's bundled helper. Spoken audio stays on this machine."
+msgstr ""
+
+#. src: angelo_agent/voice_dictate.py
+msgid "Offline Windows Speech dictation is ready via Angelo's bundled helper. Spoken audio stays on this PC."
+msgstr ""
+
+#. src: angelo_agent/voice_dictate.py
+msgid "Offline dictation unavailable (cloud fallback not configured)"
+msgstr ""
+
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'FLUID_SMOKE'
+msgid "Offload 3D smoke and fire simulation to the compute server"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "Offload Cycles bakes, fluid/cloth sims, and headless GPU renders to a dedicated server."
+msgstr ""
+
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'BAKE'
+msgid "Offload Cycles texture-set baking to the compute server"
+msgstr ""
+
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'CLOTH'
+msgid "Offload cloth draping and simulation to the compute server"
+msgstr ""
+
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'FLUID_LIQUID'
+msgid "Offload liquid simulation and meshing to the compute server"
+msgstr ""
+
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'BATCH_EXPORT'
+msgid "Offload multi-asset batch pipeline to the compute server"
+msgstr ""
+
+#. src: angelo_agent/bake_maps_operator.py
+#. src: bpy.types.ANGELO_OT_bake_maps.send_to_server
+msgid "Offload this bake to the configured studio/cloud angelo-server in the background"
+msgstr ""
+
+#. src: angelo_agent/server_offload_ui.py
+msgid "Offloaded {kind} to {url} — keep modeling while server runs (output: {out})"
+msgstr ""
+
 #. src: angelo_agent/anim_layers_ui.py
+#. src: angelo_agent/chat_rows_v320.py
 #. src: angelo_agent/learn_cards.py
 #. src: angelo_agent/vrm_props.py
 #. src: bpy.types.ANGELO_OT_anim_layer.mix_mode:'OFFSET'
@@ -31814,36 +32538,52 @@ msgstr ""
 msgid "On · {size}"
 msgstr ""
 
-#. src: angelo_agent/voice.py
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device Linux Speech (offline local helper)"
+msgstr ""
+
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device Windows Speech (offline SAPI helper)"
+msgstr ""
+
+#. src: angelo_agent/voice_dictate.py
 msgid "On-device macOS Speech (bundled helper)"
 msgstr ""
 
-#. src: angelo_agent/voice.py
+#. src: angelo_agent/voice_dictate.py
 msgid "On-device macOS Speech dictation is ready via Angelo's bundled helper. Spoken audio stays on this Mac."
 msgstr ""
 
 #. src: angelo_agent/voice_ui.py
-msgid "On-device macOS Speech dictation is unavailable ({locale})."
+msgid "On-device offline Speech dictation is unavailable ({locale})."
 msgstr ""
 
 #. src: angelo_agent/voice_ui.py
-msgid "On-device macOS Speech helper detected and ready ({locale})."
+msgid "On-device offline Speech helper detected and ready ({locale})."
 msgstr ""
 
-#. src: angelo_agent/voice.py
-msgid "On-device macOS Speech is available on macOS only. On Windows and Linux, voice dictation requires a configured cloud speech-to-text provider fallback."
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device offline dictation helper is not bundled. This platform uses your configured cloud speech-to-text provider fallback; spoken audio is sent to that provider."
 msgstr ""
 
-#. src: angelo_agent/voice.py
-msgid "On-device macOS Speech is macOS-only. This platform uses your configured cloud speech-to-text provider fallback; spoken audio is sent to that provider."
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device speech model is unavailable for {locale}."
 msgstr ""
 
-#. src: angelo_agent/voice.py
-msgid "On-device macOS Speech model is unavailable for {locale}."
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device speech model is unavailable."
 msgstr ""
 
-#. src: angelo_agent/voice.py
-msgid "On-device macOS Speech model is unavailable."
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device speech recognition is currently unavailable."
+msgstr ""
+
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device speech recognition is unavailable for {locale}."
+msgstr ""
+
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device speech recognition is unavailable: {detail}"
 msgstr ""
 
 #. src: angelo_agent/ui.py
@@ -32788,7 +33528,7 @@ msgstr ""
 msgid "Optimized for"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.project_path
 msgid "Optional .uproject file (leave blank to use Angelo's temporary scratch host project)"
 msgstr ""
 
@@ -32874,6 +33614,10 @@ msgstr ""
 
 #. src: angelo_agent/chat_titles.py
 msgid "Organize a library asset"
+msgstr ""
+
+#. src: angelo_agent/node_graph_coauthor.py
+msgid "Organize the active Shader or Geometry Nodes graph with semantic frames and reroutes"
 msgstr ""
 
 #. src: angelo_agent/chat_titles.py
@@ -32979,7 +33723,7 @@ msgstr ""
 msgid "Our sun: 5,772 K"
 msgstr ""
 
-#. src: angelo_agent/animator_trails_ghost.py
+#. src: angelo_agent/animator_trails_draw.py
 msgid "Out"
 msgstr ""
 
@@ -33073,6 +33817,8 @@ msgstr ""
 #. src: angelo_agent/v30_pipeline_card.py
 #. src: bpy.types.ANGELO_OT_bake_maps.output
 #. src: bpy.types.ANGELO_OT_blockout_video_render.output_dir
+#. src: bpy.types.ANGELO_OT_macro_batch_run.output_dir
+#. src: bpy.types.ANGELO_OT_server_offload_run.output_dir
 #. src: bpy.types.ANGELO_OT_take_batch_render.output_dir
 msgid "Output Folder"
 msgstr ""
@@ -33138,7 +33884,7 @@ msgstr ""
 msgid "Overhead and soft"
 msgstr ""
 
-#. src: bpy.types.SpaceUVEditor.inspect_overlap
+#. src: angelo_agent/scene_qa_ui.py
 #. src: source/blender/makesrna/intern/rna_space.cc
 msgid "Overlapping"
 msgstr ""
@@ -33397,6 +34143,10 @@ msgstr ""
 msgid "Paint and dress landscapes with Foliage Studio: a 6-mode viewport brush (Paint, Erase, Stamp, Fill, Select and Reapply), multi-species palettes with automatic LODs, and Photo-to-Foliage plant generation from local extraction or paid AI models."
 msgstr ""
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Paint and sculpt 10M+ meshes and 4K/8K UDIMs with dirty-tile baking, tilt curves, tile streaming and frame budgets."
+msgstr ""
+
 #. src: angelo_agent/hair_texture_ui.py
 #. src: bpy.types.ANGELO_PG_hair_brush.target:'HIDE'
 msgid "Paint black on the layer mask"
@@ -33608,6 +34358,12 @@ msgstr ""
 msgid "Parameters"
 msgstr ""
 
+#. src: bpy.types.ANGELO_OT_macro_batch_run.params_json
+#. src: bpy.types.ANGELO_OT_macro_run.params_json
+#. src: bpy.types.ANGELO_OT_server_offload_run.params_json
+msgid "Parameters JSON"
+msgstr ""
+
 #. src: angelo_agent/learn_routes_angelo_text.py
 #. src: angelo_agent/shelves_migrator_card.py
 #. src: angelo_agent/shelves_migrator_spec.py
@@ -33659,6 +34415,18 @@ msgstr ""
 
 #. src: angelo_agent/engine_export_card.py
 msgid "Parent the moving objects to an armature, or export one file per clip"
+msgstr ""
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Park"
+msgstr ""
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Parked"
+msgstr ""
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Parking remote session {sid}…"
 msgstr ""
 
 #. src: angelo_agent/learn_cards.py
@@ -33884,11 +34652,11 @@ msgstr ""
 msgid "Path Easing & Even Speed"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode:'PATH_TRACER'
 msgid "Path Tracer"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.path_tracer_samples
 msgid "Path Tracer Samples"
 msgstr ""
 
@@ -33900,7 +34668,7 @@ msgstr ""
 msgid "Path to .step, .iges, .dxf, .dwg, .3dm or .ifc"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.executable_path
 msgid "Path to AgentEditor / UnrealEditor binary or engine root folder (blank auto-detects)"
 msgstr ""
 
@@ -34083,6 +34851,10 @@ msgstr ""
 
 #. src: bpy.types.ANGELO_OT_checkpoint_retention.user_confirmed
 msgid "Permanently remove only the exact snapshots listed above"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_server_offload_config.allow_insecure_http
+msgid "Permit plaintext http:// for non-loopback studio LAN servers"
 msgstr ""
 
 #. src: bpy.types.AngeloVRMConfig.commercial_usage:'personalNonProfit'
@@ -34676,6 +35448,8 @@ msgstr ""
 msgid "Planar Fold Finish"
 msgstr ""
 
+#. src: angelo_agent/gsplat_edit_ops.py
+#. src: bpy.types.ANGELO_OT_gsplat_crop.mode:'PLANE'
 #. src: bpy.types.ANGELO_OT_snap_25d.lock_plane
 msgid "Plane"
 msgstr ""
@@ -34875,6 +35649,10 @@ msgstr ""
 msgid "Point"
 msgstr ""
 
+#. src: angelo_agent/providers_page_compute.py
+msgid "Point Angelo at a studio GPU machine or cloud compute server for remote rendering and offload."
+msgstr ""
+
 #. src: bpy.types.DepsgraphUpdate.angelo_recalc:'POINT_CACHE'
 msgid "Point Cache"
 msgstr ""
@@ -34973,6 +35751,10 @@ msgstr ""
 #. src: angelo_agent/shape_cut_tool.py
 #. src: bpy.types.ANGELO_OT_shape_cut.shape:'POLYGON'
 msgid "Polygon"
+msgstr ""
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Pool GPU buffers, alias FP16 activations and compress snapshots and checkpoints to cut peak RAM, VRAM and disk use."
 msgstr ""
 
 #. src: angelo_agent/face_rig_live.py
@@ -35173,6 +35955,10 @@ msgstr ""
 
 #. src: angelo_agent/shelves_migrator_spec.py
 msgid "Post-Render Light Mixer & Light Groups"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Post-action warning"
 msgstr ""
 
 #. src: angelo_agent/learn_cards.py
@@ -35443,6 +36229,10 @@ msgstr ""
 msgid "Preview · not applied"
 msgstr ""
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Preview “{name}”"
+msgstr ""
+
 #. src: angelo_agent/agent_workspace_ui.py
 msgid "Preview, controls or checks changed during review; reopen the exact preview"
 msgstr ""
@@ -35649,6 +36439,10 @@ msgstr ""
 msgid "Project Exports/Jewelry folder"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_card.py
+msgid "Project Exports/Macros folder"
+msgstr ""
+
 #. src: angelo_agent/openpbr_card.py
 msgid "Project Exports/MaterialX folder"
 msgstr ""
@@ -35674,7 +36468,7 @@ msgstr ""
 msgid "Project Folders…"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.project_path
 msgid "Project Override"
 msgstr ""
 
@@ -35905,6 +36699,11 @@ msgid ""
 "Proxy lost from object %s lib <NONE>\n"
 msgstr ""
 
+#. src: angelo_agent/gsplat_edit_ops.py
+#. src: bpy.types.ANGELO_OT_gsplat_crop.prune_floaters
+msgid "Prune Floaters"
+msgstr ""
+
 #. src: angelo_agent/studio_provider_ui.py
 msgid "Psychedelia"
 msgstr ""
@@ -35970,6 +36769,11 @@ msgstr ""
 msgid "Pull Feet (Keep Hips)"
 msgstr ""
 
+#. src: angelo_agent/semantic_asset_agent.py
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.pull_top_match
+msgid "Pull Top Match Into Scene"
+msgstr ""
+
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Pull and fold garments directly in 3D during Live Grab Drape and the 2D Pattern CAD Editor with force-limited grabbing (2 N cap) so stiff fabrics resist over-stretching, alongside dense 5 mm cloth stability with cloth-to-cloth friction, Chebyshev acceleration, strain limiting and crossing repair."
 msgstr ""
@@ -35982,6 +36786,10 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_anim_slider_apply.mode:'BLEND_NEIGHBOR'
 #. src: bpy.types.ANGELO_OT_anim_slider_scrub.mode:'BLEND_NEIGHBOR'
 msgid "Pull keys toward the left (< 0) or right (> 0) neighboring keyframe"
+msgstr ""
+
+#. src: angelo_agent/semantic_asset_agent.py
+msgid "Pulled '{name}' (score {score}): {objects} obj, {materials} mat."
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_garment_pattern_template.template:'PULLOVER_HOODIE'
@@ -36158,6 +36966,7 @@ msgstr ""
 #. src: angelo_agent/studio_provider_ui.py
 #. src: angelo_agent/uv_layout_ui.py
 #. src: bpy.types.ANGELO_OT_uv_layout.packer:'QUALITY'
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode
 msgid "Quality"
 msgstr ""
 
@@ -36173,6 +36982,7 @@ msgstr ""
 #. src: angelo_agent/chat_pending.py
 #. src: angelo_agent/flow_chat.py
 #. src: angelo_agent/job_chat.py
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/session_page.py
 #. src: angelo_agent/studio_state.py
 msgid "Queued"
@@ -36304,12 +37114,14 @@ msgstr ""
 msgid "Radiating arched blades and seed stalks"
 msgstr ""
 
+#. src: angelo_agent/gsplat_edit_ops.py
 #. src: angelo_agent/hair_sculpt_mesh_brush.py
 #. src: angelo_agent/learn_cards.py
 #. src: angelo_agent/volume_array_card.py
 #. src: angelo_agent/vrm_props.py
 #. src: bpy.types.ANGELO_OT_detail_cables.radius
 #. src: bpy.types.ANGELO_OT_foliage_stroke.radius
+#. src: bpy.types.ANGELO_OT_gsplat_crop.radius
 #. src: bpy.types.ANGELO_OT_parametric_array_build.radius
 #. src: bpy.types.ANGELO_OT_scatter_paint.radius
 #. src: bpy.types.ANGELO_OT_shape_cut.radius
@@ -36331,6 +37143,10 @@ msgstr ""
 msgid "Raised"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Ran '{name}' on {targets} in {ms} ms (0 tokens)."
+msgstr ""
+
 #. src: angelo_agent/chat_titles.py
 msgid "Ran Blender Python"
 msgstr ""
@@ -36345,6 +37161,10 @@ msgstr ""
 
 #. src: angelo_agent/activity_text.py
 msgid "Ran a script"
+msgstr ""
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Ran macro '{name}' on {targets} in {ms} ms (0 tokens)"
 msgstr ""
 
 #. src: angelo_agent/shelves_migrator_ui.py
@@ -36782,6 +37602,11 @@ msgstr ""
 msgid "Reasoning effort · independent of Fast mode"
 msgstr ""
 
+#. src: angelo_agent/bake_maps_operator.py
+#. src: bpy.types.ANGELO_OT_bake_maps.incremental
+msgid "Rebake only touched/changed UDIM tiles and keep clean tiles on disk"
+msgstr ""
+
 #. src: angelo_agent/editor_types.py
 msgid "Rebuild Angelo before switching chats: this native editor lacks safe cached-draft access"
 msgstr ""
@@ -36951,6 +37776,10 @@ msgstr ""
 
 #. src: source/blender/makesrna/intern/rna_mesh_api.cc
 msgid "Record the vertex positions too. Off, for a caller that knows only the topology to be as it was: the positions stay marked as written"
+msgstr ""
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Record verified AI sequences as reusable zero-token macros and batch-run them across 100+ assets at zero LLM cost."
 msgstr ""
 
 #. src: bpy.types.Image.angelo_source_loads_supported
@@ -37170,6 +37999,10 @@ msgstr ""
 msgid "Refitted {garment} onto {body}: 0 clips (rest pose)"
 msgstr ""
 
+#. src: angelo_agent/server_offload_panel.py
+msgid "Refresh"
+msgstr ""
+
 #. src: bpy.types.ANGELO_Preferences.context_rebase_tokens
 msgid "Refresh Claude context at (tokens)"
 msgstr ""
@@ -37310,6 +38143,11 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_decal_place.use:'RELIEF'
 #. src: bpy.types.AngeloDecalSettings.use:'RELIEF'
 msgid "Relief"
+msgstr ""
+
+#. src: angelo_agent/gsplat_edit_ops.py
+#. src: bpy.types.ANGELO_OT_gsplat_relight.relight_strength
+msgid "Relight Strength"
 msgstr ""
 
 #. src: angelo_agent/web_compat.py
@@ -37603,6 +38441,10 @@ msgstr ""
 
 #. src: source/blender/blenkernel/intern/collection.cc
 msgid "Removed child collection '%s' of '%s': a dependency cycle"
+msgstr ""
+
+#. src: angelo_agent/changes_popup.py
+msgid "Removed created: {path}"
 msgstr ""
 
 #. src: angelo_agent/hair_sculpt_tool.py
@@ -38249,7 +39091,7 @@ msgstr ""
 msgid "Resolution Y"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.viewport_scale
 msgid "Resolution scale factor for interactive Rendered viewport frames"
 msgstr ""
 
@@ -38313,10 +39155,6 @@ msgstr ""
 
 #. src: angelo_agent/web_export.py
 msgid "Restart Angelo to use it"
-msgstr ""
-
-#. src: angelo_agent/unreal_render_ui.py
-msgid "Restart Unreal 5.9 Worker"
 msgstr ""
 
 #. src: angelo_agent/update_restart.py
@@ -38391,6 +39229,10 @@ msgstr ""
 
 #. src: angelo_agent/char_conform_ui.py
 msgid "Restore exact pre-conform mesh geometry, expression shape keys, attachments, and armature rest bones"
+msgstr ""
+
+#. src: angelo_agent/changes_popup.py
+msgid "Restore failed: {path}"
 msgstr ""
 
 #. src: angelo_agent/checkpoint_restore_ui.py
@@ -38552,6 +39394,10 @@ msgstr ""
 
 #. src: angelo_agent/conversations_ui.py
 msgid "Restored “{title}”."
+msgstr ""
+
+#. src: angelo_agent/changes_popup.py
+msgid "Restored: {path}"
 msgstr ""
 
 #. src: angelo_agent/providers_page_team.py
@@ -39243,6 +40089,11 @@ msgstr ""
 msgid "Rigify is off: turn it on in Preferences > Add-ons, or run Rig from Markers yourself (it turns Rigify on for you)"
 msgstr ""
 
+#. src: angelo_agent/semantic_asset_agent.py
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind:'rig'
+msgid "Rigs / VRM"
+msgstr ""
+
 #. src: angelo_agent/vrm_props.py
 #. src: bpy.types.AngeloVRMMToonConfig.rim_color
 msgid "Rim Color"
@@ -39384,6 +40235,10 @@ msgstr ""
 msgid "Rolled Hem (mm)"
 msgstr ""
 
+#. src: angelo_agent/changes_popup.py
+msgid "Rolled-back files:"
+msgstr ""
+
 #. src: angelo_agent/arch_cad_card.py
 msgid "Roof"
 msgstr ""
@@ -39499,9 +40354,11 @@ msgid "Rotation changed"
 msgstr ""
 
 #. src: angelo_agent/bake_maps_text.py
+#. src: angelo_agent/gsplat_edit_ops.py
 #. src: angelo_agent/job_chat.py
 #. src: angelo_agent/learn_cards.py
 #. src: angelo_agent/surface_effects_ui.py
+#. src: bpy.types.ANGELO_OT_gsplat_relight.roughness
 msgid "Roughness"
 msgstr ""
 
@@ -39751,6 +40608,10 @@ msgstr ""
 msgid "Run Rig from Markers from a 3D view: it shows the markers to check first"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Run Scene QA"
+msgstr ""
+
 #. src: angelo_agent/garment_fold_draw.py
 msgid "Run Stylized Fold Sketch from a 3D Viewport"
 msgstr ""
@@ -39809,12 +40670,28 @@ msgstr ""
 msgid "Run as a background job with progress and Cancel instead of blocking Angelo"
 msgstr ""
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Run automatic geometry, UV and silhouette self-QA checks inside the agent loop before a turn finishes."
+msgstr ""
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Run fast BVH4 geometry integrity and inter-mesh clearance checks on the current scene"
+msgstr ""
+
+#. src: bpy.types.ANGELO_Preferences.auto_qa_enabled
+msgid "Run fast BVH4 mesh integrity and clearance QA after agent edits to catch self-intersections, degenerate faces, and contact regressions automatically"
+msgstr ""
+
 #. src: bpy.types.ANGELO_Preferences.helper_standing_consent
 msgid "Run fast helper models without asking"
 msgstr ""
 
 #. src: angelo_agent/garment_pattern_ops.py
 msgid "Run non-destructive 3D cloth stretch heatmap, body penetration, and face-orientation diagnosis"
+msgstr ""
+
+#. src: angelo_agent/agent_macro_card.py
+msgid "Run on Selected (0 Tokens)"
 msgstr ""
 
 #. src: angelo_agent/face_rig_ops.py
@@ -39874,6 +40751,7 @@ msgstr ""
 #. src: angelo_agent/flow_chat.py
 #. src: angelo_agent/garment_live_drape.py
 #. src: angelo_agent/job_chat.py
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/session_page.py
 #. src: angelo_agent/ui_kit_status.py
 msgid "Running"
@@ -40010,6 +40888,10 @@ msgstr ""
 msgid "Sample a color from the Angelo window to store in a property"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Sample animation frames across the scene range and flag interpenetration or geometry regressions"
+msgstr ""
+
 #. src: angelo_agent/bake_maps_operator.py
 #. src: angelo_agent/learn_cards.py
 #. src: bpy.types.ANGELO_OT_bake_maps.samples
@@ -40021,7 +40903,7 @@ msgstr ""
 msgid "Samples a texel"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.path_tracer_samples
 msgid "Samples per pixel when Quality is set to Path Tracer"
 msgstr ""
 
@@ -40077,6 +40959,10 @@ msgstr ""
 msgid "Save Fabric"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_card.py
+msgid "Save Last AI Sequence"
+msgstr ""
+
 #. src: angelo_agent/shape_key_card.py
 msgid "Save Preset…"
 msgstr ""
@@ -40093,6 +40979,10 @@ msgstr ""
 
 #. src: angelo_agent/animator_pack_card_text.py
 msgid "Save Selection"
+msgstr ""
+
+#. src: angelo_agent/server_offload_ui.py
+msgid "Save Server"
 msgstr ""
 
 #. src: angelo_agent/learn_cards.py
@@ -40228,12 +41118,20 @@ msgstr ""
 msgid "Save to Library"
 msgstr ""
 
+#. src: bpy.types.ANGELO_OT_scene_qa_baseline_accept.save_sidecar
+msgid "Save to Project Folder"
+msgstr ""
+
 #. src: angelo_agent/activity_text.py
 msgid "Save to the team library"
 msgstr ""
 
 #. src: angelo_agent/team_library_approvals.py
 msgid "Save to your team library"
+msgstr ""
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Save verified AI sequences as deterministic zero-token pipeline buttons for 1 or 100+ assets"
 msgstr ""
 
 #. src: angelo_agent/engine_link_tool_approvals.py
@@ -40248,6 +41146,10 @@ msgstr ""
 msgid "Save, and keep a numbered copy of what was saved in a versions folder beside the file"
 msgstr ""
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Save, parameterize and batch-execute zero-token Angelo agent macros across asset libraries and headless server workers."
+msgstr ""
+
 #. src: angelo_agent/garment_pattern_graph_ops.py
 msgid "Save, restore, list, or delete a named 2D pattern and 3D drape snapshot on the active garment"
 msgstr ""
@@ -40260,12 +41162,28 @@ msgstr ""
 msgid "Saved"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Saved '{name}' ({steps} steps, 0 tokens on replay)."
+msgstr ""
+
 #. src: angelo_agent/mcp_media.py
 msgid "Saved MCP task record is invalid"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_card.py
+msgid "Saved Macro"
+msgstr ""
+
 #. src: angelo_agent/magnific_media.py
 msgid "Saved Magnific task record is invalid"
+msgstr ""
+
+#. src: angelo_agent/server_offload_ui.py
+msgid "Saved compute server settings"
+msgstr ""
+
+#. src: angelo_agent/server_offload_ui.py
+msgid "Saved compute server settings — checking connection…"
 msgstr ""
 
 #. src: angelo_agent/cloth_fabric_ops.py
@@ -40282,6 +41200,10 @@ msgstr ""
 
 #. src: angelo_agent/saved_keys_ui.py
 msgid "Saved key is not a valid API key · re-enter the key"
+msgstr ""
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Saved macro '{name}' ({steps} steps)"
 msgstr ""
 
 #. src: angelo_agent/v30_pipeline_ui.py
@@ -40340,6 +41262,10 @@ msgstr ""
 msgid "Saved {width} x {height} px"
 msgstr ""
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Saved “{name}”"
+msgstr ""
+
 #. src: angelo_agent/helpers_ui.py
 msgid "Saved, and kept {name}"
 msgstr ""
@@ -40354,6 +41280,10 @@ msgstr ""
 
 #. src: angelo_agent/engine_link_tool_approvals.py
 msgid "Saves the open file, as File > Save does. Angelo then writes {asset} into the {engine} project, and {engine} re-imports it."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Saves the scene file listed above after the edit commits."
 msgstr ""
 
 #. src: angelo_agent/job_approvals.py
@@ -40700,6 +41630,31 @@ msgstr ""
 msgid "Scene Groups, Primitives & Splines"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Scene QA & Baseline"
+msgstr ""
+
+#. src: angelo_agent/scene_qa_ui.py
+#. src: bpy.types.ANGELO_PT_scene_qa
+msgid "Scene QA & Clearance"
+msgstr ""
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Scene QA clean ({n} meshes checked)"
+msgstr ""
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Scene QA clean ({n} meshes · {s} baseline suppressed)"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Scene QA found issues"
+msgstr ""
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Scene QA found {issues} across {meshes}"
+msgstr ""
+
 #. src: angelo_agent/animator_pack_card_text.py
 #. src: bpy.types.ANGELO_OT_camera_autofocus_bake.use_scene_range
 #. src: bpy.types.ANGELO_OT_camera_autofocus_key_and_bake.use_scene_range
@@ -41033,6 +41988,10 @@ msgstr ""
 msgid "Search installed and online Blender Essentials for models, materials, worlds, node groups and brushes, then approve their use in your file."
 msgstr ""
 
+#. src: angelo_agent/semantic_asset_agent.py
+msgid "Search local and studio .blend, USD, material, rig, CAD & 3DGS libraries by description and pull into scene"
+msgstr ""
+
 #. src: angelo_agent/chat_picker_draw.py
 msgid "Search models or providers"
 msgstr ""
@@ -41189,6 +42148,11 @@ msgstr ""
 
 #. src: angelo_agent/arch_cad_card.py
 msgid "Section, 2D & Sun"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Secure connection (HTTPS) verification failed"
 msgstr ""
 
 #. src: angelo_agent/uv_checker.py
@@ -41944,6 +42908,10 @@ msgstr ""
 msgid "Select the newly generated plant in the Foliage palette and start painting immediately"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Select the object reported by Scene QA"
+msgstr ""
+
 #. src: angelo_agent/scatter_card.py
 msgid "Select the objects for {layer} first (not the surface)."
 msgstr ""
@@ -41995,6 +42963,10 @@ msgstr ""
 
 #. src: angelo_agent/hair_sculpt_curve_ops.py
 msgid "Select two hair walls to bridge the gap between them"
+msgstr ""
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Select two mesh objects to measure clearance."
 msgstr ""
 
 #. src: angelo_agent/detail_card.py
@@ -42122,6 +43094,15 @@ msgstr ""
 msgid "Self-Collision"
 msgstr ""
 
+#. src: angelo_agent/node_graph_coauthor.py
+#. src: bpy.types.ANGELO_OT_node_graph_coauthor_tidy.add_frames
+msgid "Semantic Frames"
+msgstr ""
+
+#. src: angelo_agent/semantic_asset_index.py
+msgid "Semantic asset index ready: {count} assets indexed."
+msgstr ""
+
 #. src: angelo_agent/chat_destinations.py
 #. src: angelo_agent/chat_pending.py
 msgid "Send"
@@ -42129,6 +43110,22 @@ msgstr ""
 
 #. src: angelo_agent/chat_composer.py
 msgid "Send (Enter)"
+msgstr ""
+
+#. src: angelo_agent/v30_pipeline_card.py
+msgid "Send Bake to Server"
+msgstr ""
+
+#. src: angelo_agent/v30_pipeline_card.py
+msgid "Send Cloth to Server"
+msgstr ""
+
+#. src: angelo_agent/v30_fluids_card.py
+msgid "Send Fluid Sim to angelo-server"
+msgstr ""
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Send Job…"
 msgstr ""
 
 #. src: angelo_agent/providers_page_endpoints.py
@@ -42162,6 +43159,12 @@ msgstr ""
 
 #. src: angelo_agent/markup_layout.py
 msgid "Send to Angelo"
+msgstr ""
+
+#. src: angelo_agent/bake_maps_operator.py
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_bake_maps.send_to_server
+msgid "Send to Server"
 msgstr ""
 
 #. src: angelo_agent/chat_pending.py
@@ -42219,6 +43222,10 @@ msgstr ""
 msgid "Sensor Width"
 msgstr ""
 
+#. src: angelo_agent/v30_fluids_card.py
+msgid "Sent fluid sim to angelo-server."
+msgstr ""
+
 #. src: angelo_agent/chat_pending.py
 msgid "Sent while Angelo worked"
 msgstr ""
@@ -42241,6 +43248,34 @@ msgstr ""
 
 #. src: angelo_agent/v27_char_card.py
 msgid "Serpentine Spine"
+msgstr ""
+
+#. src: angelo_agent/v30_pipeline_card.py
+msgid "Server Setup"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_server_offload_config.server_url
+msgid "Server URL"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Server address could not be resolved"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Server is not listening at this address"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Server unreachable"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_server_session_park.session_id
+#. src: bpy.types.ANGELO_OT_server_session_wake.session_id
+msgid "Session ID"
 msgstr ""
 
 #. src: source/blender/makesrna/intern/rna_layer.cc
@@ -42802,6 +43837,10 @@ msgstr ""
 
 #. src: angelo_agent/shelves_migrator_ui.py
 msgid "Shelf tool unavailable in current context: {tool}."
+msgstr ""
+
+#. src: angelo_agent/arch_cad_card.py
+msgid "Shell"
 msgstr ""
 
 #. src: angelo_agent/scatter_text.py
@@ -44530,10 +45569,6 @@ msgstr ""
 msgid "Solidify"
 msgstr ""
 
-#. src: angelo_agent/connect_hero.py
-msgid "Solitaire rings on teal silk in a twilight atelier"
-msgstr ""
-
 #. src: angelo_agent/learn_cards.py
 #. src: angelo_agent/light_card.py
 #. src: angelo_agent/light_mixer_card.py
@@ -44789,6 +45824,10 @@ msgstr ""
 msgid "Space switched {bone} to {space} ({pop:.2f} mm max pop)."
 msgstr ""
 
+#. src: source/blender/editors/object/object_bake_api.cc
+msgid "Space-separated UDIM tile numbers (e.g. '1001 1004') for incremental dirty-tile baking"
+msgstr ""
+
 #. src: angelo_agent/setup_card.py
 msgid "Spacebar"
 msgstr ""
@@ -44869,8 +45908,29 @@ msgstr ""
 msgid "Specular Roughness"
 msgstr ""
 
+#. src: angelo_agent/voice_dictate.py
+msgid "Speech Recognition & Microphone permission has not been granted yet. Allow access when prompted or in system Privacy settings."
+msgstr ""
+
+#. src: angelo_agent/voice_dictate.py
+#. src: angelo_agent/voice_ui.py
+msgid "Speech Recognition & Microphone permission is required ({authorization}). Enable access in system Privacy settings."
+msgstr ""
+
+#. src: angelo_agent/voice_dictate.py
+msgid "Speech recognition probe returned invalid data."
+msgstr ""
+
 #. src: angelo_agent/web_shader_ui.py
 msgid "Speed"
+msgstr ""
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Speed up startup, EEVEE and Cycles while lowering RAM, undo and GPU memory use with dynamic SDR and HDR Metal swapchains, volatile idle GPU texture pools, ProMotion static-TAA pacing, compressed cold undo history and inactive-scene cleanup."
+msgstr ""
+
+#. src: angelo_agent/connect_hero.py
+msgid "Speedster lynx sprinting across a sunlit stone bridge"
 msgstr ""
 
 #. src: angelo_agent/chat_goal.py
@@ -44878,6 +45938,8 @@ msgid "Spend"
 msgstr ""
 
 #. src: angelo_agent/game_dev_card.py
+#. src: angelo_agent/gsplat_edit_ops.py
+#. src: bpy.types.ANGELO_OT_gsplat_crop.mode:'SPHERE'
 #. src: bpy.types.AngeloVRMColliderItem.shape:'sphere'
 msgid "Sphere"
 msgstr ""
@@ -44903,6 +45965,11 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_foliage_generate.shape:'FERN'
 #. src: bpy.types.ANGELO_PG_foliage_studio.gen_shape:'FERN'
 msgid "Spiraling arched fronds from a central crown"
+msgstr ""
+
+#. src: angelo_agent/gsplat_edit_ops.py
+#. src: bpy.types.ANGELO_OT_mesh_to_gsplat.target_splats
+msgid "Splat Count"
 msgstr ""
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -45152,6 +46219,10 @@ msgstr ""
 msgid "Standard Poses"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Standard check"
+msgstr ""
+
 #. src: angelo_agent/cloth_refit_ops.py
 #. src: bpy.types.ANGELO_OT_cloth_refit_clipping.pose_profile:'EXTENDED'
 msgid "Standard poses plus seated, squat, overhead, and cross-reach"
@@ -45193,6 +46264,7 @@ msgstr ""
 msgid "Start"
 msgstr ""
 
+#. src: angelo_agent/vrm_sandbox.py
 #. src: bpy.types.ANGELO_OT_anim_apply_ease_preset.frame_start
 #. src: bpy.types.ANGELO_OT_anim_even_speed.frame_start
 #. src: bpy.types.ANGELO_OT_anim_face_travel.frame_start
@@ -45209,6 +46281,7 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_cloth_refit_clipping.frame_start
 #. src: bpy.types.ANGELO_OT_export_vmd.frame_start
 #. src: bpy.types.ANGELO_OT_export_vrma.frame_start
+#. src: bpy.types.ANGELO_OT_face_audio_lipsync.start_frame
 #. src: bpy.types.ANGELO_OT_face_capture.start_frame
 #. src: bpy.types.ANGELO_OT_hand_grab_prop.frame_start
 #. src: bpy.types.ANGELO_OT_import_vmd.frame_offset
@@ -45295,6 +46368,10 @@ msgstr ""
 msgid "Start keeping the frames that arrive"
 msgstr ""
 
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Start or stop live VRM 1.0 expressions and SpringBone physics preview in the viewport"
+msgstr ""
+
 #. src: angelo_agent/foliage_ops.py
 msgid "Start painting foliage in the 3D Viewport, or stop the active Foliage Brush"
 msgstr ""
@@ -45325,6 +46402,14 @@ msgstr ""
 
 #. src: angelo_agent/animator_pack_ops.py
 msgid "Started Live Tactile Hand Feel — drag hand across surfaces, Enter to commit."
+msgstr ""
+
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Started VTuber Sandbox preview on '{name}' (Webcam ON)."
+msgstr ""
+
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Started VTuber Sandbox preview on '{name}'."
 msgstr ""
 
 #. src: angelo_agent/animator_pack_ops.py
@@ -45590,8 +46675,8 @@ msgstr ""
 msgid "Stop Sooner When Denoising, a new Cycles sampling setting, can make final renders with denoising stop sampling sooner when their sampling settings allow it: faster, at the cost of a little fine detail. It is off by default, so by default Cycles decides when to stop sampling as stock Blender does."
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
-msgid "Stop Unreal 5.9 Worker"
+#. src: angelo_agent/vrm_panels.py
+msgid "Stop VTuber Sandbox"
 msgstr ""
 
 #. src: angelo_agent/web_export_ui.py
@@ -46034,7 +47119,9 @@ msgstr ""
 #. src: angelo_agent/hair_sculpt_curve_ops.py
 #. src: angelo_agent/hair_sculpt_mesh_brush.py
 #. src: angelo_agent/learn_cards.py
+#. src: angelo_agent/vrm_sandbox.py
 #. src: bpy.types.ANGELO_OT_anim_leg_antipop.strength
+#. src: bpy.types.ANGELO_OT_face_audio_lipsync.strength
 #. src: bpy.types.ANGELO_OT_face_capture.strength
 #. src: bpy.types.ANGELO_OT_flesh.strength
 #. src: bpy.types.ANGELO_OT_foliage_stroke.strength
@@ -46081,6 +47168,10 @@ msgstr ""
 #. src: angelo_agent/cloth_fabric_ops.py
 #. src: bpy.types.ANGELO_OT_fabric_physics.stretch_scale
 msgid "Stretch stiffness"
+msgstr ""
+
+#. src: bpy.types.ANGELO_Preferences.strict_rna_guardrails
+msgid "Strict RNA guardrails"
 msgstr ""
 
 #. src: bpy.types.ANGELO_Preferences.strict_script_protection
@@ -46598,6 +47689,10 @@ msgstr ""
 msgid "Sways in the wind"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Sweep Timeline QA"
+msgstr ""
+
 #. src: angelo_agent/cloth_refit_ops.py
 msgid "Sweep avatar poses to detect garment penetration and repair via rest push, corrective keys, or mask"
 msgstr ""
@@ -46823,6 +47918,10 @@ msgstr ""
 
 #. src: bpy.types.DepsgraphUpdate.angelo_recalc:'SYNC_TO_EVAL'
 msgid "Sync to Evaluated"
+msgstr ""
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Sync transforms, MaterialX shaders, rigs and cameras both ways with open Unreal Engine, Unity and Godot editor sessions."
 msgstr ""
 
 #. src: angelo_agent/shape_key_card.py
@@ -47296,11 +48395,11 @@ msgstr ""
 msgid "Template"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.final_settle_frames
 msgid "Temporal accumulation frames Unreal renders for F12 and animation frames"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.viewport_settle_frames
 msgid "Temporal accumulation frames Unreal renders per viewport update"
 msgstr ""
 
@@ -47347,6 +48446,14 @@ msgstr ""
 
 #. src: angelo_agent/v27_physics_card.py
 msgid "Terrain Grid Size"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "Test / Refresh"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_server_offload_config.test_connection
+msgid "Test Connection"
 msgstr ""
 
 #. src: angelo_agent/endpoint_sheet.py
@@ -47479,11 +48586,13 @@ msgstr ""
 msgid "Texture Paint with the Pixel Pencil, once it is made"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.texture_pool_mb
 msgid "Texture Pool (MB)"
 msgstr ""
 
+#. src: angelo_agent/gsplat_quad_pbr.py
 #. src: angelo_agent/pbr_paint_card.py
+#. src: bpy.types.ANGELO_OT_gsplat_to_quad_pbr.tex_res
 msgid "Texture Resolution"
 msgstr ""
 
@@ -47648,6 +48757,14 @@ msgstr ""
 
 #. src: angelo_agent/chat_cards.py
 msgid "That result couldn't be chosen for its step. The flow may have changed since it ran."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "That setting belongs to a linked library asset"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "That setting is controlled by a driver"
 msgstr ""
 
 #. src: angelo_agent/face_rig_card.py
@@ -49899,6 +51016,10 @@ msgstr ""
 msgid "The region, or None"
 msgstr ""
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "The remote GPU render worker stopped unexpectedly"
+msgstr ""
+
 #. src: angelo_agent/render_extensions.py
 msgid "The render engine, Python handlers or scripted drivers changed since this job was approved, so it would run other code; start it again"
 msgstr ""
@@ -50142,8 +51263,20 @@ msgstr ""
 msgid "The script hit a problem partway through"
 msgstr ""
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "The script hit a problem, so your scene and modified files were put back"
+msgstr ""
+
 #. src: angelo_agent/activity_text.py
 msgid "The script hit a problem, so your scene was put back"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "The script hit a problem; some files couldn't be put back"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "The script passed a number outside the allowed range"
 msgstr ""
 
 #. src: angelo_agent/activity_text.py
@@ -50164,6 +51297,14 @@ msgstr ""
 msgid ""
 "The script stopped with an error. Some changes may remain; inspect the scene before continuing:\n"
 "{error}"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "The script tried to write an invalid number"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "The script used a misspelled property name"
 msgstr ""
 
 #. src: angelo_agent/activity_text.py
@@ -52130,6 +53271,18 @@ msgstr ""
 msgid "Timeline Bar"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Timeline QA Sweep"
+msgstr ""
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Timeline QA clean across {n} sampled frames"
+msgstr ""
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Timeline QA: {frames} failed (worst: frame {wf})"
+msgstr ""
+
 #. src: angelo_agent/animator_pack_card_text.py
 msgid "Timing"
 msgstr ""
@@ -52419,6 +53572,10 @@ msgstr ""
 msgid "Top faces"
 msgstr ""
 
+#. src: angelo_agent/semantic_asset_agent.py
+msgid "Top matches: {names}"
+msgstr ""
+
 #. src: angelo_agent/learn_cards.py
 msgid "Top rim edges"
 msgstr ""
@@ -52471,6 +53628,10 @@ msgstr ""
 
 #. src: angelo_agent/engine_export_card.py
 msgid "Total: {count}"
+msgstr ""
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Touching"
 msgstr ""
 
 #. src: angelo_agent/scatter_text.py
@@ -52822,6 +53983,10 @@ msgstr ""
 msgid "Turn a sketch or photo into a clean reference image first, then a 3D model"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_card.py
+msgid "Turn any verified AI sequence into a deterministic zero-token pipeline button for 1 or 100+ assets."
+msgstr ""
+
 #. src: angelo_agent/rig_edit.py
 msgid "Turn cannot rewrite Axis Angle rotation: switch {names} to Quaternion or XYZ Euler first"
 msgstr ""
@@ -53102,6 +54267,11 @@ msgstr ""
 msgid "US {us} · EU {eu} · UK {uk} · JP {jp} · {d} mm ID"
 msgstr ""
 
+#. src: angelo_agent/semantic_asset_agent.py
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind:'usd'
+msgid "USD"
+msgstr ""
+
 #. src: angelo_agent/one_file_feedback.py
 msgid "USDZ packages need a package-only reader. Use GLB or static standalone USD."
 msgstr ""
@@ -53238,7 +54408,7 @@ msgstr ""
 msgid "Unavailable: {reason}"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode:'PATH_TRACER'
 msgid "Unbiased Unreal Engine 5.9 hardware ray-traced path tracer"
 msgstr ""
 
@@ -53422,6 +54592,7 @@ msgstr ""
 #. src: bpy.types.ANGELO_PG_web_uniform.name
 #. src: bpy.types.AngeloDecalSettings.name
 #. src: bpy.types.AngeloPhysicsSettings.name
+#. src: bpy.types.AngeloUnrealRenderSettings.name
 #. src: bpy.types.AngeloVRMColliderItem.name
 #. src: bpy.types.AngeloVRMConfig.name
 #. src: bpy.types.AngeloVRMExpressionBind.name
@@ -53535,6 +54706,10 @@ msgstr ""
 msgid "Unknown landmarks: {names}"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Unknown macro action: {action}"
+msgstr ""
+
 #. src: angelo_agent/cloth_multilayer_ops.py
 msgid "Unknown weight_transfer_mode '{mode}'"
 msgstr ""
@@ -53559,7 +54734,7 @@ msgstr ""
 msgid "Unlinked shape key drivers on {targets}"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'UNLIT'
 msgid "Unlit"
 msgstr ""
 
@@ -53618,11 +54793,12 @@ msgstr ""
 msgid "Unreal 5"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.ANGELO_PT_unreal_render
+#. src: bpy.types.ANGELO_UNREAL
 msgid "Unreal 5.9"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.executable_path
 msgid "Unreal 5.9 Binary"
 msgstr ""
 
@@ -53650,15 +54826,15 @@ msgstr ""
 msgid "Unreal Engine"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode
 msgid "Unreal Engine 5.9 lighting and rendering pipeline"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode
 msgid "Unreal Engine 5.9 viewport shading mode"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi
 msgid "Unreal Engine graphics backend"
 msgstr ""
 
@@ -53678,7 +54854,7 @@ msgstr ""
 msgid "Unreal auto-retarget"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'WIREFRAME'
 msgid "Unreal wireframe shading"
 msgstr ""
 
@@ -53932,6 +55108,7 @@ msgstr ""
 msgid "Upload the scene image (view {target}) as “{title}” · {shared}"
 msgstr ""
 
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/studio_state.py
 msgid "Uploading"
 msgstr ""
@@ -54052,6 +55229,11 @@ msgstr ""
 
 #. src: angelo_agent/ui.py
 msgid "Use Enter API Key for the selected API connection"
+msgstr ""
+
+#. src: angelo_agent/blockout_video_card.py
+#. src: bpy.types.ANGELO_OT_blockout_video_render.use_frame_store
+msgid "Use Frame Cache"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_anim_slider_apply.use_frame_range
@@ -54249,7 +55431,7 @@ msgstr ""
 msgid "Use macOS Dictation to write and correct chat messages. Review your draft and undo changes before sending."
 msgstr ""
 
-#. src: angelo_agent/voice.py
+#. src: angelo_agent/voice_dictate.py
 msgid "Use macOS System Dictation in the chat composer, or bundle Helpers/angelo_dictate for in-app on-device Speech dictation."
 msgstr ""
 
@@ -54519,7 +55701,7 @@ msgstr ""
 msgid "VMD verification failed for {file}: {reason}"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.texture_pool_mb
 msgid "VRAM texture streaming pool cap passed via -AgentEditorTexturePoolMB"
 msgstr ""
 
@@ -54571,6 +55753,10 @@ msgid "VRM Auto-Setup complete: {errors} errors, {warns} warnings"
 msgstr ""
 
 #. src: angelo_agent/vrm_ui.py
+msgid "VRM Avatar (.vrm)"
+msgstr ""
+
+#. src: angelo_agent/vrm_ui.py
 #. src: bpy.types.ANGELO_PT_vrm_export
 msgid "VRM Avatar Export"
 msgstr ""
@@ -54604,6 +55790,10 @@ msgstr ""
 
 #. src: angelo_agent/vrm_ui.py
 msgid "VRM export verification failed for {file}"
+msgstr ""
+
+#. src: angelo_agent/vrm_sandbox.py
+msgid "VRM import failed: {error}"
 msgstr ""
 
 #. src: angelo_agent/vrm_ui.py
@@ -54809,7 +55999,7 @@ msgstr ""
 msgid "View > Local View > Toggle Local View"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode
 msgid "View Mode"
 msgstr ""
 
@@ -54877,11 +56067,11 @@ msgstr ""
 msgid "Viewport Levels"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.viewport_scale
 msgid "Viewport Scale"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.viewport_settle_frames
 msgid "Viewport Settle Frames"
 msgstr ""
 
@@ -55066,11 +56256,11 @@ msgstr ""
 msgid "Voxel size to use, written to the mesh first (0: the mesh's own)"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'VULKAN'
 msgid "Vulkan"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'VULKAN'
 msgid "Vulkan RHI (Linux / Windows)"
 msgstr ""
 
@@ -55242,6 +56432,14 @@ msgstr ""
 msgid "Waits for your answer until {time}"
 msgstr ""
 
+#. src: angelo_agent/server_offload_panel.py
+msgid "Wake"
+msgstr ""
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Waking remote session {sid}…"
+msgstr ""
+
 #. src: angelo_agent/arch_cad_card.py
 msgid "Wall"
 msgstr ""
@@ -55377,6 +56575,10 @@ msgstr ""
 #. src: angelo_agent/web_export_ui.py
 #. src: bpy.types.ANGELO_OT_web_export.textures:'WEBP'
 msgid "WebP"
+msgstr ""
+
+#. src: angelo_agent/vrm_panels.py
+msgid "Webcam VTuber"
 msgstr ""
 
 #. src: angelo_agent/usage_view.py
@@ -56123,11 +57325,15 @@ msgstr ""
 msgid "Wipe"
 msgstr ""
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Wire 1-click desktop offload for baking, fluids, cloth simulation and batch exports into Angelo Preferences and tool cards."
+msgstr ""
+
 #. src: angelo_agent/detail_card.py
 msgid "Wire Mesh"
 msgstr ""
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'WIREFRAME'
 msgid "Wireframe"
 msgstr ""
 
@@ -56495,6 +57701,10 @@ msgstr ""
 
 #. src: angelo_agent/rig_transfer_joints_draw.py
 msgid "Wrist R"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_scene_qa_baseline_accept.save_sidecar
+msgid "Write .angelo_qa_baseline.json beside the saved .blend file"
 msgstr ""
 
 #. src: angelo_agent/engine_export_ui.py
@@ -57435,6 +58645,10 @@ msgstr ""
 msgid "allow_local_cli_access"
 msgstr ""
 
+#. src: angelo_agent/voice_ui.py
+msgid "allow_voice"
+msgstr ""
+
 #. src: angelo_agent/face_rig_card_live.py
 msgid "an OSC stream"
 msgstr ""
@@ -57470,6 +58684,10 @@ msgstr ""
 
 #. src: angelo_agent/skeleton_pose.py
 msgid "any rest pose ({engine} aligns poses when it retargets)"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "append log “{name}”"
 msgstr ""
 
 #. src: angelo_agent/skeleton_checks.py
@@ -57532,6 +58750,10 @@ msgstr ""
 msgid "camera move (MP4)"
 msgstr ""
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "capture preview"
+msgstr ""
+
 #. src: angelo_agent/skeleton_pose.py
 msgid "chain bones measured: {count}, all aligned"
 msgstr ""
@@ -57574,6 +58796,10 @@ msgstr ""
 
 #. src: angelo_agent/model_import_ui.py
 msgid "duplicate or degenerate faces removed during validation"
+msgstr ""
+
+#. src: angelo_agent/agent_macro_card.py
+msgid "e.g. Game Asset Prep (Retopo + UV + Bake)"
 msgstr ""
 
 #. src: angelo_agent/cloth_fabric_ops.py
@@ -58007,31 +59233,7 @@ msgstr ""
 msgid "macOS AVFoundation audio-device index or name"
 msgstr ""
 
-#. src: angelo_agent/voice.py
-msgid "macOS Speech Recognition permission has not been granted yet. Allow access when prompted or in System Settings > Privacy & Security."
-msgstr ""
-
-#. src: angelo_agent/voice_ui.py
-msgid "macOS Speech Recognition permission is required ({authorization}). Enable Speech Recognition and Microphone in System Settings > Privacy & Security."
-msgstr ""
-
-#. src: angelo_agent/voice.py
-msgid "macOS Speech Recognition permission is required ({authorization}). Enable access in System Settings > Privacy & Security."
-msgstr ""
-
-#. src: angelo_agent/voice.py
-msgid "macOS Speech recognition is currently unavailable."
-msgstr ""
-
-#. src: angelo_agent/voice.py
-msgid "macOS Speech recognition is unavailable for {locale}."
-msgstr ""
-
-#. src: angelo_agent/voice.py
-msgid "macOS Speech recognition probe returned invalid data."
-msgstr ""
-
-#. src: angelo_agent/voice.py
+#. src: angelo_agent/voice_dictate.py
 msgid "macOS System Dictation"
 msgstr ""
 
@@ -58315,6 +59517,10 @@ msgstr ""
 msgid "remove_reference"
 msgstr ""
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "render preview “{name}”"
+msgstr ""
+
 #. src: angelo_agent/engine_export_ui.py
 msgid "report"
 msgstr ""
@@ -58353,6 +59559,10 @@ msgstr ""
 
 #. src: angelo_agent/skeleton_checks.py
 msgid "rotation in degrees ({values})"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "save “{name}”"
 msgstr ""
 
 #. src: angelo_agent/skeleton_checks.py
@@ -58792,6 +60002,10 @@ msgstr ""
 
 #. src: angelo_agent/chat_titles.py
 msgid "{action} · declined"
+msgstr ""
+
+#. src: angelo_agent/chat_titles.py
+msgid "{action} · dry-run, rolled back"
 msgstr ""
 
 #. src: angelo_agent/chat_titles.py
@@ -59903,6 +61117,14 @@ msgstr ""
 msgid "{minutes}m {seconds}s"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "{mm:.2f} mm gap"
+msgstr ""
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "{mm:.2f} mm penetration"
+msgstr ""
+
 #. src: angelo_agent/providers_page_groups.py
 msgid "{models} is text-only (no viewport screenshots)."
 msgstr ""
@@ -60435,6 +61657,10 @@ msgstr ""
 msgid "{name}: even texel density per UV island, in the colors of one palette"
 msgstr ""
 
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "{name}: kept {kept} splats (removed {removed})."
+msgstr ""
+
 #. src: angelo_agent/splat_mesh.py
 msgid "{name}: this collision mesh may be missing part of the splats"
 msgstr ""
@@ -60485,6 +61711,10 @@ msgstr ""
 
 #. src: angelo_agent/approvals.py
 msgid "{number}. {summary}"
+msgstr ""
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "{n} frames · {f} failing"
 msgstr ""
 
 #. src: angelo_agent/face_rig_blender.py
@@ -60720,12 +61950,20 @@ msgstr ""
 msgid "{reason} {contact}"
 msgstr ""
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "{reason}."
+msgstr ""
+
 #. src: angelo_agent/activity_text.py
 msgid "{reason}. Angelo is finishing the remaining edits another way."
 msgstr ""
 
 #. src: angelo_agent/activity_text.py
 msgid "{reason}. Angelo is trying another way."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "{reason}. Check workspace files modified outside the script before continuing."
 msgstr ""
 
 #. src: angelo_agent/activity_text.py
@@ -60865,6 +62103,10 @@ msgstr ""
 
 #. src: angelo_agent/chat_goal.py
 msgid "{spent} tokens"
+msgstr ""
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "{state}: {a} ↔ {b} ({mm:.2f} mm gap)"
 msgstr ""
 
 #. src: angelo_agent/studio_asset_ops.py
@@ -61226,6 +62468,10 @@ msgstr ""
 
 #. src: angelo_agent/face_rig_spec.py
 msgid "{upper} must be above {lower}"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "{url} · disabled"
 msgstr ""
 
 #. src: angelo_agent/chat_goal.py
@@ -63228,6 +64474,11 @@ msgctxt "Operator"
 msgid "3D PBR Layer Painter"
 msgstr ""
 
+#. src: bpy.types.ANGELO_OT_gsplat_to_quad_pbr
+msgctxt "Operator"
+msgid "3DGS to Quad Mesh + PBR Maps"
+msgstr ""
+
 #. src: bpy.types.ANGELO_OT_enhancer_settings
 msgctxt "Operator"
 msgid "AI Enhance Settings"
@@ -63254,6 +64505,11 @@ msgstr ""
 #. src: source/blender/windowmanager/intern/wm_splash_screen.cc
 msgctxt "Operator"
 msgid "About Angelo"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_scene_qa_baseline_accept
+msgctxt "Operator"
+msgid "Accept as Baseline"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_anime_lighting
@@ -63374,6 +64630,11 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_rig_transfer_joints_modal
 msgctxt "Operator"
 msgid "Adjust Transfer Joints"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_agent_macros_card
+msgctxt "Operator"
+msgid "Agent Macros"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_pbr_brush_paint
@@ -63549,6 +64810,11 @@ msgctxt "Operator"
 msgid "Attach Files"
 msgstr ""
 
+#. src: bpy.types.ANGELO_OT_face_audio_lipsync
+msgctxt "Operator"
+msgid "Audio to Lip-Sync (ARKit-52)"
+msgstr ""
+
 #. src: bpy.types.ANGELO_OT_diag_hair_audit
 msgctxt "Operator"
 msgid "Audit Hair Roots & Undersides"
@@ -63602,6 +64868,11 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_take_batch_render
 msgctxt "Operator"
 msgid "Batch Render Marked Takes"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_macro_batch_run
+msgctxt "Operator"
+msgid "Batch Run Agent Macro"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_shape_key_batch
@@ -63702,6 +64973,11 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_cancel_signin
 msgctxt "Operator"
 msgid "Cancel Native Sign-In"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_server_offload_cancel
+msgctxt "Operator"
+msgid "Cancel Server Offload"
 msgstr ""
 
 #. src: angelo_agent/team_status_bar.py
@@ -63815,6 +65091,11 @@ msgctxt "Operator"
 msgid "Clean Up Shape Keys"
 msgstr ""
 
+#. src: bpy.types.ANGELO_OT_scene_qa_baseline_clear
+msgctxt "Operator"
+msgid "Clear Baseline"
+msgstr ""
+
 #. src: bpy.types.ANGELO_OT_clear_default_project_folder
 msgctxt "Operator"
 msgid "Clear Default Project Folder"
@@ -63823,6 +65104,11 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_clear_project_folder
 msgctxt "Operator"
 msgid "Clear Project Folder Override"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_server_frame_store_clear
+msgctxt "Operator"
+msgid "Clear Server Frame Cache"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_learn_guide_clear
@@ -63853,6 +65139,16 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_studio_workflow_check
 msgctxt "Operator"
 msgid "Compare with My Image"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_gsplat_composite
+msgctxt "Operator"
+msgid "Composite 3DGS Captures"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_server_offload_config
+msgctxt "Operator"
+msgid "Configure Compute Server"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_vrm_make_mtoon
@@ -63932,6 +65228,11 @@ msgstr ""
 #. src: scripts/startup/bl_operators/wm.py
 msgctxt "Operator"
 msgid "Credits"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_gsplat_crop
+msgctxt "Operator"
+msgid "Crop 3DGS Splats"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_stylized_hair_crown
@@ -64120,6 +65421,11 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_editor_type
 msgctxt "Operator"
 msgid "Editor Type"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_gsplat_relight
+msgctxt "Operator"
+msgid "Enable 3DGS PBR Relighting"
 msgstr ""
 
 #. src: scripts/startup/bl_ui/space_userpref.py
@@ -64590,6 +65896,11 @@ msgctxt "Operator"
 msgid "Import Rhino / CAD (.3dm, .step, .iges, .dxf)"
 msgstr ""
 
+#. src: bpy.types.ANGELO_OT_import_vrm
+msgctxt "Operator"
+msgid "Import VRM (.vrm)"
+msgstr ""
+
 #. src: bpy.types.ANGELO_OT_multiline
 msgctxt "Operator"
 msgid "Insert Chat Line Break"
@@ -64619,6 +65930,11 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_jewelry_studio_card
 msgctxt "Operator"
 msgid "Jewelry Studio"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_scene_qa_jump_frame
+msgctxt "Operator"
+msgid "Jump to Failing Frame"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_camera_autofocus_key_and_bake
@@ -64777,6 +66093,11 @@ msgctxt "Operator"
 msgid "Markers Look Right"
 msgstr ""
 
+#. src: bpy.types.ANGELO_OT_scene_qa_clearance
+msgctxt "Operator"
+msgid "Measure 2-Mesh Clearance"
+msgstr ""
+
 #. src: bpy.types.ANGELO_OT_flesh_measure
 msgctxt "Operator"
 msgid "Measure Body"
@@ -64812,6 +66133,11 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_anim_layer_merge
 msgctxt "Operator"
 msgid "Merge Animation Layer Down"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_mesh_to_gsplat
+msgctxt "Operator"
+msgid "Mesh to 3DGS Splats"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_mirror_across
@@ -64970,6 +66296,11 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_parametric_array_build
 msgctxt "Operator"
 msgid "Parametric Array"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_server_session_park
+msgctxt "Operator"
+msgid "Park Remote Session"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_puppet_pose_mirror
@@ -65182,6 +66513,11 @@ msgctxt "Operator"
 msgid "Refit Transferred Rig Joints"
 msgstr ""
 
+#. src: bpy.types.ANGELO_OT_server_offload_probe
+msgctxt "Operator"
+msgid "Refresh Compute Server"
+msgstr ""
+
 #. src: bpy.types.ANGELO_OT_enhancer_refresh
 msgctxt "Operator"
 msgid "Refresh Connected Models"
@@ -65205,6 +66541,11 @@ msgstr ""
 #. src: angelo_agent/ui.py
 msgctxt "Operator"
 msgid "Refresh status"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_semantic_asset_reindex
+msgctxt "Operator"
+msgid "Reindex Semantic Asset Library"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_anim_layer_remove
@@ -65275,6 +66616,11 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_deformable_reset
 msgctxt "Operator"
 msgid "Reset Deformable Simulation"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_unreal_render_restart
+msgctxt "Operator"
+msgid "Restart Unreal 5.9 Worker"
 msgstr ""
 
 #. src: angelo_agent/updates_prefs.py
@@ -65380,6 +66726,11 @@ msgctxt "Operator"
 msgid "Run 5-View Reference Silhouette Audit"
 msgstr ""
 
+#. src: bpy.types.ANGELO_OT_macro_run
+msgctxt "Operator"
+msgid "Run Agent Macro (Zero Tokens)"
+msgstr ""
+
 #. src: bpy.types.ANGELO_OT_shelf_run_item
 msgctxt "Operator"
 msgid "Run Custom Shelf Item"
@@ -65398,6 +66749,11 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_rig_transfer_run
 msgctxt "Operator"
 msgid "Run Rig & Skinning Transfer"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_scene_qa_run
+msgctxt "Operator"
+msgid "Run Scene QA"
 msgstr ""
 
 #. src: angelo_agent/flow_ui.py
@@ -65423,6 +66779,11 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_crash_save_report
 msgctxt "Operator"
 msgid "Save Crash Report"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_macro_save_last
+msgctxt "Operator"
+msgid "Save Last AI Sequence as Macro"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_shape_key_preset_save
@@ -65497,14 +66858,29 @@ msgctxt "Operator"
 msgid "Select Inspected"
 msgstr ""
 
+#. src: bpy.types.ANGELO_OT_scene_qa_select
+msgctxt "Operator"
+msgid "Select QA Object"
+msgstr ""
+
 #. src: bpy.types.ANGELO_OT_select_through
 msgctxt "Operator"
 msgid "Select Through"
 msgstr ""
 
+#. src: bpy.types.ANGELO_OT_semantic_asset_search
+msgctxt "Operator"
+msgid "Semantic Local & Studio Asset Search"
+msgstr ""
+
 #. src: bpy.types.ANGELO_OT_send_feedback
 msgctxt "Operator"
 msgid "Send Feedback"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_server_offload_run
+msgctxt "Operator"
+msgid "Send Job to Compute Server"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_set_approval
@@ -65705,6 +67081,11 @@ msgctxt "Operator"
 msgid "Stop Planning"
 msgstr ""
 
+#. src: bpy.types.ANGELO_OT_unreal_render_stop
+msgctxt "Operator"
+msgid "Stop Unreal 5.9 Worker"
+msgstr ""
+
 #. src: angelo_agent/studio_asset_ops.py
 msgctxt "Operator"
 msgid "Stop local monitoring"
@@ -65723,6 +67104,11 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_surface_effect
 msgctxt "Operator"
 msgid "Surface Effects"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_scene_qa_sweep
+msgctxt "Operator"
+msgid "Sweep Timeline QA"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_switch_session
@@ -65786,6 +67172,11 @@ msgctxt "Operator"
 msgid "Tidy Mesh"
 msgstr ""
 
+#. src: bpy.types.ANGELO_OT_node_graph_coauthor_tidy
+msgctxt "Operator"
+msgid "Tidy, Frame & Reroute Node Graph"
+msgstr ""
+
 #. src: bpy.types.ANGELO_OT_anim_sliders_toggle
 msgctxt "Operator"
 msgid "Toggle Animation Sliders Bar"
@@ -65815,6 +67206,11 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_uv_checker_toggle
 msgctxt "Operator"
 msgid "Toggle UV Checker"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_vrm_sandbox_toggle
+msgctxt "Operator"
+msgid "Toggle VTuber Sandbox Preview"
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_stylized_hair_trace_view
@@ -65943,6 +67339,11 @@ msgctxt "Operator"
 msgid "Viewport Pose Tweener"
 msgstr ""
 
+#. src: bpy.types.ANGELO_OT_visual_3d_diff
+msgctxt "Operator"
+msgid "Visual 3D Checkpoint Diff"
+msgstr ""
+
 #. src: bpy.types.ANGELO_OT_voice_dictate
 msgctxt "Operator"
 msgid "Voice Dictation"
@@ -65961,6 +67362,11 @@ msgstr ""
 #. src: bpy.types.ANGELO_OT_volume_array_card
 msgctxt "Operator"
 msgid "Volume, Array & Metric UV"
+msgstr ""
+
+#. src: bpy.types.ANGELO_OT_server_session_wake
+msgctxt "Operator"
+msgid "Wake Remote Session"
 msgstr ""
 
 #. src: angelo_agent/preview_branding.py
@@ -66138,6 +67544,11 @@ msgstr ""
 #. src: angelo_agent/library_approvals.py
 msgctxt "plural:few"
 msgid "Becomes one material on the {count} objects named in the request."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:few"
+msgid "Captured {count} previews"
 msgstr ""
 
 #. src: angelo_agent/rig_transfer_live.py
@@ -66395,6 +67806,11 @@ msgctxt "plural:few"
 msgid "Replace the whole text of this file in your working folder ({count:,} bytes)."
 msgstr ""
 
+#. src: angelo_agent/server_offload_ui.py
+msgctxt "plural:few"
+msgid "Requested cancellation for {count} server jobs"
+msgstr ""
+
 #. src: angelo_agent/char_precision_ui.py
 msgctxt "plural:few"
 msgid "Restored all {count} hair layer objects"
@@ -66461,6 +67877,16 @@ msgstr ""
 #. src: angelo_agent/volume_array_ui.py
 msgctxt "plural:few"
 msgid "Scaled {count} UV islands to {tile:.2f} m/UV."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:few"
+msgid "Scene QA clean · {count} baseline issues suppressed"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:few"
+msgid "Scene QA: {count} issues"
 msgstr ""
 
 #. src: angelo_agent/media_disclosure.py
@@ -66600,6 +68026,16 @@ msgctxt "plural:few"
 msgid "{count} PARTS FOUND"
 msgstr ""
 
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:few"
+msgid "{count} Remote Sessions"
+msgstr ""
+
+#. src: angelo_agent/bake_maps_headless.py
+msgctxt "plural:few"
+msgid "{count} UDIM tiles"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_joints_modal.py
 msgctxt "plural:few"
 msgid "{count} adjusted joints"
@@ -66641,6 +68077,12 @@ msgstr ""
 #. src: angelo_agent/ui_formats.py
 msgctxt "plural:few"
 msgid "{count} bytes"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:few"
+msgid "{count} cached frames"
 msgstr ""
 
 #. src: angelo_agent/job_chat.py
@@ -66783,9 +68225,25 @@ msgctxt "plural:few"
 msgid "{count} files changed"
 msgstr ""
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:few"
+msgid "{count} files changed outside"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:few"
+msgid "{count} files could not be restored"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:few"
+msgid "{count} files restored"
+msgstr ""
+
 #. src: angelo_agent/deformable_solver_ops.py
 #. src: angelo_agent/face_rig_card_live.py
 #. src: angelo_agent/hand_grab_ui.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:few"
 msgid "{count} frames"
 msgstr ""
@@ -66865,6 +68323,11 @@ msgctxt "plural:few"
 msgid "{count} islands are wider than a tile at {density} px/m (the widest spans {span} tiles): lower the density or the texture size"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgctxt "plural:few"
+msgid "{count} issues"
+msgstr ""
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgctxt "plural:few"
 msgid "{count} items"
@@ -66904,6 +68367,11 @@ msgctxt "plural:few"
 msgid "{count} limbs in {mode}"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_card.py
+msgctxt "plural:few"
+msgid "{count} macros"
+msgstr ""
+
 #. src: angelo_agent/bake_maps_card_corner.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/bake_maps_text.py
@@ -66916,6 +68384,7 @@ msgstr ""
 #. src: angelo_agent/hair_sculpt_ops.py
 #. src: angelo_agent/hair_ui.py
 #. src: angelo_agent/helpers_reports.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:few"
 msgid "{count} meshes"
 msgstr ""
@@ -66948,6 +68417,11 @@ msgstr ""
 #. src: angelo_agent/model_import_ui.py
 msgctxt "plural:few"
 msgid "{count} morph tracks did not match ({sample})"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:few"
+msgid "{count} new files removed"
 msgstr ""
 
 #. src: angelo_agent/detail_counts.py
@@ -67034,6 +68508,12 @@ msgctxt "plural:few"
 msgid "{count} panels"
 msgstr ""
 
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:few"
+msgid "{count} parked sessions ({mb} MB)"
+msgstr ""
+
 #. src: angelo_agent/studio_workflows.py
 msgctxt "plural:few"
 msgid "{count} parts failed; retry makes them again (paid)"
@@ -67083,6 +68563,12 @@ msgstr ""
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:few"
 msgid "{count} samples ({engine})"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:few"
+msgid "{count} saved chunks"
 msgstr ""
 
 #. src: angelo_agent/job_approvals.py
@@ -67140,6 +68626,7 @@ msgctxt "plural:few"
 msgid "{count} surfaces"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_ui.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/shape_key_card.py
 #. src: angelo_agent/shape_key_ui.py
@@ -67331,6 +68818,11 @@ msgctxt "plural:many"
 msgid "Becomes one material on the {count} objects named in the request."
 msgstr ""
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:many"
+msgid "Captured {count} previews"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_live.py
 msgctxt "plural:many"
 msgid "Cascade garment limit ({limit}) reached; skipped {count} garments: {names}"
@@ -67586,6 +69078,11 @@ msgctxt "plural:many"
 msgid "Replace the whole text of this file in your working folder ({count:,} bytes)."
 msgstr ""
 
+#. src: angelo_agent/server_offload_ui.py
+msgctxt "plural:many"
+msgid "Requested cancellation for {count} server jobs"
+msgstr ""
+
 #. src: angelo_agent/char_precision_ui.py
 msgctxt "plural:many"
 msgid "Restored all {count} hair layer objects"
@@ -67652,6 +69149,16 @@ msgstr ""
 #. src: angelo_agent/volume_array_ui.py
 msgctxt "plural:many"
 msgid "Scaled {count} UV islands to {tile:.2f} m/UV."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:many"
+msgid "Scene QA clean · {count} baseline issues suppressed"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:many"
+msgid "Scene QA: {count} issues"
 msgstr ""
 
 #. src: angelo_agent/media_disclosure.py
@@ -67791,6 +69298,16 @@ msgctxt "plural:many"
 msgid "{count} PARTS FOUND"
 msgstr ""
 
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:many"
+msgid "{count} Remote Sessions"
+msgstr ""
+
+#. src: angelo_agent/bake_maps_headless.py
+msgctxt "plural:many"
+msgid "{count} UDIM tiles"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_joints_modal.py
 msgctxt "plural:many"
 msgid "{count} adjusted joints"
@@ -67832,6 +69349,12 @@ msgstr ""
 #. src: angelo_agent/ui_formats.py
 msgctxt "plural:many"
 msgid "{count} bytes"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:many"
+msgid "{count} cached frames"
 msgstr ""
 
 #. src: angelo_agent/job_chat.py
@@ -67974,9 +69497,25 @@ msgctxt "plural:many"
 msgid "{count} files changed"
 msgstr ""
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:many"
+msgid "{count} files changed outside"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:many"
+msgid "{count} files could not be restored"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:many"
+msgid "{count} files restored"
+msgstr ""
+
 #. src: angelo_agent/deformable_solver_ops.py
 #. src: angelo_agent/face_rig_card_live.py
 #. src: angelo_agent/hand_grab_ui.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:many"
 msgid "{count} frames"
 msgstr ""
@@ -68056,6 +69595,11 @@ msgctxt "plural:many"
 msgid "{count} islands are wider than a tile at {density} px/m (the widest spans {span} tiles): lower the density or the texture size"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgctxt "plural:many"
+msgid "{count} issues"
+msgstr ""
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgctxt "plural:many"
 msgid "{count} items"
@@ -68095,6 +69639,11 @@ msgctxt "plural:many"
 msgid "{count} limbs in {mode}"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_card.py
+msgctxt "plural:many"
+msgid "{count} macros"
+msgstr ""
+
 #. src: angelo_agent/bake_maps_card_corner.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/bake_maps_text.py
@@ -68107,6 +69656,7 @@ msgstr ""
 #. src: angelo_agent/hair_sculpt_ops.py
 #. src: angelo_agent/hair_ui.py
 #. src: angelo_agent/helpers_reports.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:many"
 msgid "{count} meshes"
 msgstr ""
@@ -68139,6 +69689,11 @@ msgstr ""
 #. src: angelo_agent/model_import_ui.py
 msgctxt "plural:many"
 msgid "{count} morph tracks did not match ({sample})"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:many"
+msgid "{count} new files removed"
 msgstr ""
 
 #. src: angelo_agent/detail_counts.py
@@ -68225,6 +69780,12 @@ msgctxt "plural:many"
 msgid "{count} panels"
 msgstr ""
 
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:many"
+msgid "{count} parked sessions ({mb} MB)"
+msgstr ""
+
 #. src: angelo_agent/studio_workflows.py
 msgctxt "plural:many"
 msgid "{count} parts failed; retry makes them again (paid)"
@@ -68274,6 +69835,12 @@ msgstr ""
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:many"
 msgid "{count} samples ({engine})"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:many"
+msgid "{count} saved chunks"
 msgstr ""
 
 #. src: angelo_agent/job_approvals.py
@@ -68331,6 +69898,7 @@ msgctxt "plural:many"
 msgid "{count} surfaces"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_ui.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/shape_key_card.py
 #. src: angelo_agent/shape_key_ui.py
@@ -68515,6 +70083,11 @@ msgstr ""
 #. src: angelo_agent/library_approvals.py
 msgctxt "plural:one"
 msgid "Becomes one material on the {count} object named in the request."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:one"
+msgid "Captured {count} preview"
 msgstr ""
 
 #. src: angelo_agent/rig_transfer_live.py
@@ -68772,6 +70345,11 @@ msgctxt "plural:one"
 msgid "Replace the whole text of this file in your working folder ({count:,} byte)."
 msgstr ""
 
+#. src: angelo_agent/server_offload_ui.py
+msgctxt "plural:one"
+msgid "Requested cancellation for {count} server job"
+msgstr ""
+
 #. src: angelo_agent/char_precision_ui.py
 msgctxt "plural:one"
 msgid "Restored {count} hair layer object"
@@ -68838,6 +70416,16 @@ msgstr ""
 #. src: angelo_agent/volume_array_ui.py
 msgctxt "plural:one"
 msgid "Scaled {count} UV island to {tile:.2f} m/UV."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:one"
+msgid "Scene QA clean · {count} baseline issue suppressed"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:one"
+msgid "Scene QA: {count} issue"
 msgstr ""
 
 #. src: angelo_agent/media_disclosure.py
@@ -68982,6 +70570,16 @@ msgctxt "plural:one"
 msgid "{count} PART FOUND"
 msgstr ""
 
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:one"
+msgid "{count} Remote Session"
+msgstr ""
+
+#. src: angelo_agent/bake_maps_headless.py
+msgctxt "plural:one"
+msgid "{count} UDIM tile"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_joints_modal.py
 msgctxt "plural:one"
 msgid "{count} adjusted joint"
@@ -69028,6 +70626,12 @@ msgstr ""
 #. src: angelo_agent/job_chat.py
 msgctxt "plural:one"
 msgid "{count} cache"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:one"
+msgid "{count} cached frame"
 msgstr ""
 
 #. src: angelo_agent/model_import_ui.py
@@ -69165,9 +70769,25 @@ msgctxt "plural:one"
 msgid "{count} file changed"
 msgstr ""
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:one"
+msgid "{count} file changed outside"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:one"
+msgid "{count} file could not be restored"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:one"
+msgid "{count} file restored"
+msgstr ""
+
 #. src: angelo_agent/deformable_solver_ops.py
 #. src: angelo_agent/face_rig_card_live.py
 #. src: angelo_agent/hand_grab_ui.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:one"
 msgid "{count} frame"
 msgstr ""
@@ -69247,6 +70867,11 @@ msgctxt "plural:one"
 msgid "{count} island is wider than a tile at {density} px/m (the widest spans {span} tiles): lower the density or the texture size"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgctxt "plural:one"
+msgid "{count} issue"
+msgstr ""
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgctxt "plural:one"
 msgid "{count} item"
@@ -69286,6 +70911,11 @@ msgctxt "plural:one"
 msgid "{count} limb in {mode}"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_card.py
+msgctxt "plural:one"
+msgid "{count} macro"
+msgstr ""
+
 #. src: angelo_agent/bake_maps_card_corner.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/bake_maps_text.py
@@ -69298,6 +70928,7 @@ msgstr ""
 #. src: angelo_agent/hair_sculpt_ops.py
 #. src: angelo_agent/hair_ui.py
 #. src: angelo_agent/helpers_reports.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:one"
 msgid "{count} mesh"
 msgstr ""
@@ -69330,6 +70961,11 @@ msgstr ""
 #. src: angelo_agent/model_import_ui.py
 msgctxt "plural:one"
 msgid "{count} morph track did not match ({sample})"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:one"
+msgid "{count} new file removed"
 msgstr ""
 
 #. src: angelo_agent/detail_counts.py
@@ -69416,6 +71052,12 @@ msgctxt "plural:one"
 msgid "{count} panel"
 msgstr ""
 
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:one"
+msgid "{count} parked session ({mb} MB)"
+msgstr ""
+
 #. src: angelo_agent/studio_workflows.py
 msgctxt "plural:one"
 msgid "{count} part failed; retry makes it again (paid)"
@@ -69465,6 +71107,12 @@ msgstr ""
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:one"
 msgid "{count} sample ({engine})"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:one"
+msgid "{count} saved chunk"
 msgstr ""
 
 #. src: angelo_agent/job_approvals.py
@@ -69522,6 +71170,7 @@ msgctxt "plural:one"
 msgid "{count} surface"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_ui.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/shape_key_card.py
 #. src: angelo_agent/shape_key_ui.py
@@ -69713,6 +71362,11 @@ msgctxt "plural:other"
 msgid "Becomes one material on the {count} objects named in the request."
 msgstr ""
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:other"
+msgid "Captured {count} previews"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_live.py
 msgctxt "plural:other"
 msgid "Cascade garment limit ({limit}) reached; skipped {count} garments: {names}"
@@ -69968,6 +71622,11 @@ msgctxt "plural:other"
 msgid "Replace the whole text of this file in your working folder ({count:,} bytes)."
 msgstr ""
 
+#. src: angelo_agent/server_offload_ui.py
+msgctxt "plural:other"
+msgid "Requested cancellation for {count} server jobs"
+msgstr ""
+
 #. src: angelo_agent/char_precision_ui.py
 msgctxt "plural:other"
 msgid "Restored all {count} hair layer objects"
@@ -70034,6 +71693,16 @@ msgstr ""
 #. src: angelo_agent/volume_array_ui.py
 msgctxt "plural:other"
 msgid "Scaled {count} UV islands to {tile:.2f} m/UV."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:other"
+msgid "Scene QA clean · {count} baseline issues suppressed"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:other"
+msgid "Scene QA: {count} issues"
 msgstr ""
 
 #. src: angelo_agent/media_disclosure.py
@@ -70173,6 +71842,16 @@ msgctxt "plural:other"
 msgid "{count} PARTS FOUND"
 msgstr ""
 
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:other"
+msgid "{count} Remote Sessions"
+msgstr ""
+
+#. src: angelo_agent/bake_maps_headless.py
+msgctxt "plural:other"
+msgid "{count} UDIM tiles"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_joints_modal.py
 msgctxt "plural:other"
 msgid "{count} adjusted joints"
@@ -70214,6 +71893,12 @@ msgstr ""
 #. src: angelo_agent/ui_formats.py
 msgctxt "plural:other"
 msgid "{count} bytes"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:other"
+msgid "{count} cached frames"
 msgstr ""
 
 #. src: angelo_agent/job_chat.py
@@ -70356,9 +72041,25 @@ msgctxt "plural:other"
 msgid "{count} files changed"
 msgstr ""
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:other"
+msgid "{count} files changed outside"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:other"
+msgid "{count} files could not be restored"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:other"
+msgid "{count} files restored"
+msgstr ""
+
 #. src: angelo_agent/deformable_solver_ops.py
 #. src: angelo_agent/face_rig_card_live.py
 #. src: angelo_agent/hand_grab_ui.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:other"
 msgid "{count} frames"
 msgstr ""
@@ -70438,6 +72139,11 @@ msgctxt "plural:other"
 msgid "{count} islands are wider than a tile at {density} px/m (the widest spans {span} tiles): lower the density or the texture size"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgctxt "plural:other"
+msgid "{count} issues"
+msgstr ""
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgctxt "plural:other"
 msgid "{count} items"
@@ -70477,6 +72183,11 @@ msgctxt "plural:other"
 msgid "{count} limbs in {mode}"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_card.py
+msgctxt "plural:other"
+msgid "{count} macros"
+msgstr ""
+
 #. src: angelo_agent/bake_maps_card_corner.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/bake_maps_text.py
@@ -70489,6 +72200,7 @@ msgstr ""
 #. src: angelo_agent/hair_sculpt_ops.py
 #. src: angelo_agent/hair_ui.py
 #. src: angelo_agent/helpers_reports.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:other"
 msgid "{count} meshes"
 msgstr ""
@@ -70521,6 +72233,11 @@ msgstr ""
 #. src: angelo_agent/model_import_ui.py
 msgctxt "plural:other"
 msgid "{count} morph tracks did not match ({sample})"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:other"
+msgid "{count} new files removed"
 msgstr ""
 
 #. src: angelo_agent/detail_counts.py
@@ -70607,6 +72324,12 @@ msgctxt "plural:other"
 msgid "{count} panels"
 msgstr ""
 
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:other"
+msgid "{count} parked sessions ({mb} MB)"
+msgstr ""
+
 #. src: angelo_agent/studio_workflows.py
 msgctxt "plural:other"
 msgid "{count} parts failed; retry makes them again (paid)"
@@ -70656,6 +72379,12 @@ msgstr ""
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:other"
 msgid "{count} samples ({engine})"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:other"
+msgid "{count} saved chunks"
 msgstr ""
 
 #. src: angelo_agent/job_approvals.py
@@ -70713,6 +72442,7 @@ msgctxt "plural:other"
 msgid "{count} surfaces"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_ui.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/shape_key_card.py
 #. src: angelo_agent/shape_key_ui.py
@@ -70904,6 +72634,11 @@ msgctxt "plural:two"
 msgid "Becomes one material on the {count} objects named in the request."
 msgstr ""
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:two"
+msgid "Captured {count} previews"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_live.py
 msgctxt "plural:two"
 msgid "Cascade garment limit ({limit}) reached; skipped {count} garments: {names}"
@@ -71159,6 +72894,11 @@ msgctxt "plural:two"
 msgid "Replace the whole text of this file in your working folder ({count:,} bytes)."
 msgstr ""
 
+#. src: angelo_agent/server_offload_ui.py
+msgctxt "plural:two"
+msgid "Requested cancellation for {count} server jobs"
+msgstr ""
+
 #. src: angelo_agent/char_precision_ui.py
 msgctxt "plural:two"
 msgid "Restored all {count} hair layer objects"
@@ -71225,6 +72965,16 @@ msgstr ""
 #. src: angelo_agent/volume_array_ui.py
 msgctxt "plural:two"
 msgid "Scaled {count} UV islands to {tile:.2f} m/UV."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:two"
+msgid "Scene QA clean · {count} baseline issues suppressed"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:two"
+msgid "Scene QA: {count} issues"
 msgstr ""
 
 #. src: angelo_agent/media_disclosure.py
@@ -71364,6 +73114,16 @@ msgctxt "plural:two"
 msgid "{count} PARTS FOUND"
 msgstr ""
 
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:two"
+msgid "{count} Remote Sessions"
+msgstr ""
+
+#. src: angelo_agent/bake_maps_headless.py
+msgctxt "plural:two"
+msgid "{count} UDIM tiles"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_joints_modal.py
 msgctxt "plural:two"
 msgid "{count} adjusted joints"
@@ -71405,6 +73165,12 @@ msgstr ""
 #. src: angelo_agent/ui_formats.py
 msgctxt "plural:two"
 msgid "{count} bytes"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:two"
+msgid "{count} cached frames"
 msgstr ""
 
 #. src: angelo_agent/job_chat.py
@@ -71547,9 +73313,25 @@ msgctxt "plural:two"
 msgid "{count} files changed"
 msgstr ""
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:two"
+msgid "{count} files changed outside"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:two"
+msgid "{count} files could not be restored"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:two"
+msgid "{count} files restored"
+msgstr ""
+
 #. src: angelo_agent/deformable_solver_ops.py
 #. src: angelo_agent/face_rig_card_live.py
 #. src: angelo_agent/hand_grab_ui.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:two"
 msgid "{count} frames"
 msgstr ""
@@ -71629,6 +73411,11 @@ msgctxt "plural:two"
 msgid "{count} islands are wider than a tile at {density} px/m (the widest spans {span} tiles): lower the density or the texture size"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgctxt "plural:two"
+msgid "{count} issues"
+msgstr ""
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgctxt "plural:two"
 msgid "{count} items"
@@ -71668,6 +73455,11 @@ msgctxt "plural:two"
 msgid "{count} limbs in {mode}"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_card.py
+msgctxt "plural:two"
+msgid "{count} macros"
+msgstr ""
+
 #. src: angelo_agent/bake_maps_card_corner.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/bake_maps_text.py
@@ -71680,6 +73472,7 @@ msgstr ""
 #. src: angelo_agent/hair_sculpt_ops.py
 #. src: angelo_agent/hair_ui.py
 #. src: angelo_agent/helpers_reports.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:two"
 msgid "{count} meshes"
 msgstr ""
@@ -71712,6 +73505,11 @@ msgstr ""
 #. src: angelo_agent/model_import_ui.py
 msgctxt "plural:two"
 msgid "{count} morph tracks did not match ({sample})"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:two"
+msgid "{count} new files removed"
 msgstr ""
 
 #. src: angelo_agent/detail_counts.py
@@ -71798,6 +73596,12 @@ msgctxt "plural:two"
 msgid "{count} panels"
 msgstr ""
 
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:two"
+msgid "{count} parked sessions ({mb} MB)"
+msgstr ""
+
 #. src: angelo_agent/studio_workflows.py
 msgctxt "plural:two"
 msgid "{count} parts failed; retry makes them again (paid)"
@@ -71847,6 +73651,12 @@ msgstr ""
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:two"
 msgid "{count} samples ({engine})"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:two"
+msgid "{count} saved chunks"
 msgstr ""
 
 #. src: angelo_agent/job_approvals.py
@@ -71904,6 +73714,7 @@ msgctxt "plural:two"
 msgid "{count} surfaces"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_ui.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/shape_key_card.py
 #. src: angelo_agent/shape_key_ui.py
@@ -72095,6 +73906,11 @@ msgctxt "plural:zero"
 msgid "Becomes one material on the {count} objects named in the request."
 msgstr ""
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:zero"
+msgid "Captured {count} previews"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_live.py
 msgctxt "plural:zero"
 msgid "Cascade garment limit ({limit}) reached; skipped {count} garments: {names}"
@@ -72350,6 +74166,11 @@ msgctxt "plural:zero"
 msgid "Replace the whole text of this file in your working folder ({count:,} bytes)."
 msgstr ""
 
+#. src: angelo_agent/server_offload_ui.py
+msgctxt "plural:zero"
+msgid "Requested cancellation for {count} server jobs"
+msgstr ""
+
 #. src: angelo_agent/char_precision_ui.py
 msgctxt "plural:zero"
 msgid "Restored all {count} hair layer objects"
@@ -72416,6 +74237,16 @@ msgstr ""
 #. src: angelo_agent/volume_array_ui.py
 msgctxt "plural:zero"
 msgid "Scaled {count} UV islands to {tile:.2f} m/UV."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:zero"
+msgid "Scene QA clean · {count} baseline issues suppressed"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:zero"
+msgid "Scene QA: {count} issues"
 msgstr ""
 
 #. src: angelo_agent/media_disclosure.py
@@ -72555,6 +74386,16 @@ msgctxt "plural:zero"
 msgid "{count} PARTS FOUND"
 msgstr ""
 
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:zero"
+msgid "{count} Remote Sessions"
+msgstr ""
+
+#. src: angelo_agent/bake_maps_headless.py
+msgctxt "plural:zero"
+msgid "{count} UDIM tiles"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_joints_modal.py
 msgctxt "plural:zero"
 msgid "{count} adjusted joints"
@@ -72596,6 +74437,12 @@ msgstr ""
 #. src: angelo_agent/ui_formats.py
 msgctxt "plural:zero"
 msgid "{count} bytes"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:zero"
+msgid "{count} cached frames"
 msgstr ""
 
 #. src: angelo_agent/job_chat.py
@@ -72738,9 +74585,25 @@ msgctxt "plural:zero"
 msgid "{count} files changed"
 msgstr ""
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:zero"
+msgid "{count} files changed outside"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:zero"
+msgid "{count} files could not be restored"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:zero"
+msgid "{count} files restored"
+msgstr ""
+
 #. src: angelo_agent/deformable_solver_ops.py
 #. src: angelo_agent/face_rig_card_live.py
 #. src: angelo_agent/hand_grab_ui.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:zero"
 msgid "{count} frames"
 msgstr ""
@@ -72820,6 +74683,11 @@ msgctxt "plural:zero"
 msgid "{count} islands are wider than a tile at {density} px/m (the widest spans {span} tiles): lower the density or the texture size"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgctxt "plural:zero"
+msgid "{count} issues"
+msgstr ""
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgctxt "plural:zero"
 msgid "{count} items"
@@ -72859,6 +74727,11 @@ msgctxt "plural:zero"
 msgid "{count} limbs in {mode}"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_card.py
+msgctxt "plural:zero"
+msgid "{count} macros"
+msgstr ""
+
 #. src: angelo_agent/bake_maps_card_corner.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/bake_maps_text.py
@@ -72871,6 +74744,7 @@ msgstr ""
 #. src: angelo_agent/hair_sculpt_ops.py
 #. src: angelo_agent/hair_ui.py
 #. src: angelo_agent/helpers_reports.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:zero"
 msgid "{count} meshes"
 msgstr ""
@@ -72903,6 +74777,11 @@ msgstr ""
 #. src: angelo_agent/model_import_ui.py
 msgctxt "plural:zero"
 msgid "{count} morph tracks did not match ({sample})"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:zero"
+msgid "{count} new files removed"
 msgstr ""
 
 #. src: angelo_agent/detail_counts.py
@@ -72989,6 +74868,12 @@ msgctxt "plural:zero"
 msgid "{count} panels"
 msgstr ""
 
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:zero"
+msgid "{count} parked sessions ({mb} MB)"
+msgstr ""
+
 #. src: angelo_agent/studio_workflows.py
 msgctxt "plural:zero"
 msgid "{count} parts failed; retry makes them again (paid)"
@@ -73038,6 +74923,12 @@ msgstr ""
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:zero"
 msgid "{count} samples ({engine})"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:zero"
+msgid "{count} saved chunks"
 msgstr ""
 
 #. src: angelo_agent/job_approvals.py
@@ -73095,6 +74986,7 @@ msgctxt "plural:zero"
 msgid "{count} surfaces"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_ui.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/shape_key_card.py
 #. src: angelo_agent/shape_key_ui.py

@@ -407,6 +407,8 @@ def sync_openpbr_to_principled(mat, params, nodegraph=None):
     _set_sock(bsdf, "Thin Wall", bool(merged["geometry_thin_walled"]))
     if nodegraph:
         _rebuild_mtlx_nodegraph(nt, bsdf, nodegraph)
+    from . import node_graph_coauthor
+    node_graph_coauthor.tidy_and_frame_node_tree(nt, add_frames=True, add_reroutes=True)
     return merged
 
 

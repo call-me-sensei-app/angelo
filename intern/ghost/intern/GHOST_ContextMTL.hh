@@ -65,6 +65,12 @@ class GHOST_ContextMTL : public GHOST_Context {
    */
   GHOST_TSuccess swapBufferRelease() override;
 
+  void setHDRMode(bool hdr) override;
+  bool isHDRMode() const override
+  {
+    return hdr_mode_;
+  }
+
   /**
    * Whether frames are presented while macOS reports the window fully covered (occluded).
    *
@@ -156,7 +162,10 @@ class GHOST_ContextMTL : public GHOST_Context {
   NSView *metal_view_;
   CAMetalLayer *metal_layer_;
   MTLRenderPipelineState *metal_render_pipeline_;
+  MTLRenderPipelineState *metal_render_pipeline_hdr_;
   bool owns_metal_device_;
+  bool hdr_mode_ = false;
+  int swapchain_size_ = 2;
   /** See #setPresentWhenOccluded. */
   bool present_when_occluded_ = true;
 

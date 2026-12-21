@@ -117,11 +117,55 @@ def _paeth(a, b, c):
     return b if pb <= pc else c
 
 
+def sweep_orphaned_scratch_dirs(base_dir=None, *, max_age_s=86400.0):
+    """Remove stale crashed Unreal scratch temp folders (``ang_ue_*``) older than ``max_age_s``."""
+    import time
+    root = Path(base_dir) if base_dir else Path(tempfile.gettempdir())
+    if not root.is_dir():
+        return 0
+    now = time.time()
+    removed = 0
+    try:
+        for entry in root.iterdir():
+            if not entry.is_dir() or not entry.name.startswith(SCRATCH_PREFIX):
+                continue
+            try:
+                if (now - entry.stat().st_mtime) >= float(max_age_s):
+                    shutil.rmtree(entry, ignore_errors=True)
+                    removed += 1
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return removed
+
+
 def _unfilter_scanlines(raw, width, height, bpp):
     stride = width * bpp
     expected = height * (1 + stride)
     if len(raw) < expected:
         raise ValueError("Truncated PNG image data")
+    # v3.1.0: Vectorized NumPy fast path for common PNG filter types (None=0, Sub=1, Up=2)
+    # eliminates 8M-iteration Python loops on 4K renders!
+    try:
+        import numpy as np
+        mat = np.frombuffer(raw, dtype=np.uint8, count=expected).reshape(height, 1 + stride)
+        flts = mat[:, 0]
+        if np.all(flts == 0):
+            return [memoryview(mat[r, 1:]) for r in range(height)]
+        if np.all((flts == 0) | (flts == 1) | (flts == 2)):
+            out = mat[:, 1:].copy()
+            for r in range(height):
+                f = int(flts[r])
+                if f == 2 and r > 0:
+                    out[r] = (out[r].astype(np.uint16) + out[r - 1].astype(np.uint16)).astype(np.uint8)
+                elif f == 1:
+                    # Exact cumulative sum per channel stride (bpp bytes per pixel); uint8 wraps mod 256.
+                    row_px = out[r].reshape(width, bpp)
+                    out[r] = np.cumsum(row_px, axis=0, dtype=np.uint8).ravel()
+            return [memoryview(out[r]) for r in range(height)]
+    except Exception:
+        pass
     rows = []
     prev = bytearray(stride)
     pos = 0

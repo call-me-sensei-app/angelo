@@ -44,10 +44,14 @@ NOT_A_GRANT = {
     **dict.fromkeys((
         "angelo.blockout_video_card", "angelo.mograph_fields_card", "angelo.openpbr_card", "angelo.pbr_paint_card",
         "angelo.pro_scene_card", "angelo.skin_voxel_card", "angelo.v27_char_card", "angelo.v27_physics_card",
-        "angelo.v30_fluids_card", "angelo.v30_pipeline_card", "angelo.studio_command_palette",
+        "angelo.v30_fluids_card", "angelo.v30_pipeline_card", "angelo.agent_macros_card", "angelo.studio_command_palette",
         "angelo.arch_cad_card", "angelo.foliage_studio", "angelo.game_dev_card", "angelo.jewelry_studio_card",
         "angelo.places_card", "angelo.vrm_panel",
     ), _OPENS),
+    "angelo.macro_save_last": _LOCAL,
+    "angelo.semantic_asset_reindex": _LOCAL,
+    "angelo.macro_run": _EXPORT,
+    "angelo.macro_batch_run": _EXPORT,
     "angelo.hair_texture_show": _OPENS,
     **dict.fromkeys(("angelo.hair_texture_draw", "angelo.hair_texture_layer", "angelo.hair_texture_select"), _SCENE),
     "angelo.pbr_brush_paint": _SCENE,
@@ -77,11 +81,11 @@ NOT_A_GRANT = {
         "angelo.helper_wheel",   # Quick Helpers' wheel: the person's pointer and keys choose; a choice runs as a click.
     ), _INPUT),
     **dict.fromkeys((
-        "angelo.flow_stop", "angelo.job_cancel",
+        "angelo.flow_stop", "angelo.job_cancel", "angelo.server_offload_cancel",
         "angelo.dismiss_native_suggestion", "angelo.decline", "angelo.stop", "angelo.remove_reference",
         "angelo.studio_library_off", "angelo.studio_library_free", "angelo.narrow",
         "angelo.clear_default_project_folder", "angelo.clear_project_folder",
-        "angelo.foliage_cancel_generate",
+        "angelo.foliage_cancel_generate", "angelo.scene_qa_baseline_clear",
     ), _NARROWS),
     **dict.fromkeys((
         "angelo.team_sign_out", "angelo.team_cancel_sign_in", "angelo.cancel_signin", "angelo.quick_connect_cancel",
@@ -93,6 +97,8 @@ NOT_A_GRANT = {
         "angelo.diag_cloth_playback_scan", "angelo.diag_face_sweep", "angelo.diag_hair_audit",
         "angelo.diag_prov_check", "angelo.diag_prov_pin", "angelo.diag_sk_compare", "angelo.diag_sk_snap",
         "angelo.jewelry_preflight", "angelo.vrm_validate",
+        "angelo.scene_qa_run", "angelo.scene_qa_sweep", "angelo.scene_qa_clearance",
+        "angelo.server_offload_probe",
     ), _INSPECTS),
     **dict.fromkeys((
         "angelo.flow_place_character", "angelo.flow_place", "angelo.flow_drop_items", "angelo.flow_add_recipe",
@@ -232,7 +238,13 @@ NOT_A_GRANT = {
         "angelo.motion_combo_toggle_ghost_overlay",
         "angelo.realtime_fur", "angelo.remove_realtime_fur", "angelo.restyle_realtime_fur",
         "angelo.surface_effect", "angelo.vrm_auto_setup", "angelo.vrm_list_op", "angelo.vrm_make_mtoon",
+        # v3.2.0 3DGS editing/relighting, node-graph co-authoring, visual 3D diff & Scene QA navigation: undoable scene ops.
+        "angelo.gsplat_crop", "angelo.gsplat_relight", "angelo.gsplat_composite",
+        "angelo.mesh_to_gsplat", "angelo.node_graph_coauthor_tidy", "angelo.visual_3d_diff",
+        "angelo.scene_qa_select", "angelo.scene_qa_jump_frame",
     ), _SCENE),
+    "angelo.scene_qa_baseline_accept": _LOCAL,
+    "angelo.gsplat_to_quad_pbr": _EXPORT,   # Writes optional baked PBR PNG maps under require_write_path; no provider call.
     "angelo.foliage_generate": ("local procedural photo-to-foliage extraction when use_ai=False (no provider call); "
                                 "when use_ai=True, refuses grant_guard.script_running() and requires a single-use "
                                 "foliage_approval token bound to the approved photo SHA-256, cost and frozen providers "
@@ -309,6 +321,9 @@ NOT_A_GRANT = {
         "angelo.import_vmd",            # Imports a local .vmd/.vpd motion or pose file chosen by the person (undoable).
         "angelo.arch_cad_pick_file",    # Picks a local STEP/IGES/DXF/DWG/3DM/IFC file for the CAD & Architecture card.
         "angelo.import_cad",            # Imports a local STEP/IGES/DXF/DWG/3DM file chosen by the person (undoable).
+        "angelo.import_vrm",            # Imports a local VRM 1.0/0.x avatar file chosen by the person (undoable).
+        "angelo.face_audio_lipsync",    # Reads a local WAV/VSE audio track to key ARKit-52 lip-sync curves (undoable).
+        "angelo.semantic_asset_search", # Searches local/studio asset index and pulls matched file into scene (undoable).
         ), _IMPORT),
     # One at a time, where a group's sentence would not say why.
     'angelo.discard_native_preview': "throws away a retained preview the agent built: narrows; the agent's own discard only says on its card what is lost",
@@ -530,6 +545,10 @@ GRANT_STATE = {
     "places_store.STATE_FILE": ("human-confirmed startup project folders (places.json: Working, Renders, Exports, "
                                 "References); persists approved folders and publishes recursive writable grant roots "
                                 "to write_roots (places_store.apply_approved_places, angelo.places_pick_folder: AUDIT)"),
+    "server_offload_prefs.CONFIG_FILENAME": (
+        "human-confirmed remote angelo-server offload endpoint settings (compute_server.json: url, enabled, "
+        "default_offload); written only via angelo.server_offload_config / configure_compute_server (AUDIT)"),
+    **dict.fromkeys(("voice_dictate.DICTATE_HELPER_WIN", "path:.angelo_release_runtime"), _G_CODE),
     # The motion folder (motion_install.root; doc/angelo/ai_motion.rst): the private runtime's interpreter, packages
     # and pinned archives, the workers it runs, the models it loads, which pack is installed and with which licences
     # accepted, and the CA bundle its pip trusts: together they decide what code the motion worker runs. Scripts never
@@ -560,9 +579,27 @@ NOT_GRANT_STATE = {
                      "path:angelo-dwg-", "path:angelo-blockout-",
                      "path:angelo-blockout-exr-", "path:angelo-codex-profile-",
                      "path:angelo_live_param_sync_", "path:_headless_preview", "path:_observations",
-                     "path:session-", "path:.angelo-stl-", "path:.angelo-tmp-"), _N_SCRATCH),
+                     "path:session-", "path:.angelo-stl-", "path:.angelo-tmp-",
+                     "path:angelo_udim_spill_", "path:.zst", "path:offload_scene.blend",
+                     "path:.angelo_bake_tiles_", "path:.angelo_dl_", "path:_uploads",
+                     "path:.angelo_asm_", "path:.angelo_cas_", "path:.angelo_cat_", "path:.angelo_cfg_",
+                     "path:.angelo_farm_", "path:.angelo_ff_", "path:.angelo_fm_", "path:.angelo_fs_",
+                     "path:.angelo_hl_", "path:.angelo_list_", "path:.angelo_mux_", "path:.angelo_qa_base_",
+                     "path:.angelo_up_", "path:angelo_file_txn_", "path:angelo_py_txn_",
+                     "path:bak_", "path:cohort_", "path:job_", "path:track_", "path:worker_",
+                     "path:checkpoint.blend", "path:checkpoint.blend.tmp", "path:manifest.json.tmp",
+                     "path:.meta.json", "path:.probe.json"), _N_SCRATCH),
     **dict.fromkeys(("path:.angelo_batch_cache.json", "path:.angelo_wedge_cache.json",
-                     "path:foliage_library", "path:cache", "path:fur_runtime", "path:procedural"), _N_WORK),
+                     "bake_maps_dirty.DIRTY_LEDGER_FILENAME", "path:agent-macros", "path:.angelo",
+                     "path:.angelo_qa_baseline.json",
+                     "path:foliage_library", "path:cache", "path:fur_runtime", "path:procedural",
+                     "path:_calibration", "path:_cas_chunks", "path:_conform", "path:_frame_store",
+                     "path:_obs", "path:_parked", "path:_shader_cache",
+                     "path:angelo_cas_chunks", "path:angelo_frame_store",
+                     "path:audio", "path:cas", "path:cas_chunks", "path:chunks", "path:commits",
+                     "path:cuda", "path:frame_store", "path:gl", "path:history", "path:mesa",
+                     "path:metal", "path:mux", "path:objects", "path:optix", "path:refs.json",
+                     "path:video"), _N_WORK),
     # Each chat's own folder (chat_workspace): its working files and the record of the one move out of the folder
     # every chat shared before 2.2.0. Which folder a chat's scripts reach is C's, from the run's call key; nothing here
     # widens it. The record only says which earlier-workspace folder a card opens, and only one named
@@ -694,6 +731,8 @@ NOT_GRANT_STATE = {
     ), _N_WORK),
     **dict.fromkeys((
         "studio_assets.FOLDER",
+        "semantic_asset_index.SEMANTIC_INDEX_DB",
+        "review_pins.REVIEW_PINS_FILE",
     ), _N_UI),
     **dict.fromkeys((
         "carry_over_links.RELINKING",
@@ -812,11 +851,14 @@ NOT_STATE = {
                      "motion_combo_timeline.NLA_TRACK_NAME", "review_provenance.PROVENANCE_PNG_KEY"), _X_NOT_FILE),
     **dict.fromkeys(("gpu_sim_native_bridge._LIB_PATH", "deformable_native_ctypes._LIB_PATH",
                      "server_pool_worker.HEADLESS_SCRIPT",
-                     "voice.DICTATE_HELPER", "path:Helpers", "path:agent-runtime", "path:/opt/angelo",
+                     "path:Helpers", "path:agent-runtime", "path:/opt/angelo",
+                     "path:occt", "path:libangelo_occt.dylib",
                      "path:release"), _X_SHIPPED),
     **dict.fromkeys(("path:/dev/dri", "path:/dev/nvidia0", "path:/Volumes", "path:/etc", "path:/var", "path:/home",
                      "path:/Applications/ODAFileConverter.app/Contents/MacOS/ODAFileConverter",
-                     "path:/proc/", "path:/proc/self/status", "path:/status"), _X_OTHER),
+                     "path:C:/ProgramData/chocolatey/bin", "path:C:/ffmpeg/bin", "path:ffmpeg",
+                     "path:/proc/self/status"), _X_OTHER),
+    **dict.fromkeys(("path:.bin", "path:.m4a", "path:.txt"), _X_NOT_FILE),
     "path::memory:": "SQLite in-memory database URI for read-only GeoPackage deserialization, no file on disk",
     **dict.fromkeys((
         "path:.cs", "path:.exr", "path:.gd", "path:.ue.json", "path:AngeloAsset_",
@@ -969,6 +1011,11 @@ NOT_STATE = {
         "path:.svg",
         "path:viewport.png",
         "path:final.png",
+        "path:_thumb.png",
+        "path:preview.png",
+        "path:_albedo.png",
+        "path:_normal.png",
+        "path:_roughness.png",
     ), _X_OUTPUT),
     **dict.fromkeys((
         "cli_client._IDENTITY_FILE", "view_looks.MATCAP", "path:angelo_change_clock.py", "path:angelo_headless.py",
@@ -987,6 +1034,7 @@ NOT_STATE = {
         "path:addons_core", "path:angelo_agent", "path:native",
         "path:config.ocio", "path:release/branding/angelo/exports",
         "scatter_spec.PRESET_DIR", "path:biomes", "path:%s.angelo-biome.json",   # The shipped biome presets.
+        "face_webcam_mocap.FACECAM_HELPER",
     ), _X_SHIPPED),
     **dict.fromkeys((
         "path:.bun", "path:.cargo", "path:.local", "path:/Applications", "path:/proc/self/mountinfo", "path:/tmp",

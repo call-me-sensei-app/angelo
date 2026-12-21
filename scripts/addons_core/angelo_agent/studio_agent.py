@@ -24,7 +24,6 @@ from .studio_spec import validate_studio
 from .studio_agent_video import kind_of, price_note, reference_list, video_generation, video_price
 from .studio_agent_3d import model_price, model_price_note, model_prices
 from .studio_controls import capabilities, generation_options  # noqa: F401 - re-exported: flows and tests import them here
-from .checkpoints import _transaction
 from .checkpoint_policy import MAX_CREATED_FILE, _file_info, _open_file, _private_directory, _unlink_file
 from .checkpoint_filesystem import (directory_info, entry_info, publish_new_file, require_anchored_files,
     sync_directory)
@@ -369,6 +368,7 @@ class StudioAgent:
             relative = str(target.relative_to(self.controller.files.root))
         except (OSError, ValueError) as error:
             raise StudioExportError(str(error)) from error
+        from .checkpoints import _transaction
         with _transaction(store.root):
             before = store.load(checkpoint)
             window = read_timeline(store)["boundary"]

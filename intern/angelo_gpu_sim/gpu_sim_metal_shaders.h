@@ -55,7 +55,8 @@ kernel void k_smoke_inject_burn(
   float yy = -0.5f * P.dom + (float(gid.y) + 0.5f) * P.cell;
   float zz = (float(gid.z) + 0.5f) * P.cell;
   float dx = xx - P.ep0, dy = yy - P.ep1, dz = zz - P.ep2;
-  float d = dens[i], t = temp[i], fl = fuel[i];
+  float d = dens[i], t = temp[i];
+  float fl = P.is_fire ? fuel[i] : 0.0f;
   if (dx * dx + dy * dy + dz * dz <= P.er2) {
     d = clamp(d + 0.65f * P.inj, 0.0f, 2.0f);
     t = clamp(t + (P.is_fire ? 1.8f : 0.9f) * P.inj, 0.0f, 4.0f);
@@ -75,7 +76,10 @@ kernel void k_smoke_inject_burn(
   }
   wi += P.dt * (P.buoyancy * t - 0.35f * d);
   u[i] = ui; v[i] = vi; w[i] = wi;
-  dens[i] = d; temp[i] = t; fuel[i] = fl;
+  dens[i] = d; temp[i] = t;
+  if (P.is_fire) {
+    fuel[i] = fl;
+  }
 }
 
 kernel void k_smoke_vort_curl(
@@ -1100,7 +1104,8 @@ kernel void k_xpbd_strand_substep(
     device float *vel [[buffer(1)]],
     device const float *rest_lens [[buffer(2)]],
     device const float *spheres [[buffer(3)]],
-    constant XpbdStrandParams &P [[buffer(4)]],
+    device float *prev_pos [[buffer(4)]],
+    constant XpbdStrandParams &P [[buffer(5)]],
     uint gid [[thread_position_in_grid]])
 {
   int s = int(gid);
@@ -1108,60 +1113,64 @@ kernel void k_xpbd_strand_substep(
   int np = P.pts_per_strand;
   int base = s * np * 3;
   int rbase = s * (np - 1);
-  float px[128], py[128], pz[128], ox[128], oy[128], oz[128];
   for (int i = 0; i < np; ++i) {
-    ox[i] = px[i] = pos[base + i * 3 + 0];
-    oy[i] = py[i] = pos[base + i * 3 + 1];
-    oz[i] = pz[i] = pos[base + i * 3 + 2];
+    int bi = base + i * 3;
+    float px = pos[bi + 0], py = pos[bi + 1], pz = pos[bi + 2];
+    prev_pos[bi + 0] = px; prev_pos[bi + 1] = py; prev_pos[bi + 2] = pz;
     if (i > 0) {
-      float vx = (vel[base + i * 3 + 0] + (P.gx + P.wx) * P.dt) * P.damp;
-      float vy = (vel[base + i * 3 + 1] + (P.gy + P.wy) * P.dt) * P.damp;
-      float vz = (vel[base + i * 3 + 2] + (P.gz + P.wz) * P.dt) * P.damp;
-      px[i] += vx * P.dt; py[i] += vy * P.dt; pz[i] += vz * P.dt;
+      float vx = (vel[bi + 0] + (P.gx + P.wx) * P.dt) * P.damp;
+      float vy = (vel[bi + 1] + (P.gy + P.wy) * P.dt) * P.damp;
+      float vz = (vel[bi + 2] + (P.gz + P.wz) * P.dt) * P.damp;
+      pos[bi + 0] = px + vx * P.dt;
+      pos[bi + 1] = py + vy * P.dt;
+      pos[bi + 2] = pz + vz * P.dt;
     }
   }
   for (int it = 0; it < P.iters; ++it) {
     for (int i = 0; i < np - 1; ++i) {
       float w0 = (i == 0) ? 0.0f : 1.0f;
-      float dx = px[i + 1] - px[i], dy = py[i + 1] - py[i], dz = pz[i + 1] - pz[i];
+      int b0 = base + i * 3, b1 = base + (i + 1) * 3;
+      float dx = pos[b1 + 0] - pos[b0 + 0], dy = pos[b1 + 1] - pos[b0 + 1], dz = pos[b1 + 2] - pos[b0 + 2];
       float len = sqrt(dx * dx + dy * dy + dz * dz);
       if (len > 1e-6f) {
         float err = (len - rest_lens[rbase + i]) / ((w0 + 1.0f + P.alpha_s) * len);
-        px[i] += w0 * err * dx; py[i] += w0 * err * dy; pz[i] += w0 * err * dz;
-        px[i + 1] -= err * dx; py[i + 1] -= err * dy; pz[i + 1] -= err * dz;
+        pos[b0 + 0] += w0 * err * dx; pos[b0 + 1] += w0 * err * dy; pos[b0 + 2] += w0 * err * dz;
+        pos[b1 + 0] -= err * dx; pos[b1 + 1] -= err * dy; pos[b1 + 2] -= err * dz;
       }
     }
     for (int i = 0; i < np - 2; ++i) {
       float w0 = (i == 0) ? 0.0f : 1.0f;
+      int b0 = base + i * 3, b2 = base + (i + 2) * 3;
       float rest2 = rest_lens[rbase + i] + rest_lens[rbase + i + 1];
-      float dx = px[i + 2] - px[i], dy = py[i + 2] - py[i], dz = pz[i + 2] - pz[i];
+      float dx = pos[b2 + 0] - pos[b0 + 0], dy = pos[b2 + 1] - pos[b0 + 1], dz = pos[b2 + 2] - pos[b0 + 2];
       float len = sqrt(dx * dx + dy * dy + dz * dz);
       if (len > 1e-6f && len < rest2) {
         float err = (len - rest2) / ((w0 + 1.0f + P.alpha_b) * len);
-        px[i] += w0 * err * dx; py[i] += w0 * err * dy; pz[i] += w0 * err * dz;
-        px[i + 2] -= err * dx; py[i + 2] -= err * dy; pz[i + 2] -= err * dz;
+        pos[b0 + 0] += w0 * err * dx; pos[b0 + 1] += w0 * err * dy; pos[b0 + 2] += w0 * err * dz;
+        pos[b2 + 0] -= err * dx; pos[b2 + 1] -= err * dy; pos[b2 + 2] -= err * dz;
       }
     }
     for (int i = 1; i < np; ++i) {
-      if (pz[i] < P.floor_z) pz[i] = P.floor_z;
+      int bi = base + i * 3;
+      float px = pos[bi + 0], py = pos[bi + 1], pz = pos[bi + 2];
+      if (pz < P.floor_z) pz = P.floor_z;
       for (int k = 0; k < P.num_spheres; ++k) {
         float cx = spheres[k * 4 + 0], cy = spheres[k * 4 + 1], cz = spheres[k * 4 + 2], cr = spheres[k * 4 + 3];
-        float rx = px[i] - cx, ry = py[i] - cy, rz = pz[i] - cz;
+        float rx = px - cx, ry = py - cy, rz = pz - cz;
         float d = sqrt(rx * rx + ry * ry + rz * rz);
         if (d < cr && d > 1e-6f) {
           float sc = cr / d;
-          px[i] = cx + rx * sc; py[i] = cy + ry * sc; pz[i] = cz + rz * sc;
+          px = cx + rx * sc; py = cy + ry * sc; pz = cz + rz * sc;
         }
       }
+      pos[bi + 0] = px; pos[bi + 1] = py; pos[bi + 2] = pz;
     }
   }
-  for (int i = 0; i < np; ++i) {
-    pos[base + i * 3 + 0] = px[i]; pos[base + i * 3 + 1] = py[i]; pos[base + i * 3 + 2] = pz[i];
-    if (i > 0) {
-      vel[base + i * 3 + 0] = clamp((px[i] - ox[i]) * P.inv_dt, -25.0f, 25.0f);
-      vel[base + i * 3 + 1] = clamp((py[i] - oy[i]) * P.inv_dt, -25.0f, 25.0f);
-      vel[base + i * 3 + 2] = clamp((pz[i] - oz[i]) * P.inv_dt, -25.0f, 25.0f);
-    }
+  for (int i = 1; i < np; ++i) {
+    int bi = base + i * 3;
+    vel[bi + 0] = clamp((pos[bi + 0] - prev_pos[bi + 0]) * P.inv_dt, -25.0f, 25.0f);
+    vel[bi + 1] = clamp((pos[bi + 1] - prev_pos[bi + 1]) * P.inv_dt, -25.0f, 25.0f);
+    vel[bi + 2] = clamp((pos[bi + 2] - prev_pos[bi + 2]) * P.inv_dt, -25.0f, 25.0f);
   }
 }
 
@@ -1247,6 +1256,363 @@ kernel void k_crowd_rvo_step(
   if (P.write_traj != 0) {
     int tidx = (P.frame_idx * P.na + i) * 2;
     traj_out[tidx + 0] = npx; traj_out[tidx + 1] = npy;
+  }
+}
+
+/* ==================== 8. GEODESIC VOXEL PARALLEL WAVE RELAXATION ==================== */
+
+struct GeodesicParams {
+  int n;
+  float voxel_size;
+};
+
+kernel void k_geodesic_relax(
+    device const uchar *solid [[buffer(0)]],
+    device const float *dist_in [[buffer(1)]],
+    device float *dist_out [[buffer(2)]],
+    device atomic_uint *changed [[buffer(3)]],
+    constant GeodesicParams &P [[buffer(4)]],
+    uint3 gid [[thread_position_in_grid]])
+{
+  int n = P.n;
+  int x = int(gid.x), y = int(gid.y), z = int(gid.z);
+  if (x >= n || y >= n || z >= n) return;
+  uint idx = idx3(x, y, z, n);
+  float best = dist_in[idx];
+  if (solid[idx] == 0) {
+    dist_out[idx] = best;
+    return;
+  }
+  float vs = P.voxel_size;
+  float orig = best;
+  for (int dz = -1; dz <= 1; ++dz) {
+    int nz = z + dz;
+    if (nz < 0 || nz >= n) continue;
+    for (int dy = -1; dy <= 1; ++dy) {
+      int ny = y + dy;
+      if (ny < 0 || ny >= n) continue;
+      for (int dx = -1; dx <= 1; ++dx) {
+        if (dx == 0 && dy == 0 && dz == 0) continue;
+        int nx = x + dx;
+        if (nx < 0 || nx >= n) continue;
+        uint nidx = idx3(nx, ny, nz, n);
+        if (solid[nidx] == 0) continue;
+        int manh = abs(dx) + abs(dy) + abs(dz);
+        if (manh > 1) {
+          bool bridge = (dx != 0 && solid[idx3(nx, y, z, n)] != 0) ||
+                        (dy != 0 && solid[idx3(x, ny, z, n)] != 0) ||
+                        (dz != 0 && solid[idx3(x, y, nz, n)] != 0);
+          if (!bridge) continue;
+        }
+        float step = (manh == 1) ? vs : ((manh == 2) ? (vs * 1.41421356f) : (vs * 1.73205081f));
+        float cand = dist_in[nidx] + step;
+        if (cand < best) best = cand;
+      }
+    }
+  }
+  dist_out[idx] = best;
+  if (best + 1e-6f < orig) {
+    if (atomic_load_explicit(changed, memory_order_relaxed) == 0u) {
+      atomic_store_explicit(changed, 1u, memory_order_relaxed);
+    }
+  }
+}
+
+/* ==================== 9. QUAD RETOPOLOGY 4-ROSY & EXTRINSIC POSITION SMOOTH ==================== */
+
+struct RetopoSmoothParams {
+  int num_verts;
+  int color_start;
+  int color_count;
+  float scale;
+  float inv_scale;
+  float damping;
+};
+
+inline float3 proj_tan(float3 v, float3 n) {
+  return v - n * dot(v, n);
+}
+
+inline float3 match_4rosy(float3 ref_v, float3 n, float3 cand_v) {
+  float3 c0 = proj_tan(cand_v, n);
+  float l0 = length(c0);
+  c0 = (l0 > 1e-7f) ? (c0 / l0) : ref_v;
+  float3 c1 = cross(n, c0);
+  float d0 = dot(ref_v, c0);
+  float d1 = dot(ref_v, c1);
+  if (fabs(d0) >= fabs(d1)) return (d0 >= 0.0f) ? c0 : -c0;
+  return (d1 >= 0.0f) ? c1 : -c1;
+}
+
+kernel void k_retopo_smooth_orient(
+    device const int *csr_row [[buffer(0)]],
+    device const int *csr_nbr [[buffer(1)]],
+    device const int *color_verts [[buffer(2)]],
+    device const float *normals [[buffer(3)]],
+    device const uchar *fixed_mask [[buffer(4)]],
+    device float *orient [[buffer(5)]],
+    constant RetopoSmoothParams &P [[buffer(6)]],
+    uint gid [[thread_position_in_grid]])
+{
+  if (int(gid) >= P.color_count) return;
+  int v = color_verts[P.color_start + int(gid)];
+  if (v < 0 || v >= P.num_verts) return;
+  if (fixed_mask[v] != 0) return;
+  int r0 = csr_row[v], r1 = csr_row[v + 1];
+  if (r1 <= r0) return;
+  float3 nv = float3(normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]);
+  float3 cur = float3(orient[v * 3], orient[v * 3 + 1], orient[v * 3 + 2]);
+  float3 acc = cur * (1.0f - P.damping);
+  float wn = P.damping / float(r1 - r0);
+  for (int e = r0; e < r1; ++e) {
+    int nb = csr_nbr[e];
+    float3 ov = float3(orient[nb * 3], orient[nb * 3 + 1], orient[nb * 3 + 2]);
+    acc += match_4rosy(cur, nv, ov) * wn;
+  }
+  acc = proj_tan(acc, nv);
+  float len = length(acc);
+  if (len > 1e-7f) {
+    acc /= len;
+    orient[v * 3 + 0] = acc.x;
+    orient[v * 3 + 1] = acc.y;
+    orient[v * 3 + 2] = acc.z;
+  }
+}
+
+kernel void k_retopo_smooth_pos(
+    device const int *csr_row [[buffer(0)]],
+    device const int *csr_nbr [[buffer(1)]],
+    device const int *color_verts [[buffer(2)]],
+    device const float *normals [[buffer(3)]],
+    device const uchar *fixed_mask [[buffer(4)]],
+    device const float *orient [[buffer(5)]],
+    device float *pos [[buffer(6)]],
+    constant RetopoSmoothParams &P [[buffer(7)]],
+    uint gid [[thread_position_in_grid]])
+{
+  if (int(gid) >= P.color_count) return;
+  int v = color_verts[P.color_start + int(gid)];
+  if (v < 0 || v >= P.num_verts) return;
+  if (fixed_mask[v] != 0) return;
+  int r0 = csr_row[v], r1 = csr_row[v + 1];
+  if (r1 <= r0) return;
+  float3 nv = float3(normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]);
+  float3 ov = float3(orient[v * 3], orient[v * 3 + 1], orient[v * 3 + 2]);
+  float3 tv = cross(nv, ov);
+  float3 pv = float3(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]);
+  float3 acc = float3(0.0f);
+  for (int e = r0; e < r1; ++e) {
+    int nb = csr_nbr[e];
+    float3 pn = float3(pos[nb * 3], pos[nb * 3 + 1], pos[nb * 3 + 2]);
+    float3 diff = pv - pn;
+    float ku = rint(dot(diff, ov) * P.inv_scale);
+    float kv = rint(dot(diff, tv) * P.inv_scale);
+    acc += pn + (ku * ov + kv * tv) * P.scale;
+  }
+  float3 avg = acc / float(r1 - r0);
+  float3 delta = proj_tan((avg - pv) * P.damping, nv);
+  pos[v * 3 + 0] = pv.x + delta.x;
+  pos[v * 3 + 1] = pv.y + delta.y;
+  pos[v * 3 + 2] = pv.z + delta.z;
+}
+
+/* ==================== 10. UV PACKING PARALLEL BIT-PACKED OCCUPANCY SCAN ==================== */
+
+struct UvScanParams {
+  int res;
+  int canvas_words;
+  int bm_w;
+  int bm_h;
+  int bm_words;
+  int step;
+  int max_used_x;
+  int max_used_y;
+};
+
+kernel void k_uv_pack_scan(
+    device const uint *canvas [[buffer(0)]],
+    device const uint *bm [[buffer(1)]],
+    device atomic_uint *best_packed [[buffer(2)]],
+    constant UvScanParams &P [[buffer(3)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+  int ox = int(gid.x) * P.step;
+  int oy = int(gid.y) * P.step;
+  if (ox + P.bm_w > P.res || oy + P.bm_h > P.res) return;
+  int ws = ox >> 5;
+  int bs = ox & 31;
+  for (int y = 0; y < P.bm_h; ++y) {
+    int crow = (oy + y) * P.canvas_words;
+    int brow = y * P.bm_words;
+    for (int w = 0; w < P.bm_words; ++w) {
+      uint m = bm[brow + w];
+      if (m == 0u) continue;
+      int dw = ws + w;
+      if (bs == 0) {
+        if ((canvas[crow + dw] & m) != 0u) return;
+      } else {
+        if ((canvas[crow + dw] & (m << uint(bs))) != 0u) return;
+        if (dw + 1 < P.canvas_words && (canvas[crow + dw + 1] & (m >> uint(32 - bs))) != 0u) return;
+      }
+    }
+  }
+  /* Pack score into top 12 bits, oy into middle 10 bits, ox into bottom 10 bits for atomic_min. */
+  uint ext = uint(max(P.max_used_y, oy + P.bm_h) + max(P.max_used_x, ox + P.bm_w));
+  uint key = ((ext & 0xFFFu) << 20u) | ((uint(oy) & 0x3FFu) << 10u) | (uint(ox) & 0x3FFu);
+  atomic_fetch_min_explicit(best_packed, key, memory_order_relaxed);
+}
+
+/* ==================== 11. COMPOSABLE PROCEDURAL TEXTURE DAG KERNEL ==================== */
+
+struct ProcDagParams {
+  int op_kind;
+  int res;
+  uint seed;
+  int octaves;
+  int blend_mode;
+  uint input_flags;
+  float scale;
+  float p0, p1, p2, p3, p4;
+};
+
+inline uint pcg_h(uint x) {
+  uint s = x * 747796405u + 2891336453u;
+  uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+  return (w >> 22u) ^ w;
+}
+
+inline float h2f(int ix, int iy, uint seed) {
+  uint h = pcg_h(uint(ix) * 374761393u + uint(iy) * 668265263u + seed * 1442695041u);
+  return float(h & 0x00FFFFFFu) * (1.0f / 16777216.0f);
+}
+
+inline float t_vnoise(float u, float v, int per, uint seed) {
+  float x = u * float(per), y = v * float(per);
+  int x0 = int(floor(x)), y0 = int(floor(y));
+  float fx = x - float(x0), fy = y - float(y0);
+  float sx = fx * fx * (3.0f - 2.0f * fx), sy = fy * fy * (3.0f - 2.0f * fy);
+  int wx0 = ((x0 % per) + per) % per, wx1 = (wx0 + 1) % per;
+  int wy0 = ((y0 % per) + per) % per, wy1 = (wy0 + 1) % per;
+  float nx0 = mix(h2f(wx0, wy0, seed), h2f(wx1, wy0, seed), sx);
+  float nx1 = mix(h2f(wx0, wy1, seed), h2f(wx1, wy1, seed), sx);
+  return mix(nx0, nx1, sy);
+}
+
+inline float sample_wrap_m(device const float *img, int res, float u, float v) {
+  float x = fract(u) * float(res), y = fract(v) * float(res);
+  int x0 = int(floor(x)) % res, y0 = int(floor(y)) % res;
+  int x1 = (x0 + 1) % res, y1 = (y0 + 1) % res;
+  float tx = fract(x), ty = fract(y);
+  float c0 = mix(img[y0 * res + x0], img[y0 * res + x1], tx);
+  float c1 = mix(img[y1 * res + x0], img[y1 * res + x1], tx);
+  return mix(c0, c1, ty);
+}
+
+kernel void k_proc_dag_op(
+    device const float *in_a [[buffer(0)]],
+    device const float *in_b [[buffer(1)]],
+    device float *out_buf [[buffer(2)]],
+    constant ProcDagParams &P [[buffer(3)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+  int x = int(gid.x), y = int(gid.y), res = P.res;
+  if (x >= res || y >= res) return;
+  int idx = y * res + x;
+  float inv_res = 1.0f / float(res);
+  float u = float(x) * inv_res, v = float(y) * inv_res;
+  if (P.op_kind == 0) {
+    int oct = clamp(P.octaves, 1, 8);
+    float pers = clamp(P.p0 > 0.0f ? P.p0 : 0.5f, 0.1f, 0.95f);
+    float lac = clamp(P.p1 > 0.0f ? P.p1 : 2.0f, 1.2f, 4.0f);
+    int per = max(2, int(rint(max(1.0f, P.scale))));
+    float amp = 1.0f, norm = 0.0f, acc = 0.0f;
+    for (int o = 0; o < oct; ++o) {
+      acc += amp * t_vnoise(u, v, per, P.seed + uint(o) * 97u);
+      norm += amp; amp *= pers;
+      per = max(per + 1, int(rint(float(per) * lac)));
+    }
+    out_buf[idx] = clamp(acc / max(1e-6f, norm), 0.0f, 1.0f);
+  } else if (P.op_kind == 1) {
+    int cells = max(2, int(rint(max(1.0f, P.scale))));
+    float jitter = clamp(P.p3 > 0.0f ? P.p3 : 0.85f, 0.0f, 1.0f);
+    float gx = u * float(cells), gy = v * float(cells);
+    int cx = int(floor(gx)), cy = int(floor(gy));
+    float d1 = 1e9f, d2 = 1e9f;
+    for (int oy = -1; oy <= 1; ++oy) {
+      for (int ox = -1; ox <= 1; ++ox) {
+        int nx = ((cx + ox) % cells + cells) % cells;
+        int ny = ((cy + oy) % cells + cells) % cells;
+        float px = float(cx + ox) + 0.5f + (h2f(nx, ny, P.seed) - 0.5f) * jitter;
+        float py = float(cy + oy) + 0.5f + (h2f(nx, ny, P.seed + 19937u) - 0.5f) * jitter;
+        float dist = length(float2(gx - px, gy - py));
+        if (dist < d1) { d2 = d1; d1 = dist; } else if (dist < d2) { d2 = dist; }
+      }
+    }
+    out_buf[idx] = clamp((P.p0 >= 0.5f) ? (d2 - d1) : d1, 0.0f, 1.0f);
+  } else if (P.op_kind == 2) {
+    int xp = (x + 1) % res, xm = (x + res - 1) % res;
+    int yp = (y + 1) % res, ym = (y + res - 1) % res;
+    float gx = (in_b[y * res + xp] - in_b[y * res + xm]) * 0.5f;
+    float gy = (in_b[yp * res + x] - in_b[ym * res + x]) * 0.5f;
+    out_buf[idx] = clamp(sample_wrap_m(in_a, res, u + gx * P.p0 * 0.1f, v + gy * P.p0 * 0.1f), 0.0f, 1.0f);
+  } else if (P.op_kind == 3) {
+    float intensity = P.p0 * 0.02f;
+    int samples = clamp(int(rint(P.p2)), 2, 16);
+    float cu = u, cv = v, acc = in_a[idx];
+    for (int s = 1; s < samples; ++s) {
+      int ix = int(floor(fract(cu) * float(res))) % res;
+      int iy = int(floor(fract(cv) * float(res))) % res;
+      float gx = (in_b[iy * res + ((ix + 1) % res)] - in_b[iy * res + ((ix + res - 1) % res)]) * 0.5f;
+      float gy = (in_b[((iy + 1) % res) * res + ix] - in_b[((iy + res - 1) % res) * res + ix]) * 0.5f;
+      cu += gx * intensity; cv += gy * intensity;
+      acc += sample_wrap_m(in_a, res, cu, cv);
+    }
+    out_buf[idx] = clamp(acc / float(samples), 0.0f, 1.0f);
+  } else if (P.op_kind == 4) {
+    float t = clamp((in_a[idx] - P.p0) / max(1e-5f, P.p1 - P.p0), 0.0f, 1.0f);
+    t = pow(t, 1.0f / clamp(P.p2 > 0.0f ? P.p2 : 1.0f, 0.05f, 10.0f));
+    out_buf[idx] = clamp(mix(P.p3, P.p4, t), 0.0f, 1.0f);
+  } else if (P.op_kind == 5) {
+    float hw = max(1e-4f, (1.0f - clamp(P.p1, 0.0f, 0.999f)) * 0.5f);
+    out_buf[idx] = clamp((in_a[idx] - (P.p0 - hw)) / max(1e-5f, 2.0f * hw), 0.0f, 1.0f);
+  } else if (P.op_kind == 6) {
+    float a = (P.input_flags & 1u) ? in_a[idx] : 0.0f;
+    float b = (P.input_flags & 2u) ? in_b[idx] : 0.0f;
+    float f = clamp(P.p2, 0.0f, 1.0f);
+    float rv = b;
+    if (P.blend_mode == 1) rv = a + b;
+    else if (P.blend_mode == 2) rv = a * b;
+    else if (P.blend_mode == 3) rv = 1.0f - (1.0f - a) * (1.0f - b);
+    else if (P.blend_mode == 4) rv = max(a, b);
+    else if (P.blend_mode == 5) rv = min(a, b);
+    else if (P.blend_mode == 6) rv = (a < 0.5f) ? (2.0f * a * b) : (1.0f - 2.0f * (1.0f - a) * (1.0f - b));
+    out_buf[idx] = clamp(mix(a, rv, f), 0.0f, 1.0f);
+  } else if (P.op_kind == 7) {
+    float str = (P.p0 > 0.0f) ? P.p0 : 2.4f;
+    int xp = (x + 1) % res, xm = (x + res - 1) % res;
+    int yp = (y + 1) % res, ym = (y + res - 1) % res;
+    float dhx = (in_a[y * res + xp] - in_a[y * res + xm]) * str;
+    float dhy = (in_a[yp * res + x] - in_a[ym * res + x]) * str;
+    float il = rsqrt(dhx * dhx + dhy * dhy + 1.0f);
+    out_buf[idx * 3 + 0] = 0.5f * (-dhx * il) + 0.5f;
+    out_buf[idx * 3 + 1] = 0.5f * (-dhy * il) + 0.5f;
+    out_buf[idx * 3 + 2] = 0.5f * il + 0.5f;
+  } else if (P.op_kind == 8) {
+    float str = (P.p0 > 0.0f) ? P.p0 : 1.0f;
+    int rad = clamp(int(rint(P.p1 > 0.0f ? P.p1 : 8.0f)), 1, 32);
+    float h0 = in_a[idx], occ = 0.0f;
+    for (int dir = 0; dir < 8; ++dir) {
+      float ang = float(dir) * (2.0f * kPi / 8.0f);
+      float dx = cos(ang), dy = sin(ang), ms = 0.0f;
+      for (int step = 1; step <= rad; ++step) {
+        int sx = ((x + int(rint(dx * float(step)))) % res + res) % res;
+        int sy = ((y + int(rint(dy * float(step)))) % res + res) % res;
+        float sl = (in_a[sy * res + sx] - h0) / (float(step) * inv_res * 8.0f + 1e-4f);
+        if (sl > ms) ms = sl;
+      }
+      occ += ms * rsqrt(1.0f + ms * ms);
+    }
+    out_buf[idx] = clamp(1.0f - (occ * 0.125f) * str, 0.0f, 1.0f);
   }
 }
 )MSL";

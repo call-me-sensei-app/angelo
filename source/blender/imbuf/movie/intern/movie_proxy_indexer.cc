@@ -30,6 +30,7 @@
 
 #include "MOV_read.hh"
 
+#include "angelo_ffmpeg_fast.hh"
 #include "ffmpeg_swscale.hh"
 #include "movie_proxy_indexer.hh"
 #include "movie_read.hh"
@@ -148,6 +149,7 @@ struct proxy_output_ctx {
 };
 
 static proxy_output_ctx *alloc_proxy_output_ffmpeg(MovieReader *anim,
+                                                   AVFormatContext *input_format_ctx,
                                                    AVCodecContext *codec_ctx,
                                                    AVStream *st,
                                                    IMB_Proxy_Size proxy_size,
@@ -187,79 +189,6 @@ static proxy_output_ctx *alloc_proxy_output_ffmpeg(MovieReader *anim,
   rv->st = avformat_new_stream(rv->of, nullptr);
   rv->st->id = 0;
 
-  rv->codec = avcodec_find_encoder(AV_CODEC_ID_H264);
-
-  rv->c = avcodec_alloc_context3(rv->codec);
-
-  if (!rv->codec) {
-    CLOG_ERROR(&LOG, "Could not build proxy '%s': failed to create video encoder", filepath);
-    avcodec_free_context(&rv->c);
-    avformat_free_context(rv->of);
-    MEM_delete(rv);
-    return nullptr;
-  }
-
-  rv->c->width = width;
-  rv->c->height = height;
-  rv->c->gop_size = 10;
-  rv->c->max_b_frames = 0;
-
-  const enum AVPixelFormat *pix_fmts = ffmpeg_get_pix_fmts(rv->c, rv->codec);
-  if (pix_fmts) {
-    rv->c->pix_fmt = pix_fmts[0];
-  }
-  else {
-    rv->c->pix_fmt = AV_PIX_FMT_YUVJ420P;
-  }
-
-  rv->c->sample_aspect_ratio = rv->st->sample_aspect_ratio = st->sample_aspect_ratio;
-
-  /* Use same output timebase as input: we seek within the proxy file
-   * using exact same frame numbers as if it was original file. So we want to
-   * match original frame-rate, plus any variable frames in the source file. */
-  rv->output_timebase = st->time_base;
-  rv->c->time_base = st->time_base;
-  rv->st->time_base = st->time_base;
-  rv->st->avg_frame_rate = st->avg_frame_rate;
-
-  /* This range matches #eFFMpegCrf. `crf_range_min` corresponds to lowest quality,
-   * `crf_range_max` to highest quality. */
-  const int crf_range_min = 32;
-  const int crf_range_max = 17;
-  int crf = round_fl_to_int((quality / 100.0f) * (crf_range_max - crf_range_min) + crf_range_min);
-
-  AVDictionary *codec_opts = nullptr;
-  /* High quality preset value. */
-  av_dict_set_int(&codec_opts, "crf", crf, 0);
-  /* Prefer smaller file-size. Presets from `veryslow` to `veryfast` produce output with very
-   * similar file-size, but there is big difference in performance.
-   * In some cases `veryfast` preset will produce smallest file-size. */
-  av_dict_set(&codec_opts, "preset", "veryfast", 0);
-  av_dict_set(&codec_opts, "tune", "fastdecode", 0);
-
-  if (rv->codec->capabilities & AV_CODEC_CAP_OTHER_THREADS) {
-    rv->c->thread_count = 0;
-  }
-  else {
-    rv->c->thread_count = MOV_thread_count();
-  }
-
-  if (rv->codec->capabilities & AV_CODEC_CAP_FRAME_THREADS) {
-    rv->c->thread_type = FF_THREAD_FRAME;
-  }
-  else if (rv->codec->capabilities & AV_CODEC_CAP_SLICE_THREADS) {
-    rv->c->thread_type = FF_THREAD_SLICE;
-  }
-
-  if (rv->of->oformat->flags & AVFMT_GLOBALHEADER) {
-    rv->c->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
-  }
-
-  rv->c->color_range = codec_ctx->color_range;
-  rv->c->color_primaries = codec_ctx->color_primaries;
-  rv->c->color_trc = codec_ctx->color_trc;
-  rv->c->colorspace = codec_ctx->colorspace;
-
   /* Angelo: the file protocol only (movie_util.hh, `ffmpeg_open_input_local`). */
   AVDictionary *local_only = nullptr;
   av_dict_set(&local_only, "protocol_whitelist", "file", 0);
@@ -274,23 +203,187 @@ static proxy_output_ctx *alloc_proxy_output_ffmpeg(MovieReader *anim,
                "Could not build proxy '%s': failed to create output file (%s)",
                filepath,
                error_str);
-    avcodec_free_context(&rv->c);
     avformat_free_context(rv->of);
     MEM_delete(rv);
     return nullptr;
   }
 
-  ret = avcodec_open2(rv->c, rv->codec, &codec_opts);
-  if (ret < 0) {
-    char error_str[AV_ERROR_MAX_STRING_SIZE];
-    av_make_error_string(error_str, AV_ERROR_MAX_STRING_SIZE, ret);
+  /* Use same output timebase as input: we seek within the proxy file
+   * using exact same frame numbers as if it was original file. So we want to
+   * match original frame-rate, plus any variable frames in the source file. */
+  AVRational proxy_framerate = st->avg_frame_rate;
+  if (proxy_framerate.num <= 0 || proxy_framerate.den <= 0) {
+    proxy_framerate = av_guess_frame_rate(input_format_ctx, st, nullptr);
+  }
+  if (proxy_framerate.num <= 0 || proxy_framerate.den <= 0) {
+    proxy_framerate = {24, 1};
+  }
 
-    CLOG_ERROR(
-        &LOG, "Could not build proxy '%s': failed to open video codec (%s)", filepath, error_str);
-    avcodec_free_context(&rv->c);
-    avformat_free_context(rv->of);
-    MEM_delete(rv);
-    return nullptr;
+  rv->output_timebase = st->time_base;
+  rv->st->time_base = st->time_base;
+  rv->st->avg_frame_rate = proxy_framerate;
+  rv->st->sample_aspect_ratio = st->sample_aspect_ratio;
+
+  /* This range matches #eFFMpegCrf. `crf_range_min` corresponds to lowest quality,
+   * `crf_range_max` to highest quality. */
+  const int crf_range_min = 32;
+  const int crf_range_max = 17;
+  int crf = round_fl_to_int((quality / 100.0f) * (crf_range_max - crf_range_min) + crf_range_min);
+
+  auto configure_proxy_common = [&](AVCodecContext *c) {
+    c->width = width;
+    c->height = height;
+    c->gop_size = 10;
+    c->max_b_frames = 0;
+    c->sample_aspect_ratio = st->sample_aspect_ratio;
+    c->time_base = st->time_base;
+    /* Set explicit framerate so HW encoders (NVENC/AMF/QSV/VideoToolbox) do not treat container
+     * timescale (1000..90000 Hz) as video FPS. */
+    c->framerate = proxy_framerate;
+    if (rv->of->oformat->flags & AVFMT_GLOBALHEADER) {
+      c->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    }
+    c->color_range = codec_ctx->color_range;
+    c->color_primaries = codec_ctx->color_primaries;
+    c->color_trc = codec_ctx->color_trc;
+    c->colorspace = codec_ctx->colorspace;
+  };
+
+  /* Try hardware H.264 encoder first for proxy generation; fall back cleanly to software. */
+  bool opened_codec = false;
+  if (angelo_ffmpeg_hw_encode_enabled() && width >= 64 && height >= 64 && (width & 1) == 0 &&
+      (height & 1) == 0)
+  {
+    AngeloHwEncoderCandidate candidates[8];
+    const int num_candidates = angelo_ffmpeg_hw_encoder_candidates(
+        AV_CODEC_ID_H264, candidates, ARRAY_SIZE(candidates));
+    for (int i = 0; i < num_candidates; i++) {
+      const AVCodec *hw_codec = avcodec_find_encoder_by_name(candidates[i].name);
+      if (hw_codec == nullptr) {
+        continue;
+      }
+      AVCodecContext *hw_c = avcodec_alloc_context3(hw_codec);
+      if (hw_c == nullptr) {
+        continue;
+      }
+      const AVPixelFormat hw_pix_fmt = angelo_ffmpeg_hw_pick_pix_fmt(
+          hw_c, hw_codec, AV_CODEC_ID_H264);
+      if (hw_pix_fmt == AV_PIX_FMT_NONE) {
+        avcodec_free_context(&hw_c);
+        continue;
+      }
+      configure_proxy_common(hw_c);
+      hw_c->pix_fmt = hw_pix_fmt;
+      hw_c->thread_count = (hw_codec->capabilities & AV_CODEC_CAP_OTHER_THREADS) ?
+                               0 :
+                               MOV_thread_count();
+
+      AVDictionary *hw_opts = nullptr;
+      switch (candidates[i].kind) {
+        case AngeloHwEncoderKind::VideoToolbox:
+          /* Require real hardware VideoToolbox encoder so non-HW hosts fall back to libx264. */
+          av_dict_set_int(&hw_opts, "allow_sw", 0, 0);
+          av_dict_set_int(&hw_opts, "realtime", 0, 0);
+          av_dict_set_int(&hw_opts, "prio_speed", 1, 0);
+          av_dict_set(&hw_opts, "profile", "high", 0);
+          hw_c->bit_rate = 0;
+          hw_c->flags |= AV_CODEC_FLAG_QSCALE;
+          hw_c->global_quality = clamp_i(quality, 35, 85) * FF_QP2LAMBDA;
+          break;
+        case AngeloHwEncoderKind::Nvenc:
+          av_dict_set(&hw_opts, "preset", "p2", 0);
+          av_dict_set(&hw_opts, "rc", "vbr", 0);
+          av_dict_set_int(&hw_opts, "cq", crf, 0);
+          hw_c->bit_rate = 0;
+          break;
+        case AngeloHwEncoderKind::Qsv:
+          av_dict_set(&hw_opts, "preset", "veryfast", 0);
+          av_dict_set_int(&hw_opts, "global_quality", crf, 0);
+          hw_c->bit_rate = 0;
+          break;
+        case AngeloHwEncoderKind::Amf:
+          av_dict_set(&hw_opts, "quality", "speed", 0);
+          av_dict_set(&hw_opts, "rc", "cqp", 0);
+          av_dict_set_int(&hw_opts, "qp_i", crf, 0);
+          av_dict_set_int(&hw_opts, "qp_p", crf, 0);
+          hw_c->bit_rate = 0;
+          break;
+        case AngeloHwEncoderKind::None:
+          break;
+      }
+
+      const int hw_ret = avcodec_open2(hw_c, hw_codec, &hw_opts);
+      av_dict_free(&hw_opts);
+      if (hw_ret >= 0) {
+        rv->codec = hw_codec;
+        rv->c = hw_c;
+        opened_codec = true;
+        break;
+      }
+      avcodec_free_context(&hw_c);
+    }
+  }
+
+  if (!opened_codec) {
+    rv->codec = avcodec_find_encoder(AV_CODEC_ID_H264);
+    rv->c = avcodec_alloc_context3(rv->codec);
+
+    if (!rv->codec || !rv->c) {
+      CLOG_ERROR(&LOG, "Could not build proxy '%s': failed to create video encoder", filepath);
+      avio_close(rv->of->pb);
+      avcodec_free_context(&rv->c);
+      avformat_free_context(rv->of);
+      MEM_delete(rv);
+      return nullptr;
+    }
+
+    configure_proxy_common(rv->c);
+
+    const enum AVPixelFormat *pix_fmts = ffmpeg_get_pix_fmts(rv->c, rv->codec);
+    if (pix_fmts) {
+      rv->c->pix_fmt = pix_fmts[0];
+    }
+    else {
+      rv->c->pix_fmt = AV_PIX_FMT_YUVJ420P;
+    }
+
+    AVDictionary *codec_opts = nullptr;
+    /* High quality preset value. */
+    av_dict_set_int(&codec_opts, "crf", crf, 0);
+    /* Prefer smaller file-size. Presets from `veryslow` to `veryfast` produce output with very
+     * similar file-size, but there is big difference in performance.
+     * In some cases `veryfast` preset will produce smallest file-size. */
+    av_dict_set(&codec_opts, "preset", "veryfast", 0);
+    av_dict_set(&codec_opts, "tune", "fastdecode", 0);
+
+    if (rv->codec->capabilities & AV_CODEC_CAP_OTHER_THREADS) {
+      rv->c->thread_count = 0;
+    }
+    else {
+      rv->c->thread_count = MOV_thread_count();
+    }
+
+    if (rv->codec->capabilities & AV_CODEC_CAP_FRAME_THREADS) {
+      rv->c->thread_type = FF_THREAD_FRAME;
+    }
+    else if (rv->codec->capabilities & AV_CODEC_CAP_SLICE_THREADS) {
+      rv->c->thread_type = FF_THREAD_SLICE;
+    }
+
+    ret = avcodec_open2(rv->c, rv->codec, &codec_opts);
+    av_dict_free(&codec_opts);
+    if (ret < 0) {
+      char error_str[AV_ERROR_MAX_STRING_SIZE];
+      av_make_error_string(error_str, AV_ERROR_MAX_STRING_SIZE, ret);
+
+      CLOG_ERROR(
+          &LOG, "Could not build proxy '%s': failed to open video codec (%s)", filepath, error_str);
+      avio_close(rv->of->pb);
+      avcodec_free_context(&rv->c);
+      avformat_free_context(rv->of);
+      MEM_delete(rv);
+      return nullptr;
+    }
   }
 
   avcodec_parameters_from_context(rv->st->codecpar, rv->c);
@@ -298,15 +391,42 @@ static proxy_output_ctx *alloc_proxy_output_ffmpeg(MovieReader *anim,
 
   rv->orig_height = st->codecpar->height;
 
+  auto cleanup_proxy_on_error = [&]() {
+    if (rv->sws_ctx != nullptr) {
+      ffmpeg_sws_release_context(rv->sws_ctx);
+      rv->sws_ctx = nullptr;
+    }
+    if (rv->frame != nullptr) {
+      av_frame_free(&rv->frame);
+    }
+    if (rv->of != nullptr && rv->of->pb != nullptr) {
+      avio_close(rv->of->pb);
+      rv->of->pb = nullptr;
+    }
+    avcodec_free_context(&rv->c);
+    avformat_free_context(rv->of);
+    MEM_delete(rv);
+  };
+
   if (st->codecpar->width != width || st->codecpar->height != height ||
       st->codecpar->format != rv->c->pix_fmt)
   {
     const size_t align = ffmpeg_get_buffer_alignment();
     rv->frame = av_frame_alloc();
+    if (rv->frame == nullptr) {
+      CLOG_ERROR(&LOG, "Could not build proxy '%s': failed to allocate video frame", filepath);
+      cleanup_proxy_on_error();
+      return nullptr;
+    }
     rv->frame->format = rv->c->pix_fmt;
     rv->frame->width = width;
     rv->frame->height = height;
-    av_frame_get_buffer(rv->frame, align);
+    if (av_frame_get_buffer(rv->frame, int(align)) < 0) {
+      CLOG_ERROR(
+          &LOG, "Could not build proxy '%s': failed to allocate video frame buffer", filepath);
+      cleanup_proxy_on_error();
+      return nullptr;
+    }
 
     rv->sws_ctx = ffmpeg_sws_get_context(st->codecpar->width,
                                          rv->orig_height,
@@ -319,6 +439,11 @@ static proxy_output_ctx *alloc_proxy_output_ffmpeg(MovieReader *anim,
                                          codec_ctx->color_range == AVCOL_RANGE_JPEG,
                                          -1,
                                          SWS_FAST_BILINEAR);
+    if (rv->sws_ctx == nullptr) {
+      CLOG_ERROR(&LOG, "Could not build proxy '%s': failed to create swscale context", filepath);
+      cleanup_proxy_on_error();
+      return nullptr;
+    }
   }
 
   ret = avformat_write_header(rv->of, nullptr);
@@ -329,13 +454,7 @@ static proxy_output_ctx *alloc_proxy_output_ffmpeg(MovieReader *anim,
     CLOG_ERROR(
         &LOG, "Could not build proxy '%s': failed to write header (%s)", filepath, error_str);
 
-    if (rv->frame) {
-      av_frame_free(&rv->frame);
-    }
-
-    avcodec_free_context(&rv->c);
-    avformat_free_context(rv->of);
-    MEM_delete(rv);
+    cleanup_proxy_on_error();
     return nullptr;
   }
 
@@ -351,10 +470,22 @@ static void add_to_proxy_output_ffmpeg(proxy_output_ctx *ctx,
   }
 
   const int64_t src_pts = frame ? frame->pts : AV_NOPTS_VALUE;
+#  if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(57, 30, 100)
+  const int64_t src_duration = frame ? av_get_frame_duration_in_pts_units(frame) : 0;
+#  endif
 
   if (ctx->sws_ctx && frame &&
       (frame->data[0] || frame->data[1] || frame->data[2] || frame->data[3]))
   {
+    if (angelo_make_frame_writable_discard(ctx->frame) < 0) {
+      CLOG_ERROR(
+          &LOG, "Building proxy '%s': failed to allocate writable proxy frame", ctx->of->url);
+      return;
+    }
+    ctx->frame->color_range = ctx->c->color_range;
+    ctx->frame->colorspace = ctx->c->colorspace;
+    ctx->frame->color_primaries = ctx->c->color_primaries;
+    ctx->frame->color_trc = ctx->c->color_trc;
     ffmpeg_sws_scale_frame(ctx->sws_ctx, ctx->frame, frame);
   }
 
@@ -367,6 +498,16 @@ static void add_to_proxy_output_ffmpeg(proxy_output_ctx *ctx,
     else {
       frame->pts = ctx->cfra;
     }
+#  if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(57, 30, 100)
+    int64_t frame_dur = 0;
+    if (src_duration > 0) {
+      frame_dur = av_rescale_q(src_duration, input_timebase, ctx->output_timebase);
+    }
+    if (frame_dur <= 0 && ctx->st->avg_frame_rate.num > 0 && ctx->st->avg_frame_rate.den > 0) {
+      frame_dur = av_rescale_q(1, av_inv_q(ctx->st->avg_frame_rate), ctx->output_timebase);
+    }
+    frame->duration = (frame_dur > 0) ? frame_dur : 1;
+#  endif
     ctx->cfra++;
   }
 
@@ -402,6 +543,13 @@ static void add_to_proxy_output_ffmpeg(proxy_output_ctx *ctx,
     }
 
     packet->stream_index = ctx->st->index;
+    if (packet->duration <= 0) {
+      int64_t pkt_dur = 0;
+      if (ctx->st->avg_frame_rate.num > 0 && ctx->st->avg_frame_rate.den > 0) {
+        pkt_dur = av_rescale_q(1, av_inv_q(ctx->st->avg_frame_rate), ctx->c->time_base);
+      }
+      packet->duration = (pkt_dur > 0) ? pkt_dur : 1;
+    }
     av_packet_rescale_ts(packet, ctx->c->time_base, ctx->st->time_base);
 #  ifdef FFMPEG_USE_DURATION_WORKAROUND
     my_guess_pkt_duration(ctx->of, ctx->st, packet);
@@ -585,8 +733,14 @@ static MovieProxyBuilder *proxy_builder_create(MovieReader *anim,
       int height = context->iCodecCtx->height * proxy_fac[i];
       width += width % 2;
       height += height % 2;
-      context->proxy_ctx[i] = alloc_proxy_output_ffmpeg(
-          anim, context->iCodecCtx, context->iStream, proxy_sizes[i], width, height, quality);
+      context->proxy_ctx[i] = alloc_proxy_output_ffmpeg(anim,
+                                                        context->iFormatCtx,
+                                                        context->iCodecCtx,
+                                                        context->iStream,
+                                                        proxy_sizes[i],
+                                                        width,
+                                                        height,
+                                                        quality);
       if (!context->proxy_ctx[i]) {
         proxy_sizes_in_use &= ~int(proxy_sizes[i]);
       }

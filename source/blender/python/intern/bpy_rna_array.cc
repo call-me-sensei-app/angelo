@@ -13,10 +13,12 @@
 
 #include "CLG_log.h"
 
+#include "BLI_fileops.hh"
 #include "BLI_utildefines.hh"
 
 #include "RNA_types.hh"
 
+#include "bpy_angelo_guard_rna.hh"
 #include "bpy_rna.hh"
 
 #include "MEM_guardedalloc.h"
@@ -69,6 +71,9 @@ using RNA_SetArrayFunc = void (*)(PointerRNA *ptr, PropertyRNA *prop, const char
 using RNA_SetIndexFunc = void (*)(PointerRNA *ptr, PropertyRNA *prop, int index, void *data_item);
 
 struct ItemConvertArgData {
+  PointerRNA *ptr;
+  PropertyRNA *prop;
+  bool check_range;
   union {
     struct {
       int range[2];
@@ -527,7 +532,13 @@ static char *copy_values(PyObject *seq,
   if (data && dim == 0) {
     if (MatrixObject_Check(seq)) {
       MatrixObject *pymat = reinterpret_cast<MatrixObject *>(seq);
-      const size_t allocsize = pymat->col_num * pymat->row_num * sizeof(float);
+      const int n_floats = pymat->col_num * pymat->row_num;
+      if (BLI_fileops_confine_possible() &&
+          BPY_angelo_guard_rna_float_array_refused(ptr, prop, pymat->matrix, n_floats, false))
+      {
+        return nullptr;
+      }
+      const size_t allocsize = size_t(n_floats) * sizeof(float);
 
       /* read callback already done by validate */
       /* since this is the first iteration we can assume data is allocated */
@@ -756,10 +767,37 @@ static void py_to_float(const ItemConvertArgData *arg, PyObject *py, char *data)
   *reinterpret_cast<float *>(data) = value;
 }
 
+static void py_to_float_strict(const ItemConvertArgData *arg, PyObject *py, char *data)
+{
+  const float *range = arg->float_data.range;
+  const double raw_d = PyFloat_AsDouble(py);
+  if (!PyErr_Occurred() && BPY_angelo_guard_rna_check_float_precomputed(
+                               arg->ptr, arg->prop, raw_d, range[0], range[1], arg->check_range))
+  {
+    return;
+  }
+  float value = float(raw_d);
+  CLAMP(value, range[0], range[1]);
+  *reinterpret_cast<float *>(data) = value;
+}
+
 static void py_to_int(const ItemConvertArgData *arg, PyObject *py, char *data)
 {
   const int *range = arg->int_data.range;
   int value = PyC_Long_AsI32(py);
+  CLAMP(value, range[0], range[1]);
+  *reinterpret_cast<int *>(data) = value;
+}
+
+static void py_to_int_strict(const ItemConvertArgData *arg, PyObject *py, char *data)
+{
+  const int *range = arg->int_data.range;
+  int value = PyC_Long_AsI32(py);
+  if (!PyErr_Occurred() && BPY_angelo_guard_rna_check_int_precomputed(
+                               arg->ptr, arg->prop, value, range[0], range[1], arg->check_range))
+  {
+    return;
+  }
   CLAMP(value, range[0], range[1]);
   *reinterpret_cast<int *>(data) = value;
 }
@@ -803,26 +841,49 @@ static void bool_set_index(PointerRNA *ptr, PropertyRNA *prop, int index, void *
 
 static void convert_item_init_float(PointerRNA *ptr,
                                     PropertyRNA *prop,
-                                    ItemConvert_FuncArg *convert_item)
+                                    ItemConvert_FuncArg *convert_item,
+                                    const bool check_range)
 {
   float *range = convert_item->arg.float_data.range;
-  convert_item->func = py_to_float;
-  RNA_property_float_range(ptr, prop, &range[0], &range[1]);
+  convert_item->arg.ptr = ptr;
+  convert_item->arg.prop = prop;
+  convert_item->arg.check_range = check_range;
+  if (BLI_fileops_confine_possible() && BPY_angelo_guard_rna_active()) {
+    convert_item->func = py_to_float_strict;
+    BPY_angelo_guard_rna_effective_float_range(ptr, prop, &range[0], &range[1]);
+  }
+  else {
+    convert_item->func = py_to_float;
+    RNA_property_float_range(ptr, prop, &range[0], &range[1]);
+  }
 }
 
 static void convert_item_init_int(PointerRNA *ptr,
                                   PropertyRNA *prop,
-                                  ItemConvert_FuncArg *convert_item)
+                                  ItemConvert_FuncArg *convert_item,
+                                  const bool check_range)
 {
   int *range = convert_item->arg.int_data.range;
-  convert_item->func = py_to_int;
-  RNA_property_int_range(ptr, prop, &range[0], &range[1]);
+  convert_item->arg.ptr = ptr;
+  convert_item->arg.prop = prop;
+  convert_item->arg.check_range = check_range;
+  if (BLI_fileops_confine_possible() && BPY_angelo_guard_rna_active()) {
+    convert_item->func = py_to_int_strict;
+    BPY_angelo_guard_rna_effective_int_range(ptr, prop, &range[0], &range[1]);
+  }
+  else {
+    convert_item->func = py_to_int;
+    RNA_property_int_range(ptr, prop, &range[0], &range[1]);
+  }
 }
 
-static void convert_item_init_bool(PointerRNA * /*ptr*/,
-                                   PropertyRNA * /*prop*/,
+static void convert_item_init_bool(PointerRNA *ptr,
+                                   PropertyRNA *prop,
                                    ItemConvert_FuncArg *convert_item)
 {
+  convert_item->arg.ptr = ptr;
+  convert_item->arg.prop = prop;
+  convert_item->arg.check_range = false;
   convert_item->func = py_to_bool;
 }
 
@@ -833,7 +894,7 @@ int pyrna_py_to_array(
   switch (RNA_property_type(prop)) {
     case PROP_FLOAT: {
       ItemConvert_FuncArg convert_item;
-      convert_item_init_float(ptr, prop, &convert_item);
+      convert_item_init_float(ptr, prop, &convert_item, param_data == nullptr);
 
       ret = py_to_array(py,
                         ptr,
@@ -849,7 +910,7 @@ int pyrna_py_to_array(
     }
     case PROP_INT: {
       ItemConvert_FuncArg convert_item;
-      convert_item_init_int(ptr, prop, &convert_item);
+      convert_item_init_int(ptr, prop, &convert_item, param_data == nullptr);
 
       ret = py_to_array(py,
                         ptr,
@@ -901,7 +962,7 @@ int pyrna_py_to_array_index(PointerRNA *ptr,
   switch (RNA_property_type(prop)) {
     case PROP_FLOAT: {
       ItemConvert_FuncArg convert_item;
-      convert_item_init_float(ptr, prop, &convert_item);
+      convert_item_init_float(ptr, prop, &convert_item, true);
 
       ret = py_to_array_index(py,
                               ptr,
@@ -918,7 +979,7 @@ int pyrna_py_to_array_index(PointerRNA *ptr,
     }
     case PROP_INT: {
       ItemConvert_FuncArg convert_item;
-      convert_item_init_int(ptr, prop, &convert_item);
+      convert_item_init_int(ptr, prop, &convert_item, true);
 
       ret = py_to_array_index(py,
                               ptr,

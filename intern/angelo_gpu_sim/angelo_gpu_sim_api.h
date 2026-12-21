@@ -20,6 +20,8 @@ enum AngeloGpuSimBackend {
   ANGELO_GPUSIM_BACKEND_METAL = 1,
   ANGELO_GPUSIM_BACKEND_CUDA = 2,
   ANGELO_GPUSIM_BACKEND_CPU = 3,
+  ANGELO_GPUSIM_BACKEND_HIP = 4,
+  ANGELO_GPUSIM_BACKEND_ONEAPI = 5,
 };
 
 typedef struct AngeloGpuSimBackendInfo {
@@ -30,6 +32,20 @@ typedef struct AngeloGpuSimBackendInfo {
   int32_t max_threads_per_group;
   char device_name[128];
 } AngeloGpuSimBackendInfo;
+
+/* Extended v3.1.0 capability & memory-pool telemetry (strictly additive to BackendInfo). */
+typedef struct AngeloGpuSimBackendInfoV2 {
+  int32_t has_metal;
+  int32_t has_cuda;
+  int32_t has_hip;
+  int32_t has_oneapi;
+  int32_t recommended_backend;
+  int32_t cpu_cores;
+  int32_t max_threads_per_group;
+  int64_t pool_bytes_cached;
+  int32_t pool_buffers_cached;
+  char device_name[128];
+} AngeloGpuSimBackendInfoV2;
 
 typedef struct AngeloSmokeDesc {
   int32_t grid_res;       /* N in [4, 128] */
@@ -198,7 +214,7 @@ ANGELO_GPUSIM_API int32_t angelo_gpu_sim_crowd_rvo_run(const AngeloCrowdRvoDesc 
                                                        int32_t *out_min_sep_viol,
                                                        int32_t backend);
 
-/* Native C++17 26-connected multi-source Geodesic Voxel Dijkstra skin binder. */
+/* Native C++17 / GPU 26-connected multi-source Geodesic Voxel skin binder. */
 ANGELO_GPUSIM_API int32_t angelo_gpu_sim_geodesic_voxel_run(const AngeloGeodesicVoxelDesc *desc,
                                                             const uint8_t *solid_mask,
                                                             const int32_t *bone_seed_voxels,
@@ -206,6 +222,130 @@ ANGELO_GPUSIM_API int32_t angelo_gpu_sim_geodesic_voxel_run(const AngeloGeodesic
                                                             const float *vert_pos,
                                                             float *out_weights,
                                                             int32_t backend);
+
+/* ==================== v3.1.0 NATIVE C++ / GPU EXTENSIONS ==================== */
+
+typedef struct AngeloVoxelizeGeodesicDesc {
+  int32_t grid_res;        /* [8, 128] */
+  int32_t num_mesh_verts;
+  int32_t num_mesh_tris;
+  int32_t num_bones;       /* [1, 256] */
+  int32_t num_eval_verts;  /* [1, 2000000] */
+  int32_t bind_mode;       /* 0 = GEODESIC_VOXEL, 1 = HYBRID_HEAT */
+  float falloff;           /* [0.5, 8.0] */
+  float heat_blend;        /* [0.0, 1.0] used when bind_mode == 1 */
+  float domain_min[3];
+  float voxel_size;
+} AngeloVoxelizeGeodesicDesc;
+
+typedef struct AngeloRetopoSmoothDesc {
+  int32_t num_verts;
+  int32_t num_colors;
+  int32_t iterations;
+  int32_t mode;            /* 0 = ORIENTATION_4ROSY, 1 = POSITION_EXTRINSIC */
+  float scale;             /* target quad edge length (used in mode == 1) */
+  float inv_scale;
+  float damping;           /* [0.1, 1.0] */
+} AngeloRetopoSmoothDesc;
+
+typedef struct AngeloUvPackDesc {
+  int32_t num_islands;
+  int32_t total_tris;
+  int32_t grid_res;        /* occupancy bitmap resolution [64, 1024] */
+  int32_t rotation_steps;  /* e.g. 1, 2, 4, 8, 16 */
+  float margin;            /* normalized [0, 0.1] */
+  int32_t allow_rotate;    /* 0 or 1 */
+} AngeloUvPackDesc;
+
+enum AngeloProcDagOpKind {
+  ANGELO_PROCDAG_NOISE = 0,
+  ANGELO_PROCDAG_VORONOI = 1,
+  ANGELO_PROCDAG_WARP = 2,
+  ANGELO_PROCDAG_SLOPE_BLUR = 3,
+  ANGELO_PROCDAG_LEVELS = 4,
+  ANGELO_PROCDAG_HISTOGRAM_SCAN = 5,
+  ANGELO_PROCDAG_BLEND = 6,
+  ANGELO_PROCDAG_HEIGHT_TO_NORMAL = 7,
+  ANGELO_PROCDAG_HEIGHT_TO_AO = 8,
+};
+
+typedef struct AngeloProcDagOpDesc {
+  int32_t op_kind;         /* AngeloProcDagOpKind */
+  int32_t resolution;      /* [16, 4096] */
+  int32_t seed;
+  int32_t octaves;
+  int32_t blend_mode;      /* 0=MIX, 1=ADD, 2=MULTIPLY, 3=SCREEN, 4=MAX, 5=MIN, 6=OVERLAY */
+  float scale;
+  float param0;            /* intensity / persistence / in_low / position / strength */
+  float param1;            /* lacunarity / in_high / contrast / radius */
+  float param2;            /* gamma / factor / samples */
+  float param3;            /* out_low / jitter */
+  float param4;            /* out_high */
+} AngeloProcDagOpDesc;
+
+/* Query extended v3.1.0 hardware backend capabilities (including HIP, oneAPI & pool bytes). */
+ANGELO_GPUSIM_API void angelo_gpu_sim_backend_info_v2(AngeloGpuSimBackendInfoV2 *out);
+
+/* Immediately free idle pooled GPU scratch buffers across active backends. */
+ANGELO_GPUSIM_API void angelo_gpu_sim_purge_pool(void);
+
+/* End-to-end native interior voxelization + barrier-checked bone seeding + GPU/CPU geodesic binding. */
+ANGELO_GPUSIM_API int32_t angelo_gpu_sim_voxelize_and_geodesic_run(
+    const AngeloVoxelizeGeodesicDesc *desc,
+    const float *mesh_verts,
+    const int32_t *mesh_tris,
+    const float *bone_heads,
+    const float *bone_tails,
+    const float *eval_verts,
+    float *out_weights,
+    int32_t *out_solid_count,
+    int32_t backend);
+
+/* Multi-source weighted surface mesh Dijkstra / Voronoi labeling (cloth geodesic weights). */
+ANGELO_GPUSIM_API int32_t angelo_gpu_sim_mesh_geodesic_voronoi(
+    int32_t num_verts,
+    const int32_t *csr_row_ptr,
+    const int32_t *csr_nbrs,
+    const float *csr_weights,
+    int32_t num_seeds,
+    const int32_t *seed_verts,
+    const int32_t *seed_labels,
+    int32_t *out_labels,
+    float *out_dists,
+    int32_t backend);
+
+/* Graph-colored 4-RoSy orientation & extrinsic position smoothing for quad retopology. */
+ANGELO_GPUSIM_API int32_t angelo_gpu_sim_retopo_smooth_run(
+    const AngeloRetopoSmoothDesc *desc,
+    const int32_t *csr_row_ptr,
+    const int32_t *csr_nbrs,
+    const int32_t *color_offsets,
+    const int32_t *color_verts,
+    const float *normals,
+    const uint8_t *fixed_mask,
+    float *inout_orient,
+    float *inout_pos,
+    int32_t backend);
+
+/* Bit-packed occupancy-grid multi-angle UV island packer.
+ * out_transforms: [num_islands * 4] = (tx, ty, angle_rad, scale) per island. */
+ANGELO_GPUSIM_API int32_t angelo_gpu_sim_uv_pack_run(
+    const AngeloUvPackDesc *desc,
+    const float *uv_tris,
+    const int32_t *island_tri_offsets,
+    const int32_t *island_order,
+    float *out_transforms,
+    float *out_efficiency,
+    int32_t backend);
+
+/* Native GPU / multi-core CPU procedural texture composable DAG node evaluator.
+ * out_buf: [res*res] scalar for most ops, [res*res*3] for HEIGHT_TO_NORMAL. */
+ANGELO_GPUSIM_API int32_t angelo_gpu_sim_proc_dag_op(
+    const AngeloProcDagOpDesc *desc,
+    const float *in_a,
+    const float *in_b,
+    float *out_buf,
+    int32_t backend);
 
 #ifdef __cplusplus
 }

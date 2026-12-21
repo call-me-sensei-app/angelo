@@ -21,10 +21,8 @@ Standard library only; no bpy.
 
 import base64
 import hashlib
-import html
 from dataclasses import dataclass
 
-from . import rtl_text
 from .team_page_art import WORDMARK
 from .ui_text import n_
 
@@ -156,6 +154,7 @@ def templates():
 
 def _angelo_first(translate, template):
     """As ``ui_text``: a template marked with the "Angelo" context keeps Angelo's meaning; a browser shapes Arabic itself."""
+    from . import rtl_text
     translated = translate(template, "Angelo")
     translated = translated if translated != template else translate(template)
     return rtl_text.to_logical(translated) if rtl_text.is_visual(translated) else translated
@@ -195,6 +194,7 @@ class Pages:
 
     def render(self, kind, **fields):
         """``(status, headers, body bytes)`` of one state. Fields are escaped; ``reason``/``contact`` are text."""
+        import html
         state = STATES.get(kind, STATES["not_found"])
         host = self.console_url.split("://", 1)[-1]
         values = {key: html.escape(self.text(value)) for key, value in fields.items() if value}

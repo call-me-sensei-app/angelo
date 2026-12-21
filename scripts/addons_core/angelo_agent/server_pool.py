@@ -64,7 +64,7 @@ class WarmServerWorker:
                  max_jobs=DEFAULT_MAX_JOBS_PER_WORKER,
                  max_rss_mb=DEFAULT_MAX_WORKER_RSS_MB,
                  hard_rss_mb=DEFAULT_HARD_WORKER_RSS_MB,
-                 stateful=False):
+                 stateful=False, cpu_only=False, shader_cache_dir=None):
         self.worker_id = int(worker_id)
         self.binary = Path(binary)
         self.script = Path(script)
@@ -75,6 +75,8 @@ class WarmServerWorker:
         self.max_rss_mb = float(max_rss_mb or 0.0)
         self.hard_rss_mb = max(0.0, float(hard_rss_mb or 0.0))
         self.stateful = bool(stateful)
+        self.cpu_only = bool(cpu_only)
+        self.shader_cache_dir = str(shader_cache_dir) if shader_cache_dir else None
         self.private_dir = None
         self._stderr_log = None
         self.process = None
@@ -103,7 +105,11 @@ class WarmServerWorker:
                 self.workspace_root, self.private_dir, self.allowed_input_roots,
                 stateful=self.stateful, hard_rss_mb=self.hard_rss_mb,
             )
-            env = worker_environment(os.environ, self.private_dir)
+            env = worker_environment(
+                os.environ, self.private_dir,
+                cpu_only=self.cpu_only, shader_cache_dir=self.shader_cache_dir,
+                workspace_root=self.workspace_root,
+            )
             stderr_fh = open(self._stderr_log, "wb")
             popen_opts = {
                 "env": app_launch.child_environment(env, str(cmd[0]), sys.platform),

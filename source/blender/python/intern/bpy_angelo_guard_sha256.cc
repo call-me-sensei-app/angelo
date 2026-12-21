@@ -68,23 +68,58 @@ static void block(uint32_t state[8], const uint8_t chunk[64])
   state[7] += h;
 }
 
-void sha256(const void *data, size_t size, uint8_t r_digest[32])
+void Sha256Stream::init()
 {
-  uint32_t state[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-                       0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+  state[0] = 0x6a09e667;
+  state[1] = 0xbb67ae85;
+  state[2] = 0x3c6ef372;
+  state[3] = 0xa54ff53a;
+  state[4] = 0x510e527f;
+  state[5] = 0x9b05688c;
+  state[6] = 0x1f83d9ab;
+  state[7] = 0x5be0cd19;
+  buf_len = 0;
+  total_bytes = 0;
+}
+
+void Sha256Stream::update(const void *data, size_t size)
+{
+  if (size == 0) {
+    return;
+  }
   const uint8_t *bytes = static_cast<const uint8_t *>(data);
-  size_t offset = 0;
-  for (; offset + 64 <= size; offset += 64) {
-    block(state, bytes + offset);
+  total_bytes += uint64_t(size);
+  if (buf_len > 0) {
+    const size_t take = (64 - buf_len < size) ? (64 - buf_len) : size;
+    memcpy(buf + buf_len, bytes, take);
+    buf_len += take;
+    bytes += take;
+    size -= take;
+    if (buf_len == 64) {
+      block(state, buf);
+      buf_len = 0;
+    }
   }
+  while (size >= 64) {
+    block(state, bytes);
+    bytes += 64;
+    size -= 64;
+  }
+  if (size > 0) {
+    memcpy(buf, bytes, size);
+    buf_len = size;
+  }
+}
+
+void Sha256Stream::finalize(uint8_t r_digest[32])
+{
   uint8_t tail[128] = {0};
-  const size_t rest = size - offset;
-  if (rest > 0) {
-    memcpy(tail, bytes + offset, rest);
+  if (buf_len > 0) {
+    memcpy(tail, buf, buf_len);
   }
-  tail[rest] = 0x80;
-  const size_t tail_size = rest < 56 ? 64 : 128;
-  const uint64_t bits = uint64_t(size) * 8;
+  tail[buf_len] = 0x80;
+  const size_t tail_size = buf_len < 56 ? 64 : 128;
+  const uint64_t bits = total_bytes * 8;
   for (int i = 0; i < 8; i++) {
     tail[tail_size - 1 - i] = uint8_t(bits >> (8 * i));
   }
@@ -98,6 +133,15 @@ void sha256(const void *data, size_t size, uint8_t r_digest[32])
     r_digest[i * 4 + 2] = uint8_t(state[i] >> 8);
     r_digest[i * 4 + 3] = uint8_t(state[i]);
   }
+  buf_len = 0;
+}
+
+void sha256(const void *data, size_t size, uint8_t r_digest[32])
+{
+  Sha256Stream ctx;
+  ctx.init();
+  ctx.update(data, size);
+  ctx.finalize(r_digest);
 }
 
 }  // namespace blender::angelo_guard

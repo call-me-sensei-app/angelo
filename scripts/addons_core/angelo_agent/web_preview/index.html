@@ -14,6 +14,15 @@
 <body>
 <main class="stage">
   <canvas id="view" aria-label="3D preview"></canvas>
+  <div class="pin-layer" id="pin-layer" aria-label="3D review pins"></div>
+  <div class="pin-composer" id="pin-composer" hidden>
+    <input type="text" id="pin-author" placeholder="Your name (Client)" value="Client">
+    <textarea id="pin-note" rows="2" placeholder="Describe change for Angelo chat…"></textarea>
+    <div class="pin-actions">
+      <button type="button" id="pin-submit" class="primary">Drop Pin</button>
+      <button type="button" id="pin-cancel">Cancel</button>
+    </div>
+  </div>
   <div class="hint" id="empty" hidden></div>
   <div class="loading" id="loading" aria-hidden="true"><span></span></div>
   <div class="compare" id="compare-view" data-mode="wipe" hidden>
@@ -35,6 +44,8 @@
       <button type="button" id="frame-all" aria-pressed="false"></button>
     </div>
     <button type="button" id="frame-follow" aria-pressed="false"></button>
+    <button type="button" id="pin-mode" aria-pressed="false">Pin</button>
+    <button type="button" id="diff-toggle" aria-pressed="false">3D Diff</button>
     <button type="button" id="compare" class="primary" aria-pressed="false"></button>
     <div class="group compare-tools" id="compare-tools">
       <button type="button" id="mode-wipe" aria-pressed="true"></button>
@@ -72,6 +83,11 @@
     <section aria-labelledby="carry-title">
       <h2 id="carry-title"></h2>
       <ul class="findings" id="findings"></ul>
+    </section>
+    <section aria-labelledby="pins-title" class="review-pins">
+      <h2 id="pins-title">Review Pins &amp; 3D Diff</h2>
+      <div id="diff-summary" class="diff-summary"></div>
+      <ul class="pin-list" id="pin-list"></ul>
     </section>
     <section aria-labelledby="settings-title" class="settings">
       <h2 id="settings-title"></h2>

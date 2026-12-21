@@ -207,6 +207,15 @@ class Texture {
   {
     return gpu_image_usage_flags_;
   }
+  /**
+   * Hint the backend that an idle pooled texture's backing pages can be marked purgeable
+   * (`make_volatile = true`) or must be restored non-volatile (`make_volatile = false`).
+   * Returns false if the OS purged the backing storage while volatile so the pool can reallocate.
+   */
+  virtual bool set_purgeable(bool /*make_volatile*/)
+  {
+    return true;
+  }
   bool is_texture_view() const
   {
     return source_texture_ != nullptr;
