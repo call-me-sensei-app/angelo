@@ -68,7 +68,8 @@ func _enter_tree() -> void:
 	client = LinkClient.new({"engine": "godot", "godot": str(Engine.get_version_info().get("string", "")),
 			"project": _project_root(), "project_name": _project_name(), "plugin": VERSION,
 			# "acks": this editor tells Angelo what it showed (previewed) and re-imported (reimported).
-			"capabilities": ["durable", "live", "acks"]})
+			# "bidirectional": live two-way transform, camera, and MaterialX parameter sync (v3.2.0).
+			"capabilities": ["durable", "live", "acks", "bidirectional"]})
 	_connect(client.message, _on_message)
 	_connect(client.state_changed, _on_state)
 	preview = LivePreview.new()
@@ -117,6 +118,91 @@ func _exit_tree() -> void:
 		filesystem.resources_reimported.disconnect(_on_reimported)
 
 
+var _since_sync_poll: float = 0.0
+var _last_node_xforms: Dictionary = {}   # instance_id -> [position, quaternion, scale]
+var _suppress_until: Dictionary = {}     # instance_id -> Time.get_ticks_msec()
+
+
+func push_transform_delta(node: Node3D) -> void:
+	if node == null or linked == "" or client == null or not client.is_ready():
+		return
+	var pos: Vector3 = node.position
+	var q: Quaternion = node.quaternion
+	var s: Vector3 = node.scale
+	client.request({
+		"type": "transform_sync", "name": String(node.name),
+		"location": [pos.x, pos.y, pos.z],
+		"rotation_quat": [q.x, q.y, q.z, q.w],
+		"scale": [s.x, s.y, s.z],
+	})
+
+
+func push_material_delta(mat_name: String, params: Dictionary) -> void:
+	if mat_name == "" or params.is_empty() or linked == "" or client == null or not client.is_ready():
+		return
+	client.request({"type": "material_sync", "material": mat_name, "parameters": params})
+
+
+func _linked_roots() -> Array[Node]:
+	var roots: Array[Node] = []
+	if linked == "":
+		return roots
+	var scene_root: Node = EditorInterface.get_edited_scene_root()
+	if scene_root == null:
+		return roots
+	var stack: Array[Node] = [scene_root]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n.scene_file_path == linked:
+			roots.append(n)
+			continue
+		for child in n.get_children():
+			stack.append(child)
+	return roots
+
+
+func _find_linked_node(target_name: String) -> Node:
+	if target_name == "":
+		return null
+	for r in _linked_roots():
+		if String(r.name) == target_name:
+			return r
+		var found: Node = r.find_child(target_name, true, false)
+		if found != null:
+			return found
+	return null
+
+
+func _poll_outbound_edits() -> void:
+	if linked == "" or client == null or not client.is_ready():
+		_last_node_xforms.clear()
+		return
+	var now_ms: int = Time.get_ticks_msec()
+	var seen: Dictionary = {}
+	for r in _linked_roots():
+		var stack: Array[Node] = [r]
+		while not stack.is_empty():
+			var n: Node = stack.pop_back()
+			if n is Node3D:
+				var nid: int = n.get_instance_id()
+				seen[nid] = true
+				var cur: Array = [n.position, n.quaternion, n.scale]
+				if int(_suppress_until.get(nid, 0)) > now_ms:
+					_last_node_xforms[nid] = cur
+				elif _last_node_xforms.has(nid):
+					var prev: Array = _last_node_xforms[nid]
+					if (prev[0] as Vector3).distance_squared_to(cur[0]) > 1e-8 or not (prev[1] as Quaternion).is_equal_approx(cur[1]) or (prev[2] as Vector3).distance_squared_to(cur[2]) > 1e-8:
+						_last_node_xforms[nid] = cur
+						push_transform_delta(n)
+				else:
+					_last_node_xforms[nid] = cur
+			for child in n.get_children():
+				stack.append(child)
+	for nid in _last_node_xforms.keys():
+		if not seen.has(nid):
+			_last_node_xforms.erase(nid)
+
+
 func _process(delta: float) -> void:
 	client.poll()
 	for asset: String in _owed.keys():   # Refused last time: Godot was importing (its own scan of the file, say).
@@ -135,6 +221,10 @@ func _process(delta: float) -> void:
 	if _since_refresh > 0.5:
 		_since_refresh = 0.0
 		preview.refresh_hidden()
+	_since_sync_poll += delta
+	if _since_sync_poll >= 0.1:
+		_since_sync_poll = 0.0
+		_poll_outbound_edits()
 
 
 ## Whether this editor has what the plugin needs (Godot 4.4: EditorContextMenuPlugin).
@@ -285,10 +375,106 @@ func _on_message(header: Dictionary, payload: PackedByteArray) -> void:
 				preview.clear()
 				if LinkClient.text_of(header.get("reason")) != "engine":   # Not when this editor asked.
 					_notify("Angelo stopped editing %s. It shows here as last saved." % asset.get_file(), false)
+		"scene_delta":
+			_apply_scene_delta(header, payload)
 		"status":
 			var code: String = LinkClient.text_of(header.get("code"))
 			_notify(LinkClient.text_of(header.get("message")), code.ends_with("failed"))
 	_update_button()
+
+
+## Bidirectional Live-Link v3.2.0: apply incremental transforms, materials, lights & vertex deltas strictly under linked roots.
+func _apply_scene_delta(header: Dictionary, payload: PackedByteArray) -> void:
+	if linked == "":
+		return
+	var ur: EditorUndoRedoManager = get_undo_redo()
+	var now_ms: int = Time.get_ticks_msec()
+	var transforms: Array = header.get("transforms", [])
+	if not transforms.is_empty():
+		ur.create_action("Angelo Live Sync")
+		for item in transforms:
+			if not (item is Dictionary):
+				continue
+			var target: Node = _find_linked_node(str(item.get("name", "")))
+			if target is Node3D:
+				var nid: int = target.get_instance_id()
+				_suppress_until[nid] = now_ms + 400
+				var loc: Array = item.get("location", [])
+				if loc.size() == 3:
+					var new_pos := Vector3(float(loc[0]), float(loc[1]), float(loc[2]))
+					ur.add_do_property(target, "position", new_pos)
+					ur.add_undo_property(target, "position", target.position)
+				var q: Array = item.get("rotation_quat", [])
+				if q.size() == 4:
+					var new_q := Quaternion(float(q[0]), float(q[1]), float(q[2]), float(q[3])).normalized()
+					ur.add_do_property(target, "quaternion", new_q)
+					ur.add_undo_property(target, "quaternion", target.quaternion)
+				var sc: Array = item.get("scale", [])
+				if sc.size() == 3:
+					var new_sc := Vector3(float(sc[0]), float(sc[1]), float(sc[2]))
+					ur.add_do_property(target, "scale", new_sc)
+					ur.add_undo_property(target, "scale", target.scale)
+				if item.has("visible"):
+					ur.add_do_property(target, "visible", bool(item["visible"]))
+					ur.add_undo_property(target, "visible", target.visible)
+		ur.commit_action()
+	for l_item in header.get("lights", []):
+		if not (l_item is Dictionary):
+			continue
+		var lnode: Node = _find_linked_node(str(l_item.get("name", "")))
+		if lnode is Light3D:
+			if l_item.has("energy"):
+				lnode.light_energy = float(l_item["energy"])
+			var col: Array = l_item.get("color", [])
+			if col.size() >= 3:
+				lnode.light_color = Color(float(col[0]), float(col[1]), float(col[2]))
+	var mats: Array = header.get("materials", [])
+	if not mats.is_empty():
+		var mat_map: Dictionary = {}
+		for m_item in mats:
+			if m_item is Dictionary and m_item.has("material") and m_item.get("parameters") is Dictionary:
+				mat_map[str(m_item["material"])] = m_item["parameters"]
+		for r in _linked_roots():
+			var stack: Array[Node] = [r]
+			while not stack.is_empty():
+				var n: Node = stack.pop_back()
+				if n is MeshInstance3D and n.mesh != null:
+					for s_idx in range(n.mesh.get_surface_count()):
+						var mat: Material = n.get_active_material(s_idx)
+						if mat is StandardMaterial3D and mat_map.has(mat.resource_name):
+							var p: Dictionary = mat_map[mat.resource_name]
+							if p.has("base_color") and p["base_color"] is Array and p["base_color"].size() >= 3:
+								var bc: Array = p["base_color"]
+								mat.albedo_color = Color(float(bc[0]), float(bc[1]), float(bc[2]), float(bc[3]) if bc.size() > 3 else 1.0)
+							if p.has("roughness"):
+								mat.roughness = clampf(float(p["roughness"]), 0.0, 1.0)
+							if p.has("metallic"):
+								mat.metallic = clampf(float(p["metallic"]), 0.0, 1.0)
+				for child in n.get_children():
+					stack.append(child)
+	for md in header.get("mesh_deltas", []):
+		if not (md is Dictionary) or payload.is_empty():
+			continue
+		var mnode: Node = _find_linked_node(str(md.get("name", "")))
+		var off: int = int(md.get("byte_offset", 0))
+		var blen: int = int(md.get("byte_length", 0))
+		if mnode is MeshInstance3D and mnode.mesh is ArrayMesh and off >= 0 and blen > 0 and off + blen <= payload.size():
+			var floats: PackedFloat32Array = payload.slice(off, off + blen).to_float32_array()
+			var nv: int = floats.size() / 3
+			var am: ArrayMesh = mnode.mesh
+			if am.get_surface_count() > 0:
+				var arrs: Array = am.surface_get_arrays(0)
+				if arrs.size() > Mesh.ARRAY_VERTEX and arrs[Mesh.ARRAY_VERTEX] is PackedVector3Array and (arrs[Mesh.ARRAY_VERTEX] as PackedVector3Array).size() == nv:
+					var verts := PackedVector3Array()
+					verts.resize(nv)
+					for vi in range(nv):
+						verts[vi] = Vector3(floats[vi * 3], floats[vi * 3 + 1], floats[vi * 3 + 2])
+					arrs[Mesh.ARRAY_VERTEX] = verts
+					var smat: Material = am.surface_get_material(0)
+					am.clear_surfaces()
+					am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrs)
+					if smat != null:
+						am.surface_set_material(0, smat)
 
 
 ## The connection's state: when it drops (Angelo quit, crashed or turned the link off) the preview ends, said once.

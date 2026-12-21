@@ -57,10 +57,10 @@ float3 texel_to_direction(float2 local_texel, SphereProbePixelArea texel_area)
 }
 
 /* Apply correct bias and scale for the given level of detail. */
-float2 miplvl_scale_bias(float mip_lvl, SphereProbeUvArea uv_area, float2 uv)
+float2 miplvl_scale_bias(float mip_lvl, SphereProbeUvArea uv_area, float2 uv, float atlas_res)
 {
   /* Add 0.5 to avoid rounding error. */
-  int mip_0_res = int(float(SPHERE_PROBE_ATLAS_RES) * uv_area.scale + 0.5f);
+  int mip_0_res = int(atlas_res * uv_area.scale + 0.5f);
   float mip_lvl_res = float(mip_0_res >> int(mip_lvl));
   float mip_lvl_res_inv = 1.0f / mip_lvl_res;
   /* We place texel centers at the edges of the octahedron, to avoid artifacts caused by
@@ -76,24 +76,25 @@ void direction_to_uv(float3 L,
                      float lod_min,
                      float lod_max,
                      SphereProbeUvArea uv_area,
+                     float atlas_res,
                      float2 &altas_uv_min,
                      float2 &altas_uv_max)
 {
   float2 octahedral_uv = octahedral_uv_from_direction(L);
   /* We use a custom per mip level scaling and bias. This avoid some projection artifact and
    * padding border waste. But we need to do the mipmap interpolation ourself. */
-  float2 local_uv_min = miplvl_scale_bias(lod_min, uv_area, octahedral_uv);
-  float2 local_uv_max = miplvl_scale_bias(lod_max, uv_area, octahedral_uv);
+  float2 local_uv_min = miplvl_scale_bias(lod_min, uv_area, octahedral_uv, atlas_res);
+  float2 local_uv_max = miplvl_scale_bias(lod_max, uv_area, octahedral_uv, atlas_res);
   /* Remap into atlas location. */
   altas_uv_min = local_uv_min * uv_area.scale + uv_area.offset;
   altas_uv_max = local_uv_max * uv_area.scale + uv_area.offset;
 }
 
 /* Single mip variant. */
-float2 direction_to_uv(float3 L, float lod, SphereProbeUvArea uv_area)
+float2 direction_to_uv(float3 L, float lod, SphereProbeUvArea uv_area, float atlas_res)
 {
   float2 altas_uv_min, altas_uv_max_unused;
-  direction_to_uv(L, lod, 0.0f, uv_area, altas_uv_min, altas_uv_max_unused);
+  direction_to_uv(L, lod, 0.0f, uv_area, atlas_res, altas_uv_min, altas_uv_max_unused);
   return altas_uv_min;
 }
 
@@ -228,7 +229,9 @@ struct LightprobeSphereRenderData {
     float mix_fac = lod - lod_min;
 
     float2 altas_uv_min, altas_uv_max;
-    lightprobe::sphere::direction_to_uv(L, lod_min, lod_max, uv_area, altas_uv_min, altas_uv_max);
+    float atlas_res = float(textureSize(lightprobe_spheres_tx, 0).x);
+    lightprobe::sphere::direction_to_uv(
+        L, lod_min, lod_max, uv_area, atlas_res, altas_uv_min, altas_uv_max);
 
     float4 color_min = textureLod(
         lightprobe_spheres_tx, float3(altas_uv_min, uv_area.layer), lod_min);

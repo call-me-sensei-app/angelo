@@ -673,28 +673,12 @@ void ShadowModule::init()
   const size_t pool_byte_size = enabled_ ? size_t(scene.eevee.shadow_pool_size) * square_i(1024) :
                                            1;
   const size_t page_byte_size = square_i(shadow_page_size_) * sizeof(int);
-  shadow_page_len_ = int(divide_ceil_ul(pool_byte_size, page_byte_size));
-  shadow_page_len_ = min_ii(shadow_page_len_, SHADOW_MAX_PAGE);
+  const int max_page_len = min_ii(int(divide_ceil_ul(pool_byte_size, page_byte_size)),
+                                  SHADOW_MAX_PAGE);
+  const int max_atlas_layers = max_ii(1, int(divide_ceil_u(max_page_len, SHADOW_PAGE_PER_LAYER)));
 
-  const int2 atlas_extent = shadow_page_size_ * int2(SHADOW_PAGE_PER_ROW, SHADOW_PAGE_PER_COL);
-  const int atlas_layers = divide_ceil_u(shadow_page_len_, SHADOW_PAGE_PER_LAYER);
-
-  eGPUTextureUsage tex_usage = GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_SHADER_WRITE |
-                               GPU_TEXTURE_USAGE_ATOMIC;
-  if (atlas_tx_.ensure_2d_array(atlas_type, atlas_extent, atlas_layers, tex_usage)) {
-    /* Global update. */
-    do_full_update_ = true;
-    reset_viewport_shadow_cache(true);
-  }
-
-  /* Make allocation safe. Avoids crash later on. */
-  if (!atlas_tx_.is_valid()) {
-    atlas_tx_.ensure_2d_array(ShadowModule::atlas_type, int2(1), 1);
-    inst_.info_append_i18n(
-        "Error: Could not allocate shadow atlas. Most likely out of GPU memory.");
-  }
-
-  /* Read end of the swap-chain to avoid stall. */
+  /* Read end of the swap-chain to avoid stall, before sizing the viewport atlas so dynamic
+   * growth can take effect immediately on this frame without emitting a false overflow error. */
   if (inst_.is_viewport() && enabled_) {
     const int swaps = inst_.sampling.finished_viewport() ? int(statistics_buf_.size()) : 1;
     for (int s = 0; s < swaps; s++) {
@@ -718,13 +702,25 @@ void ShadowModule::init()
 
       bool has_error = false;
       if (stats.page_used_count > shadow_page_len_) {
-        has_error = true;
-        vp_pool_overflowed_ = true;
-        inst_.info_append_i18n(
-            "Error: Shadow buffer full, may result in missing shadows and lower "
-            "performance. ({} / {})",
-            stats.page_used_count,
-            shadow_page_len_);
+        const int cur_vp_layers = (vp_dynamic_layers_ > 0) ? vp_dynamic_layers_ :
+                                                             min_ii(4, max_atlas_layers);
+        if (inst_.use_scene_lights() && cur_vp_layers < max_atlas_layers) {
+          /* Grow the dynamic viewport shadow atlas on demand up to the user's pool budget. */
+          const int needed_pages = min_ii(stats.page_used_count, max_page_len);
+          const int needed_layers = int(divide_ceil_u(needed_pages, SHADOW_PAGE_PER_LAYER));
+          vp_dynamic_layers_ = min_ii(max_atlas_layers, max_ii(cur_vp_layers * 2, needed_layers));
+          has_error = true;
+          vp_pool_overflowed_ = false;
+        }
+        else {
+          has_error = true;
+          vp_pool_overflowed_ = true;
+          inst_.info_append_i18n(
+              "Error: Shadow buffer full, may result in missing shadows and lower "
+              "performance. ({} / {})",
+              stats.page_used_count,
+              shadow_page_len_);
+        }
       }
       else {
         vp_pool_overflowed_ = false;
@@ -743,6 +739,50 @@ void ShadowModule::init()
         }
       }
     }
+  }
+
+  int atlas_layers = max_atlas_layers;
+  if (inst_.is_viewport() && enabled_) {
+    if (!inst_.use_scene_lights()) {
+      /* Material Preview / Studio HDRI mode does not cast scene VSM shadows; avoid allocating a
+       * 512 MiB atlas upfront. */
+      atlas_layers = 1;
+    }
+    else {
+      if (vp_dynamic_layers_ <= 0) {
+        /* Start with a modest 4-layer (64 MiB) viewport atlas and grow automatically on overflow. */
+        vp_dynamic_layers_ = min_ii(4, max_atlas_layers);
+      }
+      else {
+        vp_dynamic_layers_ = clamp_i(vp_dynamic_layers_, 1, max_atlas_layers);
+      }
+      atlas_layers = vp_dynamic_layers_;
+    }
+    shadow_page_len_ = min_ii(atlas_layers * SHADOW_PAGE_PER_LAYER, max_page_len);
+  }
+  else {
+    shadow_page_len_ = max_page_len;
+  }
+
+  const int2 atlas_extent = shadow_page_size_ * int2(SHADOW_PAGE_PER_ROW, SHADOW_PAGE_PER_COL);
+
+  eGPUTextureUsage tex_usage = GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_SHADER_WRITE |
+                               GPU_TEXTURE_USAGE_ATOMIC;
+  if (atlas_tx_.ensure_2d_array(atlas_type, atlas_extent, atlas_layers, tex_usage)) {
+    /* Global update. Also clear stale statistics ring entries from the previous atlas size. */
+    do_full_update_ = true;
+    reset_viewport_shadow_cache(true);
+    for (int i = 0; i < statistics_buf_.size(); i++) {
+      statistics_buf_.current().clear_to_zero();
+      statistics_buf_.swap();
+    }
+  }
+
+  /* Make allocation safe. Avoids crash later on. */
+  if (!atlas_tx_.is_valid()) {
+    atlas_tx_.ensure_2d_array(ShadowModule::atlas_type, int2(1), 1);
+    inst_.info_append_i18n(
+        "Error: Could not allocate shadow atlas. Most likely out of GPU memory.");
   }
 
   atlas_tx_.filter_mode(false);

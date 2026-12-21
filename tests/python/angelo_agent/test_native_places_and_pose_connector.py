@@ -492,9 +492,41 @@ class VoiceDictationTests(unittest.TestCase):
                 ),
                 str(override_bin),
             )
-            # Non-macOS never discovers the macOS Speech binary.
+            # Non-macOS never discovers the macOS Contents/Helpers binary,
+            # but discovers their own platform Helpers/angelo_dictate[.exe] when bundled!
             self.assertIsNone(voice.dictate_helper_path(platform="win32", binary=str(binary), environ={}))
             self.assertIsNone(voice.dictate_helper_path(platform="linux", binary=str(binary), environ={}))
+
+            win_dir = root / "AngeloWin"
+            win_bin = win_dir / "Angelo.exe"
+            win_helper = win_dir / "Helpers" / "angelo_dictate.exe"
+            win_helper.parent.mkdir(parents=True)
+            win_bin.write_bytes(b"exe")
+            win_helper.write_bytes(b"MZ")
+            self.assertEqual(
+                voice.dictate_helper_path(platform="win32", binary=str(win_bin), environ={}),
+                str(win_helper),
+            )
+            win_info = voice.dictation_backend(platform="win32", binary=str(win_bin), environ={})
+            self.assertEqual(win_info["mode"], "windows_on_device_helper")
+            self.assertTrue(win_info["on_device"])
+            self.assertTrue(win_info["available"])
+
+            lin_dir = root / "AngeloLinux"
+            lin_bin = lin_dir / "angelo"
+            lin_helper = lin_dir / "Helpers" / "angelo_dictate"
+            lin_helper.parent.mkdir(parents=True)
+            lin_bin.write_bytes(b"elf")
+            lin_helper.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+            lin_helper.chmod(lin_helper.stat().st_mode | stat.S_IXUSR)
+            self.assertEqual(
+                voice.dictate_helper_path(platform="linux", binary=str(lin_bin), environ={}),
+                str(lin_helper),
+            )
+            lin_info = voice.dictation_backend(platform="linux", binary=str(lin_bin), environ={})
+            self.assertEqual(lin_info["mode"], "linux_on_device_helper")
+            self.assertTrue(lin_info["on_device"])
+            self.assertTrue(lin_info["available"])
 
     def test_honest_cross_platform_dictation_status_copy(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -555,7 +587,7 @@ class VoiceDictationTests(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
                 probe = voice.probe_dictation_helper(str(out_bin))
                 self.assertEqual(probe.get("event"), "probe")
-                self.assertEqual(probe.get("version"), "3.0.0")
+                self.assertEqual(probe.get("version"), "3.2.0")
                 self.assertIn("on_device", probe)
                 self.assertIn("available", probe)
 

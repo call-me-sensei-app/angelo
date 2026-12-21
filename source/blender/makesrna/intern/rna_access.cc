@@ -101,16 +101,8 @@ void RNA_init()
   brna.structs_map.reserve(2048);
 
   for (std::unique_ptr<StructRNA> &srna : RNA_blender_rna_get().structs) {
-    if (!srna->cont.prop_lookup_set) {
-      srna->cont.prop_lookup_set =
-          MEM_new<CustomIDVectorSet<PropertyRNA *, PropertyRNAIdentifierGetter>>(__func__);
-
-      for (PropertyRNA &prop : srna->cont.properties) {
-        if (!(prop.flag_internal & PROP_INTERN_BUILTIN)) {
-          srna->cont.prop_lookup_set->add(&prop);
-        }
-      }
-    }
+    /* Defer per-struct `prop_lookup_set` hash tables until first lookup on structs with >8
+     * properties so startup skips allocating ~1,350 unused hash tables. */
     BLI_assert(srna->flag & STRUCT_PUBLIC_NAMESPACE);
     brna.structs_map.add(srna->identifier, srna.get());
   }
@@ -1384,21 +1376,66 @@ PropertyRNA *RNA_struct_find_property(PointerRNA *ptr, const char *identifier)
   return nullptr;
 }
 
+static Mutex rna_prop_lookup_mutex;
+
 PropertyRNA *RNA_struct_find_property(PointerRNA *ptr, const UString identifier)
 {
+  constexpr int kLazyPropLookupThreshold = 8;
   StructRNA *srna = ptr->type;
   do {
-    if (srna->cont.prop_lookup_set) {
-      if (PropertyRNA *const *prop = srna->cont.prop_lookup_set->lookup_key_ptr_as(identifier)) {
+    auto *lookup = __atomic_load_n(&srna->cont.prop_lookup_set, __ATOMIC_ACQUIRE);
+    if (lookup != nullptr) {
+      if (PropertyRNA *const *prop = lookup->lookup_key_ptr_as(identifier)) {
+        return *prop;
+      }
+      continue;
+    }
+
+    /* Linear scan for structs without a hash table yet; structs with <= 8 properties stay
+     * table-free permanently, while larger structs materialize their hash table once on demand. */
+    int prop_count = 0;
+    PropertyRNA *found = nullptr;
+    for (PropertyRNA &prop : srna->cont.properties) {
+      if (!(prop.flag_internal & PROP_INTERN_BUILTIN)) {
+        prop_count++;
+        if (found == nullptr && prop.identifier == identifier) {
+          found = &prop;
+        }
+        if (prop_count > kLazyPropLookupThreshold) {
+          break;
+        }
+      }
+    }
+    if (prop_count > kLazyPropLookupThreshold) {
+      std::scoped_lock lock(rna_prop_lookup_mutex);
+      lookup = __atomic_load_n(&srna->cont.prop_lookup_set, __ATOMIC_RELAXED);
+      if (lookup == nullptr) {
+        int total_props = 0;
+        for (PropertyRNA &prop : srna->cont.properties) {
+          if (!(prop.flag_internal & PROP_INTERN_BUILTIN)) {
+            total_props++;
+          }
+        }
+        auto *new_set = MEM_new<CustomIDVectorSet<PropertyRNA *, PropertyRNAIdentifierGetter>>(
+            __func__);
+        new_set->reserve(total_props);
+        for (PropertyRNA &prop : srna->cont.properties) {
+          if (!(prop.flag_internal & PROP_INTERN_BUILTIN)) {
+            new_set->add(&prop);
+          }
+        }
+        __atomic_store_n(&srna->cont.prop_lookup_set, new_set, __ATOMIC_RELEASE);
+        lookup = new_set;
+      }
+      if (found != nullptr) {
+        return found;
+      }
+      if (PropertyRNA *const *prop = lookup->lookup_key_ptr_as(identifier)) {
         return *prop;
       }
     }
-    else {
-      for (PropertyRNA &prop : srna->cont.properties) {
-        if (!(prop.flag_internal & PROP_INTERN_BUILTIN) && prop.identifier == identifier) {
-          return &prop;
-        }
-      }
+    else if (found != nullptr) {
+      return found;
     }
   } while ((srna = srna->base));
 

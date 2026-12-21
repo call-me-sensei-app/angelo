@@ -134,7 +134,8 @@ void remap_cubemap_to_octahedral([[resource_table]] Remap &srt,
   /* Composite world into reflection probes. */
   bool is_world = all(equal(srt.probe_coord_packed, srt.world_coord_packed));
   if (!is_world && opacity != 1.0f) {
-    float2 biased_uv = miplvl_scale_bias(0.0f, world_coord, saturate(wrapped_uv));
+    float atlas_res = float(textureSize(srt.atlas_tx, 0).x);
+    float2 biased_uv = miplvl_scale_bias(0.0f, world_coord, saturate(wrapped_uv), atlas_res);
     float2 world_uv = biased_uv * world_coord.scale + world_coord.offset;
     float4 world_radiance = textureLod(srt.atlas_tx, float3(world_uv, world_coord.layer), 0.0f);
     radiance.rgb = mix(world_radiance.rgb, radiance.rgb, opacity);
@@ -398,7 +399,8 @@ void mip_convolve([[resource_table]] Convolve &srt, [[global_invocation_id]] con
     float2 rand = random::hammersley_2d(i, sample_count);
     float3 in_direction = basis * sample_uniform_cone(rand, cone_cos);
 
-    float2 in_uv = direction_to_uv(in_direction, float(srt.read_lod), sample_coord);
+    float atlas_res = float(textureSize(srt.in_atlas_mip_tx, 0).x << srt.read_lod);
+    float2 in_uv = direction_to_uv(in_direction, float(srt.read_lod), sample_coord, atlas_res);
     float4 radiance = texture(srt.in_atlas_mip_tx, float3(in_uv, sample_coord.layer));
 #ifdef ALWAYS_SAMPLE_CUBEMAP /* For reference and debugging. */
     radiance = texture(srt.cubemap_tx, in_direction);

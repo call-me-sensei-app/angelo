@@ -1187,6 +1187,23 @@ id<MTLFunction> MetalKernelPipeline::make_intersection_function(const char *func
 
 void MetalKernelPipeline::compile()
 {
+  /* Release monolithic AIR MTLLibrary and MTLFunction as soon as compile() finishes (success or
+   * failure) so process-lifetime ShaderCache entries do not pin 180-450 MiB of AIR bitcode. */
+  struct LibraryReleaseGuard {
+    MetalKernelPipeline *self;
+    ~LibraryReleaseGuard()
+    {
+      if (self->function != nil) {
+        [self->function release];
+        self->function = nil;
+      }
+      if (self->mtlLibrary != nil) {
+        [self->mtlLibrary release];
+        self->mtlLibrary = nil;
+      }
+    }
+  } release_guard{this};
+
   const std::string function_name = std::string("cycles_metal_") +
                                     device_kernel_as_string(device_kernel);
 

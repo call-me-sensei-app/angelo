@@ -23,12 +23,9 @@ import threading
 import zlib
 from pathlib import Path
 
-import numpy as np
-
 import bpy
 
 from . import owned_paths, private_roots
-from .flow_parts import SheetError, split_sheet
 
 _jobs = {}  # (tree name, node name, key) -> {"thread", "result", "error", "directory", "sheet"}
 MAX_ACTIVE = 1
@@ -49,6 +46,8 @@ def _png(path, rgba):
 
 def _pixels(path):
     """RGB pixels (top row first, float 0..1) of an image file, decoded by Blender. Main thread only."""
+    import numpy as np
+    from .flow_parts import SheetError
     image = bpy.data.images.load(str(path), check_existing=False)
     try:
         width, height = image.size
@@ -64,6 +63,7 @@ def _pixels(path):
 
 def _work(job, pixels, slots, rows):
     """Worker thread: split and write crops. No ``bpy``."""
+    from .flow_parts import SheetError, split_sheet
     try:
         result = split_sheet(pixels, slots, rows=rows)
         for index, part in enumerate(result["parts"]):
@@ -90,6 +90,7 @@ def request(tree, node, split_request, library):
     job = {"result": None, "error": None, "sheet": split_request["sheet"], "key": split_request["key"],
            "directory": private_roots.mkdtemp("angelo-split-")}
     _jobs[identity] = job
+    from .flow_parts import SheetError
     try:
         asset = library.assets.get(split_request["sheet"])
         if not asset or not asset.get("files"):

@@ -24,7 +24,7 @@ from .view_spec import RENDERED, RENDERED_CAMERA, TOOL_NAME as VIEW_TOOL, render
 MAX_POST_VIEWS = 4
 _PLACEHOLDER_PREFIX = "scn:" + "0" * 32 + ":"
 _ALIAS_TARGET_TOOLS = frozenset({VIEW_TOOL, "angelo_scene_object", "angelo_scene_relationships"})
-_VIEW_RECEIPT_FIELDS = ("id", "view_id", "name", "view", "framing", "shading", "width", "height")
+_VIEW_RECEIPT_FIELDS = ("id", "view_id", "name", "view", "framing", "shading", "width", "height", "reference_guide")
 
 
 def _next_placeholder(used, counter):
@@ -98,37 +98,61 @@ def validate_post_views(post_views, *, aliases=frozenset(), consumed=frozenset()
 
 
 def resolve_post_view_handles(arguments, resolve):
-    """Expand short handles (``o<n>``) inside ``post_views`` via the context's ``resolve`` callback."""
+    """Expand short handles (``o<n>``) inside ``post_views`` and ``post.preview`` via ``resolve``."""
     if not callable(resolve) or not isinstance(arguments, dict):
         return arguments
+    out = arguments
     post_views = arguments.get("post_views")
-    if not isinstance(post_views, list):
-        return arguments
-    expanded_views, changed = [], False
-    for entry in post_views:
-        if not isinstance(entry, dict):
-            expanded_views.append(entry)
-            continue
-        item, item_changed = dict(entry), False
-        if isinstance(item.get("target"), str) and not item["target"].startswith("$"):
-            resolved = resolve(VIEW_TOOL, {"targets": [item["target"]], "views": ["ISO"]})["targets"][0]
-            if resolved != item["target"]:
-                item["target"], item_changed = resolved, True
-        if isinstance(item.get("targets"), list):
+    if isinstance(post_views, list):
+        expanded_views, changed = [], False
+        for entry in post_views:
+            if not isinstance(entry, dict):
+                expanded_views.append(entry)
+                continue
+            item, item_changed = dict(entry), False
+            if isinstance(item.get("target"), str) and not item["target"].startswith("$"):
+                resolved = resolve(VIEW_TOOL, {"targets": [item["target"]], "views": ["ISO"]})["targets"][0]
+                if resolved != item["target"]:
+                    item["target"], item_changed = resolved, True
+            if isinstance(item.get("targets"), list):
+                new_targets = []
+                for ref in item["targets"]:
+                    if isinstance(ref, str) and not ref.startswith("$"):
+                        resolved = resolve(VIEW_TOOL, {"targets": [ref], "views": ["ISO"]})["targets"][0]
+                        if resolved != ref:
+                            item_changed = True
+                        new_targets.append(resolved)
+                    else:
+                        new_targets.append(ref)
+                if item_changed:
+                    item["targets"] = new_targets
+            changed = changed or item_changed
+            expanded_views.append(item)
+        if changed:
+            out = dict(out, post_views=expanded_views)
+    post = out.get("post")
+    if isinstance(post, dict) and isinstance(post.get("preview"), dict):
+        prev = dict(post["preview"])
+        prev_changed = False
+        if isinstance(prev.get("target"), str) and not prev["target"].startswith("$"):
+            resolved = resolve(VIEW_TOOL, {"targets": [prev["target"]], "views": ["ISO"]})["targets"][0]
+            if resolved != prev["target"]:
+                prev["target"], prev_changed = resolved, True
+        if isinstance(prev.get("targets"), list):
             new_targets = []
-            for ref in item["targets"]:
+            for ref in prev["targets"]:
                 if isinstance(ref, str) and not ref.startswith("$"):
                     resolved = resolve(VIEW_TOOL, {"targets": [ref], "views": ["ISO"]})["targets"][0]
                     if resolved != ref:
-                        item_changed = True
+                        prev_changed = True
                     new_targets.append(resolved)
                 else:
                     new_targets.append(ref)
-            if item_changed:
-                item["targets"] = new_targets
-        changed = changed or item_changed
-        expanded_views.append(item)
-    return dict(arguments, post_views=expanded_views) if changed else arguments
+            if prev_changed:
+                prev["targets"] = new_targets
+        if prev_changed:
+            out = dict(out, post=dict(post, preview=prev))
+    return out
 
 
 def created_plan_aliases(operation):
@@ -138,7 +162,7 @@ def created_plan_aliases(operation):
     if not isinstance(operation, dict) or operation.get("tool") != "angelo_scene_program":
         return set()
     args = operation.get("arguments")
-    if not isinstance(args, dict) or args.get("mode") != "APPLY":
+    if not isinstance(args, dict) or args.get("mode") != "APPLY" or args.get("rollback"):
         return set()
     ops = args.get("operations")
     if not isinstance(ops, list):
@@ -345,26 +369,18 @@ def record_view_budget(evidence, operation, result):
 
 
 def _image_refs(view_result):
-    refs = []
-    for entry in view_result.get("views") or ():
-        if isinstance(entry, dict):
-            ref = {key: entry[key] for key in _VIEW_RECEIPT_FIELDS if key in entry}
-            if ref:
-                refs.append(ref)
-    return refs
+    return [ref for entry in (view_result.get("views") or ()) if isinstance(entry, dict)
+            and (ref := {key: entry[key] for key in _VIEW_RECEIPT_FIELDS if key in entry})]
 
 
 def run_post_views(operation, result, call_view, current=None, *, evidence=None, budget=None, in_place=False):
     """Execute bounded ``post_views`` inline after an APPLY program commits; attach receipts to result."""
     args = operation.get("arguments") if isinstance(operation, dict) else None
     post_views = args.get("post_views") if isinstance(args, dict) else None
-    if not post_views:
-        return result
-    if not program_committed(operation, result):
+    if not post_views or not program_committed(operation, result):
         return result
     from .plan_recovery import cancelled_by_person, decided
-    alias_map = extract_created_aliases(result)
-    receipts, images = [], []
+    alias_map, receipts, images = extract_created_aliases(result), [], []
     for index, view_args in enumerate(post_views):
         if callable(current) and not current():
             return None
@@ -374,8 +390,7 @@ def run_post_views(operation, result, call_view, current=None, *, evidence=None,
             receipts.append({"index": index, "success": False, "error": str(error), "error_code": "VALIDATION"})
             continue
         view_op = {"tool": VIEW_TOOL, "arguments": resolved}
-        problem = (evidence.problem([view_op]) if evidence is not None
-                   else (budget([view_op]) if callable(budget) else None))
+        problem = evidence.problem([view_op]) if evidence is not None else (budget([view_op]) if callable(budget) else None)
         if problem:
             receipts.append({"index": index, "success": False, "error": problem, "error_code": "LIMIT_EXCEEDED"})
             break
@@ -396,9 +411,8 @@ def run_post_views(operation, result, call_view, current=None, *, evidence=None,
         record_view_budget(evidence, view_op, view_result)
         view_images = _image_refs(view_result)
         images.extend(view_images)
-        receipt = {"index": index, "success": True, "shading": resolved["shading"], "views": view_images}
-        if resolved.get("targets"):
-            receipt["targets"] = list(resolved["targets"])
+        receipt = {"index": index, "success": True, "shading": resolved["shading"], "views": view_images,
+                   **({"targets": list(resolved["targets"])} if resolved.get("targets") else {})}
         receipts.append(receipt)
         if cancelled_by_person(view_result):
             break
@@ -407,10 +421,18 @@ def run_post_views(operation, result, call_view, current=None, *, evidence=None,
         if images:
             result["post_view_images"] = images
         return result
-    updated = dict(result, post_views=receipts)
-    if images:
-        updated["post_view_images"] = images
-    return updated
+    return dict(result, post_views=receipts, **({"post_view_images": images} if images else {}))
+
+
+def run_post_actions(operation, result, call_view, current=None, *,
+                     workspace_root=None, references=None, window=None, controller=None,
+                     save_fn=None, in_place=False):
+    from . import post_review_hooks
+    return post_review_hooks.run_program_post_actions(
+        operation, result, call_view, current, extract_created_aliases, program_committed,
+        workspace_root=workspace_root, references=references, window=window, controller=controller,
+        save_fn=save_fn, in_place=in_place,
+    )
 
 
 def canonical_view(view_args):
@@ -459,11 +481,14 @@ def budget_calls(calls):
         expanded.append(call)
         if isinstance(call, dict) and call.get("tool") == "angelo_scene_program":
             args = call.get("arguments")
-            if isinstance(args, dict) and args.get("mode") == "APPLY":
+            if isinstance(args, dict) and args.get("mode") == "APPLY" and not args.get("rollback"):
                 scopes.update(dict.fromkeys(_program_aliases(call), index))   # A later program's $post is its own.
                 for view_args in args.get("post_views") or ():
                     if isinstance(view_args, dict):
                         expanded.append({"tool": VIEW_TOOL, "arguments": _budget_view(view_args, scopes)})
+                from . import post_review_hooks
+                if (post_call := post_review_hooks.budget_post_preview_call(args, VIEW_TOOL, _budget_view, scopes)):
+                    expanded.append(post_call)
     return expanded
 
 

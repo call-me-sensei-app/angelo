@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Named Scene Checkpoints & Branching for Coding Agents (SAVE, RESTORE, DIFF, LIST, DELETE)."""
 
+import hashlib
 import re
 import time
+import weakref
 
 import bpy
 from mathutils import Vector
@@ -14,16 +16,41 @@ from .refusal_codes import RefusalError
 from . import mesh_buffers
 
 _CHECKPOINTS = {}  # {(blend_session_id, scene_uid): {cp_name: snapshot_dict}}
+_MESH_CO_POOL = {}  # {blake2b_16_hex: read-only float32 ndarray} COW dedup across checkpoints
 _BLEND_SESSION_ID = 0
 _MAX_CHECKPOINTS_PER_SCENE = 24
+_MAX_CO_POOL_BYTES = 256 * 1024 * 1024
 _STAGED_PREFIX_RE = re.compile(r"^__angelo_copy_[0-9a-f]+_")
+
+
+def _intern_verts_co(co):
+    """Content-addressable Copy-On-Write dedup for mesh vertex arrays across scene checkpoints."""
+    co.setflags(write=False)
+    if int(co.nbytes) > _MAX_CO_POOL_BYTES:
+        return co
+    digest = hashlib.blake2b(memoryview(co), digest_size=16).hexdigest()
+    existing = _MESH_CO_POOL.get(digest)
+    if existing is not None and existing.shape == co.shape:
+        return existing
+    total = sum(a.nbytes for a in _MESH_CO_POOL.values())
+    while _MESH_CO_POOL and total + co.nbytes > _MAX_CO_POOL_BYTES:
+        old_k = next(iter(_MESH_CO_POOL))
+        old_a = _MESH_CO_POOL.pop(old_k)
+        total -= old_a.nbytes
+    _MESH_CO_POOL[digest] = co
+    return co
+
+
+def clear_all_checkpoints():
+    _CHECKPOINTS.clear()
+    _MESH_CO_POOL.clear()
 
 
 def _on_blend_load_post(_dummy=None):
     """Advance blend session counter and drop stale in-memory checkpoints on .blend load."""
     global _BLEND_SESSION_ID
     _BLEND_SESSION_ID += 1
-    _CHECKPOINTS.clear()
+    clear_all_checkpoints()
 
 
 _persistent = getattr(getattr(getattr(bpy, "app", None), "handlers", None), "persistent", None)
@@ -174,7 +201,7 @@ def capture_scene_snapshot(scene, context=None):
             n_polys = len(getattr(o.data, "polygons", ()))
             co = np.empty(nv * 3, dtype=np.float32)
             mesh_buffers.read_positions(o.data, co)
-            entry["verts_co"] = co
+            entry["verts_co"] = _intern_verts_co(co)
             entry["vert_count"] = nv
             entry["poly_count"] = n_polys
             entry["topology"] = (nv, n_polys)
@@ -228,11 +255,6 @@ def diff_scene_snapshots(snap_a, snap_b):
         "modified_count": len(modified),
         "modified": modified[:64],
     }
-
-
-def clear_all_checkpoints():
-    """Reset module-level checkpoint cache (called between stateless server jobs)."""
-    _CHECKPOINTS.clear()
 
 
 def get_named_checkpoint(scene, name, context=None):

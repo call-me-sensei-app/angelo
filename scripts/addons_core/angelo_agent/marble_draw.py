@@ -24,7 +24,6 @@ import time
 
 from . import canvas_rtl, marble_host, marble_mark
 from . import scissor_rect
-from .marble_carving import Mesh
 from .marble_mark import SIZE
 from .marble_wait import ICON, Pose, frame
 
@@ -55,6 +54,7 @@ def _batch(mesh):
 def _mark(part):
     batch = _marks.get(part)
     if batch is None:
+        from .marble_carving import Mesh
         positions, colours, triangles = marble_mark.mesh(part)
         batch = _marks[part] = _batch(Mesh([(x, y, 0.0) for x, y in positions], colours, triangles))
     return batch

@@ -58,7 +58,9 @@ class HeadlessSessionManager:
                  max_worker_rss_mb=DEFAULT_MAX_WORKER_RSS_MB, hard_worker_rss_mb=0,
                  ready_timeout=DEFAULT_READY_TIMEOUT,
                  job_timeout=DEFAULT_JOB_TIMEOUT, codex_runtime=None, worker_factory=WarmServerWorker,
-                 allow_agent=True, preview_mode="server"):
+                 allow_agent=True, preview_mode="server",
+                 gpu_pool=None, cpu_author=False, park_on_idle=False,
+                 parked_ttl_seconds=86400.0, max_parked_bytes=4 * 1024 * 1024 * 1024):
         self.binary = Path(binary)
         self.script = Path(script) if script else default_headless_script()
         self.workspace_root = Path(workspace_root).resolve()
@@ -73,6 +75,12 @@ class HeadlessSessionManager:
         self._worker_factory = worker_factory
         self.allow_agent = bool(allow_agent)
         self.preview_mode = str(preview_mode or "server")
+        self.gpu_pool = gpu_pool
+        self.cpu_author = bool(cpu_author or (gpu_pool is not None))
+        self.park_on_idle = bool(park_on_idle)
+        self.parked_ttl_seconds = max(0.0, float(parked_ttl_seconds or 0.0))
+        self.max_parked_bytes = max(0, int(max_parked_bytes or 0))
+        self._park_root = (self.workspace_root / "_parked").resolve()
         self._lock = threading.Lock()
         self._sessions = {}
         self._retained_workspaces = {}  # sid -> Path kept after close_session(..., remove_workspace=False)
@@ -94,24 +102,101 @@ class HeadlessSessionManager:
         self._reaper = threading.Thread(target=_loop, daemon=True, name="AngeloSessionIdleReaper")
         self._reaper.start()
 
-    def reap_idle(self, now=None):
-        """Close idle (non-active) or dead sessions past ``session_idle_seconds``."""
-        if self.session_idle_seconds <= 0.0:
+    def _evict_parked_locked(self, now_wall, *, protect_sid=None):
+        """Expire parked sessions past ``parked_ttl_seconds`` and evict oldest past ``max_parked_bytes``."""
+        to_close = []
+        parked = [s for s in self._sessions.values() if s.parked]
+        if self.parked_ttl_seconds > 0.0:
+            for sess in list(parked):
+                if sess.session_id == protect_sid:
+                    continue
+                if sess.parked_at is not None and (now_wall - sess.parked_at) >= self.parked_ttl_seconds:
+                    self._sessions.pop(sess.session_id, None)
+                    if sess.preview is not None:
+                        self._previews.pop(sess.preview.token, None)
+                    to_close.append(sess)
+                    parked.remove(sess)
+        if self.max_parked_bytes > 0:
+            # Evict older non-protected sessions first; only evict protect_sid if it alone exceeds quota.
+            parked.sort(key=lambda s: (1 if s.session_id == protect_sid else 0, s.parked_at or 0.0))
+            total_b = sum(s.parked_bytes for s in parked)
+            while parked and total_b > self.max_parked_bytes:
+                victim = parked.pop(0)
+                total_b -= victim.parked_bytes
+                self._sessions.pop(victim.session_id, None)
+                if victim.preview is not None:
+                    self._previews.pop(victim.preview.token, None)
+                to_close.append(victim)
+        return to_close
+
+    def reap_idle(self, now=None, *, now_wall=None):
+        """Park (when ``park_on_idle``) or close idle sessions past ``session_idle_seconds``."""
+        if self.session_idle_seconds <= 0.0 and not self.park_on_idle:
             return 0
         now_t = time.monotonic() if now is None else float(now)
+        wall_t = time.time() if now_wall is None else float(now_wall)
         expired = []
+        to_park = []
         with self._lock:
             for sid, sess in list(self._sessions.items()):
+                if sess.parked:
+                    continue
                 worker_dead = sess.worker is None or not sess.worker.alive
                 if sess.active_ops > 0 and not worker_dead:
                     continue
-                if worker_dead or (now_t - sess.last_used) >= self.session_idle_seconds:
+                if worker_dead:
                     expired.append(self._sessions.pop(sid))
                     if sess.preview is not None:
                         self._previews.pop(sess.preview.token, None)
+                elif self.session_idle_seconds > 0.0 and (now_t - sess.last_used) >= self.session_idle_seconds:
+                    if self.park_on_idle:
+                        to_park.append(sess)
+                    else:
+                        expired.append(self._sessions.pop(sid))
+                        if sess.preview is not None:
+                            self._previews.pop(sess.preview.token, None)
+        parked_count = 0
+        for sess in to_park:
+            try:
+                sess.park()
+                parked_count += 1
+            except SessionBusyError:
+                # A concurrent request started between our idle scan and park(); leave the active session alone.
+                continue
+            except Exception:  # noqa: BLE001
+                with self._lock:
+                    popped = self._sessions.pop(sess.session_id, None)
+                    if popped is not None and popped.preview is not None:
+                        self._previews.pop(popped.preview.token, None)
+                if popped is not None:
+                    expired.append(popped)
+        with self._lock:
+            expired.extend(self._evict_parked_locked(wall_t))
         for sess in expired:
             sess.close(remove_workspace=True)
-        return len(expired)
+        return len(expired) + parked_count
+
+    def park_session(self, session_id):
+        sess = self.get(session_id)
+        if sess is None:
+            return None
+        res = sess.park()
+        with self._lock:
+            evicted = self._evict_parked_locked(time.time(), protect_sid=sess.session_id)
+        self_evicted = False
+        for victim in evicted:
+            if victim.session_id == sess.session_id:
+                self_evicted = True
+            victim.close(remove_workspace=True)
+        if self_evicted and isinstance(res, dict):
+            res = dict(res, evicted=True, reason="parked_quota_exceeded")
+        return res
+
+    def wake_session(self, session_id):
+        sess = self.get(session_id)
+        if sess is None:
+            return None
+        return sess.wake()
 
     def create(self, payload=None, *, agent=None, preview=None, input_blend=None, blend_b64=None,
                input_glb=None, glb_b64=None):
@@ -129,8 +214,11 @@ class HeadlessSessionManager:
             raise ValueError("Codex agent runtime is not available on this server; pass agent=false or install agent-runtime")
 
         with self._lock:
-            if (len(self._sessions) + self._pending_creates) >= self.max_sessions:
+            active_now = sum(1 for s in self._sessions.values() if not s.parked)
+            if (active_now + self._pending_creates) >= self.max_sessions:
                 raise RuntimeError(f"Maximum active headless sessions reached ({self.max_sessions})")
+            if len(self._sessions) + self._pending_creates >= max(64, self.max_sessions * 16):
+                raise RuntimeError("Maximum total retained + active sessions reached")
             self._pending_creates += 1
 
         sid = uuid.uuid4().hex[:16]
@@ -143,6 +231,7 @@ class HeadlessSessionManager:
             enable_agent=want_agent, enable_preview=want_preview, preview_mode=self.preview_mode,
             codex_runtime=self.codex_runtime if want_agent else None,
             worker_factory=self._worker_factory, cleanup_dir=True,
+            cpu_only=self.cpu_author, gpu_pool=self.gpu_pool, park_root=self._park_root,
         )
         try:
             sess.start(
@@ -224,13 +313,21 @@ class HeadlessSessionManager:
                 val = s.worker.rss_mb() if callable(getattr(s.worker, "rss_mb", None)) else None
                 if isinstance(val, (int, float)):
                     rss_values.append(round(float(val), 2))
+        parked_count = sum(1 for s in sessions if s.parked)
+        parked_bytes = sum(s.parked_bytes for s in sessions if s.parked)
         return {
-            "active_sessions": len(sessions),
+            "active_sessions": len(sessions) - parked_count,
+            "parked_sessions": parked_count,
+            "parked_bytes": parked_bytes,
+            "total_sessions": len(sessions),
             "max_sessions": self.max_sessions,
             "allow_agent": self.allow_agent,
+            "cpu_author": self.cpu_author,
+            "park_on_idle": self.park_on_idle,
             "session_idle_seconds": self.session_idle_seconds,
             "sessions_rss_mb": rss_values,
             "total_session_rss_mb": round(sum(rss_values), 2) if rss_values else 0.0,
+            "gpu_pool": self.gpu_pool.health() if self.gpu_pool is not None else None,
             "codex": self.codex_runtime.health() if self.codex_runtime is not None else None,
         }
 

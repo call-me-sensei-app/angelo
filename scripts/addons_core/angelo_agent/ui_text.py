@@ -78,6 +78,9 @@ def n_(message, msgctxt=None):
     return message
 
 
+UNTITLED = n_("New chat")  # The title of a conversation with no request yet; stored in English and translated where it is shown.
+
+
 def _fill(translated, message, fields):
     if not fields:
         return translated

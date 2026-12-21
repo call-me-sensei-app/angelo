@@ -156,7 +156,7 @@ def save_sim_checkpoint(
     with tempfile.NamedTemporaryFile(dir=npz_path.parent, delete=False) as fp:
         tmp_npz = Path(fp.name)
         try:
-            np.savez(fp, **arrays)
+            np.savez_compressed(fp, **arrays)
             fp.flush()
             os.fsync(fp.fileno())
         except BaseException:

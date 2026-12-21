@@ -169,7 +169,21 @@ def _box_overlaps(lo_a, hi_a, lo_b, hi_b, eps):
     return bool((lo_a <= hi_b + eps).all() and (lo_b <= hi_a + eps).all())
 
 
-def mesh_clearance_triangles(triangles_a, triangles_b, *, spend=None):
+def classify_clearance_state(dist_m, intersecting, *, contact_mm=0.5, near_gap_mm=5.0):
+    """Classify exact clearance into Baku-parity states: INTERSECTING / CONTACT / NEAR_GAP / DISJOINT."""
+    if intersecting:
+        return 'INTERSECTING'
+    if not math.isfinite(dist_m):
+        return 'DISJOINT'
+    gap_mm = float(dist_m) * 1000.0
+    if gap_mm <= float(contact_mm):
+        return 'CONTACT'
+    if gap_mm <= float(near_gap_mm):
+        return 'NEAR_GAP'
+    return 'DISJOINT'
+
+
+def mesh_clearance_triangles(triangles_a, triangles_b, *, spend=None, contact_mm=0.5, near_gap_mm=5.0):
     """Exact 3D surface distance, AABB gap, intersection and per-component solid containment."""
     a = np.asarray(triangles_a, dtype=np.float64).reshape(-1, 3, 3)
     b = np.asarray(triangles_b, dtype=np.float64).reshape(-1, 3, 3)
@@ -179,6 +193,7 @@ def mesh_clearance_triangles(triangles_a, triangles_b, *, spend=None):
             '_raw_min_distance': math.inf, '_raw_surface_distance': math.inf,
             'intersecting': False, 'touching': False, 'contained': None,
             'aabb_gap': math.inf, 'empty': True,
+            'state': 'DISJOINT', 'gap_mm': math.inf, 'penetration_mm': 0.0,
         }
     if not np.isfinite(a).all() or not np.isfinite(b).all():
         raise RefusalError('mesh_clearance encountered non-finite triangle coordinates', code='VALIDATION')
@@ -243,6 +258,7 @@ def mesh_clearance_triangles(triangles_a, triangles_b, *, spend=None):
                 contained = 'B_IN_A'
 
     raw_min = 0.0 if intersecting else surf_dist
+    state = classify_clearance_state(raw_min, bool(intersecting), contact_mm=contact_mm, near_gap_mm=near_gap_mm)
     return {
         'min_distance': round(float(raw_min), 7),
         'surface_distance': round(float(surf_dist), 7),
@@ -252,4 +268,181 @@ def mesh_clearance_triangles(triangles_a, triangles_b, *, spend=None):
         'touching': bool(touching),
         'contained': contained,
         'aabb_gap': round(float(aabb_gap), 7),
+        'state': state,
+        'gap_mm': round(float(raw_min) * 1000.0, 4),
+        'penetration_mm': 0.0,
+    }
+
+
+def mesh_clearance_indexed(
+    verts_a,
+    tris_a,
+    verts_b,
+    tris_b,
+    *,
+    contact_mm=0.5,
+    near_gap_mm=5.0,
+    bvh_a=None,
+    bvh_b=None,
+    spend=None,
+):
+    """Exact pairwise clearance preferring native C++ BVH4 when available, else pure-NumPy fallback."""
+    if spend is None:
+        try:
+            from .deformable_bvh_bridge import bvh4_native_available, try_create_native_bvh4
+            if bvh4_native_available():
+                own_a = bvh_a is None
+                own_b = bvh_b is None
+                ha = bvh_a if not own_a else try_create_native_bvh4(verts_a, tris_a)
+                hb = bvh_b if not own_b else try_create_native_bvh4(verts_b, tris_b)
+                if ha is not None and hb is not None:
+                    try:
+                        return ha.clearance(hb, contact_mm=contact_mm, near_gap_mm=near_gap_mm)
+                    finally:
+                        if own_a:
+                            ha.close()
+                        if own_b:
+                            hb.close()
+                if own_a and ha is not None:
+                    ha.close()
+                if own_b and hb is not None:
+                    hb.close()
+        except Exception:
+            pass
+    va = np.asarray(verts_a, dtype=np.float64).reshape(-1, 3)
+    ta = np.asarray(tris_a, dtype=np.int64).reshape(-1, 3)
+    vb = np.asarray(verts_b, dtype=np.float64).reshape(-1, 3)
+    tb = np.asarray(tris_b, dtype=np.int64).reshape(-1, 3)
+    if len(va) == 0 or len(ta) == 0 or len(vb) == 0 or len(tb) == 0:
+        return mesh_clearance_triangles(np.zeros((0, 3, 3)), np.zeros((0, 3, 3)), contact_mm=contact_mm, near_gap_mm=near_gap_mm)
+    return mesh_clearance_triangles(va[ta], vb[tb], spend=spend, contact_mm=contact_mm, near_gap_mm=near_gap_mm)
+
+
+_STATE_SEVERITY = {
+    'DISJOINT': 0,
+    'NEAR_GAP': 1,
+    'CONTACT': 2,
+    'INTERSECTING': 3,
+}
+
+
+def measure_clearance_frames(
+    frame_provider,
+    frames,
+    *,
+    contact_mm=0.5,
+    near_gap_mm=5.0,
+    static_names=(),
+    fail_on_states=('INTERSECTING',),
+):
+    """Evaluate pairwise clearance across sampled frames with static BVH4 caching.
+
+    ``frame_provider(frame)`` must return an iterable of
+    ``(name_a, verts_a, tris_a, name_b, verts_b, tris_b)`` tuples for that frame.
+    Static objects listed in ``static_names`` build their native BVH4 once and reuse it
+    across all sampled frames.
+    """
+    from .deformable_bvh_bridge import try_create_native_bvh4
+
+    frame_list = [int(f) for f in frames]
+    static_set = set(static_names or ())
+    fail_states = set(fail_on_states or ('INTERSECTING',))
+    static_bvhs = {}
+    per_frame = []
+    failing_frames = []
+    worst_frame = None
+    worst_state = 'DISJOINT'
+    worst_gap_mm = math.inf
+    worst_pen_mm = 0.0
+    worst_pair = None
+    try:
+        for fr in frame_list:
+            pairs = list(frame_provider(fr) or ())
+            frame_records = []
+            frame_failed = False
+            frame_bvhs = {}
+            try:
+                for name_a, va, ta, name_b, vb, tb in pairs:
+                    if name_a in static_set:
+                        ba = static_bvhs.get(name_a)
+                        if ba is None and len(va) and len(ta):
+                            ba = try_create_native_bvh4(va, ta)
+                            if ba is not None:
+                                static_bvhs[name_a] = ba
+                    else:
+                        ba = frame_bvhs.get(name_a)
+                        if ba is None and len(va) and len(ta):
+                            ba = try_create_native_bvh4(va, ta)
+                            if ba is not None:
+                                frame_bvhs[name_a] = ba
+                    if name_b in static_set:
+                        bb = static_bvhs.get(name_b)
+                        if bb is None and len(vb) and len(tb):
+                            bb = try_create_native_bvh4(vb, tb)
+                            if bb is not None:
+                                static_bvhs[name_b] = bb
+                    else:
+                        bb = frame_bvhs.get(name_b)
+                        if bb is None and len(vb) and len(tb):
+                            bb = try_create_native_bvh4(vb, tb)
+                            if bb is not None:
+                                frame_bvhs[name_b] = bb
+                    res = mesh_clearance_indexed(
+                        va, ta, vb, tb,
+                        contact_mm=contact_mm, near_gap_mm=near_gap_mm,
+                        bvh_a=ba, bvh_b=bb,
+                    )
+                    state = res.get('state', 'DISJOINT')
+                    gap_mm = float(res.get('gap_mm', math.inf))
+                    pen_mm = float(res.get('penetration_mm', 0.0))
+                    rec = {
+                        'pair': [name_a, name_b],
+                        'state': state,
+                        'gap_mm': gap_mm,
+                        'penetration_mm': pen_mm,
+                        'intersecting': bool(res.get('intersecting')),
+                        'contained': res.get('contained'),
+                    }
+                    frame_records.append(rec)
+                    if state in fail_states:
+                        frame_failed = True
+                    worse = (
+                        _STATE_SEVERITY.get(state, 0) > _STATE_SEVERITY.get(worst_state, 0)
+                        or (
+                            _STATE_SEVERITY.get(state, 0) == _STATE_SEVERITY.get(worst_state, 0)
+                            and (pen_mm > worst_pen_mm or (pen_mm == worst_pen_mm and gap_mm < worst_gap_mm))
+                        )
+                    )
+                    if worst_frame is None or worse:
+                        worst_frame = fr
+                        worst_state = state
+                        worst_gap_mm = gap_mm
+                        worst_pen_mm = pen_mm
+                        worst_pair = [name_a, name_b]
+            finally:
+                for handle in frame_bvhs.values():
+                    try:
+                        handle.close()
+                    except Exception:
+                        pass
+            if frame_failed:
+                failing_frames.append(fr)
+            per_frame.append({'frame': fr, 'failed': frame_failed, 'pairs': frame_records})
+    finally:
+        for handle in static_bvhs.values():
+            try:
+                handle.close()
+            except Exception:
+                pass
+    return {
+        'ok': len(failing_frames) == 0,
+        'frames_evaluated': len(frame_list),
+        'failing_frames': failing_frames,
+        'worst_frame': worst_frame,
+        'worst_state': worst_state,
+        'worst_gap_mm': round(worst_gap_mm, 4) if math.isfinite(worst_gap_mm) else None,
+        'worst_penetration_mm': round(worst_pen_mm, 4),
+        'worst_pair': worst_pair,
+        'static_cached_objects': sorted(static_bvhs.keys()),
+        'per_frame': per_frame,
     }

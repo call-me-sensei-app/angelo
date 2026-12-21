@@ -471,7 +471,7 @@ unique_ptr<ShaderManager> ShaderManager::create(const int shadingsystem)
 
 #ifdef WITH_OSL
   if (shadingsystem == SHADINGSYSTEM_OSL) {
-    manager = make_unique<OSLShaderManager>();
+    manager = OSLShaderManager::create_instance();
   }
   else
 #endif

@@ -36,4 +36,13 @@ const char *confined_resolver_refusal();
  * changes later (for example `PXR_AR_DISABLE_PLUGIN_RESOLVER`) decides which resolver USD uses. */
 bool confined_resolver_active();
 
+#ifdef WITH_USD_LAZY_DLOPEN
+/** Snapshot trusted startup PXR_* plugin environment and check confined resolver availability
+ * without eagerly loading `libusd_ms.dylib`. */
+bool confined_resolver_prepare_lazy();
+/** Load `libangelo_usd_bridge.dylib`, wire confinement judges, and set preferred resolver without
+ * triggering `ArGetUnderlyingResolver()` / `PlugRegistry` during Python module import. */
+void confined_resolver_prepare_bridge();
+#endif
+
 }  // namespace blender::io::usd

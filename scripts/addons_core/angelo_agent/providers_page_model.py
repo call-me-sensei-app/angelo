@@ -254,6 +254,8 @@ def _permissions(prefs, policy):
         name, text = describe("strict_script_protection")
         rows.append({"kind": "switch", "name": name, "lines": [text], "on": prefs.strict_script_protection,
                      "action": "toggle", "value": "strict_script_protection"})
+    from . import providers_page_compute
+    rows.extend(providers_page_compute.permission_rows(prefs, describe))
     if policy.require_ask_for_edits:   # Before a required team sign-in: to sign in (delta review S1).
         lock = shown(managed_policy.off_reason(policy, "require_ask_for_edits", ASK_EVERY_CHAT))
         rows.append({"kind": "switch", "name": iface_("Auto · bounded edits"), "on": False, "enabled": False,
@@ -342,10 +344,8 @@ def _enhance(ui):
     row = {"kind": "connection", "glyph": "spark", "name": name, "lines": [config["model"]],
            "facts": [("info", iface_("Prompt enhancement only. API keys stay in their existing connections."), "muted")],
            "buttons": [(iface_("Configure…"), "enhancer", "", "secondary")]}
-    if missing:
-        row["chip"] = (iface_("Account removed"), "amber", False)
-    return {"title": iface_("AI Enhance"), "description": iface_("Rewrites image and 3D prompts for you to review before they are used."),
-            "rows": [row]}
+    if missing: row["chip"] = (iface_("Account removed"), "amber", False)
+    return {"title": iface_("AI Enhance"), "description": iface_("Rewrites image and 3D prompts for you to review before they are used."), "rows": [row]}
 
 
 def build(ui, prefs):
@@ -412,7 +412,9 @@ def build(ui, prefs):
     media_sections.append(_enhance(ui))
     from . import fab_ui
     media_sections.append(fab_ui.preferences_section(prefs))
-    agent_sections = [_permissions(prefs, policy), _background_jobs(prefs), _parallel_edit(prefs)]
+    from . import providers_page_compute
+    agent_sections = [_permissions(prefs, policy), _background_jobs(prefs), _parallel_edit(prefs),
+                      providers_page_compute.compute_server_section()]
     from . import providers_page_external
     ext_sections = [providers_page_external.section(ui, prefs, policy)]
     sections = (
@@ -427,9 +429,7 @@ def build(ui, prefs):
         hero["add"] = iface_("Add connection")
         hero["add_style"] = "secondary" if first_run else "primary"
     return {"hero": hero, "nav": page_groups.nav_for(sections), "attention": _attention(ui, policy), "team": team,
-            "sections": sections,
-            "trust": iface_("Keys are never written to preferences, .blend files, logs or chats. Removing a connection "
-                            "erases its saved key, not your provider account.")}
+            "sections": sections, "trust": iface_("Keys are never written to preferences, .blend files, logs or chats. Removing a connection erases its saved key, not your provider account.")}
 
 
 def banner_ready():

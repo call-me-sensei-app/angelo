@@ -158,6 +158,8 @@ def invalidate(window=None, depsgraph=None):
         _cache_bytes = 0
         return
     _counters["depsgraph_updates"] += 1
+    if not _query_cache.entries:
+        return
     dirty = set()
     try:
         for update in depsgraph.updates:
@@ -165,14 +167,9 @@ def invalidate(window=None, depsgraph=None):
             if hasattr(original, "session_uid"):
                 dirty.add(_uid(original))
     except (ReferenceError, RuntimeError, AttributeError):
-        # Unknown edits fail conservatively, not by retaining a clean cache.
-        _query_cache.clear()
-        _cache_bytes = 0
-        return
+        _query_cache.clear(); _cache_bytes = 0; return
     if not dirty:
-        _query_cache.clear()
-        _cache_bytes = 0
-        return
+        _query_cache.clear(); _cache_bytes = 0; return
     _query_cache.invalidate_uids(dirty)
     _cache_bytes = _query_cache.bytes
 

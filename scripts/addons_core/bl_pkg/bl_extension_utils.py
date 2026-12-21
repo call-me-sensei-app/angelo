@@ -420,10 +420,32 @@ def repo_index_outdated(directory: str) -> bool:
     return abs(age_in_seconds) > max_age_in_seconds
 
 
+_PLATFORM_SYSTEM_REPLACE = {
+    "darwin": "macos",
+}
+_PLATFORM_MACHINE_REPLACE = {
+    "x86_64": "x64",
+    "amd64": "x64",
+    "aarch64": "arm64",
+    "aarch32": "arm32",
+}
+_platform_from_this_system_cache: str | None = None
+
+
 def platform_from_this_system() -> str:
-    from .cli.blender_ext import platform_from_this_system as platform_from_this_system_impl
-    result = platform_from_this_system_impl()
-    assert isinstance(result, str)
+    global _platform_from_this_system_cache
+    if _platform_from_this_system_cache is not None:
+        return _platform_from_this_system_cache
+    # Compute directly instead of importing `.cli.blender_ext` (which pulls in
+    # urllib/http/ssl/zipfile/argparse at startup just for a 5-line platform string).
+    import platform
+    system = platform.system().lower()
+    machine = platform.machine().lower()
+    result = "{:s}-{:s}".format(
+        _PLATFORM_SYSTEM_REPLACE.get(system, system),
+        _PLATFORM_MACHINE_REPLACE.get(machine, machine),
+    )
+    _platform_from_this_system_cache = result
     return result
 
 

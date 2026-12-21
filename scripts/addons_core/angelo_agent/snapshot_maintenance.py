@@ -36,7 +36,6 @@ from .checkpoint_inventory import inventory
 from .checkpoint_transactions import ProfileBusy, _transaction
 from .checkpoints import CheckpointStore
 from .snapshot_store import SnapshotStore, StoreBusy
-from .snapshot_store_writer import garbage_possible
 
 COMPACT_PACKS_PER_RUN = 8
 STORE_LOCK_WAIT_UNDER_TRANSACTION = 0
@@ -125,6 +124,7 @@ def clean_store(root, *, cancelled=None, probed=None, gc_timeout=None):
     wait = STORE_LOCK_WAIT_FOR_GC if gc_timeout is None else gc_timeout
     try:
         result["orphans"] = drop_orphan_manifests(checkpoints, store, probed)
+        from .snapshot_store_writer import garbage_possible
         if garbage_possible(store):
             with store.writer(timeout=wait) as writer:
                 result.update(writer.collect_garbage())

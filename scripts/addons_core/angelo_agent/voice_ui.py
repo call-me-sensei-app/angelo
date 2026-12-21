@@ -18,10 +18,10 @@ from .display_text import shown
 from .ui_text import iface_, n_, rpt_
 
 DICTATION_HEADING = n_("Voice Dictation")
-DICTATION_READY_ON_DEVICE = n_("On-device macOS Speech helper detected and ready ({locale}).")
-DICTATION_PROBE_FAILED = n_("Could not check the macOS dictation helper: {detail}")
-DICTATION_PERMISSION_REQUIRED = n_("macOS Speech Recognition permission is required ({authorization}). Enable Speech Recognition and Microphone in System Settings > Privacy & Security.")
-DICTATION_UNAVAILABLE = n_("On-device macOS Speech dictation is unavailable ({locale}).")
+DICTATION_READY_ON_DEVICE = n_("On-device offline Speech helper detected and ready ({locale}).")
+DICTATION_PROBE_FAILED = n_("Could not check the offline dictation helper: {detail}")
+DICTATION_PERMISSION_REQUIRED = n_("Speech Recognition & Microphone permission is required ({authorization}). Enable access in system Privacy settings.")
+DICTATION_UNAVAILABLE = n_("On-device offline Speech dictation is unavailable ({locale}).")
 DICTATION_CAPTURE_FAILED = n_("Dictation failed: {detail}")
 DICTATION_NO_SPEECH = n_("No speech was detected during dictation.")
 DICTATION_CAPTURED = n_("Dictated: {text}")
@@ -159,7 +159,7 @@ def _insert_dictated_text(context, text):
 class ANGELO_OT_voice_dictate(Operator):
     bl_idname = "angelo.voice_dictate"
     bl_label = "Voice Dictation"
-    bl_description = "Check and run on-device macOS Speech dictation or view cross-platform cloud STT fallback status"
+    bl_description = "Check and run on-device offline speech dictation (macOS, Windows, Linux) or view cloud STT fallback status"
     locale: StringProperty(name="Locale", default="", description="Optional BCP-47 speech recognition locale", options={'SKIP_SAVE'})
     max_seconds: IntProperty(name="Max Seconds", default=30, min=1, max=300, description="Maximum duration in seconds for one dictation capture", options={'SKIP_SAVE'})
 
@@ -179,8 +179,13 @@ class ANGELO_OT_voice_dictate(Operator):
             layout.prop(self, "max_seconds")
 
     def execute(self, context):
+        from . import managed_policy
+        policy = managed_policy.current()
+        if not policy.allow_voice:
+            self.report({'ERROR'}, shown(managed_policy.off_reason(policy, "allow_voice", managed_policy.VOICE_OFF)))
+            return {'CANCELLED'}
         info = voice.dictation_backend()
-        if info["mode"] == "macos_on_device_helper" and info["helper_path"]:
+        if info["mode"] in voice.ON_DEVICE_HELPER_MODES and info["helper_path"]:
             try:
                 probe = voice.probe_dictation_helper(info["helper_path"], locale=self.locale or None)
             except Exception as error:

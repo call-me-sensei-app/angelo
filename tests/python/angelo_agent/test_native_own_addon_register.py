@@ -66,7 +66,7 @@ class OwnAddonTests(unittest.TestCase):
                "headless_window_reveal", "desktop_linux",
                "linux_apps_menu", "motion_card", "motion_between_card", "motion_combo_card", "view3d_angelo_menu",
                "blockout_video_ui", "pbr_paint_ui", "mograph_fields_ui", "pro_scene_ui", "skin_voxel_ui",
-               "v27_physics_ui", "v27_char_ui", "v30_fluids_ui", "v30_pipeline_ui", "openpbr_ui", "studio_command_palette",
+               "v27_physics_ui", "v27_char_ui", "v30_fluids_ui", "v30_pipeline_ui", "agent_macro_ui", "server_offload_ui", "openpbr_ui", "studio_command_palette",
                "diagnostics_panel_ui", "arch_cad_ui", "game_dev_ui", "jewelry_ui", "model_import_ui", "places_card",
                "surface_effects_ui",
                "wrapped_op_seal")   # Unregister releases the wrapped operations' seal (AUD-PB-01).

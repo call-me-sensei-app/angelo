@@ -141,7 +141,7 @@ class Previews:
         self._decode, self._upload, self._wake, self._on_ready = decoder, uploader, wake, on_ready
         self.budget, self.used = budget, 0
         self._ready = OrderedDict()   # path -> Preview, least recently drawn first
-        self._failed, self._queue, self._queued = set(), deque(), set()
+        self._failed, self._queue, self._queued = OrderedDict(), deque(), set()
 
     def texture(self, path):
         """Draw-safe: the ready Preview for ``path``, or None (it is queued; nothing is read here)."""
@@ -171,7 +171,9 @@ class Previews:
                 self._keep(path, Preview(self._upload(pixels, width, height), width, height))
                 ready = True
             except (OSError, RuntimeError, ValueError, TypeError):
-                self._failed.add(path)
+                self._failed[path] = True
+                if len(self._failed) > 1024:
+                    self._failed.popitem(last=False)
         if ready and self._on_ready is not None:
             self._on_ready()
         return ready

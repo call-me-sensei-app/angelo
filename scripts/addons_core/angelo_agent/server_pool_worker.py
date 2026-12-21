@@ -7,9 +7,10 @@ import binascii
 import inspect
 import os
 from pathlib import Path
+import shutil
 import sys
 
-from . import child_process, essential_environment
+from . import child_process, essential_environment, shared_replace
 
 HEADLESS_SCRIPT = "angelo_headless.py"
 DEFAULT_WORKERS = 2
@@ -31,6 +32,15 @@ KEEP_ENVIRONMENT = (
     "ANGELO_HEADLESS_UNDO_STEPS", "ANGELO_HEADLESS_UNDO_MEMORY_MB",
     "ANGELO_HEADLESS_MEMORY_CACHE_MB",
     "ANGELO_MEMORY_LIMIT_MB",
+    "ANGELO_CACHE_DIR",
+    "ANGELO_CPU_ONLY",
+    "ANGELO_FRAME_STORE",
+    "ANGELO_FRAME_STORE_MAX_MB",
+    "ANGELO_FFMPEG_BIN",
+    "ANGELO_FFPROBE_BIN",
+    "ANGELO_FFMPEG_HW",
+    "ANGELO_FFMPEG_HW_DEC",
+    "ANGELO_FFMPEG_FAST_CSC",
 )
 
 # Inline base64 payload keys staged to confined files inside job_dir before sending over
@@ -59,12 +69,11 @@ def process_rss_mb(pid):
         try:
             rss_kb = 0
             swap_kb = 0
-            with open(f"/proc/{pid_i}/status", "r", encoding="utf-8") as fh:
-                for line in fh:
-                    if line.startswith("VmRSS:"):
-                        rss_kb = int(line.split()[1])
-                    elif line.startswith("VmSwap:"):
-                        swap_kb = int(line.split()[1])
+            for line in shared_replace.read_text(f"/proc/{pid_i}/status", encoding="utf-8").splitlines():
+                if line.startswith("VmRSS:"):
+                    rss_kb = int(line.split()[1])
+                elif line.startswith("VmSwap:"):
+                    swap_kb = int(line.split()[1])
             return round((rss_kb + swap_kb) / 1024.0, 2) if (rss_kb or swap_kb) else None
         except (OSError, ValueError, IndexError):
             return None
@@ -156,7 +165,8 @@ def default_headless_script():
     return Path(__file__).resolve().parents[2] / "angelo" / HEADLESS_SCRIPT
 
 
-def worker_environment(environ, private_dir, platform=None):
+def worker_environment(environ, private_dir, platform=None, *, cpu_only=False,
+                       shader_cache_dir=None, workspace_root=None):
     """Build a stripped environment isolated in ``private_dir`` for a headless worker."""
     env = dict(essential_environment.environment(KEEP_ENVIRONMENT, environ, platform))
     for key, val in environ.items():
@@ -170,6 +180,19 @@ def worker_environment(environ, private_dir, platform=None):
     env["ANGELO_STATE_DIR"] = str(state_dir)
     env["HOME"] = str(Path(private_dir) / "home")
     Path(env["HOME"]).mkdir(parents=True, exist_ok=True)
+    if workspace_root:
+        env.setdefault("ANGELO_FRAME_STORE", str((Path(workspace_root).resolve() / "_frame_store").resolve()))
+    if cpu_only:
+        env["ANGELO_CPU_ONLY"] = "1"
+        env["CUDA_VISIBLE_DEVICES"] = ""
+        env["HIP_VISIBLE_DEVICES"] = ""
+        env["ZE_AFFINITY_MASK"] = ""
+        env.pop("NVIDIA_VISIBLE_DEVICES", None)
+    else:
+        cache_root = shader_cache_dir or environ.get("ANGELO_CACHE_DIR", "").strip()
+        if cache_root:
+            from .server_gpu_pool import configure_shader_cache_env
+            configure_shader_cache_env(env, cache_root)
     return env
 
 
@@ -183,6 +206,39 @@ def stage_inline_inputs(payload, job_dir, *, max_bytes=DEFAULT_MAX_INLINE_BYTES)
         return dict(payload or {})
     out = dict(payload)
     root = Path(job_dir).resolve()
+    staged_up = out.pop("_staged_upload_path", None)
+    staged_ext = str(out.pop("_staged_upload_ext", ".blend") or ".blend").lower()
+    if staged_up:
+        allowed_exts = {".blend", ".glb", ".gltf", ".obj", ".usd", ".usda", ".usdc"}
+        if staged_ext not in allowed_exts:
+            raise ServerPoolError(f"Unsupported staged upload extension: {staged_ext!r}", code="INVALID_INPUT")
+        src_p = Path(str(staged_up)).resolve()
+        uploads_dir = (root.parent / "_uploads").resolve()
+        if not src_p.is_relative_to(uploads_dir) or not src_p.is_file():
+            raise ServerPoolError("Refused staged upload outside confined workspace/_uploads", code="INVALID_INPUT")
+        if src_p.stat().st_size > 256 * 1024 * 1024:
+            raise ServerPoolError("Staged upload exceeds maximum allowed size", code="PAYLOAD_TOO_LARGE")
+        root.mkdir(parents=True, exist_ok=True)
+        fname = f"_uploaded_scene{staged_ext}"
+        dest = (root / fname).resolve()
+        if not dest.is_relative_to(root):
+            raise ServerPoolError("Refused uploaded path outside job_dir", code="INVALID_INPUT")
+        try:
+            shared_replace.replace(src_p, dest)
+        except OSError:
+            tmp_dest = dest.with_name(f".angelo_up_{fname}")
+            try:
+                with shared_replace.open_file(src_p, nofollow=True) as sfh, open(tmp_dest, "wb") as dfh:
+                    shutil.copyfileobj(sfh, dfh, 1024 * 1024)
+                shared_replace.replace(tmp_dest, dest)
+                src_p.unlink(missing_ok=True)
+            except Exception:
+                tmp_dest.unlink(missing_ok=True)
+                raise
+        if staged_ext == ".blend":
+            out["input_blend"] = fname
+        elif staged_ext in {".glb", ".gltf"}:
+            out["input_glb"] = fname
     for b64_key, path_key, filename in _INLINE_STAGE_SPECS:
         raw_b64 = out.get(b64_key)
         if not raw_b64:
@@ -222,7 +278,7 @@ def read_log_tail(log_path, max_chars=800):
         path = Path(log_path)
         size = path.stat().st_size
         read_bytes = max(int(max_chars) * 4, 4096)
-        with path.open("rb") as fh:
+        with shared_replace.open_file(path) as fh:
             if size > read_bytes:
                 fh.seek(size - read_bytes)
             raw = fh.read(read_bytes)

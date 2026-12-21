@@ -177,6 +177,12 @@ class V30PipelineCard(kit.BaseCard):
         b.slider("slider", "exr_frames", iface_("Deep EXR Frame Span"), self.exr_frames, 1, 24, unit=" f")
         b.gap(2)
         b.toggle("toggle_usd", None, iface_("Live In-Place USD Stage Sync"), self.usd_inplace)
+        b.gap(2)
+        b.buttons([
+            ("offload_bake", None, iface_("Send Bake to Server"), "secondary", True),
+            ("offload_cloth", None, iface_("Send Cloth to Server"), "secondary", True),
+            ("offload_config", None, iface_("Server Setup"), "secondary", True),
+        ], align="left", height=24)
         b.gap(3)
         b.text_field("field", "ckpt", self.ckpt_field, placeholder=iface_(CKPT_PH), label=iface_(CKPT_LABEL))
         b.gap(5)
@@ -232,6 +238,17 @@ class V30PipelineCard(kit.BaseCard):
             self.engine, self.open_choice = value, None
         elif action == "toggle_usd":
             self.usd_inplace = not self.usd_inplace
+        elif action in {"offload_bake", "offload_cloth", "offload_config"}:
+            import bpy
+            from . import grant_guard
+            if action == "offload_config":
+                grant_guard.clicked(bpy.ops.angelo).server_offload_config("INVOKE_DEFAULT")
+            else:
+                jkind = "BAKE" if action == "offload_bake" else "CLOTH"
+                grant_guard.clicked(bpy.ops.angelo).server_offload_run(
+                    "INVOKE_DEFAULT",
+                    job_kind=jkind, output_dir=self.output_field.text.strip(),
+                )
         elif ctrl.step_slider(self, action, value, SLIDER_SPECS):
             pass
         elif action in self.scene_actions:

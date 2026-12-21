@@ -7,8 +7,8 @@ import os
 from pathlib import Path
 import sys
 
-BACKEND_CODES = {"AUTO": 0, "METAL": 1, "ACCELERATE": 2, "CPU": 3, "CUDA": 4}
-BACKEND_NAMES = {0: "AUTO", 1: "METAL", 2: "ACCELERATE", 3: "CPU", 4: "CUDA"}
+BACKEND_CODES = {"AUTO": 0, "METAL": 1, "ACCELERATE": 2, "CPU": 3, "CUDA": 4, "HIP": 5, "ONEAPI": 6}
+BACKEND_NAMES = {0: "AUTO", 1: "METAL", 2: "ACCELERATE", 3: "CPU", 4: "CUDA", 5: "HIP", 6: "ONEAPI"}
 INIT_MODE_CODES = {"INERTIAL": 0, "ADAPTIVE": 1, "GRAVITY": 2}
 
 _c_f32_p = ctypes.POINTER(ctypes.c_float)
@@ -23,6 +23,16 @@ class _BackendInfoC(ctypes.Structure):
         ("cpu_cores", ctypes.c_int32), ("gpu_max_threads_per_group", ctypes.c_int32),
         ("device_name", ctypes.c_char * 128),
         ("has_cuda", ctypes.c_int32),
+    ]
+
+
+class _BackendInfoV2C(ctypes.Structure):
+    _fields_ = [
+        ("has_metal", ctypes.c_int32), ("has_cuda", ctypes.c_int32),
+        ("has_hip", ctypes.c_int32), ("has_oneapi", ctypes.c_int32),
+        ("has_accelerate", ctypes.c_int32), ("unified_memory", ctypes.c_int32),
+        ("recommended_backend", ctypes.c_int32), ("cpu_cores", ctypes.c_int32),
+        ("gpu_max_threads_per_group", ctypes.c_int32), ("device_name", ctypes.c_char * 128),
     ]
 
 

@@ -259,6 +259,8 @@ class Catalog:
         self._postings = postings
         self._vocabulary = sorted(postings)
         self._boost = [math.log10(1 + item["popularity"]) / 10 for item in items]
+        self._search_cache = {}
+        self._search_cache_order = []
 
     def _matches(self, word):
         """``{item index: score}`` for one query word: exact words score full, longer words by prefix a little less."""
@@ -277,26 +279,37 @@ class Catalog:
     def search(self, query, kind=None, limit=60, offset=0, category=None):
         """``(items, total)``: the best matches of ``query`` (all its words), of ``kind`` when given or named, and of
         ``category`` (within that kind) when given."""
+        cache_key = (query, kind, limit, offset, category)
+        cached = self._search_cache.get(cache_key)
+        if cached is not None:
+            return list(cached[0]), cached[1]
         named, terms = parse_query(query)
         kind = kind or named
         if category is not None:
-            return self._in_category(terms, kind, category, limit, offset)
-        if not terms:
+            res = self._in_category(terms, kind, category, limit, offset)
+        elif not terms:
             ranked = [i for i, item in enumerate(self.items) if kind is None or item["kind"] == kind]
             ranked.sort(key=lambda i: -self.items[i]["popularity"])
-            return [self.items[i] for i in ranked[offset:offset + limit]], len(ranked)
-        scores, counts = {}, {}
-        for term in terms:
-            for index, score in self._matches(term).items():
-                if kind is None or self.items[index]["kind"] == kind:
-                    scores[index] = scores.get(index, 0.0) + score
-                    counts[index] = counts.get(index, 0) + 1
-        if not counts:
-            return [], 0
-        best = max(counts.values())   # Items matching every word; when none does, those matching the most words.
-        ranked = [i for i, count in counts.items() if count == best]
-        ranked.sort(key=lambda i: (-(scores[i] + self._boost[i]), self.items[i]["title"].lower()))
-        return [self.items[i] for i in ranked[offset:offset + limit]], len(ranked)
+            res = ([self.items[i] for i in ranked[offset:offset + limit]], len(ranked))
+        else:
+            scores, counts = {}, {}
+            for term in terms:
+                for index, score in self._matches(term).items():
+                    if kind is None or self.items[index]["kind"] == kind:
+                        scores[index] = scores.get(index, 0.0) + score
+                        counts[index] = counts.get(index, 0) + 1
+            if not counts:
+                res = ([], 0)
+            else:
+                best = max(counts.values())   # Items matching every word; when none does, those matching the most words.
+                ranked = [i for i, count in counts.items() if count == best]
+                ranked.sort(key=lambda i: (-(scores[i] + self._boost[i]), self.items[i]["title"].lower()))
+                res = ([self.items[i] for i in ranked[offset:offset + limit]], len(ranked))
+        if len(self._search_cache) >= 64:
+            self._search_cache.pop(self._search_cache_order.pop(0), None)
+        self._search_cache[cache_key] = res
+        self._search_cache_order.append(cache_key)
+        return list(res[0]), res[1]
 
     def _in_category(self, terms, kind, category, limit, offset):
         found, _total = self.search(" ".join(terms), kind, limit=len(self.items))

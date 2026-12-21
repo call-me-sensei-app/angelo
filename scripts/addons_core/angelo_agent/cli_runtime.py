@@ -77,10 +77,11 @@ RUNTIMES = {
               "relies_on": "app-server experimentalApi and the undocumented -c keys",
               "update": "npm install -g @openai/codex, or brew upgrade --cask codex"},
     # Google's official Antigravity CLI, for its ACP server (``agy acp``, doc/angelo/ai_providers.rst, "Gemini
-    # subscription"): the floor is the first release T3 Code's published guide names for the ACP server with session
-    # config options (1.5.1); the ceiling the newest the release's live proof ran on.
-    "agy": {"label": "Antigravity CLI", "floor": (1, 5, 1), "ceiling": (1, 5, 12),
-            "relies_on": "agy acp with session config options", "update": "agy update"},
+    # subscription"): the floor is 1.5.16, the first release that honours ``AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1``
+    # for per-home OAuth isolation off the shared OS keyring (Windows Credential Manager / macOS Keychain); the
+    # ceiling is the newest release verified live.
+    "agy": {"label": "Antigravity CLI", "floor": (1, 5, 16), "ceiling": (1, 6, 1),
+            "relies_on": "agy acp with session config options and file token storage isolation", "update": "agy update"},
 }
 INSTALL = {"opencode": "npm install -g opencode-ai", "claude": "npm install -g @anthropic-ai/claude-code, or brew install --cask claude-code",
            "codex": "npm install -g @openai/codex, or brew install --cask codex",

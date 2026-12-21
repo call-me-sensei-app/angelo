@@ -131,7 +131,15 @@ def build_combined_world_bvh(objects, depsgraph=None):
         finally:
             if depsgraph is not None:
                 eval_obj.to_mesh_clear()
-    return trees[0] if len(trees) == 1 else MultiColliderBVH(trees)
+    res = trees[0] if len(trees) == 1 else MultiColliderBVH(trees)
+    from .hair_collision_native import get_cached_native_collider
+    nat = get_cached_native_collider(valid, depsgraph=depsgraph)
+    if nat is not None and isinstance(res, MultiColliderBVH):
+        res._native_bvh = nat
+    elif nat is not None:
+        res = MultiColliderBVH(trees)
+        res._native_bvh = nat
+    return res
 
 
 def trim_neck_coords(coords):
@@ -239,6 +247,10 @@ def enforce_mesh_bvh_clearance_ex(
     """
     if bvh is None or clearance_m <= 0.0:
         return
+    if hasattr(bvh, "_native_bvh") and bvh._native_bvh is not None:
+        from .hair_collision_native import try_native_bmesh_clearance
+        if try_native_bmesh_clearance(bm, bvh._native_bvh, clearance_m, root_exempt_v=root_exempt_v, ring_groups=ring_groups):
+            return
     margin = float(clearance_m) + 0.0004
     rc = Vector(ref_center) if ref_center is not None else None
     exempt = max(0.0, float(root_exempt_v))

@@ -512,6 +512,15 @@ set_source_files_properties(
   PROPERTIES HEADER_FILE_ONLY TRUE
 )
 
+# Work around a Clang 24 3+3 FP SLPVectorizer crash in trimesh_nary_intersect while keeping
+# full -O3 + loop vectorization + 2-wide NEON SLP on this TU and full 4-wide/3+3 SLP elsewhere.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "24.0")
+  set_source_files_properties(
+    intern/mesh_intersect.cc
+    PROPERTIES COMPILE_OPTIONS "-mllvm;-slp-max-reg-size=64"
+  )
+endif()
+
 blender_add_lib(bf_blenlib "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")
 add_library(bf::blenlib ALIAS bf_blenlib)
 

@@ -22,8 +22,14 @@ import time
 import zlib
 
 from .checkpoint_filesystem import _file_info, _open_file, _private_directory, _unlink_file, list_names, sync_directory
-from .snapshot_store import (CODEC_RAW, CODEC_ZLIB, LOOKUP_BATCH, decode_chunk, decode_ids, digest,
+from .snapshot_store import (CODEC_RAW, CODEC_ZLIB, CODEC_ZSTD, LOOKUP_BATCH, decode_chunk, decode_ids, digest,
                              encode_ids, pack_name, read_at)
+
+try:
+    import zstandard as _zstd
+    _ZSTD_COMP = _zstd.ZstdCompressor(level=3)
+except Exception:
+    _ZSTD_COMP = None
 
 PACK_TARGET_BYTES = 64 * 1024 * 1024
 # zlib level 1 is used only when it saves at least an eighth of a chunk.
@@ -123,9 +129,12 @@ class StoreWriter:
             return 0
         codec, stored = CODEC_RAW, raw
         if compress:
-            packed = zlib.compress(raw, COMPRESSION_LEVEL)
+            if _ZSTD_COMP is not None:
+                packed, cand_codec = _ZSTD_COMP.compress(raw), CODEC_ZSTD
+            else:
+                packed, cand_codec = zlib.compress(raw, COMPRESSION_LEVEL), CODEC_ZLIB
             if len(packed) <= len(raw) - len(raw) // COMPRESSION_MIN_SAVING - 1:
-                codec, stored = CODEC_ZLIB, packed
+                codec, stored = cand_codec, packed
         pack, descriptor, offset = self._writable_pack()
         _write_all(descriptor, stored, offset)
         self._active[2] = self._sizes[pack] = offset + len(stored)

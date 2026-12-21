@@ -66,9 +66,39 @@ namespace Hyperbond.AngeloLink
                 ["engine"] = LinkProtocol.Engine, ["unity"] = Application.unityVersion,
                 ["project"] = AssetRules.ProjectRoot, ["project_name"] = Application.productName,
                 ["plugin"] = PluginVersion,
-                // "acks": this editor tells Angelo what it showed (previewed) and re-imported (reimported).
-                ["capabilities"] = new List<object> { "durable", "live", "acks" },
+                // "acks": previewed/reimported; "bidirectional": live two-way transform/material/camera sync (v3.2.0).
+                ["capabilities"] = new List<object> { "durable", "live", "acks", "bidirectional" },
             };
+        }
+
+        static double _lastSyncPoll;
+        static readonly Dictionary<int, (Vector3 pos, Quaternion rot, Vector3 scl)> _lastLocalXforms =
+            new Dictionary<int, (Vector3, Quaternion, Vector3)>();
+        static readonly Dictionary<int, double> _suppressUntil = new Dictionary<int, double>();
+
+        public static void PushTransformDelta(GameObject go)
+        {
+            if (go == null || Linked == "" || Client == null || !Client.IsReady) return;
+            var t = go.transform;
+            var p = t.localPosition;
+            var q = t.localRotation;
+            var s = t.localScale;
+            Client.Request(new Dictionary<string, object>
+            {
+                ["type"] = "transform_sync", ["name"] = go.name,
+                ["location"] = new List<object> { p.x, p.y, p.z },
+                ["rotation_quat"] = new List<object> { q.x, q.y, q.z, q.w },
+                ["scale"] = new List<object> { s.x, s.y, s.z },
+            });
+        }
+
+        public static void PushMaterialDelta(string matName, Dictionary<string, object> parameters)
+        {
+            if (string.IsNullOrEmpty(matName) || parameters == null || Linked == "" || Client == null || !Client.IsReady) return;
+            Client.Request(new Dictionary<string, object>
+            {
+                ["type"] = "material_sync", ["material"] = matName, ["parameters"] = parameters,
+            });
         }
 
         // What the person does --------------------------------------------------------------------------------
@@ -138,6 +168,58 @@ namespace Hyperbond.AngeloLink
                 _lastRescan = EditorApplication.timeSinceStartup;
                 if (Preview.InstancesChanged())
                     Preview.Apply();
+            }
+            if (Linked != "" && Client.IsReady && EditorApplication.timeSinceStartup - _lastSyncPoll >= 0.1)
+            {
+                _lastSyncPoll = EditorApplication.timeSinceStartup;
+                PollOutboundEdits();
+            }
+        }
+
+        static GameObject FindInLinkedSubtrees(string name)
+        {
+            if (string.IsNullOrEmpty(Linked) || string.IsNullOrEmpty(name)) return null;
+            foreach (var root in AssetRules.FindInstances(Linked))
+            {
+                if (root == null) continue;
+                if (root.name == name) return root;
+                foreach (var tf in root.GetComponentsInChildren<Transform>(true))
+                    if (tf != null && tf.name == name) return tf.gameObject;
+            }
+            return null;
+        }
+
+        static void PollOutboundEdits()
+        {
+            var now = EditorApplication.timeSinceStartup;
+            var seen = new HashSet<int>();
+            foreach (var root in AssetRules.FindInstances(Linked))
+            {
+                if (root == null) continue;
+                foreach (var tf in root.GetComponentsInChildren<Transform>(true))
+                {
+                    if (tf == null) continue;
+                    var id = tf.gameObject.GetInstanceID();
+                    seen.Add(id);
+                    var cur = (tf.localPosition, tf.localRotation, tf.localScale);
+                    if (_suppressUntil.TryGetValue(id, out var exp) && exp > now)
+                    {
+                        _lastLocalXforms[id] = cur;
+                        continue;
+                    }
+                    if (_lastLocalXforms.TryGetValue(id, out var prev))
+                    {
+                        if ((prev.pos - cur.pos).sqrMagnitude > 1e-8f || Quaternion.Angle(prev.rot, cur.rot) > 1e-3f || (prev.scl - cur.scl).sqrMagnitude > 1e-8f)
+                        {
+                            _lastLocalXforms[id] = cur;
+                            PushTransformDelta(tf.gameObject);
+                        }
+                    }
+                    else
+                    {
+                        _lastLocalXforms[id] = cur;
+                    }
+                }
             }
         }
 
@@ -219,6 +301,9 @@ namespace Hyperbond.AngeloLink
                         Preview.Clear();   // A Stop asked here already unlinked, so this is Angelo's own end.
                         Notify("Angelo stopped editing " + name + ".", false);
                     }
+                    break;
+                case "scene_delta":
+                    ApplySceneDelta(header, payload);
                     break;
                 case "status":
                     Notify(LinkProtocol.Text(header, "message"), LinkProtocol.Text(header, "code").EndsWith("failed"));
@@ -342,6 +427,96 @@ namespace Hyperbond.AngeloLink
         {
             Linked = asset;
             SessionState.SetString(LinkedKey, asset);
+        }
+
+        static void ApplySceneDelta(Dictionary<string, object> header, byte[] payload)
+        {
+            if (string.IsNullOrEmpty(Linked)) return;
+            var now = EditorApplication.timeSinceStartup;
+            if (header.TryGetValue("transforms", out var tObj) && tObj is List<object> tList)
+            {
+                foreach (var entry in tList)
+                {
+                    if (!(entry is Dictionary<string, object> d) || !d.TryGetValue("name", out var nmObj))
+                        continue;
+                    var go = FindInLinkedSubtrees(nmObj.ToString());
+                    if (go == null) continue;
+                    _suppressUntil[go.GetInstanceID()] = now + 0.4;
+                    Undo.RecordObject(go.transform, "Angelo Live Sync");
+                    if (d.TryGetValue("location", out var locObj) && locObj is List<object> loc && loc.Count == 3)
+                        go.transform.localPosition = new Vector3(System.Convert.ToSingle(loc[0]), System.Convert.ToSingle(loc[1]), System.Convert.ToSingle(loc[2]));
+                    if (d.TryGetValue("rotation_quat", out var qObj) && qObj is List<object> q && q.Count == 4)
+                        go.transform.localRotation = new Quaternion(System.Convert.ToSingle(q[0]), System.Convert.ToSingle(q[1]), System.Convert.ToSingle(q[2]), System.Convert.ToSingle(q[3])).normalized;
+                    if (d.TryGetValue("scale", out var sObj) && sObj is List<object> s && s.Count == 3)
+                        go.transform.localScale = new Vector3(System.Convert.ToSingle(s[0]), System.Convert.ToSingle(s[1]), System.Convert.ToSingle(s[2]));
+                    if (d.TryGetValue("visible", out var visObj) && visObj is bool vis)
+                        go.SetActive(vis);
+                }
+            }
+            if (header.TryGetValue("materials", out var mObj) && mObj is List<object> mList)
+            {
+                var matParams = new Dictionary<string, Dictionary<string, object>>();
+                foreach (var entry in mList)
+                {
+                    if (entry is Dictionary<string, object> d && d.TryGetValue("material", out var mn) && d.TryGetValue("parameters", out var pObj) && pObj is Dictionary<string, object> pd)
+                        matParams[mn.ToString()] = pd;
+                }
+                foreach (var root in AssetRules.FindInstances(Linked))
+                {
+                    if (root == null) continue;
+                    foreach (var rend in root.GetComponentsInChildren<Renderer>(true))
+                    {
+                        foreach (var mat in rend.sharedMaterials)
+                        {
+                            if (mat == null || !matParams.TryGetValue(mat.name, out var pd)) continue;
+                            Undo.RecordObject(mat, "Angelo Material Live Sync");
+                            if (pd.TryGetValue("base_color", out var bcObj) && bcObj is List<object> bc && bc.Count >= 3)
+                            {
+                                var col = new Color(System.Convert.ToSingle(bc[0]), System.Convert.ToSingle(bc[1]), System.Convert.ToSingle(bc[2]), bc.Count > 3 ? System.Convert.ToSingle(bc[3]) : 1f);
+                                if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", col);
+                                else if (mat.HasProperty("_Color")) mat.SetColor("_Color", col);
+                            }
+                            if (pd.TryGetValue("roughness", out var rObj))
+                            {
+                                var rough = Mathf.Clamp01(System.Convert.ToSingle(rObj));
+                                if (mat.HasProperty("_Roughness")) mat.SetFloat("_Roughness", rough);
+                                else if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", 1f - rough);
+                                else if (mat.HasProperty("_Glossiness")) mat.SetFloat("_Glossiness", 1f - rough);
+                            }
+                            if (pd.TryGetValue("metallic", out var metObj) && mat.HasProperty("_Metallic"))
+                                mat.SetFloat("_Metallic", Mathf.Clamp01(System.Convert.ToSingle(metObj)));
+                        }
+                    }
+                }
+            }
+            if (payload != null && payload.Length > 0 && header.TryGetValue("mesh_deltas", out var mdObj) && mdObj is List<object> mdList)
+            {
+                foreach (var entry in mdList)
+                {
+                    if (!(entry is Dictionary<string, object> d) || !d.TryGetValue("name", out var nmObj)) continue;
+                    var go = FindInLinkedSubtrees(nmObj.ToString());
+                    var mf = go != null ? go.GetComponent<MeshFilter>() : null;
+                    if (mf == null || mf.sharedMesh == null) continue;
+                    var off = d.TryGetValue("byte_offset", out var oObj) ? System.Convert.ToInt32(oObj) : 0;
+                    var blen = d.TryGetValue("byte_length", out var lObj) ? System.Convert.ToInt32(lObj) : 0;
+                    if (off < 0 || blen <= 0 || off + blen > payload.Length) continue;
+                    var nv = blen / 12;
+                    if (nv != mf.sharedMesh.vertexCount) continue;
+                    var verts = new Vector3[nv];
+                    for (int i = 0; i < nv; i++)
+                    {
+                        int p = off + i * 12;
+                        verts[i] = new Vector3(
+                            System.BitConverter.ToSingle(payload, p),
+                            System.BitConverter.ToSingle(payload, p + 4),
+                            System.BitConverter.ToSingle(payload, p + 8));
+                    }
+                    mf.sharedMesh.vertices = verts;
+                    mf.sharedMesh.RecalculateNormals();
+                    mf.sharedMesh.RecalculateBounds();
+                }
+            }
+            SceneView.RepaintAll();
         }
 
         static void Notify(string text, bool warning)

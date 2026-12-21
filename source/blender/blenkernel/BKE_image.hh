@@ -698,6 +698,8 @@ bool BKE_image_is_animated(Image *image);
 bool BKE_image_has_multiple_ibufs(Image *image);
 void BKE_image_file_format_set(Image *image, eImbFileType ftype, const ImbFormatOptions *options);
 bool BKE_image_has_loaded_ibuf(Image *image);
+/** Angelo v3.1.0: True iff the specified UDIM tile currently has a resident CPU ImBuf in cache. */
+bool BKE_image_has_cached_ibuf_for_tile(Image *image, int tile_number);
 /**
  * References the result, #BKE_image_release_ibuf is to be called to de-reference.
  * Use lock=NULL when calling #BKE_image_release_ibuf().

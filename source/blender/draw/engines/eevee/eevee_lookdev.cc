@@ -513,19 +513,31 @@ void LookdevModule::store_world_probe_data(
     StorageBuffer<SphereProbeHarmonic, true> &in_volume_probe,
     UniformArrayBuffer<LightData, 2> &in_sunlight)
 {
-  SphereProbeUvArea read_coord = atlas_coord.as_sampling_coord();
+  /* Only studio-light LookDev viewport ever calls rotate_world() to read world_sphere_probe_.
+   * Free and skip allocation in Rendered, F12 final render, and Scene-World modes (-170.5 MiB). */
+  if (!inst_.is_viewport() || !inst_.use_studio_light()) {
+    world_sphere_probe_.free();
+    return;
+  }
+
+  SphereProbeUvArea read_coord = atlas_coord.as_sampling_coord(in_sphere_probe.size().x);
   SphereProbePixelArea write_coord_mip0 = atlas_coord.as_write_coord(0);
   SphereProbePixelArea write_coord_mip1 = atlas_coord.as_write_coord(1);
   SphereProbePixelArea write_coord_mip2 = atlas_coord.as_write_coord(2);
   SphereProbePixelArea write_coord_mip3 = atlas_coord.as_write_coord(3);
   SphereProbePixelArea write_coord_mip4 = atlas_coord.as_write_coord(4);
+  /* Destination texture is sized tightly to the world probe extent (e.g. 1024x1024 = 10.6 MiB
+   * instead of the full 4096x4096 atlas = 170.5 MiB), so write at layer 0 offset (0, 0). */
+  write_coord_mip0.layer = write_coord_mip1.layer = write_coord_mip2.layer =
+      write_coord_mip3.layer = write_coord_mip4.layer = 0;
 
-  if (world_sphere_probe_.ensure_2d_array(gpu::TextureFormat::SPHERE_PROBE_FORMAT,
-                                          in_sphere_probe.size().xy(),
-                                          1,
-                                          GPU_TEXTURE_USAGE_GENERAL,
-                                          nullptr,
-                                          5))
+  if (world_sphere_probe_.ensure_2d_array(
+          gpu::TextureFormat::SPHERE_PROBE_FORMAT,
+          int2(write_coord_mip0.extent),
+          1,
+          GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_SHADER_WRITE,
+          nullptr,
+          5))
   {
     GPU_texture_mipmap_mode(world_sphere_probe_, true, true);
     world_sphere_probe_.ensure_mip_views();
@@ -571,7 +583,14 @@ void LookdevModule::rotate_world_probe_data(
     UniformArrayBuffer<LightData, 2> &dst_sunlight,
     float4x4 &rotation)
 {
-  SphereProbeUvArea read_coord = atlas_coord.as_sampling_coord();
+  if (!world_sphere_probe_.is_valid()) {
+    return;
+  }
+  /* world_sphere_probe_ stores only the tightly-packed world probe filling [0, 1]^2 of layer 0. */
+  SphereProbeUvArea read_coord = {};
+  read_coord.offset = float2(0.0f);
+  read_coord.scale = 1.0f;
+  read_coord.layer = 0.0f;
   SphereProbePixelArea write_coord_mip0 = atlas_coord.as_write_coord(0);
   SphereProbePixelArea write_coord_mip1 = atlas_coord.as_write_coord(1);
   SphereProbePixelArea write_coord_mip2 = atlas_coord.as_write_coord(2);

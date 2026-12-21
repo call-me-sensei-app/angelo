@@ -194,6 +194,7 @@ def bake_headless(
     samples: int = 0, margin: int = DEFAULT_MARGIN, use_selected_to_active: bool = False,
     cage_object: str = "", extrusion: float = -1.0, ray_distance: float = -1.0,
     create_material: bool = True, assign_material: bool = False, atlas: bool = False,
+    incremental: bool = False,
 ):
     """Run ``BAKE_MAPS`` synchronously and return a summary dict of written maps and materials."""
     scene, view_layer = context.scene, context.view_layer
@@ -285,15 +286,50 @@ def bake_headless(
                     for plan in plans:
                         _assign_material(plan.target, mat)
         else:
+            from . import bake_maps_dirty
+            skipped_clean_tiles = []
             for plan in plans:
+                active_tiles = list(plan.tiles)
+                tile_fps = {}
+                prev_ledger_files = {}
+                if incremental and not in_memory and plan.tiles:
+                    salt = f"{width}x{height}:{packing}:{maps}:{image_format}:{depth}:{samples}:{margin}"
+                    prev_ledger = bake_maps_dirty.load_tile_ledger(out_dir)
+                    prev_ledger_files = dict(prev_ledger.get("files") or {})
+                    diff = bake_maps_dirty.compute_dirty_tiles(
+                        plan.target, out_dir, uv_layer_name=_active_uv_name(plan.target),
+                        candidate_tiles=plan.tiles, source_objs=plan.sources, extra_salt=salt,
+                    )
+                    tile_fps = diff["fingerprints"]
+                    skipped_clean_tiles.extend(diff["clean"])
+                    if not diff["dirty"]:
+                        continue
+                    active_tiles = list(diff["dirty"])
+                    plan.dirty_tiles = active_tiles
                 sums, _ = _run_plan_steps(context, scene, view_layer, plan, request, int(margin))
                 work = {
-                    "target": plan.target.name, "stem": plan.stem, "tiles": plan.tiles,
+                    "target": plan.target.name, "stem": plan.stem, "tiles": active_tiles,
                     "size": (width, height), "sums": sums, "channels": plan.channels,
                     "request": request, "folder": str(out_dir),
                 }
                 entries, facts = bake_maps_write.write_set(work)
                 all_entries.extend(entries)
+                if incremental and not in_memory and tile_fps:
+                    by_tile = {str(k): list(v) for k, v in prev_ledger_files.items() if str(k) not in {str(t) for t in active_tiles}}
+                    for entry in entries:
+                        rel_f = entry.get("file")
+                        if rel_f:
+                            t_id = entry.get("tile")
+                            if t_id is not None:
+                                by_tile.setdefault(str(int(t_id)), []).append(str(rel_f))
+                            else:
+                                for t in active_tiles:
+                                    by_tile.setdefault(str(int(t)), []).append(str(rel_f))
+                        for rel in (entry.get("files") or ()):
+                            for t in active_tiles:
+                                if f".{t}." in str(rel) or len(active_tiles) == 1:
+                                    by_tile.setdefault(str(int(t)), []).append(str(rel))
+                    bake_maps_dirty.save_tile_ledger(out_dir, tile_fps, tile_files=by_tile)
                 if create_material or in_memory or assign_material:
                     mat = bake_maps_material.create(
                         plan.target.name, entries, out_dir, request, plan.channels, facts,
@@ -315,6 +351,7 @@ def bake_headless(
         "targets": [p.target.name for p in plans],
         "output": "" if in_memory else str(out_dir),
         "in_memory": in_memory,
+        "skipped_clean_tiles": locals().get("skipped_clean_tiles", []),
     }
 
 
@@ -329,12 +366,23 @@ def execute_operator(operator, context):
             cage_object=operator.cage_object, extrusion=operator.extrusion,
             ray_distance=operator.ray_distance, create_material=operator.create_material,
             assign_material=operator.assign_material, atlas=operator.atlas,
+            incremental=bool(getattr(operator, "incremental", True)),
         )
     except (JobRequestError, BakeMapsError, PermissionError, RuntimeError, ValueError) as err:
         operator.report({'ERROR'}, str(err))
         return {'CANCELLED'}
 
     if not summary["entries"]:
+        if summary.get("skipped_clean_tiles"):
+            operator.report(
+                {'INFO'},
+                rpt_(
+                    "All {tiles} are already up to date in {dest}",
+                    tiles=plural_(len(summary["skipped_clean_tiles"]), "{count} UDIM tile", "{count} UDIM tiles"),
+                    dest=summary["output"],
+                ),
+            )
+            return {'FINISHED'}
         operator.report({'ERROR'}, rpt_("Bake Maps finished with no output maps"))
         return {'CANCELLED'}
 

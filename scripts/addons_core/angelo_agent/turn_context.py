@@ -58,6 +58,7 @@ the program fail closed. The whole scene is never fingerprinted here.
 
 from itertools import islice
 import json
+import sys
 import time
 
 from . import change_feed, coach_controls, goal_controls, object_bounds, planning_controls, turn_context_delta, visibility_facts, worker_facts
@@ -146,6 +147,11 @@ def _prepare(window, chat_id=None, clock=None, message="", *, native_id=None, re
         else:
             observation["changes_since_last_turn"], through = change_feed.report(chat_id, current)
             observation.update(worker_facts.observed(chat_id), **goal_controls.observed_id(chat_id), **planning_controls.observed_id(chat_id), **coach_controls.observed_id(chat_id))
+            qa_hooks = sys.modules.get(f"{__package__}.agent_auto_qa_hooks")
+            if qa_hooks is not None:
+                open_qa = qa_hooks.open_qa_summary(chat_id)
+                if open_qa:
+                    observation["open_qa_issues"] = open_qa
             bounded = _bounded(observation, stats)
             if delta_plan is not None:
                 turn_context_delta.reconcile_delta_after_bound(bounded, stats, delta_plan, snap, current["object_count"])
@@ -455,12 +461,9 @@ def build(window, clock=None, message="", changed=(), *, delta_plan=None, hidden
         "workspace_mode": "DIRECTOR" if workspace is not None and read_property(workspace, WORKSPACE_DIRECTOR) else "MANUAL",
         "rich_queries": list(RICH_QUERIES), "revision_note": REVISION_NOTE,
     }
-    if mentions is not None:
-        observation["mentions"] = mentions
-    if recent_report is not None:
-        observation["recently_changed"] = recent_report
-    if delta_plan is not None:
-        turn_context_delta.finalize_delta_observation(observation, stats, delta_plan, object_count)
+    if mentions is not None: observation["mentions"] = mentions
+    if recent_report is not None: observation["recently_changed"] = recent_report
+    if delta_plan is not None: turn_context_delta.finalize_delta_observation(observation, stats, delta_plan, object_count)
     current = {"scene_uid": int(scene.session_uid), "epoch": scene_queries.document_epoch(),
                "active_handle": active_handle, "mode": observation["mode"], "frame": scene.frame_current,
                "object_count": object_count, "selected_count": selected_count,
@@ -477,8 +480,7 @@ def _size(value):
 def _bounded(observation, stats):
     """Keep encoded payload under MAX_PAYLOAD_CHARS, keeping active/selected/mentioned/changed rows."""
     total = _size(observation)
-    if total <= MAX_PAYLOAD_CHARS:
-        return observation
+    if total <= MAX_PAYLOAD_CHARS: return observation
     target, entries, feed = MAX_PAYLOAD_CHARS - 64, observation["objects"], observation.get("changes_since_last_turn", {})
     total = turn_context_delta.trim_removed(observation, target, _size)
     droppable = [(entries, lambda e: not (e["selected"] or e["active"] or e.get("mentioned") or e.get("recently_changed")
@@ -491,9 +493,8 @@ def _bounded(observation, stats):
         while total > target and index >= 0:
             if removable(rows[index]):
                 total -= _size(rows.pop(index)) + 1
-                if flag:
-                    feed[flag] = True
+                if flag: feed[flag] = True
             index -= 1
-    observation["truncated"] = observation["object_count"] > len(entries)
-    observation["payload_limited"] = stats["payload_limited"] = True
+    observation["truncated"], observation["payload_limited"] = observation["object_count"] > len(entries), True
+    stats["payload_limited"] = True
     return observation

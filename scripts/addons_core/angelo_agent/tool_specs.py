@@ -105,6 +105,7 @@ TOOLS.append({
     "inputSchema": {"type": "object", "properties": {
         "description": {"type": "string", "minLength": 1, "maxLength": SCRIPT_DESCRIPTION_LIMIT},
         "code": {"type": "string", "minLength": 1, "maxLength": MAX_CODE}, **PATCH_FIELDS,
+        "post": {"type": "object"}, "rollback": {"type": "boolean"},
     }, "required": ["description"], "additionalProperties": False},
     "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
 })
@@ -391,7 +392,14 @@ def _validate_call(name, args, *, host=False):
         removed = script_source.removed(code)   # A name Blender 5.2 removed: refused before it runs.
         if removed:
             raise ValueError(script_api_removed.refusal(removed))
-        return dict(args)
+        normalized = dict(args)
+        if "rollback" in normalized:
+            if type(normalized["rollback"]) is not bool:
+                raise ValueError("rollback must be a boolean")
+        if "post" in normalized:
+            from .post_review import validate_post
+            normalized["post"] = validate_post(normalized["post"], rollback=bool(normalized.get("rollback")))
+        return normalized
     if name == "angelo_apply_batch":
         operations = args["operations"]
         if not isinstance(operations, list) or not 1 <= len(operations) <= 64:
@@ -439,20 +447,7 @@ def _dynamic_tools_json(allowed_key, cache_key):
 
 
 def dynamic_tools(allowed=None):
-    """Codex's dynamic tools. Program and verification items defer the same kinds
-    and checks as Claude's plan (plan_schema.codex_arguments); validate_call still
-    checks every call exactly. Voice threads (``allowed`` None) declare every tool
-    in full and can't defer, so the team-library family is left out unless it is
-    named in ``allowed``: it would add about 5.7 KB to every voice request. The
-    hand-rigging family is never declared here: its tools serve detailed rigging
-    with pictures, never a spoken request, and would add 8.6 KB to each. Nor is the Angelo Library family, which
-    is deferred everywhere else (its schemas load on first use, plan_kinds.DEFERRED_TOOLS), nor
-    ``angelo_app_feature``: turning a feature on by voice is rare, its declaration would add about 0.7 KB to each,
-    and the + menu row does it (the FEATURES lookup tells a voice agent where). Nor ``angelo_skeleton_check``: a rig
-    report is read, not heard, it would add about 0.9 KB to each, and its + menu card shows the same report. Nor is the game-ready check:
-    its LOD, collider and UV numbers serve asset preparation in a chat, not a spoken request, and it would add
-    about 1.9 KB to each. Nor is the engine link: it acts on a link the person turned on in a chat with its cards. Nor
-    is ``angelo_download``: its card names the host, size and folder, which a chat shows and a spoken turn would not."""
+    """Codex's dynamic tools (voice threads exclude team/rig/library/app-feature/engine/download families)."""
     allowed_key = None if allowed is None else frozenset(allowed)
     cache_key = _catalog_cache_key()
     if cache_key is None:

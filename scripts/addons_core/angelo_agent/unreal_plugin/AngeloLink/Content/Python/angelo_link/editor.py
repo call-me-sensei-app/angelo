@@ -55,9 +55,35 @@ def start():
 
 
 def capabilities():
-    """What this editor tells Angelo it does: re-import on save, show live scenes when the live layer is loaded, and
-    acknowledge both ("acks": previewed, reimported)."""
-    return ["durable", "live", "acks"] if live.available() else ["durable", "acks"]
+    """What this editor tells Angelo it does: re-import on save, live preview, acks & bidirectional sync."""
+    return ["durable", "live", "acks", "bidirectional"] if live.available() else ["durable", "acks", "bidirectional"]
+
+
+def push_actor_transform_delta(actor):
+    """Push an Unreal actor's world transform live back to Angelo (Z-up LH cm -> Angelo)."""
+    client = _state["client"]
+    if actor is None or client is None or not client.is_ready():
+        return False
+    loc = actor.get_actor_location()
+    rot = actor.get_actor_rotation().quaternion()
+    scl = actor.get_actor_scale3d()
+    client.request({
+        "type": "transform_sync",
+        "name": actor.get_actor_label(),
+        "location": [float(loc.x), float(loc.y), float(loc.z)],
+        "rotation_quat": [float(rot.x), float(rot.y), float(rot.z), float(rot.w)],
+        "scale": [float(scl.x), float(scl.y), float(scl.z)],
+    })
+    return True
+
+
+def push_material_delta(material_name, parameters):
+    """Push MaterialX / PBR scalar or color parameter edits live back to Angelo."""
+    client = _state["client"]
+    if not material_name or not parameters or client is None or not client.is_ready():
+        return False
+    client.request({"type": "material_sync", "material": str(material_name), "parameters": dict(parameters)})
+    return True
 
 
 def stop():
@@ -76,7 +102,7 @@ def stop():
     _state.update(client=None, tick=None, entries=[], linked="", waiting="", saving={}, scene=0, saved_scene=0)
 
 
-def _tick(_delta):
+def _tick(delta):
     client = _state["client"]
     if client is not None:
         client.poll()
@@ -86,6 +112,8 @@ def _tick(_delta):
             _notify("The link to Angelo ended: %s" % client.last_error, True)
     for package in list(_state["saving"]):
         _save_when_built(package)
+    from . import bidirectional
+    bidirectional.poll_outbound_edits(delta, _state.get("linked", ""), client, push_actor_transform_delta)
 
 
 def _save_when_built(package):
@@ -270,8 +298,16 @@ def _on_message(header, payload):
         _end_live(asset)
         _state["linked"] = ""
         _notify("Angelo stopped editing %s." % asset.rsplit("/", 1)[-1])
+    elif kind == "scene_delta":
+        _apply_scene_delta(header)
     elif kind == "status":
         _notify(str(header.get("message", "")), str(header.get("code", "")).endswith("failed"))
+
+
+def _apply_scene_delta(header):
+    """Apply live bidirectional transform & material deltas strictly to linked asset actors."""
+    from . import bidirectional
+    bidirectional.apply_scene_delta(header, _state.get("linked", ""))
 
 
 def reimport(package, save=True):

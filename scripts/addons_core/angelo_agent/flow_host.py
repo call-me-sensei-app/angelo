@@ -17,6 +17,7 @@ plans and runs name a recipe's steps ``<subflow>/<step>``. Their per-use state
 resolves a step name to where its settings and state are kept.
 """
 
+import sys
 import time
 
 import bpy
@@ -405,33 +406,37 @@ def pump():
         now = time.monotonic()
         trees = flow_trees()
         due = now - _last_refresh >= IDLE_REFRESH_SECONDS
-        if due or _dirty & {tree.name for tree in recipe_trees()}:
-            # A recipe may have changed: Subflow uses elsewhere need matching sockets and new states.
+        if trees:
+            if due or _dirty & {tree.name for tree in recipe_trees()}:
+                # A recipe may have changed: Subflow uses elsewhere need matching sockets and new states.
+                for tree in trees:
+                    if any(node.bl_idname == flow_tree.SUBFLOW_NODE for node in tree.nodes):
+                        flow_tree.sync_subflows(tree)
+                        _dirty.add(tree.name)
             for tree in trees:
-                if any(node.bl_idname == flow_tree.SUBFLOW_NODE for node in tree.nodes):
-                    flow_tree.sync_subflows(tree)
+                if flow_split_host.collect(tree, library(), flow_tree.flow_id(tree)):
                     _dirty.add(tree.name)
-        for tree in trees:
-            if flow_split_host.collect(tree, library(), flow_tree.flow_id(tree)):
-                _dirty.add(tree.name)
-                changed = True
+                    changed = True
         if due:
             catalog_now = _catalog()
             changed = changed or catalog_now != _catalog_seen
             _catalog_seen = catalog_now
         if _dirty or due:
-            index = LibraryIndex(library().assets)
-            for tree in trees:
-                if due or tree.name in _dirty:
-                    before = _shown(_cache.get(tree.name))
-                    entry = refresh(tree, index)
-                    changed = changed or _shown(entry) != before
-                    _prepare_previews(_visible_assets(entry, tree))
-                    flow_split_host.start(tree, entry["states"], library())
+            if trees:
+                index = LibraryIndex(library().assets)
+                for tree in trees:
+                    if due or tree.name in _dirty:
+                        before = _shown(_cache.get(tree.name))
+                        entry = refresh(tree, index)
+                        changed = changed or _shown(entry) != before
+                        _prepare_previews(_visible_assets(entry, tree))
+                        flow_split_host.start(tree, entry["states"], library())
             _last_refresh = now
-        for name in [n for n in _cache if n not in {t.name for t in trees}]:
-            _cache.pop(name, None)
-            changed = True
+        if _cache:
+            live_trees = {t.name for t in trees}
+            for name in [n for n in _cache if n not in live_trees]:
+                _cache.pop(name, None)
+                changed = True
         if changed or (due and _working()):
             _redraw()
     except Exception as error:  # A timer that raises is unregistered; keep flows alive.
@@ -449,7 +454,9 @@ def _load_pre(*_):
     flow_binding.clear()
     _cache.clear()
     flow_capture.clear()
-    flow_split_host.clear()
+    split_mod = sys.modules.get(__package__ + ".flow_split_host")
+    if split_mod is not None:
+        split_mod.clear()
 
 
 _registered = globals().get("_registered", [None])   # The pump registered (kept across reload: the same namespace).

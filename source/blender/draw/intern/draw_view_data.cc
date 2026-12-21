@@ -12,6 +12,8 @@
 #include "BLI_math_vector_c.hh"
 #include "BLI_vector.hh"
 
+#include "GPU_context.hh"
+#include "GPU_texture_pool.hh"
 #include "GPU_viewport.hh"
 
 #include "DRW_gpu_wrapper.hh"
@@ -127,11 +129,18 @@ void DRW_view_data_reset(DRWViewData *view_data)
 
 void DRW_view_data_free_unused(DRWViewData *view_data)
 {
+  bool freed_any = false;
   view_data->foreach_engine([&](DrawEngine::Pointer &ptr) {
     if (ptr.instance && ptr.instance->used == false) {
       ptr.free_instance();
+      freed_any = true;
     }
   });
+  /* Immediately reclaim pooled render targets released by the retired engine (e.g., EEVEE ->
+   * Workbench switch) instead of waiting 8 redraw cycles while the viewport may sit idle. */
+  if (freed_any && GPU_context_active_get() != nullptr) {
+    gpu::TexturePool::get().reset(true);
+  }
 }
 
 draw::Manager *DRW_manager_get()

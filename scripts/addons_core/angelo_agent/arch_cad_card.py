@@ -89,13 +89,16 @@ class Snapshot:
     selected_meshes: int = 0
     default_output_dir: str = ""
     keep_clear: tuple = keep.NOTHING
+    is_cad_part: bool = False
 
 
 class ArchCadCard(kit.BaseCard):
     kind, modal, priority, cancel_action, outside_dismisses = KIND, False, 30, "done", False
     drag_action = "move"
     scene_actions = frozenset({
-        "import_cad", "export_dxf", "inspect_attr", "clear_attr",
+        "import_cad", "export_dxf", "export_step", "export_iges", "export_3dm",
+        "cad_new_box", "cad_new_ring", "cad_fillet", "cad_chamfer", "cad_shell",
+        "inspect_attr", "clear_attr",
         "build_bim", "import_ifc", "export_ifc", "section_cut",
         "export_2d", "solar_sky", "daylight_map",
     })
@@ -152,7 +155,7 @@ class ArchCadCard(kit.BaseCard):
         self.screen = snap.keep_clear
         self._sync_defaults(snap)
         return (
-            snap.mesh_name, snap.selected_meshes, snap.keep_clear, self.tab,
+            snap.mesh_name, snap.selected_meshes, snap.is_cad_part, snap.keep_clear, self.tab,
             self.cad_format, self.live_dims, self.attr_mode, self.bim_element,
             self.bim_height, self.bim_thick, self.drawing_view,
             self.cut_height, self.latitude, self.longitude, self.month, self.hour,
@@ -238,6 +241,20 @@ class ArchCadCard(kit.BaseCard):
             ("import_cad", None, iface_("Import CAD"), "primary", bool(self.file_field.text.strip())),
             ("export_dxf", None, iface_("Export DXF"), "secondary", True),
         ], align="left", height=26)
+        b.gap(3)
+        b.buttons([
+            ("cad_new_box", None, iface_("B-Rep Box"), "secondary", True),
+            ("cad_new_ring", None, iface_("B-Rep Ring"), "secondary", True),
+            ("cad_fillet", None, iface_("Fillet"), "secondary", snap.is_cad_part),
+            ("cad_chamfer", None, iface_("Chamfer"), "secondary", snap.is_cad_part),
+            ("cad_shell", None, iface_("Shell"), "secondary", snap.is_cad_part),
+        ], align="left", height=24)
+        b.gap(2)
+        b.buttons([
+            ("export_step", None, iface_("Export STEP"), "secondary", has_mesh),
+            ("export_iges", None, iface_("Export IGES"), "secondary", has_mesh),
+            ("export_3dm", None, iface_("Export 3DM"), "secondary", has_mesh),
+        ], align="left", height=24)
         b.gap(4)
         b.text_field("field", "attr", self.attr_field, placeholder=iface_(ATTR_PH), label=iface_(ATTR_LABEL))
         b.gap(2)

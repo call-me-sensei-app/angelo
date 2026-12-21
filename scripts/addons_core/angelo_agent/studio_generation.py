@@ -448,13 +448,13 @@ class StudioJobs:
                 atomic_json(directory / "job-state.json", persisted)
             except OSError as error:   # A save refused (its file in use) never keeps the event from the pump.
                 print("Angelo: a generation's state could not be saved; it goes on:", type(error).__name__)
-            self.events.put((identity, data))
+            self.events.put((identity, data)); from . import main_wake; main_wake.wake()
 
         def run():
             try:
                 result = work(directory, emit, cancel)
             except MonitoringPaused:
-                self.events.put((identity, {"_finished": True}))   # Nothing written: the saved state resumes it.
+                self.events.put((identity, {"_finished": True})); from . import main_wake; main_wake.wake()   # Nothing written: the saved state resumes it.
                 return
             except GenerationCancelled as error:
                 result = {"status": "stopped", "error": str(error)}

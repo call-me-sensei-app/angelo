@@ -274,8 +274,8 @@ struct DRWContext {
   /** Render State: No persistent data between draw calls. */
   static thread_local DRWContext *g_context;
   /** Timings recorded for performance overlay. */
-  float last_sync_time_;
-  float last_submission_time_;
+  float last_sync_time_ = 0.0f;
+  float last_submission_time_ = 0.0f;
 
   /* TODO(fclem): Private? */
  public:

@@ -85,6 +85,8 @@ def encode(request):
     scene.frame_start, scene.frame_end = 1, len(frames)
     render.fps, render.fps_base = int(request["fps"]), float(request["fps_base"])
     render.use_sequencer, render.use_compositing = True, False
+    if hasattr(render, "compositor_device"):
+        render.compositor_device = "CPU"
     spaces.view_untonemapped(scene.view_settings)
     scene.view_settings.look = "None"
     scene.view_settings.exposure, scene.view_settings.gamma = 0.0, 1.0
@@ -92,6 +94,8 @@ def encode(request):
     image = render.image_settings
     image.media_type = "VIDEO"
     image.file_format = "FFMPEG"
+    image.color_mode = "RGB"
+    image.color_depth = "8"
     ffmpeg = render.ffmpeg
     ffmpeg.format, ffmpeg.codec, ffmpeg.audio_codec = "MPEG4", "H264", "NONE"
     ffmpeg.constant_rate_factor, ffmpeg.ffmpeg_preset = "HIGH", "GOOD"

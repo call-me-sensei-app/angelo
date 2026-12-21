@@ -17,10 +17,12 @@ Contract: doc/angelo/ai_providers.rst, "Gemini subscription". No bpy. The connec
   checks are the whole rule (doc: "Known limits"). Then ``version`` reads ``agy --version``, with the launch's own
   environment, and a version below the floor in ``cli_runtime.RUNTIMES["agy"]`` is refused.
 * **Environment** (``environment``): no API key, Application Default Credentials, Cloud project or endpoint variable
-  reaches the child (``DROPPED``), no dynamic-loader variable (``runtime_environment.without_loader``), and every
+  reaches the child (``DROPPED``), no dynamic-loader variable (``runtime_environment.without_loader``), every
   folder the CLI could read a profile from points into the connection's home (``HOME``, the XDG folders, and on
-  Windows ``USERPROFILE``, ``APPDATA`` and ``LOCALAPPDATA``), so the only way it can authenticate is a Google sign-in
-  kept for that home.
+  Windows ``USERPROFILE``, ``APPDATA`` and ``LOCALAPPDATA``), and ``AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`` forces
+  ``agy`` (1.5.16+) to keep OAuth tokens in that private home instead of the shared OS keyring (Windows Credential
+  Manager, macOS Keychain, Linux Secret Service), so the only way it can authenticate is a Google sign-in kept for
+  that home.
 """
 
 import os
@@ -203,6 +205,10 @@ def environment(base, home, executable, platform=None):
     else:
         env.update(XDG_CONFIG_HOME=str(home / ".config"), XDG_DATA_HOME=str(home / ".local" / "share"),
                    XDG_CACHE_HOME=str(home / ".cache"), XDG_STATE_HOME=str(home / ".local" / "state"))
+    # Force per-home file-based OAuth token storage (<home>/.gemini/antigravity-cli/antigravity-oauth-token)
+    # so agy 1.5.16+ never reads or writes the shared OS keyring (Windows Credential Manager, macOS Keychain,
+    # Linux Secret Service). Ambient values (including case-insensitive Windows aliases) were stripped above.
+    env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
     return with_runtime_path(env, executable, windows=platform == "win32")
 
 

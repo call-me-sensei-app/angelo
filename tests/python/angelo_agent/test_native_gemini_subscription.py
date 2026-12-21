@@ -126,7 +126,7 @@ class ProviderLifecycle(unittest.TestCase):
         self.credentials = Credentials()
         self.launcher = Launcher(self.credentials)
         for patcher in (patch.object(cli, "find", return_value="/opt/agy/agy"),
-                        patch.object(cli, "version", return_value=(1, 5, 12)),
+                        patch.object(cli, "version", return_value=(1, 5, 16)),
                         patch.object(managed_policy, "current", return_value=managed_policy.Policy()),
                         patch("angelo_agent.remote_features.enabled", return_value=True),
                         patch.object(gemini, "_live_team", return_value=AccountView()),

@@ -38,7 +38,6 @@ import collections
 import hashlib
 import itertools
 import os
-import sqlite3
 import stat
 import sys
 import threading
@@ -58,8 +57,7 @@ LOCK_NAME = "store.lock"
 PACKS_NAME = "packs"
 INDEX_FILES = (INDEX_NAME, INDEX_NAME + "-wal", INDEX_NAME + "-shm")
 SCHEMA_VERSION = 1
-CODEC_RAW = 0
-CODEC_ZLIB = 1
+CODEC_RAW, CODEC_ZLIB, CODEC_ZSTD = 0, 1, 2
 DIGEST_BYTES = 32
 LOOKUP_BATCH = 500
 OPEN_PACK_LIMIT = 64
@@ -132,6 +130,15 @@ def read_at(descriptor, size, offset):
 def decode_chunk(stored, codec, raw_size):
     if codec == CODEC_ZLIB:
         data = zlib.decompress(stored)
+    elif codec == CODEC_ZSTD:
+        decomp = getattr(_HELD_LOCKS, "zstd_decomp", None)
+        if decomp is None:
+            import zstandard
+            decomp = _HELD_LOCKS.zstd_decomp = zstandard.ZstdDecompressor()
+        try:
+            data = decomp.decompress(stored, max_output_size=raw_size)
+        except Exception as error:
+            raise ValueError("Snapshot chunk data is corrupted: " + str(error)) from None
     elif codec == CODEC_RAW:
         data = stored
     else:
@@ -180,6 +187,7 @@ class SnapshotStore:
         it is checked (another connection closing: ``_index_file_info``) makes the whole check run again, where it is
         absent or valid (``_retried``); one that keeps vanishing is refused like any invalid file."""
         _retried(lambda: self._validate_index(create))
+        import sqlite3
         try:
             owned_paths.require_writable(self.directory)
             connection = sqlite3.connect(str(self.directory / INDEX_NAME), timeout=10,
@@ -215,6 +223,7 @@ class SnapshotStore:
         if connection is None:
             yield None
             return
+        import sqlite3
         try:
             yield connection
         except sqlite3.Error as error:
@@ -269,6 +278,7 @@ class SnapshotStore:
     def writer(self, timeout=30):
         """Exclusive writer session (thread and inter-process lock; sessions cannot nest)."""
         from .snapshot_store_writer import StoreWriter
+        import sqlite3
         if self.holds_lock():
             raise StoreBusy("Snapshot store writer sessions cannot nest")
         with self.locked(timeout=timeout, _create=True):
@@ -328,16 +338,7 @@ class SnapshotStore:
 
     def reassemble(self, ref, destination=None, *, expected_digest=None, expected_size=None,
                    verify_chunks=False, expected_chunks=None):
-        """Stream a snapshot's exact original bytes; verify the whole-file digest.
-
-        ``destination`` is a writable binary handle or None (verification only).
-        Raises ValueError for missing, truncated or corrupted data; every
-        referenced chunk (both newly written and previously deduplicated) is
-        decoded and hashed into the reconstructed whole-file digest before any
-        caller adopts or restores the manifest. Callers outside the profile
-        transaction hold the store lock across lookup and pack reads so
-        concurrent compaction cannot retire a pack mid-read.
-        """
+        """Stream a snapshot's exact original bytes; verify whole-file digest (raises ValueError on mismatch)."""
         if not self.exists():
             raise ValueError("The snapshot store is missing")
         lock = nullcontext() if holds_transaction(self.root) or self.holds_lock() else self.locked()

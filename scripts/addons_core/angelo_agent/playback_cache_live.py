@@ -48,6 +48,13 @@ def restore_rest_state(scene=None, obj_names=None):
     return restore_rest_state_for_cache(_CACHE_STATE, scene=scene, obj_names=obj_names)
 
 
+_MAX_CACHE_BYTES = 512 * 1024 * 1024
+
+
+def _store_bytes(store):
+    return sum(arr.nbytes for snap in store.values() for arr in snap.values() if hasattr(arr, "nbytes"))
+
+
 def _evaluate_single_frame(scene, frame):
     store, max_frames = _get_cache_store()
     orig = scene.frame_current
@@ -62,7 +69,8 @@ def _evaluate_single_frame(scene, frame):
             if mo.type != "MESH":
                 continue
             has_rig_or_mod = bool(mo.modifiers) or (mo.parent and mo.parent.type == "ARMATURE")
-            if not has_rig_or_mod and len(mo.data.vertices) == 0:
+            # v3.1.0: Fixed `and` -> `or` bug so static meshes are NEVER cached on every frame!
+            if not has_rig_or_mod or len(mo.data.vertices) == 0:
                 continue
             ev = mo.evaluated_get(deps)
             em = ev.to_mesh()
@@ -74,7 +82,7 @@ def _evaluate_single_frame(scene, frame):
                     mo["angelo_cached_playback_swap"] = True
                 ev.to_mesh_clear()
         store[(scene.name, int(frame))] = snap
-        while len(store) > max_frames:
+        while len(store) > max_frames or (len(store) > 1 and _store_bytes(store) > _MAX_CACHE_BYTES):
             old_k = next(iter(store))
             store.pop(old_k, None)
             _CACHE_STATE["cached_frames"].discard(old_k[1])
@@ -200,15 +208,26 @@ def _draw_timeline_cache_bar():
     bg.draw(shader)
     w_tot = float(region.width - 8)
     fw = max(2.0, w_tot / max(1.0, span))
+    # v3.1.0: Batch all cached frame ticks into at most 2 GPU TRIS draw calls (clean + dirty)
+    # instead of creating 256+ GPU VBO batches per redraw!
+    clean_verts, dirty_verts = [], []
+    dirty_set = _CACHE_STATE["dirty_frames"]
     for f in _CACHE_STATE["cached_frames"]:
         if fs <= f <= fe:
             x0 = 4.0 + ((f - fs) / span) * w_tot
             x1 = min(region.width - 4.0, x0 + fw)
-            col = (0.95, 0.68, 0.18, 0.90) if f in _CACHE_STATE["dirty_frames"] else (0.22, 0.85, 0.48, 0.90)
-            b = batch_for_shader(shader, "TRI_FAN", {"pos": [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]})
-            shader.bind()
-            shader.uniform_float("color", col)
-            b.draw(shader)
+            target = dirty_verts if f in dirty_set else clean_verts
+            target.extend(((x0, y0), (x1, y0), (x1, y1), (x0, y0), (x1, y1), (x0, y1)))
+    if clean_verts:
+        bc = batch_for_shader(shader, "TRIS", {"pos": clean_verts})
+        shader.bind()
+        shader.uniform_float("color", (0.22, 0.85, 0.48, 0.90))
+        bc.draw(shader)
+    if dirty_verts:
+        bd = batch_for_shader(shader, "TRIS", {"pos": dirty_verts})
+        shader.bind()
+        shader.uniform_float("color", (0.95, 0.68, 0.18, 0.90))
+        bd.draw(shader)
     gpu.state.blend_set("NONE")
 
 
@@ -346,33 +365,27 @@ def execute_playback_cache_op(scene, op, fs, fe, step=1, undo_journal=None):
     restore_rest_state(scene)
     _CACHE_STATE.update({"scene_name": scene.name, "frame_start": fs, "frame_end": fe, "step": step, "dirty_frames": set()})
     orig = scene.frame_current
-    mesh_objs = [o for o in scene.objects if o.type == "MESH"]
-    cache_bytes = 0
-    _CACHE_STATE["in_playback_swap"] = True
+    all_meshes = [o for o in scene.objects if o.type == "MESH" and len(o.data.vertices) > 0]
+    mesh_objs = [o for o in all_meshes if bool(o.modifiers) or (o.parent and o.parent.type == "ARMATURE")] or all_meshes
+    cache_bytes, _CACHE_STATE["in_playback_swap"] = _store_bytes(store), True
     try:
-        t0 = time.perf_counter()
-        cnt = 0
+        t0, cnt = time.perf_counter(), 0
         for f in range(fs, fe + 1, step):
-            scene.frame_set(f)
-            deps = bpy.context.evaluated_depsgraph_get()
-            deps.update()
-            snap = {}
+            scene.frame_set(f); deps = bpy.context.evaluated_depsgraph_get(); deps.update()
+            snap, frame_bytes = {}, 0
             for mo in mesh_objs:
-                ev = mo.evaluated_get(deps)
-                em = ev.to_mesh()
+                ev = mo.evaluated_get(deps); em = ev.to_mesh()
                 if em is not None:
-                    arr = np.empty(len(em.vertices) * 3, dtype=np.float32)
-                    mesh_buffers.read_positions(em, arr)
-                    snap[mo.name] = arr
-                    cache_bytes += arr.nbytes
-                    if "angelo_cached_playback_swap" not in mo:
-                        mo["angelo_cached_playback_swap"] = True
+                    arr = np.empty(len(em.vertices) * 3, dtype=np.float32); mesh_buffers.read_positions(em, arr)
+                    snap[mo.name] = arr; frame_bytes += arr.nbytes
+                    if "angelo_cached_playback_swap" not in mo: mo["angelo_cached_playback_swap"] = True
                     ev.to_mesh_clear()
-            store[(scene.name, f)] = snap
-            _CACHE_STATE["cached_frames"].add(int(f))
-            while len(store) > max_frames:
-                old_k = next(iter(store))
-                store.pop(old_k, None)
+            old_snap = store.pop((scene.name, f), None)
+            if old_snap is not None: cache_bytes -= sum(a.nbytes for a in old_snap.values())
+            store[(scene.name, f)] = snap; cache_bytes += frame_bytes; _CACHE_STATE["cached_frames"].add(int(f))
+            while len(store) > max_frames or (len(store) > 1 and cache_bytes > _MAX_CACHE_BYTES):
+                old_k = next(iter(store)); evicted = store.pop(old_k, None)
+                if evicted is not None: cache_bytes -= sum(a.nbytes for a in evicted.values())
                 _CACHE_STATE["cached_frames"].discard(old_k[1])
             cnt += 1
         cold_ms = (time.perf_counter() - t0) * 1000.0
@@ -470,15 +483,10 @@ def commit_v260_skin_voxel_effects(stage, live_scene, undo_journal=None):
 
 def playback_cache_status():
     return {
-        "active": bool(_CACHE_STATE["active"]),
-        "scene": _CACHE_STATE["scene_name"],
-        "frame_start": _CACHE_STATE["frame_start"],
-        "frame_end": _CACHE_STATE["frame_end"],
-        "cached_count": len(_CACHE_STATE["cached_frames"]),
-        "dirty_count": len(_CACHE_STATE["dirty_frames"]),
-        "pending_count": len(_CACHE_STATE["pending_frames"]),
-        "hits": _CACHE_STATE["hits"],
-        "misses": _CACHE_STATE["misses"],
-        "hooks_installed": _CACHE_STATE["hooks_installed"],
+        "active": bool(_CACHE_STATE["active"]), "scene": _CACHE_STATE["scene_name"],
+        "frame_start": _CACHE_STATE["frame_start"], "frame_end": _CACHE_STATE["frame_end"],
+        "cached_count": len(_CACHE_STATE["cached_frames"]), "dirty_count": len(_CACHE_STATE["dirty_frames"]),
+        "pending_count": len(_CACHE_STATE["pending_frames"]), "hits": _CACHE_STATE["hits"],
+        "misses": _CACHE_STATE["misses"], "hooks_installed": _CACHE_STATE["hooks_installed"],
         "rest_state_count": len(_REST_STATE),
     }

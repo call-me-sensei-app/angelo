@@ -139,6 +139,7 @@ device_image &ImageCache::alloc_full(Device &device,
       &device, "full_image", image_info_id, type, interpolation, extension);
 
   img->occupancy = ~uint64_t(0);
+  img->host_can_free_after_copy = (device.info.type == DEVICE_METAL && height > 0);
   img->alloc(width, height);
 
   images.push_back(std::move(img));

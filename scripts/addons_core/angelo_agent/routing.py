@@ -3,7 +3,7 @@
 """One host transcript, credential-scoped native contexts. No OAuth token access."""
 
 import json
-from . import document_offer, pending_delivery, request_path, ui_text
+from . import ui_text
 from .chat_settings import clean_options
 from .legacy_names import current_tool_name
 from .model_steps import ContextStepHooks
@@ -306,6 +306,7 @@ class RuntimeContext(ContextStepHooks):  # ContextStepHooks: the lead request's 
     def record_provider_accepted(self):
         """The runtime acknowledged this input, separately from submitting a request."""
         if not self.cancelled:
+            from . import request_path
             self.host.record_provider_accepted(request_fence=self.request_fence)
             request_path.accepted(self)
 
@@ -318,21 +319,26 @@ class RuntimeContext(ContextStepHooks):  # ContextStepHooks: the lead request's 
             self.host.record_runtime_start(milliseconds, cold=cold, request_fence=self.request_fence)
 
     def record_provider_usage(self, usage):
+        from . import request_path
         request_path.running(self, None)  # The turn reported its own usage.
         if not self.cancelled:
             self.host.record_provider_usage(usage, request_fence=self.request_fence)
 
     # How the request got to its result (request_path): content-free facts for its receipt.
     def record_images(self, records, staged):
+        from . import request_path
         request_path.pictures(self, records, staged)
 
     def record_unconfirmed_images(self, records):
+        from . import request_path
         request_path.unconfirmed(self, records)
 
     def record_running_usage(self, usage):
+        from . import request_path
         request_path.running(self, usage)
 
     def record_refused_plan(self, operations, problems):
+        from . import request_path
         request_path.refused(self, operations, problems)
 
     def record_interrupted_usage(self, usage):
@@ -399,7 +405,9 @@ class RuntimeContext(ContextStepHooks):  # ContextStepHooks: the lead request's 
                     connection_id=self.connection_id, provider=self.state["provider"])
         self.program_completions.emit(kind, data)
 
-    request_tool = pending_delivery.request_context_tool
+    def request_tool(self, *args, **kwargs):
+        from . import pending_delivery
+        return pending_delivery.request_context_tool(self, *args, **kwargs)
 
     def tool_expiry(self, call_id):
         """When the host expires the call ``request_tool(call_id)`` admitted (monotonic seconds); None once answered."""
@@ -435,3 +443,12 @@ class RuntimeContext(ContextStepHooks):  # ContextStepHooks: the lead request's 
             return True
         request(callback, request_fence=self.request_fence)
         return True
+
+
+def __getattr__(name):
+    if name in ("document_offer", "pending_delivery", "request_path"):
+        import importlib
+        mod = importlib.import_module("." + name, __package__)
+        globals()[name] = mod
+        return mod
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

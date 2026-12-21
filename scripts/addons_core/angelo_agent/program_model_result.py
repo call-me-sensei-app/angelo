@@ -54,7 +54,7 @@ OBSERVED_DIGITS = 7  # Significant digits: a float32 value's own precision.
 def compact(tool, result):
     """``result``'s compact model copy (module docstring), or ``result`` itself when nothing applies."""
     if (tool not in TOOLS or not isinstance(result, dict) or result.get("error") or result.get("success") is not True
-            or result.get("status") not in ("committed", "preview")):
+            or result.get("status") not in ("committed", "preview", "rolled_back")):
         return result
     output = dict(result)
     rows = []

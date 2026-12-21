@@ -21,6 +21,8 @@ enum AngeloDefBackend {
   ANGELO_DEF_BACKEND_ACCELERATE = 2,
   ANGELO_DEF_BACKEND_CPU = 3,
   ANGELO_DEF_BACKEND_CUDA = 4,
+  ANGELO_DEF_BACKEND_HIP = 5,
+  ANGELO_DEF_BACKEND_ONEAPI = 6,
 };
 
 typedef struct AngeloDefBackendInfo {
@@ -33,6 +35,20 @@ typedef struct AngeloDefBackendInfo {
   char device_name[128];
   int32_t has_cuda;
 } AngeloDefBackendInfo;
+
+/* Extended v3.1.0 hardware backend info including AMD HIP/ROCm & Intel oneAPI/SYCL. */
+typedef struct AngeloDefBackendInfoV2 {
+  int32_t has_metal;
+  int32_t has_cuda;
+  int32_t has_hip;
+  int32_t has_oneapi;
+  int32_t has_accelerate;
+  int32_t unified_memory;
+  int32_t recommended_backend;
+  int32_t cpu_cores;
+  int32_t gpu_max_threads_per_group;
+  char device_name[128];
+} AngeloDefBackendInfoV2;
 
 typedef struct AngeloDefMeshDesc {
   int32_t num_verts;
@@ -162,6 +178,9 @@ typedef struct AngeloDefStepResult {
 typedef struct AngeloDefSession AngeloDefSession;
 
 ANGELO_DEF_API int32_t angelo_def_query_backend(AngeloDefBackendInfo *out_info);
+ANGELO_DEF_API int32_t angelo_def_query_backend_v2(AngeloDefBackendInfoV2 *out_info);
+ANGELO_DEF_API int32_t angelo_def_last_fallback_reason(
+    const AngeloDefSession *sess, char *out_buf, int32_t buf_size);
 
 ANGELO_DEF_API AngeloDefSession *angelo_def_create(
     const AngeloDefMeshDesc *mesh,
@@ -414,6 +433,104 @@ ANGELO_DEF_API int32_t angelo_def_multilayer_solve_stateful(
     float *out_pos,
     float *out_vel,        /* [total_verts * 3] nullable: final velocity (m/s) */
     AngeloDefMultilayerResult *out_res);
+
+/* ==================== v3.1.0 NATIVE HAIR COLLISION & BATCH RAYCAST ==================== */
+
+/* Multi-threaded Moller-Trumbore BVH raycast batch.
+ * origins, dirs: [num_rays * 3] (dirs need not be unit length; normalized internally).
+ * Any of out_hit_pos/out_hit_normal/out_hit_dist/out_hit_tri may be NULL. */
+ANGELO_DEF_API int32_t angelo_def_bvh_raycast_batch(
+    const AngeloDefBvh *bvh,
+    const float *origins,
+    const float *dirs,
+    int32_t num_rays,
+    float max_dist,
+    float *out_hit_pos,
+    float *out_hit_normal,
+    float *out_hit_dist,
+    int32_t *out_hit_tri);
+
+/* Native multi-threaded hair mesh clearance solver against body & previous-layer BVHs.
+ * Preserves hair strand cross-section rings via optional ring_offsets (NULL = per-vertex),
+ * respects root-exemption weights in [0, 1] (0 = fully exempt root, 1 = full push),
+ * and performs optional Laplacian fairing over CSR vertex adjacency. */
+ANGELO_DEF_API int32_t angelo_def_hair_resolve_clearance(
+    const AngeloDefBvh *body_bvh,
+    const AngeloDefBvh *prev_layer_bvh, /* nullable */
+    float *inout_pos,                   /* [num_verts * 3] */
+    int32_t num_verts,
+    const int32_t *ring_offsets,        /* nullable [num_rings + 1] */
+    int32_t num_rings,
+    const float *root_exempt_weights,   /* nullable [num_verts] in [0, 1] */
+    const int32_t *adj_row_ptr,         /* nullable [num_verts + 1] */
+    const int32_t *adj_nbrs,            /* nullable */
+    float body_clearance,
+    float layer_clearance,
+    int32_t max_iters,
+    int32_t smooth_iters,
+    int32_t *out_moved_verts);
+
+/* ==================== v3.2.0 NATIVE BVH4 CLEARANCE & VECTORIZED UV QA ==================== */
+
+typedef struct AngeloDefBvh4 AngeloDefBvh4;
+
+enum AngeloDefClearanceState {
+  ANGELO_DEF_CLEARANCE_DISJOINT = 0,
+  ANGELO_DEF_CLEARANCE_NEAR_GAP = 1,
+  ANGELO_DEF_CLEARANCE_CONTACT = 2,
+  ANGELO_DEF_CLEARANCE_INTERSECTING = 3,
+};
+
+typedef struct AngeloDefClearanceResult {
+  double min_dist_m;
+  double surface_dist_m;
+  double aabb_gap_m;
+  double penetration_m;
+  double point_a[3];
+  double point_b[3];
+  int32_t tri_a;
+  int32_t tri_b;
+  int32_t crossing_pairs;
+  int32_t contained;  /* 0 = none, 1 = A inside B, 2 = B inside A */
+  int32_t state;      /* AngeloDefClearanceState */
+} AngeloDefClearanceResult;
+
+typedef struct AngeloDefUvQualityResult {
+  float p95_stretch;
+  float flipped_ratio;
+  float zero_area_ratio;
+  int32_t flipped_count;
+  int32_t zero_area_count;
+  int32_t valid_tris;
+  uint64_t canonical_hash;
+} AngeloDefUvQualityResult;
+
+/* Build a flat 4-wide BVH4 (with outward winding & closed-shell metadata) for exact f64 spatial QA. */
+ANGELO_DEF_API AngeloDefBvh4 *angelo_def_bvh4_create(
+    const float *verts,
+    int32_t num_verts,
+    const int32_t *tris,
+    int32_t num_tris);
+
+ANGELO_DEF_API void angelo_def_bvh4_destroy(AngeloDefBvh4 *bvh);
+
+/* Exact f64 BVH4-vs-BVH4 surface distance, strict tri-tri crossings, penetration depth, and
+ * closed-shell winding-number containment. Returns 0 on success, negative on invalid input. */
+ANGELO_DEF_API int32_t angelo_def_bvh4_clearance(
+    const AngeloDefBvh4 *bvh_a,
+    const AngeloDefBvh4 *bvh_b,
+    double contact_m,
+    double near_gap_m,
+    AngeloDefClearanceResult *out);
+
+/* Multi-threaded 4-lane vectorized UV stretch/flip/zero-area audit with loop-order-invariant hash. */
+ANGELO_DEF_API int32_t angelo_def_uv_quality_batch(
+    const float *verts,
+    int32_t num_verts,
+    const int32_t *tris,
+    int32_t num_tris,
+    const float *loop_uvs, /* [num_tris * 6] (u0,v0,u1,v1,u2,v2 per triangle) */
+    AngeloDefUvQualityResult *out);
 
 #ifdef __cplusplus
 }

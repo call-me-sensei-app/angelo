@@ -47,6 +47,11 @@ static void wm_surface_constant_dpi_set_userpref()
   U.widget_unit = int(roundf(18.0f * U.scale_factor)) + (2 * U.pixelsize);
 }
 
+bool wm_surfaces_is_empty()
+{
+  return BLI_listbase_is_empty(&global_surface_list);
+}
+
 void wm_surfaces_iter(bContext *C, void (*cb)(bContext *C, wmSurface *))
 {
   /* Mutable iterator in case a surface is freed. */

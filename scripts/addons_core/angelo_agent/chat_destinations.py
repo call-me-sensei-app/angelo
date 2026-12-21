@@ -44,7 +44,7 @@ PARENTS = {
     "video": VIDEO_GROUP, "shot_to_video": VIDEO_GROUP, "shot_motion": VIDEO_GROUP,
     "ai_render": RENDER_GROUP, "render_region": RENDER_GROUP, "bake_maps": RENDER_GROUP,
     "camera_look": RENDER_GROUP, "camera_autofocus": RENDER_GROUP, "camera_autofocus_bake": RENDER_GROUP,
-    "sky": RENDER_GROUP, "light_place": RENDER_GROUP, "light_list": RENDER_GROUP, "anime_toolkit": RENDER_GROUP, "takes": RENDER_GROUP, "blockout_video": RENDER_GROUP, "openpbr_fx": RENDER_GROUP, "light_mixer": RENDER_GROUP, "v30_pipeline": RENDER_GROUP,
+    "sky": RENDER_GROUP, "light_place": RENDER_GROUP, "light_list": RENDER_GROUP, "anime_toolkit": RENDER_GROUP, "takes": RENDER_GROUP, "blockout_video": RENDER_GROUP, "openpbr_fx": RENDER_GROUP, "light_mixer": RENDER_GROUP, "v30_pipeline": RENDER_GROUP, "agent_macros": RENDER_GROUP,
     "select_through": INSPECT_GROUP, "tension_map": INSPECT_GROUP, "uv_checker": INSPECT_GROUP,
     "uv_inspect": INSPECT_GROUP, "engine_skeleton": INSPECT_GROUP, "engine_export": INSPECT_GROUP,
     "vrm_export": INSPECT_GROUP, "game_dev": INSPECT_GROUP, "project_folder": INSPECT_GROUP, "lasso_target": INSPECT_GROUP,

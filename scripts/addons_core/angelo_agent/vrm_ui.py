@@ -8,7 +8,7 @@ import re
 import bpy
 from bpy_extras.io_utils import ExportHelper
 
-from . import chat_destinations, sidebar_tab, vrm_export
+from . import chat_destinations, sidebar_tab, vrm_export, vrm_sandbox
 from .ui_text import iface_, n_, rpt_
 from .vrm_panels import PANEL_CLASSES
 from .vrm_props import SPEC_ITEMS
@@ -270,6 +270,10 @@ def draw_export_menu(self, context):
     self.layout.operator(ANGELO_OT_export_vrma.bl_idname, text=iface_("VRM Animation (.vrma)"), translate=False)
 
 
+def draw_import_menu(self, context):
+    self.layout.operator("angelo.import_vrm", text=iface_("VRM Avatar (.vrm)"), translate=False)
+
+
 CLASSES = (
     ANGELO_OT_export_vrm,
     ANGELO_OT_export_vrma,
@@ -278,6 +282,7 @@ CLASSES = (
     ANGELO_OT_vrm_make_mtoon,
     ANGELO_OT_vrm_list_op,
     ANGELO_OT_vrm_panel,
+    *vrm_sandbox.SANDBOX_CLASSES,
     *PANEL_CLASSES,
 )
 
@@ -291,12 +296,18 @@ def register():
         keywords=("vrm", "vrma", "vtuber", "vroid", "mtoon", "avatar", "springbone"),
     ))
     bpy.types.TOPBAR_MT_file_export.append(draw_export_menu)
+    bpy.types.TOPBAR_MT_file_import.append(draw_import_menu)
 
 
 def unregister():
+    vrm_sandbox.stop_vtuber_sandbox()
     chat_destinations.unregister("vrm_export")
     try:
         bpy.types.TOPBAR_MT_file_export.remove(draw_export_menu)
+    except ValueError:
+        pass
+    try:
+        bpy.types.TOPBAR_MT_file_import.remove(draw_import_menu)
     except ValueError:
         pass
     for cls in reversed(CLASSES):

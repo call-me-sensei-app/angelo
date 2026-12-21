@@ -334,6 +334,8 @@ class ShadowModule {
   int shadow_page_size_ = SHADOW_PAGE_RES;
   /** Maximum number of allocated pages. Maximum value is SHADOW_MAX_TILEMAP. */
   int shadow_page_len_ = SHADOW_MAX_TILEMAP;
+  /** Viewport dynamic shadow atlas layer budget (grows on demand up to scene shadow_pool_size). */
+  int vp_dynamic_layers_ = 0;
   /** Global switch. */
   bool enabled_ = true;
 

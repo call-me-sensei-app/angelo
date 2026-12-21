@@ -176,7 +176,7 @@ def step_bytes(plan, step, size, gpu=False):
     """Bytes one bake holds from its start until its scratch image is freed: Blender's bake (the image, its pixel
     arrays, the Cycles session on the CPU or a ``gpu``) and the arrays read back."""
     tile = size[0] * size[1]
-    texels = tile * max(1, len(plan.tiles))
+    texels = tile * max(1, len(getattr(plan, "dirty_tiles", None) or plan.tiles))
     # A multi-pass step holds an image and a result per pass and for its coverage beside one texel setup (the first
     # image's share) and one session.
     further = passes(step) - 1 + (2 if step.bake_type == LIGHTS else 0)   # The coverage and hits images.
@@ -227,6 +227,7 @@ def scratch_image(size, tiles, *, records=None):
         # A texel counts as baked only where the bake wrote its alpha.
         image.generated_color = (0.0, 0.0, 0.0, 0.0)
         if tiles:
+            tiles = [int(number) for number in tiles]
             # tile_add needs the buffer of tile 1001, which stays until the requested tiles exist.
             len(image.pixels)
             with bpy.context.temp_override(edit_image=image):
@@ -281,13 +282,14 @@ class StepRun:
     def prepare(self):
         """Make the scratch image, point the target's materials at it and add the step's graph (recorded first)."""
         images = self.notes["images"]
-        self.image = scratch_image(self.size, self.plan.tiles, records=images)
+        active_tiles = getattr(self.plan, "dirty_tiles", None) or self.plan.tiles
+        self.image = scratch_image(self.size, active_tiles, records=images)
         self.images = [self.image]
         if self.step.bake_type == LIGHTS:   # Each further map's own image, and the coverage's, of the same tiles.
             for _key in self.step.key[1:]:
-                self.images.append(scratch_image(self.size, self.plan.tiles, records=images))
-            self.cover_image = scratch_image(self.size, self.plan.tiles, records=images)
-            self.hits_image = scratch_image(self.size, self.plan.tiles, records=images)
+                self.images.append(scratch_image(self.size, active_tiles, records=images))
+            self.cover_image = scratch_image(self.size, active_tiles, records=images)
+            self.hits_image = scratch_image(self.size, active_tiles, records=images)
         elif getattr(self.step, "bundle", ()):
             aov.prepare_bundle_images(self, scratch_image)
         node_set = targets.TargetNodes(self.plan.target, self.image, self.plan.destinations)
@@ -347,6 +349,9 @@ class StepRun:
         properties = {"type": bake_type, "use_clear": True, "target": 'IMAGE_TEXTURES',
                       "save_mode": 'INTERNAL', "margin": margin, "margin_type": 'ADJACENT_FACES',
                       "use_selected_to_active": sources, **quiet()}
+        if (getattr(self.plan, "dirty_tiles", None) and
+                "angelo_tiles" in bpy.ops.object.bake.get_rna_type().properties):
+            properties["angelo_tiles"] = " ".join(str(int(t)) for t in self.plan.dirty_tiles)
         if self.step.bake_type == "NORMAL":
             space = 'OBJECT' if self.step.key == "OBJECT_NORMAL" else 'TANGENT'
             properties.update(normal_space=space, normal_r='POS_X', normal_g='POS_Y', normal_b='POS_Z')

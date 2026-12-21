@@ -11,14 +11,12 @@ import hashlib
 import secrets
 import threading
 import time
-import webbrowser
 from urllib.parse import quote, urlencode, urlsplit
 
 from . import grant_guard as _grant_guard  # noqa: E402
-from . import connection_access, mcp_oauth, mcp_store, team_pages, team_signin
+from . import connection_access, mcp_store, team_pages
 from .api_connections import CheckResult
 from .display_text import Text, describe_error
-from .mcp_client import McpClient, McpError
 from .provider_registry import GENAI, PROVIDER_NAMES, is_mcp, spec_for
 from .ui_text import iface_, n_
 
@@ -103,6 +101,7 @@ class McpTokenHandle:
         return token if (token and token != stale and time.time() < expires_at - skew) else ""
 
     def access_token(self, stale="", owner=None):
+        from . import mcp_oauth; from .mcp_client import McpError
         if (refusal := _policy_refusal()) is not None:
             raise McpError(str(refusal), status=403)
         if (fresh := self._current_token(stale)):
@@ -183,6 +182,7 @@ def _is_stopped(stopped, connection_id, epoch):
 
 
 def _verify_tools(record, handle, *, mcp_transport=None):
+    from .mcp_client import McpClient, McpError
     spec = spec_for(record["mode"])
     client = McpClient(spec["mcp_url"], spec["mcp_hosts"], handle, transport=mcp_transport)
     client.initialize()
@@ -217,6 +217,7 @@ def _make_pages(mcp_url):
 
 def sign_in(record, state_dir, stopped=None, *, opener=None, http_call=None, mcp_transport=None):
     """Run browser OAuth 2.1 PKCE sign-in for an MCP provider connection, verify tools, and save."""
+    import webbrowser; from . import mcp_oauth, team_signin; from .mcp_client import McpError
     cid = record["id"]
     if (refusal := _policy_refusal()) is not None:
         with _LOCK:
@@ -384,6 +385,7 @@ def check_status(record, state_dir, stopped=None, *, interactive=False, http_cal
                     _STATUS[cid] = Text(n_("Not connected"))
             return Text(n_("Not connected")), False
         handle = McpTokenHandle(record, state_dir, bundle, http_call=http_call)
+    from .mcp_client import McpError
     try:
         msg, health, tools = _verify_tools(record, handle, mcp_transport=mcp_transport)
         if not _publish_if_current(cid, epoch, handle, msg, health, tools, stopped):

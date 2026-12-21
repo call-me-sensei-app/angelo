@@ -319,6 +319,27 @@ class SigningTests(ToolCase):
             tool.verify_signatures(staged, plan, DEVELOPER_ID, runner)
         self.assertIn("codex-code-mode-host's entitlements differ", str(caught.exception))
 
+    def test_angelo_lite_gets_hardened_runtime_with_no_entitlements(self):
+        staged, _ = tool.stage(self.app, self.folder / "out", FakeTools())
+        lite = staged / "Contents/MacOS/angelo-lite"
+        lite.write_bytes(mach_o(2, ["@rpath/libdraco.dylib", "/usr/lib/libSystem.B.dylib"],
+                                rpaths=["@executable_path/../Resources/lib"]))
+        plan = tool.signing_plan(staged, tool.inventory(staged)[0])
+        self.assertEqual(dict(plan)[lite], "lite")
+        cmd = tool.codesign_command(lite, "lite", DEVELOPER_ID)
+        self.assertEqual(cmd[cmd.index("--options") + 1], "runtime")
+        self.assertIn("--timestamp", cmd)
+        self.assertNotIn("--entitlements", cmd)
+        runner = FakeTools()
+        for path, kind in plan:
+            runner(tool.codesign_command(path, kind, DEVELOPER_ID))
+        tool.verify_signatures(staged, plan, DEVELOPER_ID, runner)
+        # Signing angelo-lite with the full app entitlements must be refused.
+        runner(tool.codesign_command(lite, "executable", DEVELOPER_ID))
+        with self.assertRaises(tool.ReleaseError) as caught:
+            tool.verify_signatures(staged, plan, DEVELOPER_ID, runner)
+        self.assertIn("must be signed without entitlements", str(caught.exception))
+
 
 class FlowTests(ToolCase):
     def run_tool(self, *extra, runner=None):

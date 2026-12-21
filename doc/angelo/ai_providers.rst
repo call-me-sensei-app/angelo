@@ -3323,7 +3323,7 @@ What a session is
   regular file owned by the person or root, and neither it nor any folder above it may be changeable by another
   account (a root-owned sticky folder excepted). On macOS its code signature must be valid and Google's (Developer ID,
   team ``EQHXZ8M8AV``, checked by ``codesign``); on Windows its Authenticode signature must be valid and Google LLC's,
-  on top of ``cli_windows.which_trusted``'s folder checks. Its version must be at least 1.5.1
+  on top of ``cli_windows.which_trusted``'s folder checks. Its version must be at least 1.5.16
   (``cli_runtime.RUNTIMES``), read with the launch's own environment. It runs as ``agy acp --sandbox``; never
   ``--dangerously-skip-permissions``. Sessions run in a process group of their own (macOS, Linux) or a job (Windows),
   ended whole.
@@ -3339,7 +3339,9 @@ What a session is
   every Angelo process on the computer takes, orders what decides the generation in use: the mark's publication and
   removal, the retry note's updates, the session's publication and each prompt's admission. The lock file stays with
   the account store (a lock other processes may hold is never deleted under them). The CLI runs with ``HOME``, the XDG folders and, on Windows, ``USERPROFILE``, ``APPDATA`` and
-  ``LOCALAPPDATA`` pointed into that generation, and with no ``GEMINI_API_KEY``, Application Default Credentials,
+  ``LOCALAPPDATA`` pointed into that generation, with ``AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`` so ``agy`` 1.5.16+
+  stores OAuth tokens inside that private home instead of the shared OS keyring (Windows Credential Manager, macOS
+  Keychain or Linux Secret Service), and with no ``GEMINI_API_KEY``, Application Default Credentials,
   Cloud project, endpoint or dynamic-loader variable. Angelo's MCP server is named ``angelo`` in every session
   (``antigravity_cli.SERVER``): a random name per launch cost about 1,800 input tokens per session, because the CLI
   shows the model each tool's flat ``mcp_<server>_<tool>`` name about twice (coordinator ruling, 2026-12-02). A foreign
@@ -3523,7 +3525,7 @@ Known limits
 * Google's build of the CLI can't be verified on Linux, because Google publishes no Linux signature for it (its
   installer checks a SHA-512 from an unsigned HTTPS manifest). There Angelo checks that the resolved file is a
   regular file owned by the person or root that no other account, and no folder above it, can change, runs that
-  file, and requires version 1.5.1 or later; on macOS (Developer ID) and Windows (Authenticode) Google's signature
+  file, and requires version 1.5.16 or later; on macOS (Developer ID) and Windows (Authenticode) Google's signature
   is verified as well (maintainer ruling, 2026-11-30: ship with this stated limit).
 * With ``HOME`` pointed at the connection's folder, a browser the CLI starts (rather than one already running) may
   open with a fresh profile on Linux.

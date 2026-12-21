@@ -38,6 +38,16 @@ for binary in "${BINARIES[@]}"; do
 done
 USE_PGO="${ANGELO_CODEX_PGO:-1}"
 LTO_MODE="${ANGELO_CODEX_LTO:-thin}"
+SLIM_MODE="${ANGELO_CODEX_SLIM:-0}"
+LLD_BIN=""
+if [[ "${ANGELO_USE_LLD:-1}" == "1" ]]; then
+  for cand in "${ANGELO_LLD_PATH:-}" "$HOME/.compiler-toolchain/llvm/bin/ld64.lld"; do
+    if [[ -n "$cand" && -x "$cand" ]]; then
+      LLD_BIN="$cand"
+      break
+    fi
+  done
+fi
 PGO_WORKLOAD="${ANGELO_CODEX_PGO_WORKLOAD:-$SOURCE/scripts/angelo/codex_pgo_workload.py}"
 PGO_PROFILE_OVERRIDE="${ANGELO_CODEX_PGO_PROFILE:-}"
 # Remove local paths from Rust panic locations and native dependencies' __FILE__ strings.
@@ -132,7 +142,20 @@ if [[ "$USE_PGO" == "1" ]]; then
   final_cxxflags="$base_cxxflags -ffile-prefix-map=$PGO_WORK=/build/pgo -fno-profile-use"
 fi
 
-if [[ "$LTO_MODE" == "fat" ]]; then
+if [[ "$SLIM_MODE" == "1" ]]; then
+  # Slimmed size-optimized build:
+  # - codex-angelo: omits TUI/ratatui/syntect/GenerateTs, uses opt-level=z, fat LTO, single CGU,
+  #   panic=abort, -Wl,-dead_strip, and _main-only export list (-18 to -26 MiB vs opt-level=s).
+  # - codex-code-mode-host: disables OTEL/WS exporters (--no-default-features), uses opt-level=z,
+  #   fat LTO, single CGU (keeps panic=unwind for V8 isolate isolation), -Wl,-dead_strip, and
+  #   _main-only export list (strips ~6,324 leaked V8 globals & ~4 MiB __LINKEDIT).
+  export CARGO_PROFILE_RELEASE_OPT_LEVEL=z
+  export CARGO_PROFILE_RELEASE_LTO=fat
+  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+  export CARGO_PROFILE_RELEASE_DEBUG=0
+  final_cflags="${final_cflags//-O3/-Oz}"
+  final_cxxflags="${final_cxxflags//-O3/-Oz}"
+elif [[ "$LTO_MODE" == "fat" ]]; then
   export CARGO_PROFILE_RELEASE_LTO=fat
   export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 else
@@ -140,17 +163,63 @@ else
   export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=4
 fi
 
-echo "Building final optimized agent runtime (PGO=$USE_PGO LTO=$LTO_MODE)..."
+echo "Building final optimized agent runtime (PGO=$USE_PGO LTO=$LTO_MODE SLIM=$SLIM_MODE LLD=${LLD_BIN:-system})..."
 export CFLAGS="$final_cflags"
 export CXXFLAGS="$final_cxxflags"
 export CARGO_ENCODED_RUSTFLAGS="$final_flags"
-STABLE_GIT_COMMIT="$GIT_COMMIT" \
-  CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed \
-  CARGO_NET_GIT_FETCH_WITH_CLI=true \
-  cargo build --target aarch64-apple-darwin --release "${BIN_ARGS[@]}"
-for binary in "${BINARIES[@]}"; do
-  cp "${CARGO_TARGET_DIR:-target}/aarch64-apple-darwin/release/$binary" "$OUT/$binary"
-  strip -S -x "$OUT/$binary"
-done
+if [[ "$SLIM_MODE" == "1" ]]; then
+  EXPORTS_MAP="$(mktemp "${TMPDIR:-/tmp}/angelo-codex-exports.XXXXXX")"
+  printf '_main\n' > "$EXPORTS_MAP"
+  trap 'rm -f "$EXPORTS_MAP"; cleanup_pgo' EXIT
+  EXTRA_LINK_ARGS=(
+    -C link-arg=-Wl,-dead_strip
+    -C link-arg=-Wl,-exported_symbols_list
+    -C "link-arg=$EXPORTS_MAP"
+  )
+  if [[ -n "$LLD_BIN" ]]; then
+    EXTRA_LINK_ARGS+=(
+      -C "link-arg=--ld-path=$LLD_BIN"
+      -C link-arg=-Wl,--icf=safe_thunks
+      -C link-arg=-Wl,--deduplicate-strings
+    )
+  fi
+  for binary in "${BINARIES[@]}"; do
+    if [[ "$binary" == "codex" ]]; then
+      STABLE_GIT_COMMIT="$GIT_COMMIT" \
+        CARGO_PROFILE_RELEASE_PANIC=abort \
+        CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=off \
+        CARGO_NET_GIT_FETCH_WITH_CLI=true \
+        cargo rustc --target aarch64-apple-darwin --release -p codex-cli --bin codex-angelo -- \
+          "${EXTRA_LINK_ARGS[@]}"
+      src_bin="codex-angelo"
+    elif [[ "$binary" == "codex-code-mode-host" ]]; then
+      STABLE_GIT_COMMIT="$GIT_COMMIT" \
+        CARGO_PROFILE_RELEASE_PANIC=unwind \
+        CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=off \
+        CARGO_NET_GIT_FETCH_WITH_CLI=true \
+        cargo rustc --target aarch64-apple-darwin --release -p codex-code-mode-host --no-default-features --bin codex-code-mode-host -- \
+          "${EXTRA_LINK_ARGS[@]}"
+      src_bin="codex-code-mode-host"
+    else
+      STABLE_GIT_COMMIT="$GIT_COMMIT" \
+        CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=off \
+        CARGO_NET_GIT_FETCH_WITH_CLI=true \
+        cargo build --target aarch64-apple-darwin --release --bin "$binary"
+      src_bin="$binary"
+    fi
+    cp "${CARGO_TARGET_DIR:-target}/aarch64-apple-darwin/release/$src_bin" "$OUT/$binary"
+    strip "$OUT/$binary"
+    codesign --force --sign - "$OUT/$binary" >/dev/null 2>&1 || true
+  done
+else
+  STABLE_GIT_COMMIT="$GIT_COMMIT" \
+    CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed \
+    CARGO_NET_GIT_FETCH_WITH_CLI=true \
+    cargo build --target aarch64-apple-darwin --release "${BIN_ARGS[@]}"
+  for binary in "${BINARIES[@]}"; do
+    cp "${CARGO_TARGET_DIR:-target}/aarch64-apple-darwin/release/$binary" "$OUT/$binary"
+    strip -S -x "$OUT/$binary"
+  done
+fi
 python3 "$SOURCE/scripts/angelo/release_checks.py" builder-paths "$OUT" --identity-path "$FORK"
 echo "Agent runtime build of $(git rev-parse --short HEAD) (PGO=$USE_PGO LTO=$LTO_MODE): $(cd "$OUT" && pwd)"

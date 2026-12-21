@@ -41,7 +41,7 @@ import stat
 import threading
 import time
 
-from . import change_clock, checkpoint_timeline, snapshot_store
+from . import change_clock, checkpoint_timeline
 from .background_pauses import pause
 from .checkpoint_filesystem import _private_child, _private_directory, list_names
 from .checkpoint_policy import _identity
@@ -107,6 +107,7 @@ def _optional_file_sig(path):
 
 def _profile_companion_sig(root):
     """Profile-level companion file signatures that change on capture, prune, or store ingestion."""
+    from . import snapshot_store
     root = Path(root)
     timeline = _optional_file_sig(root / checkpoint_timeline.NAME)
     index = _optional_file_sig(root / snapshot_store.STORE_NAME / snapshot_store.INDEX_NAME)

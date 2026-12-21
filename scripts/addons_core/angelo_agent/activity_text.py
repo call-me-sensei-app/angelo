@@ -31,7 +31,7 @@ from .ui_text import iface_, join, n_, plural_
 KINDS = ("read", "look", "search", "create", "edit", "delete", "material", "render", "script", "generate",
          "file", "job", "consult", "memory", "sculpt", "check", "plan", "work")
 STATUSES = ("running", "queued", "needs_you", "failed", "declined", "stopped", "stopped_watching", "reverted",
-            "preview", "done", "problems", "warnings", "expired")
+            "preview", "dry_run", "done", "problems", "warnings", "expired")
 # A finished step whose report found something: its chip says so, never a plain "Done" (2.2.0 UI/UX audit FX-1: an
 # engine export "Done" while its report said "Written, with problems the engine can't take"). The report's own verdict
 # words: engine export and preflight ("errors", "warnings"), rig checks ("fail", "warn").
@@ -129,17 +129,17 @@ _GENERIC = {"read": (n_("Looked at the scene"), n_("Looking at the scene"), n_("
             "work": (n_("Worked on the scene"), n_("Working on the scene"), n_("Work on the scene"))}
 _STATUS_LABELS = {"running": n_("Running"), "queued": n_("Queued"), "needs_you": n_("Needs you"),
                   "failed": n_("Failed"), "declined": n_("Declined"), "stopped": n_("Stopped"),
-                  "stopped_watching": n_("Stopped watching"), "reverted": n_("Reverted"), "preview": n_("Preview"), "done": n_("Done"),
-                  "problems": n_("Done, with problems"), "warnings": n_("Done, with warnings"),
-                  "expired": n_("Expired · nothing ran")}
+                  "stopped_watching": n_("Stopped watching"), "reverted": n_("Reverted"), "preview": n_("Preview"),
+                  "dry_run": n_("Dry-run"), "done": n_("Done"), "problems": n_("Done, with problems"),
+                  "warnings": n_("Done, with warnings"), "expired": n_("Expired · nothing ran")}
 _TONES = {"running": "teal", "queued": "neutral", "needs_you": "amber", "failed": "coral", "declined": "neutral",
-          "stopped": "neutral", "stopped_watching": "amber", "reverted": "amber", "preview": "amber", "done": "teal", "expired": "neutral",
-          "problems": "coral", "warnings": "amber"}
-# The row chip's kit kind and label by status (chat_rows.chip): the neutral ones read as steps that did not run.
+          "stopped": "neutral", "stopped_watching": "amber", "reverted": "amber", "preview": "amber",
+          "dry_run": "neutral", "done": "teal", "expired": "neutral", "problems": "coral", "warnings": "amber"}
 CHIP = {"running": ("running", None), "queued": ("preview", n_("Queued")), "planned": ("preview", n_("Planned")),
         "needs_you": ("needs_you", None), "declined": ("preview", n_("Declined")), "stopped": ("preview", n_("Stopped")),
         "failed": ("failed", None), "reverted": ("needs_you", n_("Reverted")), "preview": ("preview", None),
-        "done": ("done", None), "stopped_watching": ("needs_you", n_("Stopped watching")), "expired": ("preview", _STATUS_LABELS["expired"]),
+        "dry_run": ("preview", n_("Dry-run")), "done": ("done", None),
+        "stopped_watching": ("needs_you", n_("Stopped watching")), "expired": ("preview", _STATUS_LABELS["expired"]),
         "problems": ("failed", _STATUS_LABELS["problems"]), "warnings": ("needs_you", _STATUS_LABELS["warnings"])}
 _NOT_RUN = NOT_RUN_STATES   # A step stopped or declined, including watching submitted paid work.
 _EDITS = {"create", "edit", "delete", "material", "script", "sculpt", "generate"}
@@ -246,8 +246,13 @@ def step_status(message):
         return "failed"
     if message.get("reverted"):
         return "reverted"
+    if result.get("dry_run") or result.get("status") == "rolled_back":
+        return "dry_run"
     if result.get("status") == "preview":
         return "preview"
+    if ((isinstance(result.get("post"), dict) and result["post"].get("ok") is False)
+            or (isinstance(result.get("auto_qa"), dict) and result["auto_qa"].get("ok") is False)):
+        return "warnings"
     return VERDICT_STATUS.get(result.get("verdict") if isinstance(result.get("verdict"), str) else None, "done")
 
 
@@ -294,6 +299,9 @@ def friendly_error(text):
     found = refusal(text)
     if found:
         return found
+    from . import chat_rows_v320
+    if (priority := chat_rows_v320.priority_error(text)):
+        return priority
     for match in _CODE.finditer(str(text or "")):
         if match.group(1) in _CODES:
             return iface_(_CODES[match.group(1)])
@@ -323,8 +331,8 @@ def group_title(messages, live):
            if status not in _NOT_RUN and status != "expired"]
     failed, declined, stopped, watching, expired = (statuses.count(status) for status in ("failed", "declined", "stopped",
                                                                                            "stopped_watching", "expired"))
-    edits = sum(kind in _EDITS and status != "failed" for kind, status in ran)
-    looks = sum(kind in _LOOKS for kind, _status in ran)
+    edits = sum(kind in _EDITS and status not in {"failed", "dry_run"} for kind, status in ran)
+    looks = sum(kind in _LOOKS or (kind in _EDITS and status == "dry_run") for kind, status in ran)
     jobs = sum(kind in _JOBS for kind, _status in ran)
     parts = []
     if edits:
@@ -451,6 +459,9 @@ def notice_view(message):
         return {"tone": "amber", "headline": iface_("Part of the plan couldn't be done"),
                 "body": iface_("{reason}. Angelo is finishing the remaining edits another way.",
                                reason=friendly_error(_problem(message)))}
+    from . import chat_rows_v320
+    if (v320_notice := chat_rows_v320.notice_view(text, friendly_error(_problem(message)))):
+        return v320_notice
     if text.startswith(("The script stopped with an error. Scene data was restored",
                         "The script stopped with an error. Blender data was restored")):  # Rows stored before 1.0.6.
         return {"tone": "coral", "headline": iface_("The script hit a problem, so your scene was put back"),

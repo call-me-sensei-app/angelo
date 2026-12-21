@@ -66,14 +66,38 @@ def export_scene_file(bpy, fmt, out_path, *, selection_only=False):
     return str(out_p)
 
 
-def ensure_cycles_enabled(bpy):
-    if hasattr(bpy.context.scene, "cycles"):
+def enforce_cpu_cycles(bpy, environ=None):
+    """Force Cycles onto CPU and disable GPU compute backends when ``ANGELO_CPU_ONLY=1``."""
+    import os
+    env = os.environ if environ is None else environ
+    if str(env.get("ANGELO_CPU_ONLY") or "").strip().lower() not in {"1", "true", "yes"}:
         return
     try:
-        import addon_utils
-        addon_utils.enable("cycles", default_set=False, persistent=False)
+        scene = getattr(getattr(bpy, "context", None), "scene", None)
+        cycles = getattr(scene, "cycles", None)
+        if cycles is not None and hasattr(cycles, "device"):
+            cycles.device = "CPU"
     except Exception:  # noqa: BLE001
         pass
+    try:
+        prefs = getattr(getattr(bpy, "context", None), "preferences", None)
+        addons = getattr(prefs, "addons", None)
+        cyc_addon = addons.get("cycles") if addons is not None else None
+        cprefs = getattr(cyc_addon, "preferences", None)
+        if cprefs is not None and hasattr(cprefs, "compute_device_type"):
+            cprefs.compute_device_type = "NONE"
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def ensure_cycles_enabled(bpy):
+    if not hasattr(bpy.context.scene, "cycles"):
+        try:
+            import addon_utils
+            addon_utils.enable("cycles", default_set=False, persistent=False)
+        except Exception:  # noqa: BLE001
+            pass
+    enforce_cpu_cycles(bpy)
 
 
 def create_mesh_object(bpy, scene, spec, default_name):
@@ -144,7 +168,22 @@ def op_scene_program(bpy, window, payload, job_dir, allowed_roots):
             "success": False, "error": str(err), "program_result": result,
             "exported_path": "", "scene_objects": objects,
         }
-    return {"program_result": result, "exported_path": exported_path, "scene_objects": objects}
+    out = {"program_result": result, "exported_path": exported_path, "scene_objects": objects}
+    if (prog.get("post") and not prog.get("rollback") and not payload.get("_skip_post")
+            and isinstance(result, dict) and result.get("status") == "committed"):
+        from . import post_review, program_run
+        from .references import ReferenceStore
+        obs_dir = Path(job_dir) / "_obs"
+        obs_dir.mkdir(parents=True, exist_ok=True)
+        store = ReferenceStore(obs_dir)
+        out["post"] = post_review.run_post(
+            prog["post"],
+            window=window,
+            workspace_root=str(job_dir),
+            references=store,
+            alias_map=program_run.extract_created_aliases(result),
+        )
+    return out
 
 
 def op_cloth_sim(bpy, payload, job_dir, allowed_roots):
@@ -214,6 +253,7 @@ def op_blockout_render(bpy, payload, job_dir, allowed_roots):
     ensure_cycles_enabled(bpy)
     load_input_blend_if_any(bpy, payload, job_dir, allowed_roots)
     req = dict(payload)
+    req.pop("frame_store_dir", None)
     out_dir = confine_output_path(req.get("output_dir"), job_dir, "blockout_guides")
     req["output_dir"] = str(out_dir)
     return blockout_video_ops.render_blockout_video(bpy.context.scene, bpy.context.view_layer, req)

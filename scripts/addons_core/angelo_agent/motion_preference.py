@@ -18,7 +18,6 @@ the system's, so a person who turned motion down for every app gets it in Angelo
 Callers ask once when an animation starts (``marble_host``), never in a draw callback.
 """
 
-import ctypes
 import sys
 
 SPI_GETCLIENTAREAANIMATION = 0x1042
@@ -31,6 +30,7 @@ def _macos_query():
     global _macos
     if _macos is None:
         try:
+            import ctypes
             objc = ctypes.cdll.LoadLibrary(_OBJC)
             ctypes.cdll.LoadLibrary(_APPKIT)
             objc.objc_getClass.restype, objc.objc_getClass.argtypes = ctypes.c_void_p, [ctypes.c_char_p]
@@ -50,6 +50,7 @@ def _macos_query():
 
 def _windows_query():
     try:
+        import ctypes
         enabled = ctypes.c_int(1)
         if not ctypes.windll.user32.SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, ctypes.byref(enabled), 0):
             return False

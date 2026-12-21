@@ -195,6 +195,8 @@ def headless_dynamic_tools(*, include_view=True):
                         "material_assign, camera_create, light_create, modifier_add, action_catalog_search)."
                     ),
                 },
+                "post": {"type": "object"},
+                "rollback": {"type": "boolean"},
             },
             "required": ["operations"],
             "additionalProperties": False,
@@ -209,24 +211,26 @@ def headless_dynamic_tools(*, include_view=True):
     tools.extend([
         {
             "name": "angelo_blockout_video",
-            "description": "Render 5-pass blockout video guides (clay, color ID, depth, normal, edge) from the scene camera.",
+            "description": "Render synchronized multi-pass blockout video guides (COLOR, CLAY, COLOR_ID, CEL, DEPTH, CAMERA_NORMAL, EDGE) with Frame Store caching.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "preset": {"type": "string", "enum": ["VIDEO_GEN_5PASS", "VIDEO_GEN_4PASS", "COLOR_CLAY_CEL", "ANIME_LINE_CONTROL", "CLAY_AND_DEPTH", "CUSTOM"]},
                     "passes": {
                         "type": "array",
                         "items": {
                             "type": "string",
-                            "enum": ["CLAY", "COLOR_ID", "DEPTH", "CAMERA_NORMAL", "EDGE"],
+                            "enum": ["COLOR", "CLAY", "COLOR_ID", "CEL", "DEPTH", "CAMERA_NORMAL", "EDGE"],
                         },
                     },
                     "frame_start": {"type": "integer"},
                     "frame_end": {"type": "integer"},
                     "fps": {"type": "integer"},
-                    "resolution_x": {"type": "integer"},
-                    "resolution_y": {"type": "integer"},
-                    "samples": {"type": "integer"},
-                    "output_format": {"type": "string", "enum": ["PNG_SEQUENCE", "MP4"]},
+                    "width": {"type": "integer"},
+                    "height": {"type": "integer"},
+                    "cycles_samples": {"type": "integer"},
+                    "export_mp4": {"type": "boolean", "default": True},
+                    "use_frame_store": {"type": "boolean", "default": True},
                 },
                 "additionalProperties": True,
             },

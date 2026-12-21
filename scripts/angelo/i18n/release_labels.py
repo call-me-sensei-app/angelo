@@ -214,7 +214,12 @@ def shortened_labels(line, candidates, known, products=()):
                     or not all(word[:1].isupper() or word[:1].isdigit() for word in words[:k]) or name not in line):
                 continue
             for start, end in _spans(line, name):
-                if not any(line.startswith(other, start) for other in candidates if other.startswith(name + " ")):
+                if not any(
+                    a <= start and end <= b
+                    for other in candidates
+                    if other != name and name in other
+                    for a, b in _spans(line, other)
+                ):
                     found.setdefault(name, set()).add(label)
     return sorted((name, sorted(labels)[0]) for name, labels in found.items())
 

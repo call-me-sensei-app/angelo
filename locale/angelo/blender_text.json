@@ -2409,6 +2409,7 @@
   "Unlink all usages of this volume before deleting it (WARNING: will also delete objects instancing that volume data)",
   "Unlink all usages of this world before deleting it",
   "Unlink all usages of those particle settings before deleting them",
+  "Unlit",
   "Unload all grid and voxel data from memory",
   "Unload grid tree and voxel data from memory, leaving only metadata",
   "Unpack the font to the samples filename",

@@ -627,7 +627,20 @@ float wm_pressure_curve(float raw_pressure)
 float WM_event_tablet_data(const wmEvent *event, bool *r_pen_flip, float r_tilt[2])
 {
   if (r_tilt) {
-    copy_v2_v2(r_tilt, event->tablet.tilt);
+    float tx = event->tablet.tilt[0];
+    float ty = event->tablet.tilt[1];
+    /* Angelo v3.1.0: Apply subtle deadzone & soft-curve response when pressure_softness is tuned,
+     * keeping exact identity at default softness == 0.0f. */
+    const float mag = sqrtf(tx * tx + ty * ty);
+    if (mag > 1e-5f && U.pressure_softness != 0.0f) {
+      const float clamped = std::min(1.0f, mag);
+      const float shaped = powf(clamped, powf(2.0f, -U.pressure_softness * 0.5f));
+      const float scale = shaped / mag;
+      tx *= scale;
+      ty *= scale;
+    }
+    r_tilt[0] = tx;
+    r_tilt[1] = ty;
   }
 
   if (r_pen_flip) {

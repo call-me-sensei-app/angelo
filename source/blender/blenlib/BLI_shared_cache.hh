@@ -60,6 +60,21 @@ template<typename T> class SharedCache {
   }
 
   /**
+   * Tag dirty AND immediately release heap storage when uniquely owned.
+   * Use on topology clears / cache flushes where keeping stale buffers wastes RAM.
+   */
+  void reset()
+  {
+    if (cache_.use_count() == 1) {
+      cache_->mutex.tag_dirty();
+      cache_->data = {};
+    }
+    else {
+      cache_ = std::make_shared<CacheData>();
+    }
+  }
+
+  /**
    * If the cache is dirty, trigger its computation with the provided function which should set
    * the proper data.
    */

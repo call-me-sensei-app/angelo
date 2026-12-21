@@ -277,10 +277,14 @@ def probe_problems(launches):
             problems.append("the optimizing child (%s) keeps bytecode in %s, not %s"
                             % (name, child["pycache_prefix"], prefix))
     precompiled = headless["bytecode"]
+    if precompiled.get("pak_errors"):
+        problems.append("precompiled bytecode archive is invalid: %s" % precompiled["pak_errors"])
     if not precompiled["files"]:
         problems.append("no precompiled bytecode (build_files/utils/angelo_python_bytecode.py did not run)")
     if precompiled["stale"]:
         problems.append("precompiled bytecode differs from its source: %s" % precompiled["stale"])
+    if precompiled.get("unchecked"):
+        problems.append("precompiled bytecode is not checked-hash (PEP 552 0b11): %s" % precompiled["unchecked"])
     if precompiled["missing"]:
         problems.append("modules have no precompiled bytecode: %s" % precompiled["missing"])
     return problems

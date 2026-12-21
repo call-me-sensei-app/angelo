@@ -9,7 +9,7 @@ import tempfile
 import threading
 import time
 
-from . import agent_runtime, owned_paths, protocol
+from . import agent_runtime, guard_work, owned_paths, protocol
 from .server_codex_spec import (
     DECLINE_METHODS,
     DEFAULT_AGENT_IDLE_SECONDS,
@@ -140,9 +140,9 @@ class SharedCodexRuntime:
                 self._threads.pop(key, None)
         for _key, entry in to_fail:
             fn = entry.get("on_event")
-            if callable(fn):
+            if fn is not None:
                 try:
-                    fn("host/disconnected", {"reason": reason})
+                    guard_work.run(fn, "host/disconnected", {"reason": reason})
                 except Exception:  # noqa: BLE001
                     pass
 
@@ -281,9 +281,9 @@ class SharedCodexRuntime:
             ] if method == "error" else []
         for target in targets:
             fn = target.get("on_event")
-            if callable(fn):
+            if fn is not None:
                 try:
-                    fn(method, p)
+                    guard_work.run(fn, method, p)
                 except Exception:  # noqa: BLE001
                     pass
 
@@ -310,7 +310,7 @@ class SharedCodexRuntime:
         with self._lock:
             entry = self._threads.get((gen, tid))
         tool_cb = entry.get("on_tool") if entry else None
-        if not callable(tool_cb):
+        if tool_cb is None:
             rpc.respond(req_id, {
                 "contentItems": [{"type": "inputText", "text": json.dumps({"ok": False, "error": "Unknown session thread"})}],
                 "success": False,
@@ -330,7 +330,7 @@ class SharedCodexRuntime:
                     args = raw_args
                 else:
                     args = {}
-                result_payload = tool_cb(tool_name, args)
+                result_payload = guard_work.run(tool_cb, tool_name, args)
                 rpc.respond(req_id, result_payload)
             except Exception as exc:  # noqa: BLE001
                 try:
@@ -445,7 +445,7 @@ class SharedCodexRuntime:
         with self._lock:
             self._active_turns += 1
             self._last_used = time.monotonic()
-            self._threads[key] = {"on_event": _handle_event, "on_tool": _guarded_tool}
+            self._threads[key] = {"on_event": guard_work.work(_handle_event), "on_tool": guard_work.work(_guarded_tool)}
         try:
             start_res = rpc.request("turn/start", {
                 "threadId": str(thread_id),
@@ -485,9 +485,9 @@ class SharedCodexRuntime:
         self._stop_ev.set()
         for entry in pending:
             fn = entry.get("on_event")
-            if callable(fn):
+            if fn is not None:
                 try:
-                    fn("host/disconnected", {"reason": "runtime_closed"})
+                    guard_work.run(fn, "host/disconnected", {"reason": "runtime_closed"})
                 except Exception:  # noqa: BLE001
                     pass
         if self._reaper is not None and self._reaper.is_alive():

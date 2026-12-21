@@ -41,7 +41,7 @@ SHA-256 over canonical text: comparison only, never authority or evidence.
 import hashlib
 import json
 import time
-from . import memory_context, scene_binding
+from . import memory_context
 from .context_rebase import context_cap_status, price_cliff_status  # noqa: F401
 from .job_spec import JOB_ID
 
@@ -217,7 +217,7 @@ def compact_observation(observation, table, explained=None):
     observation = _explained(observation, explained)
     value = table.compact(observation)
     table.observe(observation, latest=True)  # A whole turn observation: earlier rows' reasons no longer apply.
-    scene_binding.observe(table, observation)  # The scene's handle and settings revision bind like an object's.
+    from . import scene_binding; scene_binding.observe(table, observation)  # Scene handle & revision bind like an object's.
     for key in STATIC_OBSERVATION_KEYS:
         value.pop(key, None)
     for key in ("mentions", "recently_changed"):
@@ -262,7 +262,7 @@ def observe_committed(table, result):
     if table is not None and isinstance(after, dict):
         # A completed reviewed script's read-back (script_after): what it changed, and the scene entry as it is now.
         table.observe({"objects": [row for row in after.get("objects") or () if isinstance(row, dict)]})
-        scene_binding.observe(table, after)
+        from . import scene_binding; scene_binding.observe(table, after)
     if table is None or not isinstance(live, dict) or live.get("status") != "COMMITTED":
         return
     table.observe({"objects": [row for row in live.get("objects") or () if isinstance(row, dict)]})

@@ -236,7 +236,7 @@ def write(path, header, arrays):
     from . import owned_paths
     stem = Path(path).with_suffix("")
     owned_paths.require_writable(stem.parent).mkdir(parents=True, exist_ok=True)
-    np.savez(owned_paths.require_writable(stem.with_suffix(".npz")), **arrays)
+    np.savez_compressed(owned_paths.require_writable(stem.with_suffix(".npz")), **arrays)
     owned_paths.require_writable(stem.with_suffix(".json")).write_text(json.dumps(dict(header, format=FORMAT, version=VERSION)), encoding="utf-8")
     return stem
 

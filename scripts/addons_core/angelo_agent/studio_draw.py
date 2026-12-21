@@ -115,46 +115,24 @@ def _caret_x(line, index, layout_mirrored=None):
 def thumbnail(asset, rect):
     if not asset.get("thumbnail"):
         return False
-    key = (asset["id"], asset["thumbnail"])
-    entry = _textures.get(key)
-    if entry and not preview_alive(entry, bpy.data.images):
-        _textures.pop(key, None)
-        entry = None  # Undo replaced Main: reload from the durable library.
-    if entry is None:
-        try:
-            path = library().checked_file(asset, asset["thumbnail"])
-            # Never reuse an image already loaded in the user's scene. Preview
-            # images are private runtime IDs removed when this editor closes.
-            image = bpy.data.images.load(str(path), check_existing=False)
-            if image.size[0] * image.size[1] > 64 * 1024 * 1024:
-                bpy.data.images.remove(image)
-                _textures[key] = False
-                return False
-            if max(image.size) > 768:
-                factor = 768 / max(image.size)
-                image.scale(max(1, int(image.size[0] * factor)), max(1, int(image.size[1] * factor)))
-            texture = gpu.texture.from_image(image)
-            entry = (image, texture)
-            _textures[key] = entry
-            if len(_textures) > 48:
-                oldest = next(iter(_textures))
-                item = _textures.pop(oldest)
-                release_preview(item, bpy.data.images)
-        except (ValueError, OSError, RuntimeError):
-            _textures[key] = False
-            return False
-    if not entry:
+    try:
+        path = library().checked_file(asset, asset["thumbnail"])
+    except (ValueError, OSError, RuntimeError):
         return False
-    (image, texture), (x, y, w, h) = entry, rect
+    from . import studio_tile_previews
+    preview = studio_tile_previews.previews().texture(path)
+    if preview is None or preview.width <= 0 or preview.height <= 0:
+        return False
+    x, y, w, h = rect
     # Contain instead of crop: references and generated assets stay inspectable.
-    scale = min(w / image.size[0], h / image.size[1])
-    iw, ih = image.size[0] * scale, image.size[1] * scale
+    scale = min(w / preview.width, h / preview.height)
+    iw, ih = preview.width * scale, preview.height * scale
     x, y = x + (w - iw) / 2, y + (h - ih) / 2
     with canvas_rtl.upright(x, iw) as x:  # Chat cards may be mirrored (right-to-left); a picture never is.
         batch = batch_for_shader(core._image_shader, 'TRIS', {"pos": [(x, y), (x + iw, y), (x + iw, y + ih), (x, y + ih)],
             "texCoord": [(0, 0), (1, 0), (1, 1), (0, 1)]}, indices=[(0, 1, 2), (0, 2, 3)])
         core._image_shader.bind()
-        core._image_shader.uniform_sampler("image", texture)
+        core._image_shader.uniform_sampler("image", preview.texture)
         batch.draw(core._image_shader)
     return True
 

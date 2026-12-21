@@ -105,6 +105,8 @@ agent_target_labels surface_focus
 checkpoint_store_text refused_saves moved_state_notice restored_document viewport_hud
 diagnostics_panel_ui extra_exports_ui jewelry_card jewelry_card_spec jewelry_ui jewelry_ui_actions
 realtime_fur_ui surface_effects_ui vrm_panels vrm_ui
+server_offload_ui server_offload_panel providers_page_compute rna_guard_prefs scene_qa_ui chat_rows_v320
+agent_macro_card agent_macro_ui
 """.split())
 
 # Modules whose text a model reads (tool specs, schemas, guidance, observations, prompts). They never translate:
@@ -357,6 +359,14 @@ NON_UI_MODULES = {
     "job_render_video": "an MP4 render's encode phase: model-facing English reasons; its one card reason is an n_ "
                         "constant job_chat translates",
     "flow_spec": "model-facing flow tool schema and node templates",
+    "voice_dictate": "cross-platform offline voice dictation helper discovery and IPC (no drawing): status/label constants are n_ strings translated where voice_ui shows them",
+    "gsplat_edit_ops": "3DGS cropping, relighting, compositing and mesh-to-3DGS backend with lightweight Blender operator wrappers (no drawing): operator reports use rpt_",
+    "gsplat_quad_pbr": "3DGS-to-quad-mesh + PBR baking backend with lightweight Blender operator wrapper (no drawing): operator reports use rpt_",
+    "node_graph_coauthor": "Geometry Nodes and OpenPBR graph auto-layout backend with lightweight Blender operator wrapper (no drawing): operator reports use rpt_",
+    "semantic_asset_agent": "semantic local asset search and scene pull backend with lightweight Blender operator wrapper (no drawing): operator reports use rpt_",
+    "semantic_asset_index": "SQLite/float16 visual and text local asset indexer with lightweight Blender operator wrapper (no drawing): operator reports use rpt_",
+    "visual_3d_diff": "3D checkpoint vertex/shader/keyframe diff and heatmap backend with lightweight Blender operator wrapper (no drawing): operator reports use rpt_",
+    "vrm_sandbox": "VRM 1.0 import, Verlet SpringBone preview and audio lip-sync backend with lightweight Blender operator wrappers (no drawing): operator reports use rpt_",
     "flow_templates": "bundled flow templates: titles and summaries are n_ constants drawn by flow_open, the + menu and "
                       "Media Studio; prompts and step names are model-visible English",
     "flow_graph": "flow evaluation, no drawing ('layout' appears only in a docstring)",

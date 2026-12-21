@@ -49,7 +49,7 @@ import numpy as np
 from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from mathutils.kdtree import KDTree
 
-from . import splat_budget, mesh_buffers
+from . import gsplat_edit_ops, gsplat_quad_pbr, splat_budget, mesh_buffers
 from .ui_text import n_, rpt_
 
 SH_C0 = 0.28209479177387814
@@ -201,7 +201,7 @@ SHEET = (math.sqrt(3) + 1) / 2
 last_report = {}
 
 
-def build(obj, kind, max_triangles):
+def build(obj, kind, max_triangles, *, bake_colors=True, enforce_budget=False):
     """The new mesh object for ``obj``'s splats, and a report of what was kept and made: ``reduction`` says how the
     collision mesh met its budget ("none": as made; "collapse"; "voxel": the voxel had to grow), ``steps`` what each
     voxel tried and ``within_budget`` whether it fits."""
@@ -217,14 +217,14 @@ def build(obj, kind, max_triangles):
     # The coarsest voxel the splats' own radius keeps hole-free (SHEET); Visual stays there, Collision may grow.
     voxel = float(np.median(radius)) / SHEET if len(radius) else 1.0
     steps, kept = [], {}
-    if kind == 'VISUAL':
+    if kind == 'VISUAL' and not enforce_budget:
         mesh, reduction = _surface(positions, np.maximum(radius, SHEET * voxel), voxel, 0.0), "none"
     else:
         every = max(1, len(positions) // 2000)   # The capture each result is judged against (a fixed stride).
         mesh, voxel, reduction, kept = splat_budget.fit(
             lambda v: _surface(positions, np.maximum(radius, SHEET * v), v, 0.0), voxel, max_triangles, steps,
             positions[::every], radius[::every], SHEET, float(np.median(radius)))
-    if kind == 'VISUAL' and len(mesh.vertices):
+    if kind == 'VISUAL' and bake_colors and len(mesh.vertices):
         tree = KDTree(len(positions))
         for index, point in enumerate(positions):
             tree.insert(point, index)
@@ -366,7 +366,7 @@ class ANGELO_OT_export_splat_ply(bpy.types.Operator):
         return {'FINISHED'}
 
 
-CLASSES = (ANGELO_OT_splat_to_mesh, ANGELO_OT_export_splat_ply)
+CLASSES = (ANGELO_OT_splat_to_mesh, ANGELO_OT_export_splat_ply, *gsplat_edit_ops.GSPLAT_EDIT_CLASSES, *gsplat_quad_pbr.QUAD_PBR_CLASSES)
 
 
 TITLE = n_("Splats to mesh")

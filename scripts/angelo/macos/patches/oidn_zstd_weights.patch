@@ -1,0 +1,125 @@
+--- a/scripts/blob_to_cpp.py
++++ b/scripts/blob_to_cpp.py
+@@ -5,6 +5,8 @@
+ 
+ import os
+ import sys
++import struct
++import subprocess
+ import argparse
+ from array import array
+ 
+@@ -49,6 +51,18 @@
+     print('Error: The file "' + in_path + '" is a Git LFS pointer. Please install Git LFS and clone the repository again.')
+     exit(1)
+ 
++  # Angelo Wave 5: losslessly compress fp16 .tza weights (2-byte shuffle + zstd -19)
++  if in_name.endswith('.tza') and os.environ.get('ANGELO_OIDN_ZSTD_WEIGHTS', '1') != '0':
++    raw = in_data.tobytes()
++    orig_size = len(raw)
++    pairs = orig_size // 2
++    shuf = raw[1:pairs*2:2] + raw[0:pairs*2:2] + raw[pairs*2:]
++    comp = subprocess.check_output(['zstd', '-19', '--no-check', '-c'], input=shuf)
++    packed = b'ZST2' + struct.pack('<I', orig_size) + comp
++    if len(packed) < orig_size:
++      in_data = array('B', packed)
++      in_size = len(in_data)
++
+   # Write the source file
+   with open(cpp_path, 'w') as cpp_file:
+     write_prologue(cpp_file, in_name)
+--- a/core/tza.cpp
++++ b/core/tza.cpp
+@@ -3,6 +3,8 @@
+ 
+ #include "tza.h"
+ #include "exception.h"
++#include <zstd.h>
++#include <vector>
+ 
+ OIDN_NAMESPACE_BEGIN
+ 
+@@ -24,7 +26,7 @@
+     return value;
+   }
+ 
+-  std::shared_ptr<TensorMap> parseTZA(const void* buffer, size_t size)
++  static std::shared_ptr<TensorMap> parseTZAImpl(const void* buffer, size_t size, bool copyTensors)
+   {
+     const char* input = static_cast<const char*>(buffer);
+     const char* const bufferEnd = input + size;
+@@ -92,14 +94,58 @@
+       // Parse the offset to the tensor data
+       const uint64_t tensorOffset = read<uint64_t>(input, bufferEnd);
+       const char* tensorData = static_cast<const char*>(buffer) + tensorOffset;
+-      checkBounds(tensorData, bufferEnd, tensorDesc.getByteSize());
++      const size_t byteSize = tensorDesc.getByteSize();
++      checkBounds(tensorData, bufferEnd, byteSize);
+ 
+       // Add the tensor to the map
+-      auto tensor = makeRef<HostTensor>(tensorDesc, const_cast<char*>(tensorData));
++      Ref<HostTensor> tensor;
++      if (copyTensors)
++      {
++        tensor = makeRef<HostTensor>(tensorDesc);
++        memcpy(tensor->getPtr(), tensorData, byteSize);
++      }
++      else
++      {
++        tensor = makeRef<HostTensor>(tensorDesc, const_cast<char*>(tensorData));
++      }
+       tensorMap->emplace(name, tensor);
+     }
+ 
+     return tensorMap;
+   }
+ 
++  std::shared_ptr<TensorMap> parseTZA(const void* buffer, size_t size)
++  {
++    if (size >= 8 && memcmp(buffer, "ZST2", 4) == 0)
++    {
++      uint32_t origSize = 0;
++      memcpy(&origSize, static_cast<const char*>(buffer) + 4, sizeof(uint32_t));
++      std::vector<uint8_t> shuf(origSize);
++      const size_t rc = ZSTD_decompress(
++        shuf.data(), origSize,
++        static_cast<const char*>(buffer) + 8, size - 8);
++      if (ZSTD_isError(rc) || rc != origSize)
++        throw Exception(Error::InvalidOperation, "invalid or corrupted compressed weights blob");
++
++      std::vector<uint8_t> raw(origSize);
++      const size_t pairs = origSize / 2;
++      const uint8_t* hi = shuf.data();
++      const uint8_t* lo = shuf.data() + pairs;
++      uint8_t* dst = raw.data();
++      for (size_t i = 0; i < pairs; ++i)
++      {
++        dst[2 * i]     = lo[i];
++        dst[2 * i + 1] = hi[i];
++      }
++      if (origSize & 1)
++        dst[origSize - 1] = shuf[origSize - 1];
++      shuf.clear();
++      shuf.shrink_to_fit();
++
++      return parseTZAImpl(raw.data(), raw.size(), /*copyTensors=*/true);
++    }
++
++    return parseTZAImpl(buffer, size, /*copyTensors=*/false);
++  }
++
+ OIDN_NAMESPACE_END
+--- a/core/CMakeLists.txt
++++ b/core/CMakeLists.txt
+@@ -106,6 +106,11 @@
+     Threads::Threads ${CMAKE_DL_LIBS}
+ )
+ 
++if(ANGELO_ZSTD_INCLUDE_DIR AND ANGELO_ZSTD_LIBRARY)
++  target_include_directories(OpenImageDenoise_core PRIVATE "${ANGELO_ZSTD_INCLUDE_DIR}")
++  target_link_libraries(OpenImageDenoise_core PRIVATE "${ANGELO_ZSTD_LIBRARY}")
++endif()
++
+ if(TARGET OpenImageDenoise_weights)
+   target_link_libraries(OpenImageDenoise_core PRIVATE OpenImageDenoise_weights)
+ endif()

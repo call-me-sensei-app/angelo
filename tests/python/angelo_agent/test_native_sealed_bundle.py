@@ -52,6 +52,7 @@ def load_module(path, name):
 
 precompile = load_module(ROOT / "build_files/utils/angelo_python_bytecode.py", "angelo_python_bytecode")
 seal_probe = load_module(ROOT / "scripts/angelo/release_seal_probe.py", "release_seal_probe")
+prune_bundle = load_module(ROOT / "scripts/angelo/prune_app_bundle.py", "prune_app_bundle")
 
 
 class NativeSourceTests(unittest.TestCase):
@@ -472,6 +473,177 @@ class SealProbeTests(unittest.TestCase):
         self.assertEqual(children["-O, replaced environment"]["stdout"], "/c")   # Kept as the child printed it.
 
 
+class SealProbeBytecodePakTests(unittest.TestCase):
+    """release_seal_probe.bytecode() against packed `<version>/.angelo_bytecode.pak` archives."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="angelo-seal-pak-test-"))
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.app = self.folder / "Angelo.app"
+        self.version = self.app / "Contents/Resources/5.3"
+        self.stdlib = self.version / "python/lib/python3.13"
+        self.scripts = self.version / "scripts"
+        (self.stdlib).mkdir(parents=True)
+        (self.scripts / "modules").mkdir(parents=True)
+        (self.scripts / "addons_core/cold_pkg").mkdir(parents=True)
+
+    def _write_and_compile(self, path, text, mode=py_compile.PycInvalidationMode.CHECKED_HASH):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        if mode is not None:
+            cfile = precompile.cache_file(str(path))
+            py_compile.compile(str(path), cfile=cfile, doraise=True, invalidation_mode=mode)
+            return Path(cfile)
+        return None
+
+    def _headless_with_bytecode(self, bytecode_report):
+        prefix = "/Users/a/Library/Caches/Angelo/pycache/abc"
+        return {
+            "kind": "headless", "pycache_prefix": prefix, "writes_bytecode": True, "addon": True,
+            "python_args": ["-I", "-X", "pycache_prefix=" + prefix],
+            "python_args_child": {"exit": 0, "pycache_prefix": prefix, "error": ""},
+            "multiprocessing_child": {"platform": "macOS", "bytecode_for": prefix + "/angelo-probe/m.pyc"},
+            "pip_sdist_child": {"exit": 0, "stdout": "", "error": ""},
+            "warnings_child": {"exit": 0, "stdout": "", "error": ""},
+            "optimize_children": {
+                "-O": {"exit": 0, "pycache_prefix": prefix, "error": ""},
+                "-OO": {"exit": 0, "pycache_prefix": prefix, "error": ""},
+                "PYTHONOPTIMIZE=1 pip": {"exit": 0, "stdout": "", "error": ""},
+                "-O, replaced environment": {"exit": 0, "stdout": "None 1 0", "error": ""},
+            },
+            "bytecode": bytecode_report,
+        }
+
+    def _build_packed_bundle(self, *, cold_codec=1, keep_loose_bootstrap=True):
+        """Populate a version tree, pack checked-hash bytecode into `.angelo_bytecode.pak`, and remove loose .pyc."""
+        boot = self.stdlib / "os.py"
+        lib_mod = self.stdlib / "json_like.py"
+        hot_mod = self.scripts / "modules/hot_mod.py"
+        cold_init = self.scripts / "addons_core/cold_pkg/__init__.py"
+        cold_sub = self.scripts / "addons_core/cold_pkg/sub.py"
+        broken = self.scripts / "broken_py2.py"
+
+        sources = [boot, lib_mod, hot_mod, cold_init, cold_sub]
+        pycs = {}
+        for idx, src in enumerate(sources):
+            pycs[src] = self._write_and_compile(src, f"VALUE = {idx + 1}\n")
+        broken.write_text("print 'python2 only'\n", encoding="utf-8")
+
+        if cold_codec == 1 and keep_loose_bootstrap:
+            py_tag = sys.implementation.cache_tag.split("-", 1)[1]
+            packed, _saved, _note = prune_bundle._pack_shipped_bytecode(self.app, py_tag, apply=True)
+            self.assertEqual(packed, 4)
+            self.assertTrue(pycs[boot].is_file(), "bootstrap module stays loose")
+            for src in (lib_mod, hot_mod, cold_init, cold_sub):
+                self.assertFalse(pycs[src].exists(), "packed loose .pyc deleted")
+        else:
+            entries = {}
+            for src in (sources if not keep_loose_bootstrap else sources[1:]):
+                entries[src.relative_to(self.version).as_posix()] = pycs[src].read_bytes()
+                pycs[src].unlink()
+            prune_bundle._write_bytecode_pak(
+                self.version / ".angelo_bytecode.pak", sys.implementation.cache_tag, entries, cold_codec=cold_codec,
+            )
+        return {"boot": boot, "lib_mod": lib_mod, "hot_mod": hot_mod,
+                "cold_init": cold_init, "cold_sub": cold_sub, "broken": broken}
+
+    def test_valid_packed_bytecode_bundle_passes_probe_and_probe_problems(self):
+        for cold_codec in (1, 2):
+            with self.subTest(cold_codec=cold_codec):
+                pak = self.version / ".angelo_bytecode.pak"
+                pak.unlink(missing_ok=True)
+                self._build_packed_bundle(cold_codec=cold_codec)
+                self.assertTrue(pak.is_file())
+                report = seal_probe.bytecode([str(self.stdlib), str(self.scripts)])
+                self.assertEqual(report["files"], 5)
+                self.assertEqual(report["pak_files"], 4)
+                self.assertEqual(report["stale"], [])
+                self.assertEqual(report["unchecked"], [])
+                self.assertEqual(report["missing"], [])
+                self.assertEqual(report["pak_errors"], [])
+                self.assertEqual(report["uncompilable"], 1)
+                self.assertEqual(launch.probe_problems([self._headless_with_bytecode(report)]), [])
+
+    def test_stale_source_against_packed_bytecode_is_detected(self):
+        files = self._build_packed_bundle(cold_codec=2)
+        files["cold_sub"].write_text("VALUE = 999\n", encoding="utf-8")
+        report = seal_probe.bytecode([str(self.stdlib), str(self.scripts)])
+        expected_rel = os.path.join("scripts", "addons_core", "cold_pkg", "sub.py")
+        self.assertEqual(report["stale"], [expected_rel])
+        self.assertEqual(report["missing"], [])
+        self.assertEqual(report["pak_errors"], [])
+        problems = launch.probe_problems([self._headless_with_bytecode(report)])
+        self.assertTrue(any("differs from its source" in p and "sub.py" in p for p in problems), problems)
+        # Even if a fresh loose .pyc is added alongside a stale pak entry, the stale pak entry is still caught.
+        py_compile.compile(str(files["cold_sub"]), cfile=precompile.cache_file(str(files["cold_sub"])), doraise=True,
+                           invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+        report_both = seal_probe.bytecode([str(self.stdlib), str(self.scripts)])
+        self.assertEqual(report_both["stale"], [expected_rel])
+
+    def test_missing_module_not_in_pak_or_loose_pyc_is_detected(self):
+        self._build_packed_bundle(cold_codec=1)
+        uncompiled = self.scripts / "modules/never_compiled.py"
+        uncompiled.write_text("NEW_VAL = 1\n", encoding="utf-8")
+        report = seal_probe.bytecode([str(self.stdlib), str(self.scripts)])
+        expected_rel = os.path.join("scripts", "modules", "never_compiled.py")
+        self.assertEqual(report["missing"], [expected_rel])
+        self.assertEqual(report["pak_errors"], [])
+        problems = launch.probe_problems([self._headless_with_bytecode(report)])
+        self.assertTrue(any("have no precompiled bytecode" in p and "never_compiled.py" in p for p in problems), problems)
+
+    def test_unchecked_pep552_flags_are_detected_in_pak_and_loose_pyc(self):
+        pak_src = self.scripts / "modules/unchecked_in_pak.py"
+        loose_src = self.scripts / "modules/timestamp_loose.py"
+        pak_pyc = self._write_and_compile(pak_src, "X = 1\n", mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+        self._write_and_compile(loose_src, "Y = 2\n", mode=py_compile.PycInvalidationMode.TIMESTAMP)
+        entries = {pak_src.relative_to(self.version).as_posix(): pak_pyc.read_bytes()}
+        pak_pyc.unlink()
+        prune_bundle._write_bytecode_pak(self.version / ".angelo_bytecode.pak", sys.implementation.cache_tag, entries)
+        report = seal_probe.bytecode([str(self.scripts)])
+        self.assertEqual(sorted(report["unchecked"]), sorted([
+            os.path.join("scripts", "modules", "unchecked_in_pak.py"),
+            os.path.join("scripts", "modules", "timestamp_loose.py"),
+        ]))
+        problems = launch.probe_problems([self._headless_with_bytecode(report)])
+        self.assertTrue(any("not checked-hash" in p for p in problems), problems)
+
+    def test_corrupt_or_truncated_pak_fails_closed(self):
+        self._build_packed_bundle(cold_codec=1)
+        pak = self.version / ".angelo_bytecode.pak"
+        good_bytes = pak.read_bytes()
+        # Re-compile all loose .pyc files too so we verify corrupt pak NEVER silently passes even with loose .pyc.
+        for py_file in (self.stdlib / "json_like.py", self.scripts / "modules/hot_mod.py",
+                        self.scripts / "addons_core/cold_pkg/__init__.py",
+                        self.scripts / "addons_core/cold_pkg/sub.py"):
+            py_compile.compile(str(py_file), cfile=precompile.cache_file(str(py_file)), doraise=True,
+                               invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+
+        # Build a mismatched-tag pak and a corrupt-chunk pak.
+        mismatched_pak = self.folder / "wrong_tag.pak"
+        src = self.scripts / "modules/hot_mod.py"
+        entries = {src.relative_to(self.version).as_posix(): Path(precompile.cache_file(str(src))).read_bytes()}
+        prune_bundle._write_bytecode_pak(mismatched_pak, "cpython-999", entries)
+        corrupt_chunk = bytearray(good_bytes)
+        corrupt_chunk[24] ^= 0xFF
+        corrupt_chunk[25] ^= 0xFF
+
+        cases = {
+            "truncated_header": good_bytes[:10],
+            "bad_magic": b"BADMAGIC" + good_bytes[8:],
+            "wrong_version": b"ANGBC02\x00" + good_bytes[8:],
+            "truncated_index": good_bytes[:-8],
+            "mismatched_tag": mismatched_pak.read_bytes(),
+            "corrupt_chunk": bytes(corrupt_chunk),
+        }
+        for label, blob in cases.items():
+            with self.subTest(label):
+                pak.write_bytes(blob)
+                report = seal_probe.bytecode([str(self.stdlib), str(self.scripts)])
+                self.assertTrue(report["pak_errors"], f"{label}: expected pak_errors, got {report}")
+                problems = launch.probe_problems([self._headless_with_bytecode(report)])
+                self.assertTrue(any("bytecode archive is invalid" in p for p in problems), problems)
+
+
 class SealCheckTests(unittest.TestCase):
     def setUp(self):
         self.folder = Path(tempfile.mkdtemp(prefix="angelo-seal-test-"))
@@ -533,6 +705,11 @@ class SealCheckTests(unittest.TestCase):
                                                                "uncompilable": 0}),
             "have no precompiled bytecode": self.headless(bytecode={"files": 3, "stale": [], "missing": ["lib/x.py"],
                                                                     "uncompilable": 0}),
+            "not checked-hash": self.headless(bytecode={"files": 3, "stale": [], "unchecked": ["lib/u.py"],
+                                                        "missing": [], "pak_errors": [], "uncompilable": 0}),
+            "bytecode archive is invalid": self.headless(bytecode={
+                "files": 3, "stale": [], "unchecked": [], "missing": [],
+                "pak_errors": [".angelo_bytecode.pak: truncated header (4 bytes)"], "uncompilable": 0}),
         }
         for expected, report in cases.items():
             with self.subTest(expected):
@@ -592,6 +769,34 @@ class SealCheckTests(unittest.TestCase):
         text = (ROOT / "scripts/angelo/sign_notarize_macos.py").read_text(encoding="utf-8")
         self.assertIn("release_launch_checks.launch_check(staged, runner)", text)
         self.assertIn("release_launch_checks.seal_check(staged, runner, gui=not arguments.unstyled_dmg)", text)
+
+    def test_prune_preserves_checked_hash_startup_opt_bytecode(self):
+        """prune_app_bundle drops timestamp-based CPython .opt-1/.opt-2 caches but keeps CHECKED_HASH
+        startup .opt-1/.opt-2 caches written by angelo_python_bytecode.py so `-O`/`-OO` children never
+        write inside the signed app bundle."""
+        import prune_app_bundle
+
+        app = self.folder / "Angelo.app"
+        py_lib = app / "Contents/Resources/5.3/python/lib/python3.13"
+        enc = py_lib / "encodings"
+        cache = enc / "__pycache__"
+        cache.mkdir(parents=True)
+        (enc / "utf_8.py").write_text("x = 1\n")
+        (enc / "other.py").write_text("y = 2\n")
+        checked = b"\x00\x00\x00\x00\x03\x00\x00\x00" + b"\x00" * 8
+        timestamp = b"\x00\x00\x00\x00\x00\x00\x00\x00" + b"\x00" * 8
+        (cache / "utf_8.cpython-313.pyc").write_bytes(checked)
+        (cache / "utf_8.cpython-313.opt-1.pyc").write_bytes(checked)
+        (cache / "utf_8.cpython-313.opt-2.pyc").write_bytes(checked)
+        (cache / "other.cpython-313.pyc").write_bytes(checked)
+        (cache / "other.cpython-313.opt-1.pyc").write_bytes(timestamp)
+        (cache / "other.cpython-313.opt-2.pyc").write_bytes(timestamp)
+
+        prune_app_bundle._prune_python_leftovers(app, py_lib, None, "313", apply=True)
+        self.assertTrue((cache / "utf_8.cpython-313.opt-1.pyc").is_file())
+        self.assertTrue((cache / "utf_8.cpython-313.opt-2.pyc").is_file())
+        self.assertFalse((cache / "other.cpython-313.opt-1.pyc").exists())
+        self.assertFalse((cache / "other.cpython-313.opt-2.pyc").exists())
 
 
 if __name__ == "__main__":

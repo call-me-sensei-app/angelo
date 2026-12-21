@@ -40,16 +40,21 @@ NOTE = ("A self-check of your script failed: {failures}. The scene or the check 
 
 
 def _line(check):
+    frame_tag = f" [frame {check['frame']}]" if check.get("frame") is not None else ""
     if check.get("measured") is None and check.get("reason"):
-        return "%s: %s (target %s)" % (str(check.get("name"))[:120], str(check["reason"])[:200],
-                                       json.dumps(check.get("target"))[:160])
-    line = "%s: measured %s, target %s (tolerance %s)" % (
-        str(check.get("name"))[:120], json.dumps(check.get("measured"))[:160],
+        return "%s%s: %s (target %s)" % (str(check.get("name"))[:120], frame_tag, str(check["reason"])[:200],
+                                         json.dumps(check.get("target"))[:160])
+    line = "%s%s: measured %s, target %s (tolerance %s)" % (
+        str(check.get("name"))[:120], frame_tag, json.dumps(check.get("measured"))[:160],
         json.dumps(check.get("target"))[:160], check.get("tolerance"))
     if check.get("support"):   # What a floating-parts check looked for (script_kit.check_supported).
         line += ", support looked for: " + str(check["support"])[:160]
     if check.get("floating"):
         line += ", floating: " + json.dumps(check["floating"])[:600]
+    if check.get("regression_reasons"):
+        line += " (" + "; ".join(str(r)[:80] for r in check["regression_reasons"][:3]) + ")"
+    if check.get("fix_hint"):
+        line += " — " + str(check["fix_hint"])[:200]
     return line
 
 
@@ -61,24 +66,55 @@ class SelfChecks:
         self.open, self.rounds = {}, {}   # rounds: name -> {failure line: rounds it has had before the model}.
 
     def read(self, operations, results):
-        """Record every script check of a plan that ran; returns the names that failed in it."""
+        """Record every script self-check and automatic visual QA check of a plan; returns names that failed."""
         passed, failed = set(), {}
         for operation, result in zip(operations, results):
-            if not isinstance(operation, dict) or operation.get("tool") != "angelo_execute_python":
+            if not isinstance(operation, dict) or not isinstance(result, dict):
                 continue
-            if isinstance(result, dict):   # Checks past the listed ones, by name (script_kit.outcome).
+            tool_name = operation.get("tool")
+            if tool_name == "angelo_execute_python":
                 passed.update(str(name)[:120] for name in result.get("self_checks_passed") or ()
                               if isinstance(name, str))
                 failed.update((str(name)[:120], "%s: failed (not listed)" % str(name)[:120])
                               for name in result.get("self_checks_failed") or () if isinstance(name, str))
-            for check in (result.get("self_checks") if isinstance(result, dict) else None) or ():
-                if not isinstance(check, dict):
-                    continue
-                name = str(check.get("name"))[:120]
-                if check.get("passed") is True:
-                    passed.add(name)
-                elif check.get("passed") is False:
-                    failed[name] = _line(check)
+                for check in result.get("self_checks") or ():
+                    if not isinstance(check, dict):
+                        continue
+                    name = str(check.get("name"))[:120]
+                    if check.get("passed") is True:
+                        passed.add(name)
+                    elif check.get("passed") is False:
+                        failed[name] = _line(check)
+            # v3.1.0 / v3.2.0 Automatic Visual Self-QA (honors baseline_diff suppression so pre-existing
+            # accepted issues never force extra agent self-check rounds).
+            auto_qa = result.get("auto_qa")
+            if isinstance(auto_qa, dict):
+                bdiff = auto_qa.get("baseline_diff")
+                if isinstance(bdiff, dict):
+                    reg_by_name = {
+                        str(chk.get("name"))[:120]: chk
+                        for chk in (bdiff.get("regressions") or ())
+                        if isinstance(chk, dict) and chk.get("name")
+                    }
+                    for check in auto_qa.get("checks") or ():
+                        if not isinstance(check, dict):
+                            continue
+                        name = str(check.get("name"))[:120]
+                        if name in reg_by_name:
+                            failed[name] = _line(reg_by_name[name])
+                        else:
+                            passed.add(name)
+                    for name, reg in reg_by_name.items():
+                        failed.setdefault(name, _line(reg))
+                else:
+                    for check in auto_qa.get("checks") or ():
+                        if not isinstance(check, dict):
+                            continue
+                        name = str(check.get("name"))[:120]
+                        if check.get("passed") is True:
+                            passed.add(name)
+                        elif check.get("passed") is False:
+                            failed[name] = _line(check)
         for name in passed - set(failed):   # In one plan a failure of a name outweighs its passes.
             self.open.pop(name, None)
             self.rounds.pop(name, None)     # Passed: a later failure of it is a regression, news again.

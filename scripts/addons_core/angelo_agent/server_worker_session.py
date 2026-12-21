@@ -405,9 +405,30 @@ def _collect_confined_images(res, store, allowed_roots):
                     images.append(b64)
             except OSError:
                 pass
+    post_prev = (res.get("post") or {}).get("preview") if isinstance(res.get("post"), dict) else None
+    if isinstance(post_prev, dict) and post_prev.get("attached"):
+        if store is not None and isinstance(post_prev.get("views"), list):
+            post_pics = list(worker_pictures.pictures_in({"views": post_prev["views"]}))
+            for ref in post_pics:
+                rp = Path(str(ref.get("path") or "")).resolve()
+                if not any(is_within(rp, r) for r in allowed_roots):
+                    raise ValueError("Refused post.preview image outside session directory")
+            if post_pics:
+                worker_pictures.carry({"views": post_prev["views"]}, store)
+                for ref in post_pics:
+                    b64 = ref.get("png_b64")
+                    if b64 and b64 not in images:
+                        images.append(b64)
+        pp = post_prev.get("path")
+        if pp and isinstance(pp, str):
+            p = Path(pp).resolve()
+            if any(is_within(p, r) for r in allowed_roots) and p.is_file() and p.stat().st_size <= 4 * 1024 * 1024:
+                try:
+                    b64 = base64.b64encode(p.read_bytes()).decode("ascii")
+                    if b64 not in images: images.append(b64)
+                except OSError: pass
     if images:
-        res.setdefault("png_b64", images[0])
-        res["images_b64"] = images
+        res.setdefault("png_b64", images[0]); res["images_b64"] = images
     return res
 
 
@@ -425,13 +446,10 @@ def op_session_tool(host, bpy, window, payload, job_dir, allowed_roots, *,
     _strip_agent_load_keys(args, from_agent)
 
     if tool_name == "angelo_scene_program":
-        prog = dict(args)
-        if "operations" not in prog and isinstance(args.get("program"), dict):
-            prog = dict(args["program"])
-        if str(prog.get("mode") or "APPLY").upper() != "APPLY":
-            raise ValueError("Headless sessions only support mode='APPLY' for angelo_scene_program")
-        prog["mode"] = "APPLY"
-        return op_scene_program_fn(bpy, window, {"program": prog}, job_dir, allowed_roots)
+        from . import post_review_hooks
+        return post_review_hooks.run_headless_session_program(
+            host, bpy, window, args, job_dir, allowed_roots, op_scene_program_fn, _collect_confined_images,
+        )
     if tool_name in {"angelo_blockout_video", "blockout_render"}:
         return op_blockout_render_fn(bpy, args, job_dir, allowed_roots)
     if tool_name in {"angelo_cloth_sim", "cloth_sim"}:
@@ -475,9 +493,8 @@ def op_session_tool(host, bpy, window, payload, job_dir, allowed_roots, *,
             res = native_programs.commit_job(res.id, window)
 
     if isinstance(res, dict):
-        out = dict(res)
         obs_roots = [Path(job_dir).resolve()]
         if store is not None and getattr(store, "directory", None):
             obs_roots.append(Path(store.directory).resolve())
-        return _collect_confined_images(out, store, obs_roots)
+        return _collect_confined_images(dict(res), store, obs_roots)
     return res

@@ -2,6 +2,8 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "angelo_gpu_sim_api.h"
+#include "gpu_sim_internal.h"
+#include "gpu_sim_parallel.hh"
 
 #include <algorithm>
 #include <cmath>
@@ -98,32 +100,34 @@ static void advect_trilinear_cpu(const std::vector<float> &src,
 {
   const float inv_c = dt / std::max(1e-6f, cell);
   const float fmax = float(n - 1);
-  for (int32_t z = 0; z < n; ++z) {
-    for (int32_t y = 0; y < n; ++y) {
-      for (int32_t x = 0; x < n; ++x) {
-        const int32_t i = idx3(x, y, z, n);
-        const float sx = clampf(float(x) - inv_c * u[i], 0.0f, fmax);
-        const float sy = clampf(float(y) - inv_c * v[i], 0.0f, fmax);
-        const float sz = clampf(float(z) - inv_c * w[i], 0.0f, fmax);
-        const int32_t x0 = std::min(int32_t(sx), std::max(0, n - 2));
-        const int32_t y0 = std::min(int32_t(sy), std::max(0, n - 2));
-        const int32_t z0 = std::min(int32_t(sz), std::max(0, n - 2));
-        const int32_t x1 = std::min(x0 + 1, n - 1);
-        const int32_t y1 = std::min(y0 + 1, n - 1);
-        const int32_t z1 = std::min(z0 + 1, n - 1);
-        const float tx = sx - float(x0);
-        const float ty = sy - float(y0);
-        const float tz = sz - float(z0);
-        const float c00 = src[idx3(x0, y0, z0, n)] * (1.0f - tx) + src[idx3(x1, y0, z0, n)] * tx;
-        const float c10 = src[idx3(x0, y1, z0, n)] * (1.0f - tx) + src[idx3(x1, y1, z0, n)] * tx;
-        const float c01 = src[idx3(x0, y0, z1, n)] * (1.0f - tx) + src[idx3(x1, y0, z1, n)] * tx;
-        const float c11 = src[idx3(x0, y1, z1, n)] * (1.0f - tx) + src[idx3(x1, y1, z1, n)] * tx;
-        const float c0 = c00 * (1.0f - ty) + c10 * ty;
-        const float c1 = c01 * (1.0f - ty) + c11 * ty;
-        dst[i] = (c0 * (1.0f - tz) + c1 * tz) * decay;
+  angelo_gpu_sim::parallel_for(n, [&](int32_t zs, int32_t ze) {
+    for (int32_t z = zs; z < ze; ++z) {
+      for (int32_t y = 0; y < n; ++y) {
+        for (int32_t x = 0; x < n; ++x) {
+          const int32_t i = idx3(x, y, z, n);
+          const float sx = clampf(float(x) - inv_c * u[i], 0.0f, fmax);
+          const float sy = clampf(float(y) - inv_c * v[i], 0.0f, fmax);
+          const float sz = clampf(float(z) - inv_c * w[i], 0.0f, fmax);
+          const int32_t x0 = std::min(int32_t(sx), std::max(0, n - 2));
+          const int32_t y0 = std::min(int32_t(sy), std::max(0, n - 2));
+          const int32_t z0 = std::min(int32_t(sz), std::max(0, n - 2));
+          const int32_t x1 = std::min(x0 + 1, n - 1);
+          const int32_t y1 = std::min(y0 + 1, n - 1);
+          const int32_t z1 = std::min(z0 + 1, n - 1);
+          const float tx = sx - float(x0);
+          const float ty = sy - float(y0);
+          const float tz = sz - float(z0);
+          const float c00 = src[idx3(x0, y0, z0, n)] * (1.0f - tx) + src[idx3(x1, y0, z0, n)] * tx;
+          const float c10 = src[idx3(x0, y1, z0, n)] * (1.0f - tx) + src[idx3(x1, y1, z0, n)] * tx;
+          const float c01 = src[idx3(x0, y0, z1, n)] * (1.0f - tx) + src[idx3(x1, y0, z1, n)] * tx;
+          const float c11 = src[idx3(x0, y1, z1, n)] * (1.0f - tx) + src[idx3(x1, y1, z1, n)] * tx;
+          const float c0 = c00 * (1.0f - ty) + c10 * ty;
+          const float c1 = c01 * (1.0f - ty) + c11 * ty;
+          dst[i] = (c0 * (1.0f - tz) + c1 * tz) * decay;
+        }
       }
     }
-  }
+  }, 2);
 }
 
 static float project_cpu(std::vector<float> &u,
@@ -942,6 +946,36 @@ ANGELO_GPUSIM_API void angelo_gpu_sim_backend_info(AngeloGpuSimBackendInfo *out)
     }
   }
 #endif
+  if (out->recommended_backend == ANGELO_GPUSIM_BACKEND_CPU) {
+    try {
+      if (const AngeloGpuSimBackendVTable *hip = angelo_gpu_sim_hip_vtable()) {
+        int32_t tpg = 0;
+        char name[128] = {0};
+        if (hip->available && hip->available(name, sizeof(name), &tpg)) {
+          out->max_threads_per_group = tpg;
+          out->recommended_backend = ANGELO_GPUSIM_BACKEND_HIP;
+          std::snprintf(out->device_name, sizeof(out->device_name), "%.127s", name);
+        }
+      }
+    }
+    catch (...) {
+    }
+  }
+  if (out->recommended_backend == ANGELO_GPUSIM_BACKEND_CPU) {
+    try {
+      if (const AngeloGpuSimBackendVTable *oa = angelo_gpu_sim_oneapi_vtable()) {
+        int32_t tpg = 0;
+        char name[128] = {0};
+        if (oa->available && oa->available(name, sizeof(name), &tpg)) {
+          out->max_threads_per_group = tpg;
+          out->recommended_backend = ANGELO_GPUSIM_BACKEND_ONEAPI;
+          std::snprintf(out->device_name, sizeof(out->device_name), "%.127s", name);
+        }
+      }
+    }
+    catch (...) {
+    }
+  }
 }
 
 ANGELO_GPUSIM_API int32_t angelo_gpu_sim_smoke_run(const AngeloSmokeDesc *desc,
@@ -978,6 +1012,30 @@ ANGELO_GPUSIM_API int32_t angelo_gpu_sim_smoke_run(const AngeloSmokeDesc *desc,
     }
   }
 #endif
+  if (backend == ANGELO_GPUSIM_BACKEND_AUTO || backend == ANGELO_GPUSIM_BACKEND_HIP) {
+    if (const AngeloGpuSimBackendVTable *hip = angelo_gpu_sim_hip_vtable()) {
+      if (hip->smoke) {
+        int32_t rc = hip->smoke(desc, out_dens, out_temp, out_max_div);
+        if (rc > 0) return rc;
+        if (backend == ANGELO_GPUSIM_BACKEND_HIP) return rc;
+      }
+    }
+    else if (backend == ANGELO_GPUSIM_BACKEND_HIP) {
+      return -20;
+    }
+  }
+  if (backend == ANGELO_GPUSIM_BACKEND_AUTO || backend == ANGELO_GPUSIM_BACKEND_ONEAPI) {
+    if (const AngeloGpuSimBackendVTable *oa = angelo_gpu_sim_oneapi_vtable()) {
+      if (oa->smoke) {
+        int32_t rc = oa->smoke(desc, out_dens, out_temp, out_max_div);
+        if (rc > 0) return rc;
+        if (backend == ANGELO_GPUSIM_BACKEND_ONEAPI) return rc;
+      }
+    }
+    else if (backend == ANGELO_GPUSIM_BACKEND_ONEAPI) {
+      return -21;
+    }
+  }
   return smoke_cpu(desc, out_dens, out_temp, out_max_div);
 }
 
@@ -1020,6 +1078,30 @@ ANGELO_GPUSIM_API int32_t angelo_gpu_sim_liquid_run(const AngeloLiquidDesc *desc
     }
   }
 #endif
+  if (backend == ANGELO_GPUSIM_BACKEND_AUTO || backend == ANGELO_GPUSIM_BACKEND_HIP) {
+    if (const AngeloGpuSimBackendVTable *hip = angelo_gpu_sim_hip_vtable()) {
+      if (hip->liquid) {
+        int32_t rc = hip->liquid(desc, inout_pos, inout_vel, collider_tris, num_collider_tris, out_col_hits);
+        if (rc > 0) return rc;
+        if (backend == ANGELO_GPUSIM_BACKEND_HIP) return rc;
+      }
+    }
+    else if (backend == ANGELO_GPUSIM_BACKEND_HIP) {
+      return -20;
+    }
+  }
+  if (backend == ANGELO_GPUSIM_BACKEND_AUTO || backend == ANGELO_GPUSIM_BACKEND_ONEAPI) {
+    if (const AngeloGpuSimBackendVTable *oa = angelo_gpu_sim_oneapi_vtable()) {
+      if (oa->liquid) {
+        int32_t rc = oa->liquid(desc, inout_pos, inout_vel, collider_tris, num_collider_tris, out_col_hits);
+        if (rc > 0) return rc;
+        if (backend == ANGELO_GPUSIM_BACKEND_ONEAPI) return rc;
+      }
+    }
+    else if (backend == ANGELO_GPUSIM_BACKEND_ONEAPI) {
+      return -21;
+    }
+  }
   return liquid_cpu(desc, inout_pos, inout_vel, collider_tris, num_collider_tris, out_col_hits);
 }
 
@@ -1059,6 +1141,30 @@ ANGELO_GPUSIM_API int32_t angelo_gpu_sim_erosion_run(const AngeloErosionDesc *de
     }
   }
 #endif
+  if (backend == ANGELO_GPUSIM_BACKEND_AUTO || backend == ANGELO_GPUSIM_BACKEND_HIP) {
+    if (const AngeloGpuSimBackendVTable *hip = angelo_gpu_sim_hip_vtable()) {
+      if (hip->erosion) {
+        int32_t rc = hip->erosion(desc, inout_h, out_flow, out_cliff, out_sed);
+        if (rc > 0) return rc;
+        if (backend == ANGELO_GPUSIM_BACKEND_HIP) return rc;
+      }
+    }
+    else if (backend == ANGELO_GPUSIM_BACKEND_HIP) {
+      return -20;
+    }
+  }
+  if (backend == ANGELO_GPUSIM_BACKEND_AUTO || backend == ANGELO_GPUSIM_BACKEND_ONEAPI) {
+    if (const AngeloGpuSimBackendVTable *oa = angelo_gpu_sim_oneapi_vtable()) {
+      if (oa->erosion) {
+        int32_t rc = oa->erosion(desc, inout_h, out_flow, out_cliff, out_sed);
+        if (rc > 0) return rc;
+        if (backend == ANGELO_GPUSIM_BACKEND_ONEAPI) return rc;
+      }
+    }
+    else if (backend == ANGELO_GPUSIM_BACKEND_ONEAPI) {
+      return -21;
+    }
+  }
   return erosion_cpu(desc, inout_h, out_flow, out_cliff, out_sed);
 }
 
@@ -1097,6 +1203,30 @@ ANGELO_GPUSIM_API int32_t angelo_gpu_sim_proc_texture(const AngeloProcTexDesc *d
     }
   }
 #endif
+  if (backend == ANGELO_GPUSIM_BACKEND_AUTO || backend == ANGELO_GPUSIM_BACKEND_HIP) {
+    if (const AngeloGpuSimBackendVTable *hip = angelo_gpu_sim_hip_vtable()) {
+      if (hip->proctex) {
+        int32_t rc = hip->proctex(desc, out_alb, out_h, out_rgh, out_nrm);
+        if (rc > 0) return rc;
+        if (backend == ANGELO_GPUSIM_BACKEND_HIP) return rc;
+      }
+    }
+    else if (backend == ANGELO_GPUSIM_BACKEND_HIP) {
+      return -20;
+    }
+  }
+  if (backend == ANGELO_GPUSIM_BACKEND_AUTO || backend == ANGELO_GPUSIM_BACKEND_ONEAPI) {
+    if (const AngeloGpuSimBackendVTable *oa = angelo_gpu_sim_oneapi_vtable()) {
+      if (oa->proctex) {
+        int32_t rc = oa->proctex(desc, out_alb, out_h, out_rgh, out_nrm);
+        if (rc > 0) return rc;
+        if (backend == ANGELO_GPUSIM_BACKEND_ONEAPI) return rc;
+      }
+    }
+    else if (backend == ANGELO_GPUSIM_BACKEND_ONEAPI) {
+      return -21;
+    }
+  }
   return proctex_cpu(desc, out_alb, out_h, out_rgh, out_nrm);
 }
 

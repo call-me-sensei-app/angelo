@@ -395,11 +395,16 @@ class ProgramCommitController:
                         result.pop("scene_changed")
             else:
                 result = after_native_undo(raw, outcome, self.request_checkpoint)
+            result = self._maybe_run_committed_post(call, result)
             return self.finish_tool(call, result, persist=preparation.persist if preparation else True) or result
         finally:
             call.commit_result = None
             call.committing = False
             call.finished_preparation = None
+
+    def _maybe_run_committed_post(self, call, result, *, window=None):
+        from . import post_review_hooks
+        return post_review_hooks.maybe_run_committed_post(self, call, result, window=window)
 
     def _commit_native_job(self, call, executor, document, *, defer_finish=False):
         """Only an Undo-enabled UI operator may call this live-edit continuation.
@@ -471,10 +476,8 @@ class ProgramCommitController:
                     return {"error_code": 'CANCELLED', "error": "The staged invocation stopped before commit", "scene_changed": False}
                 if not started_call(self, call, committing=True, mutation_started=preparation is None or call.mutation_started):
                     return {"error_code": 'CANCELLED', "error": call.revoked, "revoked": True, "scene_changed": False}
-                if preparation is None:   # Atomic with a turn's end (``tool_deadlines.started``).
-                    self._turn_mutated = True
-                if call.metrics:
-                    call.metrics.count("native_commits")
+                if preparation is None: self._turn_mutated = True
+                if call.metrics: call.metrics.count("native_commits")
                 apply = job.commit
                 if preparation is not None:
                     apply = lambda: job.commit(before_apply=lambda: self._begin_prepared_apply(call, preparation, executor, document))
@@ -487,13 +490,10 @@ class ProgramCommitController:
             result = stage_recheck.apply_cleanup(result, call.staging_cleanup, self.request_checkpoint)
         if isinstance(result, dict) and result.get("partial_changes_possible"):
             result["request_checkpoint"] = self.request_checkpoint
-            if result.get("scene_changed") is False:
-                result.pop("scene_changed")  # Unknown is not a measured no-op.
+            if result.get("scene_changed") is False: result.pop("scene_changed")
         try:
-            if defer_finish:
-                return result  # The UI owns same-dispatch native publication, then finish_native_commit.
+            if defer_finish: return result
+            result = self._maybe_run_committed_post(call, result, window=getattr(executor, "window", None))
             return self.finish_tool(call, result) or result
         finally:
-            # Deferred callers keep ownership until native publication has finished.
-            if not defer_finish:
-                call.committing = False
+            if not defer_finish: call.committing = False

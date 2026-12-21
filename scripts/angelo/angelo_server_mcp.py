@@ -28,7 +28,7 @@ _HTTP_OPENER = urllib.request.build_opener(_NoRedirectHandler())
 TOOLS = [
     {
         "name": "angelo_server_catalog",
-        "description": "Search Angelo's 180+ scene-program actions by keyword and receive compact JSON schemas + minimal copy-pasteable examples.",
+        "description": "Search Angelo's 200+ scene-program actions by keyword and receive compact JSON schemas + minimal copy-pasteable examples.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -52,11 +52,11 @@ TOOLS = [
     },
     {
         "name": "angelo_server_submit_job",
-        "description": "Submit a long-running async job (cloth_sim, blockout_render, scene_program, batch_rig_export, geonodes_recook, mesh_to_hair) without blocking.",
+        "description": "Submit a long-running async job (cloth_sim, blockout_render, scene_program, batch_rig_export, geonodes_recook, mesh_to_hair, bake_maps, fluid_sim) without blocking.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "op": {"type": "string", "enum": ["scene_program", "blockout_render", "cloth_sim", "batch_rig_export", "geonodes_recook", "mesh_to_hair"]},
+                "op": {"type": "string", "enum": ["scene_program", "blockout_render", "cloth_sim", "batch_rig_export", "geonodes_recook", "mesh_to_hair", "bake_maps", "fluid_sim"]},
                 "payload": {"type": "object"},
             },
             "required": ["op", "payload"],
@@ -166,6 +166,32 @@ TOOLS = [
                 },
             },
             "required": ["session_id"],
+        },
+    },
+    {
+        "name": "angelo_server_conform",
+        "description": "Zero-Blender incremental NLE conform & audio mastering on angelo-server (reuses unchanged shot segments via -c:v copy, masters audio to BS.1770-4, returns output_path and download_url).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string", "default": "default"},
+                "output_name": {"type": "string", "default": "master.mp4"},
+                "timeline": {"type": "object", "description": "Timeline object with video_shots, optional audio_tracks, width, height, fps, codec."},
+                "commit": {"type": "boolean", "default": True},
+                "message": {"type": "string"},
+                "bookmark": {"type": "string"},
+            },
+            "required": ["timeline"],
+        },
+    },
+    {
+        "name": "angelo_server_frame_store",
+        "description": "Inspect or clear the angelo-server content-addressed Frame Store cache.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["stats", "clear"], "default": "stats"},
+            },
         },
     },
 ]
@@ -289,6 +315,15 @@ def handle_tool_call(name, args, base_url, token=""):
             return {"ok": False, "error": "Missing required parameter: session_id"}
         qs = "?keep_workspace=1" if bool(args.get("keep_workspace", False)) else ""
         return _http_json(base_url, f"/v1/sessions/{sid}{qs}", "DELETE", token=token, timeout=60.0)
+    if name == "angelo_server_conform":
+        if not isinstance(args.get("timeline"), dict):
+            return {"ok": False, "error": "Missing required parameter: timeline"}
+        return _http_json(base_url, "/v1/conform", "POST", args, token=token, timeout=330.0)
+    if name == "angelo_server_frame_store":
+        action = str(args.get("action") or "stats").strip().lower()
+        if action == "clear":
+            return _http_json(base_url, "/v1/frame-store/clear", "POST", {}, token=token, timeout=60.0)
+        return _http_json(base_url, "/v1/frame-store/stats", "GET", token=token, timeout=60.0)
     return {"ok": False, "error": f"Unknown tool: {name}"}
 
 
@@ -302,7 +337,7 @@ def dispatch_rpc(msg, base_url, token=""):
         return {"jsonrpc": "2.0", "id": rid, "result": {
             "protocolVersion": MCP_PROTOCOL_VERSION,
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "angelo-server-mcp", "version": "3.0.0"},
+            "serverInfo": {"name": "angelo-server-mcp", "version": "3.2.0"},
         }}
     if is_notif or method == "notifications/initialized":
         return None

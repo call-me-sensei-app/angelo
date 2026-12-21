@@ -88,10 +88,33 @@ void MTLUniformBuf::update(const void *data)
 
 void MTLUniformBuf::clear_to_zero()
 {
-  /* TODO(fclem): Avoid another allocation and just do the clear on the GPU if possible. */
-  void *clear_data = calloc(1, size_in_bytes_);
-  this->update(clear_data);
-  free(clear_data);
+  BLI_assert(this);
+  BLI_assert(size_in_bytes_ > 0);
+
+  /* Allocate a fresh pooled UBO and zero it directly in place, avoiding a transient heap
+   * calloc() + memcpy() + free() round-trip on every clear. */
+  if (metal_buffer_ != nullptr) {
+    metal_buffer_->free();
+    metal_buffer_ = nullptr;
+  }
+
+  MTLContext *ctx = MTLContext::get();
+  BLI_assert(ctx);
+  BLI_assert(ctx->device);
+  UNUSED_VARS_NDEBUG(ctx);
+
+  metal_buffer_ = MTLContext::get_global_memory_manager()->allocate(size_in_bytes_, true);
+  BLI_assert(metal_buffer_ != nullptr);
+  BLI_assert(metal_buffer_->get_metal_buffer() != nil);
+
+  memset(metal_buffer_->get_host_ptr(), 0, size_in_bytes_);
+  metal_buffer_->flush_range(0, size_in_bytes_);
+
+#ifndef NDEBUG
+  static std::atomic<int> global_counter = 0;
+  int index = global_counter.fetch_add(1);
+  metal_buffer_->set_label([NSString stringWithFormat:@"UBO %i %s", index, name_]);
+#endif
 }
 
 void MTLUniformBuf::bind(int slot)

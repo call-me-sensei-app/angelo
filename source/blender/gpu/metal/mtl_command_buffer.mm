@@ -34,6 +34,14 @@ volatile std::atomic<int> MTLCommandBufferManager::num_active_cmd_bufs_in_system
 /** \name MTLCommandBuffer initialization and render coordination.
  * \{ */
 
+MTLCommandBufferManager::~MTLCommandBufferManager()
+{
+  if (barrier_fence_ != nil) {
+    [barrier_fence_ release];
+    barrier_fence_ = nil;
+  }
+}
+
 void MTLCommandBufferManager::prepare(bool /*supports_render*/)
 {
   render_pass_state_.reset_state();
@@ -165,6 +173,7 @@ bool MTLCommandBufferManager::submit(bool wait)
   if (wait || (G.debug & G_DEBUG_GPU)) {
     /* Wait until current GPU work has finished executing. */
     [active_command_buffer_ waitUntilCompleted];
+    pending_fence_wait_ = false;
 
     /* Command buffer execution debugging can return an error message if
      * execution has failed or encountered GPU-side errors. */
@@ -311,10 +320,11 @@ id<MTLRenderCommandEncoder> MTLCommandBufferManager::ensure_begin_render_command
   if (active_command_encoder_type_ != MTL_RENDER_COMMAND_ENCODER ||
       active_frame_buffer_ != ctx_framebuffer || force_begin)
   {
-    this->end_active_command_encoder();
-
-    /* Determine if this is a re-bind of the same frame-buffer. */
+    /* Determine if this is a re-bind of the same frame-buffer BEFORE ending the active encoder,
+     * which resets active_frame_buffer_ to nullptr. */
     bool is_rebind = (active_frame_buffer_ == ctx_framebuffer);
+
+    this->end_active_command_encoder();
 
     /* Generate RenderPassDescriptor from bound frame-buffer. */
     BLI_assert(ctx_framebuffer);
@@ -336,6 +346,12 @@ id<MTLRenderCommandEncoder> MTLCommandBufferManager::ensure_begin_render_command
         renderCommandEncoderWithDescriptor:active_pass_descriptor_];
     [active_render_command_encoder_ retain];
     active_command_encoder_type_ = MTL_RENDER_COMMAND_ENCODER;
+    if (pending_fence_wait_ && barrier_fence_ != nil) {
+      [active_render_command_encoder_
+          waitForFence:barrier_fence_
+          beforeStages:MTLRenderStageVertex | MTLRenderStageFragment];
+      pending_fence_wait_ = false;
+    }
 
     /* Add debug label. */
     if (G.debug & G_DEBUG_GPU) {
@@ -392,6 +408,10 @@ id<MTLBlitCommandEncoder> MTLCommandBufferManager::ensure_begin_blit_encoder()
     BLI_assert(active_blit_command_encoder_ != nil);
     [active_blit_command_encoder_ retain];
     active_command_encoder_type_ = MTL_BLIT_COMMAND_ENCODER;
+    if (pending_fence_wait_ && barrier_fence_ != nil) {
+      [active_blit_command_encoder_ waitForFence:barrier_fence_];
+      pending_fence_wait_ = false;
+    }
 
     /* Add debug label. */
     if (G.debug & G_DEBUG_GPU) {
@@ -427,6 +447,10 @@ id<MTLComputeCommandEncoder> MTLCommandBufferManager::ensure_begin_compute_encod
     BLI_assert(active_compute_command_encoder_ != nil);
     [active_compute_command_encoder_ retain];
     active_command_encoder_type_ = MTL_COMPUTE_COMMAND_ENCODER;
+    if (pending_fence_wait_ && barrier_fence_ != nil) {
+      [active_compute_command_encoder_ waitForFence:barrier_fence_];
+      pending_fence_wait_ = false;
+    }
 
     /* Add debug label. */
     if (G.debug & G_DEBUG_GPU) {
@@ -467,6 +491,10 @@ id<MTLAccelerationStructureCommandEncoder> MTLCommandBufferManager::
     BLI_assert(active_acceleration_structure_command_encoder_ != nil);
     [active_acceleration_structure_command_encoder_ retain];
     active_command_encoder_type_ = MTL_ACCELERATION_STRUCTURE_COMMAND_ENCODER;
+    if (pending_fence_wait_ && barrier_fence_ != nil) {
+      [active_acceleration_structure_command_encoder_ waitForFence:barrier_fence_];
+      pending_fence_wait_ = false;
+    }
 
     /* Add debug label. */
     if (G.debug & G_DEBUG_GPU) {
@@ -676,6 +704,21 @@ bool MTLCommandBufferManager::insert_memory_barrier(GPUBarrier barrier_bits,
   const bool is_tile_based_arch = (GPU_platform_architecture() == GPU_ARCHITECTURE_TBDR);
   if (is_tile_based_arch) {
     if (active_command_encoder_type_ == MTL_RENDER_COMMAND_ENCODER) {
+      /* On Apple Silicon TBDR (notably M5 / AGXMetalG17X), ending a render pass that wrote
+       * via shader image stores/atomics (such as EEVEE's attachment-less VSM shadow pass using
+       * MTLTextureUsageShaderAtomic) does not always establish an implicit hazard barrier before
+       * subsequent fragment/compute reads. Update a lightweight GPU-only MTLFence before ending
+       * the encoder so the next encoder waits on the GPU with zero CPU stall. */
+      if (barrier_bits & (GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_SHADER_STORAGE)) {
+        if (barrier_fence_ == nil) {
+          barrier_fence_ = [context_.device newFence];
+        }
+        if (barrier_fence_ != nil) {
+          [active_render_command_encoder_ updateFence:barrier_fence_
+                                          afterStages:MTLRenderStageFragment];
+          pending_fence_wait_ = true;
+        }
+      }
       /* Break render pass to ensure final pass results are visible to subsequent calls. */
       end_active_command_encoder();
       return true;

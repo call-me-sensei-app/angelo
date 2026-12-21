@@ -4,36 +4,34 @@
 
 from .refusal_codes import RefusalError, refusal_code, refusal_details
 
-import contextlib, io, threading, time  # noqa: E401
+import bpy, contextlib, io, threading, time  # noqa: E401
+from importlib import import_module
 from itertools import islice
-import bpy
-
-from .tool_specs import PLAN_NAMES, READ_ONLY_TOOLS, validate_call
 from .live_target import WindowAttribute
-from .studio_spec import STUDIO_NAMES
-from .flow_tool_spec import FLOW_NAMES
-from .team_library_spec import TEAM_NAMES
-from .library_spec import LIBRARY_NAMES
-from .worker_spec import FAMILY_NAMES as WORKER_NAMES   # The lead's start and status, a worker's progress.
-from .scene_signature import scene_diff, scene_signature  # noqa: F401 - re-exported (team_library_import, tests).
-from .sculpt_spec import SCULPT_NAMES, SCULPT_MUTATIONS
-from .scene_spec import SCENE_NAMES
-from .motion_facts import motion_at_frames, motion_signature
-from .read_spec import READ_NAMES
-from .execution_spec import EXECUTION_NAMES
-from .script_confinement import findings_fields, run_confined   # Scripts run confined (script_confinement.rst).
-from .memory_spec import MEMORY_NAMES
-from .program_spec import PROGRAM_NAMES
-from .validation_spec import VALIDATION_NAMES
-from .action_recipes import RECIPE_NAMES
-from .view_spec import VIEW_NAMES
-from .goal_spec import GOAL_NAMES
-from .job_spec import JOB_NAMES
-from .engine_check_spec import ENGINE_NAMES
-from . import download_tool, grant_gestures, job_host, live_windows, program_context, scene_changes, script_admission
-from . import agent_catalog_ux, agent_tool_scope, attachment_refusal, script_document, web_host
+from . import agent_tool_scope, live_windows
 from .legacy_names import WORKSPACE_DIRECTOR, read_property
-from .capabilities_host import agent_capabilities
+
+_tools_loaded = False
+_TOOL_IMPORTS = (
+    ("tool_specs", "PLAN_NAMES", "READ_ONLY_TOOLS", "validate_call"), ("studio_spec", "STUDIO_NAMES"), ("flow_tool_spec", "FLOW_NAMES"), ("team_library_spec", "TEAM_NAMES"), ("library_spec", "LIBRARY_NAMES"), ("worker_spec", ("FAMILY_NAMES", "WORKER_NAMES")),
+    ("scene_signature", "scene_diff", "scene_signature"), ("sculpt_spec", "SCULPT_NAMES", "SCULPT_MUTATIONS"), ("scene_spec", "SCENE_NAMES"), ("motion_facts", "motion_at_frames", "motion_signature"), ("read_spec", "READ_NAMES"), ("execution_spec", "EXECUTION_NAMES"),
+    ("script_confinement", "findings_fields", "run_confined"), ("memory_spec", "MEMORY_NAMES"), ("program_spec", "PROGRAM_NAMES"), ("validation_spec", "VALIDATION_NAMES"), ("action_recipes", "RECIPE_NAMES"), ("view_spec", "VIEW_NAMES"), ("goal_spec", "GOAL_NAMES"), ("job_spec", "JOB_NAMES"), ("engine_check_spec", "ENGINE_NAMES"), ("capabilities_host", "agent_capabilities"))
+_TOOL_MODS = ("download_tool", "grant_gestures", "job_host", "program_context", "scene_changes", "script_admission", "agent_catalog_ux", "attachment_refusal", "script_document", "web_host")
+
+def _ensure_tools():
+    global _tools_loaded
+    if _tools_loaded: return
+    ns = globals()
+    for mod_name, *names in _TOOL_IMPORTS:
+        mod = import_module(f".{mod_name}", __package__)
+        for item in names: ns[item[1] if isinstance(item, tuple) else item] = getattr(mod, item[0] if isinstance(item, tuple) else item)
+    for mod_name in _TOOL_MODS: ns[mod_name] = import_module(f".{mod_name}", __package__)
+    _tools_loaded = True
+
+_LAZY_NAMES = frozenset({*(item[1] if isinstance(item, tuple) else item for _, *names in _TOOL_IMPORTS for item in names), *_TOOL_MODS})
+def __getattr__(name):
+    if name in _LAZY_NAMES: _ensure_tools(); return globals()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _scene_revisions = {}
 
@@ -112,6 +110,7 @@ class BlenderExecutor:
     window = WindowAttribute()   # Read live each time: a script or operator it runs may load and free it (live_target).
 
     def __init__(self, window):
+        _ensure_tools()
         self.window, self.observation_store, self.studio_context = window, None, None
         self._before = None  # The scene signature from before the running mutation (script_errors.failed).
         self._prior = None   # A running script's script_after.Before: its names are observed while it runs.
@@ -244,8 +243,10 @@ class BlenderExecutor:
         self._prior = prior = script_after.Before(self.window, bpy) if script else None
         with prior or contextlib.nullcontext():   # A script that replaced the document returns at once (script_document).
             result = script_document.run(self._execute, name, arguments)
-        if not (replaced := isinstance(result, dict) and bool(result.get("document_replaced"))) and mutation and self.window is not None:
-            scene_changes.edited(self.window.scene)   # Every live preview hears it; never after a replaced document.
+        if (not (replaced := isinstance(result, dict) and bool(result.get("document_replaced")))
+                and mutation and self.window is not None
+                and not (isinstance(result, dict) and result.get("rolled_back") and result.get("scene_changed") is False)):
+            scene_changes.edited(self.window.scene)   # Every live preview hears it; never after a replaced document or clean dry-run.
         from .studio_agent import StudioPending
         if replaced or isinstance(result, StudioPending) or getattr(result,'is_program_job',False):
             return result
@@ -401,9 +402,12 @@ class BlenderExecutor:
                 prepared = script_prepare.Prepared(bpy, self.window.view_layer)   # Parent-inverse statements read fresh matrices.
                 observe = script_after.Observing(bpy, self._prior, output)   # Names it assigns, Booleans it applies.
                 display = material_display_sync.ScriptPass(bpy)   # Solid view of what it makes or edits, in its own step.
+                from . import script_file_rollback
+                file_txn = script_file_rollback.FileRollbackTransaction()
                 try:
                     from .grant_guard import agent_script   # The one signal that agent code runs; Fab's check after.
                     write_roots.refresh_for_studio(bpy, getattr(self, "studio_context", None))
+                    file_txn.begin()
                     with fab_browser_verdict.after_scripts(), contextlib.redirect_stdout(output), \
                             contextlib.redirect_stderr(output), observe, agent_script():
                         confinement, read = run_confined(   # Compiled by Angelo's rewrite; read back while confined.
@@ -416,29 +420,23 @@ class BlenderExecutor:
                     kit.finish()   # The cutters its cuts used go once the script has run.
                     display.finish(bpy)
                     self.window.view_layer.update()
-                    # Calls that returned without FINISHED sit right after success (script_operator_time).
-                    result = observe.clock.beside_success(dict(
-                        read, success=True,
-                        output=output.getvalue(), **script_errors.undo_facts(bpy, point, mode),
-                        verified={"scene": scene.name, "object_count": len(scene.objects)}, **kit.outcome(),
-                        external_effects_undoable=False, **prepared.after(arguments["code"]),
-                        **observe.applied.outcome(), **observe.clock.outcome(), **findings_fields(confinement)))
+                    from . import post_review_hooks
+                    result = post_review_hooks.finish_script_success(
+                        self, bpy, arguments, read, output, point, mode, watch,
+                        kit, prepared, observe, confinement, file_txn, scene_signature, findings_fields,
+                    )
                 except script_errors.SCRIPT_FAILURES as error:
-                    # Where it failed, and the file as it was before the script when its restore point is reached.
-                    # sys.exit(), quit() and KeyboardInterrupt are failures of the script too: never Angelo's exit.
                     namespace.clear()
-                    script_mesh_check.after(bpy, self._prior)   # What it wrote before it raised is evaluated too.
-                    try:   # Its spent cutters go first: a file the restore cannot reach keeps no hidden leftovers.
-                        kit.finish()
-                    except Exception:   # noqa: BLE001 - the script's own failure is what the result reports.
-                        pass
-                    result = observe.clock.beside_success(dict(   # Where a failed script's time went, too.
-                        script_errors.failed(bpy, self.window, arguments["code"], error, output.getvalue(),
-                                             self._before, mode, scene_signature, point, watch),
-                        **observe.clock.outcome()))
+                    script_mesh_check.after(bpy, self._prior)
+                    try: kit.finish()
+                    except Exception: pass  # noqa: BLE001
+                    failed_res = script_errors.failed(bpy, self.window, arguments["code"], error, output.getvalue(),
+                                                      self._before, mode, scene_signature, point, watch)
+                    failed_res = script_errors.apply_file_rollback(failed_res, file_txn.rollback(bpy_module=bpy))
+                    result = observe.clock.beside_success(dict(failed_res, **observe.clock.outcome()))
                 finally:
-                    if watch is not None:
-                        watch.stop()  # Idempotent: no handler outlives the script.
+                    file_txn.ensure_closed(bpy_module=bpy)
+                    if watch is not None: watch.stop()
                 result = attachment_refusal.in_script_result(result)   # A refused attachment's copy, said as such.
                 return dict(result, output_omitted_characters=output.omitted) if output.omitted else result
             if bpy.context.mode != "OBJECT":

@@ -2,13 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Connections belong in settings/welcome, never on the chat's editor chrome."""
 
-import json
-import os
-import shutil
-import shlex
-import sys
-import threading
-import uuid
+import json, os, sys, threading, uuid  # noqa: E401
 from pathlib import Path
 
 import bpy
@@ -18,32 +12,24 @@ from bpy.types import AddonPreferences, Menu, Operator
 
 from . import grant_guard  # noqa: E402  (only the person grants: grant_guard.grant)
 from . import console, docking, preferences_ui, chat_popovers, chat_titles, chat_view, saved_keys_ui, state_paths, native_suggestions, team_account_ui
-from . import antigravity_provider, antigravity_signin, gemini_subscription, mcp_sessions, script_access, shared_keys_ui
-from . import agent_runtime, camera_preview_setting, runtime_bindings, document_identity, document_scene, external_ui, fab_preferences, job_desktop_prefs, live_windows, parallel_setting, pending_delivery, preference_definitions, script_errors, strict_protection, text_layout, worker_consent_lead, worker_dispatch, worker_mirror_reader, worker_resume
+from . import antigravity_signin, gemini_subscription, mcp_sessions, script_access, shared_keys_ui
+from . import agent_runtime, camera_preview_setting, runtime_bindings, document_identity, document_scene, external_ui, fab_preferences, job_desktop_prefs, live_windows, parallel_setting, pending_delivery, preference_definitions, rna_guard_prefs, script_errors, strict_protection, text_layout, worker_consent_lead, worker_dispatch, worker_mirror_reader, worker_resume
 from . import agent_changes_forget, approval_wait, changes_popup, chat_changes, chat_guard, chat_pending, chat_start_states, chat_workspace_notice, conversations_ui, edit_tool_hold, goal_loop, main_wake, model_picker_ui, layout_hold, new_chat_model, project_folder_ui, timer_jobs
 from .ui_kit import paragraph   # Dialog sentences wrap, so a longer translation is never clipped.
 from .pump_guard import keep_alive
-from .connection_access import (collaborators_allowed, connection_records, find_connection, gemini_text_binding,  # noqa: F401
-                                gemini_text_ready, generation_binding, generation_health, mode_key_usable,
-                                remember_preferred_mode, report_refusal)
+from .connection_access import (collaborators_allowed, connection_records, find_connection, gemini_text_binding, gemini_text_ready, generation_binding, generation_health, mode_key_usable, remember_preferred_mode, report_refusal)  # noqa: F401
 from . import connection_form, credential_binding
 from .model_profiles import migrate_model
 from .authentication import OWN_PROFILE_MODES, NativeAuthentication, native_auth_command
 from .studio_spec import STUDIO_NAMES
 from .blender_tools import BlenderExecutor, track_scene_changes
-from .controller import Controller, pump_controller_tools
-from .sessions import SessionCollection
-from .connections import ConnectionStore
-from .catalogs import ModelCatalogs
 from .api_connections import ApiConnections, clean_key
-from .provider_registry import (CODING, GENAI, GROUPS, SPECS, MODE_BY_CONNECTION, plan_terms, billing_label, runtime_kind,
-    HTTP_MODES, PROVIDER_NAMES, provider_choice_items, methods, custom_provider, is_coding, is_endpoint, is_mcp, is_native_signin, is_team, spec_for, uses_key)
+from .provider_registry import (CODING, GENAI, GROUPS, SPECS, MODE_BY_CONNECTION, plan_terms, billing_label, runtime_kind, HTTP_MODES, PROVIDER_NAMES, provider_choice_items, methods, custom_provider, is_coding, is_endpoint, is_mcp, is_native_signin, is_team, spec_for, uses_key)
 from .references import FILE_FILTER, FILE_TYPES
 from .storage import connection_directory as persistent_connection_directory
 from .display_text import Text, error_message, shown
 from .ui_text import iface_, n_, notice, rpt_
-from .trusted_scripts_ui import (ANGELO_OT_trusted_scripts, ANGELO_MT_approval, ANGELO_OT_set_approval,
-                                 ANGELO_OT_approval_policy, always_allow_get, always_allow_set, draw_always_allow)
+from .trusted_scripts_ui import (ANGELO_OT_trusted_scripts, ANGELO_MT_approval, ANGELO_OT_set_approval, ANGELO_OT_approval_policy, always_allow_get, always_allow_set, draw_always_allow)
 
 _controller = _sessions = _connections = _catalogs = _main_window_uid = _dock_area_uid = _header_draw = _layout_timer = None
 _document_serial = str(uuid.uuid4())
@@ -84,7 +70,7 @@ def state_directory(*, create=True):
 def connections():
     global _connections
     if _connections is None:
-        _connections = ConnectionStore(connection_directory())
+        _connections = getattr(sys.modules[__name__], "ConnectionStore")(connection_directory())
     return _connections
 
 
@@ -100,7 +86,7 @@ def connection_record(controller=None):
 def catalogs():
     global _catalogs
     if _catalogs is None:
-        _catalogs = ModelCatalogs(state_directory())
+        _catalogs = getattr(sys.modules[__name__], "ModelCatalogs")(state_directory())
     return _catalogs
 
 
@@ -207,11 +193,11 @@ def connection_ready(record):
 def get_controller():
     global _controller, _sessions
     if _sessions is None:
-        _sessions = SessionCollection(state_directory())
+        _sessions = getattr(sys.modules[__name__], "SessionCollection")(state_directory())
     if _controller is None or _controller.state["id"] != _sessions.active:
         _controller = _controllers.get(_sessions.active)
         if _controller is None:
-            _controller = Controller(state_directory(), session_id=_sessions.active)
+            _controller = getattr(sys.modules[__name__], "Controller")(state_directory(), session_id=_sessions.active)
             from .external_host import external_label
             _controller.external_client = external_label(state_directory(), _sessions.active)
             document_identity.restore(_controller, sys.modules[__name__])   # Waits for its own file, if not open.
@@ -474,7 +460,7 @@ def draw_ai_providers(layout, context):
     layout.separator()
     draw_always_allow(layout, prefs)  # Outside the connection groups: a team-only organization still sees it.
     if prefs is not None:
-        layout.prop(prefs, "strict_script_protection")
+        rna_guard_prefs.draw_preferences(layout, prefs)
     agent_changes_forget.draw_preferences(layout)
     project_folder_ui.draw_preferences(layout, prefs)
     from . import studio
@@ -501,7 +487,7 @@ def draw_native_suggestions(layout, store):
 
 class ANGELO_Preferences(fab_preferences.FabPreferences, job_desktop_prefs.JobDesktopPreferences, parallel_setting.ParallelPreferences,
                          camera_preview_setting.CameraPreviewPreferences, strict_protection.StrictProtectionPreferences,
-                         AddonPreferences):
+                         rna_guard_prefs.RnaGuardPreferences, AddonPreferences):
     bl_idname = __package__
     provider: EnumProperty(name="Connection", items=PROVIDERS, default="codex_subscription")
     codex_model: StringProperty(name="Codex model", default="")
@@ -553,7 +539,7 @@ class ANGELO_Preferences(fab_preferences.FabPreferences, job_desktop_prefs.JobDe
         self.layout.label(text="Connections are in Preferences > AI Providers.")
         self.layout.prop(self, "helper_standing_consent")
         draw_always_allow(self.layout, self)
-        self.layout.prop(self, "strict_script_protection")
+        rna_guard_prefs.draw_preferences(self.layout, self)
         agent_changes_forget.draw_preferences(self.layout)
         draw_platform_preference(self.layout, self, "experimental_voice")
         self.layout.operator("angelo.settings", text="Open AI Providers", icon='PREFERENCES')
@@ -1041,6 +1027,7 @@ class ANGELO_OT_copy_login(Operator):
             if mode not in {"codex_subscription", "claude_subscription"}:
                 self.report({'INFO'}, rpt_("Use Enter API Key for the selected API connection"))
                 return {'CANCELLED'}
+            import shlex
             arguments, env = native_auth_command(mode, connection_settings(mode, prefs), get_controller().store.directory, login=True)
             command = shlex.join(arguments)
             if mode == "codex_subscription" and not prefs.reuse_codex_login:
@@ -1806,8 +1793,8 @@ def pump():
                 console.redraw_chats(_controllers.values())
                 preferences_ui.redraw()
             team_account_ui.pump(sys.modules[__name__])
+            from . import antigravity_provider, endpoint_ui, personal_endpoint_ui
             antigravity_provider.end_ineligible()   # A policy or feed change too, not only an account change (cheap when idle).
-            from . import endpoint_ui, personal_endpoint_ui
             if endpoint_ui.pump():   # Saved endpoint keys asked for, finished Test connection checks shown.
                 console.redraw_chats(_controllers.values())
                 preferences_ui.redraw()
@@ -1916,6 +1903,7 @@ def pump():
                     with bpy.context.temp_override(window=window):
                         return bpy.ops.angelo.commit_native_job('EXEC_DEFAULT', True,
                             call_id=call.id, session_id=target.state["id"])
+                from .controller import pump_controller_tools
                 _tool_pump_cursor = pump_controller_tools(
                     controllers, _tool_pump_cursor, BlenderExecutor(window), document_key(), apply_mutation,
                     commit_mutation=commit_mutation)
@@ -1953,10 +1941,10 @@ def pump():
         from .worker_merge_gate import any_asking
         waiting = worker_dispatch.any_waiting() or any_asking() or worker_mirror_reader.any_reading(_controllers.values())
         busy = any(c.busy for c in _controllers.values())
-        main_wake.set_active_work(busy or waiting or main_wake.has_external_work(external_host))
+        main_wake.set_active_work(active := busy or waiting or main_wake.has_external_work(external_host))
         if any(worker_dispatch.dispatchable(c) for c in _controllers.values()) or main_wake.pending():
             return live_windows.RETRY_S if (held or edit_tool_hold.running()) else 0.001
-        return 0.005 if waiting else 0.02 if busy else 0.1
+        return 0.005 if waiting else (0.02 if busy else (0.1 if active else 0.5))
     except BaseException:
         main_wake.set_active_work(False)
         raise
@@ -2071,7 +2059,7 @@ def register():
     from . import always_allow, chat_workspace
     chat_workspace.migrate_at_start(state_directory(), bpy.app.background)   # Before any chat loads.
     always_allow.attach(state_directory())   # The person's saved choice (off when never set).
-    strict_protection.register(state_directory())   # C's flag from the saved choice (off when never set).
+    strict_protection.register(state_directory()); rna_guard_prefs.register()   # C's flags from saved choices.
     preferences_ui.register()
     from . import agent_workspace_ui, native_programs
     agent_workspace_ui.register()
@@ -2149,7 +2137,7 @@ def unregister():
     global _controller, _layout_timer, _sessions, _transient_preferences, _connections, _catalogs
     from . import always_allow, chat_paint, director, external_host, references, worker_routing
     always_allow.detach()  # A disabled add-on keeps no consent; registering again reads the saved choice.
-    strict_protection.unregister()
+    strict_protection.unregister(); rna_guard_prefs.unregister()
     project_folder_ui.unregister_hooks()
     references.refresh_readers(reset=True)
     external_host.shutdown()
@@ -2248,3 +2236,14 @@ def unregister():
         _transient_preferences = False
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)
+
+_LAZY_UI = {"Controller": ("controller", "Controller"), "pump_controller_tools": ("controller", "pump_controller_tools"), "SessionCollection": ("sessions", "SessionCollection"), "ConnectionStore": ("connections", "ConnectionStore"), "ModelCatalogs": ("catalogs", "ModelCatalogs")}
+
+def __getattr__(name):
+    target = _LAZY_UI.get(name)
+    if target is not None:
+        import importlib
+        value = getattr(importlib.import_module("." + target[0], __package__), target[1])
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

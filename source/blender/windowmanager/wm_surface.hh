@@ -48,6 +48,7 @@ void wm_surfaces_free();
 
 /* Utils. */
 
+bool wm_surfaces_is_empty();
 void wm_surfaces_iter(bContext *C, void (*cb)(bContext *, wmSurface *));
 
 /* Evaluation. */

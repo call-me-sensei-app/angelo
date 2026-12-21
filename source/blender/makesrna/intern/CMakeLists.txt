@@ -493,6 +493,11 @@ set(LIB
 blender_add_lib(bf_rna "${SRC}" "${INC}" "${INC_SYS}" "${LIB}")
 
 target_compile_definitions(bf_rna PRIVATE RNA_RUNTIME)
+if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  # Generated RNA accessor boilerplate accounts for ~9.6 MiB of __text; compile with -Oz in
+  # Release for smaller binary and tighter i-cache locality while keeping hand-written core hot.
+  set_source_files_properties(${GENSRC} PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-Oz>")
+endif()
 
 if(WITH_GTESTS)
   set(TEST_SRC

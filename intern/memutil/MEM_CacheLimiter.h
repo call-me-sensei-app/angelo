@@ -42,6 +42,8 @@
  */
 
 #include "MEM_Allocator.h"
+#include <algorithm>
+#include <utility>
 #include <vector>
 
 template<class T> class MEM_CacheLimiter;
@@ -171,24 +173,72 @@ template<class T> class MEM_CacheLimiter {
     return size;
   }
 
-  void enforce_limits()
+  bool enforce_limits()
   {
     size_t max = MEM_CacheLimiter_get_maximum();
     bool is_disabled = MEM_CacheLimiter_is_disabled();
     size_t mem_in_use, cur_size;
 
     if (is_disabled) {
-      return;
+      return false;
     }
 
     if (max == 0) {
-      return;
+      return false;
     }
 
     mem_in_use = get_memory_in_use();
 
     if (mem_in_use <= max) {
-      return;
+      return false;
+    }
+
+    bool evicted = false;
+
+    if (item_priority_func) {
+      /* Gather all destroyable items once and sort by priority (O(N + K log K)) instead of
+       * scanning the full queue on every eviction (O(K * N)). */
+      std::vector<std::pair<int, MEM_CacheElementPtr>> candidates;
+      candidates.reserve(queue.size());
+      const int qsize = int(queue.size());
+      for (int i = 0; i < qsize; i++) {
+        MEM_CacheElementPtr elem = queue[i];
+        if (!can_destroy_element(elem)) {
+          continue;
+        }
+        int priority = -(qsize - i - 1);
+        priority = item_priority_func(elem->get()->get_data(), priority);
+        candidates.emplace_back(priority, elem);
+      }
+      std::sort(candidates.begin(),
+                candidates.end(),
+                [](const auto &a, const auto &b) { return a.first < b.first; });
+
+      for (const auto &entry : candidates) {
+        if (mem_in_use <= max || queue.empty()) {
+          break;
+        }
+        MEM_CacheElementPtr elem = entry.second;
+        if (!can_destroy_element(elem)) {
+          continue;
+        }
+        if (data_size_func) {
+          cur_size = data_size_func(elem->get()->get_data());
+        }
+        else {
+          cur_size = mem_in_use;
+        }
+        if (elem->destroy_if_possible()) {
+          evicted = true;
+          if (data_size_func) {
+            mem_in_use = (mem_in_use > cur_size) ? (mem_in_use - cur_size) : 0;
+          }
+          else {
+            mem_in_use -= cur_size - MEM_get_memory_in_use();
+          }
+        }
+      }
+      return evicted;
     }
 
     while (!queue.empty() && mem_in_use > max) {
@@ -206,14 +256,16 @@ template<class T> class MEM_CacheLimiter {
       }
 
       if (elem->destroy_if_possible()) {
+        evicted = true;
         if (data_size_func) {
-          mem_in_use -= cur_size;
+          mem_in_use = (mem_in_use > cur_size) ? (mem_in_use - cur_size) : 0;
         }
         else {
           mem_in_use -= cur_size - MEM_get_memory_in_use();
         }
       }
     }
+    return evicted;
   }
 
   void touch(MEM_CacheLimiterHandle<T> *handle)

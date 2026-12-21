@@ -60,8 +60,10 @@ import bpy
 ROOT = Path(__file__).resolve().parents[3]
 OUT = Path(os.environ.get("ANGELO_QA_DIR") or tempfile.mkdtemp(prefix="angelo-script-invalid-mesh-"))
 OUT.mkdir(parents=True, exist_ok=True)
+# Write-time [RNA_VALUE] NaN blocking is verified by test_blender_v320_baku_adoption; disable strict RNA here
+# so this suite exercises the post-script script_mesh_check defense-in-depth repair layer on NaN vertex writes.
 os.environ.update(ANGELO_DISABLE_DEFAULT_CHAT="1", ANGELO_CONNECTIONS_DIR=str(OUT / "accounts"),
-                  ANGELO_STATE_DIR=str(OUT / "state"))
+                  ANGELO_STATE_DIR=str(OUT / "state"), ANGELO_STRICT_RNA="0")
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 from angelo_agent import ui  # noqa: E402
 from angelo_agent.blender_tools import BlenderExecutor  # noqa: E402
@@ -249,6 +251,9 @@ def sequence():
 def main():
     _prepare_preferences(bpy)
     _register(bpy, ui)
+    import _bpy
+    if hasattr(_bpy, "_angelo_guard") and hasattr(_bpy._angelo_guard, "set_strict_rna"):
+        _bpy._angelo_guard.set_strict_rna(False)
     bpy.ops.wm.save_as_mainfile(filepath=str(DOCUMENT))
     checks["this_blender_seals_mesh_topology"] = "is_topology_sealed" in bpy.types.Mesh.bl_rna.properties.keys()
     wanted = [c for c in os.environ.get("ANGELO_QA_CASES", "").split(",") if c] or list(CASES)

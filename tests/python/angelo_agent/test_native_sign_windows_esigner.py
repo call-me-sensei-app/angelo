@@ -124,7 +124,7 @@ class ScopeTests(unittest.TestCase):
 
     def test_key_files_are_named_by_the_identity_and_the_runtime_pin(self):
         text = read(SIGN)
-        self.assertIn('$KeyFiles = @(($WindowsIdentity.exe_stem + ".exe"), ($WindowsIdentity.exe_stem + $WindowsIdentity.launcher_suffix + ".exe")) + $RuntimeOwn', text)
+        self.assertIn('$KeyFiles = @(($WindowsIdentity.exe_stem + ".exe"), ($WindowsIdentity.exe_stem + $WindowsIdentity.launcher_suffix + ".exe"), "angelo-lite.exe") + $RuntimeOwn', text)
         self.assertIn('$File.Extension.ToLowerInvariant() -eq ".msi"', block(text, "function Test-KeyFile", "}\n"))
         loop = text[text.index("if (-not (Test-KeyFile $file)) {   # -Scope KeyFiles"):]
         order = [loop.index(marker) for marker in (
@@ -279,6 +279,7 @@ class SignRemoteTests(unittest.TestCase):
             files = Path(folder, "key")
             (files / "agent-runtime").mkdir(parents=True)
             (files / "Angelo.exe").write_bytes(b"MZ app")
+            (files / "angelo-lite.exe").write_bytes(b"MZ lite")
             (files / "agent-runtime" / "codex.exe").write_bytes(b"MZ codex")
             msi = Path(folder, "Angelo-1.0.4-windows-x64.msi")
             msi.write_bytes(b"msi bytes")
@@ -297,7 +298,7 @@ class SignRemoteTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         lines = done.stdout.splitlines()
         job = json.loads(lines[0])
-        self.assertEqual((job["kind"], job["files"]), ("files", ["Angelo.exe", "agent-runtime/codex.exe"]))
+        self.assertEqual((job["kind"], job["files"]), ("files", ["Angelo.exe", "agent-runtime/codex.exe", "angelo-lite.exe"]))
         steps = [line for line in lines if line.startswith("DRY RUN:")]
         self.assertEqual(len(steps), 4)
         self.assertIn("gs://angelo-signing-angelo-win-sign/code/", steps[0])
@@ -414,6 +415,7 @@ class BootstrapTests(unittest.TestCase):
                       "N1: a new receipt per boot, never an overwrite")
         files = text[text.index('} elseif ($spec.kind -eq "files") {'):]
         self.assertIn("a key-files job lists 1 to 8", files)
+        self.assertIn('"angelo-lite.exe"', files)
         self.assertIn("is not a key file", files)
         self.assertIn('Scope = "KeyFiles"', text)
         self.assertIn('Join-Path $output "payload"', text, "N12: laid out as release-signing takes it")

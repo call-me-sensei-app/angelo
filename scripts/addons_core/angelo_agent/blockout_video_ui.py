@@ -6,7 +6,6 @@ import bpy
 
 from . import (
     blockout_video_card as card_mod,
-    blockout_video_ops as eng,
     card_host,
     card_keep_clear,
     card_scene,
@@ -24,6 +23,7 @@ WHY = n_("Export synchronized multi-pass clay, color-ID, linear depth, camera no
 GLYPH = "blockout_video"
 
 _MSG_DONE = n_("Exported blockout guides ({passes} passes, {frames} frames) to {folder}.")
+_MSG_DONE_CACHED = n_("Exported blockout guides ({passes} passes, {rendered} rendered, {cached} cached) to {folder}.")
 _MSG_DRY_RUN = n_("Planned blockout guides ({passes} passes across {frames} frames).")
 _MSG_LINKED = n_("Cannot render blockout guides on a linked scene.")
 
@@ -57,6 +57,7 @@ class _BlockoutSource:
         if scene is None:
             return (False, "warn", rpt_(_MSG_LINKED), "")
         out_dir = pal.resolve_project_output_dir("Exports/Blockout", custom_path=opts.get("output_dir", ""))
+        from . import blockout_video_ops as eng
         try:
             res = eng.render_blockout_video(scene, layer, {
                 "passes": list(opts["passes"]),
@@ -68,17 +69,29 @@ class _BlockoutSource:
                 "output_dir": out_dir,
                 "invert_depth": opts["invert_depth"],
                 "edge_invert": opts["edge_invert"],
+                "use_frame_store": bool(opts.get("use_frame_store", True)),
                 "export_mp4": opts["export_mp4"],
                 "burn_frame_counter": bool(opts.get("burn_frame_counter", False)),
             })
         except Exception as exc:  # noqa: BLE001
             return (False, "error", str(exc), "")
-        msg = rpt_(
-            _MSG_DONE,
-            passes=len(res["passes"]),
-            frames=res["frame_count"],
-            folder=res["output_dir"],
-        )
+        fs_info = res.get("frame_store") if isinstance(res.get("frame_store"), dict) else {}
+        cached_n = int(fs_info.get("cached_frames") or 0)
+        if cached_n > 0:
+            msg = rpt_(
+                _MSG_DONE_CACHED,
+                passes=len(res["passes"]),
+                rendered=int(fs_info.get("rendered_frames") or 0),
+                cached=cached_n,
+                folder=res["output_dir"],
+            )
+        else:
+            msg = rpt_(
+                _MSG_DONE,
+                passes=len(res["passes"]),
+                frames=res["frame_count"],
+                folder=res["output_dir"],
+            )
         return (True, "success", msg, "")
 
 
@@ -128,6 +141,7 @@ class ANGELO_OT_blockout_video_render(bpy.types.Operator):
     fps: bpy.props.IntProperty(name="FPS", default=24, min=1, max=120)
     invert_depth: bpy.props.BoolProperty(name="Invert Depth", default=True)
     edge_invert: bpy.props.BoolProperty(name="White Edges on Black", default=True)
+    use_frame_store: bpy.props.BoolProperty(name="Use Frame Cache", default=True)
     export_mp4: bpy.props.BoolProperty(name="Export MP4", default=True)
     burn_frame_counter: bpy.props.BoolProperty(name="Burn Frame Counter & Hash", default=False)
     output_dir: bpy.props.StringProperty(name="Output Folder", default="", subtype="DIR_PATH")
@@ -138,6 +152,7 @@ class ANGELO_OT_blockout_video_render(bpy.types.Operator):
         if scene.library is not None or getattr(scene, "override_library", None) is not None:
             self.report({"ERROR"}, rpt_(_MSG_LINKED))
             return {"CANCELLED"}
+        from . import blockout_video_ops as eng
         passes = list(BLOCKOUT_PRESETS.get(self.preset, BLOCKOUT_PASSES))
         res = eng.render_blockout_video(scene, context.view_layer, {
             "preset": self.preset,
@@ -149,6 +164,7 @@ class ANGELO_OT_blockout_video_render(bpy.types.Operator):
             "fps": self.fps,
             "invert_depth": self.invert_depth,
             "edge_invert": self.edge_invert,
+            "use_frame_store": self.use_frame_store,
             "export_mp4": self.export_mp4,
             "burn_frame_counter": self.burn_frame_counter,
             "output_dir": self.output_dir.strip(),
@@ -157,8 +173,15 @@ class ANGELO_OT_blockout_video_render(bpy.types.Operator):
         if self.dry_run:
             self.report({"INFO"}, rpt_(_MSG_DRY_RUN, passes=len(res["passes"]), frames=res["frame_count"]))
         else:
-            self.report({"INFO"}, rpt_(
-                _MSG_DONE, passes=len(res["passes"]), frames=res["frame_count"], folder=res["output_dir"]))
+            fs_info = res.get("frame_store") if isinstance(res.get("frame_store"), dict) else {}
+            cached_n = int(fs_info.get("cached_frames") or 0)
+            if cached_n > 0:
+                self.report({"INFO"}, rpt_(
+                    _MSG_DONE_CACHED, passes=len(res["passes"]),
+                    rendered=int(fs_info.get("rendered_frames") or 0), cached=cached_n, folder=res["output_dir"]))
+            else:
+                self.report({"INFO"}, rpt_(
+                    _MSG_DONE, passes=len(res["passes"]), frames=res["frame_count"], folder=res["output_dir"]))
         return {"FINISHED"}
 
 

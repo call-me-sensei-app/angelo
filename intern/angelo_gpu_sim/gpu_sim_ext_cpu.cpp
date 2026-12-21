@@ -9,6 +9,8 @@
  */
 
 #include "angelo_gpu_sim_api.h"
+#include "gpu_sim_internal.h"
+#include "gpu_sim_parallel.hh"
 
 #include <algorithm>
 #include <cmath>
@@ -608,67 +610,81 @@ static int32_t geodesic_voxel_cpu(const AngeloGeodesicVoxelDesc *d,
 
   std::vector<int32_t> vert_vox(static_cast<size_t>(nv), 0);
   for (int v = 0; v < nv; ++v) {
-    int gx = int(clampf((vert_pos[v * 3 + 0] - d->domain_min[0]) * inv_vs, 0.0f, float(n - 1)));
-    int gy = int(clampf((vert_pos[v * 3 + 1] - d->domain_min[1]) * inv_vs, 0.0f, float(n - 1)));
-    int gz = int(clampf((vert_pos[v * 3 + 2] - d->domain_min[2]) * inv_vs, 0.0f, float(n - 1)));
+    const float vx = vert_pos[v * 3 + 0];
+    const float vy = vert_pos[v * 3 + 1];
+    const float vz = vert_pos[v * 3 + 2];
+    int gx = int(clampf((vx - d->domain_min[0]) * inv_vs, 0.0f, float(n - 1)));
+    int gy = int(clampf((vy - d->domain_min[1]) * inv_vs, 0.0f, float(n - 1)));
+    int gz = int(clampf((vz - d->domain_min[2]) * inv_vs, 0.0f, float(n - 1)));
     int idx = gz * n2 + gy * n + gx;
     if (!solid_mask[idx]) {
-      float best = 1e9f;
-      for (int oz = -2; oz <= 2; ++oz)
-        for (int oy = -2; oy <= 2; ++oy)
+      float best = 1e30f;
+      for (int oz = -2; oz <= 2; ++oz) {
+        const int nz = gz + oz;
+        if (nz < 0 || nz >= n) continue;
+        const float dz = (d->domain_min[2] + (float(nz) + 0.5f) * d->voxel_size) - vz;
+        for (int oy = -2; oy <= 2; ++oy) {
+          const int ny = gy + oy;
+          if (ny < 0 || ny >= n) continue;
+          const float dy = (d->domain_min[1] + (float(ny) + 0.5f) * d->voxel_size) - vy;
           for (int ox = -2; ox <= 2; ++ox) {
-            int nx = gx + ox, ny = gy + oy, nz = gz + oz;
-            if (nx < 0 || nx >= n || ny < 0 || ny >= n || nz < 0 || nz >= n) continue;
-            int ni = nz * n2 + ny * n + nx;
+            const int nx = gx + ox;
+            if (nx < 0 || nx >= n) continue;
+            const int ni = nz * n2 + ny * n + nx;
             if (solid_mask[ni]) {
-              float dd = float(ox * ox + oy * oy + oz * oz);
+              const float dx = (d->domain_min[0] + (float(nx) + 0.5f) * d->voxel_size) - vx;
+              const float dd = dx * dx + dy * dy + dz * dz;
               if (dd < best) { best = dd; idx = ni; }
             }
           }
+        }
+      }
     }
     vert_vox[v] = idx;
   }
 
-  std::vector<float> dist_grid(static_cast<size_t>(n3), kInf);
   std::vector<float> raw_w(static_cast<size_t>(nv) * static_cast<size_t>(nb), 0.0f);
   using Pair = std::pair<float, int32_t>;
   const float pwr = clampf(d->falloff, 0.5f, 8.0f);
 
-  for (int b = 0; b < nb; ++b) {
-    std::fill(dist_grid.begin(), dist_grid.end(), kInf);
-    std::priority_queue<Pair, std::vector<Pair>, std::greater<Pair>> pq;
-    int s0 = std::max(0, std::min(nseeds, bone_seed_offsets[b]));
-    int s1 = std::max(s0, std::min(nseeds, bone_seed_offsets[b + 1]));
-    for (int s = s0; s < s1; ++s) {
-      int vi = bone_seed_voxels[s];
-      if (vi >= 0 && vi < n3) { dist_grid[vi] = 0.0f; pq.emplace(0.0f, vi); }
-    }
-    while (!pq.empty()) {
-      auto [cd, u] = pq.top();
-      pq.pop();
-      if (cd > dist_grid[u]) continue;
-      int uz = u / n2, rem = u - uz * n2, uy = rem / n, ux = rem - uy * n;
-      for (int k = 0; k < 26; ++k) {
-        int dx = dxyz[k][0], dy = dxyz[k][1], dz = dxyz[k][2];
-        int nx = ux + dx, ny = uy + dy, nz = uz + dz;
-        if (nx < 0 || nx >= n || ny < 0 || ny >= n || nz < 0 || nz >= n) continue;
-        int ni = nz * n2 + ny * n + nx;
-        if (!solid_mask[ni]) continue; /* Strictly impassable exterior air gaps (zero cross-gap bleed) */
-        if (std::abs(dx) + std::abs(dy) + std::abs(dz) > 1) {
-          bool bridge = (dx && solid_mask[uz * n2 + uy * n + nx]) ||
-                        (dy && solid_mask[uz * n2 + ny * n + ux]) ||
-                        (dz && solid_mask[nz * n2 + uy * n + ux]);
-          if (!bridge) continue;
+  angelo_gpu_sim::parallel_for(nb, [&](int32_t bs, int32_t be) {
+    std::vector<float> dist_grid(static_cast<size_t>(n3), kInf);
+    for (int b = bs; b < be; ++b) {
+      std::fill(dist_grid.begin(), dist_grid.end(), kInf);
+      std::priority_queue<Pair, std::vector<Pair>, std::greater<Pair>> pq;
+      int s0 = std::max(0, std::min(nseeds, bone_seed_offsets[b]));
+      int s1 = std::max(s0, std::min(nseeds, bone_seed_offsets[b + 1]));
+      for (int s = s0; s < s1; ++s) {
+        int vi = bone_seed_voxels[s];
+        if (vi >= 0 && vi < n3) { dist_grid[vi] = 0.0f; pq.emplace(0.0f, vi); }
+      }
+      while (!pq.empty()) {
+        auto [cd, u] = pq.top();
+        pq.pop();
+        if (cd > dist_grid[u]) continue;
+        int uz = u / n2, rem = u - uz * n2, uy = rem / n, ux = rem - uy * n;
+        for (int k = 0; k < 26; ++k) {
+          int dx = dxyz[k][0], dy = dxyz[k][1], dz = dxyz[k][2];
+          int nx = ux + dx, ny = uy + dy, nz = uz + dz;
+          if (nx < 0 || nx >= n || ny < 0 || ny >= n || nz < 0 || nz >= n) continue;
+          int ni = nz * n2 + ny * n + nx;
+          if (!solid_mask[ni]) continue; /* Strictly impassable exterior air gaps (zero cross-gap bleed) */
+          if (std::abs(dx) + std::abs(dy) + std::abs(dz) > 1) {
+            bool bridge = (dx && solid_mask[uz * n2 + uy * n + nx]) ||
+                          (dy && solid_mask[uz * n2 + ny * n + ux]) ||
+                          (dz && solid_mask[nz * n2 + uy * n + ux]);
+            if (!bridge) continue;
+          }
+          float nd = cd + dlen[k];
+          if (nd < dist_grid[ni]) { dist_grid[ni] = nd; pq.emplace(nd, ni); }
         }
-        float nd = cd + dlen[k];
-        if (nd < dist_grid[ni]) { dist_grid[ni] = nd; pq.emplace(nd, ni); }
+      }
+      for (int v = 0; v < nv; ++v) {
+        float gd = dist_grid[vert_vox[v]];
+        raw_w[static_cast<size_t>(v) * nb + b] = (gd < 1e10f) ? (1.0f / std::pow(gd + d->voxel_size * 0.25f, pwr)) : 0.0f;
       }
     }
-    for (int v = 0; v < nv; ++v) {
-      float gd = dist_grid[vert_vox[v]];
-      raw_w[static_cast<size_t>(v) * nb + b] = (gd < 1e10f) ? (1.0f / std::pow(gd + d->voxel_size * 0.25f, pwr)) : 0.0f;
-    }
-  }
+  }, 1);
   /* Precompute bone seed centroids only if any disconnected/unreached vertex needs Euclidean fallback */
   bool any_unreached = false;
   for (int v = 0; v < nv && !any_unreached; ++v) {
@@ -756,6 +772,26 @@ ANGELO_GPUSIM_API int32_t angelo_gpu_sim_mpm_run(const AngeloMpmDesc *desc,
     if (backend == ANGELO_GPUSIM_BACKEND_CUDA) return rc;
   }
 #endif
+  if (backend == ANGELO_GPUSIM_BACKEND_AUTO || backend == ANGELO_GPUSIM_BACKEND_HIP) {
+    if (const AngeloGpuSimBackendVTable *hip = angelo_gpu_sim_hip_vtable()) {
+      if (hip->mpm) {
+        int32_t rc = hip->mpm(desc, inout_pos, inout_vel, out_plastic_strain);
+        if (rc > 0) return rc;
+        if (backend == ANGELO_GPUSIM_BACKEND_HIP) return rc;
+      }
+    }
+    else if (backend == ANGELO_GPUSIM_BACKEND_HIP) return -20;
+  }
+  if (backend == ANGELO_GPUSIM_BACKEND_AUTO || backend == ANGELO_GPUSIM_BACKEND_ONEAPI) {
+    if (const AngeloGpuSimBackendVTable *oa = angelo_gpu_sim_oneapi_vtable()) {
+      if (oa->mpm) {
+        int32_t rc = oa->mpm(desc, inout_pos, inout_vel, out_plastic_strain);
+        if (rc > 0) return rc;
+        if (backend == ANGELO_GPUSIM_BACKEND_ONEAPI) return rc;
+      }
+    }
+    else if (backend == ANGELO_GPUSIM_BACKEND_ONEAPI) return -21;
+  }
   return mpm_cpu(desc, inout_pos, inout_vel, out_plastic_strain);
 }
 
@@ -790,6 +826,26 @@ ANGELO_GPUSIM_API int32_t angelo_gpu_sim_xpbd_strands_run(const AngeloXpbdStrand
     if (backend == ANGELO_GPUSIM_BACKEND_CUDA) return rc;
   }
 #endif
+  if (backend == ANGELO_GPUSIM_BACKEND_AUTO || backend == ANGELO_GPUSIM_BACKEND_HIP) {
+    if (const AngeloGpuSimBackendVTable *hip = angelo_gpu_sim_hip_vtable()) {
+      if (hip->xpbd_strands) {
+        int32_t rc = hip->xpbd_strands(desc, inout_pos, inout_vel, rest_lens, spheres_xyzd, num_spheres);
+        if (rc > 0) return rc;
+        if (backend == ANGELO_GPUSIM_BACKEND_HIP) return rc;
+      }
+    }
+    else if (backend == ANGELO_GPUSIM_BACKEND_HIP) return -20;
+  }
+  if (backend == ANGELO_GPUSIM_BACKEND_AUTO || backend == ANGELO_GPUSIM_BACKEND_ONEAPI) {
+    if (const AngeloGpuSimBackendVTable *oa = angelo_gpu_sim_oneapi_vtable()) {
+      if (oa->xpbd_strands) {
+        int32_t rc = oa->xpbd_strands(desc, inout_pos, inout_vel, rest_lens, spheres_xyzd, num_spheres);
+        if (rc > 0) return rc;
+        if (backend == ANGELO_GPUSIM_BACKEND_ONEAPI) return rc;
+      }
+    }
+    else if (backend == ANGELO_GPUSIM_BACKEND_ONEAPI) return -21;
+  }
   return xpbd_strands_cpu(desc, inout_pos, inout_vel, rest_lens, spheres_xyzd, num_spheres);
 }
 
@@ -827,6 +883,28 @@ ANGELO_GPUSIM_API int32_t angelo_gpu_sim_crowd_rvo_run(const AngeloCrowdRvoDesc 
     if (backend == ANGELO_GPUSIM_BACKEND_CUDA) return rc;
   }
 #endif
+  if (backend == ANGELO_GPUSIM_BACKEND_AUTO || backend == ANGELO_GPUSIM_BACKEND_HIP) {
+    if (const AngeloGpuSimBackendVTable *hip = angelo_gpu_sim_hip_vtable()) {
+      if (hip->crowd_rvo) {
+        int32_t rc = hip->crowd_rvo(desc, inout_pos_xy, inout_vel_xy, goals_xy,
+                                    obstacles_xyr, out_traj_xy, out_min_sep_viol);
+        if (rc > 0) return rc;
+        if (backend == ANGELO_GPUSIM_BACKEND_HIP) return rc;
+      }
+    }
+    else if (backend == ANGELO_GPUSIM_BACKEND_HIP) return -20;
+  }
+  if (backend == ANGELO_GPUSIM_BACKEND_AUTO || backend == ANGELO_GPUSIM_BACKEND_ONEAPI) {
+    if (const AngeloGpuSimBackendVTable *oa = angelo_gpu_sim_oneapi_vtable()) {
+      if (oa->crowd_rvo) {
+        int32_t rc = oa->crowd_rvo(desc, inout_pos_xy, inout_vel_xy, goals_xy,
+                                   obstacles_xyr, out_traj_xy, out_min_sep_viol);
+        if (rc > 0) return rc;
+        if (backend == ANGELO_GPUSIM_BACKEND_ONEAPI) return rc;
+      }
+    }
+    else if (backend == ANGELO_GPUSIM_BACKEND_ONEAPI) return -21;
+  }
   return crowd_rvo_cpu(desc, inout_pos_xy, inout_vel_xy, goals_xy, obstacles_xyr, out_traj_xy, out_min_sep_viol);
 }
 
@@ -836,14 +914,52 @@ ANGELO_GPUSIM_API int32_t angelo_gpu_sim_geodesic_voxel_run(const AngeloGeodesic
                                                             const int32_t *bone_seed_offsets,
                                                             const float *vert_pos,
                                                             float *out_weights,
-                                                            int32_t /*backend*/)
+                                                            int32_t backend)
 {
   if (!desc || !solid_mask || !bone_seed_voxels || !bone_seed_offsets || !vert_pos || !out_weights ||
       desc->grid_res < 4 || desc->grid_res > 128 || desc->num_bones < 1 || desc->num_bones > 256 ||
-      desc->num_verts < 1 || desc->num_verts > 1000000 || desc->num_seeds < 0 ||
+      desc->num_verts < 1 || desc->num_verts > 2000000 || desc->num_seeds < 0 ||
       !std::isfinite(desc->voxel_size) || desc->voxel_size <= 1e-6f)
   {
     return -1;
+  }
+#ifdef __APPLE__
+  if (backend == ANGELO_GPUSIM_BACKEND_AUTO || backend == ANGELO_GPUSIM_BACKEND_METAL) {
+    int32_t rc = angelo_gpu_sim_metal_geodesic_voxel(
+        desc, solid_mask, bone_seed_voxels, bone_seed_offsets, vert_pos, out_weights);
+    if (rc > 0) return rc;
+    if (backend == ANGELO_GPUSIM_BACKEND_METAL) return rc;
+  }
+#endif
+#ifdef ANGELO_GPUSIM_HAS_CUDA
+  if (backend == ANGELO_GPUSIM_BACKEND_AUTO || backend == ANGELO_GPUSIM_BACKEND_CUDA) {
+    int32_t rc = angelo_gpu_sim_cuda_geodesic_voxel(
+        desc, solid_mask, bone_seed_voxels, bone_seed_offsets, vert_pos, out_weights);
+    if (rc > 0) return rc;
+    if (backend == ANGELO_GPUSIM_BACKEND_CUDA) return rc;
+  }
+#endif
+  if (backend == ANGELO_GPUSIM_BACKEND_AUTO || backend == ANGELO_GPUSIM_BACKEND_HIP) {
+    if (const AngeloGpuSimBackendVTable *hip = angelo_gpu_sim_hip_vtable()) {
+      if (hip->geodesic_voxel) {
+        int32_t rc = hip->geodesic_voxel(
+            desc, solid_mask, bone_seed_voxels, bone_seed_offsets, vert_pos, out_weights);
+        if (rc > 0) return rc;
+        if (backend == ANGELO_GPUSIM_BACKEND_HIP) return rc;
+      }
+    }
+    else if (backend == ANGELO_GPUSIM_BACKEND_HIP) return -20;
+  }
+  if (backend == ANGELO_GPUSIM_BACKEND_AUTO || backend == ANGELO_GPUSIM_BACKEND_ONEAPI) {
+    if (const AngeloGpuSimBackendVTable *oa = angelo_gpu_sim_oneapi_vtable()) {
+      if (oa->geodesic_voxel) {
+        int32_t rc = oa->geodesic_voxel(
+            desc, solid_mask, bone_seed_voxels, bone_seed_offsets, vert_pos, out_weights);
+        if (rc > 0) return rc;
+        if (backend == ANGELO_GPUSIM_BACKEND_ONEAPI) return rc;
+      }
+    }
+    else if (backend == ANGELO_GPUSIM_BACKEND_ONEAPI) return -21;
   }
   return geodesic_voxel_cpu(desc, solid_mask, bone_seed_voxels, bone_seed_offsets, vert_pos, out_weights);
 }

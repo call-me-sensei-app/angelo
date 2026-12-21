@@ -40,6 +40,9 @@
 #  include <shlobj.h>
 #endif
 
+#ifdef __APPLE__
+#  include <malloc/malloc.h>
+#endif
 #include <fmt/format.h>
 
 #include "MEM_CacheLimiterC-Api.h"
@@ -1443,6 +1446,16 @@ static void wm_file_read_post(bContext *C,
      * install failing late) never leaves the old document's entries, and before the load-post
      * handlers, where an owner may register again. A read that replaced nothing never gets here. */
     WM_quit_activities_clear();
+    if (!params->is_first_time) {
+      /* Reclaim previous document's BLI memory caches, idle GPU pools (all contexts), and free heap pages. */
+      memory_cache::clear();
+      if (!G.background) {
+        GPU_memory_pressure_reclaim(true);
+      }
+#ifdef __APPLE__
+      malloc_zone_pressure_relief(nullptr, 0);
+#endif
+    }
   }
   if (!wm_checkpoint_read_post_live(C, *params)) { return; }
   wmWindowManager *wm = CTX_wm_manager(C);
@@ -2701,8 +2714,11 @@ void wm_homefile_read_post(bContext *C, const wmFileReadPost_Params *params_file
 /** \name Blend-File History API
  * \{ */
 
+static bool wm_history_loaded = false;
+
 void wm_history_file_read()
 {
+  wm_history_loaded = true;
   const std::optional<std::string> cfgdir = BKE_appdir_folder_id(BLENDER_USER_CONFIG, nullptr);
   if (!cfgdir.has_value()) {
     return;
@@ -2731,6 +2747,13 @@ void wm_history_file_read()
   }
 
   BLI_file_free_lines(lines);
+}
+
+static void wm_history_file_ensure_loaded()
+{
+  if (G.background && !wm_history_loaded) {
+    wm_history_file_read();
+  }
 }
 
 static RecentFile *wm_history_file_new(const char *filepath)
@@ -2852,6 +2875,7 @@ static std::optional<std::string> wm_project_root_path_get(const Main *bmain)
 /** Most recently used blend file, to initialize file browsers. */
 static std::string wm_recent_filepath_get(const Main *bmain)
 {
+  wm_history_file_ensure_loaded();
   const std::optional<std::string> root_path = wm_project_root_path_get(bmain);
   if (!root_path) {
     const RecentFile *recent = G.recent_files.first();
@@ -6485,9 +6509,11 @@ static wmOperatorStatus wm_clear_recent_files_exec(bContext * /*C*/, wmOperator 
   ClearRecentInclude include = static_cast<ClearRecentInclude>(RNA_enum_get(op->ptr, "remove"));
 
   if (include == CLEAR_RECENT_ALL) {
+    wm_history_loaded = true;
     wm_history_files_free();
   }
   else if (include == CLEAR_RECENT_MISSING) {
+    wm_history_file_ensure_loaded();
     for (RecentFile &recent : G.recent_files.items_mutable()) {
       if (!BLI_exists(recent.filepath)) {
         wm_history_file_free(&recent);

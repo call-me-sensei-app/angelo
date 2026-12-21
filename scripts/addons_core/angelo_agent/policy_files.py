@@ -7,16 +7,23 @@ each open read, bound to the file it held. Split from ``managed_policy`` (size r
 
 import json
 import os
-import plistlib
-from xml.parsers.expat import ExpatError
 
 MAX_FILE = 64 * 1024
+
+
+def _parse_plist(data):
+    import plistlib
+    from xml.parsers.expat import ExpatError
+    try:
+        return plistlib.loads(data)
+    except (plistlib.InvalidFileException, ExpatError):
+        return None
 
 
 def _read_plist(path, failed=None, observe=None):
     """A plist file's top-level dictionary; None when it is missing, oversized or not a dictionary. ``failed(path)``,
     ``observe(path, data, identity)``: ``_read``'s."""
-    return _read(path, plistlib.loads, failed, (plistlib.InvalidFileException, ExpatError), observe)
+    return _read(path, _parse_plist, failed, (), observe)
 
 
 def _read_json(path, failed=None, observe=None):

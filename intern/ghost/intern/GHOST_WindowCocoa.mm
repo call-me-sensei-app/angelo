@@ -407,20 +407,32 @@ GHOST_WindowCocoa::GHOST_WindowCocoa(GHOST_SystemCocoa *systemCocoa,
       }
 
       if (type == GHOST_kDrawingContextTypeMetal) {
-        /* Enable EDR support. This is done by:
-         * 1. Using a floating point render target, so that values outside 0..1 can be used
-         * 2. Informing the OS that we are EDR aware, and intend to use values outside 0..1
-         * 3. Setting the extended sRGB color space so that the OS knows how to interpret the
-         *    values.
-         */
-        metal_layer_.wantsExtendedDynamicRangeContent = YES;
-        metal_layer_.pixelFormat = MTLPixelFormatRGBA16Float;
-        const CFStringRef name = kCGColorSpaceExtendedSRGB;
-        CGColorSpaceRef colorspace = CGColorSpaceCreateWithName(name);
-        metal_layer_.colorspace = colorspace;
-        CGColorSpaceRelease(colorspace);
+        const char *force_hdr_env = getenv("ANGELO_METAL_FORCE_HDR");
+        const bool start_hdr = (force_hdr_env != nullptr && force_hdr_env[0] == '1');
+        const char *triple_buf_env = getenv("ANGELO_METAL_TRIPLE_BUFFER");
+        const bool triple_buffer = (triple_buf_env != nullptr && triple_buf_env[0] == '1');
 
-        /* For Blender to know if this window supports HDR. */
+        /* Double-buffer drawables by default (-33% swapchain VRAM per Retina/5K window);
+         * start in SDR (BGRA8Unorm + sRGB, -50% Bpp) and dynamically promote to EDR/RGBA16Float
+         * on the first frame whenever a scene selects an HDR or wide-gamut display transform. */
+        metal_layer_.maximumDrawableCount = triple_buffer ? 3 : 2;
+        if (start_hdr) {
+          metal_layer_.wantsExtendedDynamicRangeContent = YES;
+          metal_layer_.pixelFormat = MTLPixelFormatRGBA16Float;
+          CGColorSpaceRef colorspace = CGColorSpaceCreateWithName(kCGColorSpaceExtendedSRGB);
+          metal_layer_.colorspace = colorspace;
+          CGColorSpaceRelease(colorspace);
+        }
+        else {
+          metal_layer_.wantsExtendedDynamicRangeContent = NO;
+          metal_layer_.pixelFormat = MTLPixelFormatBGRA8Unorm;
+          CGColorSpaceRef colorspace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+          metal_layer_.colorspace = colorspace;
+          CGColorSpaceRelease(colorspace);
+        }
+
+        /* Keep HDR/wide-gamut capability advertised so Blender exposes all HDR/P3/Rec.2020
+         * view transforms and promotes the Metal swapchain dynamically on demand. */
         hdr_info_.hdr_enabled = true;
         hdr_info_.wide_gamut_enabled = true;
         hdr_info_.sdr_white_level = 1.0f;

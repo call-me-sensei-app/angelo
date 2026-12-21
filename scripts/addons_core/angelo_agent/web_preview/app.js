@@ -15,6 +15,7 @@ import { Look } from "./look.js";
 import { setupCompare } from "./compare.js";
 import { ownPresses } from "./drag.js";
 import { setupFraming } from "./framing.js";
+import { setupReviewPins } from "./review_pins.js";
 
 const LIBS = "./vendor/three/examples/jsm/libs/";
 const $ = (id) => document.getElementById(id);
@@ -47,6 +48,7 @@ let content = null, mixer = null, version = -1, framed = false, loading = false,
 const timer = new THREE.Timer();
 const compare = setupCompare({ renderer, scene, camera, controls, canvas, look, text: () => text });
 const framing = setupFraming({ camera, controls, $ });   // The Camera / Selection / All / Follow toolbar.
+const review = setupReviewPins({ scene, camera, controls, canvas, $ });
 
 function lookbar() {
   // The person's lighting and background choices, and the look the export carries, as the toolbar shows them.
@@ -98,6 +100,7 @@ async function loadScene() {
     if (latest) applyShaders(latest);
     if (latest) chips(latest);
     compare.sceneLoaded();
+    review.setRoot(root);
     $("empty").hidden = !new THREE.Box3().setFromObject(root).isEmpty();
   } catch (error) {
     console.warn("Angelo web preview: the scene did not load", error);
@@ -279,6 +282,7 @@ renderer.setAnimationLoop(() => {
   if (mixer) mixer.update(timer.getDelta());
   shaders.tick(timer.getElapsed(), canvas.width, canvas.height, content);
   controls.update();
+  review.tick();
   renderer.render(scene, camera);
 });
 resize();

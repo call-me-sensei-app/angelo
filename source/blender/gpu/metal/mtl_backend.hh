@@ -16,6 +16,10 @@
 #include "gpu_shader_private.hh"
 #include "mtl_capabilities.hh"
 
+#ifdef __OBJC__
+#  include <Metal/Metal.h>
+#endif
+
 namespace blender::gpu {
 
 class Batch;
@@ -78,13 +82,31 @@ class MTLBackend : public GPUBackend {
   VertBuf *vertbuf_alloc() override;
   TopLevelAS *tlas_alloc(const char *name) override;
   BottomLevelAS *blas_alloc(const char *name) override;
-  void shader_cache_dir_clear_old() override {}
+  void shader_cache_dir_clear_old() override;
 
   /* Render Frame Coordination. */
   void render_begin() override;
   void render_end() override;
   void render_step(bool force_resource_release = false) override;
+  void reclaim_memory(bool critical) override;
+  bool has_pending_housekeeping() override;
   bool is_inside_render_boundary();
+  static uint64_t memory_pressure_generation();
+#ifdef __OBJC__
+  /**
+   * Create a Metal render or compute PSO backed by a persistent on-disk MTLBinaryArchive cache
+   * (eliminating cold LLVM GPU ISA compilation hitches across restarts).
+   */
+  static id<MTLRenderPipelineState> binary_archive_new_render_pso(
+      id<MTLDevice> device,
+      MTLRenderPipelineDescriptor *desc,
+      MTLAutoreleasedRenderPipelineReflection *reflection,
+      NSError **error);
+  static id<MTLComputePipelineState> binary_archive_new_compute_pso(
+      id<MTLDevice> device,
+      MTLComputePipelineDescriptor *desc,
+      NSError **error);
+#endif
 
  private:
   /**

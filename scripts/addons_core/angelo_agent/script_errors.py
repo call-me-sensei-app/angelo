@@ -122,6 +122,24 @@ def _source(lines, number):
     return lines[number - 1].strip()[:MAX_SOURCE] if 0 < number <= len(lines) else ""
 
 
+_RNA_GUARD_RE = re.compile(r"\[(RNA_(?:LINKED|DRIVEN|VALUE|RANGE|TYPO))\]")
+_RNA_RECOVERY = {
+    "RNA_LINKED": "This node socket is driven by an upstream link; edit the upstream node or remove the link first.",
+    "RNA_DRIVEN": "This property is controlled by an active driver; edit or remove the driver before assigning directly.",
+    "RNA_VALUE": "Replace NaN or infinite values with finite numbers before assigning.",
+    "RNA_RANGE": "Clamp the assigned value within the property's hard min/max bounds.",
+    "RNA_TYPO": "Use the suggested valid RNA property name or inspect the type with angelo_blender_api.",
+}
+
+
+def rna_guard_code(text):
+    """Extract a strict RNA guardrail tag (``RNA_LINKED``..``RNA_TYPO``) from an error string, or None."""
+    if not isinstance(text, str):
+        return None
+    match = _RNA_GUARD_RE.search(text)
+    return match.group(1) if match else None
+
+
 def describe(error, code):
     """``error``, and ``line``, ``source`` and ``traceback`` when the script's own frames are on the stack.
 
@@ -133,6 +151,11 @@ def describe(error, code):
     text, where = str(error), " (line %d)" % frames[-1][0] if frames else ""
     message = type(error).__name__ + (": " + text if text else "")
     failure = {"error": message[:MAX_ERROR - len(where)] + where}
+    guard_code = rna_guard_code(text)
+    if guard_code is not None:
+        failure["rna_guard_code"] = guard_code
+        failure["error_code"] = guard_code
+        failure["rna_recovery"] = _RNA_RECOVERY[guard_code]
     if frames:
         lines = code.splitlines()
         failure.update(line=frames[-1][0], source=_source(lines, frames[-1][0]),
@@ -369,11 +392,39 @@ def failed(bpy, window, code, error, output, before, mode, signature, point=None
                   rollback_scope_excludes=list(INTERFACE),
                   partial_changes_possible=True, image_pixels_restored=False, external_effects_restored=False,
                   recovery=RECOVERY_RESTORED if main_restored else RECOVERY)
+    if result.get("rna_recovery"):
+        result["recovery"] = result["rna_recovery"] + " " + result["recovery"]
     if main_restored:
         result["rollback"] = RESTORED + OUTSIDE
     else:
         result["rollback"] = why + " " + KEPT + " " + OUTSIDE
     return result
+
+
+def apply_file_rollback(result, file_rb):
+    """Attach a ``FileRollbackTransaction.rollback()`` receipt to a failed script result and update recovery facts."""
+    from . import script_file_rollback
+    if not isinstance(result, dict) or not script_file_rollback.has_file_rollback_activity(file_rb):
+        return result
+    updated = dict(result, file_rollback=file_rb)
+    restored = list(file_rb.get("restored") or ())
+    removed = list(file_rb.get("removed_created") or ())
+    changed = list(file_rb.get("changed_outside") or ())
+    failed_files = list(file_rb.get("failed") or ())
+    clean_files = not changed and not failed_files
+    updated["external_effects_restored"] = clean_files
+    parts = [msg for items, msg in (
+        (restored, f"restored {len(restored)} overwritten file(s)"),
+        (removed, f"removed {len(removed)} newly created file(s)"),
+        (changed, f"left {len(changed)} file(s) untouched because they changed outside the script"),
+        (failed_files, f"failed to restore {len(failed_files)} file(s)"),
+    ) if items]
+    if parts:
+        updated["rollback"] = (str(updated.get("rollback") or "").strip() + " File rollback " + "; ".join(parts) + ".").strip()
+        if not clean_files:
+            updated["recovery"] = (str(updated.get("recovery") or "").strip()
+                                   + " Inspect file_rollback.changed_outside / file_rollback.failed before retrying.").strip()
+    return updated
 
 
 def in_worker(result):
@@ -392,11 +443,21 @@ def raised(result):
 
 def row(result):
     """What the person reads when a script raised: the error, and what became of its changes."""
+    file_rb = result.get("file_rollback") if isinstance(result, dict) else None
+    err = result["error"]
+    if isinstance(file_rb, dict) and (file_rb.get("changed_outside") or file_rb.get("failed")):
+        msg = ("The script stopped with an error. Scene data was restored, but some modified files changed outside or could not be restored; check file_rollback:\n{error}"
+               if result.get("main_data_restored") else
+               "The script stopped with an error. Some scene and file changes may remain; inspect before continuing:\n{error}")
+        return notice(msg, error=err)
+    if isinstance(file_rb, dict) and (file_rb.get("restored") or file_rb.get("removed_created")):
+        msg = ("The script stopped with an error. Scene data and modified files were restored (image pixels remain unverified):\n{error}"
+               if result.get("main_data_restored") else
+               "The script stopped with an error. Modified files were restored, but some scene changes may remain:\n{error}")
+        return notice(msg, error=err)
     if result.get("main_data_restored"):
-        return notice("The script stopped with an error. Scene data was restored, but image pixels and external "
-                      "effects were not verified:\n{error}", error=result["error"])
-    return notice("The script stopped with an error. Some changes may remain; inspect the scene before continuing:\n{error}",
-                  error=result["error"])
+        return notice("The script stopped with an error. Scene data was restored, but image pixels and external effects were not verified:\n{error}", error=err)
+    return notice("The script stopped with an error. Some changes may remain; inspect the scene before continuing:\n{error}", error=err)
 
 
 USED_UP = n_("This request's script corrections are used up; nothing more was tried.")

@@ -13,10 +13,42 @@ import bpy
 from mathutils import Vector
 import numpy as np
 
-from . import blockout_video_passes as vp, blockout_video_scene as bs, color_spaces, owned_paths
+from . import (
+    blockout_video_passes as vp,
+    blockout_video_scene as bs,
+    color_spaces,
+    frame_store,
+    owned_paths,
+    shared_replace,
+)
 from .action_budget import _update_stage
 from .blockout_video_spec import plan_blockout_manifest, resolve_passes
-from .v300_path_guard import require_write_path
+from .refusal_codes import RefusalError
+from .v300_path_guard import current_server_scope, require_write_path
+
+
+def _blockout_store_settings(plan, params, primary_engine, move, *, need_global_depth=False):
+    burn = bool(params.get("burn_frame_counter", False))
+    cfg = {
+        "width": int(plan["width"]),
+        "height": int(plan["height"]),
+        "engine": str(primary_engine),
+        "camera_move": str(move),
+        "angle_deg": float(params.get("angle_deg", 45.0)),
+        "dolly_distance": float(params.get("dolly_distance", 1.2)),
+        "color_id_mode": str(plan["color_id_mode"]),
+        "edge_threshold": float(plan["edge_threshold"]),
+        "edge_invert": bool(plan["edge_invert"]),
+        "invert_depth": bool(plan["invert_depth"]),
+        "depth_near": params.get("depth_near"),
+        "depth_far": params.get("depth_far"),
+        "burn_frame_counter": burn,
+        "cycles_samples": int(params.get("cycles_samples") or 8) if primary_engine == "CYCLES" else 0,
+    }
+    if move != "SCENE_CAMERA" or burn or need_global_depth:
+        cfg["frame_start"] = int(plan["frame_start"])
+        cfg["frame_end"] = int(plan["frame_end"])
+    return cfg
 
 
 def _can_use_headless_eevee():
@@ -127,7 +159,72 @@ def render_blockout_video(scene, view_layer, params):
 
         fs, fe = plan["frame_start"], plan["frame_end"]
         n_frames = plan["frame_count"]
-        raw_frames = []
+        all_frames = list(range(fs, fe + 1))
+        frame_to_idx = {f: i for i, f in enumerate(all_frames, start=1)}
+        use_fstore = bool(params.get("use_frame_store", True))
+        raw_fstore_dir = str(params.get("frame_store_dir") or "").strip()
+        if raw_fstore_dir:
+            if current_server_scope() is not None:
+                raise RefusalError("Custom frame_store_dir is not permitted under server confinement", code="READ_ONLY")
+            fstore_root = require_write_path(raw_fstore_dir)
+        else:
+            fstore_root = None
+
+        scene_digest = ""
+        if provenance:
+            prov_inputs = provenance.get("inputs")
+            if isinstance(prov_inputs, dict):
+                stable_inputs = dict(prov_inputs)
+                stable_inputs.pop("frame", None)
+                scene_digest = review_provenance.canonical_digest(stable_inputs)
+            else:
+                scene_digest = str(provenance.get("input_digest") or "")
+
+        fstore = frame_store.FrameStore(fstore_root) if (use_fstore and scene_digest) else None
+        need_global_depth = (
+            ("DEPTH" in passes or "EDGE" in passes)
+            and (params.get("depth_near") is None or params.get("depth_far") is None)
+        )
+
+        def _effective_device(eng):
+            if eng != "CYCLES":
+                return "AUTO"
+            dev = plan.get("cycles_device") or "SCENE"
+            if dev == "SCENE" and hasattr(scene, "cycles"):
+                return str(getattr(scene.cycles, "device", "CPU") or "CPU").upper()
+            return str(dev).upper()
+
+        def _plan_and_materialize(eng):
+            cohort = frame_store.hardware_cohort_id(engine=eng, device=_effective_device(eng))
+            settings = _blockout_store_settings(plan, params, eng, move, need_global_depth=need_global_depth)
+            keys = {}
+            cached = set()
+            if fstore is not None:
+                for f in all_frames:
+                    all_hit = True
+                    for p in passes:
+                        k = frame_store.compute_frame_key(
+                            scene_digest=scene_digest, frame=f, render_settings=settings, pass_name=p, cohort=cohort,
+                        )
+                        keys[(f, p)] = k
+                        if fstore.lookup(k, ext=".png") is None:
+                            all_hit = False
+                    if all_hit:
+                        cached.add(f)
+                if need_global_depth and 0 < len(cached) < len(all_frames):
+                    cached.clear()
+                for f in list(cached):
+                    idx_out = frame_to_idx[f]
+                    for p in passes:
+                        png_p = out_dir / p.lower() / f"frame_{idx_out:04d}.png"
+                        if not fstore.materialize(keys[(f, p)], png_p, ext=".png"):
+                            cached.discard(f)
+                            break
+            dirty = [f for f in all_frames if f not in cached]
+            return keys, cached, dirty
+
+        frame_keys, cached_frame_set, dirty_frames = _plan_and_materialize(primary_engine)
+        raw_frames_by_f = {}
         clay_world = scene.world
         view_layer.material_override = created_mat
         color_spaces.view_untonemapped(scene.view_settings)
@@ -142,27 +239,30 @@ def render_blockout_video(scene, view_layer, params):
             view_layer.update()
             bpy.ops.render.render(write_still=False, scene=scene.name)
 
-        try:
-            _render_primary_frame(fs)
-        except RuntimeError:
-            if requested_engine != "AUTO" or primary_engine == "CYCLES":
-                raise
-            primary_engine = "CYCLES"
-            scene.render.engine = "CYCLES"
-            scene.cycles.samples = int(params.get("cycles_samples") or 8)
-            scene.compositor_effects.remove(comp_ef)
-            bpy.data.node_groups.remove(comp_ng)
-            comp_ng, comp_ef = bs.setup_exr_compositor(
-                scene, view_layer, want_normal=True, want_index=need_color_id, exr_dir=exr_dir,
-            )
-            _render_primary_frame(fs)
+        if dirty_frames:
+            try:
+                _render_primary_frame(dirty_frames[0])
+            except RuntimeError:
+                if requested_engine != "AUTO" or primary_engine == "CYCLES":
+                    raise
+                primary_engine = "CYCLES"
+                scene.render.engine = "CYCLES"
+                scene.cycles.samples = int(params.get("cycles_samples") or 8)
+                scene.compositor_effects.remove(comp_ef)
+                bpy.data.node_groups.remove(comp_ng)
+                comp_ng, comp_ef = bs.setup_exr_compositor(
+                    scene, view_layer, want_normal=True, want_index=need_color_id, exr_dir=exr_dir,
+                )
+                frame_keys, cached_frame_set, dirty_frames = _plan_and_materialize("CYCLES")
+                if dirty_frames:
+                    _render_primary_frame(dirty_frames[0])
 
         def _grab_exr(name):
             p = exr_dir / f"raw_{name}.exr"
             return bs.load_image_hwc(p) if p.is_file() else None
 
         wb_supported = primary_engine != "CYCLES" and need_color_id
-        for idx_f, f in enumerate(range(fs, fe + 1)):
+        for idx_f, f in enumerate(dirty_frames):
             if idx_f > 0:
                 _render_primary_frame(f)
             clay_rgba = _grab_exr("Image")
@@ -204,7 +304,7 @@ def render_blockout_video(scene, view_layer, params):
                 view_layer.material_override = created_mat
                 color_spaces.view_untonemapped(scene.view_settings)
 
-            raw_frames.append({
+            raw_frames_by_f[f] = {
                 "frame": f,
                 "color": np.clip(color_rgba[..., :3], 0.0, 1.0) if color_rgba is not None else None,
                 "clay": np.clip(clay_rgba[..., :3], 0.0, 1.0) if clay_rgba is not None else None,
@@ -213,21 +313,38 @@ def render_blockout_video(scene, view_layer, params):
                 "index": index_rgba[..., 0] if index_rgba is not None else None,
                 "wb_color_id": wb_rgb,
                 "cam_rot": cam_rot_3x3,
-            })
+            }
 
         near, far = params.get("depth_near"), params.get("depth_far")
         if near is None or far is None:
-            g_near, g_far = vp.compute_global_depth_bounds([rf["depth"] for rf in raw_frames if rf["depth"] is not None])
+            depths = [rf["depth"] for rf in raw_frames_by_f.values() if rf["depth"] is not None]
+            cached_bounds = None
+            if not depths and fstore is not None and all_frames and passes:
+                first_k = frame_keys.get((all_frames[0], passes[0]))
+                if first_k:
+                    cb = fstore.lookup_meta(first_k).get("depth_bounds_m")
+                    if isinstance(cb, (list, tuple)) and len(cb) == 2:
+                        cached_bounds = (float(cb[0]), float(cb[1]))
+            g_near, g_far = (
+                vp.compute_global_depth_bounds(depths) if depths
+                else (cached_bounds if cached_bounds is not None else (0.1, 100.0))
+            )
             near = float(g_near if near is None else near)
             far = float(g_far if far is None else far)
         else:
             near, far = float(near), float(far)
 
         burn_counter = bool(params.get("burn_frame_counter", False))
-        dig_tag = (provenance.get("input_digest") or "")[:8] if provenance else None
+        dig_tag = scene_digest[:8] if scene_digest else None
 
         pass_outputs = {p: {"frames": [], "mp4": ""} for p in passes}
-        for i, rf in enumerate(raw_frames, start=1):
+        for i, f in enumerate(all_frames, start=1):
+            if f in cached_frame_set and fstore is not None:
+                for p in passes:
+                    png_p = out_dir / p.lower() / f"frame_{i:04d}.png"
+                    pass_outputs[p]["frames"].append(str(png_p))
+                continue
+            rf = raw_frames_by_f[f]
             d_hw = rf["depth"]
             if d_hw is None:
                 d_hw = np.full((plan["height"], plan["width"]), float(far), dtype=np.float32)
@@ -257,11 +374,19 @@ def render_blockout_video(scene, view_layer, params):
                 if buf is None:
                     buf = np.zeros((plan["height"], plan["width"], 3), dtype=np.float32)
                 if burn_counter:
-                    buf = ere.stamp_frame_counter_rgb(buf, plan["frame_start"] + i - 1, total_frames=n_frames, digest_tag=dig_tag)
+                    buf = ere.stamp_frame_counter_rgb(buf, f, total_frames=n_frames, digest_tag=dig_tag)
                 png_p = out_dir / p.lower() / f"frame_{i:04d}.png"
                 bs.save_rgb_png(png_p, buf)
                 if provenance is not None and png_p.is_file():
-                    png_p.write_bytes(review_provenance.embed_png_provenance(png_p.read_bytes(), provenance))
+                    png_p.write_bytes(review_provenance.embed_png_provenance(shared_replace.read_bytes(png_p), provenance))
+                if fstore is not None and (f, p) in frame_keys and png_p.is_file():
+                    try:
+                        fstore.put(
+                            frame_keys[(f, p)], png_p,
+                            metadata={"frame": f, "pass": p, "depth_bounds_m": [near, far]},
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
                 pass_outputs[p]["frames"].append(str(png_p))
 
         if plan["export_mp4"] and n_frames >= 2:
@@ -285,6 +410,12 @@ def render_blockout_video(scene, view_layer, params):
             "provenance": provenance,
             "provenance_error": provenance_error,
             "burn_frame_counter": burn_counter,
+            "frame_store": {
+                "enabled": fstore is not None,
+                "cached_frames": len(cached_frame_set),
+                "rendered_frames": len(dirty_frames),
+                "hit_rate": round(len(cached_frame_set) / max(1, len(all_frames)), 4),
+            },
         }
         mpath = require_write_path(out_dir / "manifest.json")
         mpath.write_text(json.dumps(manifest, indent=2), encoding="utf-8")

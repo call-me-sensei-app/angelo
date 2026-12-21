@@ -9,6 +9,7 @@
 #include "BKE_studiolight.h"
 
 #include "BKE_appdir.hh"
+#include "BKE_global.hh"
 #include "BKE_icons.hh"
 
 #include "BLI_dynstr.hh"
@@ -36,13 +37,17 @@
 
 #include "MEM_guardedalloc.h"
 
+#include <atomic>
 #include <cstring>
+#include <mutex>
 
 namespace blender {
 
 /* Statics */
 static ListBaseT<StudioLight> studiolights;
 static int last_studiolight_id = 0;
+static std::atomic<bool> studiolights_deferred{false};
+static std::mutex studiolights_init_mutex;
 #define STUDIOLIGHT_PASSNAME_DIFFUSE "diffuse"
 #define STUDIOLIGHT_PASSNAME_SPECULAR "specular"
 
@@ -801,7 +806,7 @@ void BKE_studiolight_default(SolidLight lights[4], float light_ambient[3])
   lights[3].vec[2] = -0.542269f;
 }
 
-void BKE_studiolight_init()
+static void studiolight_init_now()
 {
   /* Add default studio light */
   StudioLight *sl = studiolight_create(STUDIOLIGHT_INTERNAL | STUDIOLIGHT_TYPE_STUDIO |
@@ -837,15 +842,47 @@ void BKE_studiolight_init()
   BKE_studiolight_default(sl->light, sl->light_ambient);
 }
 
+static void studiolight_ensure_initialized()
+{
+  if (!studiolights_deferred.load(std::memory_order_acquire)) {
+    return;
+  }
+  std::scoped_lock lock(studiolights_init_mutex);
+  if (studiolights_deferred.load(std::memory_order_relaxed)) {
+    studiolight_init_now();
+    studiolights_deferred.store(false, std::memory_order_release);
+  }
+}
+
+void BKE_studiolight_init()
+{
+  if (G.background) {
+    /* Defer filesystem scan of studio light presets until first access in background mode. */
+    std::scoped_lock lock(studiolights_init_mutex);
+    studiolights_deferred.store(true, std::memory_order_release);
+    return;
+  }
+  studiolights_deferred.store(false, std::memory_order_release);
+  studiolight_init_now();
+}
+
 void BKE_studiolight_free()
 {
-  while (StudioLight *sl = static_cast<StudioLight *>(BLI_pophead(&studiolights))) {
+  ListBaseT<StudioLight> to_free = {nullptr, nullptr};
+  {
+    std::scoped_lock lock(studiolights_init_mutex);
+    studiolights_deferred.store(false, std::memory_order_release);
+    to_free = studiolights;
+    BLI_listbase_clear(&studiolights);
+  }
+  while (StudioLight *sl = static_cast<StudioLight *>(BLI_pophead(&to_free))) {
     studiolight_free(sl);
   }
 }
 
 StudioLight *BKE_studiolight_find_default(int flag)
 {
+  studiolight_ensure_initialized();
   const char *default_name = "";
 
   if (flag & STUDIOLIGHT_TYPE_WORLD) {
@@ -871,6 +908,7 @@ StudioLight *BKE_studiolight_find_default(int flag)
 
 StudioLight *BKE_studiolight_find(const char *name, int flag)
 {
+  studiolight_ensure_initialized();
   for (StudioLight &sl : studiolights) {
     if (STREQLEN(sl.name, name, FILE_MAXFILE)) {
       if (sl.flag & flag) {
@@ -887,6 +925,7 @@ StudioLight *BKE_studiolight_find(const char *name, int flag)
 
 StudioLight *BKE_studiolight_findindex(int index, int flag)
 {
+  studiolight_ensure_initialized();
   for (StudioLight &sl : studiolights) {
     if (sl.index == index) {
       return &sl;
@@ -898,6 +937,7 @@ StudioLight *BKE_studiolight_findindex(int index, int flag)
 
 ListBaseT<StudioLight> &BKE_studiolight_listbase()
 {
+  studiolight_ensure_initialized();
   return studiolights;
 }
 
@@ -958,6 +998,7 @@ void BKE_studiolight_ensure_flag(StudioLight *sl, int flag)
 
 void BKE_studiolight_remove(StudioLight *sl)
 {
+  studiolight_ensure_initialized();
   if (sl->flag & STUDIOLIGHT_USER_DEFINED) {
     BLI_remlink(&studiolights, sl);
     studiolight_free(sl);
@@ -966,6 +1007,7 @@ void BKE_studiolight_remove(StudioLight *sl)
 
 StudioLight *BKE_studiolight_load(const char *filepath, int type)
 {
+  studiolight_ensure_initialized();
   StudioLight *sl = studiolight_add_file(filepath, type | STUDIOLIGHT_USER_DEFINED);
   return sl;
 }
@@ -974,6 +1016,7 @@ StudioLight *BKE_studiolight_create(const char *filepath,
                                     const SolidLight light[4],
                                     const float light_ambient[3])
 {
+  studiolight_ensure_initialized();
   StudioLight *sl = studiolight_create(STUDIOLIGHT_EXTERNAL_FILE | STUDIOLIGHT_USER_DEFINED |
                                        STUDIOLIGHT_TYPE_STUDIO |
                                        STUDIOLIGHT_SPECULAR_HIGHLIGHT_PASS);

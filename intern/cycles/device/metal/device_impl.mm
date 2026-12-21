@@ -30,6 +30,8 @@ class MetalDevice;
 thread_mutex MetalDevice::existing_devices_mutex;
 std::map<int, MetalDevice *> MetalDevice::active_device_ids;
 
+static void clear_metal_source_cache();
+
 /* Thread-safe device access for async work. Calling code must pass an appropriately scoped lock
  * to existing_devices_mutex to safeguard against destruction of the returned instance. */
 MetalDevice *MetalDevice::get_device_by_ID(const int ID,
@@ -313,6 +315,12 @@ MetalDevice::~MetalDevice()
     [mtlCounterSampleBuffer release];
   }
   [mtlDevice release];
+
+  /* Release preprocessed Metal kernel source strings (15-25 MiB) when no Cycles MetalDevice
+   * remains active (e.g., exiting Rendered Viewport or finishing a background render). */
+  if (active_device_ids.empty()) {
+    clear_metal_source_cache();
+  }
 }
 
 void MetalDevice::add_to_residency_set(id<MTLResource> allocation)
@@ -514,6 +522,18 @@ static MetalSourceCache &metal_source_cache()
 {
   static MetalSourceCache cache;
   return cache;
+}
+
+static void clear_metal_source_cache()
+{
+  MetalSourceCache &cache = metal_source_cache();
+  std::lock_guard<std::mutex> lock(cache.mutex);
+  cache.directory.clear();
+  cache.directory.shrink_to_fit();
+  cache.base.clear();
+  cache.base.shrink_to_fit();
+  cache.generic.reset();
+  cache.specialized.reset();
 }
 
 static std::shared_ptr<const MetalKernelSource> get_metal_source(MetalDevice &device,
@@ -1932,6 +1952,12 @@ void MetalDevice::image_alloc(device_image &mem)
                     mipmapLevel:0
                       withBytes:mem.host_pointer
                     bytesPerRow:src_pitch];
+
+      /* Immutable full 2D textures on single-device Apple Silicon unified memory no longer need
+       * their duplicate CPU host allocation once copied into the MTLTexture. */
+      if (mem.host_can_free_after_copy) {
+        mem.host_only_free();
+      }
     }
     else {
       /* 1D image, using linear memory. */
@@ -1977,6 +2003,9 @@ void MetalDevice::image_copy_to(device_image &mem)
     const size_t src_pitch = mem.data_width * datatype_size(mem.data_type) * mem.data_elements;
 
     if (mem.data_height > 0) {
+      if (mem.host_pointer == nullptr) {
+        return;
+      }
       id<MTLTexture> mtlTexture;
       {
         std::lock_guard<std::recursive_mutex> lock(metal_mem_map_mutex);
@@ -1986,6 +2015,12 @@ void MetalDevice::image_copy_to(device_image &mem)
                     mipmapLevel:0
                       withBytes:mem.host_pointer
                     bytesPerRow:src_pitch];
+
+      /* Immutable full 2D textures on single-device Apple Silicon unified memory no longer need
+       * their duplicate CPU host allocation once copied into the MTLTexture. */
+      if (mem.host_can_free_after_copy) {
+        mem.host_only_free();
+      }
     }
     else {
       generic_copy_to(mem);

@@ -18,7 +18,7 @@ timer checks twice a second whether the chat's fonts still measure text, and loa
 import blf
 import bpy
 
-INTERVAL = 0.5
+INTERVAL = 2.0
 checks = {"reloads": 0}   # Window fixtures read it.
 
 

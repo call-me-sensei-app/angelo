@@ -41,7 +41,6 @@ set(SRC
   procedural.cpp
   pointcloud.cpp
   object.cpp
-  osl.cpp
   particles.cpp
   pass.cpp
   curves.cpp
@@ -111,6 +110,10 @@ if(CYCLES_STANDALONE_REPOSITORY)
   list(APPEND LIB PRIVATE extern_sky)
 else()
   list(APPEND LIB PRIVATE bf_intern_sky)
+endif()
+
+if(NOT WITH_OSL_LAZY_DLOPEN)
+  list(APPEND SRC osl.cpp)
 endif()
 
 if(WITH_CYCLES_OSL)

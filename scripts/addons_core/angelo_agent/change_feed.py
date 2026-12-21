@@ -217,16 +217,40 @@ class ChangeFeed:
             return
         self.serial += 1
         objects, shading_only, datablocks, complete = updates
+        obj_items, sh_items, db_items = self.objects.items, self.shading_only.items, self.datablocks.items
+        obj_full = len(obj_items) >= self.objects.limit
         for uid, name, kind, changes in objects:
+            if obj_full and uid not in obj_items:
+                self.objects.overflow = self.serial
+                continue
             self.objects.touch(uid, self.serial, changes)
-            if uid in self.objects.items:
+            if uid in obj_items:
                 self.labels[uid] = (name, kind)
-                self.shading_only.items.pop(uid, None)
+                sh_items.pop(uid, None)
+                if not obj_full and len(obj_items) >= self.objects.limit:
+                    obj_full = True
+        sh_full = len(sh_items) >= self.shading_only.limit
         for uid in shading_only:
-            if uid not in self.objects.items:
-                self.shading_only.touch(uid, self.serial)
+            if uid in obj_items:
+                continue
+            if sh_full and uid not in sh_items:
+                self.shading_only.overflow = self.serial
+                if len(sh_items) >= self.shading_only.limit:
+                    # Any remaining unseen uid only stamps the same serial; still refresh already-tracked uids if tiny.
+                    if not sh_items:
+                        break
+                continue
+            self.shading_only.touch(uid, self.serial)
+            if not sh_full and len(sh_items) >= self.shading_only.limit:
+                sh_full = True
+        db_full = len(db_items) >= self.datablocks.limit
         for key in datablocks:
+            if db_full and key not in db_items:
+                self.datablocks.overflow = self.serial
+                continue
             self.datablocks.touch(key, self.serial)
+            if not db_full and len(db_items) >= self.datablocks.limit:
+                db_full = True
         if not complete:
             self.objects.overflow = self.shading_only.overflow = self.datablocks.overflow = self.serial
 

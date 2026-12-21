@@ -404,6 +404,10 @@ msgstr "/ (넘패드 슬래시)"
 msgid "0 (Off)"
 msgstr "0 (끄기)"
 
+#. src: angelo_agent/agent_macro_card.py
+msgid "0 LLM tokens on replay"
+msgstr "재생 시 LLM 토큰 0개 사용"
+
 #. src: angelo_agent/voice_ui.py
 msgid "0 is AVFoundation's first microphone; use another index/name if needed."
 msgstr "0은 AVFoundation의 첫 번째 마이크입니다. 필요하면 다른 인덱스나 이름을 사용하세요."
@@ -634,6 +638,10 @@ msgstr "2 mm"
 msgid "2 selects Edges"
 msgstr "2는 에지 선택"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "2-Mesh Clearance"
+msgstr "2-메시 간극"
+
 #. src: angelo_agent/volume_array_card.py
 msgid "2.5 m"
 msgstr "2.5 m"
@@ -827,6 +835,10 @@ msgstr "3D 꽃봉오리: {name}"
 msgid "3D Cursor"
 msgstr "3D 커서"
 
+#. src: angelo_agent/visual_3d_diff.py
+msgid "3D Diff: {geom} geom, {shader} shader, {anim} anim changes ({painted} heatmaps painted)."
+msgstr "3D 비교: 지오메트리 {geom}개, 셰이더 {shader}개, 애니메이션 {anim}개 변경됨(히트맵 {painted}개 페인트됨)."
+
 #. src: angelo_agent/mograph_fields_card.py
 msgid "3D Grid Cloner"
 msgstr "3D 그리드 클로너"
@@ -911,6 +923,7 @@ msgstr "파츠별 3D"
 msgid "3D renders"
 msgstr "3D 렌더"
 
+#. src: angelo_agent/lasso_target_select.py
 #. src: angelo_agent/markup_ui.py
 msgid "3D view"
 msgstr "3D 뷰"
@@ -918,6 +931,15 @@ msgstr "3D 뷰"
 #. src: bpy.types.ANGELO_OT_export_dxf.entity_mode:'FACES'
 msgid "3DFACE (Surfaces)"
 msgstr "3DFACE (서피스)"
+
+#. src: angelo_agent/semantic_asset_agent.py
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind:'splat'
+msgid "3DGS Splats"
+msgstr "3DGS 스플랫"
+
+#. src: angelo_agent/gsplat_quad_pbr.py
+msgid "3DGS quad PBR conversion failed: {error}"
+msgstr "3DGS 쿼드 PBR 변환 실패: {error}"
 
 #. src: angelo_agent/arch_cad_card.py
 msgid "3DM"
@@ -2254,10 +2276,18 @@ msgstr "절대 월드 좌표"
 msgid "Absorbed"
 msgstr "흡수됨"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate video encoding, decoding and color conversion with hardware encoders and decoders across macOS, Windows and Linux plus parallel pixel processing."
+msgstr "macOS, Windows, Linux 전반에서 하드웨어 인코더/디코더와 병렬 픽셀 처리로 비디오 인코딩, 디코딩 및 색상 변환 속도를 높입니다."
+
 #. src: angelo_agent/chat_card_draw.py
 #. src: angelo_agent/review_card.py
 msgid "Accept"
 msgstr "수락"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Accept Baseline"
+msgstr "기준선 수락"
 
 #. src: angelo_agent/chat_card_draw.py
 msgid "Accept applies it as one Undo step. Nothing in your scene changes until then."
@@ -2267,9 +2297,26 @@ msgstr "'수락'을 누르면 실행 취소 한 단계로 적용됩니다. 그 �
 msgid "Accept applies this preview as one Undo step, after checking your scene has not changed since."
 msgstr "수락하면 그동안 씬이 변경되지 않았는지 확인한 후 이 미리보기를 하나의 실행 취소 단계로 적용합니다."
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Accept current QA findings as the known baseline so only new regressions alert"
+msgstr "현재 QA 결과를 알려진 기준선으로 수락하여 새로운 회귀만 알립니다"
+
 #. src: angelo_agent/review_card.py
 msgid "Accept this preview?"
 msgstr "이 미리보기를 수락할까요?"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Accepted QA baseline and saved to {path}"
+msgstr "QA 기준선을 수락하고 {path}에 저장했습니다"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Accepted current Scene QA findings as session baseline"
+msgstr "현재 씬 QA 결과를 세션 기준선으로 수락했습니다"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Access denied by server"
+msgstr "서버에서 액세스가 거부되었습니다"
 
 #. src: angelo_agent/external_access.py
 msgid "Access for '{label}' ended, so its work here stopped. Messages it left waiting are not sent."
@@ -2504,6 +2551,10 @@ msgstr "추가"
 msgid "Add \"{}\""
 msgstr "\"{}\" 추가"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add AMD HIP/ROCm and Intel oneAPI GPU parity alongside Metal and CUDA, plus native C++/GPU retopo, UV, skinning and hair."
+msgstr "Metal 및 CUDA와 함께 AMD HIP/ROCm 및 Intel oneAPI GPU 지원을 추가하고, 네이티브 C++/GPU 기반 리토폴로지, UV, 스키닝 및 헤어를 제공합니다."
+
 #. src: angelo_agent/engine_link_ui.py
 msgid "Add Angelo Link to a Godot project…"
 msgstr "Godot 프로젝트에 Angelo Link 추가…"
@@ -2637,6 +2688,10 @@ msgstr "모디파이어를 추가"
 #. src: bpy.types.ANGELO_OT_garment_pattern_edit.operation:'ADD_NOTCH'
 msgid "Add Notch"
 msgstr "노치 추가"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add OpenCASCADE acceleration plus pure-Python NURBS derivatives, parametric feature trees and STEP AP214, IGES 5.3 and 3DM export."
+msgstr "OpenCASCADE 가속과 순수 Python NURBS 도함수, 파라메트릭 피처 트리 및 STEP AP214, IGES 5.3, 3DM 내보내기를 추가합니다."
 
 #. src: angelo_agent/detail_card.py
 msgid "Add Panels"
@@ -2829,6 +2884,10 @@ msgstr "팔레트에 식물을 하나 이상 추가하거나 사진에서 생성
 msgid "Add at least one valid plant object to the Foliage palette"
 msgstr "폴리지 팔레트에 유효한 식물 오브젝트를 하나 이상 추가하세요"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add automatic frame caching with missing-frame repair, incremental scene uploads, multi-worker sequence rendering with cross-machine color checks and fast video conform with loudness mastering."
+msgstr "누락 프레임 복구를 지원하는 자동 프레임 캐싱, 증분 씬 업로드, 머신 간 색상 검사를 포함한 다중 워커 시퀀스 렌더링, 라우드니스 마스터링을 지원하는 빠른 비디오 컨폼을 추가합니다."
+
 #. src: angelo_agent/garment_studio_ops.py
 msgid "Add clamped rolled hems, collar, seam piping, rigid hardware, stylized fabric shader, and weighted outline"
 msgstr "클램프된 말아박기 밑단, 칼라, 솔기 파이핑, 강체 하드웨어, 스타일라이즈드 원단 셰이더 및 가중치 윤곽선 추가"
@@ -2857,6 +2916,10 @@ msgstr "각 이미지를 이미지 단계로 추가"
 #. src: bpy.types.ANGELO_FH_movie_empty
 msgid "Add empty image"
 msgstr "빈 이미지 추가"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add fast exact clearance checks between meshes, multi-frame timeline quality sweeps, saved quality baselines and a 3D View Scene QA & Clearance sidebar panel."
+msgstr "메시 간의 빠르고 정확한 간극 검사, 멀티프레임 타임라인 품질 스윕, 저장된 품질 기준선, 3D 뷰 씬 QA 및 간극 사이드바 패널을 추가합니다."
 
 #. src: angelo_agent/studio_video_ui.py
 msgid "Add first frame…"
@@ -2903,6 +2966,18 @@ msgstr "콘솔 → 키에서 키를 추가하세요"
 msgid "Add last frame…"
 msgstr "마지막 프레임 추가…"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add lightweight headless authoring with a shared GPU render pool, persistent shader cache, idle session parking and wake controls, and Compute Server status in Preferences and the 3D View sidebar."
+msgstr "공유 GPU 렌더 풀, 영구 셰이더 캐시, 유휴 세션 대기 및 절전 해제 제어 기능을 갖춘 경량 헤드리스 제작 환경과 환경 설정 및 3D 뷰 사이드바의 연산 서버 상태를 추가합니다."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add native 3DGS Box/Sphere/Plane cropping, Wigner-D SH compositing, PGSR relighting, Mesh-to-3DGS conversion and compact SPZ v2 I/O."
+msgstr "네이티브 3DGS 박스/스피어/평면 자르기, Wigner-D SH 합성, PGSR 재조명, 메시-3DGS 변환 및 간결한 SPZ v2 I/O를 추가합니다."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add native VRM 1.0 import, Verlet SpringBone physics with sphere and capsule colliders, webcam ARKit-52 estimation and audio lip-sync."
+msgstr "네이티브 VRM 1.0 가져오기, 구형 및 캡슐 콜라이더를 지원하는 Verlet SpringBone 물리, 웹캠 ARKit-52 추정 및 오디오 립싱크를 추가합니다."
+
 #. src: angelo_agent/decal_picture_ops.py
 msgid "Add one or many PNG, JPEG or OpenEXR pictures of your own to Decals, to place on any surface like the library's"
 msgstr "내 PNG, JPEG, OpenEXR 이미지를 하나 또는 여러 개 데칼에 추가해 라이브러리 데칼처럼 어떤 표면에든 배치합니다"
@@ -2930,6 +3005,10 @@ msgstr "면에 시드가 있는 나사, 볼트 또는 리벳, 구멍이나 슬�
 #. src: angelo_agent/personal_endpoint_sheet.py
 msgid "Add server"
 msgstr "서버 추가"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add single-call post-edit saves, preview captures with exposure, color and alignment checks against references, iteration logs and dry-run previews for agent edits."
+msgstr "편집 후 단일 호출 저장, 참조 대비 노출·색상·정렬 검사를 포함한 미리보기 캡처, 반복 로그, 에이전트 편집용 드라이런 미리보기를 추가합니다."
 
 #. src: angelo_agent/animator_sliders.py
 #. src: bpy.types.ANGELO_OT_anim_slider_apply.mode:'WAVE_NOISE'
@@ -3349,6 +3428,14 @@ msgstr "복원 후에도 자신의 파일에서 계속 작업하며, 첫 저장 
 msgid "After a start that crashed, Angelo names the add-on that was loading when it stopped, and the add-ons it turned off stay off until you turn them on. An add-on that fails to load is named at each start with its error and a Turn off button."
 msgstr "시작 중 충돌한 뒤 Angelo는 멈출 때 로드 중이던 애드온을 알려 주며, 끈 애드온은 다시 켤 때까지 꺼진 상태로 유지됩니다. 로드에 실패한 애드온은 시작할 때마다 오류 및 끄기 버튼과 함께 표시됩니다."
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "After commit: {items}"
+msgstr "커밋 후: {items}"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "After script: {items}"
+msgstr "스크립트 후: {items}"
+
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "After the update, Angelo 1.0 no longer shows your chats: they are in Angelo 2.0. Angelo 1.0.10 and later say so once."
 msgstr "업데이트 후에는 Angelo 1.0에 채팅이 표시되지 않습니다. 채팅은 Angelo 2.0에 있습니다. Angelo 1.0.10 이상에서는 이를 한 번 알려 줍니다."
@@ -3392,6 +3479,11 @@ msgstr "에이전트"
 #. src: angelo_agent/providers_page_groups.py
 msgid "Agent & performance"
 msgstr "에이전트 및 성능"
+
+#. src: angelo_agent/agent_macro_card.py
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Agent Macros"
+msgstr "에이전트 매크로"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Agent file tools can no longer read or list Angelo's private data (settings, account profiles, checkpoint scene maps, background-process folders), even when a project folder sits inside them; such a project gets no file tools."
@@ -3546,6 +3638,10 @@ msgstr "서피스에 정렬"
 msgid "Align using inferred body frame"
 msgstr "추론된 바디 기준을 사용해 정렬"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Aligned"
+msgstr "정렬됨"
+
 #. src: angelo_agent/animator_path_timing.py
 msgid "Aligned {target} rotation to travel direction across {count} frames."
 msgstr "{count}프레임에 걸쳐 {target}의 회전을 진행 방향에 맞췄습니다."
@@ -3561,6 +3657,7 @@ msgstr "정렬 표시"
 #. src: angelo_agent/fab_overlay.py
 #. src: angelo_agent/foliage_ui.py
 #. src: angelo_agent/library_overlay_draw.py
+#. src: angelo_agent/semantic_asset_agent.py
 #. src: angelo_agent/shelves_migrator_card.py
 #. src: angelo_agent/web_preview.py
 #. src: bpy.types.ANGELO_OT_add_ik_controls.limb:'ALL'
@@ -3568,6 +3665,7 @@ msgstr "정렬 표시"
 #. src: bpy.types.ANGELO_OT_detail_pieces.faces:'ALL'
 #. src: bpy.types.ANGELO_OT_flow_run.scope:'ALL'
 #. src: bpy.types.ANGELO_OT_library_open.kind:'ANY'
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind:'ALL'
 #. src: bpy.types.ANGELO_OT_set_ik_fk.limb:'ALL'
 msgid "All"
 msgstr "전체"
@@ -3710,6 +3808,10 @@ msgstr "애드온 {count}개 모두 Angelo {version}에서 작동하는 것으�
 msgid "All {slots} slot joins and clearances passed"
 msgstr "전체 {slots}개 슬롯의 접합 및 간격 검사 통과"
 
+#. src: angelo_agent/bake_maps_headless.py
+msgid "All {tiles} are already up to date in {dest}"
+msgstr "모든 {tiles}이(가) {dest}에 이미 최신 상태입니다"
+
 #. src: angelo_agent/chat_goal.py
 msgid "Allow"
 msgstr "허용"
@@ -3735,6 +3837,10 @@ msgstr "반사회적/혐오 표현 허용"
 #. src: bpy.types.ANGELO_OT_anim_apply_ease_preset.overshoot_mode:'EXTEND_TANGENT'
 msgid "Allow Back/Elastic presets to anticipate or overshoot along entry/exit tangents"
 msgstr "백/탄성 프리셋이 진입·이탈 탄젠트를 따라 예비 동작 또는 오버슈트를 수행하도록 허용"
+
+#. src: bpy.types.ANGELO_OT_server_offload_config.allow_insecure_http
+msgid "Allow Insecure HTTP (LAN only)"
+msgstr "안전하지 않은 HTTP 허용(LAN 전용)"
 
 #. src: angelo_agent/face_rig_card.py
 #. src: angelo_agent/face_rig_ops.py
@@ -4262,7 +4368,9 @@ msgstr "외 {more}개. 환경 설정 > 애드온에 모두 나와 있습니다."
 #. src: bpy.types.ANGELO_MT_view3d_tools
 #. src: bpy.types.ANGELO_MT_workspace_add
 #. src: bpy.types.ANGELO_PT_asset_recovery
+#. src: bpy.types.ANGELO_PT_compute_server
 #. src: bpy.types.ANGELO_PT_fit_rig_diagnostics
+#. src: bpy.types.ANGELO_PT_scene_qa
 #. src: scripts/startup/bl_ui/space_topbar.py
 msgid "Angelo"
 msgstr "Angelo"
@@ -4344,6 +4452,14 @@ msgstr "Angelo 2.5는 캐릭터 컨포밍, 리그 전송, 다층 의상 리핏, 
 msgid "Angelo 3.0 brings OpenCode to chat, adds layered texture painting and simulation tools, and connects character, game and architectural workflows to reusable assets and batch jobs."
 msgstr "Angelo 3.0은 채팅에 OpenCode를 도입하고 레이어 텍스처 페인팅 및 시뮬레이션 도구를 추가하며, 캐릭터·게임·건축 워크플로를 재사용 가능한 에셋 및 배치 작업과 연결합니다."
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 3.1 focuses on speed, cross-platform parity and lower memory, GPU and disk usage across the Angelo 3.0 toolset."
+msgstr "Angelo 3.1은 Angelo 3.0 도구 모음 전반의 속도 향상, 크로스 플랫폼 기능 일관성, 메모리·GPU·디스크 사용량 절감에 중점을 둡니다."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 3.2 brings live two-way engine sync, parametric B-Rep CAD, facial capture, VRM preview, 3DGS editing, node co-authoring, visual diffs and major whole-app speed, memory and disk gains."
+msgstr "Angelo 3.2는 실시간 양방향 엔진 동기화, 파라메트릭 B-Rep CAD, 페이셜 캡처, VRM 미리보기, 3DGS 편집, 노드 공동 저작, 시각적 비교 및 앱 전반의 대폭적인 속도·메모리·디스크 개선을 제공합니다."
+
 #. src: bpy.types.ANGELO_MT_team_account
 msgid "Angelo Account"
 msgstr "Angelo 계정"
@@ -4403,6 +4519,10 @@ msgstr "Angelo 전용"
 #. src: bpy.types.ANGELO_FH_photo_drop
 msgid "Angelo Photo Drop"
 msgstr "Angelo 사진 드롭"
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Angelo Pipeline Macro"
+msgstr "Angelo 파이프라인 매크로"
 
 #. src: bpy.types.WindowManager.angelo_save_answer
 msgid "Angelo Save Answer"
@@ -4477,10 +4597,12 @@ msgstr "Angelo와 연결할 수 있습니다. {engine}에서 모델에 Edit in A
 msgid "Angelo can look at the 3D view while it works, to check that a change came out as you asked."
 msgstr "Angelo는 작업하는 동안 3D 뷰를 보고 변경 사항이 요청한 대로 나왔는지 확인할 수 있습니다."
 
+#. src: angelo_agent/chat_notices.py
 #. src: angelo_agent/context_folder_host.py
 msgid "Angelo can read the folder “{name}” in this chat. It only reads it, never changes it."
 msgstr "Angelo가 이 채팅에서 '{name}' 폴더를 읽을 수 있습니다. 읽기만 하고 변경하지 않습니다."
 
+#. src: angelo_agent/chat_notices.py
 #. src: angelo_agent/context_folder_host.py
 msgid "Angelo can use the folder “{name}” in this chat."
 msgstr "Angelo가 이 채팅에서 '{name}' 폴더를 사용할 수 있습니다."
@@ -5937,11 +6059,11 @@ msgstr "누구나 이 아바타 사용 가능"
 msgid "Appended and packed items are not affected."
 msgstr "덧붙이거나 팩한 항목은 영향을 받지 않습니다."
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'METAL'
 msgid "Apple Metal"
 msgstr "Apple Metal"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'METAL'
 msgid "Apple Metal RHI (macOS)"
 msgstr "Apple Metal RHI (macOS용)"
 
@@ -6931,6 +7053,10 @@ msgstr "Angelo 채팅에 첨부"
 msgid "Attach to Scalp Surface"
 msgstr "두피 표면에 붙이기"
 
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "Attached relightable shader '{name}'."
+msgstr "재조명 가능 셰이더 '{name}'을(를) 연결했습니다."
+
 #. src: angelo_agent/hair_ui.py
 msgid "Attached roots to Crown Parting"
 msgstr "정수리 가르마에 뿌리 연결됨"
@@ -6961,6 +7087,10 @@ msgstr "오디오"
 msgid "Audio FPS"
 msgstr "오디오 FPS"
 
+#. src: angelo_agent/vrm_panels.py
+msgid "Audio Lip-Sync (WAV/VSE)"
+msgstr "오디오 립싱크 (WAV/VSE)"
+
 #. src: bpy.types.DepsgraphUpdate.angelo_recalc:'AUDIO_LISTENER'
 msgid "Audio Listener"
 msgstr "오디오 리스너"
@@ -6977,6 +7107,10 @@ msgstr "오디오 볼륨"
 #. src: angelo_agent/higgsfield_models.py
 msgid "Audio is on or off"
 msgstr "오디오 켜기 또는 끄기"
+
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Audio lip-sync failed: {error}"
+msgstr "오디오 립싱크 실패: {error}"
 
 #. src: angelo_agent/studio_video_ui.py
 msgid "Audio · Off"
@@ -7018,6 +7152,11 @@ msgstr "컷 미리 재생"
 #. src: angelo_agent/game_dev_card.py
 msgid "Auth Token (Optional)"
 msgstr "인증 토큰 (선택 사항)"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Authentication token rejected"
+msgstr "인증 토큰이 거부되었습니다"
 
 #. src: angelo_agent/garment_studio_ui.py
 msgid "Author clean tailored garments from parametric 2D patterns or 3D surface panels"
@@ -7199,6 +7338,10 @@ msgstr "자동 설정"
 msgid "Auto-approve validated object edits, native sculpt passes and library imports: a free Fab asset is added to your Fab library and its license accepted. Python trust is separate."
 msgstr "검증된 오브젝트 편집, 네이티브 스컬프트 패스, 라이브러리 가져오기를 자동 승인합니다. 무료 Fab 에셋은 Fab 라이브러리에 추가되고 그 라이선스에 동의하게 됩니다. Python 스크립트 신뢰 설정은 별도입니다."
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Auto-arrange Geometry Nodes and MaterialX graphs cleanly with frames, reroutes and artist sliders while keeping SPZ captures and float16 asset indexes compact on disk."
+msgstr "지오메트리 노드와 MaterialX 그래프를 프레임, 리라우트 및 아티스트 슬라이더로 깔끔하게 자동 정렬하고 SPZ 캡처와 float16 에셋 인덱스를 디스크에 간결하게 유지합니다."
+
 #. src: angelo_agent/game_dev_card.py
 msgid "Auto-detect first Geometry Nodes modifier"
 msgstr "첫 번째 지오메트리 노드 모디파이어 자동 감지"
@@ -7292,8 +7435,13 @@ msgstr "자동 초점 샘플링은 평가된 사본이 아니라 원본 데이�
 #. src: bpy.types.ANGELO_OT_web_export.meshes:'AUTO'
 #. src: bpy.types.ANGELO_OT_web_export.textures:'AUTO'
 #. src: bpy.types.AngeloDecalSettings.mask:'AUTO'
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'AUTO'
 msgid "Automatic"
 msgstr "자동"
+
+#. src: bpy.types.ANGELO_Preferences.auto_qa_enabled
+msgid "Automatic Scene QA"
+msgstr "자동 씬 QA"
 
 #. src: bpy.types.ANGELO_OT_bake_maps.depth:'AUTO'
 msgid "Automatic bit depth per map"
@@ -7383,6 +7531,10 @@ msgstr "몸통 겹침 방지"
 msgid "Avoids trees; keeps ground cover clear"
 msgstr "나무를 피해 지피식물 영역 확보"
 
+#. src: angelo_agent/server_offload_panel.py
+msgid "Awake"
+msgstr "활성"
+
 #. src: angelo_agent/helpers_ui.py
 msgid "Axes"
 msgstr "축"
@@ -7395,6 +7547,14 @@ msgstr "축"
 #. src: angelo_agent/skeleton_report_card.py
 msgid "B-Bones"
 msgstr "B-Bones"
+
+#. src: angelo_agent/arch_cad_card.py
+msgid "B-Rep Box"
+msgstr "B-Rep 박스"
+
+#. src: angelo_agent/arch_cad_card.py
+msgid "B-Rep Ring"
+msgstr "B-Rep 링"
 
 #. src: source/blender/blenloader/intern/writefile.cc
 msgid "BASE descriptor must be at offset zero"
@@ -7573,6 +7733,8 @@ msgid "Bake Light Mixer exposure, tint, solo, and mute values back into scene li
 msgstr "라이트 믹서의 노출, 틴트, 솔로 및 음소거 값을 씬 라이트에 다시 베이크하고 컴포지터 게인 재설정"
 
 #. src: angelo_agent/pbr_paint_card.py
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'BAKE'
 msgid "Bake Maps"
 msgstr "맵 베이크"
 
@@ -8068,7 +8230,7 @@ msgstr "베이스 색상"
 msgid "Base color, metallic and roughness, plus normal, emission, alpha, AO, height, transmission, coat, sheen, specular and subsurface where present"
 msgstr "기본 색상, 메탈릭, 거칠기에 더해 있는 경우 노멀, 방출, 알파, AO, 높이, 투과, 코트, 시엔, 스페큘러, 서브서피스"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'UNLIT'
 msgid "Base colour without scene lighting"
 msgstr "장면 조명 없는 기본 색상"
 
@@ -8114,13 +8276,38 @@ msgstr "{product:s} {version:s} 기반"
 msgid "Batch & Presets"
 msgstr "일괄 처리 및 프리셋"
 
+#. src: angelo_agent/agent_macro_card.py
+msgid "Batch Asset Folder (100+ files)"
+msgstr "일괄 처리 에셋 폴더 (100개 이상 파일)"
+
 #. src: angelo_agent/learn_routes_angelo_text.py
 msgid "Batch Edit Shape Keys"
 msgstr "셰이프 키 일괄 편집"
 
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'BATCH_EXPORT'
+msgid "Batch Export"
+msgstr "일괄 내보내기"
+
+#. src: angelo_agent/agent_macro_card.py
+msgid "Batch Output Folder"
+msgstr "일괄 출력 폴더"
+
 #. src: angelo_agent/takes_card.py
 msgid "Batch Render Marked ({count})"
 msgstr "표시 항목 일괄 렌더 ({count})"
+
+#. src: angelo_agent/agent_macro_card.py
+msgid "Batch Run Folder"
+msgstr "일괄 실행 폴더"
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Batch macro '{name}': {ok}/{tot} assets (0 tokens)"
+msgstr "일괄 매크로 '{name}': 에셋 {ok}/{tot}개 (토큰 0개)"
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Batch ran '{name}': {passed}/{total} passed (0 tokens)."
+msgstr "일괄 실행 '{name}': {passed}/{total}개 통과 (토큰 0개)."
 
 #. src: angelo_agent/takes_ui.py
 msgid "Batch render all marked scene takes sequentially into a confined folder and restore the active take"
@@ -8137,6 +8324,10 @@ msgstr "해변 풀"
 #. src: angelo_agent/scatter_text.py
 msgid "Beach grass in clumps above the shoreline, driftwood and shells lower down."
 msgstr "해안선 위로 덤불을 이룬 해변 풀, 그 아래로 유목과 조개껍데기."
+
+#. src: bpy.types.ANGELO_OT_server_offload_config.auth_token
+msgid "Bearer Token (Keychain)"
+msgstr "베어러 토큰 (키체인)"
 
 #. src: angelo_agent/game_dev_card.py
 msgid "Bearer token for Angelo Link recook"
@@ -8515,6 +8706,10 @@ msgstr "Blender의 네이티브 FBX 가져오기는 중첩 깊이가 128단계�
 msgid "Block"
 msgstr "차단"
 
+#. src: bpy.types.ANGELO_Preferences.strict_rna_guardrails
+msgid "Block confined agent scripts from mutating linked library assets, driven properties, NaN/Inf numbers, out-of-range settings, or misspelled RNA attributes"
+msgstr "제한된 에이전트 스크립트가 연결된 라이브러리 에셋, 드라이버 제어 속성, NaN/Inf 값, 허용 범위를 벗어난 설정 또는 오타가 있는 RNA 속성을 수정하지 못하도록 차단합니다"
+
 #. src: bpy.types.AngeloVRMExpressionItem.override_blink:'block'
 #. src: bpy.types.AngeloVRMExpressionItem.override_look_at:'block'
 #. src: bpy.types.AngeloVRMExpressionItem.override_mouth:'block'
@@ -8772,8 +8967,10 @@ msgid "Bounding Stack"
 msgstr "바운딩 스택"
 
 #. src: angelo_agent/game_dev_card.py
+#. src: angelo_agent/gsplat_edit_ops.py
 #. src: angelo_agent/mograph_fields_card.py
 #. src: angelo_agent/shape_cut_tool.py
+#. src: bpy.types.ANGELO_OT_gsplat_crop.mode:'BOX'
 #. src: bpy.types.ANGELO_OT_shape_cut.shape:'BOX'
 msgid "Box"
 msgstr "상자"
@@ -8905,6 +9102,10 @@ msgstr "첨부 파일 가져오기"
 msgid "Bring in from the team library"
 msgstr "팀 라이브러리에서 가져오기"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Bring offline voice dictation to Windows and Linux, and offload heavy jobs to a headless Angelo server with one click."
+msgstr "Windows와 Linux에 오프라인 음성 받아쓰기를 제공하고, 무거운 작업을 한 번의 클릭으로 헤드리스 Angelo 서버에 오프로드합니다."
+
 #. src: angelo_agent/settings_import_ui.py
 msgid "Bring your preferences, shortcuts, add-ons and presets over from Blender. Angelo backs up its own settings first, so the import can be undone"
 msgstr "환경 설정, 단축키, 애드온, 프리셋을 Blender에서 가져옵니다. Angelo가 먼저 자체 설정을 백업하므로 가져오기를 실행 취소할 수 있습니다"
@@ -9024,6 +9225,11 @@ msgstr "브러시 크기(텍셀)"
 #. src: angelo_agent/garment_studio_card.py
 msgid "Buckles"
 msgstr "버클"
+
+#. src: angelo_agent/gsplat_quad_pbr.py
+#. src: bpy.types.ANGELO_OT_gsplat_to_quad_pbr.max_triangles
+msgid "Budget Triangles"
+msgstr "목표 트라이앵글 수"
 
 #. src: bpy.types.ANGELO_OT_send_feedback.kind:'BUG'
 msgid "Bug Report"
@@ -9182,6 +9388,10 @@ msgstr "파라메트릭 {elem} 요소를 생성했습니다."
 msgid "Built pattern graph '{name}': {panels} panels, {seams} seams"
 msgstr "패턴 그래프 '{name}' 생성됨: {panels}개 패널, {seams}개 솔기"
 
+#. src: angelo_agent/gsplat_quad_pbr.py
+msgid "Built quad PBR asset '{name}' ({quads}/{polygons} quads, {tex_res}px maps)."
+msgstr "쿼드 PBR 에셋 '{name}' 생성됨(쿼드 {quads}/{polygons}개, {tex_res}px 맵)."
+
 #. src: source/blender/makesrna/intern/rna_wm_api.cc
 msgid "Built without input method (IME) support"
 msgstr "입력기(IME) 지원 없이 빌드됨"
@@ -9216,6 +9426,11 @@ msgstr "번들 Codex 에이전트 런타임을 2단계 LLVM 프로파일 기반 
 #. src: bpy.types.ANGELO_OT_blockout_video_render.burn_frame_counter
 msgid "Burn Frame Counter & Hash"
 msgstr "프레임 카운터 및 해시 삽입"
+
+#. src: angelo_agent/node_graph_coauthor.py
+#. src: bpy.types.ANGELO_OT_node_graph_coauthor_tidy.add_reroutes
+msgid "Bus Reroutes"
+msgstr "버스 리라우트"
 
 #. src: source/blender/makesrna/intern/rna_scene_api.cc
 msgid "Busy"
@@ -9350,6 +9565,11 @@ msgstr "BytePlus가 알 수 없는 작업 상태를 반환했습니다"
 msgid "BytePlus's video link can't be used (links last 24 hours); find task {task} in your BytePlus console"
 msgstr "BytePlus의 비디오 링크를 사용할 수 없습니다(링크는 24시간 동안 유효). BytePlus 콘솔에서 작업 {task}을(를) 찾으세요"
 
+#. src: angelo_agent/semantic_asset_agent.py
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind:'cad'
+msgid "CAD"
+msgstr "CAD"
+
 #. src: angelo_agent/shelves_migrator_card.py
 msgid "CAD & Architectural"
 msgstr "CAD 및 건축"
@@ -9436,6 +9656,10 @@ msgstr "{file}의 COLLADA 검증 실패"
 #. src: angelo_agent/studio_workflows.py
 msgid "COMPARED WITH YOUR IMAGE"
 msgstr "내 이미지와 비교 결과"
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "CPU-only authoring enabled"
+msgstr "CPU 전용 제작 활성화됨"
 
 #. src: angelo_agent/volume_array_card.py
 msgid "CSG Operation"
@@ -9734,6 +9958,7 @@ msgstr "아직 테스트할 수 없음"
 #. src: angelo_agent/review_card.py
 #. src: angelo_agent/rules_sheet.py
 #. src: angelo_agent/scatter_card.py
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/settings_import_card.py
 #. src: angelo_agent/shelves_migrator_card.py
 #. src: angelo_agent/sky_card.py
@@ -9765,6 +9990,7 @@ msgid "Cancel job {job}"
 msgstr "작업 {job} 취소"
 
 #. src: angelo_agent/job_chat.py
+#. src: angelo_agent/server_offload_panel.py
 msgid "Cancelled"
 msgstr "취소됨"
 
@@ -9828,6 +10054,7 @@ msgstr "취소되었습니다. 일부만 완료된 베이크가 삭제되어 시
 msgid "Cancelled; the partial bake was removed, so the simulation runs live."
 msgstr "취소되었습니다. 일부만 완료된 베이크가 제거되어 시뮬레이션이 실시간으로 실행됩니다."
 
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/studio_state.py
 msgid "Cancelling"
 msgstr "취소 중"
@@ -9978,6 +10205,11 @@ msgstr "캡슐 스프링 콜라이더 (VRM 1.0 네이티브, VRM 0.x는 3구체 
 msgid "Capture"
 msgstr "캡처 시점"
 
+#. src: angelo_agent/visual_3d_diff.py
+#. src: bpy.types.ANGELO_OT_visual_3d_diff.capture_baseline
+msgid "Capture Baseline"
+msgstr "기준선 캡처"
+
 #. src: bpy.types.ANGELO_OT_take_manage.action:'CAPTURE_CURRENT'
 msgid "Capture Current"
 msgstr "현재 상태 캡처"
@@ -10001,6 +10233,10 @@ msgstr "스피드 고스트 캡처"
 #. src: angelo_agent/takes_card.py
 msgid "Capture Take"
 msgstr "테이크 캡처"
+
+#. src: angelo_agent/visual_3d_diff.py
+msgid "Capture a 3D diff baseline or compare current vertices, shaders & keyframes with heatmap"
+msgstr "3D 비교 기준선을 캡처하거나 현재 버텍스, 셰이더 및 키프레임을 히트맵으로 비교합니다"
 
 #. src: source/blender/editors/screen/screendump.cc
 msgid "Capture a picture of the whole Angelo window"
@@ -10051,6 +10287,10 @@ msgstr "기록됨"
 #. src: angelo_agent/animator_pack_ops.py
 msgid "Captured 3D Mesh Ghosts across {count} frames."
 msgstr "{count}개 프레임에 걸쳐 3D 메시 고스트를 캡처했습니다."
+
+#. src: angelo_agent/visual_3d_diff.py
+msgid "Captured 3D diff baseline ({count} objects)."
+msgstr "3D 비교 기준선을 캡처했습니다({count}개 오브젝트)."
 
 #. src: angelo_agent/char_precision_ui.py
 msgid "Captured RBF corrective '{key}'"
@@ -10219,6 +10459,10 @@ msgstr "표시된 탭의 카탈로그 경로. 모두 탭이면 비어 있음"
 msgid "Catalog path, such as \"Models/Rocks\""
 msgstr "카탈로그 경로(예: \"Models/Rocks\")"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Catch silent property errors inside agent scripts, add Preferences switches for Strict Script Checks and Automatic Scene QA, and restore modified workspace files if a script fails or runs as a dry run."
+msgstr "에이전트 스크립트 내부의 조용한 속성 오류를 감지하고, 환경 설정에 엄격한 스크립트 검사 및 자동 씬 QA 스위치를 추가하며, 스크립트가 실패하거나 드라이런으로 실행된 경우 수정된 작업 공간 파일을 복원합니다."
+
 #. src: angelo_agent/learn_cards.py
 msgid "Categories"
 msgstr "카테고리"
@@ -10261,10 +10505,12 @@ msgstr "셀 셰이더, 외곽선, 부드러운 얼굴 노멀, 라인 아트, 헤
 msgid "Cell Size"
 msgstr "셀 크기"
 
+#. src: angelo_agent/gsplat_edit_ops.py
 #. src: angelo_agent/hair_card_sections.py
 #. src: angelo_agent/helper_wheel_spec.py
 #. src: angelo_agent/helpers_ui.py
 #. src: bpy.types.ANGELO_OT_distribute.anchor:'CENTER'
+#. src: bpy.types.ANGELO_OT_gsplat_crop.center
 #. src: bpy.types.ANGELO_OT_line_up.anchor:'CENTER'
 #. src: bpy.types.ANGELO_OT_line_up.anchor_to:'CENTER'
 #. src: bpy.types.ANGELO_OT_place_origin.where:'CENTER'
@@ -10313,6 +10559,10 @@ msgstr "세라믹"
 #. src: angelo_agent/welcome_slides.py
 msgid "Chain generation steps into a flow you can rerun."
 msgstr "생성 단계를 다시 실행할 수 있는 플로우로 연결하세요."
+
+#. src: angelo_agent/arch_cad_card.py
+msgid "Chamfer"
+msgstr "모따기"
 
 #. src: angelo_agent/job_motion_combo.py
 msgid "Change a control before capturing the next pose."
@@ -10367,6 +10617,10 @@ msgstr "메시에 이미 있는 베벨을 변경, 재구축 또는 제거합니�
 #. src: angelo_agent/chat_titles.py
 msgid "Changed an Angelo feature"
 msgstr "Angelo 기능을 변경함"
+
+#. src: angelo_agent/changes_popup.py
+msgid "Changed outside (kept): {path}"
+msgstr "외부에서 변경됨(유지): {path}"
 
 #. src: angelo_agent/activity_text.py
 msgid "Changes applied"
@@ -10646,8 +10900,8 @@ msgid "Check and export assets for Roblox Studio with built-in triangle, dimensi
 msgstr "내장된 삼각형 수, 치수, 텍스처, 본 영향 수 및 파일 크기 사전 검사로 Roblox Studio용 에셋을 점검·내보내기하며, 백그라운드 MCP 세션과 헤드리스 서버 모두에서 헤드리스 내보내기를 지원합니다."
 
 #. src: angelo_agent/voice_ui.py
-msgid "Check and run on-device macOS Speech dictation or view cross-platform cloud STT fallback status"
-msgstr "온디바이스 macOS 음성 받아쓰기 확인·실행 또는 크로스 플랫폼 클라우드 STT 폴백 상태 보기"
+msgid "Check and run on-device offline speech dictation (macOS, Windows, Linux) or view cloud STT fallback status"
+msgstr "기기 내 오프라인 음성 받아쓰기(macOS, Windows, Linux)를 확인 및 실행하거나 클라우드 STT 대체 상태를 봅니다"
 
 #. src: bpy.types.ANGELO_OT_engine_export.check_existing
 #. src: bpy.types.ANGELO_OT_export_3mf.check_existing
@@ -10901,6 +11155,14 @@ msgstr "게임용 메시 확인 중"
 msgid "Checking a rig for a game engine"
 msgstr "게임 엔진용 리그 검사 중"
 
+#. src: angelo_agent/server_offload_ui.py
+msgid "Checking compute server status…"
+msgstr "연산 서버 상태 확인 중…"
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Checking compute server…"
+msgstr "연산 서버 확인 중…"
+
 #. src: angelo_agent/project_folder.py
 msgid "Checking folder availability…"
 msgstr "폴더 사용 가능 여부 확인 중…"
@@ -10959,6 +11221,7 @@ msgstr "Claude 로그인을 확인하는 중…"
 msgid "Checking your Gemini sign-in…"
 msgstr "Gemini 로그인을 확인하는 중…"
 
+#. src: angelo_agent/providers_page_compute.py
 #. src: angelo_agent/providers_page_groups.py
 #. src: angelo_agent/providers_page_model.py
 #. src: angelo_agent/providers_page_team.py
@@ -11748,6 +12011,14 @@ msgstr "모든 메시 클레이 오버라이드"
 msgid "Clean"
 msgstr "깔끔함"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Clean ({n} meshes · {s} suppressed)"
+msgstr "정상 (메시 {n}개 · {s}개 숨김)"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Clean ({n} meshes)"
+msgstr "정상 (메시 {n}개)"
+
 #. src: angelo_agent/garment_studio_card.py
 msgid "Clean Quads"
 msgstr "깔끔한 쿼드"
@@ -11787,6 +12058,8 @@ msgstr "정리 및 정돈"
 
 #. src: angelo_agent/foliage_ui.py
 #. src: angelo_agent/project_folder.py
+#. src: angelo_agent/scene_qa_ui.py
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/studio_provider_ui.py
 #. src: bpy.types.ANGELO_OT_flesh_colliders.action:'CLEAR'
 msgid "Clear"
@@ -11856,6 +12129,10 @@ msgstr "검색 지우기"
 msgid "Clear solo first, so that every playing layer is merged"
 msgstr "재생 중인 모든 레이어를 병합하려면 먼저 솔로를 해제하세요"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Clear the accepted Scene QA baseline so all findings are reported again"
+msgstr "수락된 씬 QA 기준선을 지워 모든 문제가 다시 보고되도록 합니다"
+
 #. src: angelo_agent/learn_guide_presets.py
 msgid "Clear the active 3D viewport reference guide overlay"
 msgstr "활성 3D 뷰포트 참조 가이드 오버레이를 지웁니다"
@@ -11920,6 +12197,10 @@ msgstr "{light}의 고보/IES 프로젝터를 지웠습니다."
 msgid "Cleared Hair Pose Lock"
 msgstr "헤어 포즈 잠금 해제됨"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Cleared Scene QA baseline"
+msgstr "씬 QA 기준선을 지웠습니다"
+
 #. src: angelo_agent/arch_cad_ui.py
 msgid "Cleared attribute visualizer overlay on '{name}'."
 msgstr "'{name}'의 속성 시각화 오버레이를 지웠습니다."
@@ -11932,6 +12213,10 @@ msgstr "천 진단 오버레이를 지웠습니다"
 #. src: source/blender/blenkernel/intern/collection.cc
 msgid "Cleared the instance collection '%s' of object '%s': a dependency cycle"
 msgstr "인스턴스 컬렉션 '%s'을(를) 지웠습니다(오브젝트 '%s'): 종속성 순환"
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Clearing compute server frame cache…"
+msgstr "연산 서버 프레임 캐시 지우는 중…"
 
 #. src: angelo_agent/garment_pattern_editor_layout.py
 msgid "Click 1st edge then 2nd edge to sew · R: Reverse · K: Kind (Stitch/Zip/Btn/Fold) · X: Delete"
@@ -12141,6 +12426,7 @@ msgstr "클로너 프리셋"
 #. src: angelo_agent/render_region_card.py
 #. src: angelo_agent/rules_sheet.py
 #. src: angelo_agent/scatter_card.py
+#. src: angelo_agent/scene_qa_ui.py
 #. src: angelo_agent/sky_card.py
 msgid "Close"
 msgstr "닫기"
@@ -12201,6 +12487,11 @@ msgstr "천 / 소프트바디 머티리얼"
 msgid "Cloth Diagnosis: max stretch {s}x, {pen} penetrating verts"
 msgstr "천 진단: 최대 늘어남 {s}x, 관통 버텍스 {pen}개"
 
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'CLOTH'
+msgid "Cloth Simulation"
+msgstr "천 시뮬레이션"
+
 #. src: angelo_agent/garment_studio_card.py
 msgid "Clothing"
 msgstr "의상"
@@ -12221,13 +12512,9 @@ msgstr "의상 리핏은 체형 프로필 없이도 의상을 캐릭터에 정�
 msgid "Clothing refit action could not run"
 msgstr "의상 리핏 작업을 실행할 수 없습니다"
 
-#. src: angelo_agent/voice.py
+#. src: angelo_agent/voice_dictate.py
 msgid "Cloud speech-to-text fallback"
 msgstr "클라우드 음성 인식 폴백"
-
-#. src: angelo_agent/voice.py
-msgid "Cloud speech-to-text fallback (not configured)"
-msgstr "클라우드 음성 인식 폴백 (미구성)"
 
 #. src: angelo_agent/sky_card.py
 msgid "Clouds"
@@ -12667,6 +12954,10 @@ msgstr "컴팩트 로우폴리 프로파일"
 msgid "Compare"
 msgstr "비교"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Compare 3D checkpoints across vertices, shaders and keyframes, turn web review pins into Lasso chat tasks and search local assets with a fast visual and text index."
+msgstr "버텍스, 셰이더 및 키프레임 전반에서 3D 체크포인트를 비교하고, 웹 리뷰 핀을 올가미 채팅 작업으로 전환하며, 빠른 시각 및 텍스트 인덱스로 로컬 에셋을 검색합니다."
+
 #. src: angelo_agent/diagnostics_panel_ui.py
 msgid "Compare live scene against the pinned provenance digest and list stale input categories"
 msgstr "현재 씬을 고정된 출처 다이제스트와 비교하고 오래된 입력 카테고리 목록 표시"
@@ -12746,6 +13037,10 @@ msgstr "완료된 애니메이션 프레임은 유지되며, 작업이 쓴 나�
 msgid "Compose multi-step image and 3D generation"
 msgstr "여러 단계의 이미지 및 3D 생성을 구성합니다"
 
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "Composited {sources} clouds into '{name}' ({splats} splats)."
+msgstr "{sources}개의 클라우드를 '{name}'(으)로 합성했습니다({splats}개 스플랫)."
+
 #. src: angelo_agent/studio_provider_ui.py
 msgid "Composition only"
 msgstr "구도만 유지"
@@ -12777,6 +13072,18 @@ msgstr "최대 파랑으로 표시할 압축(0.25는 휴식 상태보다 25% 짧
 #. src: bpy.types.ANGELO_OT_garment_procedural_shell.operation:'COMPUTE_FACTORS'
 msgid "Compute Factors"
 msgstr "계수 계산"
+
+#. src: bpy.types.ANGELO_PT_compute_server
+msgid "Compute Server & GPU Pool"
+msgstr "연산 서버 및 GPU 풀"
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "Compute server"
+msgstr "연산 서버"
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "Compute server & GPU pool"
+msgstr "연산 서버 및 GPU 풀"
 
 #. src: angelo_agent/library_overlay_draw.py
 msgid "Concrete & plaster"
@@ -12822,6 +13129,10 @@ msgstr "월드 설정"
 msgid "Configure humanoid bones, expressions, MToon, spring bones and export .vrm"
 msgstr "휴머노이드 본, 표정, MToon, 스프링 본을 구성하고 .vrm으로 내보냅니다"
 
+#. src: angelo_agent/providers_page_compute.py
+msgid "Configured"
+msgstr "구성됨"
+
 #. src: angelo_agent/studio_approvals.py
 msgid "Configured AI Enhance account"
 msgstr "구성된 AI 향상 계정"
@@ -12830,7 +13141,9 @@ msgstr "구성된 AI 향상 계정"
 msgid "Configured VRM MToon on {name}"
 msgstr "{name}에 VRM MToon 구성됨"
 
+#. src: angelo_agent/providers_page_compute.py
 #. src: angelo_agent/providers_page_model.py
+#. src: angelo_agent/server_offload_panel.py
 msgid "Configure…"
 msgstr "구성…"
 
@@ -13142,6 +13455,11 @@ msgstr "{name}에 연결됨 · MCP 도구 1개"
 msgid "Connected to {name} · {count} MCP tools"
 msgstr "{name}에 연결됨 · MCP 도구 {count}개"
 
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Connected · {ms} ms"
+msgstr "연결됨 · {ms} ms"
+
 #. src: angelo_agent/chat_titles.py
 msgid "Connecting"
 msgstr "연결 중"
@@ -13174,6 +13492,11 @@ msgstr "연결 그룹"
 #. src: angelo_agent/ui.py
 msgid "Connection setup lives here, not in the chat editor"
 msgstr "연결 설정은 채팅 에디터가 아니라 여기에서 합니다"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Connection timed out"
+msgstr "연결 시간 초과"
 
 #. src: angelo_agent/ui.py
 msgid "Connections are in Preferences > AI Providers."
@@ -13318,9 +13641,17 @@ msgstr "메시로 변환하세요(오브젝트 > 변환 > 메시)"
 msgid "Convert it to a mesh (Object > Convert > Mesh) if it should appear on the web"
 msgstr "웹에 나타나야 한다면 메시로 변환하세요(오브젝트 > 변환 > 메시)"
 
+#. src: angelo_agent/gsplat_quad_pbr.py
+msgid "Convert selected 3D Gaussian Splats into a quad mesh with Auto-UV and baked Albedo/Normal/Roughness PBR maps"
+msgstr "선택한 3D Gaussian Splat을 Auto-UV 및 베이크된 Albedo/Normal/Roughness PBR 맵이 포함된 쿼드 메시로 변환합니다"
+
 #. src: angelo_agent/hair_sculpt_curve_ops.py
 msgid "Convert selected or boundary edge chains on a mesh into editable Angelo hair guide curves"
 msgstr "메시의 선택된 에지 또는 경계 에지 체인을 편집 가능한 Angelo 헤어 가이드 커브로 변환합니다"
+
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "Convert the active mesh into a native relightable 3D Gaussian Splat cloud"
+msgstr "활성 메시를 네이티브 재조명 가능 3D Gaussian Splat 클라우드로 변환합니다"
 
 #. src: bpy.types.ANGELO_OT_export_vmd.fps_mode:'RESAMPLE'
 msgid "Convert to 30 fps"
@@ -13572,8 +13903,8 @@ msgid "Could not check for updates"
 msgstr "업데이트를 확인하지 못했습니다"
 
 #. src: angelo_agent/voice_ui.py
-msgid "Could not check the macOS dictation helper: {detail}"
-msgstr "macOS 받아쓰기 도우미를 확인할 수 없습니다: {detail}"
+msgid "Could not check the offline dictation helper: {detail}"
+msgstr "오프라인 받아쓰기 도우미를 확인할 수 없습니다: {detail}"
 
 #. src: source/blender/blenkernel/intern/fluid.cc
 msgid "Could not clear the fluid cache"
@@ -13606,6 +13937,15 @@ msgstr "{tool}을(를) 열 수 없습니다: {reason}"
 #. src: angelo_agent/helpers_reports.py
 msgid "Could not preserve path {path} in the version"
 msgstr "버전에서 경로 {path}을(를) 유지할 수 없습니다"
+
+#. src: angelo_agent/semantic_asset_agent.py
+msgid "Could not pull '{name}': {error}"
+msgstr "'{name}'을(를) 가져올 수 없습니다: {error}"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Could not reach compute server"
+msgstr "연산 서버에 연결할 수 없습니다"
 
 #. src: angelo_agent/foliage_gen_build.py
 msgid "Could not read valid image dimensions"
@@ -14012,6 +14352,10 @@ msgstr "COR 헬퍼 및 보정 키가 포함된 클린룸 Angelo Studio 휴머노
 msgid "Create, activate, mark, delete, or restore a non-destructive scene take"
 msgstr "비파괴적 씬 테이크 생성, 활성화, 표시, 삭제 또는 복원"
 
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "Created 3DGS cloud '{name}' ({splats} splats)."
+msgstr "3DGS 클라우드 '{name}' 생성됨({splats}개 스플랫)."
+
 #. src: angelo_agent/hair_ui.py
 msgid "Created Crown Parting ({name})"
 msgstr "정수리 가르마 생성됨({name})"
@@ -14190,6 +14534,14 @@ msgstr "또렷한 직립 (97%)"
 #. src: angelo_agent/animator_pack_card_text.py
 msgid "Crisp · 97%"
 msgstr "또렷함 · 97%"
+
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "Crop or prune floaters directly on a 3D Gaussian Splat cloud"
+msgstr "3D Gaussian Splat 클라우드에서 직접 플로터를 자르거나 제거합니다"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Crop, prune floaters, composite with Spherical Harmonics rotation, relight with Principled BSDF and convert 3DGS to and from meshes."
+msgstr "자르기, 플로터 제거, 구면 조화 회전 합성, Principled BSDF 재조명 및 3DGS와 메시 간 변환을 수행합니다."
 
 #. src: angelo_agent/decal_spec.py
 msgid "Cross Screw"
@@ -14472,6 +14824,10 @@ msgstr "{ring}에 보석 시트를 컷했습니다."
 msgid "Cut hair guide curves at cut_t (trimming or splitting) or split a hair wall lengthwise into two locks"
 msgstr "cut_t 위치에서 헤어 가이드 커브를 자르거나(다듬기 또는 분할), 헤어 월을 세로로 두 머리 다발로 분할합니다"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cut installed app footprint by more than half with native VTK-free OpenCASCADE, packed shipped bytecode, on-demand loading for OpenUSD, Hydra and Cycles OSL, and leaner release binaries."
+msgstr "VTK가 없는 네이티브 OpenCASCADE, 압축된 바이트코드 내장, OpenUSD·Hydra·Cycles OSL의 온디맨드 로딩, 더 가벼워진 릴리스 바이너리를 통해 설치된 앱 용량을 절반 이상 줄입니다."
+
 #. src: angelo_agent/foliage_gen_spec.py
 msgid "Cut out the parts"
 msgstr "파트 오려내기"
@@ -14752,6 +15108,10 @@ msgstr "기본값"
 msgid "Default 2 GiB. Parts of your scene that did not change are stored only once, so this usually holds many restore points. Raise it for very large scenes, or set 0 for no limit."
 msgstr "기본값은 2 GiB입니다. 씬에서 변경되지 않은 부분은 한 번만 저장되므로 보통 많은 복원 지점을 담을 수 있습니다. 매우 큰 씬이라면 값을 늘리고, 제한을 없애려면 0으로 설정하세요."
 
+#. src: bpy.types.ANGELO_OT_server_offload_config.default_offload
+msgid "Default Heavy Jobs to Server"
+msgstr "무거운 작업을 기본적으로 서버로 전송"
+
 #. src: bpy.types.ANGELO_OT_cloth_refit_export.default_visible
 msgid "Default Visible"
 msgstr "기본 표시"
@@ -14839,6 +15199,10 @@ msgstr "삭제"
 msgid "Delete '{name}'?"
 msgstr "'{name}'을(를) 삭제하시겠습니까?"
 
+#. src: angelo_agent/agent_macro_card.py
+msgid "Delete Macro"
+msgstr "매크로 삭제"
+
 #. src: angelo_agent/animator_selection_sets.py
 #. src: bpy.types.ANGELO_OT_anim_selection_set.operation:'DELETE'
 msgid "Delete Set"
@@ -14902,6 +15266,10 @@ msgstr "“{title}”을(를) 삭제할까요?"
 #. src: angelo_agent/chat_titles.py
 msgid "Deleted a file"
 msgstr "파일을 삭제함"
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Deleted macro '{name}'."
+msgstr "매크로 '{name}'을(를) 삭제했습니다."
 
 #. src: angelo_agent/animator_selection_sets.py
 msgid "Deleted selection set '{name}'."
@@ -15064,6 +15432,9 @@ msgid "Describe what your character does; get it on the rig"
 msgstr "캐릭터가 하는 일을 설명하면 리그에 들어갑니다"
 
 #. src: angelo_agent/flow_templates.py
+#. src: angelo_agent/semantic_asset_agent.py
+#. src: bpy.types.ANGELO_OT_macro_save_last.description
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.query
 msgid "Description"
 msgstr "설명"
 
@@ -15079,6 +15450,10 @@ msgstr "사막 덤불"
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Design and cast millimeter-scale jewelry with Jewelry Studio: US/EU/UK/JP ring shanks, 10 gemstone cuts with seat cutters, prong/bezel/pave settings, engraving, castability preflight, shrinkage-compensated STL/3MF export, Cycles dispersion presets, and Rhino .3dm import."
 msgstr "Jewelry Studio로 밀리미터 단위 주얼리를 설계·주조하세요: US/EU/UK/JP 링 섕크, 시트 커터가 포함된 10종 보석 컷, 프롱/베젤/파베 세팅, 각인, 주조 사전 검사, 수축 보정 STL/3MF 내보내기, Cycles 분산 프리셋, Rhino .3dm 가져오기."
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Desktop Offload"
+msgstr "데스크톱 오프로드"
 
 #. src: angelo_agent/hair_sculpt_curve_ops.py
 #. src: bpy.types.ANGELO_OT_stylized_hair_crown.action:'DETACH'
@@ -15116,7 +15491,7 @@ msgstr "추가한 “디테일 키트” 패널이 이제 가늘어지는 측면
 msgid "Detail Kit splits the faces you choose into seeded panels with greebles, hangs cables or runs pipes between objects, and adds its node groups to the file as modifiers you can reuse."
 msgstr "디테일 키트는 선택한 면을 시드 패널과 그리블로 나누고, 오브젝트 사이에 케이블을 늘어뜨리거나 파이프를 놓으며, 노드 그룹을 재사용할 수 있는 모디파이어로 파일에 추가합니다."
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'DETAIL_LIGHTING'
 msgid "Detail Lighting"
 msgstr "디테일 라이팅"
 
@@ -15270,7 +15645,7 @@ msgstr "직접 라이트"
 msgid "Direct MCP and CLI tools run Angelo's modeling, shading and rendering tools, parallel background parts and headless --file edits directly."
 msgstr "직접 MCP 및 CLI 도구로 Angelo의 모델링, 셰이딩 및 렌더링 도구, 백그라운드 병렬 파트, 헤드리스 --file 편집을 바로 실행할 수 있습니다."
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'LIGHTING_ONLY'
 msgid "Direct and indirect lighting without albedo textures"
 msgstr "알베도 텍스처 없는 직접 및 간접 조명"
 
@@ -15283,11 +15658,11 @@ msgstr "직접 표면 근접 웨이트 전송"
 msgid "Direct the scene and Media Studio through chat"
 msgstr "채팅으로 씬과 Media Studio를 지휘합니다"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'D3D12'
 msgid "Direct3D 12"
 msgstr "Direct3D 12"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'D3D12'
 msgid "Direct3D 12 RHI (Windows)"
 msgstr "Direct3D 12 RHI (Windows용)"
 
@@ -15345,6 +15720,15 @@ msgstr "디렉터 모드는 3D 뷰와 채팅을 앞에 둡니다. Blender의 모
 msgid "Directory"
 msgstr "디렉터리"
 
+#. src: angelo_agent/bake_maps_operator.py
+#. src: bpy.types.ANGELO_OT_bake_maps.incremental
+msgid "Dirty Tiles Only"
+msgstr "변경된 타일만"
+
+#. src: source/blender/editors/object/object_bake_api.cc
+msgid "Dirty UDIM Tiles"
+msgstr "변경된 UDIM 타일"
+
 #. src: angelo_agent/providers_page_external.py
 msgid "Disable"
 msgstr "비활성화"
@@ -15368,6 +15752,10 @@ msgstr "여기서 언제든지 비활성화할 수 있습니다. 이미 대기�
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "DisableUpdateCheck turns update checks and downloads off, UpdateFeedURL points them at your own copy of the signed update file, and DisableCrashReporting turns crash reports off."
 msgstr "DisableUpdateCheck는 업데이트 확인과 다운로드를 끄고, UpdateFeedURL은 이들이 서명된 업데이트 파일의 자체 사본을 가리키게 하며, DisableCrashReporting은 충돌 보고를 끕니다."
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "Disabled"
+msgstr "비활성화됨"
 
 #. src: angelo_agent/shelves_migrator_ui.py
 msgid "Disabled Proportional Editing falloff."
@@ -15619,6 +16007,7 @@ msgid "Don't use"
 msgstr "사용 안 함"
 
 #. src: angelo_agent/activity_text.py
+#. src: angelo_agent/agent_macro_card.py
 #. src: angelo_agent/animator_pack_card_text.py
 #. src: angelo_agent/anime_card.py
 #. src: angelo_agent/arch_cad_card.py
@@ -15643,6 +16032,7 @@ msgstr "사용 안 함"
 #. src: angelo_agent/pixel_art_card.py
 #. src: angelo_agent/pro_scene_card.py
 #. src: angelo_agent/rig_transfer_card.py
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/session_page.py
 #. src: angelo_agent/shape_key_card.py
 #. src: angelo_agent/shelves_migrator_card.py
@@ -16201,6 +16591,26 @@ msgstr "예비 실행 계획만"
 msgid "Dry grass"
 msgstr "마른 풀"
 
+#. src: angelo_agent/activity_text.py
+msgid "Dry-run"
+msgstr "드라이런"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Dry-run probe · {summary}"
+msgstr "드라이런 검사 · {summary}"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Dry-run probe: Angelo restores scene data and modified workspace files automatically when the script finishes."
+msgstr "드라이런 검사: 스크립트가 완료되면 Angelo가 씬 데이터와 수정된 작업 공간 파일을 자동으로 복원합니다."
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Dry-run probe: Angelo runs on a copy and rolls back automatically. Nothing changes in your scene."
+msgstr "드라이런 검사: Angelo가 복사본에서 실행한 뒤 자동으로 롤백합니다. 씬에는 아무것도 변경되지 않습니다."
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Dry-run rolled back · scene unchanged"
+msgstr "드라이런 롤백됨 · 씬 변경 없음"
+
 #. src: angelo_agent/scatter_text.py
 msgid "Dune grass"
 msgstr "사구 풀"
@@ -16320,6 +16730,10 @@ msgstr "EEVEE 셀과 NPR 라이트는 EEVEE 전용 셰이더 노드를 사용합
 #. src: angelo_agent/jewelry_card_spec.py
 msgid "EU"
 msgstr "EU"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "EV {ev:+.1f}"
+msgstr "EV {ev:+.1f}"
 
 #. src: angelo_agent/bake_maps_card.py
 msgid "Each PBR map the materials use, as a texture set in {folder}. Your materials and images stay as they are."
@@ -16514,7 +16928,7 @@ msgstr "에지 → 커브"
 msgid "Edit"
 msgstr "편집"
 
-#. src: angelo_agent/animator_trails_ghost.py
+#. src: angelo_agent/animator_trails_draw.py
 msgid "Edit 3D Motion Trail — {target} | Knots: {count} | Active: {active}"
 msgstr "3D 모션 트레일 편집 — {target} | 매듭점: {count} | 활성: {active}"
 
@@ -16874,9 +17288,13 @@ msgstr "에이전트의 씬 변경을 적용하기 전에 글로벌 되살리기
 msgid "Enable Keep Detail to preserve objects or scenes that depend on the detail."
 msgstr "디테일에 의존하는 오브젝트나 씬을 보존하려면 ‘디테일 유지’를 켜세요."
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.use_hardware_ray_tracing
 msgid "Enable Lumen hardware ray tracing on supported GPUs"
 msgstr "지원되는 GPU에서 Lumen 하드웨어 레이 트레이싱 활성화"
+
+#. src: bpy.types.ANGELO_OT_server_offload_config.enabled
+msgid "Enable Server Offload"
+msgstr "서버 오프로드 활성화"
 
 #. src: angelo_agent/v27_physics_card.py
 msgid "Enable Strain-Threshold Tearing"
@@ -16886,6 +17304,11 @@ msgstr "변형률 임계 찢어짐 활성화"
 msgid "Enable VRM MToon settings and build a clean viewport shader on the active material"
 msgstr "활성 머티리얼에서 VRM MToon 설정을 활성화하고 깔끔한 뷰포트 셰이더를 구성합니다"
 
+#. src: angelo_agent/vrm_sandbox.py
+#. src: bpy.types.ANGELO_OT_vrm_sandbox_toggle.use_webcam
+msgid "Enable Webcam MoCap"
+msgstr "웹캠 MoCap 활성화"
+
 #. src: angelo_agent/foliage_brush.py
 msgid "Enable at least one species in the Foliage palette first"
 msgstr "먼저 폴리지 팔레트에서 식물종을 하나 이상 활성화하세요"
@@ -16893,6 +17316,10 @@ msgstr "먼저 폴리지 팔레트에서 식물종을 하나 이상 활성화하
 #. src: angelo_agent/foliage_stroke.py
 msgid "Enable at least one species in the foliage palette before painting"
 msgstr "페인팅하기 전에 폴리지 팔레트에서 식물종을 하나 이상 활성화하세요"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Enable incremental dirty-tile Cycles baking, tablet pressure and tilt curves, and LRU UDIM tile streaming up to 8K."
+msgstr "변경된 타일만 증분 베이크하는 Cycles 베이크, 태블릿 필압 및 기울기 커브, 최대 8K의 LRU UDIM 타일 스트리밍을 활성화합니다."
 
 #. src: angelo_agent/garment_studio_card.py
 msgid "Enable split-normal baking first"
@@ -17231,6 +17658,10 @@ msgstr "유효한 Scenario 프로젝트 ID를 입력하세요"
 msgid "Enter a valid Soul ID (letters, numbers, hyphens or underscores, up to 128 characters)"
 msgstr "유효한 Soul ID를 입력하세요(영문자, 숫자, 하이픈 또는 밑줄, 최대 128자)"
 
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Enter a valid asset folder path first."
+msgstr "먼저 유효한 에셋 폴더 경로를 입력하세요."
+
 #. src: angelo_agent/jewelry_card_spec.py
 msgid "Enter a valid size for the selected standard."
 msgstr "선택한 규격에 유효한 치수를 입력하세요."
@@ -17399,6 +17830,7 @@ msgid ""
 msgstr ""
 "오류: 커브 오브젝트에 포인트가 너무 많습니다. 커브 해상도나 커브 수를 줄여 해결하세요.\n"
 
+#. src: angelo_agent/lasso_target_select.py
 #. src: angelo_agent/render_region_draw.py
 msgid "Esc cancels"
 msgstr "Esc로 취소"
@@ -17411,6 +17843,10 @@ msgstr "이제 Escape를 누르면 채팅 입력란의 입력이 끝나므로, �
 #. src: angelo_agent/usage_view.py
 msgid "Estimate"
 msgstr "추정치"
+
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "Estimate planar normals and attach a Cycles/EEVEE Principled BSDF relighting shader"
+msgstr "평면 노멀을 추정하고 Cycles/EEVEE Principled BSDF 재조명 셰이더를 연결합니다"
 
 #. src: angelo_agent/planning_text.py
 msgid "Estimate: {estimate}"
@@ -17774,6 +18210,10 @@ msgstr "단위, 다중 오브젝트 플레이트 및 머티리얼 색상과 함�
 msgid "Export 3D models to five additional formats missing from stock Blender 5.x: 3MF (.3mf), COLLADA 1.4.1 (.dae), AutoCAD DXF (.dxf) with 2D projections, X3D 3.3 (.x3d) and MikuMikuDance PMX 2.0 (.pmx)."
 msgstr "기본 Blender 5.x에 없는 5가지 추가 형식으로 3D 모델을 내보냅니다: 3MF (.3mf), COLLADA 1.4.1 (.dae), 2D 투영 지원 AutoCAD DXF (.dxf), X3D 3.3 (.x3d), MikuMikuDance PMX 2.0 (.pmx)."
 
+#. src: angelo_agent/arch_cad_card.py
+msgid "Export 3DM"
+msgstr "3DM 내보내기"
+
 #. src: bpy.types.ANGELO_OT_export_vrm.include_arkit_custom
 msgid "Export ARKit 52 Custom Expressions"
 msgstr "ARKit 52 커스텀 표정 내보내기"
@@ -17834,14 +18274,24 @@ msgstr "Deep EXR 내보내기"
 msgid "Export FBX, glTF or a procedural motion player for Unity, Unreal, Godot or Roblox Studio"
 msgstr "Unity, Unreal, Godot 또는 Roblox Studio용으로 FBX, glTF 또는 프로시저럴 모션 플레이어 내보내기"
 
+#. src: angelo_agent/gsplat_quad_pbr.py
+#. src: bpy.types.ANGELO_OT_gsplat_to_quad_pbr.output_dir
+msgid "Export Folder"
+msgstr "내보내기 폴더"
+
 #. src: angelo_agent/cloth_refit_card.py
 #. src: bpy.types.ANGELO_OT_cloth_refit_export.export_mode
+#. src: bpy.types.ANGELO_OT_macro_batch_run.export_format
 msgid "Export Format"
 msgstr "내보내기 형식"
 
 #. src: angelo_agent/arch_cad_card.py
 msgid "Export IFC"
 msgstr "IFC 내보내기"
+
+#. src: angelo_agent/arch_cad_card.py
+msgid "Export IGES"
+msgstr "IGES 내보내기"
 
 #. src: bpy.types.ANGELO_OT_export_vmd.export_ik_states
 msgid "Export IK On/Off Switches"
@@ -17883,6 +18333,10 @@ msgstr "패턴 내보내기"
 #. src: angelo_agent/pixel_art_export.py
 msgid "Export Pixel Art Texture"
 msgstr "픽셀 아트 텍스처 내보내기"
+
+#. src: angelo_agent/arch_cad_card.py
+msgid "Export STEP"
+msgstr "STEP 내보내기"
 
 #. src: bpy.types.ANGELO_OT_export_pmx.export_morphs
 #. src: bpy.types.ANGELO_OT_export_vmd.export_morphs
@@ -18132,6 +18586,10 @@ msgstr "X3D({file}) 내보내기 완료: 셰이프 {shapes}개, 버텍스 {verts
 msgid "Exported blockout guides ({passes} passes, {frames} frames) to {folder}."
 msgstr "블록아웃 가이드({passes}패스, {frames}프레임)를 {folder}로 내보냈습니다."
 
+#. src: angelo_agent/blockout_video_ui.py
+msgid "Exported blockout guides ({passes} passes, {rendered} rendered, {cached} cached) to {folder}."
+msgstr "블록아웃 가이드를 {folder}에 내보냈습니다({passes}개 패스, {rendered}개 렌더, {cached}개 캐시)."
+
 #. src: angelo_agent/cloth_refit_ops.py
 msgid "Exported clothing setup ({mode}) for '{garment}'"
 msgstr "'{garment}'의 의상 설정({mode})을 내보냈습니다"
@@ -18246,10 +18704,18 @@ msgstr "연장 (mm)"
 msgid "Extend Along Tangent"
 msgstr "탄젠트를 따라 연장"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Extend Live-Link with bidirectional coordinate conversion, loop suppression and live delta sync for Godot, Unity and Unreal plugins."
+msgstr "Godot, Unity, Unreal 플러그인용 양방향 좌표 변환, 루프 억제 및 실시간 델타 동기화로 Live-Link를 확장합니다."
+
 #. src: angelo_agent/garment_studio_card.py
 #. src: bpy.types.ANGELO_OT_garment_pattern_edit.operation:'EXTEND_OUTLINE'
 msgid "Extend Outline"
 msgstr "외곽선 연장"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Extend native GPU kernels for deformable physics, smoke, fire, liquids, erosion and procedural textures to HIP/ROCm and oneAPI."
+msgstr "변형 물리, 연기, 불, 액체, 침식 및 절차적 텍스처용 네이티브 GPU 커널을 HIP/ROCm 및 oneAPI로 확장합니다."
 
 #. src: angelo_agent/retopo_surface_draw.py
 msgid "Extend selected or open boundary edges of a retopology mesh and snap onto the source surface"
@@ -18964,6 +19430,7 @@ msgstr "스트로크 페이드"
 #. src: angelo_agent/flow_chat.py
 #. src: angelo_agent/job_chat.py
 #. src: angelo_agent/review_text.py
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/session_page.py
 #. src: angelo_agent/studio_state.py
 #. src: angelo_agent/studio_workflows.py
@@ -19011,6 +19478,10 @@ msgstr "빠름 16x16x16"
 msgid "Fast 3-pose arm, cross-reach, and seated clearance screen"
 msgstr "팔, 교차 뻗기 및 착석 자세 3포즈 고속 간격 검사"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Fast 3D check"
+msgstr "빠른 3D 검사"
+
 #. src: angelo_agent/animator_path_timing.py
 #. src: bpy.types.ANGELO_OT_anim_apply_ease_preset.preset:'QUINT_OUT'
 msgid "Fast launch with long delicate settle"
@@ -19049,7 +19520,7 @@ msgstr "빠른 모드 · 켜짐"
 msgid "Fast off"
 msgstr "빠른 모드 끄기"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode:'LUMEN_REALTIME'
 msgid "Fast real-time Lumen global illumination and reflections"
 msgstr "빠른 실시간 Lumen 전역 조명 및 반사"
 
@@ -19203,12 +19674,14 @@ msgstr "파일 출력 {node}: {slot}"
 #. src: bpy.types.ANGELO_OT_export_vrm.filepath
 #. src: bpy.types.ANGELO_OT_export_vrma.filepath
 #. src: bpy.types.ANGELO_OT_export_x3d.filepath
+#. src: bpy.types.ANGELO_OT_face_audio_lipsync.filepath
 #. src: bpy.types.ANGELO_OT_face_capture.filepath
 #. src: bpy.types.ANGELO_OT_garment_export_pattern.filepath
 #. src: bpy.types.ANGELO_OT_garment_import_pattern.filepath
 #. src: bpy.types.ANGELO_OT_import_cad.filepath
 #. src: bpy.types.ANGELO_OT_import_pmx.filepath
 #. src: bpy.types.ANGELO_OT_import_vmd.filepath
+#. src: bpy.types.ANGELO_OT_import_vrm.filepath
 #. src: bpy.types.ANGELO_OT_pixel_art_export.filepath
 #. src: bpy.types.ANGELO_OT_web_export.filepath
 msgid "File Path"
@@ -19266,11 +19739,13 @@ msgstr "파일 › 가져오기 › FBX로 가져오면 본이 자식 본을 향
 msgid "Filepath used for exporting the file"
 msgstr "파일 내보내기에 사용할 경로"
 
+#. src: bpy.types.ANGELO_OT_face_audio_lipsync.filepath
 #. src: bpy.types.ANGELO_OT_face_capture.filepath
 #. src: bpy.types.ANGELO_OT_garment_import_pattern.filepath
 #. src: bpy.types.ANGELO_OT_import_cad.filepath
 #. src: bpy.types.ANGELO_OT_import_pmx.filepath
 #. src: bpy.types.ANGELO_OT_import_vmd.filepath
+#. src: bpy.types.ANGELO_OT_import_vrm.filepath
 msgid "Filepath used for importing the file"
 msgstr "파일을 가져오는 데 사용되는 파일 경로"
 
@@ -19398,6 +19873,10 @@ msgstr "두피 틈 채움({name})"
 msgid "Filled {count} instances"
 msgstr "인스턴스 {count}개 채움"
 
+#. src: angelo_agent/arch_cad_card.py
+msgid "Fillet"
+msgstr "필렛"
+
 #. src: angelo_agent/foliage_spec.py
 msgid "Fills spaces around trees and shrubs"
 msgstr "나무와 관목 주변 빈 공간 채움"
@@ -19410,7 +19889,7 @@ msgstr "영화 및 사진"
 msgid "Filter"
 msgstr "필터"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.final_settle_frames
 msgid "Final Settle Frames"
 msgstr "최종 안정화 프레임"
 
@@ -19641,6 +20120,7 @@ msgstr "사용 중인 도구를 끝낸 다음 다시 시도하세요."
 msgid "Finish what is on screen, then drop the photo again"
 msgstr "화면에 있는 작업을 마친 뒤 사진을 다시 드롭하세요"
 
+#. src: angelo_agent/lasso_target_select.py
 #. src: angelo_agent/markup_ui.py
 msgid "Finish what you're doing in the 3D view first"
 msgstr "먼저 3D 뷰에서 하던 작업을 마치세요"
@@ -20153,6 +20633,16 @@ msgstr "플로우는 이미지를 입력으로 받습니다. 3D 모델은 아직
 msgid "Flows: {names}"
 msgstr "흐름: {names}"
 
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'FLUID_LIQUID'
+msgid "Fluid Liquid"
+msgstr "유체 액체"
+
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'FLUID_SMOKE'
+msgid "Fluid Smoke/Fire"
+msgstr "유체 연기/불"
+
 #. src: angelo_agent/learn_routes_angelo_text.py
 #. src: angelo_agent/v30_fluids_card.py
 #. src: angelo_agent/v30_fluids_ui.py
@@ -20257,6 +20747,10 @@ msgstr "외부 텍스처용 폴더, 비어 있으면 FBX 폴더"
 #. src: bpy.types.ANGELO_OT_studio_folder.name
 msgid "Folder name"
 msgstr "폴더 이름"
+
+#. src: angelo_agent/agent_macro_card.py
+msgid "Folder of .glb / .obj / .usd / .blend assets"
+msgstr ".glb / .obj / .usd / .blend 에셋 폴더"
 
 #. src: source/blender/editors/io/io_fbx_ops.cc
 msgid "Folder textures are looked up beside, or the FBX folder when empty"
@@ -20441,6 +20935,7 @@ msgid "Fracture Shards"
 msgstr "파쇄 조각 수"
 
 #. src: angelo_agent/learn_cards.py
+#. src: bpy.types.ANGELO_OT_scene_qa_jump_frame.frame
 msgid "Frame"
 msgstr "프레임"
 
@@ -20769,7 +21264,7 @@ msgstr "전신"
 msgid "Full Eternity Band"
 msgstr "풀 이터니티 밴드"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'LIT'
 msgid "Full Lumen / lighting and post-processing"
 msgstr "전체 Lumen / 조명 및 포스트 프로세싱"
 
@@ -20817,15 +21312,15 @@ msgstr "가구"
 msgid "Futuristic"
 msgstr "미래적"
 
-#. src: angelo_agent/animator_trails_ghost.py
+#. src: angelo_agent/animator_trails_draw.py
 msgid "F{frame}"
 msgstr "F{frame}"
 
-#. src: angelo_agent/animator_trails_ghost.py
+#. src: angelo_agent/animator_trails_draw.py
 msgid "F{frame} ({side})"
 msgstr "F{frame} ({side})"
 
-#. src: angelo_agent/animator_trails_ghost.py
+#. src: angelo_agent/animator_trails_draw.py
 msgid "F{frame} · {speed:.2f} m/s"
 msgstr "F{frame} · {speed:.2f} m/s"
 
@@ -20860,6 +21355,11 @@ msgstr "GPU 분할 상태"
 #. src: source/blender/makesrna/intern/rna_userdef.cc
 msgid "GPU backend to use (requires restarting Angelo for changes to take effect)"
 msgstr "GPU 백엔드 사용(변경 사항을 적용하려면 Angelo를 다시 시작해야 함)"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "GPU pool: {a}/{m} active · {w} warm"
+msgstr "GPU 풀: {a}/{m} 활성 · {w} 대기 중"
 
 #. src: angelo_agent/web_export_ui.py
 #. src: bpy.types.ANGELO_OT_web_export.textures:'KTX2'
@@ -21275,6 +21775,14 @@ msgstr "미디어 생성"
 #. src: angelo_agent/studio_approvals.py
 msgid "Generate media with API credits"
 msgstr "API 크레딧으로 미디어 생성"
+
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Generate multilingual ARKit-52 lip-sync keyframes from a WAV file or VSE audio strip"
+msgstr "WAV 파일 또는 VSE 오디오 스트립에서 다국어 ARKit-52 립싱크 키프레임을 생성합니다"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Generate multilingual audio-to-ARKit-52 lip-sync, track webcam and VMC motion and preview VRM 1.0 avatars with live SpringBones."
+msgstr "다국어 오디오-ARKit-52 립싱크를 생성하고, 웹캠 및 VMC 모션을 추적하며, 라이브 SpringBones로 VRM 1.0 아바타를 미리봅니다."
 
 #. src: angelo_agent/studio_ops.py
 msgid "Generate must be confirmed in Media Studio"
@@ -21911,7 +22419,7 @@ msgstr "결선"
 msgid "Graph Editor / Timeline > Sliders (or + > Rig > Animator Pack)"
 msgstr "그래프 에디터 / 타임라인 > 슬라이더 (또는 + > 리그 > 애니메이터 팩)"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi
 msgid "Graphics RHI"
 msgstr "그래픽 RHI"
 
@@ -22420,7 +22928,7 @@ msgstr "하드니스"
 msgid "Hardware"
 msgstr "하드웨어"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.use_hardware_ray_tracing
 msgid "Hardware Ray Tracing"
 msgstr "하드웨어 레이 트레이싱"
 
@@ -22840,7 +23348,7 @@ msgstr "높음 — 복잡한 계획"
 msgid "Higher values resist folding. 1.0 uses the preset at this weight"
 msgstr "값이 높을수록 접힘에 강합니다. 1.0은 이 가중치로 프리셋을 사용합니다"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode:'LUMEN_HIGH'
 msgid "Higher-quality Lumen GI, reflections, and Virtual Shadow Maps"
 msgstr "고품질 Lumen GI, 반사 및 Virtual Shadow Maps"
 
@@ -23296,6 +23804,10 @@ msgstr "IME 대체"
 msgid "IME Result"
 msgstr "IME 결과"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "INTERSECTING: {a} ↔ {b} ({mm:.2f} mm penetration)"
+msgstr "교차 중: {a} ↔ {b} (관통 {mm:.2f} mm)"
+
 #. src: angelo_agent/learn_cards.py
 msgid "IOR"
 msgstr "IOR"
@@ -23617,9 +24129,21 @@ msgstr "비파괴 액션 보관 및 타임 에디터 레이어링과 함께 본,
 msgid "Import Rhino OpenNURBS .3dm (v2-v8), STEP, IGES, or DXF geometry with live dimension calipers"
 msgstr "라이브 치수 캘리퍼와 함께 Rhino OpenNURBS .3dm (v2-v8), STEP, IGES 또는 DXF 지오메트리 가져오기"
 
+#. src: angelo_agent/vrm_panels.py
+msgid "Import VRM"
+msgstr "VRM 가져오기"
+
+#. src: angelo_agent/vrm_panels.py
+msgid "Import VRM (.vrm)"
+msgstr "VRM 가져오기 (.vrm)"
+
 #. src: angelo_agent/model_import_ui.py
 msgid "Import a MikuMikuDance model: mesh, materials, armature with IK limits & inherited motion, weights and morphs as shape keys"
 msgstr "MikuMikuDance 모델 가져오기: 메시, 머티리얼, IK 제한 및 상속 모션이 포함된 아마추어, 웨이트, 셰이프 키 모프"
+
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Import a VRM 1.0 or 0.x avatar with humanoid bones, expressions, MToon and SpringBones"
+msgstr "휴머노이드 본, 표정, MToon 및 SpringBones가 포함된 VRM 1.0 또는 0.x 아바타를 가져옵니다"
 
 #. src: angelo_agent/flow_nodes.py
 #. src: bpy.types.ANGELO_FlowPlaceNode
@@ -23690,6 +24214,10 @@ msgstr "CAD 모델 '{name}'을(를) 가져왔습니다."
 msgid "Imported MMD motion ({file}): {summary}"
 msgstr "MMD 모션 가져오기 완료 ({file}): {summary}"
 
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Imported VRM {version} ({target})"
+msgstr "VRM {version} 가져옴 ({target})"
+
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Imported glTF/GLB models with shape keys no longer show seams when a shape key moves, when you add them through Media Studio, Flow, the Library or the team library: Angelo welds their split seam vertices."
 msgstr "셰이프 키가 있는 glTF/GLB 모델을 Media Studio, 플로우, 라이브러리 또는 팀 라이브러리로 추가해 가져오면, 셰이프 키가 움직일 때 더 이상 이음새가 보이지 않습니다. Angelo가 분할된 이음새 버텍스를 용접합니다."
@@ -23747,7 +24275,7 @@ msgstr "개선 사항"
 msgid "Improved prompt · original kept for Undo"
 msgstr "개선된 프롬프트 · 실행 취소용으로 원본 보관"
 
-#. src: angelo_agent/animator_trails_ghost.py
+#. src: angelo_agent/animator_trails_draw.py
 msgid "In"
 msgstr "인"
 
@@ -23971,6 +24499,10 @@ msgstr "곧 나올 Blender 5.3.1의 수정 사항을 포함합니다. 손상된 
 msgid "Incompressible PBF Liquid Simulation"
 msgstr "비압축 PBF 액체 시뮬레이션"
 
+#. src: angelo_agent/semantic_asset_index.py
+msgid "Incrementally index local & studio 3D assets for semantic and visual search"
+msgstr "시맨틱 및 시각적 검색을 위해 로컬 및 스튜디오 3D 에셋을 증분 인덱싱합니다"
+
 #. src: angelo_agent/learn_cards.py
 #. src: bpy.types.ANGELO_OT_anim_layer.to_index
 #. src: bpy.types.ANGELO_OT_foliage_species_op.index
@@ -24050,6 +24582,14 @@ msgstr "잉크 외곽선"
 #. src: angelo_agent/learn_routes_angelo_text.py
 msgid "Inline Math Expression Geometry Nodes"
 msgstr "인라인 수식 지오메트리 노드"
+
+#. src: bpy.types.ANGELO_OT_macro_batch_run.input_dir
+msgid "Input Folder"
+msgstr "입력 폴더"
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Input folder does not exist"
+msgstr "입력 폴더가 존재하지 않습니다"
 
 #. src: angelo_agent/flow_chat.py
 #. src: angelo_agent/flow_recipe_ui.py
@@ -24315,6 +24855,10 @@ msgstr "라이브 무-Python 엣지 변형 장력 모디파이어 설치, 피직
 msgid "Install or build call-me-sensei-app/unreal-engine, or set the binary path below."
 msgstr "call-me-sensei-app/unreal-engine을 설치하거나 빌드하고, 또는 아래에 실행 파일 경로를 지정하세요."
 
+#. src: angelo_agent/voice_dictate.py
+msgid "Install or bundle Helpers/angelo_dictate for offline voice dictation, or configure a cloud speech-to-text provider fallback."
+msgstr "오프라인 음성 받아쓰기를 위해 Helpers/angelo_dictate를 설치하거나 번들로 포함하거나, 클라우드 음성-텍스트 변환 대체 제공업체를 구성하세요."
+
 #. src: angelo_agent/light_mixer_ui.py
 msgid "Install or clear a procedural Gobo or IESNA LM-63 photometric projector on the active light"
 msgstr "활성 라이트에 프로시저럴 고보 또는 IESNA LM-63 광도 프로젝터 설치 또는 지우기"
@@ -24460,6 +25004,8 @@ msgstr "잘못된 스컬프트 프로그램입니다. 변경 사항이 적용되
 msgid "Inverse Multiquadric"
 msgstr "역다중이차"
 
+#. src: angelo_agent/gsplat_edit_ops.py
+#. src: bpy.types.ANGELO_OT_gsplat_crop.invert
 #. src: source/blender/makesrna/intern/rna_modifier.cc
 msgid "Invert"
 msgstr "반전"
@@ -24857,6 +25403,10 @@ msgstr "주얼리 스튜디오"
 msgid "Jewelry Studio (Rings, Gems, Settings, Casting)"
 msgstr "주얼리 스튜디오 (반지, 보석, 세팅, 주조)"
 
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind
+msgid "Job Type"
+msgstr "작업 유형"
+
 #. src: angelo_agent/job_settings.py
 #. src: source/blender/blenkernel/intern/blendfile.cc
 #. src: source/blender/editors/object/object_bake_api.cc
@@ -24922,6 +25472,10 @@ msgstr "{rig}의 조인트 제한이 켜져 있습니다. 아마츄어 데이터
 msgid "Joints bend no further than a body's"
 msgstr "관절은 몸이 굽힐 수 있는 만큼만 굽혀집니다"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Jump to Frame {f}"
+msgstr "프레임 {f}(으)로 이동"
+
 #. src: angelo_agent/animator_pack_ops.py
 msgid "Jumped to frame {frame}."
 msgstr "프레임 {frame}(으)로 이동했습니다."
@@ -24967,6 +25521,10 @@ msgstr "간격 유지"
 #. src: bpy.types.ANGELO_OT_light_place.keep_light
 msgid "Keep Brightness"
 msgstr "밝기 유지"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Keep Connect Gemini personal Google sign-ins isolated inside each Angelo connection instead of reading or writing the shared OS keyring on Windows, macOS and Linux."
+msgstr "Windows, macOS 및 Linux에서 공유 OS 키링을 읽거나 쓰는 대신, Gemini 연결 개인 Google 로그인을 각 Angelo 연결 내부에 격리하여 유지합니다."
 
 #. src: bpy.types.ANGELO_OT_insert_detail.keep_detail
 msgid "Keep Detail"
@@ -25366,6 +25924,10 @@ msgstr "이 Mac에서는 키체인을 사용할 수 없습니다"
 msgid "Keyed at frames {frames}: the sky moves between its keys"
 msgstr "프레임 {frames}에 키: 하늘은 키 사이에서 움직입니다"
 
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Keyed {count} lip-sync curves ({duration}s)."
+msgstr "{count}개의 립싱크 커브에 키를 설정했습니다({duration}초)."
+
 #. src: angelo_agent/learn_cards.py
 #. src: bpy.types.ANGELO_OT_puppet_pose_mirror.keyframe
 #. src: bpy.types.ANGELO_OT_puppet_pose_tween.keyframe
@@ -25432,7 +25994,9 @@ msgstr "Codex 런타임을 통한 Kimi K3.1 및 K3"
 msgid "Kimi K3.1 is now the default model on Kimi connections while Kimi K3 stays selectable, and Kimi Code subscriptions now connect with their own key in AI Providers."
 msgstr "Kimi 연결의 기본 모델이 Kimi K3.1로 변경되었으며 Kimi K3도 계속 선택할 수 있습니다. 또한 이제 AI 제공업체에서 전용 키로 Kimi Code 구독을 연결할 수 있습니다."
 
+#. src: angelo_agent/semantic_asset_agent.py
 #. src: bpy.types.ANGELO_OT_detail_pieces.kind
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind
 #. src: bpy.types.ANGELO_OT_send_feedback.kind
 #. src: bpy.types.ANGELO_OT_splat_to_mesh.kind
 msgid "Kind"
@@ -25498,7 +26062,7 @@ msgstr "L4 스트랩 및 트림"
 msgid "LINE (Wireframe Edges)"
 msgstr "LINE (와이어프레임 엣지)"
 
-#. src: angelo_agent/animator_trails_ghost.py
+#. src: angelo_agent/animator_trails_draw.py
 msgid "LMB Drag: Move Knot/Handle (Shift: Aligned, Alt: Pull Handle) | X/Y/Z: Axis | L: Speed | RMB: Undo Drag | Enter: Commit | Esc: Cancel"
 msgstr "LMB 드래그: 매듭점/핸들 이동 (Shift: 정렬, Alt: 핸들 당기기) | X/Y/Z: 축 | L: 속도 | RMB: 드래그 취소 | Enter: 확정 | Esc: 취소"
 
@@ -25522,6 +26086,10 @@ msgstr "LOD1 목표 비율"
 msgid "Labels, panel lines, bolts and wear that sit on any surface and shade like it. The surface and its UVs stay as they are."
 msgstr "어떤 표면에도 놓이고 그 표면처럼 음영이 지는 라벨, 패널 선, 볼트, 마모. 표면과 UV는 그대로 유지됩니다."
 
+#. src: angelo_agent/node_graph_coauthor.py
+msgid "Laid out {nodes} nodes ({frames} frames, {reroutes} reroutes)."
+msgstr "{nodes}개의 노드를 배치했습니다(프레임 {frames}개, 리라우트 {reroutes}개)."
+
 #. src: bpy.types.ANGELO_OT_face_expressions.landmarks
 msgid "Landmarks"
 msgstr "기준점"
@@ -25531,6 +26099,8 @@ msgid "Landmarks found on the face"
 msgstr "얼굴에서 찾은 랜드마크"
 
 #. src: angelo_agent/setup_card.py
+#. src: angelo_agent/vrm_sandbox.py
+#. src: bpy.types.ANGELO_OT_face_audio_lipsync.language
 msgid "Language"
 msgstr "언어"
 
@@ -25553,6 +26123,10 @@ msgstr "올가미"
 #. src: angelo_agent/lasso_target_select.py
 msgid "Lasso Target Area"
 msgstr "올가미 대상 영역"
+
+#. src: angelo_agent/agent_macro_card.py
+msgid "Last AI turn: {count} steps ready"
+msgstr "마지막 AI 턴: {count}단계 준비됨"
 
 #. src: angelo_agent/vrm_panels.py
 msgid "Last Export: {tris} tris · {anim} MiB anim · #{sha}"
@@ -25615,13 +26189,17 @@ msgstr "최근 뷰"
 msgid "Latitude"
 msgstr "위도"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.low_memory
 msgid "Launch AgentEditor with -AgentEditorLowMem and a bounded texture pool"
 msgstr "-AgentEditorLowMem 및 제한된 텍스처 풀로 AgentEditor 실행"
 
 #. src: scripts/addons_core/bl_pkg/bl_extension_ops.py
 msgid "Launch Angelo without --offline-mode"
 msgstr "오프라인 모드 없이 Angelo 실행"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Launch faster, render EEVEE and Cycles faster, and cut installed disk, RAM, undo and GPU memory use across the whole app."
+msgstr "더 빠르게 실행하고, EEVEE와 Cycles를 더 빠르게 렌더링하며, 앱 전반에서 디스크, RAM, 실행 취소 및 GPU 메모리 사용량을 줄입니다."
 
 #. src: angelo_agent/anim_layers_ui.py
 #. src: angelo_agent/decal_props.py
@@ -26212,7 +26790,7 @@ msgstr "라이트 {subject}: 소프트 섀도 반경은 옮겨지지 않습니�
 msgid "Light {subject}: {kind} lights don't carry over"
 msgstr "라이트 {subject}: {kind} 라이트는 옮겨지지 않습니다"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'LIGHTING_ONLY'
 msgid "Lighting Only"
 msgstr "조명만"
 
@@ -26466,6 +27044,7 @@ msgstr "파일 나열 중"
 #. src: angelo_agent/pixel_art_card.py
 #. src: angelo_agent/pixel_art_ui.py
 #. src: bpy.types.ANGELO_OT_pixel_art.shading:'LIT'
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'LIT'
 msgid "Lit"
 msgstr "조명"
 
@@ -26622,6 +27201,10 @@ msgstr "실시간 셰이더 노드 미리보기"
 #. src: angelo_agent/garment_studio_card.py
 msgid "Live Tension"
 msgstr "라이브 장력"
+
+#. src: angelo_agent/vrm_panels.py
+msgid "Live VTuber Sandbox"
+msgstr "라이브 VTuber 샌드박스"
 
 #. src: angelo_agent/web_shader_ui.py
 msgid "Live Web Preview is open"
@@ -26981,6 +27564,10 @@ msgstr "{name}의 포즈 잠금됨"
 msgid "Log the channel list info in the terminal. This operator is only available in debug builds of Angelo"
 msgstr "터미널에 채널 목록 정보를 기록합니다. 이 오퍼레이터는 Angelo의 디버그 빌드에서만 사용할 수 있음"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Logged “{name}”"
+msgstr "“{name}” 기록됨"
+
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Long chats send the agent less text: after most edits, your next message no longer repeats the full summary of the last edit."
 msgstr "긴 채팅에서 에이전트에 보내는 텍스트가 줄었습니다. 대부분의 편집 후 다음 메시지가 마지막 편집의 전체 요약을 더 이상 반복하지 않습니다."
@@ -27120,7 +27707,7 @@ msgstr "낮음 (~1천 삼각형)"
 msgid "Low — responsive edits"
 msgstr "낮음 — 빠른 응답 편집"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.low_memory
 msgid "Low-Memory Mode"
 msgstr "저메모리 모드"
 
@@ -27157,11 +27744,11 @@ msgstr "최저"
 msgid "Lowest faces (-Z)"
 msgstr "가장 아래쪽 면(-Z)"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode:'LUMEN_HIGH'
 msgid "Lumen High"
 msgstr "Lumen 높음"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode:'LUMEN_REALTIME'
 msgid "Lumen Real-Time"
 msgstr "Lumen 실시간"
 
@@ -27196,6 +27783,12 @@ msgstr "MLS-MPM 눈, 모래 및 연속체 물리"
 #. src: bpy.types.ANGELO_OT_export_pmx.mmd_scale
 msgid "MMD Scale"
 msgstr "MMD 스케일"
+
+#. src: angelo_agent/agent_macro_card.py
+#. src: bpy.types.ANGELO_OT_macro_batch_run.name
+#. src: bpy.types.ANGELO_OT_macro_run.name
+msgid "Macro Name"
+msgstr "매크로 이름"
 
 #. src: angelo_agent/jewelry_card_spec.py
 msgid "Macro Studio"
@@ -28123,7 +28716,9 @@ msgid "MaterialX Export Folder"
 msgstr "MaterialX 내보내기 폴더"
 
 #. src: angelo_agent/library_overlay_draw.py
+#. src: angelo_agent/semantic_asset_agent.py
 #. src: bpy.types.ANGELO_OT_library_open.kind:'TEXTURE'
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind:'material'
 msgid "Materials"
 msgstr "머티리얼"
 
@@ -28195,6 +28790,10 @@ msgstr "최대 골반 드롭"
 msgid "Max Ray Distance"
 msgstr "최대 광선 거리"
 
+#. src: bpy.types.ANGELO_OT_scene_qa_sweep.max_frames
+msgid "Max Sampled Frames"
+msgstr "최대 샘플링 프레임"
+
 #. src: bpy.types.ANGELO_OT_voice_dictate.max_seconds
 msgid "Max Seconds"
 msgstr "최대 초"
@@ -28265,6 +28864,10 @@ msgstr "여유분 측정"
 msgid "Measure Paper_mm grain stretch, KES range compliance, and display-surface crossings on active garment"
 msgstr "활성 의상의 Paper_mm 결 스트레치, KES 범위 준수 및 표시 면 교차 측정"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Measure Selected Pair"
+msgstr "선택한 쌍 측정"
+
 #. src: bpy.types.ANGELO_OT_garment_pattern_edit.operation:'MEASURE_TAPE'
 msgid "Measure Tape"
 msgstr "줄자"
@@ -28280,6 +28883,10 @@ msgstr "표준 치수표와 아바타 신체 및 의상 둘레를 비교 측정�
 #. src: angelo_agent/flesh.py
 msgid "Measure body"
 msgstr "몸 측정"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Measure exact BVH4 surface gap or penetration depth between two selected meshes"
+msgstr "선택한 두 메시 사이의 정확한 BVH4 표면 간격 또는 관통 깊이를 측정합니다"
 
 #. src: bpy.types.Modifier.type:'TENSION'
 msgid "Measure stretch and compression against a rest shape as attributes"
@@ -28583,6 +29190,10 @@ msgstr "모프 타깃(셰이프 키)이 있는 파일의 버텍스를 병합해,
 msgid "Merge every playing layer into one in a single pass: the lowest playing layer is keyed over the frame range so that it alone plays what all did, becomes the bottom layer, and the others are removed (references to them must not be used afterwards)"
 msgstr "재생 중인 모든 레이어를 한 번의 패스로 하나로 병합합니다: 재생 중인 가장 아래 레이어가 프레임 범위에 걸쳐 키가 지정되어 모두가 재생하던 것을 혼자 재생하게 되고 맨 아래 레이어가 되며, 나머지는 제거됩니다(이후 그 레이어에 대한 참조는 사용하면 안 됩니다)"
 
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "Merge selected 3D Gaussian Splat clouds in world space with SH band rotation"
+msgstr "선택한 3D Gaussian Splat 클라우드를 SH 밴드 회전과 함께 월드 공간에 병합합니다"
+
 #. src: source/blender/makesrna/intern/rna_action.cc
 msgid "Merge the layer into the layer below it and remove it: the layer below is keyed over the frame range so that it alone plays what both did"
 msgstr "레이어를 아래 레이어에 병합한 뒤 제거합니다: 아래 레이어가 프레임 범위에 걸쳐 키가 지정되어 둘이 재생하던 것을 혼자 재생하게 됩니다"
@@ -28754,12 +29365,14 @@ msgstr "금속"
 msgid "Metal GPU · {name}"
 msgstr "Metal GPU · {name}"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'AUTO'
 msgid "Metal on macOS, Direct3D 12 on Windows, Vulkan on Linux"
 msgstr "macOS에서는 Metal, Windows에서는 Direct3D 12, Linux에서는 Vulkan"
 
 #. src: angelo_agent/bake_maps_text.py
+#. src: angelo_agent/gsplat_edit_ops.py
 #. src: angelo_agent/learn_cards.py
+#. src: bpy.types.ANGELO_OT_gsplat_relight.metallic
 msgid "Metallic"
 msgstr "금속성"
 
@@ -29163,6 +29776,7 @@ msgstr "혼합"
 msgid "Mixed temperate forest"
 msgstr "온대 혼합림"
 
+#. src: angelo_agent/gsplat_edit_ops.py
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 #. src: angelo_agent/hand_grab_card.py
 #. src: angelo_agent/learn_cards.py
@@ -29171,6 +29785,7 @@ msgstr "온대 혼합림"
 #. src: bpy.types.ANGELO_OT_extract_root_motion.mode
 #. src: bpy.types.ANGELO_OT_foliage_stroke.mode
 #. src: bpy.types.ANGELO_OT_garment_pattern_snapshot.mode
+#. src: bpy.types.ANGELO_OT_gsplat_crop.mode
 #. src: bpy.types.ANGELO_OT_hand_grab_prop.mode
 #. src: bpy.types.ANGELO_OT_parametric_array_build.mode
 #. src: bpy.types.ANGELO_OT_pixel_paint.mode
@@ -29270,6 +29885,10 @@ msgstr "모델 서버가 제거됨"
 msgid "Model unavailable"
 msgstr "모델을 사용할 수 없음"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Model with a parametric B-Rep and NURBS CAD kernel featuring fillets, chamfers, shelling and lossless STEP, IGES and 3DM exchange."
+msgstr "필렛, 모따기, 셸링 및 무손실 STEP, IGES, 3DM 교환을 지원하는 파라메트릭 B-Rep 및 NURBS CAD 커널로 모델링합니다."
+
 #. src: angelo_agent/approvals.py
 msgid "Model: {model}"
 msgstr "모델: {model}"
@@ -29280,9 +29899,11 @@ msgstr "모델링 필수 기능"
 
 #. src: angelo_agent/flow_nodes.py
 #. src: angelo_agent/library_overlay_draw.py
+#. src: angelo_agent/semantic_asset_agent.py
 #. src: angelo_agent/studio_assets.py
 #. src: bpy.types.ANGELO_FlowSocketModels
 #. src: bpy.types.ANGELO_OT_library_open.kind:'MODEL'
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind:'model'
 msgid "Models"
 msgstr "모델"
 
@@ -29593,6 +30214,10 @@ msgstr "포인터를 버튼 위로 옮긴 다음 클릭하세요"
 msgid "Move or close the card over this panel to add this asset."
 msgstr "이 에셋을 추가하려면 이 패널 위의 카드를 옮기거나 닫으세요."
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Move quad retopology field smoothing, occupancy UV packing, geodesic voxel skinning and hair collision to native C++ and GPU."
+msgstr "쿼드 리토폴로지 필드 스무딩, 점유율 기반 UV 패킹, 측지선 복셀 스키닝 및 헤어 충돌을 네이티브 C++ 및 GPU로 이전합니다."
+
 #. src: angelo_agent/foliage_brush_draw.py
 msgid "Move selected · LMB/Enter confirm · Esc/RMB cancel"
 msgstr "선택 항목 이동 · LMB/Enter 확인 · Esc/RMB 취소"
@@ -29625,6 +30250,10 @@ msgstr "루트 뼈대의 헤드를 바닥 위의 아마츄어 원점으로 옮�
 #. src: angelo_agent/helpers_ui.py
 msgid "Move the selected objects into a new collection, named after the active object"
 msgstr "선택한 오브젝트를 활성 오브젝트 이름의 새 컬렉션으로 옮깁니다"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Move the timeline cursor to the frame flagged by Timeline QA"
+msgstr "타임라인 QA가 표시한 프레임으로 타임라인 커서를 이동합니다"
 
 #. src: angelo_agent/conversations_ui.py
 msgid "Move this chat to Recently Deleted, where you can restore it"
@@ -29804,6 +30433,7 @@ msgstr "북서"
 #. src: bpy.types.ANGELO_OT_collect.name
 #. src: bpy.types.ANGELO_OT_detail_cables.system_name
 #. src: bpy.types.ANGELO_OT_foliage_generate.name
+#. src: bpy.types.ANGELO_OT_macro_save_last.name
 #. src: bpy.types.ANGELO_OT_new_connection.connection_name
 #. src: bpy.types.ANGELO_OT_rename_conversation.name
 #. src: bpy.types.ANGELO_OT_scatter.system_name
@@ -29819,6 +30449,7 @@ msgstr "북서"
 #. src: bpy.types.ANGELO_PG_web_uniform.name
 #. src: bpy.types.AngeloDecalSettings.name
 #. src: bpy.types.AngeloPhysicsSettings.name
+#. src: bpy.types.AngeloUnrealRenderSettings.name
 #. src: bpy.types.AngeloVRMColliderItem.name
 #. src: bpy.types.AngeloVRMConfig.name
 #. src: bpy.types.AngeloVRMExpressionBind.name
@@ -30044,7 +30675,7 @@ msgstr "뉴럴 포즈 디포머, 헤어/깃털 그루밍, 크리처 보행, 연�
 msgid "Neutral"
 msgstr "중립"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'DETAIL_LIGHTING'
 msgid "Neutral diffuse lighting inspection with normal maps"
 msgstr "노멀 맵을 포함한 중립 디퓨즈 조명 검사"
 
@@ -30105,7 +30736,7 @@ msgstr "새 캐릭터"
 
 #. src: angelo_agent/chat_notices.py
 #. src: angelo_agent/conversations_popover.py
-#. src: angelo_agent/sessions.py
+#. src: angelo_agent/ui_text.py
 msgid "New chat"
 msgstr "새 채팅"
 
@@ -30327,6 +30958,10 @@ msgstr "이 카드에 사용할 활성 씬이 없습니다."
 msgid "No active scene available for viewport capture"
 msgstr "뷰포트 캡처에 사용할 수 있는 활성 씬이 없습니다"
 
+#. src: angelo_agent/agent_macro_ui.py
+msgid "No active scene available."
+msgstr "활성 씬이 없습니다."
+
 #. src: angelo_agent/approvals.py
 msgid "No additional face-set constraint."
 msgstr "추가 페이스 세트 제약이 없습니다."
@@ -30421,6 +31056,15 @@ msgstr "충돌 셰이프 없음"
 #. src: angelo_agent/face_rig_capture.py
 msgid "No column is named after a face shape (eyeBlinkLeft, jawOpen...)"
 msgstr "얼굴 모양 이름이 붙은 열이 없습니다(eyeBlinkLeft, jawOpen...)"
+
+#. src: angelo_agent/server_offload_panel.py
+#. src: angelo_agent/server_offload_ui.py
+msgid "No compute server URL configured."
+msgstr "연산 서버 URL이 구성되지 않았습니다."
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "No compute server configured"
+msgstr "구성된 연산 서버가 없습니다"
 
 #. src: angelo_agent/ui.py
 msgid "No connections yet."
@@ -30530,6 +31174,10 @@ msgstr "캐시된 무릎 팝 문제 프레임이 없습니다 — 먼저 무릎 
 #. src: angelo_agent/light_card.py
 msgid "No lights yet. Add Rig Lights, or Place Light from the + menu."
 msgstr "아직 조명이 없습니다. 리그 조명을 추가하거나 + 메뉴의 조명 배치를 사용하세요."
+
+#. src: angelo_agent/semantic_asset_agent.py
+msgid "No local/studio assets matched '{query}'."
+msgstr "'{query}'와(과) 일치하는 로컬/스튜디오 에셋이 없습니다."
 
 #. src: angelo_agent/team_chat.py
 msgid "No longer a member · ask your admin"
@@ -30710,6 +31358,14 @@ msgstr "별과 달 없음"
 msgid "No such job"
 msgstr "해당 작업이 없습니다"
 
+#. src: angelo_agent/agent_macro_ui.py
+msgid "No supported 3D assets (.glb/.obj/.usd/.blend) found in folder."
+msgstr "폴더에서 지원되는 3D 에셋(.glb/.obj/.usd/.blend)을 찾을 수 없습니다."
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "No supported 3D assets found in input folder"
+msgstr "입력 폴더에서 지원되는 3D 에셋을 찾을 수 없습니다"
+
 #. src: angelo_agent/key_store.py
 msgid "No supported key store on this system"
 msgstr "이 시스템에는 지원되는 키 저장소가 없습니다"
@@ -30741,6 +31397,10 @@ msgstr "턴어라운드 레퍼런스 이미지 또는 Angelo_Ref_* 평면을 찾
 #. src: angelo_agent/fab_overlay_footer.py
 msgid "No version can be added."
 msgstr "추가할 수 있는 버전이 없습니다."
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "No visible mesh objects in the scene."
+msgstr "씬에 표시되는 메시 오브젝트가 없습니다."
 
 #. src: angelo_agent/scatter_ui.py
 msgid "No wind on {system}"
@@ -30965,6 +31625,10 @@ msgstr "아직 확인 안 됨"
 #. src: angelo_agent/updates_prefs.py
 msgid "Not checked yet."
 msgstr "아직 확인하지 않았습니다."
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "Not configured"
+msgstr "구성되지 않음"
 
 #. src: angelo_agent/fab_overlay.py
 msgid "Not confirmed"
@@ -31400,10 +32064,18 @@ msgstr "오브젝트 '{name}'에 특이 월드 트랜스폼이 있습니다"
 msgid "Object > Apply > All Transforms (or + > Model > Quick Helpers)"
 msgstr "오브젝트 > 적용 > 모든 트랜스폼 (또는 + > 모델 > 빠른 도우미)"
 
+#. src: bpy.types.ANGELO_OT_scene_qa_select.object_name
+msgid "Object Name"
+msgstr "오브젝트 이름"
+
 #. src: angelo_agent/animator_pack_card_text.py
 #. src: bpy.types.ANGELO_OT_anim_space_switch.space_type:'OBJECT'
 msgid "Object Target"
 msgstr "오브젝트 타겟"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Object not found: {name}"
+msgstr "오브젝트를 찾을 수 없음: {name}"
 
 #. src: source/blender/makesrna/intern/rna_object_api.cc
 msgid "Object space"
@@ -31562,11 +32234,63 @@ msgstr "꺼짐 · {size} 유지"
 msgid "Off: memory only; enter it again after restarting."
 msgstr "끔: 메모리에만 보관합니다. 다시 시작한 후 다시 입력하세요."
 
+#. src: angelo_agent/providers_page_compute.py
 #. src: angelo_agent/providers_page_team.py
 msgid "Offline"
 msgstr "오프라인"
 
+#. src: angelo_agent/voice_dictate.py
+msgid "Offline Linux Speech dictation is ready via Angelo's bundled helper. Spoken audio stays on this machine."
+msgstr "Angelo 기본 포함 도우미를 통한 오프라인 Linux Speech 받아쓰기가 준비되었습니다. 음성 오디오는 이 머신에만 유지됩니다."
+
+#. src: angelo_agent/voice_dictate.py
+msgid "Offline Windows Speech dictation is ready via Angelo's bundled helper. Spoken audio stays on this PC."
+msgstr "Angelo 기본 포함 도우미를 통한 오프라인 Windows Speech 받아쓰기가 준비되었습니다. 음성 오디오는 이 PC에만 유지됩니다."
+
+#. src: angelo_agent/voice_dictate.py
+msgid "Offline dictation unavailable (cloud fallback not configured)"
+msgstr "오프라인 받아쓰기 사용 불가(클라우드 대체 미구성)"
+
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'FLUID_SMOKE'
+msgid "Offload 3D smoke and fire simulation to the compute server"
+msgstr "3D 연기 및 불 시뮬레이션을 연산 서버로 오프로드합니다"
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "Offload Cycles bakes, fluid/cloth sims, and headless GPU renders to a dedicated server."
+msgstr "Cycles 베이크, 유체/천 시뮬레이션 및 헤드리스 GPU 렌더링을 전용 서버로 오프로드합니다."
+
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'BAKE'
+msgid "Offload Cycles texture-set baking to the compute server"
+msgstr "Cycles 텍스처 세트 베이크를 연산 서버로 오프로드합니다"
+
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'CLOTH'
+msgid "Offload cloth draping and simulation to the compute server"
+msgstr "천 드레이핑 및 시뮬레이션을 연산 서버로 오프로드합니다"
+
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'FLUID_LIQUID'
+msgid "Offload liquid simulation and meshing to the compute server"
+msgstr "액체 시뮬레이션 및 메싱을 연산 서버로 오프로드합니다"
+
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_server_offload_run.job_kind:'BATCH_EXPORT'
+msgid "Offload multi-asset batch pipeline to the compute server"
+msgstr "다중 에셋 일괄 파이프라인을 연산 서버로 오프로드합니다"
+
+#. src: angelo_agent/bake_maps_operator.py
+#. src: bpy.types.ANGELO_OT_bake_maps.send_to_server
+msgid "Offload this bake to the configured studio/cloud angelo-server in the background"
+msgstr "이 베이크를 구성된 스튜디오/클라우드 angelo-server로 백그라운드 오프로드합니다"
+
+#. src: angelo_agent/server_offload_ui.py
+msgid "Offloaded {kind} to {url} — keep modeling while server runs (output: {out})"
+msgstr "{kind}을(를) {url}(으)로 오프로드했습니다 — 서버가 실행되는 동안 계속 모델링하세요(출력: {out})"
+
 #. src: angelo_agent/anim_layers_ui.py
+#. src: angelo_agent/chat_rows_v320.py
 #. src: angelo_agent/learn_cards.py
 #. src: angelo_agent/vrm_props.py
 #. src: bpy.types.ANGELO_OT_anim_layer.mix_mode:'OFFSET'
@@ -31837,37 +32561,53 @@ msgstr "{subject}에서"
 msgid "On · {size}"
 msgstr "켜짐 · {size}"
 
-#. src: angelo_agent/voice.py
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device Linux Speech (offline local helper)"
+msgstr "기기 내 Linux Speech(오프라인 로컬 도우미)"
+
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device Windows Speech (offline SAPI helper)"
+msgstr "기기 내 Windows Speech(오프라인 SAPI 도우미)"
+
+#. src: angelo_agent/voice_dictate.py
 msgid "On-device macOS Speech (bundled helper)"
 msgstr "온디바이스 macOS 음성 인식 (내장 도우미)"
 
-#. src: angelo_agent/voice.py
+#. src: angelo_agent/voice_dictate.py
 msgid "On-device macOS Speech dictation is ready via Angelo's bundled helper. Spoken audio stays on this Mac."
 msgstr "Angelo의 내장 도우미를 통해 온디바이스 macOS 받아쓰기가 준비되었습니다. 음성 오디오는 이 Mac 외부로 전송되지 않습니다."
 
 #. src: angelo_agent/voice_ui.py
-msgid "On-device macOS Speech dictation is unavailable ({locale})."
-msgstr "온디바이스 macOS 음성 받아쓰기를 사용할 수 없습니다 ({locale})."
+msgid "On-device offline Speech dictation is unavailable ({locale})."
+msgstr "기기 내 오프라인 Speech 받아쓰기를 사용할 수 없습니다({locale})."
 
 #. src: angelo_agent/voice_ui.py
-msgid "On-device macOS Speech helper detected and ready ({locale})."
-msgstr "온디바이스 macOS 음성 도우미가 감지되어 준비되었습니다 ({locale})."
+msgid "On-device offline Speech helper detected and ready ({locale})."
+msgstr "기기 내 오프라인 Speech 도우미가 감지되어 준비되었습니다({locale})."
 
-#. src: angelo_agent/voice.py
-msgid "On-device macOS Speech is available on macOS only. On Windows and Linux, voice dictation requires a configured cloud speech-to-text provider fallback."
-msgstr "온디바이스 macOS 음성 인식은 macOS에서만 사용할 수 있습니다. Windows 및 Linux에서는 음성 받아쓰기를 위해 클라우드 음성 인식 제공업체 폴백을 구성해야 합니다."
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device offline dictation helper is not bundled. This platform uses your configured cloud speech-to-text provider fallback; spoken audio is sent to that provider."
+msgstr "기기 내 오프라인 받아쓰기 도우미가 포함되어 있지 않습니다. 이 플랫폼에서는 구성된 클라우드 음성-텍스트 변환 대체 제공업체를 사용하며, 음성 오디오가 해당 제공업체로 전송됩니다."
 
-#. src: angelo_agent/voice.py
-msgid "On-device macOS Speech is macOS-only. This platform uses your configured cloud speech-to-text provider fallback; spoken audio is sent to that provider."
-msgstr "온디바이스 macOS 음성 인식은 macOS 전용입니다. 이 플랫폼은 구성된 클라우드 음성 인식 제공업체 폴백을 사용하며 음성 오디오가 해당 제공업체로 전송됩니다."
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device speech model is unavailable for {locale}."
+msgstr "{locale}용 기기 내 음성 모델을 사용할 수 없습니다."
 
-#. src: angelo_agent/voice.py
-msgid "On-device macOS Speech model is unavailable for {locale}."
-msgstr "{locale}용 온디바이스 macOS 음성 모델을 사용할 수 없습니다."
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device speech model is unavailable."
+msgstr "기기 내 음성 모델을 사용할 수 없습니다."
 
-#. src: angelo_agent/voice.py
-msgid "On-device macOS Speech model is unavailable."
-msgstr "온디바이스 macOS 음성 모델을 사용할 수 없습니다."
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device speech recognition is currently unavailable."
+msgstr "기기 내 음성 인식은 현재 사용할 수 없습니다."
+
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device speech recognition is unavailable for {locale}."
+msgstr "{locale}용 기기 내 음성 인식을 사용할 수 없습니다."
+
+#. src: angelo_agent/voice_dictate.py
+msgid "On-device speech recognition is unavailable: {detail}"
+msgstr "기기 내 음성 인식을 사용할 수 없습니다: {detail}"
 
 #. src: angelo_agent/ui.py
 msgid "On: saved in {location} for this profile."
@@ -32812,7 +33552,7 @@ msgstr "최적화 허용 오차"
 msgid "Optimized for"
 msgstr "최적화 대상"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.project_path
 msgid "Optional .uproject file (leave blank to use Angelo's temporary scratch host project)"
 msgstr "선택적 .uproject 파일(비워 두면 Angelo의 임시 호스트 프로젝트 사용)"
 
@@ -32899,6 +33639,10 @@ msgstr "정돈"
 #. src: angelo_agent/chat_titles.py
 msgid "Organize a library asset"
 msgstr "라이브러리 에셋 정리"
+
+#. src: angelo_agent/node_graph_coauthor.py
+msgid "Organize the active Shader or Geometry Nodes graph with semantic frames and reroutes"
+msgstr "시맨틱 프레임 및 리라우트로 활성 셰이더 또는 지오메트리 노드 그래프를 정리합니다"
 
 #. src: angelo_agent/chat_titles.py
 msgid "Organized library asset"
@@ -33003,7 +33747,7 @@ msgstr "다른 사람이 이 Angelo 폴더를 변경할 수 있으므로 Angelo�
 msgid "Our sun: 5,772 K"
 msgstr "우리 태양: 5,772 K"
 
-#. src: angelo_agent/animator_trails_ghost.py
+#. src: angelo_agent/animator_trails_draw.py
 msgid "Out"
 msgstr "아웃"
 
@@ -33097,6 +33841,8 @@ msgstr "출력 액션 이름"
 #. src: angelo_agent/v30_pipeline_card.py
 #. src: bpy.types.ANGELO_OT_bake_maps.output
 #. src: bpy.types.ANGELO_OT_blockout_video_render.output_dir
+#. src: bpy.types.ANGELO_OT_macro_batch_run.output_dir
+#. src: bpy.types.ANGELO_OT_server_offload_run.output_dir
 #. src: bpy.types.ANGELO_OT_take_batch_render.output_dir
 msgid "Output Folder"
 msgstr "출력 폴더"
@@ -33162,7 +33908,7 @@ msgstr "흐림 · {kelvin} K"
 msgid "Overhead and soft"
 msgstr "위에서 부드럽게"
 
-#. src: bpy.types.SpaceUVEditor.inspect_overlap
+#. src: angelo_agent/scene_qa_ui.py
 #. src: source/blender/makesrna/intern/rna_space.cc
 msgid "Overlapping"
 msgstr "겹침"
@@ -33421,6 +34167,10 @@ msgstr "스트로크를 따라 페인트"
 msgid "Paint and dress landscapes with Foliage Studio: a 6-mode viewport brush (Paint, Erase, Stamp, Fill, Select and Reapply), multi-species palettes with automatic LODs, and Photo-to-Foliage plant generation from local extraction or paid AI models."
 msgstr "폴리지 스튜디오로 지형을 페인트하고 꾸미세요. 6가지 모드의 뷰포트 브러시(페인트, 지우기, 스탬프, 채우기, 선택 및 재적용), 자동 LOD를 지원하는 다중 식물 팔레트, 로컬 추출 또는 유료 AI 모델을 통한 사진 기반 식물 생성을 지원합니다."
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Paint and sculpt 10M+ meshes and 4K/8K UDIMs with dirty-tile baking, tilt curves, tile streaming and frame budgets."
+msgstr "변경 타일 베이크, 기울기 커브, 타일 스트리밍 및 프레임 예산으로 1,000만 폴리곤 이상의 메시와 4K/8K UDIM을 페인트하고 스컬프트합니다."
+
 #. src: angelo_agent/hair_texture_ui.py
 #. src: bpy.types.ANGELO_PG_hair_brush.target:'HIDE'
 msgid "Paint black on the layer mask"
@@ -33632,6 +34382,12 @@ msgstr "파라미터 웨지 의존 그래프"
 msgid "Parameters"
 msgstr "매개변수"
 
+#. src: bpy.types.ANGELO_OT_macro_batch_run.params_json
+#. src: bpy.types.ANGELO_OT_macro_run.params_json
+#. src: bpy.types.ANGELO_OT_server_offload_run.params_json
+msgid "Parameters JSON"
+msgstr "파라미터 JSON"
+
 #. src: angelo_agent/learn_routes_angelo_text.py
 #. src: angelo_agent/shelves_migrator_card.py
 #. src: angelo_agent/shelves_migrator_spec.py
@@ -33684,6 +34440,18 @@ msgstr "변형 뼈대의 부모를 변형 뼈대로 지정하거나(하나의 �
 #. src: angelo_agent/engine_export_card.py
 msgid "Parent the moving objects to an armature, or export one file per clip"
 msgstr "움직이는 오브젝트를 아마추어에 페어런트하거나 클립마다 파일 하나로 내보내세요"
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Park"
+msgstr "대기 전환"
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Parked"
+msgstr "대기 중"
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Parking remote session {sid}…"
+msgstr "원격 세션 {sid} 대기 전환 중…"
 
 #. src: angelo_agent/learn_cards.py
 msgid "Part"
@@ -33908,11 +34676,11 @@ msgstr "경로 커브"
 msgid "Path Easing & Even Speed"
 msgstr "패스 이징 및 균일 속도"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode:'PATH_TRACER'
 msgid "Path Tracer"
 msgstr "패스 트레이서"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.path_tracer_samples
 msgid "Path Tracer Samples"
 msgstr "Path Tracer 샘플 수"
 
@@ -33924,7 +34692,7 @@ msgstr "에이전트 스크립트가 채우는, 위치를 가리키는 경로 �
 msgid "Path to .step, .iges, .dxf, .dwg, .3dm or .ifc"
 msgstr ".step, .iges, .dxf, .dwg, .3dm 또는 .ifc 경로"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.executable_path
 msgid "Path to AgentEditor / UnrealEditor binary or engine root folder (blank auto-detects)"
 msgstr "AgentEditor / UnrealEditor 실행 파일 또는 엔진 루트 폴더 경로(비워 두면 자동 감지)"
 
@@ -34108,6 +34876,10 @@ msgstr "EEVEE용 조명별 NPR 셰이딩"
 #. src: bpy.types.ANGELO_OT_checkpoint_retention.user_confirmed
 msgid "Permanently remove only the exact snapshots listed above"
 msgstr "위에 나열된 스냅샷만 영구적으로 제거합니다"
+
+#. src: bpy.types.ANGELO_OT_server_offload_config.allow_insecure_http
+msgid "Permit plaintext http:// for non-loopback studio LAN servers"
+msgstr "비루프백 스튜디오 LAN 서버에 평문 http:// 허용"
 
 #. src: bpy.types.AngeloVRMConfig.commercial_usage:'personalNonProfit'
 msgid "Personal Non-Profit"
@@ -34700,6 +35472,8 @@ msgstr "계획 · {title}"
 msgid "Planar Fold Finish"
 msgstr "평면 주름 마감"
 
+#. src: angelo_agent/gsplat_edit_ops.py
+#. src: bpy.types.ANGELO_OT_gsplat_crop.mode:'PLANE'
 #. src: bpy.types.ANGELO_OT_snap_25d.lock_plane
 msgid "Plane"
 msgstr "평면"
@@ -34899,6 +35673,10 @@ msgstr "포켓 위치"
 msgid "Point"
 msgstr "포인트"
 
+#. src: angelo_agent/providers_page_compute.py
+msgid "Point Angelo at a studio GPU machine or cloud compute server for remote rendering and offload."
+msgstr "원격 렌더링 및 오프로드를 위해 Angelo가 스튜디오 GPU 머신이나 클라우드 연산 서버를 가리키도록 합니다."
+
 #. src: bpy.types.DepsgraphUpdate.angelo_recalc:'POINT_CACHE'
 msgid "Point Cache"
 msgstr "포인트 캐쉬"
@@ -34998,6 +35776,10 @@ msgstr "폴리곤 수가 이 Tripo 모델의 지원 범위를 벗어났습니다
 #. src: bpy.types.ANGELO_OT_shape_cut.shape:'POLYGON'
 msgid "Polygon"
 msgstr "다각형"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Pool GPU buffers, alias FP16 activations and compress snapshots and checkpoints to cut peak RAM, VRAM and disk use."
+msgstr "GPU 버퍼를 풀링하고 FP16 활성화를 공유하며 스냅샷과 체크포인트를 압축하여 최대 RAM, VRAM 및 디스크 사용량을 줄입니다."
 
 #. src: angelo_agent/face_rig_live.py
 #. src: bpy.types.ANGELO_OT_face_live.port
@@ -35198,6 +35980,10 @@ msgstr "양수는 회전 안쪽으로 뱅킹, 음수는 바깥쪽으로 기울�
 #. src: angelo_agent/shelves_migrator_spec.py
 msgid "Post-Render Light Mixer & Light Groups"
 msgstr "렌더 후 라이트 믹서 및 라이트 그룹"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Post-action warning"
+msgstr "작업 후 경고"
 
 #. src: angelo_agent/learn_cards.py
 #. src: bpy.types.ANGELO_OT_hand_grab_prop.grip_style:'POWER'
@@ -35467,6 +36253,10 @@ msgstr "미리보기 · 씬의 사본에서 생성됨"
 msgid "Preview · not applied"
 msgstr "미리보기 · 적용 안 됨"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Preview “{name}”"
+msgstr "미리보기 “{name}”"
+
 #. src: angelo_agent/agent_workspace_ui.py
 msgid "Preview, controls or checks changed during review; reopen the exact preview"
 msgstr "검토 중에 미리보기, 컨트롤 또는 확인 항목이 변경되었습니다. 정확한 미리보기를 다시 여세요"
@@ -35673,6 +36463,10 @@ msgstr "프로젝트 Exports/GameDev 폴더"
 msgid "Project Exports/Jewelry folder"
 msgstr "프로젝트 Exports/Jewelry 폴더"
 
+#. src: angelo_agent/agent_macro_card.py
+msgid "Project Exports/Macros folder"
+msgstr "프로젝트 Exports/Macros 폴더"
+
 #. src: angelo_agent/openpbr_card.py
 msgid "Project Exports/MaterialX folder"
 msgstr "프로젝트 Exports/MaterialX 폴더"
@@ -35698,7 +36492,7 @@ msgstr "프로젝트 폴더 제어 / 위치"
 msgid "Project Folders…"
 msgstr "프로젝트 폴더…"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.project_path
 msgid "Project Override"
 msgstr "프로젝트 재정의"
 
@@ -35931,6 +36725,11 @@ msgid ""
 msgstr ""
 "프록시 손실: 오브젝트 %s, 라이브러리 <NONE>\n"
 
+#. src: angelo_agent/gsplat_edit_ops.py
+#. src: bpy.types.ANGELO_OT_gsplat_crop.prune_floaters
+msgid "Prune Floaters"
+msgstr "플로터 제거"
+
 #. src: angelo_agent/studio_provider_ui.py
 msgid "Psychedelia"
 msgstr "사이키델릭"
@@ -35996,6 +36795,11 @@ msgstr "부풀림"
 msgid "Pull Feet (Keep Hips)"
 msgstr "발 당기기 (골반 고정)"
 
+#. src: angelo_agent/semantic_asset_agent.py
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.pull_top_match
+msgid "Pull Top Match Into Scene"
+msgstr "최상위 일치 항목을 씬으로 가져오기"
+
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Pull and fold garments directly in 3D during Live Grab Drape and the 2D Pattern CAD Editor with force-limited grabbing (2 N cap) so stiff fabrics resist over-stretching, alongside dense 5 mm cloth stability with cloth-to-cloth friction, Chebyshev acceleration, strain limiting and crossing repair."
 msgstr "라이브 그랩 드레이프와 2D 패턴 CAD 편집기에서 힘 제한 그랩(2 N 상한)으로 3D 의상을 직접 당기고 접어 뻣뻣한 원단이 과도하게 늘어나지 않도록 하며, 천-천 마찰, Chebyshev 가속, 변형률 제한 및 교차 복구로 조밀한 5 mm 천 안정성을 제공합니다."
@@ -36009,6 +36813,10 @@ msgstr "브러시한 버텍스를 offset_mm 간격으로 머리/귀/레이어 �
 #. src: bpy.types.ANGELO_OT_anim_slider_scrub.mode:'BLEND_NEIGHBOR'
 msgid "Pull keys toward the left (< 0) or right (> 0) neighboring keyframe"
 msgstr "왼쪽(< 0) 또는 오른쪽(> 0) 인접 키프레임 쪽으로 키 당기기"
+
+#. src: angelo_agent/semantic_asset_agent.py
+msgid "Pulled '{name}' (score {score}): {objects} obj, {materials} mat."
+msgstr "'{name}' 가져옴(점수 {score}): 오브젝트 {objects}개, 머티리얼 {materials}개."
 
 #. src: bpy.types.ANGELO_OT_garment_pattern_template.template:'PULLOVER_HOODIE'
 msgid "Pullover Hoodie"
@@ -36184,6 +36992,7 @@ msgstr "사족보행 (4족)"
 #. src: angelo_agent/studio_provider_ui.py
 #. src: angelo_agent/uv_layout_ui.py
 #. src: bpy.types.ANGELO_OT_uv_layout.packer:'QUALITY'
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode
 msgid "Quality"
 msgstr "품질"
 
@@ -36199,6 +37008,7 @@ msgstr "메시를 내보내지 않고 라이브 스컬프트 PBVH를 조회합�
 #. src: angelo_agent/chat_pending.py
 #. src: angelo_agent/flow_chat.py
 #. src: angelo_agent/job_chat.py
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/session_page.py
 #. src: angelo_agent/studio_state.py
 msgid "Queued"
@@ -36330,12 +37140,14 @@ msgstr "방사형 링"
 msgid "Radiating arched blades and seed stalks"
 msgstr "방사형으로 휘어진 잎과 이삭 줄기"
 
+#. src: angelo_agent/gsplat_edit_ops.py
 #. src: angelo_agent/hair_sculpt_mesh_brush.py
 #. src: angelo_agent/learn_cards.py
 #. src: angelo_agent/volume_array_card.py
 #. src: angelo_agent/vrm_props.py
 #. src: bpy.types.ANGELO_OT_detail_cables.radius
 #. src: bpy.types.ANGELO_OT_foliage_stroke.radius
+#. src: bpy.types.ANGELO_OT_gsplat_crop.radius
 #. src: bpy.types.ANGELO_OT_parametric_array_build.radius
 #. src: bpy.types.ANGELO_OT_scatter_paint.radius
 #. src: bpy.types.ANGELO_OT_shape_cut.radius
@@ -36357,6 +37169,10 @@ msgstr "반경 변화"
 msgid "Raised"
 msgstr "돌출"
 
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Ran '{name}' on {targets} in {ms} ms (0 tokens)."
+msgstr "'{name}'을(를) {targets}에서 {ms} ms 만에 실행했습니다(토큰 0개)."
+
 #. src: angelo_agent/chat_titles.py
 msgid "Ran Blender Python"
 msgstr "Blender Python을 실행함"
@@ -36372,6 +37188,10 @@ msgstr "생성 플로우를 실행함"
 #. src: angelo_agent/activity_text.py
 msgid "Ran a script"
 msgstr "스크립트를 실행함"
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Ran macro '{name}' on {targets} in {ms} ms (0 tokens)"
+msgstr "매크로 '{name}'을(를) {targets}에서 {ms} ms 만에 실행했습니다(토큰 0개)"
 
 #. src: angelo_agent/shelves_migrator_ui.py
 msgid "Ran shelf tool: {tool}."
@@ -36809,6 +37629,11 @@ msgstr "추론"
 msgid "Reasoning effort · independent of Fast mode"
 msgstr "추론 강도 · 빠른 모드와 별개"
 
+#. src: angelo_agent/bake_maps_operator.py
+#. src: bpy.types.ANGELO_OT_bake_maps.incremental
+msgid "Rebake only touched/changed UDIM tiles and keep clean tiles on disk"
+msgstr "변경/수정된 UDIM 타일만 다시 베이크하고 깨끗한 타일은 디스크에 유지합니다"
+
 #. src: angelo_agent/editor_types.py
 msgid "Rebuild Angelo before switching chats: this native editor lacks safe cached-draft access"
 msgstr "채팅을 전환하기 전에 Angelo를 다시 빌드하세요. 이 네이티브 에디터는 캐시된 초안에 안전하게 액세스할 수 없습니다"
@@ -36980,6 +37805,10 @@ msgstr "메시의 엣지, 면 코너, 면 오프셋 배열과 버텍스 위치, 
 #. src: source/blender/makesrna/intern/rna_mesh_api.cc
 msgid "Record the vertex positions too. Off, for a caller that knows only the topology to be as it was: the positions stay marked as written"
 msgstr "정점 위치도 기록합니다. 토폴로지가 그대로라는 것만 아는 호출자에게는 끔: 위치는 계속 기록됨으로 표시됩니다"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Record verified AI sequences as reusable zero-token macros and batch-run them across 100+ assets at zero LLM cost."
+msgstr "검증된 AI 시퀀스를 재사용 가능한 제로 토큰 매크로로 기록하고, LLM 비용 0으로 100개 이상의 에셋에서 일괄 실행합니다."
 
 #. src: bpy.types.Image.angelo_source_loads_supported
 msgid "Recorded loads have descriptor or packed witnesses; false for movies, unloaded sources and failed stats. Does not certify exact bytes or complete frame/tile coverage"
@@ -37198,6 +38027,10 @@ msgstr "'{target}'의 {bones_text}을(를) 리핏했습니다 (최대 이동 {mm
 msgid "Refitted {garment} onto {body}: 0 clips (rest pose)"
 msgstr "{garment}을(를) {body}에 리핏함: 클리핑 0개(기본 포즈)"
 
+#. src: angelo_agent/server_offload_panel.py
+msgid "Refresh"
+msgstr "새로고침"
+
 #. src: bpy.types.ANGELO_Preferences.context_rebase_tokens
 msgid "Refresh Claude context at (tokens)"
 msgstr "Claude 컨텍스트 새로고침 기준(토큰)"
@@ -37339,6 +38172,11 @@ msgstr "{armature}의 손 놓기"
 #. src: bpy.types.AngeloDecalSettings.use:'RELIEF'
 msgid "Relief"
 msgstr "양각"
+
+#. src: angelo_agent/gsplat_edit_ops.py
+#. src: bpy.types.ANGELO_OT_gsplat_relight.relight_strength
+msgid "Relight Strength"
+msgstr "재조명 강도"
 
 #. src: angelo_agent/web_compat.py
 msgid "Relink or pack the image (File > External Data)"
@@ -37632,6 +38470,10 @@ msgstr "{app}에서 Angelo를 제거했습니다."
 #. src: source/blender/blenkernel/intern/collection.cc
 msgid "Removed child collection '%s' of '%s': a dependency cycle"
 msgstr "자식 컬렉션 '%s'을(를) 제거했습니다(부모 '%s'): 종속성 순환"
+
+#. src: angelo_agent/changes_popup.py
+msgid "Removed created: {path}"
+msgstr "새로 생성된 파일 제거됨: {path}"
 
 #. src: angelo_agent/hair_sculpt_tool.py
 msgid "Removed last guide curve"
@@ -38277,7 +39119,7 @@ msgstr "해상도"
 msgid "Resolution Y"
 msgstr "해상도 Y"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.viewport_scale
 msgid "Resolution scale factor for interactive Rendered viewport frames"
 msgstr "대화형 렌더 뷰포트 프레임의 해상도 배율"
 
@@ -38342,10 +39184,6 @@ msgstr "업데이트를 완료하려면 Angelo를 다시 시작하세요. 다시
 #. src: angelo_agent/web_export.py
 msgid "Restart Angelo to use it"
 msgstr "사용하려면 Angelo를 다시 시작하세요"
-
-#. src: angelo_agent/unreal_render_ui.py
-msgid "Restart Unreal 5.9 Worker"
-msgstr "Unreal 5.9 워커 재시작"
 
 #. src: angelo_agent/update_restart.py
 msgid "Restart Windows to finish the update: a file that was in use is replaced when Windows starts again."
@@ -38420,6 +39258,10 @@ msgstr "마지막 조인트 리핏 이전으로 뼈대 피벗 복원"
 #. src: angelo_agent/char_conform_ui.py
 msgid "Restore exact pre-conform mesh geometry, expression shape keys, attachments, and armature rest bones"
 msgstr "컨폼 전 정확한 메시 지오메트리, 표정 셰이프 키, 부착물 및 아마츄어 기본 포즈 뼈대 복원"
+
+#. src: angelo_agent/changes_popup.py
+msgid "Restore failed: {path}"
+msgstr "복원 실패: {path}"
 
 #. src: angelo_agent/checkpoint_restore_ui.py
 msgid "Restore failed; the document was reloaded from safety snapshot {snapshot}"
@@ -38581,6 +39423,10 @@ msgstr "문서를 해당 미리보기를 적용하기 전의 상태로 복원하
 #. src: angelo_agent/conversations_ui.py
 msgid "Restored “{title}”."
 msgstr "“{title}”을(를) 복원했습니다."
+
+#. src: angelo_agent/changes_popup.py
+msgid "Restored: {path}"
+msgstr "복원됨: {path}"
 
 #. src: angelo_agent/providers_page_team.py
 msgid "Restoring"
@@ -39271,6 +40117,11 @@ msgstr "Rigify가 리그를 만들지 못했습니다: {names}"
 msgid "Rigify is off: turn it on in Preferences > Add-ons, or run Rig from Markers yourself (it turns Rigify on for you)"
 msgstr "Rigify가 꺼져 있습니다. 환경 설정 > 애드온에서 켜거나 마커로 리그를 직접 실행하세요(Rigify를 켜 줍니다)"
 
+#. src: angelo_agent/semantic_asset_agent.py
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind:'rig'
+msgid "Rigs / VRM"
+msgstr "리그 / VRM"
+
 #. src: angelo_agent/vrm_props.py
 #. src: bpy.types.AngeloVRMMToonConfig.rim_color
 msgid "Rim Color"
@@ -39412,6 +40263,10 @@ msgstr "롤"
 msgid "Rolled Hem (mm)"
 msgstr "말아박기 밑단 (mm)"
 
+#. src: angelo_agent/changes_popup.py
+msgid "Rolled-back files:"
+msgstr "롤백된 파일:"
+
 #. src: angelo_agent/arch_cad_card.py
 msgid "Roof"
 msgstr "지붕"
@@ -39527,9 +40382,11 @@ msgid "Rotation changed"
 msgstr "회전이 바뀜"
 
 #. src: angelo_agent/bake_maps_text.py
+#. src: angelo_agent/gsplat_edit_ops.py
 #. src: angelo_agent/job_chat.py
 #. src: angelo_agent/learn_cards.py
 #. src: angelo_agent/surface_effects_ui.py
+#. src: bpy.types.ANGELO_OT_gsplat_relight.roughness
 msgid "Roughness"
 msgstr "거칠기"
 
@@ -39779,6 +40636,10 @@ msgstr "3D 미러를 동기화하기 전에 2D 가이드 준비를 실행하세�
 msgid "Run Rig from Markers from a 3D view: it shows the markers to check first"
 msgstr "마커로 리그는 3D 뷰에서 실행하세요. 먼저 확인할 마커를 보여 줍니다"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Run Scene QA"
+msgstr "씬 QA 실행"
+
 #. src: angelo_agent/garment_fold_draw.py
 msgid "Run Stylized Fold Sketch from a 3D Viewport"
 msgstr "3D 뷰포트에서 스타일라이즈드 주름 스케치를 실행하세요"
@@ -39837,6 +40698,18 @@ msgstr "모두 실행"
 msgid "Run as a background job with progress and Cancel instead of blocking Angelo"
 msgstr "Angelo를 막지 않고 진행 상황과 취소가 있는 백그라운드 작업으로 실행"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Run automatic geometry, UV and silhouette self-QA checks inside the agent loop before a turn finishes."
+msgstr "턴이 끝나기 전에 에이전트 루프 내부에서 자동 지오메트리, UV 및 실루엣 자체 QA 검사를 실행합니다."
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Run fast BVH4 geometry integrity and inter-mesh clearance checks on the current scene"
+msgstr "현재 씬에서 빠른 BVH4 지오메트리 무결성 및 메시 간 간극 검사를 실행합니다"
+
+#. src: bpy.types.ANGELO_Preferences.auto_qa_enabled
+msgid "Run fast BVH4 mesh integrity and clearance QA after agent edits to catch self-intersections, degenerate faces, and contact regressions automatically"
+msgstr "에이전트 편집 후 빠른 BVH4 메시 무결성 및 간극 QA를 실행하여 자기 교차, 퇴화 페이스 및 접촉 회귀를 자동으로 포착합니다"
+
 #. src: bpy.types.ANGELO_Preferences.helper_standing_consent
 msgid "Run fast helper models without asking"
 msgstr "묻지 않고 빠른 도우미 모델 실행"
@@ -39844,6 +40717,10 @@ msgstr "묻지 않고 빠른 도우미 모델 실행"
 #. src: angelo_agent/garment_pattern_ops.py
 msgid "Run non-destructive 3D cloth stretch heatmap, body penetration, and face-orientation diagnosis"
 msgstr "비파괴 3D 천 늘어남 히트맵, 신체 관통 및 페이스 방향 진단 실행"
+
+#. src: angelo_agent/agent_macro_card.py
+msgid "Run on Selected (0 Tokens)"
+msgstr "선택 항목에서 실행 (토큰 0개)"
 
 #. src: angelo_agent/face_rig_ops.py
 #. src: bpy.types.ANGELO_OT_face_expressions.allow_large
@@ -39902,6 +40779,7 @@ msgstr "{count}개 실행"
 #. src: angelo_agent/flow_chat.py
 #. src: angelo_agent/garment_live_drape.py
 #. src: angelo_agent/job_chat.py
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/session_page.py
 #. src: angelo_agent/ui_kit_status.py
 msgid "Running"
@@ -40038,6 +40916,10 @@ msgstr "Angelo 창에서 색상를 샘플링하고 그리스 펜슬 매트리얼
 msgid "Sample a color from the Angelo window to store in a property"
 msgstr "Angelo 윈도우에서 색상를 샘플링하여 속성에 저장합니다"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Sample animation frames across the scene range and flag interpenetration or geometry regressions"
+msgstr "씬 범위 전체의 애니메이션 프레임을 샘플링하고 관통 또는 지오메트리 회귀를 표시합니다"
+
 #. src: angelo_agent/bake_maps_operator.py
 #. src: angelo_agent/learn_cards.py
 #. src: bpy.types.ANGELO_OT_bake_maps.samples
@@ -40049,7 +40931,7 @@ msgstr "샘플"
 msgid "Samples a texel"
 msgstr "텍셀당 샘플 수"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.path_tracer_samples
 msgid "Samples per pixel when Quality is set to Path Tracer"
 msgstr "품질이 Path Tracer로 설정된 경우 픽셀당 샘플 수"
 
@@ -40105,6 +40987,10 @@ msgstr "'충돌 보고서 저장'이 입력한 이름에 .json을 붙일 때 이
 msgid "Save Fabric"
 msgstr "원단 저장"
 
+#. src: angelo_agent/agent_macro_card.py
+msgid "Save Last AI Sequence"
+msgstr "마지막 AI 시퀀스 저장"
+
 #. src: angelo_agent/shape_key_card.py
 msgid "Save Preset…"
 msgstr "프리셋 저장…"
@@ -40122,6 +41008,10 @@ msgstr "선택한 본 저장"
 #. src: angelo_agent/animator_pack_card_text.py
 msgid "Save Selection"
 msgstr "선택 저장"
+
+#. src: angelo_agent/server_offload_ui.py
+msgid "Save Server"
+msgstr "서버 저장"
 
 #. src: angelo_agent/learn_cards.py
 msgid "Save Shape Key"
@@ -40256,6 +41146,10 @@ msgstr "다른 프로젝트에서도 쓸 수 있도록 이 플로우를 플로�
 msgid "Save to Library"
 msgstr "라이브러리에 저장"
 
+#. src: bpy.types.ANGELO_OT_scene_qa_baseline_accept.save_sidecar
+msgid "Save to Project Folder"
+msgstr "프로젝트 폴더에 저장"
+
 #. src: angelo_agent/activity_text.py
 msgid "Save to the team library"
 msgstr "팀 라이브러리에 저장"
@@ -40263,6 +41157,10 @@ msgstr "팀 라이브러리에 저장"
 #. src: angelo_agent/team_library_approvals.py
 msgid "Save to your team library"
 msgstr "팀 라이브러리에 저장"
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Save verified AI sequences as deterministic zero-token pipeline buttons for 1 or 100+ assets"
+msgstr "검증된 AI 시퀀스를 1개 또는 100개 이상의 에셋용 결정론적 제로 토큰 파이프라인 버튼으로 저장합니다"
 
 #. src: angelo_agent/engine_link_tool_approvals.py
 msgid "Save {asset} for {engine}"
@@ -40276,6 +41174,10 @@ msgstr "취소로 타일을 되돌리려면 먼저 {images}을(를) 저장하세
 msgid "Save, and keep a numbered copy of what was saved in a versions folder beside the file"
 msgstr "저장하고, 저장한 내용의 번호 붙은 사본을 파일 옆 버전 폴더에 남깁니다"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Save, parameterize and batch-execute zero-token Angelo agent macros across asset libraries and headless server workers."
+msgstr "제로 토큰 Angelo 에이전트 매크로를 에셋 라이브러리와 헤드리스 서버 워커 전반에 저장, 매개변수화 및 일괄 실행합니다."
+
 #. src: angelo_agent/garment_pattern_graph_ops.py
 msgid "Save, restore, list, or delete a named 2D pattern and 3D drape snapshot on the active garment"
 msgstr "활성 의상에서 이름 지정 2D 패턴 및 3D 드레이프 스냅샷 저장, 복원, 목록 조회 또는 삭제"
@@ -40288,13 +41190,29 @@ msgstr "활성 아마추어에서 이름 지정 본 선택 세트를 저장, 선
 msgid "Saved"
 msgstr "저장됨"
 
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Saved '{name}' ({steps} steps, 0 tokens on replay)."
+msgstr "'{name}' 저장됨({steps}단계, 재생 시 토큰 0개)."
+
 #. src: angelo_agent/mcp_media.py
 msgid "Saved MCP task record is invalid"
 msgstr "저장된 MCP 작업 기록이 잘못되었습니다"
 
+#. src: angelo_agent/agent_macro_card.py
+msgid "Saved Macro"
+msgstr "저장된 매크로"
+
 #. src: angelo_agent/magnific_media.py
 msgid "Saved Magnific task record is invalid"
 msgstr "저장된 Magnific 작업 기록이 잘못되었습니다"
+
+#. src: angelo_agent/server_offload_ui.py
+msgid "Saved compute server settings"
+msgstr "연산 서버 설정 저장됨"
+
+#. src: angelo_agent/server_offload_ui.py
+msgid "Saved compute server settings — checking connection…"
+msgstr "연산 서버 설정 저장됨 — 연결 확인 중…"
 
 #. src: angelo_agent/cloth_fabric_ops.py
 msgid "Saved fabric for {name}. Drape, refit or bake motion again."
@@ -40311,6 +41229,10 @@ msgstr "저장된 키를 지웠습니다 · 이 빌드에서는 빈 {name} 항�
 #. src: angelo_agent/saved_keys_ui.py
 msgid "Saved key is not a valid API key · re-enter the key"
 msgstr "저장된 키가 유효한 API 키가 아닙니다 · 키를 다시 입력하세요"
+
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Saved macro '{name}' ({steps} steps)"
+msgstr "매크로 '{name}' 저장됨({steps}단계)"
 
 #. src: angelo_agent/v30_pipeline_ui.py
 msgid "Saved scene checkpoint '{name}'."
@@ -40368,6 +41290,10 @@ msgstr "{name}을(를) 폴리지 라이브러리에 저장했습니다"
 msgid "Saved {width} x {height} px"
 msgstr "{width} x {height} px로 저장했습니다"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Saved “{name}”"
+msgstr "“{name}” 저장됨"
+
 #. src: angelo_agent/helpers_ui.py
 msgid "Saved, and kept {name}"
 msgstr "저장했고, {name}을(를) 남겼습니다"
@@ -40383,6 +41309,10 @@ msgstr "파일 > 저장과 같이 열린 파일을 저장하며, {engine}에서 
 #. src: angelo_agent/engine_link_tool_approvals.py
 msgid "Saves the open file, as File > Save does. Angelo then writes {asset} into the {engine} project, and {engine} re-imports it."
 msgstr "파일 > 저장과 같이 열린 파일을 저장합니다. 그런 다음 Angelo가 {asset}을(를) {engine} 프로젝트에 기록하고, {engine}에서 다시 가져옵니다."
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Saves the scene file listed above after the edit commits."
+msgstr "편집이 커밋된 후 위에 나열된 씬 파일을 저장합니다."
 
 #. src: angelo_agent/job_approvals.py
 msgid "Saves to: {path}"
@@ -40728,6 +41658,31 @@ msgstr "씬 체크포인트 이름"
 msgid "Scene Groups, Primitives & Splines"
 msgstr "씬 그룹, 프리미티브 및 스플라인"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Scene QA & Baseline"
+msgstr "씬 QA 및 기준선"
+
+#. src: angelo_agent/scene_qa_ui.py
+#. src: bpy.types.ANGELO_PT_scene_qa
+msgid "Scene QA & Clearance"
+msgstr "씬 QA 및 간극"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Scene QA clean ({n} meshes checked)"
+msgstr "씬 QA 정상(메시 {n}개 검사됨)"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Scene QA clean ({n} meshes · {s} baseline suppressed)"
+msgstr "씬 QA 정상(메시 {n}개 · 기준선 {s}개 숨김)"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "Scene QA found issues"
+msgstr "씬 QA에서 문제 발견"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Scene QA found {issues} across {meshes}"
+msgstr "씬 QA가 {meshes}에서 {issues}을(를) 발견했습니다"
+
 #. src: angelo_agent/animator_pack_card_text.py
 #. src: bpy.types.ANGELO_OT_camera_autofocus_bake.use_scene_range
 #. src: bpy.types.ANGELO_OT_camera_autofocus_key_and_bake.use_scene_range
@@ -41063,6 +42018,10 @@ msgstr "생성된 콘텐츠 검색…"
 msgid "Search installed and online Blender Essentials for models, materials, worlds, node groups and brushes, then approve their use in your file."
 msgstr "설치된 및 온라인 Blender Essentials에서 모델, 재질, 월드, 노드 그룹, 브러시를 검색한 뒤 파일에서 사용하도록 승인하세요."
 
+#. src: angelo_agent/semantic_asset_agent.py
+msgid "Search local and studio .blend, USD, material, rig, CAD & 3DGS libraries by description and pull into scene"
+msgstr "설명으로 로컬 및 스튜디오 .blend, USD, 머티리얼, 리그, CAD 및 3DGS 라이브러리를 검색하고 씬으로 가져옵니다"
+
 #. src: angelo_agent/chat_picker_draw.py
 msgid "Search models or providers"
 msgstr "모델 또는 제공업체 검색"
@@ -41220,6 +42179,11 @@ msgstr "Y 단면"
 #. src: angelo_agent/arch_cad_card.py
 msgid "Section, 2D & Sun"
 msgstr "단면, 2D 및 일조"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Secure connection (HTTPS) verification failed"
+msgstr "보안 연결(HTTPS) 확인 실패"
 
 #. src: angelo_agent/uv_checker.py
 msgid "See how textures land on every mesh: grid, texel density or stretch. Materials stay as they are"
@@ -41974,6 +42938,10 @@ msgstr "정리할 메시를 선택하세요"
 msgid "Select the newly generated plant in the Foliage palette and start painting immediately"
 msgstr "폴리지 팔레트에서 새로 생성된 식물을 선택하고 즉시 페인팅 시작"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Select the object reported by Scene QA"
+msgstr "씬 QA에서 보고한 오브젝트를 선택합니다"
+
 #. src: angelo_agent/scatter_card.py
 msgid "Select the objects for {layer} first (not the surface)."
 msgstr "먼저 {layer}의 오브젝트를 선택하세요(표면 말고)."
@@ -42026,6 +42994,10 @@ msgstr "관통 선택, 늘어남 보기, UV 확인, 게임 엔진용 확인 또�
 #. src: angelo_agent/hair_sculpt_curve_ops.py
 msgid "Select two hair walls to bridge the gap between them"
 msgstr "사이 틈을 연결할 헤어 월 2개를 선택하세요"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Select two mesh objects to measure clearance."
+msgstr "간극을 측정할 메시 오브젝트 두 개를 선택하세요."
 
 #. src: angelo_agent/detail_card.py
 msgid "Select two or more objects to connect, in a row"
@@ -42152,6 +43124,15 @@ msgstr "자체 대칭"
 msgid "Self-Collision"
 msgstr "자체 충돌"
 
+#. src: angelo_agent/node_graph_coauthor.py
+#. src: bpy.types.ANGELO_OT_node_graph_coauthor_tidy.add_frames
+msgid "Semantic Frames"
+msgstr "시맨틱 프레임"
+
+#. src: angelo_agent/semantic_asset_index.py
+msgid "Semantic asset index ready: {count} assets indexed."
+msgstr "시맨틱 에셋 인덱스 준비됨: {count}개 에셋 인덱싱됨."
+
 #. src: angelo_agent/chat_destinations.py
 #. src: angelo_agent/chat_pending.py
 msgid "Send"
@@ -42160,6 +43141,22 @@ msgstr "보내기"
 #. src: angelo_agent/chat_composer.py
 msgid "Send (Enter)"
 msgstr "보내기 (Enter)"
+
+#. src: angelo_agent/v30_pipeline_card.py
+msgid "Send Bake to Server"
+msgstr "베이크를 서버로 전송"
+
+#. src: angelo_agent/v30_pipeline_card.py
+msgid "Send Cloth to Server"
+msgstr "천을 서버로 전송"
+
+#. src: angelo_agent/v30_fluids_card.py
+msgid "Send Fluid Sim to angelo-server"
+msgstr "유체 시뮬레이션을 angelo-server로 전송"
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Send Job…"
+msgstr "작업 전송…"
 
 #. src: angelo_agent/providers_page_endpoints.py
 msgid "Send a few short requests to your organization's model server with your key, and report what works"
@@ -42193,6 +43190,12 @@ msgstr "첨부 파일을 포함하여 같은 메시지를 다시 보냅니다. �
 #. src: angelo_agent/markup_layout.py
 msgid "Send to Angelo"
 msgstr "Angelo에게 보내기"
+
+#. src: angelo_agent/bake_maps_operator.py
+#. src: angelo_agent/server_offload_ui.py
+#. src: bpy.types.ANGELO_OT_bake_maps.send_to_server
+msgid "Send to Server"
+msgstr "서버로 전송"
 
 #. src: angelo_agent/chat_pending.py
 #. src: angelo_agent/chat_titles.py
@@ -42249,6 +43252,10 @@ msgstr "센서 높이"
 msgid "Sensor Width"
 msgstr "센서 폭"
 
+#. src: angelo_agent/v30_fluids_card.py
+msgid "Sent fluid sim to angelo-server."
+msgstr "유체 시뮬레이션을 angelo-server로 전송했습니다."
+
 #. src: angelo_agent/chat_pending.py
 msgid "Sent while Angelo worked"
 msgstr "Angelo 작업 중에 보냄"
@@ -42272,6 +43279,34 @@ msgstr "시퀀서 스트립"
 #. src: angelo_agent/v27_char_card.py
 msgid "Serpentine Spine"
 msgstr "뱀형 척추"
+
+#. src: angelo_agent/v30_pipeline_card.py
+msgid "Server Setup"
+msgstr "서버 설정"
+
+#. src: bpy.types.ANGELO_OT_server_offload_config.server_url
+msgid "Server URL"
+msgstr "서버 URL"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Server address could not be resolved"
+msgstr "서버 주소를 확인할 수 없습니다"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Server is not listening at this address"
+msgstr "서버가 이 주소에서 수신 대기 중이 아닙니다"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgid "Server unreachable"
+msgstr "서버에 연결할 수 없음"
+
+#. src: bpy.types.ANGELO_OT_server_session_park.session_id
+#. src: bpy.types.ANGELO_OT_server_session_wake.session_id
+msgid "Session ID"
+msgstr "세션 ID"
 
 #. src: source/blender/makesrna/intern/rna_layer.cc
 msgid "Session UIDs (as ID.session_uid) of the materials, in slot order; 0 for faces that render with no material"
@@ -42833,6 +43868,10 @@ msgstr "“연결 추가” 같은 시트, 긴 드롭다운 목록, “Angelo에
 #. src: angelo_agent/shelves_migrator_ui.py
 msgid "Shelf tool unavailable in current context: {tool}."
 msgstr "현재 컨텍스트에서 셸프 도구를 사용할 수 없습니다: {tool}."
+
+#. src: angelo_agent/arch_cad_card.py
+msgid "Shell"
+msgstr "셸"
 
 #. src: angelo_agent/scatter_text.py
 msgid "Shells"
@@ -44560,10 +45599,6 @@ msgstr "솔리드 셰이딩에서 셰이더 노드로 만든 머티리얼이 노
 msgid "Solidify"
 msgstr "솔리디파이"
 
-#. src: angelo_agent/connect_hero.py
-msgid "Solitaire rings on teal silk in a twilight atelier"
-msgstr "황혼의 아틀리에, 청록색 실크 위의 솔리테어 링"
-
 #. src: angelo_agent/learn_cards.py
 #. src: angelo_agent/light_card.py
 #. src: angelo_agent/light_mixer_card.py
@@ -44819,6 +45854,10 @@ msgstr "공간 전환 및 액션 레이어 마스크"
 msgid "Space switched {bone} to {space} ({pop:.2f} mm max pop)."
 msgstr "{bone}의 공간을 {space}(으)로 전환했습니다 (최대 튐 {pop:.2f} mm)."
 
+#. src: source/blender/editors/object/object_bake_api.cc
+msgid "Space-separated UDIM tile numbers (e.g. '1001 1004') for incremental dirty-tile baking"
+msgstr "증분 변경 타일 베이크용 공백 구분 UDIM 타일 번호(예: '1001 1004')"
+
 #. src: angelo_agent/setup_card.py
 msgid "Spacebar"
 msgstr "스페이스바"
@@ -44899,15 +45938,38 @@ msgstr "스페큘러 레벨"
 msgid "Specular Roughness"
 msgstr "스페큘러 거칠기"
 
+#. src: angelo_agent/voice_dictate.py
+msgid "Speech Recognition & Microphone permission has not been granted yet. Allow access when prompted or in system Privacy settings."
+msgstr "음성 인식 및 마이크 권한이 아직 부여되지 않았습니다. 메시지가 표시되거나 시스템 개인정보 보호 설정에서 액세스를 허용하세요."
+
+#. src: angelo_agent/voice_dictate.py
+#. src: angelo_agent/voice_ui.py
+msgid "Speech Recognition & Microphone permission is required ({authorization}). Enable access in system Privacy settings."
+msgstr "음성 인식 및 마이크 권한이 필요합니다({authorization}). 시스템 개인정보 보호 설정에서 액세스를 활성화하세요."
+
+#. src: angelo_agent/voice_dictate.py
+msgid "Speech recognition probe returned invalid data."
+msgstr "음성 인식 프로브가 잘못된 데이터를 반환했습니다."
+
 #. src: angelo_agent/web_shader_ui.py
 msgid "Speed"
 msgstr "속도"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Speed up startup, EEVEE and Cycles while lowering RAM, undo and GPU memory use with dynamic SDR and HDR Metal swapchains, volatile idle GPU texture pools, ProMotion static-TAA pacing, compressed cold undo history and inactive-scene cleanup."
+msgstr "동적 SDR/HDR Metal 스왑체인, 휘발성 유휴 GPU 텍스처 풀, ProMotion 정적 TAA 페이싱, 압축된 콜드 실행 취소 기록 및 비활성 씬 정리를 통해 시작, EEVEE 및 Cycles 속도를 높이면서 RAM, 실행 취소 및 GPU 메모리 사용량을 줄입니다."
+
+#. src: angelo_agent/connect_hero.py
+msgid "Speedster lynx sprinting across a sunlit stone bridge"
+msgstr "햇살이 비치는 돌다리를 질주하는 스피드스터 스라소니"
 
 #. src: angelo_agent/chat_goal.py
 msgid "Spend"
 msgstr "비용"
 
 #. src: angelo_agent/game_dev_card.py
+#. src: angelo_agent/gsplat_edit_ops.py
+#. src: bpy.types.ANGELO_OT_gsplat_crop.mode:'SPHERE'
 #. src: bpy.types.AngeloVRMColliderItem.shape:'sphere'
 msgid "Sphere"
 msgstr "구"
@@ -44934,6 +45996,11 @@ msgstr "머리 다발을 따라 나선형 컬 감기"
 #. src: bpy.types.ANGELO_PG_foliage_studio.gen_shape:'FERN'
 msgid "Spiraling arched fronds from a central crown"
 msgstr "중앙 관부에서 나선형으로 휘어진 잎줄기"
+
+#. src: angelo_agent/gsplat_edit_ops.py
+#. src: bpy.types.ANGELO_OT_mesh_to_gsplat.target_splats
+msgid "Splat Count"
+msgstr "스플랫 수"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Splats to Mesh turns Gaussian splats into a collision mesh that fits its triangle budget and keeps the walls, or into a coloured mesh, and Export Splats writes them back as PLY."
@@ -45182,6 +46249,10 @@ msgstr "표준 CAD 재봉 패턴 DXF-AAMA"
 msgid "Standard Poses"
 msgstr "표준 포즈"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Standard check"
+msgstr "표준 검사"
+
 #. src: angelo_agent/cloth_refit_ops.py
 #. src: bpy.types.ANGELO_OT_cloth_refit_clipping.pose_profile:'EXTENDED'
 msgid "Standard poses plus seated, squat, overhead, and cross-reach"
@@ -45223,6 +46294,7 @@ msgstr "밤이 되면 별과 달이 나타납니다"
 msgid "Start"
 msgstr "시작"
 
+#. src: angelo_agent/vrm_sandbox.py
 #. src: bpy.types.ANGELO_OT_anim_apply_ease_preset.frame_start
 #. src: bpy.types.ANGELO_OT_anim_even_speed.frame_start
 #. src: bpy.types.ANGELO_OT_anim_face_travel.frame_start
@@ -45239,6 +46311,7 @@ msgstr "시작"
 #. src: bpy.types.ANGELO_OT_cloth_refit_clipping.frame_start
 #. src: bpy.types.ANGELO_OT_export_vmd.frame_start
 #. src: bpy.types.ANGELO_OT_export_vrma.frame_start
+#. src: bpy.types.ANGELO_OT_face_audio_lipsync.start_frame
 #. src: bpy.types.ANGELO_OT_face_capture.start_frame
 #. src: bpy.types.ANGELO_OT_hand_grab_prop.frame_start
 #. src: bpy.types.ANGELO_OT_import_vmd.frame_offset
@@ -45325,6 +46398,10 @@ msgstr "Media Studio에서 시작"
 msgid "Start keeping the frames that arrive"
 msgstr "도착하는 프레임 보관 시작"
 
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Start or stop live VRM 1.0 expressions and SpringBone physics preview in the viewport"
+msgstr "뷰포트에서 실시간 VRM 1.0 표정 및 SpringBone 물리 미리보기를 시작하거나 중지합니다"
+
 #. src: angelo_agent/foliage_ops.py
 msgid "Start painting foliage in the 3D Viewport, or stop the active Foliage Brush"
 msgstr "3D 뷰포트에서 폴리지 페인팅을 시작하거나 활성 폴리지 브러시를 중지합니다"
@@ -45356,6 +46433,14 @@ msgstr "라이브 퍼펫 포즈 시작됨 — 3D 뷰에서 핸들이나 메시�
 #. src: angelo_agent/animator_pack_ops.py
 msgid "Started Live Tactile Hand Feel — drag hand across surfaces, Enter to commit."
 msgstr "라이브 촉각 손 감각 시작됨 — 표면 위로 손을 드래그하고 Enter로 확정하세요."
+
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Started VTuber Sandbox preview on '{name}' (Webcam ON)."
+msgstr "'{name}'에서 VTuber 샌드박스 미리보기를 시작했습니다(웹캠 켜짐)."
+
+#. src: angelo_agent/vrm_sandbox.py
+msgid "Started VTuber Sandbox preview on '{name}'."
+msgstr "'{name}'에서 VTuber 샌드박스 미리보기를 시작했습니다."
 
 #. src: angelo_agent/animator_pack_ops.py
 msgid "Started Viewport Pose Tweener — move mouse to scrub, click/Enter to apply."
@@ -45620,9 +46705,9 @@ msgstr "노이즈 제거 시 더 일찍 중지"
 msgid "Stop Sooner When Denoising, a new Cycles sampling setting, can make final renders with denoising stop sampling sooner when their sampling settings allow it: faster, at the cost of a little fine detail. It is off by default, so by default Cycles decides when to stop sampling as stock Blender does."
 msgstr "새 Cycles 샘플링 설정인 노이즈 제거 시 더 일찍 중지는 샘플링 설정이 허용할 때 노이즈 제거를 사용하는 최종 렌더의 샘플링을 더 일찍 멈출 수 있습니다. 더 빠르지만 미세한 디테일이 약간 줄어듭니다. 기본값은 꺼짐이므로 기본적으로 Cycles는 Blender와 같이 샘플링을 멈출 시점을 정합니다."
 
-#. src: angelo_agent/unreal_render_ui.py
-msgid "Stop Unreal 5.9 Worker"
-msgstr "Unreal 5.9 워커 중지"
+#. src: angelo_agent/vrm_panels.py
+msgid "Stop VTuber Sandbox"
+msgstr "VTuber 샌드박스 중지"
 
 #. src: angelo_agent/web_export_ui.py
 msgid "Stop Web Preview"
@@ -46064,7 +47149,9 @@ msgstr "휴대폰의 얼굴 추적을 이 얼굴로 스트리밍합니다: Live 
 #. src: angelo_agent/hair_sculpt_curve_ops.py
 #. src: angelo_agent/hair_sculpt_mesh_brush.py
 #. src: angelo_agent/learn_cards.py
+#. src: angelo_agent/vrm_sandbox.py
 #. src: bpy.types.ANGELO_OT_anim_leg_antipop.strength
+#. src: bpy.types.ANGELO_OT_face_audio_lipsync.strength
 #. src: bpy.types.ANGELO_OT_face_capture.strength
 #. src: bpy.types.ANGELO_OT_flesh.strength
 #. src: bpy.types.ANGELO_OT_foliage_stroke.strength
@@ -46112,6 +47199,10 @@ msgstr "최대 빨강으로 표시할 늘어남(0.25는 휴식 상태보다 25% 
 #. src: bpy.types.ANGELO_OT_fabric_physics.stretch_scale
 msgid "Stretch stiffness"
 msgstr "늘어남 강성"
+
+#. src: bpy.types.ANGELO_Preferences.strict_rna_guardrails
+msgid "Strict RNA guardrails"
+msgstr "엄격한 RNA 가드레일"
 
 #. src: bpy.types.ANGELO_Preferences.strict_script_protection
 msgid "Strict script protection"
@@ -46628,6 +47719,10 @@ msgstr "흔들림은 레이어별로 지정합니다: 각 레이어 이름과 0�
 msgid "Sways in the wind"
 msgstr "바람에 흔들림"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Sweep Timeline QA"
+msgstr "타임라인 QA 스윕"
+
 #. src: angelo_agent/cloth_refit_ops.py
 msgid "Sweep avatar poses to detect garment penetration and repair via rest push, corrective keys, or mask"
 msgstr "아바타 포즈를 순회하며 의상 관통을 감지하고 기본 포즈 밀기, 보정 키 또는 마스크로 복구합니다"
@@ -46854,6 +47949,10 @@ msgstr "메시 간 셰이프 키 동기화, 미사용 키 미리보기 및 정�
 #. src: bpy.types.DepsgraphUpdate.angelo_recalc:'SYNC_TO_EVAL'
 msgid "Sync to Evaluated"
 msgstr "평가된 값에 동기화"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Sync transforms, MaterialX shaders, rigs and cameras both ways with open Unreal Engine, Unity and Godot editor sessions."
+msgstr "열려 있는 Unreal Engine, Unity 및 Godot 에디터 세션과 트랜스폼, MaterialX 셰이더, 리그 및 카메라를 양방향으로 동기화합니다."
 
 #. src: angelo_agent/shape_key_card.py
 msgid "Sync {source} to {targets}"
@@ -47326,11 +48425,11 @@ msgstr "색온도"
 msgid "Template"
 msgstr "템플릿"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.final_settle_frames
 msgid "Temporal accumulation frames Unreal renders for F12 and animation frames"
 msgstr "F12 및 애니메이션 프레임에서 Unreal이 렌더링하는 시간 누적 프레임 수"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.viewport_settle_frames
 msgid "Temporal accumulation frames Unreal renders per viewport update"
 msgstr "뷰포트 업데이트마다 Unreal이 렌더링하는 시간 누적 프레임 수"
 
@@ -47378,6 +48477,14 @@ msgstr "지형 침식"
 #. src: angelo_agent/v27_physics_card.py
 msgid "Terrain Grid Size"
 msgstr "지형 그리드 크기"
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "Test / Refresh"
+msgstr "테스트 / 새로고침"
+
+#. src: bpy.types.ANGELO_OT_server_offload_config.test_connection
+msgid "Test Connection"
+msgstr "연결 테스트"
 
 #. src: angelo_agent/endpoint_sheet.py
 #. src: angelo_agent/personal_endpoint_sheet.py
@@ -47509,11 +48616,13 @@ msgstr "텍스처 노드"
 msgid "Texture Paint with the Pixel Pencil, once it is made"
 msgstr "완성되면 픽셀 연필로 Texture Paint"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.texture_pool_mb
 msgid "Texture Pool (MB)"
 msgstr "텍스처 풀 (MB)"
 
+#. src: angelo_agent/gsplat_quad_pbr.py
 #. src: angelo_agent/pbr_paint_card.py
+#. src: bpy.types.ANGELO_OT_gsplat_to_quad_pbr.tex_res
 msgid "Texture Resolution"
 msgstr "텍스처 해상도"
 
@@ -47679,6 +48788,14 @@ msgstr "해당 렌더 작업은 더 이상 확인할 수 없습니다."
 #. src: angelo_agent/chat_cards.py
 msgid "That result couldn't be chosen for its step. The flow may have changed since it ran."
 msgstr "해당 단계의 결과를 선택하지 못했습니다. 실행 이후 플로가 변경되었을 수 있습니다."
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "That setting belongs to a linked library asset"
+msgstr "이 설정은 연결된 라이브러리 에셋에 속합니다"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "That setting is controlled by a driver"
+msgstr "이 설정은 드라이버에 의해 제어됩니다"
 
 #. src: angelo_agent/face_rig_card.py
 msgid "That step could not run"
@@ -49939,6 +51056,10 @@ msgstr "마지막 렌더 위에 영역을 렌더했습니다. 영역 밖의 패�
 msgid "The region, or None"
 msgstr "영역 또는 None"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "The remote GPU render worker stopped unexpectedly"
+msgstr "원격 GPU 렌더 워커가 예기치 않게 중지되었습니다"
+
 #. src: angelo_agent/render_extensions.py
 msgid "The render engine, Python handlers or scripted drivers changed since this job was approved, so it would run other code; start it again"
 msgstr "이 작업을 승인한 뒤 렌더 엔진, Python 핸들러 또는 스크립트된 드라이버가 바뀌어 다른 코드가 실행됩니다. 다시 시작하세요"
@@ -50182,9 +51303,21 @@ msgstr "스크립트에 문법 오류가 있음"
 msgid "The script hit a problem partway through"
 msgstr "스크립트 실행 중간에 문제가 발생함"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "The script hit a problem, so your scene and modified files were put back"
+msgstr "스크립트에서 문제가 발생하여 씬과 수정된 파일을 되돌렸습니다"
+
 #. src: angelo_agent/activity_text.py
 msgid "The script hit a problem, so your scene was put back"
 msgstr "스크립트에 문제가 발생해 씬을 되돌림"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "The script hit a problem; some files couldn't be put back"
+msgstr "스크립트에서 문제가 발생했습니다. 일부 파일을 되돌릴 수 없습니다"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "The script passed a number outside the allowed range"
+msgstr "스크립트가 허용 범위를 벗어난 숫자를 전달했습니다"
 
 #. src: angelo_agent/activity_text.py
 msgid "The script passed the wrong kind of value"
@@ -50209,6 +51342,14 @@ msgid ""
 msgstr ""
 "스크립트가 오류로 중지되었습니다. 일부 변경 사항이 남아 있을 수 있으므로 계속하기 전에 장면을 확인하세요:\n"
 "{error}"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "The script tried to write an invalid number"
+msgstr "스크립트가 잘못된 숫자를 쓰려고 했습니다"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "The script used a misspelled property name"
+msgstr "스크립트가 철자가 틀린 속성 이름을 사용했습니다"
 
 #. src: angelo_agent/activity_text.py
 msgid "The script used a name it never defined"
@@ -52176,6 +53317,18 @@ msgstr "타임 워프 속도 배율"
 msgid "Timeline Bar"
 msgstr "타임라인 바"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Timeline QA Sweep"
+msgstr "타임라인 QA 스윕"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Timeline QA clean across {n} sampled frames"
+msgstr "샘플링된 {n}개 프레임 전체에서 타임라인 QA 정상"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Timeline QA: {frames} failed (worst: frame {wf})"
+msgstr "타임라인 QA: {frames} 실패 (최악: 프레임 {wf})"
+
 #. src: angelo_agent/animator_pack_card_text.py
 msgid "Timing"
 msgstr "타이밍"
@@ -52465,6 +53618,10 @@ msgstr "상단 폭"
 msgid "Top faces"
 msgstr "윗면"
 
+#. src: angelo_agent/semantic_asset_agent.py
+msgid "Top matches: {names}"
+msgstr "상위 일치: {names}"
+
 #. src: angelo_agent/learn_cards.py
 msgid "Top rim edges"
 msgstr "상단 테두리 에지"
@@ -52518,6 +53675,10 @@ msgstr "전체 항목"
 #. src: angelo_agent/engine_export_card.py
 msgid "Total: {count}"
 msgstr "합계: {count}"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "Touching"
+msgstr "접촉 중"
 
 #. src: angelo_agent/scatter_text.py
 msgid "Tough grass"
@@ -52868,6 +54029,10 @@ msgstr "흩뿌리기 인스턴스를 하나씩 옮기거나 삭제할 수 있는
 msgid "Turn a sketch or photo into a clean reference image first, then a 3D model"
 msgstr "스케치나 사진을 먼저 깔끔한 참조 이미지로 만든 다음 3D 모델로 만들기"
 
+#. src: angelo_agent/agent_macro_card.py
+msgid "Turn any verified AI sequence into a deterministic zero-token pipeline button for 1 or 100+ assets."
+msgstr "검증된 AI 시퀀스를 1개 또는 100개 이상의 에셋용 결정론적 제로 토큰 파이프라인 버튼으로 변환합니다."
+
 #. src: angelo_agent/rig_edit.py
 msgid "Turn cannot rewrite Axis Angle rotation: switch {names} to Quaternion or XYZ Euler first"
 msgstr "회전은 축 각도 회전을 다시 쓸 수 없습니다. 먼저 {names}을(를) 쿼터니언 또는 XYZ 오일러로 전환하세요"
@@ -53148,6 +54313,11 @@ msgstr "US {us} · EU {eu} · UK {uk} · JP {jp} · 크라운 Z +{cz:.2f} mm"
 msgid "US {us} · EU {eu} · UK {uk} · JP {jp} · {d} mm ID"
 msgstr "US {us} · EU {eu} · UK {uk} · JP {jp} · 내경 {d} mm"
 
+#. src: angelo_agent/semantic_asset_agent.py
+#. src: bpy.types.ANGELO_OT_semantic_asset_search.kind:'usd'
+msgid "USD"
+msgstr "USD"
+
 #. src: angelo_agent/one_file_feedback.py
 msgid "USDZ packages need a package-only reader. Use GLB or static standalone USD."
 msgstr "USDZ 패키지에는 패키지 전용 리더가 필요합니다. GLB 또는 독립적인 정적 USD 파일을 사용하세요."
@@ -53285,7 +54455,7 @@ msgstr "사용할 수 없음"
 msgid "Unavailable: {reason}"
 msgstr "사용할 수 없음: {reason}"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode:'PATH_TRACER'
 msgid "Unbiased Unreal Engine 5.9 hardware ray-traced path tracer"
 msgstr "Unreal Engine 5.9 언바이어스드 하드웨어 레이 트레이싱 패스 트레이서"
 
@@ -53469,6 +54639,7 @@ msgstr "{cut} 컷용 수밀 바스켓을 합집합으로 결합했습니다."
 #. src: bpy.types.ANGELO_PG_web_uniform.name
 #. src: bpy.types.AngeloDecalSettings.name
 #. src: bpy.types.AngeloPhysicsSettings.name
+#. src: bpy.types.AngeloUnrealRenderSettings.name
 #. src: bpy.types.AngeloVRMColliderItem.name
 #. src: bpy.types.AngeloVRMConfig.name
 #. src: bpy.types.AngeloVRMExpressionBind.name
@@ -53582,6 +54753,10 @@ msgstr "알 수 없는 폴리지 스트로크 모드 {mode}"
 msgid "Unknown landmarks: {names}"
 msgstr "알 수 없는 랜드마크: {names}"
 
+#. src: angelo_agent/agent_macro_ui.py
+msgid "Unknown macro action: {action}"
+msgstr "알 수 없는 매크로 작업: {action}"
+
 #. src: angelo_agent/cloth_multilayer_ops.py
 msgid "Unknown weight_transfer_mode '{mode}'"
 msgstr "알 수 없는 weight_transfer_mode '{mode}'"
@@ -53606,7 +54781,7 @@ msgstr "드라이버 연결 해제"
 msgid "Unlinked shape key drivers on {targets}"
 msgstr "{targets}의 셰이프 키 드라이버 연결 해제됨"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'UNLIT'
 msgid "Unlit"
 msgstr "언릿"
 
@@ -53665,11 +54840,12 @@ msgstr "Unreal (ORM, DirectX)"
 msgid "Unreal 5"
 msgstr "Unreal 5"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.ANGELO_PT_unreal_render
+#. src: bpy.types.ANGELO_UNREAL
 msgid "Unreal 5.9"
 msgstr "Unreal 5.9"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.executable_path
 msgid "Unreal 5.9 Binary"
 msgstr "Unreal 5.9 실행 파일"
 
@@ -53697,15 +54873,15 @@ msgstr "Unreal DataAsset"
 msgid "Unreal Engine"
 msgstr "Unreal Engine"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.quality_mode
 msgid "Unreal Engine 5.9 lighting and rendering pipeline"
 msgstr "Unreal Engine 5.9 조명 및 렌더링 파이프라인"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode
 msgid "Unreal Engine 5.9 viewport shading mode"
 msgstr "Unreal Engine 5.9 뷰포트 셰이딩 모드"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi
 msgid "Unreal Engine graphics backend"
 msgstr "Unreal Engine 그래픽 백엔드"
 
@@ -53725,7 +54901,7 @@ msgstr "Unreal에는 Angelo가 모델링하지 않는 템플릿도 있습니다:
 msgid "Unreal auto-retarget"
 msgstr "Unreal 자동 리타겟"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'WIREFRAME'
 msgid "Unreal wireframe shading"
 msgstr "Unreal 와이어프레임 셰이딩"
 
@@ -53979,6 +55155,7 @@ msgstr "이 채팅에 첨부된 이미지({target})를 “{title}”(으)로 업
 msgid "Upload the scene image (view {target}) as “{title}” · {shared}"
 msgstr "씬 이미지(뷰 {target})를 “{title}”(으)로 업로드 · {shared}"
 
+#. src: angelo_agent/server_offload_panel.py
 #. src: angelo_agent/studio_state.py
 msgid "Uploading"
 msgstr "업로드 중"
@@ -54100,6 +55277,11 @@ msgstr "현재 포즈 사용"
 #. src: angelo_agent/ui.py
 msgid "Use Enter API Key for the selected API connection"
 msgstr "선택한 API 연결에는 API 키 입력을 사용하세요"
+
+#. src: angelo_agent/blockout_video_card.py
+#. src: bpy.types.ANGELO_OT_blockout_video_render.use_frame_store
+msgid "Use Frame Cache"
+msgstr "프레임 캐시 사용"
 
 #. src: bpy.types.ANGELO_OT_anim_slider_apply.use_frame_range
 msgid "Use Frame Range"
@@ -54296,7 +55478,7 @@ msgstr "헤드폰을 사용하세요. 에코 제거 기능은 아직 구현되�
 msgid "Use macOS Dictation to write and correct chat messages. Review your draft and undo changes before sending."
 msgstr "macOS 받아쓰기로 채팅 메시지를 작성하고 수정하세요. 전송 전에 초안을 검토하고 변경 사항을 실행 취소할 수 있습니다."
 
-#. src: angelo_agent/voice.py
+#. src: angelo_agent/voice_dictate.py
 msgid "Use macOS System Dictation in the chat composer, or bundle Helpers/angelo_dictate for in-app on-device Speech dictation."
 msgstr "채팅 입력창에서 macOS 시스템 받아쓰기를 사용하거나 앱 내 온디바이스 음성 받아쓰기를 위해 Helpers/angelo_dictate를 번들하세요."
 
@@ -54566,7 +55748,7 @@ msgstr "VMD 또는 씬 카메라 액션"
 msgid "VMD verification failed for {file}: {reason}"
 msgstr "{file} VMD 검증 실패: {reason}"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.texture_pool_mb
 msgid "VRAM texture streaming pool cap passed via -AgentEditorTexturePoolMB"
 msgstr "-AgentEditorTexturePoolMB로 전달되는 VRAM 텍스처 스트리밍 풀 상한"
 
@@ -54618,6 +55800,10 @@ msgid "VRM Auto-Setup complete: {errors} errors, {warns} warnings"
 msgstr "VRM 자동 설정 완료: 오류 {errors}건, 경고 {warns}건"
 
 #. src: angelo_agent/vrm_ui.py
+msgid "VRM Avatar (.vrm)"
+msgstr "VRM 아바타 (.vrm)"
+
+#. src: angelo_agent/vrm_ui.py
 #. src: bpy.types.ANGELO_PT_vrm_export
 msgid "VRM Avatar Export"
 msgstr "VRM 아바타 내보내기"
@@ -54652,6 +55838,10 @@ msgstr "VRM 내보내기 실패: {reason}"
 #. src: angelo_agent/vrm_ui.py
 msgid "VRM export verification failed for {file}"
 msgstr "{file}의 VRM 내보내기 검증 실패"
+
+#. src: angelo_agent/vrm_sandbox.py
+msgid "VRM import failed: {error}"
+msgstr "VRM 가져오기 실패: {error}"
 
 #. src: angelo_agent/vrm_ui.py
 msgid "VRMA export failed: {reason}"
@@ -54856,7 +56046,7 @@ msgstr "뷰"
 msgid "View > Local View > Toggle Local View"
 msgstr "뷰 > 로컬 뷰 > 로컬 뷰 전환"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode
 msgid "View Mode"
 msgstr "뷰 모드"
 
@@ -54924,11 +56114,11 @@ msgstr "뷰포트"
 msgid "Viewport Levels"
 msgstr "뷰포트 레벨"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.viewport_scale
 msgid "Viewport Scale"
 msgstr "뷰포트 배율"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.viewport_settle_frames
 msgid "Viewport Settle Frames"
 msgstr "뷰포트 안정화 프레임"
 
@@ -55114,11 +56304,11 @@ msgstr "복셀 크기 %s(으)로는 버텍스가 약 %s개 생기고 메모리�
 msgid "Voxel size to use, written to the mesh first (0: the mesh's own)"
 msgstr "사용할 복셀 크기로, 먼저 메시에 기록됩니다(0: 메시 자체 값)"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'VULKAN'
 msgid "Vulkan"
 msgstr "Vulkan"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.graphics_rhi:'VULKAN'
 msgid "Vulkan RHI (Linux / Windows)"
 msgstr "Vulkan RHI (Linux / Windows용)"
 
@@ -55290,6 +56480,14 @@ msgstr "실행 중인 작업이 끝날 때까지 먼저 기다립니다"
 msgid "Waits for your answer until {time}"
 msgstr "{time}까지 응답을 기다립니다"
 
+#. src: angelo_agent/server_offload_panel.py
+msgid "Wake"
+msgstr "절전 해제"
+
+#. src: angelo_agent/server_offload_panel.py
+msgid "Waking remote session {sid}…"
+msgstr "원격 세션 {sid} 절전 해제 중…"
+
 #. src: angelo_agent/arch_cad_card.py
 msgid "Wall"
 msgstr "벽"
@@ -55426,6 +56624,10 @@ msgstr "웹 셰이더: 머티리얼에 툰, 림 글로우, 홀로그램 느낌�
 #. src: bpy.types.ANGELO_OT_web_export.textures:'WEBP'
 msgid "WebP"
 msgstr "WebP"
+
+#. src: angelo_agent/vrm_panels.py
+msgid "Webcam VTuber"
+msgstr "웹캠 VTuber"
 
 #. src: angelo_agent/usage_view.py
 msgid "Weekly Opus limit"
@@ -56171,11 +57373,15 @@ msgstr "날개 크리처"
 msgid "Wipe"
 msgstr "와이프"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Wire 1-click desktop offload for baking, fluids, cloth simulation and batch exports into Angelo Preferences and tool cards."
+msgstr "베이크, 유체, 천 시뮬레이션 및 일괄 내보내기용 원클릭 데스크톱 오프로드를 Angelo 환경 설정 및 도구 카드에 통합합니다."
+
 #. src: angelo_agent/detail_card.py
 msgid "Wire Mesh"
 msgstr "철망"
 
-#. src: angelo_agent/unreal_render_ui.py
+#. src: bpy.types.AngeloUnrealRenderSettings.view_mode:'WIREFRAME'
 msgid "Wireframe"
 msgstr "와이어프레임"
 
@@ -56544,6 +57750,10 @@ msgstr "손목 L"
 #. src: angelo_agent/rig_transfer_joints_draw.py
 msgid "Wrist R"
 msgstr "손목 R"
+
+#. src: bpy.types.ANGELO_OT_scene_qa_baseline_accept.save_sidecar
+msgid "Write .angelo_qa_baseline.json beside the saved .blend file"
+msgstr "저장된 .blend 파일 옆에 .angelo_qa_baseline.json을 씁니다"
 
 #. src: angelo_agent/engine_export_ui.py
 msgid "Write a ZIP with the active rig's motion and game runtime source. No mesh is included."
@@ -57483,6 +58693,10 @@ msgstr "메타리그 추가"
 msgid "allow_local_cli_access"
 msgstr "allow_local_cli_access"
 
+#. src: angelo_agent/voice_ui.py
+msgid "allow_voice"
+msgstr "allow_voice"
+
 #. src: angelo_agent/face_rig_card_live.py
 msgid "an OSC stream"
 msgstr "OSC 스트림"
@@ -57519,6 +58733,10 @@ msgstr "다른 바람 오브젝트도 그것을 흔듭니다"
 #. src: angelo_agent/skeleton_pose.py
 msgid "any rest pose ({engine} aligns poses when it retargets)"
 msgstr "모든 레스트 포즈({engine}은(는) 리타겟할 때 포즈를 맞춤)"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "append log “{name}”"
+msgstr "로그 “{name}”에 추가"
 
 #. src: angelo_agent/skeleton_checks.py
 msgid "applied"
@@ -57580,6 +58798,10 @@ msgstr "{author} 제작"
 msgid "camera move (MP4)"
 msgstr "카메라 움직임 (MP4)"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "capture preview"
+msgstr "미리보기 캡처"
+
 #. src: angelo_agent/skeleton_pose.py
 msgid "chain bones measured: {count}, all aligned"
 msgstr "측정한 체인 뼈대: {count}, 모두 정렬됨"
@@ -57623,6 +58845,10 @@ msgstr "완료"
 #. src: angelo_agent/model_import_ui.py
 msgid "duplicate or degenerate faces removed during validation"
 msgstr "검증 중 제거된 중복 또는 퇴화 페이스"
+
+#. src: angelo_agent/agent_macro_card.py
+msgid "e.g. Game Asset Prep (Retopo + UV + Bake)"
+msgstr "예: 게임 에셋 준비 (리토포 + UV + 베이크)"
 
 #. src: angelo_agent/cloth_fabric_ops.py
 msgid "e.g. leather jacket"
@@ -58055,31 +59281,7 @@ msgstr "m 스케일"
 msgid "macOS AVFoundation audio-device index or name"
 msgstr "macOS AVFoundation 오디오 장치 인덱스 또는 이름"
 
-#. src: angelo_agent/voice.py
-msgid "macOS Speech Recognition permission has not been granted yet. Allow access when prompted or in System Settings > Privacy & Security."
-msgstr "macOS 음성 인식 권한이 아직 부여되지 않았습니다. 메시지가 표시되면 허용하거나 시스템 설정 > 개인정보 보호 및 보안에서 활성화하세요."
-
-#. src: angelo_agent/voice_ui.py
-msgid "macOS Speech Recognition permission is required ({authorization}). Enable Speech Recognition and Microphone in System Settings > Privacy & Security."
-msgstr "macOS 음성 인식 권한이 필요합니다 ({authorization}). 시스템 설정 > 개인정보 보호 및 보안에서 음성 인식 및 마이크를 활성화하세요."
-
-#. src: angelo_agent/voice.py
-msgid "macOS Speech Recognition permission is required ({authorization}). Enable access in System Settings > Privacy & Security."
-msgstr "macOS 음성 인식 권한이 필요합니다 ({authorization}). 시스템 설정 > 개인정보 보호 및 보안에서 접근을 허용하세요."
-
-#. src: angelo_agent/voice.py
-msgid "macOS Speech recognition is currently unavailable."
-msgstr "현재 macOS 음성 인식을 사용할 수 없습니다."
-
-#. src: angelo_agent/voice.py
-msgid "macOS Speech recognition is unavailable for {locale}."
-msgstr "{locale}에서는 macOS 음성 인식을 사용할 수 없습니다."
-
-#. src: angelo_agent/voice.py
-msgid "macOS Speech recognition probe returned invalid data."
-msgstr "macOS 음성 인식 프로브가 잘못된 데이터를 반환했습니다."
-
-#. src: angelo_agent/voice.py
+#. src: angelo_agent/voice_dictate.py
 msgid "macOS System Dictation"
 msgstr "macOS 시스템 받아쓰기"
 
@@ -58363,6 +59565,10 @@ msgstr "remove_chosen"
 msgid "remove_reference"
 msgstr "remove_reference"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "render preview “{name}”"
+msgstr "미리보기 “{name}” 렌더링"
+
 #. src: angelo_agent/engine_export_ui.py
 msgid "report"
 msgstr "report"
@@ -58402,6 +59608,10 @@ msgstr "루트 뼈대 ({count}): {bones}"
 #. src: angelo_agent/skeleton_checks.py
 msgid "rotation in degrees ({values})"
 msgstr "회전 각도 ({values})"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "save “{name}”"
+msgstr "“{name}” 저장"
 
 #. src: angelo_agent/skeleton_checks.py
 msgid "scale ({values})"
@@ -58841,6 +60051,10 @@ msgstr "{action} · 적용됨, 실행 취소 가능"
 #. src: angelo_agent/chat_titles.py
 msgid "{action} · declined"
 msgstr "{action} · 거부됨"
+
+#. src: angelo_agent/chat_titles.py
+msgid "{action} · dry-run, rolled back"
+msgstr "{action} · 드라이런, 롤백됨"
 
 #. src: angelo_agent/chat_titles.py
 msgid "{action} · expired, nothing ran"
@@ -59951,6 +61165,14 @@ msgstr "{minutes}분 {seconds}초"
 msgid "{minutes}m {seconds}s"
 msgstr "{minutes}분 {seconds}초"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgid "{mm:.2f} mm gap"
+msgstr "{mm:.2f} mm 간극"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "{mm:.2f} mm penetration"
+msgstr "{mm:.2f} mm 관통"
+
 #. src: angelo_agent/providers_page_groups.py
 msgid "{models} is text-only (no viewport screenshots)."
 msgstr "{models}은(는) 텍스트 전용입니다(뷰포트 스크린샷 불가)."
@@ -60483,6 +61705,10 @@ msgstr "{name}의 {setting}이(가) 애니메이션되어 있습니다(키, 드�
 msgid "{name}: even texel density per UV island, in the colors of one palette"
 msgstr "{name}: UV 아일랜드별로 텍셀 밀도를 고르게 맞추고 한 팔레트의 색 사용"
 
+#. src: angelo_agent/gsplat_edit_ops.py
+msgid "{name}: kept {kept} splats (removed {removed})."
+msgstr "{name}: {kept}개 스플랫 유지됨({removed}개 제거됨)."
+
 #. src: angelo_agent/splat_mesh.py
 msgid "{name}: this collision mesh may be missing part of the splats"
 msgstr "{name}: 이 충돌 메시에는 스플랫의 일부가 빠져 있을 수 있습니다"
@@ -60534,6 +61760,10 @@ msgstr "{number}. {step} · {target}"
 #. src: angelo_agent/approvals.py
 msgid "{number}. {summary}"
 msgstr "{number}. {summary}"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "{n} frames · {f} failing"
+msgstr "{n}프레임 · {f}개 실패"
 
 #. src: angelo_agent/face_rig_blender.py
 msgid "{objects} share one mesh but need different expression keys: make each a single user first (Object > Relations > Make Single User)"
@@ -60768,6 +61998,10 @@ msgstr "{reason}"
 msgid "{reason} {contact}"
 msgstr "{reason} {contact}"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgid "{reason}."
+msgstr "{reason}."
+
 #. src: angelo_agent/activity_text.py
 msgid "{reason}. Angelo is finishing the remaining edits another way."
 msgstr "{reason}. Angelo가 나머지 편집을 다른 방법으로 마무리하는 중입니다."
@@ -60775,6 +62009,10 @@ msgstr "{reason}. Angelo가 나머지 편집을 다른 방법으로 마무리하
 #. src: angelo_agent/activity_text.py
 msgid "{reason}. Angelo is trying another way."
 msgstr "{reason}. Angelo가 다른 방법을 시도하는 중입니다."
+
+#. src: angelo_agent/chat_rows_v320.py
+msgid "{reason}. Check workspace files modified outside the script before continuing."
+msgstr "{reason}. 계속하기 전에 스크립트 외부에서 수정된 작업 공간 파일을 확인하세요."
 
 #. src: angelo_agent/activity_text.py
 msgid "{reason}. Images and anything outside Angelo weren't checked."
@@ -60914,6 +62152,10 @@ msgstr "{spent} / {limit} 토큰"
 #. src: angelo_agent/chat_goal.py
 msgid "{spent} tokens"
 msgstr "토큰 {spent}"
+
+#. src: angelo_agent/scene_qa_ui.py
+msgid "{state}: {a} ↔ {b} ({mm:.2f} mm gap)"
+msgstr "{state}: {a} ↔ {b} ({mm:.2f} mm 간극)"
 
 #. src: angelo_agent/studio_asset_ops.py
 msgid "{status} · {percent}%"
@@ -61275,6 +62517,10 @@ msgstr "{tris} 트라이"
 #. src: angelo_agent/face_rig_spec.py
 msgid "{upper} must be above {lower}"
 msgstr "{upper}은(는) {lower}보다 위에 있어야 합니다"
+
+#. src: angelo_agent/providers_page_compute.py
+msgid "{url} · disabled"
+msgstr "{url} · 비활성화됨"
 
 #. src: angelo_agent/chat_goal.py
 msgid "{used} / {limit} min"
@@ -63276,6 +64522,11 @@ msgctxt "Operator"
 msgid "3D PBR Layer Painter"
 msgstr "3D PBR 레이어 페인터"
 
+#. src: bpy.types.ANGELO_OT_gsplat_to_quad_pbr
+msgctxt "Operator"
+msgid "3DGS to Quad Mesh + PBR Maps"
+msgstr "3DGS를 쿼드 메시 + PBR 맵으로 변환"
+
 #. src: bpy.types.ANGELO_OT_enhancer_settings
 msgctxt "Operator"
 msgid "AI Enhance Settings"
@@ -63303,6 +64554,11 @@ msgstr "AI 렌더"
 msgctxt "Operator"
 msgid "About Angelo"
 msgstr "Angelo 정보"
+
+#. src: bpy.types.ANGELO_OT_scene_qa_baseline_accept
+msgctxt "Operator"
+msgid "Accept as Baseline"
+msgstr "기준선으로 수락"
 
 #. src: bpy.types.ANGELO_OT_anime_lighting
 msgctxt "Operator"
@@ -63423,6 +64679,11 @@ msgstr "조명 조정"
 msgctxt "Operator"
 msgid "Adjust Transfer Joints"
 msgstr "전송 조인트 조정"
+
+#. src: bpy.types.ANGELO_OT_agent_macros_card
+msgctxt "Operator"
+msgid "Agent Macros"
+msgstr "에이전트 매크로"
 
 #. src: bpy.types.ANGELO_OT_pbr_brush_paint
 msgctxt "Operator"
@@ -63597,6 +64858,11 @@ msgctxt "Operator"
 msgid "Attach Files"
 msgstr "파일 첨부"
 
+#. src: bpy.types.ANGELO_OT_face_audio_lipsync
+msgctxt "Operator"
+msgid "Audio to Lip-Sync (ARKit-52)"
+msgstr "오디오를 립싱크로 변환 (ARKit-52)"
+
 #. src: bpy.types.ANGELO_OT_diag_hair_audit
 msgctxt "Operator"
 msgid "Audit Hair Roots & Undersides"
@@ -63651,6 +64917,11 @@ msgstr "임시 피벗 베이크"
 msgctxt "Operator"
 msgid "Batch Render Marked Takes"
 msgstr "표시된 테이크 일괄 렌더"
+
+#. src: bpy.types.ANGELO_OT_macro_batch_run
+msgctxt "Operator"
+msgid "Batch Run Agent Macro"
+msgstr "에이전트 매크로 일괄 실행"
 
 #. src: bpy.types.ANGELO_OT_shape_key_batch
 msgctxt "Operator"
@@ -63752,6 +65023,11 @@ msgstr "작업 취소"
 msgctxt "Operator"
 msgid "Cancel Native Sign-In"
 msgstr "네이티브 로그인 취소"
+
+#. src: bpy.types.ANGELO_OT_server_offload_cancel
+msgctxt "Operator"
+msgid "Cancel Server Offload"
+msgstr "서버 오프로드 취소"
 
 #. src: angelo_agent/team_status_bar.py
 #. src: bpy.types.ANGELO_OT_team_cancel_sign_in
@@ -63864,6 +65140,11 @@ msgctxt "Operator"
 msgid "Clean Up Shape Keys"
 msgstr "셰이프 키 정리"
 
+#. src: bpy.types.ANGELO_OT_scene_qa_baseline_clear
+msgctxt "Operator"
+msgid "Clear Baseline"
+msgstr "기준선 지우기"
+
 #. src: bpy.types.ANGELO_OT_clear_default_project_folder
 msgctxt "Operator"
 msgid "Clear Default Project Folder"
@@ -63873,6 +65154,11 @@ msgstr "기본 프로젝트 폴더 지우기"
 msgctxt "Operator"
 msgid "Clear Project Folder Override"
 msgstr "프로젝트 폴더 재정의 지우기"
+
+#. src: bpy.types.ANGELO_OT_server_frame_store_clear
+msgctxt "Operator"
+msgid "Clear Server Frame Cache"
+msgstr "서버 프레임 캐시 지우기"
 
 #. src: bpy.types.ANGELO_OT_learn_guide_clear
 msgctxt "Operator"
@@ -63903,6 +65189,16 @@ msgstr "셰이프 키와 A 비교"
 msgctxt "Operator"
 msgid "Compare with My Image"
 msgstr "내 이미지와 비교"
+
+#. src: bpy.types.ANGELO_OT_gsplat_composite
+msgctxt "Operator"
+msgid "Composite 3DGS Captures"
+msgstr "3DGS 캡처 합성"
+
+#. src: bpy.types.ANGELO_OT_server_offload_config
+msgctxt "Operator"
+msgid "Configure Compute Server"
+msgstr "연산 서버 구성"
 
 #. src: bpy.types.ANGELO_OT_vrm_make_mtoon
 msgctxt "Operator"
@@ -63982,6 +65278,11 @@ msgstr "크리처 리그·그룸·육질"
 msgctxt "Operator"
 msgid "Credits"
 msgstr "크레딧"
+
+#. src: bpy.types.ANGELO_OT_gsplat_crop
+msgctxt "Operator"
+msgid "Crop 3DGS Splats"
+msgstr "3DGS 스플랫 자르기"
 
 #. src: bpy.types.ANGELO_OT_stylized_hair_crown
 msgctxt "Operator"
@@ -64170,6 +65471,11 @@ msgstr "VRM 목록 편집"
 msgctxt "Operator"
 msgid "Editor Type"
 msgstr "에디터 유형"
+
+#. src: bpy.types.ANGELO_OT_gsplat_relight
+msgctxt "Operator"
+msgid "Enable 3DGS PBR Relighting"
+msgstr "3DGS PBR 재조명 활성화"
 
 #. src: scripts/startup/bl_ui/space_userpref.py
 msgctxt "Operator"
@@ -64640,6 +65946,11 @@ msgctxt "Operator"
 msgid "Import Rhino / CAD (.3dm, .step, .iges, .dxf)"
 msgstr "Rhino / CAD 가져오기 (.3dm, .step, .iges, .dxf)"
 
+#. src: bpy.types.ANGELO_OT_import_vrm
+msgctxt "Operator"
+msgid "Import VRM (.vrm)"
+msgstr "VRM 가져오기 (.vrm)"
+
 #. src: bpy.types.ANGELO_OT_multiline
 msgctxt "Operator"
 msgid "Insert Chat Line Break"
@@ -64670,6 +65981,11 @@ msgstr "주얼리 주조 사전 검사 및 중량"
 msgctxt "Operator"
 msgid "Jewelry Studio"
 msgstr "주얼리 스튜디오"
+
+#. src: bpy.types.ANGELO_OT_scene_qa_jump_frame
+msgctxt "Operator"
+msgid "Jump to Failing Frame"
+msgstr "실패 프레임으로 이동"
 
 #. src: bpy.types.ANGELO_OT_camera_autofocus_key_and_bake
 msgctxt "Operator"
@@ -64827,6 +66143,11 @@ msgctxt "Operator"
 msgid "Markers Look Right"
 msgstr "마커가 맞음"
 
+#. src: bpy.types.ANGELO_OT_scene_qa_clearance
+msgctxt "Operator"
+msgid "Measure 2-Mesh Clearance"
+msgstr "2-메시 간극 측정"
+
 #. src: bpy.types.ANGELO_OT_flesh_measure
 msgctxt "Operator"
 msgid "Measure Body"
@@ -64863,6 +66184,11 @@ msgstr "모든 애니메이션 레이어 병합"
 msgctxt "Operator"
 msgid "Merge Animation Layer Down"
 msgstr "애니메이션 레이어를 아래로 병합"
+
+#. src: bpy.types.ANGELO_OT_mesh_to_gsplat
+msgctxt "Operator"
+msgid "Mesh to 3DGS Splats"
+msgstr "메시를 3DGS 스플랫으로 변환"
 
 #. src: bpy.types.ANGELO_OT_mirror_across
 msgctxt "Operator"
@@ -65021,6 +66347,11 @@ msgstr "패널 디테일"
 msgctxt "Operator"
 msgid "Parametric Array"
 msgstr "파라메트릭 배열"
+
+#. src: bpy.types.ANGELO_OT_server_session_park
+msgctxt "Operator"
+msgid "Park Remote Session"
+msgstr "원격 세션 대기 전환"
 
 #. src: bpy.types.ANGELO_OT_puppet_pose_mirror
 msgctxt "Operator"
@@ -65232,6 +66563,11 @@ msgctxt "Operator"
 msgid "Refit Transferred Rig Joints"
 msgstr "전송된 리그 조인트 리핏"
 
+#. src: bpy.types.ANGELO_OT_server_offload_probe
+msgctxt "Operator"
+msgid "Refresh Compute Server"
+msgstr "연산 서버 새로고침"
+
 #. src: bpy.types.ANGELO_OT_enhancer_refresh
 msgctxt "Operator"
 msgid "Refresh Connected Models"
@@ -65256,6 +66592,11 @@ msgstr "연결된 코딩 모델 새로고침"
 msgctxt "Operator"
 msgid "Refresh status"
 msgstr "상태 새로고침"
+
+#. src: bpy.types.ANGELO_OT_semantic_asset_reindex
+msgctxt "Operator"
+msgid "Reindex Semantic Asset Library"
+msgstr "시맨틱 에셋 라이브러리 재인덱싱"
 
 #. src: bpy.types.ANGELO_OT_anim_layer_remove
 msgctxt "Operator"
@@ -65326,6 +66667,11 @@ msgstr "기능 요청"
 msgctxt "Operator"
 msgid "Reset Deformable Simulation"
 msgstr "변형 가능 시뮬레이션 초기화"
+
+#. src: bpy.types.ANGELO_OT_unreal_render_restart
+msgctxt "Operator"
+msgid "Restart Unreal 5.9 Worker"
+msgstr "Unreal 5.9 워커 재시작"
 
 #. src: angelo_agent/updates_prefs.py
 msgctxt "Operator"
@@ -65430,6 +66776,11 @@ msgctxt "Operator"
 msgid "Run 5-View Reference Silhouette Audit"
 msgstr "5뷰 레퍼런스 실루엣 감사 실행"
 
+#. src: bpy.types.ANGELO_OT_macro_run
+msgctxt "Operator"
+msgid "Run Agent Macro (Zero Tokens)"
+msgstr "에이전트 매크로 실행 (토큰 0개)"
+
 #. src: bpy.types.ANGELO_OT_shelf_run_item
 msgctxt "Operator"
 msgid "Run Custom Shelf Item"
@@ -65449,6 +66800,11 @@ msgstr "생성 플로우 실행"
 msgctxt "Operator"
 msgid "Run Rig & Skinning Transfer"
 msgstr "리그 및 스키닝 전송 실행"
+
+#. src: bpy.types.ANGELO_OT_scene_qa_run
+msgctxt "Operator"
+msgid "Run Scene QA"
+msgstr "씬 QA 실행"
 
 #. src: angelo_agent/flow_ui.py
 msgctxt "Operator"
@@ -65474,6 +66830,11 @@ msgstr "이 단계 실행"
 msgctxt "Operator"
 msgid "Save Crash Report"
 msgstr "충돌 보고서 저장"
+
+#. src: bpy.types.ANGELO_OT_macro_save_last
+msgctxt "Operator"
+msgid "Save Last AI Sequence as Macro"
+msgstr "마지막 AI 시퀀스를 매크로로 저장"
 
 #. src: bpy.types.ANGELO_OT_shape_key_preset_save
 msgctxt "Operator"
@@ -65547,15 +66908,30 @@ msgctxt "Operator"
 msgid "Select Inspected"
 msgstr "검사한 항목 선택"
 
+#. src: bpy.types.ANGELO_OT_scene_qa_select
+msgctxt "Operator"
+msgid "Select QA Object"
+msgstr "QA 오브젝트 선택"
+
 #. src: bpy.types.ANGELO_OT_select_through
 msgctxt "Operator"
 msgid "Select Through"
 msgstr "관통 선택"
 
+#. src: bpy.types.ANGELO_OT_semantic_asset_search
+msgctxt "Operator"
+msgid "Semantic Local & Studio Asset Search"
+msgstr "로컬 및 스튜디오 시맨틱 에셋 검색"
+
 #. src: bpy.types.ANGELO_OT_send_feedback
 msgctxt "Operator"
 msgid "Send Feedback"
 msgstr "피드백 보내기"
+
+#. src: bpy.types.ANGELO_OT_server_offload_run
+msgctxt "Operator"
+msgid "Send Job to Compute Server"
+msgstr "작업을 연산 서버로 전송"
 
 #. src: bpy.types.ANGELO_OT_set_approval
 msgctxt "Operator"
@@ -65755,6 +67131,11 @@ msgctxt "Operator"
 msgid "Stop Planning"
 msgstr "계획 중지"
 
+#. src: bpy.types.ANGELO_OT_unreal_render_stop
+msgctxt "Operator"
+msgid "Stop Unreal 5.9 Worker"
+msgstr "Unreal 5.9 워커 중지"
+
 #. src: angelo_agent/studio_asset_ops.py
 msgctxt "Operator"
 msgid "Stop local monitoring"
@@ -65774,6 +67155,11 @@ msgstr "스타일 헤어"
 msgctxt "Operator"
 msgid "Surface Effects"
 msgstr "서피스 효과"
+
+#. src: bpy.types.ANGELO_OT_scene_qa_sweep
+msgctxt "Operator"
+msgid "Sweep Timeline QA"
+msgstr "타임라인 QA 스윕"
 
 #. src: bpy.types.ANGELO_OT_switch_session
 msgctxt "Operator"
@@ -65836,6 +67222,11 @@ msgctxt "Operator"
 msgid "Tidy Mesh"
 msgstr "메시 정리"
 
+#. src: bpy.types.ANGELO_OT_node_graph_coauthor_tidy
+msgctxt "Operator"
+msgid "Tidy, Frame & Reroute Node Graph"
+msgstr "노드 그래프 정리, 프레임 및 리라우트"
+
 #. src: bpy.types.ANGELO_OT_anim_sliders_toggle
 msgctxt "Operator"
 msgid "Toggle Animation Sliders Bar"
@@ -65866,6 +67257,11 @@ msgstr "비례 편집 전환"
 msgctxt "Operator"
 msgid "Toggle UV Checker"
 msgstr "UV 체커 전환"
+
+#. src: bpy.types.ANGELO_OT_vrm_sandbox_toggle
+msgctxt "Operator"
+msgid "Toggle VTuber Sandbox Preview"
+msgstr "VTuber 샌드박스 미리보기 전환"
 
 #. src: bpy.types.ANGELO_OT_stylized_hair_trace_view
 msgctxt "Operator"
@@ -65993,6 +67389,11 @@ msgctxt "Operator"
 msgid "Viewport Pose Tweener"
 msgstr "뷰포트 포즈 트위너"
 
+#. src: bpy.types.ANGELO_OT_visual_3d_diff
+msgctxt "Operator"
+msgid "Visual 3D Checkpoint Diff"
+msgstr "시각적 3D 체크포인트 비교"
+
 #. src: bpy.types.ANGELO_OT_voice_dictate
 msgctxt "Operator"
 msgid "Voice Dictation"
@@ -66012,6 +67413,11 @@ msgstr "볼륨 빌더 SDF"
 msgctxt "Operator"
 msgid "Volume, Array & Metric UV"
 msgstr "볼륨, 배열 및 미터법 UV"
+
+#. src: bpy.types.ANGELO_OT_server_session_wake
+msgctxt "Operator"
+msgid "Wake Remote Session"
+msgstr "원격 세션 절전 해제"
 
 #. src: angelo_agent/preview_branding.py
 #. src: bpy.types.ANGELO_OT_intro
@@ -66190,6 +67596,11 @@ msgstr ""
 msgctxt "plural:few"
 msgid "Becomes one material on the {count} objects named in the request."
 msgstr "요청에 지정된 {count}개 오브젝트에 하나의 머티리얼로 적용됩니다."
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:few"
+msgid "Captured {count} previews"
+msgstr ""
 
 #. src: angelo_agent/rig_transfer_live.py
 msgctxt "plural:few"
@@ -66446,6 +67857,11 @@ msgctxt "plural:few"
 msgid "Replace the whole text of this file in your working folder ({count:,} bytes)."
 msgstr "작업 폴더에 있는 이 파일의 텍스트 전체를 바꿉니다(바이트: {count:,})."
 
+#. src: angelo_agent/server_offload_ui.py
+msgctxt "plural:few"
+msgid "Requested cancellation for {count} server jobs"
+msgstr ""
+
 #. src: angelo_agent/char_precision_ui.py
 msgctxt "plural:few"
 msgid "Restored all {count} hair layer objects"
@@ -66512,6 +67928,16 @@ msgstr ""
 #. src: angelo_agent/volume_array_ui.py
 msgctxt "plural:few"
 msgid "Scaled {count} UV islands to {tile:.2f} m/UV."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:few"
+msgid "Scene QA clean · {count} baseline issues suppressed"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:few"
+msgid "Scene QA: {count} issues"
 msgstr ""
 
 #. src: angelo_agent/media_disclosure.py
@@ -66651,6 +68077,16 @@ msgctxt "plural:few"
 msgid "{count} PARTS FOUND"
 msgstr "파츠 {count}개 발견"
 
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:few"
+msgid "{count} Remote Sessions"
+msgstr ""
+
+#. src: angelo_agent/bake_maps_headless.py
+msgctxt "plural:few"
+msgid "{count} UDIM tiles"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_joints_modal.py
 msgctxt "plural:few"
 msgid "{count} adjusted joints"
@@ -66693,6 +68129,12 @@ msgstr ""
 msgctxt "plural:few"
 msgid "{count} bytes"
 msgstr "{count}바이트"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:few"
+msgid "{count} cached frames"
+msgstr ""
 
 #. src: angelo_agent/job_chat.py
 msgctxt "plural:few"
@@ -66834,9 +68276,25 @@ msgctxt "plural:few"
 msgid "{count} files changed"
 msgstr "파일 {count}개 변경됨"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:few"
+msgid "{count} files changed outside"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:few"
+msgid "{count} files could not be restored"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:few"
+msgid "{count} files restored"
+msgstr ""
+
 #. src: angelo_agent/deformable_solver_ops.py
 #. src: angelo_agent/face_rig_card_live.py
 #. src: angelo_agent/hand_grab_ui.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:few"
 msgid "{count} frames"
 msgstr ""
@@ -66916,6 +68374,11 @@ msgctxt "plural:few"
 msgid "{count} islands are wider than a tile at {density} px/m (the widest spans {span} tiles): lower the density or the texture size"
 msgstr "{density} px/m에서 아일랜드 {count}개가 타일보다 넓습니다(가장 넓은 것은 {span}타일). 밀도나 텍스처 크기를 낮추세요"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgctxt "plural:few"
+msgid "{count} issues"
+msgstr ""
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgctxt "plural:few"
 msgid "{count} items"
@@ -66955,6 +68418,11 @@ msgctxt "plural:few"
 msgid "{count} limbs in {mode}"
 msgstr "팔다리 {count}개를 {mode}(으)로"
 
+#. src: angelo_agent/agent_macro_card.py
+msgctxt "plural:few"
+msgid "{count} macros"
+msgstr ""
+
 #. src: angelo_agent/bake_maps_card_corner.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/bake_maps_text.py
@@ -66967,6 +68435,7 @@ msgstr "맵 {count}개"
 #. src: angelo_agent/hair_sculpt_ops.py
 #. src: angelo_agent/hair_ui.py
 #. src: angelo_agent/helpers_reports.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:few"
 msgid "{count} meshes"
 msgstr "메시 {count}개"
@@ -66999,6 +68468,11 @@ msgstr ""
 #. src: angelo_agent/model_import_ui.py
 msgctxt "plural:few"
 msgid "{count} morph tracks did not match ({sample})"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:few"
+msgid "{count} new files removed"
 msgstr ""
 
 #. src: angelo_agent/detail_counts.py
@@ -67085,6 +68559,12 @@ msgctxt "plural:few"
 msgid "{count} panels"
 msgstr ""
 
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:few"
+msgid "{count} parked sessions ({mb} MB)"
+msgstr ""
+
 #. src: angelo_agent/studio_workflows.py
 msgctxt "plural:few"
 msgid "{count} parts failed; retry makes them again (paid)"
@@ -67135,6 +68615,12 @@ msgstr "샘플 {count}개"
 msgctxt "plural:few"
 msgid "{count} samples ({engine})"
 msgstr "샘플 {count}개({engine})"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:few"
+msgid "{count} saved chunks"
+msgstr ""
 
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:few"
@@ -67191,6 +68677,7 @@ msgctxt "plural:few"
 msgid "{count} surfaces"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_ui.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/shape_key_card.py
 #. src: angelo_agent/shape_key_ui.py
@@ -67382,6 +68869,11 @@ msgctxt "plural:many"
 msgid "Becomes one material on the {count} objects named in the request."
 msgstr "요청에 지정된 {count}개 오브젝트에 하나의 머티리얼로 적용됩니다."
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:many"
+msgid "Captured {count} previews"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_live.py
 msgctxt "plural:many"
 msgid "Cascade garment limit ({limit}) reached; skipped {count} garments: {names}"
@@ -67637,6 +69129,11 @@ msgctxt "plural:many"
 msgid "Replace the whole text of this file in your working folder ({count:,} bytes)."
 msgstr "작업 폴더에 있는 이 파일의 텍스트 전체를 바꿉니다(바이트: {count:,})."
 
+#. src: angelo_agent/server_offload_ui.py
+msgctxt "plural:many"
+msgid "Requested cancellation for {count} server jobs"
+msgstr ""
+
 #. src: angelo_agent/char_precision_ui.py
 msgctxt "plural:many"
 msgid "Restored all {count} hair layer objects"
@@ -67703,6 +69200,16 @@ msgstr ""
 #. src: angelo_agent/volume_array_ui.py
 msgctxt "plural:many"
 msgid "Scaled {count} UV islands to {tile:.2f} m/UV."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:many"
+msgid "Scene QA clean · {count} baseline issues suppressed"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:many"
+msgid "Scene QA: {count} issues"
 msgstr ""
 
 #. src: angelo_agent/media_disclosure.py
@@ -67842,6 +69349,16 @@ msgctxt "plural:many"
 msgid "{count} PARTS FOUND"
 msgstr "파츠 {count}개 발견"
 
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:many"
+msgid "{count} Remote Sessions"
+msgstr ""
+
+#. src: angelo_agent/bake_maps_headless.py
+msgctxt "plural:many"
+msgid "{count} UDIM tiles"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_joints_modal.py
 msgctxt "plural:many"
 msgid "{count} adjusted joints"
@@ -67884,6 +69401,12 @@ msgstr ""
 msgctxt "plural:many"
 msgid "{count} bytes"
 msgstr "{count}바이트"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:many"
+msgid "{count} cached frames"
+msgstr ""
 
 #. src: angelo_agent/job_chat.py
 msgctxt "plural:many"
@@ -68025,9 +69548,25 @@ msgctxt "plural:many"
 msgid "{count} files changed"
 msgstr "파일 {count}개 변경됨"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:many"
+msgid "{count} files changed outside"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:many"
+msgid "{count} files could not be restored"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:many"
+msgid "{count} files restored"
+msgstr ""
+
 #. src: angelo_agent/deformable_solver_ops.py
 #. src: angelo_agent/face_rig_card_live.py
 #. src: angelo_agent/hand_grab_ui.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:many"
 msgid "{count} frames"
 msgstr ""
@@ -68107,6 +69646,11 @@ msgctxt "plural:many"
 msgid "{count} islands are wider than a tile at {density} px/m (the widest spans {span} tiles): lower the density or the texture size"
 msgstr "{density} px/m에서 아일랜드 {count}개가 타일보다 넓습니다(가장 넓은 것은 {span}타일). 밀도나 텍스처 크기를 낮추세요"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgctxt "plural:many"
+msgid "{count} issues"
+msgstr ""
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgctxt "plural:many"
 msgid "{count} items"
@@ -68146,6 +69690,11 @@ msgctxt "plural:many"
 msgid "{count} limbs in {mode}"
 msgstr "팔다리 {count}개를 {mode}(으)로"
 
+#. src: angelo_agent/agent_macro_card.py
+msgctxt "plural:many"
+msgid "{count} macros"
+msgstr ""
+
 #. src: angelo_agent/bake_maps_card_corner.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/bake_maps_text.py
@@ -68158,6 +69707,7 @@ msgstr "맵 {count}개"
 #. src: angelo_agent/hair_sculpt_ops.py
 #. src: angelo_agent/hair_ui.py
 #. src: angelo_agent/helpers_reports.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:many"
 msgid "{count} meshes"
 msgstr "메시 {count}개"
@@ -68190,6 +69740,11 @@ msgstr ""
 #. src: angelo_agent/model_import_ui.py
 msgctxt "plural:many"
 msgid "{count} morph tracks did not match ({sample})"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:many"
+msgid "{count} new files removed"
 msgstr ""
 
 #. src: angelo_agent/detail_counts.py
@@ -68276,6 +69831,12 @@ msgctxt "plural:many"
 msgid "{count} panels"
 msgstr ""
 
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:many"
+msgid "{count} parked sessions ({mb} MB)"
+msgstr ""
+
 #. src: angelo_agent/studio_workflows.py
 msgctxt "plural:many"
 msgid "{count} parts failed; retry makes them again (paid)"
@@ -68326,6 +69887,12 @@ msgstr "샘플 {count}개"
 msgctxt "plural:many"
 msgid "{count} samples ({engine})"
 msgstr "샘플 {count}개({engine})"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:many"
+msgid "{count} saved chunks"
+msgstr ""
 
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:many"
@@ -68382,6 +69949,7 @@ msgctxt "plural:many"
 msgid "{count} surfaces"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_ui.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/shape_key_card.py
 #. src: angelo_agent/shape_key_ui.py
@@ -68566,6 +70134,11 @@ msgstr ""
 #. src: angelo_agent/library_approvals.py
 msgctxt "plural:one"
 msgid "Becomes one material on the {count} object named in the request."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:one"
+msgid "Captured {count} preview"
 msgstr ""
 
 #. src: angelo_agent/rig_transfer_live.py
@@ -68823,6 +70396,11 @@ msgctxt "plural:one"
 msgid "Replace the whole text of this file in your working folder ({count:,} byte)."
 msgstr ""
 
+#. src: angelo_agent/server_offload_ui.py
+msgctxt "plural:one"
+msgid "Requested cancellation for {count} server job"
+msgstr ""
+
 #. src: angelo_agent/char_precision_ui.py
 msgctxt "plural:one"
 msgid "Restored {count} hair layer object"
@@ -68889,6 +70467,16 @@ msgstr ""
 #. src: angelo_agent/volume_array_ui.py
 msgctxt "plural:one"
 msgid "Scaled {count} UV island to {tile:.2f} m/UV."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:one"
+msgid "Scene QA clean · {count} baseline issue suppressed"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:one"
+msgid "Scene QA: {count} issue"
 msgstr ""
 
 #. src: angelo_agent/media_disclosure.py
@@ -69033,6 +70621,16 @@ msgctxt "plural:one"
 msgid "{count} PART FOUND"
 msgstr ""
 
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:one"
+msgid "{count} Remote Session"
+msgstr ""
+
+#. src: angelo_agent/bake_maps_headless.py
+msgctxt "plural:one"
+msgid "{count} UDIM tile"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_joints_modal.py
 msgctxt "plural:one"
 msgid "{count} adjusted joint"
@@ -69079,6 +70677,12 @@ msgstr "{count}바이트"
 #. src: angelo_agent/job_chat.py
 msgctxt "plural:one"
 msgid "{count} cache"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:one"
+msgid "{count} cached frame"
 msgstr ""
 
 #. src: angelo_agent/model_import_ui.py
@@ -69216,9 +70820,25 @@ msgctxt "plural:one"
 msgid "{count} file changed"
 msgstr ""
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:one"
+msgid "{count} file changed outside"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:one"
+msgid "{count} file could not be restored"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:one"
+msgid "{count} file restored"
+msgstr ""
+
 #. src: angelo_agent/deformable_solver_ops.py
 #. src: angelo_agent/face_rig_card_live.py
 #. src: angelo_agent/hand_grab_ui.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:one"
 msgid "{count} frame"
 msgstr ""
@@ -69298,6 +70918,11 @@ msgctxt "plural:one"
 msgid "{count} island is wider than a tile at {density} px/m (the widest spans {span} tiles): lower the density or the texture size"
 msgstr ""
 
+#. src: angelo_agent/scene_qa_ui.py
+msgctxt "plural:one"
+msgid "{count} issue"
+msgstr ""
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgctxt "plural:one"
 msgid "{count} item"
@@ -69337,6 +70962,11 @@ msgctxt "plural:one"
 msgid "{count} limb in {mode}"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_card.py
+msgctxt "plural:one"
+msgid "{count} macro"
+msgstr ""
+
 #. src: angelo_agent/bake_maps_card_corner.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/bake_maps_text.py
@@ -69349,6 +70979,7 @@ msgstr ""
 #. src: angelo_agent/hair_sculpt_ops.py
 #. src: angelo_agent/hair_ui.py
 #. src: angelo_agent/helpers_reports.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:one"
 msgid "{count} mesh"
 msgstr ""
@@ -69381,6 +71012,11 @@ msgstr ""
 #. src: angelo_agent/model_import_ui.py
 msgctxt "plural:one"
 msgid "{count} morph track did not match ({sample})"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:one"
+msgid "{count} new file removed"
 msgstr ""
 
 #. src: angelo_agent/detail_counts.py
@@ -69467,6 +71103,12 @@ msgctxt "plural:one"
 msgid "{count} panel"
 msgstr ""
 
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:one"
+msgid "{count} parked session ({mb} MB)"
+msgstr ""
+
 #. src: angelo_agent/studio_workflows.py
 msgctxt "plural:one"
 msgid "{count} part failed; retry makes it again (paid)"
@@ -69516,6 +71158,12 @@ msgstr ""
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:one"
 msgid "{count} sample ({engine})"
+msgstr ""
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:one"
+msgid "{count} saved chunk"
 msgstr ""
 
 #. src: angelo_agent/job_approvals.py
@@ -69573,6 +71221,7 @@ msgctxt "plural:one"
 msgid "{count} surface"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_ui.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/shape_key_card.py
 #. src: angelo_agent/shape_key_ui.py
@@ -69763,6 +71412,11 @@ msgstr "표시된 테이크 {count}개를 {folder}에 일괄 렌더했습니다.
 msgctxt "plural:other"
 msgid "Becomes one material on the {count} objects named in the request."
 msgstr "요청에 지정된 {count}개 오브젝트에 하나의 머티리얼로 적용됩니다."
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:other"
+msgid "Captured {count} previews"
+msgstr "미리보기 {count}개 캡처됨"
 
 #. src: angelo_agent/rig_transfer_live.py
 msgctxt "plural:other"
@@ -70019,6 +71673,11 @@ msgctxt "plural:other"
 msgid "Replace the whole text of this file in your working folder ({count:,} bytes)."
 msgstr "작업 폴더에 있는 이 파일의 텍스트 전체를 바꿉니다(바이트: {count:,})."
 
+#. src: angelo_agent/server_offload_ui.py
+msgctxt "plural:other"
+msgid "Requested cancellation for {count} server jobs"
+msgstr "{count}개 서버 작업에 대해 취소를 요청했습니다"
+
 #. src: angelo_agent/char_precision_ui.py
 msgctxt "plural:other"
 msgid "Restored all {count} hair layer objects"
@@ -70086,6 +71745,16 @@ msgstr "랜드마크 핀 쌍 {count}개를 저장했습니다"
 msgctxt "plural:other"
 msgid "Scaled {count} UV islands to {tile:.2f} m/UV."
 msgstr "UV 아일랜드 {count}개를 {tile:.2f} m/UV로 스케일했습니다."
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:other"
+msgid "Scene QA clean · {count} baseline issues suppressed"
+msgstr "씬 QA 정상 · 기준선 문제 {count}개 숨김"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:other"
+msgid "Scene QA: {count} issues"
+msgstr "씬 QA: 문제 {count}개"
 
 #. src: angelo_agent/media_disclosure.py
 msgctxt "plural:other"
@@ -70224,6 +71893,16 @@ msgctxt "plural:other"
 msgid "{count} PARTS FOUND"
 msgstr "파츠 {count}개 발견"
 
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:other"
+msgid "{count} Remote Sessions"
+msgstr "원격 세션 {count}개"
+
+#. src: angelo_agent/bake_maps_headless.py
+msgctxt "plural:other"
+msgid "{count} UDIM tiles"
+msgstr "UDIM 타일 {count}개"
+
 #. src: angelo_agent/rig_transfer_joints_modal.py
 msgctxt "plural:other"
 msgid "{count} adjusted joints"
@@ -70266,6 +71945,12 @@ msgstr "뼈대 {count}개"
 msgctxt "plural:other"
 msgid "{count} bytes"
 msgstr "{count}바이트"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:other"
+msgid "{count} cached frames"
+msgstr "캐시된 프레임 {count}개"
 
 #. src: angelo_agent/job_chat.py
 msgctxt "plural:other"
@@ -70407,9 +72092,25 @@ msgctxt "plural:other"
 msgid "{count} files changed"
 msgstr "파일 {count}개 변경됨"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:other"
+msgid "{count} files changed outside"
+msgstr "외부에서 변경된 파일 {count}개"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:other"
+msgid "{count} files could not be restored"
+msgstr "복원할 수 없는 파일 {count}개"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:other"
+msgid "{count} files restored"
+msgstr "복원된 파일 {count}개"
+
 #. src: angelo_agent/deformable_solver_ops.py
 #. src: angelo_agent/face_rig_card_live.py
 #. src: angelo_agent/hand_grab_ui.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:other"
 msgid "{count} frames"
 msgstr "프레임 {count}개"
@@ -70489,6 +72190,11 @@ msgctxt "plural:other"
 msgid "{count} islands are wider than a tile at {density} px/m (the widest spans {span} tiles): lower the density or the texture size"
 msgstr "{density} px/m에서 아일랜드 {count}개가 타일보다 넓습니다(가장 넓은 것은 {span}타일). 밀도나 텍스처 크기를 낮추세요"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgctxt "plural:other"
+msgid "{count} issues"
+msgstr "문제 {count}개"
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgctxt "plural:other"
 msgid "{count} items"
@@ -70528,6 +72234,11 @@ msgctxt "plural:other"
 msgid "{count} limbs in {mode}"
 msgstr "팔다리 {count}개를 {mode}(으)로"
 
+#. src: angelo_agent/agent_macro_card.py
+msgctxt "plural:other"
+msgid "{count} macros"
+msgstr "매크로 {count}개"
+
 #. src: angelo_agent/bake_maps_card_corner.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/bake_maps_text.py
@@ -70540,6 +72251,7 @@ msgstr "맵 {count}개"
 #. src: angelo_agent/hair_sculpt_ops.py
 #. src: angelo_agent/hair_ui.py
 #. src: angelo_agent/helpers_reports.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:other"
 msgid "{count} meshes"
 msgstr "메시 {count}개"
@@ -70573,6 +72285,11 @@ msgstr "모프 트랙 {count}개"
 msgctxt "plural:other"
 msgid "{count} morph tracks did not match ({sample})"
 msgstr "일치하지 않은 모프 트랙 {count}개 ({sample})"
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:other"
+msgid "{count} new files removed"
+msgstr "제거된 새 파일 {count}개"
 
 #. src: angelo_agent/detail_counts.py
 msgctxt "plural:other"
@@ -70658,6 +72375,12 @@ msgctxt "plural:other"
 msgid "{count} panels"
 msgstr "패널 {count}개"
 
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:other"
+msgid "{count} parked sessions ({mb} MB)"
+msgstr "대기 전환된 세션 {count}개 ({mb} MB)"
+
 #. src: angelo_agent/studio_workflows.py
 msgctxt "plural:other"
 msgid "{count} parts failed; retry makes them again (paid)"
@@ -70708,6 +72431,12 @@ msgstr "샘플 {count}개"
 msgctxt "plural:other"
 msgid "{count} samples ({engine})"
 msgstr "샘플 {count}개({engine})"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:other"
+msgid "{count} saved chunks"
+msgstr "저장된 청크 {count}개"
 
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:other"
@@ -70764,6 +72493,7 @@ msgctxt "plural:other"
 msgid "{count} surfaces"
 msgstr "표면 {count}개"
 
+#. src: angelo_agent/agent_macro_ui.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/shape_key_card.py
 #. src: angelo_agent/shape_key_ui.py
@@ -70955,6 +72685,11 @@ msgctxt "plural:two"
 msgid "Becomes one material on the {count} objects named in the request."
 msgstr "요청에 지정된 {count}개 오브젝트에 하나의 머티리얼로 적용됩니다."
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:two"
+msgid "Captured {count} previews"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_live.py
 msgctxt "plural:two"
 msgid "Cascade garment limit ({limit}) reached; skipped {count} garments: {names}"
@@ -71210,6 +72945,11 @@ msgctxt "plural:two"
 msgid "Replace the whole text of this file in your working folder ({count:,} bytes)."
 msgstr "작업 폴더에 있는 이 파일의 텍스트 전체를 바꿉니다(바이트: {count:,})."
 
+#. src: angelo_agent/server_offload_ui.py
+msgctxt "plural:two"
+msgid "Requested cancellation for {count} server jobs"
+msgstr ""
+
 #. src: angelo_agent/char_precision_ui.py
 msgctxt "plural:two"
 msgid "Restored all {count} hair layer objects"
@@ -71276,6 +73016,16 @@ msgstr ""
 #. src: angelo_agent/volume_array_ui.py
 msgctxt "plural:two"
 msgid "Scaled {count} UV islands to {tile:.2f} m/UV."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:two"
+msgid "Scene QA clean · {count} baseline issues suppressed"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:two"
+msgid "Scene QA: {count} issues"
 msgstr ""
 
 #. src: angelo_agent/media_disclosure.py
@@ -71415,6 +73165,16 @@ msgctxt "plural:two"
 msgid "{count} PARTS FOUND"
 msgstr "파츠 {count}개 발견"
 
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:two"
+msgid "{count} Remote Sessions"
+msgstr ""
+
+#. src: angelo_agent/bake_maps_headless.py
+msgctxt "plural:two"
+msgid "{count} UDIM tiles"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_joints_modal.py
 msgctxt "plural:two"
 msgid "{count} adjusted joints"
@@ -71457,6 +73217,12 @@ msgstr ""
 msgctxt "plural:two"
 msgid "{count} bytes"
 msgstr "{count}바이트"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:two"
+msgid "{count} cached frames"
+msgstr ""
 
 #. src: angelo_agent/job_chat.py
 msgctxt "plural:two"
@@ -71598,9 +73364,25 @@ msgctxt "plural:two"
 msgid "{count} files changed"
 msgstr "파일 {count}개 변경됨"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:two"
+msgid "{count} files changed outside"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:two"
+msgid "{count} files could not be restored"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:two"
+msgid "{count} files restored"
+msgstr ""
+
 #. src: angelo_agent/deformable_solver_ops.py
 #. src: angelo_agent/face_rig_card_live.py
 #. src: angelo_agent/hand_grab_ui.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:two"
 msgid "{count} frames"
 msgstr ""
@@ -71680,6 +73462,11 @@ msgctxt "plural:two"
 msgid "{count} islands are wider than a tile at {density} px/m (the widest spans {span} tiles): lower the density or the texture size"
 msgstr "{density} px/m에서 아일랜드 {count}개가 타일보다 넓습니다(가장 넓은 것은 {span}타일). 밀도나 텍스처 크기를 낮추세요"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgctxt "plural:two"
+msgid "{count} issues"
+msgstr ""
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgctxt "plural:two"
 msgid "{count} items"
@@ -71719,6 +73506,11 @@ msgctxt "plural:two"
 msgid "{count} limbs in {mode}"
 msgstr "팔다리 {count}개를 {mode}(으)로"
 
+#. src: angelo_agent/agent_macro_card.py
+msgctxt "plural:two"
+msgid "{count} macros"
+msgstr ""
+
 #. src: angelo_agent/bake_maps_card_corner.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/bake_maps_text.py
@@ -71731,6 +73523,7 @@ msgstr "맵 {count}개"
 #. src: angelo_agent/hair_sculpt_ops.py
 #. src: angelo_agent/hair_ui.py
 #. src: angelo_agent/helpers_reports.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:two"
 msgid "{count} meshes"
 msgstr "메시 {count}개"
@@ -71763,6 +73556,11 @@ msgstr ""
 #. src: angelo_agent/model_import_ui.py
 msgctxt "plural:two"
 msgid "{count} morph tracks did not match ({sample})"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:two"
+msgid "{count} new files removed"
 msgstr ""
 
 #. src: angelo_agent/detail_counts.py
@@ -71849,6 +73647,12 @@ msgctxt "plural:two"
 msgid "{count} panels"
 msgstr ""
 
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:two"
+msgid "{count} parked sessions ({mb} MB)"
+msgstr ""
+
 #. src: angelo_agent/studio_workflows.py
 msgctxt "plural:two"
 msgid "{count} parts failed; retry makes them again (paid)"
@@ -71899,6 +73703,12 @@ msgstr "샘플 {count}개"
 msgctxt "plural:two"
 msgid "{count} samples ({engine})"
 msgstr "샘플 {count}개({engine})"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:two"
+msgid "{count} saved chunks"
+msgstr ""
 
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:two"
@@ -71955,6 +73765,7 @@ msgctxt "plural:two"
 msgid "{count} surfaces"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_ui.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/shape_key_card.py
 #. src: angelo_agent/shape_key_ui.py
@@ -72146,6 +73957,11 @@ msgctxt "plural:zero"
 msgid "Becomes one material on the {count} objects named in the request."
 msgstr "요청에 지정된 {count}개 오브젝트에 하나의 머티리얼로 적용됩니다."
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:zero"
+msgid "Captured {count} previews"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_live.py
 msgctxt "plural:zero"
 msgid "Cascade garment limit ({limit}) reached; skipped {count} garments: {names}"
@@ -72401,6 +74217,11 @@ msgctxt "plural:zero"
 msgid "Replace the whole text of this file in your working folder ({count:,} bytes)."
 msgstr "작업 폴더에 있는 이 파일의 텍스트 전체를 바꿉니다(바이트: {count:,})."
 
+#. src: angelo_agent/server_offload_ui.py
+msgctxt "plural:zero"
+msgid "Requested cancellation for {count} server jobs"
+msgstr ""
+
 #. src: angelo_agent/char_precision_ui.py
 msgctxt "plural:zero"
 msgid "Restored all {count} hair layer objects"
@@ -72467,6 +74288,16 @@ msgstr ""
 #. src: angelo_agent/volume_array_ui.py
 msgctxt "plural:zero"
 msgid "Scaled {count} UV islands to {tile:.2f} m/UV."
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:zero"
+msgid "Scene QA clean · {count} baseline issues suppressed"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:zero"
+msgid "Scene QA: {count} issues"
 msgstr ""
 
 #. src: angelo_agent/media_disclosure.py
@@ -72606,6 +74437,16 @@ msgctxt "plural:zero"
 msgid "{count} PARTS FOUND"
 msgstr "파츠 {count}개 발견"
 
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:zero"
+msgid "{count} Remote Sessions"
+msgstr ""
+
+#. src: angelo_agent/bake_maps_headless.py
+msgctxt "plural:zero"
+msgid "{count} UDIM tiles"
+msgstr ""
+
 #. src: angelo_agent/rig_transfer_joints_modal.py
 msgctxt "plural:zero"
 msgid "{count} adjusted joints"
@@ -72648,6 +74489,12 @@ msgstr ""
 msgctxt "plural:zero"
 msgid "{count} bytes"
 msgstr "{count}바이트"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:zero"
+msgid "{count} cached frames"
+msgstr ""
 
 #. src: angelo_agent/job_chat.py
 msgctxt "plural:zero"
@@ -72789,9 +74636,25 @@ msgctxt "plural:zero"
 msgid "{count} files changed"
 msgstr "파일 {count}개 변경됨"
 
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:zero"
+msgid "{count} files changed outside"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:zero"
+msgid "{count} files could not be restored"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:zero"
+msgid "{count} files restored"
+msgstr ""
+
 #. src: angelo_agent/deformable_solver_ops.py
 #. src: angelo_agent/face_rig_card_live.py
 #. src: angelo_agent/hand_grab_ui.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:zero"
 msgid "{count} frames"
 msgstr ""
@@ -72871,6 +74734,11 @@ msgctxt "plural:zero"
 msgid "{count} islands are wider than a tile at {density} px/m (the widest spans {span} tiles): lower the density or the texture size"
 msgstr "{density} px/m에서 아일랜드 {count}개가 타일보다 넓습니다(가장 넓은 것은 {span}타일). 밀도나 텍스처 크기를 낮추세요"
 
+#. src: angelo_agent/scene_qa_ui.py
+msgctxt "plural:zero"
+msgid "{count} issues"
+msgstr ""
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgctxt "plural:zero"
 msgid "{count} items"
@@ -72910,6 +74778,11 @@ msgctxt "plural:zero"
 msgid "{count} limbs in {mode}"
 msgstr "팔다리 {count}개를 {mode}(으)로"
 
+#. src: angelo_agent/agent_macro_card.py
+msgctxt "plural:zero"
+msgid "{count} macros"
+msgstr ""
+
 #. src: angelo_agent/bake_maps_card_corner.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/bake_maps_text.py
@@ -72922,6 +74795,7 @@ msgstr "맵 {count}개"
 #. src: angelo_agent/hair_sculpt_ops.py
 #. src: angelo_agent/hair_ui.py
 #. src: angelo_agent/helpers_reports.py
+#. src: angelo_agent/scene_qa_ui.py
 msgctxt "plural:zero"
 msgid "{count} meshes"
 msgstr "메시 {count}개"
@@ -72954,6 +74828,11 @@ msgstr ""
 #. src: angelo_agent/model_import_ui.py
 msgctxt "plural:zero"
 msgid "{count} morph tracks did not match ({sample})"
+msgstr ""
+
+#. src: angelo_agent/chat_rows_v320.py
+msgctxt "plural:zero"
+msgid "{count} new files removed"
 msgstr ""
 
 #. src: angelo_agent/detail_counts.py
@@ -73040,6 +74919,12 @@ msgctxt "plural:zero"
 msgid "{count} panels"
 msgstr ""
 
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:zero"
+msgid "{count} parked sessions ({mb} MB)"
+msgstr ""
+
 #. src: angelo_agent/studio_workflows.py
 msgctxt "plural:zero"
 msgid "{count} parts failed; retry makes them again (paid)"
@@ -73090,6 +74975,12 @@ msgstr "샘플 {count}개"
 msgctxt "plural:zero"
 msgid "{count} samples ({engine})"
 msgstr "샘플 {count}개({engine})"
+
+#. src: angelo_agent/providers_page_compute.py
+#. src: angelo_agent/server_offload_panel.py
+msgctxt "plural:zero"
+msgid "{count} saved chunks"
+msgstr ""
 
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:zero"
@@ -73146,6 +75037,7 @@ msgctxt "plural:zero"
 msgid "{count} surfaces"
 msgstr ""
 
+#. src: angelo_agent/agent_macro_ui.py
 #. src: angelo_agent/bake_maps_headless.py
 #. src: angelo_agent/shape_key_card.py
 #. src: angelo_agent/shape_key_ui.py
@@ -73231,6 +75123,78 @@ msgstr "{ref} · {count}바이트"
 msgctxt "plural:zero"
 msgid "{rig}: {count} actions baked; rig check: {verdict}"
 msgstr "{rig}: 액션 {count}개 베이크, 리그 검사: {verdict}"
+
+#~ msgid "Solitaire rings on teal silk in a twilight atelier"
+#~ msgstr "황혼의 아틀리에, 청록색 실크 위의 솔리테어 링"
+
+#~ msgid "All {n} UDIM tile(s) are already up to date in {dest}"
+#~ msgstr "{n}개의 UDIM 타일이 {dest}에 이미 최신 상태입니다"
+
+#~ msgid "Ran '{name}' on {count} target(s) in {ms} ms (0 tokens)."
+#~ msgstr "'{name}'을(를) {count}개 대상에서 {ms} ms 만에 실행했습니다(토큰 0개)."
+
+#~ msgid "Ran macro '{name}' on {n} target(s) in {ms} ms (0 tokens)"
+#~ msgstr "매크로 '{name}'을(를) {n}개 대상에서 {ms} ms 만에 실행했습니다(토큰 0개)"
+
+#~ msgid "Scene QA found {i} issue(s) across {n} meshes"
+#~ msgstr "씬 QA가 {n}개 메시에서 {i}개의 문제를 발견했습니다"
+
+#~ msgid "Timeline QA: {f} failing frame(s) (worst: frame {wf})"
+#~ msgstr "타임라인 QA: 실패 프레임 {f}개 (최악: 프레임 {wf})"
+
+#~ msgid "{i} issue(s) · {n} meshes"
+#~ msgstr "문제 {i}개 · 메시 {n}개"
+
+#~ msgid "Check and run on-device macOS Speech dictation or view cross-platform cloud STT fallback status"
+#~ msgstr "온디바이스 macOS 음성 받아쓰기 확인·실행 또는 크로스 플랫폼 클라우드 STT 폴백 상태 보기"
+
+#~ msgid "Cloud speech-to-text fallback (not configured)"
+#~ msgstr "클라우드 음성 인식 폴백 (미구성)"
+
+#~ msgid "Could not check the macOS dictation helper: {detail}"
+#~ msgstr "macOS 받아쓰기 도우미를 확인할 수 없습니다: {detail}"
+
+#~ msgid "On-device macOS Speech dictation is unavailable ({locale})."
+#~ msgstr "온디바이스 macOS 음성 받아쓰기를 사용할 수 없습니다 ({locale})."
+
+#~ msgid "On-device macOS Speech helper detected and ready ({locale})."
+#~ msgstr "온디바이스 macOS 음성 도우미가 감지되어 준비되었습니다 ({locale})."
+
+#~ msgid "On-device macOS Speech is available on macOS only. On Windows and Linux, voice dictation requires a configured cloud speech-to-text provider fallback."
+#~ msgstr "온디바이스 macOS 음성 인식은 macOS에서만 사용할 수 있습니다. Windows 및 Linux에서는 음성 받아쓰기를 위해 클라우드 음성 인식 제공업체 폴백을 구성해야 합니다."
+
+#~ msgid "On-device macOS Speech is macOS-only. This platform uses your configured cloud speech-to-text provider fallback; spoken audio is sent to that provider."
+#~ msgstr "온디바이스 macOS 음성 인식은 macOS 전용입니다. 이 플랫폼은 구성된 클라우드 음성 인식 제공업체 폴백을 사용하며 음성 오디오가 해당 제공업체로 전송됩니다."
+
+#~ msgid "On-device macOS Speech model is unavailable for {locale}."
+#~ msgstr "{locale}용 온디바이스 macOS 음성 모델을 사용할 수 없습니다."
+
+#~ msgid "On-device macOS Speech model is unavailable."
+#~ msgstr "온디바이스 macOS 음성 모델을 사용할 수 없습니다."
+
+#~ msgid "Restart Unreal 5.9 Worker"
+#~ msgstr "Unreal 5.9 워커 재시작"
+
+#~ msgid "Stop Unreal 5.9 Worker"
+#~ msgstr "Unreal 5.9 워커 중지"
+
+#~ msgid "macOS Speech Recognition permission has not been granted yet. Allow access when prompted or in System Settings > Privacy & Security."
+#~ msgstr "macOS 음성 인식 권한이 아직 부여되지 않았습니다. 메시지가 표시되면 허용하거나 시스템 설정 > 개인정보 보호 및 보안에서 활성화하세요."
+
+#~ msgid "macOS Speech Recognition permission is required ({authorization}). Enable Speech Recognition and Microphone in System Settings > Privacy & Security."
+#~ msgstr "macOS 음성 인식 권한이 필요합니다 ({authorization}). 시스템 설정 > 개인정보 보호 및 보안에서 음성 인식 및 마이크를 활성화하세요."
+
+#~ msgid "macOS Speech Recognition permission is required ({authorization}). Enable access in System Settings > Privacy & Security."
+#~ msgstr "macOS 음성 인식 권한이 필요합니다 ({authorization}). 시스템 설정 > 개인정보 보호 및 보안에서 접근을 허용하세요."
+
+#~ msgid "macOS Speech recognition is currently unavailable."
+#~ msgstr "현재 macOS 음성 인식을 사용할 수 없습니다."
+
+#~ msgid "macOS Speech recognition is unavailable for {locale}."
+#~ msgstr "{locale}에서는 macOS 음성 인식을 사용할 수 없습니다."
+
+#~ msgid "macOS Speech recognition probe returned invalid data."
+#~ msgstr "macOS 음성 인식 프로브가 잘못된 데이터를 반환했습니다."
 
 #~ msgid "3D Onion-Skin Speed Ghosts & Editable Motion Trails"
 #~ msgstr "3D 어니언 스킨 스피드 고스트 및 편집 가능한 모션 트레일"
@@ -74471,9 +76435,6 @@ msgstr "{rig}: 액션 {count}개 베이크, 리그 검사: {verdict}"
 
 #~ msgid "Tension map"
 #~ msgstr "장력 맵"
-
-#~ msgid "Test Connection"
-#~ msgstr "연결 테스트"
 
 #~ msgid "The agent can split a large job into parts that worker agents build at the same time, each shown live on the session rail."
 #~ msgstr "에이전트는 큰 작업을 여러 파츠로 나누어 워커 에이전트가 동시에 만들게 할 수 있으며, 각 파츠는 세션 레일에 실시간으로 표시됩니다."

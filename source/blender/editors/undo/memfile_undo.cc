@@ -99,8 +99,46 @@ static bool memfile_undosys_step_encode(bContext *C, Main *bmain, UndoStep *us_p
   /* can be null, use when set. */
   MemFileUndoStep *us_prev = reinterpret_cast<MemFileUndoStep *>(
       BKE_undosys_step_find_by_type(ustack, BKE_UNDOSYS_TYPE_MEMFILE));
+  const size_t prev_size_before = (us_prev && us_prev->data) ? us_prev->data->undo_size : 0;
   us->data = BKE_memfile_undo_encode(bmain, us_prev ? us_prev->data : nullptr);
   us->step.data_size = us->data->undo_size;
+  if (us_prev != nullptr && us_prev->data != nullptr) {
+    const size_t prev_size_after = BLO_memfile_undo_size(&us_prev->data->memfile);
+    if (prev_size_after != prev_size_before) {
+      us_prev->data->undo_size = prev_size_after;
+      if (prev_size_after > prev_size_before) {
+        us_prev->step.data_size += (prev_size_after - prev_size_before);
+      }
+      else {
+        const size_t delta = prev_size_before - prev_size_after;
+        us_prev->step.data_size = (us_prev->step.data_size > delta) ?
+                                      (us_prev->step.data_size - delta) :
+                                      0;
+      }
+    }
+  }
+
+  /* Keep the two newest MemFile steps hot/uncompressed (for fast immediate Ctrl+Z and next-step
+   * memcmp diffing) and Zstd-compress exclusive cold chunks on the step two pushes back. */
+  if (us_prev != nullptr) {
+    UndoStep *us_cold_p = BKE_undosys_step_same_type_prev(&us_prev->step);
+    if (us_cold_p != nullptr) {
+      MemFileUndoStep *us_cold = reinterpret_cast<MemFileUndoStep *>(us_cold_p);
+      if (us_cold->data != nullptr && !us_cold->data->memfile.has_compressed_chunks) {
+        const size_t size_before = us_cold->data->undo_size;
+        if (BLO_memfile_compress_cold(&us_cold->data->memfile) > 0) {
+          const size_t size_after = BLO_memfile_undo_size(&us_cold->data->memfile);
+          us_cold->data->undo_size = size_after;
+          if (size_before > size_after) {
+            const size_t delta = size_before - size_after;
+            us_cold_p->data_size = (us_cold_p->data_size > delta) ?
+                                       (us_cold_p->data_size - delta) :
+                                       0;
+          }
+        }
+      }
+    }
+  }
 
   /* Store the fact that we should not re-use old data with that undo step, and reset the Main
    * flag. */
@@ -633,7 +671,20 @@ static void memfile_undosys_step_free(UndoStep *us_p)
     UndoStep *us_next_p = BKE_undosys_step_same_type_next(us_p);
     if (us_next_p != nullptr) {
       MemFileUndoStep *us_next = reinterpret_cast<MemFileUndoStep *>(us_next_p);
+      const size_t size_before = us_next->data->memfile.size;
       BLO_memfile_merge(&us->data->memfile, &us_next->data->memfile);
+      const size_t size_after = us_next->data->memfile.size;
+      if (size_after != size_before) {
+        us_next->data->undo_size = size_after;
+        if (size_after > size_before) {
+          us_next_p->data_size += (size_after - size_before);
+        }
+        else {
+          const size_t delta = size_before - size_after;
+          us_next_p->data_size = (us_next_p->data_size > delta) ? (us_next_p->data_size - delta) :
+                                                                  0;
+        }
+      }
     }
   }
 

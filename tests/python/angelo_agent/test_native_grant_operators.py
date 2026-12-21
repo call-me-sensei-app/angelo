@@ -74,7 +74,13 @@ AUDIT = {
     "angelo.choose_default_project_folder": False,   # 3.0.0: sets default project save folder in Preferences.
     "angelo.choose_project_folder": False,   # 3.0.0: sets per-project save folder override.
     "angelo.places_pick_folder": False,   # 3.0.0: picks an approved startup project folder for PlacesCard.
-    "angelo.voice_dictate": False,   # 3.0.0: opens the microphone for on-device macOS Speech dictation.
+    "angelo.voice_dictate": False,   # 3.0.0: opens the microphone for on-device Speech dictation.
+    "angelo.server_offload_config": False,   # 3.1.0: configures remote angelo-server URL & keychain auth token.
+    "angelo.server_offload_run": False,      # 3.1.0: uploads active scene & offloads compute job to angelo-server.
+    "angelo.server_session_park": False,     # 3.2.0: parks a remote compute server session.
+    "angelo.server_session_wake": False,     # 3.2.0: wakes a parked remote compute server session.
+    "angelo.server_frame_store_clear": False,   # 3.2.0: clears cached frames on the remote compute server.
+    "angelo.vrm_sandbox_toggle": False,      # 3.2.0: toggles VTuber sandbox and can activate the local webcam.
 }
 
 
@@ -136,6 +142,12 @@ ENTRY_FOR = {
     "angelo.choose_project_folder": (["project_folder_ui.set_project_folder"], "set_project_folder("),
     "angelo.places_pick_folder": (["places_store.apply_approved_places"], "PlacesCard"),
     "angelo.voice_dictate": (["voice.run_dictation_capture"], "run_dictation_capture"),
+    "angelo.server_offload_config": (["server_offload_ui.configure_compute_server"], "configure_compute_server"),
+    "angelo.server_offload_run": (["server_offload_ui.start_desktop_offload"], "start_desktop_offload"),
+    "angelo.server_session_park": (["server_offload_client.park_session"], "park_session"),
+    "angelo.server_session_wake": (["server_offload_client.wake_session"], "wake_session"),
+    "angelo.server_frame_store_clear": (["server_offload_client.clear_frame_store"], "clear_frame_store"),
+    "angelo.vrm_sandbox_toggle": (["face_webcam_mocap.start_webcam_capture"], "start_webcam_capture"),
 }
 PACKAGE = "angelo_agent."   # ENTRIES names each entry by its full module name (r2 N4); the tables above omit it.
 

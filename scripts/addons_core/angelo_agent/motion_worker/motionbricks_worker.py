@@ -113,7 +113,7 @@ class Worker:
                   "fps": fps, "up": "Y", "forward": "+Z", "units_per_meter": 1, "contacts": list(CONTACTS),
                   "source": "MotionBricks SOMA-RP-v1 (%s); in-between, %d tokens" % (self.device, chosen)}
         os.makedirs(os.path.dirname(out), exist_ok=True)
-        np.savez(out + ".npz", positions=positions.astype(np.float32), rotations=rotations.astype(np.float32),
+        np.savez_compressed(out + ".npz", positions=positions.astype(np.float32), rotations=rotations.astype(np.float32),
                  contacts=contacts > 0.5)
         with open(out + ".json", "w", encoding="utf-8") as handle:
             json.dump(header, handle)

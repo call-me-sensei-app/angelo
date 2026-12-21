@@ -17,271 +17,66 @@ import sys
 import threading
 from pathlib import Path
 
-from . import agent_runtime, child_process, managed_policy, owned_paths, product_env
-from .ui_text import iface_, n_, notice
-
-DICTATE_HELPER = "angelo_dictate"
-DICTATE_OVERRIDE = "DICTATE_HELPER"
-
-DICTATION_MACOS_HELPER_LABEL = n_("On-device macOS Speech (bundled helper)")
-DICTATION_MACOS_HELPER_STATUS = n_("On-device macOS Speech dictation is ready via Angelo's bundled helper. Spoken audio stays on this Mac.")
-DICTATION_MACOS_SYSTEM_LABEL = n_("macOS System Dictation")
-DICTATION_MACOS_SYSTEM_STATUS = n_("Use macOS System Dictation in the chat composer, or bundle Helpers/angelo_dictate for in-app on-device Speech dictation.")
-DICTATION_CLOUD_FALLBACK_LABEL = n_("Cloud speech-to-text fallback")
-DICTATION_CLOUD_FALLBACK_STATUS = n_("On-device macOS Speech is macOS-only. This platform uses your configured cloud speech-to-text provider fallback; spoken audio is sent to that provider.")
-DICTATION_CLOUD_UNCONFIGURED_LABEL = n_("Cloud speech-to-text fallback (not configured)")
-DICTATION_CLOUD_UNCONFIGURED_STATUS = n_("On-device macOS Speech is available on macOS only. On Windows and Linux, voice dictation requires a configured cloud speech-to-text provider fallback.")
-
-
-def _is_executable_file(path):
-    try:
-        candidate = Path(path)
-        return candidate.is_file() and os.access(candidate, os.X_OK)
-    except (OSError, TypeError, ValueError):
-        return False
-
-
-def dictate_helper_path(platform=None, binary=None, module=__file__, environ=None):
-    """Discover Angelo's bundled ``Contents/Helpers/angelo_dictate`` binary on macOS, or None elsewhere."""
-    plat = sys.platform if platform is None else platform
-    if plat != "darwin":
-        return None
-    override = product_env.current(DICTATE_OVERRIDE, environ)
-    if override:
-        expanded = os.path.expanduser(override.strip())
-        if os.path.isabs(expanded) and _is_executable_file(expanded):
-            return expanded
-        return None
-    bin_path = binary if binary is not None else agent_runtime._binary_path()
-    root = agent_runtime.install_root("darwin", binary=bin_path, module=module)
-    candidates = []
-    if root is not None:
-        candidates.append(Path(root) / "Contents" / "Helpers" / DICTATE_HELPER)
-    if bin_path:
-        bpath = Path(bin_path)
-        if len(bpath.parents) > 1:
-            candidates.append(bpath.parents[1] / "Helpers" / DICTATE_HELPER)
-    for candidate in candidates:
-        if _is_executable_file(candidate):
-            return str(candidate)
-    on_path = shutil.which(DICTATE_HELPER)
-    return on_path if on_path and _is_executable_file(on_path) else None
+from . import child_process, managed_policy, owned_paths
+from .ui_text import iface_, notice
+from . import voice_dictate as _vd
+from .voice_dictate import (  # noqa: F401  Re-exported for cross-platform callers & tests.
+    DICTATE_HELPER,
+    DICTATE_HELPER_WIN,
+    DICTATE_OVERRIDE,
+    DICTATION_CLOUD_FALLBACK_LABEL,
+    DICTATION_CLOUD_FALLBACK_STATUS,
+    DICTATION_CLOUD_UNCONFIGURED_LABEL,
+    DICTATION_CLOUD_UNCONFIGURED_STATUS,
+    DICTATION_LINUX_HELPER_LABEL,
+    DICTATION_LINUX_HELPER_STATUS,
+    DICTATION_MACOS_HELPER_LABEL,
+    DICTATION_MACOS_HELPER_STATUS,
+    DICTATION_MACOS_SYSTEM_LABEL,
+    DICTATION_MACOS_SYSTEM_STATUS,
+    DICTATION_WINDOWS_HELPER_LABEL,
+    DICTATION_WINDOWS_HELPER_STATUS,
+    ON_DEVICE_HELPER_MODES,
+    _is_executable_file,
+    _parse_dictation_stream,
+    dictate_command,
+    dictate_helper_path,
+    evaluate_dictation_probe,
+)
 
 
 def dictation_backend(platform=None, binary=None, module=__file__, environ=None, cloud_stt_configured=False):
-    """Describe the active voice dictation backend and honest cross-platform privacy/fallback status."""
-    plat = sys.platform if platform is None else platform
-    if plat == "darwin":
-        helper = dictate_helper_path(platform=plat, binary=binary, module=module, environ=environ)
-        if helper:
-            return {
-                "mode": "macos_on_device_helper",
-                "platform": plat,
-                "available": True,
-                "on_device": True,
-                "helper_path": helper,
-                "label": DICTATION_MACOS_HELPER_LABEL,
-                "status": DICTATION_MACOS_HELPER_STATUS,
-            }
-        return {
-            "mode": "macos_system_dictation",
-            "platform": plat,
-            "available": True,
-            "on_device": True,
-            "helper_path": None,
-            "label": DICTATION_MACOS_SYSTEM_LABEL,
-            "status": DICTATION_MACOS_SYSTEM_STATUS,
-        }
-    if cloud_stt_configured:
-        return {
-            "mode": "cloud_stt_fallback",
-            "platform": plat,
-            "available": True,
-            "on_device": False,
-            "helper_path": None,
-            "label": DICTATION_CLOUD_FALLBACK_LABEL,
-            "status": DICTATION_CLOUD_FALLBACK_STATUS,
-        }
-    return {
-        "mode": "cloud_stt_unconfigured",
-        "platform": plat,
-        "available": False,
-        "on_device": False,
-        "helper_path": None,
-        "label": DICTATION_CLOUD_UNCONFIGURED_LABEL,
-        "status": DICTATION_CLOUD_UNCONFIGURED_STATUS,
-    }
+    return _vd.dictation_backend(
+        platform=platform, binary=binary, module=module, environ=environ,
+        cloud_stt_configured=cloud_stt_configured, helper_finder=dictate_helper_path,
+    )
 
 
 def dictation_label_text(platform=None, binary=None, module=__file__, environ=None, cloud_stt_configured=False):
-    """Translated short label for the active platform dictation backend."""
-    info = dictation_backend(
+    return iface_(dictation_backend(
         platform=platform, binary=binary, module=module, environ=environ,
         cloud_stt_configured=cloud_stt_configured,
-    )
-    return iface_(info["label"])
+    )["label"])
 
 
 def dictation_status_text(platform=None, binary=None, module=__file__, environ=None, cloud_stt_configured=False):
-    """Translated transparent status message for the active platform dictation backend."""
-    info = dictation_backend(
+    return iface_(dictation_backend(
         platform=platform, binary=binary, module=module, environ=environ,
         cloud_stt_configured=cloud_stt_configured,
-    )
-    return iface_(info["status"])
-
-
-def dictate_command(locale=None, *, on_device_only=True, max_seconds=120, helper_path=None, probe=False):
-    """Build validated argv for ``Contents/Helpers/angelo_dictate``."""
-    helper = helper_path or dictate_helper_path()
-    if not helper:
-        raise FileNotFoundError("Bundled macOS dictation helper (Helpers/angelo_dictate) was not found")
-    argv = [str(helper)]
-    if probe:
-        argv.append("--check")
-    else:
-        argv.append("--on-device-only" if on_device_only else "--allow-cloud-fallback")
-        argv.extend(["--max-seconds", str(max(1, min(600, int(max_seconds))))])
-    if locale:
-        cleaned = str(locale).strip()
-        if len(cleaned) > 64 or any(ord(ch) < 32 for ch in cleaned):
-            raise ValueError("Invalid dictation locale identifier")
-        argv.extend(["--locale", cleaned])
-    return argv
+    )["status"])
 
 
 def probe_dictation_helper(helper_path=None, *, locale=None, timeout=5.0):
-    """Run ``angelo_dictate --check`` safely without opening the microphone and return parsed JSON."""
-    argv = dictate_command(locale=locale, helper_path=helper_path, probe=True)
-    owned_paths.require_runnable(argv[0])
-    proc = child_process.popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    stdout, stderr = proc.communicate(timeout=timeout)
-    if proc.returncode != 0:
-        raise RuntimeError((stderr or stdout or "angelo_dictate probe failed").strip())
-    for line in stdout.splitlines():
-        line = line.strip()
-        if line.startswith("{"):
-            return json.loads(line)
-    raise RuntimeError("angelo_dictate --check produced no JSON probe output")
-
-
-def evaluate_dictation_probe(probe, *, require_on_device=True):
-    """Validate capability and authorization fields from ``angelo_dictate --check``.
-
-    Returns a structured verdict with ``status`` in ``{"ready", "permission_required", "unavailable"}``.
-    """
-    if not isinstance(probe, dict):
-        return {
-            "status": "unavailable", "ready": False, "available": False, "on_device": False,
-            "authorized": False, "authorization": "unknown", "locale": "",
-            "reason": n_("macOS Speech recognition probe returned invalid data."), "reason_fields": {},
-        }
-    locale = str(probe.get("locale") or "").strip()
-    available = bool(probe.get("available"))
-    on_device = bool(probe.get("on_device"))
-    raw_auth = str(probe.get("authorization") or probe.get("authorization_status") or "").strip().lower()
-    if "authorized" in probe and isinstance(probe["authorized"], bool):
-        authorized = probe["authorized"]
-        auth_status = raw_auth or ("authorized" if authorized else "denied")
-    elif raw_auth:
-        auth_status = raw_auth
-        authorized = (raw_auth == "authorized")
-    else:
-        auth_status = "unknown"
-        authorized = False
-
-    if not available:
-        status = "unavailable"
-        reason = (n_("macOS Speech recognition is unavailable for {locale}.") if locale
-                  else n_("macOS Speech recognition is currently unavailable."))
-        fields = {"locale": locale} if locale else {}
-    elif require_on_device and not on_device:
-        status = "unavailable"
-        reason = (n_("On-device macOS Speech model is unavailable for {locale}.") if locale
-                  else n_("On-device macOS Speech model is unavailable."))
-        fields = {"locale": locale} if locale else {}
-    elif not authorized:
-        status = "permission_required"
-        if auth_status == "not_determined":
-            reason = n_("macOS Speech Recognition permission has not been granted yet. Allow access when prompted or in System Settings > Privacy & Security.")
-            fields = {}
-        else:
-            reason = n_("macOS Speech Recognition permission is required ({authorization}). Enable access in System Settings > Privacy & Security.")
-            fields = {"authorization": auth_status}
-    else:
-        status, reason, fields = "ready", "", {}
-
-    return {
-        "status": status,
-        "ready": status == "ready",
-        "available": available,
-        "on_device": on_device,
-        "authorized": authorized,
-        "authorization": auth_status,
-        "locale": locale,
-        "reason": reason,
-        "reason_fields": fields,
-    }
-
-
-def _parse_dictation_stream(stdout):
-    final_text, partial_text, error_msg = "", "", ""
-    for line in (stdout or "").splitlines():
-        line = line.strip()
-        if not line.startswith("{"):
-            continue
-        try:
-            obj = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(obj, dict):
-            continue
-        kind = str(obj.get("event") or obj.get("type") or "").strip().lower()
-        if kind == "final":
-            text = str(obj.get("text") or "").strip()
-            if text:
-                final_text = text
-        elif kind == "partial":
-            text = str(obj.get("text") or "").strip()
-            if text:
-                partial_text = text
-        elif kind == "error":
-            error_msg = str(obj.get("message") or obj.get("code") or "Dictation failed").strip()
-    return final_text, partial_text, error_msg
+    _vd.owned_paths = owned_paths
+    return _vd.probe_dictation_helper(helper_path=helper_path, locale=locale, timeout=timeout)
 
 
 def run_dictation_capture(helper_path=None, *, locale=None, on_device_only=True, max_seconds=30, timeout=None):
-    """Run ``angelo_dictate`` live speech capture and return the final transcribed text."""
-    bounded_max = max(1, min(600, int(max_seconds)))
-    argv = dictate_command(
-        locale=locale, on_device_only=on_device_only, max_seconds=bounded_max, helper_path=helper_path, probe=False,
+    _vd.owned_paths = owned_paths
+    return _vd.run_dictation_capture(
+        helper_path=helper_path, locale=locale, on_device_only=on_device_only,
+        max_seconds=max_seconds, timeout=timeout,
     )
-    owned_paths.require_runnable(argv[0])
-    eff_timeout = float(timeout) if timeout is not None else float(bounded_max + 10)
-    proc = child_process.popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    timed_out = False
-    try:
-        stdout, stderr = proc.communicate(timeout=eff_timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        proc.terminate()
-        try:
-            stdout, stderr = proc.communicate(timeout=2.0)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            stdout, stderr = proc.communicate(timeout=2.0)
-    final_text, partial_text, error_msg = _parse_dictation_stream(stdout)
-    if final_text:
-        return final_text
-    if timed_out:
-        if partial_text:
-            return partial_text
-        raise RuntimeError("angelo_dictate timed out before returning a transcript")
-    if error_msg:
-        raise RuntimeError(error_msg)
-    if proc.returncode != 0:
-        raise RuntimeError((stderr or stdout or "angelo_dictate capture failed").strip())
-    return partial_text
 
 
 def audio_executable(name):

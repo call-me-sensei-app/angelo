@@ -19,7 +19,6 @@ Stop or the turn's end ends only this wait, never the job: ``angelo_job_cancel``
 import time
 
 from .job_store import ACTIVE, context_entry
-from .studio_agent import StudioPending
 
 DEFAULT_HOLD = 3.0   # Seconds for a job with no estimate: most quick renders and exports end within it.
 MAX_HOLD = 10.0      # Never longer; a job estimated past it returns at once.
@@ -81,6 +80,7 @@ def held(store, record, result, *, clock=time.monotonic, active=None):
             return None
         return current(result, now, active)
 
+    from .studio_agent import StudioPending
     pending = StudioPending(poll, lambda: None)   # Ends only this wait: the job runs on (angelo_job_cancel stops it).
     pending.timeout = seconds + EXPIRY_GRACE
     pending.started = result   # The job as it started (its ID, output, cancel): ``started`` reads it.

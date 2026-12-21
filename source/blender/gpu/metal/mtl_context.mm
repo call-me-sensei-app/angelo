@@ -135,9 +135,13 @@ void MTLContext::set_ghost_context(GHOST_IContext *ghostCtxHandle)
       [default_fbo_mtltexture_ retain];
 
       /*** Create front and back-buffers ***/
-      /* Create gpu::MTLTexture objects */
+      /* Create gpu::MTLTexture objects matching the active SDR/HDR overlay pixel format. */
+      const TextureFormat backbuffer_format =
+          (default_fbo_mtltexture_.pixelFormat == MTLPixelFormatRGBA16Float) ?
+              TextureFormat::SFLOAT_16_16_16_16 :
+              TextureFormat::UNORM_8_8_8_8;
       default_fbo_gputexture_ = new gpu::MTLTexture("MTL_BACKBUFFER",
-                                                    TextureFormat::SFLOAT_16_16_16_16,
+                                                    backbuffer_format,
                                                     GPU_TEXTURE_2D,
                                                     default_fbo_mtltexture_);
 
@@ -446,6 +450,22 @@ void MTLContext::activate()
 
   /* Ensure imm active. */
   immActivate();
+
+  /* Reclaim this context's pooled render targets and oversized scratch slots if a memory-pressure
+   * or scene-switch event occurred while this context (e.g. DRW viewport/preview) was inactive. */
+  const uint64_t pressure_gen = MTLBackend::memory_pressure_generation();
+  if (this->needs_memory_pressure_reclaim(pressure_gen)) {
+    this->handle_memory_pressure(pressure_gen);
+  }
+}
+
+void MTLContext::handle_memory_pressure(uint64_t generation)
+{
+  last_pressure_generation_ = generation;
+  if (this->texture_pool != nullptr) {
+    this->texture_pool->reset(true);
+  }
+  this->memory_manager.shrink_idle();
 }
 
 void MTLContext::deactivate()

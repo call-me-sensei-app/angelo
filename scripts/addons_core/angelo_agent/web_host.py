@@ -11,7 +11,6 @@ stays responsive meanwhile, and a stopped turn discards the staged file.
 
 import uuid
 
-from . import web_export, web_preview
 from .engine_export_errors import ExportFailure, STAGING_CLEANUP_FAILED, WEB_REASONS, diagnostic, reason_for
 from .refusal_codes import RefusalError, error_result, refusal_code
 from .web_export_wait import WAIT_SECONDS
@@ -33,6 +32,7 @@ def _cleanup(publication, *, close=False, written=None):
 
 
 def _web_failure(phase, error, publication=None, written=None):
+    from . import web_export
     diagnostic(phase, error)
     if publication is not None and (failed := _cleanup(publication, written=written)) is not None:
         return failed
@@ -55,6 +55,7 @@ def _workspace(controller):
 
 
 def _export(controller, window, request):
+    from . import web_export
     from .engine_export_files import StagedExport
     from .job_outputs import admit_output
     publication, phase = None, "workspace"
@@ -128,6 +129,7 @@ def _publish(controller, publication, output, report):
         report.pop("_readback", None)
         report["preflight"] = {"status": "unavailable", "error_code": "CHECK_FAILED"}
     try:
+        from . import web_export
         return dict(web_export.for_agent(report), output=written)
     except Exception as error:
         raise _web_failure("report", error, written=written) from None
@@ -185,7 +187,7 @@ def _pending_class():
 
 
 def execute(controller, window, name, request):
-    from . import web_export_spec
+    from . import web_export, web_export_spec, web_preview
     from .web_export_spec import CHECK, EXPORT
     try:
         if name == CHECK:

@@ -37,6 +37,8 @@
 #include "bpy_angelo_guard_confine_tree.hh"
 #include "bpy_angelo_guard_confine_write_api.hh"
 #include "bpy_angelo_guard_confine_write_roots.hh"
+#include "bpy_angelo_guard_file_rollback.hh"
+#include "bpy_angelo_guard_rna.hh"
 #include "bpy_angelo_guard_strict.hh"
 #include "bpy_app_handlers.hh"
 
@@ -418,6 +420,8 @@ void BPY_angelo_guard_confine_add(PyObject *module)
   PyModule_AddFunctions(module, writable_methods); /* Where Angelo may write a path from its state (writable.cc). */
   PyModule_AddFunctions(module, writers_methods); /* The gate at Blender's writers (_writers.cc). */
   PyModule_AddFunctions(module, strict_methods);  /* "Strict script protection" (strict.cc, Ruling 17). */
+  PyModule_AddFunctions(module, rna_guard_methods); /* Write-time RNA guardrails (v3.2.0). */
+  PyModule_AddFunctions(module, file_rollback_methods); /* Atomic file-effect rollback (v3.2.0). */
   PyModule_AddObjectRef(module, "ScriptConfined", script_confined_type);
   PyModule_AddObjectRef(module, "Deferred", (PyObject *)&deferred_type);
   if (work_item_type.tp_flags == 0 && work_item_type_ready() != 0) {

@@ -273,7 +273,7 @@ class Worker:
             header["contacts"] = contact_names
             arrays["contacts"] = contacts.astype(bool)
         os.makedirs(os.path.dirname(out), exist_ok=True)
-        np.savez(out + ".npz", **arrays)
+        np.savez_compressed(out + ".npz", **arrays)
         with open(out + ".json", "w", encoding="utf-8") as handle:
             json.dump(header, handle)
         finished = time.perf_counter()

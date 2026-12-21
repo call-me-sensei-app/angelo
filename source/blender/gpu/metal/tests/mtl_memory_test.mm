@@ -75,6 +75,17 @@ TEST(MTLBufferPoolTest, stale_sweep_runs_once_a_second_unless_buffers_were_added
   pool.update_memory_pools();
   EXPECT_EQ(pool.stale_sweep_count(), before_second + 1);
 
+  /* Volatile reuse and explicit idle-pool purge reclaim pooled buffers cleanly. */
+  gpu::MTLBuffer *reused = pool.allocate(256, true);
+  ASSERT_NE(reused, nullptr);
+  EXPECT_NE(reused->get_metal_buffer(), nil);
+  reused->free();
+  pool.begin_new_safe_list();
+  pool.begin_new_safe_list();
+  const uint64_t freed_bytes = pool.purge_idle_pools(true);
+  EXPECT_GT(freed_bytes, 0u);
+  EXPECT_EQ(pool.purge_idle_pools(true), 0u);
+
   MTLContext::global_memory_manager_release_ref();
   [device release];
 }

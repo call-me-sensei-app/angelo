@@ -47,9 +47,9 @@ Texture *TexturePoolImpl::acquire_texture_impl(int3 extent,
   int mip_len_max = 1 + floorf(log2f(std::max({extent.x, extent.y, extent.z})));
   mip_len = min_ii(mip_len, mip_len_max);
 
-  /* Append format view flag for all pool textures. */
-  /* TODO(not_mark): this flag can likely be removed from TexturePoolImpl entirely. */
-  usage |= GPU_TEXTURE_USAGE_FORMAT_VIEW;
+  /* Do not force GPU_TEXTURE_USAGE_FORMAT_VIEW: TexturePoolImpl only matches exact formats,
+   * and forcing PixelFormatView disables Apple Silicon lossless framebuffer/texture compression
+   * across all EEVEE, Workbench, Overlay, and Compositor pooled render targets. */
 
   /* Search pool for compatible available texture first. */
   int64_t match_index = -1;
@@ -78,12 +78,19 @@ Texture *TexturePoolImpl::acquire_texture_impl(int3 extent,
     }
   }
 
-  /* If a compatible pool texture was found, acquire and return it. */
+  /* If a compatible pool texture was found, restore non-volatile state if it had been marked
+   * volatile while idle; if the OS purged its pages, drop it and allocate a fresh texture. */
   if (match_index != -1) {
-    TextureHandle handle = {pool_[match_index].texture};
-    acquired_.add(handle);
+    TextureHandle &matched = pool_[match_index];
+    const bool was_volatile = (matched.unused_cycles_count >= 3);
+    Texture *tex = matched.texture;
     pool_.remove_and_reorder(match_index);
-    return handle.texture;
+    if (!was_volatile || tex->set_purgeable(false)) {
+      TextureHandle handle = {tex};
+      acquired_.add(handle);
+      return handle.texture;
+    }
+    GPU_texture_free(tex);
   }
 
   /* Generate debug label name, if one isn't passed in `name`. TexturePoolImpl ignores the
@@ -161,6 +168,11 @@ void TexturePoolImpl::reset(bool force_free)
     }
     else {
       tex.unused_cycles_count++;
+      /* Once safely past in-flight command buffers (3 frames), allow the OS to purge idle
+       * backing pages under unified-memory pressure without thrashing frame-to-frame reuse. */
+      if (tex.unused_cycles_count == 3) {
+        tex.texture->set_purgeable(true);
+      }
     }
   }
 }

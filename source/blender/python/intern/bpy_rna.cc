@@ -54,6 +54,7 @@
 #include "bpy_props.hh"
 #include "bpy_angelo_guard_authority.hh" /* Typed paths (writable.cc). */
 #include "bpy_angelo_guard_confine.hh"
+#include "bpy_angelo_guard_rna.hh"
 #include "bpy_rna.hh"
 #include "bpy_rna_anim.hh"
 #include "bpy_rna_callback.hh"
@@ -1564,6 +1565,15 @@ static int mathutils_rna_vector_set(BaseMathObject *bmo, int subtype)
   if (angelo_write_refused(&self->ptr.value(), RNA_property_identifier(self->prop))) {
     return -1;
   }
+  if (BLI_fileops_confine_possible()) {
+    const int len = RNA_property_array_length(&self->ptr.value(), self->prop);
+    if (BPY_angelo_guard_rna_write_target_refused(&self->ptr.value(), self->prop) ||
+        BPY_angelo_guard_rna_float_array_refused(&self->ptr.value(), self->prop, bmo->data, len, true))
+    {
+      RNA_property_float_get_array(&self->ptr.value(), self->prop, bmo->data);
+      return -1;
+    }
+  }
 
 #  ifdef USE_PEDANTIC_WRITE
   if (rna_disallow_writes && rna_id_write_error(&self->ptr.value(), nullptr)) {
@@ -1635,6 +1645,15 @@ static int mathutils_rna_vector_set_index(BaseMathObject *bmo, int /*subtype*/, 
   if (angelo_write_refused(&self->ptr.value(), RNA_property_identifier(self->prop))) {
     return -1;
   }
+  if (BLI_fileops_confine_possible()) {
+    if (BPY_angelo_guard_rna_write_target_refused(&self->ptr.value(), self->prop, index) ||
+        BPY_angelo_guard_rna_float_refused(
+            &self->ptr.value(), self->prop, double(bmo->data[index]), true))
+    {
+      bmo->data[index] = RNA_property_float_get_index(&self->ptr.value(), self->prop, index);
+      return -1;
+    }
+  }
 
 #  ifdef USE_PEDANTIC_WRITE
   if (rna_disallow_writes && rna_id_write_error(&self->ptr.value(), nullptr)) {
@@ -1696,6 +1715,16 @@ static int mathutils_rna_matrix_set(BaseMathObject *bmo, int /*subtype*/)
   }
   if (angelo_write_refused(&self->ptr.value(), RNA_property_identifier(self->prop))) {
     return -1;
+  }
+  if (BLI_fileops_confine_possible()) {
+    const int len = RNA_property_array_length(&self->ptr.value(), self->prop);
+    if (BPY_angelo_guard_rna_write_target_refused(&self->ptr.value(), self->prop) ||
+        BPY_angelo_guard_rna_float_array_refused(
+            &self->ptr.value(), self->prop, bmo->data, len, false))
+    {
+      RNA_property_float_get_array(&self->ptr.value(), self->prop, bmo->data);
+      return -1;
+    }
   }
 
 #  ifdef USE_PEDANTIC_WRITE
@@ -2725,6 +2754,11 @@ static int pyrna_py_to_prop(PointerRNA *ptr,
   if (angelo_write_refused(ptr, RNA_property_identifier(prop))) {
     return -1;
   }
+  if (data == nullptr && BLI_fileops_confine_possible() &&
+      BPY_angelo_guard_rna_write_target_refused(ptr, prop))
+  {
+    return -1;
+  }
 
   if (deprecated) {
     pyrna_prop_warn_deprecated(ptr, prop, deprecated);
@@ -2818,6 +2852,11 @@ static int pyrna_py_to_prop(PointerRNA *ptr,
         }
 
         int param_i = int(param);
+        if (BLI_fileops_confine_possible() &&
+            BPY_angelo_guard_rna_int_refused(ptr, prop, param_i, data == nullptr))
+        {
+          return -1;
+        }
         if (data) {
           RNA_property_int_clamp(ptr, prop, &param_i);
           *(static_cast<int *>(data)) = param_i;
@@ -2829,7 +2868,7 @@ static int pyrna_py_to_prop(PointerRNA *ptr,
         break;
       }
       case PROP_FLOAT: {
-        const float param = PyFloat_AsDouble(value);
+        const double param_d = PyFloat_AsDouble(value);
         if (!guard.check()) {
           return -1;
         }
@@ -2842,6 +2881,12 @@ static int pyrna_py_to_prop(PointerRNA *ptr,
                        Py_TYPE(value)->tp_name);
           return -1;
         }
+        if (BLI_fileops_confine_possible() &&
+            BPY_angelo_guard_rna_float_refused(ptr, prop, param_d, data == nullptr))
+        {
+          return -1;
+        }
+        const float param = float(param_d);
 
         if (data) {
           RNA_property_float_clamp(ptr, prop, const_cast<float *>(&param));
@@ -3449,6 +3494,11 @@ static int pyrna_py_to_prop_array_index(BPy_PropertyArrayRNA *self, int index, P
   }
 
   const int totdim = RNA_property_array_dimension(ptr, prop, nullptr);
+  if (BLI_fileops_confine_possible() &&
+      BPY_angelo_guard_rna_write_target_refused(ptr, prop, (totdim > 1) ? -1 : index))
+  {
+    return -1;
+  }
 
   if (totdim > 1) {
     // char error_str[512];
@@ -3483,6 +3533,11 @@ static int pyrna_py_to_prop_array_index(BPy_PropertyArrayRNA *self, int index, P
           PyErr_SetString(PyExc_TypeError, "expected an int type");
           ret = -1;
         }
+        else if (BLI_fileops_confine_possible() &&
+                 BPY_angelo_guard_rna_int_refused(ptr, prop, param, true))
+        {
+          ret = -1;
+        }
         else {
           RNA_property_int_clamp(ptr, prop, &param);
           RNA_property_int_set_index(ptr, prop, index, param);
@@ -3490,13 +3545,19 @@ static int pyrna_py_to_prop_array_index(BPy_PropertyArrayRNA *self, int index, P
         break;
       }
       case PROP_FLOAT: {
-        float param = PyFloat_AsDouble(value);
+        const double param_d = PyFloat_AsDouble(value);
         PYRNA_PROP_CHECK_INT(reinterpret_cast<BPy_PropertyRNA *>(self));
         if (PyErr_Occurred()) {
           PyErr_SetString(PyExc_TypeError, "expected a float type");
           ret = -1;
         }
+        else if (BLI_fileops_confine_possible() &&
+                 BPY_angelo_guard_rna_float_refused(ptr, prop, param_d, true))
+        {
+          ret = -1;
+        }
         else {
+          float param = float(param_d);
           RNA_property_float_clamp(ptr, prop, &param);
           RNA_property_float_set_index(ptr, prop, index, param);
         }
@@ -4553,6 +4614,12 @@ static int prop_subscript_ass_array_slice(PointerRNA *ptr,
       if (!guard.check() || PyErr_Occurred()) {
         ret = -1;
       }
+      else if (BLI_fileops_confine_possible() &&
+               (BPY_angelo_guard_rna_write_target_refused(ptr, prop) ||
+                BPY_angelo_guard_rna_float_array_refused(ptr, prop, values, length_flat, true)))
+      {
+        ret = -1;
+      }
       else {
         RNA_property_float_set_array(ptr, prop, values);
       }
@@ -4595,6 +4662,12 @@ static int prop_subscript_ass_array_slice(PointerRNA *ptr,
       }
 
       if (!guard.check() || PyErr_Occurred()) {
+        ret = -1;
+      }
+      else if (BLI_fileops_confine_possible() &&
+               (BPY_angelo_guard_rna_write_target_refused(ptr, prop) ||
+                BPY_angelo_guard_rna_int_array_refused(ptr, prop, values, length_flat, true)))
+      {
         ret = -1;
       }
       else {
@@ -4995,6 +5068,11 @@ static int pyrna_struct_ass_subscript(BPy_StructRNA *self, PyObject *key, PyObje
   if (key && PyUnicode_Check(key)) {
     subscript_key_name = PyUnicode_AsUTF8(key);
     if (subscript_key_name == nullptr) {
+      return -1;
+    }
+    if (BLI_fileops_confine_possible() && value != nullptr &&
+        BPY_angelo_guard_rna_custom_value_refused(&self->ptr.value(), subscript_key_name, value))
+    {
       return -1;
     }
     if (BLI_fileops_confine_possible() && value && PyUnicode_Check(value)) {
@@ -6609,6 +6687,10 @@ static int pyrna_struct_setattro(BPy_StructRNA *self, PyObject *pyname, PyObject
   if (result == -1) {
     /* Angelo: an attribute Blender renamed or removed also names its replacement. */
     BPY_angelo_renamed_api_attribute_error(self->ptr->type, name);
+    if (value != nullptr && BLI_fileops_confine_possible()) {
+      BPY_angelo_guard_rna_typo_attribute_error(
+          self->ptr->type, reinterpret_cast<PyObject *>(self), name);
+    }
   }
   return result;
 }
@@ -7652,6 +7734,13 @@ static PyObject *foreach_getset(BPy_PropertyRNA *self, PyObject *args, int set)
           return nullptr;
         }
         if (buffer_is_compat) {
+          if (BLI_fileops_confine_possible() &&
+              BPY_angelo_guard_rna_collection_raw_set_refused(
+                  &self->ptr.value(), self->prop, attr, buf.buf, int(raw_type), tot))
+          {
+            PyBuffer_Release(&buf);
+            return nullptr;
+          }
           ok = RNA_property_collection_raw_set(
               nullptr, &self->ptr.value(), self->prop, attr, buf.buf, raw_type, tot);
         }
@@ -7716,6 +7805,13 @@ static PyObject *foreach_getset(BPy_PropertyRNA *self, PyObject *args, int set)
       }
 
       if (guard.check() && !PyErr_Occurred()) {
+        if (BLI_fileops_confine_possible() &&
+            BPY_angelo_guard_rna_collection_raw_set_refused(
+                &self->ptr.value(), self->prop, attr, array, int(raw_type), tot))
+        {
+          PyMem_Free(array);
+          return nullptr;
+        }
         ok = RNA_property_collection_raw_set(
             nullptr, &self->ptr.value(), self->prop, attr, array, raw_type, tot);
       }
@@ -7959,6 +8055,13 @@ static PyObject *pyprop_array_foreach_getset(BPy_PropertyArrayRNA *self,
           }
 
           if (guard.check() && !PyErr_Occurred()) {
+            if (BLI_fileops_confine_possible() &&
+                BPY_angelo_guard_rna_int_array_refused(
+                    &self->ptr.value(), self->prop, static_cast<const int *>(array), int(size), true))
+            {
+              PyMem_Free(array);
+              return nullptr;
+            }
             RNA_property_int_set_array(
                 &self->ptr.value(), self->prop, static_cast<const int *>(array));
           }
@@ -7990,6 +8093,13 @@ static PyObject *pyprop_array_foreach_getset(BPy_PropertyArrayRNA *self,
           }
 
           if (guard.check() && !PyErr_Occurred()) {
+            if (BLI_fileops_confine_possible() &&
+                BPY_angelo_guard_rna_float_array_refused(
+                    &self->ptr.value(), self->prop, static_cast<const float *>(array), int(size), true))
+            {
+              PyMem_Free(array);
+              return nullptr;
+            }
             RNA_property_float_set_array(
                 &self->ptr.value(), self->prop, static_cast<const float *>(array));
           }
@@ -8044,6 +8154,13 @@ static PyObject *pyprop_array_foreach_getset(BPy_PropertyArrayRNA *self,
     switch (prop_type) {
       case PROP_INT:
         if (do_set) {
+          if (BLI_fileops_confine_possible() &&
+              BPY_angelo_guard_rna_int_array_refused(
+                  &self->ptr.value(), self->prop, static_cast<const int *>(buf.buf), int(size), true))
+          {
+            PyBuffer_Release(&buf);
+            return nullptr;
+          }
           RNA_property_int_set_array(
               &self->ptr.value(), self->prop, static_cast<const int *>(buf.buf));
         }
@@ -8053,6 +8170,13 @@ static PyObject *pyprop_array_foreach_getset(BPy_PropertyArrayRNA *self,
         break;
       case PROP_FLOAT:
         if (do_set) {
+          if (BLI_fileops_confine_possible() &&
+              BPY_angelo_guard_rna_float_array_refused(
+                  &self->ptr.value(), self->prop, static_cast<const float *>(buf.buf), int(size), true))
+          {
+            PyBuffer_Release(&buf);
+            return nullptr;
+          }
           RNA_property_float_set_array(
               &self->ptr.value(), self->prop, static_cast<const float *>(buf.buf));
         }
@@ -8109,6 +8233,11 @@ static PyObject *pyrna_prop_array_foreach_set(BPy_PropertyArrayRNA *self, PyObje
 {
   PYRNA_PROP_CHECK_OBJ((BPy_PropertyRNA *)self);
   if (angelo_write_refused(&self->ptr.value(), RNA_property_identifier(self->prop))) {
+    return nullptr;
+  }
+  if (BLI_fileops_confine_possible() &&
+      BPY_angelo_guard_rna_write_target_refused(&self->ptr.value(), self->prop))
+  {
     return nullptr;
   }
 

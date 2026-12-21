@@ -224,8 +224,8 @@ def build(app, out, work, identity, styled, runner, promote_image=True):
     # Made and verified under a temporary name (2026-11-28 audit: never verify a file already at its published name).
     partial = out / (PARTIAL + final.name)
     try:
-        runner(["hdiutil", "convert", str(writable), "-format", "UDZO", "-imagekey", "zlib-level=9",
-                "-o", str(partial)])
+        # v3.1.0: ULMO (LZMA) saves ~150-250 MB vs UDZO (fully supported on macOS >= 10.15 / 26.0).
+        runner(["hdiutil", "convert", str(writable), "-format", "ULMO", "-o", str(partial)])
         runner(["hdiutil", "verify", str(partial)])
         check_contents(partial, app.name, styled, work, runner)
         return (promote(partial) if promote_image else partial), layout

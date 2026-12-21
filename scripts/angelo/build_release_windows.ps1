@@ -297,7 +297,7 @@ $required = @(
     "WITH_ALEMBIC", "WITH_AUDASPACE", "WITH_BULLET", "WITH_CODEC_FFMPEG", "WITH_CODEC_SNDFILE", "WITH_CYCLES",
     "WITH_EMBREE", "WITH_CYCLES_OSL", "WITH_CYCLES_PATH_GUIDING", "WITH_DRACO", "WITH_FFTW3", "WITH_FREESTYLE",
     "WITH_HARU", "WITH_IMAGE_OPENJPEG", "WITH_IMAGE_WEBP", "WITH_INTERNATIONAL", "WITH_IO_FBX", "WITH_IO_PLY",
-    "WITH_IO_STL", "WITH_IO_WAVEFRONT_OBJ", "WITH_MANIFOLD", "WITH_MATERIALX", "WITH_HYDRA", "WITH_MOD_FLUID",
+    "WITH_IO_STL", "WITH_IO_WAVEFRONT_OBJ", "WITH_MANIFOLD", "WITH_MATERIALX", "WITH_MESHOPTIMIZER", "WITH_HYDRA", "WITH_MOD_FLUID",
     "WITH_MOD_OCEANSIM", "WITH_MOD_REMESH", "WITH_NANOVDB", "WITH_OPENAL", "WITH_OPENIMAGEDENOISE", "WITH_OPENSUBDIV",
     "WITH_OPENVDB", "WITH_OPENVDB_BLOSC", "WITH_POTRACE", "WITH_PYTHON_INSTALL", "WITH_QUADRIFLOW", "WITH_RUBBERBAND",
     "WITH_TBB", "WITH_TBB_MALLOC_PROXY", "WITH_USD", "WITH_WASAPI", "WITH_XR_OPENXR", "WITH_BLENDER_THUMBNAILER",
@@ -341,7 +341,7 @@ $code = Invoke-Logged $buildLog "cmake --build `"$(ConvertTo-CMakePath $BuildDir
 if ($code -ne 0) { Save-Manifest; throw "build failed with $code ($buildLog)" }
 $bin = Join-Path $BuildDir "bin\Release"
 $exe = Join-Path $bin ($identity.windows.exe_stem + ".exe")
-$installed = @($exe, (Join-Path $bin ($identity.windows.exe_stem + $identity.windows.launcher_suffix + ".exe")), (Join-Path $bin "BlendThumb.dll"))
+$installed = @($exe, (Join-Path $bin ($identity.windows.exe_stem + $identity.windows.launcher_suffix + ".exe")), (Join-Path $bin "angelo-lite.exe"), (Join-Path $bin "BlendThumb.dll"))
 if ($AgentRuntimeDir) { $installed += @($runtimeFiles.required | ForEach-Object { Join-Path $bin "$($runtimeFiles.folder)\$_" }) }
 # A release build carries the marker that makes the app refuse another Codex in ANGELO_AGENT_RUNTIME.
 if ("agent-runtime" -notin $allowed) { $installed += Join-Path $bin $runtimeFiles.release_marker }

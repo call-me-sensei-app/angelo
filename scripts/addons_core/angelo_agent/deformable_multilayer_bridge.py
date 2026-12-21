@@ -368,7 +368,8 @@ def solve_multilayer_native(
         if vel_slices is not None:
             vel_slices.append(out_vel[cur : cur + nv].astype(np.float64))
         cur += nv
-    backend_name = "METAL_GPU_XPBD" if int(c_res.backend_used) == BACKEND_METAL else "NATIVE_CPU_XPBD"
+    _ml_bmap = {1: "METAL_GPU_XPBD", 4: "CUDA_GPU_XPBD", 5: "HIP_GPU_XPBD", 6: "ONEAPI_GPU_XPBD"}
+    backend_name = _ml_bmap.get(int(c_res.backend_used), "NATIVE_CPU_XPBD")
     stats = {
         "backend": backend_name,
         "substeps_run": int(c_res.substeps_run),

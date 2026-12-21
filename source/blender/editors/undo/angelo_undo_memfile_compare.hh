@@ -919,6 +919,12 @@ static bool same_document_chunks_isomorphic(const MemFile &a, const MemFile &b)
 /** Whether the chunk lists of `a` and `b` hold the same restored document (see file comment). */
 static bool same_document_chunks(const MemFile &a, const MemFile &b)
 {
+  if (a.has_compressed_chunks) {
+    BLO_memfile_decompress(const_cast<MemFile *>(&a));
+  }
+  if (b.has_compressed_chunks) {
+    BLO_memfile_decompress(const_cast<MemFile *>(&b));
+  }
   return same_document_chunks_exact(a, b) || same_document_chunks_isomorphic(a, b);
 }
 

@@ -74,7 +74,8 @@ _holders = set()
 
 _state = {"server": None, "folder": None, "window": None, "dirty_at": None, "queued_at": None, "exporting": False,
           "last_ms": 0.0, "request": None, "scene": None, "strings": {}, "exports": 0, "materials": [],
-          "page": None, "shader_signature": (), "pictures": 0, "picture_pending": False, "shown": {}}
+          "page": None, "shader_signature": (), "pictures": 0, "picture_pending": False, "shown": {},
+          "diff_baseline": None}
 
 
 def person_server():
@@ -169,6 +170,7 @@ def _tick():
         _dirty(_state["dirty_at"] or 0.0)   # The World's picture landed: export it now.
     _compare()
     _focus()
+    _deliver_review_pins()
     dirty_at = _state["dirty_at"]
     quiet = scene_changes.quiet_seconds(_state["last_ms"], QUIET_SECONDS, SHARE, MAX_QUIET_SECONDS)
     if dirty_at is not None and time.monotonic() - dirty_at >= quiet:
@@ -203,6 +205,28 @@ def _focus():
     if window is None or window.screen is None:
         return
     _state["server"].publish_focus(focus_of(window.view_layer, window.scene))
+
+
+def _deliver_review_pins():
+    """Deliver any newly dropped web 3D client review pins into Angelo Chat; retain tasks on failure."""
+    server = _state["server"]
+    if server is None:
+        return
+    from . import review_pins
+    tasks = review_pins.drain_pending_chat_tasks(server)
+    if not tasks:
+        return
+    window = _window()
+    retry = []
+    for task in tasks:
+        try:
+            res = review_pins.deliver_pin_to_chat(task, window=window)
+            if not (isinstance(res, dict) and res.get("delivered")):
+                retry.append(task)
+        except Exception:
+            retry.append(task)
+    if retry:
+        review_pins.requeue_chat_tasks(server, retry)
 
 
 def _compare():
@@ -257,6 +281,16 @@ def refresh(window):
     page = dict(_rendered(report), status="ok", updated=time.time(), scene_version=_state["exports"])
     _state["page"] = page
     server.publish(body, dict(page, **_shader_state()))
+    try:
+        from . import review_pins, visual_3d_diff
+        cur_snap = visual_3d_diff.capture_visual_snapshot(window.scene)
+        if _state["diff_baseline"] is None:
+            _state["diff_baseline"] = cur_snap
+        else:
+            diff_sum, _disps = visual_3d_diff.compute_visual_3d_diff(_state["diff_baseline"], cur_snap)
+            review_pins.publish_visual_diff(server, diff_sum)
+    except Exception:
+        pass
     return report
 
 
@@ -381,7 +415,7 @@ def _shutdown():
         from . import owned_paths
         owned_paths.remove_tree(folder)   # Only the folder Angelo made (owned_paths).
     _state.update(window=None, dirty_at=None, queued_at=None, request=None, scene=None, materials=[], page=None,
-                  shader_signature=(), picture_pending=False, shown={})
+                  shader_signature=(), picture_pending=False, shown={}, diff_baseline=None)
     return True
 
 

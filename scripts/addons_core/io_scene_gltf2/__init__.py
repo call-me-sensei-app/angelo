@@ -2216,6 +2216,31 @@ class ImportGLTF2(Operator, ConvertGLTF2_Base, ImportHelper):
             return self.unit_import(self.filepath, import_settings)
 
     def unit_import(self, filename, import_settings):
+        # Angelo native fast path for static glTF/GLB files: it imports only what it reproduces exactly as
+        # this importer would and returns False (before changing anything) for everything else, so the
+        # Python importer below handles animations, skins, morphs, vertex colors, alpha modes, user
+        # extensions, unsupported extensions and malformed files.
+        if _native_fast_path_allowed(import_settings):
+            try:
+                import _bpy
+                native_gltf = getattr(_bpy, "_angelo_gltf", None)
+                if native_gltf is not None and native_gltf.try_import(
+                    filename,
+                    merge_vertices=False,
+                    import_pack_images=bool(import_settings.get('import_pack_images', True)),
+                    import_scene_extras=bool(import_settings.get('import_scene_extras', True)),
+                    import_scene_as_collection=bool(import_settings.get('import_scene_as_collection', True)),
+                    import_shading=str(import_settings.get('import_shading', 'NORMALS')),
+                    import_webp_texture=bool(import_settings.get('import_webp_texture', False)),
+                    import_merge_material_slots=bool(import_settings.get('import_merge_material_slots', True)),
+                    import_select_created_objects=bool(import_settings.get('import_select_created_objects', True)),
+                ):
+                    return {'FINISHED'}
+            except Exception as ex:
+                # The native path returns False for anything it does not import; an exception here is a bug in
+                # the call itself, so say so once per import instead of silently losing the fast path.
+                print("glTF import: native fast path unavailable, using the Python importer ({:s})".format(str(ex)))
+
         import time
         from .io.imp.gltf2_io_gltf import glTFImporter, ImportError
         from .blender.imp.blender_gltf import BlenderGlTF
@@ -2271,6 +2296,20 @@ UNWELDED_MORPH_TARGETS = (
     "keys move, because split seam vertices stay split and glTF morph normals are not kept. Import with Merge "
     "Vertices on (merge_vertices=True) to weld them"
 )
+
+
+def _native_fast_path_allowed(import_settings):
+    """Whether the native importer may try this file: no option or user extension it cannot honour."""
+    if (import_settings.get('merge_vertices')
+            or import_settings.get('import_unused_materials')
+            or import_settings.get('disable_bone_shape')
+            or not import_settings.get('import_merge_material_slots', True)
+            or bpy.app.debug_value in (100, 102)):
+        return False
+    # Only Angelo's own physics extension may be registered: it acts on OMI physics extensions only, which the
+    # native path never imports. Any other add-on's import hooks need the Python importer.
+    from .angelo_physics.imports import PhysicsImportExtension
+    return all(isinstance(ext, PhysicsImportExtension) for ext in (import_settings.get('import_user_extensions') or ()))
 
 
 def unwelded_morph_targets(data):

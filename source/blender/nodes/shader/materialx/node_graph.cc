@@ -2,7 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-#ifdef WITH_USD
+#if defined(WITH_USD) && !defined(WITH_USD_LAZY_DLOPEN)
 #  include <pxr/base/tf/stringUtils.h>
 #endif
 
@@ -18,10 +18,38 @@ namespace blender::nodes::materialx {
 /* Prefix for nodes that don't map directly to a Blender shader node. */
 static const char *ANONYMOUS_NODE_NAME_PREFIX = "node";
 
+#ifdef WITH_USD_LAZY_DLOPEN
+static std::string usd_make_valid_identifier(const StringRef name)
+{
+  if (name.is_empty()) {
+    return "_";
+  }
+  std::string result(name.data(), name.size());
+  auto is_letter_or_under = [](unsigned char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+  };
+  auto is_alnum_or_under = [&](unsigned char c) {
+    return is_letter_or_under(c) || (c >= '0' && c <= '9');
+  };
+  if (!is_letter_or_under(static_cast<unsigned char>(result[0]))) {
+    result[0] = '_';
+  }
+  for (size_t i = 1; i < result.size(); ++i) {
+    if (!is_alnum_or_under(static_cast<unsigned char>(result[i]))) {
+      result[i] = '_';
+    }
+  }
+  return result;
+}
+#endif
+
 /* Valid name for MaterialX and USD. */
 static std::string valid_name(const StringRef name)
 {
-#ifdef WITH_USD
+#ifdef WITH_USD_LAZY_DLOPEN
+  /* Equivalent to pxr::TfMakeValidIdentifier without directly linking libusd_ms.dylib. */
+  std::string res = MaterialX::createValidName(usd_make_valid_identifier(name));
+#elif defined(WITH_USD)
   /* Node name should suite to MatX and USD valid names.
    * It shouldn't start from '_', due to error occurred in Storm delegate. */
   std::string res = MaterialX::createValidName(pxr::TfMakeValidIdentifier(name));

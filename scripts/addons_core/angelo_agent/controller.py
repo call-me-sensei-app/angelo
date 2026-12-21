@@ -50,7 +50,7 @@ from .approval_review import prepare_review, clear_review
 from .request_fences import DeliveryOwner, RequestFence
 from . import guard_work, script_store  # Scripts by id: resolve_call builds a patch's code; angelo_script reads one.
 from .pending_delivery import ToolCall
-from .tool_finalization import (DISPLAY_EVENTS, complete_result, journal_tool, save_if_owed,
+from .tool_finalization import (DISPLAY_EVENTS, complete_result, journal_tool, on_turn_start, save_if_owed,
                                 save_observed_state, save_or_owe_if_leased, serialization_failure)
 from .memory_projects import admit_restore_scope, bind_saved_memory, confirm_rebind_memory, rebind_review
 from . import chat_pending, steering, steering_delivery, task_memory, program_completion, program_camera, usage_meter, merge_hold, edit_tool_hold, recovery_reads, stale_binding, unsent_loss, thread_start
@@ -1372,7 +1372,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         self._turn_history = history
         self._turn_message, self._native_unsynced_from = text, None
         if user_row:
-            self._request_text = text   # What an Auto re-run asks again (``_after_turn``), its steers added then.
+            self._request_text = text; on_turn_start(self, text)   # Auto re-run & macro/QA baseline hook.
         self._items.clear()
         self.thinking.clear()
         self._thinking_message = None

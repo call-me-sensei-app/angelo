@@ -77,13 +77,14 @@ void RenderBuffers::acquire(int2 extent, gpu::TextureFormat raycast_depth_format
   eGPUTextureUsage usage_attachment_read = GPU_TEXTURE_USAGE_SHADER_READ |
                                            GPU_TEXTURE_USAGE_ATTACHMENT;
 
-  /* Depth and combined are always needed. */
-  depth_tx.acquire_2d(extent, depth_format, usage_attachment_read);
-  combined_tx.acquire_2d(extent, color_format);
-
   eGPUTextureUsage usage_attachment_read_write = GPU_TEXTURE_USAGE_ATTACHMENT |
                                                  GPU_TEXTURE_USAGE_SHADER_READ |
                                                  GPU_TEXTURE_USAGE_SHADER_WRITE;
+
+  /* Depth and combined are always needed. Explicit usage keeps Apple Silicon lossless compression
+   * active on combined_tx (avoiding GPU_TEXTURE_USAGE_GENERAL's FORMAT_VIEW/HOST_READ). */
+  depth_tx.acquire_2d(extent, depth_format, usage_attachment_read);
+  combined_tx.acquire_2d(extent, color_format, usage_attachment_read_write);
 
   const bool use_vector_tx = needs_vector_tx();
   vector_tx.acquire_2d(use_vector_tx ? extent : int2(1),

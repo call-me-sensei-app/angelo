@@ -27,11 +27,8 @@ namespace blender::eevee {
 /** \name Interface
  * \{ */
 
-void VolumeProbeModule::init()
+void VolumeProbeModule::allocate_atlas(bool minimal)
 {
-  view_dirty_ = true;
-  display_grids_enabled_ = inst_.draw_overlays;
-
   /* This might become an option in the future. */
   bool use_l2_band = false;
   int sh_coef_len = use_l2_band ? 9 : 4;
@@ -40,11 +37,27 @@ void VolumeProbeModule::init()
   uint atlas_col_count = 0;
   uint atlas_row_count = 0;
 
-  if (assign_if_different(irradiance_pool_size_,
-                          uint(inst_.scene->eevee.gi_irradiance_pool_size)) ||
-      !irradiance_atlas_tx_.is_valid())
-  {
-    irradiance_atlas_tx_.free();
+  irradiance_atlas_tx_.free();
+  atlas_minimal_ = minimal;
+
+  constexpr eGPUTextureUsage usage = GPU_TEXTURE_USAGE_SHADER_WRITE |
+                                     GPU_TEXTURE_USAGE_SHADER_READ |
+                                     GPU_TEXTURE_USAGE_ATTACHMENT;
+  if (minimal) {
+    /* Minimal 1-brick (world-only) 3D atlas: 4x4x17 RGBA16F (~2.1 KiB instead of 16-512 MiB).
+     * Automatically upgraded to full irradiance_pool_size_ on first baked volume probe grid. */
+    int3 atlas_extent(IRRADIANCE_GRID_BRICK_SIZE);
+    atlas_extent.z *= sh_coef_len;
+    atlas_extent.z += IRRADIANCE_GRID_BRICK_SIZE / 4;
+    irradiance_atlas_tx_.ensure_3d(gpu::TextureFormat::VOLUME_PROBE_FORMAT, atlas_extent, usage);
+    if (irradiance_atlas_tx_.is_valid()) {
+      do_full_update_ = true;
+      irradiance_pool_size_alloc_ = irradiance_pool_size_;
+      atlas_col_count = 1;
+      atlas_row_count = 1;
+    }
+  }
+  else {
     /* Find highest pool size within device limits. */
     for (uint irradiance_pool_size = irradiance_pool_size_;
          irradiance_pool_size >= 16 && !irradiance_atlas_tx_.is_valid();
@@ -69,9 +82,6 @@ void VolumeProbeModule::init()
         atlas_row_count = divide_ceil_u(atlas_byte_size, row_byte_size);
         atlas_extent.y *= atlas_row_count;
 
-        constexpr eGPUTextureUsage usage = GPU_TEXTURE_USAGE_SHADER_WRITE |
-                                           GPU_TEXTURE_USAGE_SHADER_READ |
-                                           GPU_TEXTURE_USAGE_ATTACHMENT;
         irradiance_atlas_tx_.ensure_3d(
             gpu::TextureFormat::VOLUME_PROBE_FORMAT, atlas_extent, usage);
         if (irradiance_atlas_tx_.is_valid()) {
@@ -82,7 +92,7 @@ void VolumeProbeModule::init()
       }
     }
   }
-  if (irradiance_pool_size_alloc_ != irradiance_pool_size_) {
+  if (!minimal && irradiance_pool_size_alloc_ != irradiance_pool_size_) {
     inst_.info_append_i18n(
         "Warning: Could not allocate light probes volume pool of {} MB, using {} MB instead.",
         irradiance_pool_size_,
@@ -120,6 +130,19 @@ void VolumeProbeModule::init()
 
   if (irradiance_atlas_tx_.is_valid() == false) {
     inst_.info_append_i18n("Irradiance Atlas texture could not be created");
+  }
+}
+
+void VolumeProbeModule::init()
+{
+  view_dirty_ = true;
+  display_grids_enabled_ = inst_.draw_overlays;
+
+  const bool want_minimal = !inst_.is_baking() && inst_.light_probes.volume_map_.is_empty();
+  const bool size_changed = assign_if_different(irradiance_pool_size_,
+                                                uint(inst_.scene->eevee.gi_irradiance_pool_size));
+  if (!irradiance_atlas_tx_.is_valid() || (!want_minimal && (atlas_minimal_ || size_changed))) {
+    allocate_atlas(want_minimal);
   }
 }
 
@@ -196,6 +219,10 @@ void VolumeProbeModule::set_view(View & /*view*/)
 
     int3 grid_size_with_padding = grid_size + 2;
     if (grid.bricks.is_empty()) {
+      if (atlas_minimal_) {
+        /* First baked volume grid encountered: promote minimal 2 KiB world atlas to full pool. */
+        allocate_atlas(false);
+      }
       int3 grid_size_in_bricks = math::divide_ceil(grid_size_with_padding,
                                                    int3(IRRADIANCE_GRID_BRICK_SIZE - 1));
       int brick_len = grid_size_in_bricks.x * grid_size_in_bricks.y * grid_size_in_bricks.z;

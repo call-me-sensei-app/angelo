@@ -204,6 +204,21 @@ def serialization_failure(controller, call, source):
     return result
 
 
+def on_turn_start(controller, text):
+    """Capture pre-mutation auto-QA baselines and start macro turn recording on Desktop turns."""
+    try:
+        from . import agent_auto_qa_hooks, agent_macro_recorder
+        st = getattr(controller, "state", None)
+        sid = (st.get("id") if isinstance(st, dict) else None) or "desktop"
+        agent_macro_recorder.begin_turn(sid, prompt=text or "")
+        import bpy
+        sc = getattr(bpy.context, "scene", None)
+        if sc is not None:
+            agent_auto_qa_hooks.capture_scene_baselines(sid, [o for o in sc.objects if getattr(o, "type", "") == "MESH"])
+    except Exception:
+        pass
+
+
 def complete_result(controller, call, result, *, persist=True):
     """Install once in RAM, then attempt durability; caller delivers all waiters.
 
@@ -216,10 +231,44 @@ def complete_result(controller, call, result, *, persist=True):
     adds to its answer after this (a worker's ``part_saved_again``, ``worker_script.contain``) must never land in the
     record unseen: a reload would then miss what memory holds.
     """
+    # Resolve real conversation session ID (desktop controller stores it in controller.state["id"]).
+    _st = getattr(controller, "state", None)
+    _sess_key = (
+        (_st.get("id") if isinstance(_st, dict) else None)
+        or getattr(controller, "session_id", None)
+        or "desktop"
+    )
+    # v3.1.0 Automatic Visual Self-QA on mutating desktop tool completions (only attaches if issues or checks exist).
+    if isinstance(result, dict) and "auto_qa" not in result:
+        try:
+            from . import agent_auto_qa_hooks
+            qa_rep = agent_auto_qa_hooks.run_post_mutation_qa(
+                _sess_key,
+                getattr(call, "name", ""),
+                getattr(call, "arguments", None),
+                result,
+            )
+            if qa_rep is not None:
+                result = dict(result, auto_qa=qa_rep)
+        except Exception:
+            pass
     record = {"document": repr(call.document), "invocation_digest": call.invocation_digest,
               "phase": "completed", "result": result, "approved": call.approved, "automatic": call.automatic}
     put_result(controller, call.id, record)
     controller._record_memory_result(call, result)
+    from . import agent_macro_recorder
+    agent_macro_recorder.record_verified_call(
+        _sess_key,
+        getattr(call, "name", ""),
+        getattr(call, "arguments", None),
+        result,
+        prompt=str(
+            getattr(controller, "_request_text", "")
+            or getattr(controller, "_turn_message", "")
+            or getattr(controller, "last_user_prompt", "")
+            or ""
+        ),
+    )
     controller.reviewed_calls.discard(call.id)
     while len(controller.state["results"]) > 256:
         controller.state["results"].pop(next(iter(controller.state["results"])))

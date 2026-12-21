@@ -452,6 +452,8 @@ def build_openapi_schema(routes):
     sess_p = [_path_param("id", "Headless session identifier")]
     sess_file_p = [_path_param("id", "Session identifier"), _path_param("name", "Artifact basename")]
     tok_p = [_path_param("token", "Session preview token")]
+    sha_p = [_path_param("sha256", "64-hex SHA-256 chunk digest")]
+    conform_file_p = [_path_param("project", "Conform project name"), _path_param("name", "Output filename")]
     paths = {
         "/healthz": {"get": {"summary": "Supervisor process liveness probe", "responses": {"200": {"description": "Alive"}}}},
         "/readyz": {"get": {"summary": "Worker pool readiness probe", "responses": {"200": {"description": "Ready"}, "503": {"description": "Degraded"}}}},
@@ -464,6 +466,14 @@ def build_openapi_schema(routes):
         "/v1/jobs/{job_id}/cancel": {"parameters": job_p, "post": {"summary": "Cancel a queued or running async job", "responses": {"200": {"description": "Job cancellation state"}, "404": {"description": "Not found"}}}},
         "/v1/jobs/{job_id}/events": {"parameters": job_p, "get": {"summary": "Stream Server-Sent Events (SSE) progress for an async job", "responses": {"200": {"description": "SSE stream"}}}},
         "/v1/jobs/{job_id}/files/{name}": {"parameters": job_file_p, "get": {"summary": "Download a confined artifact produced by a job", "responses": {"200": {"description": "Binary artifact"}, "404": {"description": "Not found"}}}},
+        "/v1/uploads": {"post": {"summary": "Upload a binary scene file (.blend/.glb/.usd) up to 256 MiB", "responses": {"201": {"description": "Uploaded"}, "413": {"description": "Payload too large"}}}},
+        "/v1/cas/missing": {"post": {"summary": "Query which SHA-256 scene chunks are missing from server CAS cache", "responses": {"200": {"description": "Missing chunk hashes"}}}},
+        "/v1/cas/chunks/{sha256}": {"parameters": sha_p, "put": {"summary": "Upload one SHA-256-verified scene chunk (optional zlib wire compression)", "responses": {"201": {"description": "Stored"}, "400": {"description": "Hash mismatch"}, "413": {"description": "Chunk too large"}}}},
+        "/v1/cas/assemble": {"post": {"summary": "Reassemble CAS chunks into a staged upload_id for job submission", "responses": {"201": {"description": "Assembled"}, "409": {"description": "Missing chunks"}, "413": {"description": "Assembled size exceeds limit"}}}},
+        "/v1/frame-store/stats": {"get": {"summary": "Read content-addressed Frame Store cache stats", "responses": {"200": {"description": "Frame store stats"}}}},
+        "/v1/frame-store/clear": {"post": {"summary": "Clear all cached frames from the server Frame Store", "responses": {"200": {"description": "Cleared"}}}},
+        "/v1/conform": {"post": {"summary": "Zero-Blender incremental NLE conform, audio mastering, and CAS timeline commit", "responses": {"200": {"description": "Conformed master video"}, "400": {"description": "Invalid timeline"}, "403": {"description": "Path outside allowed roots"}}}},
+        "/v1/conform/{project}/files/{name}": {"parameters": conform_file_p, "get": {"summary": "Download a conformed master video produced by /v1/conform", "responses": {"200": {"description": "Video binary"}, "404": {"description": "Not found"}}}},
         "/v1/geonodes-recook": {"post": {"summary": "Live Geometry Nodes parameter recook + GLB stream for game engines", "responses": {"200": {"description": "Recooked asset"}}}},
         "/v1/mesh-to-hair": {"post": {"summary": "Convert sculpted or chroma-keyed GLB hair mesh into native Hair Curves (USD/ABC/BLEND) or Hair Cards (GLB)", "responses": {"200": {"description": "Converted hair groom"}, "422": {"description": "Validation/execution error"}}}},
         "/v1/sessions": {
@@ -479,6 +489,8 @@ def build_openapi_schema(routes):
         "/v1/sessions/{id}/tool": {"parameters": sess_p, "post": {"summary": "Execute a direct typed Angelo tool on the stateful session (zero LLM RAM)", "responses": {"200": {"description": "Tool result"}, "422": {"description": "Tool error"}}}},
         "/v1/sessions/{id}/export": {"parameters": sess_p, "post": {"summary": "Export the current session scene (GLB/USD/ABC/FBX/OBJ/BLEND)", "responses": {"200": {"description": "Exported artifact"}}}},
         "/v1/sessions/{id}/save": {"parameters": sess_p, "post": {"summary": "Save a .blend checkpoint inside the confined session workspace", "responses": {"200": {"description": "Saved"}}}},
+        "/v1/sessions/{id}/park": {"parameters": sess_p, "post": {"summary": "Checkpoint a session to disk and stop its worker (zero RAM while parked)", "responses": {"200": {"description": "Parked"}, "409": {"description": "Session busy"}}}},
+        "/v1/sessions/{id}/wake": {"parameters": sess_p, "post": {"summary": "Wake a parked session and reload its SHA-256-verified checkpoint", "responses": {"200": {"description": "Running"}}}},
         "/v1/sessions/{id}/preview/refresh": {"parameters": sess_p, "post": {"summary": "Force refresh the session's live Three.js preview .glb", "responses": {"200": {"description": "Refreshed"}}}},
         "/v1/sessions/{id}/events": {"parameters": sess_p, "get": {"summary": "Stream Server-Sent Events (SSE) for agent deltas, tool progress, and preview updates", "responses": {"200": {"description": "SSE stream"}}}},
         "/v1/sessions/{id}/files/{name}": {"parameters": sess_file_p, "get": {"summary": "Download a confined artifact exported by a stateful session", "responses": {"200": {"description": "Binary artifact"}, "404": {"description": "Not found"}}}},
@@ -498,6 +510,6 @@ def build_openapi_schema(routes):
             paths[r]["post"]["responses"].setdefault("507", {"description": "Worker exceeded hard memory limit (MEMORY_LIMIT_EXCEEDED)"})
     return {
         "openapi": "3.1.0",
-        "info": {"title": "Angelo Headless Server API", "version": "3.0.0"},
+        "info": {"title": "Angelo Headless Server API", "version": "3.2.0"},
         "paths": paths,
     }

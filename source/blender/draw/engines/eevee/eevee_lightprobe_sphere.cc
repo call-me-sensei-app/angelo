@@ -114,13 +114,21 @@ bool SphereProbeModule::ensure_atlas()
    * the resource bindings. */
   eGPUTextureUsage usage = GPU_TEXTURE_USAGE_SHADER_WRITE | GPU_TEXTURE_USAGE_SHADER_READ;
 
+  const int atlas_res = instance_.light_probes.sphere_atlas_resolution();
   if (probes_tx_.ensure_2d_array(gpu::TextureFormat::SPHERE_PROBE_FORMAT,
-                                 int2(SPHERE_PROBE_ATLAS_RES),
+                                 int2(atlas_res),
                                  instance_.light_probes.sphere_layer_count(),
                                  usage,
                                  nullptr,
                                  SPHERE_PROBE_MIPMAP_LEVELS))
   {
+    /* Refresh cached GPU sampling coordinates whenever atlas resolution changes. */
+    static_cast<SphereProbeData &>(instance_.light_probes.world_sphere_).atlas_coord =
+        instance_.light_probes.world_sphere_.atlas_coord.as_sampling_coord(atlas_res);
+    for (SphereProbe &cube : instance_.light_probes.sphere_map_.values()) {
+      static_cast<SphereProbeData &>(cube).atlas_coord = cube.atlas_coord.as_sampling_coord(
+          atlas_res);
+    }
     probes_tx_.ensure_mip_views();
     /* TODO(fclem): Clearing means that we need to render all probes again.
      * If existing data exists, copy it using `CopyImageSubData`. */
@@ -239,7 +247,9 @@ void SphereProbeModule::remap_to_octahedral_projection(const SphereProbeAtlasCoo
                                                        int extract_sun_index)
 {
   /* Update shader parameters that change per dispatch. */
-  probe_sampling_coord_ = atlas_coord.as_sampling_coord();
+  const int atlas_res = probes_tx_.is_valid() ? probes_tx_.size().x :
+                                                instance_.light_probes.sphere_atlas_resolution();
+  probe_sampling_coord_ = atlas_coord.as_sampling_coord(atlas_res);
   probe_write_coord_ = atlas_coord.as_write_coord(0);
   int resolution = probe_write_coord_.extent;
   dispatch_probe_pack_ = int3(

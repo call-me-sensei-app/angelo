@@ -226,10 +226,9 @@ def show_popover(context, kind="controls"):
     state["popover"] = {"kind": kind, "session": controller.state["id"],
                         "connection": controller.selection_connection_id, "scroll": 0, "query": "", "collapsed": set(),
                         "cursor": next((i for i, row in enumerate(rows) if row["selected"]), 0)}
-    state["focused"] = False
-    grant_guard.opened(context.window, "chat:%d" % context.area.session_uid)   # Theirs only in their press's scope.
-    context.area.tag_redraw()
-    return True
+    state["focused"] = False; grant_guard.opened(context.window, "chat:%d" % context.area.session_uid)   # Theirs only in their press's scope.
+    if bpy.app.timers.is_registered(animate_popovers): bpy.app.timers.unregister(animate_popovers); bpy.app.timers.register(animate_popovers, first_interval=0.0, persistent=True)
+    context.area.tag_redraw(); return True
 
 
 def draw_popover(state, controller, width, height):
@@ -1215,6 +1214,8 @@ def animate_popovers():
         live_numbers = {window.session_uid for window in windows}   # _shape_batches' keys (draw_box).
         for key in [key for key in _shape_batches if key[0] and key[0] not in live_numbers]:
             _shape_batches.pop(key)
+    if not any(isinstance(v, dict) and v.get("popover") for v in _views.values()):
+        return 1 / 60 if animated else 1.0
     reduce_motion = getattr(bpy.context.preferences.view, "use_reduce_motion", False)
     for window in live_windows.windows(bpy.context.window_manager):
         for area in live_windows.areas(window):

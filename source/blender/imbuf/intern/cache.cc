@@ -353,15 +353,18 @@ static void do_imbufcache_put(ImBufCache *cache, void *userkey, ImBuf *ibuf, boo
   item->c_handle = MEM_CacheLimiter_insert(limitor, item);
 
   MEM_CacheLimiter_ref(item->c_handle);
-  MEM_CacheLimiter_enforce_limits(limitor);
+  const bool evicted = MEM_CacheLimiter_enforce_limits_ex(limitor);
   MEM_CacheLimiter_unref(item->c_handle);
 
   if (need_lock) {
     limitor_lock.unlock();
   }
 
-  /* cache limiter can't remove unused keys which points to destroyed values */
-  check_unused_keys(cache);
+  /* Cache limiter can't remove unused keys which point to destroyed values; only scan the hash
+   * table when an eviction actually occurred. */
+  if (evicted) {
+    check_unused_keys(cache);
+  }
 
   MEM_SAFE_DELETE(cache->points);
 }

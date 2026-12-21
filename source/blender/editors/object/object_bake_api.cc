@@ -690,6 +690,8 @@ struct BakeAPIRender {
   /* The caller's own destination, independent of staging. By session UID so a callback can rename it safely.
    * 0 means no destination was specified. */
   uint32_t angelo_image = 0;
+  /* Angelo v3.1.0: optional UDIM tile subset filter for incremental dirty-tile baking. */
+  Set<int> angelo_tiles;
   bool is_selected_to_active;
   bool is_cage;
 
@@ -1946,6 +1948,9 @@ static bool bake_targets_init_image_textures(const BakeAPIRender *bkr,
     slot_image_uids[i] = image->id.session_uid;
     if (seen.add(image)) {
       for (const ImageTile &tile : image->tiles) {
+        if (!bkr->angelo_tiles.is_empty() && !bkr->angelo_tiles.contains(tile.tile_number)) {
+          continue;
+        }
         BakeImage entry{};
         entry.image = image;
         entry.angelo_image_uid = slot_image_uids[i];
@@ -4428,6 +4433,28 @@ static void bake_init_api_data(wmOperator *op, bContext *C, BakeAPIRender *bkr)
   }
   bkr->angelo_input_job = RNA_string_get(op->ptr, "angelo_input_job");
   bkr->angelo_destination_uids = angelo_id_uids(RNA_string_get(op->ptr, "angelo_destinations"));
+  bkr->angelo_tiles.clear();
+  if (RNA_struct_property_is_set(op->ptr, "angelo_tiles")) {
+    const std::string tile_str = RNA_string_get(op->ptr, "angelo_tiles");
+    const char *p = tile_str.c_str();
+    while (*p != '\0') {
+      while (*p == ' ' || *p == ',' || *p == '\t' || *p == '\n') {
+        ++p;
+      }
+      if (*p == '\0') {
+        break;
+      }
+      char *end = nullptr;
+      const long val = std::strtol(p, &end, 10);
+      if (end == p) {
+        break;
+      }
+      if (val >= 1001 && val <= 9999) {
+        bkr->angelo_tiles.add(int(val));
+      }
+      p = end;
+    }
+  }
   bkr->is_split_materials = (bkr->target == R_BAKE_TARGET_IMAGE_TEXTURES &&
                              bkr->save_mode == R_BAKE_SAVE_EXTERNAL) &&
                             RNA_boolean_get(op->ptr, "use_split_materials");
@@ -5387,6 +5414,14 @@ void OBJECT_OT_bake(wmOperatorType *ot)
                                           "table may register (its faces' slots must; an unused slot may "
                                           "register none)");
   RNA_def_property_flag(own_image, PropertyFlag(PROP_HIDDEN | PROP_SKIP_SAVE));
+  PropertyRNA *tiles_prop = RNA_def_string(
+      ot->srna,
+      "angelo_tiles",
+      nullptr,
+      0,
+      "Dirty UDIM Tiles",
+      "Space-separated UDIM tile numbers (e.g. '1001 1004') for incremental dirty-tile baking");
+  RNA_def_property_flag(tiles_prop, PropertyFlag(PROP_HIDDEN | PROP_SKIP_SAVE));
 }
 
 }  // namespace blender::ed::object

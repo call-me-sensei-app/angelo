@@ -625,6 +625,20 @@ if(WITH_PYTHON)
       PROGRAMS $<TARGET_FILE:bf_intern_angelo_deformable>
       DESTINATION ${ANGELO_DEF_INSTALL_DIR}
     )
+    if(TARGET bf_intern_angelo_deformable_hip)
+      get_target_property(_def_hip_file bf_intern_angelo_deformable_hip ANGELO_PLUGIN_OUTPUT)
+      if(_def_hip_file)
+        install(PROGRAMS "${_def_hip_file}" DESTINATION ${ANGELO_DEF_INSTALL_DIR} OPTIONAL)
+      endif()
+      unset(_def_hip_file)
+    endif()
+    if(TARGET bf_intern_angelo_deformable_oneapi)
+      get_target_property(_def_oa_file bf_intern_angelo_deformable_oneapi ANGELO_PLUGIN_OUTPUT)
+      if(_def_oa_file)
+        install(PROGRAMS "${_def_oa_file}" DESTINATION ${ANGELO_DEF_INSTALL_DIR} OPTIONAL)
+      endif()
+      unset(_def_oa_file)
+    endif()
     unset(ANGELO_DEF_INSTALL_DIR)
   endif()
 
@@ -645,12 +659,75 @@ if(WITH_PYTHON)
       PROGRAMS $<TARGET_FILE:bf_intern_angelo_gpu_sim>
       DESTINATION ${ANGELO_GPUSIM_INSTALL_DIR}
     )
+    if(TARGET bf_intern_angelo_gpu_sim_hip)
+      get_target_property(_gpusim_hip_file bf_intern_angelo_gpu_sim_hip ANGELO_PLUGIN_OUTPUT)
+      if(_gpusim_hip_file)
+        install(PROGRAMS "${_gpusim_hip_file}" DESTINATION ${ANGELO_GPUSIM_INSTALL_DIR} OPTIONAL)
+      endif()
+      unset(_gpusim_hip_file)
+    endif()
+    if(TARGET bf_intern_angelo_gpu_sim_oneapi)
+      get_target_property(_gpusim_oa_file bf_intern_angelo_gpu_sim_oneapi ANGELO_PLUGIN_OUTPUT)
+      if(_gpusim_oa_file)
+        install(PROGRAMS "${_gpusim_oa_file}" DESTINATION ${ANGELO_GPUSIM_INSTALL_DIR} OPTIONAL)
+      endif()
+      unset(_gpusim_oa_file)
+    endif()
     unset(ANGELO_GPUSIM_INSTALL_DIR)
   endif()
 
   unset(GLTF_BRIDGE_INSTALL_DIR)
   unset(GLTF_BRIDGE_RPATH)
 
+endif()
+
+# Angelo Tier-3 standalone native C++20 glTF/GLB CLI & MCP binary (`angelo-lite`).
+# Links zero Python libraries; installed via install(TARGETS) so CMake rewrites build-tree
+# RPATHs to INSTALL_RPATH on macOS/Linux and uses ANGELO_WIN_INSTALL_COMPONENT on Windows.
+if(TARGET angelo-lite AND NOT WITH_PYTHON_MODULE)
+  if(APPLE)
+    install(
+      TARGETS angelo-lite
+      RUNTIME DESTINATION "${ANGELO_MACOS_EXECUTABLE}.app/Contents/MacOS"
+    )
+  elseif(WIN32)
+    install(
+      TARGETS angelo-lite
+      COMPONENT ${ANGELO_WIN_INSTALL_COMPONENT}
+      RUNTIME DESTINATION "."
+    )
+  elseif(WITH_INSTALL_PORTABLE)
+    install(
+      TARGETS angelo-lite
+      RUNTIME DESTINATION "."
+    )
+  else()
+    install(
+      TARGETS angelo-lite
+      RUNTIME DESTINATION "bin"
+    )
+  endif()
+endif()
+
+# Angelo on-device offline voice dictation helper (`Helpers/angelo_dictate[.exe]`) for Windows & Linux.
+if(TARGET angelo_dictate AND NOT WITH_PYTHON_MODULE)
+  if(WIN32)
+    install(
+      TARGETS angelo_dictate
+      COMPONENT ${ANGELO_WIN_INSTALL_COMPONENT}
+      RUNTIME DESTINATION "Helpers"
+    )
+  elseif(WITH_INSTALL_PORTABLE)
+    install(
+      TARGETS angelo_dictate
+      RUNTIME DESTINATION "Helpers"
+    )
+  else()
+    install(
+      TARGETS angelo_dictate
+      RUNTIME DESTINATION "bin"
+    )
+  endif()
 endif()
 
 # fonts
@@ -1264,6 +1341,14 @@ elseif(WIN32)
       DESTINATION "."
       RENAME ${ANGELO_WIN_LAUNCHER_NAME}.manifest
     )
+    if(TARGET angelo-lite AND NOT WITH_PYTHON_MODULE)
+      install(
+        FILES ${CMAKE_BINARY_DIR}/blender.exe.manifest
+        COMPONENT ${ANGELO_WIN_INSTALL_COMPONENT}
+        DESTINATION "."
+        RENAME angelo-lite.exe.manifest
+      )
+    endif()
   endif()
   windows_install_shared_manifest(
     FILES ${LIBDIR}/epoxy/bin/epoxy-0.dll
@@ -2103,6 +2188,16 @@ elseif(APPLE)
       ${PYTHON_LIBPATH}/python${PYTHON_VERSION}
       ${TARGETDIR_VER}/python/lib
     )
+    # When linking an external ABI-compatible cp313 runtime (e.g. ~/.compiler-toolchain/cpython),
+    # preserve Blender's precompiled LIBDIR site-packages (numpy, OIIO, OCIO, USD, OpenVDB, etc.).
+    if(DEFINED LIBDIR AND
+       NOT "${PYTHON_LIBPATH}" STREQUAL "${LIBDIR}/python/lib" AND
+       EXISTS "${LIBDIR}/python/lib/python${PYTHON_VERSION}/site-packages")
+      install_dir(
+        ${LIBDIR}/python/lib/python${PYTHON_VERSION}/site-packages
+        ${TARGETDIR_VER}/python/lib/python${PYTHON_VERSION}
+      )
+    endif()
 
     # Install Python executable.
     install(
@@ -2277,6 +2372,90 @@ setup_platform_linker_symbol_hiding(blender)
 blender_target_include_dirs(blender ${INC})
 
 # -----------------------------------------------------------------------------
+# macOS lazy dlopen bridges for USD/Hydra and Cycles OSL.
+
+if(APPLE AND NOT WITH_PYTHON_MODULE AND (WITH_USD_LAZY_DLOPEN OR WITH_OSL_LAZY_DLOPEN))
+  set(_angelo_bridge_targets)
+  set(_angelo_bridge_args)
+
+  if(WITH_USD_LAZY_DLOPEN)
+    set(_usd_bridge_objs $<TARGET_OBJECTS:bf_io_usd_impl>)
+    if(WITH_HYDRA)
+      list(APPEND _usd_bridge_objs $<TARGET_OBJECTS:bf_render_hydra_impl>)
+    endif()
+    add_library(angelo_usd_bridge SHARED
+      ${CMAKE_SOURCE_DIR}/source/blender/io/usd/intern/usd_lazy_bridge_export.cc
+      ${_usd_bridge_objs}
+    )
+    target_include_directories(angelo_usd_bridge PRIVATE
+      ${CMAKE_SOURCE_DIR}/source/blender/io/usd
+      ${CMAKE_SOURCE_DIR}/source/blender/io/usd/intern
+      ${CMAKE_SOURCE_DIR}/source/blender/io/common
+      ${CMAKE_SOURCE_DIR}/source/blender/blenlib
+      ${CMAKE_SOURCE_DIR}/source/blender/depsgraph
+      ${CMAKE_SOURCE_DIR}/source/blender/makesdna
+      ${CMAKE_SOURCE_DIR}/source/blender/makesrna
+      ${CMAKE_BINARY_DIR}/source/blender/makesrna
+      ${CMAKE_SOURCE_DIR}/intern/guardedalloc
+    )
+    target_include_directories(angelo_usd_bridge SYSTEM PRIVATE
+      ${PYTHON_INCLUDE_DIRS}
+    )
+    target_link_libraries(angelo_usd_bridge
+      PRIVATE bf::dependencies::optional::usd_runtime
+      PRIVATE bf::dependencies::optional::tbb
+      PRIVATE bf::dependencies::fmt
+    )
+    if(WITH_MATERIALX)
+      target_link_libraries(angelo_usd_bridge PRIVATE MaterialXCore)
+    endif()
+    if(WITH_HYDRA)
+      target_compile_definitions(angelo_usd_bridge PRIVATE WITH_HYDRA)
+    endif()
+    target_compile_options(angelo_usd_bridge PRIVATE -fPIC)
+    set_target_properties(angelo_usd_bridge PROPERTIES
+      OUTPUT_NAME "angelo_usd_bridge"
+      INSTALL_NAME_DIR "@rpath"
+      BUILD_WITH_INSTALL_RPATH ON
+      INSTALL_RPATH "@loader_path"
+    )
+    target_link_options(angelo_usd_bridge PRIVATE
+      -Wl,-undefined,dynamic_lookup
+      -Wl,-dead_strip
+    )
+    if(TARGETDIR_LIB)
+      install(TARGETS angelo_usd_bridge LIBRARY DESTINATION ${TARGETDIR_LIB})
+    endif()
+    list(APPEND _angelo_bridge_targets angelo_usd_bridge)
+    list(APPEND _angelo_bridge_args --bridge $<TARGET_FILE:angelo_usd_bridge>)
+  endif()
+
+  if(WITH_OSL_LAZY_DLOPEN)
+    if(TARGETDIR_LIB)
+      install(TARGETS angelo_osl_bridge LIBRARY DESTINATION ${TARGETDIR_LIB})
+    endif()
+    list(APPEND _angelo_bridge_targets angelo_osl_bridge)
+    list(APPEND _angelo_bridge_args --bridge $<TARGET_FILE:angelo_osl_bridge>)
+  endif()
+
+  add_dependencies(blender ${_angelo_bridge_targets})
+
+  add_custom_command(
+    TARGET blender PRE_LINK
+    COMMAND ${PYTHON_EXECUTABLE}
+      "${CMAKE_SOURCE_DIR}/scripts/angelo/macos/gen_bridge_exports.py"
+      --base-map "${CMAKE_SOURCE_DIR}/source/creator/symbols_apple_exported.map"
+      --lib-dir "${CMAKE_BINARY_DIR}/lib"
+      --extra-obj-dir "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/blender.dir"
+      ${_angelo_bridge_args}
+      --out-map "${ANGELO_GENERATED_SYMBOLS_MAP}"
+      --out-rsp "${ANGELO_GENERATED_BRIDGE_RSP}"
+    COMMENT "Generating macOS exported symbol list for lazy USD/OSL bridges"
+    VERBATIM
+  )
+endif()
+
+# -----------------------------------------------------------------------------
 # USD registry.
 
 # USD requires a set of JSON files that define the standard schemas.
@@ -2313,6 +2492,9 @@ if((DEFINED LIBDIR) AND TARGETDIR_LIB)
       )
       install(DIRECTORY ${LIBDIR}/usd/plugin/usd/ DESTINATION ${TARGETDIR_LIB}/usd)
       # Angelo's confined asset resolver (io/usd/usd_confined_resolver.hh), beside USD's own plugins.
+      # Always install as a resource plugin (Type: resource); in WITH_USD_LAZY_DLOPEN builds,
+      # libangelo_usd_bridge.dylib is loaded on first `pxr` import via the confinement audit/import
+      # hooks (outside ArGetResolver's __cxa_guard, avoiding a GIL <-> __cxa_guard AB-BA deadlock).
       install(DIRECTORY ${CMAKE_SOURCE_DIR}/source/blender/io/usd/plugin/ DESTINATION ${TARGETDIR_LIB}/usd)
     else()
       install(DIRECTORY

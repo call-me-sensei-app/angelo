@@ -3,7 +3,6 @@
 """Keep chat workspaces at the paths that Blender documents link to."""
 
 import atexit
-import logging
 import os
 import sys
 import threading
@@ -18,7 +17,21 @@ _PENDING_SUFFIX = "." + KEPT_FOR_DOCUMENT + ".pending"
 _unwritten = set()
 _saved_links = {}
 _flush_failed = set()   # Targets already logged as failing to flush (logged once each).
-_log = logging.getLogger(__name__)
+
+
+class _LazyLog:
+    def _logger(self):
+        import logging
+        return logging.getLogger(__name__)
+
+    def warning(self, *args, **kwargs):
+        return self._logger().warning(*args, **kwargs)
+
+    def exception(self, *args, **kwargs):
+        return self._logger().exception(*args, **kwargs)
+
+
+_log = _LazyLog()
 
 
 def _path_key(path):

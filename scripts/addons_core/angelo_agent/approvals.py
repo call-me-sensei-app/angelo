@@ -337,7 +337,9 @@ def approval_message(name, args, usage_label="", target_labels=None, chat_id="",
             warning = join((warning, iface_("Verification is partial. Some effects cannot be checked automatically; see Unverified effects in Details.")), " ")
         if args.get("shared_edits"):
             warning = join_lines(warning, *_shared_lines(args["shared_edits"]))
-        return _with_recovery({"title": title, "body": join_lines(*lines), "warning": warning}, args)
+        from . import chat_rows_v320
+        return _with_recovery(chat_rows_v320.decorate_program_approval(
+            args, {"title": title, "body": join_lines(*lines), "warning": warning}), args)
     if name in {"angelo_accept_preview", "angelo_discard_preview"}:
         accept = name == "angelo_accept_preview"
         message = {"title": iface_("Apply the preview") if accept else iface_("Discard the preview"),
@@ -422,8 +424,10 @@ def approval_message(name, args, usage_label="", target_labels=None, chat_id="",
         if uses_preferences(args["code"]):
             warning += "\n" + iface_("This script uses Angelo's preferences. A change there applies to every project, "
                                      "and neither Undo nor a snapshot restores it.")
-        return {"title": args["description"], "body": iface_("The agent will run this Blender Python code. Review it before approving."),  # Never claims a change: it may only read.
-                "warning": warning}
+        from . import chat_rows_v320
+        return chat_rows_v320.decorate_script_approval(args, {
+            "title": args["description"], "body": iface_("The agent will run this Blender Python code. Review it before approving."),  # Never claims a change: it may only read.
+            "warning": warning})
     if name in {"angelo_write_file", "angelo_delete_file"}:
         from . import file_place
         return file_place.approval_message(name, args)

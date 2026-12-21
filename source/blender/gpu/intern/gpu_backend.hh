@@ -96,6 +96,11 @@ class GPUBackend {
   virtual void render_begin() = 0;
   virtual void render_end() = 0;
   virtual void render_step(bool force_resource_release = false) = 0;
+  virtual void reclaim_memory(bool /*critical*/) {}
+  virtual bool has_pending_housekeeping()
+  {
+    return false;
+  }
 };
 
 namespace debug {

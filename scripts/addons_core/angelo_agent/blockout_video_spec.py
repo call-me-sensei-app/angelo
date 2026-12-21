@@ -49,6 +49,7 @@ BLOCKOUT_VIDEO_RENDER_SCHEMA = obj({
     "dolly_distance": number(-50.0, 50.0, 1.2),
     "cycles_samples": integer(1, 256, 8),
     "export_mp4": boolean(True),
+    "use_frame_store": boolean(True),
     "burn_frame_counter": boolean(False),
     "output_dir": nullable(text(512)),
     "dry_run": boolean(False),
@@ -61,7 +62,8 @@ BLOCKOUT_VIDEO_NOTES = {
     "blockout_video_render": (
         "blockout_video_render: renders synchronized multi-pass 3D reference video guides "
         "(COLOR beauty, CLAY, COLOR_ID per character/prop, 3-band toon CEL, linear DEPTH, CAMERA_NORMAL, "
-        "and crisp EDGE; presets include COLOR_CLAY_CEL) with optional burn_frame_counter and manifest.json."
+        "and crisp EDGE; presets include COLOR_CLAY_CEL) with content-addressed Frame Store reuse "
+        "(use_frame_store=True, hardware-accelerated FFmpeg MP4 stitch), optional burn_frame_counter, and manifest.json."
     ),
 }
 
@@ -141,5 +143,6 @@ def plan_blockout_manifest(params, scene_start=1, scene_end=24, scene_fps=24):
         "edge_threshold": float(params.get("edge_threshold", 0.18)),
         "edge_invert": bool(params.get("edge_invert", True)),
         "export_mp4": bool(params.get("export_mp4", True)),
+        "use_frame_store": bool(params.get("use_frame_store", True)),
         "burn_frame_counter": bool(params.get("burn_frame_counter", False)),
     }

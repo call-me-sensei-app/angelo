@@ -84,3 +84,5 @@ def _on_depsgraph(scene, depsgraph):   # depsgraph_update_post and frame_change_
             state["dirty_at"] = time.monotonic()
         if state["session"]["asset"].engine == "web":   # The web's frames hold only what changed.
             web_link_live.note(depsgraph)
+        from . import engine_link_bidirectional as _bidir
+        _bidir.note_depsgraph(depsgraph)

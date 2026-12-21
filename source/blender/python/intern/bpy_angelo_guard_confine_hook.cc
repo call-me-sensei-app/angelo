@@ -27,6 +27,9 @@
 #include "bpy_angelo_guard_confine_remote.hh"
 #include "bpy_angelo_guard_confine_tree.hh"
 #include "bpy_angelo_guard_confine_winpath.hh"
+#ifdef WITH_USD_LAZY_DLOPEN
+#  include "usd_confined_resolver.hh"
+#endif
 
 namespace blender::angelo_guard {
 
@@ -174,6 +177,34 @@ static bool interpreters_module(PyObject *args)
   return !name.empty() && module_is_one_of(name, file, extension_origin(file), INTERPRETER_MODULES);
 }
 
+#ifdef WITH_USD_LAZY_DLOPEN
+static void maybe_prepare_usd_bridge_on_import(PyObject *args)
+{
+  static std::atomic<bool> prepared{false};
+  if (prepared.load(std::memory_order_acquire)) {
+    return;
+  }
+  PyObject *mod = PyTuple_GET_SIZE(args) > 0 ? PyTuple_GET_ITEM(args, 0) : nullptr;
+  if (mod == nullptr || !PyUnicode_Check(mod)) {
+    return;
+  }
+  const char *name = PyUnicode_AsUTF8(mod);
+  if (name == nullptr) {
+    PyErr_Clear();
+    return;
+  }
+  if (strcmp(name, "pxr") == 0 || strncmp(name, "pxr.", 4) == 0) {
+    /* Release the GIL while dlopen'ing libangelo_usd_bridge.dylib and registering
+     * BlenderConfinedResolver so concurrent threads importing `pxr` cannot invert GIL <-> dlopen /
+     * call_once locks. */
+    Py_BEGIN_ALLOW_THREADS
+    io::usd::confined_resolver_prepare_bridge();
+    Py_END_ALLOW_THREADS
+    prepared.store(true, std::memory_order_release);
+  }
+}
+#endif
+
 int hook(const char *event, PyObject *args, void * /*user_data*/)
 {
   /* The code watcher and the taint set belong to the main interpreter; a sub-interpreter's code is in neither. Once
@@ -217,8 +248,13 @@ int hook(const char *event, PyObject *args, void * /*user_data*/)
   if (event[0] == 'c' && strcmp(event, "cpython.PyInterpreterState_New") == 0) {
     confine_ask_always();
   }
-  if (event[0] == 'i' && strcmp(event, "import") == 0 && interpreters_module(args)) {
-    confine_ask_always();
+  if (event[0] == 'i' && strcmp(event, "import") == 0) {
+    if (interpreters_module(args)) {
+      confine_ask_always();
+    }
+#ifdef WITH_USD_LAZY_DLOPEN
+    maybe_prepare_usd_bridge_on_import(args);
+#endif
   }
   if (event[0] == 'e' && strcmp(event, "exec") == 0) {
     return on_exec(args);

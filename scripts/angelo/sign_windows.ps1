@@ -224,11 +224,11 @@ $UpstreamSigner = [string]$RuntimePin.upstream_signer
 $RuntimeOwn = @(@($RuntimePin.required) + @($RuntimePin.optional) | Where-Object { $_ -notin $UpstreamSigned })
 if (-not $UpstreamSigner -or -not $RuntimeOwn) { throw "$RuntimePinFile names no upstream_signer or no file of Angelo's own" }
 # The key files (-Scope KeyFiles): the executables people start and the updater checks, named by angelo_identity.json,
-# and the agent runtime's own files; with every .msi.
+# the standalone angelo-lite CLI/MCP binary, and the agent runtime's own files; with every .msi.
 $IdentityFile = Join-Path $PSScriptRoot "..\modules\angelo_identity.json"
 if (-not (Test-Path $IdentityFile)) { throw "angelo_identity.json is missing ($IdentityFile): run this script from the source tree" }
 $WindowsIdentity = (Get-Content $IdentityFile -Raw -Encoding UTF8 | ConvertFrom-Json).windows
-$KeyFiles = @(($WindowsIdentity.exe_stem + ".exe"), ($WindowsIdentity.exe_stem + $WindowsIdentity.launcher_suffix + ".exe")) + $RuntimeOwn
+$KeyFiles = @(($WindowsIdentity.exe_stem + ".exe"), ($WindowsIdentity.exe_stem + $WindowsIdentity.launcher_suffix + ".exe"), "angelo-lite.exe") + $RuntimeOwn
 function Test-KeyFile($File) { return $Scope -eq "All" -or $File.Name -in $KeyFiles -or $File.Extension.ToLowerInvariant() -eq ".msi" }
 
 function Find-SignTool {

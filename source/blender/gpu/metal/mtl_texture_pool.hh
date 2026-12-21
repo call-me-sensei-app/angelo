@@ -23,6 +23,9 @@ class MTLTexturePool : public TexturePoolBase {
 
     /* Counter to track the number of unused cycles before deallocation in `pool_`. */
     int unused_cycles_count = 0;
+
+    /* True once the backing Metal texture has been marked MTLPurgeableStateVolatile. */
+    bool is_volatile = false;
   };
 
   struct TextureHandle {

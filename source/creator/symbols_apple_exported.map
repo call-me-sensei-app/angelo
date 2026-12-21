@@ -1,0 +1,15 @@
+# Exported symbols allowlist for the macOS Angelo executable (-Wl,-exported_symbols_list).
+# Only the process entry point and embedded CPython C API symbols needed by dynamically loaded
+# Python C-extension (.so) and USD/VTK Python bridge libraries are exported. Hiding the remaining
+# ~150k internal C/C++ symbols shrinks Mach-O symbol/export tables, accelerates dyld startup,
+# and allows -Wl,-dead_strip to remove unreachable static library code.
+_main
+_Py*
+__Py*
+_PY_TIMEOUT_MAX
+# Native test harness symbols looked up via ctypes.CDLL(None) (test_blender_undo_unlinked_pointers,
+# blender_profile_fixture).
+__ZN7blender20BKE_lib_id_swap_fullEPNS_4MainEPNS_2IDES3_bi
+__ZN7blender26ED_screen_user_menu_ensureEPNS_8bContextE
+__ZN7blender37ED_screen_user_menu_item_add_operatorEPNS_9ListBaseTINS_13bUserMenuItemEEEPKcPKNS_14wmOperatorTypeEPKNS_10IDPropertyES5_NS_2wm13OpCallContextE
+__ZN7blender20WM_operatortype_findEPKcb

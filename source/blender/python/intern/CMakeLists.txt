@@ -9,6 +9,8 @@ set(INC
   ../../makesrna
   ../../modifiers
   ../../../../intern/mantaflow/extern
+  ../../../../intern/angelo_lite
+  ../../../../extern/json/include
   # RNA_prototypes.hh
   ${CMAKE_BINARY_DIR}/source/blender/makesrna
 )
@@ -39,6 +41,7 @@ set(SRC
   bpy_angelo_digest.cc
   bpy_angelo_driver_scan.cc
   bpy_angelo_fingerprint.cc
+  bpy_angelo_gltf.cc
   bpy_angelo_listen.cc
   bpy_angelo_listen_install.cc
   bpy_angelo_guard_authority_core.cc
@@ -81,6 +84,8 @@ set(SRC
   bpy_angelo_guard_confine_file_gate.cc
   bpy_angelo_guard_confine_module.cc
   bpy_angelo_guard_confine_refusals.cc
+  bpy_angelo_guard_file_rollback.cc
+  bpy_angelo_guard_rna.cc
   bpy_angelo_guard_strict.cc
   bpy_angelo_guard_confine_attr.cc
   bpy_angelo_guard_confine_automount.cc
@@ -279,6 +284,7 @@ set(SRC
   bpy_angelo_read_traversal_const.hh
   bpy_angelo_read_words.hh
   bpy_angelo_reduce.hh
+  bpy_angelo_gltf.hh
   bpy_angelo_reduce_decimate.hh
   bpy_angelo_reduce_geometry.hh
   bpy_angelo_scatter_paint.hh
@@ -305,6 +311,8 @@ set(SRC
   bpy_angelo_guard_confine_changes.hh
   bpy_angelo_guard_confine_intern.hh
   bpy_angelo_guard_confine_wrappers.hh
+  bpy_angelo_guard_file_rollback.hh
+  bpy_angelo_guard_rna.hh
   bpy_angelo_guard_strict.hh
   bpy_angelo_guard_confine_journal.hh
   bpy_angelo_guard_confine_native_init.hh
@@ -426,6 +434,7 @@ set(LIB
   PRIVATE bf::dependencies::optional::python
   PRIVATE bf::dependencies::optional::ffmpeg
   PRIVATE bf::dependencies::optional::sdl
+  PRIVATE bf::dependencies::zlib
 )
 
 # The game-ready check's simplifier (`bpy_angelo_meshopt.hh`): meshoptimizer's header only. The bundled
@@ -494,6 +503,14 @@ endif()
 if(WITH_PYTHON AND WITH_PYTHON_INSTALL AND WITH_INSTALL_PORTABLE)
   # - `PYTHON_SSL_CERT_FILE` absolute path to the PEM file.
   find_python_module_file("certifi/cacert.pem" PYTHON_SSL_CERT_FILE _python_ssl_cert_file_relative)
+  if(NOT PYTHON_SSL_CERT_FILE AND APPLE AND DEFINED LIBDIR)
+    set(_libdir_cert "${LIBDIR}/python/lib/python${PYTHON_VERSION}/site-packages/certifi/cacert.pem")
+    if(EXISTS "${_libdir_cert}")
+      set(PYTHON_SSL_CERT_FILE "${_libdir_cert}" CACHE FILEPATH "" FORCE)
+      set(_python_ssl_cert_file_relative "lib/python${PYTHON_VERSION}/site-packages/certifi/cacert.pem")
+    endif()
+    unset(_libdir_cert)
+  endif()
   mark_as_advanced(PYTHON_SSL_CERT_FILE)
   if(PYTHON_SSL_CERT_FILE)
     add_definitions(-DPYTHON_SSL_CERT_FILE="${_python_ssl_cert_file_relative}")
@@ -649,6 +666,9 @@ endif()
 
 if(WITH_USD)
   add_definitions(-DWITH_USD)
+  if(WITH_USD_LAZY_DLOPEN)
+    add_definitions(-DWITH_USD_LAZY_DLOPEN)
+  endif()
   list(APPEND INC
     ../../io/usd
   )

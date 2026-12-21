@@ -461,29 +461,30 @@ void BKE_mesh_runtime_clear_cache(Mesh *mesh)
 
 void BKE_mesh_runtime_clear_geometry(Mesh *mesh)
 {
-  /* Tagging shared caches dirty will free the allocated data if there is only one user. */
+  /* Resetting shared caches releases heap storage immediately when uniquely owned instead of
+   * retaining dead derived arrays across topology changes or cache clears. */
   free_bvh_caches(*mesh->runtime);
   mesh->runtime->subdiv_ccg.reset();
-  mesh->runtime->bounds_cache.tag_dirty();
-  mesh->runtime->vert_to_face_offset_cache.tag_dirty();
-  mesh->runtime->vert_to_face_map_cache.tag_dirty();
-  mesh->runtime->vert_to_corner_map_cache.tag_dirty();
-  mesh->runtime->corner_to_face_map_cache.tag_dirty();
-  mesh->runtime->vert_to_edge_map_cache.tag_dirty();
-  mesh->runtime->edge_to_corner_offset_cache.tag_dirty();
-  mesh->runtime->edge_to_corner_map_cache.tag_dirty();
-  mesh->runtime->vert_normals_cache.tag_dirty();
-  mesh->runtime->vert_normals_true_cache.tag_dirty();
-  mesh->runtime->face_normals_cache.tag_dirty();
-  mesh->runtime->face_normals_true_cache.tag_dirty();
-  mesh->runtime->corner_normals_cache.tag_dirty();
+  mesh->runtime->bounds_cache.reset();
+  mesh->runtime->vert_to_face_offset_cache.reset();
+  mesh->runtime->vert_to_face_map_cache.reset();
+  mesh->runtime->vert_to_corner_map_cache.reset();
+  mesh->runtime->corner_to_face_map_cache.reset();
+  mesh->runtime->vert_to_edge_map_cache.reset();
+  mesh->runtime->edge_to_corner_offset_cache.reset();
+  mesh->runtime->edge_to_corner_map_cache.reset();
+  mesh->runtime->vert_normals_cache.reset();
+  mesh->runtime->vert_normals_true_cache.reset();
+  mesh->runtime->face_normals_cache.reset();
+  mesh->runtime->face_normals_true_cache.reset();
+  mesh->runtime->corner_normals_cache.reset();
   mesh->runtime->loose_edges_cache.tag_dirty();
   mesh->runtime->loose_verts_cache.tag_dirty();
   mesh->runtime->verts_no_face_cache.tag_dirty();
-  mesh->runtime->corner_tris_cache.data.tag_dirty();
-  mesh->runtime->corner_tri_faces_cache.tag_dirty();
-  mesh->runtime->shrinkwrap_boundary_cache.tag_dirty();
-  mesh->runtime->max_material_index.tag_dirty();
+  mesh->runtime->corner_tris_cache.data.reset();
+  mesh->runtime->corner_tri_faces_cache.reset();
+  mesh->runtime->shrinkwrap_boundary_cache.reset();
+  mesh->runtime->max_material_index.reset();
   mesh->runtime->subsurf_face_dot_tags.clear_and_shrink();
   mesh->runtime->subsurf_optimal_display_edges.clear_and_shrink();
   mesh->runtime->spatial_groups.reset();

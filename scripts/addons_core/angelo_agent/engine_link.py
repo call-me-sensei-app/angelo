@@ -9,10 +9,7 @@ engine through its adapter (``engine_link_assets.adapter``).
 
 doc/angelo/engine_link.rst is the contract; doc/angelo/godot_link.rst is Godot's."""
 
-import os
-import secrets
-import sys
-import time
+import os, secrets, sys, time  # noqa: E401
 
 import bpy
 
@@ -146,26 +143,27 @@ def stop():
 
 def _reply(client, header):   # After any message still waiting (engine_link_announce): never overtaking one.
     _send(lambda: _reply_now(client, header))
-
-
 def _reply_now(client, header):
-    server = _state["server"]
-    if server is not None and client is not None:   # None: the agent's request, which no editor sent.
-        server.send(client, header)
-
-
+    if _state["server"] is not None and client is not None:
+        _state["server"].send(client, header)
 def _handle(client, header, info=None, lookup=None, seq=None):   # engine_link_reads.Inbox: info, resolve, order.
     kind = header["type"]
     if kind == "connected":   # The indicators say whether an editor is there to see the asset.
-        _notify("changed")
-        return
+        _notify("changed"); return
     if kind == "disconnected":
-        facts.forget(_state["facts"], client)
-        web_link_live.forget(client)
+        facts.forget(_state["facts"], client); web_link_live.forget(client)
+        from . import engine_link_bidirectional as _bidir
+        _bidir.clear_sync_state(client)
         found = _state["pending"]
         if found is not None and found["client"] == client:
             _withdraw()
-        _notify("changed")
+        _notify("changed"); return
+    if kind in {"sync_delta", "transform_sync", "camera_sync", "material_sync", "param_update"}:
+        linked, srv = _state["session"], _state["server"]
+        cinfo = info if info is not None else (srv.info_of(client) if srv is not None else {})
+        if linked is not None and assets.serves(linked["asset"], cinfo) and "bidirectional" in assets.capabilities(cinfo):
+            from . import engine_link_bidirectional as _bidir
+            _bidir.apply_inbound_message(bpy, cinfo.get("engine", "godot"), header, scene=_followed(_window())[0])
         return
     if kind == "status":
         if header.get("code") == "resync":   # A web page's delta didn't fit what it shows: a full frame now.
@@ -219,13 +217,10 @@ def _handle(client, header, info=None, lookup=None, seq=None):   # engine_link_r
     _attention()
 
 
-def _attention():   # Ask the system to show Angelo: Windows flashes its taskbar button (the plugin raises it on macOS).
+def _attention():
     from . import desktop_os
-    desktop_os.flash_taskbar()   # Nothing elsewhere ("unsupported").
-
-
+    desktop_os.flash_taskbar()
 def _withdraw(outcome="declined"):
-    """Drop the pending request ("opened", "declined", "failed") and feed ``facts.request_ended``."""
     found, _state["pending"] = _state["pending"], None
     if found is not None:
         facts.request_ended(_state.setdefault("agent_policy", facts.new_policy()), found, outcome)
@@ -333,18 +328,17 @@ def _end(reason):   # Ends here at once; editors hear "ended" once its write-bac
     if found is None:
         return
     _state["dirty_at"] = None
+    from . import engine_link_bidirectional as _bidir; _bidir.clear_sync_state()
     asset, header = found["asset"], {"type": "ended", "asset": found["asset"].ident, "reason": reason}
     _send(lambda: _broadcast_now(asset, header), wait=found.get("number", 0), asset=asset)
     _notify("changed")
 
 
-def _send(send, wait=None, asset=None):   # engine_link_announce.send: now, or after a waiting "ended".
-    announce.send(_state, send, wait, asset)
-
-
 def end():
     """Unlink from the engine (the person's Stop Editing); Angelo keeps the file open."""
     _end("angelo")
+def _send(send, wait=None, asset=None):   # engine_link_announce.send: now, or after a waiting "ended".
+    announce.send(_state, send, wait, asset)
 
 
 def _broadcast(asset, header, payload=b"", live=False):
@@ -373,7 +367,10 @@ def _tick():
             _handle(client, header, info, lookup, seq)
         except Exception as error:  # One bad request never stops the link.
             _state["error"] = facts.plain(error, 300)   # Never cut before its paths are removed.
-    _written()   # After the editors' reports already received: none of them can pass for a save written now.
+    _written()
+    if _state["session"] is not None and _followed(_window())[0] is not None:
+        from . import engine_link_bidirectional as _bidir
+        _bidir.push_bidirectional_deltas(server, _followed(_window())[0], only=lambda ci: assets.serves(_state["session"]["asset"], ci))
     found = _state["pending"]
     if found is not None and time.monotonic() - found["at"] > REQUEST_SECONDS:
         decline()

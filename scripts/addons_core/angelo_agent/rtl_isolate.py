@@ -15,7 +15,7 @@ still tracks drawn isolates and split quotes (``_remember``, ``_recall``). Specu
 
 import re
 import threading
-import unicodedata
+_unicodedata = None
 from bisect import bisect_left, bisect_right
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -69,6 +69,7 @@ def isolate_left_to_right(value):
 
 def _first_strong(text):
     """``"L"``, ``"R"`` or ``None``: the direction of the first strong character outside nested isolates."""
+    global _unicodedata
     depth = 0
     for ch in text:
         if ch in (_LRI, _RLI, _FSI):
@@ -76,7 +77,14 @@ def _first_strong(text):
         elif ch == _PDI:
             depth = max(0, depth - 1)
         elif not depth:
-            bidi = unicodedata.bidirectional(ch)
+            if ch.isascii():
+                if ("A" <= ch <= "Z") or ("a" <= ch <= "z"):
+                    return "L"
+                continue
+            if _unicodedata is None:
+                import unicodedata as _mod
+                _unicodedata = _mod
+            bidi = _unicodedata.bidirectional(ch)
             if bidi == "L":
                 return "L"
             if bidi in ("R", "AL"):

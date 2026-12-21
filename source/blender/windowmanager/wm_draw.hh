@@ -30,6 +30,10 @@ struct wmDrawBuffer {
 /* `wm_draw.cc` */
 
 void wm_draw_update(bContext *C);
+/** Note recent interactive OS input so ProMotion static TAA settling runs at full rate while active. */
+void wm_draw_note_user_input();
+/** Remaining microseconds before a paced static TAA settle frame is due (0 if none pending). */
+int wm_draw_taa_settle_sleep_us();
 void wm_draw_region_clear(wmWindow *win, ARegion *region);
 void wm_draw_region_blend(ARegion *region, int view, bool blend);
 void wm_draw_region_test(bContext *C, ScrArea *area, ARegion *region);

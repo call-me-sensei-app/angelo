@@ -226,6 +226,145 @@ class ShippedBytecodeTests(unittest.TestCase):
         finally:
             marker.unlink(missing_ok=True)
 
+    def test_packed_bytecode_archive_loads_hot_zlib_and_cold_lzma_without_loose_pyc(self):
+        spec = importlib.util.spec_from_file_location("prune_app_bundle",
+                                                      ROOT / "scripts/angelo/prune_app_bundle.py")
+        pruner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pruner)
+        # Put one module in hot tier (scripts/modules -> zlib) and one in cold tier (scripts/addons_core -> lzma).
+        hot_dir = self.scripts / "modules"
+        cold_dir = self.scripts / "addons_core" / "cold_pkg"
+        hot_dir.mkdir(parents=True)
+        cold_dir.mkdir(parents=True)
+        hot_src = self.ship("hot_mod", 41, folder=hot_dir)
+        cold_init = self.ship("__init__", 42, folder=cold_dir)
+        cold_sub = self.ship("sub_mod", 43, folder=cold_dir)
+        entries = {}
+        for src in (hot_src, cold_init, cold_sub):
+            pyc = self.shipped_pyc(src)
+            entries[src.relative_to(self.version).as_posix()] = pyc.read_bytes()
+            pyc.unlink()
+        pak = self.version / ".angelo_bytecode.pak"
+        pruner._write_bytecode_pak(pak, sys.implementation.cache_tag, entries, cold_codec=2)
+        self.assertTrue(pak.is_file())
+        # Add scripts/modules and scripts/addons_core to sys.path inside child via package/module imports.
+        report = self.run_child(["modules.hot_mod", "addons_core.cold_pkg", "addons_core.cold_pkg.sub_mod"])
+        self.assertEqual(report["modules.hot_mod"]["value"], 41)
+        self.assertEqual(report["addons_core.cold_pkg"]["value"], 42)
+        self.assertEqual(report["addons_core.cold_pkg.sub_mod"]["value"], 43)
+        self.assertEqual(report["modules.hot_mod"]["co_filename"], str(hot_src))
+        self.assertEqual(report["addons_core.cold_pkg.sub_mod"]["co_filename"], str(cold_sub))
+        self.assertEqual(report["compiled"], [], "packed modules loaded without compiling")
+        self.assertEqual(self.cache_files(), [], "packed modules wrote nothing to user-cache")
+        # Editing a packed source invalidates the checked hash when unsealed and recompiles cleanly.
+        cold_sub.write_text(module_source(99))
+        report_edited = self.run_child(["addons_core.cold_pkg.sub_mod"])
+        self.assertEqual(report_edited["addons_core.cold_pkg.sub_mod"]["value"], 99)
+        self.assertEqual(report_edited["compiled"], ["sub_mod.py"])
+        # Sealing trusts the packed checked-hash bytecode without re-hashing source, honoring override.
+        marker = self.version / ".angelo_sealed_bytecode"
+        marker.write_text("sealed-checked-hash\n", encoding="utf-8")
+        try:
+            report_sealed = self.run_child(["addons_core.cold_pkg.sub_mod"])
+            self.assertEqual(report_sealed["addons_core.cold_pkg.sub_mod"]["value"], 43)
+            self.assertEqual(report_sealed["compiled"], [])
+        finally:
+            marker.unlink(missing_ok=True)
+
+    def test_packed_bytecode_archive_windows_mode_normalizes_backslash_and_mixed_case_keys(self):
+        """Windows `ntpath.normcase` turns '/' into '\\' and lowercases; `_pak_load` and `_pak_read` must
+        normalize keys identically with forward slashes so packed bytecode hits 100% on Windows."""
+        spec = importlib.util.spec_from_file_location("prune_app_bundle",
+                                                      ROOT / "scripts/angelo/prune_app_bundle.py")
+        pruner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pruner)
+        hot_dir = self.scripts / "Modules"
+        cold_dir = self.scripts / "Addons_Core" / "ColdPkg"
+        hot_dir.mkdir(parents=True)
+        cold_dir.mkdir(parents=True)
+        hot_src = self.ship("WinHot", 71, folder=hot_dir)
+        cold_init = self.ship("__init__", 72, folder=cold_dir)
+        cold_sub = self.ship("SubMod", 73, folder=cold_dir)
+        entries = {}
+        for src in (hot_src, cold_init, cold_sub):
+            pyc = self.shipped_pyc(src)
+            rel = src.relative_to(self.version).as_posix()
+            self.assertNotIn("\\", rel)
+            entries[rel] = pyc.read_bytes()
+            pyc.unlink()
+        pak = self.version / ".angelo_bytecode.pak"
+        pruner._write_bytecode_pak(pak, sys.implementation.cache_tag, entries, cold_codec=2)
+
+        win_child = textwrap.dedent("""
+            import ast, builtins, importlib, json, ntpath, os, sys
+            from types import SimpleNamespace
+
+            site_path, version, cache, hot_src_str, cold_sub_str = sys.argv[1:6]
+            sys.pycache_prefix = cache
+            # Simulate Windows path normalization (ntpath.normcase converts '/' to '\\' and lowercases)
+            # while keeping real filesystem operations working on the host OS.
+            win_path = SimpleNamespace(**{name: getattr(os.path, name) for name in dir(os.path)
+                                          if not name.startswith("_")})
+            win_path.normcase = ntpath.normcase
+            fake_os = SimpleNamespace(environ=os.environ, path=win_path, getcwd=os.getcwd)
+            fake_sys = SimpleNamespace(
+                platform="win32",
+                implementation=sys.implementation,
+                flags=sys.flags,
+                path_hooks=sys.path_hooks,
+                path_importer_cache=sys.path_importer_cache,
+            )
+            tree = ast.parse(open(site_path, encoding="utf-8").read())
+            function = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                            and node.name == "_angelo_shipped_bytecode")
+            namespace = {"os": fake_os, "sys": fake_sys}
+            exec(compile(ast.Module(body=[function], type_ignores=[]), site_path, "exec"), namespace)
+            compiled = []
+            real_compile = builtins.compile
+            def counting_compile(source, filename, *args, **kwargs):
+                compiled.append(os.path.basename(str(filename)))
+                return real_compile(source, filename, *args, **kwargs)
+            namespace["_angelo_shipped_bytecode"](version)
+            sys.path.insert(0, os.path.join(version, "scripts"))
+            builtins.compile = counting_compile
+            out = {}
+            for name in ("Modules.WinHot", "Addons_Core.ColdPkg", "Addons_Core.ColdPkg.SubMod"):
+                mod = importlib.import_module(name)
+                out[name] = {"value": mod.VALUE, "shipped": "get_code" in vars(mod.__loader__)}
+            # Also exercise explicit backslash + mixed-case source paths through the installed loader.
+            hot_loader = sys.modules["Modules.WinHot"].__loader__
+            real_hot = os.path.realpath(hot_src_str)
+            real_ver = os.path.realpath(version)
+            rel_hot = os.path.relpath(real_hot, real_ver)
+            mixed_bs_path = real_ver + "\\\\" + rel_hot[:-3].replace("/", "\\\\").swapcase() + ".py"
+            orig_get_filename = hot_loader.get_filename
+            orig_get_data = hot_loader.get_data
+            hot_loader.get_filename = lambda fullname: mixed_bs_path
+            hot_loader.get_data = lambda path: open(real_hot, "rb").read() if path == mixed_bs_path else orig_get_data(path)
+            code = hot_loader.get_code("Modules.WinHot")
+            ns = {}
+            exec(code, ns)
+            out["mixed_backslash_hit"] = ns["VALUE"]
+            hot_loader.get_filename = orig_get_filename
+            hot_loader.get_data = orig_get_data
+            builtins.compile = real_compile
+            out["compiled"] = sorted(compiled)
+            print(json.dumps(out))
+        """)
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", win_child,
+             str(SITE), str(self.version), str(self.cache), str(hot_src), str(cold_sub)],
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["Modules.WinHot"], {"value": 71, "shipped": True})
+        self.assertEqual(report["Addons_Core.ColdPkg"], {"value": 72, "shipped": True})
+        self.assertEqual(report["Addons_Core.ColdPkg.SubMod"], {"value": 73, "shipped": True})
+        self.assertEqual(report["mixed_backslash_hit"], 71)
+        self.assertEqual(report["compiled"], [], "Windows-mode pak lookup must hit 100% without recompiling")
+        self.assertEqual(self.cache_files(), [], "Windows-mode pak lookup must write nothing to user-cache")
+
 
 class StartupBytecodeTests(unittest.TestCase):
     """build_files/utils/angelo_python_bytecode.py: the modules an interpreter imports while it starts also get

@@ -51,13 +51,15 @@ def line(message, width, size):
                 from . import ui
                 from .one_file_checkpoint import activity_recovery
                 recovery = activity_recovery(ui._controller, native)
-        reason = reason or activity_text.refusal(result["error"])
+        from . import chat_rows_v320
+        reason = reason or activity_text.refusal(result["error"]) or chat_rows_v320.priority_error(result["error"])
         if reason:
             from .chat_rows import INDENT
             view = _view()
             return {"reason": tuple(view.wrap(reason, max(40, width - 72 - INDENT), size - 1, view._font)),
                     "recovery": recovery}
-    return None
+    from . import chat_rows_v320
+    return chat_rows_v320.activity_receipt(result)
 
 
 def line_size(payload, row_line_height):

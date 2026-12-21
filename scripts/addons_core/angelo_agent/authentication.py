@@ -13,7 +13,11 @@ from pathlib import Path
 from . import owned_paths
 from .cli_runtime import chosen, launch, with_runtime_path
 from . import runtime_environment
-from .providers import child_environment, find_executable, profile_environment
+
+
+def find_executable(name, configured=None):
+    from .cli_runtime import find_executable as _find_executable
+    return _find_executable(name, configured)
 
 
 def browser_sign_in(login, api_key):
@@ -22,6 +26,7 @@ def browser_sign_in(login, api_key):
 
 
 def native_auth_command(mode, settings, state_dir, login=False, api_key=False):
+    from .providers import child_environment, profile_environment
     if mode not in {"codex_subscription", "codex_api", "claude_subscription"}:
         raise ValueError("API keys are configured separately from subscription sign-in")
     if login and mode.endswith("_api") and not api_key:
@@ -242,11 +247,13 @@ class NativeAuthentication:
                         status, logged_in = "Native sign-in/status check could not stop; restart Angelo", False
                 # A failed drain remains running/owned; it cannot trigger success or a new login.
                 self.events.put((identity, status, logged_in, attempt, drained))
+                from . import main_wake; main_wake.wake()
 
         try:
             threading.Thread(target=run, daemon=True, name="AngeloNativeAuthentication").start()
         except RuntimeError:
             self.events.put((identity, "Native sign-in/status check couldn't start; retry", False, attempt, True))
+            from . import main_wake; main_wake.wake()
         return attempt
 
     def pump(self):

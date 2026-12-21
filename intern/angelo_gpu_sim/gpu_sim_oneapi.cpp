@@ -1,0 +1,1065 @@
+/* SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
+ * Intel oneAPI / SYCL 2020 GPU backend for bf_intern_angelo_gpu_sim.
+ * Compiled into optional companion DSO bf_intern_angelo_gpu_sim_oneapi.{so,dll}
+ * using icpx -fsycl and loaded lazily via dlopen/LoadLibrary so non-Intel systems
+ * carry zero runtime dependency on libsycl / Level Zero.
+ */
+
+#ifdef ANGELO_GPUSIM_HAS_ONEAPI
+
+#include <sycl/sycl.hpp>
+
+#include "angelo_gpu_sim_api.h"
+#include "gpu_sim_internal.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+namespace {
+
+constexpr float kPi = 3.14159265358979323846f;
+
+struct OneApiState {
+  /* Constructed lazily inside try/catch in get_oneapi(): a value-member sycl::queue
+   * default-constructs with sycl::default_selector_v and throws uncaught sycl::exception
+   * (0xe06d7363 on Windows) on machines without any SYCL/OpenCL/Level-Zero device. */
+  std::unique_ptr<sycl::queue> q;
+  bool ready = false;
+  int32_t max_wg = 256;
+  char dev_name[128] = {0};
+  std::mutex mtx;
+
+  struct PoolBuf {
+    void *ptr = nullptr;
+    size_t bytes = 0;
+  };
+  std::vector<PoolBuf> pool;
+  size_t pool_bytes = 0;
+  static constexpr size_t kMaxPoolBytes = 256ULL * 1024ULL * 1024ULL;
+
+  ~OneApiState()
+  {
+    if (ready && q) {
+      try { q->wait(); } catch (...) {}
+      for (auto &e : pool) {
+        try { sycl::free(e.ptr, *q); } catch (...) {}
+      }
+      pool.clear();
+      pool_bytes = 0;
+    }
+  }
+};
+
+static OneApiState &get_oneapi()
+{
+  static OneApiState st;
+  static std::once_flag once;
+  std::call_once(once, []() {
+    try {
+      sycl::device dev(sycl::gpu_selector_v);
+      st.q = std::make_unique<sycl::queue>(dev, sycl::property::queue::in_order{});
+      std::string name = dev.get_info<sycl::info::device::name>();
+      std::snprintf(st.dev_name, sizeof(st.dev_name), "%.127s", name.c_str());
+      st.max_wg = int32_t(std::min<size_t>(1024, dev.get_info<sycl::info::device::max_work_group_size>()));
+      st.ready = true;
+    }
+    catch (...) {
+      st.q.reset();
+      st.ready = false;
+    }
+  });
+  return st;
+}
+
+template<typename T>
+struct ScopedUsm {
+  OneApiState &st;
+  T *ptr = nullptr;
+  size_t bytes = 0;
+
+  ScopedUsm(OneApiState &s, size_t count) : st(s), bytes(std::max<size_t>(16, count * sizeof(T)))
+  {
+    for (size_t i = 0; i < st.pool.size(); ++i) {
+      if (st.pool[i].bytes >= bytes && st.pool[i].bytes <= bytes * 2) {
+        ptr = static_cast<T *>(st.pool[i].ptr);
+        bytes = st.pool[i].bytes;
+        st.pool_bytes -= bytes;
+        st.pool[i] = st.pool.back();
+        st.pool.pop_back();
+        return;
+      }
+    }
+    ptr = static_cast<T *>(sycl::malloc_device(bytes, *st.q));
+  }
+  ~ScopedUsm() noexcept
+  {
+    if (!ptr) return;
+    if (std::uncaught_exceptions() > 0) {
+      try {
+        st.q->wait();
+      }
+      catch (...) {
+      }
+    }
+    if (bytes > OneApiState::kMaxPoolBytes / 2) {
+      try { sycl::free(ptr, *st.q); } catch (...) {}
+      return;
+    }
+    try {
+      while (!st.pool.empty() && st.pool_bytes + bytes > OneApiState::kMaxPoolBytes) {
+        sycl::free(st.pool.front().ptr, *st.q);
+        st.pool_bytes -= st.pool.front().bytes;
+        st.pool.erase(st.pool.begin());
+      }
+      st.pool.push_back({ptr, bytes});
+      st.pool_bytes += bytes;
+    }
+    catch (...) {
+      try { sycl::free(ptr, *st.q); } catch (...) {}
+    }
+  }
+  ScopedUsm(const ScopedUsm &) = delete;
+  ScopedUsm &operator=(const ScopedUsm &) = delete;
+};
+
+inline int idx3(int x, int y, int z, int n) { return (z * n + y) * n + x; }
+inline uint32_t oa_pcg(uint32_t x) {
+  uint32_t s = x * 747796405u + 2891336453u;
+  uint32_t w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+  return (w >> 22u) ^ w;
+}
+inline float oa_h2f(int ix, int iy, uint32_t seed) {
+  uint32_t h = oa_pcg(uint32_t(ix) * 374761393u + uint32_t(iy) * 668265263u + seed * 1442695041u);
+  return float(h & 0x00FFFFFFu) * (1.0f / 16777216.0f);
+}
+inline float oa_tnoise(float u, float v, int per, uint32_t seed) {
+  float x = u * float(per), y = v * float(per);
+  int x0 = int(sycl::floor(x)), y0 = int(sycl::floor(y));
+  float fx = x - float(x0), fy = y - float(y0);
+  float sx = fx * fx * (3.0f - 2.0f * fx), sy = fy * fy * (3.0f - 2.0f * fy);
+  int wx0 = ((x0 % per) + per) % per, wx1 = (wx0 + 1) % per;
+  int wy0 = ((y0 % per) + per) % per, wy1 = (wy0 + 1) % per;
+  float nx0 = oa_h2f(wx0, wy0, seed) * (1.0f - sx) + oa_h2f(wx1, wy0, seed) * sx;
+  float nx1 = oa_h2f(wx0, wy1, seed) * (1.0f - sx) + oa_h2f(wx1, wy1, seed) * sx;
+  return nx0 * (1.0f - sy) + nx1 * sy;
+}
+
+static int32_t oneapi_available(char *name_out, int32_t name_cap, int32_t *max_tpg_out)
+{
+  try {
+    OneApiState &st = get_oneapi();
+    if (!st.ready || !st.q) return 0;
+    if (name_out && name_cap > 0) std::snprintf(name_out, size_t(name_cap), "%s", st.dev_name);
+    if (max_tpg_out) *max_tpg_out = st.max_wg;
+    return 1;
+  }
+  catch (...) {
+    return 0;
+  }
+}
+
+static void oneapi_purge_pool(void)
+{
+  try {
+    OneApiState &st = get_oneapi();
+    if (!st.ready || !st.q) return;
+    std::lock_guard<std::mutex> lk(st.mtx);
+    st.q->wait();
+    for (auto &e : st.pool) sycl::free(e.ptr, *st.q);
+    st.pool.clear();
+    st.pool_bytes = 0;
+  }
+  catch (...) {
+  }
+}
+
+static void oneapi_pool_stats(int64_t *bytes_cached, int32_t *buffers_cached)
+{
+  try {
+    OneApiState &st = get_oneapi();
+    std::lock_guard<std::mutex> lk(st.mtx);
+    if (bytes_cached) *bytes_cached = int64_t(st.pool_bytes);
+    if (buffers_cached) *buffers_cached = int32_t(st.pool.size());
+  }
+  catch (...) {
+    if (bytes_cached) *bytes_cached = 0;
+    if (buffers_cached) *buffers_cached = 0;
+  }
+}
+
+static int32_t oneapi_smoke(const AngeloSmokeDesc *d, float *out_dens, float *out_temp, float *out_max_div)
+{
+  OneApiState &st = get_oneapi();
+  if (!st.ready || !st.q) return -30;
+  std::lock_guard<std::mutex> lk(st.mtx);
+  try {
+    const int n = d->grid_res;
+    const size_t n3 = size_t(n) * size_t(n) * size_t(n);
+    const float cell = d->domain_size_m / float(n), er = std::max(cell * 1.1f, d->emitter_radius);
+    const float er2 = er * er, inv_2c = 0.5f / std::max(1e-6f, cell);
+    const float dec_d = std::exp(-0.1f * d->dt), dec_t = std::exp(-std::max(0.0f, d->cooling_rate) * d->dt);
+    const float dec_f = std::exp(-0.15f * d->dt);
+    const bool need_fire = (d->is_fire != 0);
+
+    ScopedUsm<float> bu(st, n3), bv(st, n3), bw(st, n3), bu2(st, n3), bv2(st, n3), bw2(st, n3);
+    ScopedUsm<float> bdens(st, n3), btemp(st, n3), bfuel(st, need_fire ? n3 : 4), btmp(st, n3);
+    ScopedUsm<float> bdiv(st, n3), bp0(st, n3), bp1(st, n3);
+    for (float *p : {bu.ptr, bv.ptr, bw.ptr, bu2.ptr, bv2.ptr, bw2.ptr, bdens.ptr, btemp.ptr, btmp.ptr, bdiv.ptr, bp0.ptr, bp1.ptr}) {
+      if (!p) return -31;
+      st.q->memset(p, 0, n3 * sizeof(float));
+    }
+    if (need_fire) st.q->memset(bfuel.ptr, 0, n3 * sizeof(float));
+
+    float *u = bu.ptr, *v = bv.ptr, *w = bw.ptr, *u2 = bu2.ptr, *v2 = bv2.ptr, *w2 = bw2.ptr;
+    float *dens = bdens.ptr, *temp = btemp.ptr, *fuel = bfuel.ptr, *tmp = btmp.ptr;
+    float *div = bdiv.ptr, *p0 = bp0.ptr, *p1 = bp1.ptr;
+    const AngeloSmokeDesc desc = *d;
+
+    auto project = [&](int iters) {
+      st.q->parallel_for(sycl::range<3>(size_t(n), size_t(n), size_t(n)), [=](sycl::id<3> id) {
+        int z = int(id[0]), y = int(id[1]), x = int(id[2]);
+        int i = idx3(x, y, z, n);
+        p0[i] = 0.0f;
+        if (x == 0 || x == n - 1 || y == 0 || y == n - 1 || z == 0 || z == n - 1) { div[i] = 0.0f; return; }
+        div[i] = -0.5f * cell * ((u[idx3(x + 1, y, z, n)] - u[idx3(x - 1, y, z, n)]) +
+                                 (v[idx3(x, y + 1, z, n)] - v[idx3(x, y - 1, z, n)]) +
+                                 (w[idx3(x, y, z + 1, n)] - w[idx3(x, y, z - 1, n)]));
+      });
+      for (int it = 0; it < iters; ++it) {
+        st.q->parallel_for(sycl::range<3>(size_t(n), size_t(n), size_t(n)), [=](sycl::id<3> id) {
+          int z = int(id[0]), y = int(id[1]), x = int(id[2]);
+          int i = idx3(x, y, z, n);
+          if (x == 0 || x == n - 1 || y == 0 || y == n - 1 || z == 0 || z == n - 1) { p1[i] = 0.0f; return; }
+          p1[i] = (div[i] + p0[idx3(x + 1, y, z, n)] + p0[idx3(x - 1, y, z, n)] +
+                   p0[idx3(x, y + 1, z, n)] + p0[idx3(x, y - 1, z, n)] +
+                   p0[idx3(x, y, z + 1, n)] + p0[idx3(x, y, z - 1, n)]) * (1.0f / 6.0f);
+        });
+        std::swap(p0, p1);
+      }
+      st.q->parallel_for(sycl::range<3>(size_t(n), size_t(n), size_t(n)), [=](sycl::id<3> id) {
+        int z = int(id[0]), y = int(id[1]), x = int(id[2]);
+        int i = idx3(x, y, z, n);
+        if (x == 0 || x == n - 1 || y == 0 || y == n - 1 || z == 0 || z == n - 1) { u[i] = v[i] = w[i] = 0.0f; return; }
+        u[i] -= inv_2c * (p0[idx3(x + 1, y, z, n)] - p0[idx3(x - 1, y, z, n)]);
+        v[i] -= inv_2c * (p0[idx3(x, y + 1, z, n)] - p0[idx3(x, y - 1, z, n)]);
+        w[i] -= inv_2c * (p0[idx3(x, y, z + 1, n)] - p0[idx3(x, y, z - 1, n)]);
+      });
+    };
+
+    auto advect = [&](float *src, float *dst, float decay) {
+      float inv_c = desc.dt / sycl::max(1e-6f, cell);
+      float fmax = float(n - 1);
+      st.q->parallel_for(sycl::range<3>(size_t(n), size_t(n), size_t(n)), [=](sycl::id<3> id) {
+        int z = int(id[0]), y = int(id[1]), x = int(id[2]);
+        int i = idx3(x, y, z, n);
+        float sx = sycl::clamp(float(x) - inv_c * u[i], 0.0f, fmax);
+        float sy = sycl::clamp(float(y) - inv_c * v[i], 0.0f, fmax);
+        float sz = sycl::clamp(float(z) - inv_c * w[i], 0.0f, fmax);
+        int x0 = sycl::min(int(sx), sycl::max(0, n - 2)), x1 = sycl::min(x0 + 1, n - 1);
+        int y0 = sycl::min(int(sy), sycl::max(0, n - 2)), y1 = sycl::min(y0 + 1, n - 1);
+        int z0 = sycl::min(int(sz), sycl::max(0, n - 2)), z1 = sycl::min(z0 + 1, n - 1);
+        float tx = sx - float(x0), ty = sy - float(y0), tz = sz - float(z0);
+        float c00 = src[idx3(x0, y0, z0, n)] * (1.0f - tx) + src[idx3(x1, y0, z0, n)] * tx;
+        float c10 = src[idx3(x0, y1, z0, n)] * (1.0f - tx) + src[idx3(x1, y1, z0, n)] * tx;
+        float c01 = src[idx3(x0, y0, z1, n)] * (1.0f - tx) + src[idx3(x1, y0, z1, n)] * tx;
+        float c11 = src[idx3(x0, y1, z1, n)] * (1.0f - tx) + src[idx3(x1, y1, z1, n)] * tx;
+        dst[i] = ((c00 * (1.0f - ty) + c10 * ty) * (1.0f - tz) + (c01 * (1.0f - ty) + c11 * ty) * tz) * decay;
+      });
+    };
+
+    for (int f = 0; f < d->frames; ++f) {
+      float inj = (!d->is_fire || f < std::max(4, d->frames / 2)) ? 1.0f : 0.25f;
+      st.q->parallel_for(sycl::range<3>(size_t(n), size_t(n), size_t(n)), [=](sycl::id<3> id) {
+        int z = int(id[0]), y = int(id[1]), x = int(id[2]);
+        int i = idx3(x, y, z, n);
+        float xx = -0.5f * desc.domain_size_m + (float(x) + 0.5f) * cell;
+        float yy = -0.5f * desc.domain_size_m + (float(y) + 0.5f) * cell;
+        float zz = (float(z) + 0.5f) * cell;
+        float dx = xx - desc.emitter_pos[0], dy = yy - desc.emitter_pos[1], dz = zz - desc.emitter_pos[2];
+        float dd = dens[i], tt = temp[i], fl = need_fire ? fuel[i] : 0.0f;
+        if (dx * dx + dy * dy + dz * dz <= er2) {
+          dd = sycl::clamp(dd + 0.65f * inj, 0.0f, 2.0f);
+          tt = sycl::clamp(tt + (need_fire ? 1.8f : 0.9f) * inj, 0.0f, 4.0f);
+          if (need_fire) fl = sycl::clamp(fl + desc.fuel_rate * 0.4f * inj, 0.0f, 2.0f);
+        }
+        if (need_fire) {
+          float burn = sycl::min(fl, tt > 0.2f ? 0.35f : 0.0f);
+          fl -= burn; tt += burn * 2.2f; dd += burn * 0.35f;
+          u[i] += dx * burn * 1.4f; v[i] += dy * burn * 1.4f; w[i] += dz * burn * 1.4f;
+          fuel[i] = fl;
+        }
+        w[i] += desc.dt * (desc.buoyancy * tt - 0.35f * dd);
+        dens[i] = dd; temp[i] = tt;
+      });
+      project(std::max(1, d->jacobi_iters_a));
+      advect(u, u2, 1.0f); advect(v, v2, 1.0f); advect(w, w2, 1.0f);
+      std::swap(u, u2); std::swap(v, v2); std::swap(w, w2);
+      project(std::max(1, d->jacobi_iters_b));
+      advect(dens, tmp, dec_d); std::swap(dens, tmp);
+      advect(temp, tmp, dec_t); std::swap(temp, tmp);
+      if (need_fire) { advect(fuel, tmp, dec_f); std::swap(fuel, tmp); }
+    }
+    st.q->memcpy(out_dens, dens, n3 * sizeof(float));
+    st.q->memcpy(out_temp, temp, n3 * sizeof(float));
+    st.q->wait();
+    if (out_max_div) *out_max_div = 0.0f;
+    return ANGELO_GPUSIM_BACKEND_ONEAPI;
+  }
+  catch (...) {
+    return -32;
+  }
+}
+
+static int32_t oneapi_erosion(const AngeloErosionDesc *d, float *inout_h, float *out_flow,
+                              float *out_cliff, float *out_sed)
+{
+  OneApiState &st = get_oneapi();
+  if (!st.ready || !st.q) return -30;
+  std::lock_guard<std::mutex> lk(st.mtx);
+  try {
+    const int n = d->grid_res;
+    const size_t n2 = size_t(n) * size_t(n);
+    const float cell = std::max(1e-4f, d->cell_m), inv_c = 1.0f / cell;
+    const float talus = std::tan(std::clamp(d->talus_angle_deg, 5.0f, 80.0f) * (kPi / 180.0f)) * cell;
+    const float evap_m = std::max(0.0f, 1.0f - d->evaporation * d->dt);
+    ScopedUsm<float> bh(st, n2), bh2(st, n2), bw(st, n2), bs(st, n2), bs2(st, n2), bfl(st, n2), bcl(st, n2);
+    ScopedUsm<float> bfL(st, n2), bfR(st, n2), bfU(st, n2), bfD(st, n2), bvx(st, n2), bvy(st, n2), bw2(st, n2);
+    st.q->memcpy(bh.ptr, inout_h, n2 * sizeof(float));
+    for (float *p : {bw.ptr, bw2.ptr, bs.ptr, bs2.ptr, bfl.ptr, bcl.ptr, bfL.ptr, bfR.ptr, bfU.ptr, bfD.ptr, bvx.ptr, bvy.ptr})
+      st.q->memset(p, 0, n2 * sizeof(float));
+    float *h = bh.ptr, *h2 = bh2.ptr, *w = bw.ptr, *w2 = bw2.ptr, *sed = bs.ptr, *sed2 = bs2.ptr;
+    float *flow = bfl.ptr, *cliff = bcl.ptr, *fL = bfL.ptr, *fR = bfR.ptr, *fU = bfU.ptr, *fD = bfD.ptr;
+    float *vx = bvx.ptr, *vy = bvy.ptr;
+    const AngeloErosionDesc desc = *d;
+    for (int stp = 0; stp < d->hydraulic_steps; ++stp) {
+      /* Pass 1: uniform rain into double-buffered water grid w2 (zero neighbor races). */
+      st.q->parallel_for(sycl::range<2>(size_t(n), size_t(n)), [=](sycl::id<2> id) {
+        int i = int(id[0]) * n + int(id[1]);
+        w2[i] = w[i] + desc.rain_rate * desc.dt;
+      });
+      /* Pass 2: compute outflow fluxes from immutable (h, w2). */
+      st.q->parallel_for(sycl::range<2>(size_t(n), size_t(n)), [=](sycl::id<2> id) {
+        int y = int(id[0]), x = int(id[1]), i = y * n + x;
+        float wi = w2[i];
+        float tot = h[i] + wi;
+        float fl = (x > 0) ? sycl::max(0.0f, fL[i] + desc.dt * 9.81f * (tot - (h[i - 1] + w2[i - 1])) * inv_c) : 0.0f;
+        float fr = (x + 1 < n) ? sycl::max(0.0f, fR[i] + desc.dt * 9.81f * (tot - (h[i + 1] + w2[i + 1])) * inv_c) : 0.0f;
+        float fu = (y > 0) ? sycl::max(0.0f, fU[i] + desc.dt * 9.81f * (tot - (h[i - n] + w2[i - n])) * inv_c) : 0.0f;
+        float fd = (y + 1 < n) ? sycl::max(0.0f, fD[i] + desc.dt * 9.81f * (tot - (h[i + n] + w2[i + n])) * inv_c) : 0.0f;
+        float sum = fl + fr + fu + fd;
+        float k = (sum > 1e-6f) ? sycl::min(1.0f, (wi * cell * cell) / (sum * desc.dt)) : 1.0f;
+        fL[i] = fl * k; fR[i] = fr * k; fU[i] = fu * k; fD[i] = fd * k;
+      });
+      /* Pass 3: water update, slope erosion/deposition into double-buffered (h2, sed2, w). */
+      st.q->parallel_for(sycl::range<2>(size_t(n), size_t(n)), [=](sycl::id<2> id) {
+        int y = int(id[0]), x = int(id[1]), i = y * n + x;
+        float inL = (x > 0) ? fR[i - 1] : 0.0f, inR = (x + 1 < n) ? fL[i + 1] : 0.0f;
+        float inU = (y > 0) ? fD[i - n] : 0.0f, inD = (y + 1 < n) ? fU[i + n] : 0.0f;
+        float dw = desc.dt * ((inL + inR + inU + inD) - (fL[i] + fR[i] + fU[i] + fD[i])) / (cell * cell);
+        float wnew = sycl::max(0.0f, w2[i] + dw);
+        float vxi = 0.5f * ((inL - fL[i]) + (fR[i] - inR)) / (cell * sycl::max(0.01f, 0.5f * (w2[i] + wnew)));
+        float vyi = 0.5f * ((inU - fU[i]) + (fD[i] - inD)) / (cell * sycl::max(0.01f, 0.5f * (w2[i] + wnew)));
+        vx[i] = vxi; vy[i] = vyi;
+        float spd = sycl::sqrt(vxi * vxi + vyi * vyi);
+        flow[i] += spd * wnew;
+        float gx = ((x + 1 < n ? h[i + 1] : h[i]) - (x > 0 ? h[i - 1] : h[i])) * 0.5f * inv_c;
+        float gy = ((y + 1 < n ? h[i + n] : h[i]) - (y > 0 ? h[i - n] : h[i])) * 0.5f * inv_c;
+        float slope = sycl::max(0.02f, sycl::sqrt(gx * gx + gy * gy));
+        float cap = desc.kc * slope * spd;
+        float hi = h[i], si = sed[i];
+        if (cap > si) {
+          float dh = sycl::min(0.25f * cell, desc.ks * (cap - si));
+          hi -= dh; si += dh;
+        } else {
+          float dh = desc.kd * (si - cap);
+          hi += dh; si -= dh;
+        }
+        h2[i] = hi;
+        sed2[i] = sycl::max(0.0f, si);
+        w[i] = wnew * evap_m;
+      });
+      std::swap(h, h2);
+      /* Pass 4: semi-Lagrangian sediment transport from sed2 -> sed. */
+      st.q->parallel_for(sycl::range<2>(size_t(n), size_t(n)), [=](sycl::id<2> id) {
+        int y = int(id[0]), x = int(id[1]), i = y * n + x;
+        float sx = sycl::clamp(float(x) - vx[i] * desc.dt * inv_c, 0.0f, float(n - 1));
+        float sy = sycl::clamp(float(y) - vy[i] * desc.dt * inv_c, 0.0f, float(n - 1));
+        int x0 = int(sycl::floor(sx)), y0 = int(sycl::floor(sy));
+        int x1 = sycl::min(n - 1, x0 + 1), y1 = sycl::min(n - 1, y0 + 1);
+        float tx = sx - float(x0), ty = sy - float(y0);
+        float c0 = sed2[y0 * n + x0] * (1.0f - tx) + sed2[y0 * n + x1] * tx;
+        float c1 = sed2[y1 * n + x0] * (1.0f - tx) + sed2[y1 * n + x1] * tx;
+        sed[i] = c0 * (1.0f - ty) + c1 * ty;
+      });
+    }
+    for (int stp = 0; stp < d->thermal_steps; ++stp) {
+      st.q->parallel_for(sycl::range<2>(size_t(n), size_t(n)), [=](sycl::id<2> id) {
+        int y = int(id[0]), x = int(id[1]), i = y * n + x;
+        float hi = h[i], dh = 0.0f;
+        const int ox[4] = {-1, 1, 0, 0}, oy[4] = {0, 0, -1, 1};
+        for (int k = 0; k < 4; ++k) {
+          int nx = x + ox[k], ny = y + oy[k];
+          if (nx < 0 || nx >= n || ny < 0 || ny >= n) continue;
+          float diff = hi - h[ny * n + nx];
+          if (diff > talus) dh -= 0.125f * (diff - talus);
+          else if (-diff > talus) dh += 0.125f * (-diff - talus);
+        }
+        h2[i] = hi + dh;
+      });
+      std::swap(h, h2);
+    }
+    st.q->parallel_for(sycl::range<2>(size_t(n), size_t(n)), [=](sycl::id<2> id) {
+      int y = int(id[0]), x = int(id[1]), i = y * n + x;
+      float gx = ((x + 1 < n ? h[i + 1] : h[i]) - (x > 0 ? h[i - 1] : h[i])) * 0.5f * inv_c;
+      float gy = ((y + 1 < n ? h[i + n] : h[i]) - (y > 0 ? h[i - n] : h[i])) * 0.5f * inv_c;
+      cliff[i] = sycl::clamp(sycl::sqrt(gx * gx + gy * gy) / sycl::max(0.05f, talus * inv_c), 0.0f, 1.0f);
+    });
+    st.q->memcpy(inout_h, h, n2 * sizeof(float));
+    st.q->memcpy(out_flow, flow, n2 * sizeof(float));
+    st.q->memcpy(out_cliff, cliff, n2 * sizeof(float));
+    st.q->memcpy(out_sed, sed, n2 * sizeof(float));
+    st.q->wait();
+    return ANGELO_GPUSIM_BACKEND_ONEAPI;
+  }
+  catch (...) {
+    return -32;
+  }
+}
+
+static int32_t oneapi_proctex(const AngeloProcTexDesc *d, float *out_alb, float *out_h,
+                              float *out_rgh, float *out_nrm)
+{
+  OneApiState &st = get_oneapi();
+  if (!st.ready || !st.q) return -30;
+  std::lock_guard<std::mutex> lk(st.mtx);
+  try {
+    const int res = d->resolution;
+    const size_t n2 = size_t(res) * size_t(res);
+    ScopedUsm<float> balb(st, n2 * 3), bh(st, n2), brgh(st, n2), bnrm(st, n2 * 3);
+    float *alb = balb.ptr, *h = bh.ptr, *rgh = brgh.ptr, *nrm = bnrm.ptr;
+    const int pat = d->pattern_id;
+    const float sc = d->scale, det = d->detail;
+    const float ph1 = float(d->seed) * 0.37f, ph2 = float(d->seed) * 1.13f;
+    const uint32_t seed = uint32_t(d->seed);
+    st.q->parallel_for(sycl::range<2>(size_t(res), size_t(res)), [=](sycl::id<2> id) {
+      int y = int(id[0]), x = int(id[1]), i = y * res + x;
+      float u = float(x) / float(res), v = float(y) / float(res);
+      auto tn = [&](float freq, float ph) {
+        float a = u * 2.0f * kPi * freq, b = v * 2.0f * kPi * freq;
+        return 0.5f + 0.25f * sycl::sin(a + ph) * sycl::cos(b - ph) + 0.25f * sycl::cos(a * 2.0f - b + ph * 1.7f);
+      };
+      float n1 = tn(sycl::max(1.0f, sycl::round(sc)), ph1);
+      float n2v = tn(sycl::max(2.0f, sycl::round(sc * 2.0f)), ph2);
+      float hv = 0.5f, ar = 0.5f, ag = 0.5f, ab = 0.5f;
+      if (pat == 0) {
+        float rows = sycl::max(2.0f, sycl::round(sc)), cols = sycl::max(2.0f, sycl::round(sc * 0.5f));
+        float ub = sycl::fmod(u * cols + 0.5f * sycl::floor(v * rows), 1.0f), vb = sycl::fmod(v * rows, 1.0f);
+        float m = sycl::clamp(sycl::min(sycl::min(ub, 1.0f - ub), sycl::min(vb, 1.0f - vb)) / 0.08f, 0.0f, 1.0f);
+        hv = sycl::clamp(0.15f + 0.78f * m + 0.07f * det * n2v, 0.0f, 1.0f);
+        ar = 0.22f + 0.45f * m; ag = 0.20f + 0.14f * m; ab = 0.19f + 0.08f * m;
+      } else if (pat == 1) {
+        float k = sycl::max(2.0f, sycl::round(sc * 2.0f));
+        float wp = 0.5f + 0.5f * sycl::sin(u * 2.0f * kPi * k), wf = 0.5f + 0.5f * sycl::sin(v * 2.0f * kPi * k);
+        float chk = float((int(sycl::floor(u * k)) + int(sycl::floor(v * k))) & 1);
+        hv = sycl::clamp(chk * wp + (1.0f - chk) * wf, 0.0f, 1.0f);
+        ar = 0.22f + 0.25f * hv; ag = 0.30f + 0.25f * hv; ab = 0.48f + 0.22f * hv;
+      } else if (pat == 2) {
+        hv = sycl::clamp(0.3f + 0.6f * (0.5f + 0.5f * sycl::sin((u * sycl::round(sc) + 0.18f * n1) * 2.0f * kPi)) + 0.1f * det * n2v, 0.0f, 1.0f);
+        ar = 0.32f + 0.34f * hv; ag = 0.19f + 0.20f * hv; ab = 0.10f + 0.10f * hv;
+      } else if (pat == 3) {
+        float k = sycl::max(2.0f, sycl::round(sc));
+        float gx = u * k, gy = v * k;
+        float gxs = sycl::fmod(gx + 0.5f * sycl::floor(gy), 1.0f) - 0.5f, gys = sycl::fmod(gy, 1.0f) - 0.5f;
+        hv = sycl::clamp(1.0f - sycl::sqrt(gxs * gxs + gys * gys) * 2.1f + 0.08f * det * n2v, 0.0f, 1.0f);
+        ar = 0.16f + 0.22f * hv; ag = 0.42f + 0.30f * hv; ab = 0.48f + 0.28f * hv;
+      } else if (pat == 4) {
+        int cells = sycl::max(2, int(sycl::round(sc)));
+        float gx = u * float(cells), gy = v * float(cells);
+        int cx = int(sycl::floor(gx)), cy = int(sycl::floor(gy));
+        float d1 = 1e9f, d2 = 1e9f;
+        for (int oy = -1; oy <= 1; ++oy)
+          for (int ox = -1; ox <= 1; ++ox) {
+            int nx = ((cx + ox) % cells + cells) % cells, ny = ((cy + oy) % cells + cells) % cells;
+            float px = float(cx + ox) + oa_h2f(nx, ny, seed), py = float(cy + oy) + oa_h2f(nx, ny, seed + 19937u);
+            float dist = sycl::sqrt((gx - px) * (gx - px) + (gy - py) * (gy - py));
+            if (dist < d1) { d2 = d1; d1 = dist; } else if (dist < d2) { d2 = dist; }
+          }
+        hv = sycl::clamp(0.12f + 0.72f * sycl::clamp((d2 - d1) / 0.14f, 0.0f, 1.0f) * (0.55f + 0.45f * sycl::clamp(1.0f - d1 * 1.15f, 0.0f, 1.0f)) + 0.10f * det * n2v, 0.0f, 1.0f);
+        ar = 0.30f + 0.28f * hv; ag = 0.29f + 0.26f * hv; ab = 0.27f + 0.24f * hv;
+      } else {
+        hv = sycl::clamp(0.65f * n1 + 0.35f * det * n2v, 0.0f, 1.0f);
+        ar = 0.35f + 0.28f * hv; ag = 0.34f + 0.27f * hv; ab = 0.33f + 0.25f * hv;
+      }
+      h[i] = hv; rgh[i] = sycl::clamp(0.85f - 0.55f * hv, 0.12f, 0.95f);
+      alb[i * 3 + 0] = ar; alb[i * 3 + 1] = ag; alb[i * 3 + 2] = ab;
+    });
+    st.q->parallel_for(sycl::range<2>(size_t(res), size_t(res)), [=](sycl::id<2> id) {
+      int y = int(id[0]), x = int(id[1]), i = y * res + x;
+      int xp = (x + 1) % res, xm = (x + res - 1) % res, yp = (y + 1) % res, ym = (y + res - 1) % res;
+      float dhx = (h[y * res + xp] - h[y * res + xm]) * 2.4f;
+      float dhy = (h[yp * res + x] - h[ym * res + x]) * 2.4f;
+      float il = sycl::rsqrt(dhx * dhx + dhy * dhy + 1.0f);
+      nrm[i * 3 + 0] = 0.5f * (-dhx * il) + 0.5f;
+      nrm[i * 3 + 1] = 0.5f * (-dhy * il) + 0.5f;
+      nrm[i * 3 + 2] = 0.5f * il + 0.5f;
+    });
+    st.q->memcpy(out_alb, alb, n2 * 3 * sizeof(float));
+    st.q->memcpy(out_h, h, n2 * sizeof(float));
+    st.q->memcpy(out_rgh, rgh, n2 * sizeof(float));
+    st.q->memcpy(out_nrm, nrm, n2 * 3 * sizeof(float));
+    st.q->wait();
+    return ANGELO_GPUSIM_BACKEND_ONEAPI;
+  }
+  catch (...) {
+    return -32;
+  }
+}
+
+static int32_t oneapi_geodesic_voxel(const AngeloGeodesicVoxelDesc *d, const uint8_t *solid_mask,
+                                     const int32_t *bone_seed_voxels, const int32_t *bone_seed_offsets,
+                                     const float *vert_pos, float *out_weights)
+{
+  OneApiState &st = get_oneapi();
+  if (!st.ready || !st.q) return -30;
+  std::lock_guard<std::mutex> lk(st.mtx);
+  try {
+    const int n = d->grid_res, n2 = n * n, n3 = n2 * n, nb = d->num_bones, nv = d->num_verts;
+    const float inv_vs = 1.0f / std::max(1e-6f, d->voxel_size), vs = d->voxel_size;
+    std::vector<int32_t> vert_vox(size_t(nv), 0);
+    for (int v = 0; v < nv; ++v) {
+      int gx = int(std::clamp((vert_pos[v * 3] - d->domain_min[0]) * inv_vs, 0.0f, float(n - 1)));
+      int gy = int(std::clamp((vert_pos[v * 3 + 1] - d->domain_min[1]) * inv_vs, 0.0f, float(n - 1)));
+      int gz = int(std::clamp((vert_pos[v * 3 + 2] - d->domain_min[2]) * inv_vs, 0.0f, float(n - 1)));
+      vert_vox[v] = gz * n2 + gy * n + gx;
+    }
+    ScopedUsm<uint8_t> bsol(st, size_t(n3));
+    ScopedUsm<float> bd0(st, size_t(n3)), bd1(st, size_t(n3));
+    ScopedUsm<uint32_t> bchg(st, 1);
+    st.q->memcpy(bsol.ptr, solid_mask, size_t(n3));
+    uint8_t *sol = bsol.ptr;
+    uint32_t *chg = bchg.ptr;
+    std::vector<float> hdist(static_cast<size_t>(n3)), raw_w(size_t(nv) * size_t(nb), 0.0f);
+    const float pwr = std::clamp(d->falloff, 0.5f, 8.0f);
+    const int max_waves = std::min(n * 3, 256);
+    for (int b = 0; b < nb; ++b) {
+      std::fill(hdist.begin(), hdist.end(), 1e20f);
+      int s0 = std::max(0, std::min(d->num_seeds, bone_seed_offsets[b]));
+      int s1 = std::max(s0, std::min(d->num_seeds, bone_seed_offsets[b + 1]));
+      for (int s = s0; s < s1; ++s) {
+        int vi = bone_seed_voxels[s];
+        if (vi >= 0 && vi < n3) hdist[vi] = 0.0f;
+      }
+      st.q->memcpy(bd0.ptr, hdist.data(), size_t(n3) * sizeof(float));
+      float *cur = bd0.ptr, *nxt = bd1.ptr;
+      for (int w = 0; w < max_waves; w += 12) {
+        st.q->memset(chg, 0, sizeof(uint32_t));
+        for (int k = 0; k < std::min(12, max_waves - w); ++k) {
+          st.q->parallel_for(sycl::range<3>(size_t(n), size_t(n), size_t(n)), [=](sycl::id<3> id) {
+            int z = int(id[0]), y = int(id[1]), x = int(id[2]);
+            int idx = idx3(x, y, z, n);
+            float best = cur[idx], orig = best;
+            if (!sol[idx]) { nxt[idx] = best; return; }
+            for (int dz = -1; dz <= 1; ++dz) {
+              int nz = z + dz; if (nz < 0 || nz >= n) continue;
+              for (int dy = -1; dy <= 1; ++dy) {
+                int ny = y + dy; if (ny < 0 || ny >= n) continue;
+                for (int dx = -1; dx <= 1; ++dx) {
+                  if (!dx && !dy && !dz) continue;
+                  int nx = x + dx; if (nx < 0 || nx >= n) continue;
+                  int nidx = idx3(nx, ny, nz, n);
+                  if (!sol[nidx]) continue;
+                  int manh = sycl::abs(dx) + sycl::abs(dy) + sycl::abs(dz);
+                  if (manh > 1) {
+                    bool br = (dx && sol[idx3(nx, y, z, n)]) || (dy && sol[idx3(x, ny, z, n)]) || (dz && sol[idx3(x, y, nz, n)]);
+                    if (!br) continue;
+                  }
+                  float step = (manh == 1) ? vs : ((manh == 2) ? (vs * 1.41421356f) : (vs * 1.73205081f));
+                  float cand = cur[nidx] + step;
+                  if (cand < best) best = cand;
+                }
+              }
+            }
+            nxt[idx] = best;
+            if (best + 1e-6f < orig) {
+              sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device> a(*chg);
+              if (a.load() == 0u) a.store(1u);
+            }
+          });
+          std::swap(cur, nxt);
+        }
+        uint32_t hchg = 0;
+        st.q->memcpy(&hchg, chg, sizeof(uint32_t)).wait();
+        if (hchg == 0u) break;
+      }
+      st.q->memcpy(hdist.data(), cur, size_t(n3) * sizeof(float)).wait();
+      for (int v = 0; v < nv; ++v) {
+        float gd = hdist[vert_vox[v]];
+        raw_w[size_t(v) * size_t(nb) + size_t(b)] = (gd < 1e10f) ? (1.0f / std::pow(gd + vs * 0.25f, pwr)) : 0.0f;
+      }
+    }
+    for (int v = 0; v < nv; ++v) {
+      float s = 0.0f;
+      for (int b = 0; b < nb; ++b) s += raw_w[size_t(v) * size_t(nb) + size_t(b)];
+      float inv_s = (s > 1e-12f) ? (1.0f / s) : 0.0f;
+      for (int b = 0; b < nb; ++b) out_weights[size_t(v) * size_t(nb) + size_t(b)] = raw_w[size_t(v) * size_t(nb) + size_t(b)] * inv_s;
+    }
+    return ANGELO_GPUSIM_BACKEND_ONEAPI;
+  }
+  catch (...) {
+    return -32;
+  }
+}
+
+static int32_t oneapi_retopo_smooth(const AngeloRetopoSmoothDesc *d, const int32_t *csr_row_ptr,
+                                    const int32_t *csr_nbrs, const int32_t *color_offsets,
+                                    const int32_t *color_verts, const float *normals,
+                                    const uint8_t *fixed_mask, float *inout_orient, float *inout_pos)
+{
+  OneApiState &st = get_oneapi();
+  if (!st.ready || !st.q) return -30;
+  std::lock_guard<std::mutex> lk(st.mtx);
+  try {
+    const int nv = d->num_verts, ne = csr_row_ptr[nv], ncv = color_offsets[d->num_colors];
+    ScopedUsm<int32_t> brow(st, size_t(nv + 1)), bnbr(st, size_t(std::max(1, ne))), bcv(st, size_t(std::max(1, ncv)));
+    ScopedUsm<float> bnrm(st, size_t(nv) * 3), bori(st, size_t(nv) * 3), bpos(st, d->mode == 1 ? size_t(nv) * 3 : 4);
+    ScopedUsm<uint8_t> bfix(st, size_t(nv));
+    st.q->memcpy(brow.ptr, csr_row_ptr, size_t(nv + 1) * sizeof(int32_t));
+    if (ne > 0) st.q->memcpy(bnbr.ptr, csr_nbrs, size_t(ne) * sizeof(int32_t));
+    if (ncv > 0) st.q->memcpy(bcv.ptr, color_verts, size_t(ncv) * sizeof(int32_t));
+    st.q->memcpy(bnrm.ptr, normals, size_t(nv) * 3 * sizeof(float));
+    st.q->memcpy(bori.ptr, inout_orient, size_t(nv) * 3 * sizeof(float));
+    if (d->mode == 1) st.q->memcpy(bpos.ptr, inout_pos, size_t(nv) * 3 * sizeof(float));
+    if (fixed_mask) st.q->memcpy(bfix.ptr, fixed_mask, size_t(nv));
+    else st.q->memset(bfix.ptr, 0, size_t(nv));
+    int32_t *row = brow.ptr, *nbr = bnbr.ptr, *cv = bcv.ptr;
+    float *nrm = bnrm.ptr, *ori = bori.ptr, *pos = bpos.ptr;
+    uint8_t *fix = bfix.ptr;
+    const float sc = std::max(1e-6f, d->scale), isc = d->inv_scale > 0.0f ? d->inv_scale : (1.0f / sc);
+    const float damp = std::clamp(d->damping, 0.1f, 1.0f);
+    for (int it = 0; it < d->iterations; ++it) {
+      for (int c = 0; c < d->num_colors; ++c) {
+        int c0 = color_offsets[c], cnt = color_offsets[c + 1] - c0;
+        if (cnt <= 0) continue;
+        if (d->mode == 0) {
+          st.q->parallel_for(sycl::range<1>(size_t(cnt)), [=](sycl::id<1> tid) {
+            int v = cv[c0 + int(tid[0])];
+            if (v < 0 || v >= nv || fix[v]) return;
+            int r0 = row[v], r1 = row[v + 1]; if (r1 <= r0) return;
+            float nx = nrm[v * 3], ny = nrm[v * 3 + 1], nz = nrm[v * 3 + 2];
+            float rx = ori[v * 3], ry = ori[v * 3 + 1], rz = ori[v * 3 + 2];
+            float ax = rx * (1.0f - damp), ay = ry * (1.0f - damp), az = rz * (1.0f - damp);
+            float wn = damp / float(r1 - r0);
+            for (int e = r0; e < r1; ++e) {
+              int nb = nbr[e];
+              float ox = ori[nb * 3], oy = ori[nb * 3 + 1], oz = ori[nb * 3 + 2];
+              float dn = ox * nx + oy * ny + oz * nz;
+              float c0x = ox - nx * dn, c0y = oy - ny * dn, c0z = oz - nz * dn;
+              float l0 = sycl::sqrt(c0x * c0x + c0y * c0y + c0z * c0z);
+              if (l0 > 1e-7f) { c0x /= l0; c0y /= l0; c0z /= l0; } else { c0x = rx; c0y = ry; c0z = rz; }
+              float c1x = ny * c0z - nz * c0y, c1y = nz * c0x - nx * c0z, c1z = nx * c0y - ny * c0x;
+              float d0 = rx * c0x + ry * c0y + rz * c0z, d1 = rx * c1x + ry * c1y + rz * c1z;
+              if (sycl::fabs(d0) >= sycl::fabs(d1)) {
+                float s = (d0 >= 0.0f) ? wn : -wn; ax += c0x * s; ay += c0y * s; az += c0z * s;
+              } else {
+                float s = (d1 >= 0.0f) ? wn : -wn; ax += c1x * s; ay += c1y * s; az += c1z * s;
+              }
+            }
+            float dn = ax * nx + ay * ny + az * nz;
+            ax -= nx * dn; ay -= ny * dn; az -= nz * dn;
+            float len = sycl::sqrt(ax * ax + ay * ay + az * az);
+            if (len > 1e-7f) { ori[v * 3] = ax / len; ori[v * 3 + 1] = ay / len; ori[v * 3 + 2] = az / len; }
+          });
+        } else {
+          st.q->parallel_for(sycl::range<1>(size_t(cnt)), [=](sycl::id<1> tid) {
+            int v = cv[c0 + int(tid[0])];
+            if (v < 0 || v >= nv || fix[v]) return;
+            int r0 = row[v], r1 = row[v + 1]; if (r1 <= r0) return;
+            float nx = nrm[v * 3], ny = nrm[v * 3 + 1], nz = nrm[v * 3 + 2];
+            float ox = ori[v * 3], oy = ori[v * 3 + 1], oz = ori[v * 3 + 2];
+            float tx = ny * oz - nz * oy, ty = nz * ox - nx * oz, tz = nx * oy - ny * ox;
+            float px = pos[v * 3], py = pos[v * 3 + 1], pz = pos[v * 3 + 2];
+            float ax = 0.0f, ay = 0.0f, az = 0.0f;
+            for (int e = r0; e < r1; ++e) {
+              int nb = nbr[e];
+              float pnx = pos[nb * 3], pny = pos[nb * 3 + 1], pnz = pos[nb * 3 + 2];
+              float dx = px - pnx, dy = py - pny, dz = pz - pnz;
+              float ku = sycl::rint((dx * ox + dy * oy + dz * oz) * isc);
+              float kv = sycl::rint((dx * tx + dy * ty + dz * tz) * isc);
+              ax += pnx + (ku * ox + kv * tx) * sc;
+              ay += pny + (ku * oy + kv * ty) * sc;
+              az += pnz + (ku * oz + kv * tz) * sc;
+            }
+            float inv_u = 1.0f / float(r1 - r0);
+            float ddx = (ax * inv_u - px) * damp, ddy = (ay * inv_u - py) * damp, ddz = (az * inv_u - pz) * damp;
+            float dn = ddx * nx + ddy * ny + ddz * nz;
+            pos[v * 3] = px + ddx - nx * dn; pos[v * 3 + 1] = py + ddy - ny * dn; pos[v * 3 + 2] = pz + ddz - nz * dn;
+          });
+        }
+      }
+    }
+    if (d->mode == 0) st.q->memcpy(inout_orient, ori, size_t(nv) * 3 * sizeof(float));
+    else st.q->memcpy(inout_pos, pos, size_t(nv) * 3 * sizeof(float));
+    st.q->wait();
+    return ANGELO_GPUSIM_BACKEND_ONEAPI;
+  }
+  catch (...) {
+    return -32;
+  }
+}
+
+static int32_t oneapi_proc_dag(const AngeloProcDagOpDesc *d, const float *in_a, const float *in_b, float *out_buf)
+{
+  OneApiState &st = get_oneapi();
+  if (!st.ready || !st.q) return -30;
+  if ((d->op_kind == ANGELO_PROCDAG_WARP || d->op_kind == ANGELO_PROCDAG_SLOPE_BLUR) && (!in_a || !in_b)) {
+    return -2;
+  }
+  if ((d->op_kind == ANGELO_PROCDAG_LEVELS || d->op_kind == ANGELO_PROCDAG_HISTOGRAM_SCAN ||
+       d->op_kind == ANGELO_PROCDAG_HEIGHT_TO_NORMAL || d->op_kind == ANGELO_PROCDAG_HEIGHT_TO_AO) &&
+      !in_a)
+  {
+    return -2;
+  }
+  std::lock_guard<std::mutex> lk(st.mtx);
+  try {
+    const int res = d->resolution;
+    const size_t n2 = size_t(res) * size_t(res);
+    const size_t out_n = (d->op_kind == ANGELO_PROCDAG_HEIGHT_TO_NORMAL) ? (n2 * 3) : n2;
+    const bool has_a = (in_a != nullptr), has_b = (in_b != nullptr);
+    ScopedUsm<float> ba(st, has_a ? n2 : 4), bb(st, has_b ? n2 : 4), bout(st, out_n);
+    if (has_a) st.q->memcpy(ba.ptr, in_a, n2 * sizeof(float));
+    else st.q->memset(ba.ptr, 0, 4 * sizeof(float));
+    if (has_b) st.q->memcpy(bb.ptr, in_b, n2 * sizeof(float));
+    else st.q->memset(bb.ptr, 0, 4 * sizeof(float));
+    const float *a = ba.ptr, *b = bb.ptr;
+    float *out = bout.ptr;
+    const AngeloProcDagOpDesc P = *d;
+    const uint32_t seed = uint32_t(P.seed);
+    auto sample_wrap = [](const float *img, int r, float su, float sv) -> float {
+      float fx = (su - sycl::floor(su)) * float(r), fy = (sv - sycl::floor(sv)) * float(r);
+      int x0 = int(sycl::floor(fx)) % r, y0 = int(sycl::floor(fy)) % r;
+      if (x0 < 0) x0 += r;
+      if (y0 < 0) y0 += r;
+      int x1 = (x0 + 1) % r, y1 = (y0 + 1) % r;
+      float tx = fx - sycl::floor(fx), ty = fy - sycl::floor(fy);
+      float c0 = img[y0 * r + x0] * (1.0f - tx) + img[y0 * r + x1] * tx;
+      float c1 = img[y1 * r + x0] * (1.0f - tx) + img[y1 * r + x1] * tx;
+      return c0 * (1.0f - ty) + c1 * ty;
+    };
+    st.q->parallel_for(sycl::range<2>(size_t(res), size_t(res)), [=](sycl::id<2> id) {
+      int y = int(id[0]), x = int(id[1]), idx = y * res + x;
+      float inv_r = 1.0f / float(res), u = float(x) * inv_r, v = float(y) * inv_r;
+      if (P.op_kind == 0) {
+        int oct = sycl::clamp(P.octaves, 1, 8);
+        float pers = sycl::clamp(P.param0 > 0.0f ? P.param0 : 0.5f, 0.1f, 0.95f);
+        float lac = sycl::clamp(P.param1 > 0.0f ? P.param1 : 2.0f, 1.2f, 4.0f);
+        int per = sycl::max(2, int(sycl::rint(sycl::max(1.0f, P.scale))));
+        float amp = 1.0f, norm = 0.0f, acc = 0.0f;
+        for (int o = 0; o < oct; ++o) {
+          acc += amp * oa_tnoise(u, v, per, seed + uint32_t(o) * 97u);
+          norm += amp; amp *= pers; per = sycl::max(per + 1, int(sycl::rint(float(per) * lac)));
+        }
+        out[idx] = sycl::clamp(acc / sycl::max(1e-6f, norm), 0.0f, 1.0f);
+      } else if (P.op_kind == 1) {
+        int cells = sycl::max(2, int(sycl::rint(sycl::max(1.0f, P.scale))));
+        float jit = sycl::clamp(P.param3 > 0.0f ? P.param3 : 0.85f, 0.0f, 1.0f);
+        float gx = u * float(cells), gy = v * float(cells);
+        int cx = int(sycl::floor(gx)), cy = int(sycl::floor(gy));
+        float d1 = 1e9f, d2 = 1e9f;
+        for (int oy = -1; oy <= 1; ++oy)
+          for (int ox = -1; ox <= 1; ++ox) {
+            int nx = ((cx + ox) % cells + cells) % cells, ny = ((cy + oy) % cells + cells) % cells;
+            float px = float(cx + ox) + 0.5f + (oa_h2f(nx, ny, seed) - 0.5f) * jit;
+            float py = float(cy + oy) + 0.5f + (oa_h2f(nx, ny, seed + 19937u) - 0.5f) * jit;
+            float dist = sycl::sqrt((gx - px) * (gx - px) + (gy - py) * (gy - py));
+            if (dist < d1) { d2 = d1; d1 = dist; } else if (dist < d2) { d2 = dist; }
+          }
+        out[idx] = sycl::clamp((P.param0 >= 0.5f) ? (d2 - d1) : d1, 0.0f, 1.0f);
+      } else if (P.op_kind == 2) {
+        int xp = (x + 1) % res, xm = (x + res - 1) % res;
+        int yp = (y + 1) % res, ym = (y + res - 1) % res;
+        float gx = (b[y * res + xp] - b[y * res + xm]) * 0.5f;
+        float gy = (b[yp * res + x] - b[ym * res + x]) * 0.5f;
+        out[idx] = sycl::clamp(sample_wrap(a, res, u + gx * P.param0 * 0.1f, v + gy * P.param0 * 0.1f), 0.0f, 1.0f);
+      } else if (P.op_kind == 3) {
+        float intensity = P.param0 * 0.02f;
+        int samples = sycl::clamp(int(sycl::rint(P.param2)), 2, 16);
+        float cu = u, cv = v, acc = a[idx];
+        for (int s = 1; s < samples; ++s) {
+          float fu = cu - sycl::floor(cu), fv = cv - sycl::floor(cv);
+          int ix = int(sycl::floor(fu * float(res))) % res;
+          int iy = int(sycl::floor(fv * float(res))) % res;
+          float gx = (b[iy * res + ((ix + 1) % res)] - b[iy * res + ((ix + res - 1) % res)]) * 0.5f;
+          float gy = (b[((iy + 1) % res) * res + ix] - b[((iy + res - 1) % res) * res + ix]) * 0.5f;
+          cu += gx * intensity; cv += gy * intensity;
+          acc += sample_wrap(a, res, cu, cv);
+        }
+        out[idx] = sycl::clamp(acc / float(samples), 0.0f, 1.0f);
+      } else if (P.op_kind == 4) {
+        float t = sycl::clamp((a[idx] - P.param0) / sycl::max(1e-5f, P.param1 - P.param0), 0.0f, 1.0f);
+        t = sycl::pow(t, 1.0f / sycl::clamp(P.param2 > 0.0f ? P.param2 : 1.0f, 0.05f, 10.0f));
+        out[idx] = sycl::clamp(P.param3 + t * (P.param4 - P.param3), 0.0f, 1.0f);
+      } else if (P.op_kind == 5) {
+        float hw = sycl::max(1e-4f, (1.0f - sycl::clamp(P.param1, 0.0f, 0.999f)) * 0.5f);
+        out[idx] = sycl::clamp((a[idx] - (P.param0 - hw)) / sycl::max(1e-5f, 2.0f * hw), 0.0f, 1.0f);
+      } else if (P.op_kind == 6) {
+        float av = has_a ? a[idx] : 0.0f, bv = has_b ? b[idx] : 0.0f;
+        float f = sycl::clamp(P.param2, 0.0f, 1.0f), rv = bv;
+        if (P.blend_mode == 1) rv = av + bv;
+        else if (P.blend_mode == 2) rv = av * bv;
+        else if (P.blend_mode == 3) rv = 1.0f - (1.0f - av) * (1.0f - bv);
+        else if (P.blend_mode == 4) rv = sycl::max(av, bv);
+        else if (P.blend_mode == 5) rv = sycl::min(av, bv);
+        else if (P.blend_mode == 6) rv = (av < 0.5f) ? (2.0f * av * bv) : (1.0f - 2.0f * (1.0f - av) * (1.0f - bv));
+        out[idx] = sycl::clamp(av * (1.0f - f) + rv * f, 0.0f, 1.0f);
+      } else if (P.op_kind == 7) {
+        float str = (P.param0 > 0.0f) ? P.param0 : 2.4f;
+        int xp = (x + 1) % res, xm = (x + res - 1) % res, yp = (y + 1) % res, ym = (y + res - 1) % res;
+        float dhx = (a[y * res + xp] - a[y * res + xm]) * str;
+        float dhy = (a[yp * res + x] - a[ym * res + x]) * str;
+        float il = sycl::rsqrt(dhx * dhx + dhy * dhy + 1.0f);
+        out[idx * 3 + 0] = 0.5f * (-dhx * il) + 0.5f;
+        out[idx * 3 + 1] = 0.5f * (-dhy * il) + 0.5f;
+        out[idx * 3 + 2] = 0.5f * il + 0.5f;
+      } else if (P.op_kind == 8) {
+        float str = (P.param0 > 0.0f) ? P.param0 : 1.0f;
+        int rad = sycl::clamp(int(sycl::rint(P.param1 > 0.0f ? P.param1 : 8.0f)), 1, 32);
+        float h0 = a[idx], occ = 0.0f;
+        for (int dir = 0; dir < 8; ++dir) {
+          float ang = float(dir) * (2.0f * kPi / 8.0f);
+          float dx = sycl::cos(ang), dy = sycl::sin(ang), ms = 0.0f;
+          for (int step = 1; step <= rad; ++step) {
+            int sx = ((x + int(sycl::rint(dx * float(step)))) % res + res) % res;
+            int sy = ((y + int(sycl::rint(dy * float(step)))) % res + res) % res;
+            float sl = (a[sy * res + sx] - h0) / (float(step) * inv_r * 8.0f + 1e-4f);
+            if (sl > ms) ms = sl;
+          }
+          occ += ms * sycl::rsqrt(1.0f + ms * ms);
+        }
+        out[idx] = sycl::clamp(1.0f - (occ * 0.125f) * str, 0.0f, 1.0f);
+      } else {
+        out[idx] = a[idx];
+      }
+    });
+    st.q->memcpy(out_buf, out, out_n * sizeof(float)).wait();
+    return ANGELO_GPUSIM_BACKEND_ONEAPI;
+  }
+  catch (...) {
+    return -32;
+  }
+}
+
+static int32_t oneapi_liquid(const AngeloLiquidDesc * /*d*/, float * /*inout_pos*/, float * /*inout_vel*/,
+                             const float * /*tris*/, int32_t /*ntris*/, int32_t * /*out_hits*/)
+{
+  /* Full PBF density + mesh-collider parity is not yet ported to SYCL; return -1 so dispatcher
+   * cleanly falls back to the full-physics multi-threaded CPU solver instead of skipping collisions. */
+  return -1;
+}
+
+static int32_t oneapi_xpbd_strands(const AngeloXpbdStrandsDesc *d, float *inout_pos, float *inout_vel,
+                                   const float *rest_lens, const float *spheres, int32_t nsph)
+{
+  OneApiState &st = get_oneapi();
+  if (!st.ready || !st.q) return -30;
+  std::lock_guard<std::mutex> lk(st.mtx);
+  try {
+    const int ns = d->num_strands, np = d->pts_per_strand;
+    const size_t cnt3 = size_t(ns) * size_t(np) * 3;
+    const size_t cntr = size_t(ns) * size_t(np - 1);
+    ScopedUsm<float> bpos(st, cnt3), bvel(st, cnt3), bold(st, cnt3), brl(st, cntr);
+    ScopedUsm<float> bsph(st, size_t(std::max(1, nsph)) * 4);
+    st.q->memcpy(bpos.ptr, inout_pos, cnt3 * sizeof(float));
+    st.q->memcpy(bvel.ptr, inout_vel, cnt3 * sizeof(float));
+    st.q->memcpy(brl.ptr, rest_lens, cntr * sizeof(float));
+    if (spheres && nsph > 0) st.q->memcpy(bsph.ptr, spheres, size_t(nsph) * 4 * sizeof(float));
+    float *pos = bpos.ptr, *vel = bvel.ptr, *old_pos = bold.ptr, *rl = brl.ptr, *sph = bsph.ptr;
+    const float sdt = d->dt / float(d->substeps), inv_dt = 1.0f / std::max(1e-6f, sdt);
+    const float damp = std::exp(-std::max(0.0f, d->damping) * sdt);
+    const float as = d->compliance_stretch / (sdt * sdt), ab = d->compliance_bend / (sdt * sdt);
+    const int iters = d->iters, nsc = (spheres && nsph > 0) ? nsph : 0;
+    const float fz = d->floor_z, gx = d->gravity[0] + d->wind[0], gy = d->gravity[1] + d->wind[1], gz = d->gravity[2] + d->wind[2];
+    for (int s = 0; s < d->frames * d->substeps; ++s) {
+      st.q->parallel_for(sycl::range<1>(size_t(ns)), [=](sycl::id<1> id) {
+        int si = int(id[0]), base = si * np * 3, rbase = si * (np - 1);
+        for (int i = 0; i < np; ++i) {
+          int ii = base + i * 3;
+          old_pos[ii] = pos[ii]; old_pos[ii + 1] = pos[ii + 1]; old_pos[ii + 2] = pos[ii + 2];
+          if (i > 0) {
+            pos[ii] += (vel[ii] + gx * sdt) * damp * sdt;
+            pos[ii + 1] += (vel[ii + 1] + gy * sdt) * damp * sdt;
+            pos[ii + 2] += (vel[ii + 2] + gz * sdt) * damp * sdt;
+          }
+        }
+        for (int it = 0; it < iters; ++it) {
+          for (int i = 0; i < np - 1; ++i) {
+            float w0 = (i == 0) ? 0.0f : 1.0f;
+            int i0 = base + i * 3, i1 = base + (i + 1) * 3;
+            float dx = pos[i1] - pos[i0], dy = pos[i1 + 1] - pos[i0 + 1], dz = pos[i1 + 2] - pos[i0 + 2];
+            float len = sycl::sqrt(dx * dx + dy * dy + dz * dz);
+            if (len > 1e-6f) {
+              float err = (len - rl[rbase + i]) / ((w0 + 1.0f + as) * len);
+              pos[i0] += w0 * err * dx; pos[i0 + 1] += w0 * err * dy; pos[i0 + 2] += w0 * err * dz;
+              pos[i1] -= err * dx; pos[i1 + 1] -= err * dy; pos[i1 + 2] -= err * dz;
+            }
+          }
+          for (int i = 0; i < np - 2; ++i) {
+            float w0 = (i == 0) ? 0.0f : 1.0f;
+            int i0 = base + i * 3, i2 = base + (i + 2) * 3;
+            float rest2 = rl[rbase + i] + rl[rbase + i + 1];
+            float dx = pos[i2] - pos[i0], dy = pos[i2 + 1] - pos[i0 + 1], dz = pos[i2 + 2] - pos[i0 + 2];
+            float len = sycl::sqrt(dx * dx + dy * dy + dz * dz);
+            if (len > 1e-6f && len < rest2) {
+              float err = (len - rest2) / ((w0 + 1.0f + ab) * len);
+              pos[i0] += w0 * err * dx; pos[i0 + 1] += w0 * err * dy; pos[i0 + 2] += w0 * err * dz;
+              pos[i2] -= err * dx; pos[i2 + 1] -= err * dy; pos[i2 + 2] -= err * dz;
+            }
+          }
+          for (int i = 1; i < np; ++i) {
+            int ii = base + i * 3;
+            if (pos[ii + 2] < fz) pos[ii + 2] = fz;
+            for (int k = 0; k < nsc; ++k) {
+              float cx = sph[k * 4], cy = sph[k * 4 + 1], cz = sph[k * 4 + 2], cr = sph[k * 4 + 3];
+              float rx = pos[ii] - cx, ry = pos[ii + 1] - cy, rz = pos[ii + 2] - cz;
+              float dist = sycl::sqrt(rx * rx + ry * ry + rz * rz);
+              if (dist < cr && dist > 1e-6f) {
+                float sc = cr / dist;
+                pos[ii] = cx + rx * sc; pos[ii + 1] = cy + ry * sc; pos[ii + 2] = cz + rz * sc;
+              }
+            }
+          }
+        }
+        for (int i = 1; i < np; ++i) {
+          int ii = base + i * 3;
+          vel[ii] = sycl::clamp((pos[ii] - old_pos[ii]) * inv_dt, -25.0f, 25.0f);
+          vel[ii + 1] = sycl::clamp((pos[ii + 1] - old_pos[ii + 1]) * inv_dt, -25.0f, 25.0f);
+          vel[ii + 2] = sycl::clamp((pos[ii + 2] - old_pos[ii + 2]) * inv_dt, -25.0f, 25.0f);
+        }
+      });
+    }
+    st.q->memcpy(inout_pos, pos, cnt3 * sizeof(float));
+    st.q->memcpy(inout_vel, vel, cnt3 * sizeof(float));
+    st.q->wait();
+    return ANGELO_GPUSIM_BACKEND_ONEAPI;
+  }
+  catch (...) {
+    return -32;
+  }
+}
+
+static int32_t oneapi_crowd_rvo(const AngeloCrowdRvoDesc *d, float *inout_pos, float *inout_vel,
+                                const float *goals, const float *obs, float *out_traj, int32_t *out_viol)
+{
+  OneApiState &st = get_oneapi();
+  if (!st.ready || !st.q) return -30;
+  std::lock_guard<std::mutex> lk(st.mtx);
+  try {
+    const int na = d->agent_count, no = (obs && d->obstacle_count > 0) ? d->obstacle_count : 0;
+    ScopedUsm<float> bp0(st, size_t(na) * 2), bv0(st, size_t(na) * 2), bp1(st, size_t(na) * 2), bv1(st, size_t(na) * 2);
+    ScopedUsm<float> bg(st, size_t(na) * 2), bo(st, size_t(std::max(1, no)) * 3);
+    ScopedUsm<float> btr(st, out_traj ? size_t(d->frames) * size_t(na) * 2 : 4);
+    ScopedUsm<int32_t> bvc(st, 1);
+    st.q->memcpy(bp0.ptr, inout_pos, size_t(na) * 2 * sizeof(float));
+    st.q->memcpy(bv0.ptr, inout_vel, size_t(na) * 2 * sizeof(float));
+    st.q->memcpy(bg.ptr, goals, size_t(na) * 2 * sizeof(float));
+    if (no > 0) st.q->memcpy(bo.ptr, obs, size_t(no) * 3 * sizeof(float));
+    st.q->memset(bvc.ptr, 0, sizeof(int32_t));
+    float *p0 = bp0.ptr, *v0 = bv0.ptr, *p1 = bp1.ptr, *v1 = bv1.ptr, *g = bg.ptr, *o = bo.ptr, *tr = btr.ptr;
+    int32_t *vc = bvc.ptr;
+    const AngeloCrowdRvoDesc P = *d;
+    const int write_tr = out_traj ? 1 : 0;
+    for (int f = 0; f < d->frames; ++f) {
+      st.q->parallel_for(sycl::range<1>(size_t(na)), [=](sycl::id<1> id) {
+        int i = int(id[0]);
+        float px = p0[i * 2], py = p0[i * 2 + 1], vx = v0[i * 2], vy = v0[i * 2 + 1];
+        float gx = g[i * 2] - px, gy = g[i * 2 + 1] - py, gd = sycl::sqrt(gx * gx + gy * gy);
+        float pvx = (gd > 1e-4f) ? (gx / gd) * sycl::min(P.max_speed, gd / sycl::max(0.05f, P.dt)) : 0.0f;
+        float pvy = (gd > 1e-4f) ? (gy / gd) * sycl::min(P.max_speed, gd / sycl::max(0.05f, P.dt)) : 0.0f;
+        float avx = pvx, avy = pvy, nd2 = P.neighbor_dist * P.neighbor_dist;
+        float r2_min = (2.0f * P.radius) * (2.0f * P.radius), inv_tau = 1.0f / sycl::max(0.05f, P.time_horizon);
+        float comb_r = 2.0f * P.radius * 1.12f;
+        for (int j = 0; j < na; ++j) {
+          if (j == i) continue;
+          float rx = p0[j * 2] - px, ry = p0[j * 2 + 1] - py, d2 = rx * rx + ry * ry;
+          if (d2 > nd2) continue;
+          if (d2 < r2_min * 0.85f && i < j) {
+            sycl::atomic_ref<int32_t, sycl::memory_order::relaxed, sycl::memory_scope::device> a(*vc);
+            a.fetch_add(1);
+          }
+          if (d2 < 1e-9f) continue;
+          float dist = sycl::sqrt(d2), nx = rx / dist, ny = ry / dist;
+          float app = (vx - v0[j * 2]) * nx + (vy - v0[j * 2 + 1]) * ny;
+          if (dist < comb_r) { float push = (comb_r - dist) * inv_tau * 1.4f; avx -= nx * push; avy -= ny * push; }
+          else if (app > 0.0f) {
+            float ttc = (dist - comb_r) / sycl::max(1e-4f, app);
+            if (ttc < P.time_horizon) {
+              float w = 0.5f * (P.time_horizon - ttc) * inv_tau * P.max_speed;
+              avx += (-nx * 0.7f - ny * 0.7f) * w; avy += (-ny * 0.7f + nx * 0.7f) * w;
+            }
+          }
+        }
+        for (int k = 0; k < no; ++k) {
+          float ox = o[k * 3] - px, oy = o[k * 3 + 1] - py, orad = o[k * 3 + 2] + P.radius * 1.15f;
+          float dist = sycl::sqrt(ox * ox + oy * oy);
+          if (dist < orad + P.radius && dist > 1e-5f) {
+            float nx = ox / dist, ny = oy / dist, push = sycl::max(0.0f, orad + P.radius - dist) * inv_tau * 2.0f;
+            avx += (-nx * 0.85f - ny * 0.52f) * push; avy += (-ny * 0.85f + nx * 0.52f) * push;
+          }
+        }
+        float nvx = vx * 0.35f + avx * 0.65f, nvy = vy * 0.35f + avy * 0.65f, sp = sycl::sqrt(nvx * nvx + nvy * nvy);
+        if (sp > P.max_speed && sp > 1e-6f) { nvx *= P.max_speed / sp; nvy *= P.max_speed / sp; }
+        float npx = px + nvx * P.dt, npy = py + nvy * P.dt;
+        v1[i * 2] = nvx; v1[i * 2 + 1] = nvy; p1[i * 2] = npx; p1[i * 2 + 1] = npy;
+        if (write_tr) { tr[(f * na + i) * 2] = npx; tr[(f * na + i) * 2 + 1] = npy; }
+      });
+      std::swap(p0, p1); std::swap(v0, v1);
+    }
+    st.q->memcpy(inout_pos, p0, size_t(na) * 2 * sizeof(float));
+    st.q->memcpy(inout_vel, v0, size_t(na) * 2 * sizeof(float));
+    if (out_traj) st.q->memcpy(out_traj, tr, size_t(d->frames) * size_t(na) * 2 * sizeof(float));
+    if (out_viol) st.q->memcpy(out_viol, vc, sizeof(int32_t));
+    st.q->wait();
+    return ANGELO_GPUSIM_BACKEND_ONEAPI;
+  }
+  catch (...) {
+    return -32;
+  }
+}
+
+}  // namespace
+
+extern "C" {
+
+static const AngeloGpuSimBackendVTable kOneApiVTable = {
+    oneapi_available,
+    oneapi_purge_pool,
+    oneapi_pool_stats,
+    oneapi_smoke,
+    oneapi_liquid,
+    oneapi_erosion,
+    oneapi_proctex,
+    nullptr, /* mpm falls back to multi-core CPU when not overridden */
+    oneapi_xpbd_strands,
+    oneapi_crowd_rvo,
+    oneapi_geodesic_voxel,
+    oneapi_retopo_smooth,
+    nullptr, /* uv_pack falls back to parallel 64-bit bitmask CPU */
+    oneapi_proc_dag,
+};
+
+ANGELO_GPUSIM_API const AngeloGpuSimBackendVTable *angelo_gpu_sim_oneapi_get_vtable(void)
+{
+  return &kOneApiVTable;
+}
+
+}  // extern "C"
+
+#endif  /* ANGELO_GPUSIM_HAS_ONEAPI */

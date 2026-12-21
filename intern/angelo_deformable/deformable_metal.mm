@@ -232,6 +232,32 @@ static id<MTLBuffer> make_buf(id<MTLDevice> dev, const void *data, size_t bytes)
   return b;
 }
 
+static id<MTLBuffer> make_private_buf(id<MTLDevice> dev, size_t bytes) {
+  if (!dev) return nil;
+  size_t alloc_bytes = std::max<size_t>(bytes, 16);
+  const NSUInteger max_len = dev.maxBufferLength;
+  if (max_len > 0 && alloc_bytes > static_cast<size_t>(max_len)) {
+    return nil;
+  }
+  return [dev newBufferWithLength:alloc_bytes options:MTLResourceStorageModePrivate];
+}
+
+static bool reuse_or_make_buf(id<MTLDevice> dev, __strong id<MTLBuffer> &slot, const void *data, size_t bytes) {
+  const size_t req = std::max<size_t>(bytes, 16);
+  if (slot && slot.length >= req && slot.contents) {
+    if (data && bytes > 0) {
+      std::memcpy(slot.contents, data, bytes);
+    } else {
+      std::memset(slot.contents, 0, req);
+    }
+    return true;
+  }
+  id<MTLBuffer> fresh = make_buf(dev, data, bytes);
+  if (!fresh) return false;
+  slot = fresh;
+  return true;
+}
+
 static inline void dispatch_1d(id<MTLComputeCommandEncoder> enc, id<MTLComputePipelineState> pso, int32_t count) {
   if (count <= 0) return;
   NSUInteger tg = std::min<NSUInteger>(pso.maxTotalThreadsPerThreadgroup, 256);
@@ -659,23 +685,31 @@ MetalContext *metal_create(CoreState &st) {
     if (st.weights.valid()) {
       ctx->has_weights = true;
       const auto &w = st.weights;
+      const NSUInteger uV = static_cast<NSUInteger>(V);
+      const char *fp32_env = std::getenv("ANGELO_DEFORMABLE_FP32_NN");
+      const char *fp16_env = std::getenv("ANGELO_DEFORMABLE_FP16_NN");
+      bool force_fp32 = (fp32_env && fp32_env[0] == '1');
+      bool force_fp16 = (fp16_env && fp16_env[0] == '1');
+      ctx->use_fp16_nn = !force_fp32 && (force_fp16 || V >= 2048);
+
+      auto req_priv = [&](size_t bytes) -> id<MTLBuffer> {
+        id<MTLBuffer> b = make_private_buf(dev, bytes);
+        if (!b) alloc_ok = false;
+        return b;
+      };
+
       ctx->w_enc0_w = req_buf(w.enc0_w.data(), w.enc0_w.size() * sizeof(float));
       ctx->w_enc0_b = req_buf(w.enc0_b.data(), w.enc0_b.size() * sizeof(float));
-      ctx->w_enc2_w = req_buf(w.enc2_w.data(), w.enc2_w.size() * sizeof(float));
       ctx->w_enc2_b = req_buf(w.enc2_b.data(), w.enc2_b.size() * sizeof(float));
       ctx->w_norm1_w = req_buf(w.norm1_w.data(), w.norm1_w.size() * sizeof(float));
       ctx->w_norm1_b = req_buf(w.norm1_b.data(), w.norm1_b.size() * sizeof(float));
-      ctx->w_proj_w = req_buf(w.proj_w.data(), w.proj_w.size() * sizeof(float));
       ctx->w_proj_b = req_buf(w.proj_b.data(), w.proj_b.size() * sizeof(float));
       ctx->w_norm2_w = req_buf(w.norm2_w.data(), w.norm2_w.size() * sizeof(float));
       ctx->w_norm2_b = req_buf(w.norm2_b.data(), w.norm2_b.size() * sizeof(float));
-      ctx->w_mlp0_w = req_buf(w.mlp0_w.data(), w.mlp0_w.size() * sizeof(float));
       ctx->w_mlp0_b = req_buf(w.mlp0_b.data(), w.mlp0_b.size() * sizeof(float));
-      ctx->w_mlp2_w = req_buf(w.mlp2_w.data(), w.mlp2_w.size() * sizeof(float));
       ctx->w_mlp2_b = req_buf(w.mlp2_b.data(), w.mlp2_b.size() * sizeof(float));
       ctx->w_out_w = req_buf(w.out_norm_w.data(), w.out_norm_w.size() * sizeof(float));
       ctx->w_out_b = req_buf(w.out_norm_b.data(), w.out_norm_b.size() * sizeof(float));
-      ctx->w_dir0_w = req_buf(w.dir0_w.data(), w.dir0_w.size() * sizeof(float));
       ctx->w_dir0_b = req_buf(w.dir0_b.data(), w.dir0_b.size() * sizeof(float));
       ctx->w_dir2_w = req_buf(w.dir2_w.data(), w.dir2_w.size() * sizeof(float));
       ctx->w_dir2_b = req_buf(w.dir2_b.data(), w.dir2_b.size() * sizeof(float));
@@ -684,18 +718,13 @@ MetalContext *metal_create(CoreState &st) {
       ctx->w_scale2_w = req_buf(w.scale2_w.data(), w.scale2_w.size() * sizeof(float));
       ctx->w_scale2_b = req_buf(w.scale2_b.data(), w.scale2_b.size() * sizeof(float));
 
-      ctx->a_h1 = req_buf(nullptr, static_cast<size_t>(V) * 96 * sizeof(float));
-      ctx->a_h = req_buf(nullptr, static_cast<size_t>(V) * 96 * sizeof(float));
-      ctx->a_n1 = req_buf(nullptr, static_cast<size_t>(V) * 96 * sizeof(float));
-      ctx->a_m = req_buf(nullptr, static_cast<size_t>(V) * 96 * sizeof(float));
-      ctx->a_mlp = req_buf(nullptr, static_cast<size_t>(V) * 384 * sizeof(float));
-
-      const NSUInteger uV = static_cast<NSUInteger>(V);
-      const char *fp32_env = std::getenv("ANGELO_DEFORMABLE_FP32_NN");
-      const char *fp16_env = std::getenv("ANGELO_DEFORMABLE_FP16_NN");
-      bool force_fp32 = (fp32_env && fp32_env[0] == '1');
-      bool force_fp16 = (fp16_env && fp16_env[0] == '1');
-      ctx->use_fp16_nn = !force_fp32 && (force_fp16 || V >= 2048);
+      /* v3.1.0 VRAM optimization: GPU-private NN activations with strict disjoint-liveness aliasing.
+       * a_h1, a_m, and a_mlp never overlap in encode_neural_pass -> alias onto one Private buffer! */
+      ctx->a_h = req_priv(static_cast<size_t>(V) * 96 * sizeof(float));
+      ctx->a_n1 = req_priv(static_cast<size_t>(V) * 96 * sizeof(float));
+      ctx->a_mlp = req_priv(static_cast<size_t>(V) * 384 * sizeof(float));
+      ctx->a_h1 = ctx->a_mlp;
+      ctx->a_m = ctx->a_mlp;
 
       ctx->m_h1 = req_mat(ctx->a_h1, uV, 96);
       ctx->m_h = req_mat(ctx->a_h, uV, 96);
@@ -709,13 +738,14 @@ MetalContext *metal_create(CoreState &st) {
         ctx->w_mlp0_f16 = make_f16_buf_from_f32(dev, w.mlp0_w.data(), w.mlp0_w.size());
         ctx->w_mlp2_f16 = make_f16_buf_from_f32(dev, w.mlp2_w.data(), w.mlp2_w.size());
         ctx->w_dir0_f16 = make_f16_buf_from_f32(dev, w.dir0_w.data(), w.dir0_w.size());
-        ctx->a_h1_f16 = make_buf(dev, nullptr, static_cast<size_t>(V) * 96 * sizeof(__fp16));
-        ctx->a_n1_f16 = make_buf(dev, nullptr, static_cast<size_t>(V) * 96 * sizeof(__fp16));
-        ctx->a_m_f16 = make_buf(dev, nullptr, static_cast<size_t>(V) * 96 * sizeof(__fp16));
-        ctx->a_mlp_f16 = make_buf(dev, nullptr, static_cast<size_t>(V) * 384 * sizeof(__fp16));
+        /* All four FP16 activation views are strictly sequential -> alias onto one Private buffer! */
+        ctx->a_mlp_f16 = make_private_buf(dev, static_cast<size_t>(V) * 384 * sizeof(__fp16));
+        ctx->a_h1_f16 = ctx->a_mlp_f16;
+        ctx->a_n1_f16 = ctx->a_mlp_f16;
+        ctx->a_m_f16 = ctx->a_mlp_f16;
 
         if (ctx->w_enc2_f16 && ctx->w_proj_f16 && ctx->w_mlp0_f16 && ctx->w_mlp2_f16 &&
-            ctx->w_dir0_f16 && ctx->a_h1_f16 && ctx->a_n1_f16 && ctx->a_m_f16 && ctx->a_mlp_f16) {
+            ctx->w_dir0_f16 && ctx->a_mlp_f16) {
           ctx->m_h1_f16 = req_mat(ctx->a_h1_f16, uV, 96, MPSDataTypeFloat16);
           ctx->m_n1_f16 = req_mat(ctx->a_n1_f16, uV, 96, MPSDataTypeFloat16);
           ctx->m_m_f16 = req_mat(ctx->a_m_f16, uV, 96, MPSDataTypeFloat16);
@@ -731,6 +761,12 @@ MetalContext *metal_create(CoreState &st) {
         }
       }
       if (!ctx->use_fp16_nn) {
+        /* Only allocate FP32 GEMM weights when FP16 NN is disabled. */
+        ctx->w_enc2_w = req_buf(w.enc2_w.data(), w.enc2_w.size() * sizeof(float));
+        ctx->w_proj_w = req_buf(w.proj_w.data(), w.proj_w.size() * sizeof(float));
+        ctx->w_mlp0_w = req_buf(w.mlp0_w.data(), w.mlp0_w.size() * sizeof(float));
+        ctx->w_mlp2_w = req_buf(w.mlp2_w.data(), w.mlp2_w.size() * sizeof(float));
+        ctx->w_dir0_w = req_buf(w.dir0_w.data(), w.dir0_w.size() * sizeof(float));
         ctx->m_w_enc2 = req_mat(ctx->w_enc2_w, 96, 96);
         ctx->m_w_proj = req_mat(ctx->w_proj_w, 96, 96);
         ctx->m_w_mlp0 = req_mat(ctx->w_mlp0_w, 384, 96);
@@ -774,19 +810,15 @@ bool metal_sync_colliders(MetalContext *ctx, const CoreState &st) {
     const int32_t new_tris = st.col_num_tris;
     const bool new_prev = (st.col_prev_verts.size() == st.col_verts.size() && !st.col_verts.empty());
     if (new_nodes > 0) {
-      id<MTLBuffer> b_nodes = make_buf(dev, st.col_bvh.data(), st.col_bvh.size() * sizeof(BvhNode));
-      id<MTLBuffer> b_order = make_buf(dev, st.col_tri_order.data(), st.col_tri_order.size() * sizeof(int32_t));
-      id<MTLBuffer> b_tris = make_buf(dev, st.col_tris.data(), st.col_tris.size() * sizeof(int32_t));
-      id<MTLBuffer> b_verts = make_buf(dev, st.col_verts.data(), st.col_verts.size() * sizeof(float));
-      id<MTLBuffer> b_prev = make_buf(dev, st.col_prev_verts.data(), st.col_prev_verts.size() * sizeof(float));
-      if (!b_nodes || !b_order || !b_tris || !b_verts || !b_prev) {
+      /* v3.1.0: Reuse existing collider GPU buffers in place whenever capacity suffices. */
+      if (!reuse_or_make_buf(dev, ctx->b_col_nodes, st.col_bvh.data(), st.col_bvh.size() * sizeof(BvhNode)) ||
+          !reuse_or_make_buf(dev, ctx->b_col_order, st.col_tri_order.data(), st.col_tri_order.size() * sizeof(int32_t)) ||
+          !reuse_or_make_buf(dev, ctx->b_col_tris, st.col_tris.data(), st.col_tris.size() * sizeof(int32_t)) ||
+          !reuse_or_make_buf(dev, ctx->b_col_verts, st.col_verts.data(), st.col_verts.size() * sizeof(float)) ||
+          !reuse_or_make_buf(dev, ctx->b_col_prev_verts, st.col_prev_verts.data(), st.col_prev_verts.size() * sizeof(float)))
+      {
         return false;
       }
-      ctx->b_col_nodes = b_nodes;
-      ctx->b_col_order = b_order;
-      ctx->b_col_tris = b_tris;
-      ctx->b_col_verts = b_verts;
-      ctx->b_col_prev_verts = b_prev;
     }
     ctx->col_bvh_nodes = new_nodes;
     ctx->col_num_tris = new_tris;
@@ -1493,18 +1525,18 @@ int32_t metal_step_frame(
     }
     if (out_pos) std::memcpy(out_pos, gpu_pos, static_cast<size_t>(V) * 3 * sizeof(float));
 
-    float max_stretch = 1.0f;
-    for (int32_t ei = 0; ei < st.num_edges; ++ei) {
-      if (!st.edge_dead.empty() && st.edge_dead[ei]) continue;
-      int32_t a = st.edges[ei * 2 + 0], b = st.edges[ei * 2 + 1];
-      float dx = gpu_pos[b * 3 + 0] - gpu_pos[a * 3 + 0];
-      float dy = gpu_pos[b * 3 + 1] - gpu_pos[a * 3 + 1];
-      float dz = gpu_pos[b * 3 + 2] - gpu_pos[a * 3 + 2];
-      float r = std::sqrt(dx * dx + dy * dy + dz * dz) / std::max(st.edge_rest_len[ei], 1e-6f);
-      if (r > max_stretch) max_stretch = r;
-    }
-
     if (stats) {
+      float max_stretch_sq = 1.0f;
+      for (int32_t ei = 0; ei < st.num_edges; ++ei) {
+        if (!st.edge_dead.empty() && st.edge_dead[ei]) continue;
+        int32_t a = st.edges[ei * 2 + 0], b = st.edges[ei * 2 + 1];
+        float dx = gpu_pos[b * 3 + 0] - gpu_pos[a * 3 + 0];
+        float dy = gpu_pos[b * 3 + 1] - gpu_pos[a * 3 + 1];
+        float dz = gpu_pos[b * 3 + 2] - gpu_pos[a * 3 + 2];
+        float rest = std::max(st.edge_rest_len[ei], 1e-6f);
+        float r2 = (dx * dx + dy * dy + dz * dz) / (rest * rest);
+        if (r2 > max_stretch_sq) max_stretch_sq = r2;
+      }
       stats->backend_used = ANGELO_DEF_BACKEND_METAL;
       stats->step_ms = static_cast<float>(
           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count());
@@ -1513,7 +1545,7 @@ int32_t metal_step_frame(
       stats->dat_truncations = static_cast<int32_t>(*static_cast<uint32_t *>(ctx->b_trunc_cnt.contents));
       stats->active_vt_pairs = last_vt;
       stats->active_ee_pairs = last_ee;
-      stats->max_stretch = max_stretch;
+      stats->max_stretch = std::sqrt(max_stretch_sq);
       stats->log_scale[0] = st.log_scale[0];
       stats->log_scale[1] = st.log_scale[1];
       stats->log_scale[2] = st.log_scale[2];

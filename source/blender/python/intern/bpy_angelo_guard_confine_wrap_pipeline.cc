@@ -159,6 +159,19 @@ PyObject *gate_call(Gate &gate, PyObject *args, PyObject *kwargs)
   if (!confined_now()) {
     return call_once(gate, args, kwargs);
   }
+#ifdef WITH_USD_LAZY_DLOPEN
+  if (gate.module != nullptr && strncmp(gate.module, "pxr.", 4) == 0) {
+    static std::atomic<bool> usd_verified{false};
+    if (!usd_verified.load(std::memory_order_acquire)) {
+      usd_confined = io::usd::confined_resolver_active();
+      usd_verified.store(true, std::memory_order_release);
+    }
+    if (!usd_confined) {
+      refuse(NATIVE, gate.name);
+      return nullptr;
+    }
+  }
+#endif
   PyObject *call_args = Py_NewRef(args);
   PyObject *call_kwargs = Py_XNewRef(kwargs);
   const char *outer_refusal = pending_refusal;
@@ -328,7 +341,20 @@ void install_pipeline_entries()
   }
 #ifdef WITH_USD
   io::usd::confined_resolver_set_judge(usd_judge, usd_unavailable);
+#  ifdef WITH_USD_LAZY_DLOPEN
+  /* If pxr was already imported before confinement installed (so libusd_ms.dylib is already in
+   * memory), activate BlenderConfinedResolver immediately; otherwise defer loading USD until
+   * first USD/Hydra/pxr use. */
+  PyObject *sys_modules = PyImport_GetModuleDict();
+  if (sys_modules != nullptr && PyDict_GetItemString(sys_modules, "pxr") != nullptr) {
+    usd_confined = io::usd::confined_resolver_active();
+  }
+  else {
+    usd_confined = io::usd::confined_resolver_prepare_lazy();
+  }
+#  else
   usd_confined = io::usd::confined_resolver_active(); /* Made now, before any script can change the environment. */
+#  endif
 #endif
   special_prepare();
   install_hooks();

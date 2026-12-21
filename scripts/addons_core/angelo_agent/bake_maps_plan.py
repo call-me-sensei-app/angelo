@@ -98,6 +98,7 @@ class TargetPlan:
     # at admission (``materials_of``'s ``rendered``).
     view_layer: object = None
     rendered: dict = field(default_factory=dict)
+    dirty_tiles: list = field(default_factory=list)   # Optional UDIM subset to rebake incrementally.
 
     @property
     def graph_materials(self):

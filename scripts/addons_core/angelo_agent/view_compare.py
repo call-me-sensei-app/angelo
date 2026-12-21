@@ -197,6 +197,12 @@ def encoder(rows, compare=PAIR, alpha=None, target=None, facts=None, depth=None,
     def encode(rgba, width, height):
         import numpy
         view = numpy.frombuffer(memoryview(rgba).cast("B"), dtype=numpy.uint8).reshape(height, width, 4)[::-1]
+        if facts is not None:
+            try:
+                from . import post_review
+                facts["reference_guide"] = post_review.compute_reference_guide(view, rows)
+            except Exception:  # noqa: BLE001 - reference guide is advisory telemetry; never fails capture.
+                pass
         if compare != OUTLINE and target is not None:   # With targets, a pair or overlay states OUTLINE's measures.
             measure(rows, alpha, target, facts, depth, camera)
         if compare == OVERLAY:
@@ -284,7 +290,8 @@ def prepare(plans, window=None, objects=()):
                 rows, pair["transparent"], alpha = decoded[key]
                 compare = plan["item"].get("compare", PAIR) if type(plan.get("item")) is dict else PAIR
                 if compare != OUTLINE and not objects:
-                    plan["encode"] = encoder(rows, compare)
+                    plan["reference_guide_holder"] = {}
+                    plan["encode"] = encoder(rows, compare, facts=plan["reference_guide_holder"])
                     continue
                 from . import view_silhouette
                 if shapes is None:
@@ -311,6 +318,10 @@ def with_pair(plan, view):
         view.update(pair_record(plan["pair"], plan["width"], plan["height"], _compare(plan)))
         if "outline" in plan:
             view["outline"] = plan["outline"]
+            if "reference_guide" in plan["outline"]:
+                view["reference_guide"] = plan["outline"]["reference_guide"]
+        elif isinstance(plan.get("reference_guide_holder"), dict) and "reference_guide" in plan["reference_guide_holder"]:
+            view["reference_guide"] = plan["reference_guide_holder"]["reference_guide"]
     return view
 
 
@@ -326,6 +337,9 @@ def note(plans):
     if OUTLINE in shown:
         text += (" An OUTLINE is the view with the image's subject outlined orange and the targets' silhouette cyan, "
                  "tinted where only one covers.")
+    if shown:
+        text += (" Each reference view also reports reference_guide: alignment & offset_px (shift render to match "
+                 "reference), ev_approx (+ brighten render), color_cast cue, contrast, and detail8 [render, ref].")
     if any("outline" in plan for plan in plans):   # An OUTLINE, or a pair or overlay with targets (not drawn).
         text += (" A view's outline compares the image's subject with the targets' silhouette, both outer outlines "
                  "made alike (gaps under closed_px*2 joined, holes filled unless the image is a cut-out): their "

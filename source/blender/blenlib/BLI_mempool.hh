@@ -69,6 +69,11 @@ void BLI_mempool_clear(BLI_mempool *pool) ATTR_NONNULL(1);
  * Free the mempool itself (and all elements).
  */
 void BLI_mempool_destroy(BLI_mempool *pool) ATTR_NONNULL(1);
+/**
+ * Release completely empty chunks back to the allocator while preserving all live elements
+ * (supported on iterable pools created with #BLI_MEMPOOL_ALLOW_ITER). Returns chunks freed.
+ */
+unsigned int BLI_mempool_trim_empty_chunks(BLI_mempool *pool) ATTR_NONNULL(1);
 int BLI_mempool_len(const BLI_mempool *pool) ATTR_NONNULL(1);
 /**
  * Allocated payload bytes of the pool and every reserved chunk, including unused capacity.

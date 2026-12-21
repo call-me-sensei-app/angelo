@@ -73,6 +73,8 @@ struct MovieWriter {
   /* Image frame in Blender's own pixel format, may need conversion to the output pixel format. */
   AVFrame *img_convert_frame = nullptr;
   SwsContext *sws_ctx = nullptr;
+  bool needs_pix_fmt_convert = false;
+  bool use_float_input = false;
 
   uint8_t *audio_input_buffer = nullptr;
   uint8_t *audio_deinterleave_buffer = nullptr;

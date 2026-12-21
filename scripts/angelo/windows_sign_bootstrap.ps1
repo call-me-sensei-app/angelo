@@ -273,7 +273,7 @@ if ($claimed) {
             # never spend signings on anything else (break-it review 2, N8). sign_windows.ps1 also runs KeyFiles.
             $identity = (Get-Content -LiteralPath (Join-Path $layout "scripts\modules\angelo_identity.json") -Raw | ConvertFrom-Json).windows
             $pin = (Get-Content -LiteralPath (Join-Path $layout "scripts\addons_core\angelo_agent\agent_runtime.json") -Raw | ConvertFrom-Json).platforms.windows
-            $allowed = @(($identity.exe_stem + ".exe"), ($identity.exe_stem + $identity.launcher_suffix + ".exe")) +
+            $allowed = @(($identity.exe_stem + ".exe"), ($identity.exe_stem + $identity.launcher_suffix + ".exe"), "angelo-lite.exe") +
                 @(@($pin.required) + @($pin.optional) | Where-Object { $_ -notin @($pin.upstream_signed) } | ForEach-Object { "$($pin.folder)/$_" })
             $names = @($spec.files.PSObject.Properties | ForEach-Object { $_.Name })
             if ($names.Count -lt 1 -or $names.Count -gt 8) { throw "job $job lists $($names.Count) files; a key-files job lists 1 to 8" }

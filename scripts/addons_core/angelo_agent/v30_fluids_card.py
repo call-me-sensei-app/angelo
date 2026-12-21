@@ -190,6 +190,8 @@ class V30FluidsCard(kit.BaseCard):
         b.text_field("field", "output", self.output_field, placeholder=iface_(OUT_PH), label=iface_(OUT_LABEL))
         b.gap(2)
         b.toggle("toggle_vdb", None, iface_("Sparse OpenVDB & Two-Way Coupling"), self.export_vdb)
+        b.gap(2)
+        b.toggle("toggle_server", None, iface_("Send Fluid Sim to angelo-server"), getattr(self, "send_to_server", False))
         b.gap(5)
         b.buttons([
             ("smoke_sim", None, iface_(SMOKE_BTN), "primary", True),
@@ -238,6 +240,8 @@ class V30FluidsCard(kit.BaseCard):
             self.expr_field.text = str(value or "")
         elif action == "toggle_vdb":
             self.export_vdb = not self.export_vdb
+        elif action == "toggle_server":
+            self.send_to_server = not getattr(self, "send_to_server", False)
         elif ctrl.step_slider(self, action, value, SLIDER_SPECS):
             pass
         elif action in self.scene_actions:
@@ -252,10 +256,26 @@ class V30FluidsCard(kit.BaseCard):
                 "output_dir": self.output_field.text.strip(),
                 "export_vdb": self.export_vdb,
             }
-            ok, kind, title, body = self.source.apply(action, self.preset, host, params=params)
-            if ok:
-                self.status, self.error = ((kind, title, body), "")
+            if getattr(self, "send_to_server", False) and action in {"smoke_sim", "liquid_sim"}:
+                import bpy, json  # noqa: E401
+                from . import grant_guard
+                jkind = "FLUID_SMOKE" if action == "smoke_sim" else "FLUID_LIQUID"
+                grant_guard.clicked(bpy.ops.angelo).server_offload_run(
+                    "EXEC_DEFAULT",
+                    job_kind=jkind, output_dir=params["output_dir"],
+                    params_json=json.dumps({
+                        "sim_mode": self.preset, "grid_res": params["grid_res"],
+                        "particle_count": params["particles"], "frames": params["sim_frames"],
+                        "buoyancy": params["buoyancy"], "viscosity": params["viscosity"],
+                        "export_vdb": params["export_vdb"],
+                    }),
+                )
+                self.status, self.error = ((CHIP_DONE, iface_("Sent fluid sim to angelo-server."), ""), "")
             else:
-                self.error, self.status = title, None
+                ok, kind, title, body = self.source.apply(action, self.preset, host, params=params)
+                if ok:
+                    self.status, self.error = ((kind, title, body), "")
+                else:
+                    self.error, self.status = title, None
         self._version += 1
         host.redraw()

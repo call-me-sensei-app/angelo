@@ -482,6 +482,12 @@ static void image_gpu_atlas_try_partial_update(Image *image, ImageUser *iuser)
   const imbuf::ChangesetID last_changeset_id = atlas_ibuf->gpu.partial_update_changeset_id;
 
   for (ImageTile &tile : image->tiles) {
+    /* Angelo v3.1.0: Never reload evicted clean UDIM tiles off disk just to check partial updates! */
+    if (image->source == IMA_SRC_TILED &&
+        !BKE_image_has_cached_ibuf_for_tile(image, tile.tile_number))
+    {
+      continue;
+    }
     tile_user.tile = tile.tile_number;
     void *lock;
     ImBuf *ibuf = BKE_image_acquire_ibuf(image, &tile_user, &lock);

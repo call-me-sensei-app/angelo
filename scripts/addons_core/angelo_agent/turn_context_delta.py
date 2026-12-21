@@ -18,6 +18,7 @@ if a retry or toolset upgrade switches to a fresh context.
 from collections import OrderedDict
 from itertools import islice
 import json
+import sys
 import threading
 import time
 
@@ -39,6 +40,12 @@ def clear():
     """Drop all cached turn-context snapshots (add-on unregister / test cleanup)."""
     with _lock:
         _snapshots.clear()
+    qa_hooks = sys.modules.get(f"{__package__}.agent_auto_qa_hooks")
+    if qa_hooks is not None:
+        try:
+            qa_hooks.clear()
+        except Exception:
+            pass
 
 
 def reset(chat_id):
@@ -46,6 +53,12 @@ def reset(chat_id):
     if chat_id is not None:
         with _lock:
             _snapshots.pop(chat_id, None)
+        qa_hooks = sys.modules.get(f"{__package__}.agent_auto_qa_hooks")
+        if qa_hooks is not None:
+            try:
+                qa_hooks.clear(chat_id)
+            except Exception:
+                pass
 
 
 def _rounded_tuple(values, places=6):

@@ -364,7 +364,7 @@ def is_read_only_operation(operation):
 
 def is_pure_catalog_program(arguments):
     """True iff ``arguments`` is a scene program consisting strictly of ``action_catalog_search`` ops."""
-    if not isinstance(arguments, dict) or arguments.get("post_views"):
+    if not isinstance(arguments, dict) or arguments.get("post_views") or arguments.get("post") or arguments.get("rollback"):
         return False
     ops = arguments.get("operations")
     return isinstance(ops, list) and bool(ops) and all(
@@ -374,7 +374,7 @@ def is_pure_catalog_program(arguments):
 
 def is_read_only_program(arguments):
     """True iff every operation in an ``angelo_scene_program`` is strictly read-only."""
-    if not isinstance(arguments, dict) or arguments.get("post_views"):
+    if not isinstance(arguments, dict) or arguments.get("post_views") or arguments.get("post") or arguments.get("rollback"):
         return False
     ops = arguments.get("operations")
     return isinstance(ops, list) and bool(ops) and all(is_read_only_operation(op) for op in ops)

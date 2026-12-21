@@ -11,7 +11,9 @@ import numpy as np
 from .v300_path_guard import require_read_path
 
 _AUDIO_WAV_CACHE = {}  # {resolved_path_str: (mtime_ns, size, sample_rate, mono_float32)}
+_MAX_AUDIO_WAV_BYTES = 64 * 1024 * 1024
 _DELAY_STATE = {}      # {(scene_uid, field_name, target_name): {"last_frame": int, "value": ndarray, "velocity": ndarray}}
+_MAX_DELAY_ENTRIES = 128
 _AUDIO_BAND_RANGES = {
     "LOW": (20.0, 250.0),
     "BASS": (20.0, 250.0),
@@ -112,8 +114,10 @@ def _load_wav_samples(raw_path, read_path_fn=None):
     if nch > 1:
         samples = samples[: (len(samples) // nch) * nch].reshape((-1, nch)).mean(axis=1)
     mono = np.ascontiguousarray(samples, dtype=np.float32)
-    if len(_AUDIO_WAV_CACHE) > 16:
-        _AUDIO_WAV_CACHE.clear()
+    cur_bytes = sum(v[3].nbytes for v in _AUDIO_WAV_CACHE.values())
+    while _AUDIO_WAV_CACHE and (len(_AUDIO_WAV_CACHE) >= 16 or cur_bytes + mono.nbytes > _MAX_AUDIO_WAV_BYTES):
+        old_k = next(iter(_AUDIO_WAV_CACHE))
+        cur_bytes -= _AUDIO_WAV_CACHE.pop(old_k)[3].nbytes
     _AUDIO_WAV_CACHE[key] = (st.st_mtime_ns, st.st_size, sr, mono)
     return sr, mono
 

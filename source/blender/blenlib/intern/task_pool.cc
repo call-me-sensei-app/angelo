@@ -8,6 +8,7 @@
  * Task pool to run tasks in parallel.
  */
 
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <memory>
@@ -139,14 +140,20 @@ void Task::operator()() const
  * Subclass since there seems to be no other way to set priority. */
 
 #ifdef WITH_TBB
+#  if TBB_INTERFACE_VERSION_MAJOR >= 12
+static tbb::task_arena &tbb_low_priority_arena()
+{
+  static tbb::task_arena arena(
+      std::max(1, BLI_task_scheduler_num_threads() / 2), 1, tbb::task_arena::priority::low);
+  return arena;
+}
+#  endif
+
 class TBBTaskGroup : public tbb::task_group {
  public:
   TBBTaskGroup(eTaskPriority priority)
   {
 #  if TBB_INTERFACE_VERSION_MAJOR >= 12
-    /* TODO: support priorities in TBB 2021, where they are only available as
-     * part of task arenas, no longer for task groups. Or remove support for
-     * task priorities if they are no longer useful. */
     UNUSED_VARS(priority);
 #  else
     switch (priority) {
@@ -342,8 +349,18 @@ void TaskPool::tbb_task_pool_run(Task &&task)
   }
 #ifdef WITH_TBB
   else if (this->use_threads) {
-    /* Execute in TBB task group. */
+    /* Execute in TBB task group. Low-priority pools (e.g. background sculpt undo compression)
+     * run inside a capped low-priority arena so interactive UI/draw/brush work is never starved. */
+#  if TBB_INTERFACE_VERSION_MAJOR >= 12
+    if (this->priority == TASK_PRIORITY_LOW) {
+      tbb_low_priority_arena().execute([&]() { this->tbb_group->run(std::move(task)); });
+    }
+    else {
+      this->tbb_group->run(std::move(task));
+    }
+#  else
     this->tbb_group->run(std::move(task));
+#  endif
   }
 #endif
   else {
@@ -371,7 +388,16 @@ void TaskPool::tbb_task_pool_work_and_wait()
     /* This is called wait(), but internally it can actually do work. This
      * matters because we don't want recursive usage of task pools to run
      * out of threads and get stuck. */
+#  if TBB_INTERFACE_VERSION_MAJOR >= 12
+    if (this->priority == TASK_PRIORITY_LOW) {
+      tbb_low_priority_arena().execute([&]() { this->tbb_group->wait(); });
+    }
+    else {
+      this->tbb_group->wait();
+    }
+#  else
     this->tbb_group->wait();
+#  endif
   }
 #endif
 }

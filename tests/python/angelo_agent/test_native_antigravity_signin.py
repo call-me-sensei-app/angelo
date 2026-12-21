@@ -141,12 +141,12 @@ class Provenance(unittest.TestCase):
                 self.assertEqual(cli.parse_version(text), expected)
 
         class Probe:
-            returncode, stdout = 0, "1.3.5\n"
-        with patch.object(cli, "run_cli", return_value=Probe()), self.assertRaisesRegex(RpcError, "1.5.1"):
+            returncode, stdout = 0, "1.5.15\n"
+        with patch.object(cli, "run_cli", return_value=Probe()), self.assertRaisesRegex(RpcError, "1.5.16"):
             cli.version("/x/agy", {})
-        Probe.stdout = "1.5.12\n"
+        Probe.stdout = "1.5.16\n"
         with patch.object(cli, "run_cli", return_value=Probe()):
-            self.assertEqual(cli.version("/x/agy", {}), (1, 5, 12))
+            self.assertEqual(cli.version("/x/agy", {}), (1, 5, 16))
 
 
 class Environment(unittest.TestCase):
@@ -164,7 +164,8 @@ class Environment(unittest.TestCase):
 
     def test_no_other_credential_profile_or_loader_reaches_the_child(self):
         base = {"PATH": "/usr/bin", "HOME": "/Users/person", "GEMINI_API_KEY": "k", "gemini_api_key": "k",
-                "GOOGLE_API_KEY": "k", "AGY_ADC_AUTH": "true", "GOOGLE_APPLICATION_CREDENTIALS": "/c.json",
+                "GOOGLE_API_KEY": "k", "AGY_ADC_AUTH": "true", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "0",
+                "agy_cli_force_file_token_storage": "false", "GOOGLE_APPLICATION_CREDENTIALS": "/c.json",
                 "GOOGLE_CLOUD_PROJECT": "p", "GOOGLE_GEMINI_BASE_URL": "https://x", "ANTIGRAVITY_LS_ADDRESS": "a",
                 "GEMINI_MODEL": "m", "VERTEXAI_PROJECT": "p", "CLOUDSDK_CONFIG": "/c", "LANG": "en_US.UTF-8",
                 "LD_PRELOAD": "/x.so", "DYLD_INSERT_LIBRARIES": "/x.dylib", "XDG_CONFIG_HOME": "/Users/person/.config",
@@ -176,8 +177,12 @@ class Environment(unittest.TestCase):
                 env = cli.environment(base, home, "/usr/bin/agy", platform=platform)
                 self.assertEqual(env["HOME"], str(home))
                 self.assertEqual(env["LANG"], "en_US.UTF-8")
-                leaked = [n for n in env if n.upper().startswith(("GEMINI", "GOOGLE", "AGY", "ANTIGRAVITY", "VERTEX",
-                                                                  "CLOUDSDK", "LD_", "DYLD_", "NODE_OPTIONS"))]
+                self.assertEqual(env.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"), "1")
+                self.assertNotIn("agy_cli_force_file_token_storage", env)
+                self.assertNotIn("SSH_CONNECTION", env)
+                leaked = [n for n in env if n != "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
+                          and n.upper().startswith(("GEMINI", "GOOGLE", "AGY", "ANTIGRAVITY", "VERTEX",
+                                                    "CLOUDSDK", "LD_", "DYLD_", "NODE_OPTIONS"))]
                 self.assertEqual(leaked, [])
                 profile = [env.get(n) for n in ("USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME",
                                                 "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME") if n in env]
@@ -269,7 +274,7 @@ class SignIn(unittest.TestCase):
         self.identity = str(uuid.uuid4())
         self.settings = {"connection_id": self.identity, "auth_directory": self.directory}
         for patcher in (patch.object(cli, "find", return_value="/opt/agy/agy"),
-                        patch.object(cli, "version", return_value=(1, 5, 12)),
+                        patch.object(cli, "version", return_value=(1, 5, 16)),
                         patch.object(managed_policy, "current", return_value=managed_policy.Policy()),
                         patch("angelo_agent.remote_features.enabled", return_value=True),
                         patch.object(gemini, "_live_team", return_value=AccountView())):
@@ -314,6 +319,33 @@ class SignIn(unittest.TestCase):
         self.assertEqual(status, gemini.ISOLATION)
         self.assertEqual(credentials.logouts, 0)   # The shared store holds the person's other sign-ins.
         self.assertFalse(signin.signed_in_here(self.directory, self.identity))
+
+    def test_shared_os_keyring_is_bypassed_when_file_token_storage_is_forced(self):
+        """agy 1.5.16+ defaults to the shared OS keyring (Windows Credential Manager / macOS Keychain)
+        unless AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 is set. With an external OS keyring login already present,
+        Angelo's sign-in and status checks stay isolated in the connection's private home without touching
+        the shared keyring."""
+        from fake_acp_agent import FakeAgent
+
+        keyring_creds = Credentials(shared=True)
+        keyring_creds.sign_in("/external/cli", "oauth-personal")
+        file_creds = Credentials(shared=False)
+        agents = []
+
+        def launch_like_agy_1_5_16(command, *, env=None, **_kwargs):
+            use_file = (env or {}).get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") in ("1", "true")
+            agent = FakeAgent(file_creds if use_file else keyring_creds, env or {})
+            agents.append(agent)
+            return agent
+
+        with patch("angelo_agent.cli_runtime.launch", launch_like_agy_1_5_16):
+            status, logged_in = signin.sign_in(self.settings, self.directory)
+            self.assertEqual((status, logged_in), (gemini.CONNECTED, True))
+            status, logged_in = signin.status(self.settings, self.directory)
+            self.assertEqual((status, logged_in), (gemini.CONNECTED, False))
+        self.assertTrue(agents and all(a.env.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") == "1" for a in agents))
+        self.assertEqual(keyring_creds.logouts, 0)
+        self.assertTrue(keyring_creds.signed_in("/external/cli"))   # External OS keyring untouched.
 
     def test_status_never_launches_without_the_mark_and_invalidates_it_when_the_check_fails(self):
         credentials = Credentials()

@@ -6,7 +6,6 @@ import json
 import subprocess
 import sys
 import threading
-from concurrent.futures import Future
 
 from . import child_process, owned_paths, thread_start
 
@@ -104,6 +103,7 @@ class JsonRpcProcess:
                 raise TransportClosed(DISCONNECTED) from error   # Its pipe (or a worker's relay) ended under the write.
 
     def request(self, method, params=None, timeout=60):
+        from concurrent.futures import Future
         if method in _POLICY_METHODS:   # New thread or user request: re-apply rules and re-verify (policy_gate).
             from . import policy_gate
             policy_gate.recheck(self.process, self.close)

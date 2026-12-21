@@ -116,8 +116,10 @@ struct MemFileSharedStorage {
 struct MemFileChunk {
   void *next, *prev;
   const char *buf;
-  /** Size in bytes. */
+  /** Uncompressed payload size in bytes. */
   size_t size;
+  /** Compressed Zstd buffer size in bytes (0 when `buf` holds uncompressed bytes). */
+  size_t compressed_size;
   /** When true, this chunk doesn't own the memory, it's shared with a previous #MemFileChunk */
   bool is_identical;
   /**
@@ -154,6 +156,8 @@ struct MemFile {
   MemFileStoredIDs *stored_ids;
   /** Slab pool owning #MemFileChunk structs for this memfile (null for budgeted writes). */
   MemFileChunkPool *chunk_pool;
+  /** True when one or more owned, non-shared chunks in this memfile are Zstd-compressed. */
+  bool has_compressed_chunks;
 };
 
 struct MemFileWriteData {
@@ -187,6 +191,10 @@ struct UndoReader {
   size_t cached_seek;
   size_t cached_offset;
   MemFileChunk *cached_chunk;
+  /** Reusable decompression scratch buffer for Zstd-compressed cold chunks. */
+  char *decompressed_buf;
+  size_t decompressed_cap;
+  const MemFileChunk *decompressed_chunk;
 };
 
 /* Actually only used `writefile.cc`. */
@@ -228,5 +236,11 @@ void BLO_memfile_stored_id_add(MemFile *memfile, const ID &id);
 
 /** Angelo: the memory an undo step holds: its chunks and its #MemFileStoredIDs. */
 size_t BLO_memfile_undo_size(const MemFile *memfile);
+
+/** Compress owned, non-shared-with-future cold chunks with Zstd level 1; returns bytes saved. */
+size_t BLO_memfile_compress_cold(MemFile *memfile);
+
+/** Decompress any Zstd-compressed chunks in `memfile` back to raw buffers in place. */
+void BLO_memfile_decompress(MemFile *memfile);
 
 }  // namespace blender

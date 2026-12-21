@@ -86,7 +86,7 @@ if [[ "$kind" == files ]]; then
          python3 -I -c 'import json, sys
 w = json.load(open(sys.argv[1]))["windows"]; p = json.load(open(sys.argv[2]))["platforms"]["windows"]
 own = [n for n in p["required"] + p.get("optional", []) if n not in p.get("upstream_signed", [])]
-print("\n".join([w["exe_stem"] + ".exe", w["exe_stem"] + w["launcher_suffix"] + ".exe"] + [p["folder"] + "/" + n for n in own]))' \
+print("\n".join([w["exe_stem"] + ".exe", w["exe_stem"] + w["launcher_suffix"] + ".exe", "angelo-lite.exe"] + [p["folder"] + "/" + n for n in own]))' \
          "$stage/identity.json" "$stage/runtime.json")
   rm -f "$stage/identity.json" "$stage/runtime.json"
   while read -r rel; do

@@ -61,13 +61,13 @@ Texture *MTLTexturePool::acquire_texture_impl(int3 extent,
                                               eGPUTextureUsage usage,
                                               const char *name)
 {
-  eGPUTextureUsage usage_flag = usage | GPU_TEXTURE_USAGE_FORMAT_VIEW;
+  eGPUTextureUsage usage_flag = usage;
 
   /* Search for the first compatible existing texture. */
   int64_t match_index = -1;
   bool exact_format_match = false;
-  for (uint64_t i : pool_.index_range()) {
-    const AllocationHandle &handle = pool_[i];
+  for (int64_t i = int64_t(pool_.size()) - 1; i >= 0; i--) {
+    AllocationHandle &handle = pool_[i];
     /* Do dimensions match? */
     if (int3(handle.texture->w_, handle.texture->h_, handle.texture->d_) != extent) {
       /* TODO(not_mark): sub-view on `texture->d_`. */
@@ -93,12 +93,29 @@ Texture *MTLTexturePool::acquire_texture_impl(int3 extent,
     bool writable_texture = usage &
                             (GPU_TEXTURE_USAGE_ATTACHMENT | GPU_TEXTURE_USAGE_SHADER_WRITE);
 
+    /* Only allow cross-format aliasing when the pooled texture was created with FORMAT_VIEW. */
+    if (!exact_format_match && (handle.texture->usage_get() & GPU_TEXTURE_USAGE_FORMAT_VIEW) == 0)
+    {
+      continue;
+    }
+
     /* Annoyingly Metal's newTextureViewWithPixelFormat strips MTLTextureUsageRenderTarget
      * and MTLTextureUsageShaderWrite from cross-format views (of course this is not
      * documented). If the caller needs either of these, only accept an exact format match
      * as in that case we don't actually create a view. */
     if (!exact_format_match && writable_texture) {
       continue;
+    }
+
+    /* Restore non-volatile state before handing back to caller; if macOS purged the texture's
+     * backing storage under memory pressure, free it and continue scanning. */
+    if (handle.is_volatile) {
+      if (!handle.texture->set_purgeable(false)) {
+        GPU_texture_free(handle.texture);
+        pool_.remove_and_reorder(i);
+        continue;
+      }
+      handle.is_volatile = false;
     }
 
     match_index = i;
@@ -121,7 +138,7 @@ Texture *MTLTexturePool::acquire_texture_impl(int3 extent,
     }
 
     Texture *texture = GPUBackend::get()->texture_alloc(texture_name_str.c_str());
-    texture->usage_set(usage | GPU_TEXTURE_USAGE_FORMAT_VIEW);
+    texture->usage_set(usage);
     bool texture_result = false;
     UNUSED_VARS_NDEBUG(texture_result);
     switch (type) {
@@ -270,6 +287,12 @@ void MTLTexturePool::reset(bool force_free)
     }
     else {
       handle.unused_cycles_count++;
+      /* After 2 idle reset cycles the backing texture is retired from GPU flight; mark it
+       * volatile so macOS can reclaim unified VRAM immediately under memory pressure. */
+      if (handle.unused_cycles_count >= 2 && !handle.is_volatile) {
+        handle.texture->set_purgeable(true);
+        handle.is_volatile = true;
+      }
     }
   }
 

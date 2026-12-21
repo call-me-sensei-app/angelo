@@ -455,6 +455,11 @@ option(WITH_ALEMBIC "Enable Alembic Support" ON)
 
 # Universal Scene Description support
 option(WITH_USD "Enable Universal Scene Description (USD) Support" ON)
+if(APPLE)
+  option(WITH_USD_LAZY_DLOPEN "Load USD and Hydra via a lazy dlopen bridge dylib on macOS" ON)
+else()
+  set(WITH_USD_LAZY_DLOPEN OFF)
+endif()
 
 # MaterialX
 option(WITH_MATERIALX "Enable MaterialX Support" ON)
@@ -634,6 +639,11 @@ option(WITH_EMBREE "Build Cycles with Embree support, and use Embree BVH in Blen
 # Cycles
 option(WITH_CYCLES "Enable Cycles Render Engine" ON)
 option(WITH_CYCLES_OSL "Build Cycles with OpenShadingLanguage support" ON)
+if(APPLE)
+  option(WITH_OSL_LAZY_DLOPEN "Load Cycles OSL via a lazy dlopen bridge dylib on macOS" ON)
+else()
+  set(WITH_OSL_LAZY_DLOPEN OFF)
+endif()
 option(WITH_CYCLES_PATH_GUIDING "Build Cycles with path guiding support" ON)
 option(WITH_CYCLES_DEBUG "Build Cycles with options useful for debugging (e.g., MIS)" OFF)
 
@@ -1584,6 +1594,14 @@ if(NOT CMAKE_BUILD_TYPE STREQUAL "Release")
 endif()
 
 
+# Finalize macOS lazy dlopen bridge toggles before platform & dependency targets.
+if(NOT APPLE OR NOT WITH_USD OR WITH_PYTHON_MODULE)
+  set(WITH_USD_LAZY_DLOPEN OFF)
+endif()
+if(NOT APPLE OR NOT WITH_CYCLES OR NOT WITH_CYCLES_OSL OR WITH_PYTHON_MODULE)
+  set(WITH_OSL_LAZY_DLOPEN OFF)
+endif()
+
 # ----------------------------------------------------------------------------
 # Main Platform Checks
 #
@@ -2511,6 +2529,39 @@ endif()
 
 add_subdirectory(tests)
 
+
+# -----------------------------------------------------------------------------
+# Size-optimize genuinely cold UI/I/O/glue libraries on macOS Release builds
+# while keeping all compute, geometry, mesh, sculpt, physics, draw, GPU, and
+# Cycles targets at full -O3.
+
+if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  foreach(_angelo_cold_target
+    bf_io_usd
+    bf_io_usd_impl
+    bf_render_hydra_impl
+    bf_io_alembic
+    bf_io_fbx
+    bf_freestyle
+    bf_python
+    bf_editor_interface
+    bf_editor_space_console
+    bf_editor_space_file
+    bf_editor_space_info
+    bf_editor_space_outliner
+    bf_editor_space_script
+    bf_editor_space_spreadsheet
+    bf_editor_space_statusbar
+    bf_editor_space_text
+    bf_editor_space_topbar
+    bf_editor_space_userpref
+  )
+    if(TARGET ${_angelo_cold_target})
+      target_compile_options(${_angelo_cold_target} PRIVATE "$<$<CONFIG:Release>:-Os>")
+    endif()
+  endforeach()
+  unset(_angelo_cold_target)
+endif()
 
 # -----------------------------------------------------------------------------
 # Add Blender Application

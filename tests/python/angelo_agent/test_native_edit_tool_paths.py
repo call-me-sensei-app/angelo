@@ -398,6 +398,7 @@ class EveryPath(unittest.TestCase):
             ("engine_link.py", "_tick"): ({"reads": reads, "_state": {}}, {"reads": reads, "_state": {"work": 1}}),
             ("web_preview.py", "_tick"): ({"edit_tool_hold": hold, "_state": {"queued_at": 2.0}},   # The drag's own.
                                           {"edit_tool_hold": hold, "_state": {"queued_at": 1.0}}),   # Queued before.
+            ("third_party_mcp_ops.py", "finish_pending_disable"): ({"_pending_disable": []}, {"_pending_disable": ["job"]}),
             ("worker_sessions.py", "_tick"): ({"_launching": []}, {"_launching": ["worker"]}),
         }
         upkeep = {   # Guarded with no work the person waits on: never the status line (reviewed, with why).
@@ -412,6 +413,7 @@ class EveryPath(unittest.TestCase):
             ("job_ui.py", "_keep_pending"): "publishes a closed document's stopped render, once after a load",
             ("job_ui.py", "_startup"): "restores job tags at startup",
             ("parallel_sessions.py", "_tick"): "the session rail's views catch up with workers' saves",
+            ("playback_cache_live.py", "_bg_cache_timer_tick"): "background playback cache pre-evaluation; no one waits on it",
             ("studio_assets_host.py", "_tick"): "Preferences registration and the interface language",
             ("studio_assets_landing.py", "_free_unused"): "frees images nothing uses",
             ("studio_library_ops.py", "_poll_free"): "reports a free-up the worker finished",
