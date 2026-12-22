@@ -408,8 +408,8 @@ Claude Native Runtime Contract
 ==============================
 
 The Claude adapter requires the unmodified Claude Code runtime, version
-``2.1.316`` or newer (gated on 2.1.337; a newer one runs as usual, with one
-quiet log line).
+``2.1.354`` or newer (first release exposing Claude Opus 5.6 and Sonnet 5.6;
+a newer one runs as usual, with one quiet log line).
 The floor follows Claude Code's releases (``ai_providers.rst``, "Claude Code's
 range"): each one passes the launch check, which proves the native
 initialization below on that release; the fields were first inspected in

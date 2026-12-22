@@ -602,26 +602,44 @@ class ExternalMcpContextEfficiencyTests(unittest.TestCase):
         state = root / "state"
 
         # 1. Server negotiates deferred mode via initialize capabilities when not pinned by CLI.
+        # MCP spec requires capabilities.experimental to be Record<string, Record<string, unknown>>.
         srv = external_mcp.Server("claude-code", state, stdout=io.StringIO())
         with mock.patch.object(srv, "connected", return_value=True):
             init = srv.answer("initialize", {
                 "protocolVersion": "2025-06-18",
-                "capabilities": {"experimental": {"angeloMode": "deferred"}},
+                "capabilities": {"experimental": {"angelo": {"mode": "deferred"}}},
             })
-            self.assertEqual(init["capabilities"]["experimental"]["angeloMode"], "deferred")
+            exp = init["capabilities"]["experimental"]
+            self.assertTrue(all(isinstance(v, dict) for v in exp.values()), exp)
+            self.assertEqual(exp["angelo"]["mode"], "deferred")
+            self.assertEqual(exp["angelo"]["supportedModes"], ["full", "deferred"])
             self.assertIn("deferred compact MCP mode", init["instructions"])
             tools = srv.answer("tools/list", {})["tools"]
             self.assertIn(external_mcp_tools.CATALOG_TOOL_NAME, {t["name"] for t in tools})
             self.assertLess(len(tools), 30)
+
+        # 1b. Legacy client request shape (experimental.angeloMode) is still accepted for negotiation,
+        # while the server response always obeys the strict MCP Record<string, object> shape.
+        srv_legacy = external_mcp.Server("claude-code", state, stdout=io.StringIO())
+        with mock.patch.object(srv_legacy, "connected", return_value=True):
+            init_leg = srv_legacy.answer("initialize", {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {"experimental": {"angeloMode": "deferred"}},
+            })
+            exp_leg = init_leg["capabilities"]["experimental"]
+            self.assertTrue(all(isinstance(v, dict) for v in exp_leg.values()), exp_leg)
+            self.assertEqual(exp_leg["angelo"]["mode"], "deferred")
 
         # 2. Pinned CLI mode='full' ignores client deferred negotiation.
         srv_full = external_mcp.Server("claude-code", state, stdout=io.StringIO(), mode="full")
         with mock.patch.object(srv_full, "connected", return_value=True):
             init_f = srv_full.answer("initialize", {
                 "protocolVersion": "2025-06-18",
-                "capabilities": {"experimental": {"angeloMode": "deferred"}},
+                "capabilities": {"experimental": {"angelo": {"mode": "deferred"}}},
             })
-            self.assertEqual(init_f["capabilities"]["experimental"]["angeloMode"], "full")
+            exp_f = init_f["capabilities"]["experimental"]
+            self.assertTrue(all(isinstance(v, dict) for v in exp_f.values()), exp_f)
+            self.assertEqual(exp_f["angelo"]["mode"], "full")
             self.assertEqual({t["name"] for t in srv_full.answer("tools/list", {})["tools"]}, external_mcp_tools.ALL_NAMES)
 
         # 3. external_setup supports --mode deferred cleanly and elsewhere() recognizes it as this Angelo.

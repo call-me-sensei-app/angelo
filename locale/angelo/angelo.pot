@@ -2117,6 +2117,10 @@ msgstr ""
 msgid "ACCOUNTS"
 msgstr ""
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add Claude Opus 5.6 and Sonnet 5.6 support and require Claude Code 2.1.354 or newer so both models appear automatically."
+msgstr ""
+
 #. src: angelo_agent/render_engines.py
 #. src: source/blender/makesrna/intern/rna_screen.cc
 msgid "AI"
@@ -2185,6 +2189,10 @@ msgstr ""
 
 #. src: angelo_agent/preferences_ui.py
 msgid "AI subscriptions and API keys"
+msgstr ""
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 3.2.1 fixes MCP connections across Claude Code, Codex and Gemini CLI, adds Claude Opus 5.6 and Sonnet 5.6 support, and cuts the Linux install size to match Blender 5.3.1."
 msgstr ""
 
 #. src: angelo_agent/agent_runtime.py
@@ -14791,6 +14799,10 @@ msgstr ""
 msgid "Cut Curves"
 msgstr ""
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cut Linux installed size by roughly 600 MB with slimmed agent runtime binaries, packed bytecode and pruned static Python archives."
+msgstr ""
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 #. src: bpy.types.ANGELO_OT_stylized_hair_scissors.cut_t
 msgid "Cut Position"
@@ -19045,6 +19057,18 @@ msgstr ""
 #. src: angelo_agent/engine_export_ui.py
 #. src: bpy.types.ANGELO_OT_engine_export.target:'UNREAL'
 msgid "FBX with smoothing groups and without leaf bones"
+msgstr ""
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Find Claude Code and other CLIs in user and package-manager folders when connecting external AI apps from a Finder or desktop launch."
+msgstr ""
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix MCP server handshakes so Claude Code, Codex, Gemini CLI and other MCP clients connect cleanly and load all Angelo tools."
+msgstr ""
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix the MCP initialize capabilities format so Claude Code, Codex, Gemini CLI and other MCP clients connect cleanly instead of failing handshake validation."
 msgstr ""
 
 #. src: angelo_agent/ik_controls.py
@@ -40822,6 +40846,10 @@ msgstr ""
 msgid "SE"
 msgstr ""
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Shrink the Linux install by roughly a third with slimmed agent runtime binaries, pruned static Python archives and build-time packages, deduplicated MaterialX libraries and packed shipped bytecode."
+msgstr ""
+
 #. src: angelo_agent/garment_pattern_editor_draw.py
 msgid "SIMULATE"
 msgstr ""
@@ -40848,6 +40876,10 @@ msgstr ""
 
 #. src: angelo_agent/flow_nodes.py
 msgid "STOPPED"
+msgstr ""
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Support Claude Opus 5.6 and Sonnet 5.6 in Claude connections and require Claude Code 2.1.354 or newer so both models show up automatically."
 msgstr ""
 
 #. src: bpy.types.ANGELO_OT_garment_export_pattern.file_format:'SVG'

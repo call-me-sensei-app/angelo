@@ -163,6 +163,10 @@ INSTALL="$BUILD/install"   # its own folder: $BUILD/bin also holds build tools (
 # (MaterialX's renderers) loaded only after another import had loaded that one: give them $ORIGIN here, where
 # Blender's Rocky Linux 8 environment has patchelf (stage repeats it, and the package check imports each alone).
 "$PY" "$SOURCE/scripts/angelo/linux_package.py" reach-siblings "$INSTALL"
+# Prune verified unused build-time Python packages, deduplicate MaterialX libraries, and pack
+# checked-hash .pyc files into <version>/.angelo_bytecode.pak (--skip-strip preserves upstream
+# shared libraries byte-identical to LIBDIR for builder_paths --upstream-root).
+"$PY" "$SOURCE/scripts/angelo/prune_app_bundle.py" "$INSTALL" --apply --skip-strip
 "$PY" "$SOURCE/scripts/angelo/linux_build_record.py" built "$BUILD" --seconds $(( $(date +%s) - START ))
 "$PY" "$SOURCE/scripts/angelo/release_checks.py" lfs-pointers "$INSTALL"
 SERIES="$(awk '$1 == "#define" && $2 == "BLENDER_VERSION" { printf "%d.%d", $3 / 100, $3 % 100 }' \

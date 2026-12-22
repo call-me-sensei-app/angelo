@@ -2120,6 +2120,10 @@ msgstr "A: {name} ({bones}ボーン)"
 msgid "ACCOUNTS"
 msgstr "アカウント"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add Claude Opus 5.6 and Sonnet 5.6 support and require Claude Code 2.1.354 or newer so both models appear automatically."
+msgstr "Claude Opus 5.6 と Sonnet 5.6 に対応し、両モデルが自動表示されるよう Claude Code 2.1.354 以降を必須にしました。"
+
 #. src: angelo_agent/render_engines.py
 #. src: source/blender/makesrna/intern/rna_screen.cc
 msgid "AI"
@@ -2189,6 +2193,10 @@ msgstr "AI レンダー、ライトミキサー & ゴボ、テイク & オーバ
 #. src: angelo_agent/preferences_ui.py
 msgid "AI subscriptions and API keys"
 msgstr "AI のサブスクリプションと APIキー"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 3.2.1 fixes MCP connections across Claude Code, Codex and Gemini CLI, adds Claude Opus 5.6 and Sonnet 5.6 support, and cuts the Linux install size to match Blender 5.3.1."
+msgstr "Angelo 3.2.1 では Claude Code、Codex、Gemini CLI の MCP 接続を修正し、Claude Opus 5.6 と Sonnet 5.6 に対応するとともに、Linux のインストールサイズを Blender 5.3.1 並みに削減しました。"
 
 #. src: angelo_agent/agent_runtime.py
 msgid "ANGELO_AGENT_RUNTIME is set but empty. Point it at the agent runtime's codex executable, set it to {off} to use your own Codex, or unset it."
@@ -14802,6 +14810,10 @@ msgstr "リングにブーリアンカット"
 msgid "Cut Curves"
 msgstr "カーブをカット"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cut Linux installed size by roughly 600 MB with slimmed agent runtime binaries, packed bytecode and pruned static Python archives."
+msgstr "軽量化したエージェントランタイム、パック済みバイトコード、不要な Python 静的アーカイブの削除により Linux のインストールサイズを約 600 MB 削減しました。"
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 #. src: bpy.types.ANGELO_OT_stylized_hair_scissors.cut_t
 msgid "Cut Position"
@@ -19058,6 +19070,18 @@ msgstr "FBX のボーンのトランスフォームが使用できないため�
 #. src: bpy.types.ANGELO_OT_engine_export.target:'UNREAL'
 msgid "FBX with smoothing groups and without leaf bones"
 msgstr "スムージンググループあり、末端ボーンなしの FBX"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Find Claude Code and other CLIs in user and package-manager folders when connecting external AI apps from a Finder or desktop launch."
+msgstr "Finder やデスクトップメニューから起動した場合でも、外部 AI アプリ接続時にユーザーやパッケージマネージャーのフォルダから Claude Code などの CLI を検出できるようにしました。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix MCP server handshakes so Claude Code, Codex, Gemini CLI and other MCP clients connect cleanly and load all Angelo tools."
+msgstr "MCP サーバーのハンドシェイクを修正し、Claude Code、Codex、Gemini CLI その他の MCP クライアントが正常に接続してすべての Angelo ツールを読み込めるようにしました。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix the MCP initialize capabilities format so Claude Code, Codex, Gemini CLI and other MCP clients connect cleanly instead of failing handshake validation."
+msgstr "MCP の initialize 機能形式を修正し、Claude Code、Codex、Gemini CLI その他の MCP クライアントがハンドシェイク検証エラーなく接続できるようにしました。"
 
 #. src: angelo_agent/ik_controls.py
 #. src: angelo_agent/rigging_ops.py
@@ -40850,6 +40874,10 @@ msgstr "SDF 解像度"
 msgid "SE"
 msgstr "南東"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Shrink the Linux install by roughly a third with slimmed agent runtime binaries, pruned static Python archives and build-time packages, deduplicated MaterialX libraries and packed shipped bytecode."
+msgstr "軽量化したエージェントランタイム、不要な Python 静的アーカイブとビルド用パッケージの削除、MaterialX ライブラリの重複排除、同梱バイトコードのパックにより Linux インストールを約 3 分の 1 削減しました。"
+
 #. src: angelo_agent/garment_pattern_editor_draw.py
 msgid "SIMULATE"
 msgstr "シミュレート"
@@ -40877,6 +40905,10 @@ msgstr "STEP/IGES/DXF/3DMインポート、ジオメトリノード属性イン�
 #. src: angelo_agent/flow_nodes.py
 msgid "STOPPED"
 msgstr "中止済み"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Support Claude Opus 5.6 and Sonnet 5.6 in Claude connections and require Claude Code 2.1.354 or newer so both models show up automatically."
+msgstr "Claude 接続で Claude Opus 5.6 と Sonnet 5.6 をサポートし、両モデルが自動表示されるよう Claude Code 2.1.354 以降を必須にしました。"
 
 #. src: bpy.types.ANGELO_OT_garment_export_pattern.file_format:'SVG'
 msgid "SVG (.svg)"

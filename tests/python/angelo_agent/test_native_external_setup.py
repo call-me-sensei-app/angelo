@@ -187,6 +187,25 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(list(data["mcpServers"]), ["angelo"])
         self.assertIn("mcp-app", data["mcpServers"]["angelo"]["args"])
 
+    def test_find_cli_discovers_claude_in_known_dirs_under_finder_path(self):
+        import os
+        import stat
+        from unittest import mock
+        from angelo_agent import cli_runtime
+        if os.name == "nt":
+            return
+        local_bin = self.home / ".local" / "bin"
+        local_bin.mkdir(parents=True)
+        claude = local_bin / "claude"
+        claude.write_text("#!/bin/sh\nexit 0\n")
+        claude.chmod(claude.stat().st_mode | stat.S_IXUSR)
+        with (mock.patch.object(cli_runtime, "_process_path", return_value="/usr/bin:/bin"),
+              mock.patch.object(cli_runtime, "known_directories", return_value=[str(local_bin)]),
+              mock.patch.object(cli_runtime, "login_shell_path", return_value="")):
+            self.assertEqual(external_setup.find_cli("claude", platform="darwin"), str(claude))
+        # Explicit environ stays isolated without ambient fallback.
+        self.assertIsNone(external_setup.find_cli("claude", environ={"PATH": "/nonexistent"}, platform="darwin"))
+
 
 if __name__ == "__main__":
     unittest.main()

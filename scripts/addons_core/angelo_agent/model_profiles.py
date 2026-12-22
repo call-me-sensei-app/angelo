@@ -58,11 +58,20 @@ MODELS = {
     # catalog lists it; nothing measured admits it to Auto (MEASURED).
     "claude-fable-5-2": {"runtime": "claude", "tier": "strong", "aliases": ("fable",), "context_window": 1000000,
                          "images": True, "source": "anthropic", "prices": _prices(8.0, 40.0, 0.20, 10.0, 16.0)},
-    "claude-opus-5-5": {"runtime": "claude", "tier": "strong", "aliases": ("opus",), "context_window": 1000000,
+    # Claude Opus 5.6 and Sonnet 5.6 (Anthropic's pricing page, read 2026-12-22; Claude Code 2.1.354 resolves the
+    # "opus" and "sonnet" aliases to 5.6 while keeping claude-opus-5-5 and claude-sonnet-5-5 explicitly selectable):
+    # same $4/$20 and $2/$10 base rates, 0.05x cache reads, 1.25x 5m / 2x 1h cache writes, full 1M context window.
+    "claude-opus-5-6": {"runtime": "claude", "tier": "strong", "aliases": ("opus",), "context_window": 1000000,
+                        "images": True, "source": "anthropic", "read_on": "2026-12-22",
+                        "prices": _prices(4.0, 20.0, 0.20, 5.0, 8.0)},
+    "claude-sonnet-5-6": {"runtime": "claude", "tier": "balanced", "aliases": ("sonnet",), "context_window": 1000000,
+                          "images": True, "source": "anthropic", "read_on": "2026-12-22",
+                          "prices": _prices(2.0, 10.0, 0.10, 2.50, 4.0)},
+    "claude-opus-5-5": {"runtime": "claude", "tier": "strong", "aliases": (), "context_window": 1000000,
                         "images": True, "source": "anthropic", "prices": _prices(4.0, 20.0, 0.20, 5.0, 8.0)},
     # Opus 5.5 and Sonnet 5.5 read the cache at 0.05x input (Anthropic rows re-read 2026-10-21; Claude Code
     # 2.1.301's own catalog agrees).
-    "claude-sonnet-5-5": {"runtime": "claude", "tier": "balanced", "aliases": ("sonnet",), "context_window": 1000000,
+    "claude-sonnet-5-5": {"runtime": "claude", "tier": "balanced", "aliases": (), "context_window": 1000000,
                           "images": True, "source": "anthropic", "prices": _prices(2.0, 10.0, 0.10, 2.50, 4.0)},
     "claude-haiku-5-5": {"runtime": "claude", "tier": "fast", "aliases": ("haiku",), "context_window": 1000000,
                          "images": True, "source": "anthropic_haiku", "price_step_tokens": 100000,

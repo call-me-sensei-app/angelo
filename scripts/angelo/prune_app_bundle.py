@@ -117,9 +117,15 @@ def _dir_size(path):
     return total
 
 
+def _resources_root(app):
+    """Return ``Contents/Resources`` for a macOS ``.app`` bundle, or ``app`` for a portable Linux/Windows install."""
+    contents = app / "Contents"
+    return (contents / "Resources") if contents.is_dir() else app
+
+
 def _find_python_info(app):
     """Return (py_root, py_lib, site_packages_path, py_tag_digits) or Nones."""
-    resources = app / "Contents" / "Resources"
+    resources = _resources_root(app)
     for site in sorted(resources.glob("*/python/lib/python3.*/site-packages")):
         py_lib = site.parent
         py_root = py_lib.parent.parent
@@ -268,7 +274,7 @@ def _prune_unused_packages(py_root, site, apply):
     record_files = set()
     for child in sorted(site.iterdir()):
         lower = child.name.lower()
-        if lower.endswith(".dist-info") and any(lower.startswith(pref) for pref in UNUSED_DIST_PREFIXES):
+        if lower.endswith((".dist-info", ".egg-info")) and any(lower.startswith(pref) for pref in UNUSED_DIST_PREFIXES):
             for owned in _record_owned_paths(site, child, py_root):
                 if owned.is_file() or owned.is_symlink():
                     record_files.add(owned)
@@ -369,8 +375,8 @@ def _prune_python_leftovers(app, py_lib, site, py_tag, apply):
                 removed += 1
                 if apply:
                     stub.unlink(missing_ok=True)
-        # Remove Windows .exe launchers shipped inside pip/setuptools wheels on macOS.
-        if sys.platform == "darwin":
+        # Remove Windows .exe launchers shipped inside pip/setuptools wheels on macOS/Linux.
+        if sys.platform != "win32":
             for exe in site.rglob("*.exe"):
                 if exe.is_file() and not exe.is_symlink():
                     saved += _file_size(exe)
@@ -378,7 +384,7 @@ def _prune_python_leftovers(app, py_lib, site, py_tag, apply):
                     if apply:
                         exe.unlink(missing_ok=True)
 
-    resources = app / "Contents" / "Resources"
+    resources = _resources_root(app)
     for cache_dir in resources.rglob("__pycache__"):
         if not cache_dir.is_dir() or any(cache_dir == r or r in cache_dir.parents for r in pruned_roots):
             continue
@@ -418,10 +424,11 @@ def _prune_python_leftovers(app, py_lib, site, py_tag, apply):
 
 def _dedup_materialx_libraries(app, site, apply):
     """Deduplicate identical MaterialX stdlib copies via relative symlinks."""
-    canonical = app / "Contents" / "Resources" / "lib" / "materialx" / "libraries"
+    resources = _resources_root(app)
+    canonical = resources / "lib" / "materialx" / "libraries"
     if not canonical.is_dir():
         return 0, 0
-    dup_dirs = [app / "Contents" / "Resources" / "lib" / "usd" / "usdMtlx" / "resources" / "libraries"]
+    dup_dirs = [resources / "lib" / "usd" / "usdMtlx" / "resources" / "libraries"]
     if site is not None:
         dup_dirs.append(site / "MaterialX" / "libraries")
 
@@ -451,7 +458,7 @@ def _dedup_materialx_libraries(app, site, apply):
 
 def _prune_non_angelo_locales(app, apply):
     """Optional: keep only locales that ship angelo.mo (20 full Angelo locales)."""
-    resources = app / "Contents" / "Resources"
+    resources = _resources_root(app)
     removed = 0
     saved = 0
     for locale_dir in sorted(resources.glob("*/datafiles/locale")):
@@ -868,7 +875,7 @@ def _pack_shipped_bytecode(app, py_tag, apply):
         return 0, 0, "skipped (unknown python tag)"
     cache_tag = f"cpython-{py_tag}"
     suffix = f".{cache_tag}.pyc"
-    resources = app / "Contents" / "Resources"
+    resources = _resources_root(app)
     total_packed = 0
     total_saved = 0
     notes = []
@@ -945,7 +952,7 @@ def _pack_shipped_bytecode(app, py_tag, apply):
 
 def _ensure_sealed_bytecode(app, apply):
     """Ensure `<version>/.angelo_sealed_bytecode` exists when checked-hash .pyc files are shipped."""
-    resources = app / "Contents" / "Resources"
+    resources = _resources_root(app)
     sealed = 0
     for ver in sorted(resources.glob("[0-9]*.[0-9]*")):
         if not (ver / "scripts").is_dir() or not (ver / "python").is_dir():
@@ -973,8 +980,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     app = args.app.resolve()
-    if not (app / "Contents").is_dir():
-        print(f"prune_app_bundle: not a macOS app bundle: {app}", file=sys.stderr)
+    is_macos_bundle = (app / "Contents").is_dir()
+    if not is_macos_bundle and not any(app.glob("[0-9]*.[0-9]*/python")):
+        print(f"prune_app_bundle: not a macOS app bundle or portable Angelo install: {app}", file=sys.stderr)
         return 2
 
     mode_label = "APPLY" if args.apply else "DRY-RUN"
@@ -985,7 +993,7 @@ def main(argv=None):
     total_saved = 0
     skip_paths = set()
     skip_roots = set()
-    if not args.skip_vtk and site is not None:
+    if not args.skip_vtk and site is not None and is_macos_bundle and sys.platform == "darwin":
         native_res = _prune_ocp_vtk_when_native_occt_present(app, site, args.apply)
         if native_res is not None:
             n_vtk, b_vtk, note, occt_roots = native_res

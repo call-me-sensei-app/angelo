@@ -554,9 +554,9 @@ Tested versions (``cli_runtime.RUNTIMES``):
      - Ceiling (gated on; newer runs as usual)
      - What Angelo relies on
    * - Claude Code
-     - 2.1.316 (all launch-checked through stable 2.1.332; `Claude Code's range`_)
-     - 2.1.337 (the release's live gates)
-     - ``stream-json`` ``initialize.jsonSchema`` and ``systemPrompt``
+     - 2.1.354 (first release exposing Opus 5.6 and Sonnet 5.6; `Claude Code's range`_)
+     - 2.1.354 (launch-checked; live MCP verified)
+     - ``stream-json`` ``initialize.jsonSchema``, ``systemPrompt``, and Opus 5.6 / Sonnet 5.6 model catalog
    * - Codex
      - 0.160.0
      - 0.162.0 (including 0.162.0-alpha.2, the ChatGPT app's bundled Codex)

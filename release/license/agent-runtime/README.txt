@@ -100,7 +100,7 @@ The Windows sandbox setup helper uses the same pinned trust anchors as the runti
 
 The modified source is the branch angelo/rust-v0.177.3-3.0.0-perf of
 https://github.com/call-me-sensei-app/codex, a fork of https://github.com/openai/codex based on the tag
-rust-v0.177.3: commit 4f6ee63cdf6edbea43ad05ac64d47a48614ccf58. The fork's Cargo.lock pins the workspace
+rust-v0.177.3: commit 274797d5b3477f087e9d002d4e70c0d02738ff3d. The fork's Cargo.lock pins the workspace
 packages at 0.177.3 and records the external dependencies. ANGELO.md at the root of
 that branch describes the changes and their tests.
 
