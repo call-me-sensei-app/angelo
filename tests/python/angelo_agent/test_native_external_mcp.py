@@ -316,5 +316,14 @@ class AppTests(unittest.TestCase):
             self.assertNotIn(listener, source)
 
 
+class InitializeCapabilitiesTest(unittest.TestCase):
+    def test_experimental_capabilities_are_objects(self):
+        # MCP types each experimental capability as an object; strict clients reject the whole reply otherwise.
+        with tempfile.TemporaryDirectory() as state:
+            reply = Server("claude-code", state).answer("initialize", {"capabilities": {}})
+        for name, value in reply["capabilities"]["experimental"].items():
+            self.assertIsInstance(value, dict, name)
+
+
 if __name__ == "__main__":
     unittest.main()

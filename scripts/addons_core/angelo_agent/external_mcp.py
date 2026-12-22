@@ -176,8 +176,8 @@ class Server(AgentTools, DirectTools, HiddenTools):
                 text = mismatch + "\n\n" + text
             return {"protocolVersion": requested if requested in PROTOCOLS else PROTOCOLS[0],
                     "capabilities": {"tools": {"listChanged": False},
-                                     "experimental": {"angeloMode": active_mode,
-                                                      "supportedModes": ["full", "deferred"]}},
+                                     "experimental": {"angelo": {"mode": active_mode,
+                                                                 "supportedModes": ["full", "deferred"]}}},
                     "serverInfo": {"name": SERVER_NAME, "title": SERVER_TITLE, "version": _version()},
                     "instructions": text}
         if method == "ping":
