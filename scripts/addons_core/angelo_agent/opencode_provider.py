@@ -172,7 +172,7 @@ class OpenCodeProvider(AcpProvider, Turns):
                 choice["model"] = choice.get("model") or context.settings.get("model")
                 self._options, model = opencode_session.configure(
                     self._connection, self._session, self._options, self.settings.get("opencode_agent") or "build", choice,
-                    pinned=pinned_effort(context.state.get("options")))
+                    pinned=pinned_effort(getattr(context, "submitted_options", context.state.get("options"))))
                 models = opencode_session.catalog(self._options, self._images)
                 self._model_images = next((m["images"] for m in models if m["id"] == model), self._images)
                 context.emit("native_session", {"id": self._session, "model": model})
