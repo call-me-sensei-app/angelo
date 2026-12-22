@@ -287,6 +287,9 @@ class RuntimeContext(ContextStepHooks):  # ContextStepHooks: the lead request's 
         return self.host.cancelled or not self.request_fence.matches(self.host)
 
     def begin(self, options, attachments, messages):
+        # Keep the person's submitted choice separate from resolved per-turn effort.
+        submitted = getattr(self.host, "_submitted_options", None)
+        self.submitted_options = clean_options(submitted if isinstance(submitted, dict) else options)
         self.turn_options = clean_options(options)
         self.state["options"] = dict(self.turn_options)
         self.turn_attachments = list(attachments)

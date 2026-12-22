@@ -3258,8 +3258,11 @@ Leave the executable blank to search the usual installation folders and PATH,
 or specify the full path to an installed executable. The default agent is
 ``build``. Enter ``plan`` or a different agent ID offered by your CLI to change it.
 Choose the provider and model in the chat picker. The CLI reports which
-reasoning levels the current model offers. Use **Configure…** to change the path
-or agent and refresh the catalog after changing your OpenCode setup.
+reasoning levels the current model offers. When it offers none, an unpinned or
+adaptive effort leaves reasoning to OpenCode; a specifically chosen unavailable
+effort is refused. A choice made during a request applies to the next request.
+Use **Configure…** to change the path or agent and refresh the catalog after
+changing your OpenCode setup.
 
 OpenCode runs locally, and the selected model may run on a remote service.
 Your prompts, attachments, scene observations and tool results reach OpenCode
