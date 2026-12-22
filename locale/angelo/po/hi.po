@@ -2120,6 +2120,10 @@ msgstr "A: {name} ({bones} बोन)"
 msgid "ACCOUNTS"
 msgstr "खाते"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add Claude Opus 5.6 and Sonnet 5.6 support and require Claude Code 2.1.354 or newer so both models appear automatically."
+msgstr "Claude Opus 5.6 और Sonnet 5.6 का समर्थन जोड़ता है और Claude Code 2.1.354 या नया संस्करण आवश्यक करता है ताकि दोनों मॉडल स्वतः दिखें।"
+
 #. src: angelo_agent/render_engines.py
 #. src: source/blender/makesrna/intern/rna_screen.cc
 msgid "AI"
@@ -2189,6 +2193,10 @@ msgstr "AI प्रतिपादन, लाइट मिक्सर और �
 #. src: angelo_agent/preferences_ui.py
 msgid "AI subscriptions and API keys"
 msgstr "AI सदस्यताएँ और API कुंजियाँ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 3.2.1 fixes MCP connections across Claude Code, Codex and Gemini CLI, adds Claude Opus 5.6 and Sonnet 5.6 support, and cuts the Linux install size to match Blender 5.3.1."
+msgstr "Angelo 3.2.1, Claude Code, Codex और Gemini CLI में MCP कनेक्शन ठीक करता है, Claude Opus 5.6 और Sonnet 5.6 समर्थन जोड़ता है, और Linux इंस्टॉल आकार को Blender 5.3.1 के बराबर घटाता है।"
 
 #. src: angelo_agent/agent_runtime.py
 msgid "ANGELO_AGENT_RUNTIME is set but empty. Point it at the agent runtime's codex executable, set it to {off} to use your own Codex, or unset it."
@@ -14802,6 +14810,10 @@ msgstr "अंगूठी में बूलियन काटें"
 msgid "Cut Curves"
 msgstr "वक्र काटें"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cut Linux installed size by roughly 600 MB with slimmed agent runtime binaries, packed bytecode and pruned static Python archives."
+msgstr "हल्के एजेंट रनटाइम बाइनरी, पैक किए गए बाइटकोड और हटाए गए स्टैटिक Python आर्काइव के साथ Linux इंस्टॉल आकार लगभग 600 MB घटाता है।"
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 #. src: bpy.types.ANGELO_OT_stylized_hair_scissors.cut_t
 msgid "Cut Position"
@@ -19058,6 +19070,18 @@ msgstr "FBX ने अनुपयोगी बोन ट्रांसफ़�
 #. src: bpy.types.ANGELO_OT_engine_export.target:'UNREAL'
 msgid "FBX with smoothing groups and without leaf bones"
 msgstr "स्मूदिंग ग्रुप वाला और लीफ़ हड्डियों के बिना FBX"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Find Claude Code and other CLIs in user and package-manager folders when connecting external AI apps from a Finder or desktop launch."
+msgstr "Finder या डेस्कटॉप लॉन्च से बाहरी AI ऐप जोड़ते समय उपयोगकर्ता और पैकेज-मैनेजर फ़ोल्डरों में Claude Code तथा अन्य CLI खोजता है।"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix MCP server handshakes so Claude Code, Codex, Gemini CLI and other MCP clients connect cleanly and load all Angelo tools."
+msgstr "MCP सर्वर हैंडशेक ठीक करता है ताकि Claude Code, Codex, Gemini CLI और अन्य MCP क्लाइंट सुचारू रूप से जुड़ें और सभी Angelo टूल लोड करें।"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix the MCP initialize capabilities format so Claude Code, Codex, Gemini CLI and other MCP clients connect cleanly instead of failing handshake validation."
+msgstr "MCP initialize क्षमता प्रारूप ठीक करता है ताकि Claude Code, Codex, Gemini CLI और अन्य MCP क्लाइंट हैंडशेक सत्यापन विफल हुए बिना जुड़ें।"
 
 #. src: angelo_agent/ik_controls.py
 #. src: angelo_agent/rigging_ops.py
@@ -40850,6 +40874,10 @@ msgstr "SDF बिंदू विस्तार"
 msgid "SE"
 msgstr "दपू"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Shrink the Linux install by roughly a third with slimmed agent runtime binaries, pruned static Python archives and build-time packages, deduplicated MaterialX libraries and packed shipped bytecode."
+msgstr "हल्के एजेंट रनटाइम बाइनरी, हटाए गए स्टैटिक Python आर्काइव और बिल्ड-टाइम पैकेज, डी-डुप्लिकेट की गई MaterialX लाइब्रेरी और पैक किए गए बाइटकोड से Linux इंस्टॉल लगभग एक तिहाई छोटा करता है।"
+
 #. src: angelo_agent/garment_pattern_editor_draw.py
 msgid "SIMULATE"
 msgstr "सिमुलेट"
@@ -40877,6 +40905,10 @@ msgstr "STEP/IGES/DXF/3DM आयात, GeoNodes एट्रिब्यूट 
 #. src: angelo_agent/flow_nodes.py
 msgid "STOPPED"
 msgstr "रोका गया"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Support Claude Opus 5.6 and Sonnet 5.6 in Claude connections and require Claude Code 2.1.354 or newer so both models show up automatically."
+msgstr "Claude कनेक्शन में Claude Opus 5.6 और Sonnet 5.6 का समर्थन करता है और दोनों मॉडल स्वतः दिखने के लिए Claude Code 2.1.354 या नया संस्करण आवश्यक करता है।"
 
 #. src: bpy.types.ANGELO_OT_garment_export_pattern.file_format:'SVG'
 msgid "SVG (.svg)"

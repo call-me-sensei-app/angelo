@@ -2120,6 +2120,10 @@ msgstr "A: {name} ({bones} tulang)"
 msgid "ACCOUNTS"
 msgstr "AKUN"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add Claude Opus 5.6 and Sonnet 5.6 support and require Claude Code 2.1.354 or newer so both models appear automatically."
+msgstr "Menambahkan dukungan Claude Opus 5.6 dan Sonnet 5.6 serta mewajibkan Claude Code 2.1.354 atau lebih baru agar kedua model muncul otomatis."
+
 #. src: angelo_agent/render_engines.py
 #. src: source/blender/makesrna/intern/rna_screen.cc
 msgid "AI"
@@ -2189,6 +2193,10 @@ msgstr "Render AI, pencampur cahaya & gobo, take & penimpaan, peta, langit, dan 
 #. src: angelo_agent/preferences_ui.py
 msgid "AI subscriptions and API keys"
 msgstr "Langganan AI dan kunci API"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 3.2.1 fixes MCP connections across Claude Code, Codex and Gemini CLI, adds Claude Opus 5.6 and Sonnet 5.6 support, and cuts the Linux install size to match Blender 5.3.1."
+msgstr "Angelo 3.2.1 memperbaiki koneksi MCP di Claude Code, Codex, dan Gemini CLI, menambahkan dukungan Claude Opus 5.6 dan Sonnet 5.6, serta memangkas ukuran instalasi Linux agar sebanding dengan Blender 5.3.1."
 
 #. src: angelo_agent/agent_runtime.py
 msgid "ANGELO_AGENT_RUNTIME is set but empty. Point it at the agent runtime's codex executable, set it to {off} to use your own Codex, or unset it."
@@ -14802,6 +14810,10 @@ msgstr "Potong Boolean Ke Cincin"
 msgid "Cut Curves"
 msgstr "Potong Kurva"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cut Linux installed size by roughly 600 MB with slimmed agent runtime binaries, packed bytecode and pruned static Python archives."
+msgstr "Memangkas ukuran instalasi Linux sekitar 600 MB dengan biner runtime agen yang dirampingkan, bytecode terkemas, dan penghapusan arsip statis Python."
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 #. src: bpy.types.ANGELO_OT_stylized_hair_scissors.cut_t
 msgid "Cut Position"
@@ -19058,6 +19070,18 @@ msgstr "FBX menggunakan orientasi cadangan untuk transformasi tulang yang tidak 
 #. src: bpy.types.ANGELO_OT_engine_export.target:'UNREAL'
 msgid "FBX with smoothing groups and without leaf bones"
 msgstr "FBX dengan grup penghalusan dan tanpa tulang ujung"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Find Claude Code and other CLIs in user and package-manager folders when connecting external AI apps from a Finder or desktop launch."
+msgstr "Menemukan Claude Code dan CLI lainnya di folder pengguna dan manajer paket saat menghubungkan aplikasi AI eksternal dari peluncuran Finder atau desktop."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix MCP server handshakes so Claude Code, Codex, Gemini CLI and other MCP clients connect cleanly and load all Angelo tools."
+msgstr "Memperbaiki handshake server MCP agar Claude Code, Codex, Gemini CLI, dan klien MCP lainnya terhubung mulus dan memuat semua alat Angelo."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix the MCP initialize capabilities format so Claude Code, Codex, Gemini CLI and other MCP clients connect cleanly instead of failing handshake validation."
+msgstr "Memperbaiki format kapabilitas inisialisasi MCP agar Claude Code, Codex, Gemini CLI, dan klien MCP lainnya terhubung tanpa gagal validasi handshake."
 
 #. src: angelo_agent/ik_controls.py
 #. src: angelo_agent/rigging_ops.py
@@ -40850,6 +40874,10 @@ msgstr "Resolusi SDF"
 msgid "SE"
 msgstr "TG"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Shrink the Linux install by roughly a third with slimmed agent runtime binaries, pruned static Python archives and build-time packages, deduplicated MaterialX libraries and packed shipped bytecode."
+msgstr "Memperkecil instalasi Linux sekitar sepertiga dengan biner runtime agen yang dirampingkan, penghapusan arsip statis Python dan paket waktu-bangun, deduplikasi pustaka MaterialX, serta bytecode bawaan terkemas."
+
 #. src: angelo_agent/garment_pattern_editor_draw.py
 msgid "SIMULATE"
 msgstr "SIMULASI"
@@ -40877,6 +40905,10 @@ msgstr "Impor STEP/IGES/DXF/3DM, inspektor atribut GeoNodes, elemen BIM, IFC, po
 #. src: angelo_agent/flow_nodes.py
 msgid "STOPPED"
 msgstr "DIHENTIKAN"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Support Claude Opus 5.6 and Sonnet 5.6 in Claude connections and require Claude Code 2.1.354 or newer so both models show up automatically."
+msgstr "Mendukung Claude Opus 5.6 dan Sonnet 5.6 di koneksi Claude serta mewajibkan Claude Code 2.1.354 atau lebih baru agar kedua model tampil otomatis."
 
 #. src: bpy.types.ANGELO_OT_garment_export_pattern.file_format:'SVG'
 msgid "SVG (.svg)"

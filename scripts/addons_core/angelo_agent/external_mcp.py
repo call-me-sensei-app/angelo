@@ -59,9 +59,10 @@ def _negotiate_mode(params):
         return None
     caps = params.get("capabilities") if isinstance(params.get("capabilities"), dict) else {}
     exp = caps.get("experimental") if isinstance(caps.get("experimental"), dict) else {}
+    exp_angelo = exp.get("angelo") if isinstance(exp.get("angelo"), dict) else {}
     angelo_cap = caps.get("angelo") if isinstance(caps.get("angelo"), dict) else {}
     meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
-    for raw in (angelo_cap.get("mode"), exp.get("angeloMode"), exp.get("angelo_mcp_mode"),
+    for raw in (exp_angelo.get("mode"), angelo_cap.get("mode"), exp.get("angeloMode"), exp.get("angelo_mcp_mode"),
                 meta.get("angeloMode"), params.get("mode")):
         val = str(raw or "").strip().lower()
         if val in {"deferred", "compact"}:

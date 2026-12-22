@@ -65,11 +65,10 @@ def _process_path():
 RUNTIMES = {
     "opencode": {"label": "OpenCode", "floor": (1, 19, 6), "ceiling": (1, 19, 6),
                  "relies_on": "acp --pure, HTTP MCP and session config options", "update": "opencode upgrade"},
-    # Moved at every release (doc/angelo/ai_providers.rst, "Claude Code's range"): the floor is the newest release
-    # that passed runtime_launch_check.py and that Claude Code's stable channel delivers; the ceiling the newest the
-    # release's gates ran on (2.1.337; 2.1.316, 2.1.332 and 2.1.337 passed runtime_launch_check.py).
-    "claude": {"label": "Claude Code", "floor": (2, 1, 316), "ceiling": (2, 1, 337),
-               "relies_on": "stream-json initialize.jsonSchema and systemPrompt",
+    # Moved at every release (doc/angelo/ai_providers.rst, "Claude Code's range"): 2.1.354 is the first release
+    # exposing Claude Opus 5.6 and Sonnet 5.6 and passed runtime_launch_check.py.
+    "claude": {"label": "Claude Code", "floor": (2, 1, 354), "ceiling": (2, 1, 354),
+               "relies_on": "stream-json initialize.jsonSchema, systemPrompt, and Opus 5.6 / Sonnet 5.6 model catalog",
                "update": "claude update, npm install -g @anthropic-ai/claude-code or brew upgrade --cask claude-code"},
     # 0.162.0-alpha.2 (the ChatGPT app's bundled Codex from 2026-10-09) passed the release's zero-failure
     # gates; a pre-release counts as its release (0, 162, 0).

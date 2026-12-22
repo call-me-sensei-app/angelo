@@ -132,11 +132,27 @@ def _windows_programs(app, home, environ):
 
 
 def find_cli(name, which=None, environ=None, platform=None, skipped=None, changed=None):
-    """An app's CLI: on the PATH, and on Windows also in installers' folders and the registry's saved PATH (an
-    install made after Angelo started). None when not found; on Windows each copy refused because another account
-    could change it is appended to ``skipped``, and each an agent script changed to ``changed`` (never resolved)."""
+    """An app's CLI: on the PATH, and in well-known install folders (Finder/desktop launches inherit minimal PATH)
+    plus on Windows in installers' folders and the registry's saved PATH. None when not found; on Windows each copy
+    refused because another account could change it is appended to ``skipped``, and each an agent script changed to
+    ``changed`` (never resolved)."""
     if (sys.platform if platform is None else platform) != "win32":
-        return (which or shutil.which)(name)
+        if which is not None:
+            return which(name)
+        from . import cli_runtime
+        if environ is not None:
+            return shutil.which(name, path=environ.get("PATH", ""))
+        found = shutil.which(name, path=cli_runtime._process_path())
+        if found:
+            return found
+        if name == "codex" and cli_runtime._is_executable(cli_runtime.CODEX_BUNDLE):
+            return cli_runtime.CODEX_BUNDLE
+        directories = cli_runtime.known_directories()
+        found = shutil.which(name, path=os.pathsep.join(directories)) if directories else None
+        if found:
+            return found
+        shell_path = cli_runtime.login_shell_path()
+        return shutil.which(name, path=shell_path) if shell_path else None
     # A place nobody else can change, PATH too; a name a script changed is never resolved (cli_windows).
     return cli_windows.find_trusted(name, which, os.environ if environ is None else environ, skipped, changed)
 
@@ -335,6 +351,9 @@ def _run(run, argv, *, check=True, environ=None, platform=None):
         if extra:
             env = dict(base, **extra)
         options["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)   # No console window flashes up.
+    else:
+        from . import cli_runtime
+        env = cli_runtime.with_runtime_path(dict(os.environ if environ is None else environ), argv[0], windows=False)
     completed = run(argv, capture_output=True, text=True, timeout=CLI_TIMEOUT, env=env, **options)
     if check and completed.returncode != 0:
         detail = (completed.stderr or completed.stdout or "").strip().splitlines()

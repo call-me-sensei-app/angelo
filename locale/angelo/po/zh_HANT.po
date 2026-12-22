@@ -2120,6 +2120,10 @@ msgstr "A: {name} ({bones} 骨)"
 msgid "ACCOUNTS"
 msgstr "帳戶"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add Claude Opus 5.6 and Sonnet 5.6 support and require Claude Code 2.1.354 or newer so both models appear automatically."
+msgstr "新增對 Claude Opus 5.6 與 Sonnet 5.6 的支援，並要求 Claude Code 2.1.354 或更新版本以自動顯示這兩個模型。"
+
 #. src: angelo_agent/render_engines.py
 #. src: source/blender/makesrna/intern/rna_screen.cc
 msgid "AI"
@@ -2189,6 +2193,10 @@ msgstr "AI 算繪、燈光混合器與 Gobo、場次與覆寫、貼圖、天空�
 #. src: angelo_agent/preferences_ui.py
 msgid "AI subscriptions and API keys"
 msgstr "AI 訂閱與 API 金鑰"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 3.2.1 fixes MCP connections across Claude Code, Codex and Gemini CLI, adds Claude Opus 5.6 and Sonnet 5.6 support, and cuts the Linux install size to match Blender 5.3.1."
+msgstr "Angelo 3.2.1 修正了 Claude Code、Codex 與 Gemini CLI 的 MCP 連線，新增對 Claude Opus 5.6 與 Sonnet 5.6 的支援，並將 Linux 安裝體積縮減至與 Blender 5.3.1 相當。"
 
 #. src: angelo_agent/agent_runtime.py
 msgid "ANGELO_AGENT_RUNTIME is set but empty. Point it at the agent runtime's codex executable, set it to {off} to use your own Codex, or unset it."
@@ -14802,6 +14810,10 @@ msgstr "對戒指執行布林切割"
 msgid "Cut Curves"
 msgstr "裁剪曲線"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cut Linux installed size by roughly 600 MB with slimmed agent runtime binaries, packed bytecode and pruned static Python archives."
+msgstr "透過精簡代理執行階段二進位檔、封裝位元組碼並移除靜態 Python 封存檔，將 Linux 安裝體積減少約 600 MB。"
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 #. src: bpy.types.ANGELO_OT_stylized_hair_scissors.cut_t
 msgid "Cut Position"
@@ -19058,6 +19070,18 @@ msgstr "FBX 對無法使用的骨骼變換採用了備用方向"
 #. src: bpy.types.ANGELO_OT_engine_export.target:'UNREAL'
 msgid "FBX with smoothing groups and without leaf bones"
 msgstr "含平滑群組、不含末端骨骼的 FBX"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Find Claude Code and other CLIs in user and package-manager folders when connecting external AI apps from a Finder or desktop launch."
+msgstr "從 Finder 或桌面啟動後連線外部 AI 應用程式時，自動在使用者目錄與套件管理員目錄中尋找 Claude Code 及其他 CLI。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix MCP server handshakes so Claude Code, Codex, Gemini CLI and other MCP clients connect cleanly and load all Angelo tools."
+msgstr "修正 MCP 伺服器交握，讓 Claude Code、Codex、Gemini CLI 及其他 MCP 用戶端能順利連線並載入所有 Angelo 工具。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix the MCP initialize capabilities format so Claude Code, Codex, Gemini CLI and other MCP clients connect cleanly instead of failing handshake validation."
+msgstr "修正 MCP initialize 能力欄位格式，使 Claude Code、Codex、Gemini CLI 及其他 MCP 用戶端能順利連線，不再發生交握驗證失敗。"
 
 #. src: angelo_agent/ik_controls.py
 #. src: angelo_agent/rigging_ops.py
@@ -40850,6 +40874,10 @@ msgstr "SDF 解析度"
 msgid "SE"
 msgstr "東南"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Shrink the Linux install by roughly a third with slimmed agent runtime binaries, pruned static Python archives and build-time packages, deduplicated MaterialX libraries and packed shipped bytecode."
+msgstr "透過精簡代理執行階段二進位檔、移除靜態 Python 封存檔與建置期套件、去除重複的 MaterialX 程式庫及封裝隨附位元組碼，將 Linux 安裝體積縮減約三分之一。"
+
 #. src: angelo_agent/garment_pattern_editor_draw.py
 msgid "SIMULATE"
 msgstr "模擬"
@@ -40877,6 +40905,10 @@ msgstr "STEP/IGES/DXF/3DM 匯入、幾何節點屬性檢視器、BIM 構件、IF
 #. src: angelo_agent/flow_nodes.py
 msgid "STOPPED"
 msgstr "已停止"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Support Claude Opus 5.6 and Sonnet 5.6 in Claude connections and require Claude Code 2.1.354 or newer so both models show up automatically."
+msgstr "在 Claude 連線中支援 Claude Opus 5.6 與 Sonnet 5.6，並要求 Claude Code 2.1.354 或更新版本以自動顯示這兩個模型。"
 
 #. src: bpy.types.ANGELO_OT_garment_export_pattern.file_format:'SVG'
 msgid "SVG (.svg)"

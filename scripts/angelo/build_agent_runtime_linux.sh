@@ -103,14 +103,25 @@ export "${TARGET_ENV}_OPENSSL_DIR=$SSL_PREFIX" "${TARGET_ENV}_OPENSSL_NO_VENDOR=
 # Keep C dependencies such as bzip2-sys from probing distro pkg-config files (e.g. bzip2-devel in Blender's Rocky 8
 # image) and dynamically linking libraries whose sonames vary across distributions.
 export PKG_CONFIG_LIBDIR=/nonexistent PKG_CONFIG_PATH=""
-USE_PGO="${ANGELO_CODEX_PGO:-1}"
-LTO_MODE="${ANGELO_CODEX_LTO:-thin}"
+SLIM_MODE="${ANGELO_CODEX_SLIM:-1}"
+if [[ "$SLIM_MODE" == "1" ]]; then
+  USE_PGO="${ANGELO_CODEX_PGO:-0}"
+  LTO_MODE="${ANGELO_CODEX_LTO:-fat}"
+else
+  USE_PGO="${ANGELO_CODEX_PGO:-1}"
+  LTO_MODE="${ANGELO_CODEX_LTO:-thin}"
+fi
 PGO_WORKLOAD="${ANGELO_CODEX_PGO_WORKLOAD:-$SOURCE/scripts/angelo/codex_pgo_workload.py}"
 PGO_PROFILE_OVERRIDE="${ANGELO_CODEX_PGO_PROFILE:-}"
 # Match Angelo's Linux x86-64 baseline (-march=x86-64-v2 in build_files/cmake/macros.cmake).
 BASE_RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=x86-64-v2"
-BASE_CFLAGS="${CFLAGS:-} -O3 -march=x86-64-v2"
-BASE_CXXFLAGS="${CXXFLAGS:-} -O3 -march=x86-64-v2"
+if [[ "$SLIM_MODE" == "1" ]]; then
+  BASE_CFLAGS="${CFLAGS:-} -Os -ffunction-sections -fdata-sections -march=x86-64-v2"
+  BASE_CXXFLAGS="${CXXFLAGS:-} -Os -ffunction-sections -fdata-sections -march=x86-64-v2"
+else
+  BASE_CFLAGS="${CFLAGS:-} -O3 -march=x86-64-v2"
+  BASE_CXXFLAGS="${CXXFLAGS:-} -O3 -march=x86-64-v2"
+fi
 # No folder of this build in the binaries: Rust's panic locations and the C dependencies' __FILE__ name the fork, the
 # Cargo and rustup homes and the builder's home by neutral names (release_checks builder-paths checks the result).
 CARGO_DIR="${CARGO_HOME:-$HOME/.cargo}"
@@ -203,7 +214,12 @@ if [[ "$USE_PGO" == "1" ]]; then
   FINAL_CXXFLAGS="$BASE_CXXFLAGS -ffile-prefix-map=$PGO_WORK=pgo $C_NO_PGO_USE"
 fi
 
-if [[ "$LTO_MODE" == "fat" ]]; then
+if [[ "$SLIM_MODE" == "1" ]]; then
+  export CARGO_PROFILE_RELEASE_OPT_LEVEL=z
+  export CARGO_PROFILE_RELEASE_LTO=fat
+  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+  export CARGO_PROFILE_RELEASE_DEBUG=0
+elif [[ "$LTO_MODE" == "fat" ]]; then
   export CARGO_PROFILE_RELEASE_LTO=fat
   export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 else
@@ -214,15 +230,49 @@ fi
 export CFLAGS="$FINAL_CFLAGS"
 export CXXFLAGS="$FINAL_CXXFLAGS"
 export RUSTFLAGS="$FINAL_RUSTFLAGS"
-STABLE_GIT_COMMIT="$HEAD" CARGO_NET_GIT_FETCH_WITH_CLI=true \
-  cargo build --target "$TARGET" --release "${BIN_ARGS[@]}"
 mkdir -p "$OUT" "$OUT.debug"
-for binary in $BINARIES; do
-  cp "${CARGO_TARGET_DIR:-target}/$TARGET/release/$binary" "$OUT/$binary"
-  objcopy --only-keep-debug "$OUT/$binary" "$OUT.debug/$binary.debug"
-  strip --strip-unneeded "$OUT/$binary"
-  objcopy --add-gnu-debuglink="$OUT.debug/$binary.debug" "$OUT/$binary"
-done
+if [[ "$SLIM_MODE" == "1" ]]; then
+  # Slimmed size-optimized Linux build matching macOS Wave 4C:
+  # - codex: built from codex-angelo (omits TUI/ratatui/syntect/GenerateTs), opt-level=z,
+  #   fat LTO, single CGU, panic=abort, -Wl,--gc-sections.
+  # - codex-code-mode-host: --no-default-features (drops OTEL/WS telemetry), opt-level=z,
+  #   fat LTO, single CGU, panic=unwind (required by V8 isolate isolation), -Wl,--gc-sections.
+  EXTRA_LINK_ARGS=(-C link-arg=-Wl,--gc-sections)
+  for binary in $BINARIES; do
+    if [[ "$binary" == "codex" ]]; then
+      STABLE_GIT_COMMIT="$HEAD" \
+        CARGO_PROFILE_RELEASE_PANIC=abort \
+        CARGO_NET_GIT_FETCH_WITH_CLI=true \
+        cargo rustc --target "$TARGET" --release -p codex-cli --bin codex-angelo -- \
+          "${EXTRA_LINK_ARGS[@]}"
+      src_bin="codex-angelo"
+    elif [[ "$binary" == "codex-code-mode-host" ]]; then
+      STABLE_GIT_COMMIT="$HEAD" \
+        CARGO_PROFILE_RELEASE_PANIC=unwind \
+        CARGO_NET_GIT_FETCH_WITH_CLI=true \
+        cargo rustc --target "$TARGET" --release -p codex-code-mode-host --no-default-features --bin codex-code-mode-host -- \
+          "${EXTRA_LINK_ARGS[@]}"
+      src_bin="codex-code-mode-host"
+    else
+      STABLE_GIT_COMMIT="$HEAD" CARGO_NET_GIT_FETCH_WITH_CLI=true \
+        cargo build --target "$TARGET" --release --bin "$binary"
+      src_bin="$binary"
+    fi
+    cp "${CARGO_TARGET_DIR:-target}/$TARGET/release/$src_bin" "$OUT/$binary"
+    objcopy --only-keep-debug "$OUT/$binary" "$OUT.debug/$binary.debug"
+    strip --strip-all "$OUT/$binary"
+    objcopy --add-gnu-debuglink="$OUT.debug/$binary.debug" "$OUT/$binary"
+  done
+else
+  STABLE_GIT_COMMIT="$HEAD" CARGO_NET_GIT_FETCH_WITH_CLI=true \
+    cargo build --target "$TARGET" --release "${BIN_ARGS[@]}"
+  for binary in $BINARIES; do
+    cp "${CARGO_TARGET_DIR:-target}/$TARGET/release/$binary" "$OUT/$binary"
+    objcopy --only-keep-debug "$OUT/$binary" "$OUT.debug/$binary.debug"
+    strip --strip-unneeded "$OUT/$binary"
+    objcopy --add-gnu-debuglink="$OUT.debug/$binary.debug" "$OUT/$binary"
+  done
+fi
 python3 "$SOURCE/scripts/angelo/release_checks.py" agent-runtime "$OUT" --platform linux
 python3 "$SOURCE/scripts/angelo/release_checks.py" builder-paths "$OUT"
-echo "Agent runtime build of $(git rev-parse --short HEAD) for $TARGET (PGO=$USE_PGO LTO=$LTO_MODE): $(cd "$OUT" && pwd)"
+echo "Agent runtime build of $(git rev-parse --short HEAD) for $TARGET (PGO=$USE_PGO LTO=$LTO_MODE SLIM=$SLIM_MODE): $(cd "$OUT" && pwd)"

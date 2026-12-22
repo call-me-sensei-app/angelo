@@ -15,7 +15,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-MCP_PROTOCOL_VERSION = "2024-11-05"
+MCP_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+MCP_PROTOCOL_VERSION = MCP_PROTOCOL_VERSIONS[0]
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -334,10 +335,13 @@ def dispatch_rpc(msg, base_url, token=""):
     rid = msg.get("id")
     method = msg.get("method")
     if method == "initialize":
+        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+        asked = params.get("protocolVersion")
+        version = asked if asked in MCP_PROTOCOL_VERSIONS else MCP_PROTOCOL_VERSION
         return {"jsonrpc": "2.0", "id": rid, "result": {
-            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "protocolVersion": version,
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "angelo-server-mcp", "version": "3.2.0"},
+            "serverInfo": {"name": "angelo-server-mcp", "version": "3.2.1"},
         }}
     if is_notif or method == "notifications/initialized":
         return None

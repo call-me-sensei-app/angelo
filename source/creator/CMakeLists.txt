@@ -1003,12 +1003,13 @@ function(install_dir from to)
     PATTERN "__MACOSX" EXCLUDE
     PATTERN ".DS_Store" EXCLUDE
     # Unneeded Python files.
+    PATTERN "libpython${PYTHON_VERSION}*.a" EXCLUDE  # top-level static lib (Linux ~84 MB)
     PATTERN "config-${PYTHON_VERSION}/*.a" EXCLUDE  # static lib
-    # The macOS folder is `config-<version>-darwin`, which the line above misses. Its static
-    # library and `python.o` (an object file, which cannot be code-signed) only build a new
-    # interpreter; nothing at run time reads them (doc/angelo/releasing.rst).
-    PATTERN "config-${PYTHON_VERSION}-darwin/*.a" EXCLUDE
-    PATTERN "config-${PYTHON_VERSION}-darwin/python.o" EXCLUDE
+    # The macOS and Linux folders are `config-<version>-darwin` and `config-<version>-x86_64-linux-gnu`,
+    # which the line above misses. Their static library and `python.o` (an object file, which cannot be
+    # code-signed) only build a new interpreter; nothing at run time reads them (doc/angelo/releasing.rst).
+    PATTERN "config-${PYTHON_VERSION}-*/*.a" EXCLUDE
+    PATTERN "config-${PYTHON_VERSION}-*/python.o" EXCLUDE
     PATTERN "lib2to3" EXCLUDE                   # ./lib2to3
     PATTERN "tkinter" EXCLUDE                   # ./tkinter
     PATTERN "lib-dynload/_tkinter.*" EXCLUDE    # ./lib-dynload/_tkinter.co

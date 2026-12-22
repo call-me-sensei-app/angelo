@@ -79,8 +79,8 @@
   }
  },
  "runtime": {
-  "claude_code": "2.1.304",
-  "codex_commit": "4f6ee63cdf6edbea43ad05ac64d47a48614ccf58",
+  "claude_code": "2.1.354",
+  "codex_commit": "274797d5b3477f087e9d002d4e70c0d02738ff3d",
   "codex_version": "0.177.3"
  }
 }

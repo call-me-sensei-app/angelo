@@ -3407,5 +3407,43 @@
       "Windows",
       false
     ]
+  ],
+  "Angelo 3.2.1 fixes MCP connections across Claude Code, Codex and Gemini CLI, adds Claude Opus 5.6 and Sonnet 5.6 support, and cuts the Linux install size to match Blender 5.3.1.": [
+    [
+      "Code",
+      false
+    ]
+  ],
+  "Fix MCP server handshakes so Claude Code, Codex, Gemini CLI and other MCP clients connect cleanly and load all Angelo tools.": [
+    [
+      "Code",
+      false
+    ]
+  ],
+  "Add Claude Opus 5.6 and Sonnet 5.6 support and require Claude Code 2.1.354 or newer so both models appear automatically.": [
+    [
+      "Code",
+      false
+    ]
+  ],
+  "Cut Linux installed size by roughly 600 MB with slimmed agent runtime binaries, packed bytecode and pruned static Python archives.": [],
+  "Support Claude Opus 5.6 and Sonnet 5.6 in Claude connections and require Claude Code 2.1.354 or newer so both models show up automatically.": [
+    [
+      "Code",
+      false
+    ]
+  ],
+  "Shrink the Linux install by roughly a third with slimmed agent runtime binaries, pruned static Python archives and build-time packages, deduplicated MaterialX libraries and packed shipped bytecode.": [],
+  "Fix the MCP initialize capabilities format so Claude Code, Codex, Gemini CLI and other MCP clients connect cleanly instead of failing handshake validation.": [
+    [
+      "Code",
+      false
+    ]
+  ],
+  "Find Claude Code and other CLIs in user and package-manager folders when connecting external AI apps from a Finder or desktop launch.": [
+    [
+      "Code",
+      false
+    ]
   ]
 }

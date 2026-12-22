@@ -2120,6 +2120,10 @@ msgstr "A: {name} ({bones}본)"
 msgid "ACCOUNTS"
 msgstr "계정"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add Claude Opus 5.6 and Sonnet 5.6 support and require Claude Code 2.1.354 or newer so both models appear automatically."
+msgstr "Claude Opus 5.6 및 Sonnet 5.6 지원을 추가하고 두 모델이 자동으로 표시되도록 Claude Code 2.1.354 이상을 요구합니다."
+
 #. src: angelo_agent/render_engines.py
 #. src: source/blender/makesrna/intern/rna_screen.cc
 msgid "AI"
@@ -2189,6 +2193,10 @@ msgstr "AI 렌더, 라이트 믹서 및 고보, 테이크 및 오버라이드, �
 #. src: angelo_agent/preferences_ui.py
 msgid "AI subscriptions and API keys"
 msgstr "AI 구독 및 API 키"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 3.2.1 fixes MCP connections across Claude Code, Codex and Gemini CLI, adds Claude Opus 5.6 and Sonnet 5.6 support, and cuts the Linux install size to match Blender 5.3.1."
+msgstr "Angelo 3.2.1은 Claude Code, Codex, Gemini CLI의 MCP 연결을 수정하고 Claude Opus 5.6 및 Sonnet 5.6 지원을 추가하며 Linux 설치 크기를 Blender 5.3.1 수준으로 줄입니다."
 
 #. src: angelo_agent/agent_runtime.py
 msgid "ANGELO_AGENT_RUNTIME is set but empty. Point it at the agent runtime's codex executable, set it to {off} to use your own Codex, or unset it."
@@ -14802,6 +14810,10 @@ msgstr "링에 불리언 컷"
 msgid "Cut Curves"
 msgstr "커브 자르기"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cut Linux installed size by roughly 600 MB with slimmed agent runtime binaries, packed bytecode and pruned static Python archives."
+msgstr "경량화된 에이전트 런타임 바이너리, 패키징된 바이트코드, 정적 Python 아카이브 제거로 Linux 설치 크기를 약 600 MB 줄입니다."
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 #. src: bpy.types.ANGELO_OT_stylized_hair_scissors.cut_t
 msgid "Cut Position"
@@ -19058,6 +19070,18 @@ msgstr "FBX에서 사용할 수 없는 본 변환에 대체 방향을 사용했�
 #. src: bpy.types.ANGELO_OT_engine_export.target:'UNREAL'
 msgid "FBX with smoothing groups and without leaf bones"
 msgstr "스무딩 그룹이 있고 리프 본이 없는 FBX"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Find Claude Code and other CLIs in user and package-manager folders when connecting external AI apps from a Finder or desktop launch."
+msgstr "Finder나 데스크톱 실행에서 외부 AI 앱을 연결할 때 사용자 및 패키지 관리자 폴더에서 Claude Code와 기타 CLI를 찾습니다."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix MCP server handshakes so Claude Code, Codex, Gemini CLI and other MCP clients connect cleanly and load all Angelo tools."
+msgstr "MCP 서버 핸드셰이크를 수정하여 Claude Code, Codex, Gemini CLI 및 기타 MCP 클라이언트가 오류 없이 연결되고 모든 Angelo 도구를 불러오도록 합니다."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix the MCP initialize capabilities format so Claude Code, Codex, Gemini CLI and other MCP clients connect cleanly instead of failing handshake validation."
+msgstr "MCP initialize 기능 형식을 수정하여 Claude Code, Codex, Gemini CLI 및 기타 MCP 클라이언트가 핸드셰이크 검증 실패 없이 연결되도록 합니다."
 
 #. src: angelo_agent/ik_controls.py
 #. src: angelo_agent/rigging_ops.py
@@ -40850,6 +40874,10 @@ msgstr "SDF 해상도"
 msgid "SE"
 msgstr "남동"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Shrink the Linux install by roughly a third with slimmed agent runtime binaries, pruned static Python archives and build-time packages, deduplicated MaterialX libraries and packed shipped bytecode."
+msgstr "경량화된 에이전트 런타임 바이너리, 정적 Python 아카이브 및 빌드 전용 패키지 제거, MaterialX 라이브러리 중복 제거, 내장 바이트코드 패키징으로 Linux 설치 크기를 약 3분의 1 줄입니다."
+
 #. src: angelo_agent/garment_pattern_editor_draw.py
 msgid "SIMULATE"
 msgstr "시뮬레이션"
@@ -40877,6 +40905,10 @@ msgstr "STEP/IGES/DXF/3DM 가져오기, 지오메트리 노드 속성 인스펙�
 #. src: angelo_agent/flow_nodes.py
 msgid "STOPPED"
 msgstr "중지됨"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Support Claude Opus 5.6 and Sonnet 5.6 in Claude connections and require Claude Code 2.1.354 or newer so both models show up automatically."
+msgstr "Claude 연결에서 Claude Opus 5.6 및 Sonnet 5.6을 지원하며 두 모델이 자동으로 표시되도록 Claude Code 2.1.354 이상을 요구합니다."
 
 #. src: bpy.types.ANGELO_OT_garment_export_pattern.file_format:'SVG'
 msgid "SVG (.svg)"
