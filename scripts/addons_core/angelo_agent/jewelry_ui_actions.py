@@ -98,17 +98,16 @@ def _select_objects(scene, view_layer, objs, active=None):
 
 
 def _iter_view3d_spaces(window):
-    screens = []
-    if window is not None and getattr(window, "screen", None) is not None:
-        screens.append(window.screen)
-    elif getattr(bpy.context, "screen", None) is not None:
-        screens.append(bpy.context.screen)
-    for scr in screens:
-        for area in scr.areas:
-            if area.type == "VIEW_3D":
-                for sp in area.spaces:
-                    if sp.type == "VIEW_3D":
-                        yield sp
+    from . import live_windows
+    if window is not None:
+        areas = live_windows.areas(window)
+    else:
+        areas = [area for _w, area in live_windows.window_areas(getattr(bpy.context, "window_manager", None))]
+    for area in areas:
+        if area.type == "VIEW_3D":
+            for sp in area.spaces:
+                if sp.type == "VIEW_3D":
+                    yield sp
 
 
 def is_heatmap_shading(window, saved_shading):

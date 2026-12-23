@@ -37,6 +37,7 @@ from .mesh_to_hair_strands import (  # noqa: F401
     resolve_bust_collisions,
     trace_mesh_guided_strands,
 )
+from .mesh_to_hair_v2 import solve_mesh_to_hair_v2  # noqa: F401
 
 
 # ---------------------------------------------------------------------------

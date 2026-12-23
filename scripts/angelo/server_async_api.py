@@ -289,7 +289,15 @@ class AsyncJobManager:
             rec["future"] = fut
         return snap
 
-    def snapshot(self, jid):
+    def snapshot(self, jid, *, wait_seconds=0.0):
+        wait_s = max(0.0, min(55.0, float(wait_seconds or 0.0)))
+        with self._lock:
+            rec = self._jobs.get(jid)
+            if rec is None:
+                return None
+            done_ev = rec["done_ev"]
+        if wait_s > 0.0 and not done_ev.is_set():
+            done_ev.wait(timeout=wait_s)
         with self._lock:
             rec = self._jobs.get(jid)
             if rec is None:
@@ -456,6 +464,7 @@ def build_openapi_schema(routes):
     conform_file_p = [_path_param("project", "Conform project name"), _path_param("name", "Output filename")]
     paths = {
         "/healthz": {"get": {"summary": "Supervisor process liveness probe", "responses": {"200": {"description": "Alive"}}}},
+        "/pre-stop": {"get": {"summary": "Cloud lifecycle PreStop hook (parks active sessions before container termination)", "responses": {"200": {"description": "Parked"}}}},
         "/readyz": {"get": {"summary": "Worker pool readiness probe", "responses": {"200": {"description": "Ready"}, "503": {"description": "Degraded"}}}},
         "/health": {"get": {"summary": "Worker pool readiness & RAM telemetry", "responses": {"200": {"description": "Ready"}, "503": {"description": "Degraded"}}}},
         "/capabilities": {"get": {"summary": "List active routes and worker pool stats", "responses": {"200": {"description": "Capabilities"}}}},
@@ -510,6 +519,21 @@ def build_openapi_schema(routes):
             paths[r]["post"]["responses"].setdefault("507", {"description": "Worker exceeded hard memory limit (MEMORY_LIMIT_EXCEEDED)"})
     return {
         "openapi": "3.1.0",
-        "info": {"title": "Angelo Headless Server API", "version": "3.2.1"},
+        "info": {"title": "Angelo Headless Server API", "version": "3.3.0"},
+        "components": {
+            "securitySchemes": {
+                "bearerAuth": {
+                    "type": "http",
+                    "scheme": "bearer",
+                    "description": "Server bearer token (ANGELO_SERVER_AUTH_TOKEN), required on non-loopback hosts.",
+                },
+                "agentTokenAuth": {
+                    "type": "apiKey",
+                    "in": "header",
+                    "name": "X-Angelo-Agent-Token",
+                    "description": "Ephemeral per-turn LLM gateway token required on /chat when --allow-request-agent-token is enabled.",
+                },
+            },
+        },
         "paths": paths,
     }

@@ -239,6 +239,12 @@ elif command -v dsymutil >/dev/null 2>&1; then
   dsymutil "$BUILD/bin/Angelo.app/Contents/MacOS/Angelo" -o "$BUILD/Angelo.dSYM" >/dev/null 2>&1 || true
 fi
 python3 "$SOURCE/scripts/angelo/prune_app_bundle.py" "$BUILD/bin/Angelo.app" "${PRUNE_ARGS[@]}"
+if [[ "${ANGELO_SLIM_OPTIONAL_PACKS:-0}" == "1" ]]; then
+  MAC_ARCH="$(uname -m)"
+  [[ "$MAC_ARCH" == "arm64" ]] && MAC_PLAT="macos-arm64" || MAC_PLAT="macos-x64"
+  python3 "$SOURCE/scripts/angelo/pack_optional_components.py" pack "$BUILD/bin/Angelo.app" \
+    --out-dir "$BUILD/optional-components" --platform "$MAC_PLAT" --strip-locales --write-addon-manifest
+fi
 # A file Git LFS never checked out would ship as a text stub: refuse the bundle (release_checks.lfs_pointer_files).
 python3 "$SOURCE/scripts/angelo/release_checks.py" lfs-pointers "$BUILD/bin/Angelo.app"
 # The app's per-version folder ("5.3"), from the source's BKE_blender_version.h (as source_release.py reads it).

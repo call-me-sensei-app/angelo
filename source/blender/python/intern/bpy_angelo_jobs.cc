@@ -464,6 +464,157 @@ static PyObject *jobs_render_stats(PyObject * /*self*/, PyObject *arg)
   return Py_BuildValue("{s:i,s:i}", "mem_used_mb", stats->mem_used, "mem_peak_mb", stats->mem_peak);
 }
 
+static PyObject *jobs_look_persistent_arm(PyObject * /*self*/, PyObject *args)
+{
+  if (!require_main_thread()) {
+    return nullptr;
+  }
+  PyObject *scene_object = nullptr;
+  int enabled = 0;
+  if (!PyArg_ParseTuple(args, "Op:look_persistent_arm", &scene_object, &enabled)) {
+    return nullptr;
+  }
+  ID *id = nullptr;
+  if (!BPy_StructRNA_Check(scene_object) ||
+      pyrna_struct_validity_check(reinterpret_cast<BPy_StructRNA *>(scene_object)) == -1 ||
+      !pyrna_id_FromPyObject(scene_object, &id) || id == nullptr || GS(id->name) != ID_SCE)
+  {
+    if (!PyErr_Occurred()) {
+      PyErr_SetString(PyExc_TypeError, "look_persistent_arm: expected a live Blender Scene");
+    }
+    return nullptr;
+  }
+  RE_angelo_look_persistent_arm(reinterpret_cast<Scene *>(id), enabled != 0);
+  Py_RETURN_NONE;
+}
+
+static PyObject *jobs_look_persistent_release(PyObject * /*self*/, PyObject *args)
+{
+  if (!require_main_thread()) {
+    return nullptr;
+  }
+  PyObject *scene_object = Py_None;
+  if (!PyArg_ParseTuple(args, "|O:look_persistent_release", &scene_object)) {
+    return nullptr;
+  }
+  Scene *scene_ptr = nullptr;
+  if (scene_object != Py_None) {
+    ID *id = nullptr;
+    if (!BPy_StructRNA_Check(scene_object) ||
+        pyrna_struct_validity_check(reinterpret_cast<BPy_StructRNA *>(scene_object)) == -1 ||
+        !pyrna_id_FromPyObject(scene_object, &id) || id == nullptr || GS(id->name) != ID_SCE)
+    {
+      if (!PyErr_Occurred()) {
+        PyErr_SetString(PyExc_TypeError,
+                        "look_persistent_release: expected a live Blender Scene or None");
+      }
+      return nullptr;
+    }
+    scene_ptr = reinterpret_cast<Scene *>(id);
+  }
+  int status = 0;
+  /* Release GIL before freeing kept engines (GPU engines acquire the draw lock in
+   * DRW_gpu_context_enable, which would deadlock if a render thread needs the GIL). */
+  Py_BEGIN_ALLOW_THREADS
+  status = RE_angelo_look_persistent_release(scene_ptr);
+  Py_END_ALLOW_THREADS
+  return PyLong_FromLong(status);
+}
+
+static PyObject *jobs_look_headless_arm(PyObject * /*self*/, PyObject *args)
+{
+  if (!require_main_thread()) {
+    return nullptr;
+  }
+  PyObject *scene_object = nullptr;
+  int enabled = 0;
+  if (!PyArg_ParseTuple(args, "Op:look_headless_arm", &scene_object, &enabled)) {
+    return nullptr;
+  }
+  ID *id = nullptr;
+  if (!BPy_StructRNA_Check(scene_object) ||
+      pyrna_struct_validity_check(reinterpret_cast<BPy_StructRNA *>(scene_object)) == -1 ||
+      !pyrna_id_FromPyObject(scene_object, &id) || id == nullptr || GS(id->name) != ID_SCE)
+  {
+    if (!PyErr_Occurred()) {
+      PyErr_SetString(PyExc_TypeError, "look_headless_arm: expected a live Blender Scene");
+    }
+    return nullptr;
+  }
+  RE_angelo_look_headless_arm(reinterpret_cast<Scene *>(id), enabled != 0);
+  Py_RETURN_NONE;
+}
+
+static PyObject *jobs_look_sink_arm(PyObject * /*self*/, PyObject *args)
+{
+  if (!require_main_thread()) {
+    return nullptr;
+  }
+  PyObject *scene_object = nullptr;
+  int enabled = 0;
+  if (!PyArg_ParseTuple(args, "Op:look_sink_arm", &scene_object, &enabled)) {
+    return nullptr;
+  }
+  ID *id = nullptr;
+  if (!BPy_StructRNA_Check(scene_object) ||
+      pyrna_struct_validity_check(reinterpret_cast<BPy_StructRNA *>(scene_object)) == -1 ||
+      !pyrna_id_FromPyObject(scene_object, &id) || id == nullptr || GS(id->name) != ID_SCE)
+  {
+    if (!PyErr_Occurred()) {
+      PyErr_SetString(PyExc_TypeError, "look_sink_arm: expected a live Blender Scene");
+    }
+    return nullptr;
+  }
+  RE_angelo_look_sink_arm(reinterpret_cast<Scene *>(id), enabled != 0);
+  Py_RETURN_NONE;
+}
+
+static PyObject *jobs_look_sink_take(PyObject * /*self*/, PyObject *args)
+{
+  if (!require_main_thread()) {
+    return nullptr;
+  }
+  PyObject *scene_object = nullptr;
+  if (!PyArg_ParseTuple(args, "O:look_sink_take", &scene_object)) {
+    return nullptr;
+  }
+  ID *id = nullptr;
+  if (!BPy_StructRNA_Check(scene_object) ||
+      pyrna_struct_validity_check(reinterpret_cast<BPy_StructRNA *>(scene_object)) == -1 ||
+      !pyrna_id_FromPyObject(scene_object, &id) || id == nullptr || GS(id->name) != ID_SCE)
+  {
+    if (!PyErr_Occurred()) {
+      PyErr_SetString(PyExc_TypeError, "look_sink_take: expected a live Blender Scene");
+    }
+    return nullptr;
+  }
+  char filepath[FILE_MAX] = "";
+  int width = 0, height = 0;
+  double transparent = 0.0;
+  size_t bytes = 0;
+  if (!RE_angelo_look_sink_take(reinterpret_cast<Scene *>(id),
+                                filepath,
+                                sizeof(filepath),
+                                &width,
+                                &height,
+                                &transparent,
+                                &bytes))
+  {
+    Py_RETURN_NONE;
+  }
+  return Py_BuildValue("{s:s,s:i,s:i,s:d,s:K}",
+                       "filepath",
+                       filepath,
+                       "width",
+                       width,
+                       "height",
+                       height,
+                       "transparent",
+                       transparent,
+                       "bytes",
+                       static_cast<unsigned long long>(bytes));
+}
+
 static PyObject *jobs_notify(PyObject * /*self*/, PyObject * /*args*/)
 {
   if (!require_main_thread()) {
@@ -1226,6 +1377,31 @@ static PyMethodDef methods[] = {
      METH_VARARGS | METH_KEYWORDS,
      "bake_inputs(job, action, scene=None, nodes=''): control or query a guarded bake input watch "
      "on the main thread without operator dispatch or view-layer updates."},
+    {"look_persistent_arm",
+     jobs_look_persistent_arm,
+     METH_VARARGS,
+     "look_persistent_arm(scene, enabled): transiently keep a scene's Cycles engine across "
+     "consecutive agent RENDERED looks without mutating Scene.render.use_persistent_data."},
+    {"look_persistent_release",
+     jobs_look_persistent_release,
+     METH_VARARGS,
+     "look_persistent_release(scene=None): disarm and free any Cycles engine transiently kept "
+     "for agent RENDERED looks (never frees a scene whose own use_persistent_data is enabled). "
+     "Returns 0 (none), 1 (freed), or 2 (deferred while rendering)."},
+    {"look_headless_arm",
+     jobs_look_headless_arm,
+     METH_VARARGS,
+     "look_headless_arm(scene, enabled): mark an invisible agent RENDERED look so Cycles skips "
+     "display driver creation and uses GPU headless batch scheduling."},
+    {"look_sink_arm",
+     jobs_look_sink_arm,
+     METH_VARARGS,
+     "look_sink_arm(scene, enabled): arm the single-PNG render-thread delivery sink for an agent "
+     "RENDERED look (writes one opaque checkerboard-flattened RGB PNG directly)."},
+    {"look_sink_take",
+     jobs_look_sink_take,
+     METH_VARARGS,
+     "look_sink_take(scene): consume and return the look PNG sink receipt dict or None."},
     {nullptr, nullptr, 0, nullptr},
 };
 

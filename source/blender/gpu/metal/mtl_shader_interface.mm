@@ -24,13 +24,19 @@
 #include "BLI_utildefines.hh"
 #include "MEM_guardedalloc.h"
 
+#include <atomic>
+
 namespace blender::gpu {
+
+static std::atomic<uint64_t> g_mtl_shader_interface_next_uid{1};
 
 MTLShaderInterface::MTLShaderInterface(const char *name,
                                        const shader::ShaderCreateInfo &info,
                                        MTLPushConstantBuf *push_constant_buf)
 {
   using namespace blender::gpu::shader;
+
+  interface_uid_ = g_mtl_shader_interface_next_uid.fetch_add(1, std::memory_order_relaxed);
 
   if (name != nullptr) {
     STRNCPY(this->name, name);

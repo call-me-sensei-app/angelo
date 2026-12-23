@@ -2312,6 +2312,8 @@ static void UI_OT_editsource(wmOperatorType *ot)
 
 static wmOperatorStatus reloadtranslation_exec(bContext * /*C*/, wmOperator * /*op*/)
 {
+  /* Free cached translation catalogs so newly installed language packs reload live. */
+  BLT_lang_free();
   BLT_lang_init();
   BLF_cache_clear();
   BLT_lang_set(nullptr);

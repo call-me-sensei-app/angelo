@@ -37,16 +37,24 @@ import copy
 import re
 
 from . import action_operator_families as _families
+from . import operator_run_v330_families as _v330_ops
+from .action_selectors import EDGE_SELECTOR, FACE_SELECTOR, validate_edge_selector, validate_face_selector
+from .action_selectors_v2 import VERTEX_SELECTOR, validate_vertex_selector
+from .v330_selector_handles_spec import (
+    EXPECT_COUNT_SCHEMA, OPTIONAL_SELECTOR_DOMAIN, OPTIONAL_SELECTOR_V2, OUT_SCHEMA,
+    validate_operator_selector_and_out,
+)
 from .action_schema_types import MAX_OPERATIONS, INDICES, enum, integer, nullable, obj, text
 from . import read_only
 
 MODULE_TARGETS = {"mesh": ("MESH",), "curve": ("CURVE",), "armature": ("ARMATURE",), "lattice": ("LATTICE",),
-                  "uv": ("MESH",), **_families.EDIT_MODULES}
+                  "uv": ("MESH",), **_families.EDIT_MODULES, **_v330_ops.EDIT_MODULES_V330}
 # Modules whose admitted operators run in Object mode on their object type (Grease Pencil strokes: Edit mode,
 # _families.EDIT_OPERATORS).
-OBJECT_MODULES = {"grease_pencil": ("GREASEPENCIL",), **_families.OBJECT_MODE_MODULES}
+OBJECT_MODULES = {"grease_pencil": ("GREASEPENCIL",), **_families.OBJECT_MODE_MODULES,
+                  **_v330_ops.OBJECT_MODE_MODULES_V330, **_v330_ops.SCENE_MODULES_V330}
 # Pose-mode operators on armatures; commit copies the pose (bone_state.transfer_pose, the pose family).
-POSE_MODULES = {"pose": ("ARMATURE",)}
+POSE_MODULES = {"pose": ("ARMATURE",), **_v330_ops.POSE_MODULES_V330}
 # Growth specs: (factor on the base element count, {amplifier property: growth kind}).
 # Kinds: "linear" (value + 1), "square" ((value + 1) ** 2), "pow4" (4 ** value); "quadratic"
 # as the factor bounds the output by the square of the base edges (grid fill).
@@ -148,6 +156,8 @@ ALLOWED = {
 }
 assert not set(ALLOWED) & set(_families.ALLOWED)
 ALLOWED.update(_families.ALLOWED)
+assert not set(ALLOWED) & set(_v330_ops.ALLOWED_V330)
+ALLOWED.update(_v330_ops.ALLOWED_V330)
 # Object-subset operators by target type: vertex groups, shape keys and their weights on meshes only
 # (lattice weights are not fingerprinted); material slots and shading also on curves.
 OBJECT_TARGETS = {name: ("MESH",) for name in ALLOWED if name.startswith("object.")}
@@ -155,6 +165,7 @@ OBJECT_TARGETS.update({name: ("MESH", "CURVE") for name in OBJECT_TARGETS
                        if name.startswith(("object.material_slot", "object.shade_")) and name != "object.shade_smooth_by_angle"})
 OBJECT_TARGETS["object.forcefield_toggle"] = ("MESH", "CURVE", "EMPTY", "LATTICE", "ARMATURE")
 OBJECT_TARGETS.update({name: types for name, types in _families.OPERATOR_TARGETS.items() if name.startswith("object.")})
+OBJECT_TARGETS.update({name: types for name, types in _v330_ops.OPERATOR_TARGETS_V330.items() if name.startswith("object.")})
 # Waiting for a commit family another track adds; refused until then.
 # Listed module operators the kernel never runs, with the reason.
 DENIED = {
@@ -192,11 +203,15 @@ DENIED = {
     "pose.select_linked_pick": "CURSOR_PICK: picks by mouse or view coordinates",
     "object.particle_system_add": "COVERED: modifier_add with type PARTICLE_SYSTEM adds a particle system natively, "
                                   "configured by particle_set",
+    **dict.fromkeys(("image.pack", "image.unpack", "image.save", "image.save_as", "image.save_all_modified",
+                     "ptcache.bake", "ptcache.bake_all", "ptcache.bake_from_cache"),
+                    "DISK_IO: reads or writes cache or image files on disk"),
     **_families.DENIED,
 }
 # Integer amplifiers: the largest value accepted (the RNA default is checked too).
 CAPS = {"number_cuts": 32, "steps": 256, "turns": 16, "vertices": 1024, "segments": 256, "ring_count": 256,
-        "x_subdivisions": 256, "y_subdivisions": 256, "subdivisions": 7, "repeat": 100, "iterations": 100, "span": 64}
+        "x_subdivisions": 256, "y_subdivisions": 256, "subdivisions": 7, "repeat": 100, "iterations": 100, "span": 64,
+        **_v330_ops.CAPS_V330}
 # Operators whose time grows with the square of their input (bmesh walkers, merges into one n-gon, edge-net
 # fills, sparse solvers): the most elements x selected elements (V+E+F each, after the selection pass) they run
 # on. Each is the work its worst measured input (grid, wire tree or loose points, everything selected) took about
@@ -209,30 +224,34 @@ WORK_BOUNDS = {
     "mesh.edge_rotate": 1.5e11, **_families.WORK_BOUNDS}
 # Integer properties that select or seed rather than amplify; any other integer must keep its default.
 BENIGN_INTS = frozenset({"seed", "skip", "nth", "offset", "number", "pole_count", "weight", "twist_offset", "tile",
-                         "distance", "value_int", "value_int_vector_2d", "sides", "limit", "precision"}) | _families.BENIGN_INTS
+                         "distance", "value_int", "value_int_vector_2d", "sides", "limit", "precision"}) | _families.BENIGN_INTS | _v330_ops.BENIGN_INTS_V330
 # Every value is bounded JSON: true/false, a number, text or a list of them. RNA types it.
 _SCALAR = [{"type": "boolean"}, {"type": "number", "minimum": -1e30, "maximum": 1e30},
            {"type": "string", "minLength": 1, "maxLength": 1024}]
 VALUE = {"oneOf": [*_SCALAR, {"type": "array", "items": {"oneOf": _SCALAR}, "minItems": 1, "maxItems": 32}]}
 PROPERTY_NAME = r"^[a-z][a-z0-9_]{0,63}$"
-OPERATOR_PATTERN = (r"^(?:mesh|curve|armature|lattice|uv|object|pose|grease_pencil|transform|curves|font|constraint)"
+OPERATOR_PATTERN = (r"^(?:mesh|curve|armature|lattice|uv|object|pose|grease_pencil|transform|curves|font|constraint|"
+                    r"scene|node|paint|anim|image|graph|sculpt|sculpt_curves|nla|collection|rigidbody|fluid|geometry|"
+                    r"poselib|mball|pointcloud|surface|ptcache|dpaint|action|particle|render|texture|boid|gpencil|"
+                    r"marker|view3d)"
                     r"\.[a-z][a-z0-9_]{0,62}$")
 MAX_PROPERTIES = 32
 _FILE_WORDS = ("filepath", "file_path", "directory", "filename", "files", "script", "python", "text_block")
 _indices = dict(INDICES, minItems=0, default=[])
 OPERATOR_RUN_SCHEMA = obj({
     "operator": dict(text(64, pattern=OPERATOR_PATTERN), description=(
-        "A bpy.ops idname. Edit mode: mesh.*, curve.*, armature.*, lattice.*, uv.*, curves.*, font.*, "
-        "grease_pencil strokes, transform.* (explicit values; pivot: selection bounds or center_override); Object mode: "
-        "object.vertex_group_*, material_slot_*, shape_key_*, shade_*, skin_*, forcefield_toggle, transform clears, "
-        "grease_pencil.layer_*, constraint.* (properties.constraint names one); Pose mode: pose transform clears. "
-        "Allow-listed C operators only; a refusal names the reason.")),
+        "A bpy.ops idname across certified C operator families (mesh, curve, armature, pose, uv, object, sculpt, "
+        "paint, node, graph, anim, nla, scene, image, rigidbody, fluid, geometry, collection, grease_pencil, curves, "
+        "font, transform, constraint, mball, pointcloud, surface, poselib, ptcache, dpaint). Refusal names the reason.")),
     "properties": {"type": "object", "properties": {}, "additionalProperties": VALUE,
                    "propertyNames": {"pattern": PROPERTY_NAME}, "maxProperties": MAX_PROPERTIES, "default": {},
                    "description": "Operator properties by RNA name, checked against the operator's definition."},
-    "select": nullable(enum(["ALL", "NONE", "KEEP", "INDICES"])),
+    "select": nullable(enum(["ALL", "NONE", "KEEP", "INDICES", "SELECTOR"])),
     "select_mode": nullable(enum(["VERT", "EDGE", "FACE"])),
     "vertex_indices": _indices, "edge_indices": _indices, "face_indices": _indices,
+    "face_selector": FACE_SELECTOR, "edge_selector": EDGE_SELECTOR, "vertex_selector": VERTEX_SELECTOR,
+    "selector": OPTIONAL_SELECTOR_V2, "selector_domain": OPTIONAL_SELECTOR_DOMAIN,
+    "expect_count": EXPECT_COUNT_SCHEMA, "out": OUT_SCHEMA,
     "index_scope": enum(["INITIAL", "CURRENT"], "INITIAL"), "topology_step": integer(0, MAX_OPERATIONS, 0)},
     ["operator"])
 OPERATOR_CAPABILITIES = {
@@ -290,6 +309,8 @@ def target_types(idname):
     module = module_of(idname)
     if idname in _families.OPERATOR_TARGETS:
         return _families.OPERATOR_TARGETS[idname]
+    if idname in _v330_ops.OPERATOR_TARGETS_V330:
+        return _v330_ops.OPERATOR_TARGETS_V330[idname]
     return OBJECT_TARGETS[idname] if module == "object" else {**MODULE_TARGETS, **OBJECT_MODULES, **POSE_MODULES}[module]
 
 
@@ -342,6 +363,25 @@ def canonical(params, raw):
         raise ValueError("INITIAL indexes require topology_step 0")
     if indices and "MESH" not in target_types(idname):
         raise OperatorError("SELECTION", "element indexes select mesh elements only")
+    validate_operator_selector_and_out(idname, params, target_types(idname), OperatorError)
+    has_v2 = params.get("selector") is not None
+    selectors = [key for key in ("vertex_selector", "edge_selector", "face_selector") if params.get(key) is not None]
+    if not has_v2 and (params["select"] == "SELECTOR") != bool(selectors):
+        raise OperatorError("SELECTION", "select SELECTOR takes exactly one of vertex_selector, edge_selector, "
+                                         "face_selector, or selector; other selections take none")
+    if len(selectors) > 1:
+        raise OperatorError("SELECTION", "choose one selector domain")
+    if selectors and params["select_mode"] not in (None, {"vertex_selector": "VERT", "edge_selector": "EDGE",
+                                                          "face_selector": "FACE"}[selectors[0]]):
+        raise OperatorError("SELECTION", "select_mode must match the selector domain")
+    if selectors and "MESH" not in target_types(idname):
+        raise OperatorError("SELECTION", "element selectors select mesh elements only")
+    if params.get("face_selector") is not None:
+        validate_face_selector(params["face_selector"])
+    if params.get("edge_selector") is not None:
+        validate_edge_selector(params["edge_selector"])
+    if params.get("vertex_selector") is not None:
+        validate_vertex_selector(params["vertex_selector"])
     _family_rules(idname, params)
     return params
 
@@ -372,6 +412,8 @@ def families(params):
     module = module_of(params["operator"])
     if params["operator"] in _families.OPERATOR_FAMILIES:
         return list(_families.OPERATOR_FAMILIES[params["operator"]])
+    if params["operator"] in _v330_ops.OPERATOR_FAMILIES_V330:
+        return list(_v330_ops.OPERATOR_FAMILIES_V330[params["operator"]])
     if module in POSE_MODULES:
         return ["object", "pose"]
     if module == "armature":

@@ -7,6 +7,8 @@ Model-visible English. No Blender."""
 from .feature_guide_rigging import RIGGING_GUIDES
 from .feature_guide_types import H, U, Guide  # noqa: F401  (H, U: the examples' placeholders)
 from .action_flesh_schema import FLESH_GUIDE
+from .hair_card_studio_spec import HAIR_CARD_STUDIO_GUIDE
+from .ref_sandbox_spec import REF_SANDBOX_GUIDE
 
 SCENE_GUIDES = (
     Guide("retopology", "Retopology (clean quad topology)",
@@ -465,5 +467,24 @@ SCENE_GUIDES = (
           examples=({"operation": {"kind": "foliage_studio", "target": H, "parameters": {
               "operation": "PAINT_STROKE", "radius_m": 1.8, "density": 4.0,
               "path_points": [[-3.0, 0.0, 2.0], [3.0, 0.0, 2.0]]}}},)),
+    Guide("agent_macros", "Agent Macros (deterministic zero-token replay & batch pipeline)",
+          "Saves any verified AI tool sequence (scene programs, recipes, or map bakes) as a reusable parameterized "
+          "macro outside the .blend file and replays it deterministically on selected meshes or 100+ asset folders at "
+          "zero LLM token cost.",
+          "Chat bar §1 or F3 > Agent Macros: a corner card to save the last verified AI sequence, run a saved macro "
+          "on selected meshes, or batch-run it across an asset folder.",
+          "angelo_scene_program operation batch_pipeline_flow with steps including RUN_MACRO and macro_name; or "
+          "interactive operators bpy.ops.angelo.agent_macros_card, bpy.ops.angelo.macro_save_last, "
+          "bpy.ops.angelo.macro_run, and bpy.ops.angelo.macro_batch_run.",
+          paths=(('Render', 'Agent Macros'),),
+          examples=({"operation": {"kind": "batch_pipeline_flow", "target": H, "parameters": {
+              "input_files": ["assets/prop.glb"], "output_dir": "Exports/Macros",
+              "steps": ["VALIDATE_BUDGET", "RUN_MACRO", "EXPORT_GLB"], "macro_name": "Game Asset Prep"}}},),
+          menu=("agent_macros",), doc="features", heading="Agent Macros",
+          requires=("angelo.agent_macros_card",),
+          suggest="The person wants to save a verified multi-step AI workflow as a reusable zero-token button or "
+                  "replay it across a batch of assets."),
+    HAIR_CARD_STUDIO_GUIDE,
+    REF_SANDBOX_GUIDE,
     *RIGGING_GUIDES,   # Rigging, motion and face-capture tools (feature_guide_rigging.py), in this place of the order.
 )

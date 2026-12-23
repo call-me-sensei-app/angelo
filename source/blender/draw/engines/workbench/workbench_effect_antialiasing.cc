@@ -527,6 +527,29 @@ void AntiAliasingPass::finalize_early(const DRWContext *draw_ctx,
   smaa_weight_tx_.acquire_2d(scene_state.resolution,
                              gpu::TextureFormat::UNORM_8_8_8_8,
                              GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_ATTACHMENT);
+  if (smaa_mix_factor_ > 0.0f) {
+    smaa_edge_tx_.acquire_2d(scene_state.resolution,
+                             gpu::TextureFormat::UNORM_8_8,
+                             GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_ATTACHMENT);
+
+    smaa_edge_fb_.ensure(GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE(smaa_edge_tx_));
+    GPU_framebuffer_bind_ex(smaa_edge_fb_,
+                            {
+                                NULL_LOAD_STORE,
+                                {GPU_LOADACTION_CLEAR, GPU_STOREACTION_STORE, {0.0, 0.0, 0.0, 0.0}},
+                            });
+    manager.submit(smaa_edge_detect_ps_, view);
+
+    smaa_weight_fb_.ensure(GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE(smaa_weight_tx_));
+    GPU_framebuffer_bind_ex(smaa_weight_fb_,
+                            {
+                                NULL_LOAD_STORE,
+                                {GPU_LOADACTION_CLEAR, GPU_STOREACTION_STORE, {0.0, 0.0, 0.0, 0.0}},
+                            });
+    manager.submit(smaa_aa_weight_ps_, view);
+
+    smaa_edge_tx_.release();
+  }
   smaa_resolve_fb_.ensure(GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE(resources.color_tx));
   GPU_framebuffer_bind_ex(smaa_resolve_fb_,
                           {

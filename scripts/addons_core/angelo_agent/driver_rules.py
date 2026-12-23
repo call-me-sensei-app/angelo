@@ -33,11 +33,35 @@ STORED_THROUGH = "a driver path that continues past a stored custom property"
 OUTSIDE_STAGE = "a driver reading data outside the stage"
 
 
+def is_native_simple_scripted(driver):
+    """Whether ``driver`` is a SCRIPTED driver Blender evaluates via its C simple-expression evaluator (zero Python):
+    ``type == 'SCRIPTED'``, ``use_self`` is False, Blender's own ``is_simple_expression`` is True, and
+    ``validate_simple_driver_expr`` accepts its expression against its declared variables."""
+    if getattr(driver, "type", None) != "SCRIPTED":
+        return False
+    if bool(getattr(driver, "use_self", False)):
+        return False
+    if not bool(getattr(driver, "is_simple_expression", False)):
+        return False
+    expr = getattr(driver, "expression", None)
+    if not isinstance(expr, str) or not expr.strip() or expr.lstrip().startswith("="):
+        return False
+    from .v330_domain_rig_anim_spec import validate_simple_driver_expr
+    var_names = [getattr(v, "name", "") for v in (getattr(driver, "variables", None) or ())]
+    if not all(isinstance(n, str) for n in var_names):
+        return False
+    try:
+        validate_simple_driver_expr(expr, var_names=var_names)
+    except ValueError:
+        return False
+    return True
+
+
 def problem(curve, owner=None):
     """None when Blender evaluates ``curve``'s driver natively, else why not (a short reason). ``owner``: the ID whose
     animation data holds it, for its destination (not checked when None)."""
     driver = curve.driver
-    if driver.type not in NATIVE_TYPES:
+    if driver.type not in NATIVE_TYPES and not is_native_simple_scripted(driver):
         return "a %s driver" % driver.type.lower()
     for variable in driver.variables:
         if variable.type not in NATIVE_VARIABLES:
@@ -239,8 +263,83 @@ def _stored_keys_only(rest):
     return all(text.startswith("[") for text, _numeric in rest)
 
 
+def _clean_num(val):
+    if isinstance(val, bool):
+        return bool(val)
+    if isinstance(val, int):
+        return int(val)
+    if isinstance(val, float):
+        return round(float(val), 6) + 0.0 if val == val and abs(val) != float("inf") else str(val)
+    return str(val)
+
+
+def _describe_modifiers(curve):
+    """Revision summary of all F-curve modifiers on a driver across every F-modifier type."""
+    skip = {"rna_type", "type", "active", "show_expanded"}
+    mods = []
+    for mod in getattr(curve, "modifiers", None) or ():
+        mtype = str(getattr(mod, "type", ""))
+        item = {"type": mtype, "mute": bool(getattr(mod, "mute", False))}
+        if hasattr(mod, "bl_rna"):
+            for prop in mod.bl_rna.properties:
+                pid = prop.identifier
+                if prop.is_readonly or pid in skip or prop.type in ("COLLECTION", "POINTER") or getattr(prop, "is_runtime", False):
+                    continue
+                try:
+                    val = getattr(mod, pid)
+                except (AttributeError, TypeError):
+                    continue
+                if getattr(prop, "array_length", 0) or (isinstance(val, (list, tuple)) and not isinstance(val, str)):
+                    item[pid] = [_clean_num(x) for x in val]
+                else:
+                    item[pid] = _clean_num(val)
+        else:
+            if mtype == "GENERATOR":
+                item["mode"] = str(getattr(mod, "mode", "POLYNOMIAL"))
+                item["poly_order"] = int(getattr(mod, "poly_order", 1))
+                item["use_additive"] = bool(getattr(mod, "use_additive", False))
+                item["coefficients"] = [_clean_num(float(c)) for c in (getattr(mod, "coefficients", None) or ())]
+            elif mtype == "LIMITS":
+                for flag, val in (("use_min_x", "min_x"), ("use_max_x", "max_x"),
+                                  ("use_min_y", "min_y"), ("use_max_y", "max_y")):
+                    item[flag] = bool(getattr(mod, flag, False))
+                    item[val] = _clean_num(float(getattr(mod, val, 0.0)))
+            for k, v in vars(mod).items():
+                if not k.startswith("_") and k not in item and k not in skip:
+                    if isinstance(v, (bool, int, float, str)):
+                        item[k] = _clean_num(v)
+                    elif isinstance(v, (list, tuple)):
+                        item[k] = [_clean_num(x) for x in v]
+        cps = getattr(mod, "control_points", None)
+        if mtype == "ENVELOPE" and cps is not None:
+            item["control_points"] = [[_clean_num(float(cp.frame)), _clean_num(float(cp.min)), _clean_num(float(cp.max))] for cp in cps]
+        mods.append(item)
+    return mods
+
+
+def _describe_keyframes(curve):
+    """Revision summary of keyframe points and handles on a driver F-curve."""
+    pts = []
+    for kp in getattr(curve, "keyframe_points", None) or ():
+        row = {
+            "co": [_clean_num(float(kp.co[0])), _clean_num(float(kp.co[1]))],
+            "interpolation": str(getattr(kp, "interpolation", "")),
+            "easing": str(getattr(kp, "easing", "")),
+            "handle_left_type": str(getattr(kp, "handle_left_type", "")),
+            "handle_right_type": str(getattr(kp, "handle_right_type", "")),
+        }
+        hl, hr = getattr(kp, "handle_left", None), getattr(kp, "handle_right", None)
+        if hl is not None:
+            row["handle_left"] = [_clean_num(float(hl[0])), _clean_num(float(hl[1]))]
+        if hr is not None:
+            row["handle_right"] = [_clean_num(float(hr[0])), _clean_num(float(hr[1]))]
+        pts.append(row)
+    return pts
+
+
 def describe(curve, label, owner=None):
-    """The revision's account of one driver: its channel, type and every variable's targets (``label`` names)."""
+    """The revision's account of one driver: its channel, type, simple expression, keyframes, F-modifiers, and every
+    variable's targets (``label`` names)."""
     driver = curve.driver
     variables = []
     for variable in driver.variables:
@@ -248,10 +347,18 @@ def describe(curve, label, owner=None):
         for target in variable.targets:
             entry = {field: str(getattr(target, field, "")) for field in _TARGET_FIELDS}
             entry["id"] = label(target.id.name) if target.id is not None else None
+            if hasattr(target, "use_fallback_value"):
+                entry["use_fallback_value"] = bool(target.use_fallback_value)
+                entry["fallback_value"] = _clean_num(float(getattr(target, "fallback_value", 0.0)))
             targets.append(entry)
         variables.append({"name": label(variable.name), "type": variable.type, "targets": targets})
+    is_simple = is_native_simple_scripted(driver)
     return {"channel": label(curve.data_path, 256), "index": curve.array_index, "type": driver.type,
             "mute": bool(curve.mute), "valid": bool(curve.is_valid), "use_self": bool(getattr(driver, "use_self", False)),
+            "extrapolation": str(getattr(curve, "extrapolation", "CONSTANT")),
+            "is_simple_expression": bool(getattr(driver, "is_simple_expression", False)),
+            "expression": label(getattr(driver, "expression", ""), 256) if is_simple else "",
+            "keyframes": _describe_keyframes(curve), "modifiers": _describe_modifiers(curve),
             "variables": variables, "native": problem(curve, owner) is None}
 
 

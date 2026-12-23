@@ -9,11 +9,13 @@ Run via:
         --python tests/python/angelo_agent/test_blender_ffmpeg_perf.py
 """
 
+import os, sys  # noqa: E401  The suite's own folder, for its first import:
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
+
 from contextlib import contextmanager
 import math
-import os
 import platform
-import sys
 import tempfile
 import time
 import unittest
@@ -561,6 +563,7 @@ def main():
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     if not result.wasSuccessful():
         sys.exit(1)
+    print("ANGELO_FFMPEG_PERF_TEST_OK", flush=True)
 
 
 if __name__ == "__main__":

@@ -207,8 +207,10 @@ void BlenderSession::reset_session(blender::Main &b_data, blender::Depsgraph &b_
   const SceneParams scene_params = BlenderSync::get_scene_params(
       b_userpref, b_data, *b_scene, background, use_developer_ui);
 
+  const bool is_persistent = (this->b_render->mode & blender::R_PERSISTENT_DATA) != 0 ||
+                             (this->b_engine.flag & blender::RE_ENGINE_LOOK_KEPT) != 0;
   if (scene->params.modified(scene_params) || session->params.modified(session_params) ||
-      (this->b_render->mode & blender::R_PERSISTENT_DATA) == 0)
+      !is_persistent)
   {
     /* if scene or session parameters changed, it's easier to simply re-create
      * them rather than trying to distinguish which settings need to be updated
@@ -482,16 +484,19 @@ void BlenderSession::render_frame_finish()
   b_rlay_name = "";
   b_rview_name = "";
 
-  /* Angelo: a bake whose engine Blender keeps for its next pass (object.bake's angelo_passes) keeps the sync and the
-   * device too, as Persistent Data does: the next pass bakes in this session without syncing the scene again. */
+  /* Angelo: a bake whose engine Blender keeps for its next pass (object.bake's angelo_passes), or
+   * a Cycles engine kept transiently across consecutive agent RENDERED looks (RE_ENGINE_LOOK_KEPT),
+   * keeps the sync and the device too, as Persistent Data does. */
   if ((b_render->mode & blender::R_PERSISTENT_DATA) == 0 &&
       (b_engine.flag & blender::RE_ENGINE_BAKE_KEPT) == 0)
   {
-    /* Free the sync object so that it can properly dereference nodes from the scene graph before
-     * the graph is freed. */
-    sync.reset();
+    if ((b_engine.flag & blender::RE_ENGINE_LOOK_KEPT) == 0) {
+      /* Free the sync object so that it can properly dereference nodes from the scene graph before
+       * the graph is freed. */
+      sync.reset();
 
-    session->device_free();
+      session->device_free();
+    }
   }
 
   /* Angelo: a bake (Blender's bake targets set) whose result is read back from disk here fails when a read fails,
@@ -1279,8 +1284,8 @@ void BlenderSession::ensure_display_driver_if_needed()
     return;
   }
 
-  if (headless) {
-    /* No display needed for headless. */
+  if (headless || (b_engine.flag & blender::RE_ENGINE_LOOK_HEADLESS) != 0) {
+    /* No display needed for headless or invisible agent look renders. */
     return;
   }
 

@@ -86,6 +86,15 @@ class OSLManager {
 
   OSL::ShadingSystem *get_shading_system(Device *sub_device);
   OSL::TextureSystem *get_texture_system();
+  static bool shading_system_getattribute(OSL::ShadingSystem *ss,
+                                          string_view name,
+                                          OSL::TypeDesc type,
+                                          void *val);
+  static bool shading_system_getattribute(OSL::ShadingSystem *ss,
+                                          OSL::ShaderGroup *group,
+                                          string_view name,
+                                          OSL::TypeDesc type,
+                                          void *val);
   static void foreach_osl_device(Device *device,
                                  const std::function<void(Device *, OSLGlobals *)> &callback);
 #endif

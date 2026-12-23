@@ -40,6 +40,11 @@ def _runtime_facts():
     if hasattr(opts, 'openvdb'):
         features['openvdb'] = bool(opts.openvdb)
         features['deformable_backend'] = _deformable_backend_facts()
+    try:
+        from . import system_readiness
+        features['system_readiness'] = system_readiness.compact_capabilities_summary()
+    except Exception:  # noqa: BLE001 - optional readiness probe never breaks discovery.
+        pass
     return {
         'runtime_features': features,
         'unavailable_in_this_build': [] if opensubdiv else [
@@ -88,6 +93,8 @@ def agent_capabilities(family, names=None, controller=None):
     from .team_library_access import hidden_tools
     from . import parallel_access
     hidden = hidden_tools() | parallel_access.discovery_hidden(controller)   # A worker chat's: only what it may call.
+    if names:
+        names = [n[6:] if isinstance(n, str) and n.startswith("more__") else n for n in names]
     if family=='FEATURES':   # Angelo's app features (feature_guide), with this build's and computer's facts.
         from . import feature_guide
         available, engines = _feature_facts()

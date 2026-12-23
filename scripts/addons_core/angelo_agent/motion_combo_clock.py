@@ -155,6 +155,8 @@ def serialize_timeline(timeline):
     """Encode ``timeline`` into a compact JSON string suitable for ``TIMELINE_PROPERTY`` persistence."""
     from .motion_combo_timeline import timeline_state
     state = timeline_state(timeline.get("items", ()), timeline.get("transitions", {}))
+    if "global_seed" in timeline and timeline["global_seed"] is not None:
+        state["global_seed"] = max(0, int(timeline["global_seed"]))
     return json.dumps({"version": 1, "timeline": state}, separators=(",", ":"), allow_nan=False)
 
 
@@ -170,6 +172,9 @@ def deserialize_timeline(raw):
         tl = payload.get("timeline")
         if not isinstance(tl, dict):
             return None
-        return timeline_state(tl.get("items", ()), tl.get("transitions", {}))
+        state = timeline_state(tl.get("items", ()), tl.get("transitions", {}))
+        if isinstance(tl.get("global_seed"), int) and tl["global_seed"] >= 0:
+            state["global_seed"] = int(tl["global_seed"])
+        return state
     except (ValueError, TypeError, KeyError, RecursionError):
         return None

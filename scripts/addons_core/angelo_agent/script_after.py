@@ -63,6 +63,7 @@ from .scene_read_values import label
 from .work_clock import WorkClock
 
 MAX_OBJECTS = 24
+MAX_OBSERVED_OBJECTS = 128
 _UNREADABLE = (ReferenceError, RuntimeError, AttributeError, TypeError, ValueError, KeyError)
 
 
@@ -195,12 +196,21 @@ def attach(window, result, clock=None, *, code=None, world=None, names=None, tou
         instances, hidden = InstanceFacts(depsgraph), visibility_facts.Pass(getattr(window, "view_layer", None))
         index = named(scene)
         revisions = RevisionPass(window)   # One pass: nothing is edited between the rows' reads.
+        extra_revisions = {}
         for name in dict.fromkeys(name for name in names if isinstance(name, str)):
             obj = index.get(name)
             if obj is None:
                 continue
-            if len(rows) == MAX_OBJECTS:
-                break
+            if len(rows) >= MAX_OBJECTS:
+                if len(rows) + len(extra_revisions) >= MAX_OBSERVED_OBJECTS:
+                    break
+                h = scene_queries.object_handle(obj)
+                tmp = {}
+                turn_context._revision(window, obj, tmp, started, clock, stats, READ_BACK_SECONDS,
+                                       "cooperative_read_back_budget", revisions)
+                if isinstance(tmp.get("revision"), str):
+                    extra_revisions[h] = tmp["revision"]
+                continue
             row = {"name": label(obj.name), "type": obj.type, "handle": scene_queries.object_handle(obj),
                    **hidden.entry(obj)}  # How it is hidden, if it is: it exists, wherever it shows.
             bounds = world_bounds(obj, depsgraph=depsgraph)  # Its size and place in the world (object_bounds).
@@ -213,7 +223,9 @@ def attach(window, result, clock=None, *, code=None, world=None, names=None, tou
                                    "cooperative_read_back_budget", revisions)
             rows.append(row)
         after = {"scene_settings": settings, "objects": rows}
-        omitted = len(set(names)) - len(rows)
+        if extra_revisions:
+            after["compact_revisions"] = extra_revisions
+        omitted = len(set(names)) - len(rows) - len(extra_revisions)
         if omitted > 0:
             after["omitted"] = omitted
         result["after"] = after

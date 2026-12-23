@@ -60,12 +60,14 @@ class OneRegistry(unittest.TestCase):
         """Each entry's writer names its folder with ``fixed_folders.register``: one resolved later than startup is
         named the same way (normalized, once)."""
         for module in ("studio_state.py", "update_ready.py", "external_cli.py", "download_folders.py",
-                       "blender_assets.py", "motion_install.py"):
+                       "blender_assets.py", "motion_install.py", "base_mesh_downloads.py",
+                       "component_packs_download.py"):
             tree = ast.parse((ADDON / module).read_text(encoding="utf-8"))
             self.assertTrue([call for call in calls(tree, "register")
                              if ast.unparse(call.func) == "fixed_folders.register"], module)
         self.assertEqual(set(fixed_folders.ENTRIES),
-                         {"library", "updates", "cli_runtime", "motion", "essentials_cache", "unsaved_downloads"})
+                         {"library", "updates", "cli_runtime", "motion", "base_meshes",
+                          "components", "essentials_cache", "unsaved_downloads"})
 
 
 class SteeredWrites(unittest.TestCase):

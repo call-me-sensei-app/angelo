@@ -24,7 +24,12 @@ CCL_NAMESPACE_BEGIN
  * need careful testing as other parts of the software uses file handles too. */
 static CacheLimiter<ImageInput> cache_limiter_image_input(128);
 
-OIIOImageLoader::OIIOImageLoader(const string &filepath) : original_filepath_(filepath) {}
+OIIOImageLoader::OIIOImageLoader(const string &filepath) : original_filepath_(filepath)
+{
+  if (!original_filepath_.empty()) {
+    file_stamp_valid_ = path_file_stamp(original_filepath_, file_mtime_ns_, file_size_);
+  }
+}
 
 OIIOImageLoader::~OIIOImageLoader() = default;
 
@@ -473,7 +478,36 @@ const string &OIIOImageLoader::get_filepath() const
 bool OIIOImageLoader::equals(const ImageLoader &other) const
 {
   const OIIOImageLoader &other_loader = (const OIIOImageLoader &)other;
-  return original_filepath_ == other_loader.original_filepath_;
+  return original_filepath_ == other_loader.original_filepath_ &&
+         file_stamp_valid_ == other_loader.file_stamp_valid_ &&
+         file_mtime_ns_ == other_loader.file_mtime_ns_ &&
+         file_size_ == other_loader.file_size_;
+}
+
+bool OIIOImageLoader::is_stale() const
+{
+  if (original_filepath_.empty()) {
+    return false;
+  }
+  uint64_t cur_mtime_ns = 0;
+  uint64_t cur_size = 0;
+  const bool cur_valid = path_file_stamp(original_filepath_, cur_mtime_ns, cur_size);
+  return cur_valid != file_stamp_valid_ || cur_mtime_ns != file_mtime_ns_ ||
+         cur_size != file_size_;
+}
+
+void OIIOImageLoader::refresh_stat()
+{
+  texture_cache_filepath_.clear();
+  texture_cache_file_handle.reset();
+  texture_cache_file_handle_failed = false;
+  if (original_filepath_.empty()) {
+    file_stamp_valid_ = false;
+    file_mtime_ns_ = 0;
+    file_size_ = 0;
+    return;
+  }
+  file_stamp_valid_ = path_file_stamp(original_filepath_, file_mtime_ns_, file_size_);
 }
 
 CCL_NAMESPACE_END

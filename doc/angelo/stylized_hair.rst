@@ -715,3 +715,88 @@ independently after the bake invalidates this check. The sweep applies only
 to the selected portions of separate simulated locks. It does not test
 single-lock folding or body surfaces continuously, resolve existing
 overlaps, simulate friction or model individual fibres inside a lock.
+
+v3.3.0 End-to-End Hair Production Pipeline
+------------------------------------------
+
+Angelo 3.3.0 adds a six-pillar production pipeline that works on **both**
+Angelo-generated hair walls and arbitrary polygon, sculpted, or imported hair
+meshes via a shared strand topology analyzer (``hair_strand_math``).
+
+Open the **Production Pipeline (UV · Bake · Rig · Fit)** disclosure on the
+**Stylized Hair** card (``angelo.stylized_hair_card``) or use the **Hair**
+sidebar tab (**Texture Studio v2 & Colorways**):
+
+* **Strip UV Rectifier & Flow Checker** (``angelo.hair_strip_uv``,
+  ``angelo.hair_flow_checker``): detects front/back seams on thickened strands
+  and rectifies both quad strips and tapered triangle-tip strands into
+  root-to-tip vertical strips (``STRIP``) or proportional sheets (``STANDARD``)
+  with mip-safe gutters and optional accessory UV splitting. Toggle **Flow
+  Checker** to preview strand direction and UV uniformity non-destructively.
+* **Strand-Aware Topology Optimizer, Rhythm & Silhouette Split**
+  (``angelo.hair_optimize_strands``, ``angelo.hair_rhythm_vary``,
+  ``angelo.hair_silhouette_split``): collapses redundant straight-span rings
+  while protecting roots, tips, and sharp bends (duplicating by default and
+  refusing in-place reduction on shape-keyed meshes); applies deterministic
+  Large/Medium/Small (大・中・小) width, bend, and splay hierarchy with pinned
+  roots; and toggles a synchronized orthographic silhouette split viewport.
+* **Hair Texture Studio v2 & Colorways** (``angelo.hair_texture_studio_bake``,
+  ``angelo.hair_colorway_switch``, ``angelo.hair_colorway_batch_export``):
+  generates packed multi-scale anisotropic fiber streaks, tangent-space normal
+  maps, comb-broken angel-ring reflection masks, toon-safe BVH ambient
+  occlusion / directional / crown lighting bakes (with shadow-floor clamp), and
+  front-only face-proximity warm blush. Switch between 8 gradient-map colorways
+  with harmonized toon shadow colors without rebaking AO or normals, or batch
+  export PNG sets. Existing ``angelo_hair_texture_v1`` stacks are preserved
+  untouched.
+* **One-Click Hair Physics Auto-Rig & Live Sway Test**
+  (``angelo.hair_physics_rig``, ``angelo.hair_sway_test``): clusters strands by
+  region and side within a bone budget, builds chains with flip-free
+  parallel-transport outward Bone Roll, assigns root-pinned smooth normalized
+  weights (``<= 4`` influences per vertex), fits Head/Neck/Chest/Arm capsule
+  colliders, and previews Verlet motion with exact pose restoration.
+* **Frame-Preserving Hair Head-Refit & Customization Shape Keys**
+  (``angelo.hair_refit_avatar``, ``angelo.hair_custom_shapekeys``): adapts hair
+  and companion hair bones to a different avatar head while preserving lock
+  cross-section thickness (``SHAPE_KEY`` or ``APPLY`` mode), and generates
+  Basis-relative customization BlendShapes (``Bangs_Long/Short/Wide/Narrow/Shift_L/R``,
+  ``SideL/R_Long/Short``, ``Twintail_Height/Spread``, ``Hair_Volume``) with
+  pinned roots.
+* **Anime Hair HM Map, Proxy-Free Normals & Live Ring Studio**
+  (``angelo.hair_hm_generate_all``, ``angelo.hair_hm_normals``,
+  ``angelo.hair_hm_fix_strands``, ``angelo.hair_hm_ring_layer``,
+  ``angelo.hair_hm_light_gizmo``, ``angelo.hair_hm_export_maps``): generates
+  proxy-free custom anime hair normals (``HYBRID_ANIME``, ``SPHERICAL_DOME``,
+  ``CYLINDER_FLOW``, ``STRAND_SMOOTH``) with per-strand normal fix/smooth/flip,
+  bakes multi-channel HM shadow/ring-shift/cavity maps (plus grayscale
+  ``lilToon`` shadow masks), edits real-time **Live Ring** highlight layers
+  (``ZIGZAG``, ``WAVE``, ``SOFT_ARC``, ``DOUBLE_BAND``, ``CRYSTAL``) with
+  switchable comparison layers, and binds an autoexec-safe 3D viewport **Light
+  Direction Gizmo** so both cel shadows and highlight rings track the light
+  live in EEVEE Next and Cycles. Upgraded **Hair Texture** layers now also
+  support blend modes (``NORMAL``, ``MULTIPLY``, ``SCREEN``, ``OVERLAY``,
+  ``ADD``), non-destructive HSV **Adjust** layers, **Image** layers, serrated
+  **Jagged** strand strokes, **Feed Shader** albedo routing, and dedicated
+  **HM Shadow** layers whose strokes directly reshape dynamic cel shadows.
+* **VRChat / Social-Avatar Export & Unity Companion**
+  (``angelo.hair_vrchat_export`` and **File > Export > Game Engine** →
+  **VRChat**): runs hair-only VRChat PC/Quest performance advisories, exports a
+  read-back-verified FBX (``-Z Forward``, ``Y Up``, ``Add Leaf Bones: OFF``),
+  and optionally writes ``angelo_hair_manifest.json`` (including HM shadow &
+  ring maps and ``lilToon`` material hints when authored) plus the
+  self-contained, dry-run/Undo-safe Unity Editor helper
+  ``AngeloHairVRChatSetup.cs``.
+
+Additional v3.3.0 ``angelo_scene_program`` operations (all object-targeted on a
+staged hair mesh with atomic commit and rollback):
+
+* ``hair_analyze_strands`` (read-only strand topology, region, and rhythm audit)
+* ``hair_strip_uv``
+* ``hair_optimize_strands``
+* ``hair_rhythm_vary``
+* ``hair_texture_studio`` (``BAKE``, ``SWITCH_COLORWAY``, ``BATCH_EXPORT``)
+* ``hair_hm_studio`` (``GENERATE_ALL``, ``COMPUTE_NORMALS``, ``FIX_STRAND_NORMALS``, ``GENERATE_HM_MAP``, ``UPDATE_RING``, ``ADD_RING_LAYER``, ``SELECT_RING_LAYER``, ``REMOVE_RING_LAYER``, ``SET_LIGHT_GIZMO``, ``APPLY_HM_SHADER``)
+* ``hair_physics_rig`` (``RIG``, ``TEST_SWAY``, ``RESTORE_SWAY``)
+* ``hair_refit_avatar``
+* ``hair_custom_shapekeys``
+

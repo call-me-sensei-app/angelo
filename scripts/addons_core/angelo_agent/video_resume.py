@@ -56,6 +56,11 @@ MAGNIFIC = {SUBMIT_LOST: n_("Angelo closed while sending this image to Magnific,
             UPLOAD_LOST: n_("Angelo closed before this image was sent to Magnific; nothing was billed"),
             RECONNECT: n_("Reconnect Magnific in AI Providers to finish this image; its task is saved"),
             STOPPED_FOLLOWING: n_("Stopped following this image. Magnific may still finish and bill it; its task ID is saved")}
+KLING = {SUBMIT_LOST: n_("Angelo closed while sending this video to Kling AI, so it may have been queued and billed. "
+                         "Check your Kling AI console; nothing was sent again"),
+         UPLOAD_LOST: n_("Angelo closed before this video was sent to Kling AI; nothing was billed"),
+         RECONNECT: n_("Reconnect Kling AI in AI Providers to finish this video; its task is saved"),
+         STOPPED_FOLLOWING: n_("Stopped following this video. Kling AI may still finish and bill it; its task ID is saved")}
 # The same notices for a fal 3D model (fal_3d): they name what it is.
 MODEL_3D = {SUBMIT_LOST: n_("Angelo closed while sending this 3D model to fal, so it may have been queued and billed. "
                             "Check your fal dashboard; nothing was sent again"),
@@ -91,6 +96,8 @@ def _notice(asset, message):
         return SCENARIO[message]
     if provider == "Magnific":
         return MAGNIFIC[message]
+    if provider == "Kling AI":
+        return KLING[message]
     if not provider and message in UNNAMED:
         return UNNAMED[message]
     if asset.get("kind") == "3D":

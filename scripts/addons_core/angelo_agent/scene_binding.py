@@ -40,7 +40,8 @@ from .rna_rules import SCENE, owner_of
 # Kinds whose only possible target is the bound scene: a null or missing target means it.
 SCENE_KINDS = frozenset({"world_configure", "marker_edit", "anime_lighting", "scene_studio_setup"}) | V250_SCENE_KINDS | V260_SCENE_KINDS
 # Kinds that edit the scene or an object depending on their parameters: a plan may leave the scene's target out.
-SCENE_OR_OBJECT_KINDS = frozenset({"property_set", "visibility_set", "node_edit", "anime_lineart"})
+SCENE_OR_OBJECT_KINDS = frozenset({"property_set", "visibility_set", "node_edit", "anime_lineart",
+                                   "node_graph_patch", "rigidbody_setup", "asset_export"})
 _HANDLE = re.compile(r"^(?:o\d+|scn:[0-9a-f]{32}:\d+|\$[A-Za-z][A-Za-z0-9_]{0,31})$")
 # Kinds whose target can only be null (they create their object): the field may be left out.
 TARGETLESS_KINDS = frozenset(kind for kind, schema in OPERATION_SCHEMAS.items()
@@ -76,6 +77,16 @@ def scene_only(operation):
         return parameters.get("world") is True
     if kind == "anime_lineart":
         return str(parameters.get("source_type") or "OBJECT").strip().upper() in ("SCENE", "COLLECTION")
+    if kind == "node_graph_patch":
+        return str(parameters.get("domain") or "").strip().upper() in ("WORLD", "COMPOSITOR")
+    if kind == "rigidbody_setup":
+        return str(parameters.get("operation") or "").strip().upper() == "WORLD_SETUP"
+    if kind == "asset_export":
+        return (
+            parameters.get("collection") is not None
+            or bool(parameters.get("targets"))
+            or parameters.get("selection_only") is False
+        )
     values = parameters.get("values")
     return isinstance(values, dict) and bool(values) and all(
         isinstance(path, str) and owner_of(path) == SCENE for path in values)

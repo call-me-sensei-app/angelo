@@ -466,9 +466,11 @@ class ANGELO_OT_chat_example(Operator):
         return {'FINISHED'}
 
 
+from .acp_harness_ui import ANGELO_OT_connect_acp_harness  # noqa: E402
 from .opencode_ui import ANGELO_OT_connect_opencode  # noqa: E402
 
-CLASSES = (ANGELO_OT_connect_opencode, ANGELO_OT_quick_connect, ANGELO_OT_quick_connect_cancel, ANGELO_OT_chat_example)
+CLASSES = (ANGELO_OT_connect_acp_harness, ANGELO_OT_connect_opencode, ANGELO_OT_quick_connect,
+           ANGELO_OT_quick_connect_cancel, ANGELO_OT_chat_example)
 
 
 def register():

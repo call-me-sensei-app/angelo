@@ -2,9 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Compiled Blender 5.3 parity & Apple Silicon Metal GPU vs C++17 CPU benchmark suite for angelo_gpu_sim."""
 
+import os, sys  # noqa: E401  The suite's own folder, for its first import:
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
+
 import json
 import math
-import sys
 import time
 import unittest
 from pathlib import Path

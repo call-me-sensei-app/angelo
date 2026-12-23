@@ -142,7 +142,8 @@ if(WIN32)
   set(CPACK_WIX_UI_DIALOG ${CMAKE_SOURCE_DIR}/release/windows/installer_wix/WIX_UI_DIALOG.png)
   set(CPACK_WIX_EXTRA_SOURCES ${CMAKE_SOURCE_DIR}/release/windows/installer_wix/WixUI_Angelo.wxs)
   set(CPACK_WIX_UI_REF "WixUI_Angelo")
-  set(CPACK_WIX_LIGHT_EXTRA_FLAGS -dcl:medium)
+  # High (LZX21) CAB compression matches macOS ULMO and Linux tar.xz LZMA downloads.
+  set(CPACK_WIX_LIGHT_EXTRA_FLAGS -dcl:high)
 
   # The MSIX manifest is filled in by the packaging step (its [BRACKETED] values); the
   # product, publisher, app id, executable and protocol names come from the identity.

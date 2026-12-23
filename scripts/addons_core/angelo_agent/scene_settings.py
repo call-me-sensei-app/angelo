@@ -66,10 +66,11 @@ def proven_values(scene):
     """{path: value} of the admitted Python-defined settings the report leaves out, for the revision only.
 
     A setting a program may write is one a stale plan must be refused for:
-    ``rna_rules.PROVEN_RUNTIME`` beyond the common paths ``raw_values`` reports.
+    ``rna_rules.PROVEN_RUNTIME`` plus v3.3.0 ``Scene.cycles_curves.*`` beyond ``raw_values``.
     """
+    from .rna_rules import ADMITTED_RUNTIME_BY_OWNER
     values = {}
-    for path in sorted(PROVEN_RUNTIME):
+    for path in sorted(PROVEN_RUNTIME | ADMITTED_RUNTIME_BY_OWNER.get("Scene", frozenset())):
         found = None if path in PROPERTY_PATHS else _available(scene, path)
         if found is not None:
             values[path] = _revision_value(setting_value(*found))

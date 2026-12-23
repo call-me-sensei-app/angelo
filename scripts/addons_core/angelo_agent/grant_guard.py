@@ -383,7 +383,8 @@ def _widens(value, current):
 
 _accepted = {}   # Preference name -> the value it last took with the person (``setting``, ``remember``).
 WIDENING = ("allow_local_cli", "helper_standing_consent", "reuse_codex_login", "codex_path", "claude_path",
-            "opencode_path", "opencode_agent", "default_project_folder")
+            "opencode_path", "opencode_agent", "deepseek_harness_path", "qwen_code_path", "minimax_code_path",
+            "kimi_code_path", "default_project_folder")
 
 
 def remember(prefs):

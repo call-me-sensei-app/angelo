@@ -587,7 +587,9 @@ class VoiceDictationTests(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
                 probe = voice.probe_dictation_helper(str(out_bin))
                 self.assertEqual(probe.get("event"), "probe")
-                self.assertEqual(probe.get("version"), "3.2.0")
+                import json
+                expected_ver = json.loads((ROOT / "scripts/modules/angelo_identity.json").read_text(encoding="utf-8"))["version"]["label"]
+                self.assertEqual(probe.get("version"), expected_ver)
                 self.assertIn("on_device", probe)
                 self.assertIn("available", probe)
 

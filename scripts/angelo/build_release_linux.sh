@@ -144,7 +144,7 @@ fi
 # CMake reads its arguments in order (see TOOLKIT_ARGS and GPU_ARGS above).
 # A release carries no GTest seam (WITH_GTESTS sources), even from a build folder whose cache had the tests on.
 cmake -S "$SOURCE" -B "$BUILD" -G "Unix Makefiles" "${TOOLKIT_ARGS[@]}" -C "$CONFIG" -DWITH_GTESTS=OFF \
-  -DLIBDIR="$LIBDIR" -DWITH_INSTALL_PORTABLE=ON -DCMAKE_INSTALL_PREFIX="$BUILD/install" \
+  -DLIBDIR="$LIBDIR" -DWITH_INSTALL_PORTABLE=ON -DANGELO_PRUNE_INSTALL_BUNDLE=ON -DCMAKE_INSTALL_PREFIX="$BUILD/install" \
   -DCMAKE_BUILD_TYPE=Release "${RUNTIME_ARGS[@]}" "${GPU_ARGS[@]}"
 "$SOURCE/scripts/angelo/release_libdir_cache.sh" record "$BUILD" "$LIBDIR" "$ACTUAL" "$PINNED"
 "$PY" "$SOURCE/scripts/angelo/linux_build_record.py" write "$BUILD" --source "$SOURCE" --libdir "$LIBDIR" \
@@ -163,6 +163,10 @@ INSTALL="$BUILD/install"   # its own folder: $BUILD/bin also holds build tools (
 # (MaterialX's renderers) loaded only after another import had loaded that one: give them $ORIGIN here, where
 # Blender's Rocky Linux 8 environment has patchelf (stage repeats it, and the package check imports each alone).
 "$PY" "$SOURCE/scripts/angelo/linux_package.py" reach-siblings "$INSTALL"
+if [[ "${ANGELO_SLIM_OPTIONAL_PACKS:-0}" == "1" ]]; then
+  "$PY" "$SOURCE/scripts/angelo/pack_optional_components.py" pack "$INSTALL" \
+    --out-dir "$BUILD/optional-components" --platform "linux-x64" --strip-locales --strip-gpu-kernels --write-addon-manifest
+fi
 # Prune verified unused build-time Python packages, deduplicate MaterialX libraries, and pack
 # checked-hash .pyc files into <version>/.angelo_bytecode.pak (--skip-strip preserves upstream
 # shared libraries byte-identical to LIBDIR for builder_paths --upstream-root).

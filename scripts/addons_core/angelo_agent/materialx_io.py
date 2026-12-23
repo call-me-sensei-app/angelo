@@ -6,6 +6,7 @@ import json
 import math
 import xml.etree.ElementTree as ET
 
+from .materialx_graph_export import export_shader_nodegraph as _export_shader_nodegraph_v2, validate_mtlx_with_sdk  # noqa: F401
 from .openpbr_spec import OPENPBR_DEFAULTS, OPENPBR_PROP
 from .refusal_codes import RefusalError
 
@@ -97,93 +98,21 @@ _BSDF_TO_MTLX_PORT = {
     "Base Color": ("base_color", "color3"),
     "Roughness": ("specular_roughness", "float"),
     "Metallic": ("base_metalness", "float"),
+    "Coat Weight": ("coat_weight", "float"),
+    "Coat Roughness": ("coat_roughness", "float"),
+    "Emission Color": ("emission_color", "color3"),
+    "Emission Strength": ("emission_luminance", "float"),
+    "Alpha": ("geometry_opacity", "float"),
     "Normal": ("geometry_normal", "vector3"),
 }
 
 
-def _export_shader_nodegraph(root, mat_id, node_tree):
+def _export_shader_nodegraph(root, mat_id, node_tree, diagnostics=None):
     """Serialize connected Blender procedural/image shader nodes into a MaterialX <nodegraph>."""
-    if node_tree is None:
-        return None, {}
-    bsdf = next((n for n in node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
-    if bsdf is None:
-        return None, {}
-    ng_name = f"{mat_id}_NG"
-    ng_el = None
-    bound_ports = {}
-    exported = {}
-    visiting = set()
-
-    def _emit_node(node, depth=0):
-        if node.name in exported:
-            return exported[node.name]
-        if node.name in visiting or depth > 64:
-            raise RefusalError(f"MaterialX export detected cyclic or over-deep shader graph at '{node.name}'", code="VALIDATION")
-        visiting.add(node.name)
-        try:
-            return _emit_node_body(node, depth)
-        finally:
-            visiting.discard(node.name)
-
-    def _emit_node_body(node, depth):
-        nid = _safe_id(node.name, "N")
-        if node.type == "TEX_IMAGE" and getattr(node, "image", None) is not None:
-            el = ET.SubElement(ng_el, "image", {"name": nid, "type": "color3"})
-            fp = getattr(node.image, "filepath", "") or node.image.name
-            ET.SubElement(el, "input", {"name": "file", "type": "filename", "value": str(fp)})
-            exported[node.name] = (nid, "color3")
-            return nid, "color3"
-        if node.type == "TEX_NOISE":
-            el = ET.SubElement(ng_el, "fractal3d", {"name": nid, "type": "float"})
-            sc = float(node.inputs["Scale"].default_value) if "Scale" in node.inputs else 5.0
-            det = max(1, int(round(float(node.inputs["Detail"].default_value)))) if "Detail" in node.inputs else 3
-            ET.SubElement(el, "input", {"name": "amplitude", "type": "float", "value": f"{sc:.4f}"})
-            ET.SubElement(el, "input", {"name": "octaves", "type": "integer", "value": str(det)})
-            exported[node.name] = (nid, "float")
-            return nid, "float"
-        if node.type == "MIX" and getattr(node, "data_type", "") == "RGBA":
-            el = ET.SubElement(ng_el, "mix", {"name": nid, "type": "color3"})
-            fac = float(node.inputs[0].default_value) if len(node.inputs) > 0 else 0.5
-            ET.SubElement(el, "input", {"name": "mix", "type": "float", "value": f"{fac:.6f}"})
-            for idx_s, mport in ((6, "bg"), (7, "fg")):
-                if idx_s < len(node.inputs):
-                    inp = node.inputs[idx_s]
-                    if inp.is_linked:
-                        src_id, _ = _emit_node(inp.links[0].from_node, depth + 1)
-                        ET.SubElement(el, "input", {"name": mport, "type": "color3", "nodename": src_id})
-                    else:
-                        ET.SubElement(el, "input", {"name": mport, "type": "color3", "value": _format_val("color3", inp.default_value)})
-            exported[node.name] = (nid, "color3")
-            return nid, "color3"
-        if node.type == "NORMAL_MAP":
-            el = ET.SubElement(ng_el, "normalmap", {"name": nid, "type": "vector3"})
-            st = float(node.inputs["Strength"].default_value) if "Strength" in node.inputs else 1.0
-            ET.SubElement(el, "input", {"name": "scale", "type": "float", "value": f"{st:.4f}"})
-            if node.inputs["Color"].is_linked:
-                src_id, _ = _emit_node(node.inputs["Color"].links[0].from_node, depth + 1)
-                ET.SubElement(el, "input", {"name": "in", "type": "vector3", "nodename": src_id})
-            exported[node.name] = (nid, "vector3")
-            return nid, "vector3"
-        # Generic fallback constant
-        el = ET.SubElement(ng_el, "constant", {"name": nid, "type": "float"})
-        ET.SubElement(el, "input", {"name": "value", "type": "float", "value": "0.500000"})
-        exported[node.name] = (nid, "float")
-        return nid, "float"
-
-    for b_sock, (m_port, m_type) in _BSDF_TO_MTLX_PORT.items():
-        sock = bsdf.inputs.get(b_sock)
-        if sock is None or not sock.is_linked:
-            continue
-        if ng_el is None:
-            ng_el = ET.SubElement(root, "nodegraph", {"name": ng_name})
-        src_id, _src_t = _emit_node(sock.links[0].from_node)
-        out_name = f"out_{m_port}"
-        ET.SubElement(ng_el, "output", {"name": out_name, "type": m_type, "nodename": src_id})
-        bound_ports[m_port] = (ng_name, out_name, m_type)
-    return ng_name if ng_el is not None else None, bound_ports
+    return _export_shader_nodegraph_v2(root, mat_id, node_tree, diagnostics=diagnostics)
 
 
-def openpbr_to_mtlx_xml(material_name, params, node_tree=None):
+def openpbr_to_mtlx_xml(material_name, params, node_tree=None, diagnostics=None):
     """Serialize OpenPBR Surface parameters + connected procedural/image nodegraph to MaterialX v1.39 XML."""
     merged = {k: list(v) if isinstance(v, (list, tuple)) else v for k, v in OPENPBR_DEFAULTS.items()}
     for k, v in params.items():
@@ -193,7 +122,7 @@ def openpbr_to_mtlx_xml(material_name, params, node_tree=None):
     shader_id = f"{mat_id}_OpenPBR"
 
     root = ET.Element("materialx", {"version": MTLX_VERSION})
-    _ng_name, bound_ports = _export_shader_nodegraph(root, mat_id, node_tree)
+    _ng_name, bound_ports = _export_shader_nodegraph(root, mat_id, node_tree, diagnostics=diagnostics)
     shader = ET.SubElement(root, "open_pbr_surface", {"name": shader_id, "type": "surfaceshader"})
     for key, ptype in _PARAM_TYPES.items():
         if key in bound_ports:

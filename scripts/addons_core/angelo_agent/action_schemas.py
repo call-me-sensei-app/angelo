@@ -71,74 +71,72 @@ UV_MAP = dict(text(), description="Left out: the active UV map")
 # width 0.2 became 0.05 when a call set only its segments; a material edit that set only Roughness turned a red metal
 # grey). The kinds' descriptions and lookups carry this note (plan_schema, action_catalog, codex_reference).
 SETTINGS_NOTE = "Omitted settings/inputs stay unchanged; new modifiers, constraints, or materials keep Blender defaults."
-# Each typed modifier's settings, with their ranges and no defaults (SETTINGS_NOTE).
+# Each typed modifier's settings, with ranges and no defaults (SETTINGS_NOTE).
+_DISPLACE_TEX = nullable(obj({'name': text(64), 'type': enum(['CLOUDS', 'MARBLE', 'MUSGRAVE', 'NOISE', 'STUCCI', 'VORONOI', 'WOOD']),
+                              'noise_scale': number(0.0001, 100), 'noise_depth': integer(0, 16)}, ['type']))
 MODIFIER_SETTINGS = {
-    'BEVEL': obj({'width': number(0.000001, 100), 'segments': integer(1, 8), 'limit_method': enum(['ANGLE', 'NONE']),
-                  'angle_limit': number(0, math.pi), 'profile': number(0, 1), 'clamp_overlap': BOOL}, default={}),
-    # Viewport levels are what a stage evaluates; render levels and adaptive dicing only cost at render time
-    # (action_budget). adaptive: null keeps the modifier's adaptive settings, and so does a null member.
+    'BEVEL': obj({'width': number(0.000001, 100), 'segments': integer(1, 8),
+                  'limit_method': enum(['ANGLE', 'NONE', 'VGROUP', 'WEIGHT']), 'angle_limit': number(0, math.pi),
+                  'profile': number(0, 1), 'clamp_overlap': BOOL, 'vertex_group': text(64),
+                  'affect': enum(['EDGES', 'VERTICES']),
+                  'miter_outer': enum(['MITER_SHARP', 'MITER_PATCH', 'MITER_ARC']),
+                  'miter_inner': enum(['MITER_SHARP', 'MITER_ARC'])}, default={}),
     'SUBSURF': obj({'levels': integer(0, MAX_SUBDIVISION_LEVELS), 'render_levels': integer(0, MAX_SUBDIVISION_RENDER_LEVELS),
                     'subdivision_type': enum(['CATMULL_CLARK', 'SIMPLE']),
                     'adaptive': nullable(obj({'enabled': BOOL, 'space': nullable(enum(['PIXEL', 'OBJECT'])),
                                               'pixel_size': nullable(number(.5, 1000)),
-                                              'object_edge_length': nullable(number(.001, 1000))}, ['enabled']))},
-                   default={}),
-    'SOLIDIFY': obj({'thickness': number(-100, 100), 'offset': number(-1, 1), 'use_even_offset': BOOL, 'use_rim': BOOL},
-                    default={}),
+                                              'object_edge_length': nullable(number(.001, 1000))}, ['enabled']))}, default={}),
+    'SOLIDIFY': obj({'thickness': number(-100, 100), 'offset': number(-1, 1), 'use_even_offset': BOOL, 'use_rim': BOOL}, default={}),
     'MIRROR': obj({'axes': array(BOOL, 3, 3), 'use_clip': BOOL, 'use_merge_vertices': BOOL,
-                   'merge_threshold': number(0.000001, 1),
-                   # Null preserves the origin; clear is an explicit pointer clear, not a modifier reset.
-                   'mirror_object': NULLABLE_POINTER, 'clear': BOOL}, default={}),
-    'BOOLEAN': obj({'operand': POINTER, 'operation': enum(['DIFFERENCE', 'UNION', 'INTERSECT']),
-                    'solver': enum(['EXACT', 'FLOAT', 'MANIFOLD']), 'use_self': BOOL, 'use_hole_tolerant': BOOL},
-                   ['operand']),
-    # Needs the remesh build feature (octree modes) or OpenVDB (VOXEL); refused where absent.
+                   'merge_threshold': number(0.000001, 1), 'mirror_object': NULLABLE_POINTER, 'clear': BOOL}, default={}),
+    'BOOLEAN': obj({'operand_type': enum(['OBJECT', 'COLLECTION']), 'operand': NULLABLE_POINTER, 'collection': nullable(text(64)),
+                    'operation': enum(['DIFFERENCE', 'UNION', 'INTERSECT']),
+                    'solver': enum(['EXACT', 'FLOAT', 'MANIFOLD']), 'use_self': BOOL, 'use_hole_tolerant': BOOL}, default={}),
     'REMESH': obj({'mode': enum(['VOXEL', 'SMOOTH', 'SHARP', 'BLOCKS']), 'voxel_size': number(.0001, 100),
                    'octree_depth': integer(1, 8), 'scale': number(0, .99), 'use_remove_disconnected': BOOL,
                    'use_smooth_shade': BOOL}, default={}),
-    # Fixed-count arrays only: fit-to-length/curve and caps have unbounded or object-dependent output.
-    'ARRAY': obj({'count': integer(1, 64), 'use_relative_offset': BOOL, 'relative_offset_displace': vector(limit=100),
-                  'use_constant_offset': BOOL, 'constant_offset_displace': vector(limit=1000), 'use_merge_vertices': BOOL,
-                  'merge_threshold': number(0, 1)}, default={}),
+    'ARRAY': obj({'count': integer(1, 64), 'fit_type': enum(['FIXED_COUNT', 'FIT_LENGTH', 'FIT_CURVE']),
+                  'fit_length': number(0.001, 10000), 'curve': NULLABLE_POINTER, 'use_relative_offset': BOOL,
+                  'relative_offset_displace': vector(limit=100), 'use_constant_offset': BOOL,
+                  'constant_offset_displace': vector(limit=1000), 'use_object_offset': BOOL,
+                  'offset_object': NULLABLE_POINTER, 'start_cap': NULLABLE_POINTER, 'end_cap': NULLABLE_POINTER,
+                  'use_merge_vertices': BOOL, 'merge_threshold': number(0, 1)}, default={}),
     'DECIMATE': obj({'decimate_type': enum(['COLLAPSE', 'UNSUBDIV', 'DISSOLVE']), 'ratio': number(.0001, 1),
                      'iterations': integer(0, 32), 'angle_limit': number(0, math.pi), 'use_symmetry': BOOL,
                      'symmetry_axis': enum(['X', 'Y', 'Z'])}, default={}),
     'WEIGHTED_NORMAL': obj({'mode': enum(['FACE_AREA', 'CORNER_ANGLE', 'FACE_AREA_WITH_ANGLE']), 'weight': integer(1, 100),
                             'thresh': number(0, 10), 'keep_sharp': BOOL, 'use_face_influence': BOOL}, default={}),
-    'TRIANGULATE': obj({'quad_method': enum(['BEAUTY', 'FIXED', 'FIXED_ALTERNATE', 'SHORTEST_DIAGONAL',
-                                             'LONGEST_DIAGONAL']),
+    'TRIANGULATE': obj({'quad_method': enum(['BEAUTY', 'FIXED', 'FIXED_ALTERNATE', 'SHORTEST_DIAGONAL', 'LONGEST_DIAGONAL']),
                         'ngon_method': enum(['BEAUTY', 'CLIP']), 'min_vertices': integer(4, 255),
                         'keep_custom_normals': BOOL}, default={}),
-    'SHRINKWRAP': obj({'target': POINTER, 'wrap_method': enum(['NEAREST_SURFACEPOINT', 'PROJECT', 'NEAREST_VERTEX',
-                                                               'TARGET_PROJECT']),
+    'SHRINKWRAP': obj({'target': POINTER, 'wrap_method': enum(['NEAREST_SURFACEPOINT', 'PROJECT', 'NEAREST_VERTEX', 'TARGET_PROJECT']),
                        'wrap_mode': enum(['ON_SURFACE', 'INSIDE', 'OUTSIDE', 'OUTSIDE_SURFACE', 'ABOVE_SURFACE']),
                        'offset': number(-100, 100)}, ['target']),
-    # Uniform displacement only: a texture is another datablock with its own settings.
     'DISPLACE': obj({'strength': number(-100, 100), 'mid_level': number(0, 1), 'direction': enum(['X', 'Y', 'Z', 'NORMAL']),
-                     'space': enum(['LOCAL', 'GLOBAL'])}, default={}),
+                     'space': enum(['LOCAL', 'GLOBAL']), 'texture_coords': enum(['LOCAL', 'GLOBAL', 'OBJECT', 'UV']),
+                     'uv_layer': nullable(text(64)), 'vertex_group': nullable(text(64)),
+                     'texture_object': NULLABLE_POINTER, 'texture': _DISPLACE_TEX}, default={}),
     'SCREW': obj({'angle': number(-4 * math.pi, 4 * math.pi), 'steps': integer(1, 256), 'render_steps': integer(1, 256),
                   'screw_offset': number(-100, 100), 'iterations': integer(1, 16), 'axis': enum(['X', 'Y', 'Z']),
                   'use_merge_vertices': BOOL, 'merge_threshold': number(0, 1), 'use_normal_calculate': BOOL,
                   'use_normal_flip': BOOL, 'use_smooth_shade': BOOL}, default={}),
-    'CURVE': obj({'object': POINTER, 'deform_axis': enum(['POS_X', 'POS_Y', 'POS_Z', 'NEG_X', 'NEG_Y', 'NEG_Z'])},
-                 ['object']),
+    'CURVE': obj({'object': POINTER, 'deform_axis': enum(['POS_X', 'POS_Y', 'POS_Z', 'NEG_X', 'NEG_Y', 'NEG_Z'])}, ['object']),
     'SIMPLE_DEFORM': obj({'deform_method': enum(['TWIST', 'BEND', 'TAPER', 'STRETCH']),
                           'angle': number(-4 * math.pi, 4 * math.pi), 'factor': number(-100, 100),
                           'deform_axis': enum(['X', 'Y', 'Z']), 'limits': array(number(0, 1), 2, 2),
                           'lock_x': BOOL, 'lock_y': BOOL, 'lock_z': BOOL, 'origin': NULLABLE_POINTER}, default={}),
     'FLESH': FLESH_SETTINGS,   # Angelo's own (action_flesh_schema).
 }
-MODIFIER_SETTINGS = {kind: stated(settings) for kind, settings in MODIFIER_SETTINGS.items()}  # Nulls too: none filled.
-# Settings that name another staged object (declared read dependencies).
+MODIFIER_SETTINGS = {kind: stated(settings) for kind, settings in MODIFIER_SETTINGS.items()}
 MODIFIER_OPERANDS = {'BOOLEAN': 'operand', 'SHRINKWRAP': 'target', 'CURVE': 'object'}
-# The modifier properties a typed setting writes when RNA names them otherwise (action_modifiers._configure_modifier;
-# None writes none of its own), and the properties a type also sets, with the stated setting that makes it (None:
-# every time). Every other setting is its RNA name. test_native_typed_review pins these to the kernel's assignments.
 MODIFIER_RNA_NAMES = {'BEVEL': {'clamp_overlap': 'use_clamp_overlap'},
                       'MIRROR': {'axes': 'use_axis', 'use_merge_vertices': 'use_mirror_merge', 'clear': None},
-                      'BOOLEAN': {'operand': 'object'}, 'SUBSURF': {'adaptive': None}, 'FLESH': {'colliders': None}}
+                      'BOOLEAN': {'operand': 'object'}, 'SUBSURF': {'adaptive': None}, 'FLESH': {'colliders': None},
+                      'DISPLACE': {'texture_object': 'texture_coords_object'}}
 MODIFIER_ALSO_WRITES = {'BOOLEAN': ('operand', ('operand_type',)), 'ARRAY': (None, ('fit_type',)), 'FLESH': FLESH_ALSO}
-MODIFIER_NULL_CLEARS = {'FLESH': (FLESH_ALSO[0],), 'SIMPLE_DEFORM': ('origin',)}
+MODIFIER_NULL_CLEARS = {'FLESH': (FLESH_ALSO[0],), 'SIMPLE_DEFORM': ('origin',),
+                        'ARRAY': ('curve', 'offset_object', 'start_cap', 'end_cap'),
+                        'DISPLACE': ('uv_layer', 'vertex_group', 'texture_object', 'texture')}
 
 def also_writes(kind, settings):
     """The properties a typed modifier's canonical ``settings`` also write: a Boolean's operand type with its operand,
@@ -368,7 +366,8 @@ INDEXED_KINDS = frozenset({'mesh_extrude', 'mesh_inset', 'mesh_bevel', 'mesh_mer
                            'mesh_recalculate_normals', 'material_principled', 'shader_nodes', 'material_assign', 'uv_project',
                            'uv_unwrap', 'uv_smart_project', 'uv_pack', 'armature_bind', 'mesh_separate'}) | _w4.W4_INDEXED_KINDS | _v250.V250_INDEXED_KINDS | _v260.V260_INDEXED_KINDS
 TOPOLOGY_KINDS = frozenset({'mesh_extrude', 'mesh_inset', 'mesh_bevel', 'mesh_merge_by_distance', 'mesh_subdivide',
-                            'mesh_delete', 'mesh_bend', 'mesh_boolean', 'pattern_linear', 'pattern_radial'}) | _w4.W4_TOPOLOGY_KINDS | _v250.V250_TOPOLOGY_KINDS | _v260.V260_TOPOLOGY_KINDS
+                            'mesh_delete', 'mesh_bend', 'mesh_boolean', 'mesh_loop_cut', 'mesh_remesh',
+                            'pattern_linear', 'pattern_radial'}) | _w4.W4_TOPOLOGY_KINDS | _v250.V250_TOPOLOGY_KINDS | _v260.V260_TOPOLOGY_KINDS
 # What mesh_bend's schema cannot say (TypeScript and JSON Schema drop descriptions): one line for the Codex program
 # reference and the kind's lookup (action_catalog.catalog).
 BEND_NOTE = ("mesh_bend: bows the whole mesh along axis (default its longest): each vertex moves along up by "
@@ -388,6 +387,8 @@ for _kind in INDEXED_KINDS:
         _parameters['properties']['edge_indices'] = dict(INDICES, minItems=0, default=[])
         if 'edge_indices' in _parameters.get('required', ()):
             _parameters['required'].remove('edge_indices')
+from .v330_selector_handles_spec import attach_selector_v2_fields  # noqa: E402
+attach_selector_v2_fields(PARAMETER_SCHEMAS)
 
 CREATE_KINDS = (frozenset({'create_primitive', 'armature_create', 'object_duplicate', 'create_object',
                            'object_convert', 'batch'}) | CAMERA_LIGHT_CREATE_KINDS | ANIME_CREATE_KINDS

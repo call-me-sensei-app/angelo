@@ -35,6 +35,7 @@ from .app_feature_spec import APP_FEATURE_TOOLS, APP_FEATURE_NAMES, validate_app
 from .engine_link_tool_spec import ENGINE_LINK_TOOLS, ENGINE_LINK_NAMES, validate_engine_link
 from .download_spec import DOWNLOAD_TOOLS, DOWNLOAD_NAMES, validate_download
 from .learn_guide_spec import LEARN_GUIDE_TOOLS, LEARN_GUIDE_NAMES, validate_learn_guide
+from .v330_tools_registry import V330_TOOLS, V330_NAMES, validate_v330_tool
 from .schema_compaction import compact_nullable_scalars, compact_schema
 from . import attachment_file, context_folder, context_folder_write, product_env, read_only, script_api_removed, script_source
 from .script_store import LIMIT_SENTENCE, MAX_CODE, PATCH_FIELDS, PATCH_SENTENCE, SCRIPT_TOOLS, over_limit
@@ -151,6 +152,7 @@ TOOLS.extend(VALIDATION_TOOLS)
 TOOLS.extend(RECIPE_TOOLS)
 TOOLS.extend(VIEW_TOOLS)
 TOOLS.extend(READ_TOOLS)
+TOOLS.extend(V330_TOOLS)
 TOOLS.extend(WEB_TOOLS)
 TOOLS.extend(ENGINE_TOOLS)
 if native_jobs_available():  # A binary without the native job module never offers them (job_spec).
@@ -311,6 +313,8 @@ def _validate_call(name, args, *, host=False):
         return validate_view(name, args)
     if name in READ_NAMES:
         return validate_read(name, args)
+    if name in V330_NAMES:
+        return validate_v330_tool(name, args)
     if name in WEB_NAMES:
         return validate_web(name, args)
     if name in ENGINE_NAMES:

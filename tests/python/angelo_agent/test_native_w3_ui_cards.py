@@ -264,12 +264,13 @@ class AnimeCardTests(unittest.TestCase):
         card = anime_card.AnimeCard(source)
         host = FakeHost()
         with _patch_locale("en_US"):
-            # Default EEVEE_CEL on Cycles -> non-blocking warning banner present.
+            # Default NPR_LIGHT on Cycles -> non-blocking warning banner present.
+            self.assertEqual(card.style, "NPR_LIGHT")
             plan = card.layout(FakeView(), 1600, 900, 1.0, kit.UiState())
             self.assertTrue(any(kind == "warn" and "EEVEE-only shader nodes" in (t + b) for kind, t, b in _notices(plan)))
 
-            # NPR_LIGHT on Cycles -> warning still present.
-            card.act("style", "NPR_LIGHT", host)
+            # EEVEE_CEL on Cycles -> warning still present.
+            card.act("style", "EEVEE_CEL", host)
             plan = card.layout(FakeView(), 1600, 900, 1.0, kit.UiState())
             self.assertTrue(any(kind == "warn" and "EEVEE-only shader nodes" in (t + b) for kind, t, b in _notices(plan)))
 
@@ -278,9 +279,9 @@ class AnimeCardTests(unittest.TestCase):
             plan = card.layout(FakeView(), 1600, 900, 1.0, kit.UiState())
             self.assertFalse(any(kind == "warn" for kind, _t, _b in _notices(plan)))
 
-            # EEVEE_CEL on EEVEE -> no warning.
+            # NPR_LIGHT on EEVEE -> no warning.
             source.state = anime_card.Snapshot(names=("Hero",), engine="BLENDER_EEVEE")
-            card.act("style", "EEVEE_CEL", host)
+            card.act("style", "NPR_LIGHT", host)
             plan = card.layout(FakeView(), 1600, 900, 1.0, kit.UiState())
             self.assertFalse(any(kind == "warn" for kind, _t, _b in _notices(plan)))
 

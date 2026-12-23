@@ -50,6 +50,7 @@ ROUTES = {"claude_team": "/v1/anthropic", "codex_team": "/v1/openai/v1", "grok_t
           "gemini_images_team": "/v1/google/v1beta", "seedream_team": "/v1/byteplus/api/v3",
           "tripo_team": "/v1/tripo/v3", "meshy_team": "/v1/meshy", "fal_team": "/v1/fal",
           "model_studio_team": "/v1/alibaba", "higgsfield_team": "/v1/higgsfield",
+          "kling_team": "/v1/kling",
           "scenario_team": "/v1/scenario", "magnific_team": "/v1/magnific"}
 PNG = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + (64).to_bytes(4, "big") * 2 + b"\x08\x06\0\0\0").decode()
 

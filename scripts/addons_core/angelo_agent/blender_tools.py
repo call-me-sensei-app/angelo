@@ -14,7 +14,7 @@ from .legacy_names import WORKSPACE_DIRECTOR, read_property
 _tools_loaded = False
 _TOOL_IMPORTS = (
     ("tool_specs", "PLAN_NAMES", "READ_ONLY_TOOLS", "validate_call"), ("studio_spec", "STUDIO_NAMES"), ("flow_tool_spec", "FLOW_NAMES"), ("team_library_spec", "TEAM_NAMES"), ("library_spec", "LIBRARY_NAMES"), ("worker_spec", ("FAMILY_NAMES", "WORKER_NAMES")),
-    ("scene_signature", "scene_diff", "scene_signature"), ("sculpt_spec", "SCULPT_NAMES", "SCULPT_MUTATIONS"), ("scene_spec", "SCENE_NAMES"), ("motion_facts", "motion_at_frames", "motion_signature"), ("read_spec", "READ_NAMES"), ("execution_spec", "EXECUTION_NAMES"),
+    ("scene_signature", "scene_diff", "scene_signature"), ("sculpt_spec", "SCULPT_NAMES", "SCULPT_MUTATIONS"), ("scene_spec", "SCENE_NAMES"), ("motion_facts", "motion_at_frames", "motion_signature"), ("read_spec", "READ_NAMES"), ("v330_tools_registry", "V330_NAMES", "execute_v330_tool"), ("execution_spec", "EXECUTION_NAMES"),
     ("script_confinement", "findings_fields", "run_confined"), ("memory_spec", "MEMORY_NAMES"), ("program_spec", "PROGRAM_NAMES"), ("validation_spec", "VALIDATION_NAMES"), ("action_recipes", "RECIPE_NAMES"), ("view_spec", "VIEW_NAMES"), ("goal_spec", "GOAL_NAMES"), ("job_spec", "JOB_NAMES"), ("engine_check_spec", "ENGINE_NAMES"), ("capabilities_host", "agent_capabilities"))
 _TOOL_MODS = ("download_tool", "grant_gestures", "job_host", "program_context", "scene_changes", "script_admission", "agent_catalog_ux", "attachment_refusal", "script_document", "web_host")
 
@@ -313,6 +313,7 @@ class BlenderExecutor:
         if name == "angelo_coach_guide":   # Read-only 3D viewport guide overlay (zero .blend mutation).
             from . import learn_guide_presets
             return learn_guide_presets.execute_tool(self.window, arguments)
+        if name in V330_NAMES: return execute_v330_tool(self, name, arguments)
         if name in SCENE_NAMES:
             from . import scene_queries
             result = scene_queries.execute(self.window,name,arguments)
@@ -395,9 +396,11 @@ class BlenderExecutor:
                 ensure_deferred_registered(catch_errors=True)
                 output, mode = LimitedOutput(), bpy.context.mode
                 point = script_errors.restore_point(bpy, self.window)   # One Undo step holding the whole file as it is now.
+                from . import post_review_hooks
                 from .script_kit import ScriptKit
                 kit = ScriptKit(bpy, scene)   # Exact solids, cuts and self-checks; the host reads kit.checks.
-                namespace = script_prepare.namespace(bpy, scene, kit)
+                shim, shim_budget = post_review_hooks.prepare_script_shim(self, bpy, scene)
+                namespace = script_prepare.namespace(bpy, scene, kit, angelo=shim)
                 watch = script_errors.watch_history(bpy, point)  # Undo, Redo or a load inside the script.
                 prepared = script_prepare.Prepared(bpy, self.window.view_layer)   # Parent-inverse statements read fresh matrices.
                 observe = script_after.Observing(bpy, self._prior, output)   # Names it assigns, Booleans it applies.
@@ -420,11 +423,7 @@ class BlenderExecutor:
                     kit.finish()   # The cutters its cuts used go once the script has run.
                     display.finish(bpy)
                     self.window.view_layer.update()
-                    from . import post_review_hooks
-                    result = post_review_hooks.finish_script_success(
-                        self, bpy, arguments, read, output, point, mode, watch,
-                        kit, prepared, observe, confinement, file_txn, scene_signature, findings_fields,
-                    )
+                    result = post_review_hooks.finish_script_success(self, bpy, arguments, read, output, point, mode, watch, kit, prepared, observe, confinement, file_txn, scene_signature, findings_fields, shim_budget)
                 except script_errors.SCRIPT_FAILURES as error:
                     namespace.clear()
                     script_mesh_check.after(bpy, self._prior)
@@ -437,6 +436,8 @@ class BlenderExecutor:
                 finally:
                     file_txn.ensure_closed(bpy_module=bpy)
                     if watch is not None: watch.stop()
+                    try: from . import view_render_runner; view_render_runner.release_look_persistent(None)
+                    except Exception: pass  # noqa: BLE001
                 result = attachment_refusal.in_script_result(result)   # A refused attachment's copy, said as such.
                 return dict(result, output_omitted_characters=output.omitted) if output.omitted else result
             if bpy.context.mode != "OBJECT":

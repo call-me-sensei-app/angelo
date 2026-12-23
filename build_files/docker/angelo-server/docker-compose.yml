@@ -2,24 +2,33 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # Zero-build self-host (once images are pushed to a registry):
+#   # CPU server (binds 127.0.0.1:8420 by default; set ANGELO_BIND_HOST=0.0.0.0 behind TLS proxy):
 #   ANGELO_SERVER_IMAGE=ghcr.io/<org>/angelo-server \
-#   ANGELO_SERVER_AUTH_TOKEN=<strong-token> \
-#   docker compose up -d
+#   ANGELO_SERVER_AUTH_TOKEN="$(openssl rand -hex 24)" \
+#   docker compose up -d angelo-server-cpu
+#
+#   # NVIDIA GPU server (separate profile & volume — no port conflict with CPU service):
+#   ANGELO_SERVER_IMAGE=ghcr.io/<org>/angelo-server \
+#   ANGELO_SERVER_AUTH_TOKEN="$(openssl rand -hex 24)" \
+#   docker compose --profile gpu up -d angelo-server-gpu
 #
 # Or build locally after staging the install inside the repo build context:
 #   ANGELO_SERVER_INSTALL_DIR=$PWD/build-angelo-server-cpu/install scripts/angelo/build_server_linux.sh cpu
-#   ANGELO_SERVER_AUTH_TOKEN=<strong-token> docker compose up -d --build
+#   ANGELO_SERVER_AUTH_TOKEN="$(openssl rand -hex 24)" docker compose up -d --build angelo-server-cpu
 
 services:
   angelo-server-cpu:
     image: ${ANGELO_SERVER_IMAGE:-angelo-server}:${ANGELO_SERVER_CPU_TAG:-cpu}
+    profiles: ["cpu", ""]
     build:
       context: ../../..
       dockerfile: build_files/docker/angelo-server/Dockerfile.cpu
       args:
         ANGELO_INSTALL_DIR: ${ANGELO_CPU_INSTALL_DIR:-build-angelo-server-cpu/install}
+        ANGELO_INCLUDE_AGENT_RUNTIME: ${ANGELO_INCLUDE_AGENT_RUNTIME:-1}
     ports:
-      - "${ANGELO_SERVER_PORT:-8420}:8420"
+      - "${ANGELO_BIND_HOST:-127.0.0.1}:${ANGELO_SERVER_PORT:-8420}:8420"
+    stop_grace_period: 60s
     environment:
       ANGELO_SERVER_HOST: "0.0.0.0"
       ANGELO_SERVER_PORT: "8420"
@@ -28,17 +37,24 @@ services:
       ANGELO_SERVER_MIN_WORKERS: "${ANGELO_SERVER_MIN_WORKERS:-1}"
       ANGELO_SERVER_IDLE_SECONDS: "${ANGELO_SERVER_IDLE_SECONDS:-300}"
       ANGELO_SERVER_MAX_WORKER_RSS_MB: "${ANGELO_SERVER_MAX_WORKER_RSS_MB:-1536}"
+      ANGELO_SERVER_HARD_WORKER_RSS_MB: "${ANGELO_SERVER_HARD_WORKER_RSS_MB:-5120}"
+      ANGELO_SERVER_MAX_TOTAL_RSS_MB: "${ANGELO_SERVER_MAX_TOTAL_RSS_MB:-6144}"
+      ANGELO_SERVER_PARK_ON_IDLE: "${ANGELO_SERVER_PARK_ON_IDLE:-1}"
+      ANGELO_SERVER_PARK_ON_SHUTDOWN: "${ANGELO_SERVER_PARK_ON_SHUTDOWN:-1}"
       ANGELO_AGENT_IDLE_SECONDS: "${ANGELO_AGENT_IDLE_SECONDS:-300}"
       ANGELO_AGENT_PROVIDER: "${ANGELO_AGENT_PROVIDER:-auto}"
       ANGELO_AGENT_MODEL: "${ANGELO_AGENT_MODEL:-}"
       ANGELO_AGENT_BASE_URL: "${ANGELO_AGENT_BASE_URL:-}"
+      ANGELO_AGENT_ALLOW_REQUEST_TOKEN: "${ANGELO_AGENT_ALLOW_REQUEST_TOKEN:-0}"
       ANGELO_AGENT_API_KEY: "${ANGELO_AGENT_API_KEY:-}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       ANGELO_SERVER_AUTH_TOKEN: "${ANGELO_SERVER_AUTH_TOKEN:?Set ANGELO_SERVER_AUTH_TOKEN}"
       ANGELO_SERVER_WORKSPACE: "/var/lib/angelo/jobs"
+      ANGELO_SERVER_PERSIST_DIR: "/var/lib/angelo/persist"
     volumes:
-      - angelo_jobs:/var/lib/angelo/jobs
+      - angelo_jobs_cpu:/var/lib/angelo/jobs
+      - angelo_persist_cpu:/var/lib/angelo/persist
     restart: unless-stopped
 
   angelo-server-gpu:
@@ -48,9 +64,11 @@ services:
       dockerfile: build_files/docker/angelo-server/Dockerfile.gpu
       args:
         ANGELO_INSTALL_DIR: ${ANGELO_GPU_INSTALL_DIR:-build-angelo-server-gpu/install}
+        ANGELO_INCLUDE_AGENT_RUNTIME: ${ANGELO_INCLUDE_AGENT_RUNTIME:-1}
     profiles: ["gpu"]
     ports:
-      - "${ANGELO_SERVER_PORT:-8420}:8420"
+      - "${ANGELO_BIND_HOST:-127.0.0.1}:${ANGELO_SERVER_PORT:-8420}:8420"
+    stop_grace_period: 60s
     environment:
       ANGELO_SERVER_HOST: "0.0.0.0"
       ANGELO_SERVER_PORT: "8420"
@@ -58,16 +76,26 @@ services:
       ANGELO_SERVER_WORKERS: "${ANGELO_SERVER_WORKERS:-2}"
       ANGELO_SERVER_MIN_WORKERS: "${ANGELO_SERVER_MIN_WORKERS:-1}"
       ANGELO_SERVER_IDLE_SECONDS: "${ANGELO_SERVER_IDLE_SECONDS:-300}"
-      ANGELO_SERVER_MAX_WORKER_RSS_MB: "${ANGELO_SERVER_MAX_WORKER_RSS_MB:-1536}"
+      ANGELO_SERVER_MAX_WORKER_RSS_MB: "${ANGELO_SERVER_MAX_WORKER_RSS_MB:-2048}"
+      ANGELO_SERVER_HARD_WORKER_RSS_MB: "${ANGELO_SERVER_HARD_WORKER_RSS_MB:-10240}"
+      ANGELO_SERVER_MAX_TOTAL_RSS_MB: "${ANGELO_SERVER_MAX_TOTAL_RSS_MB:-12288}"
+      ANGELO_SERVER_CPU_AUTHOR: "${ANGELO_SERVER_CPU_AUTHOR:-1}"
+      ANGELO_SERVER_GPU_SLOTS: "${ANGELO_SERVER_GPU_SLOTS:-2}"
+      ANGELO_SERVER_MAX_GPU_SESSIONS: "${ANGELO_SERVER_MAX_GPU_SESSIONS:-3}"
+      ANGELO_SERVER_PARK_ON_IDLE: "${ANGELO_SERVER_PARK_ON_IDLE:-1}"
+      ANGELO_SERVER_PARK_ON_SHUTDOWN: "${ANGELO_SERVER_PARK_ON_SHUTDOWN:-1}"
+      ANGELO_CACHE_DIR: "${ANGELO_CACHE_DIR:-/var/lib/angelo/persist/_shader_cache}"
       ANGELO_AGENT_IDLE_SECONDS: "${ANGELO_AGENT_IDLE_SECONDS:-300}"
       ANGELO_AGENT_PROVIDER: "${ANGELO_AGENT_PROVIDER:-auto}"
       ANGELO_AGENT_MODEL: "${ANGELO_AGENT_MODEL:-}"
       ANGELO_AGENT_BASE_URL: "${ANGELO_AGENT_BASE_URL:-}"
+      ANGELO_AGENT_ALLOW_REQUEST_TOKEN: "${ANGELO_AGENT_ALLOW_REQUEST_TOKEN:-0}"
       ANGELO_AGENT_API_KEY: "${ANGELO_AGENT_API_KEY:-}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       ANGELO_SERVER_AUTH_TOKEN: "${ANGELO_SERVER_AUTH_TOKEN:?Set ANGELO_SERVER_AUTH_TOKEN}"
       ANGELO_SERVER_WORKSPACE: "/var/lib/angelo/jobs"
+      ANGELO_SERVER_PERSIST_DIR: "/var/lib/angelo/persist"
     deploy:
       resources:
         reservations:
@@ -76,8 +104,12 @@ services:
               count: 1
               capabilities: [gpu]
     volumes:
-      - angelo_jobs:/var/lib/angelo/jobs
+      - angelo_jobs_gpu:/var/lib/angelo/jobs
+      - angelo_persist_gpu:/var/lib/angelo/persist
     restart: unless-stopped
 
 volumes:
-  angelo_jobs:
+  angelo_jobs_cpu:
+  angelo_persist_cpu:
+  angelo_jobs_gpu:
+  angelo_persist_gpu:

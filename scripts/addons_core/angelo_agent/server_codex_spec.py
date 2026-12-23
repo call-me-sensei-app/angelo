@@ -356,11 +356,13 @@ def resolve_provider(provider, environ):
 
 
 def build_codex_app_server_launch(codex_binary, *, provider="auto", model="", base_url="",
-                                  codex_home=None, environ=None):
+                                  codex_home=None, environ=None, gateway_proxy=None):
     """Build hardened ``codex app-server`` command, environment, and post-init auth spec.
 
     Matches Angelo's production ``runtime_launch.py`` lockdown (shell/code_mode/apps/plugins/
     hooks/memories/notify/OTEL/web_search all disabled; ``approval_policy="on-request"``).
+    When ``gateway_proxy`` is provided, routes Codex through the slot-isolated loopback proxy
+    so no static org LLM API keys need to exist in container environment variables.
     """
     env = dict(os.environ if environ is None else environ)
     prov = resolve_provider(provider, env)
@@ -391,7 +393,7 @@ def build_codex_app_server_launch(codex_binary, *, provider="auto", model="", ba
     child_env = {k: v for k, v in child_env.items() if v}
 
     # Only isolate CODEX_HOME for non-local providers; local desktop ChatGPT logins reuse ~/.codex.
-    if prov != "local" and codex_home:
+    if (gateway_proxy is not None or prov != "local") and codex_home:
         child_env["CODEX_HOME"] = str(codex_home)
         Path(codex_home).mkdir(parents=True, exist_ok=True)
     elif env.get("CODEX_HOME"):
@@ -401,16 +403,35 @@ def build_codex_app_server_launch(codex_binary, *, provider="auto", model="", ba
     api_key_login = ""
     model_provider = None
 
-    if prov == "openai":
-        api_key_login = str(env.get("OPENAI_API_KEY") or "").strip()
+    if gateway_proxy is not None:
+        gateway_proxy.ensure_started()
+        child_env["ANGELO_AGENT_API_KEY"] = gateway_proxy.proxy_secret
+        no_proxy = child_env.get("NO_PROXY", "")
+        if "127.0.0.1" not in no_proxy:
+            child_env["NO_PROXY"] = f"{no_proxy},127.0.0.1,localhost".lstrip(",")
+        wire_api = "gemini" if prov == "gemini" else "responses"
+        overrides.update(gateway_proxy.provider_overrides(wire_api=wire_api))
+        model_provider = gateway_proxy.slot_provider_name(0)
+        overrides["model_provider"] = json.dumps(model_provider)
+        prov = "gateway"
+    elif prov == "openai":
+        api_key_login = str(env.get("OPENAI_API_KEY") or env.get("ANGELO_AGENT_API_KEY") or "").strip()
         if not api_key_login:
-            raise ValueError("OPENAI_API_KEY is required when provider='openai'")
+            raise ValueError("OPENAI_API_KEY (or ANGELO_AGENT_API_KEY) is required when provider='openai'")
         overrides["model_provider"] = '"openai"'
         model_provider = "openai"
     elif prov == "gemini":
-        key = str(env.get("GEMINI_API_KEY") or env.get("ANGELO_GEMINI_API_KEY") or env.get("GOOGLE_API_KEY") or "").strip()
+        key = str(
+            env.get("GEMINI_API_KEY")
+            or env.get("ANGELO_GEMINI_API_KEY")
+            or env.get("GOOGLE_API_KEY")
+            or env.get("ANGELO_AGENT_API_KEY")
+            or ""
+        ).strip()
         if not key:
-            raise ValueError("GEMINI_API_KEY (or ANGELO_GEMINI_API_KEY / GOOGLE_API_KEY) is required for provider='gemini'")
+            raise ValueError(
+                "GEMINI_API_KEY (or ANGELO_GEMINI_API_KEY / GOOGLE_API_KEY / ANGELO_AGENT_API_KEY) is required for provider='gemini'"
+            )
         child_env["ANGELO_GEMINI_API_KEY"] = key
         base = str(base_url or env.get("ANGELO_AGENT_BASE_URL") or "https://generativelanguage.googleapis.com/v1beta").strip()
         overrides.update({

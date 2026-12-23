@@ -56,8 +56,9 @@ class PerModelTextTests(unittest.TestCase):
         # UV_LAYOUT and its layout in the job arguments (toolset 58, uv_layout.rst): +268 B, 14,734.
         # What the FEATURES family holds, a fact (toolset 62, flesh.rst "The agent"): +85 B, 14,890 -> 15,696 on merged v2.3.0.
         # v2.4.0 opt-r2 lossless prompt tightening: 15,696 -> 12,997 B (-2,699 B).
+        # v3.3.0 native-first prompt guidance + angelo.run() shim mention (+381 B -> 13,378 B); Pillars 14-23 +13 B -> 13,391 B.
         self.assertEqual(digest(providers.CLAUDE_INSTRUCTIONS + CLAUDE_PLAN_INSTRUCTIONS + claude_tail(None)),
-                         ("bbaabcfdefc2", 12997))
+                         ("3a679c96c231", 13391))
         # Candidate L (12-01): gap-bake's light_maps and node_maps in the job arguments, +215 B: 15,611.
         # BAKE_MAPS's mesh_maps, atlas and pairs in the job arguments (toolset 62, long_jobs.rst): +161 B, 14,966 (pack_files: +21).
         # A pair's objects as pointers, string|{object:string} (test_native_schema_consistency): +55 B, 15,021.
@@ -126,8 +127,9 @@ class PerModelTextTests(unittest.TestCase):
         # v2.5.0 integrated (+25 deferred action kind names -> 128 kinds): measured 25,383 / 25,412 (+520 B; still -2,975 B below pre-R2).
         # With Character Conform, Rig Transfer and Stylized Hair Spec, 131 deferred kinds.
         # Omitting spaces between deferred action and check names saves 141 bytes on both routes.
-        self.assertEqual(digest(text), ("5e7313c1e1ec", 25295))
-        self.assertLessEqual(len(text.encode()), 25440)
+        # v3.3.0 Pillars 14-23 deferred kinds + restored angelo.typed_node_graphs anchor: 31,423 / 31,452 B.
+        self.assertEqual(digest(text), ("a6e16e57d1aa", 31423))
+        self.assertLessEqual(len(text.encode()), 32000)
         # On a runtime that shows tools' pictures without image() (image_proof.codex_guidance): that sentence only,
         # +29 B. Every other runtime keeps the text above. The release the API facts name (Blender 5.3): +0 B, 26,137.
         forwarded = providers.codex_instructions(short_identifiers=True, deferred=True, plan=True, team=True,
@@ -139,8 +141,8 @@ class PerModelTextTests(unittest.TestCase):
         automatic = ("adds one data:image URL per further line, each shown to you automatically;\n"
                      "image(url) is optional (its second argument")
         self.assertEqual(forwarded, text.replace(manual, automatic))
-        self.assertEqual(len(forwarded.encode()), 25324)  # Same native policy, plus only the 29B picture fact.
-        self.assertLessEqual(len(forwarded.encode()), 25470)
+        self.assertEqual(len(forwarded.encode()), 31452)  # Same native policy, plus only the 29B picture fact.
+        self.assertLessEqual(len(forwarded.encode()), 32030)
 
     def test_deferred_sculpt_policy_arrives_before_any_family_lookup(self):
         from itertools import product
@@ -157,7 +159,7 @@ class PerModelTextTests(unittest.TestCase):
                 self.assertNotIn("mesh_revision", codex_tail(None, deferred=True, team=team))
                 # A non-sculpt lookup receives the same initial policy; no family request is required.
                 if plan:
-                    self.assertLessEqual(len(text.encode()), 25470 if forwarded else 25440)
+                    self.assertLessEqual(len(text.encode()), 31530 if forwarded else 31500)
         restricted = set(COLLABORATOR_TOOLS) - set(SCULPT_NAMES)
         self.assertNotIn(SCULPT_SENTENCE, codex_tail(restricted, deferred=True, team=False))
         for name in SCULPT_NAMES:
@@ -180,7 +182,8 @@ class PerModelTextTests(unittest.TestCase):
         # The release the API facts name, Blender 5.3 (blender_release.RELEASE): +0 B, 15,774.
         # 15,774 -> 15,875 (toolset 63, renumbered at integration): the same Folder as context sentence after the file tools' line, +101 B.
         # v2.4.0 opt-r2 lossless prompt tightening: 15,875 -> 13,240 B (-2,635 B).
-        self.assertEqual(digest(providers.INSTRUCTIONS), ("cb4336b8abe8", 13240))
+        # v3.3.0 Wave 2A-2 modernized Tier-0 Codex shared base + restored angelo.typed_node_graphs anchor: 13,628 B.
+        self.assertEqual(digest(providers.INSTRUCTIONS), ("57946f42a779", 13628))
 
     def test_every_runtime_text_states_each_shared_fact_once(self):
         from angelo_agent.agent_guidance import BLENDER_API_FACTS

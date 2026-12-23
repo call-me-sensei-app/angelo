@@ -113,12 +113,21 @@ struct MemFileSharedStorage {
   ~MemFileSharedStorage();
 };
 
+enum MemFileCompressCodec : uint8_t {
+  MEMFILE_COMPRESS_NONE = 0,
+  MEMFILE_COMPRESS_ZSTD = 1,
+  /** 3-lane wrapping uint32 delta + 4-byte transpose + Zstd-1 (float3 mesh/shape-key arrays). */
+  MEMFILE_COMPRESS_DELTA3_SHUFFLE4_ZSTD = 2,
+  /** 4-byte transpose + Zstd-1 (general float32/int32 arrays). */
+  MEMFILE_COMPRESS_SHUFFLE4_ZSTD = 3,
+};
+
 struct MemFileChunk {
   void *next, *prev;
   const char *buf;
   /** Uncompressed payload size in bytes. */
   size_t size;
-  /** Compressed Zstd buffer size in bytes (0 when `buf` holds uncompressed bytes). */
+  /** Compressed buffer size in bytes (0 when `buf` holds uncompressed bytes). */
   size_t compressed_size;
   /** When true, this chunk doesn't own the memory, it's shared with a previous #MemFileChunk */
   bool is_identical;
@@ -128,6 +137,8 @@ struct MemFileChunk {
    * Defined when writing the next step (i.e. last undo step has those always false).
    */
   bool is_identical_future;
+  /** Compression codec for `buf` when `compressed_size != 0` (#MemFileCompressCodec). */
+  uint8_t compress_codec;
   /**
    * Session UID of the ID being currently written (MAIN_ID_SESSION_UID_UNSET when not writing
    * ID-related data). Used to find matching chunks in previous memundo step.
@@ -194,6 +205,9 @@ struct UndoReader {
   /** Reusable decompression scratch buffer for Zstd-compressed cold chunks. */
   char *decompressed_buf;
   size_t decompressed_cap;
+  /** Secondary scratch buffer used when inverting byte-shuffled/delta-coded cold chunks. */
+  char *decode_tmp_buf;
+  size_t decode_tmp_cap;
   const MemFileChunk *decompressed_chunk;
 };
 

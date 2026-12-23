@@ -1,27 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Adding Angelo to an AI app's MCP settings, on the person's click (Preferences > AI Providers).
+Standard library only; no ``bpy``."""
 
-Connect writes one ``angelo`` server entry (bundled Python + ``external_mcp``); Disconnect removes only that entry.
-Edits are atomic with a ``.angelo-backup`` copy; unreadable files (comments/other formats) are never rewritten.
-* Claude Code: ``claude mcp add --scope user`` (Windows npm shims run via ``node.exe``, never ``cmd.exe``).
-* Codex: ``$CODEX_HOME/config.toml`` ``[mcp_servers.angelo]`` with approval-safe tool timeout.
-* Claude Desktop: ``claude_desktop_config.json`` ``mcpServers.angelo`` (Windows MSIX virtualized folder when installed).
-* Cursor: ``~/.cursor/mcp.json`` ``mcpServers.angelo``.  * VS Code: user ``mcp.json`` ``servers.angelo`` (``stdio``).
-Standard library only; no ``bpy``.
-"""
-
-import json
-import os
-import re
-import shutil
-import subprocess
-import sys
-import tomllib
-import uuid
+import json, os, re, shutil, subprocess, sys, tomllib, uuid
 from pathlib import Path
 
-from . import cli_windows, nofollow, owned_paths, shared_replace
+from . import cli_windows, external_setup_harnesses as _harnesses, nofollow, owned_paths, shared_replace
 from . import external_setup_text as said
 from .display_text import DETAILS, Text, console_detail, os_reason
 from .external_clients import APP_NAMES, DEFAULT_CLIENT
@@ -53,8 +38,10 @@ def server_command(app, python, state_directory, name=None, *, mode=None):
 
 
 def snippet(app, python, state_directory, name=None, *, mode=None):
-    """What to paste into the app's MCP settings (Codex TOML, VS Code stdio servers, or mcpServers JSON)."""
+    """What to paste into the app's MCP settings (Codex TOML, VS Code stdio, DeepSeek YAML, or mcpServers JSON)."""
     command, args = server_command(app, python, state_directory, name, mode=mode)
+    if (custom := _harnesses.snippet(app, command, args, server=SERVER)) is not None:
+        return custom
     if app == "codex":
         return _codex_with("", command, args)
     if app == "vscode":
@@ -114,7 +101,7 @@ def settings_file(app, home=None, environ=None, platform=None):
         return _home(home) / ".cursor" / "mcp.json"
     if app == "vscode":
         return _app_support(home, platform, environ) / "Code" / "User" / "mcp.json"
-    return None
+    return _harnesses.settings_file(app, home, environ)
 
 
 def _windows_programs(app, home, environ):
@@ -132,28 +119,18 @@ def _windows_programs(app, home, environ):
 
 
 def find_cli(name, which=None, environ=None, platform=None, skipped=None, changed=None):
-    """An app's CLI: on the PATH, and in well-known install folders (Finder/desktop launches inherit minimal PATH)
-    plus on Windows in installers' folders and the registry's saved PATH. None when not found; on Windows each copy
-    refused because another account could change it is appended to ``skipped``, and each an agent script changed to
-    ``changed`` (never resolved)."""
+    """Find an app's CLI on PATH, well-known install folders, or Windows trusted installers/registry."""
     if (sys.platform if platform is None else platform) != "win32":
         if which is not None:
             return which(name)
         from . import cli_runtime
         if environ is not None:
             return shutil.which(name, path=environ.get("PATH", ""))
-        found = shutil.which(name, path=cli_runtime._process_path())
-        if found:
-            return found
-        if name == "codex" and cli_runtime._is_executable(cli_runtime.CODEX_BUNDLE):
-            return cli_runtime.CODEX_BUNDLE
-        directories = cli_runtime.known_directories()
-        found = shutil.which(name, path=os.pathsep.join(directories)) if directories else None
-        if found:
-            return found
-        shell_path = cli_runtime.login_shell_path()
-        return shutil.which(name, path=shell_path) if shell_path else None
-    # A place nobody else can change, PATH too; a name a script changed is never resolved (cli_windows).
+        dirs = cli_runtime.known_directories()
+        return (shutil.which(name, path=cli_runtime._process_path())
+                or (cli_runtime.CODEX_BUNDLE if name == "codex" and cli_runtime._is_executable(cli_runtime.CODEX_BUNDLE) else None)
+                or (shutil.which(name, path=os.pathsep.join(dirs)) if dirs else None)
+                or ((p := cli_runtime.login_shell_path()) and shutil.which(name, path=p)) or None)
     return cli_windows.find_trusted(name, which, os.environ if environ is None else environ, skipped, changed)
 
 
@@ -166,6 +143,8 @@ def installed(app, home=None, environ=None, platform=None, which=None):
         return bool(find_cli("claude", which, environ, platform)) or (_home(home) / ".claude").is_dir()
     if app == "other":
         return True
+    if app in _harnesses.HARNESS_APPS:
+        return _harnesses.installed(app, home, environ, platform, which, find_cli)
     path = settings_file(app, home, environ, platform)
     if platform == "win32":
         programs = _windows_programs(app, home, environ)
@@ -193,6 +172,8 @@ def _entry(app, home=None, environ=None, platform=None):
         except (OSError, UnicodeError, tomllib.TOMLDecodeError):
             return None
         return servers.get(SERVER) if isinstance(servers, dict) and SERVER in servers else None
+    if app == "deepseek_harness":
+        return None   # Cordis YAML patch: user-managed via Copy Setup, never rewritten automatically.
     data = _read_json(path, missing={})
     key = "servers" if app == "vscode" else "mcpServers"
     servers = data.get(key) if isinstance(data, dict) else None
@@ -276,8 +257,12 @@ def connect(app, python, state_directory, *, name=None, mode=None, home=None, en
         text = _read_text(path)
         _write(path, _checked_toml(_codex_with(text, command, args), command, text))
         return "Added Angelo to Codex (%s). Start a new Codex session to use it." % path.name
+    if app == "deepseek_harness":
+        raise SetupError(Text(said.SETTINGS_FORM, app=APP_NAMES[app]))
     key = "servers" if app == "vscode" else "mcpServers"
-    entry = {"type": "stdio", "command": command, "args": args} if app == "vscode" else {"command": command, "args": args}
+    entry = (_harnesses.json_entry(app, command, args) if app in _harnesses.JSON_HARNESS_APPS else
+             {"type": "stdio", "command": command, "args": args} if app == "vscode" else
+             {"command": command, "args": args})
     data = _read_json(path, missing={})
     if not isinstance(data, dict) or (key in data and not isinstance(data[key], dict)):
         raise SetupError(Text(said.SETTINGS_FORM, app=APP_NAMES[app]))
@@ -307,6 +292,8 @@ def disconnect(app, *, home=None, environ=None, platform=None, run=subprocess.ru
             return False
         _write(path, _checked_toml(_codex_without(text), None, text))
         return True
+    if app == "deepseek_harness":
+        return False   # Cordis YAML patch is user-managed; Disconnect revokes Angelo's key cleanly.
     key = "servers" if app == "vscode" else "mcpServers"
     data = _read_json(path, missing={})
     if not isinstance(data, dict) or not isinstance(data.get(key), dict) or SERVER not in data[key]:

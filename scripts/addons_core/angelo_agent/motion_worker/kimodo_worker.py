@@ -215,6 +215,8 @@ class Worker:
         from kimodo.constraints import load_constraints_lst
         torch, model = self.torch, self.model
         seed = int(request.get("seed", 0)) & 0x7FFFFFFF
+        if len(segments) == 1 and segments[0].get("seed") is not None:
+            seed = int(segments[0]["seed"]) & 0x7FFFFFFF
         torch.manual_seed(seed)
         np.random.seed(seed)
         fps = float(model.fps)

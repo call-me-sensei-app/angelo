@@ -26,7 +26,7 @@ from .motion_combo_nla import (  # noqa: F401 - re-exported transition fingerpri
 TIMELINE_PROPERTY = "angelo_motion_combo_timeline"
 NLA_TRACK_NAME = "PoseConnectorClips"
 EASING = ("FLOW", "EASE", "LINEAR", "STEP")
-ITEM_KINDS = ("clip", "pose")
+ITEM_KINDS = ("clip", "pose", "prompt")
 LIMIT = 1048574
 
 
@@ -206,7 +206,7 @@ def _shift_item(item, delta):
     if delta == 0:
         return moved
     new_start = _integer(int(moved["start"]) + int(delta), -LIMIT, "start")
-    if moved["kind"] == "clip":
+    if moved["kind"] in ("clip", "prompt"):
         dur = max(1, int(moved.get("duration", moved["end"] - moved["start"] + 1)))
         new_end = _integer(new_start + dur - 1, -LIMIT, "end")
         moved["start"], moved["end"], moved["duration"] = new_start, new_end, dur
@@ -340,7 +340,16 @@ def build_nla_sync_plan(items, *, track_name=NLA_TRACK_NAME):
     """Build deterministic NLA strip definitions with separated sample_count, strip_duration and last_frame_time."""
     plan = []
     for idx, item in enumerate(items):
-        if item.get("kind") != "clip":
+        kind = item.get("kind")
+        if kind == "prompt":
+            if item.get("status") not in ("CACHED", None):
+                continue
+            action_name = item.get("cached_action") or item.get("action_name")
+            if not action_name:
+                continue
+        elif kind == "clip":
+            action_name = item["action_name"]
+        else:
             continue
         start_f = int(item["start"])
         end_f = int(item["end"])
@@ -351,8 +360,8 @@ def build_nla_sync_plan(items, *, track_name=NLA_TRACK_NAME):
         plan.append({
             "index": idx,
             "slot_id": str(item["id"]),
-            "action_name": str(item["action_name"]),
-            "strip_name": str(item.get("name") or item["action_name"]),
+            "action_name": str(action_name),
+            "strip_name": str(item.get("name") or action_name),
             "track_name": str(item.get("nla_track") or track_name),
             "frame_start": start_f,
             "frame_end": end_f,
@@ -364,6 +373,7 @@ def build_nla_sync_plan(items, *, track_name=NLA_TRACK_NAME):
             "last_frame_time": round(strip_dur / float(fps), 6) if fps else None,
             "source_frame_start": item.get("source_frame_start", start_f),
             "source_frame_end": item.get("source_frame_end", end_f),
+            "action_slot_handle": int(item.get("cached_action_slot") or 0),
             "source_digest": item.get("source_digest"),
             "support": item.get("support"),
             "prop_occupancy": item.get("prop_occupancy") or {},

@@ -121,8 +121,11 @@ Interactive operators
 Every action on the card invokes an Undoable Blender operator (``REGISTER``, ``UNDO``) backed by
 ``action_anime_shaders`` and ``action_anime_helpers``:
 
-* ``angelo.anime_cel_shader``: Builds a 2-, 3- or 4-band cel shader (``EEVEE_CEL``, ``NPR_LIGHT``, ``CYCLES_TOON``) on
-  selected meshes.
+* ``angelo.anime_cel_shader``: Builds a 2-, 3- or 4-band stylized cel shader (default ``NPR_LIGHT`` using Blender 5.3's
+  reusable ``AngeloNPRStylized`` Material Lighting node group with per-light diffuse/glossy evaluation, stylized
+  ``ShadowRaycast``, warm shadow-terminator scatter, directional light-gated rim, and an automatic ``CYCLES`` Toon BSDF
+  fallback; plus legacy ``EEVEE_CEL`` and ``CYCLES_TOON``) on selected meshes. Character skin, garments, anime hair,
+  Hair Texture Studio v2 and Surface Effects use the same dual ``EEVEE`` (5.3 NPR) / ``CYCLES`` output architecture.
 * ``angelo.anime_outline``: Adds an inverted-hull Solidify outline with backface-culled ink material (``Thin``,
   ``Medium``, ``Bold``). Works identically in EEVEE and Cycles.
 * ``angelo.anime_face_normals``: Transfers smooth ellipsoidal proxy normals onto selected meshes (live ``DATA_TRANSFER``

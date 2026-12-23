@@ -53,7 +53,9 @@ GIT_BASH_MISSING = ("Claude Code on Windows runs its commands through Git Bash, 
                     "then reconnect. If Git is installed in another folder, set CLAUDE_CODE_GIT_BASH_PATH to its "
                     "bash.exe and restart Angelo.")
 INSTALL = {"opencode": "npm install -g opencode-ai", "claude": "npm install -g @anthropic-ai/claude-code", "codex": "npm install -g @openai/codex",
-           "agy": "irm https://antigravity.google/cli/install.ps1 | iex"}
+           "agy": "irm https://antigravity.google/cli/install.ps1 | iex",
+           "dsh": "npm install -g @deepseek-ai/dsh", "qwen": "npm install -g @qwen-code/qwen-code",
+           "mcode": "npm install -g @minimax-ai/code", "kimi": "irm https://code.kimi.com/kimi-code/install.ps1 | iex"}
 
 
 def _variable(environ, name):

@@ -40,7 +40,7 @@ Key                                  Type           Default  Effect
                                                              unused, and what runs on them ends.
 ``AllowPersonalMediaConnections``    boolean        true     false: Media Studio and Generation Flows allow only your
                                                              organization's team keys (Scenario, BytePlus, fal, Magnific,
-                                                             Higgsfield, Alibaba Model Studio, Tripo, Meshy, OpenAI and
+                                                             Higgsfield, Kling AI, Alibaba Model Studio, Tripo, Meshy, OpenAI and
                                                              Gemini) while personal coding connections remain unaffected.
 ``AllowLocalCLIAccess``              boolean        true     false: the local ``angelo`` command-line access for coding
                                                              agents on the computer stays closed and its preference is
@@ -525,7 +525,8 @@ Host                                        What for
 ``console.angelo.studio``                   Sign-in, team reads, usage reports, the team
                                             library, crash reports
 ``angelo.studio``                           The update check (or your ``UpdateFeedURL`` mirror)
-``downloads.angelo.studio``                 Installers and update deltas (or the mirror)
+``downloads.angelo.studio``                 Installers, update deltas, motion models and
+                                            optional base meshes (or the mirror)
 ``assets.toonlab.io``, ``cdn.toonlab.io``   The Angelo Library
 Angelo's R2 storage host                    Team library files and re-hosted generation
 (``*.r2.cloudflarestorage.com``)            results, by short-lived signed links

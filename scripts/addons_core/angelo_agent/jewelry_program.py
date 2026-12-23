@@ -306,7 +306,8 @@ def apply_jewelry_preflight(context, operation):
                 "filepath": p.get("filepath"), "shrinkage_pct": float(p.get("shrinkage_pct", 2.5)),
                 "metal_objects": probe["metal_objects"], "queued": True,
             }
-        win = bpy.context.window_manager.windows[0] if bpy.context.window_manager.windows else None
+        from . import live_windows
+        win = live_windows.first(getattr(bpy.context, "window_manager", None))
         rep = export_casting_mesh(
             win, context.scene, targets or None, p["filepath"],
             fmt=p.get("export_format", "STL"), shrinkage_pct=float(p.get("shrinkage_pct", 2.5)),
@@ -380,7 +381,8 @@ def execute_jewelry_live_item(live_scene, item, originals, aliases, undo_journal
     if kind == "export_casting":
         p = item["params"]
         targets = _live_targets(item.get("target_refs"), item.get("target_names"))
-        win = bpy.context.window_manager.windows[0] if bpy.context.window_manager.windows else None
+        from . import live_windows
+        win = live_windows.first(getattr(bpy.context, "window_manager", None))
         existed = Path(p["filepath"]).exists()
         rep = export_casting_mesh(
             win, live_scene, targets, p["filepath"],

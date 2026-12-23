@@ -232,6 +232,9 @@ class Blender:
         self.progress = None        # What _angelo_jobs.progress answers: None once no render job runs.
         self.reported = None        # What _angelo_jobs.last_progress answers: (progress, s since first sample or None).
         self.invoked, self.stops, self.during = [], 0, None
+        self.persistent_events = []
+        self.sink_events = []
+        self.sink_receipt = None
         self.blender_jobs = {}      # bpy.app.is_job_running answers for the person's own jobs.
         self.other_jobs = {}        # _angelo_jobs.progress answers for other job types.
         self.start_result = {"RUNNING_MODAL"}
@@ -354,8 +357,34 @@ class Blender:
         def last_progress(scene, kind):
             assert kind == "RENDER"
             return self.reported
-        module._angelo_jobs = SimpleNamespace(progress=progress, stop=stop, notify=lambda: None, last_progress=last_progress,
-                                              msgbus_subscribers=msgbus_listing(self.msgbus))
+
+        def look_persistent_arm(scene, enabled):
+            self.persistent_events.append(("arm", scene.name, bool(enabled)))
+
+        def look_persistent_release(scene=None):
+            self.persistent_events.append(("release", None if scene is None else scene.name))
+            return getattr(self, "persistent_release_status", 1)
+
+        def look_headless_arm(scene, enabled):
+            self.persistent_events.append(("headless", scene.name, bool(enabled)))
+
+        def look_sink_arm(scene, enabled):
+            self.sink_events.append(("sink", scene.name, bool(enabled)))
+
+        def look_sink_take(scene):
+            receipt = self.sink_receipt
+            self.sink_receipt = None
+            return receipt
+
+        module._angelo_jobs = SimpleNamespace(
+            progress=progress, stop=stop, notify=lambda: None, last_progress=last_progress,
+            msgbus_subscribers=msgbus_listing(self.msgbus),
+            look_persistent_arm=look_persistent_arm,
+            look_persistent_release=look_persistent_release,
+            look_headless_arm=look_headless_arm,
+            look_sink_arm=look_sink_arm,
+            look_sink_take=look_sink_take,
+        )
         return module
 
 

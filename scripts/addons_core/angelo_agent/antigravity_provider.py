@@ -46,6 +46,7 @@ import weakref
 from . import antigravity_home, gemini_subscription
 from .antigravity_launch import MODEL, Launches  # noqa: F401  (MODEL: re-exported)
 from .antigravity_mcp import run_call
+from .antigravity_rpc import AcpEnded
 from .antigravity_turns import Turns, instructions  # noqa: F401  (instructions: re-exported)
 from .protocol import RpcError
 
@@ -104,7 +105,7 @@ class AcpProvider:
         self._bound_fence = context_fence(controller)
         self._connection = self._tools = self._boundary = None
         self._session = self._workspace = None
-        self._wanted, self._effort, self._options = {}, None, []
+        self._wanted, self._effort, self._options, self._model = {}, None, [], None
         self._starting = self._generation = self._executable = None
         self._epoch = 0
         self._fresh = self._loadable = self._images = False
@@ -235,6 +236,7 @@ class AcpProvider:
             connection, tools, starting, direct = self._connection, self._tools, self._starting, self._direct
             self._connection = self._tools = self._boundary = self._starting = None
             self._session, self._epoch, self._generation, self._watching = None, self._epoch + 1, None, None
+            self._model = None
         if direct is not None:
             direct.close("the ACP session ended.")   # Calls already admitted run no further.
         for part in (tools, connection, starting):
@@ -301,5 +303,14 @@ class AntigravityProvider(AcpProvider, Launches, Turns):
             policy_deny_read.require(policy_gate.GEMINI, getattr(context, "workspace", None),
                                      projects=policy_gate.chat_folders(context))
             self._open(context, connection_id)   # Cold, or a sign-in replaced the one this process was started on.
+        else:
+            with self._lock:
+                connection, session = self._connection, self._session
+            if connection is not None and session is not None:
+                try:
+                    self._settle_model(context, connection, session)
+                except AcpEnded as ended:
+                    self.close()
+                    raise self._lost(ended) from None
         self._enforce_policy(context)
         return self._session

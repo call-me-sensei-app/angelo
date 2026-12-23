@@ -4,12 +4,7 @@
 
 import copy
 
-from .agent_catalog_data import (
-    SAMPLE_OBJECT_HANDLE,
-    SAMPLE_REF_HANDLE,
-    SAMPLE_REF_HANDLE_2,
-    SAMPLE_SCENE_HANDLE,
-)
+from .agent_catalog_data import SAMPLE_OBJECT_HANDLE, SAMPLE_REF_HANDLE, SAMPLE_REF_HANDLE_2, SAMPLE_SCENE_HANDLE
 
 # Cross-field minimal parameter overrides for actions with semantic validation rules
 # that JSON Schema alone cannot capture (conditional mode fields, nonzero vectors, acyclic graphs).
@@ -110,11 +105,39 @@ _MINIMAL_PARAM_OVERRIDES = {
     "body_pose": {"targets": ["HIPS"]},
     "rig_retarget": {"source": SAMPLE_REF_HANDLE},
     "root_motion_extract": {"mode": "ROOT"},
+    "mesh_from_data": {"alias": "mesh_1", "verts": [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], "faces": [[0, 1, 2, 3]]},
+    "mesh_profile": {"op": "EXTRUDE", "alias": "prof_1", "profile": {"kind": "RECT", "width": 1.0, "height": 1.0}, "depth": 0.5},
+    "mesh_heightfield": {"alias": "hf_1", "size": [4.0, 4.0], "resolution": [8, 8], "height": "=0.2*sin(x)"},
+    "mesh_parametric": {"alias": "param_1", "u_steps": 8, "v_steps": 8, "x": "=u", "y": "=v", "z": "=0"},
+    "repeat": {"pattern": "GRID", "primitive": {"primitive": "CUBE", "size": 0.5}, "grid": [2, 2, 1], "step": [1.0, 1.0, 0.0]},
+    "scene_assemble": {"assembly_id": "asm_1", "parts": [{"key": "p1", "primitive": "CUBE"}]},
+    "generate": {"generator": "STAIRS", "alias": "stairs_1", "params": {"steps": 4}},
+    "bones_from_data": {"bones": [{"name": "Root", "head": [0, 0, 0], "tail": [0, 0, 1]}]}, "bone_constraint_manage": {"operation": "ADD", "bone": "Root", "constraint_type": "LIMIT_ROTATION"},
+    "ik_setup": {"tip_bone": "Shin", "chain_length": 2}, "skin_bind": {"armature": SAMPLE_REF_HANDLE, "method": "AUTO"}, "weights_op": {"operation": "NORMALIZE_ALL"},
+    "driver_set": {"operation": "SET", "data_path": "location", "index": 2, "driver_type": "AVERAGE"}, "keyframes_set": {"mode": "TABLE", "data_path": "location", "keys": [[1, 0.0], [24, 1.0]]},
+    "material_pbr_setup": {"base_color": [0.8, 0.2, 0.2, 1.0], "roughness": 0.4}, "node_graph_patch": {"domain": "MATERIAL", "steps": [{"op": "add", "node": "Hue", "type": "ShaderNodeHueSaturation"}]},
+    "image_manage": {"operation": "NEW", "image_name": "Tex", "width": 64, "height": 64}, "attribute_fill": {"operation": "FILL", "name": "mask", "domain": "POINT", "data_type": "FLOAT", "fill_mode": "UNIFORM", "value": 1.0},
+    "gp_draw": {"operation": "STROKES_ADD", "strokes": [{"points": [[0, 0, 0], [1, 0, 0]]}]}, "rigidbody_setup": {"operation": "WORLD_SETUP", "substeps_per_frame": 10}, "scene_hygiene_ops": {"operation": "ORPHANS_PURGE", "dry_run": True},
+    "fracture_edge_damage": {"operation": "APPLY", "preset": "CONCRETE_BLOCK", "edge_damage": True, "chip_depth": 0.025}, "fracture_bake_shards": {"explode": 0.05, "add_rigid_body": True, "collision_shape": "MESH", "keep_source_hidden": True}, "motion_prompt_timeline": {"operation": "ADD", "text": "A person walks forward", "seconds": 3.0}, "motion_preview_mannequin": {"operation": "CREATE", "reuse_existing": True}, "motion_backend_inspect": {"engine": "AUTO"},
+    "hand_motion_catalog": {"query": "wave", "group": "ALL", "limit": 8}, "hand_motion_apply": {"clip_id": "Wave", "side": "BOTH", "apply_mode": "NLA_LAYER"},
+    "face_eye_motion": {"operation": "FULL_EYE_LIVE", "use_active_camera": True}, "char_pose_support": {"operation": "SUPPORT_LOCK", "plane_normal": [0.0, 0.0, 1.0], "plane_offset": 0.0},
+    "char_portrait_skin_bake": {"photo_path": "/tmp/portrait.png", "resolution": 512}, "char_lod_chain": {"ratios": [0.55, 0.28, 0.14]},
+    "gltf_conformance_check": {"filepath": "/tmp/character.glb", "profile": "GAME_STANDARD", "sanitize": False},
+    "create_hair_cards": {"preset": "LAYERED_BOB", "color_preset": "CHESTNUT", "tri_budget": 24000, "alias": "hair_cards_1"},
+    "edit_hair_cards": {"ops": [{"op": "set", "path": "macros.length", "value": "1.15"}], "preserve_locked": True},
+    "view_hair_cards": {"mode": "SOLID"},
+    "inspect_hair_cards": {"include": ["audit", "recipe"]},
+    "hair_refit_avatar": {"target_head": SAMPLE_REF_HANDLE, "mode": "SHAPE_KEY"},
+    "image_to_pbr": {"operation": "GENERATE", "filepath": "/tmp/surface.png"},
+    "asset_import": {"path": "/tmp/asset.glb", "format": "GLTF"},
+    "asset_export": {"path": "/tmp/asset.glb", "format": "GLTF"},
+    "mesh_loop_cut": {"edge_indices": [0], "cuts": 1},
+    "fcurve_edit": {"operation": "SET_INTERPOLATION", "data_path": "location", "interpolation": "BEZIER"},
 }
 
 # Explicit, fail-closed allow-list of pure read-only scene-program operations.
 # Any action or sub-operation not listed here remains gated by Angelo's approval & staging system.
-READ_ONLY_ALWAYS_KINDS = frozenset({"action_catalog_search", "anime_character_check"})
+READ_ONLY_ALWAYS_KINDS = frozenset({"action_catalog_search", "anime_character_check", "char_measure", "motion_backend_inspect", "hand_motion_catalog", "inspect_hair_cards"})
 READ_ONLY_OP_VALUES = {
     "scene_checkpoint": ("operation", frozenset({"LIST", "DIFF"})),
     "character_conform": ("operation", frozenset({"INSPECT"})),
@@ -135,6 +158,8 @@ READ_ONLY_OP_VALUES = {
     "game_preflight_export": ("operation", frozenset({"PREFLIGHT_AUDIT"})),
     "arch_sun_study": ("operation", frozenset({"ANNUAL_SOLSTICE_AUDIT"})),
     "jewelry_preflight": ("operation", frozenset({"METAL_WEIGHT"})),
+    "motion_prompt_timeline": ("operation", frozenset({"PLAN_INCREMENTAL"})),
+    "char_pose_support": ("operation", frozenset({"POSE_OVERLAP_AUDIT"})),
 }
 
 
@@ -354,6 +379,8 @@ def is_read_only_operation(operation):
             return params.get("create_heatmap") is False
         if op_u == "SPEC_REPORT":
             return not params.get("output_dir")
+    if kind == "gltf_conformance_check":
+        return not bool(params.get("sanitize", False))
     rule = READ_ONLY_OP_VALUES.get(kind)
     if rule is not None:
         field, allowed_vals = rule
@@ -406,12 +433,8 @@ def run_pure_catalog_program(arguments):
         except (TypeError, ValueError):
             lim = 6
         res = search_action_catalog(
-            query=p.get("query", ""),
-            category=p.get("category"),
-            limit=lim,
-            compact=p.get("compact"),
-            include_schema=bool(p.get("include_schema", False)),
-        )
+            query=p.get("query", ""), category=p.get("category"), limit=lim,
+            compact=p.get("compact"), include_schema=bool(p.get("include_schema", False)))
         op_results.append({"index": idx, "kind": "action_catalog_search", "result": res})
     out = {"success": True, "status": "completed", "read_only": True, "scene_changed": False, "operation_results": op_results}
     if len(op_results) == 1:
@@ -419,69 +442,4 @@ def run_pure_catalog_program(arguments):
     return out
 
 
-class _ReadOnlySceneContext:
-    """Minimal live-scene read-only context for non-mutating inspection operations (no stage, no Undo)."""
-
-    def __init__(self, window):
-        self.window = window
-        self.scene = window.scene
-        self.view_layer = getattr(window, "view_layer", None)
-        self.is_live_card = True
-        self.extras = {}
-
-    def resolve(self, handle):
-        if handle is None:
-            return None
-        from . import scene_queries
-        return scene_queries.resolve_object(self.window, handle)
-
-    def assert_staged(self, obj):
-        if obj is None:
-            from .refusal_codes import RefusalError
-            raise RefusalError("Read-only target object was not found", code="VALIDATION")
-        return obj
-
-    def require_owned(self, block):
-        return block
-
-    def require_private(self, _block):
-        from .refusal_codes import RefusalError
-        raise RefusalError("Read-only context forbids scene mutation", code="READ_ONLY")
-
-
-def execute_read_only_program(window, arguments):
-    """Run a strictly read-only ``angelo_scene_program`` directly without staging, approval cards, or Undo."""
-    if not is_read_only_program(arguments):
-        return None
-    if is_pure_catalog_program(arguments):
-        return run_pure_catalog_program(arguments)
-    if window is None or getattr(window, "scene", None) is None:
-        return None
-    from .agent_catalog_ux import search_action_catalog
-    scene = window.scene
-    ro_ctx = _ReadOnlySceneContext(window)
-    op_results = []
-    for idx, op in enumerate(arguments.get("operations") or ()):
-        kind, p = op["kind"], op.get("parameters") or {}
-        if kind == "action_catalog_search":
-            res = search_action_catalog(
-                query=p.get("query", ""),
-                category=p.get("category"),
-                limit=max(1, min(25, int(p.get("limit", 6)))),
-                compact=p.get("compact"),
-                include_schema=bool(p.get("include_schema", False)),
-            )
-        elif kind == "scene_checkpoint" and str(p.get("operation", "")).upper() in {"LIST", "DIFF"}:
-            from .scene_checkpoint_ops import execute_scene_checkpoint
-            res = execute_scene_checkpoint(scene, p)
-        elif kind == "scene_verify_snapshot" and not p.get("contact_sheet_path"):
-            from .agent_verify_ux import run_scene_verify
-            res = run_scene_verify(scene, p, is_staged=False)
-        else:
-            from .action_kernels import apply_operation
-            res = apply_operation(ro_ctx, op)
-        op_results.append({"index": idx, "kind": kind, "result": res})
-    out = {"success": True, "status": "completed", "read_only": True, "scene_changed": False, "operation_results": op_results}
-    if len(op_results) == 1 and op_results[0]["kind"] == "action_catalog_search":
-        out["catalog"] = _catalog_summary_pointer(op_results[0]["result"])
-    return out
+from .agent_catalog_readonly import _ReadOnlySceneContext, execute_read_only_program  # noqa: E402, F401

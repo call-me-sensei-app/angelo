@@ -10,7 +10,7 @@ import re
 import struct
 
 
-MAX_OPERATIONS = 32
+MAX_OPERATIONS = 128
 MAX_VERTICES = 100000
 MAX_EDGES = 200000
 MAX_FACES = 200000
@@ -24,8 +24,8 @@ ADAPTIVE_SETTINGS = {'enabled': 'use_adaptive_subdivision', 'space': 'adaptive_s
                      'object_edge_length': 'adaptive_object_edge_length'}
 MAX_EVALUATED_BONES = 1024  # A staged armature, before and after every operation.
 MAX_INDEX_SELECTION = 4096
-MAX_NODES = 32
-MAX_LINKS = 64
+MAX_NODES = 64
+MAX_LINKS = 128
 
 
 # Typed node keys (``MATH``) -> the Blender node they stand for (``ShaderNodeMath``), filled by action_node_types.

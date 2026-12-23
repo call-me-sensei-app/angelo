@@ -10,12 +10,18 @@ import bpy
 
 from . import material_display_sync
 from .action_node_graphs import IMAGE_MARKER, configure_color_ramp
+from .anime_npr_shader_group import (
+    NPR_GROUP_NAME,
+    default_terminator_linear,
+    instantiate_npr_group,
+    wire_dual_outputs,
+)
 from .refusal_codes import RefusalError
 
 STYLE_ENGINES = {
     'EEVEE_CEL': 'eevee_only',
     'CYCLES_TOON': 'eevee_and_cycles',
-    'NPR_LIGHT': 'eevee_only',
+    'NPR_LIGHT': 'eevee_and_cycles',
 }
 
 
@@ -204,8 +210,74 @@ def _add_rim_shader(tree, shader_socket, params, rim_color, x, y):
     return add.outputs['Shader']
 
 
+def _build_cycles_toon_branch(tree, params, base_color, shadow_color, highlight_color, rim_color,
+                              *, has_rim, has_hair, texture_id, y_offset=0, reuse_tex=None):
+    """Build energy-conserving Cycles-compatible Toon BSDF + ShadowFill (+ glossy/rim) shader branch."""
+    sh_emit = 0.55
+    delta_col = (
+        max(0.015, min(1.0, base_color[0] - shadow_color[0] * sh_emit)),
+        max(0.015, min(1.0, base_color[1] - shadow_color[1] * sh_emit)),
+        max(0.015, min(1.0, base_color[2] - shadow_color[2] * sh_emit)),
+        float(base_color[3]),
+    )
+    toon = tree.nodes.new('ShaderNodeBsdfToon')
+    toon.name = toon.label = 'ToonDiffuse'
+    toon.component = 'DIFFUSE'
+    toon.inputs['Color'].default_value = delta_col
+    toon.inputs['Size'].default_value = max(0.05, min(1.0, 1.0 - float(params['shadow_threshold'])))
+    toon.inputs['Smooth'].default_value = float(params['shadow_softness'])
+    toon.location = (-160, 120 + y_offset)
+    if texture_id is not None:
+        tex = reuse_tex
+        if tex is None:
+            from .action_world import resolve_image
+            resolve_image(texture_id)
+            tex = tree.nodes.new('ShaderNodeTexImage')
+            tex.name = tex.label = 'BaseTexture'
+            tex.location = (-640, 120 + y_offset)
+            tex[IMAGE_MARKER] = texture_id
+        mix = tree.nodes.new('ShaderNodeMix')
+        mix.name = mix.label = 'TextureMultiply' if reuse_tex is None else 'CyclesTextureMultiply'
+        mix.data_type = 'RGBA'
+        mix.blend_type = 'MULTIPLY'
+        mix.clamp_result = True
+        _by_id(mix.inputs, 'Factor_Float').default_value = 1.0
+        _by_id(mix.inputs, 'A_Color').default_value = delta_col
+        mix.location = (-380, 120 + y_offset)
+        tree.links.new(tex.outputs['Color'], _by_id(mix.inputs, 'B_Color'))
+        tree.links.new(_by_id(mix.outputs, 'Result_Color'), toon.inputs['Color'])
+    shadow_fill = tree.nodes.new('ShaderNodeEmission')
+    shadow_fill.name = shadow_fill.label = 'ShadowFill'
+    shadow_fill.inputs['Color'].default_value = shadow_color
+    shadow_fill.inputs['Strength'].default_value = sh_emit
+    shadow_fill.location = (-160, -140 + y_offset)
+    shader_out = tree.nodes.new('ShaderNodeAddShader')
+    shader_out.name = shader_out.label = 'ToonShadowAdd'
+    shader_out.location = (120, 40 + y_offset)
+    tree.links.new(toon.outputs['BSDF'], shader_out.inputs[0])
+    tree.links.new(shadow_fill.outputs['Emission'], shader_out.inputs[1])
+    cur = shader_out.outputs['Shader']
+    if params['bands'] >= 3 or has_hair:
+        gloss = tree.nodes.new('ShaderNodeBsdfToon')
+        gloss.name = gloss.label = 'ToonGlossy'
+        gloss.component = 'GLOSSY'
+        gloss.inputs['Color'].default_value = highlight_color
+        gloss.inputs['Size'].default_value = max(0.02, min(0.5, 1.0 - float(params['highlight_threshold'])))
+        gloss.inputs['Smooth'].default_value = float(params['highlight_softness'])
+        gloss.location = (120, -180 + y_offset)
+        add_hl = tree.nodes.new('ShaderNodeAddShader')
+        add_hl.name = add_hl.label = 'ToonHighlightAdd'
+        add_hl.location = (360, 40 + y_offset)
+        tree.links.new(cur, add_hl.inputs[0])
+        tree.links.new(gloss.outputs['BSDF'], add_hl.inputs[1])
+        cur = add_hl.outputs['Shader']
+    if has_rim:
+        cur = _add_rim_shader(tree, cur, params, rim_color, 520, 40 + y_offset)
+    return cur
+
+
 def build_cel_shader(context, material, params):
-    """Build an EEVEE_CEL, CYCLES_TOON or NPR_LIGHT anime material graph on ``material``."""
+    """Build an NPR_LIGHT (default 5.3 NPR node group + Cycles fallback), EEVEE_CEL or CYCLES_TOON material."""
     tree = _ensure_node_tree(context, material)
     tree.nodes.clear()
     base_color = list(params['base_color'])
@@ -217,11 +289,10 @@ def build_cel_shader(context, material, params):
     has_hair = bool(params['hair_specular'])
     texture_id = params['base_texture']
 
-    out = tree.nodes.new('ShaderNodeOutputMaterial')
-    out.name = out.label = 'Material Output'
-    out.location = (900, 0)
-
     if style == 'EEVEE_CEL':
+        out = tree.nodes.new('ShaderNodeOutputMaterial')
+        out.name = out.label = 'Material Output'
+        out.location = (900, 0)
         diff = tree.nodes.new('ShaderNodeBsdfDiffuse')
         diff.name = diff.label = 'CelDiffuse'
         diff.inputs['Color'].default_value = (1.0, 1.0, 1.0, 1.0)
@@ -252,153 +323,78 @@ def build_cel_shader(context, material, params):
         tree.links.new(emit.outputs['Emission'], out.inputs['Surface'])
 
     elif style == 'CYCLES_TOON':
-        toon = tree.nodes.new('ShaderNodeBsdfToon')
-        toon.name = toon.label = 'ToonDiffuse'
-        toon.component = 'DIFFUSE'
-        toon.inputs['Color'].default_value = base_color
-        toon.inputs['Size'].default_value = max(0.05, min(1.0, 1.0 - float(params['shadow_threshold'])))
-        toon.inputs['Smooth'].default_value = float(params['shadow_softness'])
-        toon.location = (-160, 120)
-        if texture_id is not None:
-            from .action_world import resolve_image
-            resolve_image(texture_id)
-            tex = tree.nodes.new('ShaderNodeTexImage')
-            tex.name = tex.label = 'BaseTexture'
-            tex.location = (-640, 120)
-            tex[IMAGE_MARKER] = texture_id
-            mix = tree.nodes.new('ShaderNodeMix')
-            mix.name = mix.label = 'TextureMultiply'
-            mix.data_type = 'RGBA'
-            mix.blend_type = 'MULTIPLY'
-            mix.clamp_result = True
-            _by_id(mix.inputs, 'Factor_Float').default_value = 1.0
-            _by_id(mix.inputs, 'A_Color').default_value = base_color
-            mix.location = (-380, 120)
-            tree.links.new(tex.outputs['Color'], _by_id(mix.inputs, 'B_Color'))
-            tree.links.new(_by_id(mix.outputs, 'Result_Color'), toon.inputs['Color'])
-        shadow_fill = tree.nodes.new('ShaderNodeEmission')
-        shadow_fill.name = shadow_fill.label = 'ShadowFill'
-        shadow_fill.inputs['Color'].default_value = shadow_color
-        shadow_fill.inputs['Strength'].default_value = 0.25
-        shadow_fill.location = (-160, -140)
-        shader_out = tree.nodes.new('ShaderNodeAddShader')
-        shader_out.name = shader_out.label = 'ToonShadowAdd'
-        shader_out.location = (120, 40)
-        tree.links.new(toon.outputs['BSDF'], shader_out.inputs[0])
-        tree.links.new(shadow_fill.outputs['Emission'], shader_out.inputs[1])
-        cur = shader_out.outputs['Shader']
-        if params['bands'] >= 3 or has_hair:
-            gloss = tree.nodes.new('ShaderNodeBsdfToon')
-            gloss.name = gloss.label = 'ToonGlossy'
-            gloss.component = 'GLOSSY'
-            gloss.inputs['Color'].default_value = highlight_color
-            gloss.inputs['Size'].default_value = max(0.02, min(0.5, 1.0 - float(params['highlight_threshold'])))
-            gloss.inputs['Smooth'].default_value = float(params['highlight_softness'])
-            gloss.location = (120, -180)
-            add_hl = tree.nodes.new('ShaderNodeAddShader')
-            add_hl.name = add_hl.label = 'ToonHighlightAdd'
-            add_hl.location = (360, 40)
-            tree.links.new(cur, add_hl.inputs[0])
-            tree.links.new(gloss.outputs['BSDF'], add_hl.inputs[1])
-            cur = add_hl.outputs['Shader']
-        if has_rim:
-            cur = _add_rim_shader(tree, cur, params, rim_color, 520, 40)
+        out = tree.nodes.new('ShaderNodeOutputMaterial')
+        out.name = out.label = 'Material Output'
+        out.location = (900, 0)
+        cur = _build_cycles_toon_branch(
+            tree, params, base_color, shadow_color, highlight_color, rim_color,
+            has_rim=has_rim, has_hair=has_hair, texture_id=texture_id,
+        )
         tree.links.new(cur, out.inputs['Surface'])
 
-    else:  # NPR_LIGHT: Blender 5.3 per-light band mask * LightInfo * ShadowRaycast -> LightAccumulation
-        le = tree.nodes.new('ShaderNodeLightEvaluation')
-        le.name = le.label = 'LightEval'
-        le.mode = 'DIFFUSE'
-        le.location = (-840, 120)
-        linfo = tree.nodes.new('ShaderNodeLightInfo')
-        linfo.name = linfo.label = 'LightInfo'
-        linfo.location = (-840, -140)
-        sray = tree.nodes.new('ShaderNodeShadowRaycast')
-        sray.name = sray.label = 'ShadowRaycast'
-        sray.inputs['Softness'].default_value = 1.0
-        sray.location = (-840, -340)
-        ramp = tree.nodes.new('ShaderNodeValToRGB')
-        ramp.name = ramp.label = 'CelRamp'
-        ramp.location = (-560, 160)
-        mid_band = [1.0, 1.0, 1.0, 1.0] if params['bands'] == 2 else [0.75, 0.75, 0.75, 1.0]
-        interp, stops = _cel_ramp_stops(params, mid_band, [0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0])
-        configure_color_ramp(ramp, interp, 'RGB', stops)
-        tree.links.new(le.outputs['Factor'], ramp.inputs['Fac'])
+    else:  # NPR_LIGHT: Blender 5.3 AngeloNPRStylized node group (EEVEE) + Cycles Toon fallback
+        bands = int(params['bands'])
+        s_thr = float(params['shadow_threshold'])
+        h_thr = float(params['highlight_threshold'])
+        hl_shadow = max(0.38, min(0.86, 0.50 + 0.42 * s_thr))
+        mid_strength = 0.0 if bands <= 2 else (0.30 if bands == 3 else 0.42)
+        hl_mid = max(hl_shadow + 0.12, min(0.94, 0.52 + 0.40 * h_thr if bands >= 3 else hl_shadow + 0.16))
+        spec_strength = 0.42 if has_hair else (0.12 if bands >= 3 else 0.06)
+        spec_rough = 0.22 if has_hair else 0.40
+        term_col = default_terminator_linear(base_color, shadow_color)
 
-        band_mask = tree.nodes.new('ShaderNodeMath')
-        band_mask.name = band_mask.label = 'BandMask'
-        band_mask.operation = 'MULTIPLY'
-        band_mask.location = (-280, 120)
-        tree.links.new(ramp.outputs['Color'], band_mask.inputs[0])
-        tree.links.new(le.outputs['Mask'], band_mask.inputs[1])
-
-        power_clamp = tree.nodes.new('ShaderNodeMath')
-        power_clamp.name = power_clamp.label = 'PowerClamp'
-        power_clamp.operation = 'MINIMUM'
-        power_clamp.use_clamp = True
-        power_clamp.inputs[1].default_value = 1.0
-        power_clamp.location = (-560, -140)
-        tree.links.new(linfo.outputs['Power'], power_clamp.inputs[0])
-
-        band_energy = tree.nodes.new('ShaderNodeMath')
-        band_energy.name = band_energy.label = 'BandEnergy'
-        band_energy.operation = 'MULTIPLY'
-        band_energy.location = (-100, 80)
-        tree.links.new(band_mask.outputs['Value'], band_energy.inputs[0])
-        tree.links.new(power_clamp.outputs['Value'], band_energy.inputs[1])
-
-        tint = tree.nodes.new('ShaderNodeMix')
-        tint.name = tint.label = 'LightColorMul'
-        tint.data_type = 'RGBA'
-        tint.blend_type = 'MULTIPLY'
-        tint.clamp_result = False
-        _by_id(tint.inputs, 'Factor_Float').default_value = 1.0
-        tint.location = (80, 80)
-        tree.links.new(band_energy.outputs['Value'], _by_id(tint.inputs, 'A_Color'))
-        tree.links.new(linfo.outputs['Color'], _by_id(tint.inputs, 'B_Color'))
-
-        sh_mul = tree.nodes.new('ShaderNodeMix')
-        sh_mul.name = sh_mul.label = 'ShadowMul'
-        sh_mul.data_type = 'RGBA'
-        sh_mul.blend_type = 'MULTIPLY'
-        sh_mul.clamp_result = True
-        _by_id(sh_mul.inputs, 'Factor_Float').default_value = 1.0
-        sh_mul.location = (260, 80)
-        tree.links.new(_by_id(tint.outputs, 'Result_Color'), _by_id(sh_mul.inputs, 'A_Color'))
-        tree.links.new(sray.outputs['Color'], _by_id(sh_mul.inputs, 'B_Color'))
-
-        acc = tree.nodes.new('ShaderNodeLightAccumulation')
-        acc.name = acc.label = 'LightAccum'
-        acc.location = (480, 40)
-        tree.links.new(_by_id(sh_mul.outputs, 'Result_Color'), acc.inputs['Diffuse Light'])
+        base_link = None
+        tex_node = None
         if texture_id is not None or has_hair:
             base_rgb = tree.nodes.new('ShaderNodeRGB')
             base_rgb.name = base_rgb.label = 'BaseColor'
             base_rgb.outputs[0].default_value = tuple(base_color)
-            base_rgb.location = (-260, -340)
+            base_rgb.location = (-520, 260)
             diff_col = base_rgb.outputs[0]
             if texture_id is not None:
-                diff_col = _add_texture_multiply(tree, diff_col, texture_id, 40, -340)
+                diff_col = _add_texture_multiply(tree, diff_col, texture_id, -220, 260)
+                tex_node = tree.nodes.get('BaseTexture')
             if has_hair:
-                diff_col = _add_hair_specular_color(tree, diff_col, highlight_color, 240, -340)
-            tree.links.new(diff_col, acc.inputs['Diffuse Color'])
-        else:
-            acc.inputs['Diffuse Color'].default_value = tuple(base_color)
+                diff_col = _add_hair_specular_color(tree, diff_col, highlight_color, 20, 260)
+            base_link = diff_col
 
-        shadow_fill = tree.nodes.new('ShaderNodeEmission')
-        shadow_fill.name = shadow_fill.label = 'ShadowFill'
-        shadow_fill.inputs['Color'].default_value = tuple(shadow_color)
-        shadow_fill.inputs['Strength'].default_value = 0.25
-        shadow_fill.location = (480, -200)
-        add_shadow = tree.nodes.new('ShaderNodeAddShader')
-        add_shadow.name = add_shadow.label = 'NprShadowAdd'
-        add_shadow.location = (680, 0)
-        tree.links.new(acc.outputs['Shader'], add_shadow.inputs[0])
-        tree.links.new(shadow_fill.outputs['Emission'], add_shadow.inputs[1])
-        cur = add_shadow.outputs['Shader']
-        if has_rim:
-            cur = _add_rim_shader(tree, cur, params, rim_color, 800, 0)
-        tree.links.new(cur, out.inputs['Surface'])
+        npr_values = {
+            'Base Color': base_color,
+            'Shadow Color': shadow_color,
+            'Shadow Floor': 0.72,
+            'AO Factor': 1.0,
+            'Shadow Threshold': hl_shadow,
+            'Shadow Softness': float(params['shadow_softness']),
+            'Midtone Threshold': hl_mid,
+            'Midtone Strength': mid_strength,
+            'Terminator Color': term_col,
+            'Terminator Width': 0.065,
+            'Terminator Strength': 0.38,
+            'Cast Shadow Softness': 0.04,
+            'Cast Shadow Threshold': 0.45,
+            'Cast Shadow Crispness': 0.85,
+            'Specular Color': highlight_color,
+            'Specular Strength': spec_strength,
+            'Specular Roughness': spec_rough,
+            'Specular Threshold': max(0.45, min(0.86, h_thr * 0.74)),
+            'Specular Softness': float(params['highlight_softness']),
+            'Rim Color': rim_color,
+            'Rim Strength': float(params['rim_strength']) if has_rim else 0.0,
+            'Rim Threshold': float(params['rim_threshold']),
+            'Rim Softness': float(params['rim_softness']),
+            'Rim Light Gating': 0.88,
+        }
+        npr_links = {'Base Color': base_link} if base_link is not None else None
+        gnode = instantiate_npr_group(
+            tree, context, values=npr_values, links=npr_links,
+            location=(360, 220), name=NPR_GROUP_NAME,
+        )
+        cycles_cur = _build_cycles_toon_branch(
+            tree, params, base_color, shadow_color, highlight_color, rim_color,
+            has_rim=has_rim, has_hair=has_hair, texture_id=texture_id,
+            y_offset=-420, reuse_tex=tex_node,
+        )
+        wire_dual_outputs(tree, gnode.outputs['Shader'], cycles_cur, x=880, y=0)
 
     material_display_sync.sync(material, material_display_sync.CREATED)
     return len(tree.nodes), len(tree.links)

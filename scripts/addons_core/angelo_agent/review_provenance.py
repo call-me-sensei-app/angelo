@@ -343,7 +343,7 @@ def capture_scene_provenance(scene, objects=None, *, camera=None, source_files=N
 
     targets = list(objects) if objects is not None else [o for o in scene.objects if not o.hide_render]
     binds, meshes, uvs, atlases, shaders = {}, {}, {}, {}, {}
-    image_cache, seen_arm, skipped = {}, set(), []
+    image_cache, mesh_cache, seen_arm, skipped = {}, {}, set(), []
     for obj in sorted(targets, key=lambda x: x.name):
         if obj.type == "ARMATURE" and obj.name not in seen_arm:
             seen_arm.add(obj.name)
@@ -354,7 +354,7 @@ def capture_scene_provenance(scene, objects=None, *, camera=None, source_files=N
                 skipped.append({"object": obj.name, "reason": str(exc)})
         elif obj.type == "MESH":
             try:
-                inv = rig_bind_audit.read_mesh_bind_inventory(obj, scene=scene)
+                inv = rig_bind_audit.read_mesh_geom_uv_digests(obj, scene=scene, mesh_cache=mesh_cache)
                 meshes[obj.name] = inv["mesh_digest"]
                 uvs[obj.name] = inv["uv_digest"]
             except ValueError as exc:

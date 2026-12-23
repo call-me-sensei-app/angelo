@@ -34,8 +34,18 @@ class HIPDevice;
 
 bool HIPDevice::have_precompiled_kernels()
 {
-  string fatbins_path = path_get("lib");
-  return path_exists(fatbins_path);
+  const string bundled_lib = path_get("lib");
+  const string component_lib = path_component_lib_dir();
+  for (const string &dir : {bundled_lib, component_lib}) {
+    if (path_dir_has_file_with_suffix(dir, ".fatbin.zst") ||
+        path_dir_has_file_with_suffix(dir, ".hipfb.zst") ||
+        path_dir_has_file_with_suffix(dir, ".fatbin") ||
+        path_dir_has_file_with_suffix(dir, ".hipfb"))
+    {
+      return true;
+    }
+  }
+  return false;
 }
 
 BVHLayoutMask HIPDevice::get_bvh_layout_mask(const uint64_t /*kernel_features*/) const

@@ -277,14 +277,15 @@ def wrap_subtitles(view, rows, list_width, whole=False, max_height=None):
         if row["kind"] in {"row", "group"}:
             row.pop("inline_identify", None)
             text_x = BARE_TEXT_X if bare else TEXT_X
-            end = 24 if not bare or row["kind"] == "group" or row.get("selected") else 8
+            has_end_icon = (row["kind"] == "group" or row.get("selected")
+                            or row.get("download_state") in ("remote", "downloading", "failed", "cancelled"))
+            end = 24 if not bare or has_end_icon else 8
             row["text_x"], row["bare"] = text_x, bare
             avail = list_width - (INDENT if row.get("depth") else 0) - text_x - end
             text = _shown(row, "subtitle")
             if whole:   # Broken between words only; a word wider than the row shortened (text_layout.word_lines).
                 measure_sub = lambda part: view.measure(part, 11.5)   # noqa: E731
-                row["subtitle_lines"], row["subtitle_elided"] = text_layout.word_lines(
-                    text, measure_sub, avail) if text else ([], False)
+                row["subtitle_lines"], row["subtitle_elided"] = text_layout.word_lines(text, measure_sub, avail) if text else ([], False)
                 title = _shown(row, "label")
                 measure = lambda part: view.measure(part, 13)   # noqa: E731
                 lines = text_layout.two_lines(title, measure, avail)
@@ -324,6 +325,14 @@ def draw_row(view, row, rect, glyphs=None):
     elif row.get("selected"):   # The shared check: a symbol, so it reads the same in a mirrored (right-to-left) draw.
         from . import ui_kit
         ui_kit.check(view, rx + rw - 16, ry + rh / 2, 1.0, ui_tokens.TEAL, 1.6)
+    elif row.get("download_state") in ("remote", "downloading", "failed", "cancelled"):
+        cx, cy = rx + rw - 16, ry + rh / 2
+        dl_state = row["download_state"]
+        color = ui_tokens.TEAL if dl_state == "downloading" else (ui_tokens.AMBER if dl_state == "failed" else ui_tokens.MUTED)
+        view.stroke(cx, cy + 5, cx, cy - 2, color, 1.5)
+        view.stroke(cx - 3.5, cy + 1, cx, cy - 2.5, color, 1.5)
+        view.stroke(cx, cy - 2.5, cx + 3.5, cy + 1, color, 1.5)
+        view.stroke(cx - 4.5, cy - 5, cx + 4.5, cy - 5, color, 1.5)
 
 
 def row_height(row):
@@ -388,8 +397,7 @@ def _rows(view, state, popup, rows, rects, area, width, height, first, pinned):
         if kind == "toggle":
             track = (rx + 8, ry + 9, 30, 17)
             view.shape(*track, ui_tokens.TEAL if row["on"] else ui_tokens.CONTROL_OFF, 8)
-            view.shape(track[0] + (15 if row["on"] else 2), track[1] + 2, 13, 13,
-                       ui_tokens.INK if row["on"] else ui_tokens.TEXT, 6)
+            view.shape(track[0] + (15 if row["on"] else 2), track[1] + 2, 13, 13, ui_tokens.INK if row["on"] else ui_tokens.TEXT, 6)
             view.text(view.elide(_label(row["label"]), rw - 56, 12), rx + 48, ry + 13, 12)
         else:
             draw_row(view, row, (rx, ry, rw, rh))
@@ -400,8 +408,7 @@ def _rows(view, state, popup, rows, rects, area, width, height, first, pinned):
         popup.setdefault("names", {})[target] = _shown(row, "label")   # Its accessible name: the whole title.
         if shown and (row.get("elided") or row.get("subtitle_elided")) and (popup.get("hover") == target or pointed == target):
             title = _shown(row, "label")
-            tip = ((rx, bottom_y, rw, top_y - bottom_y), chat_add_layout.joined(title, _shown(row, "subtitle"))
-                   if row.get("subtitle_elided") else title)
+            tip = ((rx, bottom_y, rw, top_y - bottom_y), chat_add_layout.joined(title, _shown(row, "subtitle")) if row.get("subtitle_elided") else title)
         found.append((row["action"], row["value"], i, 0) if pinned else (row["action"], row["value"], i, 0, rect))
     return found, tip
 

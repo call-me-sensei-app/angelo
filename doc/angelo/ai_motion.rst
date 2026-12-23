@@ -736,6 +736,39 @@ after it), each moved a frame at a time (One Frame Earlier, One Frame Later), "U
 span in seconds, and Fill the In-between off (with the allowed span said) while it is outside 0.57 to 1.9 s; no
 animation, not a humanoid and no character each say what to do.
 
+v3.3.0 Motion Studio Upgrades
+=============================
+
+* **Universal Local GGML Backend (``kimodo_ggml`` / ``motion_ggml`` / ``motion_ggml_import`` /
+  ``motion_worker/kimodo_ggml_worker.py`` / ``motion_worker/kimodo_ggml_math.py``):**
+  Supports local quantized GGUF ``kimodo.cpp`` bundles (~5.6 GB vs ~23.5 GB PyTorch CUDA) on Apple Silicon Macs
+  (Metal/CPU, macOS 14+, ≥8 GB unified memory) and AMD/Intel/NVIDIA Windows & Linux PCs (Vulkan/CPU, ≥8 GB RAM;
+  software Mesa Vulkan ICDs ignored) with configurable ``KIMODO_TEXT_LAYER_CHUNK``, automatic GPU-to-CPU single retry
+  on GPU/OOM faults, canonical NVIDIA SOMA30 rigid FK stitching and endpoint constraints (0% bone stretch, exact frame
+  counts, half-turn-safe slerp), rest-relative foot-contact labeling (so ``settle_on_floor`` and ``motion_plant`` IK
+  foot locking still prevent foot sliding while airborne feet remain unplanted), upstream ``kmd-generate`` float32
+  stream & GLB parsing, and fail-closed SHA-256 + explicit licence consent local pack/bundle import
+  (``motion_ggml.import_local_pack`` / ``import_ggml_bundle``, symlink/escape/library-only refusal, atomic swap with
+  backup preservation, dedicated ``setup_local`` UI in ``motion_card_local.py``). Refuses non-commercial
+  ``SMPLX``/``SEED``/``G1`` checkpoints just like ``motion_models``. Build helper: ``scripts/angelo/build_kimodo_cpp.sh``.
+* **Incremental Prompt Timeline (``motion_prompt_timeline``, ``motion_prompt_job``, Pose Connector ``Prompt timeline``
+  section, ``motion_prompt_timeline`` scene-program verb):** Adds ``kind="prompt"`` cards alongside locked ``clip`` and
+  ``pose`` slots on Pose Connector's NLA-synced timeline. Each prompt strip supports inline text editing, continuous
+  0.5–10.0 s durations, per-strip or global seeds, automatic start-pose chaining from the preceding strip, sequential
+  pending-strip execution (``motion_prompt_job.submit_prompt_sequence``), content-addressed SHA-256 caching (unchanged
+  strips stay ``CACHED`` while edited or chain-dependent strips regenerate selectively), Blender 5.3 NLA slot binding,
+  and continuous reflow on resize/reorder.
+* **Motion from Words Authoring & Audition Controls (``motion_card_extras``, ``motion_card_local``,
+  ``motion_preview_rig``, ``motion_job_ext``):** Exposes explicit reproducible **Seed** controls (global and
+  per-segment ``segments[i].seed``), continuous 0.5–10.0 s duration stepping (``-0.5 s`` / ``+0.5 s`` with live
+  readout), non-modal docked viewport **Start / End Pose** capture (supporting parented rigs and simultaneous **Keep My
+  Key Poses** without touching user rig keys/actions), **Zero-Rig SOMA Preview Mannequin** auditioning with 1-click
+  **Apply to Character** retargeting + isolated workspace foot planting and rollback safety
+  (``motion_preview_mannequin``), inline **Play Take / Stop** (preserving playhead/preview range) and **Compare
+  Previous** A/B toggle (protecting both takes with fake users and Blender 5.3 slot restoration), and strictly read-only
+  ``motion_backend_inspect`` / ``motion_prompt_timeline(PLAN_INCREMENTAL)`` dispatch plus atomic journaled scene-program
+  commit hooks (``motion_studio_v330_ops``).
+
 Measurement
 ===========
 
@@ -819,8 +852,13 @@ Measurement
   ``motion-opus-words`` (final_runs_plan ``motion_steps``: one trial of each task, never in a release campaign), with
   the pack and runtime installed beforehand, so that proof does not exercise the card's licences and download
   (``test_blender_motion_setup_live`` does).
+* ``test_blender_motion_v330`` (background): end-to-end Blender 5.3 verification of the v3.3.0 Motion Studio upgrades —
+  SOMA Preview Mannequin creation + retarget/foot-plant application onto a humanoid character, live viewport Start/End
+  pose snapshot capture & constraint conversion without touching user rig keys/actions, Prompt Timeline strip
+  add/edit/resize/NLA sync/incremental cache reuse, and typed scene-program execution (``motion_backend_inspect``,
+  ``motion_prompt_timeline``, ``motion_preview_mannequin``).
 * Host tests: ``test_native_motion_clip``, ``test_native_motion_models``, ``test_native_motion_install``,
   ``test_native_motion_inbetween``, ``test_native_motion_job_safety``, ``test_native_motion_identity``,
-  ``test_native_eval_motion_tasks``,
+  ``test_native_motion_v330``, ``test_native_eval_motion_tasks``,
   ``test_native_motion_layers`` (the in-between's layer rule on stand-ins of an Action's layers: an empty Offset layer
   made active, keyed layers above, a bottom layer that doesn't play, mute and solo).

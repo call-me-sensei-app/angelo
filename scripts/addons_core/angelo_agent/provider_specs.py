@@ -8,7 +8,7 @@ primary documentation on 2026-10-06 and updated per model/plan citation below.
 """
 
 from . import (alibaba_models, byteplus_models, fal_3d, fal_image, fal_models, gemini_subscription,
-               higgsfield_models, magnific_models, scenario_models)
+               higgsfield_models, kling_models, magnific_models, scenario_models)
 from .ui_text import n_
 
 CODING = "CODING"
@@ -34,6 +34,18 @@ BASE_SPECS = {
     "opencode": {"group": CODING, "provider": "OPENCODE", "method": "LOCAL", "runtime": "opencode",
                  "name": "OpenCode", "connect_only": True, "person_turns_only": True,
                  "docs": "https://opencode.ai/docs/cli/acp/"},
+    "deepseek_harness": {"group": CODING, "provider": "DEEPSEEK", "method": "LOCAL", "runtime": "deepseek_harness",
+                         "name": "DeepSeek Harness", "connect_only": True, "person_turns_only": True,
+                         "docs": "https://github.com/deepseek-ai/deepseek-harness"},
+    "qwen_code": {"group": CODING, "provider": "QWEN", "method": "LOCAL", "runtime": "qwen_code",
+                  "name": "Qwen Code", "connect_only": True, "person_turns_only": True,
+                  "docs": "https://github.com/QwenLM/qwen-code"},
+    "minimax_code": {"group": CODING, "provider": "MINIMAX", "method": "LOCAL", "runtime": "minimax_code",
+                     "name": "MiniMax Code", "connect_only": True, "person_turns_only": True,
+                     "docs": "https://github.com/MiniMax-AI/minimax-code"},
+    "kimi_code": {"group": CODING, "provider": "KIMI", "method": "LOCAL", "runtime": "kimi_code",
+                  "name": "Kimi Code", "connect_only": True, "person_turns_only": True,
+                  "docs": "https://github.com/MoonshotAI/kimi-code"},
     "codex_subscription": {"group": CODING, "provider": "OPENAI", "method": "SUBSCRIPTION", "runtime": "codex", "name": "ChatGPT"},
     "codex_api": {"group": CODING, "provider": "OPENAI", "method": "API_KEY", "runtime": "codex", "name": "OpenAI API"},
     "claude_subscription": {"group": CODING, "provider": "ANTHROPIC", "method": "SUBSCRIPTION", "runtime": "claude", "name": "Claude"},
@@ -156,16 +168,19 @@ BASE_SPECS = {
                                      images=True, context=1048576)]},
     # Gemini through the person's own Google plan, run by Google's official Antigravity CLI over ACP
     # (doc/angelo/ai_providers.rst, "Gemini subscription"): individuals only (gemini_subscription.eligibility), the
-    # feed's switch can turn it off without a release, Carbon is its only model, and it is connected only from its
-    # own Connect Gemini row ("connect_only": never the New connection form's generic subscription path). Listed after
-    # gemini_api, whose entry stays the first for Carbon's registry lookups (registry_model, registry_wire).
+    # feed's switch can turn it off without a release, Carbon and Neon are offered (Neon unlocks xhigh directly over
+    # ACP without Codex's Gemini wire), and it is connected only from its own Connect Gemini row ("connect_only": never
+    # the New connection form's generic subscription path). Listed after gemini_api, whose entry stays the first for
+    # Carbon's registry lookups (registry_model, registry_wire).
     "gemini_subscription": {"group": CODING, "provider": "GOOGLE", "method": "SUBSCRIPTION", "runtime": "antigravity",
                             "name": gemini_subscription.NAME, "remote_switch": gemini_subscription.MODE,
                             "connect_only": True, "person_turns_only": True,
                             "docs": "https://antigravity.google/docs/ide/extensions/acp",
                             "plan_terms": {"note": gemini_subscription.INDIVIDUAL_ONLY, "url": gemini_subscription.TERMS},
                             "models": [_model("gemini-4-carbon", "Gemini 4 Carbon", efforts=("low", "medium", "high"),
-                                              images=True, context=1048576, default=True)]},
+                                              images=True, context=1048576, default=True),
+                                       _model("gemini-4-neon", "Gemini 4 Neon", efforts=("low", "medium", "high", "xhigh"),
+                                              images=True, context=1048576)]},
     "openai_images_api": {"group": GENAI, "provider": "OPENAI", "method": "API_KEY", "runtime": None, "name": "OpenAI Images",
                           "base_url": "https://api.openai.com/v1", "probe": "/models", "kind": "IMAGE",
                           "docs": "https://developers.openai.com/api/docs/guides/image-generation",
@@ -255,6 +270,17 @@ BASE_SPECS = {
                      "models": sorted((_model(identity, entry["name"], default=identity == magnific_models.DEFAULT_MODEL)
                                        for identity, entry in magnific_models.MODELS.items()),
                                       key=lambda m: not m["default"])},
+    # Kling AI direct API: Kling 4.5 Preview on the global Singapore endpoint (https://api-singapore.klingai.com;
+    # Authorization: Bearer <API_KEY>; kling_models, kling_video). Legacy AK/SK JWT auth is not used here.
+    "kling_api": {"group": GENAI, "provider": "KLING", "method": "API_KEY", "runtime": None,
+                  "name": "Kling AI", "base_url": kling_models.BASE_URL, "probe": None, "kind": "VIDEO",
+                  "key_url": "https://kling.ai/dev/api-key",
+                  "docs": "https://kling.ai/document-api/api/video/4-5-preview/text-to-video",
+                  "endpoint_note": n_("Uses the Kling AI global (Singapore) API endpoint (api-singapore.klingai.com) "
+                                      "with a Kling API key (not legacy AK/SK)."),
+                  "models": sorted((_model(identity, entry["name"], default=identity == kling_models.DEFAULT_MODEL)
+                                    for identity, entry in kling_models.MODELS.items()),
+                                   key=lambda m: not m["default"])},
 }
 
 # Legacy Preferences EnumProperty items (``ui.PROVIDERS``), kept here so ``ui.py`` stays under its size pin.

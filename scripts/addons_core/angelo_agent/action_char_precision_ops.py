@@ -20,6 +20,7 @@ from .pose_space_rbf import capture_pose_rbf_corrective
 from .ref_board_overlay import audit_meshes_five_views, stage_pending_ref_board_overlay
 from .refusal_codes import RefusalError
 from .shape_key_ops import _require_private_keys
+from . import v330_selector_handles as _sel_h
 
 
 _STAGED_COPY_RE = re.compile(r"^__angelo_copy_[0-9a-fA-F]+_")
@@ -55,16 +56,9 @@ def apply_mesh_set_flow(context, obj, operation):
     _require_private_keys(context, obj)
     _check_not_linked(obj, "mesh_set_flow target")
 
-    edge_indices = list(params.get("edge_indices") or ())
-    if not edge_indices and params.get("edge_selector") is not None:
-        bm_s = bmesh.new()
-        bm_s.from_mesh(obj.data)
-        try:
-            edge_indices = [e.index for e in select_edges(bm_s, params["edge_selector"])]
-        finally:
-            bm_s.free()
+    edge_indices = _sel_h.select_edge_indices(context, obj, params)
     if not edge_indices:
-        raise RefusalError("mesh_set_flow requires edge_indices or an edge_selector matching >= 1 edge", code="VALIDATION")
+        raise RefusalError("mesh_set_flow requires edge_indices, edge_selector, or selector matching >= 1 edge", code="VALIDATION")
 
     try:
         res = apply_set_flow(
@@ -78,6 +72,8 @@ def apply_mesh_set_flow(context, obj, operation):
     except ValueError as err:
         raise RefusalError("mesh_set_flow: %s" % err, code="VALIDATION") from err
 
+    if params.get("out") is not None:
+        res["result_handles"] = _sel_h.capture_set_flow(context, obj, params["out"], edge_indices)
     _update_stage(context)
     return _readback(obj, operation, **res)
 
@@ -89,11 +85,11 @@ def apply_mesh_smart_extrude(context, obj, operation):
     _require_private_keys(context, obj)
     _check_not_linked(obj, "mesh_smart_extrude target")
 
-    face_indices = list(params.get("face_indices") or ())
-    if not face_indices and params.get("face_selector") is not None:
-        face_indices = list(select_faces(obj.data, params["face_selector"]))
+    face_indices = _sel_h.select_face_indices(context, obj, params)
     if not face_indices:
-        raise RefusalError("mesh_smart_extrude requires face_indices or a face_selector matching >= 1 face", code="VALIDATION")
+        raise RefusalError("mesh_smart_extrude requires face_indices, face_selector, or selector matching >= 1 face", code="VALIDATION")
+    out_snap = _sel_h.snapshot_mesh(obj.data, face_indices=face_indices, params=params) if params.get("out") is not None else None
+    prov = _sel_h.tag_mesh_provenance(obj.data) if out_snap is not None else None
 
     try:
         res = apply_smart_extrude(
@@ -104,10 +100,17 @@ def apply_mesh_smart_extrude(context, obj, operation):
             merge_threshold_mm=params["merge_threshold_mm"],
             dissolve_coplanar=params["dissolve_coplanar"],
         )
+        if out_snap is not None:
+            out_snap["provenance"] = _sel_h.collect_mesh_provenance_diff(obj.data, out_snap)
     except ValueError as err:
         raise RefusalError("mesh_smart_extrude: %s" % err, code="VALIDATION") from err
+    finally:
+        if prov is not None:
+            _sel_h.clear_mesh_provenance(obj.data, prov)
 
     context.topology_versions[obj] = context.topology_versions.get(obj, 0) + 1
+    if out_snap is not None:
+        res["result_handles"] = _sel_h.capture_smart_extrude(context, obj, params["out"], out_snap)
     _update_stage(context)
     return _readback(obj, operation, **res)
 

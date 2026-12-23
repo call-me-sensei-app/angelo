@@ -63,6 +63,10 @@ class Harness(TurnContextFixture):
 
     def setUp(self):
         super().setUp()
+        import os
+        env = patch.dict(os.environ, {"ANGELO_CLAUDE_DIRECT_TOOLS": "0"})
+        env.start()
+        self.addCleanup(env.stop)
         self.directory = tempfile.TemporaryDirectory()
         self.c = Controller(self.directory.name)
         self.c.set_document(("scratch", 1))

@@ -1,13 +1,24 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# GCP Cloud Run L4 GPU service manifest for angelo-server:gpu.
-# 1. Push image via:
-#      scripts/angelo/publish_server_images.sh --variant gpu \
+# GCP Cloud Run NVIDIA L4 GPU service manifest for angelo-server:gpu (scale-to-zero, auto-start on request).
+# Uses CPU authoring + isolated GPU render pool + durable session parking + persistent shader cache.
+#
+# 1. Push image (built for linux/amd64):
+#      scripts/angelo/publish_server_images.sh --variant gpu --tag 3.3.0 \
 #        --registry us-central1-docker.pkg.dev/YOUR_PROJECT/angelo/angelo-server --push
-# 2. Replace YOUR_PROJECT (and create Secret Manager secret `angelo-server-auth-token`), then deploy:
-#      gcloud run services replace build_files/docker/angelo-server/deploy/cloudrun-gpu.yaml \
-#        --region us-central1
+# 2. Create Secret Manager secret + grant your runtime service account secretmanager.secretAccessor:
+#      openssl rand -hex 24 | gcloud secrets create angelo-server-auth-token --data-file=-
+# 3. Replace YOUR_PROJECT below and deploy:
+#      gcloud run services replace build_files/docker/angelo-server/deploy/cloudrun-gpu.yaml --region us-central1
+# 4. Allow remote clients (Angelo enforces Authorization: Bearer inside the container; for private org
+#    access keep IAM locked down and pass Google ID token via X-Serverless-Authorization):
+#      gcloud run services add-iam-policy-binding angelo-server-gpu \
+#        --region us-central1 --member="allUsers" --role="roles/run.invoker"
+#
+# Note: Defaults to maxScale: "1" so multi-request flows (/v1/cas/*, /v1/uploads, /v1/jobs, stateful
+# sessions & /v1/preview/<token>/) never split across instances. Cloud Run's 32 MiB HTTP/1.1 request
+# body cap is bypassed automatically by Angelo's 2 MiB chunked CAS delta sync (/v1/cas/*).
 
 apiVersion: serving.knative.dev/v1
 kind: Service
@@ -20,17 +31,18 @@ spec:
     metadata:
       annotations:
         autoscaling.knative.dev/minScale: "0"
-        autoscaling.knative.dev/maxScale: "4"
+        autoscaling.knative.dev/maxScale: "1"
+        run.googleapis.com/execution-environment: gen2
         run.googleapis.com/cpu-throttling: "false"
         run.googleapis.com/gpu-zonal-redundancy-disabled: "true"
         run.googleapis.com/startup-cpu-boost: "true"
     spec:
-      containerConcurrency: 4
-      timeoutSeconds: 300
+      containerConcurrency: 40
+      timeoutSeconds: 900
       nodeSelector:
         run.googleapis.com/accelerator: nvidia-l4
       containers:
-        - image: us-central1-docker.pkg.dev/YOUR_PROJECT/angelo/angelo-server:gpu
+        - image: us-central1-docker.pkg.dev/YOUR_PROJECT/angelo/angelo-server:3.3.0-gpu
           ports:
             - name: http1
               containerPort: 8420
@@ -40,29 +52,63 @@ spec:
             - name: ANGELO_SERVER_PORT
               value: "8420"
             - name: ANGELO_SERVER_MODE
-              # Multi-instance autoscaled Cloud Run runs stateless compute cleanly across instances.
-              # For stateful in-memory Codex sessions + /v1/preview/<token>, set maxScale: "1",
-              # timeoutSeconds: 900, ANGELO_SERVER_MODE: "both", and attach OPENAI_API_KEY / GEMINI_API_KEY secret.
-              value: "stateless"
+              value: "both"
             - name: ANGELO_SERVER_WORKERS
               value: "2"
             - name: ANGELO_SERVER_MIN_WORKERS
-              value: "1"
+              value: "0"
             - name: ANGELO_SERVER_IDLE_SECONDS
-              value: "300"
+              value: "180"
             - name: ANGELO_SERVER_MAX_WORKER_RSS_MB
               value: "2048"
+            - name: ANGELO_SERVER_HARD_WORKER_RSS_MB
+              value: "10240"
+            - name: ANGELO_SERVER_MAX_TOTAL_RSS_MB
+              value: "12288"
             - name: ANGELO_AGENT_IDLE_SECONDS
-              value: "300"
+              value: "180"
             - name: ANGELO_SERVER_MAX_SESSIONS
               value: "4"
+            - name: ANGELO_SERVER_SESSION_IDLE_SECONDS
+              value: "180"
+            - name: ANGELO_SERVER_CPU_AUTHOR
+              value: "1"
+            - name: ANGELO_SERVER_GPU_SLOTS
+              value: "2"
+            - name: ANGELO_SERVER_MAX_GPU_SESSIONS
+              value: "3"
+            - name: ANGELO_SERVER_PARK_ON_IDLE
+              value: "1"
+            - name: ANGELO_SERVER_PARK_ON_SHUTDOWN
+              value: "1"
+            - name: ANGELO_SERVER_PARKED_TTL_SECONDS
+              value: "1209600"
+            - name: ANGELO_SERVER_MAX_PARKED_MB
+              value: "2048"
             - name: ANGELO_SERVER_WORKSPACE
               value: "/var/lib/angelo/jobs"
+            - name: ANGELO_SERVER_PERSIST_DIR
+              # Mount GCS FUSE here so parked checkpoints & OptiX/CUDA shader cache survive scale-to-zero
+              # while active Blender scratch stays on fast local container storage.
+              value: "/var/lib/angelo/persist"
+            - name: ANGELO_CACHE_DIR
+              value: "/var/lib/angelo/persist/_shader_cache"
             - name: ANGELO_SERVER_AUTH_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: angelo-server-auth-token
                   key: latest
+            # Optional: Angelo Cloud zero-static-key per-turn LLM gateway:
+            # - name: ANGELO_AGENT_BASE_URL
+            #   value: "https://gateway.angelo.studio/v1/codex"
+            # - name: ANGELO_AGENT_ALLOW_REQUEST_TOKEN
+            #   value: "1"
+            # - name: ANGELO_SERVER_PREVIEW_FRAME_ANCESTORS
+            #   value: "https://console.angelo.studio"
+          # Optional GCS FUSE mount for durable scale-to-zero checkpoints & persistent shader cache:
+          # volumeMounts:
+          #   - name: angelo-persist
+          #     mountPath: /var/lib/angelo/persist
           resources:
             limits:
               cpu: "4"
@@ -72,7 +118,7 @@ spec:
             httpGet:
               path: /readyz
               port: 8420
-            initialDelaySeconds: 10
+            initialDelaySeconds: 1
             periodSeconds: 5
             timeoutSeconds: 3
             failureThreshold: 24
@@ -83,3 +129,9 @@ spec:
             periodSeconds: 30
             timeoutSeconds: 3
             failureThreshold: 3
+      # volumes:
+      #   - name: angelo-persist
+      #     csi:
+      #       driver: gcsfuse.run.googleapis.com
+      #       volumeAttributes:
+      #         bucketName: YOUR_PROJECT-angelo-persist

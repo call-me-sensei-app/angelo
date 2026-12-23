@@ -415,7 +415,8 @@ class ControllerFixture(unittest.TestCase):
         self.executor, self.prompts, self.plans, self.launches = ProgramExecutor(), [], [], []
         self.input_tokens, self.totals = [], {"inputTokens": 0, "cacheReadInputTokens": 0,
                                               "cacheCreationInputTokens": 0, "outputTokens": 0}
-        patches = [patch("angelo_agent.controller.ClaudeProvider", OfflineClaude),
+        patches = [patch.dict("os.environ", {"ANGELO_CLAUDE_DIRECT_TOOLS": "0"}),
+                   patch("angelo_agent.controller.ClaudeProvider", OfflineClaude),
                    patch("angelo_agent.child_process.popen", side_effect=self.launch),
                    patch("angelo_agent.child_process.run",
                          return_value=SimpleNamespace(returncode=0, stdout=SUPPORTED))]

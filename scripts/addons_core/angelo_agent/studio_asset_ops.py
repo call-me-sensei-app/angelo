@@ -190,6 +190,8 @@ class ANGELO_OT_studio_asset(Operator):
                                                         and asset["kind"] == "IMAGE")
         if active and provider == PROVIDER_NAMES["BYTEPLUS"] and asset["kind"] == "VIDEO":   # A created task can't
             layout.label(text="BytePlus can't stop a video once it's sent: it finishes, is billed and is saved here.")
+        elif active and not is_mcp_job and provider == PROVIDER_NAMES["KLING"] and asset["kind"] == "VIDEO":
+            layout.label(text="Kling AI can't stop a video once it's sent: it finishes, is billed and is saved here.")
         elif active and not is_mcp_job and provider in cancelable and followed:
             op = layout.operator("angelo.studio_asset_action", text=iface_("Cancel at {provider}", provider=provider),
                                  translate=False)

@@ -32,7 +32,7 @@ class TableTests(unittest.TestCase):
 
     def test_heads_state_their_landmarks(self):
         heads = [a for a in hbm.table()["assets"] if a["kind"] == "head"]
-        self.assertEqual(len(heads), 5)
+        self.assertEqual(len(heads), 6)
         for head in heads:
             with self.subTest(head=head["name"]):
                 marks = head["landmarks"]
@@ -63,14 +63,16 @@ class ProvenanceTests(unittest.TestCase):
         self.assertTrue((hbm.FOLDER / "LICENSE.txt").is_file())
 
     def test_the_folder_holds_exactly_the_tables_files(self):
-        listed = {asset["file"] for asset in hbm.table()["assets"]}
+        bundled = {asset["file"] for asset in hbm.bundled()}
+        optional = {asset["file"] for asset in hbm.optional()}
         on_disk = {path.name for path in hbm.FOLDER.glob("*.blend")}
-        self.assertEqual(listed, on_disk)
+        self.assertEqual(bundled, on_disk)
+        self.assertEqual(len(optional), 4)
+        self.assertFalse(optional & on_disk, "optional downloadable assets stay out of the bundled folder")
 
     def test_files_match_their_digests(self):
-        """The file, or the Git LFS pointer a checkout holds instead (its oid is the file's SHA-256), so a host run
-        without LFS objects still checks every file."""
-        for asset in hbm.table()["assets"]:
+        """Bundled files (or their Git LFS pointers) match their digests; optional downloads pin HTTPS mirror URLs."""
+        for asset in hbm.bundled():
             data = (hbm.FOLDER / asset["file"]).read_bytes()
             with self.subTest(asset=asset["file"]):
                 if data.startswith(LFS_POINTER):
@@ -78,6 +80,12 @@ class ProvenanceTests(unittest.TestCase):
                     self.assertEqual((int(fields["size"]), fields["oid"]), (asset["bytes"], "sha256:" + asset["sha256"]))
                 else:
                     self.assertEqual((len(data), hashlib.sha256(data).hexdigest()), (asset["bytes"], asset["sha256"]))
+        for asset in hbm.optional():
+            with self.subTest(asset=asset["file"]):
+                self.assertTrue(asset["download"]["url"].startswith("https://downloads.angelo.studio/base-meshes/"))
+                self.assertRegex(asset["sha256"], r"^[0-9a-f]{64}$")
+                self.assertGreater(asset["bytes"], 0)
+                self.assertGreater(asset["download"]["multires_levels"], 1)
 
     def test_eye_landmarks_are_eyeball_centres(self):
         """Never a lid's or an iris's: an eyelid named "eyelid" read as an eye 2.5-3.6 mm off."""

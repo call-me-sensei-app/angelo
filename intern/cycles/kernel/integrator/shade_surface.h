@@ -1119,14 +1119,6 @@ ccl_device_forceinline void integrator_shade_surface(KernelGlobals kg,
   integrator_shade_surface_next_kernel<current_kernel, simple_surface>(state);
 }
 
-ccl_device_forceinline void integrator_shade_surface_simple(
-    KernelGlobals kg, IntegratorState state, ccl_global float *ccl_restrict render_buffer)
-{
-  integrator_shade_surface<KERNEL_FEATURE_NODE_MASK_SURFACE_SIMPLE,
-                           DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE,
-                           true>(kg, state, render_buffer);
-}
-
 ccl_device_forceinline void integrator_shade_surface_raytrace(
     KernelGlobals kg, IntegratorState state, ccl_global float *ccl_restrict render_buffer)
 {

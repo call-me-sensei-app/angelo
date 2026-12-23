@@ -87,8 +87,7 @@ def command(binary, snapshot, request, cycles_device=None):
 class Child:
     """One child Angelo rendering one job, watched from two daemon threads (never the main thread)."""
 
-    def __init__(self, arguments, owner, deadline=None, *, folder=None, popen=None, clock=time.monotonic,
-                 footprint=None, memory_low=None, total_mb=None):
+    def __init__(self, arguments, owner, deadline=None, *, folder=None, popen=None, clock=time.monotonic, footprint=None, memory_low=None, total_mb=None):
         from . import child_process
         self.owner, self.deadline, self.folder, self.clock = owner, deadline, folder, clock
         # Its budget's end before any compile credit; its kernel watch as it last said (``kernels``).
@@ -257,8 +256,7 @@ class Child:
         """What the ended child left: its exit status, why this side ended it, its end report and last lines."""
         self.reader.join(1.0)   # Its last lines (the peak, the end) are read before anything is decided.
         with self.lock:
-            return {"code": self.process.poll(), "why": self.why, "used": self.used, "done": self.done,
-                    "tail": list(self.tail)[-5:]}
+            return {"code": self.process.poll(), "why": self.why, "used": self.used, "done": self.done, "tail": list(self.tail)[-5:]}
 
     def close(self):
         """Forget the child once it has ended, and remove its copy. A child that cannot be ended stays known until the
@@ -274,8 +272,7 @@ class Child:
 
 def crashed(code):
     """The model's reason for an unexpected exit: its status and, where the status says, its kind (no local paths)."""
-    why = {-9: "; the system killed it, often for memory", -11: "; it crashed", -6: "; it aborted",
-           1: "; its render script failed", 3: "; it lost its parent"}.get(code, "")
+    why = {-9: "; the system killed it, often for memory", -11: "; it crashed", -6: "; it aborted", 1: "; its render script failed", 3: "; it lost its parent"}.get(code, "")
     if not why and isinstance(code, int) and code > 255:   # Windows: an NTSTATUS such as 0xC0000005.
         why = "; it crashed (0x%08X)" % (code & 0xFFFFFFFF)
     return CRASHED.format(code=code, why=why)
@@ -349,14 +346,12 @@ def devices():
         if prop.type in {"BOOLEAN", "INT", "FLOAT", "ENUM", "STRING"} and not getattr(prop, "is_array", False):
             value = getattr(prefs, prop.identifier)
             settings[prop.identifier] = sorted(value) if isinstance(value, set) else value
-    return {"type": prefs.compute_device_type, "ids": [device.id for device in prefs.devices if device.use],
-            "settings": settings}
+    return {"type": prefs.compute_device_type, "ids": [device.id for device in prefs.devices if device.use], "settings": settings}
 
 
 def request(runner):
     """What the child renders: the scene by name in the copy, the frames, this process (it ends with it)."""
-    return {"scene": runner.scene.name, "frames": [runner.start_frame, runner.end_frame, runner.step],
-            "parent": os.getpid(), "devices": devices()}
+    return {"scene": runner.scene.name, "frames": [runner.start_frame, runner.end_frame, runner.step], "parent": os.getpid(), "devices": devices()}
 
 
 def _record(runner):
@@ -380,6 +375,11 @@ def begin(runner, binary=None, popen=None):
     record = _record(runner)
     why, folder, seconds = job_render_route.route(runner), None, None
     if why is None:
+        try:
+            from .view_render_runner import release_look_persistent
+            release_look_persistent(None)
+        except Exception:
+            pass
         sweep()
         try:
             folder = private_roots.allocate(PREFIX)
@@ -444,8 +444,7 @@ class ChildPhase:
     def budget_fired(self):
         """True once the child ended because its budget ran out (job_manager: recorded as a time_budget stop)."""
         child = self.child
-        return (child is not None and not child.running() and child.reason() == "time_budget"
-                and child.finished() is False)   # A render that reported its end keeps its output.
+        return child is not None and not child.running() and child.reason() == "time_budget" and child.finished() is False   # A render that reported its end keeps its output.
 
     def stop(self):
         if self.child is None:
@@ -488,8 +487,7 @@ class ChildPhase:
             status, _reason, receipt = super().finish(False)
             if status == "failed":
                 used, free, reserve = outcome["used"] or (0, 0, 0)
-                return "failed", MEMORY.format(free=free, total=child.total_mb or 0, reserve=reserve,
-                                               used=used), receipt
+                return "failed", MEMORY.format(free=free, total=child.total_mb or 0, reserve=reserve, used=used), receipt
             return status, _reason, receipt
         status, reason, receipt = super().finish(stopped)
         if status == "failed" and not stopped and outcome["code"] not in (0, None) and outcome["why"] is None:

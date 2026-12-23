@@ -22,7 +22,8 @@ from .external_settings import asks   # What a settings command changes: choose'
 from .ui_text import n_
 
 # The app kinds Angelo sets up (external_clients.APPS, which imports this): any other MCP client is "other".
-APPS = ("claude_code", "codex", "claude_desktop", "cursor", "vscode", "other")
+APPS = ("claude_code", "codex", "claude_desktop", "cursor", "vscode",
+        "deepseek_harness", "qwen_code", "minimax_code", "kimi_code", "other")
 # What an app may do while only looking (external_agent.handle_agent's actions; external_visibility.READ_ONLY). A
 # ``settings`` command that changes something counts as ``settings_change`` (``action_of``), never as looking.
 LOOKING = frozenset({"read", "status", "stop", "settings", "image", "scene", "viewport", "look", "window", "state",

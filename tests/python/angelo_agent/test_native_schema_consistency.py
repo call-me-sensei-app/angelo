@@ -71,7 +71,8 @@ POINTER_FIELDS = frozenset({"parent", "mirror_object", "operand", "object", "tar
                             "collision_objects", "coupled_targets", "crown_objects", "curve_object", "donor_armature",
                             "donor_mesh", "gem_object", "guide_object", "host_object", "host_ring", "light",
                             "pin_target", "target_body_object", "target_mesh", "target_object", "target_objects",
-                            "target_ring", "origin"})
+                            "target_ring", "origin", "offset_object", "start_cap", "end_cap", "texture_object",
+                            "source_object"})
 # Enums spelled other than as Blender identifiers (UPPER_CASE), each for its own reason.
 SPELLINGS = {
     "region": "anime hair guide regions (back, bangs, side_l, side_r), not RNA identifiers",
@@ -84,9 +85,14 @@ SPELLINGS = {
     "resolution": "the Angelo Library's own texture and HDRI sizes (1k, 2k, 4k, 8k)",
     "code": "the engine preflight's finding codes, as angelo_engine_check returns them (transform_unapplied...)",
     "digits": "hand digit roles as hand_rig names them (thumb, index, middle, ring, little)",
+    "finger": "single hand digit role for ref_sandbox_pose overrides (thumb, index, middle, ring, little)",
+    "cameras": "hair card studio diagnostic view names (front, back, left, right, three_quarter, top)",
+    "include": "hair card studio inspection sections (coverage, penetration, stagger, symmetry, budget, glb)",
+    "domains": "system readiness inspection domains for angelo_query (components, render_backends, voice, dictation, mocap)",
     "view_transform": "Blender OCIO view transform names (Standard, AgX)",
     "up_axis": "signed object up axis for object_place_on_surface and anim_motion_tools FACE_TRAVEL (Z, +Z, Y, +Y, X, +X, -Z, -Y, -X)",
     "forward_axis": "signed travel forward axis for anim_motion_tools FACE_TRAVEL (+Y, -Y, +X, -X, +Z, -Z)",
+    "facing_axis": "signed character front facing axis for char_measure (AUTO, -Y, +Y, -X, +X)",
     "keep": "what a MOTION pose holds: the whole body or one hand or foot (body, left_hand...), as its receipt says",
     "role": "humanoid skeletal joint role names (Hips, Spine, LeftHand...) matching puppet_pose_spec.ROLE_ORDER",
     **{name: "the backend's own vocabulary (Media Studio, team library)"
@@ -525,7 +531,7 @@ class ValueConventionTests(unittest.TestCase):
                 if "/expected_checks" in path:
                     continue  # A check states an expected value; operations bound what they write.
                 for member in strings(schema):
-                    if owner == "node_edit":
+                    if owner in ("node_edit", "node_graph_patch"):
                         continue  # A node's location on the editor's 2D canvas.
                     if member.get("type") == "array" and member["items"].get("type") == "number":
                         with self.subTest(path=path):

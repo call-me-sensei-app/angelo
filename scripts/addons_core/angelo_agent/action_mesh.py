@@ -20,6 +20,7 @@ from .action_context import (
 from .action_budget import _modifier_bound, _update_stage
 from .action_edit_context import _edit_override
 from .program_names import name_created
+from . import v330_selector_handles as _sel_h
 
 
 def _torus(bm, params):
@@ -187,8 +188,6 @@ def _primitive(context, operation):
     name = name_created(context, obj, params['name'], alias, bpy.data.objects.get)  # In program order (program_names).
     return _readback(obj, operation, object=name, created=True, alias=alias)
 
-
-
 AXES = 'XYZ'
 BEND_EPSILON = .000001
 
@@ -243,15 +242,17 @@ def _bend(bm, obj, params):
 def _mesh_edit(context, obj, operation):
     mesh = _mesh(context, obj, topology=True)
     params, kind = operation['parameters'], operation['kind']
-    bent = {}
+    bent, out_snap, out_extra = {}, None, None
     bm = bmesh.new()
     try:
         bm.from_mesh(mesh)
         for sequence in (bm.verts, bm.edges, bm.faces):
             sequence.ensure_lookup_table()
         bm.normal_update()
+        if params.get('out') is not None:
+            out_snap = _sel_h.snapshot_bm(bm, params)
         if kind in {'mesh_extrude', 'mesh_inset'}:
-            faces = [bm.faces[face.index] for face in _face_selection(mesh, params)]
+            faces = _sel_h.select_bm_faces(context, obj, mesh, bm, params)
             loops = sum(len(face.verts) for face in faces)
             _check_counts(len(bm.verts) + loops, len(bm.edges) + loops * 3, len(bm.faces) + loops)
             if kind == 'mesh_extrude':
@@ -262,30 +263,31 @@ def _mesh_edit(context, obj, operation):
                                                       use_normal_flip=params['use_normal_flip'])
                 verts = [element for element in result['geom'] if isinstance(element, bmesh.types.BMVert)]
                 bmesh.ops.translate(bm, verts=verts, vec=Vector(params['translation']))
+                out_extra = result
             elif params['individual']:
-                bmesh.ops.inset_individual(bm, faces=faces, thickness=params['thickness'], depth=params['depth'],
-                                           use_even_offset=params['use_even_offset'], use_interpolate=True)
+                out_extra = (bmesh.ops.inset_individual(bm, faces=faces, thickness=params['thickness'], depth=params['depth'],
+                                                        use_even_offset=params['use_even_offset'], use_interpolate=True), faces)
             else:
-                bmesh.ops.inset_region(bm, faces=faces, thickness=params['thickness'], depth=params['depth'],
-                                       use_boundary=True, use_even_offset=params['use_even_offset'], use_interpolate=True)
+                out_extra = (bmesh.ops.inset_region(bm, faces=faces, thickness=params['thickness'], depth=params['depth'],
+                                                    use_boundary=True, use_even_offset=params['use_even_offset'], use_interpolate=True), faces)
         elif kind == 'mesh_bevel':
-            edges = _edge_selection(bm, params)
+            edges = _sel_h.select_bm_edges(context, obj, mesh, bm, params)
             verts = {vertex for edge in edges for vertex in edge.verts}
             if any(len(vertex.link_edges) > 64 for vertex in verts):
                 raise RefusalError('Bevel vertex valence exceeds the bounded kernel limit', code='LIMIT_EXCEEDED')
             growth = sum(len(vertex.link_edges) ** 2 for vertex in verts) * (params['segments'] + 1) ** 2
             _check_counts(len(bm.verts) + growth, len(bm.edges) + growth * 2, len(bm.faces) + growth)
-            bmesh.ops.bevel(bm, geom=edges, offset=params['offset'], segments=params['segments'], profile=params['profile'],
-                            affect='EDGES', clamp_overlap=params['clamp_overlap'], loop_slide=True)
+            out_extra = bmesh.ops.bevel(bm, geom=edges, offset=params['offset'], segments=params['segments'], profile=params['profile'],
+                                        affect='EDGES', clamp_overlap=params['clamp_overlap'], loop_slide=True)
         elif kind == 'mesh_subdivide':
-            faces = [bm.faces[face.index] for face in _face_selection(mesh, params)]
+            faces = _sel_h.select_bm_faces(context, obj, mesh, bm, params)
             growth = sum(len(face.verts) for face in faces) * (params['cuts'] + 1) ** 2
             _check_counts(len(bm.verts) + growth, len(bm.edges) + growth * 2, len(bm.faces) + growth)
             edges = list({edge for face in faces for edge in face.edges})
-            bmesh.ops.subdivide_edges(bm, edges=edges, cuts=params['cuts'], smooth=params['smoothness'],
-                                      use_grid_fill=True, use_smooth_even=False)
+            out_extra = bmesh.ops.subdivide_edges(bm, edges=edges, cuts=params['cuts'], smooth=params['smoothness'],
+                                                  use_grid_fill=True, use_smooth_even=False)
         elif kind == 'mesh_delete':
-            faces = [bm.faces[face.index] for face in _face_selection(mesh, params)]
+            faces = _sel_h.select_bm_faces(context, obj, mesh, bm, params)
             bmesh.ops.delete(bm, geom=faces, context=params['mode'])
         elif kind == 'mesh_merge_by_distance':
             bmesh.ops.remove_doubles(bm, verts=_selected(bm.verts, params['vertex_indices']), dist=params['distance'])
@@ -309,11 +311,11 @@ def _mesh_edit(context, obj, operation):
         mesh.update()
         if kind in TOPOLOGY_KINDS:
             context.topology_versions[obj] = context.topology_versions.get(obj, 0) + 1
+        if out_snap is not None:
+            bent['result_handles'] = _sel_h.capture_mesh_edit(context, obj, kind, bm, out_snap, out_extra)
     finally:
         bm.free()
     return _readback(obj, operation, topology_step=context.topology_versions.get(obj, 0), **bent)
-
-
 
 def uv_map(mesh, params):
     """The UV map a UV kind names, else the mesh's active one (Blender's, as its operators use); None: none yet.
@@ -352,8 +354,6 @@ def _uv_project(context, obj, operation):
             layer.data[loop_index].uv = uv
     mesh.update()
     return _readback(obj, operation, uv_map=layer.name, projected_faces=len(polygons))
-
-
 
 def _uv_operator(context, obj, operation, create_layer, call):
     """Run one UV operator on the selected staged faces in isolated Edit mode, restoring selection."""

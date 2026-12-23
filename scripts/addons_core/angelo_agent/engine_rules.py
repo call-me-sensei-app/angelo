@@ -22,23 +22,25 @@ from . import color_spaces
 from .engine_collision_rules import (GODOT_TOKENS, UNREAL_PREFIXES, collision_rules as _collision_rules,  # noqa: F401
                                      godot_token, unreal_body_matches, unreal_prefix)
 from .engine_roblox_rules import ROBLOX_RULES, ROBLOX_SOURCES, roblox_rules as _roblox_rules
+from .engine_vrchat_rules import VRCHAT_RULES, VRCHAT_SOURCES, vrchat_rules as _vrchat_rules
 from .engine_winding_rules import emit_winding_finding as _emit_winding_finding, winding_rules as _winding_rules
 
 ERROR, WARN, INFO = "error", "warn", "info"
 
 SEVERITIES = (ERROR, WARN, INFO)
-TARGETS = ("GODOT", "UNITY", "UNREAL", "ROBLOX", "WEB")
+TARGETS = ("GODOT", "UNITY", "UNREAL", "ROBLOX", "VRCHAT", "WEB")
 FORMATS = ("GLB", "FBX")
 TARGET_FORMATS = {"GODOT": ("GLB", "FBX"), "UNITY": ("FBX", "GLB"), "UNREAL": ("GLB", "FBX"),
-                  "ROBLOX": ("GLB", "FBX"), "WEB": ("GLB",)}
-DISPLAY = {"GODOT": "Godot", "UNITY": "Unity", "UNREAL": "Unreal Engine", "ROBLOX": "Roblox Studio", "WEB": "Three.js"}
+                  "ROBLOX": ("GLB", "FBX"), "VRCHAT": ("FBX", "GLB"), "WEB": ("GLB",)}
+DISPLAY = {"GODOT": "Godot", "UNITY": "Unity", "UNREAL": "Unreal Engine", "ROBLOX": "Roblox Studio",
+           "VRCHAT": "VRChat", "WEB": "Three.js"}
 
 # The engine versions each target's sources were read from (three.js: its revision number).
 VERSIONS = {"GODOT": ("4.0", "4.7"), "UNITY": ("2020.3", "6000.5"), "UNREAL": ("5.0", "5.8"),
-            "ROBLOX": ("2024", "2026"), "WEB": ("152", "185")}
+            "ROBLOX": ("2024", "2026"), "VRCHAT": ("2022.3", "2026.1"), "WEB": ("152", "185")}
 
 # Most bone influences per vertex the engine renders, from its import or runtime code (SOURCES["influences"]).
-ENGINE_INFLUENCES = {"WEB": 4, "GODOT": 8, "UNITY": 4, "UNREAL": 12, "ROBLOX": 4}
+ENGINE_INFLUENCES = {"WEB": 4, "GODOT": 8, "UNITY": 4, "UNREAL": 12, "ROBLOX": 4, "VRCHAT": 4}
 
 SOURCES = {
     "gltf_units": "glTF 2.0 spec 3.4 (linear distances are metres); io_scene_gltf2 5.2 exports 1 Blender unit as "
@@ -95,6 +97,7 @@ SOURCES = {
     "backface_culling": "glTF 2.0 spec 3.7.4.1 (single-sided materials cull back faces); Godot StandardMaterial3D "
                         "CULL_BACK; Unity Cull Back; Unreal Two Sided off by default; three.js FrontSide",
     **ROBLOX_SOURCES,
+    **VRCHAT_SOURCES,
 }
 
 # code -> (severity, message, fix, source key, targets, formats or None for any).
@@ -111,7 +114,7 @@ RULES = {
                              "a shape unevenly", "Apply its scale", "godot_shapes", ("GODOT",), None),
     "leaf_bones": (INFO, "The FBX gains a leaf bone at the end of each of {count} bone chains (\"_end\")",
                    "Export with add_leaf_bones off where you control the exporter", "fbx_leaf",
-                   ("GODOT", "UNITY", "UNREAL", "ROBLOX"), ("FBX",)),
+                   ("GODOT", "UNITY", "UNREAL", "ROBLOX", "VRCHAT"), ("FBX",)),
     "armature_extra_root": (WARN, "Armature {subject}: Unreal reads this armature object as an extra root bone",
                             "Rename the armature object to Armature (it needs one root bone at the top of the "
                             "scene)", "ue_armature", ("UNREAL",), ("FBX",)),
@@ -126,7 +129,7 @@ RULES = {
     "clip_outside_range": (WARN, "{subject} animates frames {low} to {high}, but this FBX profile writes one take "
                                  "of the scene's frames {start} to {end}, so the engine gets it cut",
                            "Widen the scene's frame range to {wanted}", "fbx_scene_take",
-                           ("GODOT", "UNITY", "UNREAL", "ROBLOX"), ("FBX",)),
+                           ("GODOT", "UNITY", "UNREAL", "ROBLOX", "VRCHAT"), ("FBX",)),
     "unreal_static_shape_keys": (WARN, "{subject} has {count} shape keys but no armature, so Unreal imports it as a "
                                        "static mesh and drops them", "Deform it with an armature (one bone is "
                                        "enough), or import it in Unreal as a skeletal mesh", "ue_morphs",
@@ -148,10 +151,10 @@ RULES = {
                         "instancing", TARGETS, None),
     "hidden_exported": (WARN, "{count} hidden or excluded objects ({objects}) are still written to the file",
                         "Delete them, or move them to another file, before the engine imports it", "visibility",
-                        ("GODOT", "UNITY", "UNREAL", "ROBLOX"), None),
+                        ("GODOT", "UNITY", "UNREAL", "ROBLOX", "VRCHAT"), None),
     "absolute_paths": (WARN, "The FBX records the full path on this computer of {count} images ({images})",
                        "Pack the images, or expect the engine to relink them by file name", "fbx_paths",
-                       ("GODOT", "UNITY", "UNREAL", "ROBLOX"), ("FBX",)),
+                       ("GODOT", "UNITY", "UNREAL", "ROBLOX", "VRCHAT"), ("FBX",)),
     "path_properties": (WARN, "{subject}: custom properties ({properties}) hold paths on this computer, and the "
                               "export writes them", "Remove them, or export without custom properties",
                         "gltf_extras", TARGETS, None),
@@ -175,6 +178,7 @@ RULES = {
                      "colour_space", TARGETS, None),
     **_winding_rules(WARN, INFO, TARGETS),
     **ROBLOX_RULES,
+    **VRCHAT_RULES,
 }
 
 # Rules whose source covers fewer versions than the target's; they run only for a stated engine_version in range.
@@ -483,5 +487,6 @@ def evaluate(facts, target, fmt, options, engine_version=None):
     _skin_rules(rules, facts, exported, options)
     _image_rules(rules, facts)
     _roblox_rules(rules, facts, exported)
+    _vrchat_rules(rules, facts, exported)
     order = {severity: index for index, severity in enumerate(SEVERITIES)}
     return sorted(rules.found, key=lambda item: (order[item["severity"]], item["code"], item["subject"]))

@@ -221,6 +221,14 @@ template<DeviceKernel current_kernel>
 ccl_device_forceinline bool integrator_try_fuse_constant_background(
     KernelGlobals kg, IntegratorState state, ccl_global float *ccl_restrict render_buffer)
 {
+#if !defined(__KERNEL_METAL__) && !defined(__KERNEL_CPU__)
+  /* On CUDA/OptiX/HIP/oneAPI, keep closest-hit BVH traversal free of film/denoising/guiding
+   * pass write code to avoid inflating register and constant-memory pressure on every ray. */
+  (void)kg;
+  (void)state;
+  (void)render_buffer;
+  return false;
+#else
   if (kernel_data.integrator.num_distant_lights != 0 || kernel_data.background.use_mis) {
     return false;
   }
@@ -233,11 +241,11 @@ ccl_device_forceinline bool integrator_try_fuse_constant_background(
   }
 
   const uint32_t path_flag = INTEGRATOR_STATE(state, path, flag);
-#ifdef __SHADOW_CATCHER__
+#  ifdef __SHADOW_CATCHER__
   if (path_flag & PATH_RAY_SHADOW_CATCHER_BACKGROUND) {
     return false;
   }
-#endif
+#  endif
 
   bool eval_background = true;
   float transparent = 0.0f;
@@ -248,11 +256,11 @@ ccl_device_forceinline bool integrator_try_fuse_constant_background(
 
   if (is_transparent_background_ray) {
     transparent = average(INTEGRATOR_STATE(state, path, throughput));
-#ifdef __PASSES__
+#  ifdef __PASSES__
     eval_background = (kernel_data.film.light_pass_flag & PASSMASK(BACKGROUND));
-#else
+#  else
     eval_background = false;
-#endif
+#  endif
   }
 
   Spectrum L = zero_spectrum();
@@ -277,12 +285,13 @@ ccl_device_forceinline bool integrator_try_fuse_constant_background(
   film_write_background(kg, state, L, transparent, is_transparent_background_ray, render_buffer);
   film_write_data_passes_background(kg, state, path_flag, render_buffer);
 
-#ifdef __DENOISING_FEATURES__
+#  ifdef __DENOISING_FEATURES__
   film_write_denoising_features_background(kg, state, path_flag, render_buffer);
-#endif
+#  endif
 
   integrator_path_terminate(kg, state, render_buffer, current_kernel);
   return true;
+#endif
 }
 
 /* Schedule next kernel to be executed after intersect closest.

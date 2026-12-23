@@ -37,6 +37,9 @@ namespace AngeloLink
 		int32 Count() const;
 		FBox Bounds() const;
 		int32 Triangles() const;
+		int32 SetMaterialParams(const FString& MaterialName, const FString& ParamsJson);
+		void SetPlaySyncCollision(bool bEnabled) { bPlaySyncCollision = bEnabled; }
+		bool IsPlaySyncCollision() const { return bPlaySyncCollision; }
 
 		void SetLive(bool bInLive) { bLive = bInLive; }
 		bool IsLive() const { return bLive; }
@@ -58,6 +61,7 @@ namespace AngeloLink
 		TSharedPtr<FPreviewMesh> Current;   // The newest mesh, re-applied when another level opens.
 		FString Package;
 		bool bLive = false;
+		bool bPlaySyncCollision = true;
 		bool bExiting = false;   // The editor is tearing its world down: no UObject work any more.
 		FTSTicker::FDelegateHandle TickHandle;
 		FDelegateHandle MapOpenedHandle;

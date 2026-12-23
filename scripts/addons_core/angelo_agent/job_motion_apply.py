@@ -357,8 +357,14 @@ def _clip_steps(runner, clip, settled, lifted):
     if rested:
         notes.append("%d channels the previous action keyed held at the rig's rest" % rested)
     runner.ready = {"action": action, "slot": copy.animation_data.action_slot, "frames": frames, "replacing": True}
+    engine = getattr(runner, "active_engine", "kimodo")
+    backend = getattr(runner, "encoder_on", "cpu") or "cpu"
+    model_label = getattr(runner, "model_label", None) or (
+        "Kimodo-GGML (%s)" % backend.upper() if engine == "kimodo_ggml" else "Kimodo-SOMA-RP-v1.2")
     receipt = spec.receipt(action.name, len(frames), round(len(frames) / fps, 2), checks, {},
-                           runner.request["seed"], "Kimodo-SOMA-RP-v1.2", notes)
+                           runner.request["seed"], model_label, notes)
+    receipt["engine"] = engine
+    receipt["backend"] = backend
     if result.get("match"):
         receipt["match"] = result["match"]
     return receipt

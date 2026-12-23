@@ -2,11 +2,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Aggregated Angelo v2.7.0 + v3.0.0 native-action specs, rules, references & dispatch (NO_NUMPY_OK)."""
 
+from . import action_v330_registry as _v330
 from . import agent_ux_spec as _aux
 from . import arch_bim_spec as _arch
 from . import foliage_program as _fol
 from . import game_dev_spec as _gdev
 from . import garment_pattern_graph_spec as _gpat
+from . import hair_v330_spec as _h330
+from . import image_to_pbr_spec as _i2pbr
 from . import jewelry_spec as _jwl
 from . import pro_dcc_spec as _pdcc
 from . import v27_char_spec as _char
@@ -30,8 +33,14 @@ V300_SCHEMAS = {
     **_pdcc.PRO_DCC_SCHEMAS,
     **_fol.FOLIAGE_SCHEMAS,
     **_gpat.GARMENT_PATTERN_GRAPH_SCHEMAS,
+    **_h330.HAIR_V330_SCHEMAS,
+    **_i2pbr.IMAGE_TO_PBR_SCHEMAS,
     **_jwl.JEWELRY_SCHEMAS,
+    **_v330.V330_SCHEMAS,
 }
+
+V300_CREATE_KINDS = _v330.V330_CREATE_KINDS
+V300_CREATES = dict(_v330.V330_CREATES)
 
 V300_SCENE_KINDS = (
     _phys.V27_PHYSICS_SCENE_KINDS
@@ -46,7 +55,10 @@ V300_SCENE_KINDS = (
     | _pdcc.PRO_DCC_SCENE_KINDS
     | _fol.FOLIAGE_SCENE_KINDS
     | _gpat.GARMENT_PATTERN_GRAPH_SCENE_KINDS
+    | _h330.HAIR_V330_SCENE_KINDS
+    | _i2pbr.IMAGE_TO_PBR_SCENE_KINDS
     | _jwl.JEWELRY_SCENE_KINDS
+    | _v330.V330_SCENE_KINDS
 )
 
 V300_MUTATIONS = {
@@ -62,7 +74,10 @@ V300_MUTATIONS = {
     **_pdcc.PRO_DCC_MUTATIONS,
     **_fol.FOLIAGE_MUTATIONS,
     **_gpat.GARMENT_PATTERN_GRAPH_MUTATIONS,
+    **_h330.HAIR_V330_MUTATIONS,
+    **_i2pbr.IMAGE_TO_PBR_MUTATIONS,
     **_jwl.JEWELRY_MUTATIONS,
+    **_v330.V330_MUTATIONS,
 }
 
 V300_NOTES = {
@@ -78,7 +93,10 @@ V300_NOTES = {
     **_pdcc.PRO_DCC_NOTES,
     **_fol.FOLIAGE_NOTES,
     **_gpat.GARMENT_PATTERN_GRAPH_NOTES,
+    **_h330.HAIR_V330_NOTES,
+    **_i2pbr.IMAGE_TO_PBR_NOTES,
     **_jwl.JEWELRY_NOTES,
+    **_v330.V330_NOTES,
 }
 
 V300_GEOMETRY_KEEPS = (
@@ -94,7 +112,10 @@ V300_GEOMETRY_KEEPS = (
     | _pdcc.PRO_DCC_GEOMETRY_KEEPS
     | _fol.FOLIAGE_GEOMETRY_KEEPS
     | _gpat.GARMENT_PATTERN_GRAPH_GEOMETRY_KEEPS
+    | _h330.HAIR_V330_GEOMETRY_KEEPS
+    | _i2pbr.IMAGE_TO_PBR_GEOMETRY_KEEPS
     | _jwl.JEWELRY_GEOMETRY_KEEPS
+    | _v330.V330_GEOMETRY_KEEPS
 )
 
 
@@ -112,7 +133,10 @@ def v300_spec_rules():
         **_pdcc.pro_dcc_spec_rules(),
         **_fol.foliage_spec_rules(),
         **_gpat.garment_pattern_graph_spec_rules(),
+        **_h330.hair_v330_spec_rules(),
+        **_i2pbr.image_to_pbr_spec_rules(),
         **_jwl.jewelry_spec_rules(),
+        **_v330.v330_spec_rules(),
     }
 
 
@@ -129,7 +153,10 @@ def v300_references(operation):
         + list(_pdcc.pro_dcc_references(operation))
         + list(_fol.foliage_references(operation))
         + list(_gpat.garment_pattern_graph_references(operation))
+        + list(_h330.hair_v330_references(operation))
+        + list(_i2pbr.image_to_pbr_references(operation))
         + list(_jwl.jewelry_references(operation))
+        + list(_v330.v330_references(operation))
     )
 
 
@@ -161,11 +188,13 @@ def v300_written_extra(operation):
         op = str(p.get("operation", "")).upper()
         if op == "SEAT_CUT" or (op == "RING_ENGRAVE" and p.get("apply_boolean", True)):
             return [p["host_object"]]
+    if kind == "hair_physics_rig" and p.get("target_armature"):
+        return [p["target_armature"]]
     if kind == "jewelry_preflight":
         op = str(p.get("operation", "")).upper()
         if op == "THICKEN_THIN_WALLS" or (op == "PREFLIGHT_CHECK" and p.get("create_heatmap", True)):
             return [h for h in p.get("target_objects", ()) if isinstance(h, str) and h]
-    return []
+    return _v330.v330_written_extra(operation)
 
 
 def v300_work_counts(kind, params, base_counts):
@@ -219,6 +248,8 @@ def v300_work_counts(kind, params, base_counts):
             tl = max(4, len(str(params.get("engrave_text", "18K"))))
             return v + tl * 120, e + tl * 240, f + tl * 120
         return v + 600, e + 1200, f + 600
+    if kind in _v330.V330_SCHEMAS:
+        return _v330.v330_work_counts(kind, params, base_counts)
     return v, e, f
 
 
@@ -329,7 +360,7 @@ def v300_apply_scene_or_create_kernel(context, operation):
     if kind == "jewelry_preflight":
         from .jewelry_program import apply_jewelry_preflight
         return apply_jewelry_preflight(context, operation)
-    return None
+    return _v330.v330_apply_scene_or_create_kernel(context, operation)
 
 
 def v300_apply_object_kernel(context, obj, operation):
@@ -379,4 +410,10 @@ def v300_apply_object_kernel(context, obj, operation):
     if kind == "flesh_dynamic_sim":
         from .flesh_time_ops import apply_flesh_dynamic_sim
         return apply_flesh_dynamic_sim(context, obj, operation)
-    return None
+    if kind in _h330.HAIR_V330_SCHEMAS:
+        from .hair_v330_program import apply_hair_v330_op
+        return apply_hair_v330_op(context, obj, operation)
+    if kind == "image_to_pbr":
+        from .image_to_pbr_ops import apply_image_to_pbr
+        return apply_image_to_pbr(context, obj, operation)
+    return _v330.v330_apply_object_kernel(context, obj, operation)

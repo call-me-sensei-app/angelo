@@ -44,10 +44,15 @@ TOOL_HINTS = {
     ("magnific_api", "result"): ("creations_get",),
     ("higgsfield_api", "image"): ("generate_image_soul", "generate_image", "text_to_image", "soul"),
     ("higgsfield_api", "happy_wan"): ("happy_wan", "generate_video", "text_to_video", "image_to_video"),
+    ("higgsfield_api", "kling"): ("kling_4_5", "kling_video", "kling", "generate_video", "image_to_video", "text_to_video"),
     ("higgsfield_api", "video"): ("generate_video_dop", "generate_video", "image_to_video", "text_to_video"),
     ("higgsfield_api", "motion"): ("motion_transfer", "genjutsu", "generate_video"),
-    ("higgsfield_api", "status"): ("get_job_status", "wait_for_job", "higgsfield_wait_for_job", "higgsfield_get_job",
-                                   "check_status", "get_task_status", "get_status", "get_job"),
+    ("higgsfield_api", "status"): ("get_job_status", "wait_for_job", "higgsfield_wait_for_job", "higgsfield_get_job", "check_status", "get_task_status", "get_status", "get_job"),
+    ("kling_api", "text_video"): ("text_to_video", "create_text_to_video", "generate_video", "video_generation", "create_video"),
+    ("kling_api", "image_video"): ("image_to_video", "create_image_to_video", "generate_video", "video_generation", "create_video"),
+    ("kling_api", "status"): ("get_task", "query_task", "get_task_status", "task_status", "check_task", "get_video_task", "query_video_task"),
+    ("kling_api", "result"): ("get_task", "query_task", "get_task_result", "get_video_result"),
+    ("kling_api", "upload"): ("upload_image", "upload_file", "create_upload"),
     ("scenario_api", "image"): ("model_run", "generate_image", "text_to_image", "txt2img", "generate"),
     ("scenario_api", "img2img"): ("model_run", "image_to_image", "img2img", "generate_image", "generate"),
     ("scenario_api", "models"): ("models_list", "list_models", "get_models", "models"),
@@ -99,9 +104,9 @@ _ALIASES = {
     "job_ids": ("task_ids", "task_id"),
     "image": ("image_b64", "image_url", "image_data_uri"),
     "image_url": ("image_url", "image_data_uri"),
-    "tail_image_url": ("last_image_url",),
-    "end_image_url": ("last_image_url",),
-    "last_frame_url": ("last_image_url",),
+    "start_image_url": ("image_url", "image_data_uri"), "first_frame_url": ("image_url", "image_data_uri"),
+    "first_frame": ("image_url", "image_b64"), "last_frame": ("last_image_url", "second_image_b64"),
+    "tail_image_url": ("last_image_url",), "end_image_url": ("last_image_url",), "last_frame_url": ("last_image_url",),
     "reference_image": ("second_image_b64", "second_image_url"),
     "style_reference_image": ("second_image_b64", "second_image_url"),
     "light_reference_image": ("second_image_b64", "second_image_url"),
@@ -372,11 +377,12 @@ def role_for(service, kind, model, has_refs):
             return "style"
         return "creative"
     if service == "higgsfield_api":
-        if kind == "IMAGE":
-            return "image"
-        if "happy-wan" in model:
-            return "happy_wan"
+        if kind == "IMAGE": return "image"
+        if "happy-wan" in model: return "happy_wan"
+        if "kling" in model: return "kling"
         return "motion" if "motion" in model else "video"
+    if service == "kling_api":
+        return "image_video" if has_refs else "text_video"
     if service == "scenario_api":
         return "img2img" if has_refs else "image"
     if kind == "3D":
@@ -484,4 +490,11 @@ def build_candidates(service, kind, model, prompt, options, prepared, scope=("",
         ep, body = fal_endpoint_and_body(kind, model, prompt, opts, video_inputs=vi, ref_urls=urls)
         candidates["endpoint_id"] = ep
         candidates["input_body"] = body
+    elif service == "kling_api":
+        candidates["provider_model_id"] = model
+        k_settings = {k: v for k, v in {"duration": opts.get("duration"), "resolution": opts.get("resolution"),
+                                        "aspect_ratio": opts.get("aspect") or opts.get("aspect_ratio")}.items() if v}
+        if vi.get("first"):
+            k_settings.pop("aspect_ratio", None)
+        candidates["settings"] = k_settings
     return candidates

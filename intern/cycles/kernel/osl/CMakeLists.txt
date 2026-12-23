@@ -78,17 +78,27 @@ if(WITH_OSL_LAZY_DLOPEN)
     PRIVATE bf::dependencies::openimageio
     PRIVATE bf::dependencies::optional::pugixml
   )
-  set_target_properties(angelo_osl_bridge PROPERTIES
-    OUTPUT_NAME "angelo_osl_bridge"
-    INSTALL_NAME_DIR "@rpath"
-    BUILD_WITH_INSTALL_RPATH ON
-    INSTALL_RPATH "@loader_path"
-  )
-  target_link_options(angelo_osl_bridge PRIVATE
-    -Wl,-undefined,dynamic_lookup
-    -Wl,-dead_strip
-    -Wl,-exported_symbol,_angelo_osl_bridge_get_api
-  )
+  if(APPLE)
+    set_target_properties(angelo_osl_bridge PROPERTIES
+      OUTPUT_NAME "angelo_osl_bridge"
+      INSTALL_NAME_DIR "@rpath"
+      BUILD_WITH_INSTALL_RPATH ON
+      INSTALL_RPATH "@loader_path"
+    )
+    target_link_options(angelo_osl_bridge PRIVATE
+      -Wl,-undefined,dynamic_lookup
+      -Wl,-dead_strip
+      -Wl,-exported_symbol,_angelo_osl_bridge_get_api
+    )
+  else()
+    set_target_properties(angelo_osl_bridge PROPERTIES
+      OUTPUT_NAME "angelo_osl_bridge"
+      INSTALL_RPATH "$ORIGIN"
+    )
+    target_link_options(angelo_osl_bridge PRIVATE
+      -Wl,--allow-shlib-undefined
+    )
+  endif()
 else()
   cycles_add_library(cycles_kernel_osl "${LIB}" ${SRC} ${HEADER_SRC})
 endif()

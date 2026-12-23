@@ -53,8 +53,16 @@ def _held(depsgraph, last):
     from . import stage_links
     if depsgraph is None:
         return   # Never evaluated: nothing was built.
-    blocks = stage_links._blocks(last.stage)
+    blocks = list(stage_links._blocks(last.stage))
     owned = {int(block.session_uid) for block in blocks}
+    for block in getattr(last, "blocks", ()):
+        try:
+            uid = int(block.session_uid)
+        except ReferenceError:
+            continue
+        if uid not in owned:
+            owned.add(uid)
+            blocks.append(block)
     stage_routes._tripwire(depsgraph, SimpleNamespace(blocks=blocks, allowed=last.allowed | owned))
 
 

@@ -10,9 +10,9 @@ V230_GUIDES = (
           "Full anime and stylized 3D pipeline: builds clean-quad anime character bases (Genshin/Shonen/Shojo/Chibi, "
           "A/T pose with landmarks), layered parallax anime eye kits and mouth interiors, fitted haircuts and custom "
           "locks, bilaterally symmetric Genshin/Star-Rail face shadow SDF shaders, BVH-cleared starter/custom "
-          "garment fitting, quantitative character QC checks, plus 2/3-band cel shaders (EEVEE Cel, NPR Light or "
-          "Cycles Toon), inverted-hull outlines, ellipsoidal face normals, Grease Pencil v3 Line Art, stylized hair "
-          "strands and 3-point anime lighting.",
+          "garment fitting, quantitative character QC checks, plus Blender 5.3 per-light NPR stylized shaders "
+          "(default NPR Light node group with Cycles fallback, EEVEE Cel, or Cycles Toon), inverted-hull outlines, "
+          "ellipsoidal face normals, Grease Pencil v3 Line Art, stylized hair strands and 3-point anime lighting.",
           "Chat bar §1 or F3 > Anime & Stylized: a non-modal corner card over the 3D view with shader style and band "
           "controls, outline thickness presets, face normal mode, and Line Art, Hair Strand and 3-Point Lighting "
           "actions. For swept fur, plush, velvet, opal and hammered metal use Material Properties > Surface Effects.",
@@ -31,7 +31,7 @@ V230_GUIDES = (
           "Open Engine Shaders provides optional Godot and Unity URP silhouette passes.",
           paths=(('Create', 'Render', 'Anime & Stylized'),),
           examples=({"operation": {"kind": "anime_cel_shader", "target": H,
-                                   "parameters": {"style": "EEVEE_CEL", "bands": 3}}},
+                                   "parameters": {"style": "NPR_LIGHT", "bands": 3}}},
                     {"operation": {"kind": "anime_character_base", "target": None,
                                    "parameters": {"style": "GENSHIN_MEDIUM", "body_type": "FEMALE",
                                                   "part": "FULL_BODY", "pose": "A_POSE"}}}),
@@ -470,4 +470,30 @@ V230_GUIDES = (
           examples=({"operation": {"kind": "pbr_paint_layer", "target": H, "parameters": {"operation": "APPLY_SMART_MATERIAL", "smart_preset": "WORN_STEEL"}}},),
           menu=("pbr_paint",), doc="native_coverage", heading="Bake every map at once", requires=("angelo.pbr_paint_card",),
           suggest="The person wants layered 3D PBR painting, smart wear/curvature materials, or non-destructive texture layers."),
+    Guide("image_to_pbr", "Image to PBR (single surface photo to 5-map PBR material)",
+          "Locally turns one photo into delighted Base Color (shadows and glare removed), Roughness, Tangent Normal, Height/Displacement, and Ambient Occlusion maps (plus optional Metallic and Seamless Tiling), wired onto the mesh automatically.",
+          "Chat bar §1, drop a photo on a mesh and choose Make PBR material, or F3 > Image to PBR.",
+          "angelo_scene_program operation image_to_pbr; or bpy.ops.angelo.image_to_pbr_card, bpy.ops.angelo.image_to_pbr_generate, and bpy.ops.angelo.image_to_pbr_export.",
+          paths=(('Model', 'Image to PBR'),),
+          examples=({"operation": {"kind": "image_to_pbr", "target": H, "parameters": {"operation": "GENERATE", "filepath": "tile_photo.png", "surface_type": "AUTO", "resolution": 1024}}},),
+          menu=("image_to_pbr",), doc="image_to_pbr", heading="Image to PBR", requires=("angelo.image_to_pbr_card",),
+          suggest="The person has a single photo or surface image and wants a full PBR material with Base Color, Roughness, Normal, Height, and AO maps."),
+    Guide("char_studio", "Character Studio (anthropometric tapes, pinned proportions, foot/nail anatomy, motion-fit 4-bone weights & textile PBR)",
+          "Measures any humanoid mesh with convex-hull tape girths and canonical inspection cameras, sculpts body proportions with Woodbury measurement pinning, details feet/hands (plantar squash, arch lift, toe grooves, nail beds), reduces skin weights to <=4 influences via exact motion-fitted simplex QP, and bakes export-ready weave/knit/lace/sheer textile PBR maps and per-panel garment fit maps.",
+          "Chat bar §1, View > Angelo, or F3 > Character Studio.",
+          "angelo_scene_program operations char_measure, char_proportion_sculpt, char_extremity_detail, char_skin_reduce, garment_textile_bake, and garment_fit_map; or bpy.ops.angelo.char_studio_card.",
+          paths=(('Model', 'Character Studio'),),
+          examples=({"operation": {"kind": "char_measure", "target": H, "parameters": {}}},
+                    {"operation": {"kind": "char_skin_reduce", "target": H, "parameters": {"max_influences": 4}}}),
+          menu=("char_studio",), doc="character_studio", heading="Character Studio", requires=("angelo.char_studio_card",),
+          suggest="The person wants anthropometric character measurements, cm-pinned body proportions, foot/hand plantar or nail detail, motion-fitted 4-bone skin weight reduction, procedural baked textile PBR maps, or garment strain/contact fit maps."),
+    Guide("fracture_damage", "Fracture & Edge Damage (live non-destructive fracture, 3D cut gizmo, interior relief, edge chipping & shard bake)",
+          "Applies a non-destructive procedural Geometry Nodes modifier for manifold meshes with Auto PCA-aligned iterative cuts, Manual live 3D viewport cut-plane gizmos, displaced interior relief, hairline cracks, SDF-intersected geometric edge chipping with Harden Boundary and Bounding Box ground masking, optional auto-Solidify for open shells, Weighted Normals finishing, and one-click Bake to Shards with optional Active Rigid Bodies.",
+          "Chat bar §1, View > Angelo, or F3 > Fracture & Edge Damage.",
+          "angelo_scene_program operations fracture_edge_damage and fracture_bake_shards; or bpy.ops.angelo.fracture_damage_card / bpy.ops.angelo.fracture_edge_damage / bpy.ops.angelo.fracture_bake_shards.",
+          paths=(('Model', 'Fracture & Edge Damage'),),
+          examples=({"operation": {"kind": "fracture_edge_damage", "target": H, "parameters": {"operation": "APPLY", "preset": "STONE_RUINS"}}},
+                    {"operation": {"kind": "fracture_bake_shards", "target": H, "parameters": {"add_rigid_body": True, "keep_source_hidden": True}}}),
+          menu=("fracture_damage",), doc="fracture_damage", heading="Fracture & Edge Damage", requires=("angelo.fracture_damage_card",),
+          suggest="The person wants non-destructive procedural fracture, interactive 3D cut-plane slicing, geometric edge chipping or weathering on stone/concrete/masonry, hairline cracks, or baking live fracture chunks into separate rigid-body shards."),
 )

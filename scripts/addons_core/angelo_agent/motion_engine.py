@@ -23,7 +23,7 @@ from pathlib import Path
 
 from . import essential_environment
 
-WORKERS = {"kimodo": "kimodo_worker.py", "motionbricks": "motionbricks_worker.py"}   # Engine (= its pack) -> script.
+WORKERS = {"kimodo": "kimodo_worker.py", "kimodo_ggml": "kimodo_ggml_worker.py", "motionbricks": "motionbricks_worker.py"}   # Engine (= its pack) -> script.
 STDERR_TAIL = 60   # Lines of the worker's log kept for a failure report (never shown raw to the agent).
 
 
@@ -68,7 +68,8 @@ def worker_script(engine):
 # launcher's SSL_CERT_FILE); never Blender's or Angelo's Python settings. Windows names match in any case and are kept
 # upper-case.
 CHILD_ENV = ("TEMP", "TMP", "LC_ALL", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy",
-             "all_proxy", "no_proxy", "CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "PIP_CERT", "REQUESTS_CA_BUNDLE")
+             "all_proxy", "no_proxy", "CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "PIP_CERT", "REQUESTS_CA_BUNDLE",
+             "KIMODO_TEXT_LAYER_CHUNK", "GGML_BACKEND", "ANGELO_KIMODO_GGML_DIR")
 
 
 def child_environment(environ=None, platform=None):
@@ -104,6 +105,9 @@ class Engine:
 
     def _start(self):
         env = child_environment()
+        for proxy_key in list(env):
+            if proxy_key.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+                env.pop(proxy_key, None)
         env.update(self.environment)
         env.update(PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
                    HF_HUB_DISABLE_TELEMETRY="1", LOCAL_CACHE="true")

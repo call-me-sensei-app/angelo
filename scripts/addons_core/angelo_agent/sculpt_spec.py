@@ -55,7 +55,7 @@ def tool(name, description, properties, readonly):
 
 
 SCULPT_TOOLS = [
-    tool("angelo_inspect_sculpt", "Inspect sculpt mesh: world bounds, density, masks, modifiers, snapped surface probes, mesh_revision (names untrusted). MULTIRES_CONTROLS_ONLY: prepare with add_levels=0 then pick lower level. Call per new target.",
+    tool("angelo_inspect_sculpt", "Inspect sculpt mesh & mesh_revision: world bounds, density, masks, modifiers, snapped surface probes (names untrusted). MULTIRES_CONTROLS_ONLY: prepare with add_levels=0 then pick lower level. Call per new target.",
          {"object": OBJECT, "probes": {"type": "array", "items": VECTOR, "maxItems": 64}}, True),
     tool("angelo_prepare_sculpt", "Enter sculpt mode on mesh, adding 0-3 non-destructive Multires levels (<=1M working points). Needs positive uniform scale (no reflection/shear), mesh_revision & approval. Preserves masks/UVs/modifiers; no voxel-remesh/dyntopo. Inspect/restore on partial fail.",
          {"object": OBJECT, "mesh_revision": REVISION, "add_levels": {"type": "integer", "minimum": 0, "maximum": 3}}, False),

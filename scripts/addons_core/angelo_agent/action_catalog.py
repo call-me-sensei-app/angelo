@@ -35,6 +35,7 @@ from . import (
     action_selectors as _selectors, action_spatial_spec as _spatial, action_boolean_spec as _bools,
     action_ergonomics as _ergo, action_anime_spec as _anime, action_w4_registry as _w4, wrapped_op_kinds,
     cloth_refit_spec as _cloth_refit, action_v250_registry as _v250, action_v260_registry as _v260,
+    v330_mesh_pipeline_spec as _mpipe,
 )
 from .geometry_node_work import geometry_node_work  # noqa: F401  Re-exported: action_nodes, action_budget read it.
 # (canonical result, raw operation) -> None
@@ -130,13 +131,8 @@ def validate_operation(operation):
     if kind == 'mesh_recalculate_normals' and params['topology_digest'] is not None and (
             params['index_scope'] != 'CURRENT' or not params['face_indices']):
         raise ValueError('A planned topology digest requires explicit CURRENT face indexes')
-    selector, edge_selector = params.get('face_selector'), params.get('edge_selector')
-    _selectors.validate_face_selector(selector, params.get('face_indices'))
-    _selectors.validate_edge_selector(edge_selector, params.get('edge_indices'))
-    if kind in {'mesh_extrude', 'mesh_inset', 'mesh_subdivide', 'mesh_delete'} and not params['face_indices'] and selector is None:
-        raise ValueError('This mesh action requires explicit face indexes or a rule-based selector')
-    if kind == 'mesh_bevel' and not params['edge_indices'] and edge_selector is None:
-        raise ValueError('Bevel requires explicit edge indexes or a rule-based selector')
+    from .v330_selector_handles_spec import validate_selector_and_out
+    validate_selector_and_out(kind, params)
     if kind == 'mesh_extrude' and math.sqrt(sum(value * value for value in params['translation'])) < .000001:
         raise ValueError('Extrusion translation must be nonzero')
     if kind == 'mesh_bend' and (abs(params['rise']) < .000001 or params['axis'] == params['up']):
@@ -160,6 +156,7 @@ def validate_operation(operation):
         operand = MODIFIER_OPERANDS.get(params['type'])
         if operand and settings.get(operand) == result['target']:
             raise ValueError('A modifier operand (Boolean, Shrinkwrap target or Curve object) cannot be the target')
+        _mpipe.validate_widened_modifier(kind, result['target'], params)
     if kind in {'shader_nodes', 'geometry_nodes'}:
         validate_graph(params, 'SHADER' if kind == 'shader_nodes' else 'GEOMETRY')
         raw = operation['parameters']['nodes']
@@ -244,10 +241,13 @@ def affected_references(operation):
     params = operation['parameters']
     refs = [] if operation['target'] is None else [operation['target']]
     if operation['kind'] in {'modifier_add', 'modifier_configure'} and params['type'] in MODIFIER_OPERANDS:
-        refs.append(params['settings'][MODIFIER_OPERANDS[params['type']]])
+        if (ptr := params['settings'].get(MODIFIER_OPERANDS[params['type']])) is not None:
+            refs.append(ptr)
     if operation['kind'] in {'modifier_add', 'modifier_configure'} and params['type'] in ('MIRROR', 'SIMPLE_DEFORM'):
         opt_ptr = params['settings'].get('mirror_object' if params['type'] == 'MIRROR' else 'origin')
         if opt_ptr is not None: refs.append(opt_ptr)
+    if operation['kind'] in {'modifier_add', 'modifier_configure'}:
+        refs.extend(_mpipe.widened_modifier_references(params))
     if operation['kind'] == 'parent_set' and params['parent'] is not None:
         refs.append(params['parent'])
     if operation['kind'] == 'constraint_add' and params['target'] is not None:
@@ -288,7 +288,7 @@ def written_references(operation):
     operation = validate_operation(operation)
     if operation['kind'] in WRAPPED_KINDS:   # Its target when it mutates it, and its write handles.
         return wrapped_op_kinds.written(operation)
-    refs = [] if (operation['target'] is None or operation['kind'] == 'shape_key_sync'
+    refs = [] if (operation['target'] is None or operation['kind'] in {'shape_key_sync', 'char_measure'}
                   or _anime.anime_read_only_target(operation) or _v250.v250_read_only_target(operation)) else [operation['target']]
     if operation['kind'] == 'object_join' or (operation['kind'] == 'batch' and batch_spec.moves_sources(
             operation['parameters'])):  # A batch that places or varies its unit moves the sources too.
@@ -489,12 +489,11 @@ def estimated_work(operation, shape=None):
     if kind == 'geometry_nodes':
         evaluated = max(evaluated, geometry_node_work(params, counts))
     if kind in {'modifier_add', 'modifier_configure'}:
-        settings = params['settings']  # Left out: a new modifier's Blender default (the kernel bounds the result).
-        multiplier = {'SUBSURF': 4 ** settings.get('levels', 1),  # Viewport levels, as action_budget.
-                      'MIRROR': 2 ** sum(settings.get('axes', [True])), 'SOLIDIFY': 3,
-                      'BEVEL': (settings.get('segments', 1) + 1) ** 2 + 4, 'ARRAY': settings.get('count', 2),
-                      'SCREW': (max(settings.get('steps', 16), settings.get('render_steps', 16)) + 1)
-                               * settings.get('iterations', 1)}.get(params['type'], 1)
+        settings = params['settings']
+        multiplier = _mpipe.widened_modifier_multiplier(params['type'], settings) or {
+            'SUBSURF': 4 ** settings.get('levels', 1), 'MIRROR': 2 ** sum(settings.get('axes', [True])), 'SOLIDIFY': 3,
+            'SCREW': (max(settings.get('steps', 16), settings.get('render_steps', 16)) + 1) * settings.get('iterations', 1),
+        }.get(params['type'], 1)
         evaluated *= multiplier
     return {'vertices': vertices, 'edges': edges, 'faces': faces, 'evaluated_vertices': evaluated,
             'work_units': max(1, vertices + edges + faces + evaluated)}

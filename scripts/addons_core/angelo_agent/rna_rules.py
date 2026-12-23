@@ -29,6 +29,7 @@ structs from their callers, so host tests use stand-ins.
 
 from .refusal_codes import refusal_code, refusal_details
 from .rna_fields import property_declarations
+from . import rna_v330_paths as _v330_rna
 
 import functools
 import math
@@ -53,14 +54,14 @@ SCENE_ROOTS = frozenset({
     "simulation_frame_start", "simulation_frame_end", "sync_mode", "playback_loop_mode", "use_nodes",
     "unit_settings", "gravity", "use_gravity", "render", "safe_areas", "use_audio", "use_audio_scrub",
     "audio_doppler_speed", "audio_doppler_factor", "audio_distance_model", "audio_volume", "view_settings",
-    "display_settings", "sequencer_colorspace_settings", "eevee", "grease_pencil_settings", "hydra", "cycles"})
+    "display_settings", "sequencer_colorspace_settings", "eevee", "grease_pencil_settings", "hydra", "cycles"}) | _v330_rna.SCENE_ROOTS_V330
 # The datablock pointers a path may cross: (owner, first segment) -> family.
 ID_HOPS = {(OBJECT, "data"): "data", (OBJECT, "active_material"): "material", (SCENE, "world"): "world"}
 DENIED_SEGMENTS = frozenset({
     "animation_data", "library", "library_weak_reference", "override_library", "asset_data", "preview", "original",
     "rna_type", "id_data", "tool_settings", "sequence_editor", "cursor", "annotation", "active_clip",
     "background_set", "compositing_node_group", "rigidbody_world", "use_autopack", "node_tree", "shape_keys",
-    "texture", "image", "font", "parent", "users", "tag", "is_evaluated", "session_uid"})
+    "texture", "image", "font", "parent", "users", "tag", "is_evaluated", "session_uid"}) - _v330_rna.UNBLOCKED_SEGMENTS_V330
 # Object channels the transform, parent_set and keyframe kinds own (with their rotation-mode rules).
 TRANSFORM_PATHS = frozenset({"location", "rotation_euler", "rotation_quaternion", "rotation_axis_angle", "rotation_mode",
                              "scale", "delta_location", "delta_rotation_euler", "delta_rotation_quaternion",
@@ -70,12 +71,13 @@ _FILE_WORDS = ("filepath", "file_path", "directory", "filename", "dirpath")
 _SCRIPT_WORDS = ("driver", "expression", "script", "python", "text_block")
 DENIED_STRUCTS = frozenset({"ToolSettings", "AnimData", "Library", "IDOverrideLibrary", "AssetMetaData",
                             "ImagePreview", "SequenceEditor", "View3DCursor", "RigidBodyWorld", "PointCache",
+                            "MotionPath",
                             # An image Empty's data is an Image. Its writable RNA includes pixel buffers.
                             "Image",
                             "Preferences", "AddonPreferences", "KeyingSet", "TimelineMarker",
                             # Another bone (B-Bone custom handles, custom-shape transforms): a
                             # bone_set path writes only the bone it names.
-                            "Bone", "PoseBone", "EditBone"})
+                            "Bone", "PoseBone", "EditBone"}) - _v330_rna.UNBLOCKED_STRUCTS_V330
 FILE_SUBTYPES = frozenset({"FILE_PATH", "DIR_PATH", "FILE_NAME", "BYTE_STRING", "PASSWORD"})
 # Python-defined settings admitted one by one: Cycles' scene render settings as Blender 5.3 defines them
 # (cycles/properties.py). Writing one of CYCLES_PLAIN runs no Python: it has no callback of any kind (update, get,
@@ -114,8 +116,10 @@ PROVEN_RUNTIME = frozenset("cycles." + name for name in CYCLES_PLAIN + CYCLES_PA
 # Python. test_blender_game_physics audits the installed definitions against this.
 GAME_PHYSICS = frozenset("angelo_physics." + name for name in (
     "body", "mass", "shape", "fit", "axis", "size", "radius", "height", "offset", "collision_only"))
-ADMITTED_RUNTIME = PROVEN_RUNTIME | GAME_PHYSICS
+ADMITTED_RUNTIME_BY_OWNER = _v330_rna.build_admitted_runtime_by_owner(PROVEN_RUNTIME, GAME_PHYSICS)
+ADMITTED_RUNTIME = PROVEN_RUNTIME | GAME_PHYSICS | _v330_rna.PROVEN_RUNTIME_V330
 LEAF_TYPES = frozenset({"BOOLEAN", "INT", "FLOAT", "ENUM", "STRING", "POINTER"})
+runtime_admitted = lambda holder, path: _v330_rna.is_admitted_runtime_for(holder, path, ADMITTED_RUNTIME_BY_OWNER)  # noqa: E731
 
 
 _REFUSAL_POLICY = {
@@ -161,7 +165,8 @@ def _screen_path_valid(text, struct):
         return ("CUSTOM_PROPERTY_OR_INDEX", "custom properties and indexed collections are not addressable")
     segments = text.lower().split(".")
     if any(word in segment for segment in segments for word in _FILE_WORDS) or any(
-            segment == "path" or (segment.endswith("_path") and not segment.startswith(("use_", "show_")))
+            segment == "path" or (segment.endswith("_path") and not segment.startswith(("use_", "show_"))
+                                  and segment not in _v330_rna.UNBLOCKED_SEGMENTS_V330)
             for segment in segments):
         return ("FILE_PATH", "file paths are external effects; use the file tools or reviewed Python")
     if any(word in segment for segment in segments for word in _SCRIPT_WORDS) or "text" in segments:
@@ -235,7 +240,7 @@ def resolve(owner, path, owner_kind=None, *, allocate=True):
 
 def leaf_problem(holder, prop, path):
     """(code, path, detail) when a leaf property is not natively writable, else None."""
-    if getattr(prop, "is_runtime", False) and path not in ADMITTED_RUNTIME:
+    if getattr(prop, "is_runtime", False) and not runtime_admitted(holder, path):
         return "RUNTIME_PROPERTY", path, "Python-defined settings may run Python callbacks"
     if prop.type not in LEAF_TYPES:
         return "NOT_A_SETTING", path, "%s is a collection, not a setting" % prop.identifier
@@ -320,6 +325,8 @@ def check_value(prop, path, value):
                 raise PropertyPathError("RNA_TYPE_MISMATCH", path, "expected a finite number")
             if kind in {"INT", "FLOAT"} and not prop.hard_min <= item <= prop.hard_max:
                 raise PropertyPathError("RNA_RANGE", path, "outside RNA's range %g..%g" % (prop.hard_min, prop.hard_max))
+            if kind in {"INT", "FLOAT"} and _v330_rna.clamp_cycles_value(path, item) != item:
+                raise PropertyPathError("RNA_RANGE", path, "outside safe Cycles range")
         return
     if kind == "ENUM":
         flag = getattr(prop, "is_enum_flag", False)
@@ -457,11 +464,11 @@ def writable_settings(rna, prefix="", depth=0, max_depth=3, out=None, limit=600,
         if prop.type == "POINTER" and getattr(prop.fixed_type, "identifier", None) not in (None, "Object", "ID"):
             fixed = prop.fixed_type
             is_id = any(base.identifier == "ID" for base in _bases(fixed))
-            if (depth < max_depth and not is_id and not getattr(prop, "is_runtime", False)
-                    and fixed.identifier not in DENIED_STRUCTS):
+            is_rt_ok = (not getattr(prop, "is_runtime", False)) or (prop.identifier in _v330_rna.RUNTIME_STRUCT_POINTERS_V330)
+            if depth < max_depth and not is_id and is_rt_ok and fixed.identifier not in DENIED_STRUCTS:
                 writable_settings(fixed, path + ".", depth + 1, max_depth, out, limit, struct)
             continue
-        if leaf_problem(None, prop, path) is None:
+        if leaf_problem(rna, prop, path) is None:
             out.append(describe(prop, path))
     return out
 
@@ -479,7 +486,7 @@ def describe(prop, path):
     if prop.type in {"BOOLEAN", "INT", "FLOAT"} and getattr(prop, "array_length", 0):
         record["length"] = prop.array_length
     if prop.type == "ENUM":
-        record["items"] = [item.identifier for item in list(prop.enum_items)[:48]]
+        record["items"] = _v330_rna.safe_enum_items(prop, limit=48)
         if getattr(prop, "is_enum_flag", False):
             record["flag"] = True
     if prop.type == "STRING" and getattr(prop, "length_max", 0):

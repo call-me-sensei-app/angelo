@@ -83,7 +83,8 @@ param(
     [string]$SignChainFile = $env:ANGELO_SIGN_CHAIN_FILE,
     # Remote signing, second pass (-Sign, ANGELO_SIGN_BACKEND=Presigned): the signing VM's copy of the packed MSI.
     [string]$SignedMsi = "",
-    [switch]$AllowNoUpdateKey
+    [switch]$AllowNoUpdateKey,
+    [switch]$SlimOptionalPacks
 )
 $ErrorActionPreference = "Stop"
 $started = Get-Date
@@ -261,6 +262,9 @@ $arguments = @(
     # A release carries no GTest seam (sources compiled WITH_GTESTS for their tests, wm_angelo_wake.cc's among
     # them), even from a build folder whose cache once had the tests on.
     "-DWITH_GTESTS=OFF",
+    # Prune unused build-only Python wheels and pack shipped bytecode into .angelo_bytecode.pak in INSTALL and CPack staging.
+    "-DANGELO_PRUNE_INSTALL_BUNDLE=ON",
+    $(if ($SlimOptionalPacks -or $env:ANGELO_SLIM_OPTIONAL_PACKS -eq "1") { "-DANGELO_SLIM_OPTIONAL_PACKS=ON" } else { "-DANGELO_SLIM_OPTIONAL_PACKS=OFF" }),
     # Explorer thumbnails (BlendThumb.dll; blender_release.cmake switches the handler on only for macOS).
     "-DWITH_BLENDER_THUMBNAILER=ON",
     # As Blender's Windows build machines (build_files/buildbot/config/blender_windows.cmake).
@@ -367,9 +371,18 @@ if (-not $bundledPython) { Save-Manifest; throw "no bundled python.exe below $bi
 $releaseChecks = Join-Path $SourceDir "scripts\angelo\release_checks.py"
 $pathsReport = Join-Path $BuildDir "angelo-builder-paths.json"
 $builderFolders = @("--identity-path", $SourceDir, "--identity-path", $BuildDir)   # long and 8.3 forms
-# What this INSTALL wrote (the LFS check above reads the same manifest); bin\Release also holds build-only output
-# (makesdna/makesrna/msgfmt .pdb, .exp, .lib) that no installer carries. The MSI payload scan below is the final word.
-$installedOnly = if (Test-Path $installManifest) { @("--files-from", $installManifest) } else { @() }
+# What this INSTALL wrote (including post-install .angelo_bytecode.pak & updated manifests created by install(CODE)).
+$scanManifest = $installManifest
+if (Test-Path $installManifest) {
+    $extraFiles = Get-ChildItem $bin -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -in @(".angelo_bytecode.pak", "component_packs_manifest.json") } |
+        ForEach-Object { $_.FullName }
+    if ($extraFiles) {
+        $scanManifest = Join-Path $BuildDir "install_manifest_with_generated.txt"
+        @(Get-Content $installManifest) + $extraFiles | Set-Content -Path $scanManifest -Encoding UTF8
+    }
+}
+$installedOnly = if (Test-Path $scanManifest) { @("--files-from", $scanManifest) } else { @() }
 & $bundledPython.FullName -I -B $releaseChecks builder-paths $bin @builderFolders @installedOnly --report $pathsReport
 if ($LASTEXITCODE -ne 0) { Save-Manifest; throw "builder paths or credentials would ship ($pathsReport)" }
 $manifest.built = Get-Date -Format o

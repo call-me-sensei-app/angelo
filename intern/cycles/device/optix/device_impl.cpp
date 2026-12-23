@@ -15,6 +15,9 @@
 #  include "scene/hair.h"
 #  include "scene/mesh.h"
 #  include "scene/object.h"
+#  ifdef WITH_OSL
+#    include "scene/osl.h"
+#  endif
 #  include "scene/pointcloud.h"
 #  include "scene/scene.h"
 
@@ -424,27 +427,14 @@ bool OptiXDevice::load_kernels(const uint64_t kernel_features)
     module_options.debugLevel = OPTIX_COMPILE_DEBUG_LEVEL_NONE;
   }
 
-  /* Specialize OptiX modules for the exact scene kernel_features bitmask so the OptiX compiler
-   * constant-folds unused feature branches across raygen/anyhit/callable programs. */
-  uint64_t bound_kernel_features = kernel_features;
-  OptixModuleCompileBoundValueEntry bound_value = {};
-  bound_value.pipelineParamOffsetInBytes = offsetof(KernelParamsOptiX, data) +
-                                           offsetof(KernelData, kernel_features);
-  bound_value.sizeInBytes = sizeof(bound_kernel_features);
-  bound_value.boundValuePtr = &bound_kernel_features;
-  bound_value.annotation = "kernel_data.kernel_features";
-
-  module_options.boundValues = &bound_value;
-  module_options.numBoundValues = 1;
+  /* Do not specialize OptiX modules on the full kernel_features bitmask via boundValues:
+   * doing so misses the OptiX disk cache and triggers a ~1.5s PTX->SASS recompile every time
+   * a scene toggles a single pass or feature bit, while uniform feature branches already fold
+   * cheaply in hardware. */
+  module_options.boundValues = nullptr;
+  module_options.numBoundValues = 0;
   module_options.payloadTypes = nullptr;
   module_options.numPayloadTypes = 0;
-
-  /* Pre-seed kernel_features in host launch params so any kernel launched before
-   * const_copy_to("data", ...) (e.g. displacement or volume eval) matches the bound value. */
-  update_launch_params(
-      offsetof(KernelParamsOptiX, data) + offsetof(KernelData, kernel_features),
-      &bound_kernel_features,
-      sizeof(bound_kernel_features));
 
   /* Default to no motion blur and two-level graph, since it is the fastest option. */
   pipeline_options.usesMotionBlur = false;
@@ -1039,7 +1029,8 @@ bool OptiXDevice::load_osl_kernels()
     }
     /* Other attribute access crashes when there are no layers. */
     int num_layers = 0;
-    osl_globals.ss->getattribute(group.get(), "num_layers", num_layers);
+    OSLManager::shading_system_getattribute(
+        osl_globals.ss, group.get(), "num_layers", OSL::TypeDesc::INT, &num_layers);
     if (num_layers == 0) {
       return OSLKernel{};
     }
@@ -1047,15 +1038,18 @@ bool OptiXDevice::load_osl_kernels()
     string osl_ptx;
     ustring fused_name;
 
-    osl_globals.ss->getattribute(group.get(), "group_fused_name", fused_name);
-    osl_globals.ss->getattribute(
-        group.get(), "ptx_compiled_version", OSL::TypeDesc::PTR, &osl_ptx);
+    OSLManager::shading_system_getattribute(
+        osl_globals.ss, group.get(), "group_fused_name", OSL::TypeDesc::STRING, &fused_name);
+    OSLManager::shading_system_getattribute(
+        osl_globals.ss, group.get(), "ptx_compiled_version", OSL::TypeDesc::PTR, &osl_ptx);
 
     int groupdata_size = 0;
-    osl_globals.ss->getattribute(group.get(), "llvm_groupdata_size", groupdata_size);
+    OSLManager::shading_system_getattribute(
+        osl_globals.ss, group.get(), "llvm_groupdata_size", OSL::TypeDesc::INT, &groupdata_size);
     if (groupdata_size == 0) {
       // Old attribute name from our patched OSL version as fallback.
-      osl_globals.ss->getattribute(group.get(), "groupdata_size", groupdata_size);
+      OSLManager::shading_system_getattribute(
+          osl_globals.ss, group.get(), "groupdata_size", OSL::TypeDesc::INT, &groupdata_size);
     }
     if (groupdata_size > 2048) { /* See 'group_data' array in kernel/osl/osl.h */
       set_error(
@@ -1135,9 +1129,11 @@ bool OptiXDevice::load_osl_kernels()
     }
 
     const char *shadeops_ptx_ptr = nullptr;
-    osl_globals.ss->getattribute("shadeops_cuda_ptx", OSL::TypeDesc::PTR, &shadeops_ptx_ptr);
+    OSLManager::shading_system_getattribute(
+        osl_globals.ss, "shadeops_cuda_ptx", OSL::TypeDesc::PTR, &shadeops_ptx_ptr);
     int shadeops_ptx_size = 0;
-    osl_globals.ss->getattribute("shadeops_cuda_ptx_size", OSL::TypeDesc::INT, &shadeops_ptx_size);
+    OSLManager::shading_system_getattribute(
+        osl_globals.ss, "shadeops_cuda_ptx_size", OSL::TypeDesc::INT, &shadeops_ptx_size);
     string shadeops_ptx(shadeops_ptx_ptr, shadeops_ptx_size);
 
     TaskPool pool;
@@ -1350,9 +1346,12 @@ bool OptiXDevice::load_osl_kernels()
      * The total size of the CPU data and the number of strings. */
     uint8_t *cpu_data = nullptr;
     size_t cpu_data_sizes[2] = {0, 0};
-    osl_globals.ss->getattribute("colorsystem", OSL::TypeDesc::PTR, &cpu_data);
-    osl_globals.ss->getattribute(
-        "colorsystem:sizes", TypeDesc(TypeDesc::LONGLONG, 2), (void *)cpu_data_sizes);
+    OSLManager::shading_system_getattribute(
+        osl_globals.ss, "colorsystem", OSL::TypeDesc::PTR, &cpu_data);
+    OSLManager::shading_system_getattribute(osl_globals.ss,
+                                            "colorsystem:sizes",
+                                            TypeDesc(TypeDesc::LONGLONG, 2),
+                                            (void *)cpu_data_sizes);
 
     size_t cpu_full_size = cpu_data_sizes[0];
     size_t num_strings = cpu_data_sizes[1];

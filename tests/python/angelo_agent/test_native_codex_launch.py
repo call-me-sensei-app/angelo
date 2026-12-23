@@ -262,12 +262,15 @@ class ProgramReferenceTests(unittest.TestCase):
         # v2.4.0 opt-r2 lossless prompt/reference tightening: 17,486 -> 17,418 B ref / 24,863 B team plan / 24,892 B fwd.
         # v2.5.0 integrated (+25 deferred action kind names -> 128 kinds): measured 17,938 B ref / 25,383 B team plan / 25,412 B fwd.
         # v3.0.0 integrated (200 action kinds incl. v2.6–v3.0, foliage, jewelry, VRM): measured 19,372 B ref / 26,817 B team plan / 26,846 B fwd.
-        self.assertLessEqual(len(program_reference().encode()), 19420)
+        # v3.3.0 Wave 2A-2 adds Tier-0 read/catalog tools + canonical v3.3.0 action families and 4-level execution hierarchy:
+        # measured 20,587 B reference / 28,849 B team plan / 28,878 B forwarded.
+        # v3.3.0 Wave 2B/2C adds Selector v2 / out handles + widened ARRAY/BOOLEAN/BEVEL/DISPLACE + 7 pipeline verbs.
+        self.assertLessEqual(len(program_reference().encode()), 24000)
         self.assertLessEqual(len(codex_instructions(short_identifiers=True, deferred=True, plan=True, team=True).encode()),
-                             26880)
+                             32000)
         # A runtime that shows tools' pictures without image() reads that sentence instead (+29 B, image_proof).
         self.assertLessEqual(len(codex_instructions(short_identifiers=True, deferred=True, plan=True, team=True,
-                                                    forwarded=True).encode()), 26910)
+                                                    forwarded=True).encode()), 32030)
 
     def test_a_correction_repeats_no_schema_the_reference_states(self):
         operations = [{"tool": "angelo_scene_program", "arguments": {"mode": "APPLY", "operations": [
@@ -308,16 +311,24 @@ class ProgramReferenceTests(unittest.TestCase):
 
 class CodexToolsTests(unittest.TestCase):
     def test_deferred_families_load_on_demand_in_one_namespace(self):
+        from angelo_agent.v330_tools_registry import V330_NAMES
+        direct_deferred = DEFERRED_TOOLS - V330_NAMES
         tools = codex_tools()
         namespaces = [tool for tool in tools if tool.get("type") == "namespace"]
         self.assertEqual(len(namespaces), 1)
         self.assertEqual(namespaces[0]["name"], CODEX_DEFERRED_NAMESPACE)
         deferred = namespaces[0]["tools"]
-        self.assertEqual({tool["name"] for tool in deferred}, {t["name"] for t in TOOLS} & DEFERRED_TOOLS)
+        self.assertEqual({tool["name"] for tool in deferred}, {t["name"] for t in TOOLS} & direct_deferred)
         self.assertTrue(all(tool["deferLoading"] is True for tool in deferred))
         core = {tool["name"] for tool in tools if tool.get("type") == "function"}
-        self.assertFalse(core & DEFERRED_TOOLS)
+        self.assertFalse(core & direct_deferred)
+        self.assertTrue(V330_NAMES <= core, "v3.3.0 Tier-0 query/measure/catalog tools are eager without more__")
         self.assertEqual(core | {tool["name"] for tool in deferred}, {tool["name"] for tool in TOOLS})
+        # Gemini API (gemini_safe=True) also promotes V330_NAMES with full schemas instead of thin stubs.
+        g_tools = {t["name"]: t for t in codex_tools(gemini_safe=True)}
+        self.assertIn("kind", g_tools["angelo_query"]["inputSchema"]["properties"]["queries"]["items"]["properties"])
+        self.assertIn("kind", g_tools["angelo_measure"]["inputSchema"]["properties"]["measurements"]["items"]["properties"])
+        self.assertIn("recipe", g_tools["angelo_apply_recipe"]["inputSchema"]["properties"])
 
     def test_external_connections_get_every_tool_up_front(self):
         tools = codex_tools(defer=False)
@@ -372,11 +383,15 @@ class CodexToolsTests(unittest.TestCase):
 
     def test_the_recipe_tool_shows_its_ranges(self):
         """GPT gates: a model guessed fit-dimensions' maximum_scale_ratio past 100 (code mode shows no bounds)."""
-        for tools in (codex_tools(), codex_tools(defer=False)):
-            description = next(t for t in tools if t["name"] == "angelo_apply_recipe")["description"]
-            self.assertIn("maximum_scale_ratio 1..100", description)
-            self.assertIn("bevel-and-shade width 1e-06..100, segments 1..8", description)
-            self.assertIn("base_color[4] 0..1", description)
+        # External function-calling declarations (defer=False) keep parameter ranges inline on angelo_apply_recipe;
+        # Code mode (defer=True) defers angelo_apply_recipe into the compact `more` namespace as a thin typed stub.
+        description = next(t for t in codex_tools(defer=False) if t["name"] == "angelo_apply_recipe")["description"]
+        self.assertIn("maximum_scale_ratio 1..100", description)
+        self.assertIn("bevel-and-shade width 1e-06..100, segments 1..8", description)
+        self.assertIn("base_color[4] 0..1", description)
+        more_tools = next(t for t in codex_tools() if t.get("type") == "namespace")["tools"]
+        deferred_recipe = next(t for t in more_tools if t["name"] == "angelo_apply_recipe")
+        self.assertIn("recipe", deferred_recipe["inputSchema"]["properties"])
         self.assertNotIn("Parameter ranges", TOOL_MAP["angelo_apply_recipe"]["description"], "Claude's schema has bounds")
 
     def test_a_kind_only_declaration_never_widens_validation(self):

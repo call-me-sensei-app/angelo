@@ -85,6 +85,9 @@ def lock_file(engine, platform=sys.platform):
 
 
 def installed(base, engine):
+    if engine == "kimodo_ggml":
+        from . import motion_ggml
+        return motion_ggml.ggml_installed(base)
     marker = folder(base, engine) / "installed.txt"
     try:
         return python(base, engine).exists() and marker.read_text(encoding="utf-8").strip() == _lock_digest(engine)
@@ -191,6 +194,9 @@ def remove(base, engine, stop=True):
     main thread). Returns bytes freed."""
     if stop:
         stop_all()
+    if engine == "kimodo_ggml":
+        from . import motion_ggml
+        return motion_ggml.remove_ggml(base)
     root = folder(base, engine)
     freed = sum(f.stat().st_size for f in root.rglob("*") if f.is_file()) if root.exists() else 0
     shutil.rmtree(owned_paths.require_writable(root), ignore_errors=True)
@@ -299,6 +305,19 @@ def environment(base, engine, encoder_on="cpu", gpu_index=-1, environ=None):
         chosen = any(k.upper() == "CUDA_VISIBLE_DEVICES" for k in (os.environ if environ is None else environ))
         if gpu_index >= 0 and not chosen:
             env.update(CUDA_DEVICE_ORDER="PCI_BUS_ID", CUDA_VISIBLE_DEVICES=str(gpu_index))
+    if engine == "kimodo_ggml":
+        from . import motion_ggml
+        src_env = os.environ if environ is None else environ
+        raw_chunk = src_env.get("KIMODO_TEXT_LAYER_CHUNK", "")
+        try:
+            chunk = max(1, min(32, int(raw_chunk))) if str(raw_chunk).strip() else motion_ggml.GGML_DEFAULT_CHUNK
+        except ValueError:
+            chunk = motion_ggml.GGML_DEFAULT_CHUNK
+        env.update(
+            ANGELO_KIMODO_GGML_DIR=str(motion_ggml.ggml_root(base)),
+            GGML_BACKEND=encoder_on if encoder_on in ("metal", "vulkan", "cpu") else "cpu",
+            KIMODO_TEXT_LAYER_CHUNK=str(chunk),
+        )
     if engine == "motionbricks":   # The pack's one graph, on the CPU (motion_capability).
         from . import motion_models
         graph = next(f for m, f in motion_models.pack_files(engine) if f.path.endswith(".onnx"))
@@ -314,9 +333,18 @@ def engine(base, engine_name, encoder_on="cpu", gpu_index=-1):
     key = (str(base), engine_name, encoder_on, gpu_index)
     found = _engines.get(key)
     if found is None:
-        exe = python(base, engine_name)
-        if not owned_paths.vouch_program(exe):
-            raise RuntimeError_("not_runnable", "the runtime's Python can't be started")
+        if engine_name == "kimodo_ggml":
+            from . import motion_ggml
+            if not sys.executable or not Path(sys.executable).is_file():
+                raise RuntimeError_("not_runnable", "Python interpreter is unavailable for GGML worker")
+            bundle = motion_ggml.inspect_ggml_bundle(motion_ggml.ggml_root(base), verify_hashes=False)
+            if not bundle.ok or not bundle.binary or not owned_paths.vouch_program(Path(bundle.binary)):
+                raise RuntimeError_("not_runnable", "the GGML motion engine binary is missing or not runnable")
+            exe = Path(sys.executable)
+        else:
+            exe = python(base, engine_name)
+            if not owned_paths.vouch_program(exe):
+                raise RuntimeError_("not_runnable", "the runtime's Python can't be started")
         found = _engines[key] = motion_engine.Engine(engine_name, exe, environment(base, engine_name, encoder_on,
                                                                                          gpu_index))
     return found

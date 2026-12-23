@@ -44,7 +44,7 @@ class Registry(unittest.TestCase):
         spec = provider_registry.spec_for(gemini.MODE)
         self.assertEqual((spec["group"], spec["provider"], spec["method"], spec["runtime"]),
                          (provider_registry.CODING, "GOOGLE", "SUBSCRIPTION", "antigravity"))
-        self.assertEqual([m["id"] for m in spec["models"]], ["gemini-4-carbon"])
+        self.assertEqual([m["id"] for m in spec["models"]], ["gemini-4-carbon", "gemini-4-neon"])
         self.assertEqual(provider_registry.runtime_kind(gemini.MODE), "antigravity")
         self.assertEqual(provider_registry.plan_terms(gemini.MODE)["note"], gemini.INDIVIDUAL_ONLY)
         self.assertNotIn("SUBSCRIPTION", provider_registry.methods(provider_registry.CODING, "GOOGLE"))
@@ -427,6 +427,42 @@ class ProviderLifecycle(unittest.TestCase):
                          (gemini.EFFORT_UNAVAILABLE, True))
         self.assertTrue(self.provider.has_warm_runtime())
         self.assertEqual([m for m in agent.received if m.get("method") == "session/prompt"], [])
+
+    def test_astra01_neon_selection_priority_warm_reconciliation_and_refusal_text(self):
+        # 1. Priority order: turn_options > state["options"] > context.model / state["model"] > carbon fallback.
+        self.context.state["options"] = {"model": "gemini-4-neon"}
+        self.assertEqual(self.provider._request_model(self.context), "gemini-4-neon")
+        self.context.turn_options = {"model": "gemini-4-carbon"}
+        self.assertEqual(self.provider._request_model(self.context), "gemini-4-carbon")
+        self.context.turn_options = {"model": "gemini-4-neon"}
+        self.assertEqual(self.provider._request_model(self.context), "gemini-4-neon")
+
+        # 2. Cold connect honours selected gemini-4-neon.
+        session, agent, owner = self.connected()
+        options = {o["id"]: o["currentValue"] for o in agent.sessions[session]["options"]}
+        self.assertEqual(options["model"], "gemini-4-neon")
+        self.assertIn(("native_session", {"id": session, "model": "gemini-4-neon"}), self.context.events)
+
+        # 3. Warm session reconciles model switch (Neon -> Carbon via connect, Carbon -> Neon via _turn).
+        launches_before = len(self.launcher.agents)
+        self.context.turn_options = {"model": "gemini-4-carbon"}
+        self.assertEqual(self.provider.connect(), session)
+        self.assertEqual(len(self.launcher.agents), launches_before)
+        self.assertEqual({o["id"]: o["currentValue"] for o in agent.sessions[session]["options"]}["model"],
+                         "gemini-4-carbon")
+        self.context.turn_options = {"model": "gemini-4-neon"}
+        self.provider._turn(session, "Go", owner=owner)
+        self.assertEqual({o["id"]: o["currentValue"] for o in agent.sessions[session]["options"]}["model"],
+                         "gemini-4-neon")
+
+        # 4. Missing non-Carbon model names the actual requested model ID, not Carbon.
+        self.provider.close()
+        self.launcher.options["models"] = carbon_options(models=("gemini-4-carbon",))
+        self.context.turn_options = {"model": "gemini-4-neon"}
+        with self.assertRaises(RpcError) as raised:
+            self.provider.connect()
+        self.assertIn("gemini-4-neon", str(raised.exception))
+        self.assertNotIn("Carbon", str(raised.exception))
 
 
 def wait_for(predicate):

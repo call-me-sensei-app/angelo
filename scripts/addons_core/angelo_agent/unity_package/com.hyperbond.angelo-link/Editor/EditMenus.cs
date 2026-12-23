@@ -19,6 +19,8 @@ namespace Hyperbond.AngeloLink
         const string HierarchyItem = "GameObject/Edit in Angelo";
         const string StopItem = "Tools/Angelo Link/Stop Live Link";
         const string EditItem = "Tools/Angelo Link/Edit Selection in Angelo";
+        const string PushMatItem = "Tools/Angelo Link/Send Selected Material to Angelo";
+        const string PlaySyncItem = "Tools/Angelo Link/Live Play Mode Sync";
 
         [MenuItem(ProjectItem, false, 1100)]
         static void EditProjectAsset() => AngeloLink.EditAsset(SelectedAssetPath(), "");
@@ -43,6 +45,26 @@ namespace Hyperbond.AngeloLink
 
         [MenuItem(StopItem, true)]
         static bool CanStop() => AngeloLink.Linked != "";
+
+        [MenuItem(PushMatItem, false, 3)]
+        static void PushSelectedMaterial() => AngeloLink.PushSelectedMaterial();
+
+        [MenuItem(PushMatItem, true)]
+        static bool CanPushSelectedMaterial() => AngeloLink.Linked != "" && Selection.activeGameObject != null;
+
+        [MenuItem(PlaySyncItem, false, 4)]
+        static void TogglePlaySync()
+        {
+            AngeloLink.Preview.PlayModeSync = !AngeloLink.Preview.PlayModeSync;
+            Menu.SetChecked(PlaySyncItem, AngeloLink.Preview.PlayModeSync);
+        }
+
+        [MenuItem(PlaySyncItem, true)]
+        static bool ValidatePlaySync()
+        {
+            Menu.SetChecked(PlaySyncItem, AngeloLink.Preview.PlayModeSync);
+            return true;
+        }
 
         /// <summary>The selected scene object's asset or the selected model file, whichever there is.</summary>
         internal static void EditSelected()

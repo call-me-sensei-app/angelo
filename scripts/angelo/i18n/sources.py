@@ -33,7 +33,8 @@ garment_draw_panel garment_flat_retopo_ops garment_fold_draw garment_live_drape 
 garment_pattern_editor_draw garment_pattern_editor_input garment_pattern_editor_layout garment_pattern_editor_modal garment_pattern_graph_ops
 garment_studio_card garment_studio_ops garment_studio_ui poly_flow_extrude puppet_pose_modal puppet_pose_ops
 ref_board_overlay retopo_surface_draw tactile_hand_feel_modal wrinkle_maps_ops
-blockout_video_card blockout_video_ui pbr_paint_card pbr_paint_ui pbr_brush_tool openpbr_card openpbr_ui
+blockout_video_card blockout_video_ui pbr_paint_card pbr_paint_ui pbr_brush_tool openpbr_card openpbr_ui image_to_pbr_card image_to_pbr_ui char_studio_card char_studio_ui fracture_damage_card fracture_damage_ui
+hand_motion_card hand_motion_ui face_eye_card face_eye_ui hair_card_studio_card hair_card_studio_ui ref_sandbox_card ref_sandbox_ui
 mograph_fields_card mograph_fields_ui pro_scene_card pro_scene_ui skin_voxel_card skin_voxel_ui
 v27_physics_card v27_physics_ui v27_char_card v27_char_ui v30_fluids_card v30_fluids_ui
 v30_pipeline_card v30_pipeline_ui game_dev_card game_dev_ui arch_cad_card arch_cad_ui studio_command_palette ui_kit_studio model_import_ui
@@ -53,7 +54,7 @@ chat_welcome checkpoint_images checkpoint_restore_ui checkpoint_seal connect_her
 chat_selection chat_replies chat_notices chat_resend chat_pending turn_end call_ended review_again chat_start_states chat_toggle chat_hint chat_launcher asset_shelf_add media_shelf shelf_empty studio_toggle studio_video studio_video_ui studio_3d_price studio_media_tiles flow_video_node flow_open flow_window flow_start flow_menu studio_to_flow flow_text_field flow_setup asset_browser_entry asset_browser_states studio_workspaces chat_destinations
 checkpoint_review_ui checkpoint_settings_ui console director director_select_through feedback_ui uv_checker uv_checker_card uv_inspect display_text editor_types first_run flow_approvals
 flow_chat flow_drop flow_nodes flow_recipe_ui flow_ui intro key_store managed_policy preferences_ui preview_branding
-project_brief_rebind_ui quick_connect opencode_ui saved_keys_ui shared_keys_ui settings_import_card settings_import_ui snapshot_blocks splash_setup setup_card start_card places_card places_store firstlaunch_controls studio studio_draw studio_input studio_ops studio_asset_ops studio_library_ops studio_provider_ui media_drop studio_item_menu media_menus studio_approvals magnific_ops magnific_run
+project_brief_rebind_ui quick_connect opencode_ui acp_harness_ui acp_harness_ui_text saved_keys_ui shared_keys_ui settings_import_card settings_import_ui snapshot_blocks splash_setup setup_card start_card places_card places_store firstlaunch_controls studio studio_draw studio_input studio_ops studio_asset_ops studio_library_ops studio_provider_ui media_drop studio_item_menu media_menus studio_approvals magnific_ops magnific_run
 studio_chat team_account_ui team_offline connection_access policy_notes team_chat team_connections team_errors team_library_approvals team_pages
 team_status_bar team_token_store mcp_sessions ui voice_ui welcome_screen welcome_slides welcome_art flow_character_nodes flow_character_ui studio_workflow_ops studio_workflows
 app_notices card_draw card_host card_host_input card_host_query card_scene card_kit card_kit_header card_kit_rows card_kit_section crash_card crash_ui update_card update_card_addons update_restart update_restart_save_as update_ui updates_prefs whatsnew_card
@@ -96,17 +97,17 @@ rigging_ops hand_grab_ops hand_grab_verdict hand_grab_card hand_grab_ui shape_ke
 anime_card anime_card_ops anime_ui
 hair_card hair_card_sections hair_ui hair_sculpt_draw hair_sculpt_ops hair_sculpt_tool hair_texture_tool hair_texture_ui
 rig_auto_skin rig_twist_ui rig_twist_read
-motion_card motion_card_actions motion_card_checks motion_text motion_between_card motion_between_text
-motion_combo_card motion_combo_checks_ui motion_combo_ops motion_combo_text motion_combo_preview
+motion_card motion_card_actions motion_card_checks motion_card_extras motion_card_local motion_text motion_between_card motion_between_text
+motion_combo_card motion_combo_checks_ui motion_combo_ops motion_combo_prompt_ui motion_combo_text motion_combo_preview motion_prompt_ops
 version_carry_over_ui safe_start_notice carry_over_finish addon_server_notice third_party_mcp_notice
 conversations conversation_scope conversations_delete conversations_layout conversations_popover conversations_ui message_time model_picker_ui
 agent_target_labels surface_focus
 
 checkpoint_store_text refused_saves moved_state_notice restored_document viewport_hud
 diagnostics_panel_ui extra_exports_ui jewelry_card jewelry_card_spec jewelry_ui jewelry_ui_actions
-realtime_fur_ui surface_effects_ui vrm_panels vrm_ui
+realtime_fur_ui surface_effects_ui vrm_panels vrm_sandbox_ops vrm_ui
 server_offload_ui server_offload_panel providers_page_compute rna_guard_prefs scene_qa_ui chat_rows_v320
-agent_macro_card agent_macro_ui
+agent_macro_card agent_macro_ui component_packs_ui
 """.split())
 
 # Modules whose text a model reads (tool specs, schemas, guidance, observations, prompts). They never translate:
@@ -121,12 +122,24 @@ blend_file blend_file_listing blend_file_paths
 external_mcp_tools
 worker_spec visibility_facts
 library_spec library_agent blender_assets_agent blender_asset_previews char_conform_spec rig_transfer_spec foliage_program garment_pattern_graph_spec
+hand_motion_spec face_eye_spec char_pose_spec char_portrait_spec char_lod_spec gltf_conformance_spec
+hair_card_studio_spec hair_card_studio_presets ref_sandbox_spec
 """.split())
 
 # Modules with UI-looking code that never shows translatable chrome, and why.
 NON_UI_MODULES = {
     "program_objects": "stages native program kernels (no drawing): its refusals are n_ constants raised as English "
                        "ProgramError text, translated where the chat shows a tool's error (display_text.shown)",
+    "component_packs_spec": "optional component pack path/locale/install specification (no drawing, no UI chrome)",
+    "component_packs_manifest": "optional component pack Ed25519 manifest verifier and URL policy (no drawing)",
+    "component_packs_archive": "optional component pack zip extraction and transactional swap helpers (no drawing)",
+    "component_packs_download": "background downloader and receipt manager for optional component packs (no drawing)",
+    "voice_backends": "cross-platform audio capture/playback adapters (no drawing; voice_ui renders translated UI)",
+    "voice_dictation_engines": "cross-platform on-device dictation runners (no drawing; voice_ui renders translated UI)",
+    "mocap_backends": "cross-platform facial/body MoCap backend catalog and wire decoders (no drawing)",
+    "mocap_retarget": "3D coordinate-space retargeting math and LZ4 packet unwrap for MoCap streams (no drawing)",
+    "face_webcam_runners": "background webcam capture loops for MediaPipe Tasks and OpenSeeFace (no drawing)",
+    "system_readiness": "read-only structured readiness snapshot for coding agents, CLI, and diagnostics (no drawing)",
     "mograph_fields_gizmo": "draws 3D wireframe field gizmo spheres/axes in the viewport (GPU geometry only, no text)",
     "playback_cache_live": "draws colored cached-frame timeline strips via GPU shader (no UI text)",
     "shader_node_previews": "draws GPU thumbnail previews above shader nodes (no UI text)",
@@ -174,6 +187,40 @@ NON_UI_MODULES = {
                       "layout",
     "motion_control_transfer": "writes a control rig's keys (no drawing, no text); its Layout use only reads like a "
                                "UI layout",
+    "motion_ggml": "GGML (kimodo.cpp) bundle verification and SHA-256 local pack import (no drawing, no UI text)",
+    "motion_job_ext": "MotionRunner engine routing and captured start/end pose constraint helpers (no drawing, no UI text)",
+    "motion_prompt_timeline": "pure-Python incremental prompt timeline slots, caching and reflow (no drawing, no UI text)",
+    "motion_preview_rig": "zero-rig SOMA preview mannequin builder and retarget/foot-plant transfer (no drawing, no UI text)",
+    "motion_studio_v330_spec": "model-facing scene-program schemas for motion_prompt_timeline, motion_preview_mannequin and motion_backend_inspect",
+    "motion_studio_v330_ops": "scene-program execution kernels for motion_prompt_timeline, motion_preview_mannequin and motion_backend_inspect (no drawing)",
+    "groom_abc_export": "UE5 Groom v1.5 Alembic (.abc) extractor and export operator (no drawing): operator label/props are Blender RNA class text",
+    "char_pose_ops": "character support-plane contact lock, pose transfer, overlap audit, and CSV export operators (no drawing): operator labels are Blender RNA class text",
+    "hand_motion_ops": "Handcraft hand motion library scene-program kernel (no drawing, no UI text)",
+    "face_eye_anim": "Live Eye Motion F-curve, Slotted Action and constraint helpers (no drawing, no UI text)",
+    "face_eye_ops": "Live Eye Motion, Gaze and Auto-Blink scene-program kernel (no drawing, no UI text)",
+    "char_portrait_ops": "Portrait Skin & Iris PBR projection scene-program kernel (no drawing, no UI text)",
+    "char_lod_ops": "Morph-preserving Character LOD0-LOD3 scene-program kernel (no drawing, no UI text)",
+    "mesh_to_hair_v2_ops": "Mesh-to-Hair v2 UV lookahead extractor and UE5/dermis materializer helper (no drawing)",
+    "v330_character_commit": "journaled commit and rollback hooks for v3.3.0 Character Pillars 14-17 (no drawing)",
+    "hair_card_build": "Hair Card Studio Blender mesh/child builder and journaled v3.3.0 commit hooks (no drawing, no UI text)",
+    "hair_card_studio_ops": "Hair Card Studio staged/live scene-program kernels (no drawing, no UI text)",
+    "hair_card_shader": "Hair Card Studio packed atlas images and dual-lobe glTF 2.0 material builder (no drawing, no UI text)",
+    "hair_card_studio_view": "Hair Card Studio viewport display switcher and diagnostic triptych renderer (no drawing, no UI text)",
+    "ref_sandbox_build": "Reference Studio procedural rigged mannequin, hand, and quick garment builder (no drawing, no UI text)",
+    "ref_sandbox_look": "Reference Studio Notan/Line Art shading, lighting presets, and camera capture (no drawing, no UI text)",
+    "ref_sandbox_ops": "Reference Studio staged/live pose-coupled drape and hand posing kernels (no drawing, no UI text)",
+    "ref_mannequin_math": "Pure-NumPy studio mannequin mesh/skeleton and macro cloth physics math (no drawing, no UI text)",
+    "ref_hand_math": "Pure-NumPy procedural Realistic/BJD/Planar reference hand mesh and preset math (no drawing, no UI text)",
+    "ref_sandbox_presets": "Pure-Python Reference Studio hand/body/garment preset tables (no drawing): human-readable labels are n_ constants translated by ref_sandbox_card",
+    "hair_hm_ops": "Blender operators and dynamic HM cel shader / 3D light gizmo controllers (no drawing): operator labels/props are Blender RNA class text",
+    "hair_refit_ops": "Blender operators for Hair Head-Refit and customization shape keys (no drawing): operator labels/props are Blender RNA class text",
+    "hair_rig_ops": "Blender operators for Hair Physics Auto-Rig and live sway preview (no drawing): operator labels/props are Blender RNA class text",
+    "hair_strip_uv_ops": "Blender operators for Hair Strip UV Rectifier, Flow Checker, and Optimizer (no drawing): operator labels/props are Blender RNA class text",
+    "hair_texture_v2_ops": "Blender operators and shader adapters for Hair Texture v2 Studio (no drawing): operator labels/props are Blender RNA class text",
+    "hair_vrchat_ops": "Blender operator for VRChat Hair FBX and Unity companion export (no drawing): operator labels/props are Blender RNA class text and reports use rpt_",
+    "query_tool_ops": "Read-only Blender main-thread executor for angelo_query (no drawing, no UI text)",
+    "v330_tools_registry": "Model-facing Tier-0 query, measurement, and action-catalog registry (no drawing, no UI text)",
+    "garment_live_drape_controls": "LiveDrapeSession collider refresh, wind, macro fabric, unbuttoning and Shape Key helpers (no drawing)",
     "gemini_subscription": "the Gemini subscription's gate and its n_ messages: refusals carry their recipe "
                            "(notice) and statuses are display_text.Text, translated where the chat or AI Providers "
                            "shows them",
@@ -193,6 +240,10 @@ NON_UI_MODULES = {
                          "are n_ templates translated where Studio renders notices",
     "higgsfield_media": "Higgsfield async video/image worker (no drawing): status/error strings are n_ templates "
                         "translated where Media Studio renders job cards and notices",
+    "kling_models": "Kling AI direct video request builder (no drawing): refusal and validation strings are n_ "
+                    "templates translated where Studio renders notices",
+    "kling_video": "Kling AI direct async video worker (no drawing): status/error strings are n_ templates "
+                   "translated where Media Studio renders job cards and notices",
     "scenario_models": "Scenario custom LoRA request builder and Basic auth validation (no drawing): refusal strings "
                        "are n_ templates translated where Studio or the sheet shows them",
     "scenario_media": "Scenario async image worker, LoRA discovery, and dry-run CU check (no drawing): status/error "
@@ -687,6 +738,7 @@ NON_UI_MODULES = {
                              "reports the result is worded in settings_import_card",
     "blender_folders": "names stock Blender's user folders; no interface text",
     "base_mesh_thumbs": "draws the base meshes' preview pictures in the + menu rows; no interface text",
+    "base_mesh_downloads": "downloads and caches optional Human Base Meshes by pinned SHA-256; error text lives in chosen_tools",
     "chrome_guard": "keeps Angelo's own editors without stock header, sidebar and toolbar; no interface text",
     "top_bar_anchor": "where the top bar's Chat button is drawn, for the hint, the Flows popup and GUI suites; no interface text",
     "layout_after": "runs Studio and Flows entries once a layout change has settled; it only prints English log lines",

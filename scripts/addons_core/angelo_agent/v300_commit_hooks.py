@@ -203,11 +203,54 @@ def apply(stage, live_scene, _source_map=None, undo_journal=None, commit_receipt
     if ex.get("v300_mesh_hair_builds"):
         from .mesh_to_hair_ops import materialize_mesh_to_hair
         for item in ex["v300_mesh_hair_builds"]:
-            obj_h, extra_h, mats_h, ngs_h = materialize_mesh_to_hair(live_scene, item)
-            _record_remove_objects(
-                undo_journal, [obj_h, *extra_h],
-                extra_materials=mats_h, extra_node_groups=ngs_h,
+            alloc_objs, alloc_mats, alloc_ngs = [], [], []
+            if undo_journal is not None:
+                # Register incremental rollback BEFORE first datablock allocation so mid-build failure cleans up!
+                def _rb_m2h(objs=alloc_objs, mats=alloc_mats, ngs=alloc_ngs):
+                    for o in reversed(objs):
+                        if o is not None and o.name in bpy.data.objects:
+                            data = o.data
+                            bpy.data.objects.remove(o, do_unlink=True)
+                            if data is not None and data.users == 0:
+                                for col in (bpy.data.meshes, bpy.data.curves, bpy.data.hair_curves):
+                                    if data.name in col:
+                                        col.remove(data)
+                                        break
+                    for m in reversed(mats):
+                        if m is not None and m.name in bpy.data.materials and m.users == 0:
+                            bpy.data.materials.remove(m)
+                    for g in reversed(ngs):
+                        if g is not None and g.name in bpy.data.node_groups and g.users == 0:
+                            bpy.data.node_groups.remove(g)
+                undo_journal.append(_rb_m2h)
+            def _on_alloc(kind, block, _ao=alloc_objs, _am=alloc_mats, _ag=alloc_ngs):
+                if block is None:
+                    return
+                if kind == "object" and block not in _ao:
+                    _ao.append(block)
+                elif kind == "material" and block not in _am:
+                    _am.append(block)
+                elif kind == "node_group" and block not in _ag:
+                    _ag.append(block)
+            obj_h, extra_h, mats_h, ngs_h = materialize_mesh_to_hair(
+                live_scene, item, allow_file_export=False, on_alloc=_on_alloc,
             )
+            for o in (obj_h, *extra_h):
+                _on_alloc("object", o)
+            for m in mats_h:
+                _on_alloc("material", m)
+            for g in ngs_h:
+                _on_alloc("node_group", g)
+            if obj_h is not None and item.get("export_abc_path"):
+                canon_abc = str(require_write_path(item["export_abc_path"], forbid_symlinks=True))
+                ex.setdefault("v330_pending_groom_abcs", []).append({
+                    "object_name": obj_h.name,
+                    "export_abc_path": canon_abc,
+                    "export_abc_preset": item.get("export_abc_preset", "ALEMBIC_YUP_CM"),
+                    "export_groups": item.get("export_groups"),
+                    "ue5_scale": item.get("ue5_scale", 1.0),
+                    "ue5_offset_cm": item.get("ue5_offset_cm", [0.0, 0.0, 0.0]),
+                })
             _record_receipt(receipts, "v300_mesh_hair_builds", {
                 "object": obj_h.name if obj_h is not None else None,
                 "extra_objects": [o.name for o in extra_h if o is not None],

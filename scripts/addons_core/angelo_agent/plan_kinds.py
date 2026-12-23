@@ -35,6 +35,7 @@ from .download_spec import DOWNLOAD_NAMES
 from .goal_spec import GOAL_NAMES
 from .planning_spec import PLAN_NAMES
 from .learn_guide_spec import LEARN_GUIDE_NAMES
+from .v330_tools_registry import V330_NAMES
 
 
 # Exact in the plan: the kinds and checks of ordinary modeling, material,
@@ -66,7 +67,7 @@ CLAUDE_CORE_ACTIONS = PLAN_CORE_ACTIONS + CLAUDE_EVERYDAY_ACTIONS + CLAUDE_REPEA
 # program run in-turn after it and a view of the scripted shape took five model requests (40.3 s median) where
 # the flat footbridge took one. Claude's plan states it too (BEND_NOTE as its description, core_operation): named only,
 # Opus scripted the arch; stated, it bent it in 5 of 5 A/B trials, 21.0 -> 13.0 s (performance.rst, "One-shot rounds").
-CODEX_REFERENCE_ACTIONS = CLAUDE_CORE_ACTIONS + tuple(  # batch: where the build has it, a repeated unit is everyday too.
+CODEX_REFERENCE_ACTIONS = CLAUDE_CORE_ACTIONS + tuple(  # batch: rows, points, paths and scatters.
     kind for kind in ("create_object", "batch", "transform_apply", "mesh_bend")
     if kind in OPERATION_SCHEMAS and kind not in CLAUDE_CORE_ACTIONS)
 PLAN_CORE_CHECKS = ("dimensions", "transform", "object_count", "object_type", "object_name",
@@ -83,21 +84,21 @@ PLAN_CORE_MODIFIERS = ("BEVEL", "SUBSURF", "SOLIDIFY", "MIRROR", "BOOLEAN")
 CODEX_REFERENCE_MODIFIERS = PLAN_CORE_MODIFIERS + ("ARRAY",)
 DEFERRED_MODIFIERS = tuple(kind for kind in MODIFIER_SETTINGS if kind not in PLAN_CORE_MODIFIERS)
 MODIFIER_KINDS = ("modifier_add", "modifier_configure")
-# Whole tool families that most turns never use. New tools stay exact by default.
-DEFERRED_TOOLS = frozenset(SCULPT_NAMES | STUDIO_NAMES | FLOW_NAMES | TEAM_NAMES | LIBRARY_NAMES | JOB_NAMES | WEB_NAMES
-                           | ENGINE_NAMES
+# Whole tool families that most turns never use: deferred in the legacy typed-plan route
+# (Claude Direct / External MCP compact / Antigravity promote V330_NAMES via tier0_surface.py).
+DEFERRED_TOOLS = frozenset(SCULPT_NAMES | STUDIO_NAMES | FLOW_NAMES | TEAM_NAMES | LIBRARY_NAMES | WEB_NAMES
+                           | JOB_NAMES | ENGINE_NAMES
                            | SKELETON_NAMES
                            | GAME_READY_NAMES
                            | RIG_NAMES | APP_FEATURE_NAMES | ENGINE_LINK_NAMES | DOWNLOAD_NAMES | LEARN_GUIDE_NAMES
                            | GOAL_NAMES   # A goal is held when the person asks for one (goal_mode.rst): looked up then.
                            | PLAN_NAMES   # Plan mode, when the person asks to plan first (plan_mode.rst).
+                           | V330_NAMES   # Tier-0 core in Direct/MCP compact; deferred in legacy typed plan.
                            | {"angelo_context_folder", "angelo_context_folder_write"}   # Only a chat with folders attached.
                            | {"angelo_attachment_file"}   # Only a turn with attached files names it (attachment_file).
                            | (WORKER_NAMES if parallel_agents() else frozenset())   # Listed only when in the build.
-                           | {"angelo_memory_update", "angelo_expand_recipe", "angelo_scene_settings", "angelo_script",
-                              # A file's hygiene is asked for rarely; the data-path reader stays exact, because
-                              # a lookup round before its first use would cost what it saves (read_spec).
-                              "angelo_blend_file"})
+                           | {"angelo_memory_update", "angelo_apply_recipe", "angelo_expand_recipe",
+                              "angelo_scene_settings", "angelo_script", "angelo_blend_file"})
 
 
 def core_check(variant):

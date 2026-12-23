@@ -169,10 +169,10 @@ bool render_region_begin(
 {
   *r_job = RenderRegionJob();
   if (!RNA_boolean_get(op->ptr, "region_over_last")) {
-    /* An ordinary render starts as Blender's always does: an engine a region render kept (its
-     * Persistent Data) is freed first, unless the scene keeps Persistent Data itself. Without a
-     * region render before it there is no engine to free. */
-    if (!(scene->r.mode & R_PERSISTENT_DATA)) {
+    /* An ordinary render starts as Blender's always does: an engine a region render or agent
+     * look kept (its Persistent Data) is freed first, unless the scene keeps Persistent Data
+     * itself or an Angelo RENDERED look is actively armed for this render. */
+    if (!(scene->r.mode & R_PERSISTENT_DATA) && !RE_angelo_look_persistent_armed(scene)) {
       RE_FreePersistentData(scene);
     }
     return true;

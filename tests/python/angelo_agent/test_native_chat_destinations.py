@@ -93,6 +93,8 @@ class RegistryTests(unittest.TestCase):
                                operator="angelo.blockout_video_card"))
         cd.register(cd.Feature("pbr_paint", "3D PBR Layer Painter", glyph="pbr_paint", order=66,
                                operator="angelo.pbr_paint_card"))
+        cd.register(cd.Feature("image_to_pbr", "Image to PBR", glyph="image_to_pbr", order=65,
+                               operator="angelo.image_to_pbr_card"))
         cd.register(cd.Feature("openpbr_fx", "OpenPBR, MaterialX & POM", glyph="openpbr_fx", order=68,
                                operator="angelo.openpbr_card"))
         cd.register(cd.Feature("mograph_fields", "Fields & Motion Graphics", glyph="mograph_fields", order=68,
@@ -146,6 +148,10 @@ class RegistryTests(unittest.TestCase):
                                operator="angelo.char_conform_card"))
         cd.register(cd.Feature("char_precision", "Character Precision", glyph="base_mesh", order=59,
                                operator="angelo.char_precision_card"))
+        cd.register(cd.Feature("char_studio", "Character Studio", glyph="char_studio", order=66,
+                               operator="angelo.char_studio_card"))
+        cd.register(cd.Feature("fracture_damage", "Fracture & Edge Damage", glyph="fracture_damage", order=67,
+                               operator="angelo.fracture_damage_card"))
         cd.register(cd.Feature("volume_array", "Volume, Array & Metric UV", glyph="base_mesh", order=63,
                                operator="angelo.volume_array_card"))
         cd.register(cd.Feature("shelves_migrator", "Custom Shelves & Guide", glyph="helpers", order=64,

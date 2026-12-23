@@ -22,6 +22,9 @@ GROOM_BRUSH_MODES = ("NONE", "COMB", "CUT", "LENGTH", "PUFF")
 MESH_TO_HAIR_OUTPUTS = ("CURVES", "HAIR_CARDS", "POLY_CURVE")
 MESH_TO_HAIR_CHROMA_MODES = ("AUTO", "FORCE", "OFF")
 MESH_TO_HAIR_SHADERS = ("PRINCIPLED_HAIR_HUANG", "PRINCIPLED_HAIR_CHIANG", "ANISOTROPIC_CARD", "NONE")
+MESH_TO_HAIR_REGIONS = ("HEAD_HAIR", "MUSTACHE", "BEARD", "STUBBLE", "EYEBROWS")
+MESH_TO_HAIR_FACING = ("AUTO", "-Y", "+Y", "+X", "-X")
+GROOM_ABC_PRESETS = ("ALEMBIC_YUP_CM", "UE5_ZUP_CM", "BLENDER_ZUP_M")
 CREATURE_TYPES = ("QUADRUPED", "ARACHNID", "HEXAPOD", "WINGED_CREATURE", "SERPENTINE")
 CREATURE_GAITS = ("WALK", "TROT", "GALLOP", "WING_FLAP", "SLITHER")
 
@@ -88,6 +91,17 @@ MESH_TO_HAIR_SCHEMA = obj({
     "wind_strength": number(0.0, 20.0, 0.35),
     "keep_isolated_mesh": boolean(False),
     "hide_source_mesh": boolean(False),
+    "enable_facial_hair": boolean(False),
+    "enabled_regions": nullable(array(enum(MESH_TO_HAIR_REGIONS, "HEAD_HAIR"), 1, 5)),
+    "facing_axis": enum(MESH_TO_HAIR_FACING, "AUTO"),
+    "reconstruct_dermis": boolean(False),
+    "despill_v2": boolean(True),
+    "write_ue5_attributes": boolean(True),
+    "export_abc_path": nullable(text(512)),
+    "export_abc_preset": enum(GROOM_ABC_PRESETS, "ALEMBIC_YUP_CM"),
+    "export_groups": nullable(array(integer(0, 4), 1, 5)),
+    "ue5_scale": number(0.01, 100.0, 1.0),
+    "ue5_offset_cm": array(number(-1e4, 1e4), 3, 3, [0.0, 0.0, 0.0]),
     "groom_name": text(64, "Angelo_MeshHair"),
     "seed": integer(0, 100000, 19),
 })
@@ -131,10 +145,9 @@ V27_CHAR_NOTES = {
         "curl, frizz, cut mask, and procedural feathers) optionally coupled with dynamic XPBD hair strands."
     ),
     "mesh_to_hair_groom": (
-        "mesh_to_hair_groom: converts any sculpted or AI-generated (e.g. Tripo green-mannequin GLB) "
-        "hairstyle mesh into native Blender 5.3 Hair Curves or UV-mapped Hair Cards using automatic "
-        "chroma-key segmentation, cranial growth-zone extraction, geodesic macro-lock guide tracing, "
-        "bust collision push-out, despilled albedo sampling, Principled Hair BSDF, and XPBD dynamics."
+        "mesh_to_hair_groom: converts sculpted or AI-generated hairstyle and facial-hair meshes into "
+        "Blender 5.3 Hair Curves or Hair Cards with 5-zone head/facial segmentation, watertight dermal "
+        "reconstruction, 3-stage linear despill, UE5 Groom v1.5 attributes, and optional .abc export."
     ),
     "creature_rig_locomotion": (
         "creature_rig_locomotion: auto-rigs quadrupeds, arachnids, hexapods, winged and serpentine creatures "
@@ -148,7 +161,17 @@ def v27_char_spec_rules():
         p = result["parameters"]
         if p["operation"] in {"EXPORT_WEIGHTS", "EXPORT_ONNX", "EXPORT_HLSL"} and not p.get("export_path"):
             raise ValueError(f"neural_deformer_ops {p['operation']} requires export_path")
-    return {"neural_deformer_ops": _canon_nd}
+
+    def _canon_m2h(result, _raw):
+        p = result["parameters"]
+        abc_path = p.get("export_abc_path")
+        if abc_path is not None and str(abc_path).strip():
+            if str(p.get("output_mode") or "CURVES").upper() != "CURVES":
+                raise ValueError("mesh_to_hair_groom export_abc_path requires output_mode='CURVES'")
+            if not str(abc_path).strip().lower().endswith(".abc"):
+                raise ValueError("mesh_to_hair_groom export_abc_path must end with '.abc'")
+
+    return {"neural_deformer_ops": _canon_nd, "mesh_to_hair_groom": _canon_m2h}
 
 
 def v27_char_references(operation):

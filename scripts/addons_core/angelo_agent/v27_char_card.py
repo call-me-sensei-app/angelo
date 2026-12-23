@@ -125,7 +125,7 @@ class Snapshot:
 class V27CharCard(kit.BaseCard):
     kind, modal, priority, cancel_action, outside_dismisses = KIND, False, 30, "done", False
     drag_action = "move"
-    scene_actions = frozenset({"creature_rig", "groom_hair", "mesh_to_hair", "neural_train", "flesh_sim", "time_editor"})
+    scene_actions = frozenset({"creature_rig", "groom_hair", "mesh_to_hair", "export_groom_abc", "neural_train", "flesh_sim", "time_editor"})
 
     def __init__(self, source):
         self.source = source
@@ -147,6 +147,7 @@ class V27CharCard(kit.BaseCard):
         self.camera_obj = ""
         self.export_onnx = True
         self.hair_cards_mode = False
+        self.facial_hair_mode = False
         self.output_field = FieldState()
         self.clip_a_field = FieldState()
         self.clip_b_field = FieldState()
@@ -209,7 +210,7 @@ class V27CharCard(kit.BaseCard):
             self.tab, self.creature_type, self.groom_type, self.tissue_preset, self.time_op,
             self.strand_count, self.child_mult, self.hair_length, self.inertia_scale,
             self.blend_frames, self.face_offset, self.camera_offset, self.speed_scale,
-            self.sync_layer_speeds, self.face_mesh, self.camera_obj, self.hair_cards_mode, self.export_onnx,
+            self.sync_layer_speeds, self.face_mesh, self.camera_obj, self.hair_cards_mode, self.facial_hair_mode, self.export_onnx,
             tuple((fs.text, fs.editing) for fs in self._fields.values()),
             self.open_choice, self.status, self.error, self.fold.folded, SESSION["anchor"], self._version, language(),
         )
@@ -300,21 +301,23 @@ class V27CharCard(kit.BaseCard):
         b.gap(2)
         b.toggle("toggle_hair_cards", None, iface_("Mesh-to-Hair as Game Cards"), self.hair_cards_mode)
         b.gap(2)
+        b.toggle("toggle_facial_hair", None, iface_("Facial Hair + Watertight Dermis"), self.facial_hair_mode)
+        b.gap(2)
         b.toggle("toggle_onnx", None, iface_("Export ONNX & Live Hook"), self.export_onnx)
         b.gap(5)
         b.buttons([
             ("mesh_to_hair", None, iface_(MESH_HAIR_BTN), "primary", has_mesh),
+            ("export_groom_abc", None, iface_("Export UE5 .abc"), "secondary", True),
+        ], align="left", height=28)
+        b.gap(4)
+        b.buttons([
             ("groom_hair", None, iface_(GROOM_BTN), "secondary", has_mesh),
-        ], align="left", height=28)
-        b.gap(4)
-        b.buttons([
             ("creature_rig", None, iface_(CREATURE_BTN), "secondary", True),
-            ("neural_train", None, iface_(NEURAL_BTN), "secondary", has_mesh),
         ], align="left", height=28)
         b.gap(4)
         b.buttons([
+            ("neural_train", None, iface_(NEURAL_BTN), "secondary", has_mesh),
             ("flesh_sim", None, iface_(FLESH_BTN), "secondary", has_mesh),
-            ("done", None, iface_(DONE), "secondary", True),
         ], align="left", height=28)
 
     def _can_run_time_editor(self, snap):
@@ -451,6 +454,8 @@ class V27CharCard(kit.BaseCard):
             self.export_onnx = not self.export_onnx
         elif action == "toggle_hair_cards":
             self.hair_cards_mode = not self.hair_cards_mode
+        elif action == "toggle_facial_hair":
+            self.facial_hair_mode = not self.facial_hair_mode
         elif ctrl.step_slider(self, action, value, SLIDER_SPECS):
             pass
         elif action in self.scene_actions:
@@ -465,6 +470,7 @@ class V27CharCard(kit.BaseCard):
                 "inertia_scale": float(self.inertia_scale),
                 "export_onnx": self.export_onnx,
                 "hair_cards_mode": self.hair_cards_mode,
+                "facial_hair_mode": self.facial_hair_mode,
                 "output_dir": self.output_field.text.strip(),
                 "time_op": self.time_op,
                 "clip_a": self.clip_a_field.text.strip(),

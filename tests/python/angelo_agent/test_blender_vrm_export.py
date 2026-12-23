@@ -5,16 +5,15 @@
 Background, local only; writes results.json under ANGELO_QA_DIR.
 """
 
-import os
-import sys
+import os, sys  # noqa: E401  The suite's own folder, for its first import:
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
+
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CHECKOUT_ADDONS = str(HERE.parents[2] / "scripts/addons_core")
-sys.path.insert(0, str(HERE))
 sys.path.insert(0, CHECKOUT_ADDONS)
-
-import suite_isolation  # noqa: E402,F401
 
 import json  # noqa: E402
 import math  # noqa: E402
@@ -292,6 +291,37 @@ def test_auto_setup_validate_and_vrm1_export_roundtrip():
     skin_mtoon = skin_mat["extensions"]["VRMC_materials_mtoon"]
     assert abs(skin_mtoon["shadeColorFactor"][0] - 0.72) < 0.05, skin_mtoon
     assert "shadeMultiplyTexture" in skin_mtoon
+
+    # Also verify Blender 5.3 AngeloNPRStylized dual-output material extraction & lossless bridge restore!
+    from angelo_agent import anime_char_shaders, vrm_materials
+    npr_mat = anime_char_shaders.build_toon_material(
+        None, "NprHeroSkin", [0.95, 0.78, 0.70, 1.0], shadow_color=[0.55, 0.36, 0.44, 1.0], rim_strength=0.35,
+    )
+    npr_cfg = vrm_materials.extract_material_mtoon(npr_mat, {}, export_mtoon=True)
+    assert npr_cfg["_bridge_needed"] is True, npr_cfg
+    assert npr_cfg["baseColorFactor"][0] > npr_cfg["shadeColorFactor"][0] + 0.15, npr_cfg
+    assert max(npr_cfg["parametricRimColorFactor"]) > 0.05, npr_cfg
+    before_outputs = sorted(
+        (n.target, n.inputs["Surface"].links[0].from_node.type if n.inputs["Surface"].is_linked else None)
+        for n in npr_mat.node_tree.nodes if n.type == "OUTPUT_MATERIAL"
+    )
+    dummy_me = bpy.data.meshes.new("NprDummy")
+    dummy_me.materials.append(npr_mat)
+    dummy_obj = bpy.data.objects.new("NprDummy", dummy_me)
+    with vrm_materials.bridged_toon_materials([dummy_obj], {npr_mat.name: npr_cfg}):
+        mid_outputs = [
+            n.inputs["Surface"].links[0].from_node.type
+            for n in npr_mat.node_tree.nodes if n.type == "OUTPUT_MATERIAL" and n.inputs["Surface"].is_linked
+        ]
+        assert mid_outputs and all(t == "BSDF_PRINCIPLED" for t in mid_outputs), mid_outputs
+    after_outputs = sorted(
+        (n.target, n.inputs["Surface"].links[0].from_node.type if n.inputs["Surface"].is_linked else None)
+        for n in npr_mat.node_tree.nodes if n.type == "OUTPUT_MATERIAL"
+    )
+    assert after_outputs == before_outputs, (before_outputs, after_outputs)
+    bpy.data.objects.remove(dummy_obj, do_unlink=True)
+    bpy.data.meshes.remove(dummy_me, do_unlink=True)
+    bpy.data.materials.remove(npr_mat, do_unlink=True)
     # Verify ForearmTwist_L roll constraint mapped horizontal bone axis to glTF rollAxis == "X"!
     twist_nd = next(n for n in doc["nodes"] if n.get("name") == "ForearmTwist_L")
     assert twist_nd["extensions"]["VRMC_node_constraint"]["constraint"]["roll"]["rollAxis"] == "X", twist_nd

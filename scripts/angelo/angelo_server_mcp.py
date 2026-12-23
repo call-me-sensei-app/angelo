@@ -3,20 +3,33 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Zero-GUI Headless Angelo Server MCP Bridge (JSON-RPC 2.0 stdio).
 
-Connects coding agents directly to a local or cloud `angelo-server` HTTP instance.
-Prefer setting ANGELO_SERVER_AUTH_TOKEN in the environment rather than passing --token on argv.
+Connects coding agents (Claude Code, Codex, Cursor, VS Code) directly to a local or cloud
+`angelo-server` HTTP instance. Prefer setting ANGELO_SERVER_AUTH_TOKEN (and optional
+ANGELO_AGENT_TOKEN for zero-static-key hosted chat) in the environment rather than argv.
 """
 
 import argparse
+import hashlib
 import json
 import os
+from pathlib import Path
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 
 MCP_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 MCP_PROTOCOL_VERSION = MCP_PROTOCOL_VERSIONS[0]
+SERVER_INFO_VERSION = "3.3.0"
+CAS_CHUNK_BYTES = 2 * 1024 * 1024
+MAX_UPLOAD_BYTES = 256 * 1024 * 1024
+MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_ALLOWED_UPLOAD_EXTS = frozenset({".blend", ".glb", ".gltf", ".obj", ".usd", ".usda", ".usdc"})
+_RETRY_STATUSES = frozenset({502, 503, 504})
+_RETRY_BACKOFFS = (1.0, 2.5, 5.0)
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -27,6 +40,11 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 _HTTP_OPENER = urllib.request.build_opener(_NoRedirectHandler())
 
 TOOLS = [
+    {
+        "name": "angelo_server_health",
+        "description": "Inspect angelo-server health, mode, GPU pool, active/parked session counts, memory limits, and authenticated capabilities.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
     {
         "name": "angelo_server_catalog",
         "description": "Search Angelo's 200+ scene-program actions by keyword and receive compact JSON schemas + minimal copy-pasteable examples.",
@@ -39,14 +57,39 @@ TOOLS = [
         },
     },
     {
+        "name": "angelo_server_upload",
+        "description": "Upload a local .blend, .glb, .gltf, .obj, or .usd scene file to angelo-server using 2 MiB SHA-256 CAS chunks (bypasses 32 MiB serverless limits) and return a staged upload_id.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "file_path": {"type": "string", "description": "Local path to the scene file to upload."},
+            },
+            "required": ["file_path"],
+        },
+    },
+    {
+        "name": "angelo_server_download",
+        "description": "Download an authenticated artifact from angelo-server (download_url from export/job/conform) to a local file path.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "download_url": {"type": "string", "description": "Relative (/v1/...) or full artifact URL returned by angelo-server."},
+                "output_path": {"type": "string", "description": "Local destination path to write the downloaded file."},
+            },
+            "required": ["download_url", "output_path"],
+        },
+    },
+    {
         "name": "angelo_server_run",
         "description": "Execute a stateless Angelo scene program synchronously on angelo-server.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "operations": {"type": "array", "description": "Ordered list of scene-program operations."},
-                "input_blend": {"type": "string", "description": "Optional starting .blend path."},
+                "input_blend": {"type": "string", "description": "Optional starting .blend path on server."},
+                "upload_id": {"type": "string", "description": "Optional upload_id from angelo_server_upload."},
                 "export_format": {"type": "string", "enum": ["NONE", "GLB", "USD", "OBJ", "FBX", "BLEND"]},
+                "timeout_seconds": {"type": "number", "minimum": 1, "maximum": 600},
             },
             "required": ["operations"],
         },
@@ -65,7 +108,19 @@ TOOLS = [
     },
     {
         "name": "angelo_server_job_status",
-        "description": "Check progress and fetch results of an async angelo-server job.",
+        "description": "Check progress and fetch results of an async angelo-server job (supports wait_seconds long-polling for serverless FC 3.0 / Cloud Run).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string"},
+                "wait_seconds": {"type": "number", "minimum": 0, "maximum": 55, "default": 0, "description": "Optional long-poll wait (seconds) for completion before returning."},
+            },
+            "required": ["job_id"],
+        },
+    },
+    {
+        "name": "angelo_server_job_cancel",
+        "description": "Cancel a queued or running async angelo-server job.",
         "inputSchema": {
             "type": "object",
             "properties": {"job_id": {"type": "string"}},
@@ -80,6 +135,7 @@ TOOLS = [
             "properties": {
                 "target_object": {"type": "string"},
                 "params": {"type": "object"},
+                "upload_id": {"type": "string"},
                 "output_dir": {"type": "string"},
             },
             "required": ["target_object", "params"],
@@ -87,25 +143,42 @@ TOOLS = [
     },
     {
         "name": "angelo_server_session_create",
-        "description": "Create a stateful headless 3D session on angelo-server (supports both Codex agent prompts and direct tools, plus live Three.js browser preview URL).",
+        "description": "Create a stateful headless 3D session on angelo-server with live Three.js browser preview URL. Tip: pass agent=false when you (the coding agent) drive tools directly for 0 MB inner LLM RAM.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "agent": {"type": "boolean", "default": True, "description": "Enable bundled Codex agent for natural-language prompts (false = zero LLM RAM)."},
+                "agent": {"type": "boolean", "description": "Enable bundled Codex agent for natural-language prompts (pass false for direct tool control & 0 MB LLM RAM)."},
                 "preview": {"type": "boolean", "default": True, "description": "Start a live Three.js browser preview URL for this session."},
-                "input_blend": {"type": "string", "description": "Optional starting .blend file inside allowed input roots."},
+                "input_blend": {"type": "string", "description": "Optional starting .blend file inside allowed server input roots."},
+                "input_glb": {"type": "string", "description": "Optional starting .glb file inside allowed server input roots."},
+                "upload_id": {"type": "string", "description": "Optional staged upload_id from angelo_server_upload."},
             },
         },
     },
     {
+        "name": "angelo_server_session_manage",
+        "description": "List, inspect, park (sleep to disk at 0 MB RAM), wake, save, or refresh preview for stateful angelo-server sessions.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "status", "park", "wake", "save", "preview_refresh"], "default": "list"},
+                "session_id": {"type": "string", "description": "Required for status, park, wake, save, and preview_refresh."},
+                "include_history": {"type": "boolean", "default": False, "description": "Include saved chat history when action='status'."},
+                "output_path": {"type": "string", "description": "Optional relative .blend filename when action='save'."},
+            },
+            "required": ["action"],
+        },
+    },
+    {
         "name": "angelo_server_session_chat",
-        "description": "Send a natural-language prompt to an agentic angelo-server session (e.g. build a blockout scene, render 4-pass blockout video, rig, export).",
+        "description": "Send a natural-language prompt to an agentic angelo-server session (e.g. build a blockout scene, render 5-pass blockout video, rig, export).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "session_id": {"type": "string"},
                 "prompt": {"type": "string"},
                 "model": {"type": "string"},
+                "timeout_seconds": {"type": "number", "minimum": 1, "maximum": 600},
             },
             "required": ["session_id", "prompt"],
         },
@@ -129,24 +202,14 @@ TOOLS = [
         "description": (
             "Export the current stateful session scene to a confined file (GLB, FBX, USD, OBJ, ABC, BLEND) with "
             "optional game-engine target preset, preflight, and read-back verification (ROBLOX, GODOT, UNITY, UNREAL). "
-            "Returns written/verified/verdict/upload_ready status, exported_path, relative_path, and an authenticated "
-            "angelo-server download_url (GET with server Bearer token; pass keep_workspace=true on session close to "
-            "keep files downloadable after stopping the worker)."
+            "Returns download_url that can be fetched directly via angelo_server_download."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "session_id": {"type": "string"},
-                "target": {
-                    "type": "string",
-                    "enum": ["ROBLOX", "GODOT", "UNITY", "UNREAL"],
-                    "description": "Optional game engine target (runs preflight + engine preset, e.g. ROBLOX 20k tri / 4-bone / 20 MB checks).",
-                },
-                "export_format": {
-                    "type": "string",
-                    "enum": ["AUTO", "GLB", "FBX", "USD", "OBJ", "ABC", "BLEND"],
-                    "description": "Output format (default AUTO when target is set, else GLB).",
-                },
+                "target": {"type": "string", "enum": ["ROBLOX", "GODOT", "UNITY", "UNREAL"]},
+                "export_format": {"type": "string", "enum": ["AUTO", "GLB", "FBX", "USD", "OBJ", "ABC", "BLEND"]},
                 "output_path": {"type": "string", "description": "Optional relative filename inside the session workspace (e.g. exports/model.glb)."},
                 "selection_only": {"type": "boolean", "default": False},
             },
@@ -160,11 +223,7 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "session_id": {"type": "string"},
-                "keep_workspace": {
-                    "type": "boolean",
-                    "default": False,
-                    "description": "Keep exported files in the session directory on disk after stopping the Blender worker.",
-                },
+                "keep_workspace": {"type": "boolean", "default": False},
             },
             "required": ["session_id"],
         },
@@ -198,58 +257,267 @@ TOOLS = [
 ]
 
 
-def _http_json(base_url, path, method="GET", payload=None, token="", *, timeout=120.0):
-    parsed = urllib.parse.urlparse(str(base_url))
+def _validate_base_url(base_url, *, allow_insecure_http=None):
+    parsed = urllib.parse.urlparse(str(base_url or "").strip())
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        return {"ok": False, "error": "Server URL must use http:// or https://"}
-    url = base_url.rstrip("/") + path
+        return None, "Server URL must use http:// or https://"
+    host = (parsed.hostname or "").strip().lower()
+    allow_http = (
+        os.environ.get("ANGELO_SERVER_ALLOW_INSECURE_HTTP", "") == "1"
+        if allow_insecure_http is None else bool(allow_insecure_http)
+    )
+    if parsed.scheme == "http" and host not in _LOOPBACK_HOSTS and not allow_http:
+        return None, (
+            "Non-loopback angelo-server URLs require https:// "
+            "(set ANGELO_SERVER_ALLOW_INSECURE_HTTP=1 only on a trusted private LAN)."
+        )
+    return str(base_url).rstrip("/"), None
+
+
+def _absolutize_urls(obj, origin):
+    """Expand relative server paths (preview_url, download_url) to full clickable URLs."""
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if k in {"preview_url", "download_url"} and isinstance(v, str) and v.startswith("/"):
+                out[k] = origin + v
+            else:
+                out[k] = _absolutize_urls(v, origin)
+        return out
+    if isinstance(obj, list):
+        return [_absolutize_urls(item, origin) for item in obj]
+    return obj
+
+
+def _extract_images(obj):
+    """Strip ``png_b64`` / ``images_b64`` from JSON text and return ``(cleaned_obj, [b64_pngs])``."""
+    images = []
+
+    def _walk(node):
+        if isinstance(node, dict):
+            out = {}
+            for k, v in node.items():
+                if k == "png_b64" and isinstance(v, str) and v:
+                    images.append(v)
+                elif k == "images_b64" and isinstance(v, list):
+                    for item in v:
+                        if isinstance(item, str) and item:
+                            images.append(item)
+                else:
+                    out[k] = _walk(v)
+            return out
+        if isinstance(node, list):
+            return [_walk(item) for item in node]
+        return node
+
+    return _walk(obj), images[:6]
+
+
+def _http_raw(base_url, path, method="GET", body_bytes=None, token="", *,
+              extra_headers=None, timeout=120.0, retry_transient=False, allow_insecure_http=None):
+    origin, url_err = _validate_base_url(base_url, allow_insecure_http=allow_insecure_http)
+    if url_err:
+        return None, {"ok": False, "error": url_err, "error_code": "INVALID_URL"}
+    url = origin + path
     headers = {"Accept": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token.strip()}"
+    if extra_headers:
+        for hk, hv in extra_headers.items():
+            if hv:
+                headers[str(hk)] = str(hv)
+    if body_bytes is not None:
+        headers["Content-Length"] = str(len(body_bytes))
+    attempts = (len(_RETRY_BACKOFFS) + 1) if retry_transient else 1
+    last_err = None
+    for idx in range(attempts):
+        req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method)
+        try:
+            with _HTTP_OPENER.open(req, timeout=float(timeout)) as resp:
+                return resp.read(), None
+        except urllib.error.HTTPError as err:
+            body = err.read().decode("utf-8", errors="replace") if err.fp else ""
+            if retry_transient and err.code in _RETRY_STATUSES and idx < len(_RETRY_BACKOFFS):
+                time.sleep(_RETRY_BACKOFFS[idx])
+                continue
+            try:
+                decoded = json.loads(body)
+            except Exception:
+                decoded = None
+            if isinstance(decoded, dict):
+                normalized = dict(decoded)
+                normalized["ok"] = False
+                normalized.setdefault("status", err.code)
+                normalized.setdefault("error", body or str(err))
+                if err.code in _RETRY_STATUSES:
+                    normalized.setdefault("retryable", True)
+                    normalized.setdefault("recovery_hint", "Server may be cold-starting from scale-to-zero; retry in a few seconds.")
+                return None, normalized
+            return None, {
+                "ok": False, "status": err.code, "error": body or str(err),
+                "retryable": err.code in _RETRY_STATUSES,
+            }
+        except TimeoutError as err:
+            return None, {
+                "ok": False,
+                "error": f"Request timed out after {float(timeout):.0f}s (server operation may still be running): {err}",
+                "error_code": "CLIENT_TIMEOUT",
+                "retryable": True,
+                "recovery_hint": "For long renders or cold GPU wakes, inspect session/job status before retrying.",
+            }
+        except Exception as err:  # noqa: BLE001
+            last_err = err
+            if retry_transient and idx < len(_RETRY_BACKOFFS):
+                time.sleep(_RETRY_BACKOFFS[idx])
+                continue
+            return None, {
+                "ok": False, "error": str(err), "retryable": True,
+                "recovery_hint": "Verify ANGELO_SERVER_URL is reachable or waking from sleep.",
+            }
+    return None, {"ok": False, "error": str(last_err or "Request failed"), "retryable": True}
+
+
+def _http_json(base_url, path, method="GET", payload=None, token="", *,
+               extra_headers=None, timeout=120.0, retry_transient=False, allow_insecure_http=None):
+    hdrs = dict(extra_headers or {})
     data = None
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
-        headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        hdrs["Content-Type"] = "application/json"
+    raw, err = _http_raw(
+        base_url, path, method=method, body_bytes=data, token=token,
+        extra_headers=hdrs, timeout=timeout, retry_transient=retry_transient,
+        allow_insecure_http=allow_insecure_http,
+    )
+    if err is not None:
+        return err
     try:
-        with _HTTP_OPENER.open(req, timeout=float(timeout)) as resp:
-            parsed_body = json.loads(resp.read().decode("utf-8"))
-            if isinstance(parsed_body, dict):
-                return parsed_body
-            return {"ok": True, "result": parsed_body}
-    except urllib.error.HTTPError as err:
-        body = err.read().decode("utf-8", errors="replace") if err.fp else ""
-        try:
-            decoded = json.loads(body)
-        except Exception:
-            decoded = None
-        if isinstance(decoded, dict):
-            normalized = dict(decoded)
-            normalized["ok"] = False
-            normalized.setdefault("status", err.code)
-            normalized.setdefault("error", body or str(err))
-            return normalized
-        return {"ok": False, "status": err.code, "error": body or str(err)}
-    except TimeoutError as err:
-        return {
-            "ok": False,
-            "error": f"Request timed out after {float(timeout):.0f}s (server operation may still be running): {err}",
-            "error_code": "CLIENT_TIMEOUT",
-        }
-    except Exception as err:
-        return {"ok": False, "error": str(err)}
+        parsed_body = json.loads(raw.decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"Invalid JSON response from server: {exc}"}
+    origin = str(base_url).rstrip("/")
+    if isinstance(parsed_body, dict):
+        return _absolutize_urls(parsed_body, origin)
+    return {"ok": True, "result": _absolutize_urls(parsed_body, origin)}
 
 
-def handle_tool_call(name, args, base_url, token=""):
+def _cas_upload_file(base_url, file_path, token="", *, allow_insecure_http=None):
+    p = Path(str(file_path or "")).expanduser()
+    if not p.is_file():
+        return {"ok": False, "error": f"Local file not found: {file_path}"}
+    ext = p.suffix.lower()
+    if ext not in _ALLOWED_UPLOAD_EXTS:
+        return {"ok": False, "error": f"Unsupported file extension {ext!r}; allowed: {sorted(_ALLOWED_UPLOAD_EXTS)}"}
+    size = p.stat().st_size
+    if size <= 0 or size > MAX_UPLOAD_BYTES:
+        return {"ok": False, "error": f"File size ({size} bytes) must be between 1 and {MAX_UPLOAD_BYTES} bytes"}
+    chunks = []
+    manifest_chunks = []
+    offset = 0
+    file_hasher = hashlib.sha256()
+    with p.open("rb") as fh:
+        while True:
+            buf = fh.read(CAS_CHUNK_BYTES)
+            if not buf:
+                break
+            file_hasher.update(buf)
+            digest = hashlib.sha256(buf).hexdigest()
+            chunks.append((digest, buf))
+            manifest_chunks.append({"sha256": digest, "offset": offset, "size": len(buf)})
+            offset += len(buf)
+    hashes = [h for h, _ in chunks]
+    miss_res = _http_json(
+        base_url, "/v1/cas/missing", "POST", {"hashes": hashes},
+        token=token, timeout=60.0, retry_transient=True, allow_insecure_http=allow_insecure_http,
+    )
+    if not miss_res.get("ok"):
+        return miss_res
+    missing = set(miss_res.get("missing") or [])
+    uploaded = 0
+    seen_uploaded = set()
+    for h, buf in chunks:
+        if h not in missing or h in seen_uploaded:
+            continue
+        comp = zlib.compress(buf, level=3)
+        use_z = len(comp) < len(buf)
+        wire = comp if use_z else buf
+        hdrs = {"Content-Type": "application/octet-stream"}
+        if use_z:
+            hdrs["X-Angelo-Chunk-Encoding"] = "zlib"
+        _raw, err = _http_raw(
+            base_url, f"/v1/cas/chunks/{h}", method="PUT", body_bytes=wire, token=token,
+            extra_headers=hdrs, timeout=120.0, retry_transient=True, allow_insecure_http=allow_insecure_http,
+        )
+        if err is not None:
+            return err
+        seen_uploaded.add(h)
+        uploaded += 1
+    manifest = {
+        "schema": "angelo-cas:v1",
+        "ext": ext,
+        "total_bytes": size,
+        "file_sha256": file_hasher.hexdigest(),
+        "chunks": manifest_chunks,
+    }
+    asm = _http_json(
+        base_url, "/v1/cas/assemble", "POST", {"manifest": manifest},
+        token=token, timeout=120.0, retry_transient=True, allow_insecure_http=allow_insecure_http,
+    )
+    if asm.get("ok"):
+        asm["chunks_uploaded"] = uploaded
+        asm["chunks_reused"] = max(0, len(hashes) - uploaded)
+    return asm
+
+
+def _download_artifact(base_url, download_url, output_path, token="", *, allow_insecure_http=None):
+    origin, url_err = _validate_base_url(base_url, allow_insecure_http=allow_insecure_http)
+    if url_err:
+        return {"ok": False, "error": url_err, "error_code": "INVALID_URL"}
+    raw_u = str(download_url or "").strip()
+    if raw_u.startswith(origin + "/"):
+        rel_path = raw_u[len(origin):]
+    elif raw_u.startswith("/"):
+        rel_path = raw_u
+    else:
+        return {"ok": False, "error": "download_url must belong to the configured angelo-server origin"}
+    allowed_prefixes = ("/v1/sessions/", "/v1/jobs/", "/v1/conform/")
+    if not rel_path.startswith(allowed_prefixes) or "/files/" not in rel_path:
+        return {"ok": False, "error": "download_url must point to a /files/ artifact route"}
+    raw, err = _http_raw(
+        origin, rel_path, method="GET", token=token, timeout=300.0,
+        retry_transient=True, allow_insecure_http=allow_insecure_http,
+    )
+    if err is not None:
+        return err
+    if len(raw) > MAX_DOWNLOAD_BYTES:
+        return {"ok": False, "error": f"Artifact exceeds {MAX_DOWNLOAD_BYTES} bytes limit"}
+    dest = Path(str(output_path or "")).expanduser()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(f".{dest.name}.tmp")
+    tmp.write_bytes(raw)
+    os.replace(tmp, dest)
+    return {"ok": True, "output_path": str(dest.resolve()), "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def handle_tool_call(name, args, base_url, token="", *, agent_token="", allow_insecure_http=None):
     if not isinstance(args, dict):
         return {"ok": False, "error": "Tool arguments must be a JSON object"}
+    eff_agent_tok = str(agent_token or os.environ.get("ANGELO_AGENT_TOKEN", "")).strip()
+    if name == "angelo_server_health":
+        h = _http_json(base_url, "/health", "GET", token=token, timeout=60.0, retry_transient=True, allow_insecure_http=allow_insecure_http)
+        c = _http_json(base_url, "/capabilities", "GET", token=token, timeout=60.0, retry_transient=True, allow_insecure_http=allow_insecure_http)
+        return {"ok": bool(h.get("ok", True)) and bool(c.get("ok", True)), "health": h, "capabilities": c}
     if name == "angelo_server_catalog":
         try:
             lim = max(1, min(20, int(args.get("limit", 6))))
         except (TypeError, ValueError):
             return {"ok": False, "error": "limit must be an integer"}
         q = urllib.parse.urlencode({"q": str(args.get("query", "")), "limit": lim})
-        return _http_json(base_url, f"/v1/catalog?{q}", "GET", token=token, timeout=60.0)
+        return _http_json(base_url, f"/v1/catalog?{q}", "GET", token=token, timeout=60.0, retry_transient=True, allow_insecure_http=allow_insecure_http)
+    if name == "angelo_server_upload":
+        return _cas_upload_file(base_url, args.get("file_path"), token=token, allow_insecure_http=allow_insecure_http)
+    if name == "angelo_server_download":
+        return _download_artifact(base_url, args.get("download_url"), args.get("output_path"), token=token, allow_insecure_http=allow_insecure_http)
     if name == "angelo_server_run":
         ops = args.get("operations")
         if not isinstance(ops, list):
@@ -258,36 +526,79 @@ def handle_tool_call(name, args, base_url, token=""):
         in_blend = args.get("input_blend") or args.get("blend_path")
         if in_blend:
             body["input_blend"] = str(in_blend)
+        if args.get("upload_id"):
+            body["upload_id"] = str(args["upload_id"])
         if args.get("export_format"):
             body["export_format"] = str(args["export_format"])
-        return _http_json(base_url, "/v1/scene-program", "POST", body, token=token, timeout=330.0)
+        if args.get("timeout_seconds") is not None:
+            body["timeout_seconds"] = float(args["timeout_seconds"])
+        return _http_json(base_url, "/v1/scene-program", "POST", body, token=token, timeout=330.0, allow_insecure_http=allow_insecure_http)
     if name == "angelo_server_submit_job":
         if not args.get("op"):
             return {"ok": False, "error": "Missing required parameter: op"}
         return _http_json(
             base_url, "/v1/jobs", "POST",
             {"op": str(args["op"]), "payload": args.get("payload") or {}},
-            token=token, timeout=60.0,
+            token=token, timeout=60.0, allow_insecure_http=allow_insecure_http,
         )
     if name == "angelo_server_job_status":
         if not args.get("job_id"):
             return {"ok": False, "error": "Missing required parameter: job_id"}
         jid = urllib.parse.quote(str(args["job_id"]), safe="")
-        return _http_json(base_url, f"/v1/jobs/{jid}", "GET", token=token, timeout=60.0)
+        wait_s = max(0.0, min(55.0, float(args.get("wait_seconds") or 0.0)))
+        qs = f"?wait_seconds={wait_s:.1f}" if wait_s > 0.0 else ""
+        return _http_json(
+            base_url, f"/v1/jobs/{jid}{qs}", "GET", token=token,
+            timeout=max(60.0, wait_s + 20.0), retry_transient=True, allow_insecure_http=allow_insecure_http,
+        )
+    if name == "angelo_server_job_cancel":
+        if not args.get("job_id"):
+            return {"ok": False, "error": "Missing required parameter: job_id"}
+        jid = urllib.parse.quote(str(args["job_id"]), safe="")
+        return _http_json(base_url, f"/v1/jobs/{jid}/cancel", "POST", {}, token=token, timeout=60.0, retry_transient=True, allow_insecure_http=allow_insecure_http)
     if name == "angelo_server_recook":
-        return _http_json(base_url, "/v1/geonodes-recook", "POST", args, token=token, timeout=330.0)
+        return _http_json(base_url, "/v1/geonodes-recook", "POST", args, token=token, timeout=330.0, allow_insecure_http=allow_insecure_http)
     if name == "angelo_server_session_create":
-        return _http_json(base_url, "/v1/sessions", "POST", args, token=token, timeout=150.0)
+        return _http_json(base_url, "/v1/sessions", "POST", args, token=token, timeout=150.0, allow_insecure_http=allow_insecure_http)
+    if name == "angelo_server_session_manage":
+        action = str(args.get("action") or "list").strip().lower()
+        if action == "list":
+            return _http_json(base_url, "/v1/sessions", "GET", token=token, timeout=60.0, retry_transient=True, allow_insecure_http=allow_insecure_http)
+        raw_sid = str(args.get("session_id") or "").strip()
+        if not raw_sid:
+            return {"ok": False, "error": f"session_id is required for action={action!r}"}
+        sid = urllib.parse.quote(raw_sid, safe="")
+        sess_hdr = {"X-Angelo-Session-Id": raw_sid}
+        if action == "status":
+            qs = "?include_history=1" if bool(args.get("include_history", False)) else ""
+            return _http_json(base_url, f"/v1/sessions/{sid}{qs}", "GET", token=token, extra_headers=sess_hdr, timeout=60.0, retry_transient=True, allow_insecure_http=allow_insecure_http)
+        if action == "park":
+            return _http_json(base_url, f"/v1/sessions/{sid}/park", "POST", {}, token=token, extra_headers=sess_hdr, timeout=120.0, retry_transient=True, allow_insecure_http=allow_insecure_http)
+        if action == "wake":
+            return _http_json(base_url, f"/v1/sessions/{sid}/wake", "POST", {}, token=token, extra_headers=sess_hdr, timeout=150.0, retry_transient=True, allow_insecure_http=allow_insecure_http)
+        if action == "save":
+            body = {"output_path": str(args["output_path"])} if args.get("output_path") else {}
+            return _http_json(base_url, f"/v1/sessions/{sid}/save", "POST", body, token=token, extra_headers=sess_hdr, timeout=120.0, allow_insecure_http=allow_insecure_http)
+        if action == "preview_refresh":
+            return _http_json(base_url, f"/v1/sessions/{sid}/preview/refresh", "POST", {"force": True}, token=token, extra_headers=sess_hdr, timeout=120.0, retry_transient=True, allow_insecure_http=allow_insecure_http)
+        return {"ok": False, "error": f"Unknown session_manage action: {action!r}"}
     if name == "angelo_server_session_chat":
-        sid = urllib.parse.quote(str(args.get("session_id") or ""), safe="")
+        raw_sid = str(args.get("session_id") or "").strip()
+        sid = urllib.parse.quote(raw_sid, safe="")
         if not sid or not args.get("prompt"):
             return {"ok": False, "error": "Missing required parameters: session_id and prompt"}
         body = {"prompt": str(args["prompt"])}
         if args.get("model"):
             body["model"] = str(args["model"])
-        return _http_json(base_url, f"/v1/sessions/{sid}/chat", "POST", body, token=token, timeout=630.0)
+        if args.get("timeout_seconds") is not None:
+            body["timeout_seconds"] = float(args["timeout_seconds"])
+        hdrs = {"X-Angelo-Session-Id": raw_sid}
+        if eff_agent_tok:
+            hdrs["X-Angelo-Agent-Token"] = eff_agent_tok
+        return _http_json(base_url, f"/v1/sessions/{sid}/chat", "POST", body, token=token, extra_headers=hdrs, timeout=630.0, allow_insecure_http=allow_insecure_http)
     if name == "angelo_server_session_tool":
-        sid = urllib.parse.quote(str(args.get("session_id") or ""), safe="")
+        raw_sid = str(args.get("session_id") or "").strip()
+        sid = urllib.parse.quote(raw_sid, safe="")
         if not sid or not args.get("tool"):
             return {"ok": False, "error": "Missing required parameters: session_id and tool"}
         body = {
@@ -295,40 +606,39 @@ def handle_tool_call(name, args, base_url, token=""):
             "arguments": args.get("arguments") or {},
             "refresh_preview": bool(args.get("refresh_preview", True)),
         }
-        return _http_json(base_url, f"/v1/sessions/{sid}/tool", "POST", body, token=token, timeout=330.0)
+        return _http_json(base_url, f"/v1/sessions/{sid}/tool", "POST", body, token=token, extra_headers={"X-Angelo-Session-Id": raw_sid}, timeout=330.0, allow_insecure_http=allow_insecure_http)
     if name == "angelo_server_session_export":
-        sid = urllib.parse.quote(str(args.get("session_id") or ""), safe="")
+        raw_sid = str(args.get("session_id") or "").strip()
+        sid = urllib.parse.quote(raw_sid, safe="")
         if not sid:
             return {"ok": False, "error": "Missing required parameter: session_id"}
         body = {}
-        if args.get("target"):
-            body["target"] = str(args["target"])
-        if args.get("export_format"):
-            body["export_format"] = str(args["export_format"])
-        if args.get("output_path"):
-            body["output_path"] = str(args["output_path"])
+        for k in ("target", "export_format", "output_path"):
+            if args.get(k):
+                body[k] = str(args[k])
         if args.get("selection_only"):
             body["selection_only"] = True
-        return _http_json(base_url, f"/v1/sessions/{sid}/export", "POST", body, token=token, timeout=330.0)
+        return _http_json(base_url, f"/v1/sessions/{sid}/export", "POST", body, token=token, extra_headers={"X-Angelo-Session-Id": raw_sid}, timeout=330.0, allow_insecure_http=allow_insecure_http)
     if name == "angelo_server_session_close":
-        sid = urllib.parse.quote(str(args.get("session_id") or ""), safe="")
+        raw_sid = str(args.get("session_id") or "").strip()
+        sid = urllib.parse.quote(raw_sid, safe="")
         if not sid:
             return {"ok": False, "error": "Missing required parameter: session_id"}
         qs = "?keep_workspace=1" if bool(args.get("keep_workspace", False)) else ""
-        return _http_json(base_url, f"/v1/sessions/{sid}{qs}", "DELETE", token=token, timeout=60.0)
+        return _http_json(base_url, f"/v1/sessions/{sid}{qs}", "DELETE", token=token, extra_headers={"X-Angelo-Session-Id": raw_sid}, timeout=60.0, retry_transient=True, allow_insecure_http=allow_insecure_http)
     if name == "angelo_server_conform":
         if not isinstance(args.get("timeline"), dict):
             return {"ok": False, "error": "Missing required parameter: timeline"}
-        return _http_json(base_url, "/v1/conform", "POST", args, token=token, timeout=330.0)
+        return _http_json(base_url, "/v1/conform", "POST", args, token=token, timeout=330.0, allow_insecure_http=allow_insecure_http)
     if name == "angelo_server_frame_store":
         action = str(args.get("action") or "stats").strip().lower()
         if action == "clear":
-            return _http_json(base_url, "/v1/frame-store/clear", "POST", {}, token=token, timeout=60.0)
-        return _http_json(base_url, "/v1/frame-store/stats", "GET", token=token, timeout=60.0)
+            return _http_json(base_url, "/v1/frame-store/clear", "POST", {}, token=token, timeout=60.0, retry_transient=True, allow_insecure_http=allow_insecure_http)
+        return _http_json(base_url, "/v1/frame-store/stats", "GET", token=token, timeout=60.0, retry_transient=True, allow_insecure_http=allow_insecure_http)
     return {"ok": False, "error": f"Unknown tool: {name}"}
 
 
-def dispatch_rpc(msg, base_url, token=""):
+def dispatch_rpc(msg, base_url, token="", *, agent_token="", allow_insecure_http=None):
     if not isinstance(msg, dict):
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
     is_notif = "id" not in msg
@@ -341,8 +651,10 @@ def dispatch_rpc(msg, base_url, token=""):
         return {"jsonrpc": "2.0", "id": rid, "result": {
             "protocolVersion": version,
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "angelo-server-mcp", "version": "3.2.1"},
+            "serverInfo": {"name": "angelo-server-mcp", "version": SERVER_INFO_VERSION},
         }}
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": rid, "result": {}}
     if is_notif or method == "notifications/initialized":
         return None
     if method == "tools/list":
@@ -351,11 +663,17 @@ def dispatch_rpc(msg, base_url, token=""):
         p = msg.get("params")
         if not isinstance(p, dict):
             return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Invalid params"}}
-        res = handle_tool_call(p.get("name"), p.get("arguments") or {}, base_url, token=token)
-        return {"jsonrpc": "2.0", "id": rid, "result": {
-            "content": [{"type": "text", "text": json.dumps(res, indent=2)}],
-            "isError": not bool(res.get("ok", True)),
-        }}
+        res = handle_tool_call(
+            p.get("name"), p.get("arguments") or {}, base_url, token=token,
+            agent_token=agent_token, allow_insecure_http=allow_insecure_http,
+        )
+        cleaned, images = _extract_images(res)
+        content = [{"type": "text", "text": json.dumps(cleaned, indent=2)}]
+        for b64 in images:
+            content.append({"type": "image", "data": b64, "mimeType": "image/png"})
+        failed_job = isinstance(cleaned, dict) and cleaned.get("status") == "failed" and bool(cleaned.get("job_id"))
+        is_err = (not bool(cleaned.get("ok", True))) or failed_job
+        return {"jsonrpc": "2.0", "id": rid, "result": {"content": content, "isError": is_err}}
     return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"Method not found: {method}"}}
 
 
@@ -363,6 +681,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Headless Angelo Server MCP Bridge")
     ap.add_argument("--url", default=os.environ.get("ANGELO_SERVER_URL", "http://127.0.0.1:8420"))
     ap.add_argument("--token", default=os.environ.get("ANGELO_SERVER_AUTH_TOKEN", ""))
+    ap.add_argument("--agent-token", default=os.environ.get("ANGELO_AGENT_TOKEN", ""))
+    ap.add_argument("--allow-insecure-http", action="store_true",
+                    default=os.environ.get("ANGELO_SERVER_ALLOW_INSECURE_HTTP", "") == "1")
     args = ap.parse_args(argv)
     for line in sys.stdin:
         line = line.strip()
@@ -376,7 +697,10 @@ def main(argv=None):
             sys.stdout.flush()
             continue
         try:
-            resp = dispatch_rpc(msg, args.url, token=args.token)
+            resp = dispatch_rpc(
+                msg, args.url, token=args.token,
+                agent_token=args.agent_token, allow_insecure_http=args.allow_insecure_http,
+            )
         except Exception as exc:
             rid = msg.get("id") if isinstance(msg, dict) else None
             resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": str(exc)}}

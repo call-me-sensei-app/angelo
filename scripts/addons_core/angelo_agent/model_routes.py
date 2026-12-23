@@ -30,6 +30,8 @@ CANONICAL_MODELS = {
     "bytedance/seedream-5.0-pro": _family("IMAGE", "Seedream 5.0 Pro", "seedream_api", "dola-seedream-5-0-pro-260628", "seedream-5.0-pro"),
     "bytedance/seedream-5.0-flash": _family("IMAGE", "Seedream 5.0 Flash", "seedream_api", "dola-seedream-5-0-flash-260915", "seedream-5.0-flash"),
     # Video: BytePlus ModelArk <-> fal.ai
+    "bytedance/seedance-2.6": _family("VIDEO", "Seedance 2.6", "seedream_api", "dreamina-seedance-2-6-261215", "seedance-2.6"),
+    "bytedance/seedance-2.6-flash": _family("VIDEO", "Seedance 2.6 Flash", "seedream_api", "dreamina-seedance-2-6-flash-261215", "seedance-2.6-flash"),
     "bytedance/seedance-2.5": _family("VIDEO", "Seedance 2.5", "seedream_api", "dreamina-seedance-2-5-260628", "seedance-2.5"),
     "bytedance/seedance-2.5-flash": _family("VIDEO", "Seedance 2.5 Flash", "seedream_api", "dreamina-seedance-2-5-flash-261115", "seedance-2.5-flash"),
     "bytedance/seedance-2.0": _family("VIDEO", "Seedance 2.0", "seedream_api", "dreamina-seedance-2-0-260128", "seedance-2.0"),
@@ -40,6 +42,9 @@ CANONICAL_MODELS = {
                                  higgsfield_api="hf-happy-wan"),
     "alibaba/happy-wan-prime": _family("VIDEO", "HappyWan Prime", "model_studio_api", "happywan-prime", "happy-wan-prime",
                                        higgsfield_api="hf-happy-wan-prime"),
+    # Video: Kling AI direct <-> fal.ai <-> Higgsfield
+    "kling/4.5-preview": _family("VIDEO", "Kling 4.5 Preview", "kling_api", "kling-4.5-preview", "kling-v4.5-preview",
+                                 higgsfield_api="hf-kling-4.5-preview"),
     # 3D: Tripo / Meshy direct <-> fal.ai
     "tripo/p2": _family("3D", "Tripo P2", "tripo_api", "P2-20260801", "tripo-p2"),
     "tripo/3.1": _family("3D", "Tripo 3.1", "tripo_api", "v3.1-20260211", "tripo-h3.1"),
@@ -112,7 +117,7 @@ def capability_notes(mode, model):
             notes.append("No reference videos")
         if "4k" in entry["resolutions"]:
             notes.append("Up to 4K")
-        if svc == "seedream_api":
+        if svc in {"seedream_api", "kling_api"}:
             notes.append("No cancel after start")
     elif kind == "IMAGE" and svc == "fal_api":
         from . import fal_image

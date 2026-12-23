@@ -58,6 +58,16 @@ class ProviderTruthTests(unittest.TestCase):
                 self.assertIn("unlisted", text)
                 self.assertIn("Stop asks fal to cancel", text)
 
+    def test_kling_jobs_use_kling_terms_and_never_name_fal(self):
+        for mode, team in (("kling_api", False), ("kling_team", True)):
+            with self.subTest(mode=mode):
+                text = self.sentences(mode, team)
+                self.assertIn("Kling AI", text)
+                self.assertNotIn("fal", text.replace("finishes", ""))
+                self.assertIn("inside the request", text)
+                self.assertIn("can't cancel", text)
+                self.assertIn("team's" if team else "Billed to this Kling AI account", text)
+
     def test_no_images_no_upload_sentence_and_unknown_provider_claims_nothing_specific(self):
         self.assertNotIn("Images go", self.sentences("seedream_api", sent=0))
         self.assertNotIn("Uploads", self.sentences("fal_api", sent=0))

@@ -18,17 +18,29 @@
 #include "BLI_listbase.hh"
 #include "BLI_math_bits.hh"
 #include "BLI_string.hh"
+#include "BLI_task.hh"
 #include "BLI_utildefines.hh"
+#include "BLI_vector_set.hh"
 
+#include "DNA_curve_types.h"
 #include "DNA_layer_types.h"
+#include "DNA_mesh_types.h"
+#include "DNA_meta_types.h"
+#include "DNA_modifier_types.h"
 #include "DNA_object_types.h"
 
+#include "BKE_attribute_storage.hh"
 #include "BKE_camera.h"
 #include "BKE_compositor.hh"
 #include "BKE_global.hh"
+#include "BKE_main.hh"
+#include "BKE_mesh.hh"
+#include "BKE_mesh_wrapper.hh"
 #include "BKE_node.hh"
+#include "BKE_object.hh"
 #include "BKE_report.hh"
 #include "BKE_scene.hh"
+#include "BKE_subdiv_modifier.hh"
 
 #include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_debug.hh"
@@ -778,7 +790,8 @@ bool RE_engine_use_persistent_data(RenderEngine *engine)
 {
   /* Re-rendering is not supported with GPU contexts, since the GPU context
    * is destroyed when the render thread exists. */
-  return (engine->re->r.mode & R_PERSISTENT_DATA) && !(engine->type->flag & RE_USE_GPU_CONTEXT);
+  return ((engine->re->r.mode & R_PERSISTENT_DATA) || (engine->flag & RE_ENGINE_LOOK_KEPT)) &&
+         !(engine->type->flag & RE_USE_GPU_CONTEXT);
 }
 
 static bool engine_keep_depsgraph(RenderEngine *engine)
@@ -787,7 +800,196 @@ static bool engine_keep_depsgraph(RenderEngine *engine)
    * view layers and animation frames. For renderers like Cycles that create
    * their own copy of the scene, persistent data must be explicitly enabled to
    * keep memory usage low by default. */
-  return (engine->re->r.mode & R_PERSISTENT_DATA) || (engine->type->flag & RE_USE_GPU_CONTEXT);
+  return (engine->re->r.mode & R_PERSISTENT_DATA) || (engine->flag & RE_ENGINE_LOOK_KEPT) ||
+         (engine->type->flag & RE_USE_GPU_CONTEXT);
+}
+
+/* Angelo: detect untagged raw Python mesh edits (e.g. foreach_set without mesh.update()) when
+ * reusing a kept look depsgraph. Original and evaluated ID_ME meshes share AttributeStorage and
+ * face_offset_indices buffers via ImplicitSharingPtr until an original write unshares them. */
+static bool angelo_mesh_attributes_diverged(const Mesh &orig_mesh, const Mesh &eval_mesh)
+{
+  if (orig_mesh.verts_num != eval_mesh.verts_num || orig_mesh.edges_num != eval_mesh.edges_num ||
+      orig_mesh.faces_num != eval_mesh.faces_num ||
+      orig_mesh.corners_num != eval_mesh.corners_num)
+  {
+    return true;
+  }
+  if (orig_mesh.face_offset_indices != eval_mesh.face_offset_indices) {
+    return true;
+  }
+  const bke::AttributeStorage &orig_attrs = orig_mesh.attribute_storage.wrap();
+  const bke::AttributeStorage &eval_attrs = eval_mesh.attribute_storage.wrap();
+  if (orig_attrs.count() != eval_attrs.count()) {
+    return true;
+  }
+  for (const bke::Attribute &orig_attr : orig_attrs) {
+    const bke::Attribute *eval_attr = eval_attrs.lookup(orig_attr.name());
+    if (eval_attr == nullptr || orig_attr.domain() != eval_attr->domain() ||
+        orig_attr.data_type() != eval_attr->data_type() ||
+        orig_attr.storage_type() != eval_attr->storage_type())
+    {
+      return true;
+    }
+    const auto *orig_arr = std::get_if<bke::Attribute::ArrayData>(&orig_attr.data());
+    const auto *eval_arr = std::get_if<bke::Attribute::ArrayData>(&eval_attr->data());
+    if (orig_arr != nullptr && eval_arr != nullptr) {
+      if (orig_arr->data != eval_arr->data || orig_arr->size != eval_arr->size) {
+        return true;
+      }
+    }
+    else {
+      const auto *orig_single = std::get_if<bke::Attribute::SingleData>(&orig_attr.data());
+      const auto *eval_single = std::get_if<bke::Attribute::SingleData>(&eval_attr->data());
+      if (orig_single == nullptr || eval_single == nullptr ||
+          orig_single->value != eval_single->value)
+      {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+static bool angelo_object_render_modifiers_diverged(const Object &orig_ob, const Object &eval_ob)
+{
+  const ModifierData *omd = orig_ob.modifiers.first();
+  const ModifierData *emd = eval_ob.modifiers.first();
+  while (omd != nullptr && emd != nullptr) {
+    if (omd->type != emd->type ||
+        (omd->mode & eModifierMode_Render) != (emd->mode & eModifierMode_Render))
+    {
+      return true;
+    }
+    switch (omd->type) {
+      case eModifierType_Subsurf: {
+        const auto *os = reinterpret_cast<const SubsurfModifierData *>(omd);
+        const auto *es = reinterpret_cast<const SubsurfModifierData *>(emd);
+        if (os->renderLevels != es->renderLevels) {
+          return true;
+        }
+        break;
+      }
+      case eModifierType_Multires: {
+        const auto *om = reinterpret_cast<const MultiresModifierData *>(omd);
+        const auto *em = reinterpret_cast<const MultiresModifierData *>(emd);
+        if (om->renderlvl != em->renderlvl) {
+          return true;
+        }
+        break;
+      }
+      case eModifierType_Screw: {
+        const auto *os = reinterpret_cast<const ScrewModifierData *>(omd);
+        const auto *es = reinterpret_cast<const ScrewModifierData *>(emd);
+        if (os->render_steps != es->render_steps) {
+          return true;
+        }
+        break;
+      }
+      default:
+        break;
+    }
+    omd = omd->next;
+    emd = emd->next;
+  }
+  return omd != emd;
+}
+
+static void angelo_tag_untagged_mesh_edits(Main *bmain, Depsgraph *depsgraph)
+{
+  if (bmain == nullptr || depsgraph == nullptr) {
+    return;
+  }
+  for (Mesh &orig_mesh : bmain->meshes) {
+    ID *eval_id = DEG_get_evaluated_id(depsgraph, &orig_mesh.id);
+    if (eval_id == nullptr || GS(eval_id->name) != ID_ME) {
+      continue;
+    }
+    const Mesh *eval_mesh = reinterpret_cast<const Mesh *>(eval_id);
+    if (angelo_mesh_attributes_diverged(orig_mesh, *eval_mesh)) {
+      DEG_graph_id_tag_update(bmain, depsgraph, &orig_mesh.id, ID_RECALC_GEOMETRY);
+    }
+  }
+  /* Render-only modifier/geometry properties (Subsurf.render_levels, Multires.render_levels,
+   * Modifier.show_render, Screw.render_steps, Curve.render_resolution, MetaBall.rendersize)
+   * have no RNA depsgraph update callback in Blender because ordinary renders rebuild the
+   * render depsgraph from scratch. Tag only the kept render depsgraph when they diverge. */
+  for (Object &orig_ob : bmain->objects) {
+    ID *eval_id = DEG_get_evaluated_id(depsgraph, &orig_ob.id);
+    if (eval_id == nullptr || GS(eval_id->name) != ID_OB) {
+      continue;
+    }
+    const Object *eval_ob = reinterpret_cast<const Object *>(eval_id);
+    if (angelo_object_render_modifiers_diverged(orig_ob, *eval_ob)) {
+      DEG_graph_id_tag_update(bmain, depsgraph, &orig_ob.id, ID_RECALC_GEOMETRY);
+    }
+  }
+  for (Curve &orig_cu : bmain->curves) {
+    ID *eval_id = DEG_get_evaluated_id(depsgraph, &orig_cu.id);
+    if (eval_id == nullptr || GS(eval_id->name) != ID_CU_LEGACY) {
+      continue;
+    }
+    const Curve *eval_cu = reinterpret_cast<const Curve *>(eval_id);
+    if (orig_cu.resolu_ren != eval_cu->resolu_ren || orig_cu.resolv_ren != eval_cu->resolv_ren) {
+      DEG_graph_id_tag_update(bmain, depsgraph, &orig_cu.id, ID_RECALC_GEOMETRY);
+    }
+  }
+  for (MetaBall &orig_mb : bmain->metaballs) {
+    ID *eval_id = DEG_get_evaluated_id(depsgraph, &orig_mb.id);
+    if (eval_id == nullptr || GS(eval_id->name) != ID_MB) {
+      continue;
+    }
+    const MetaBall *eval_mb = reinterpret_cast<const MetaBall *>(eval_id);
+    if (orig_mb.rendersize != eval_mb->rendersize) {
+      DEG_graph_id_tag_update(bmain, depsgraph, &orig_mb.id, ID_RECALC_GEOMETRY);
+    }
+  }
+}
+
+/* Angelo: pre-tessellate deferred render-mode CPU Subsurf wrappers in parallel before acquiring
+ * the GPU render context/draw lock, calling the exact same BKE_mesh_wrapper_ensure_subdivision. */
+static void angelo_pretessellate_subsurf(RenderEngine *engine, Depsgraph *depsgraph)
+{
+  if (depsgraph == nullptr || RE_engine_test_break(engine)) {
+    return;
+  }
+  VectorSet<Mesh *> pending_meshes;
+  DEGObjectIterSettings settings = {nullptr};
+  settings.depsgraph = depsgraph;
+  settings.flags = DEG_ITER_OBJECT_FLAG_LINKED_DIRECTLY | DEG_ITER_OBJECT_FLAG_LINKED_VIA_SET |
+                   DEG_ITER_OBJECT_FLAG_VISIBLE | DEG_ITER_OBJECT_FLAG_DUPLI;
+  DEG_OBJECT_ITER_BEGIN (&settings, ob) {
+    if (ob->type != OB_MESH) {
+      continue;
+    }
+    Mesh *mesh = BKE_object_get_evaluated_mesh_no_subsurf(ob);
+    if (mesh != nullptr && mesh->runtime != nullptr &&
+        mesh->runtime->subsurf_runtime_data != nullptr &&
+        mesh->runtime->wrapper_type != ME_WRAPPER_TYPE_SUBD &&
+        !BKE_subsurf_modifier_has_gpu_subdiv(mesh))
+    {
+      pending_meshes.add(mesh);
+    }
+  }
+  DEG_OBJECT_ITER_END;
+
+  if (pending_meshes.is_empty()) {
+    return;
+  }
+  if (pending_meshes.size() == 1) {
+    if (!RE_engine_test_break(engine)) {
+      BKE_mesh_wrapper_ensure_subdivision(pending_meshes[0]);
+    }
+    return;
+  }
+  threading::parallel_for(pending_meshes.index_range(), 1, [&](const IndexRange range) {
+    for (const int64_t i : range) {
+      if (RE_engine_test_break(engine)) {
+        return;
+      }
+      BKE_mesh_wrapper_ensure_subdivision(pending_meshes[i]);
+    }
+  });
 }
 
 /* Depsgraph */
@@ -812,13 +1014,17 @@ static void engine_depsgraph_init(RenderEngine *engine, ViewLayer *view_layer)
       DEG_graph_tag_relations_update(engine->depsgraph);
     }
 
-    reuse_depsgraph = true;
+    reuse_depsgraph = (engine->depsgraph != nullptr);
   }
 
   if (!engine->depsgraph) {
     /* Ensure we only use persistent data for one scene / view layer at a time,
-     * to avoid excessive memory usage. */
-    RE_FreePersistentData(nullptr);
+     * to avoid excessive memory usage. Skip eviction for material/world preview renders
+     * so preview jobs do not evict a scene's kept render engine, and never evict this
+     * render's own active engine (which would poison angelo_look_release_pending). */
+    if (!(engine->re->r.scemode & R_BUTS_PREVIEW)) {
+      re_free_other_persistent_data(engine->re);
+    }
 
     /* Create new depsgraph if not cached with persistent data. */
     engine->depsgraph = DEG_graph_new(bmain, scene, view_layer, DAG_EVAL_RENDER);
@@ -843,6 +1049,9 @@ static void engine_depsgraph_init(RenderEngine *engine, ViewLayer *view_layer)
     }
   }
   else {
+    if (reuse_depsgraph && (engine->flag & RE_ENGINE_LOOK_KEPT) != 0) {
+      angelo_tag_untagged_mesh_edits(bmain, engine->depsgraph);
+    }
     /* Go through update with full Python callbacks for regular render. */
     BKE_scene_graph_update_for_newframe_ex(engine->depsgraph, false);
   }
@@ -940,21 +1149,29 @@ bool RE_bake_engine(Render *re,
    * release, and never reads or writes the scene's render engine (re->engine): a Persistent Data change on the main
    * thread frees that one whenever it is not marked rendering, so taking it (as Blender's bake does) would race
    * that free (review r3 M2). The scene's engine is left as it is, for the next render. */
-  engine = kept_engine ? *kept_engine : re->engine;
-  if (kept_engine) {
-    *kept_engine = nullptr;
-  }
-
-  if (!engine) {
-    engine = RE_engine_create(type);
+  {
+    std::unique_lock<std::mutex> engine_lock(re->angelo_engine_mutex, std::defer_lock);
     if (kept_engine == nullptr) {
-      re->engine = engine;
+      engine_lock.lock();
     }
-  }
+    engine = kept_engine ? *kept_engine : re->engine;
+    if (kept_engine) {
+      *kept_engine = nullptr;
+    }
 
-  engine->flag |= RE_ENGINE_RENDERING;
-  engine->flag &= ~RE_ENGINE_BAKE_ERROR;
-  engine->flag &= ~RE_ENGINE_BAKE_KEPT;
+    if (!engine) {
+      engine = RE_engine_create(type);
+      if (kept_engine == nullptr) {
+        re->engine = engine;
+      }
+    }
+
+    engine->flag |= RE_ENGINE_RENDERING;
+    engine->flag &= ~RE_ENGINE_BAKE_ERROR;
+    engine->flag &= ~RE_ENGINE_BAKE_KEPT;
+    engine->flag &= ~RE_ENGINE_LOOK_KEPT;
+    engine->flag &= ~RE_ENGINE_LOOK_HEADLESS;
+  }
 
   /* With Persistent Data this is the last render's engine, which keeps that render's depsgraph.
    * The bake gives the engine its own depsgraph and frees the engine when it ends, so the kept
@@ -1059,12 +1276,17 @@ bool RE_bake_engine(Render *re,
     RE_engine_free(engine);
     return baked;
   }
-  engine->flag &= ~RE_ENGINE_RENDERING;
+  {
+    std::lock_guard<std::mutex> engine_lock(re->angelo_engine_mutex);
+    engine->flag &= ~RE_ENGINE_RENDERING;
+    if (re->engine == engine) {
+      re->engine = nullptr;
+    }
+  }
   engine->depsgraph = kept_depsgraph;
   engine_depsgraph_free(engine);
 
   RE_engine_free(engine);
-  re->engine = nullptr;
 
   return baked;
 }
@@ -1168,6 +1390,9 @@ static void engine_render_view_layer(Render *re,
   if (use_engine) {
     const bool use_gpu_context = (engine->type->flag & RE_USE_GPU_CONTEXT);
     if (use_gpu_context) {
+      /* Pre-tessellate deferred render-mode CPU Subsurf meshes in parallel before taking the
+       * GPU render context and UI draw lock. */
+      angelo_pretessellate_subsurf(engine, engine->depsgraph);
       DRW_render_context_enable(engine->re);
     }
 
@@ -1281,12 +1506,30 @@ bool RE_engine_render(Render *re, bool do_all)
     }
   }
 
-  /* Create engine. */
-  RenderEngine *engine = re->engine;
-
-  if (!engine) {
-    engine = RE_engine_create(type);
-    re->engine = engine;
+  /* Create or reuse engine under lock so main-thread persistent release cannot race with us.
+   * If the kept engine belongs to a different RenderEngineType or had a pending release, detach
+   * under lock and free outside the lock before creating the new engine. */
+  RenderEngine *engine = nullptr;
+  RenderEngine *stale_engine = nullptr;
+  {
+    std::lock_guard<std::mutex> engine_lock(re->angelo_engine_mutex);
+    engine = re->engine;
+    const bool pending_release =
+        re->angelo_look_release_pending.exchange(false, std::memory_order_acq_rel) &&
+        !(re->r.mode & R_PERSISTENT_DATA);
+    if (engine != nullptr && (engine->type != type || pending_release)) {
+      stale_engine = engine;
+      re->engine = nullptr;
+      engine = nullptr;
+    }
+    if (!engine) {
+      engine = RE_engine_create(type);
+      re->engine = engine;
+    }
+    engine->flag |= RE_ENGINE_RENDERING;
+  }
+  if (stale_engine != nullptr) {
+    RE_engine_free(stale_engine);
   }
 
   /* Create render result. Do this before acquiring lock, to avoid lock
@@ -1309,8 +1552,14 @@ bool RE_engine_render(Render *re, bool do_all)
     /* Clear UI drawing locks. */
     re->display->draw_unlock();
     /* Free engine. */
+    {
+      std::lock_guard<std::mutex> engine_lock(re->angelo_engine_mutex);
+      engine->flag &= ~RE_ENGINE_RENDERING;
+      if (re->engine == engine) {
+        re->engine = nullptr;
+      }
+    }
     RE_engine_free(engine);
-    re->engine = nullptr;
     /* Too small image is handled earlier, here it could only happen if
      * there was no sufficient memory to allocate all passes.
      */
@@ -1323,16 +1572,40 @@ bool RE_engine_render(Render *re, bool do_all)
   re->i.cfra = re->scene->r.cfra;
   STRNCPY(re->i.scene_name, re->scene->id.name + 2);
 
-  engine->flag |= RE_ENGINE_RENDERING;
-
   /* TODO: actually link to a parent which shouldn't happen */
   engine->re = re;
 
   if (re->flag & R_ANIMATION) {
     engine->flag |= RE_ENGINE_ANIMATION;
   }
+  else {
+    engine->flag &= ~RE_ENGINE_ANIMATION;
+  }
   if (re->r.scemode & R_BUTS_PREVIEW) {
     engine->flag |= RE_ENGINE_PREVIEW;
+  }
+  else {
+    engine->flag &= ~RE_ENGINE_PREVIEW;
+  }
+  const bool is_cycles = STREQ(type->idname, "CYCLES");
+  const bool is_gpu_look_engine = STREQ(type->idname, "BLENDER_EEVEE") ||
+                                  STREQ(type->idname, "BLENDER_WORKBENCH");
+  const bool allow_look_persist = (is_cycles || is_gpu_look_engine) &&
+                                  !(re->r.scemode & R_BUTS_PREVIEW) &&
+                                  !(re->flag & R_ANIMATION);
+  const bool allow_look_headless = is_cycles && !(re->r.scemode & R_BUTS_PREVIEW) &&
+                                   !(re->flag & R_ANIMATION);
+  if (allow_look_persist && re->angelo_look_persistent.load(std::memory_order_acquire)) {
+    engine->flag |= RE_ENGINE_LOOK_KEPT;
+  }
+  else {
+    engine->flag &= ~RE_ENGINE_LOOK_KEPT;
+  }
+  if (allow_look_headless && re->angelo_look_headless.load(std::memory_order_acquire)) {
+    engine->flag |= RE_ENGINE_LOOK_HEADLESS;
+  }
+  else {
+    engine->flag &= ~RE_ENGINE_LOOK_HEADLESS;
   }
   engine->camera_override = re->camera_override;
 
@@ -1365,6 +1638,12 @@ bool RE_engine_render(Render *re, bool do_all)
     FOREACH_VIEW_LAYER_TO_RENDER_END;
   }
 
+  if (re->angelo_look_release_pending.load(std::memory_order_acquire) &&
+      !(re->r.mode & R_PERSISTENT_DATA))
+  {
+    engine->flag &= ~RE_ENGINE_LOOK_KEPT;
+  }
+
   if (type->render_frame_finish) {
     type->render_frame_finish(engine);
   }
@@ -1384,17 +1663,30 @@ bool RE_engine_render(Render *re, bool do_all)
     FOREACH_VIEW_LAYER_TO_RENDER_END;
   }
 
-  /* Clear tile data */
-  engine->flag &= ~RE_ENGINE_RENDERING;
-
   render_result_free_list(&engine->fullresult, engine->fullresult.first());
 
-  /* re->engine becomes zero if user changed active render engine during render */
-  if (!engine_keep_depsgraph(engine) || !re->engine) {
+  /* Clear tile data and decide engine lifetime atomically with persistent release requests.
+   * re->engine becomes zero if user changed active render engine during render. */
+  bool free_engine = false;
+  {
+    std::lock_guard<std::mutex> engine_lock(re->angelo_engine_mutex);
+    if (re->angelo_look_release_pending.load(std::memory_order_acquire) &&
+        !(re->r.mode & R_PERSISTENT_DATA))
+    {
+      engine->flag &= ~RE_ENGINE_LOOK_KEPT;
+    }
+    engine->flag &= ~(RE_ENGINE_RENDERING | RE_ENGINE_LOOK_HEADLESS);
+    if (!engine_keep_depsgraph(engine) || re->engine != engine) {
+      if (re->engine == engine) {
+        re->engine = nullptr;
+        re->angelo_look_release_pending.store(false, std::memory_order_release);
+      }
+      free_engine = true;
+    }
+  }
+  if (free_engine) {
     engine_depsgraph_free(engine);
-
     RE_engine_free(engine);
-    re->engine = nullptr;
   }
 
   if (re->r.scemode & R_EXR_CACHE_FILE) {

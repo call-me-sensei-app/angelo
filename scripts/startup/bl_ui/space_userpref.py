@@ -298,6 +298,11 @@ class USERPREF_PT_interface_translation(InterfacePanel, CenterAlignMixIn, Panel)
         view = prefs.view
 
         layout.prop(view, "language")
+        try:
+            from angelo_agent import component_packs_ui
+            component_packs_ui.draw_locale_pack_controls(layout, view.language)
+        except Exception:  # noqa: BLE001
+            pass
 
         col = layout.column(heading="Translate", heading_ctxt=i18n_contexts.editor_preferences)
         col.active = (bpy.app.translations.locale != "en_US")

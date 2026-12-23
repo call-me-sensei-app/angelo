@@ -607,13 +607,13 @@ def generic_scene_paths_are_bound():
     It used to digest only the common paths, so a manual change to, say,
     render.border_min_x after observation was silently overwritten.
     """
-    from angelo_agent.rna_rules import PROVEN_RUNTIME
+    from angelo_agent.rna_rules import ADMITTED_RUNTIME_BY_OWNER, PROVEN_RUNTIME
     bpy.ops.ed.undo_push(message="property_set QA generic baseline")
     queries.invalidate()
     scene = window.scene
     admitted = admitted_scene_paths(scene)
     generic = settings_module.generic_values(scene)
-    covered = set(settings_module.SCENE_PATHS) | set(PROVEN_RUNTIME) | set(generic)
+    covered = set(settings_module.SCENE_PATHS) | set(PROVEN_RUNTIME) | set(ADMITTED_RUNTIME_BY_OWNER.get("Scene", ())) | set(generic)
     report["generic_scene_paths"] = {"admitted": len(admitted), "generic": len(generic),
                                      "uncovered": sorted(admitted - covered)[:40],
                                      "not_admitted": sorted(set(generic) - admitted)[:40]}

@@ -209,8 +209,36 @@ def _search_index():
     return schemas, notes, scene_kinds, index
 
 
-def search_action_catalog(query="", category=None, limit=6, *, compact=None, include_schema=False):
-    """Search Angelo's full action catalog and return compact discovery hits or full schemas & examples."""
+def _exact_parameters_schema(kind, fallback_schema=None):
+    """Return the exact nested JSON schema for ``kind``'s parameters."""
+    try:
+        from . import plan_schema
+        actions = plan_schema.lookup("ACTIONS", [kind]).get("actions") or ()
+        if actions and isinstance(actions[0].get("parameters"), dict):
+            return actions[0]["parameters"]
+    except Exception:  # noqa: BLE001
+        pass
+    import copy
+    return copy.deepcopy(fallback_schema) if isinstance(fallback_schema, dict) else None
+
+
+def action_family_index():
+    """Return an ultra-compact (< 2 KB) domain-by-domain index of all action families and canonical verbs."""
+    from . import v330_tools_registry
+    return v330_tools_registry.build_action_family_index()
+
+
+def search_action_catalog(query="", category=None, limit=6, *, compact=None, include_schema=False, scope="ACTION", family_index=False):
+    """Search Angelo's catalog across ACTION (default), TOOL, or NODE_TYPE scopes, or return ``family_index``."""
+    if family_index:
+        return action_family_index()
+    sc = str(scope or "ACTION").strip().upper()
+    if sc == "TOOL":
+        from . import v330_tools_registry
+        return v330_tools_registry.search_tool_catalog(query=query, category=category, limit=limit, include_schema=include_schema)
+    if sc == "NODE_TYPE":
+        from . import v330_tools_registry
+        return v330_tools_registry.search_node_type_catalog(query=query, family=category or "ALL", limit=limit)
     schemas, _notes, scene_kinds, index = _search_index()
     create_kinds = _create_kinds()
     q_raw = str(query or "").strip().lower()
@@ -286,6 +314,10 @@ def search_action_catalog(query="", category=None, limit=6, *, compact=None, inc
                     kind, schema, scene_kinds=scene_kinds, create_kinds=create_kinds,
                 ),
             }
+            if include_schema:
+                exact_schema = _exact_parameters_schema(kind, schema)
+                if exact_schema is not None:
+                    entry["parameters_schema"] = exact_schema
         else:
             any_compact = True
             entry = {

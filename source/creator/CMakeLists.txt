@@ -1624,6 +1624,13 @@ elseif(WIN32)
         PATTERN "*.exp" EXCLUDE
         PATTERN "*.ilk" EXCLUDE
         PATTERN "*.lib" EXCLUDE
+        # Parity with Unix Python install exclusions (unused GUI/demo stdlib modules).
+        PATTERN "lib2to3" EXCLUDE
+        PATTERN "tkinter" EXCLUDE
+        PATTERN "idlelib" EXCLUDE
+        PATTERN "turtledemo" EXCLUDE
+        PATTERN "turtle.py" EXCLUDE
+        PATTERN "wininst*.exe" EXCLUDE
       )
 
       install(
@@ -1641,6 +1648,9 @@ elseif(WIN32)
         CONFIGURATIONS Release;RelWithDebInfo;MinSizeRel
         PATTERN "*.pdb" EXCLUDE
         PATTERN "*_d.*" EXCLUDE
+        PATTERN "_tkinter*" EXCLUDE
+        PATTERN "tcl*.dll" EXCLUDE
+        PATTERN "tk*.dll" EXCLUDE
       )
 
       install(
@@ -2373,9 +2383,9 @@ setup_platform_linker_symbol_hiding(blender)
 blender_target_include_dirs(blender ${INC})
 
 # -----------------------------------------------------------------------------
-# macOS lazy dlopen bridges for USD/Hydra and Cycles OSL.
+# Unix (macOS/Linux) lazy dlopen bridges for USD/Hydra and Cycles OSL.
 
-if(APPLE AND NOT WITH_PYTHON_MODULE AND (WITH_USD_LAZY_DLOPEN OR WITH_OSL_LAZY_DLOPEN))
+if(UNIX AND NOT WITH_PYTHON_MODULE AND (WITH_USD_LAZY_DLOPEN OR WITH_OSL_LAZY_DLOPEN))
   set(_angelo_bridge_targets)
   set(_angelo_bridge_args)
 
@@ -2414,16 +2424,26 @@ if(APPLE AND NOT WITH_PYTHON_MODULE AND (WITH_USD_LAZY_DLOPEN OR WITH_OSL_LAZY_D
       target_compile_definitions(angelo_usd_bridge PRIVATE WITH_HYDRA)
     endif()
     target_compile_options(angelo_usd_bridge PRIVATE -fPIC)
-    set_target_properties(angelo_usd_bridge PROPERTIES
-      OUTPUT_NAME "angelo_usd_bridge"
-      INSTALL_NAME_DIR "@rpath"
-      BUILD_WITH_INSTALL_RPATH ON
-      INSTALL_RPATH "@loader_path"
-    )
-    target_link_options(angelo_usd_bridge PRIVATE
-      -Wl,-undefined,dynamic_lookup
-      -Wl,-dead_strip
-    )
+    if(APPLE)
+      set_target_properties(angelo_usd_bridge PROPERTIES
+        OUTPUT_NAME "angelo_usd_bridge"
+        INSTALL_NAME_DIR "@rpath"
+        BUILD_WITH_INSTALL_RPATH ON
+        INSTALL_RPATH "@loader_path"
+      )
+      target_link_options(angelo_usd_bridge PRIVATE
+        -Wl,-undefined,dynamic_lookup
+        -Wl,-dead_strip
+      )
+    else()
+      set_target_properties(angelo_usd_bridge PROPERTIES
+        OUTPUT_NAME "angelo_usd_bridge"
+        INSTALL_RPATH "$ORIGIN"
+      )
+      target_link_options(angelo_usd_bridge PRIVATE
+        -Wl,--allow-shlib-undefined
+      )
+    endif()
     if(TARGETDIR_LIB)
       install(TARGETS angelo_usd_bridge LIBRARY DESTINATION ${TARGETDIR_LIB})
     endif()
@@ -2441,17 +2461,26 @@ if(APPLE AND NOT WITH_PYTHON_MODULE AND (WITH_USD_LAZY_DLOPEN OR WITH_OSL_LAZY_D
 
   add_dependencies(blender ${_angelo_bridge_targets})
 
+  if(APPLE)
+    set(_angelo_bridge_base_map "${CMAKE_SOURCE_DIR}/source/creator/symbols_apple_exported.map")
+    set(_angelo_bridge_format "darwin")
+  else()
+    set(_angelo_bridge_base_map "${CMAKE_SOURCE_DIR}/source/creator/symbols_unix.map")
+    set(_angelo_bridge_format "elf")
+  endif()
+
   add_custom_command(
     TARGET blender PRE_LINK
     COMMAND ${PYTHON_EXECUTABLE}
       "${CMAKE_SOURCE_DIR}/scripts/angelo/macos/gen_bridge_exports.py"
-      --base-map "${CMAKE_SOURCE_DIR}/source/creator/symbols_apple_exported.map"
+      --format "${_angelo_bridge_format}"
+      --base-map "${_angelo_bridge_base_map}"
       --lib-dir "${CMAKE_BINARY_DIR}/lib"
       --extra-obj-dir "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/blender.dir"
       ${_angelo_bridge_args}
       --out-map "${ANGELO_GENERATED_SYMBOLS_MAP}"
       --out-rsp "${ANGELO_GENERATED_BRIDGE_RSP}"
-    COMMENT "Generating macOS exported symbol list for lazy USD/OSL bridges"
+    COMMENT "Generating exported symbol list for lazy USD/OSL bridges"
     VERBATIM
   )
 endif()
@@ -2585,6 +2614,33 @@ if(WIN32)
       )
     endif()
   endif()
+  if(NOT WITH_PYTHON_MODULE)
+    # Cross-platform startup parity with macOS/Linux lazy bridges: delay-load verified
+    # pure-function (zero data-import) heavy subsystem DLLs so startup does not map
+    # >150 MiB of FFmpeg/Embree/OSL/oneAPI/OpenVDB/OIDN/OpenAL/HIP-RT/Ceres/Shaderc DLLs
+    # until first use. /IGNORE:4199 silences warnings for DLLs absent in lite builds.
+    target_link_libraries(blender PRIVATE delayimp.lib)
+    target_link_options(blender PRIVATE
+      /IGNORE:4199
+      /DELAYLOAD:cycles_kernel_oneapi_aot.dll
+      /DELAYLOAD:avcodec-62.dll
+      /DELAYLOAD:avformat-62.dll
+      /DELAYLOAD:avutil-60.dll
+      /DELAYLOAD:avdevice-62.dll
+      /DELAYLOAD:swscale-9.dll
+      /DELAYLOAD:embree4.dll
+      /DELAYLOAD:oslcomp.dll
+      /DELAYLOAD:oslquery.dll
+      /DELAYLOAD:OpenImageDenoise.dll
+      /DELAYLOAD:openvdb.dll
+      /DELAYLOAD:sycl9.dll
+      /DELAYLOAD:hiprt0200564.dll
+      /DELAYLOAD:sndfile.dll
+      /DELAYLOAD:OpenAL32.dll
+      /DELAYLOAD:shaderc_shared.dll
+      /DELAYLOAD:ceres.dll
+    )
+  endif()
 endif()
 
 # -----------------------------------------------------------------------------
@@ -2706,6 +2762,40 @@ if(WITH_PYTHON AND WITH_PYTHON_INSTALL AND NOT WITH_PYTHON_MODULE AND NOT WITH_P
   else()
     get_filename_component(_angelo_python_name ${PYTHON_EXECUTABLE} NAME)
     angelo_install_python_bytecode("${TARGETDIR_VER}/python/bin/${_angelo_python_name}")
+    unset(_angelo_python_name)
+  endif()
+endif()
+
+option(ANGELO_PRUNE_INSTALL_BUNDLE
+       "Prune unused Python build packages and pack shipped bytecode into .angelo_bytecode.pak on install"
+       OFF)
+mark_as_advanced(ANGELO_PRUNE_INSTALL_BUNDLE)
+if(ANGELO_PRUNE_INSTALL_BUNDLE AND WITH_PYTHON AND WITH_PYTHON_INSTALL AND NOT WITH_PYTHON_MODULE AND NOT WITH_PYTHON_FRAMEWORK)
+  if(WIN32)
+    angelo_prune_installed_bundle("${BLENDER_VERSION}/python/bin/python$<$<CONFIG:Debug>:_d>.exe")
+  elseif(NOT APPLE)
+    get_filename_component(_angelo_python_name ${PYTHON_EXECUTABLE} NAME)
+    angelo_prune_installed_bundle("${TARGETDIR_VER}/python/bin/${_angelo_python_name}")
+    unset(_angelo_python_name)
+  endif()
+endif()
+
+option(ANGELO_SLIM_OPTIONAL_PACKS
+       "Split non-English locales and Windows/Linux Cycles CUDA/HIP kernel blobs into on-demand component packs on install"
+       OFF)
+mark_as_advanced(ANGELO_SLIM_OPTIONAL_PACKS)
+if(ANGELO_SLIM_OPTIONAL_PACKS AND WITH_PYTHON AND WITH_PYTHON_INSTALL AND NOT WITH_PYTHON_MODULE AND NOT WITH_PYTHON_FRAMEWORK)
+  if(WIN32)
+    angelo_pack_optional_components("${BLENDER_VERSION}/python/bin/python$<$<CONFIG:Debug>:_d>.exe"
+                                    "windows-x64"
+                                    "${CMAKE_BINARY_DIR}/optional-components"
+                                    TRUE)
+  elseif(NOT APPLE)
+    get_filename_component(_angelo_python_name ${PYTHON_EXECUTABLE} NAME)
+    angelo_pack_optional_components("${TARGETDIR_VER}/python/bin/${_angelo_python_name}"
+                                    "linux-x64"
+                                    "${CMAKE_BINARY_DIR}/optional-components"
+                                    TRUE)
     unset(_angelo_python_name)
   endif()
 endif()

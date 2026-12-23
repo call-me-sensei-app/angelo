@@ -238,10 +238,12 @@ def apply_first():
     block.modifiers.clear()
     fitted = block.modifiers.new("QA Fit", "ARRAY")
     fitted.fit_type = "FIT_LENGTH"
+    fitted.fit_length = 10000.0
     queries.invalidate()
     job, result = run(program([{"kind": "transform", "target": handle(block), "parameters": {"location": [6, 1, 0]}}],
                               writes=[block]))
-    check("unbounded_existing_array_refused", result.get("status") == "failed" and "fit-to-length" in result["error"])
+    check("unbounded_existing_array_refused", result.get("status") == "failed"
+          and ("fit-to-length" in result["error"] or "FIT_LENGTH" in result["error"]))
     block.modifiers.clear()
 
 

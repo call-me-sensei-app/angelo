@@ -7,6 +7,7 @@ import unreal
 
 _LAST_XFORMS = {}
 _SUPPRESS_UNTIL = {}
+_ORIG_MAT_NAMES = {}   # (id(comp), slot_idx) -> original material name (survives MID rename!)
 _POLL_ACCUM = 0.0
 
 
@@ -73,11 +74,67 @@ def poll_outbound_edits(delta, linked_package, client, push_fn):
             _LAST_XFORMS.pop(k, None)
 
 
+def apply_material_params(mat_entries, linked_package):
+    """Apply live PBR parameters first to visible AngeloLinkLive previews, falling back to durable MIDs."""
+    from . import live
+    if not mat_entries:
+        return 0
+    mat_map = {}
+    for m in mat_entries:
+        if isinstance(m, dict) and (m.get("material") or m.get("name")):
+            mat_map[str(m.get("material") or m.get("name"))] = m.get("parameters") or {}
+    if not mat_map:
+        return 0
+    patched = 0
+    if live.available():
+        for mname, params in mat_map.items():
+            patched += live.set_preview_material_params(mname, params)
+        if patched > 0:
+            return patched
+    for actor in linked_actors(linked_package):
+        for comp in actor.get_components_by_class(unreal.MeshComponent):
+            for idx in range(comp.get_num_materials()):
+                mat = comp.get_material(idx)
+                if mat is None:
+                    continue
+                slot_key = (id(comp), idx)
+                orig_name = _ORIG_MAT_NAMES.get(slot_key)
+                if orig_name is None:
+                    orig_name = mat.get_name()
+                    _ORIG_MAT_NAMES[slot_key] = orig_name
+                if orig_name not in mat_map:
+                    continue
+                dmi = mat if isinstance(mat, unreal.MaterialInstanceDynamic) else comp.create_dynamic_material_instance(idx, mat)
+                if dmi is None:
+                    continue
+                params = mat_map[orig_name]
+                for key, ue_name in (("roughness", "Roughness"), ("metallic", "Metallic"),
+                                     ("coat_weight", "ClearCoat"), ("coat_roughness", "ClearCoatRoughness"),
+                                     ("specular_ior_level", "Specular"), ("alpha", "Opacity"),
+                                     ("subsurface_weight", "Subsurface"), ("specular_anisotropy", "Anisotropy"),
+                                     ("emission_strength", "EmissiveStrength")):
+                    if key in params:
+                        dmi.set_scalar_parameter_value(ue_name, float(params[key]))
+                bc = params.get("base_color")
+                if isinstance(bc, list) and len(bc) >= 3:
+                    col = unreal.LinearColor(float(bc[0]), float(bc[1]), float(bc[2]), float(bc[3]) if len(bc) > 3 else 1.0)
+                    dmi.set_vector_parameter_value("BaseColor", col)
+                    dmi.set_vector_parameter_value("Color", col)
+                em = params.get("emission_color")
+                if isinstance(em, list) and len(em) >= 3:
+                    dmi.set_vector_parameter_value("EmissiveColor", unreal.LinearColor(float(em[0]), float(em[1]), float(em[2]), 1.0))
+                patched += 1
+    return patched
+
+
 def apply_scene_delta(header, linked_package):
     """Apply live bidirectional transform & material deltas strictly to linked asset actors inside one Undo transaction."""
     if not linked_package:
         return
     try:
+        mat_entries = header.get("materials") or ()
+        if mat_entries:
+            apply_material_params(mat_entries, linked_package)
         actors = linked_actors(linked_package)
         if not actors:
             return
@@ -103,28 +160,5 @@ def apply_scene_delta(header, linked_package):
                     actor.set_actor_scale3d(unreal.Vector(float(sc[0]), float(sc[1]), float(sc[2])))
                 if "visible" in item and isinstance(item["visible"], bool):
                     actor.set_is_temporarily_hidden_in_editor(not item["visible"])
-            mat_entries = header.get("materials") or ()
-            if mat_entries:
-                mat_map = {str(m.get("material", "")): m.get("parameters") or {} for m in mat_entries if isinstance(m, dict)}
-                for actor in actors:
-                    for comp in actor.get_components_by_class(unreal.MeshComponent):
-                        for idx in range(comp.get_num_materials()):
-                            mat = comp.get_material(idx)
-                            if mat is None or mat.get_name() not in mat_map:
-                                continue
-                            dmi = mat if isinstance(mat, unreal.MaterialInstanceDynamic) else comp.create_dynamic_material_instance(idx, mat)
-                            if dmi is None:
-                                continue
-                            params = mat_map[mat.get_name()]
-                            if "roughness" in params:
-                                dmi.set_scalar_parameter_value("Roughness", float(params["roughness"]))
-                            if "metallic" in params:
-                                dmi.set_scalar_parameter_value("Metallic", float(params["metallic"]))
-                            bc = params.get("base_color")
-                            if isinstance(bc, list) and len(bc) >= 3:
-                                dmi.set_vector_parameter_value(
-                                    "BaseColor",
-                                    unreal.LinearColor(float(bc[0]), float(bc[1]), float(bc[2]), float(bc[3]) if len(bc) > 3 else 1.0),
-                                )
     except Exception:
         pass

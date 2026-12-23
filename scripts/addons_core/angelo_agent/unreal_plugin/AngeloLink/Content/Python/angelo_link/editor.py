@@ -55,8 +55,10 @@ def start():
 
 
 def capabilities():
-    """What this editor tells Angelo it does: re-import on save, live preview, acks & bidirectional sync."""
-    return ["durable", "live", "acks", "bidirectional"] if live.available() else ["durable", "acks", "bidirectional"]
+    """What this editor tells Angelo it does: re-import, live preview, acks, MaterialX Interchange & Live Link v2."""
+    if live.available():
+        return ["durable", "live", "acks", "bidirectional", "shaders", "material_v2", "materialx", "blobs", "play_sync"]
+    return ["durable", "acks", "bidirectional", "materialx"]
 
 
 def push_actor_transform_delta(actor):
@@ -77,12 +79,13 @@ def push_actor_transform_delta(actor):
     return True
 
 
-def push_material_delta(material_name, parameters):
+def push_material_delta(material_name, parameters, color_space="linear"):
     """Push MaterialX / PBR scalar or color parameter edits live back to Angelo."""
     client = _state["client"]
     if not material_name or not parameters or client is None or not client.is_ready():
         return False
-    client.request({"type": "material_sync", "material": str(material_name), "parameters": dict(parameters)})
+    client.request({"type": "material_params", "material": str(material_name), "parameters": dict(parameters),
+                    "color_space": str(color_space), "origin": "manual"})
     return True
 
 
@@ -300,8 +303,22 @@ def _on_message(header, payload):
         _notify("Angelo stopped editing %s." % asset.rsplit("/", 1)[-1])
     elif kind == "scene_delta":
         _apply_scene_delta(header)
+    elif kind in ("material_state", "material_params"):
+        _apply_material_message(header)
     elif kind == "status":
         _notify(str(header.get("message", "")), str(header.get("code", "")).endswith("failed"))
+
+
+def _apply_material_message(header):
+    from . import bidirectional
+    patched = bidirectional.apply_material_params([header], _state.get("linked", ""))
+    if header.get("type") == "material_state" and _state["client"] and _state["client"].is_ready():
+        _state["client"].request({
+            "type": "material_status", "uid": str(header.get("uid", "")),
+            "material": str(header.get("material", "")),
+            "topology_hash": str(header.get("topology_hash", "")),
+            "status": "applied", "patched": patched,
+        })
 
 
 def _apply_scene_delta(header):
@@ -339,8 +356,17 @@ def reimport(package, save=True):
         done = bool(task.get_editor_property("imported_object_paths"))
     if not done:
         _notify("Couldn't re-import %s." % asset.get_name(), True)
-    elif save:
-        _state["saving"][package] = {"tries": 0, "save": _state["save"]}   # Saved from the tick once built.
+    else:
+        sources = list(data.extract_filenames()) if data is not None and hasattr(data, "extract_filenames") else []
+        if sources and sources[0]:
+            try:
+                from . import materialx_import, omi_physics
+                materialx_import.import_sidecars(package, sources[0])
+                omi_physics.apply_omi_collision(asset, sources[0])
+            except Exception:
+                pass
+        if save:
+            _state["saving"][package] = {"tries": 0, "save": _state["save"]}   # Saved from the tick once built.
     return done
 
 

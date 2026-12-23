@@ -225,7 +225,7 @@ def defaults_and_paths():
     scripted = bpy.data.objects.new("Scripted", None)
     window.scene.collection.objects.link(scripted)
     other = scripted.driver_add("empty_display_size")
-    other.driver.type, other.driver.expression = "SCRIPTED", "1.5"
+    other.driver.type, other.driver.expression = "SCRIPTED", "[1.5][0]"
     settle()
     try:
         entry(scripted)

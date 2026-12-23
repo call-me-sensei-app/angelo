@@ -120,8 +120,8 @@ class RuleTests(unittest.TestCase):
     def test_the_macos_python_install_drops_its_build_only_files(self):
         text = cmake_text()
         function = text[text.index("function(install_dir from to)"):text.index("endfunction()")]
-        self.assertIn('PATTERN "config-${PYTHON_VERSION}-darwin/*.a" EXCLUDE', function)
-        self.assertIn('PATTERN "config-${PYTHON_VERSION}-darwin/python.o" EXCLUDE', function)
+        self.assertIn('PATTERN "config-${PYTHON_VERSION}-*/*.a" EXCLUDE', function)
+        self.assertIn('PATTERN "config-${PYTHON_VERSION}-*/python.o" EXCLUDE', function)
 
 
 @unittest.skipUnless(shutil.which("cmake"), required_skip("CMake is required to run the install rule"))

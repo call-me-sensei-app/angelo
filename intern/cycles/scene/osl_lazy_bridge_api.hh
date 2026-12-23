@@ -39,6 +39,15 @@ struct AngeloOSLBridgeAPI {
   void (*manager_shading_system_init)(OSLManager *mgr, const string &colorspace_interop_id);
   OSL::ShadingSystem *(*manager_get_shading_system)(OSLManager *mgr, Device *sub_device);
   OSL::TextureSystem *(*manager_get_texture_system)(OSLManager *mgr);
+  bool (*manager_shading_system_getattribute_global)(OSL::ShadingSystem *ss,
+                                                     string_view name,
+                                                     OSL::TypeDesc type,
+                                                     void *val);
+  bool (*manager_shading_system_getattribute_group)(OSL::ShadingSystem *ss,
+                                                    OSL::ShaderGroup *group,
+                                                    string_view name,
+                                                    OSL::TypeDesc type,
+                                                    void *val);
   void (*manager_foreach_osl_device)(
       Device *device, const std::function<void(Device *, OSLGlobals *)> &callback);
 

@@ -5,16 +5,15 @@
 Background, local only; writes matsuri-improvements.json under ANGELO_QA_DIR.
 """
 
-import os
-import sys
+import os, sys  # noqa: E401  The suite's own folder, for its first import:
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
+
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CHECKOUT_ADDONS = str(HERE.parents[2] / "scripts/addons_core")
-sys.path.insert(0, str(HERE))
 sys.path.insert(0, CHECKOUT_ADDONS)
-
-import suite_isolation  # noqa: E402,F401
 
 import json  # noqa: E402
 import tempfile  # noqa: E402

@@ -8,6 +8,7 @@ Methods resolve those named dependencies at call time; this base owns no resourc
 
 
 import contextlib
+import copy
 
 from . import owned_paths, stage_bundle_folder
 from .program_jobs import ProgramError
@@ -178,13 +179,19 @@ class ProgramStageBundleMixin:
 
     def _suspend(self, stage, storage, made, metadata, use_memory):
         from . import program_cleanup as cleanup, stage_new_objects
+        extras_copy = dict(getattr(stage, "extras", {}))
+        if "program_operations" not in extras_copy:
+            raw_ops = (getattr(getattr(stage, "context", None), "operations", None)
+                       or ((getattr(stage, "binding", None) or {}).get("program") or {}).get("operations") or ())
+            if raw_ops:
+                extras_copy["program_operations"] = [copy.deepcopy(op) for op in raw_ops]
         descriptor = storage.SuspendedStage("", stage.scene.name, stage.binding,
                                     {handle: obj.name for handle, obj in stage.objects.items()},
                                     {alias: obj.name for alias, obj in stage.context.aliases.items()} if stage.context else {},
                                     {key: sorted(value) for key, value in stage.changes.items()}, dict(stage.logical_names),
                                     {obj.name: value for obj, value in stage.context.topology_versions.items()} if stage.context else {},
                                     {group.name: value for group, value in stage.context.node_bounds.items()} if stage.context else {},
-                                    metadata, extras=dict(getattr(stage, "extras", {})))
+                                    metadata, extras=extras_copy)
         if use_memory and self.memory_staging:
             from _bpy import _angelo_stage
             ids = list(stage.owned_ids) + (list(stage.context.created_ids) if stage.context else [])
@@ -301,6 +308,13 @@ class ProgramStageBundleMixin:
                 from . import stage_new_objects
                 stage_new_objects.reattached(stage.resident)  # Blender renames one whose name was taken meanwhile.
                 snapshot_provenance(stage.resident)
+                if stage.resident.context is not None:
+                    stage.resident.context.live_scene = self.scene
+                    stage.resident.context._stage_owned_ids = stage.resident.owned_ids
+                    if not getattr(stage.resident.context, "operations", ()):
+                        raw_ops = (stage.extras.get("program_operations")
+                                   or ((stage.binding or {}).get("program") or {}).get("operations") or ())
+                        stage.resident.context.operations = tuple(copy.deepcopy(op) for op in raw_ops)
                 # The same originals, RNA values and kernel authority survive;
                 # the preflight and exact validity checks still precede evaluation.
                 self.validate_stage(stage.resident)
@@ -362,9 +376,14 @@ class ProgramStageBundleMixin:
             stage_new_objects.reloaded(extras, held)  # New objects keep their stage-local numbers (settings seal).
             stage_new_objects.follow(extras, moved)
             suspended = {block.as_pointer(): old for (kind, old), block in held.items() if kind == "OBJECT"}
+            raw_ops = extras.get("program_operations") or ((stage.binding or {}).get("program") or {}).get("operations") or ()
+            program_ops = tuple(copy.deepcopy(op) for op in raw_ops)
             context = StagedActionContext(scene, collection, objects=objects, aliases=aliases,
                                           owned_ids=ids, view_layer=scene.view_layers[0],
-                                          scene_handles=(bound_scene["handle"],) if bound_scene else (), extras=extras)
+                                          scene_handles=(bound_scene["handle"],) if bound_scene else (), extras=extras,
+                                          operations=program_ops)
+            context._stage_owned_ids = ids
+            context.live_scene = self.scene
             for obj in scene.objects:
                 context.topology_versions[obj] = stage.topology_versions.get(suspended.get(obj.as_pointer(), obj.name), 0)
             for group in ids:

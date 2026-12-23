@@ -17,6 +17,13 @@ from .anime_char_hair_shader import (
     _hair_band_mask,  # noqa: F401
     build_stylized_hair_highlight_material as _build_stylized_hair_highlight,
 )
+from .anime_npr_shader_group import (
+    NPR_GROUP_NAME,
+    default_terminator_linear,
+    hl_threshold_from_toon_size,
+    instantiate_npr_group,
+    wire_dual_outputs,
+)
 
 
 def srgb_to_linear_channel(val):
@@ -43,7 +50,9 @@ def default_anime_shadow_srgb(base_srgb):
 
 def build_flat_emissive_material(context, name, color, strength=0.90):
     """Unlit linear-decoded emissive material (lashes, brows, mouth line, accents)."""
-    mat = context.track_id(bpy.data.materials.new(name))
+    mat = bpy.data.materials.new(name)
+    if context is not None and hasattr(context, 'track_id'):
+        context.track_id(mat)
     tree = _ensure_node_tree(context, mat)
     tree.nodes.clear()
     emit = tree.nodes.new('ShaderNodeEmission')
@@ -64,7 +73,9 @@ def build_toon_material(context, name, base_color, shadow_color=None, rim_color=
     stay cleanly below 1.0 linear (zero ``#FFFFFF`` blowout in Standard, zero gray wash in AgX)
     and match ``FaceSDF`` across the chin-to-neck transition.
     """
-    mat = context.track_id(bpy.data.materials.new(name))
+    mat = bpy.data.materials.new(name)
+    if context is not None and hasattr(context, 'track_id'):
+        context.track_id(mat)
     tree = _ensure_node_tree(context, mat)
     tree.nodes.clear()
 
@@ -96,6 +107,7 @@ def build_toon_material(context, name, base_color, shadow_color=None, rim_color=
     tree.links.new(fill.outputs['Emission'], add_sh.inputs[1])
     cur = add_sh.outputs['Shader']
 
+    rim_lin = srgb_to_linear_rgba(rim_color or [1.0, 0.96, 0.92, 1.0])
     if float(rim_strength) > 1e-4:
         lw = tree.nodes.new('ShaderNodeLayerWeight')
         lw.inputs['Blend'].default_value = 0.42
@@ -108,22 +120,62 @@ def build_toon_material(context, name, base_color, shadow_color=None, rim_color=
         mr.inputs['To Max'].default_value = min(0.32, float(rim_strength) * 0.45)
         tree.links.new(lw.outputs['Facing'], mr.inputs['Value'])
         rim_e = tree.nodes.new('ShaderNodeEmission')
-        rim_e.inputs['Color'].default_value = srgb_to_linear_rgba(rim_color or [1.0, 0.96, 0.92, 1.0])
+        rim_e.inputs['Color'].default_value = rim_lin
         tree.links.new(mr.outputs['Result'], rim_e.inputs['Strength'])
         add_r = tree.nodes.new('ShaderNodeAddShader')
         tree.links.new(cur, add_r.inputs[0])
         tree.links.new(rim_e.outputs['Emission'], add_r.inputs[1])
         cur = add_r.outputs['Shader']
 
-    out = tree.nodes.new('ShaderNodeOutputMaterial')
-    tree.links.new(cur, out.inputs['Surface'])
+    # EEVEE output: Blender 5.3 per-light AngeloNPRStylized node group with terminator SSS, glossy & directional rim.
+    hl_thr = hl_threshold_from_toon_size(shadow_size)
+    spec_col = (
+        min(1.0, base_lin[0] * 0.65 + 0.35),
+        min(1.0, base_lin[1] * 0.65 + 0.35),
+        min(1.0, base_lin[2] * 0.65 + 0.35),
+        1.0,
+    )
+    npr = instantiate_npr_group(
+        tree, context,
+        values={
+            'Base Color': base_lin,
+            'Shadow Color': sh_lin,
+            'Shadow Floor': sh_emit,
+            'AO Factor': 1.0,
+            'Shadow Threshold': hl_thr,
+            'Shadow Softness': max(0.025, float(shadow_smooth) * 0.85),
+            'Midtone Threshold': min(0.92, hl_thr + 0.14),
+            'Midtone Strength': 0.26,
+            'Terminator Color': default_terminator_linear(base_lin, sh_lin),
+            'Terminator Width': 0.065,
+            'Terminator Strength': 0.38,
+            'Cast Shadow Softness': 0.04,
+            'Cast Shadow Threshold': 0.45,
+            'Cast Shadow Crispness': 0.85,
+            'Specular Color': spec_col,
+            'Specular Strength': 0.06,
+            'Specular Roughness': 0.42,
+            'Specular Threshold': 0.64,
+            'Specular Softness': 0.07,
+            'Rim Color': rim_lin,
+            'Rim Strength': min(0.65, max(0.0, float(rim_strength) * 1.45)),
+            'Rim Threshold': 0.66,
+            'Rim Softness': 0.05,
+            'Rim Light Gating': 0.88,
+        },
+        location=(220, 260),
+        name=NPR_GROUP_NAME,
+    )
+    wire_dual_outputs(tree, npr.outputs['Shader'], cur, x=640, y=40)
     material_display_sync.sync(mat, material_display_sync.CREATED)
     return mat
 
 
 def build_sclera_material(context, name, sclera_color):
     """Anime sclera with soft cool lavender upper-eyelid cast shadow band (EEVEE + Cycles)."""
-    mat = context.track_id(bpy.data.materials.new(name))
+    mat = bpy.data.materials.new(name)
+    if context is not None and hasattr(context, 'track_id'):
+        context.track_id(mat)
     tree = _ensure_node_tree(context, mat)
     tree.nodes.clear()
     tc = tree.nodes.new('ShaderNodeTexCoord')
@@ -232,7 +284,9 @@ def _radial_iris_spokes(tree, u_s, v_s):
 
 def build_iris_material(context, name, params):
     """Procedural Blender 5.3 anime iris shader: limbal ring, radial spokes, jewel crescent, pupil & catchlights."""
-    mat = context.track_id(bpy.data.materials.new(name))
+    mat = bpy.data.materials.new(name)
+    if context is not None and hasattr(context, 'track_id'):
+        context.track_id(mat)
     tree = _ensure_node_tree(context, mat)
     tree.nodes.clear()
 

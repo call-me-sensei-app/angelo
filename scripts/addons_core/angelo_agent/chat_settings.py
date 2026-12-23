@@ -199,7 +199,8 @@ def selected_model(controller, options=None):
         # A full model ID that this catalog lists under its alias ("claude-opus-5-5" as "opus"):
         # the chip then shows the model's name instead of the raw ID. An unknown ID is never guessed.
         from .model_profiles import catalog_ids, resolve
-        alias = catalog_ids(models).get(resolve(identity))
+        canonical = resolve(identity, family_fallback=False)
+        alias = catalog_ids(models).get(canonical) if canonical else None
         found = next((m for m in models if m["id"] == alias), None)
     return found
 

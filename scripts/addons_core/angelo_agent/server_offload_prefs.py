@@ -21,7 +21,10 @@ from .server_offload_http import NoRedirect as _NoRedirect, http_open
 from .studio_state import atomic_json, read_json
 
 CONFIG_FILENAME = "compute_server.json"
+KEYCHAIN_SERVICE = "Angelo Compute Server"
 KEYCHAIN_ACCOUNT = "angelo_compute_server_token"
+KEYCHAIN_LABEL = "Angelo Compute Server Bearer Token"
+KEYCHAIN_TIMEOUT_S = 10.0
 DEFAULT_TIMEOUT_S = 300.0
 
 DEFAULTS = {
@@ -125,21 +128,86 @@ def save_config(*, url=None, enabled=None, default_offload=None, allow_insecure_
     return cfg
 
 
+def _keychain_account():
+    try:
+        from . import saved_keys
+        return saved_keys.account_name(KEYCHAIN_ACCOUNT, saved_keys.profile_id(_state_dir()))
+    except Exception:
+        return KEYCHAIN_ACCOUNT
+
+
+def _open_key_backend():
+    opener = getattr(key_store, "open_store", None)
+    if not callable(opener):
+        return None
+    backend, _reason = opener(background=False)
+    if backend is None:
+        return None
+    backend.service = KEYCHAIN_SERVICE
+    if hasattr(backend, "comment"):
+        backend.comment = KEYCHAIN_LABEL
+    return backend
+
+
+def _run_key_op(func, *, timeout=KEYCHAIN_TIMEOUT_S):
+    lock = getattr(key_store, "STORE_CALLS", None)
+    result, error = [None], [None]
+    done = threading.Event()
+
+    def _worker():
+        acquired = False
+        try:
+            if lock is not None:
+                if not lock.acquire(timeout=timeout):
+                    error[0] = TimeoutError("OS keychain busy")
+                    return
+                acquired = True
+            result[0] = func()
+        except Exception as exc:  # noqa: BLE001
+            error[0] = exc
+        finally:
+            if acquired and lock is not None:
+                lock.release()
+            done.set()
+
+    threading.Thread(target=_worker, daemon=True, name="AngeloComputeKeyStore").start()
+    if not done.wait(timeout):
+        raise TimeoutError("OS keychain timed out")
+    if error[0] is not None:
+        raise error[0]
+    return result[0]
+
+
 def save_token(token):
-    """Store Bearer token in the OS keychain (never plaintext JSON)."""
+    """Store Bearer token in the OS keychain via ``key_store.open_store()`` (never plaintext JSON)."""
     cleaned = str(token or "").strip()
     if not cleaned:
         delete_token()
         return False
+    # Support legacy/test shims first if patched onto key_store, else real open_store() backend.
     saver = getattr(key_store, "save_key", None) or getattr(key_store, "store", None)
     if callable(saver):
         saver(KEYCHAIN_ACCOUNT, cleaned)
         return True
-    return False
+    backend = _open_key_backend()
+    if backend is None:
+        return False
+    account = _keychain_account()
+
+    def _write():
+        probe = getattr(backend, "probe", None)
+        if callable(probe):
+            probe()
+        return bool(backend.write(account, cleaned, KEYCHAIN_LABEL, interactive=False))
+
+    try:
+        return bool(_run_key_op(_write))
+    except Exception:
+        return False
 
 
 def load_token():
-    """Load Bearer token from OS keychain or ANGELO_SERVER_AUTH_TOKEN env var."""
+    """Load Bearer token from ``ANGELO_SERVER_AUTH_TOKEN`` env var or OS keychain."""
     env_tok = os.environ.get("ANGELO_SERVER_AUTH_TOKEN", "").strip()
     if env_tok:
         return env_tok
@@ -150,7 +218,22 @@ def load_token():
             return str(val or "").strip()
         except Exception:
             return ""
-    return ""
+    backend = _open_key_backend()
+    if backend is None:
+        return ""
+    account = _keychain_account()
+
+    def _read():
+        probe = getattr(backend, "probe", None)
+        if callable(probe):
+            probe()
+        return backend.read(account, interactive=False)
+
+    try:
+        val = _run_key_op(_read)
+        return str(val or "").strip()
+    except Exception:
+        return ""
 
 
 def delete_token():
@@ -160,6 +243,19 @@ def delete_token():
             deleter(KEYCHAIN_ACCOUNT)
         except Exception:
             pass
+        return
+    backend = _open_key_backend()
+    if backend is None:
+        return
+    account = _keychain_account()
+
+    def _delete():
+        return backend.delete(account, interactive=False)
+
+    try:
+        _run_key_op(_delete)
+    except Exception:
+        pass
 
 
 def server_ready():
@@ -179,8 +275,8 @@ def configured_origin():
         return ""
 
 
-def probe_server(url=None, token=None, *, timeout=5.0, allow_insecure_http=None):
-    """Check ``/health`` and ``/capabilities`` on the configured ``angelo-server``."""
+def probe_server(url=None, token=None, *, timeout=30.0, allow_insecure_http=None):
+    """Check ``/health`` and authenticated ``/capabilities`` on the configured ``angelo-server``."""
     global _LAST_PROBE
     cfg = load_config()
     allow_http = bool(cfg.get("allow_insecure_http", False)) if allow_insecure_http is None else bool(allow_insecure_http)
@@ -208,12 +304,27 @@ def probe_server(url=None, token=None, *, timeout=5.0, allow_insecure_http=None)
         req_c = urllib.request.Request(f"{origin}/capabilities", headers=headers, method="GET")
         with http_open(req_c, timeout=timeout) as resp_c:
             caps = json.loads(resp_c.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code in {401, 403}:
+            fail = {
+                "ok": False,
+                "auth_ok": False,
+                "url": origin,
+                "health": health,
+                "error": f"Authentication failed (HTTP {exc.code}): verify your Bearer token",
+                "probed_at": time.time(),
+            }
+            with _PROBE_LOCK:
+                _LAST_PROBE = dict(fail)
+            return fail
+        caps = {}
     except Exception:
         caps = {}
 
     latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     result = {
         "ok": bool(health.get("ok", True)),
+        "auth_ok": True,
         "url": origin,
         "latency_ms": latency_ms,
         "health": health,
@@ -237,7 +348,7 @@ def probe_in_flight():
         return bool(_PROBE_IN_FLIGHT)
 
 
-def probe_server_async(url=None, token=None, *, timeout=5.0, allow_insecure_http=None, on_done=None):
+def probe_server_async(url=None, token=None, *, timeout=30.0, allow_insecure_http=None, on_done=None):
     """Run ``probe_server`` on a daemon thread so Blender UI ``draw()`` never blocks on HTTP."""
     global _PROBE_IN_FLIGHT
     with _PROBE_LOCK:

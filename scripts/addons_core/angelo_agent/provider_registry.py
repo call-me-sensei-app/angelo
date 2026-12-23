@@ -20,7 +20,8 @@ PROVIDER_NAMES = {"OPENCODE": "OpenCode", "OPENAI": "OpenAI", "ANTHROPIC": "Anth
                   "QWEN": "Qwen / Alibaba", "GOOGLE": "Google Gemini",
                   "BYTEPLUS": "BytePlus", "TRIPO": "Tripo", "MESHY": "Meshy", "FAL": "fal",
                   "ALIBABA": "Alibaba Model Studio", "HIGGSFIELD": "Higgsfield",
-                  "SCENARIO": "Scenario", "MAGNIFIC": "Magnific", "ENDPOINT": "Organization endpoint"}
+                  "SCENARIO": "Scenario", "MAGNIFIC": "Magnific", "KLING": "Kling AI",
+                  "ENDPOINT": "Organization endpoint"}
 
 SPECS = dict(BASE_SPECS)
 # Coding models the pinned agent runtime's own catalog for their wire does not list, each with the listed model it runs
@@ -91,6 +92,7 @@ _TEAM_ROUTES = (
     ("higgsfield_api", "higgsfield_team", "Higgsfield", "higgsfield", "/v1/higgsfield"),
     ("scenario_api", "scenario_team", "Scenario", "scenario", "/v1/scenario"),
     ("magnific_api", "magnific_team", "Magnific", "magnific", "/v1/magnific"),
+    ("kling_api", "kling_team", "Kling AI", "kling", "/v1/kling"),
 )
 # The personal OpenAI coding mode lists models from Codex's own account
 # catalog; a team connection has no such catalog, so its models are pinned:
@@ -147,6 +149,8 @@ _MCP_ROUTES = (
      ("mcp.scenario.com", "clerk.scenario.com")),
     ("fal_api", "fal_mcp", "fal (MCP)", "https://mcp.fal.ai/mcp-relay",
      ("mcp.fal.ai", "authkit.fal.ai")),
+    ("kling_api", "kling_mcp", "Kling AI (MCP)", "https://kling.ai/mcp",
+     ("kling.ai",)),
 )
 
 
@@ -433,10 +437,13 @@ API_BILLING, TEAM_BILLING, SUBSCRIPTION = n_("API billing"), n_("Angelo team"), 
 UNVERIFIED, STANDING_CONSENT, PRICE_UNKNOWN = n_("unverified access"), n_("standing consent"), n_("price unknown")
 SUBSCRIPTION_USAGE = n_("subscription usage")   # The AI Enhance label's (studio_host.enhancer).
 LOCAL_ACCOUNT = n_("OpenCode account")
-USAGE_WORDS = frozenset({LOCAL_ACCOUNT, API_BILLING, TEAM_BILLING, SUBSCRIPTION, UNVERIFIED, STANDING_CONSENT, PRICE_UNKNOWN,
-                         SUBSCRIPTION_USAGE})
+LOCAL_CLI_ACCOUNT = n_("Local CLI account")
+USAGE_WORDS = frozenset({LOCAL_ACCOUNT, LOCAL_CLI_ACCOUNT, API_BILLING, TEAM_BILLING, SUBSCRIPTION, UNVERIFIED,
+                         STANDING_CONSENT, PRICE_UNKNOWN, SUBSCRIPTION_USAGE})
 
 
 def billing_label(mode):
     method = spec_for(mode)["method"]
-    return {"LOCAL": LOCAL_ACCOUNT, "API_KEY": API_BILLING, TEAM: TEAM_BILLING, ENDPOINT: API_BILLING}.get(method, SUBSCRIPTION)
+    if method == "LOCAL":
+        return LOCAL_ACCOUNT if mode == "opencode" else LOCAL_CLI_ACCOUNT
+    return {"API_KEY": API_BILLING, TEAM: TEAM_BILLING, ENDPOINT: API_BILLING}.get(method, SUBSCRIPTION)

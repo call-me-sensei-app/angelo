@@ -1,0 +1,12 @@
+Third-Party License Notice for Angelo Fracture & Edge Damage Asset
+
+1. Procedural Fracture & Edge Damage Geometry Nodes Library (fracture_edge_damage.blend)
+   Derived from assets.blend in jolanpiep/JolansAssetLibrary
+   (https://github.com/jolanpiep/JolansAssetLibrary) by Jolan Huijskes.
+   Repackaged for Blender 5.3 with internal helper node groups namespaced under
+   ".Angelo_FED_", unused scene objects stripped, and interior/edge material
+   assignment routed through standard object Material Slots (slot 0 exterior,
+   slot 1 interior, slot 2 edge damage) via GeometryNodeSetMaterialIndex.
+   License: Creative Commons Zero v1.0 Universal (CC0 1.0 Public Domain Dedication)
+   https://creativecommons.org/publicdomain/zero/1.0/
+   SHA-256: f69ac3de012167765c4226928f403a58edb933dfda2d5ce09e306f877f0d4f09

@@ -15,7 +15,8 @@ from mathutils import Vector
 
 from .action_boolean_invariants import bm_invariants_raw
 from .action_budget import _modifier_bound
-from .action_context import _check_counts, _edge_selection, _face_selection, _mesh, _readback
+from .action_context import _check_counts, _mesh, _readback
+from . import v330_selector_handles as _sel_h
 from .action_mesh_loops import (
     auto_pair_boundary_loops,
     check_bridge_alignment_budget,
@@ -259,10 +260,9 @@ def apply_mesh_cleanup(context, obj, operation):
     return _readback(obj, operation, **extra)
 
 
-def _bridge_loops_op(bm, params):
-    has_explicit = params['edge_indices'] is not None or params['edge_selector'] is not None
+def _bridge_loops_op(bm, params, ctx_info):
+    has_explicit, target_edges = _sel_h.select_bridge_edges(*ctx_info, bm, params)
     if has_explicit:
-        target_edges = _edge_selection(bm, params)
         loops = trace_closed_edge_loops(
             target_edges, require_full_coverage=True, require_boundary=True, label='BRIDGE_LOOPS',
         )
@@ -320,10 +320,10 @@ def _bridge_loops_op(bm, params):
     return max(0, len(bm.faces) - f_before)
 
 
-def _grid_fill_op(bm, params):
-    has_explicit = params['edge_indices'] is not None or params['edge_selector'] is not None
+def _grid_fill_op(bm, params, ctx_info):
+    has_explicit, target_edges = _sel_h.select_bridge_edges(*ctx_info, bm, params)
     if has_explicit:
-        target_edges = _edge_selection(bm, params)
+        pass
     elif params['auto_boundary_loops']:
         target_edges = [e for e in bm.edges if e.is_boundary or len(e.link_faces) == 0]
         if not target_edges:
@@ -375,10 +375,10 @@ def _grid_fill_op(bm, params):
     return max(0, len(bm.faces) - f_before)
 
 
-def _cap_holes_op(bm, params):
-    has_explicit = params['edge_indices'] is not None or params['edge_selector'] is not None
+def _cap_holes_op(bm, params, ctx_info):
+    has_explicit, target_edges = _sel_h.select_bridge_edges(*ctx_info, bm, params)
     if has_explicit:
-        target_edges = _edge_selection(bm, params)
+        pass
     elif params['auto_boundary_loops']:
         target_edges = [e for e in bm.edges if e.is_boundary]
         if not target_edges:
@@ -400,9 +400,8 @@ def _cap_holes_op(bm, params):
     return created
 
 
-def _solidify_shell_op(bm, mesh, params):
-    has_explicit = params['face_indices'] is not None or params['face_selector'] is not None
-    faces = [bm.faces[f.index] for f in _face_selection(mesh, params)] if has_explicit else list(bm.faces)
+def _solidify_shell_op(bm, params, ctx_info):
+    faces = _sel_h.select_bridge_faces(*ctx_info, bm, params)
     if not faces:
         raise RefusalError('SOLIDIFY_SHELL requires at least one face', code='VALIDATION')
     face_set = set(faces)
@@ -415,9 +414,8 @@ def _solidify_shell_op(bm, mesh, params):
     return max(0, len(bm.faces) - f_before)
 
 
-def _poke_op(bm, mesh, params):
-    has_explicit = params['face_indices'] is not None or params['face_selector'] is not None
-    faces = [bm.faces[f.index] for f in _face_selection(mesh, params)] if has_explicit else list(bm.faces)
+def _poke_op(bm, params, ctx_info):
+    faces = _sel_h.select_bridge_faces(*ctx_info, bm, params)
     if not faces:
         raise RefusalError('POKE requires at least one face', code='VALIDATION')
     add_v = len(faces)
@@ -435,36 +433,35 @@ def apply_mesh_bridge_fill(context, obj, operation):
     op = params['operation']
     had_custom_normals = mesh.attributes.get('custom_normal') is not None
 
+    ctx_info, handles = (context, obj, mesh), None
     bm = bmesh.new()
     try:
         bm.from_mesh(mesh)
         for seq in (bm.verts, bm.edges, bm.faces):
             seq.ensure_lookup_table()
         bm.normal_update()
-
+        out_snap = _sel_h.snapshot_bm(bm, params) if params.get('out') is not None else None
         if op == 'BRIDGE_LOOPS':
-            created_faces = _bridge_loops_op(bm, params)
+            created_faces = _bridge_loops_op(bm, params, ctx_info)
         elif op == 'GRID_FILL':
-            created_faces = _grid_fill_op(bm, params)
+            created_faces = _grid_fill_op(bm, params, ctx_info)
         elif op == 'CAP_HOLES':
-            created_faces = _cap_holes_op(bm, params)
+            created_faces = _cap_holes_op(bm, params, ctx_info)
         elif op == 'SOLIDIFY_SHELL':
-            created_faces = _solidify_shell_op(bm, mesh, params)
+            created_faces = _solidify_shell_op(bm, params, ctx_info)
         else:
-            created_faces = _poke_op(bm, mesh, params)
+            created_faces = _poke_op(bm, params, ctx_info)
 
         # Automatic no-op CAP_HOLES must not rewrite mesh normals, bump topology_step,
         # or record a mesh write that would swap the live datablock / break linked sharing.
         if op == 'CAP_HOLES' and created_faces == 0:
             inv = bm_invariants_raw(bm)
+            if out_snap is not None:
+                handles = _sel_h.capture_bridge_fill(context, obj, bm, out_snap)
             return _readback(
-                obj, operation,
-                bridge_operation=op,
-                created_faces=0,
-                remaining_boundary_edges=inv['boundary_edges'],
-                is_manifold=bool(inv['watertight']),
-                topology_step=context.topology_versions.get(obj, 0),
-                target_read_only=True,
+                obj, operation, bridge_operation=op, created_faces=0, remaining_boundary_edges=inv['boundary_edges'],
+                is_manifold=bool(inv['watertight']), topology_step=context.topology_versions.get(obj, 0),
+                target_read_only=True, **({'result_handles': handles} if handles else {}),
             )
 
         if params['recalculate_normals'] and len(bm.faces) > 0:
@@ -475,10 +472,7 @@ def apply_mesh_bridge_fill(context, obj, operation):
         _check_counts(len(bm.verts), len(bm.edges), len(bm.faces))
         _check_finite(bm, 'mesh_bridge_fill')
         inv = bm_invariants_raw(bm)
-
-        _modifier_bound(context, obj, shape_override={
-            'vertices': len(bm.verts), 'edges': len(bm.edges), 'faces': len(bm.faces),
-        })
+        _modifier_bound(context, obj, shape_override={'vertices': len(bm.verts), 'edges': len(bm.edges), 'faces': len(bm.faces)})
         bm.to_mesh(mesh)
         if had_custom_normals:
             attr = mesh.attributes.get('custom_normal')
@@ -486,14 +480,13 @@ def apply_mesh_bridge_fill(context, obj, operation):
                 mesh.attributes.remove(attr)
         mesh.update()
         context.topology_versions[obj] = context.topology_versions.get(obj, 0) + 1
+        if out_snap is not None:
+            handles = _sel_h.capture_bridge_fill(context, obj, bm, out_snap)
     finally:
         bm.free()
 
     return _readback(
-        obj, operation,
-        bridge_operation=op,
-        created_faces=created_faces,
-        remaining_boundary_edges=inv['boundary_edges'],
-        is_manifold=bool(inv['watertight']),
-        topology_step=context.topology_versions[obj],
+        obj, operation, bridge_operation=op, created_faces=created_faces, remaining_boundary_edges=inv['boundary_edges'],
+        is_manifold=bool(inv['watertight']), topology_step=context.topology_versions[obj],
+        **({'result_handles': handles} if handles else {}),
     )

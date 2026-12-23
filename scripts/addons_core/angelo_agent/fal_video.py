@@ -83,14 +83,17 @@ def validate(model, prompt, options, inputs):
 
 
 def validate_any(model, prompt, options, inputs):
-    """``validate`` for any video model: fal's, BytePlus's, Alibaba Model Studio's, or Higgsfield's."""
-    from . import alibaba_models, alibaba_video, byteplus_models, byteplus_video, higgsfield_media, higgsfield_models
+    """``validate`` for any video model: fal's, BytePlus's, Alibaba Model Studio's, Higgsfield's, or Kling AI's."""
+    from . import (alibaba_models, alibaba_video, byteplus_models, byteplus_video,
+                   higgsfield_media, higgsfield_models, kling_models, kling_video)
     if model in byteplus_models.MODELS:
         return byteplus_video.validate(model, prompt, options, inputs)
     if model in alibaba_models.MODELS:
         return alibaba_video.validate(model, prompt, options, inputs)
     if model in higgsfield_models.VIDEO_MODELS:
         return higgsfield_media.validate_video(model, prompt, options, inputs)
+    if model in kling_models.MODELS:
+        return kling_video.validate(model, prompt, options, inputs)
     return validate(model, prompt, options, inputs)
 
 

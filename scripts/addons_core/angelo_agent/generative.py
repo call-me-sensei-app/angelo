@@ -32,7 +32,7 @@ ROUTES = frozenset({("IMAGE", "openai_images_api"), ("IMAGE", "gemini_images_api
                     ("IMAGE", "fal_api"), ("IMAGE", "higgsfield_api"), ("IMAGE", "scenario_api"), ("IMAGE", "magnific_api"),
                     ("3D", "tripo_api"), ("3D", "meshy_api"), ("3D", "fal_api"),
                     ("VIDEO", "seedream_api"), ("VIDEO", "fal_api"), ("VIDEO", "model_studio_api"),
-                    ("VIDEO", "higgsfield_api")})
+                    ("VIDEO", "higgsfield_api"), ("VIDEO", "kling_api")})
 
 
 def require_route(kind, binding):

@@ -77,6 +77,16 @@ def _motion():
     return motion_install.root()
 
 
+def _base_meshes():
+    from . import base_mesh_downloads
+    return base_mesh_downloads.root()
+
+
+def _components():
+    from . import component_packs_spec
+    return component_packs_spec.root()
+
+
 def _essentials_cache():
     import bpy
     return Path(bpy.types.AssetLibrary.online_assets_cache_path())
@@ -94,6 +104,8 @@ ENTRIES = {
     "updates": _updates,                      # What Restart to update stages (update_ready).
     "cli_runtime": _cli_runtime,              # The external CLI/MCP socket folder (external_cli).
     "motion": _motion,                        # Generated motion's models and runtime (motion_install).
+    "base_meshes": _base_meshes,              # Optional Human Base Meshes cache (base_mesh_downloads).
+    "components": _components,                # Optional UI language & Cycles GPU kernel packs (component_packs_download).
     "essentials_cache": _essentials_cache,    # Blender's online Essentials listing (blender_assets).
     "unsaved_downloads": _unsaved_downloads,  # An unsaved document's downloads (download_folders).
 }

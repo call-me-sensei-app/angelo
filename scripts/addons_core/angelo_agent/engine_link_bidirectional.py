@@ -16,14 +16,22 @@ import hashlib
 import math
 import time
 
-import numpy as np
-
 from .engine_link_coords import (  # noqa: F401
     MAX_DELTA_HEADER_BYTES, blender_pos_to_engine, blender_quat_to_engine, blender_scale_to_engine,
     chunk_delta_frames, engine_pos_to_blender, engine_quat_to_blender, engine_scale_to_blender,
     finite_floats as _finite_floats, finite_scalar as _finite_scalar,
 )
-INBOUND_TYPES = frozenset({"sync_delta", "transform_sync", "camera_sync", "material_sync", "param_update"})
+from .engine_link_material_ir import (
+    BSDF_SOCKETS as _IR_BSDF_SOCKETS,
+    extract_material_ir,
+    find_active_bsdf,
+    linear_to_srgb,
+    srgb_to_linear_channel,
+)
+INBOUND_TYPES = frozenset({
+    "sync_delta", "transform_sync", "camera_sync", "material_sync", "material_params",
+    "param_update", "material_status", "blob_have", "blob_need",
+})
 LOOP_SUPPRESS_SECONDS = 0.35
 _SUPPRESSED_OBJECTS, _LAST_OUTBOUND_STATE, _DIRTY_MESHES, _DEPSGRAPH_WATCHED = {}, {}, set(), False
 
@@ -65,6 +73,8 @@ def note_depsgraph(depsgraph):
 
 def clear_sync_state(client_id=None):
     global _DEPSGRAPH_WATCHED
+    from . import engine_link_materials as _elm
+    _elm.clear_material_state(client_id)
     if client_id is None:
         _SUPPRESSED_OBJECTS.clear()
         _LAST_OUTBOUND_STATE.clear()
@@ -74,15 +84,8 @@ def clear_sync_state(client_id=None):
         _LAST_OUTBOUND_STATE.pop(client_id, None)
 
 
-# ---------------------------------------------------------------------------
-# Inbound Engine -> Angelo Live Delta Application
-# ---------------------------------------------------------------------------
-
-_BSDF_PARAM_MAP = {
-    "base_color": "Base Color", "roughness": "Roughness", "metallic": "Metallic", "ior": "IOR",
-    "coat_weight": "Coat Weight", "coat_roughness": "Coat Roughness", "emission_color": "Emission Color",
-    "emission_strength": "Emission Strength", "alpha": "Alpha", "specular_ior_level": "Specular IOR Level",
-}
+_BSDF_PARAM_MAP = {k: v[0] for k, v in _IR_BSDF_SOCKETS.items()}
+_COLOR_KEYS = frozenset({"base_color", "specular_tint", "coat_tint", "sheen_tint", "emission_color"})
 
 
 def _apply_transform_entry(scene, engine, item):
@@ -132,39 +135,8 @@ def _scene_material_names(scene):
 
 
 def _apply_material_entry(bpy_mod, item, allowed_mats=None):
-    mat_name = str(item.get("material") or item.get("name") or "").strip()
-    params = item.get("parameters") or item.get("params") or {}
-    if not mat_name or not isinstance(params, dict):
-        return False
-    if allowed_mats is not None and mat_name not in allowed_mats:
-        return False
-    mat = bpy_mod.data.materials.get(mat_name)
-    if mat is None or not mat.use_nodes or mat.node_tree is None:
-        return False
-    bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
-    if bsdf is None:
-        return False
-    changed = False
-    for key, val in params.items():
-        sock_name = _BSDF_PARAM_MAP.get(str(key).lower())
-        if not sock_name or sock_name not in bsdf.inputs:
-            continue
-        sock = bsdf.inputs[sock_name]
-        if isinstance(val, (list, tuple)) and len(val) in (3, 4):
-            vec = _finite_floats(val, len(val))
-            if vec is None:
-                continue
-            rgba = [vec[0], vec[1], vec[2], vec[3] if len(vec) == 4 else 1.0]
-            sock.default_value = rgba[:len(sock.default_value)]
-            changed = True
-        else:
-            sc = _finite_scalar(val)
-            if sc is not None and not hasattr(sock.default_value, "__len__"):
-                sock.default_value = sc
-                changed = True
-    if changed:
-        mark_inbound_applied(f"mat:{mat_name}")
-    return changed
+    from . import engine_link_materials as _elm
+    return _elm.apply_material_entry(bpy_mod, item, allowed_mats=allowed_mats, mark_fn=mark_inbound_applied)
 
 
 def _validate_socket_value(socket, raw):
@@ -238,7 +210,7 @@ def apply_inbound_message(bpy_mod, engine, header, *, scene=None):
         for it in items:
             if isinstance(it, dict) and _apply_transform_entry(target_scene, engine, it):
                 applied["transforms"] += 1
-    elif kind == "material_sync":
+    elif kind in {"material_sync", "material_params"}:
         items = header.get("materials") or ([header] if header.get("material") or header.get("name") else [])
         for it in items:
             if isinstance(it, dict) and _apply_material_entry(bpy_mod, it, allowed_mats=allowed_mats):
@@ -295,21 +267,28 @@ def _local_quaternion_wxyz(obj):
     return (1.0, 0.0, 0.0, 0.0)
 
 
+def handle_inbound(bpy_mod, server, client_id, info, header, *, scene=None):
+    """Dispatch authenticated inbound Live Link v2 bidirectional & material/blob messages."""
+    kind = str(header.get("type") or "")
+    from . import engine_link_materials as _elm
+    if kind == "blob_have":
+        _elm.note_client_blobs(client_id, header.get("hashes"))
+        return {"blobs": True}
+    if kind == "blob_need":
+        return {"blobs_sent": _elm.handle_blob_need(server, client_id, header)}
+    if kind == "material_status":
+        _elm.record_material_status(client_id, header)
+        return {"material_status": True}
+    return apply_inbound_message(bpy_mod, info.get("engine", "godot"), header, scene=scene)
+
+
 def _material_digest_and_params(mat):
     if mat is None or not getattr(mat, "use_nodes", False) or getattr(mat, "node_tree", None) is None:
         return None
-    bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
-    if bsdf is None:
+    ir = extract_material_ir(mat)
+    if not ir["has_bsdf"]:
         return None
-    out = {}
-    for key, sock_name in _BSDF_PARAM_MAP.items():
-        if sock_name in bsdf.inputs:
-            dv = bsdf.inputs[sock_name].default_value
-            if hasattr(dv, "__len__"):
-                out[key] = [round(float(x), 4) for x in dv]
-            else:
-                out[key] = round(float(dv), 4)
-    return out
+    return ir
 
 
 def _mesh_vertex_signature(obj, max_verts=65536, *, depsgraph=None):
@@ -328,6 +307,7 @@ def _mesh_vertex_signature(obj, max_verts=65536, *, depsgraph=None):
         nv = len(src_mesh.vertices) if src_mesh is not None else 0
         if nv == 0 or nv > max_verts:
             return None, None
+        import numpy as np
         co = np.empty(nv * 3, dtype=np.float32)
         src_mesh.vertices.foreach_get("co", co)
         digest = hashlib.blake2b(memoryview(co), digest_size=12).hexdigest()
@@ -341,6 +321,7 @@ def _mesh_vertex_signature(obj, max_verts=65536, *, depsgraph=None):
 
 
 def _verts_to_engine_bytes(co_nx3, engine="godot"):
+    import numpy as np
     eng = str(engine or "godot").lower()
     if eng == "godot":
         out = np.column_stack([co_nx3[:, 0], co_nx3[:, 2], -co_nx3[:, 1]])
@@ -434,11 +415,18 @@ def build_outbound_delta_frame(scene, client_id, engine="godot", *, include_mesh
                 if mkey in prev:
                     cur[mkey] = prev[mkey]
                 continue
-            mp = _material_digest_and_params(mat)
-            if mp is not None:
-                cur[mkey] = mp
-                if prev.get(mkey) != mp:
-                    materials_out.append({"material": mat.name, "parameters": mp})
+            ir = _material_digest_and_params(mat)
+            if ir is not None:
+                mp = ir["parameters"]
+                cur[mkey] = (ir["topology_hash"], mp)
+                # Baseline silently on initial connect (mkey not in prev); emit only real edits afterwards.
+                if mkey in prev and prev.get(mkey) != cur[mkey]:
+                    srgb = {k: linear_to_srgb(mp[k]) for k in _COLOR_KEYS if k in mp}
+                    materials_out.append({
+                        "uid": ir["uid"], "material": mat.name, "topology_hash": ir["topology_hash"],
+                        "color_space": "linear", "parameters": mp, "parameters_srgb": srgb,
+                        "linked_sockets": ir["linked_sockets"], "fidelity": ir["fidelity"],
+                    })
 
     removed = [k for k in prev if not k.startswith(("rig:", "light:", "mat:", "mesh:")) and k not in cur]
     _LAST_OUTBOUND_STATE[client_id] = cur
@@ -476,9 +464,15 @@ def push_bidirectional_deltas(server, scene, *, only=None):
         depsgraph = None
     mesh_cache = {}
     sent = 0
+    from . import engine_link_materials as _elm
     for cid, info in targets:
+        eng = info.get("engine", "godot")
+        caps = info.get("capabilities") or ()
+        for m_hdr, m_pay in _elm.build_material_frames(scene, cid, engine=eng, capabilities=caps):
+            if server.send(cid, m_hdr, m_pay):
+                sent += 1
         header, payload = build_outbound_delta_frame(
-            scene, cid, engine=info.get("engine", "godot"),
+            scene, cid, engine=eng,
             _mesh_cache=mesh_cache, _depsgraph=depsgraph,
         )
         if header is None:

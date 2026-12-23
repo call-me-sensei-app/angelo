@@ -455,8 +455,8 @@ option(WITH_ALEMBIC "Enable Alembic Support" ON)
 
 # Universal Scene Description support
 option(WITH_USD "Enable Universal Scene Description (USD) Support" ON)
-if(APPLE)
-  option(WITH_USD_LAZY_DLOPEN "Load USD and Hydra via a lazy dlopen bridge dylib on macOS" ON)
+if(UNIX)
+  option(WITH_USD_LAZY_DLOPEN "Load USD and Hydra via a lazy dlopen bridge shared library (macOS/Linux)" ON)
 else()
   set(WITH_USD_LAZY_DLOPEN OFF)
 endif()
@@ -639,8 +639,8 @@ option(WITH_EMBREE "Build Cycles with Embree support, and use Embree BVH in Blen
 # Cycles
 option(WITH_CYCLES "Enable Cycles Render Engine" ON)
 option(WITH_CYCLES_OSL "Build Cycles with OpenShadingLanguage support" ON)
-if(APPLE)
-  option(WITH_OSL_LAZY_DLOPEN "Load Cycles OSL via a lazy dlopen bridge dylib on macOS" ON)
+if(UNIX)
+  option(WITH_OSL_LAZY_DLOPEN "Load Cycles OSL via a lazy dlopen bridge shared library (macOS/Linux)" ON)
 else()
   set(WITH_OSL_LAZY_DLOPEN OFF)
 endif()
@@ -1594,11 +1594,11 @@ if(NOT CMAKE_BUILD_TYPE STREQUAL "Release")
 endif()
 
 
-# Finalize macOS lazy dlopen bridge toggles before platform & dependency targets.
-if(NOT APPLE OR NOT WITH_USD OR WITH_PYTHON_MODULE)
+# Finalize Unix (macOS/Linux) lazy dlopen bridge toggles before platform & dependency targets.
+if(NOT UNIX OR NOT WITH_USD OR WITH_PYTHON_MODULE)
   set(WITH_USD_LAZY_DLOPEN OFF)
 endif()
-if(NOT APPLE OR NOT WITH_CYCLES OR NOT WITH_CYCLES_OSL OR WITH_PYTHON_MODULE)
+if(NOT UNIX OR NOT WITH_CYCLES OR NOT WITH_CYCLES_OSL OR WITH_PYTHON_MODULE)
   set(WITH_OSL_LAZY_DLOPEN OFF)
 endif()
 

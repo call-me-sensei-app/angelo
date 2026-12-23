@@ -300,33 +300,19 @@ class VTuberSandbox:
 
         cfg = getattr(arm.data, "angelo_vrm", None)
         if pose and cfg is not None and arm.pose is not None:
+            from . import mocap_retarget
             head_bn = getattr(cfg.humanoid, "head", "")
             pb = arm.pose.bones.get(head_bn) if head_bn else None
             if pb is not None and any(k in pose for k in ("headPitch", "headRoll", "headYaw")):
                 hp, hr, hy = float(pose.get("headPitch", 0.0)), float(pose.get("headRoll", 0.0)), float(pose.get("headYaw", 0.0))
                 if math.isfinite(hp) and math.isfinite(hr) and math.isfinite(hy):
                     pb.rotation_mode = "QUATERNION"
-                    q = Euler((hp, hr, hy), "XYZ").to_quaternion()
+                    q = Quaternion(mocap_retarget.head_pose_to_bone_quat_wxyz(hp, hy, hr))
                     pb.rotation_quaternion = pb.rotation_quaternion.slerp(q, 0.35)
-            # Apply VMC humanoid bone poses with finite-quaternion validation.
-            vmc_bones = pose.get("vmc_bones") or {}
-            if isinstance(vmc_bones, dict) and vmc_bones:
-                for vmc_name, bdata in vmc_bones.items():
-                    qxyzw = (bdata or {}).get("quat_xyzw")
-                    if not isinstance(qxyzw, (list, tuple)) or len(qxyzw) != 4:
-                        continue
-                    qx, qy, qz, qw = [float(c) for c in qxyzw]
-                    if not (math.isfinite(qx) and math.isfinite(qy) and math.isfinite(qz) and math.isfinite(qw)):
-                        continue
-                    norm = math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
-                    if norm < 1e-6:
-                        continue
-                    h_attr = vmc_name[0].lower() + vmc_name[1:] if vmc_name else ""
-                    mapped = getattr(cfg.humanoid, h_attr, "") or vmc_name
-                    bpose = arm.pose.bones.get(mapped)
-                    if bpose is not None:
-                        bpose.rotation_mode = "QUATERNION"
-                        bpose.rotation_quaternion = Quaternion((qw / norm, qx / norm, qy / norm, qz / norm))
+            if pose.get("vmc_bones"):
+                self._neutral_hips = mocap_retarget.apply_humanoid_bones(
+                    arm, cfg, pose, neutral_hips=getattr(self, "_neutral_hips", None),
+                )
 
         if self.world.joints and arm.pose is not None:
             self._update_colliders(arm)
@@ -343,27 +329,53 @@ class VTuberSandbox:
 
 
 _ACTIVE_SANDBOX = None
+_ACTIVE_SOURCE = "none"
+_LOAD_HANDLER_REGISTERED = False
 
 
-def start_vtuber_sandbox(armature_name, receiver=None, webcam=None, fps=60.0):
-    global _ACTIVE_SANDBOX
+def _on_load_pre(_dummy=None):
+    """Stop active webcam/UDP sandbox cleanly before a new .blend loads (prevents camera leaks)."""
     stop_vtuber_sandbox()
+
+
+def _ensure_load_handler():
+    global _LOAD_HANDLER_REGISTERED
+    if _LOAD_HANDLER_REGISTERED or bpy is None:
+        return
+    handlers = getattr(getattr(bpy, "app", None), "handlers", None)
+    load_pre = getattr(handlers, "load_pre", None)
+    if load_pre is not None and _on_load_pre not in load_pre:
+        load_pre.append(_on_load_pre)
+        _LOAD_HANDLER_REGISTERED = True
+
+
+@grant_guard.entry
+def start_vtuber_sandbox(armature_name, receiver=None, webcam=None, fps=60.0, source="none"):
+    global _ACTIVE_SANDBOX, _ACTIVE_SOURCE
+    stop_vtuber_sandbox()
+    _ensure_load_handler()
     sb = VTuberSandbox(armature_name, receiver=receiver, webcam=webcam, fps=fps)
     sb.running = True
     _ACTIVE_SANDBOX = sb
+    _ACTIVE_SOURCE = str(source or "none")
     if bpy is not None:
         bpy.app.timers.register(sb.step, first_interval=sb.dt)
     return sb
 
 
 def stop_vtuber_sandbox():
-    global _ACTIVE_SANDBOX
-    sb, _ACTIVE_SANDBOX = _ACTIVE_SANDBOX, None
+    global _ACTIVE_SANDBOX, _ACTIVE_SOURCE
+    sb, _ACTIVE_SANDBOX, _ACTIVE_SOURCE = _ACTIVE_SANDBOX, None, "none"
     if sb is not None:
         sb.running = False
         if sb.webcam is not None:
             try:
                 sb.webcam.stop()
+            except Exception:
+                pass
+        if sb.receiver is not None:
+            try:
+                sb.receiver.stop()
             except Exception:
                 pass
         try:
@@ -376,84 +388,39 @@ def sandbox_active():
     return _ACTIVE_SANDBOX is not None and _ACTIVE_SANDBOX.running
 
 
-class ANGELO_OT_import_vrm(_Operator, ImportHelper):
-    bl_idname = "angelo.import_vrm"
-    bl_label = "Import VRM (.vrm)"
-    bl_description = "Import a VRM 1.0 or 0.x avatar with humanoid bones, expressions, MToon and SpringBones"
-    bl_options = {"REGISTER", "UNDO"}
-    filename_ext = ".vrm"
-    filter_glob: _Props.StringProperty(default="*.vrm", options={"HIDDEN"})
-
-    def execute(self, context):
-        from .ui_text import rpt_
-        try:
-            res = import_vrm_file(self.filepath, context=context)
-            self.report({"INFO"}, rpt_("Imported VRM {version} ({target})", version=res["vrm"]["spec_version"], target=res["armature"] or "mesh"))
-            return {"FINISHED"}
-        except Exception as exc:
-            self.report({"ERROR"}, rpt_("VRM import failed: {error}", error=exc))
-            return {"CANCELLED"}
-
-
-class ANGELO_OT_vrm_sandbox_toggle(_Operator):
-    bl_idname = "angelo.vrm_sandbox_toggle"
-    bl_label = "Toggle VTuber Sandbox Preview"
-    bl_description = "Start or stop live VRM 1.0 expressions and SpringBone physics preview in the viewport"
-    bl_options = {"REGISTER"}
-    use_webcam: _Props.BoolProperty(name="Enable Webcam MoCap", default=False)
-
-    def execute(self, context):
-        if sandbox_active():
-            stop_vtuber_sandbox()
-            self.report({"INFO"}, "Stopped VTuber Sandbox preview.")
-            return {"FINISHED"}
-        from . import face_webcam_mocap, vrm_export
-        arm = vrm_export.find_target_armature(context)
-        if arm is None:
-            self.report({"ERROR"}, "Select a VRM humanoid armature first.")
-            return {"CANCELLED"}
-        cam = None
-        if self.use_webcam:
-            cam = face_webcam_mocap.start_webcam_capture()
-            if cam is None:
-                self.report({"WARNING"}, "Webcam MoCap unavailable; running SpringBone preview.")
-        from .ui_text import rpt_
-        start_vtuber_sandbox(arm.name, webcam=cam)
-        if cam:
-            self.report({"INFO"}, rpt_("Started VTuber Sandbox preview on '{name}' (Webcam ON).", name=arm.name))
-        else:
-            self.report({"INFO"}, rpt_("Started VTuber Sandbox preview on '{name}'.", name=arm.name))
-        return {"FINISHED"}
+def sandbox_status():
+    """Return read-only live status dict for VRM panel & coding-agent readiness inspection."""
+    sb = _ACTIVE_SANDBOX
+    if sb is None or not sb.running:
+        return {"active": False, "source": "none", "armature": "", "endpoint": "", "packets": 0, "last_error": ""}
+    endpoint, packets, last_error = "", 0, ""
+    if sb.receiver is not None:
+        st = sb.receiver.status()
+        endpoint = f"{st.get('host', '127.0.0.1')}:{st.get('port', 0)}"
+        packets = int(st.get("packets", 0))
+        last_error = str(st.get("last_error") or "")
+    elif sb.webcam is not None:
+        fr, _, _ = sb.webcam.latest()
+        endpoint = str(getattr(sb.webcam, "active_backend", "") or "webcam")
+        packets = int(fr)
+        last_error = str(getattr(sb.webcam, "last_error", "") or "")
+    return {
+        "active": True,
+        "source": _ACTIVE_SOURCE,
+        "armature": sb.armature_name,
+        "endpoint": endpoint,
+        "packets": packets,
+        "last_error": last_error,
+    }
 
 
-class ANGELO_OT_face_audio_lipsync(_Operator, ImportHelper):
-    bl_idname = "angelo.face_audio_lipsync"
-    bl_label = "Audio to Lip-Sync (ARKit-52)"
-    bl_description = "Generate multilingual ARKit-52 lip-sync keyframes from a WAV file or VSE audio strip"
-    bl_options = {"REGISTER", "UNDO"}
-    filename_ext = ".wav"
-    filter_glob: _Props.StringProperty(default="*.wav", options={"HIDDEN"})
-    language: _Props.StringProperty(name="Language", default="auto")
-    strength: _Props.FloatProperty(name="Strength", default=1.0, min=0.1, max=2.5)
-    start_frame: _Props.IntProperty(name="Start Frame", default=1)
-
-    def execute(self, context):
-        obj = context.active_object
-        if obj is None or obj.type != "MESH" or obj.data.shape_keys is None:
-            self.report({"ERROR"}, "Select a face mesh with ARKit shape keys first.")
-            return {"CANCELLED"}
-        from .ui_text import rpt_
-        try:
-            res = lipsync.apply_audio_lipsync(
-                context.scene, obj, self.filepath or None,
-                start_frame=self.start_frame, language=self.language, strength=self.strength,
-            )
-            self.report({"INFO"}, rpt_("Keyed {count} lip-sync curves ({duration}s).", count=res["shapes_keyed"], duration=res["duration_s"]))
-            return {"FINISHED"}
-        except Exception as exc:
-            self.report({"ERROR"}, rpt_("Audio lip-sync failed: {error}", error=exc))
-            return {"CANCELLED"}
-
-
-grant_guard.guard(ANGELO_OT_vrm_sandbox_toggle)
-SANDBOX_CLASSES = (ANGELO_OT_import_vrm, ANGELO_OT_vrm_sandbox_toggle, ANGELO_OT_face_audio_lipsync) if bpy is not None else ()
+from .vrm_sandbox_ops import (  # noqa: E402, F401
+    ANGELO_OT_face_audio_lipsync,
+    ANGELO_OT_import_vrm,
+    ANGELO_OT_vrm_sandbox_toggle,
+    LAN_STREAM_SOURCES as _LAN_STREAM_SOURCES,
+    MOCAP_SOURCE_ITEMS as _MOCAP_SOURCE_ITEMS,
+    SANDBOX_CLASSES,
+    STREAM_PORTS as _STREAM_PORTS,
+    WEBCAM_SOURCES as _WEBCAM_SOURCES,
+)

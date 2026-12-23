@@ -136,12 +136,14 @@ def app_folders(bpy, script_roots=None):
     # the Windows installer, ready.json), so a script that wrote there would choose what the next update runs
     # (p10c-1-update).
     write_only.append(_updates_folder())
-    # Nor the motion folder: the private motion runtime runs Python from it (motion_install, ai_motion.rst).
-    try:
-        from . import motion_install
-        write_only.append(str(motion_install.root() or ""))
-    except Exception:   # noqa: BLE001 - no motion support in this build.
-        pass
+    # Nor the motion, optional base-mesh, or optional component-pack caches: Angelo owns all writes there.
+    for mod_name in ("motion_install", "base_mesh_downloads", "component_packs_spec"):
+        try:
+            mod = __import__(__package__ + "." + mod_name, fromlist=("root",))
+            roots = mod.all_effective_roots() if hasattr(mod, "all_effective_roots") else (mod.root(),)
+            write_only.extend(str(r or "") for r in roots)
+        except Exception:   # noqa: BLE001 - optional subsystem unavailable in this build.
+            pass
     return private, list(dict.fromkeys(filter(None, write_only))), families, list(dict.fromkeys(filter(None, trusted)))
 
 

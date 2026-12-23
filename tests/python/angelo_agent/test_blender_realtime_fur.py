@@ -2,10 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Run with run_native_suites.py --include test_blender_realtime_fur. No provider or engine is needed."""
 
-import os
-import sys
+import os, sys  # noqa: E401  The suite's own folder, for its first import:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import suite_isolation  # noqa: E402,F401
+import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
 
 import json
 import time

@@ -61,6 +61,21 @@ OSL::TextureSystem *bridge_manager_get_texture_system(OSLManager *mgr)
 {
   return mgr->get_texture_system();
 }
+bool bridge_manager_shading_system_getattribute_global(OSL::ShadingSystem *ss,
+                                                       string_view name,
+                                                       OSL::TypeDesc type,
+                                                       void *val)
+{
+  return OSLManager::shading_system_getattribute(ss, name, type, val);
+}
+bool bridge_manager_shading_system_getattribute_group(OSL::ShadingSystem *ss,
+                                                      OSL::ShaderGroup *group,
+                                                      string_view name,
+                                                      OSL::TypeDesc type,
+                                                      void *val)
+{
+  return OSLManager::shading_system_getattribute(ss, group, name, type, val);
+}
 
 ShaderManager *bridge_shader_manager_create()
 {
@@ -191,6 +206,8 @@ const ccl::AngeloOSLBridgeAPI *angelo_osl_bridge_get_api()
       bridge_manager_shading_system_init,
       bridge_manager_get_shading_system,
       bridge_manager_get_texture_system,
+      bridge_manager_shading_system_getattribute_global,
+      bridge_manager_shading_system_getattribute_group,
       OSLManager::foreach_osl_device,
       bridge_shader_manager_create,
       OSLShaderManager::osl_node,

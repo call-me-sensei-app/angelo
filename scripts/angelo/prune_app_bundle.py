@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Prune verified unused bundle payload, deduplicate assets, and strip Mach-O symbols in Angelo.app.
+"""Prune verified unused bundle payload, deduplicate assets, and strip Mach-O symbols in Angelo installs.
 
 Usage:
-  python3 scripts/angelo/prune_app_bundle.py <Angelo.app> [--apply] [--skip-strip] [--skip-vtk] [--prune-locales]
+  python3 scripts/angelo/prune_app_bundle.py <Angelo.app|install_dir> [--apply] [--skip-strip] [--skip-vtk] [--prune-locales]
 
 What this script does (dry-run by default; pass ``--apply`` to modify the bundle):
   1. Exact transitive Mach-O dylib closure for ``OCP`` (OpenCASCADE 8.0) against ``vtkmodules``:
@@ -60,7 +60,6 @@ UNUSED_PACKAGES = (
     "pyparsing",
     "pylab.py",
     "vtk.py",
-    "tzdata",
     "setuptools",
     "pkg_resources",
     "_distutils_hack",
@@ -68,7 +67,12 @@ UNUSED_PACKAGES = (
     "autopep8.py",
     "pycodestyle.py",
     "pyproject_metadata",
+    "mesonbuild",
     "PIL",
+)
+
+UNIX_ONLY_UNUSED_PACKAGES = (
+    "tzdata",
 )
 
 UNUSED_DIST_PREFIXES = (
@@ -81,15 +85,20 @@ UNUSED_DIST_PREFIXES = (
     "cycler-",
     "pyparsing-",
     "vtk-",
-    "tzdata-",
     "setuptools-",
     "autopep8-",
     "pycodestyle-",
     "pyproject_metadata-",
+    "meson-",
     "pillow-",
 )
 
+UNIX_ONLY_UNUSED_DIST_PREFIXES = (
+    "tzdata-",
+)
+
 _PYC_TAG = re.compile(r"\.cpython-(\d+)(?:\.opt-\d+)?\.pyc$")
+_WIN_PY_DLL = re.compile(r"^python(3\d+)(?:_d)?\.dll$", re.IGNORECASE)
 
 
 def _fmt_mb(num_bytes):
@@ -123,15 +132,48 @@ def _resources_root(app):
     return (contents / "Resources") if contents.is_dir() else app
 
 
+def _is_windows_install(app):
+    """True when pruning a Windows install layout (on Windows or when inspecting a staged Windows tree)."""
+    if (app / "Contents").is_dir():
+        return False
+    if sys.platform == "win32":
+        return True
+    return bool(
+        any(app.glob("*.exe"))
+        or any(app.glob("[0-9]*.[0-9]*/python/bin/python*.exe"))
+        or any(app.glob("[0-9]*.[0-9]*/python/lib/site-packages"))
+    )
+
+
+def _detect_py_tag(app, py_root, py_lib):
+    """Detect CPython tag digits (e.g. ``'313'``) across Unix (`python3.13/`) and Windows (`lib/` + `python313.dll`)."""
+    m = re.search(r"python(\d+)\.(\d+)$", py_lib.name)
+    if m:
+        return f"{m.group(1)}{m.group(2)}"
+    for search_dir in (py_root / "bin", app):
+        if search_dir.is_dir():
+            for entry in sorted(search_dir.iterdir()):
+                dm = _WIN_PY_DLL.match(entry.name)
+                if dm:
+                    return dm.group(1)
+    for pyc_root in (py_lib, py_root.parent / "scripts"):
+        if pyc_root.is_dir():
+            for pyc in pyc_root.rglob("*.pyc"):
+                tm = _PYC_TAG.search(pyc.name)
+                if tm:
+                    return tm.group(1)
+    return None
+
+
 def _find_python_info(app):
     """Return (py_root, py_lib, site_packages_path, py_tag_digits) or Nones."""
     resources = _resources_root(app)
-    for site in sorted(resources.glob("*/python/lib/python3.*/site-packages")):
-        py_lib = site.parent
-        py_root = py_lib.parent.parent
-        m = re.search(r"python(\d+)\.(\d+)$", py_lib.name)
-        tag = f"{m.group(1)}{m.group(2)}" if m else None
-        return py_root, py_lib, site, tag
+    for pattern in ("*/python/lib/python3.*/site-packages", "*/python/lib/site-packages"):
+        for site in sorted(resources.glob(pattern)):
+            py_lib = site.parent
+            py_root = py_lib.parent if py_lib.name.lower() == "lib" else py_lib.parent.parent
+            tag = _detect_py_tag(app, py_root, py_lib)
+            return py_root, py_lib, site, tag
     return None, None, None, None
 
 
@@ -266,15 +308,19 @@ def _record_owned_paths(site, dist_info, py_root):
     return owned
 
 
-def _prune_unused_packages(py_root, site, apply):
+def _prune_unused_packages(py_root, site, apply, is_windows=False):
     """Remove unused transitive wheel packages + RECORD-owned console scripts (no builder paths)."""
     if not site or not site.is_dir():
         return 0, 0, set()
+    unused_packages = UNUSED_PACKAGES if is_windows else (UNUSED_PACKAGES + UNIX_ONLY_UNUSED_PACKAGES)
+    unused_dist_prefixes = (
+        UNUSED_DIST_PREFIXES if is_windows else (UNUSED_DIST_PREFIXES + UNIX_ONLY_UNUSED_DIST_PREFIXES)
+    )
     targets = []
     record_files = set()
     for child in sorted(site.iterdir()):
         lower = child.name.lower()
-        if lower.endswith((".dist-info", ".egg-info")) and any(lower.startswith(pref) for pref in UNUSED_DIST_PREFIXES):
+        if lower.endswith((".dist-info", ".egg-info")) and any(lower.startswith(pref) for pref in unused_dist_prefixes):
             for owned in _record_owned_paths(site, child, py_root):
                 if owned.is_file() or owned.is_symlink():
                     record_files.add(owned)
@@ -282,22 +328,25 @@ def _prune_unused_packages(py_root, site, apply):
         elif lower.startswith("matplotlib") and lower.endswith(".pth"):
             targets.append(child)
 
-    for name in UNUSED_PACKAGES:
+    for name in unused_packages:
         p = site / name
         if p.exists() or p.is_symlink():
             targets.append(p)
 
     # Also remove known broken console scripts even if dist-info was already pruned previously.
-    py_bin = py_root / "bin" if py_root else None
-    if py_bin and py_bin.is_dir():
-        for script_name in (
-            "fonttools", "pyftmerge", "pyftsubset", "ttx",
-            "cython", "cythonize", "cygdb",
-            "autopep8", "pycodestyle",
-        ):
-            sp = py_bin / script_name
-            if sp.exists() or sp.is_symlink():
-                record_files.add(sp)
+    script_names = (
+        "fonttools", "pyftmerge", "pyftsubset", "ttx",
+        "cython", "cythonize", "cygdb",
+        "autopep8", "pycodestyle", "meson",
+    )
+    script_dirs = [d for d in ((py_root / "bin", py_root / "Scripts") if py_root else ()) if d.is_dir()]
+    for sdir in script_dirs:
+        suffixes = ("", ".exe", "-script.py") if is_windows else ("",)
+        for script_name in script_names:
+            for suf in suffixes:
+                sp = sdir / (script_name + suf)
+                if sp.exists() or sp.is_symlink():
+                    record_files.add(sp)
 
     removed = 0
     saved = 0
@@ -325,14 +374,16 @@ def _prune_unused_packages(py_root, site, apply):
     return removed, saved, pruned_roots
 
 
-def _prune_python_leftovers(app, py_lib, site, py_tag, apply):
+def _prune_python_leftovers(app, py_lib, site, py_tag, apply, is_windows=None):
     """Prune verified non-runtime Python leftovers + orphaned/duplicate .pyc caches."""
+    if is_windows is None:
+        is_windows = _is_windows_install(app)
     removed = 0
     saved = 0
     pruned_roots = set()
 
     if py_lib and py_lib.is_dir():
-        for rel in ("ensurepip", "pydoc_data", "curses"):
+        for rel in ("ensurepip", "pydoc_data", "curses", "tkinter", "idlelib", "turtledemo", "test", "lib2to3"):
             p = py_lib / rel
             if p.exists():
                 saved += _dir_size(p)
@@ -340,14 +391,24 @@ def _prune_python_leftovers(app, py_lib, site, py_tag, apply):
                 pruned_roots.add(p)
                 if apply:
                     shutil.rmtree(p)
-        dynload = py_lib / "lib-dynload"
-        if dynload.is_dir():
-            for curses_so in sorted(dynload.glob("_curses*.so")):
-                if curses_so.is_file() and not curses_so.is_symlink():
-                    saved += _file_size(curses_so)
-                    removed += 1
-                    if apply:
-                        curses_so.unlink(missing_ok=True)
+        turtle_py = py_lib / "turtle.py"
+        if turtle_py.is_file() and not turtle_py.is_symlink():
+            saved += _file_size(turtle_py)
+            removed += 1
+            if apply:
+                turtle_py.unlink(missing_ok=True)
+        for ext_dir, patterns in (
+            (py_lib / "lib-dynload", ("_curses*.so", "_tkinter*.so")),
+            (py_lib.parent / "DLLs", ("_curses*.pyd", "_tkinter*.pyd", "tcl*.dll", "tk*.dll")),
+        ):
+            if ext_dir.is_dir():
+                for pattern in patterns:
+                    for ext_file in sorted(ext_dir.glob(pattern)):
+                        if ext_file.is_file() and not ext_file.is_symlink():
+                            saved += _file_size(ext_file)
+                            removed += 1
+                            if apply:
+                                ext_file.unlink(missing_ok=True)
 
     if site and site.is_dir():
         for rel in ("numpy/f2py", "numpy/_core/include", "numpy/core/include"):
@@ -359,7 +420,8 @@ def _prune_python_leftovers(app, py_lib, site, py_tag, apply):
                 if apply:
                     shutil.rmtree(p)
         # Drop NumPy internal C test extensions and Pillow's Tkinter extension (Tk is not shipped).
-        for pattern in ("numpy/_core/*_tests*.so", "PIL/_imagingtk*.so"):
+        for pattern in ("numpy/_core/*_tests*.so", "numpy/_core/*_tests*.pyd",
+                        "PIL/_imagingtk*.so", "PIL/_imagingtk*.pyd"):
             for ext in sorted(site.glob(pattern)):
                 if ext.is_file() and not ext.is_symlink():
                     saved += _file_size(ext)
@@ -376,7 +438,7 @@ def _prune_python_leftovers(app, py_lib, site, py_tag, apply):
                 if apply:
                     stub.unlink(missing_ok=True)
         # Remove Windows .exe launchers shipped inside pip/setuptools wheels on macOS/Linux.
-        if sys.platform != "win32":
+        if not is_windows:
             for exe in site.rglob("*.exe"):
                 if exe.is_file() and not exe.is_symlink():
                     saved += _file_size(exe)
@@ -422,8 +484,12 @@ def _prune_python_leftovers(app, py_lib, site, py_tag, apply):
     return removed, saved, pruned_roots
 
 
-def _dedup_materialx_libraries(app, site, apply):
-    """Deduplicate identical MaterialX stdlib copies via relative symlinks."""
+def _dedup_materialx_libraries(app, site, apply, is_windows=None):
+    """Deduplicate identical MaterialX stdlib copies via relative symlinks (Unix only; WiX MSI does not pack symlinks)."""
+    if is_windows is None:
+        is_windows = _is_windows_install(app)
+    if is_windows:
+        return 0, 0
     resources = _resources_root(app)
     canonical = resources / "lib" / "materialx" / "libraries"
     if not canonical.is_dir():
@@ -701,7 +767,8 @@ def _is_pre_sitecustomize(rel_posix):
             return False
         if "/encodings/" in rel_posix or "/importlib/" in rel_posix:
             return True
-        if len(parts) == 4 and name in _PRE_SITECUSTOMIZE_MODS:
+        # Unix layout: python/lib/python3.13/<mod>.py (4 parts); Windows layout: python/lib/<mod>.py (3 parts).
+        if (len(parts) == 3 or (len(parts) == 4 and parts[2].startswith("python"))) and name in _PRE_SITECUSTOMIZE_MODS:
             return True
     return False
 
@@ -984,6 +1051,7 @@ def main(argv=None):
     if not is_macos_bundle and not any(app.glob("[0-9]*.[0-9]*/python")):
         print(f"prune_app_bundle: not a macOS app bundle or portable Angelo install: {app}", file=sys.stderr)
         return 2
+    is_windows = _is_windows_install(app)
 
     mode_label = "APPLY" if args.apply else "DRY-RUN"
     before_total = _dir_size(app)
@@ -1007,17 +1075,18 @@ def main(argv=None):
     else:
         print("  1. vtkmodules closure : skipped")
 
-    n_pkg, b_pkg, pkg_roots = _prune_unused_packages(py_root, site, args.apply)
+    n_pkg, b_pkg, pkg_roots = _prune_unused_packages(py_root, site, args.apply, is_windows=is_windows)
     skip_roots |= pkg_roots
     total_saved += b_pkg
     print(f"  2. unused packages    : {n_pkg:4d} entries pruned, saved {_fmt_mb(b_pkg):>10s}")
 
-    n_left, b_left, left_roots = _prune_python_leftovers(app, py_lib, site, py_tag, args.apply)
+    n_left, b_left, left_roots = _prune_python_leftovers(
+        app, py_lib, site, py_tag, args.apply, is_windows=is_windows)
     skip_roots |= left_roots
     total_saved += b_left
     print(f"  3. Python leftovers   : {n_left:4d} entries pruned, saved {_fmt_mb(b_left):>10s}")
 
-    n_mtlx, b_mtlx = _dedup_materialx_libraries(app, site, args.apply)
+    n_mtlx, b_mtlx = _dedup_materialx_libraries(app, site, args.apply, is_windows=is_windows)
     total_saved += b_mtlx
     print(f"  4. MaterialX dedup    : {n_mtlx:4d} files symlinked, saved {_fmt_mb(b_mtlx):>10s}")
 
@@ -1028,7 +1097,7 @@ def main(argv=None):
     else:
         print("  5. non-Angelo locales : kept (pass --prune-locales to drop 30 non-Angelo locales)")
 
-    if not args.skip_strip:
+    if not args.skip_strip and is_macos_bundle and sys.platform == "darwin":
         n_str, b_str = _strip_macho_binaries(app, py_root, args.apply,
                                              skip_paths=skip_paths, skip_roots=skip_roots)
         total_saved += b_str
@@ -1047,7 +1116,7 @@ def main(argv=None):
     if n_seal:
         print(f"  8. sealed bytecode    : {n_seal:4d} version folder(s) sealed (.angelo_sealed_bytecode)")
 
-    if args.hfs_compress:
+    if args.hfs_compress and is_macos_bundle and sys.platform == "darwin":
         n_hfs, _ = _hfs_compress_readonly_trees(app, args.apply)
         print(f"  9. APFS/HFS compress  : {n_hfs:4d} trees/binaries compressed (transparent DECMPFS)")
 

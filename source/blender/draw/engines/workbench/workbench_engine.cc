@@ -6,6 +6,8 @@
  * \ingroup draw_engine
  */
 
+#include <cstdlib>
+
 #include "BLI_rect.hh"
 #include "BLI_string.hh"
 
@@ -799,13 +801,14 @@ class Instance : public DrawEngine {
     DRW_submission_end();
   }
 
-  void draw_image_render(Manager &manager,
+  bool draw_image_render(Manager &manager,
                          gpu::Texture *depth_tx,
                          gpu::Texture *depth_in_front_tx,
                          gpu::Texture *color_tx,
                          RenderEngine *engine = nullptr,
                          bool needs_output_depth = true)
   {
+    const DRWContext *draw_ctx = DRW_context_get();
     needs_output_depth_ = needs_output_depth;
     if (hair_buffer_overflow_error_) {
       if (engine != nullptr) {
@@ -823,7 +826,10 @@ class Instance : public DrawEngine {
       /* This can happen in viewport animation renders, if the scene didn't have any updates
        * between frames. */
       this->draw(manager, depth_tx, depth_in_front_tx, color_tx);
-      return;
+      if (engine != nullptr) {
+        RE_engine_update_progress(engine, 1.0f);
+      }
+      return true;
     }
 
     BLI_assert(scene_state_.sample == 0);
@@ -838,13 +844,21 @@ class Instance : public DrawEngine {
      * (after 8 and 12 completed samples). */
     const bool is_multiview = (scene_state_.scene->r.scemode & R_MULTIVIEW) != 0;
     const bool is_animation = (engine != nullptr && (engine->flag & RE_ENGINE_ANIMATION) != 0);
-    const bool allow_adaptive_taa = scene_state_.draw_aa && scene_state_.samples_len >= 16 &&
-                                    !scene_state_.draw_dof && !scene_state_.draw_cavity &&
-                                    !volume_ps_.is_active() && !is_multiview && !is_animation;
+    bool allow_adaptive_taa = scene_state_.draw_aa && scene_state_.samples_len >= 16 &&
+                              !scene_state_.draw_dof && !scene_state_.draw_cavity &&
+                              !volume_ps_.is_active() && !is_multiview && !is_animation;
+    if (const char *env = std::getenv("ANGELO_WORKBENCH_ADAPTIVE")) {
+      if (std::atoi(env) == 0) {
+        allow_adaptive_taa = false;
+      }
+    }
     in_image_render_loop_ = true;
     bool pending_render_step = false;
+    int samples_done = 0;
+    bool cancelled_after_start = false;
     for (auto i : IndexRange(scene_state_.samples_len)) {
       if (engine && RE_engine_test_break(engine)) {
+        cancelled_after_start = (samples_done > 0);
         break;
       }
       if (i != 0) {
@@ -864,7 +878,11 @@ class Instance : public DrawEngine {
       const bool read_converge = allow_adaptive_taa && ELEM(i, 7, 11) &&
                                  (i + 1) < scene_state_.samples_len;
       this->draw(manager, depth_tx, depth_in_front_tx, color_tx, dispatch_converge);
+      samples_done = i + 1;
       pending_render_step = true;
+      if (engine != nullptr && scene_state_.samples_len > 0) {
+        RE_engine_update_progress(engine, float(samples_done) / float(scene_state_.samples_len));
+      }
       const bool is_last_sample = (i + 1) == scene_state_.samples_len;
       if (read_converge && anti_aliasing_ps_.is_converged(scene_state_)) {
         scene_state_.sample = scene_state_.samples_len - 1;
@@ -875,6 +893,9 @@ class Instance : public DrawEngine {
                                          resources_,
                                          depth_in_front_tx,
                                          needs_output_depth_);
+        if (engine != nullptr) {
+          RE_engine_update_progress(engine, 1.0f);
+        }
         break;
       }
       if (flush_backend) {
@@ -885,6 +906,16 @@ class Instance : public DrawEngine {
         pending_render_step = false;
       }
     }
+    if (cancelled_after_start && scene_state_.draw_aa && samples_done < scene_state_.samples_len) {
+      anti_aliasing_ps_.finalize_early(draw_ctx,
+                                       manager,
+                                       view_,
+                                       scene_state_,
+                                       resources_,
+                                       depth_in_front_tx,
+                                       needs_output_depth_);
+      pending_render_step = true;
+    }
     if (pending_render_step) {
       if (flush_backend) {
         GPU_flush();
@@ -893,6 +924,7 @@ class Instance : public DrawEngine {
     }
     in_image_render_loop_ = false;
     needs_output_depth_ = true;
+    return samples_done > 0;
   }
 };
 
@@ -1086,14 +1118,17 @@ static void workbench_render_to_image(RenderEngine *engine, RenderLayer *layer, 
   const char *viewname = RE_GetActiveRenderView(engine->re);
   const bool needs_z_output = (RE_pass_find_by_name(layer, RE_PASSNAME_DEPTH, viewname) != nullptr);
   DefaultTextureList &dtxl = *draw_ctx->viewport_texture_list_get();
-  instance.draw_image_render(
+  const bool rendered_any = instance.draw_image_render(
       manager, dtxl.depth, dtxl.depth_in_front, dtxl.color, engine, needs_z_output);
 
   DRW_submission_end();
 
-  /* Write image */
-  write_render_color_output(layer, viewname, dfbl->default_fb, &rect);
-  write_render_z_output(layer, viewname, dfbl->default_fb, &rect, winmat);
+  /* Write image only when at least one sample completed (cancelling before sample 0 leaves
+   * dtxl.color uninitialized). */
+  if (rendered_any) {
+    write_render_color_output(layer, viewname, dfbl->default_fb, &rect);
+    write_render_z_output(layer, viewname, dfbl->default_fb, &rect, winmat);
+  }
 }
 
 static void workbench_render_update_passes(RenderEngine *engine,

@@ -57,4 +57,12 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "Angelo Link")
 	static bool IsSessionLive();
+
+	/** Patch PBR parameters live onto the visible transient preview MIDs by stable material name (JSON payload). */
+	UFUNCTION(BlueprintCallable, Category = "Angelo Link")
+	static int32 SetPreviewMaterialParams(const FString& MaterialName, const FString& ParamsJson);
+
+	/** Enable or disable live ComplexAsSimple collision updates on preview dynamic meshes for PIE walkthroughs. */
+	UFUNCTION(BlueprintCallable, Category = "Angelo Link")
+	static void SetPlaySyncCollision(bool bEnabled);
 };

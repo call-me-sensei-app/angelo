@@ -548,7 +548,7 @@ class ExternalMcpContextEfficiencyTests(unittest.TestCase):
             ("vrm", {"game_preflight_export", "anime_character_check", "shape_key_batch"}),
             ("vtuber", {"game_preflight_export", "anime_character_check", "shape_key_batch"}),
             ("vrma", {"game_preflight_export", "time_editor_clips", "rig_retarget"}),
-            ("Pose Connector", {"time_editor_clips", "nla_push_down", "anim_motion_tools"}),
+            ("Pose Connector", {"motion_prompt_timeline", "time_editor_clips", "nla_push_down", "anim_motion_tools"}),
             ("Jewelry", {"jewelry_ring_build", "jewelry_gem_build", "jewelry_setting_build", "jewelry_preflight"}),
             ("ring", {"jewelry_ring_build", "jewelry_gem_build", "jewelry_setting_build"}),
             ("gemstone", {"jewelry_gem_build", "jewelry_setting_build"}),
@@ -612,7 +612,7 @@ class ExternalMcpContextEfficiencyTests(unittest.TestCase):
             exp = init["capabilities"]["experimental"]
             self.assertTrue(all(isinstance(v, dict) for v in exp.values()), exp)
             self.assertEqual(exp["angelo"]["mode"], "deferred")
-            self.assertEqual(exp["angelo"]["supportedModes"], ["full", "deferred"])
+            self.assertEqual(exp["angelo"]["supportedModes"], ["compact", "deferred", "full"])
             self.assertIn("deferred compact MCP mode", init["instructions"])
             tools = srv.answer("tools/list", {})["tools"]
             self.assertIn(external_mcp_tools.CATALOG_TOOL_NAME, {t["name"] for t in tools})

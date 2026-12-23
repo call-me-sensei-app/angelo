@@ -65,7 +65,8 @@ def metadata_status(mode, code, output):
 
 GEMINI = "gemini_subscription"
 # The modes whose connections each have a runtime profile of their own, checked at start-up (ui.start_native_checks).
-OWN_PROFILE_MODES = frozenset({"codex_subscription", "codex_api", "claude_subscription", GEMINI, "opencode"})
+OWN_PROFILE_MODES = frozenset({"codex_subscription", "codex_api", "claude_subscription", GEMINI, "opencode",
+                               "deepseek_harness", "qwen_code", "minimax_code", "kimi_code"})
 
 
 def _log_gemini(login, code):
@@ -156,20 +157,21 @@ class NativeAuthentication:
     def start(self, mode, settings, state_dir, login=False, identity=None, api_key="", continuation=None):
         owned_paths.require_writable(Path(state_dir)).mkdir(parents=True, exist_ok=True, mode=0o700)
         from .provider_registry import GENAI, is_mcp
+        from .acp_harness_specs import is_harness_mode, spec_for as harness_spec
         gemini, mcp = mode == GEMINI, is_mcp(mode)
-        opencode = mode == "opencode"
-        if (gemini or mcp or opencode) and api_key:
+        local_acp = mode == "opencode" or is_harness_mode(mode)
+        if (gemini or mcp or local_acp) and api_key:
             raise ValueError("API keys are configured separately from subscription sign-in")
         if api_key:
             from . import credential_binding
             api_key = credential_binding.clean_key(api_key, mode=mode)
-        if (login or api_key or mcp or opencode) and not gemini:
+        if (login or api_key or mcp or local_acp) and not gemini:
             from .connection_access import personal_refusal_now
             if (refusal := personal_refusal_now(GENAI if mcp else None)) is not None:
                 with self.lock:
                     self.status[identity or mode] = refusal
                 return None
-        command, env = (None, None) if (gemini or mcp or opencode) else native_auth_command(mode, settings, state_dir, login, bool(api_key))
+        command, env = (None, None) if (gemini or mcp or local_acp) else native_auth_command(mode, settings, state_dir, login, bool(api_key))
         identity = identity or mode
         with self.lock:
             if identity in self.running or self.closed:
@@ -193,10 +195,14 @@ class NativeAuthentication:
             try:
                 with self.lock:
                     cancelled = self.closed or self._cancelled.get(identity) == attempt
-                if not cancelled and opencode:
+                if not cancelled and mode == "opencode":
                     from .opencode_provider import executable
                     executable()   # The chat catalog verifies the protocol and the local account's models.
                     status = "Connected to OpenCode"
+                elif not cancelled and is_harness_mode(mode):
+                    from .acp_harness_provider import executable as harness_executable
+                    harness_executable(mode)   # The chat catalog verifies the protocol and local account's models.
+                    status = harness_spec(mode)["connect_status"]
                 elif not cancelled and (gemini or mcp):
                     def stopped():   # Cancel, close or a newer attempt: its mark is never published.
                         with self.lock:

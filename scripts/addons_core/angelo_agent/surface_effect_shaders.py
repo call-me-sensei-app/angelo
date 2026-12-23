@@ -78,25 +78,55 @@ def _finish(t, preset):
 
 
 def _cel_output(t, inputs):
-    """Map EEVEE's actual lighting to an editable shadow wash. Cycles uses the Principled branch."""
+    """Map EEVEE's Blender 5.3 per-light NPR lighting through an editable ramp. Cycles uses Principled."""
     t.row = 4
-    diffuse = t.out(t.node("ShaderNodeBsdfDiffuse", {"Color": (1.0,) * 4, "Normal": inputs["Normal"]}))
+    le = t.node("ShaderNodeLightEvaluation", {"Normal": inputs["Normal"]}, mode="DIFFUSE")
+    t.row += 1
+    linfo = t.node("ShaderNodeLightInfo")
+    t.row += 1
+    sray = t.node("ShaderNodeShadowRaycast", {"Softness": 0.25})
     t.next_column()
     t.row = 4
-    light = t.out(t.node("ShaderNodeShaderToRGB", {"Shader": diffuse}), "Color")
+    n_unit = t.out(t.node("ShaderNodeVectorMath", {"Vector": inputs["Normal"]}, operation="NORMALIZE"), "Vector")
+    t.row += 1
+    ndotl_node = t.node("ShaderNodeVectorMath", {0: n_unit, 1: t.out(le, "Direction")}, operation="DOT_PRODUCT")
+    ndotl = t.out(ndotl_node, "Value")
+    hl = t.math("MULTIPLY_ADD", ndotl, 0.5, 0.5)
+    sh_bw = t.out(t.node("ShaderNodeRGBToBW", {"Color": t.out(sray, "Color")}), "Val")
+    d2 = t.math("MAXIMUM", t.math("MULTIPLY", t.out(le, "Distance"), t.out(le, "Distance")), 0.25)
+    w_node = t.node("ShaderNodeMath", {0: t.out(linfo, "Power"), 1: d2}, operation="DIVIDE", use_clamp=True)
+    w = t.math("MULTIPLY", t.out(w_node, "Value"), t.out(le, "Mask"))
     t.next_column()
     t.row = 4
-    wash = _palette(t, light, ((0.12, (0.37, 0.35, 0.63)), (0.66, (1.45, 1.30, 1.28))), "Light and shadow")
+    lit_fac = t.math("MULTIPLY", hl, sh_bw)
+    wash = _palette(t, lit_fac, ((0.12, (0.37, 0.35, 0.63)), (0.66, (1.45, 1.30, 1.28))), "Light and shadow")
+    hemi = t.node("ShaderNodeMapRange", {"Value": ndotl, "From Min": -0.25, "From Max": 0.25,
+                                         "To Min": 0.0, "To Max": 1.0}, clamp=True, interpolation_type="SMOOTHSTEP")
     t.next_column()
     t.row = 4
-    painted = t.out(t.node("ShaderNodeMixRGB", {"Fac": 1.0, "Color1": inputs["Base Color"], "Color2": wash},
-                           blend_type="MULTIPLY"))
+    lscale = t.math("MULTIPLY", w, t.out(hemi, "Result"))
+    lscale_rgb = t.out(t.node("ShaderNodeCombineColor", {"Red": lscale, "Green": lscale, "Blue": lscale}), "Color")
+    tinted = t.out(t.node("ShaderNodeMixRGB", {"Fac": 1.0, "Color1": wash, "Color2": lscale_rgb},
+                          blend_type="MULTIPLY"))
+    diff_light = t.out(t.node("ShaderNodeMixRGB", {"Fac": 1.0, "Color1": tinted, "Color2": t.out(linfo, "Color")},
+                              blend_type="MULTIPLY"))
     t.next_column()
     t.row = 4
-    emit = t.out(t.node("ShaderNodeEmission", {"Color": painted, "Strength": 1.35}))
+    acc = t.out(t.node("ShaderNodeLightAccumulation", {
+        "Diffuse Light": diff_light,
+        "Diffuse Color": inputs["Base Color"],
+    }), "Shader")
+    t.row += 1
+    sh_tint = t.out(t.node("ShaderNodeMixRGB", {
+        "Fac": 1.0, "Color1": inputs["Base Color"], "Color2": (0.28, 0.26, 0.48, 1.0),
+    }, blend_type="MULTIPLY"))
+    sh_emit = t.out(t.node("ShaderNodeEmission", {"Color": sh_tint, "Strength": 0.35}), "Emission")
     t.next_column()
     t.row = 4
-    t.node("ShaderNodeOutputMaterial", {"Surface": emit}, target="EEVEE", is_active_output=True)
+    add_sh = t.node("ShaderNodeAddShader", {0: acc, 1: sh_emit})
+    t.next_column()
+    t.row = 4
+    t.node("ShaderNodeOutputMaterial", {"Surface": t.out(add_sh, "Shader")}, target="EEVEE", is_active_output=True)
 
 
 def shade(material, preset, slot):

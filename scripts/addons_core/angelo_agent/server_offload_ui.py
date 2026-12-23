@@ -48,10 +48,10 @@ def _tag_ui_redraw():
     except Exception:  # noqa: BLE001
         pass
     try:
-        for win in bpy.context.window_manager.windows:
-            for area in win.screen.areas:
-                if area.type in {"VIEW_3D", "PREFERENCES"}:
-                    area.tag_redraw()
+        from . import live_windows
+        for _win, area in live_windows.window_areas(getattr(bpy.context, "window_manager", None)):
+            if area.type in {"VIEW_3D", "PREFERENCES"}:
+                area.tag_redraw()
     except Exception:  # noqa: BLE001
         pass
 

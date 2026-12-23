@@ -3278,6 +3278,34 @@ current turn and retires that process. The next message can reopen the saved
 session. This connection serves messages you send in Angelo chat. It is
 unavailable to worker chats, unattended requests and external apps.
 
+DeepSeek Harness, Qwen Code, MiniMax Code and Kimi Code in Angelo chat
+======================================================================
+
+Angelo 3.3.0 extends the same local ACP + authenticated loopback HTTP MCP bridge
+(``acp_harness_specs.py``, ``acp_harness_session.py``, ``acp_harness_provider.py``,
+``acp_harness_ui.py``) to four additional open-source local coding-agent harnesses:
+
+* **DeepSeek Harness (``dsh``)**: launches ``dsh --profile acp --patch <private-patch.yml>``
+  where the private Cordis patch disables all built-in ``dsh-base`` tool plugins
+  (shell, filesystem, web, skills, subagents, HMR) while reading credentials from
+  ``$DSH_HOME`` without modifying the user's profile; supports ``session/resume``
+  and provider-grouped model ``configOptions``.
+* **Qwen Code (``qwen``)**: launches ``qwen --acp --exclude-tools <core-tools>``
+  excluding all built-in file, shell, web, memory and sub-session tools, pins
+  ``mode="default"`` when offered, and supports ``session/load`` and vision.
+* **MiniMax Code (``mcode``)**: launches ``mcode acp --no-ptc`` with
+  ``MCODE_DISABLE_TELEMETRY=1`` (disabling in-process QuickJS ``run_code``), pins
+  ``permissionMode="ask"`` when offered, and cancels all ACP ``session/request_permission``
+  requests so built-in tools cannot run outside Angelo's controller.
+* **Kimi Code (``kimi``)**: launches ``kimi acp`` with ``KIMI_CODE_TOOLS_DISABLED``
+  listing all built-in tools (applied in memory without modifying ``config.toml``),
+  pins ``mode="default"`` when offered, and supports ``session/load`` and vision.
+
+Each connection runs only messages the person sends in Angelo chat
+(``person_turns_only``), refuses worker chats and external apps, enforces
+``policy_deny_read`` and ``grant_guard``, and never receives ambient provider API
+keys from Angelo's process environment.
+
 Gemini subscription
 ===================
 

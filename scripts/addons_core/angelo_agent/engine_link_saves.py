@@ -24,6 +24,25 @@ def _baked(state, broadcast, asset, durable):
         return ()
 
 
+def pre_save(state, broadcast, found, blend):
+    """Refit stale multi-convex collision hulls BEFORE Blender serializes the ``.blend`` to disk."""
+    if found is None:
+        return
+    asset = found["asset"]
+    try:
+        import bpy as _bpy
+        from . import collision_fit_auto
+        sc = getattr(getattr(_bpy, "context", None), "scene", None)
+        if sc is not None:
+            collision_fit_auto.auto_refit_stale_hulls(
+                sc,
+                say=lambda code, msg: broadcast(
+                    asset, {"type": "status", "asset": asset.ident, "code": code, "message": msg}),
+            )
+    except Exception:
+        pass
+
+
 def post(state, broadcast, binary, found, blend):
     """The save-post hook's bookkeeping, still inside the native save handler that identifies the file written."""
     from . import document_file_identity
@@ -42,6 +61,14 @@ def saved(state, broadcast, binary, found, blend, durable, number, saved_stat=No
     handler as the save ended: the write-back child checks it reads that file (``WriteBack.request``'s ``saved``) and
     the preflight names it as the save, never a file written there later."""
     asset = found["asset"]
+    try:
+        import bpy as _bpy
+        from . import engine_link_materials
+        sc = getattr(getattr(_bpy, "context", None), "scene", None)
+        if sc is not None and asset.engine == "unreal" and asset.kind == ".glb":
+            engine_link_materials.write_unreal_mtlx_sidecars(sc, asset.path)
+    except Exception:
+        pass
     if durable is not None and saved_stat is None:
         # The save named no file it wrote (``document_file_identity.saved``): no child could tell it reads this save,
         # so none runs, and the editors hear why, never that the file changed.
@@ -64,6 +91,13 @@ def saved(state, broadcast, binary, found, blend, durable, number, saved_stat=No
         return
     if state.get("announce"):   # Its "saved" waits behind an earlier link's end: no acknowledgement answers it yet.
         facts.save_held(state["facts"], number)
+    try:
+        from . import export_baked_channels
+        notice = export_baked_channels.blend_save_parity_notice(asset.kind, assets.baked_plan(None))
+        if notice is not None:
+            broadcast(asset, {"type": "status", "asset": asset.ident, "code": notice[0], "message": notice[1]})
+    except Exception:
+        pass
     broadcast(asset, {"type": "saved", "asset": asset.ident, "files": [asset.ident],
                       "scene_version": state["version"], "save": number})
     engine_preflight_link.after_blend_save(state, binary, asset, blend, found["params"],

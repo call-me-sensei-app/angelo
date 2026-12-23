@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Comprehensive host test suite for all 7 Angelo 3.2.0 roadmap pillars."""
 
+import suite_isolation  # noqa: F401  First: this test never sees a real provider login (provider_isolation.py).
+
 import json
 import math
 from pathlib import Path

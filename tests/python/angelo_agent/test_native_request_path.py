@@ -322,6 +322,10 @@ class ClaudeReceiptTests(unittest.TestCase):
     """A real Controller and Claude provider: an edit, a look at it, and the round that says it is done."""
 
     def setUp(self):
+        import os
+        env = patch.dict(os.environ, {"ANGELO_CLAUDE_DIRECT_TOOLS": "0"})
+        env.start()
+        self.addCleanup(env.stop)
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.c = Controller(self.directory.name)

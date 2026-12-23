@@ -75,6 +75,12 @@ def node_values(node):
 
 
 def _tree_state(tree, work, unsupported, depth, seen):
+    if getattr(tree, "bl_idname", None) == "GeometryNodeTree" and hasattr(tree, "get") and tree.get("angelo_fracture_damage_v1") == 1:
+        from .fracture_damage_spec import verify_fracture_node_group
+        ok, digest, _detail = verify_fracture_node_group(tree)
+        if ok:
+            work.take(items=2)
+            return ["ANGELO_FRACTURE_DAMAGE_V1", digest, len(tree.nodes), len(tree.links)]
     uid = original_uid(tree)
     if uid in seen or depth > MAX_DEPTH:
         unsupported.append("node_group_cycle_or_depth")

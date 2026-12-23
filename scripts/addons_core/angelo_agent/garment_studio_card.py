@@ -132,6 +132,7 @@ class GarmentStudioCard(kit.BaseCard):
     kind, modal, priority, cancel_action, outside_dismisses = KIND, False, 30, "done", False
     drag_action = "move"
     scene_actions = frozenset({
+        "spawn_mannequin", "open_ref_sandbox",
         "draft", "draw_panel", "pattern_editor", "drape", "finalize", "trim_shade", "swap_roles", "clear_diagnosis", "fabric_physics",
         "sketch_folds", "planar_folds", "wrinkle_maps", "wrinkle_export",
         "import_pattern", "export_pattern", "extract_patterns", "pattern_edit_apply", "auto_arrange",
@@ -260,6 +261,11 @@ class GarmentStudioCard(kit.BaseCard):
 
         if not state.has_body:
             b.notice(INFO_KIND, iface_(SELECT_BODY_HINT))
+            b.gap(3)
+            b.buttons([
+                ("spawn_mannequin", None, iface_(n_("Spawn Mannequin")), "primary", True),
+                ("open_ref_sandbox", None, iface_(n_("Reference Studio")), "secondary", True),
+            ], align="left", height=28)
         else:
             b.paragraph(iface_(BODY_LABEL, name=state.body_name), 12.5, kit.TEXT, leading=1.3)
             if state.garment_name:

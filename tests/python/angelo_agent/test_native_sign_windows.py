@@ -43,6 +43,7 @@ RUNTIME_CHECK = TOOLS / "windows_agent_runtime_check.ps1"
 RELEASE_STAGE = TOOLS / "windows_release_validate.ps1"
 BOOTSTRAP = TOOLS / "windows_cloud_bootstrap.ps1"
 TOOLCHAIN = TOOLS / "windows_release_toolchain.ps1"   # dot-sourced by BUILD
+AGENT_RUNTIME_BUILD = TOOLS / "build_agent_runtime_windows.ps1"
 GCP = TOOLS / "gcp_windows_validate.sh"
 GCP_SOURCE = TOOLS / "gcp_windows_source.sh"   # what the launcher sends
 RELEASE_INPUTS = TOOLS / "windows_release_inputs.ps1"   # dot-sourced by the bootstrap for a release run
@@ -586,6 +587,28 @@ class BuildScriptTests(unittest.TestCase):
         self.assertIn('scripts\\addons_core\\angelo_agent\\agent_runtime.json', text, "the one pin")
         self.assertIn("[string]$AgentRuntimeDir = $env:ANGELO_AGENT_RUNTIME_DIR", text)
 
+    def test_windows_release_prunes_bundle_uses_high_wix_compression_and_slim_codex(self):
+        build_text = read(BUILD)
+        self.assertIn('"-DANGELO_PRUNE_INSTALL_BUNDLE=ON"', build_text)
+        self.assertLessEqual(len(build_text.splitlines()), 500, "build_release_windows.ps1 500-line limit")
+
+        packaging = read(ROOT / "build_files/cmake/packaging.cmake")
+        self.assertIn("set(CPACK_WIX_LIGHT_EXTRA_FLAGS -dcl:high)", packaging)
+
+        creator = read(ROOT / "source/creator/CMakeLists.txt")
+        self.assertGreater(creator.index("angelo_prune_installed_bundle("),
+                           creator.index("angelo_install_python_bytecode("))
+        for pat in ('PATTERN "lib2to3" EXCLUDE', 'PATTERN "tkinter" EXCLUDE', 'PATTERN "_tkinter*" EXCLUDE'):
+            self.assertIn(pat, creator[creator.index("DIRECTORY ${LIBDIR}/python/${_PYTHON_VERSION_NO_DOTS}/lib"):])
+
+        runtime_script = read(AGENT_RUNTIME_BUILD)
+        for marker in (
+            '"codex-angelo"', '"--no-default-features"', '"CARGO_PROFILE_RELEASE_OPT_LEVEL"',
+            '"CARGO_PROFILE_RELEASE_LTO"', '"CARGO_PROFILE_RELEASE_PANIC"', '"unwind"',
+            '"link-arg=/OPT:REF"', '"link-arg=/OPT:ICF"', "builder-paths",
+        ):
+            self.assertIn(marker, runtime_script)
+
 
 @unittest.skipUnless(shutil.which("cmake") and shutil.which("cpack"), required_skip("CMake and CPack are required"))
 class CpackHookTests(unittest.TestCase):
@@ -639,11 +662,68 @@ class CpackHookTests(unittest.TestCase):
                 self.assertNotEqual(done.returncode, 0)
                 self.assertEqual(packages, [], "no package is produced from unsigned files")
 
+    def test_cpack_prunes_staged_windows_bundle_before_signing(self):
+        """angelo_prune_installed_bundle runs inside cpack staging before windows_sign_staging.cmake signs PE files."""
+        import py_compile
+
+        proj = self.folder / "prune_src"
+        proj.mkdir()
+        # Create a minimal staged Windows layout installed by CMake, then pruned and packed inside CPack.
+        mod_src = proj / "hello.py"
+        mod_src.write_text("VALUE = 123\n", encoding="utf-8")
+        mod_pyc = proj / ("hello.%s.pyc" % sys.implementation.cache_tag)
+        py_compile.compile(str(mod_src), cfile=str(mod_pyc), dfile="scripts/startup/hello.py",
+                           doraise=True, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+        py_wrapper = stand_in_program(
+            self.folder / "fake_python.sh",
+            f"import os, sys\nos.execv({sys.executable!r}, [{sys.executable!r}] + sys.argv[1:])\n",
+        )
+        cmake_mod = (ROOT / "build_files/cmake/angelo_python_bytecode.cmake").as_posix()
+        prune_script = (ROOT / "scripts/angelo/prune_app_bundle.py").as_posix()
+        (proj / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.19)\nproject(prune_hook NONE)\n"
+            f'set(ANGELO_PRUNE_BUNDLE_SCRIPT "{prune_script}")\n'
+            f'include("{cmake_mod}")\n'
+            f'set(ANGELO_PRUNE_BUNDLE_SCRIPT "{prune_script}")\n'
+            'file(WRITE "${CMAKE_BINARY_DIR}/Angelo.exe" "exe")\n'
+            'file(WRITE "${CMAKE_BINARY_DIR}/dummy.txt" "x")\n'
+            'install(FILES "${CMAKE_BINARY_DIR}/Angelo.exe" DESTINATION .)\n'
+            f'install(PROGRAMS "{py_wrapper.as_posix()}" DESTINATION 5.3/python/bin RENAME python.exe)\n'
+            'install(FILES "${CMAKE_BINARY_DIR}/dummy.txt" DESTINATION 5.3/python/lib/site-packages/Cython RENAME c.py)\n'
+            'install(FILES "${CMAKE_BINARY_DIR}/dummy.txt" DESTINATION 5.3/python/lib/site-packages/tzdata RENAME t.py)\n'
+            f'install(FILES "{mod_src.as_posix()}" DESTINATION 5.3/scripts/startup)\n'
+            f'install(FILES "{mod_pyc.as_posix()}" DESTINATION 5.3/scripts/startup/__pycache__)\n'
+            'angelo_prune_installed_bundle("5.3/python/bin/python.exe")\n'
+            "set(CPACK_GENERATOR TGZ)\nset(CPACK_PACKAGE_NAME Angelo)\ninclude(CPack)\n",
+            encoding="utf-8",
+        )
+        build_dir = self.folder / "prune_build"
+        subprocess.run(["cmake", "-S", str(proj), "-B", str(build_dir)], check=True, capture_output=True)
+        env = dict(os.environ, ANGELO_SIGN_SCRIPT=str(SIGN), ANGELO_SIGN_EXPECT="Angelo.exe",
+                   ANGELO_POWERSHELL=str(self.signer), HOOK_ARGS=str(self.folder / "prune_args.json"),
+                   HOOK_EXIT="0", ANGELO_SIGN_REPORT=str(self.folder / "prune_r.json"))
+        done = subprocess.run(["cpack", "-C", "Release", "-D", "CPACK_PRE_BUILD_SCRIPTS=%s" % HOOK.as_posix()],
+                              cwd=build_dir, capture_output=True, text=True, env=env)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        pkgs = list(build_dir.glob("*.tar.gz"))
+        self.assertEqual(len(pkgs), 1)
+        with tarfile.open(pkgs[0]) as archive:
+            names = [m.name.split("/", 1)[1] for m in archive.getmembers()
+                     if m.isfile() and "/" in m.name and not Path(m.name).name.startswith("._")]
+            exe_member = next(m for m in archive.getmembers() if m.isfile() and m.name.endswith("/Angelo.exe"))
+            exe_bytes = archive.extractfile(exe_member).read()
+        self.assertEqual(exe_bytes, b"exe SIGNED")
+        self.assertFalse(any("Cython" in n for n in names), names)
+        self.assertTrue(any("tzdata/t.py" in n for n in names), names)
+        self.assertIn("5.3/.angelo_bytecode.pak", names)
+        self.assertIn("5.3/.angelo_sealed_bytecode", names)
+        self.assertFalse(any(n.endswith(".pyc") for n in names), names)
+
 
 class ParseTests(unittest.TestCase):
     def test_the_scripts_parse(self):
         pwsh = shutil.which("pwsh")
-        for script in (SIGN, BUILD, TOOLCHAIN, RUNTIME_CHECK, RELEASE_STAGE, BOOTSTRAP, RELEASE_INPUTS):
+        for script in (SIGN, BUILD, TOOLCHAIN, RUNTIME_CHECK, RELEASE_STAGE, BOOTSTRAP, RELEASE_INPUTS, AGENT_RUNTIME_BUILD):
             with self.subTest(script=script.name):
                 self.assertEqual(ps_structure_problems(read(script)), [])
                 if pwsh:

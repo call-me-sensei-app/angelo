@@ -42,6 +42,24 @@ def _error(text):
     return {"content": [{"type": "text", "text": json.dumps({"error": text}, separators=(",", ":"))}], "isError": True}
 
 
+def _short_description(text, limit=160):
+    clean = " ".join(str(text or "").split())
+    if len(clean) <= limit:
+        return clean
+    sentence = clean.split(". ", 1)[0]
+    if 20 <= len(sentence) < limit:
+        return sentence + "."
+    return clean[:limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
+
+
+def _coerce_arguments(name, arguments):
+    if not isinstance(name, str) or not isinstance(arguments, dict):
+        return arguments
+    from . import schema_dialects, tool_specs
+    coerced, _warnings = schema_dialects.coerce_direct_arguments(name, arguments, tool_specs.TOOL_MAP)
+    return coerced
+
+
 class ToolServer:
     """One session's tool server. ``calls`` is the provider's ``tool_call(identity, name, arguments)`` and ``tools``
     its ``tool_list()``; both run on the server's request threads."""
@@ -124,7 +142,24 @@ class ToolServer:
         if method == "tools/list":
             if isinstance(identity, bool) or not isinstance(identity, (str, int)):
                 return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
-            tools = [dict(tool, _meta=dict(tool.get("_meta") or {}, **{ALWAYS_LOAD: True})) for tool in self._tools()]
+            from . import plan_kinds, schema_dialects, tool_specs, v330_tools_registry
+            direct_deferred = plan_kinds.DEFERRED_TOOLS - v330_tools_registry.V330_NAMES
+            tools = []
+            for tool in self._tools():
+                safe = dict(tool)
+                name = safe.get("name")
+                is_core = name not in direct_deferred
+                canonical_desc = (tool_specs.TOOL_MAP.get(name) or {}).get("description") or ""
+                desc = (canonical_desc or safe.get("description") or "") if is_core else (safe.get("description") or canonical_desc)
+                if desc:
+                    safe["description"] = _short_description(desc)
+                if isinstance(safe.get("inputSchema"), dict):
+                    schema = schema_dialects.gemini_safe_schema(safe["inputSchema"])
+                    safe["inputSchema"] = (schema_dialects.preserve_compact_descriptions(schema, max_len=72, root=True)
+                                           if is_core else schema)
+                if is_core:
+                    safe["_meta"] = dict(safe.get("_meta") or {}, **{ALWAYS_LOAD: True})
+                tools.append(safe)
             return _result(identity, {"tools": tools})
         if method == "tools/call":
             name, arguments = params.get("name"), params.get("arguments")
@@ -132,6 +167,10 @@ class ToolServer:
                 arguments = {}
             if not isinstance(arguments, dict):   # Never run as something it wasn't sent as (r36 NIT 2).
                 return {"jsonrpc": "2.0", "id": identity, "error": {"code": -32602, "message": "Invalid params"}}
+            # When bound to AntigravityProvider, preserve wire arguments for Boundary.served rawInput correlation;
+            # run_call() coerces immediately before DirectRequest.call / validate_call.
+            if not hasattr(getattr(self._calls, "__self__", None), "_boundary"):
+                arguments = _coerce_arguments(name, arguments)
             try:
                 value = self._calls(identity, name, arguments, turn)
             except Exception as error:   # noqa: BLE001 - every call is answered; the error is the result.
@@ -289,6 +328,7 @@ def _handler(server):
 def run_call(state, identity, name, arguments):
     """One ``tools/call`` on a request's ``claude_direct.DirectRequest``: run once per call id, in arrival order,
     and wait for its result (a repeat delivery of the same id gets the same answer)."""
+    arguments = _coerce_arguments(name, arguments)
     box = queue.SimpleQueue()
     key = ("call", identity)
     if state.admit(key, box.put):

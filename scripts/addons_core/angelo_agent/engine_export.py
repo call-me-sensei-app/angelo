@@ -50,6 +50,9 @@ PRESETS = {
     ("GODOT", "FBX"): dict(_FBX),
     # Roblox Studio imports embedded PBR textures from FBX; STRIP would drop every image texture.
     ("ROBLOX", "FBX"): dict(_FBX, path_mode="COPY", embed_textures=True, apply_unit_scale=True),
+    # VRChat Unity Avatar FBX: FBX All, -Z Forward, Y Up, no leaf bones, Y/X primary/secondary bone axes.
+    ("VRCHAT", "FBX"): dict(_FBX, apply_unit_scale=True, apply_scale_options="FBX_SCALE_ALL",
+                            axis_forward="-Z", axis_up="Y", primary_bone_axis="Y", secondary_bone_axis="X"),
 }
 # Which Blender importer reads the file back as the engine's does: Unity and Unreal read FBX with Autodesk's SDK,
 # which Blender's Python importer follows; Godot reads FBX with ufbx, Blender's native importer.
@@ -197,6 +200,19 @@ def readback(window, path, fmt, target, objects, scene, *, source=None, _animati
         findings.append(engine_reimport._finding("path_in_file", "warn", "", "The written file contains paths on "
                                                  "this computer (%s)" % ", ".join(paths), "no local paths",
                                                  ", ".join(paths)))
+    if fmt == "GLB":
+        try:
+            from .gltf_conformance import validate_gltf_file
+            conf = validate_gltf_file(path, profile="SPEC_ONLY", enforce_path_guard=False)
+            for se in conf.get("spec_errors") or ():
+                findings.append(engine_reimport._finding(
+                    "gltf_spec_" + str(se["code"]).lower(), "error", "",
+                    se["message"], "Khronos glTF 2.0 conformance", se["path"]))
+        except Exception as exc:
+            findings.append(engine_reimport._finding(
+                "gltf_spec_check_error", "warn", "",
+                f"glTF conformance check could not complete: {exc}",
+                "Khronos glTF 2.0 conformance", path))
     report = {"verified": True, "findings": findings, "importer": importer, "clips": arrived_clips,
               "ms": round((time.perf_counter() - started) * 1000.0, 1)}
     if source.offsets.keys() & got_spans.keys():

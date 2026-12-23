@@ -416,7 +416,7 @@ def test_end_to_end_program_commit_and_eevee_render():
             {'kind': 'anime_cel_shader', 'target': '$head', 'parameters': {
                 'material_name': 'HeadCel', 'base_color': [0.96, 0.78, 0.72, 1.0],
                 'shadow_color': [0.55, 0.36, 0.48, 1.0], 'bands': 3, 'rim_strength': 0.8,
-                'base_texture': img_id, 'style': 'EEVEE_CEL',
+                'base_texture': img_id,
             }},
             {'kind': 'anime_outline', 'target': '$head', 'parameters': {
                 'thickness': 0.02, 'color': [0.04, 0.02, 0.06, 1.0],
@@ -552,23 +552,33 @@ def test_w25_anime_audit_regressions():
               and sol.material_offset == 2
               and all(p.material_index == 1 for p in s.data.polygons))
 
-        # Verify NPR_LIGHT graph uses 0-1 band mask + LightInfo + ShadowRaycast + ShadowFill outside LightAccum
+        # Verify NPR_LIGHT graph uses reusable AngeloNPRStylized group (5.3 per-light NPR + dual EEVEE/Cycles outputs)
         npr_mat = s.data.materials[1]
         npr_nodes = npr_mat.node_tree.nodes
+        npr_grp = npr_nodes.get('AngeloNPRStylized')
+        npr_inner = npr_grp.node_tree.nodes if (npr_grp is not None and npr_grp.node_tree is not None) else {}
+        out_targets = {n.target for n in npr_nodes if n.type == 'OUTPUT_MATERIAL'}
         check('audit_npr_light_multilight_graph',
-              all(n in npr_nodes for n in ('LightEval', 'LightInfo', 'ShadowRaycast', 'PowerClamp', 'LightAccum', 'ShadowFill'))
-              and all(link.is_valid for link in npr_mat.node_tree.links))
+              npr_grp is not None and npr_grp.type == 'GROUP'
+              and all(n in npr_inner for n in (
+                  'LightEval', 'LightEvalGlossy', 'LightInfo', 'ShadowRaycast', 'LightAccum', 'ShadowFill',
+              ))
+              and {'EEVEE', 'CYCLES'} <= out_targets
+              and all(link.is_valid for link in npr_mat.node_tree.links)
+              and all(link.is_valid for link in npr_grp.node_tree.links))
 
         # Re-running anime_outline reuses existing ink slot instead of appending a 4th slot
         res_o2 = run_op(ctx, 'anime_outline', {'thickness': 0.02, 'color': [0.1, 0.0, 0.0, 1.0]}, '$s')
         check('audit_outline_rerun_reuses_ink_slot', res_o2['ink_slot'] == 2 and len(s.data.materials) == 3)
 
-        # EEVEE-only style under CYCLES scene emits engine_warning + supported_engines
+        # EEVEE-only style under CYCLES scene emits engine_warning; NPR_LIGHT & CYCLES_TOON support both engines
         ctx.scene.render.engine = 'CYCLES'
         res_warn = run_op(ctx, 'anime_cel_shader', {'slot_index': 0, 'style': 'EEVEE_CEL'}, '$s')
+        res_npr = run_op(ctx, 'anime_cel_shader', {'slot_index': 0, 'style': 'NPR_LIGHT'}, '$s')
         res_ok = run_op(ctx, 'anime_cel_shader', {'slot_index': 0, 'style': 'CYCLES_TOON'}, '$s')
         check('audit_engine_metadata_and_warning',
               res_warn['supported_engines'] == 'eevee_only' and 'engine_warning' in res_warn
+              and res_npr['supported_engines'] == 'eevee_and_cycles' and 'engine_warning' not in res_npr
               and res_ok['supported_engines'] == 'eevee_and_cycles' and 'engine_warning' not in res_ok)
 
         # Verify ink material has InkGeometry.Backfacing -> MAXIMUM -> MixShader.Fac

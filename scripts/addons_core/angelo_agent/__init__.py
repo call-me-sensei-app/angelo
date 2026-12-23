@@ -340,7 +340,7 @@ def register():
             _mod_pair("pro_scene_ui"), _mod_pair("skin_voxel_ui"),
             _mod_pair("v27_physics_ui"), _mod_pair("v27_char_ui"),
             _mod_pair("v30_fluids_ui"), _mod_pair("v30_pipeline_ui"), _mod_pair("agent_macro_ui"), _mod_pair("server_offload_ui"), _mod_pair("game_dev_ui"), _mod_pair("arch_cad_ui"),
-            _mod_pair("openpbr_ui"), _mod_pair("surface_effects_ui"), _mod_pair("foliage_ui"), _mod_pair("jewelry_ui"), _mod_pair("diagnostics_panel_ui"), _mod_pair("scene_qa_ui"),
+            _mod_pair("openpbr_ui"), _mod_pair("image_to_pbr_ui"), _mod_pair("char_studio_ui"), _mod_pair("char_pose_ops"), _mod_pair("hand_motion_ui"), _mod_pair("face_eye_ui"), _mod_pair("groom_abc_export"), _mod_pair("hair_card_studio_ui"), _mod_pair("ref_sandbox_ui"), _mod_pair("fracture_damage_ui"), _mod_pair("surface_effects_ui"), _mod_pair("foliage_ui"), _mod_pair("jewelry_ui"), _mod_pair("diagnostics_panel_ui"), _mod_pair("scene_qa_ui"),
             _mod_pair("studio_command_palette"), _mod_pair("places_card"),
             _mod_pair("light_mixer_ui"),
             _mod_pair("photo_drop"),
@@ -360,6 +360,7 @@ def register():
             _mod_pair("planning_ui"),
             _mod_pair("context_folder_ui"),
             _mod_pair("rules_ui"),
+            _mod_pair("component_packs_ui"),
             _mod_pair("view3d_angelo_menu"),
             # After everything: a QA run may judge Angelo's own writes as after a script region (--late-order).
             _mod_pair("script_confinement_blender", "late_order_for_qa", None),

@@ -39,11 +39,24 @@ TRACKED = ("objects", "meshes", "materials", "node_groups", "images", "textures"
 
 def asset(name):
     """The table row for an asset's name (spacing and case ignored) or its file stem, or None."""
-    return next((row for row in human_base_meshes.table()["assets"] if human_base_meshes._matches(row, name)), None)
+    return human_base_meshes.find(name)
 
 
 def asset_path(row):
-    """The installed file, or ValueError when this build doesn't hold it whole (a Git LFS pointer, a lite build)."""
+    """The installed or cached file, or ValueError when missing (LFS pointer, lite build, or uncached download)."""
+    if human_base_meshes.is_optional(row):
+        from . import base_mesh_downloads, chosen_tools
+        cached = base_mesh_downloads.cached_path(row, verify=True)
+        if cached:
+            return cached
+        state = base_mesh_downloads.status(row)
+        if state["phase"] == "downloading":
+            pct = int(round(100 * state["done"] / max(state["total"], 1)))
+            raise ValueError("Still downloading this base mesh (%d%%); wait a moment and try again" % pct)
+        if state["phase"] == "failed":
+            reason = chosen_tools.error_reason(state["error"])
+            raise ValueError("Couldn't download this base mesh (%s); click it again to retry" % reason)
+        raise ValueError("Download this base mesh from the Base meshes menu first")
     folder = bpy.utils.system_resource('SCRIPTS', path=human_base_meshes.RELATIVE)
     path = os.path.join(folder, row["file"]) if folder else ""
     if not human_base_meshes.whole(path, row):

@@ -20,7 +20,7 @@ MODEL = n_("3D model")
 COULD_NOT = n_("That didn't work")
 CANCEL = n_("Cancel")
 MAKE_HIDDEN = n_("To make a 3D model, scroll this choice fully into view or widen the view.")
-WIDTH, THUMB, GAP_FROM_POINT = 460, 56, 22
+WIDTH, THUMB, GAP_FROM_POINT = 460, 50, 22
 ERROR_KIND, WARN_KIND = "error", "warn"   # ui_kit_status.NOTICE_KINDS
 PART_DONE = n_("Some pictures weren't placed")
 
@@ -30,7 +30,7 @@ class PhotoDropCard(kit.BaseCard):
     cancel_action, default_action, outside_dismisses = "cancel", None, True   # Return never bills by itself.
     # Choices that change the scene the photo landed in, or bill and later place a model into it: only while the
     # card's window shows that scene (card_scene; ``photo_drop.Drop`` checks the drop's own view again).
-    scene_actions = frozenset({choices.MAKE_3D, choices.MATERIAL, choices.PICTURE, choices.DECAL})
+    scene_actions = frozenset({choices.MAKE_3D, choices.MATERIAL, choices.PBR_MATERIAL, choices.PICTURE, choices.DECAL})
 
     def __init__(self, facts, point, run, count=1, area=None, preview=None, release=None, busy=None, scope_of=None):
         """``point``: where the photo landed, region pixels of ``area`` (its pointer), or None to stand centred and
@@ -111,7 +111,7 @@ class PhotoDropCard(kit.BaseCard):
         price were wholly in view where the card was last placed) and ``in_view()`` saying whether they are where this
         builder is placed. Its line wraps under the row when one line can't hold it; the 2.2.0 audit of F5final16
         found it elided to one line while the row stayed clickable."""
-        b = kit.Builder(view, scale, min(WIDTH * scale, region_w - 40 * scale), ui, padding=22)
+        b = kit.Builder(view, scale, min(WIDTH * scale, region_w - 40 * scale), ui, padding=18)
         make = None
         s, facts = b.s, self.facts
         top, text_x = b.y, b.pad + THUMB * s + 14 * s
@@ -132,7 +132,7 @@ class PhotoDropCard(kit.BaseCard):
                        for m in facts.models if m.get("ready")]
             b.select("model_open", None, options, choices.key(facts.model), open=lambda: self.picking,
                      label=iface_(MODEL), option_action="model_pick", close_action="model_close")
-        b.gap(12)
+        b.gap(8)
         for row in rows:
             enabled = row.enabled and row.action not in self.consumed
             title, subtitle, trailing = iface_(row.title), iface_(row.subtitle, **dict(row.fields)), _trailing(row)
@@ -140,14 +140,14 @@ class PhotoDropCard(kit.BaseCard):
                 make = self._make_row(b, title, subtitle, trailing, shown)
             else:
                 b.list_row(row.action, None, title, subtitle, trailing=trailing, enabled=enabled)
-            b.gap(2)
+            b.gap(1)
         if self.error:
-            b.gap(10)
+            b.gap(8)
             b.notice(ERROR_KIND, iface_(COULD_NOT), self.error)
         elif self.warning:
-            b.gap(10)
+            b.gap(8)
             b.notice(WARN_KIND, iface_(PART_DONE), self.warning)
-        b.gap(14)
+        b.gap(10)
         b.buttons([("cancel", None, iface_(CANCEL), "secondary", True)])
         b.close_button("cancel")
         def in_view():
@@ -202,8 +202,8 @@ class PhotoDropCard(kit.BaseCard):
                 self.picking = False
                 return
             host.close("done")
-        elif action in {choices.MAKE_3D, choices.CONNECT, choices.REFERENCE, choices.MATERIAL, choices.PICTURE,
-                        choices.DECAL}:
+        elif action in {choices.MAKE_3D, choices.CONNECT, choices.REFERENCE, choices.MATERIAL, choices.PBR_MATERIAL,
+                        choices.PICTURE, choices.DECAL}:
             if action in self.consumed or action == choices.MAKE_3D and not getattr(self, "_make_offered", False):
                 return   # Done already, or Make a 3D model while its last pass didn't show it whole: nothing changes.
             if action == choices.MAKE_3D:

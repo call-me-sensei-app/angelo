@@ -235,7 +235,8 @@ def _triangle_adjacency(tris, verts=None):
 
 
 def chroma_key_split_mesh(verts, tris, tri_rgb=None, mode="AUTO",
-                          key_rgb=(0.22, 0.92, 0.22), threshold=0.36):
+                          key_rgb=(0.22, 0.92, 0.22), threshold=0.36, *,
+                          return_mask=False):
     """Split a fused mannequin+hair mesh (e.g. Tripo green-mannequin GLB) into hair and mannequin.
 
     Returns ``(hair_v, hair_t, hair_rgb, mann_v, mann_t, info)``.
@@ -250,9 +251,10 @@ def chroma_key_split_mesh(verts, tris, tri_rgb=None, mode="AUTO",
     if m == "OFF" or c is None or len(c) != len(t):
         if m == "FORCE" and (c is None or len(c) != len(t)):
             raise ValueError("chroma_key_mode='FORCE' requires texture, vertex color, or material color data")
-        return v.copy(), t.copy(), (None if c is None else c.copy()), np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int32), {
+        res = (v.copy(), t.copy(), (None if c is None else c.copy()), np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int32), {
             "keyed": False, "mode": m, "mannequin_tris": 0, "hair_tris": int(len(t)),
-        }
+        })
+        return (*res, np.zeros(len(t), dtype=bool)) if return_mask else res
 
     key = np.clip(np.asarray(key_rgb, dtype=np.float64)[:3], 0.0, 1.0)
     key_hsv = rgb_to_hsv_array(key[None, :])[0]
@@ -322,10 +324,11 @@ def chroma_key_split_mesh(verts, tris, tri_rgb=None, mode="AUTO",
 
     keyed_frac = float(np.mean(keyed_mask))
     if m == "AUTO" and not (0.05 <= keyed_frac <= 0.95):
-        return v.copy(), t.copy(), c.copy(), np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int32), {
+        res = (v.copy(), t.copy(), c.copy(), np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int32), {
             "keyed": False, "mode": m, "mannequin_tris": 0, "hair_tris": int(len(t)),
             "keyed_fraction": round(keyed_frac, 4),
-        }
+        })
+        return (*res, np.zeros(len(t), dtype=bool)) if return_mask else res
 
     hair_mask = ~keyed_mask
     if not np.any(hair_mask):
@@ -333,9 +336,10 @@ def chroma_key_split_mesh(verts, tris, tri_rgb=None, mode="AUTO",
 
     hair_v, hair_t, hair_c = _compact_submesh(v, t, hair_mask, c)
     mann_v, mann_t, _ = _compact_submesh(v, t, keyed_mask, None)
-    return hair_v, hair_t, hair_c, mann_v, mann_t, {
+    res = (hair_v, hair_t, hair_c, mann_v, mann_t, {
         "keyed": True, "mode": m,
         "mannequin_tris": int(len(mann_t)),
         "hair_tris": int(len(hair_t)),
         "keyed_fraction": round(keyed_frac, 4),
-    }
+    })
+    return (*res, keyed_mask) if return_mask else res

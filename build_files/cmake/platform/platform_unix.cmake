@@ -1097,7 +1097,13 @@ unset(_IS_LINKER_DEFAULT)
 # Avoid conflicts with Mesa llvmpipe, Luxrender, and other plug-ins that may
 # use the same libraries as Blender with a different version or build options.
 set(PLATFORM_SYMBOLS_MAP ${CMAKE_SOURCE_DIR}/source/creator/symbols_unix.map)
-set(PLATFORM_LINKFLAGS_SYMBOL_HIDING "-Wl,--version-script='${PLATFORM_SYMBOLS_MAP}'")
+if(NOT WITH_PYTHON_MODULE AND (WITH_USD_LAZY_DLOPEN OR WITH_OSL_LAZY_DLOPEN))
+  set(ANGELO_GENERATED_SYMBOLS_MAP "${CMAKE_BINARY_DIR}/angelo_exported_symbols_unix.map")
+  set(ANGELO_GENERATED_BRIDGE_RSP "${CMAKE_BINARY_DIR}/angelo_bridge_undefs.rsp")
+  set(PLATFORM_LINKFLAGS_SYMBOL_HIDING "-Wl,--version-script='${ANGELO_GENERATED_SYMBOLS_MAP}' @${ANGELO_GENERATED_BRIDGE_RSP}")
+else()
+  set(PLATFORM_LINKFLAGS_SYMBOL_HIDING "-Wl,--version-script='${PLATFORM_SYMBOLS_MAP}'")
+endif()
 
 # Don't use position independent executable for portable install since file
 # browsers can't properly detect blender as an executable then. Still enabled

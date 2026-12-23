@@ -6,8 +6,8 @@ import copy
 import uuid
 from .request_recovery import FIELD as RECOVERY_FIELD, CITATION_SCHEMA, citation
 
-MAX_OPERATIONS = 32
-MAX_INPUT_OBJECTS = 64
+MAX_OPERATIONS = 128
+MAX_INPUT_OBJECTS = 256
 MAX_CHECKS = 32
 MAX_POST_VIEWS = 4
 
@@ -32,10 +32,11 @@ def _checks_schema():
 
 def tools():
     return [{"name": "angelo_scene_program", "description":
-             "Run 1-32 closed native Blender actions on staged copies. Declare existing objects once (handle+revision): "
-             "write_set for edited objects (also read-checked), read_set for others (default []). "
-             "APPLY validates then requests 1 undoable commit; PREVIEW stages an isolated preview. "
-             "Stop discards uncommitted work at quantum bounds (<=8 actions or 4 ms). No scripts, external calls, billing or auto-recovery.",
+             "Run 1-128 closed native Blender actions on staged copies. Declare existing objects once (handle+revision, "
+             "or omit when already observed via inferred bindings): write_set for edited objects (also read-checked), "
+             "read_set for others (default []). APPLY validates then requests 1 undoable commit; PREVIEW stages an "
+             "isolated preview. Stop discards uncommitted work at quantum bounds (<=8 actions or 4 ms). No scripts, "
+             "external calls, billing or auto-recovery.",
              "inputSchema": {"type": "object", "properties": {
                  "mode": {"type": "string", "enum": ["APPLY", "PREVIEW"]},
                  RECOVERY_FIELD: CITATION_SCHEMA,
@@ -185,18 +186,28 @@ def _created_name_targets(checks, operations, revisions, aliases, consumed=froze
     return checks
 
 
-def operation_aliases(operation, batches):
+def operation_aliases(operation, batches=None):
     """The aliases a canonical program operation creates, in order; ``batches`` counts the program's batches and
-    copies across calls. A batch or object_arrange defines one alias per copy and counts as one operation (copies
-    share one bound and one ordinal); a studio setup its camera alias; any other kind its ``alias``. The one
+    copies across calls. A batch, object_arrange or repeat defines one alias per copy and counts as one operation
+    (copies share one bound and one ordinal); a studio setup its camera alias; any other kind its ``alias``. The one
     definition a program's validation and a plan's alias screen (``program_run.created_plan_aliases``) share."""
     from .batch_spec import program_aliases as batch_aliases
     from .action_placement_spec import arrange_program_aliases
+    if batches is None:
+        batches = {}
     params = operation["parameters"]
     if operation["kind"] == "batch":
         return batch_aliases(operation, batches)
     if operation["kind"] == "object_arrange":
         return arrange_program_aliases(operation, batches)
+    if operation["kind"] == "repeat":
+        from . import repeat_spec
+        repeat_aliases = getattr(repeat_spec, "repeat_program_aliases", None)
+        if callable(repeat_aliases):
+            return list(repeat_aliases(operation))
+        if not params.get("alias_prefix"):
+            return []
+        return [inst["alias"] for inst in repeat_spec.expand_repeat_transforms(params) if inst.get("alias")]
     alias = params.get("alias") or (params.get("camera_alias") if operation["kind"] == "scene_studio_setup" else None)
     return [alias] if alias else []
 
@@ -264,7 +275,7 @@ def validate_program(name, arguments=None, *, derive_checks=False):
                          "write_set together: split the edit into several programs" % (len(revisions), MAX_INPUT_OBJECTS))
     operations = arguments["operations"]
     if not isinstance(operations, list) or len(operations) < 1:
-        raise ValueError("A native program requires 1-32 bounded operations")
+        raise ValueError("A native program requires 1-%d bounded operations" % MAX_OPERATIONS)
     if len(operations) > MAX_OPERATIONS:
         raise ValueError("A native program requires 1-%s bounded operations; this one has %s: split it into several "
                          "programs (they can follow one another in one plan)" % (MAX_OPERATIONS, len(operations)))
@@ -316,8 +327,21 @@ def validate_program(name, arguments=None, *, derive_checks=False):
             consumed.add(reference)
         return operation
 
-    for index, operation in enumerate(operations):
-        canonical.append(at_operation(index, operation, admitted))
+    def _tentative_alias(_index, op):
+        params = op.get("parameters") if isinstance(op, dict) else None
+        if isinstance(params, dict):
+            raw_alias = params.get("alias") or (params.get("camera_alias") if op.get("kind") == "scene_studio_setup" else None)
+            if isinstance(raw_alias, str) and raw_alias.strip():
+                ref = raw_alias if raw_alias.startswith("$") else "$" + raw_alias
+                if ref not in consumed:
+                    aliases.add(ref)
+
+    from .v330_error_envelope import validate_operations_batch
+    canonical = validate_operations_batch(
+        operations,
+        lambda index, op: at_operation(index, op, admitted),
+        on_failed_op=_tentative_alias,
+    )
     from .program_rules import check as program_rules
     program_rules(canonical)  # Linked data and the active material, across operations (before derived checks).
     normalized["operations"] = canonical

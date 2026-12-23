@@ -57,12 +57,14 @@ def _walk(struct, path):
     holder = struct
     for segment in parents:
         holder = getattr(holder, segment)
+        if holder is None:
+            return None, name
     return holder, name
 
 
 def read(struct, path, reference_of):
     holder, name = _walk(struct, path)
-    return plain(getattr(holder, name), reference_of)
+    return None if holder is None else plain(getattr(holder, name), reference_of)
 
 
 def settings_values(struct, reference_of):
@@ -237,6 +239,8 @@ def transfer_pose(live, staged, mapping, journal, names=None, channels=None):
         for path in writable_paths(source):
             holder, name = _walk(target, path)
             source_holder, _ = _walk(source, path)
+            if holder is None or source_holder is None:
+                continue
             pointer = property_declarations(holder.bl_rna)[name].type == "POINTER"
             value = getattr(source_holder, name)
             value = _live_id(value, mapping) if pointer else plain(value)

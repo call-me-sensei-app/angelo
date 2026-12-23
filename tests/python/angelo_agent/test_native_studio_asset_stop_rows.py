@@ -59,6 +59,15 @@ class StopRows(unittest.TestCase):
         self.assertIn(BYTEPLUS_VIDEO, said)
         self.assertNotIn("Cancel at fal", buttons)
 
+    def test_a_kling_video_uses_kling_non_cancelable_copy(self):
+        kling_video = "Kling AI can't stop a video once it's sent: it finishes, is billed and is saved here."
+        for asset in ({"kind": "VIDEO", "mode": "kling_api"}, {"kind": "VIDEO", "mode": "kling_team"},
+                      {"kind": "VIDEO", "kling_task": "kling-task-1"}):
+            with self.subTest(asset=asset):
+                said, buttons = rows(asset)
+                self.assertIn(kling_video, said)
+                self.assertNotIn("Cancel at fal", buttons)
+
 
 if __name__ == "__main__":
     unittest.main()

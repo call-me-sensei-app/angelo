@@ -17,11 +17,11 @@ from dataclasses import dataclass, field
 from .ui_text import n_
 
 # What ``ui_text.iface_`` gets for each row; translated where the card draws them.
-MAKE_3D, REFERENCE, MATERIAL, PICTURE = "make_3d", "reference", "material", "picture"
+MAKE_3D, REFERENCE, MATERIAL, PBR_MATERIAL, PICTURE = "make_3d", "reference", "material", "pbr_material", "picture"
 DECAL = "decal"   # Stick the photo (every photo dropped, as a set) on the mesh it landed on (decals.rst).
 CONNECT = "connect"   # The Make a 3D model row's action while no 3D account is ready: open AI Providers.
 TITLES = {MAKE_3D: n_("Make a 3D model"), REFERENCE: n_("Use as a reference"), MATERIAL: n_("Use as a material"),
-          PICTURE: n_("Add as a picture"), DECAL: n_("Use as decals")}
+          PBR_MATERIAL: n_("Make PBR material"), PICTURE: n_("Add as a picture"), DECAL: n_("Use as decals")}
 NOT_A_PHOTO_3D = n_("3D models are made from PNG or JPEG photos")
 NOT_A_PHOTO_CHAT = n_("The chat takes PNG, JPEG or WebP pictures")
 CONNECT_FIRST = n_("Connect Meshy or Tripo in AI Providers first")
@@ -32,6 +32,8 @@ CHAT_BUSY = n_("Wait for the chat's turn to finish")
 CHAT_LINE = n_("Attach it to the chat's next message")
 MATERIAL_ON = n_("Give {object} this picture as its material")
 NO_TARGET = n_("Drop it on an object to make it that object's material")
+PBR_MATERIAL_ON = n_("Build Base Color, Roughness, Normal, Height & AO on {object}")
+NO_PBR_TARGET = n_("Drop it on an object to build a full PBR material")
 PICTURE_LINE = n_("A reference image standing here, facing the view")
 DECAL_ON = n_("Stick it on {object} where it landed, shaded like the surface")
 DECALS_ON = n_("Every dropped picture as a set of decals on {object}")
@@ -111,13 +113,15 @@ def rows(facts, prices=None):
         reference = Row(REFERENCE, TITLES[REFERENCE], CHAT_LINE)
     material = (Row(MATERIAL, TITLES[MATERIAL], MATERIAL_ON, (("object", facts.target),)) if facts.target
                 else Row(MATERIAL, TITLES[MATERIAL], NO_TARGET, enabled=False))
+    pbr_mat = (Row(PBR_MATERIAL, TITLES[PBR_MATERIAL], PBR_MATERIAL_ON, (("object", facts.target),)) if facts.target
+               else Row(PBR_MATERIAL, TITLES[PBR_MATERIAL], NO_PBR_TARGET, enabled=False))
     if not facts.decal_photo:
         decal = Row(DECAL, TITLES[DECAL], NOT_A_DECAL_PICTURE, enabled=False)
     elif not facts.decal_target:
         decal = Row(DECAL, TITLES[DECAL], NO_DECAL_TARGET, enabled=False)
     else:
         decal = Row(DECAL, TITLES[DECAL], DECALS_ON if facts.several else DECAL_ON, (("object", facts.decal_target),))
-    return [make, reference, material, decal, Row(PICTURE, TITLES[PICTURE], PICTURE_LINE)]
+    return [make, reference, material, pbr_mat, decal, Row(PICTURE, TITLES[PICTURE], PICTURE_LINE)]
 
 
 def price_label(row):

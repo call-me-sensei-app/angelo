@@ -353,7 +353,7 @@ def value_schema(path):
 
 def holder_and_name(owner, path, *, allow_runtime=False):
     """Locate a setting for a read, including the defaults of an unset group."""
-    from .rna_rules import ADMITTED_RUNTIME
+    from .rna_rules import runtime_admitted
 
     holder, rna = settings_holder(owner, path, allow_runtime=allow_runtime)
     name = path.rpartition(".")[2]
@@ -361,7 +361,7 @@ def holder_and_name(owner, path, *, allow_runtime=False):
         prop = property_declarations(rna).get(name)
         if prop is None:
             raise PropertyPathError("PROPERTY_MISSING_IN_BUILD", path, "the owner has no " + name)
-        if not allow_runtime and getattr(prop, "is_runtime", False) and path not in ADMITTED_RUNTIME:
+        if not allow_runtime and getattr(prop, "is_runtime", False) and not runtime_admitted(rna, path):
             raise PropertyPathError("RUNTIME_PROPERTY", path, "Python-defined settings may run Python callbacks")
         if not allow_runtime or holder is None:
             require_callback_free(rna, prop)
@@ -373,7 +373,7 @@ def holder_and_name(owner, path, *, allow_runtime=False):
 
 def settings_holder(owner, path, owner_kind=None, *, allocate=False, depth=None, allow_runtime=False):
     """Resolve admitted parents. An unset owned group has a declaration and no instance."""
-    from .rna_rules import ADMITTED_RUNTIME, DENIED_STRUCTS, ID_HOPS, _bases, _is_id
+    from .rna_rules import DENIED_STRUCTS, ID_HOPS, _bases, _is_id, runtime_admitted
 
     screen_path(path, struct=owner_kind == "STRUCT")
     owner_kind = owner_kind or owner_of(path)
@@ -391,7 +391,7 @@ def settings_holder(owner, path, owner_kind=None, *, allocate=False, depth=None,
             raise PropertyPathError("PROPERTY_MISSING_IN_BUILD", path, "%s has no %s" % (rna.identifier, segment))
         if prop.type != "POINTER":
             raise PropertyPathError("NOT_A_SETTING", path, "%s is not a settings struct" % segment)
-        if not allow_runtime and getattr(prop, "is_runtime", False) and path not in ADMITTED_RUNTIME:
+        if not allow_runtime and getattr(prop, "is_runtime", False) and not runtime_admitted(rna, path):
             raise PropertyPathError("RUNTIME_PROPERTY", path, "Python-defined settings may run Python callbacks")
         fixed = getattr(prop, "fixed_type", None)
         can_cross_id = index == 0 and (owner_kind, segment) in ID_HOPS

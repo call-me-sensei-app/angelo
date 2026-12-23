@@ -79,6 +79,14 @@ class ImageLoader {
 
   /* Test if this loader will load NanoVDB. */
   virtual bool is_vdb_loader() const;
+
+  /* Angelo: check whether an external backing file changed on disk since this loader captured
+   * its file stamp, and refresh the recorded stamp before reloading. */
+  virtual bool is_stale() const
+  {
+    return false;
+  }
+  virtual void refresh_stat() {}
 };
 
 CCL_NAMESPACE_END

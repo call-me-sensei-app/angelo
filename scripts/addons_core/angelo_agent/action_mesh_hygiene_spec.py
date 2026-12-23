@@ -13,6 +13,9 @@ from .action_schema_types import (
     INDICES, boolean, enum, integer, nullable, number, obj,
 )
 from .action_selectors import EDGE_SELECTOR, FACE_SELECTOR
+from .v330_selector_handles_spec import (
+    EXPECT_COUNT_SCHEMA, OPTIONAL_SELECTOR_V2, OUT_SCHEMA, validate_bridge_selector_and_out,
+)
 
 SYMMETRIZE_MODES = (
     'NEG_X_TO_POS_X', 'POS_X_TO_NEG_X',
@@ -46,6 +49,9 @@ MESH_BRIDGE_FILL_SCHEMA = obj({
     'edge_selector': EDGE_SELECTOR,
     'face_indices': nullable(dict(INDICES, minItems=0)),
     'face_selector': FACE_SELECTOR,
+    'selector': OPTIONAL_SELECTOR_V2,
+    'expect_count': EXPECT_COUNT_SCHEMA,
+    'out': OUT_SCHEMA,
     'auto_boundary_loops': boolean(True),
     'cuts': integer(0, 32, 0),
     'smoothness': number(0, 2, 0.0),
@@ -133,8 +139,9 @@ def canonical_mesh_bridge_fill(result, _raw):
             f'mesh_bridge_fill {op} face_indices cannot be empty; omit face_indices to operate on all faces '
             f'or provide non-empty indices'
         )
-    has_edges = edge_indices is not None or params['edge_selector'] is not None
-    has_faces = face_indices is not None or params['face_selector'] is not None
+    has_sel = validate_bridge_selector_and_out(params, op, op in _EDGE_BRIDGE_OPS)
+    has_edges = edge_indices is not None or params['edge_selector'] is not None or (has_sel and op in _EDGE_BRIDGE_OPS)
+    has_faces = face_indices is not None or params['face_selector'] is not None or (has_sel and op in _FACE_BRIDGE_OPS)
     if op in _EDGE_BRIDGE_OPS and has_faces:
         raise ValueError(f'mesh_bridge_fill {op} operates on edges; do not pass face_indices or face_selector')
     if op in _FACE_BRIDGE_OPS and has_edges:

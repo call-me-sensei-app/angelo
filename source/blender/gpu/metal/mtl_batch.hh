@@ -45,7 +45,7 @@ class MTLBatch : public Batch {
   /* Vertex Bind-state Caching for a given shader interface used with the Batch. */
   struct VertexDescriptorShaderInterfacePair {
     MTLVertexDescriptor vertex_descriptor{};
-    const ShaderInterface *interface = nullptr;
+    uint64_t interface_uid = 0;
     uint16_t attr_mask = 0;
     int num_buffers = 0;
     VertexBufferID bufferIds[GPU_BATCH_VBO_MAX_LEN] = {};
@@ -68,7 +68,7 @@ class MTLBatch : public Batch {
 
    public:
     MTLVertexDescriptorCache(MTLBatch *batch) : batch_(batch) {};
-    VertexDescriptorShaderInterfacePair *find(const ShaderInterface *interface);
+    VertexDescriptorShaderInterfacePair *find(uint64_t interface_uid);
     bool insert(VertexDescriptorShaderInterfacePair &data);
 
    private:

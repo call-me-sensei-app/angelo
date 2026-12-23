@@ -143,7 +143,10 @@ class Prepared:
         return out
 
 
-def namespace(bpy, scene, kit):
+def namespace(bpy, scene, kit, angelo=None):
     """The globals a reviewed script runs in; its ``__name__`` is one no main guard matches."""
-    return {"bpy": bpy, "context": bpy.context, "scene": scene, "result": None, "kit": script_document.Guarded(kit),
-            "__name__": "__angelo_reviewed_script__"}
+    env = {"bpy": bpy, "context": bpy.context, "scene": scene, "result": None, "kit": script_document.Guarded(kit),
+           "__name__": "__angelo_reviewed_script__"}
+    if angelo is not None:
+        env["angelo"] = script_document.Guarded(angelo)
+    return env

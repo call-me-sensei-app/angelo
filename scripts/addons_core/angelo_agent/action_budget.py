@@ -31,7 +31,6 @@ its evaluated result is held to the budget after the update instead
 """
 
 from functools import partial
-
 from .refusal_codes import RefusalError
 from .action_catalog import geometry_node_work
 from .action_context import _mesh, _counts, _require_subdivision, _check_counts
@@ -43,6 +42,8 @@ from .action_node_graphs import _node_parameters
 from .action_schema_types import (MAX_EVALUATED_BONES, MAX_EVALUATED_VERTICES, MAX_RENDER_VERTICES,
                                   MAX_SUBDIVISION_LEVELS, MAX_SUBDIVISION_RENDER_LEVELS)
 from .generic_settings import DEFORM_MODIFIERS
+from .fracture_damage_spec import bounded_fracture_modifier_work
+from .v330_modifier_budget import array_modifier_bound, boolean_modifier_bound, displace_modifier_bound
 
 # Collider kinds with no sound pre-evaluation bound/fingerprint from Python without C++ (doc/angelo/flesh.rst).
 UNBOUNDED_KINDS = {'FONT': ': a text\'s glyph outlines come from its font, unknown before evaluation',
@@ -104,38 +105,29 @@ def _modifier_bound(context, obj, extra=None, replacing=None, visiting=None, sha
             segments = settings['segments'] if is_dict else settings.segments
             if segments > 8:
                 raise RefusalError('Existing bevel exceeds the bounded native capability', code='LIMIT_EXCEEDED')
-            bound *= bevel_factor(segments, not is_dict and (settings.miter_outer, settings.miter_inner)
-                                  != ('MITER_SHARP', 'MITER_SHARP'))
+            mitered = ((settings.get('miter_outer', 'MITER_SHARP'), settings.get('miter_inner', 'MITER_SHARP'))
+                       if is_dict else (settings.miter_outer, settings.miter_inner)) != ('MITER_SHARP', 'MITER_SHARP')
+            bound *= bevel_factor(segments, mitered)
         elif kind == 'BOOLEAN':
-            operand = context.resolve(settings['operand']) if is_dict else settings.object
-            if operand is None:
-                raise RefusalError('Boolean modifiers require a staged operand', code='VALIDATION')
-            context.assert_staged(operand)
-            operand_bound = _modifier_bound(context, operand, visiting=visiting, render=render)
-            # Both evaluated operands and the smaller one for the cut (module docstring); assert_evaluated
-            # holds the evaluated result to the budget.
-            bound += operand_bound + min(bound, operand_bound)
+            bound = boolean_modifier_bound(context, obj, settings, is_dict, bound, visiting, render, _modifier_bound)
         elif kind == 'NODES':
-            parameters = _node_parameters(context, settings.node_group)
-            from .action_schemas import GEOMETRY_NODE_TYPES
-            if any(node['type'] not in GEOMETRY_NODE_TYPES for node in parameters['nodes']):
-                from .node_generic import mesh_area, tree_bound
-                first = obj.modifiers[0] == settings  # Only then is the group input the base mesh.
-                bound = tree_bound(settings.node_group, bound, (lambda: mesh_area(mesh)) if first else None)
-            else:
-                bound = geometry_node_work(parameters, {'vertices': bound, 'edges': 0, 'faces': 0})
-            context.node_bounds[settings.node_group] = bound
+            ng = settings.node_group
+            from .node_generic import mesh_area, tree_bound
+            from .v330_live_gn_registry import verify_and_bound_live_gn
+            area_fn = (lambda: mesh_area(mesh)) if (obj.modifiers and obj.modifiers[0] == settings) else None
+            if (live := bounded_fracture_modifier_work(settings, bound)) is None:
+                live = verify_and_bound_live_gn(context, obj, settings, bound, area_fn)
+            if live is None:
+                parameters = _node_parameters(context, ng)
+                from .action_schemas import GEOMETRY_NODE_TYPES
+                live = (tree_bound(ng, bound, area_fn, modifier=settings)
+                        if any(n['type'] not in GEOMETRY_NODE_TYPES for n in parameters['nodes'])
+                        else geometry_node_work(parameters, {'vertices': bound, 'edges': 0, 'faces': 0}))
+            bound = context.node_bounds[ng] = live
         elif kind == 'ARRAY':
-            if not is_dict:
-                if settings.fit_type != 'FIXED_COUNT' or settings.start_cap or settings.end_cap:
-                    raise RefusalError('Array fit-to-length/curve and caps are outside the bounded native capability',
-                                       code='UNSUPPORTED')
-                if settings.use_object_offset and settings.offset_object is not None:
-                    context.assert_staged(settings.offset_object)
-            count = settings['count'] if is_dict else settings.count
-            if count > 1024:
-                raise RefusalError('Existing array count is outside the bounded native capability', code='LIMIT_EXCEEDED')
-            bound *= count
+            bound = array_modifier_bound(context, obj, settings, is_dict, bound, visiting, render, _modifier_bound)
+        elif kind == 'DISPLACE':
+            displace_modifier_bound(context, settings, is_dict)
         elif kind == 'SCREW':
             steps = max(settings['steps'], settings['render_steps']) if is_dict else max(settings.steps, settings.render_steps)
             iterations = settings['iterations'] if is_dict else settings.iterations
@@ -485,13 +477,12 @@ def _update_stage(context):
     if getattr(context, 'is_live_card', False):
         context.view_layer.update()
         return
-    # Some context-sensitive native kernels require a current view layer. Do
-    # not evaluate *any* staged input before every stack/dependency is bounded.
+    # Some context-sensitive native kernels require a current view layer. Do not evaluate *any*
+    # staged input before every stack/dependency is bounded.
     from .exact_fence import end
-    end()  # Evaluation runs drivers and depsgraph handlers: no exact read before it is reused after it.
+    end()
     assert_stage_budgets(context)
     from .kept_values import kept_update
     from . import stage_routes
-    # Validate, release for this evaluation only, then hold and inspect its tripwire.
     stage_routes.guarded(context, lambda: kept_update(context, context.view_layer.update))
     assert_evaluated(context.view_layer.depsgraph, context.collection.objects)

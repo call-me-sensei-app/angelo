@@ -27,6 +27,8 @@ import prompt_sources  # noqa: E402
 import server_async_api  # noqa: E402
 from antigravity_fixtures import isolate_policy_sources  # noqa: E402
 from angelo_agent import (  # noqa: E402
+    acp_harness_provider,
+    acp_harness_specs,
     action_schemas,
     engine_asset_ops,
     opencode_provider,
@@ -753,15 +755,16 @@ class P105CodexSpecAndOpenCodePromptTests(unittest.TestCase):
             self.assertIn(canonical, action_schemas.ACTION_SCHEMAS)
             self.assertIn(canonical, ops_schema["description"])
 
-        # 5-pass blockout wording (clay, color ID, depth, normal, edge)
+        # Multi-pass blockout wording (supports 5-pass preset plus COLOR and CEL passes)
         blk = tools["angelo_blockout_video"]
-        self.assertIn("5-pass", blk["description"])
+        self.assertIn("multi-pass", blk["description"])
         self.assertNotIn("4-pass", blk["description"])
+        self.assertIn("VIDEO_GEN_5PASS", blk["inputSchema"]["properties"]["preset"]["enum"])
         self.assertIn("5-pass", server_codex_spec.HEADLESS_SYSTEM_INSTRUCTIONS)
         self.assertNotIn("4-pass", server_codex_spec.HEADLESS_SYSTEM_INSTRUCTIONS)
         self.assertEqual(
             blk["inputSchema"]["properties"]["passes"]["items"]["enum"],
-            ["CLAY", "COLOR_ID", "DEPTH", "CAMERA_NORMAL", "EDGE"],
+            ["COLOR", "CLAY", "COLOR_ID", "CEL", "DEPTH", "CAMERA_NORMAL", "EDGE"],
         )
 
     def test_prompt_sources_tracks_opencode_cleanly(self):
@@ -775,6 +778,17 @@ class P105CodexSpecAndOpenCodePromptTests(unittest.TestCase):
         self.assertGreater(len(tools), 10)
         self.assertTrue(all(t["name"].startswith("angelo_") for t in tools))
         self.assertTrue(all(t.get("_meta", {}).get("antigravity/alwaysLoad") is True for t in tools))
+        # Must also track all four local ACP coding harnesses cleanly.
+        for mode in acp_harness_specs.HARNESS_MODES:
+            entries = [(r, v, t, tls) for r, v, t, tls in assembled if r == mode]
+            self.assertEqual(len(entries), 1, mode)
+            _r, variant, text, tools = entries[0]
+            self.assertEqual(variant, "acp", mode)
+            self.assertTrue(text.startswith(acp_harness_provider.PROVIDER_CLASSES[mode].model_text), mode)
+            self.assertIn("Blender 5.3", text, mode)
+            self.assertGreater(len(tools), 10, mode)
+            self.assertTrue(all(t["name"].startswith("angelo_") for t in tools), mode)
+            self.assertTrue(all(t.get("_meta", {}).get("antigravity/alwaysLoad") is True for t in tools), mode)
         # Must not break prompt_audit.audit_sources
         self.assertEqual(prompt_audit.audit_sources(prompt_audit.load_registry()), [])
 

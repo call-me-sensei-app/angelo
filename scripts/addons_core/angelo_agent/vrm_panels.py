@@ -47,10 +47,36 @@ class ANGELO_PT_vrm_export(bpy.types.Panel):
         exp_row.operator("angelo.export_vrm", text=iface_("Export VRM (.vrm)"), icon='EXPORT', translate=False)
         layout.operator("angelo.export_vrma", text=iface_("Export VRM Animation (.vrma)"), icon='ACTION', translate=False)
         from . import vrm_sandbox
-        sb_lbl = iface_("Stop VTuber Sandbox") if vrm_sandbox.sandbox_active() else iface_("Live VTuber Sandbox")
-        sb_row = layout.row(align=True)
-        sb_row.operator("angelo.vrm_sandbox_toggle", text=sb_lbl, icon='PLAY', translate=False).use_webcam = False
-        sb_row.operator("angelo.vrm_sandbox_toggle", text=iface_("Webcam VTuber"), icon='CAMERA_DATA', translate=False).use_webcam = True
+        st = vrm_sandbox.sandbox_status()
+        sb_box = layout.box()
+        sb_box.label(text=iface_("Live VTuber & MoCap"), icon='OUTLINER_OB_ARMATURE', translate=False)
+        sb_row = sb_box.row(align=True)
+        if st["active"]:
+            op_stop = sb_row.operator("angelo.vrm_sandbox_toggle", text=iface_("Stop ({src})", src=st["source"]),
+                                      icon='PAUSE', translate=False)
+            op_stop.stop_only = True
+        else:
+            op_sb = sb_row.operator("angelo.vrm_sandbox_toggle", text=iface_("SpringBone Preview"),
+                                    icon='PLAY', translate=False)
+            op_sb.use_webcam = False
+            op_sb.mocap_source = "none"
+        op_cam = sb_row.operator("angelo.vrm_sandbox_toggle", text=iface_("Webcam"), icon='CAMERA_DATA', translate=False)
+        op_cam.use_webcam = True
+        op_cam.mocap_source = "auto"
+        stream_row = sb_box.row(align=True)
+        for src_id, lbl in (("vmc", "VMC"), ("rokoko", "Rokoko"), ("openseeface_udp", "OpenSeeFace"),  # i18n: protocol names
+                            ("livelink", "Live Link"), ("ifacialmocap", "iFacial")):  # i18n: protocol names
+            op_s = stream_row.operator("angelo.vrm_sandbox_toggle", text=lbl, translate=False)
+            op_s.use_webcam = False
+            op_s.mocap_source = src_id
+        if st["active"]:
+            if st["last_error"]:
+                sb_box.label(text=iface_("Error: {err}", err=st["last_error"][:80]), icon='ERROR', translate=False)
+            elif st["endpoint"]:
+                sb_box.label(
+                    text=iface_("Active: {ep} · {n} frames", ep=st["endpoint"], n=st["packets"]),
+                    icon='CHECKMARK' if st["packets"] > 0 else 'INFO', translate=False,
+                )
         layout.operator("angelo.face_audio_lipsync", text=iface_("Audio Lip-Sync (WAV/VSE)"), icon='SPEAKER', translate=False)
 
         rep = vrm_export.last_validation(arm.name)

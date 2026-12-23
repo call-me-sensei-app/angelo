@@ -43,7 +43,7 @@ from .hair_sculpt_spec import (
 RGBA = lambda default: array(number(0, 1), 4, 4, default)  # noqa: E731
 RGB = lambda default: array(number(0, 1), 3, 3, default)  # noqa: E731
 
-ANIME_STYLES = ('EEVEE_CEL', 'CYCLES_TOON', 'NPR_LIGHT')
+ANIME_STYLES = ('NPR_LIGHT', 'EEVEE_CEL', 'CYCLES_TOON')
 LINEART_SOURCES = ('OBJECT', 'COLLECTION', 'SCENE')
 HAIR_PROFILES = ('DIAMOND', 'CRESCENT', 'FLAT_RIBBON', 'OVAL')
 VIEW_TRANSFORMS = ('Standard', 'AgX')
@@ -60,12 +60,12 @@ ANIME_CEL_SHADER_SCHEMA = obj({
     'highlight_threshold': number(0, 1, 0.85),
     'highlight_softness': number(0, 0.5, 0.03),
     'rim_color': nullable(array(number(0, 1), 4, 4)),
-    'rim_strength': number(0, 5, 0.0),
+    'rim_strength': number(0, 5, 0.25),
     'rim_threshold': number(0, 1, 0.65),
     'rim_softness': number(0, 0.5, 0.05),
     'hair_specular': boolean(False),
     'base_texture': nullable(IMAGE_ID),
-    'style': enum(ANIME_STYLES, 'EEVEE_CEL'),
+    'style': enum(ANIME_STYLES, 'NPR_LIGHT'),
 })
 
 ANIME_OUTLINE_SCHEMA = obj({
@@ -157,7 +157,7 @@ ANIME_MUTATIONS = {
 }
 
 ANIME_CREATES = {
-    'anime_cel_shader': ['material'],
+    'anime_cel_shader': ['material', 'node_group'],
     'anime_outline': ['material'],
     'anime_face_normals': ['object', 'mesh'],
     'anime_lineart': ['object', 'material'],
@@ -173,9 +173,10 @@ ANIME_GEOMETRY_KEEPS = frozenset({
 
 ANIME_NOTES = {
     'anime_cel_shader': (
-        "anime_cel_shader: builds a 2/3-band anime cel material on a staged mesh. style: EEVEE_CEL "
-        "(EEVEE-only: Diffuse->ShaderToRGB->ColorRamp->Emission), CYCLES_TOON (EEVEE & Cycles: Toon BSDF), or "
-        "NPR_LIGHT (EEVEE-only: Blender 5.3 LightEvaluation/LightInfo/ShadowRaycast->LightAccumulation). "
+        "anime_cel_shader: builds a 2/3-band stylized anime material on a staged mesh. style: NPR_LIGHT "
+        "(default; EEVEE Blender 5.3 AngeloNPRStylized node group with per-light LightEvaluation DIFFUSE/GLOSSY, "
+        "LightInfo, ShadowRaycast, warm terminator scatter and LightAccumulation, plus Cycles Toon fallback), "
+        "EEVEE_CEL (legacy EEVEE-only ShaderToRGB->ColorRamp), or CYCLES_TOON (Toon BSDF). "
         "Optional rim, hair_specular angel-ring, base_texture."
     ),
     'anime_outline': (

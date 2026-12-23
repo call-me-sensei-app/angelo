@@ -2715,6 +2715,8 @@ void ED_preview_kill_jobs_for_undo(wmWindowManager *wm, Main *bmain)
 {
   preview_kill_jobs_for_undo = true;
   ED_preview_kill_jobs(wm, bmain);
+  /* Angelo: release any kept look engine natively before BKE_memfile_undo_decode frees Main. */
+  RE_angelo_look_persistent_release(nullptr);
   preview_kill_jobs_for_undo = false;
 }
 

@@ -15,10 +15,11 @@ Contract: doc/angelo/ai_providers.rst, "Gemini subscription". Protocol: Agent Cl
   disagree are refused.
 * **Sign-in** (``authenticate``): only ``PERSONAL``, only after the person's click (``antigravity_signin``). A
   session that needs a sign-in fails with ``SignInRequired`` (ACP's ``Authentication required``, code -32000).
-* **Configuration** (``configure`` and ``apply_effort``): the session's model option set to Gemini 4 Carbon itself
-  (``carbon_choice``: the one choice whose value is ``gemini-4-carbon``, else the one whose name is; none or several
-  refuse), the mode to the default mode (asks before acting) whether the server reports it as a config option or as
-  the older ``modes`` field, and the thinking level to the request's effort. After the last write every value is
+* **Configuration** (``configure``, ``apply_model``, and ``apply_effort``): the session's model option set to the
+  requested Gemini 4 model itself (Gemini 4 Carbon or Gemini 4 Neon via ``model_choice``: the one choice whose value
+  matches, else the one whose name matches; none or several refuse), the mode to the default mode (asks before acting)
+  whether the server reports it as a config option or as the older ``modes`` field, and the thinking level to the
+  request's effort (including ``xhigh`` on Gemini 4 Neon). After the last write every value is
   checked together against what the server reports; anything else refuses the session. The boundary watches the
   session's configuration from the moment it exists, so an update the server sends between a setter's answer and the
   end of configuration counts too; whenever Angelo narrows what an option may hold, the latest value the server
@@ -38,12 +39,19 @@ PROTOCOL_VERSION = 1
 AUTH_REQUIRED = -32000
 PERSONAL = "oauth-personal"
 CARBON = "gemini-4-carbon"
+NEON = "gemini-4-neon"
+ADMITTED_GEMINI_MODELS = (CARBON, NEON)
 DEFAULT_MODE = "default"
 CLIENT_CAPABILITIES = {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}
 HANDSHAKE_SECONDS, SESSION_SECONDS, SIGN_IN_SECONDS, OPTION_SECONDS = 60, 120, 600, 60
 TOOLS_SECONDS = 20   # After the session's answer: the CLI must have connected to Angelo's tool server by then.
 _UNSET = object()
-EFFORT_LEVELS = ("low", "medium", "high")
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh")
+MODEL_EFFORT_LEVELS = {
+    CARBON: ("low", "medium", "high"),
+    NEON: ("low", "medium", "high", "xhigh"),
+}
+_EFFORT_ALIASES = {"xhigh": ("xhigh", "extra-high")}
 STOP_REASONS = frozenset({"end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"})
 class Refused(RuntimeError):
     """The server or session is not one Angelo may use: ``reason`` is a message id (``gemini_subscription``)."""
@@ -167,20 +175,30 @@ def model_id(value):
     return normalized(value).rsplit("/", 1)[-1]
 
 
-def carbon_choice(option):
-    """The model choice that is Gemini 4 Carbon itself: the only one whose value is ``CARBON`` (normalized), else the
-    only one whose name is; None when there is none or more than one (never a guess between variants)."""
+def model_choice(option, target_model=CARBON):
+    """The model choice matching ``target_model`` (``gemini-4-carbon`` or ``gemini-4-neon``), else None."""
+    target = model_id(target_model) or CARBON
+    if target not in ADMITTED_GEMINI_MODELS:
+        return None
     choices = _choices(option) if option else []
-    by_value = {c["value"] for c in choices if model_id(c["value"]) == CARBON}
+    by_value = {c["value"] for c in choices if model_id(c["value"]) == target}
     if len(by_value) == 1:
         return next(c for c in choices if c["value"] in by_value)
     if by_value:
         return None
-    # By name only for an opaque alias: a value that names a Gemini model ("gemini-4-neon", "models/gemini-4-neon", a
-    # variant such as "gemini-4-carbon-preview") is that model, whatever its name says.
-    by_name = {c["value"] for c in choices if normalized(c.get("name")) == CARBON
+    by_name = {c["value"] for c in choices if normalized(c.get("name")) == target
                and not model_id(c["value"]).startswith("gemini-")}
     return next(c for c in choices if c["value"] in by_name) if len(by_name) == 1 else None
+
+
+def carbon_choice(option):
+    """The model choice that is Gemini 4 Carbon itself (kept for compatibility)."""
+    return model_choice(option, CARBON)
+
+
+def neon_choice(option):
+    """The model choice that is Gemini 4 Neon itself."""
+    return model_choice(option, NEON)
 
 
 def _set(connection, session_id, option, value, boundary=None):
@@ -217,18 +235,26 @@ def _verify(options, wanted, legacy=None):
         raise Refused(text.NO_DEFAULT_MODE)
 
 
-def configure(connection, session_id, result, effort, chosen=True, boundary=None):
-    """Carbon, the default mode and ``effort``'s thinking level, all verified after the last write (module
-    docstring); ``(options, wanted)``: the final options and the ``{option id: value}`` they must keep."""
+def _no_model_error(target_model):
+    from . import gemini_subscription as text
+    if target_model == CARBON:
+        return Refused(text.NO_CARBON)
+    safe = re.sub(r"[^a-z0-9._-]", "", str(target_model or ""))[:64] or CARBON
+    return Refused(text.NO_MODEL, model=safe)
+
+
+def configure(connection, session_id, result, effort, chosen=True, boundary=None, requested_model=CARBON):
+    """Requested Gemini 4 model (Carbon or Neon), default mode and ``effort``, verified after the last write."""
     from . import gemini_subscription as text
     options = result.get("configOptions") if isinstance(result.get("configOptions"), list) else []
     model = option_of(options, "model")
-    carbon = carbon_choice(model)
-    if carbon is None:
-        raise Refused(text.NO_CARBON)
-    wanted = {model["id"]: carbon["value"]}
-    if model.get("currentValue") != carbon["value"]:
-        options = _set(connection, session_id, model, carbon["value"], boundary)
+    target_model = model_id(requested_model) or CARBON
+    selected = model_choice(model, target_model)
+    if selected is None:
+        raise _no_model_error(target_model)
+    wanted = {model["id"]: selected["value"]}
+    if model.get("currentValue") != selected["value"]:
+        options = _set(connection, session_id, model, selected["value"], boundary)
     mode = option_of(options, "mode")
     legacy = _legacy_mode(result)
     if mode is not None:
@@ -241,12 +267,52 @@ def configure(connection, session_id, result, effort, chosen=True, boundary=None
     elif legacy is None:
         pass   # No mode at all: the CLI's settings (antigravity_cli.settings, agentMode "") decide it.
     options, thinking = apply_effort(connection, session_id, options, effort, wanted, chosen=chosen,
-                                     boundary=boundary, settling=True)
+                                     boundary=boundary, settling=True, target_model=target_model)
     _verify(options, wanted, None if mode is not None else legacy)
     return options, wanted
 
 
-def apply_effort(connection, session_id, options, effort, wanted, boundary=None, chosen=True, settling=False):
+def apply_model(connection, session_id, options, requested_model, wanted, boundary=None):
+    """Switch a warm session's model option to ``requested_model`` (Carbon or Neon) and verify it."""
+    model = option_of(options, "model")
+    target_model = model_id(requested_model) or CARBON
+    selected = model_choice(model, target_model)
+    if selected is None:
+        raise _no_model_error(target_model)
+    previous = wanted.get(model["id"])
+    wanted[model["id"]] = selected["value"]
+    if model.get("currentValue") != selected["value"]:
+        if boundary is not None:
+            boundary.expect(model["id"], {previous, selected["value"]} - {None})
+        options = _set(connection, session_id, model, selected["value"], boundary)
+        _verify(options, wanted)
+        if boundary is not None:
+            boundary.expect(model["id"], {selected["value"]})
+    return options
+
+
+def _active_model(options, wanted, target_model=None):
+    if target_model:
+        resolved = model_id(target_model)
+        if resolved in ADMITTED_GEMINI_MODELS:
+            return resolved
+    model = option_of(options, "model")
+    if model is not None:
+        raw = wanted.get(model["id"]) or model.get("currentValue")
+        if raw:
+            resolved = model_id(raw)
+            if resolved in ADMITTED_GEMINI_MODELS:
+                return resolved
+    return None
+
+
+def _matches_effort(choice, effort):
+    accepted = _EFFORT_ALIASES.get(effort, (effort,))
+    return normalized(choice["value"]) in accepted or normalized(choice.get("name")) in accepted
+
+
+def apply_effort(connection, session_id, options, effort, wanted, boundary=None, chosen=True, settling=False,
+                 target_model=None):
     """Set the thinking level for ``effort`` where the session offers levels (``wanted`` gains it); a level the
     session doesn't offer refuses (never a silent other level), and so does a session with no levels at all when the
     person ``chosen`` a level (without a choice it runs at the CLI's own). Every wanted value is verified after the
@@ -256,11 +322,14 @@ def apply_effort(connection, session_id, options, effort, wanted, boundary=None,
     thinking = option_of(options, "thought_level")
     if effort not in EFFORT_LEVELS:
         return options, thinking
+    active = _active_model(options, wanted, target_model)
+    if effort not in MODEL_EFFORT_LEVELS.get(active, EFFORT_LEVELS):
+        raise Refused(text.EFFORT_UNAVAILABLE)
     if thinking is None:
         if chosen:
             raise Refused(text.EFFORT_UNAVAILABLE)
         return options, thinking
-    level = next((c for c in _choices(thinking) if effort in (normalized(c["value"]), normalized(c.get("name")))), None)
+    level = next((c for c in _choices(thinking) if _matches_effort(c, effort)), None)
     if level is None:
         raise Refused(text.EFFORT_UNAVAILABLE)
     previous = wanted.get(thinking["id"])

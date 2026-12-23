@@ -25,7 +25,7 @@ namespace {
 using namespace angelo::gltf;
 using namespace angelo::lite;
 
-constexpr const char *kVersion = "3.2.1";
+constexpr const char *kVersion = "3.3.0";
 
 static bool parse_int_strict(const std::string &s, int &out)
 {

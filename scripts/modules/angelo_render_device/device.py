@@ -185,6 +185,29 @@ def relist(launch=None):
         _start(launch)
 
 
+def invalidate_for_component_pack(preferences=None, launch=None):
+    """Clear cached GPU discovery after an optional Cycles GPU kernel pack is installed or removed,
+    reset Cycles' native device cache when available, and trigger a fresh non-blocking listing."""
+    global _seen, _available, _tried, _status
+    saved = _read()
+    if saved.get("listed") is not None or saved.get("failed") is not None:
+        _write(dict(saved, listed=None, failed=None))
+    _seen = None
+    _available = None
+    _tried = False
+    _status = {"state": "not_set_up"}
+    try:
+        import _cycles
+        if hasattr(_cycles, "reset_devices"):
+            _cycles.reset_devices()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        setup(preferences, launch=launch, listing=True)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def stale(prefs, scene):
     """Background runs only (never on the interface's thread: it initializes the GPU driver, as Cycles is about
     to): True when the scene asks for the GPU and none of the devices Angelo set up (from the saved listing, or

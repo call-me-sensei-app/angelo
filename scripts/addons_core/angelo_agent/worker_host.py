@@ -186,7 +186,8 @@ class WorkerHost:
                 # Stay safely inside the 8 MiB worker response frame ceiling; larger previews
                 # are loaded directly from ``glb_path`` by LocalHeadlessPreview.publish_from_result.
                 if out_glb.stat().st_size <= 4 * 1024 * 1024:
-                    res["glb_b64"] = base64.b64encode(out_glb.read_bytes()).decode("ascii")
+                    from . import shared_replace
+                    res["glb_b64"] = base64.b64encode(shared_replace.read_bytes(out_glb)).decode("ascii")
             return {"preview": res}
         if op == "export_file":
             from . import worker_export

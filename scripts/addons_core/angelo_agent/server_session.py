@@ -10,18 +10,12 @@ import time
 from . import owned_paths, server_session_transfer as _transfer
 from .headless_preview import HeadlessPreviewSite, LocalHeadlessPreview
 from .server_codex_spec import (
-    DEFAULT_TURN_TIMEOUT,
-    HEADLESS_SYSTEM_INSTRUCTIONS,
-    MAX_HISTORY_TURNS,
-    MAX_PROMPT_CHARS,
-    headless_dynamic_tools,
+    DEFAULT_TURN_TIMEOUT, HEADLESS_SYSTEM_INSTRUCTIONS, MAX_HISTORY_TURNS,
+    MAX_PROMPT_CHARS, headless_dynamic_tools,
 )
 from .server_pool import (
-    DEFAULT_JOB_TIMEOUT,
-    DEFAULT_MAX_WORKER_RSS_MB,
-    DEFAULT_READY_TIMEOUT,
-    WarmServerWorker,
-    default_headless_script,
+    DEFAULT_JOB_TIMEOUT, DEFAULT_MAX_WORKER_RSS_MB, DEFAULT_READY_TIMEOUT,
+    WarmServerWorker, default_headless_script,
 )
 
 _BASE_MUTATING_TOOLS = frozenset({
@@ -76,7 +70,8 @@ class HeadlessSession:
                  job_timeout=DEFAULT_JOB_TIMEOUT, enable_agent=True, enable_preview=True,
                  preview_mode="server", local_preview=None, codex_runtime=None,
                  worker_factory=WarmServerWorker, cleanup_dir=True,
-                 cpu_only=False, gpu_pool=None, park_root=None):
+                 cpu_only=False, gpu_pool=None, park_root=None,
+                 wake_gate=None, preview_frame_ancestors=None):
         self.session_id = str(session_id)
         self.binary = Path(binary)
         self.script = Path(script) if script else default_headless_script()
@@ -85,61 +80,39 @@ class HeadlessSession:
         self.session_dir.mkdir(parents=True, exist_ok=True)
         owned_paths.own(self.session_dir)
         self.allowed_input_roots = tuple(allowed_input_roots)
-        self.max_rss_mb = float(max_rss_mb or 0.0)
-        self.hard_rss_mb = max(0.0, float(hard_rss_mb or 0.0))
-        self.ready_timeout = float(ready_timeout)
-        self.job_timeout = float(job_timeout)
-        self.enable_agent = bool(enable_agent)
-        self.enable_preview = bool(enable_preview)
+        self.max_rss_mb, self.hard_rss_mb = float(max_rss_mb or 0.0), max(0.0, float(hard_rss_mb or 0.0))
+        self.ready_timeout, self.job_timeout = float(ready_timeout), float(job_timeout)
+        self.enable_agent, self.enable_preview = bool(enable_agent), bool(enable_preview)
         self.preview_mode = "local" if local_preview else str(preview_mode or "server")
-        self.codex_runtime = codex_runtime
-        self._worker_factory = worker_factory
-        self._cleanup_dir = bool(cleanup_dir)
-        self.cpu_only = bool(cpu_only)
-        self.gpu_pool = gpu_pool
+        self.codex_runtime, self._worker_factory, self._cleanup_dir = codex_runtime, worker_factory, bool(cleanup_dir)
+        self.cpu_only, self.gpu_pool = bool(cpu_only), gpu_pool
         self._park_root = Path(park_root).resolve() if park_root else (self.workspace_root / "_parked").resolve()
-        self.parked = False
-        self.parked_at = None
-        self.parked_bytes = 0
-        self.park_count = 0
-        self.wake_count = 0
-        self._scene_gen = 1
-        self._last_transfer_gen = 0
-        self._last_transfer_digest = ""
-        self._last_transfer_path = None
-        self.worker = None
-        self.preview = None
-        self.thread_id = None
-        self._thread_gen = 0
-        self.created_at = time.time()
-        self.last_used = time.monotonic()
-        self._lock = threading.RLock()
-        self._turn_lock = threading.Lock()
-        self._active_ops = 0
-        self._event_cond = threading.Condition()
-        self._events = []
-        self._event_seq = 0
-        self._event_base = 0
-        self.history = []
-        self.turn_count = 0
-        self.rss_recycles = 0
-        self._worker_seq = 1
-        self._closed = False
+        self._wake_gate, self._preview_frame_ancestors = wake_gate, preview_frame_ancestors
+        self.parked, self.parked_at, self.parked_bytes = False, None, 0
+        self.park_count, self.wake_count, self._lifecycle = 0, 0, "running"
+        self._scene_gen, self._last_transfer_gen, self._last_transfer_digest, self._last_transfer_path = 1, 0, "", None
+        self.worker, self.preview, self.thread_id, self._thread_gen = None, None, None, 0
+        self.created_at, self.last_used = time.time(), time.monotonic()
+        self._lock, self._state_lock, self._turn_lock = threading.RLock(), threading.Lock(), threading.Lock()
+        self._active_ops, self._park_retry_after, self.last_park_error = 0, 0.0, ""
+        self._event_cond, self._events, self._event_seq, self._event_base = threading.Condition(), [], 0, 0
+        self.history, self.turn_count, self.rss_recycles = [], 0, 0
+        self._worker_seq, self._closed = 1, False
 
     @property
     def active_ops(self):
-        with self._lock:
+        with self._state_lock:
             return self._active_ops
 
     def _begin_op(self):
-        with self._lock:
+        with self._state_lock:
             if self._closed:
                 raise RuntimeError("Session is closed")
             self._active_ops += 1
             self.last_used = time.monotonic()
 
     def _end_op(self):
-        with self._lock:
+        with self._state_lock:
             self._active_ops = max(0, self._active_ops - 1)
             self.last_used = time.monotonic()
 
@@ -161,8 +134,8 @@ class HeadlessSession:
     def _park_dir(self):
         return (self._park_root / self.session_id).resolve()
 
-    def park(self):
-        return _transfer.park_session(self, SessionBusyError)
+    def park(self, *, close_worker=True, timeout=None):
+        return _transfer.park_session(self, SessionBusyError, close_worker=close_worker, timeout=timeout)
 
     def _wake_locked(self):
         _transfer.wake_session_locked(self)
@@ -185,15 +158,22 @@ class HeadlessSession:
                 self.preview = (
                     LocalHeadlessPreview()
                     if self.preview_mode == "local"
-                    else HeadlessPreviewSite(session_id=self.session_id)
+                    else HeadlessPreviewSite(
+                        session_id=self.session_id,
+                        frame_ancestors=self._preview_frame_ancestors,
+                    )
                 )
             init_dict = dict(initial_payload) if isinstance(initial_payload, dict) else {}
             for k, v in (("input_blend", input_blend), ("blend_b64", blend_b64),
                          ("input_glb", input_glb), ("glb_b64", glb_b64)):
                 if v and not init_dict.get(k):
                     init_dict[k] = str(v)
-            load_payload = {k: str(init_dict[k]) for k in ("input_blend", "blend_b64", "input_glb", "glb_b64")
-                            if init_dict.get(k)}
+            load_payload = {
+                k: str(init_dict[k])
+                for k in ("input_blend", "blend_b64", "input_glb", "glb_b64",
+                          "_staged_upload_path", "_staged_upload_ext")
+                if init_dict.get(k)
+            }
             if load_payload:
                 loaded = self._call_worker("session_load", load_payload)
                 if not isinstance(loaded, dict) or not loaded.get("ok"):
@@ -277,7 +257,7 @@ class HeadlessSession:
 
     def scene_state_if_awake(self):
         """Return scene state if the session is currently running, or None if parked (never wakes on inspect)."""
-        with self._lock:
+        with self._state_lock:
             if self._closed or self.parked or self.worker is None or not self.worker.alive:
                 return None
             self._active_ops += 1
@@ -312,6 +292,8 @@ class HeadlessSession:
                 from .server_gpu_pool import is_gpu_routed_tool
                 if is_gpu_routed_tool(name, args):
                     with self._lock:
+                        if self.parked:
+                            self._wake_locked()
                         transfer_path, scene_digest = self._prepare_gpu_transfer_locked()
                     ans = self.gpu_pool.execute(
                         self.session_id, name, args, scene_blend_path=transfer_path, scene_digest=scene_digest,
@@ -337,7 +319,7 @@ class HeadlessSession:
     def state(self):
         return self.scene_state()
 
-    def chat(self, prompt, *, model="", timeout=DEFAULT_TURN_TIMEOUT):
+    def chat(self, prompt, *, model="", timeout=DEFAULT_TURN_TIMEOUT, agent_token=""):
         """Run one prompt-driven Codex agent turn against this session's scene & live preview."""
         if not self.enable_agent or self.codex_runtime is None:
             raise RuntimeError("Agent mode is disabled for this session; use direct tool endpoints instead")
@@ -350,45 +332,52 @@ class HeadlessSession:
             raise SessionBusyError("Session already has a chat turn in progress")
         self._begin_op()
         try:
-            with self._lock:
-                if self.parked:
-                    self._wake_locked()
-                cur_tid, cur_gen = self.thread_id, self._thread_gen
-                caps = getattr(self.worker, "ready_info", {}) or {}
-            include_view = "BLENDER_EEVEE" in (caps.get("render_engines") or ()) or self.gpu_pool is not None
-            tid, gen, _resumed = self.codex_runtime.ensure_thread(
-                thread_id=cur_tid, thread_gen=cur_gen, cwd=str(self.session_dir),
-                instructions=HEADLESS_SYSTEM_INSTRUCTIONS,
-                tools=headless_dynamic_tools(include_view=include_view),
-                model=model or None,
-            )
-            with self._lock:
-                self.thread_id, self._thread_gen = tid, gen
-            self._emit_event("turn_start", {"prompt": prompt_str[:512]})
-            from . import agent_macro_recorder
-            agent_macro_recorder.begin_turn(self.session_id, prompt=prompt_str)
-            tool_calls = []
+            with _transfer.agent_turn_scope(self, agent_token) as slot_mp:
+                with self._lock:
+                    if self.parked:
+                        self._wake_locked()
+                    cur_tid, cur_gen = self.thread_id, self._thread_gen
+                    caps = getattr(self.worker, "ready_info", {}) or {}
+                    hist_copy = list(self.history)
+                include_view = "BLENDER_EEVEE" in (caps.get("render_engines") or ()) or self.gpu_pool is not None
+                eff_instructions = HEADLESS_SYSTEM_INSTRUCTIONS
+                if not cur_tid and hist_copy:
+                    digest_txt = _transfer.format_history_digest(hist_copy)
+                    if digest_txt:
+                        eff_instructions = f"{HEADLESS_SYSTEM_INSTRUCTIONS}\n\n{digest_txt}"
+                tid, gen, _resumed = self.codex_runtime.ensure_thread(
+                    thread_id=cur_tid, thread_gen=cur_gen, cwd=str(self.session_dir),
+                    instructions=eff_instructions,
+                    tools=headless_dynamic_tools(include_view=include_view),
+                    model=model or None, model_provider=slot_mp,
+                )
+                with self._state_lock:
+                    self.thread_id, self._thread_gen = tid, gen
+                self._emit_event("turn_start", {"prompt": prompt_str[:512]})
+                from . import agent_macro_recorder
+                agent_macro_recorder.begin_turn(self.session_id, prompt=prompt_str)
+                tool_calls = []
 
-            def _on_tool(tool_name, args, cancelled_ev):
-                if cancelled_ev.is_set():
-                    return tool_result_to_codex_content({"ok": False, "error": "Turn cancelled"})
-                self._emit_event("tool_call", {"tool": tool_name})
-                res = self.run_tool(tool_name, args, refresh_preview=True, from_agent=True)
-                agent_macro_recorder.record_verified_call(self.session_id, tool_name, args, res, prompt=prompt_str)
-                tool_calls.append({"tool": tool_name, "ok": bool(res.get("ok"))})
-                return tool_result_to_codex_content(res)
+                def _on_tool(tool_name, args, cancelled_ev):
+                    if cancelled_ev.is_set():
+                        return tool_result_to_codex_content({"ok": False, "error": "Turn cancelled"})
+                    self._emit_event("tool_call", {"tool": tool_name})
+                    res = self.run_tool(tool_name, args, refresh_preview=True, from_agent=True)
+                    agent_macro_recorder.record_verified_call(self.session_id, tool_name, args, res, prompt=prompt_str)
+                    tool_calls.append({"tool": tool_name, "ok": bool(res.get("ok"))})
+                    return tool_result_to_codex_content(res)
 
-            turn = self.codex_runtime.run_turn(
-                tid, prompt_str, thread_gen=gen, on_tool=_on_tool,
-                on_delta=lambda chunk: self._emit_event("delta", {"text": chunk}), timeout=timeout,
-            )
+                turn = self.codex_runtime.run_turn(
+                    tid, prompt_str, thread_gen=gen, on_tool=_on_tool,
+                    on_delta=lambda chunk: self._emit_event("delta", {"text": chunk}), timeout=timeout,
+                )
             if self.preview is not None:
                 self.refresh_preview(force=bool(tool_calls))
             entry = {
                 "prompt": prompt_str[:1024], "reply": str(turn.get("reply") or "")[:4096],
                 "tool_calls": tool_calls, "ts": time.time(),
             }
-            with self._lock:
+            with self._state_lock:
                 self.turn_count += 1
                 self.history.append(entry)
                 if len(self.history) > MAX_HISTORY_TURNS:
@@ -401,6 +390,9 @@ class HeadlessSession:
                 "reply": turn.get("reply", ""), "tool_calls": tool_calls,
                 "preview_url": self.preview_url(), "error": turn.get("error"),
             }
+        except Exception as exc:
+            self._emit_event("turn_error", {"error": str(exc)[:512]})
+            raise
         finally:
             self._end_op()
             self._turn_lock.release()
@@ -443,20 +435,24 @@ class HeadlessSession:
         return self.status()
 
     def status(self):
-        with self._lock:
+        with self._state_lock:
             worker, preview, closed = self.worker, self.preview, self._closed
             parked, parked_at, parked_bytes = self.parked, self.parked_at, self.parked_bytes
             park_count, wake_count, turns = self.park_count, self.wake_count, self.turn_count
-            active_ops, rss_recycles = self._active_ops, self.rss_recycles
+            active_ops, rss_recycles, lifecycle = self._active_ops, self.rss_recycles, self._lifecycle
         rss, alive = None, False
         if worker is not None:
             alive = bool(worker.alive)
             rss_fn = getattr(worker, "rss_mb", None)
             rss = rss_fn() if callable(rss_fn) else None
         prev_open = preview is not None and not preview.closed
+        state = "closed" if closed else (
+            lifecycle if lifecycle in {"waking", "parking"} else (
+                "parked" if parked else ("running" if alive else "stopped")
+            )
+        )
         return {
-            "session_id": self.session_id, "alive": alive,
-            "state": "closed" if closed else ("parked" if parked else ("running" if alive else "stopped")),
+            "session_id": self.session_id, "alive": alive, "state": state,
             "cpu_only": self.cpu_only, "gpu_isolated": self.gpu_pool is not None and self.cpu_only,
             "parked": parked, "parked_at": parked_at, "parked_bytes": parked_bytes,
             "park_count": park_count, "wake_count": wake_count,
@@ -467,19 +463,19 @@ class HeadlessSession:
             "worker_rss_mb": rss, "session_dir": str(self.session_dir), "created_at": self.created_at,
         }
 
-    def close(self, *, remove_workspace=None):
-        with self._lock:
+    def close(self, *, remove_workspace=None, remove_parked=True):
+        with self._state_lock:
             if self._closed:
                 return
-            self._closed = True
-            self.parked = False
-            self.parked_bytes = 0
+            self._closed, self._lifecycle = True, "closed"
+            self.parked, self.parked_bytes = False, 0
             worker, self.worker = self.worker, None
             preview, self.preview = self.preview, None
         with self._event_cond:
             self._event_cond.notify_all()
         if self.gpu_pool is not None:
             self.gpu_pool.release_session(self.session_id)
+        _transfer.release_gateway_slot(self)
         import sys
         hooks_mod = sys.modules.get(f"{__package__}.agent_auto_qa_hooks")
         if hooks_mod is not None and hasattr(hooks_mod, "clear"):
@@ -494,7 +490,7 @@ class HeadlessSession:
                     obj.close()
                 except Exception:  # noqa: BLE001
                     pass
-        owned_paths.remove_tree(self._park_dir())
-        should_remove = self._cleanup_dir if remove_workspace is None else bool(remove_workspace)
-        if should_remove:
+        if remove_parked:
+            owned_paths.remove_tree(self._park_dir())
+        if self._cleanup_dir if remove_workspace is None else bool(remove_workspace):
             owned_paths.remove_tree(self.session_dir)

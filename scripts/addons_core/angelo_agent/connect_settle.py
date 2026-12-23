@@ -35,7 +35,7 @@ SETTLE = 0.6   # Seconds a moved connection control's old and new places take no
 # The connection controls each surface tracks: what starts a connection or a sign-in, and what sits among them.
 CHAT = frozenset({"welcome_connect", "welcome_api_key", "welcome_team", "welcome_reconnect", "welcome_cancel",
                   "welcome_team_cancel", "welcome_reconnect_cancel", "welcome_switch"})
-AI_PROVIDERS = frozenset({"connect_opencode", "quick_connect", "quick_connect_cancel", "dismiss_suggestion", "add",
+AI_PROVIDERS = frozenset({"connect_opencode", "connect_acp_harness", "quick_connect", "quick_connect_cancel", "dismiss_suggestion", "add",
                           "reconnect", "enable", "edit", "team_sign_in",
                           "team_sign_out", "team_cancel", "endpoint_key", "endpoint_test", "personal_endpoint",
                           "personal_endpoint_test", "mcp_connect", "mcp_disconnect", "mcp_copy",

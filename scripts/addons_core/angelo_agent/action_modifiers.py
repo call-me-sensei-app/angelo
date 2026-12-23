@@ -31,15 +31,22 @@ def _configure_modifier(context, obj, modifier, kind, settings):
         modifier.mirror_object = origin
         if modifier.mirror_object != origin:
             raise RefusalError('MIRROR mirror_object did not retain its approved object identity', code='INTERNAL_ERROR')
-    if 'operand_type' in implied:  # A Boolean's stated operand: an object, never a collection.
+    if 'operand_type' in implied:  # A Boolean's stated object operand sets operand_type='OBJECT'.
         operand = context.resolve(settings['operand'])
         if operand == obj:
             raise RefusalError('Boolean operand resolves to the target itself', code='VALIDATION')
         _mesh(context, operand)
         modifier.operand_type = 'OBJECT'
         modifier.object = operand
+    elif kind == 'BOOLEAN' and (settings.get('operand_type') == 'COLLECTION' or settings.get('collection') is not None):
+        modifier.operand_type = 'COLLECTION'
+        if 'collection' in settings:
+            collection = boolean_collection(context, obj, settings['collection'])
+            modifier.collection = collection
+            if modifier.collection != collection:
+                raise RefusalError('BOOLEAN collection did not retain its staged collection', code='INTERNAL_ERROR')
     if 'fit_type' in implied:
-        modifier.fit_type = 'FIXED_COUNT'
+        modifier.fit_type = settings.get('fit_type', modifier.fit_type)
     if 'collection' in implied:  # A Flesh modifier's stated colliders: a collection of the bound scene, or none.
         collection = flesh_colliders(context, settings['colliders'])
         modifier.collection = collection
@@ -47,10 +54,17 @@ def _configure_modifier(context, obj, modifier, kind, settings):
             raise RefusalError('FLESH colliders did not retain its collection', code='INTERNAL_ERROR')
     for key, value in settings.items():
         name = renamed.get(key, key)
-        if name is None or key in ('mirror_object', 'operand'):
+        if name is None or key in ('mirror_object', 'operand', 'fit_type') or (
+                kind == 'BOOLEAN' and key in ('operand_type', 'collection')):
             continue  # Written above, or (clear, adaptive) not a property of its own.
         if key in OPERAND_SETTINGS:
-            value = None if value is None else _operand(context, obj, kind, value)
+            value = None if value is None else _operand(context, obj, kind, value, key=key)
+        elif kind == 'DISPLACE' and key == 'texture':
+            value = None if value is None else _displace_texture(context, obj, value)
+        elif kind == 'DISPLACE' and key in ('uv_layer', 'vertex_group'):
+            value = _check_displace_layer(obj, key, value)
+        elif kind == 'BEVEL' and key == 'vertex_group':
+            _check_vgroup(obj, value, 'BEVEL')
         setattr(modifier, name, value)
         written[name] = value
     adaptive = adaptive_values(settings) if kind == 'SUBSURF' else {}
@@ -61,7 +75,172 @@ def _configure_modifier(context, obj, modifier, kind, settings):
         require_remesh(modifier.mode)  # The mode it now has, stated or kept.
     if kind == 'MIRROR' and not any(modifier.use_axis):
         raise RefusalError('Mirror requires at least one axis', code='VALIDATION')
+    if kind == 'BEVEL' and modifier.limit_method == 'VGROUP':
+        _check_vgroup(obj, modifier.vertex_group, 'BEVEL')
+    if kind == 'ARRAY' and modifier.fit_type == 'FIT_CURVE' and modifier.curve is None:
+        raise RefusalError('ARRAY FIT_CURVE requires a staged curve object', code='VALIDATION')
     _verify_settings(modifier, written)
+
+
+def _check_vgroup(obj, name, kind):
+    if not name or obj.vertex_groups.get(name) is None:
+        raise RefusalError('%s vertex_group %r does not exist on target object' % (kind, name), code='VALIDATION')
+
+
+def _check_displace_layer(obj, key, value):
+    if value is None:
+        return ''
+    if key == 'uv_layer' and obj.data.uv_layers.get(value) is None:
+        raise RefusalError('DISPLACE uv_layer %r does not exist on target mesh' % value, code='VALIDATION')
+    if key == 'vertex_group':
+        _check_vgroup(obj, value, 'DISPLACE')
+    return value
+
+
+def _displace_texture(context, obj, spec):
+    """Create a private stage-owned procedural Blender Texture datablock (zero external I/O)."""
+    import bpy
+    ttype = spec['type']
+    tex_name = spec.get('name') or ('Angelo_' + obj.name[:24] + '_' + ttype)
+    tex = context.track_id(bpy.data.textures.new(tex_name, type=ttype))
+    if 'noise_scale' in spec and hasattr(tex, 'noise_scale'):
+        tex.noise_scale = float(spec['noise_scale'])
+    if 'noise_depth' in spec and hasattr(tex, 'noise_depth'):
+        tex.noise_depth = int(spec['noise_depth'])
+    return tex
+
+
+def _bound_live_scene(context):
+    live_scene = getattr(context, 'live_scene', None)
+    if live_scene is not None:
+        return live_scene
+    live_scene = getattr(getattr(context, 'collider_binding', None), 'scene', None)
+    if live_scene is not None:
+        return live_scene
+    live_scene = getattr(getattr(context, 'controller', None), 'scene', None)
+    if live_scene is not None:
+        return live_scene
+    stage_scene = getattr(context, 'scene', None)
+    cands = None
+    for orig in (getattr(context, 'originals', None) or {}).values():
+        usc = [sc for sc in (getattr(orig, 'users_scene', None) or ()) if sc != stage_scene]
+        if usc:
+            cands = set(usc) if cands is None else (cands & set(usc))
+    if cands and len(cands) == 1:
+        return next(iter(cands))
+    raise RefusalError('BOOLEAN collection requires a bound live scene', code='VALIDATION')
+
+
+def _xform_sig(src):
+    return (
+        tuple(round(float(c), 6) for c in getattr(src, 'location', (0.0, 0.0, 0.0))),
+        str(getattr(src, 'rotation_mode', 'XYZ')),
+        tuple(round(float(c), 6) for c in getattr(src, 'rotation_euler', (0.0, 0.0, 0.0))),
+        tuple(round(float(c), 6) for c in getattr(src, 'rotation_quaternion', (1.0, 0.0, 0.0, 0.0))),
+        tuple(round(float(c), 6) for c in getattr(src, 'scale', (1.0, 1.0, 1.0))),
+    )
+
+
+def _scene_child_collections(scene):
+    seen, pending = set(), list(getattr(scene.collection, 'children', ()))
+    while pending:
+        col = pending.pop(0)
+        uid = int(getattr(col, 'session_uid', id(col)))
+        if uid in seen:
+            continue
+        seen.add(uid)
+        yield col
+        pending.extend(getattr(col, 'children', ()))
+
+
+def _strip_ref_copy(dup, dup_data, src):
+    mw = getattr(src, 'matrix_world', None)
+    if getattr(dup, 'parent', None) is not None:
+        dup.parent = None
+        if mw is not None and hasattr(dup, 'matrix_world'):
+            dup.matrix_world = mw.copy() if hasattr(mw, 'copy') else mw
+    for con in list(getattr(dup, 'constraints', ()) or ()):
+        dup.constraints.remove(con)
+    for blk in (dup, dup_data):
+        if getattr(blk, 'animation_data', None) is not None and hasattr(blk, 'animation_data_clear'):
+            blk.animation_data_clear()
+
+
+def boolean_collection(context, obj, name):
+    """Resolve a local bound-scene collection into a stage-owned reference copy for BOOLEAN COLLECTION."""
+    if name is None:
+        return None
+    import bpy
+    from .action_context import _check_counts
+    from .action_schema_types import MAX_EVALUATED_VERTICES
+    from .stage_links import REFERENCE, SOURCES
+    if not isinstance(name, str) or name == 'Scene Collection' or name.startswith('__angelo_'):
+        raise RefusalError('BOOLEAN collection cannot use Scene Collection or private collections', code='VALIDATION')
+    live_scene = _bound_live_scene(context)
+    if name == getattr(live_scene.collection, 'name', None):
+        raise RefusalError('BOOLEAN collection cannot be the scene master collection', code='VALIDATION')
+    live_col = next((c for c in _scene_child_collections(live_scene) if c.name == name), None)
+    if live_col is None:
+        raise RefusalError('BOOLEAN collection %r does not exist in the bound scene' % name[:64], code='VALIDATION')
+    if live_col == live_scene.collection:
+        raise RefusalError('BOOLEAN collection cannot be the scene master collection', code='VALIDATION')
+    if live_col.library is not None or getattr(live_col, 'override_library', None) is not None:
+        raise RefusalError('BOOLEAN collection %r must be a local collection' % name[:64], code='UNSUPPORTED')
+    originals = getattr(context, 'originals', None) or {}
+    orig_to_staged = {int(v.session_uid): context.objects[h] for h, v in originals.items() if h in context.objects}
+    target_uid = int(obj.session_uid)
+    members = [m for m in live_col.all_objects if m.type == 'MESH']
+    if len(members) > 64:
+        raise RefusalError('BOOLEAN collection %r exceeds 64 mesh members' % name[:64], code='LIMIT_EXCEEDED')
+    resolved_members, total_work, sig = [], 0, []
+    topo_vers = getattr(context, 'topology_versions', None) or {}
+    for member in members:
+        mdata = getattr(member, 'data', None)
+        if (getattr(member, 'library', None) is not None or getattr(member, 'override_library', None) is not None
+                or mdata is None or getattr(mdata, 'library', None) is not None
+                or getattr(mdata, 'override_library', None) is not None):
+            raise RefusalError('BOOLEAN collection member %r must be local non-override mesh data' % member.name[:48], code='UNSUPPORTED')
+        src = orig_to_staged.get(int(member.session_uid), member)
+        if int(src.session_uid) == target_uid:
+            raise RefusalError('BOOLEAN collection cannot contain the target object itself', code='VALIDATION')
+        sdata = src.data
+        _check_counts(len(sdata.vertices), len(sdata.edges), len(sdata.polygons))
+        total_work += max(len(sdata.vertices), 2 * len(sdata.edges), 4 * len(sdata.polygons), len(sdata.loops))
+        if total_work > MAX_EVALUATED_VERTICES:
+            raise RefusalError('BOOLEAN collection members exceed evaluated topology budget', code='LIMIT_EXCEEDED')
+        resolved_members.append((member, src))
+        sig.append([int(member.session_uid), int(topo_vers.get(src, 0)), _xform_sig(src), len(sdata.vertices)])
+    cache = context.extras.setdefault('boolean_collections', {})
+    sigs = context.extras.setdefault('boolean_collection_sigs', {})
+    existing = context.collection.children.get(cache[name]) if name in cache else None
+    if existing is not None and existing in context.owned_ids and sigs.get(name) == sig:
+        return existing
+    track_ref = getattr(context, 'track_reference_id', context.track_id)
+    if existing is not None and existing in context.owned_ids:
+        priv = existing
+        for old_obj in list(priv.objects):
+            priv.objects.unlink(old_obj)
+    else:
+        priv = track_ref(bpy.data.collections.new('__angelo_bool_' + name[:36]))
+        priv[REFERENCE] = int(live_col.session_uid)
+        context.collection.children.link(priv)
+    sources = context.extras.setdefault(SOURCES, {})
+    sources[str(int(live_col.session_uid))] = ['collections', live_col.name]
+    for member, src in resolved_members:
+        dup_data = track_ref(src.data.copy())
+        dup_data.name = '__angelo_bool_ref_' + src.data.name[:32]
+        dup_data[REFERENCE] = int(member.data.session_uid)
+        sources[str(int(member.data.session_uid))] = ['meshes', member.data.name]
+        dup = track_ref(src.copy())
+        dup.name = '__angelo_bool_ref_' + member.name[:32]
+        dup.data = dup_data
+        _strip_ref_copy(dup, dup_data, src)
+        dup[REFERENCE] = int(member.session_uid)
+        sources[str(int(member.session_uid))] = ['objects', member.name]
+        priv.objects.link(dup)
+    cache[name] = priv.name
+    sigs[name] = sig
+    return priv
 
 
 def require_remesh(mode):
@@ -80,18 +259,19 @@ def flesh_colliders(context, name):
     return resolve(context, name)
 
 
-# A Shrinkwrap's target, a Curve modifier's object, and a Simple Deform's origin: staged objects checked by _operand.
-OPERAND_SETTINGS = frozenset({'target', 'object', 'origin'})
+# Staged object pointers checked by _operand.
+OPERAND_SETTINGS = frozenset({'target', 'object', 'origin', 'curve', 'offset_object', 'start_cap', 'end_cap', 'texture_object'})
+_OPERAND_RNA_NAMES = OPERAND_SETTINGS | {'texture_coords_object', 'texture'}
 
 
-def _operand(context, obj, kind, reference):
+def _operand(context, obj, kind, reference, key=None):
     operand = context.resolve(reference)
     if operand == obj:
         raise RefusalError('A modifier operand resolves to the target itself', code='VALIDATION')
-    if kind == 'SHRINKWRAP':
-        _mesh(context, operand)
-    elif kind == 'CURVE' and operand.type != 'CURVE':
-        raise RefusalError('A Curve modifier needs a staged curve object', code='VALIDATION')
+    if kind == 'SHRINKWRAP' or (kind == 'ARRAY' and key in ('start_cap', 'end_cap')):
+        _mesh(context, operand, readonly=True)
+    elif (kind == 'CURVE' or (kind == 'ARRAY' and key == 'curve')) and operand.type != 'CURVE':
+        raise RefusalError('A %s modifier requires a staged curve object' % kind, code='VALIDATION')
     return operand
 
 
@@ -120,7 +300,9 @@ def _restore(modifier, values):
 def _verify_settings(modifier, settings):
     for key, expected in settings.items():
         actual = getattr(modifier, key)
-        if key in OPERAND_SETTINGS:
+        if key in _OPERAND_RNA_NAMES:
+            if actual != expected:
+                raise RefusalError('Native modifier pointer %s did not retain its approved identity' % key, code='INTERNAL_ERROR')
             continue
         if isinstance(expected, list):
             actual = list(actual)

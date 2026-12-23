@@ -21,6 +21,8 @@ void path_init(const string &path = "", const string &user_path = "");
 string path_get(const string &sub = "");
 string path_user_get(const string &sub = "");
 string path_cache_get(const string &sub = "");
+string path_component_lib_dir();
+bool path_dir_has_file_with_suffix(const string &dir, const string &suffix);
 
 /* path string manipulation */
 string path_filename(const string &path);
@@ -38,6 +40,7 @@ bool path_is_directory(const string &path);
 bool path_is_file(const string &path);
 string path_files_md5_hash(const string &dir);
 uint64_t path_modified_time(const string &path);
+bool path_file_stamp(const string &path, uint64_t &mtime_ns, uint64_t &file_size);
 
 /* directory utility */
 bool path_create_directories(const string &path);

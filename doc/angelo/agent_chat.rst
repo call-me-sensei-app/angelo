@@ -2415,14 +2415,24 @@ Start from a base mesh
 ======================
 
 Chat bar :menuselection:`+ --> Start from --> Base meshes` opens the group's page (the file browser button stays
-beside the search field), which holds one row for each of the 21 bundled Human Base Meshes
-(``human_base_meshes``; heads first, each with its height and vertex count). With a mesh selected, an opt-in
+beside the search field), which holds one row for each of the 25 Human Base Meshes v1.4.1
+(``human_base_meshes``; heads first, each with its height and vertex count): 21 bundled inside the app and 4
+heavier Multires assets (``Body Female - Realistic``, ``Body Male - Realistic``, ``Head - Planar``, and
+``Skull - Realistic`` — 40.7 MiB together) fetched on demand from Angelo's mirror
+(``https://downloads.angelo.studio/base-meshes/v1.4.1/``, published immutably by ``scripts/angelo/publish_base_meshes.sh``)
+by pinned size and SHA-256 into ``<Angelo's user folder>/base_meshes`` (``ANGELO_BASE_MESHES_DIR`` overrides;
+registered in ``fixed_folders`` and protected as ``write_only`` in ``script_confinement_blender``). Uncached
+optional rows show a download icon and size (e.g. ``Download (12 MB)``); picking one selects its chip and starts a
+resumable background download via ``base_mesh_downloads`` while the person types. The chip shows live progress
+(``Downloading 42%``) or a failure state, clicking **×** cancels an in-flight download, and Send refuses without
+clearing the draft or chip until the download finishes. With a mesh selected, an opt-in
 toggle, "Match the size of <name>", fits the pick to that object's centre and height; otherwise it stands at
 the 3D cursor at real size. The page scrolls, takes the arrow keys and Return, goes back on Escape and the menu closes on
 a click outside. A pick becomes a teal chip beside the attachments, and its **×** removes it.
 
 At Send, before the observation is built, ``chosen_tools_host`` places the pick with ``asset_start.place``. That
-is the operation a model's typed create will share: it appends every object the asset holds, removes the file's
+is the operation a model's typed create will share: it appends every object the asset holds (re-verifying the
+cached file's SHA-256 for on-demand downloads), removes the file's
 collections, tags each object ``angelo_base_mesh`` and leaves the main object selected and active, all in one
 Undo step ("Start from a base mesh"). One chat row says what was added:
 "Added Head – Stylized to start from", the name the menu and chip show. No row a person reads names an asset's
@@ -2437,8 +2447,13 @@ schemas, budgets or observation fields changes. A pick that fails removes what i
 added and says why, and the message still goes. The step runs before the request checkpoint, so restoring
 that checkpoint keeps the mesh; its own Undo step removes it.
 
-Tests: ``test_native_chosen_tools`` (rows, choices, layout, keys) and ``test_blender_chosen_tools`` (GUI: the
-menu as drawn at its top level, then the Base meshes page, scrolling, the chip, the fit, the Send step, every base mesh timed, the staged-context path, a
+Tests: ``test_native_chosen_tools`` (rows, choices, layout, keys), ``test_native_human_base_meshes`` (table,
+bundled digests, optional URL pins), ``test_native_base_mesh_thumbs`` (all 25 96 px previews),
+``test_native_base_mesh_downloads`` (host pinning, loopback download, SHA-256 verification, deduplication, cancel,
+Send guard, menu/chip states, ``publish_base_meshes`` immutability), ``test_blender_base_mesh_downloads``
+(headless Blender: ``fixed_folders`` + ``write_only`` confinement, loopback download, Multires placement, tampered
+cache refusal), and ``test_blender_chosen_tools`` (GUI: the menu as drawn at its top level, then the Base meshes
+page, scrolling, the chip, the fit, the Send step, every bundled base mesh timed, the staged-context path, a
 failing pick).
 
 Collaborators

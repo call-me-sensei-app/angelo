@@ -225,8 +225,7 @@ def _copy(item, is_ref, store):
     from .chat_composer import CHIP_META, UNREADABLE, kind_label, size_text
 
     if not is_ref:
-        label, kind = chosen_tools.chip(item)
-        return label, iface_(kind), None
+        return chosen_tools.chip_status(item)
     problem = store.problem(item) if store is not None and hasattr(store, "problem") else None
     meta = (iface_(UNREADABLE) if problem
             else iface_(CHIP_META, kind=iface_(kind_label(item.get("kind"))), size=size_text(item["bytes"])))

@@ -47,7 +47,10 @@ def init():
     import os.path
 
     path = os.path.dirname(__file__)
-    user_path = os.path.dirname(os.path.abspath(bpy.utils.user_resource('CONFIG', path='')))
+    user_path = bpy.utils.resource_path('USER')
+    if not user_path:
+        cfg = bpy.utils.user_resource('CONFIG', path='')
+        user_path = os.path.dirname(os.path.abspath(cfg)) if cfg else ""
 
     _cycles.init(path, user_path, bpy.app.background)
     _parse_command_line()

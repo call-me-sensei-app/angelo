@@ -58,6 +58,13 @@ class FakeNative:
     def set_session_live(self, on):
         self.live = on
 
+    def set_preview_material_params(self, name, params_json):
+        self.calls.append(("mat_params", name, params_json))
+        return 1
+
+    def set_play_sync_collision(self, on):
+        self.calls.append(("play_sync", bool(on)))
+
 
 class FakeClient:
     def __init__(self):
@@ -110,7 +117,7 @@ class LiveGlueTests(unittest.TestCase):
     def test_no_native_library_is_durable_only(self):
         editor = self.load()
         self.assertFalse(editor.live.available())
-        self.assertEqual(editor.capabilities(), ["durable", "acks"])
+        self.assertEqual(editor.capabilities(), ["durable", "acks", "bidirectional", "materialx"])
         package = self.open(editor)
         editor._on_message({"type": "scene", "asset": package, "version": 1}, b"glb")
         self.assertEqual([item["code"] for item in self.client.sent], ["preview_failed"])
@@ -122,7 +129,7 @@ class LiveGlueTests(unittest.TestCase):
         native = FakeNative(shown=2)
         editor = self.load(native)
         self.assertTrue(editor.live.available())
-        self.assertEqual(editor.capabilities(), ["durable", "live", "acks"])
+        self.assertEqual(editor.capabilities(), ["durable", "live", "acks", "bidirectional", "shaders", "material_v2", "materialx", "blobs", "play_sync"])
         package = self.open(editor)
         self.assertTrue(native.live)
         editor._on_message({"type": "scene", "asset": package, "version": 3}, b"\x00glb-bytes")

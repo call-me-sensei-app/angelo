@@ -34,6 +34,7 @@ PRIVACY = n_("Frames and references upload to fal (unlisted links) when you gene
 INLINE = n_("Images go to BytePlus inside the request; nothing is uploaded elsewhere.")   # byteplus_video's way.
 INLINE_ALIBABA = n_("Images go to Alibaba Model Studio inside the request; nothing is uploaded elsewhere.")
 INLINE_HIGGSFIELD = n_("Images go to Higgsfield inside the request; nothing is uploaded elsewhere.")
+INLINE_KLING = n_("Images go to Kling AI inside the request; nothing is uploaded elsewhere.")
 RENDERING = n_("Rendering the camera's view…")
 NOT_RENDERED = n_("The camera's view couldn't be rendered")
 REFERENCE_VIDEO = n_("Reference video")
@@ -195,7 +196,8 @@ def frames(state, model, px, cw, top):
         button(state, (px, top, fit(iface_("Image"), 12, True, 90), 30), iface_("Image"), "reference", icon="plus")
         top = studio_media_tiles.reference_tiles(state, px, cw, top)
     top -= 22
-    privacy = {"BYTEPLUS": INLINE, "ALIBABA": INLINE_ALIBABA, "HIGGSFIELD": INLINE_HIGGSFIELD, "FAL": PRIVACY}.get(provider(model))
+    privacy = {"BYTEPLUS": INLINE, "ALIBABA": INLINE_ALIBABA, "HIGGSFIELD": INLINE_HIGGSFIELD,
+               "KLING": INLINE_KLING, "FAL": PRIVACY}.get(provider(model))
     if privacy:
         top -= paragraph(iface_(privacy), px, top, cw, 10, MUTED, 3) - 12
     return top

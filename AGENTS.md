@@ -34,6 +34,13 @@ agent-readiness, pre-change assessment, confidence, and validation rules.
 - Keep changes focused. Preserve unrelated edits, branch state, and upstream
   Blender behavior. Do not split or rewrite unrelated Blender files merely to
   satisfy an arbitrary size target.
+- Cross-platform parity (macOS, Windows, Linux). Never ship a macOS-only
+  feature, helper binary, packaging optimization, or size/performance claim.
+  Every user-facing capability and build/bundle optimization must have working
+  equivalents across macOS, Windows, and Linux behind a consistent interface;
+  OS-specific code (Metal vs CUDA/HIP/oneAPI/Vulkan, Speech/Vision/COM/ALSA,
+  signing/packaging) is an implementation detail, never a reason to leave
+  Windows or Linux behind.
 - Newer Blender first. Before designing a change to Blender's own code (C/C++,
   RNA and DNA, themes, the Python API Angelo calls, bundled libraries), run
   `python3 scripts/angelo/upstream_overlap.py overlap` on the branch, or with

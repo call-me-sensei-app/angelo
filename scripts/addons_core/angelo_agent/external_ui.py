@@ -22,8 +22,9 @@ from . import live_windows
 from .external_app_names import display_name
 from .external_clients import APP_NAMES, AppRegistry, DEFAULT_CLIENT
 
-OFFERED = ("claude_code", "codex")   # The apps Angelo sets up in 1.0.2 (external_mcp.rst).
-COPYABLE = ("claude_code", "codex", "claude_desktop", "cursor", "vscode", "other")   # Copy setup, Disconnect.
+OFFERED = ("claude_code", "codex", "qwen_code", "minimax_code", "kimi_code")
+COPYABLE = ("claude_code", "codex", "claude_desktop", "cursor", "vscode",
+            "deepseek_harness", "qwen_code", "minimax_code", "kimi_code", "other")   # Copy setup, Disconnect.
 from .ui_text import iface_, n_, rpt_
 
 # app -> (ok, template, fields) of the last Connect/Disconnect, shown translated on its card until the next one.
@@ -74,7 +75,7 @@ def line(key):
 
 def connect_done(app):
     """Connect's result line: it added Angelo, or replaced an entry that started another Angelo's server."""
-    session = app in {"claude_code", "codex"}
+    session = app in {"claude_code", "codex", "qwen_code", "minimax_code", "kimi_code"}
 
     def done(previous):
         if previous:

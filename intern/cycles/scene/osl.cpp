@@ -115,6 +115,23 @@ void OSLManager::foreach_render_services(const std::function<void(OSLRenderServi
   }
 }
 
+bool OSLManager::shading_system_getattribute(OSL::ShadingSystem *ss,
+                                             string_view name,
+                                             OSL::TypeDesc type,
+                                             void *val)
+{
+  return ss != nullptr && ss->getattribute(name, type, val);
+}
+
+bool OSLManager::shading_system_getattribute(OSL::ShadingSystem *ss,
+                                             OSL::ShaderGroup *group,
+                                             string_view name,
+                                             OSL::TypeDesc type,
+                                             void *val)
+{
+  return ss != nullptr && ss->getattribute(group, name, type, val);
+}
+
 void OSLManager::foreach_osl_device(Device *device,
                                     const std::function<void(Device *, OSLGlobals *)> &callback)
 {

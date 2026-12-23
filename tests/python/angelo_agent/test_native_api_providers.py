@@ -136,7 +136,7 @@ class ApiProviderTests(unittest.TestCase):
             key = key_for(mode)
             request = probe_request(mode, key)
             if request is None:
-                self.assertIn(mode, {"seedream_api", "model_studio_api", "higgsfield_api", "scenario_api", "magnific_api"})
+                self.assertIn(mode, {"seedream_api", "model_studio_api", "higgsfield_api", "kling_api", "scenario_api", "magnific_api"})
                 continue
             requests = [request]
             for extra in (plan_probe_request(mode, key), usage_probe_request(mode, key)):

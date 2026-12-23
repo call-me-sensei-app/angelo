@@ -11,11 +11,20 @@ MAX_STRANDS = 256
 MAX_STATE = 1024 * 1024
 STACK = "angelo_hair_texture_v1"
 TEXTURE = "angelo_hair_texture_atlas"
+HM_TEXTURE = "angelo_hair_hm_overlay_atlas"
+
+LAYER_TYPES = ("MARKS", "GRADIENT", "FILL", "ADJUSTMENT", "IMAGE")
+BLEND_MODES = ("NORMAL", "MULTIPLY", "SCREEN", "OVERLAY", "ADD")
+CHANNELS = ("COLOR", "HM")
+OUTPUT_MODES = ("EMISSION_OVERLAY", "ALBEDO_FEED")
+HM_ROLES = ("SHADOW", "HIGHLIGHT", "NEUTRAL")
 
 _UNIT = number(0, 1)
 _NAME = text(48)
 _SETTINGS = obj({
-    "layer_type": enum(("MARKS", "GRADIENT", "FILL"), "MARKS"),
+    "layer_type": enum(LAYER_TYPES, "MARKS"),
+    "channel": enum(CHANNELS, "COLOR"),
+    "blend_mode": enum(BLEND_MODES, "NORMAL"),
     "color": array(_UNIT, 4, 4, [0.04, 0.02, 0.12, 1.0]),
     "end_color": array(_UNIT, 4, 4, [0.42, 0.16, 0.68, 1.0]),
     "axis": enum(("STRAND", "ACROSS", "HEIGHT"), "STRAND"),
@@ -25,6 +34,10 @@ _SETTINGS = obj({
     "hue": number(0, 1, 1.0),
     "saturation": number(0, 1, 0.2),
     "value": number(0, 1, 0.5),
+    "hue_shift": number(-0.5, 0.5, 0.0),
+    "sat_scale": number(0.0, 2.5, 1.0),
+    "val_scale": number(0.0, 2.5, 1.0),
+    "image_name": nullable(text(63)),
     "seed": integer(0, 65535, 0),
     "opacity": number(0, 1, 1.0),
     "visible": boolean(True),
@@ -41,13 +54,17 @@ _STROKE = obj({
     "softness": number(0, 1, 0.15),
     "fade_start": number(0, 1, 0.0),
     "fade_end": number(0, 1, 0.0),
+    "hm_role": enum(HM_ROLES, "SHADOW"),
+    "tilt": number(-1.0, 1.0, 0.0),
+    "jagged": number(0.0, 1.0, 0.0),
 }, required=("points",))
 
 TEXTURE_SCHEMA = obj({
-    "operation": enum(("ADD", "UPDATE", "MOVE", "REMOVE", "STROKE", "FLIP_LAST", "UNDO_LAST")),
+    "operation": enum(("ADD", "UPDATE", "MOVE", "REMOVE", "STROKE", "FLIP_LAST", "UNDO_LAST", "SET_OUTPUT")),
     "layer": text(48, default="Marks"),
     "slot_index": integer(0, 31, 0),
     "resolution": integer(256, 2048),
+    "output_mode": enum(OUTPUT_MODES),
     "settings": stated(_SETTINGS),
     "stroke": _STROKE,
     "to_index": integer(0, MAX_LAYERS - 1),
@@ -56,7 +73,8 @@ _LAYER = obj({"name": _NAME, "settings": _SETTINGS, "marks": array(_STROKE, 0, M
              required=("name", "settings", "marks"))
 STACK_SCHEMA = obj({
     "source_uv": text(63), "atlas_uv": text(63), "signature": text(64),
-    "resolution": integer(256, 2048), "layers": array(_LAYER, 0, MAX_LAYERS),
+    "resolution": integer(256, 2048), "output_mode": enum(OUTPUT_MODES, "EMISSION_OVERLAY"),
+    "layers": array(_LAYER, 0, MAX_LAYERS),
 }, required=("source_uv", "atlas_uv", "signature", "resolution", "layers"))
 SUMMARY_SCHEMA = array(obj({
     "name": _NAME, "settings": _SETTINGS, "marks": integer(0, MAX_MARKS), "flippable": boolean(False),
@@ -91,17 +109,22 @@ def check_settings(settings):
 
 
 def check_stack(layers, count):
-    names = set()
+    channels_by_name = {}
     if len(layers) > MAX_LAYERS or sum(len(layer["marks"]) for layer in layers) > MAX_MARKS:
         raise ValueError(f"At most {MAX_LAYERS} layers and {MAX_MARKS} marks per hair texture")
     for layer in layers:
         settings = layer["settings"]
         check_settings(settings)
-        if layer["name"] in names:
+        if layer["name"] in channels_by_name:
             raise ValueError("Choose a unique layer name")
-        if settings["anchor"] is not None and settings["anchor"] not in names:
-            raise ValueError("An anchor must stay below every layer that uses it")
-        names.add(layer["name"])
+        channel = settings.get("channel", "COLOR")
+        anchor = settings["anchor"]
+        if anchor is not None:
+            if anchor not in channels_by_name:
+                raise ValueError("An anchor must stay below every layer that uses it")
+            if channels_by_name[anchor] != channel:
+                raise ValueError("An anchor must stay in the same channel as its clipped layer")
+        channels_by_name[layer["name"]] = channel
         for mark in layer["marks"]:
             _validate_stroke(mark)
             if mark["strand"] >= count:
@@ -112,10 +135,20 @@ def check_stack(layers, count):
 
 def edit(stack, params, count):
     """Edit a private stack and return the affected strand, or None if all tiles need rebuilding."""
+    import copy
     validate_edit(params)
     dirty = None
-    layers = stack["layers"]
+    layers = copy.deepcopy(stack["layers"])
+    next_output = params["output_mode"] if "output_mode" in params else stack.get("output_mode", "EMISSION_OVERLAY")
+    next_res = params.get("resolution", stack["resolution"])
     op, name = params["operation"], params["layer"]
+    if op == "SET_OUTPUT":
+        if "output_mode" not in params:
+            raise ValueError("SET_OUTPUT requires output_mode")
+        check_stack(layers, count)
+        stack["output_mode"] = next_output
+        stack["resolution"] = next_res
+        return None
     layer = next((item for item in layers if item["name"] == name), None)
     if op == "ADD" or (layer is None and op == "STROKE" and params["stroke"]["target"] == "COLOR"):
         if layer is not None:
@@ -147,8 +180,11 @@ def edit(stack, params, count):
             if params["to_index"] > len(layers):
                 raise ValueError("Layer destination is out of range")
             layers.insert(params["to_index"], layer)
-    if params.get("resolution", stack["resolution"]) != stack["resolution"]:
-        stack["resolution"] = params["resolution"]
+    if next_res != stack["resolution"]:
         dirty = None
     check_stack(layers, count)
+    stack["layers"] = layers
+    stack["resolution"] = next_res
+    if "output_mode" in params or "output_mode" in stack:
+        stack["output_mode"] = next_output
     return dirty

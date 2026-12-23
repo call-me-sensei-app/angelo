@@ -47,6 +47,19 @@ def _claude(context):
     return claude_prompt(initialize), tools
 
 
+def _acp_harness(mode):
+    """``(text, tools)`` of a local ACP harness launch: opening instructions and MCP ``tools/list`` payload."""
+    from angelo_agent import acp_harness_provider, antigravity_mcp, antigravity_turns, claude_direct_schema
+    context = SimpleNamespace(turn_options=None, state={"provider": mode, "options": {}}, allowed_tools=None)
+    provider_cls = acp_harness_provider.PROVIDER_CLASSES[mode]
+    text = antigravity_turns.instructions(context, provider_cls.model_text)
+    tools = [
+        dict(tool, _meta=dict(tool.get("_meta") or {}, **{antigravity_mcp.ALWAYS_LOAD: True}))
+        for tool in claude_direct_schema.tool_list()
+    ]
+    return text, tools
+
+
 def _opencode():
     """``(text, tools)`` of an OpenCode ACP launch: opening instructions and MCP ``tools/list`` payload."""
     from angelo_agent import antigravity_mcp, antigravity_turns, claude_direct_schema, opencode_provider
@@ -106,6 +119,10 @@ def assemble(tree=ROOT):
     out.append(("voice", "voice", providers.INSTRUCTIONS, tool_specs.dynamic_tools()))
     if importlib.util.find_spec("angelo_agent.opencode_provider") is not None:
         out.append(("opencode", "acp", *_opencode()))
+    if importlib.util.find_spec("angelo_agent.acp_harness_provider") is not None:
+        from angelo_agent import acp_harness_specs
+        for mode in acp_harness_specs.HARNESS_MODES:
+            out.append((mode, "acp", *_acp_harness(mode)))
     # A connected app's one answer: it works through Angelo's agent (doc/angelo/external_mcp.rst).
     answer = external_mcp_tools.app_tools()
     for client in ("mcp-claude-code", "mcp-codex"):

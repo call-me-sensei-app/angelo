@@ -105,6 +105,7 @@ class McpRegistryTests(unittest.TestCase):
         "higgsfield_mcp": "higgsfield_api",
         "scenario_mcp": "scenario_api",
         "fal_mcp": "fal_api",
+        "kling_mcp": "kling_api",
     }
 
     def test_mcp_specs_registered_and_isolated_from_http_and_team(self):

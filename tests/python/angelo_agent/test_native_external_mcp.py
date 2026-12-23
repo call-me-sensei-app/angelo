@@ -246,10 +246,48 @@ class AppTests(unittest.TestCase):
         init = self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})["result"]
         self.assertEqual(init["serverInfo"]["name"], "angelo")
         self.assertNotIn("Blender MCP", init["instructions"], "Angelo never mentions another MCP server")
-        names = {tool["name"] for tool in self.rpc("tools/list")["result"]["tools"]}
+        # v3.3.0 Wave 2A-2 defaults External MCP to compact mode (19 Tier-0 tools incl. job cancel + preview lifecycle, <= 18 KB).
+        compact_tools = self.rpc("tools/list")["result"]["tools"]
+        compact_names = {tool["name"] for tool in compact_tools}
+        self.assertEqual(len(compact_names), 19)
+        self.assertTrue({"angelo_query", "angelo_measure", "angelo_action_catalog_search",
+                         "angelo_scene_program", "angelo_execute_python", "angelo_job_start",
+                         "angelo_job_cancel", "angelo_inspect_preview", "angelo_accept_preview",
+                         "angelo_discard_preview"} <= compact_names)
+        compact_bytes = len(json.dumps(compact_tools, separators=(",", ":")).encode("utf-8"))
+        self.assertLessEqual(compact_bytes, 18432)
+        job_tool = next(t for t in compact_tools if t["name"] == "angelo_job_start")
+        self.assertIn("RENDER_STILL", job_tool["inputSchema"]["properties"]["kind"]["enum"])
+        self.assertIn("output", job_tool["inputSchema"]["properties"])
+        # ASTRA-14: compact mode is advertised and negotiated without silent downgrade to deferred.
+        self.assertIn("compact", init["capabilities"]["experimental"]["angelo"]["supportedModes"])
+        srv, _out = self.server()
+        init_compact = srv.answer("initialize", {"protocolVersion": "2025-06-18",
+                                                 "capabilities": {"experimental": {"angeloMode": "compact"}}})
+        self.assertEqual(init_compact["capabilities"]["experimental"]["angelo"]["mode"], "compact")
+        self.assertEqual(len(srv.answer("tools/list", {})["tools"]), 19)
+        self.assertEqual(external_mcp._negotiate_mode({"mode": "compact"}), "compact")
+        with mock.patch.object(external_mcp, "Server") as srv_cls, \
+                mock.patch.object(external_mcp, "utf8_stdio"), \
+                mock.patch.object(external_mcp.external_places, "follow"):
+            srv_cls.return_value = mock.Mock()
+            external_mcp.main(["--client", "claude-code", "--state-dir", self.state, "--mode", "compact"], environ={})
+            self.assertEqual(srv_cls.call_args.kwargs["mode"], "compact")
+        with mock.patch.dict("os.environ", {"ANGELO_MCP_MODE": "full"}):
+            names = {tool["name"] for tool in self.rpc("tools/list")["result"]["tools"]}
         self.assertEqual(names, ALL_NAMES)
         self.assertTrue(AGENT_NAMES < names and PART_NAMES < names and DIRECT_NAMES < names)
         self.assertEqual(self.rpc("tools/list", name="unknown")["result"]["tools"], [])
+
+    def test_astra09_batch_catalog_search_and_bool_limit_rejection(self):
+        res = self.call("angelo_action_catalog_search", {"queries": ["mesh_profile", "repeat"], "limit": 2})
+        self.assertFalse(res["isError"])
+        self.assertTrue(res["structuredContent"]["batch"])
+        self.assertEqual(set(res["structuredContent"]["results"]), {"mesh_profile", "repeat"})
+        self.assertEqual(res["structuredContent"]["results"]["mesh_profile"]["matches"][0]["kind"], "mesh_profile")
+        self.assertEqual(res["structuredContent"]["results"]["repeat"]["matches"][0]["kind"], "repeat")
+        bad = self.call("angelo_action_catalog_search", {"query": "repeat", "limit": True})
+        self.assertTrue(bad["isError"])
 
     def test_blocked_tools_and_legacy_commands_are_refused(self):
         # Workspace/private tools in DIRECT_EXCLUDED are never offered or runnable; legacy app_call/task stay gone.

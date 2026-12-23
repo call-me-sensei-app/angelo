@@ -36,7 +36,7 @@ class MenuRowTests(unittest.TestCase):
         picks = [r for r in ct.menu_rows(open_groups={"base_mesh"}) if r.get("action") == "popup_add_pick"]
         self.assertEqual(len(picks), len(human_base_meshes.table()["assets"]))
         kinds = [ct.option("base_mesh", r["value"][1])[4] for r in picks]
-        self.assertEqual(kinds[:5], ["head"] * 5)
+        self.assertEqual(kinds[:6], ["head"] * 6)
         self.assertEqual(kinds, sorted(kinds, key=ct.KIND_ORDER.index))
 
     def test_names_are_tidied_for_display_only(self):

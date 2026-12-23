@@ -19,13 +19,25 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 
-def nm_undef(path: str) -> set[str]:
+def nm_undef_darwin(path: str) -> set[str]:
     out = subprocess.check_output(["nm", "-u", path], text=True, stderr=subprocess.DEVNULL)
     return {line.strip() for line in out.splitlines() if line.strip() and not line.endswith(":")}
 
 
-def nm_weak_data(path: str) -> set[str]:
-    """Return weak external data/const/bss symbols defined in a bridge dylib.
+def nm_undef_elf(path: str) -> set[str]:
+    out = subprocess.check_output(["nm", "-u", "-P", path], text=True, stderr=subprocess.DEVNULL)
+    syms: set[str] = set()
+    for line in out.splitlines():
+        parts = line.split()
+        if parts and not parts[0].endswith(":"):
+            sym = parts[0].split("@", 1)[0]
+            if sym:
+                syms.add(sym)
+    return syms
+
+
+def nm_weak_data_darwin(path: str) -> set[str]:
+    """Return weak external data/const/bss symbols defined in a Mach-O bridge dylib.
 
     These C++ inline/template singletons (e.g., blender::detail::cpp_type_impl<T>,
     blenlib_detail::info_for_inline<...>, _ustr static entries) MUST be exported by the main
@@ -44,7 +56,22 @@ def nm_weak_data(path: str) -> set[str]:
     return syms
 
 
-def nm_defined(path: str) -> set[str]:
+def nm_weak_data_elf(path: str) -> set[str]:
+    """Return weak/unique data singletons defined in an ELF bridge .so so ld.so coalesces them."""
+    out = subprocess.check_output(
+        ["nm", "--defined-only", "-g", "-P", path], text=True, stderr=subprocess.DEVNULL
+    )
+    syms: set[str] = set()
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] in ("V", "u"):
+            sym = parts[0].split("@", 1)[0]
+            if sym:
+                syms.add(sym)
+    return syms
+
+
+def nm_defined_darwin(path: str) -> set[str]:
     out = subprocess.check_output(["nm", "-g", "-U", path], text=True, stderr=subprocess.DEVNULL)
     syms: set[str] = set()
     for line in out.splitlines():
@@ -54,13 +81,56 @@ def nm_defined(path: str) -> set[str]:
     return syms
 
 
-def matches_base_allowlist(sym: str) -> bool:
+def nm_defined_elf(path: str) -> set[str]:
+    out = subprocess.check_output(
+        ["nm", "--defined-only", "-g", "-P", path], text=True, stderr=subprocess.DEVNULL
+    )
+    syms: set[str] = set()
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] in ("T", "D", "B", "R", "C", "W", "V", "u"):
+            sym = parts[0].split("@", 1)[0]
+            if sym:
+                syms.add(sym)
+    return syms
+
+
+def matches_base_allowlist(sym: str, fmt: str) -> bool:
+    if fmt == "elf":
+        return (
+            sym in ("_init", "_fini", "listen")
+            or sym.startswith("Py")
+            or sym.startswith("_Py")
+            or sym.startswith("__asan")
+            or sym.startswith("__lsan")
+            or sym.startswith("__tsan")
+            or sym.startswith("__ubsan")
+            or sym.startswith("__sanitizer")
+        )
     return (
         sym == "_main"
         or sym == "_PY_TIMEOUT_MAX"
         or sym.startswith("_Py")
         or sym.startswith("__Py")
     )
+
+
+def format_elf_version_script(base_lines: list[str], needed: list[str], n_undef: int, n_weak: int) -> str:
+    out_lines: list[str] = []
+    inserted = False
+    for line in base_lines:
+        if not inserted and line.strip() == "local:":
+            out_lines.append(
+                f"  /* Auto-generated bridge exports ({len(needed)} symbols: "
+                f"{n_undef} undef + {n_weak} weak-coalesced) */"
+            )
+            for sym in needed:
+                out_lines.append(f"  {sym};")
+            inserted = True
+        out_lines.append(line)
+    if not inserted:
+        raise RuntimeError("Base ELF version script did not contain a 'local:' section")
+    return "\n".join(out_lines) + "\n"
 
 
 def main() -> int:
@@ -71,6 +141,7 @@ def main() -> int:
     ap.add_argument("--bridge", action="append", default=[])
     ap.add_argument("--out-map", required=True)
     ap.add_argument("--out-rsp", required=True)
+    ap.add_argument("--format", choices=("darwin", "elf"), default="darwin")
     args = ap.parse_args()
 
     with open(args.base_map, "r", encoding="utf-8") as f:
@@ -84,6 +155,10 @@ def main() -> int:
             f.write("")
         return 0
 
+    nm_undef = nm_undef_elf if args.format == "elf" else nm_undef_darwin
+    nm_weak_data = nm_weak_data_elf if args.format == "elf" else nm_weak_data_darwin
+    nm_defined = nm_defined_elf if args.format == "elf" else nm_defined_darwin
+
     bridge_undefs: set[str] = set()
     bridge_weak_data: set[str] = set()
     for b in bridges:
@@ -91,8 +166,8 @@ def main() -> int:
         bridge_weak_data |= nm_weak_data(b)
 
     # Filter out symbols already covered by the base allowlist.
-    candidate_undefs = {s for s in bridge_undefs if not matches_base_allowlist(s)}
-    candidate_weak = {s for s in bridge_weak_data if not matches_base_allowlist(s)}
+    candidate_undefs = {s for s in bridge_undefs if not matches_base_allowlist(s, args.format)}
+    candidate_weak = {s for s in bridge_weak_data if not matches_base_allowlist(s, args.format)}
 
     # Collect all archives and creator object files.
     scan_paths: list[str] = sorted(glob.glob(os.path.join(args.lib_dir, "lib*.a")))
@@ -112,18 +187,29 @@ def main() -> int:
     needed_weak = sorted((candidate_weak & blender_defs) - set(needed_undef))
     needed = sorted(set(needed_undef) | set(needed_weak))
 
-    map_content = (
-        "\n".join(base_lines)
-        + "\n# Auto-generated bridge exports ("
-        + str(len(needed))
-        + " symbols: "
-        + str(len(needed_undef))
-        + " undef + "
-        + str(len(needed_weak))
-        + " weak-coalesced)\n"
-        + "\n".join(needed)
-        + ("\n" if needed else "")
-    )
+    if args.format == "elf":
+        # On ELF, --version-script safely ignores symbols not defined in the main binary
+        # (such as external libc/libusd_ms imports) while exporting EVERY symbol statically
+        # linked into `blender` — including prebuilt ${LIBDIR}/*.a archives like libepoxy.a
+        # that live outside --lib-dir and would otherwise be hidden by `local: *;`.
+        valid_sym = lambda s: bool(s) and all(c not in s for c in (" ", "\t", ";", "{", "}", "*"))
+        elf_undef = sorted(s for s in candidate_undefs if valid_sym(s))
+        elf_weak = sorted(s for s in (candidate_weak - candidate_undefs) if valid_sym(s))
+        elf_exports = sorted(set(elf_undef) | set(elf_weak))
+        map_content = format_elf_version_script(base_lines, elf_exports, len(elf_undef), len(elf_weak))
+    else:
+        map_content = (
+            "\n".join(base_lines)
+            + "\n# Auto-generated bridge exports ("
+            + str(len(needed))
+            + " symbols: "
+            + str(len(needed_undef))
+            + " undef + "
+            + str(len(needed_weak))
+            + " weak-coalesced)\n"
+            + "\n".join(needed)
+            + ("\n" if needed else "")
+        )
     # Force archive pull for undefs AND shared weak singletons (e.g. CPPType::get<T>).
     rsp_content = "".join(f"-Wl,-u,{sym}\n" for sym in needed)
 

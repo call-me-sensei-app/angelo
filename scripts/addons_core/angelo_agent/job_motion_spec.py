@@ -35,7 +35,8 @@ def schema(handle):
     del handle
     return {
         "segments": {"type": "array", "items": {"type": "object", "properties": {
-            "text": {"type": "string"}, "seconds": {"type": "number"}}, "required": ["text", "seconds"]}},
+            "text": {"type": "string"}, "seconds": {"type": "number"}, "seed": {"type": "integer"}},
+            "required": ["text", "seconds"]}},
         "path": {"type": "string"},
         "reach": {"type": "array", "items": {"type": "object", "properties": {
             "segment": {"type": "integer"}, "to": {"type": "string"}}, "required": ["segment", "to"]}},
@@ -77,14 +78,20 @@ def validate(args, request, handle, refuse):
                "from one pose to another)" % MAX_SEGMENTS)
     clean, total = [], 0.0
     for index, segment in enumerate(segments):
-        if not isinstance(segment, dict) or set(segment) - {"text", "seconds"}:
+        if not isinstance(segment, dict) or set(segment) - {"text", "seconds", "seed"}:
             refuse("segments[%d] is an object {text, seconds}" % index)
         text, seconds = segment.get("text"), segment.get("seconds")
         if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT:
             refuse("segments[%d].text says what the character does, 1 to %d characters" % (index, MAX_TEXT))
         if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not MIN_SECONDS <= seconds <= MAX_SECONDS:
             refuse("segments[%d].seconds is from %g to %g" % (index, MIN_SECONDS, MAX_SECONDS))
-        clean.append({"text": " ".join(text.split()), "seconds": float(seconds)})
+        entry = {"text": " ".join(text.split()), "seconds": float(seconds)}
+        if "seed" in segment:
+            seg_seed = segment["seed"]
+            if type(seg_seed) is not int or not 0 <= seg_seed <= MAX_SEED:
+                refuse("segments[%d].seed is a whole number from 0 to %d" % (index, MAX_SEED))
+            entry["seed"] = seg_seed
+        clean.append(entry)
         total += float(seconds)
     if total > MAX_TOTAL_SECONDS:
         refuse("the segments last %g s together; at most %g s in one job" % (total, MAX_TOTAL_SECONDS))

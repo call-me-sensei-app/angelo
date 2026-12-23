@@ -410,7 +410,7 @@ def tick():
             return 0.3
         if state["phase"] == "measure":
             per_asset, failures = {}, {}
-            for asset in hbm.table()["assets"]:
+            for asset in hbm.bundled():
                 samples = []
                 for _ in range(3):
                     for obj in [o for o in window.scene.objects if o.get(hbm.PROPERTY)]:

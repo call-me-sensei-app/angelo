@@ -282,6 +282,10 @@ class ControllerRoundTests(unittest.TestCase):
     """Real Controller, provider and stdio fixture; tools run through the real pump."""
 
     def setUp(self):
+        import os
+        env = patch.dict(os.environ, {"ANGELO_CLAUDE_DIRECT_TOOLS": "0"})
+        env.start()
+        self.addCleanup(env.stop)
         self.directory = tempfile.TemporaryDirectory()
         self.c = Controller(self.directory.name)
         self.c.set_document(("scratch", 1))
@@ -443,6 +447,10 @@ class RecipeExecutor:
 
 class RecipeApplicationTests(unittest.TestCase):
     def setUp(self):
+        import os
+        env = patch.dict(os.environ, {"ANGELO_CLAUDE_DIRECT_TOOLS": "0"})
+        env.start()
+        self.addCleanup(env.stop)
         self.directory = tempfile.TemporaryDirectory()
         self.c = Controller(self.directory.name)
         self.c.set_document(("instance", "scratch.blend", "Scene"))

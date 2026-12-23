@@ -179,15 +179,45 @@ class ModelTableAndRequestTests(unittest.TestCase):
     def test_model_catalog_helpers(self):
         self.assertEqual(higgsfield_models.DEFAULT_VIDEO_MODEL, "hf-happy-wan")
         self.assertEqual(higgsfield_models.DEFAULT_IMAGE_MODEL, "hf-soul-2")
-        for mid in ("hf-happy-wan", "hf-happy-wan-prime", "hf-genjutsu-motion", "hf-dop-turbo"):
+        for mid in ("hf-happy-wan", "hf-happy-wan-prime", "hf-kling-4.5-preview", "hf-genjutsu-motion", "hf-dop-turbo"):
             self.assertTrue(higgsfield_models.is_video_model(mid))
             self.assertFalse(higgsfield_models.is_image_model(mid))
         for mid in ("hf-soul-2", "hf-soul-cinema"):
             self.assertTrue(higgsfield_models.is_image_model(mid))
             self.assertFalse(higgsfield_models.is_video_model(mid))
         self.assertEqual(set(higgsfield_models.all_models()),
-                         {"hf-happy-wan", "hf-happy-wan-prime", "hf-genjutsu-motion",
-                          "hf-dop-turbo", "hf-soul-2", "hf-soul-cinema"})
+                         {"hf-happy-wan", "hf-happy-wan-prime", "hf-kling-4.5-preview",
+                          "hf-genjutsu-motion", "hf-dop-turbo", "hf-soul-2", "hf-soul-cinema"})
+
+    def test_kling_45_preview_text_and_image_modes(self):
+        ep, body = higgsfield_models.request_video(
+            "hf-kling-4.5-preview", "A neon street", {"duration": 10, "resolution": "1080p", "aspect": "16:9"},
+        )
+        self.assertEqual(ep, "kling-video/v4.5-preview/text-to-video")
+        self.assertEqual(body, {"prompt": "A neon street", "duration": 10, "resolution": "1080p",
+                                "aspect_ratio": "16:9"})
+        self.assertNotIn("generate_audio", body)
+
+        ep, body = higgsfield_models.request_video(
+            "hf-kling-4.5-preview", "Push in", {"duration": 45, "resolution": "480p", "aspect": "16:9"},
+            first="https://cdn.example/f1.png", last="https://cdn.example/f2.png",
+        )
+        self.assertEqual(ep, "kling-video/v4.5-preview/image-to-video")
+        self.assertEqual(body, {"prompt": "Push in", "duration": 45, "resolution": "480p",
+                                "image_url": "https://cdn.example/f1.png",
+                                "end_image_url": "https://cdn.example/f2.png"})
+        self.assertNotIn("aspect_ratio", body)
+        self.assertNotIn("generate_audio", body)
+
+        for bad_kwargs in (
+            dict(prompt="x", options={"duration": 2, "resolution": "1080p"}),
+            dict(prompt="x", options={"duration": 46, "resolution": "1080p"}),
+            dict(prompt="x", options={"duration": 5, "resolution": "720p"}),
+            dict(prompt="x", options={"duration": 5, "resolution": "1080p"}, references=["https://cdn.example/r.png"]),
+        ):
+            with self.subTest(bad_kwargs=bad_kwargs), self.assertRaises(StudioValueError) as ctx:
+                higgsfield_models.request_video("hf-kling-4.5-preview", **bad_kwargs)
+            self.assertEqual(refusal_code(ctx.exception), "VALIDATION")
 
     def test_happy_wan_and_prime_text_image_and_reference_modes(self):
         for model, prefix in (("hf-happy-wan", "alibaba/happy-wan"),

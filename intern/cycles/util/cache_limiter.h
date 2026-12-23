@@ -38,6 +38,12 @@ template<typename T> class CacheHandle {
     return internal_->acquire(creator);
   }
 
+  void reset()
+  {
+    std::scoped_lock lock(internal_mutex_);
+    internal_.reset();
+  }
+
  private:
   friend class CacheLimiter<T>;
   friend class CacheHandleGuard<T>;

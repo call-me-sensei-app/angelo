@@ -2,11 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Real Blender 5.3 background suite for Multi-Pass 3D Blockout Reference Video Guides (Priority 1B)."""
 
-import os
-import sys
-
+import os, sys  # noqa: E401  The suite's own folder, for its first import:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import suite_isolation  # noqa: E402,F401
+import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
 
 import json
 from pathlib import Path

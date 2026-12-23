@@ -387,6 +387,19 @@ def _scratch():
     for index, point in enumerate(hair.points):
         point.position = (index * .1, 0, (index % 4) * .2)
     context.add_object(context.track_id(bpy.data.objects.new("QA Operator Hair", hair)), "hair")
+    meta = context.track_id(bpy.data.metaballs.new("QA Operator Meta"))
+    meta.elements.new(type="BALL")
+    context.add_object(context.track_id(bpy.data.objects.new("QA Operator Meta", meta)), "meta")
+    pc = context.track_id(bpy.data.pointclouds.new("QA Operator Points"))
+    context.add_object(context.track_id(bpy.data.objects.new("QA Operator Points", pc)), "pointcloud")
+    surf = context.track_id(bpy.data.curves.new("QA Operator Surface", "SURFACE"))
+    sp = surf.splines.new("NURBS")
+    sp.points.add(3)
+    for idx, pt in enumerate(sp.points):
+        pt.co = (idx * .2, (idx % 2) * .2, 0.0, 1.0)
+    context.add_object(context.track_id(bpy.data.objects.new("QA Operator Surface", surf)), "surface")
+    light = context.track_id(bpy.data.lights.new("QA Operator Light", "POINT"))
+    context.add_object(context.track_id(bpy.data.objects.new("QA Operator Light", light)), "light")
     apply_operation(context, operation("armature_create", {"alias": "armature", "bones": [
         {"name": "A", "head": [0, 0, 0], "tail": [0, 0, 1]},
         {"name": "B", "head": [0, 0, 1], "tail": [0, 0, 2], "parent": "A", "connected": True}]}))
@@ -416,7 +429,8 @@ def smoke_every_admitted_operator():
     for idname in sorted(ALLOWED):
         context = _scratch()
         alias = {"MESH": "$mesh", "CURVE": "$curve", "ARMATURE": "$armature", "LATTICE": "$lattice",
-                 "GREASEPENCIL": "$sketch", "CURVES": "$hair", "FONT": "$text"}[target_types(idname)[0]]
+                 "GREASEPENCIL": "$sketch", "CURVES": "$hair", "FONT": "$text", "LIGHT": "$light",
+                 "META": "$meta", "POINTCLOUD": "$pointcloud", "SURFACE": "$surface"}[target_types(idname)[0]]
         before = _geometry(context.resolve(alias))
         started = time.perf_counter()
         try:

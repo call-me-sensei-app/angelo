@@ -52,24 +52,19 @@ def setup_millimeter_scene(scene, *, update_views=True, undo_journal=None):
     view_snaps = []
     updated_views = 0
     if update_views:
-        wm = getattr(bpy.context, "window_manager", None)
-        if wm is not None:
-            for win in wm.windows:
-                scr = getattr(win, "screen", None)
-                if scr is None:
-                    continue
-                for area in scr.areas:
-                    if area.type != "VIEW_3D":
-                        continue
-                    for sp in area.spaces:
-                        if sp.type == "VIEW_3D":
-                            ov = getattr(sp, "overlay", None)
-                            view_snaps.append((sp, sp.clip_start, sp.clip_end, ov.grid_scale if ov else None))
-                            sp.clip_start = clip_start
-                            sp.clip_end = clip_end
-                            if ov is not None:
-                                ov.grid_scale = grid_scale
-                            updated_views += 1
+        from . import live_windows
+        for _win, area in live_windows.window_areas(getattr(bpy.context, "window_manager", None)):
+            if area.type != "VIEW_3D":
+                continue
+            for sp in area.spaces:
+                if sp.type == "VIEW_3D":
+                    ov = getattr(sp, "overlay", None)
+                    view_snaps.append((sp, sp.clip_start, sp.clip_end, ov.grid_scale if ov else None))
+                    sp.clip_start = clip_start
+                    sp.clip_end = clip_end
+                    if ov is not None:
+                        ov.grid_scale = grid_scale
+                    updated_views += 1
 
     if undo_journal is not None:
         def _rb(scn=scene, pu=prev_units, vs=view_snaps):

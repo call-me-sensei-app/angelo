@@ -3,7 +3,7 @@
 """Stage creation, graph closure and closed kernel execution.
 Object copies come from program_object_clones; program_storage removes stage IDs before any yield."""
 
-import contextlib, time, uuid  # noqa: E401
+import contextlib, copy, time, uuid  # noqa: E401
 
 from . import exact_fence
 from .program_jobs import ProgramError
@@ -85,6 +85,9 @@ class ProgramObjectsMixin(ProgramObjectClonesMixin):
                 # An inspection privatizes the borrowed slots (retain_stage); if that might not fit in the
                 # stage's ID budget, clone now, so the budget refuses here, at staging, as it did before.
                 self.unborrow(stage)
+            kinds = {operation["kind"] for operation in binding["program"]["operations"]}
+            if "scene_assemble" in kinds:
+                self._stage_v330_assemblies(stage)
             stage.extras["live_names"] = dict(stage.logical_names)
             stage.extras[REQUESTED] = requested_names(binding["program"]["operations"])  # Copies avoid them.
             stage.extras[REPEATS] = held_repeats(binding["program"]["operations"], _bpy().data.objects.get)
@@ -94,10 +97,11 @@ class ProgramObjectsMixin(ProgramObjectClonesMixin):
                 stage.extras[FORWARD] = forward
             from .anim_stage import record
             record(stage, self.scene)  # Live Action users and sources, NLA strip Actions, markers (anim_stage).
-            kinds = {operation["kind"] for operation in binding["program"]["operations"]}
             checks = binding["obligations"].checks()
             collection_kinds = {"collection_link", "object_duplicate", "mesh_separate", "visibility_set",
-                                "object_convert", "batch", "anime_lineart", "object_arrange"}
+                                "object_convert", "batch", "anime_lineart", "object_arrange",
+                                "mesh_from_data", "mesh_profile", "mesh_heightfield", "mesh_parametric",
+                                "repeat", "generate", "scene_assemble"}
             if kinds & collection_kinds or any(check.get("kind") == "collection_membership" for check in checks):
                 self.record_collections(stage)  # A membership check reads these, never the private stage collection.
             if "visibility_set" in kinds or any(check.get("kind") == "visibility" for check in checks):
@@ -107,7 +111,8 @@ class ProgramObjectsMixin(ProgramObjectClonesMixin):
                     self.copy_scene_settings(stage)
             from .material_sharing import stage_property_facts
             stage_property_facts(stage)  # Bound users of the materials property_set writes in place, for the kernel.
-            if kinds & {"node_edit", "material_principled", "shader_nodes", "material_pbr_preset"}:
+            if kinds & {"node_edit", "material_principled", "shader_nodes", "material_pbr_preset",
+                        "node_graph_patch", "material_pbr_setup", "image_to_pbr"}:
                 # Sharing facts of every tree node_edit or a material edit in place may change; a private World copy.
                 from .node_edit_commit import prepare
                 prepare(self, stage)
@@ -124,6 +129,38 @@ class ProgramObjectsMixin(ProgramObjectClonesMixin):
         except Exception:
             self.discard(stage)
             raise
+
+    def _stage_v330_assemblies(self, stage):
+        """Stage private writable copies of live scene_assemble members across programs (FABLE-01)."""
+        asm_ids = {
+            op["parameters"].get("assembly_id")
+            for op in stage.binding["program"]["operations"]
+            if op.get("kind") == "scene_assemble" and isinstance(op.get("parameters"), dict)
+            and op["parameters"].get("assembly_id")
+        }
+        if not asm_ids:
+            return
+        stage.originals = dict(stage.originals)
+        already = {int(orig.session_uid): h for h, orig in stage.originals.items()}
+        asm_live = {}
+        for live_obj in self.scene.objects:
+            a_root = live_obj.get("_angelo_assembly_root")
+            if a_root not in asm_ids:
+                continue
+            uid = int(live_obj.session_uid)
+            handle = already.get(uid)
+            if handle is None:
+                handle = f"__asm_live:{uid}"
+                stage.originals[handle] = live_obj
+                self.copy_object(stage, handle)
+            asm_live[handle] = {
+                "live_uid": uid,
+                "name": live_obj.name,
+                "assembly_id": str(a_root),
+                "assembly_key": live_obj.get("_angelo_assembly_key"),
+            }
+        if asm_live:
+            stage.extras["v330_assembly_live"] = asm_live
 
     def plan_names(self, binding):
         """The deleted objects another scene keeps, and the requests that take a name released later (program_names)."""
@@ -173,6 +210,15 @@ class ProgramObjectsMixin(ProgramObjectClonesMixin):
         stage_scene_paths(self, stage)
         if any(operation["kind"] == "world_configure" for operation in stage.binding["program"]["operations"]):
             self.copy_world(stage)
+        elif self.scene.world is not None and any(
+            operation["kind"] == "node_graph_patch" and (operation.get("parameters") or {}).get("domain") == "WORLD"
+            for operation in stage.binding["program"]["operations"]
+        ):
+            from .node_edit_commit import private_world
+            from .node_edit_spec import SOURCE
+            wcopy = private_world(self, stage, self.scene.world)
+            wcopy[SOURCE] = int(self.scene.world.session_uid)
+            stage.scene.world = wcopy
 
 
     def copy_world(self, stage):
@@ -220,9 +266,14 @@ class ProgramObjectsMixin(ProgramObjectClonesMixin):
         scene = stage.binding.get("scene")
         from .kept_values import FOLLOW, follow
         stage.extras[FOLLOW] = follow(stage.binding["program"])  # What the program has Blender evaluate.
+        program_ops = tuple(copy.deepcopy(op) for op in ((stage.binding or {}).get("program") or {}).get("operations") or ())
+        stage.extras["program_operations"] = [copy.deepcopy(op) for op in program_ops]
         stage.context = StagedActionContext(stage.scene, stage.collection, objects=stage.objects,
                                            owned_ids=stage.owned_ids, view_layer=stage.view_layer,
-                                           scene_handles=(scene["handle"],) if scene else (), extras=stage.extras)
+                                           scene_handles=(scene["handle"],) if scene else (), extras=stage.extras,
+                                           operations=program_ops)
+        stage.context._stage_owned_ids = stage.owned_ids
+        stage.context.live_scene = self.scene
         stage.context.borrowing = stage.borrowing
         stage.context.originals = stage.originals
         stage.context.collider_binding = stage.binding.get("colliders")

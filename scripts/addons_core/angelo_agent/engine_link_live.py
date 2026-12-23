@@ -39,6 +39,17 @@ def publish(window, link):
     if not engine_link.editors(live=True):
         return 0   # No editor of that project shows live scenes: nothing to show it to (it gets one when it asks).
     path = os.path.join(state["folder"], "live.glb")
+    try:
+        from . import collision_fit_auto
+        followed_scene = engine_link._followed(window)[0]
+        if followed_scene is not None:
+            collision_fit_auto.auto_refit_stale_hulls(
+                followed_scene,
+                say=lambda code, msg: engine_link._broadcast(
+                    asset, {"type": "status", "asset": asset.ident, "code": code, "message": msg}, live=True),
+            )
+    except Exception:
+        pass
     frames_of = getattr(assets.adapter(asset.engine), "live_frames", None) or _whole_scene
     state["exporting"] = True
     started = time.perf_counter()

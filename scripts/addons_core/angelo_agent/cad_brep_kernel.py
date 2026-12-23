@@ -37,9 +37,7 @@ def _ring_inner_rad_m(params, default_m=0.00865):
     return float(default_m)
 
 
-# ---------------------------------------------------------------------------
-# Exact Piegl & Tiller A2.3 NURBS Basis Derivatives & Analytical Surface Normals
-# ---------------------------------------------------------------------------
+# --- Exact Piegl & Tiller A2.3 NURBS Basis Derivatives & Analytical Surface Normals ---
 
 def ders_basis_funs(span, u, degree, n_ders, knots):
     """Piegl & Tiller Algorithm A2.3: B-spline basis functions and up to ``n_ders`` derivatives."""
@@ -134,8 +132,7 @@ def eval_nurbs_surface_with_normal(ctrl_grid, weights, deg_u, deg_v, knots_u, kn
     return pt, tu, tv, nrm
 
 
-def tessellate_nurbs_surface(ctrl_grid, weights=None, deg_u=3, deg_v=3, knots_u=None, knots_v=None,
-                             steps_u=24, steps_v=24):
+def tessellate_nurbs_surface(ctrl_grid, weights=None, deg_u=3, deg_v=3, knots_u=None, knots_v=None, steps_u=24, steps_v=24):
     """Tessellate a rational NURBS surface patch via separable basis matrices ``Bu @ Pw @ Bv.T``."""
     nu, nv = len(ctrl_grid), len(ctrl_grid[0])
     du = min(int(deg_u), nu - 1)
@@ -185,16 +182,12 @@ def tessellate_nurbs_surface(ctrl_grid, weights=None, deg_u=3, deg_v=3, knots_u=
     verts = [tuple(map(float, row)) for row in surf.reshape(-1, 3)]
     normals = [tuple(map(float, row)) for row in nrm.reshape(-1, 3)]
     stride = sv + 1
-    faces = [
-        (iu * stride + iv, iu * stride + iv + 1, (iu + 1) * stride + iv + 1, (iu + 1) * stride + iv)
-        for iu in range(su) for iv in range(sv)
-    ]
+    faces = [(iu * stride + iv, iu * stride + iv + 1, (iu + 1) * stride + iv + 1, (iu + 1) * stride + iv)
+             for iu in range(su) for iv in range(sv)]
     return verts, faces, normals
 
 
-# ---------------------------------------------------------------------------
-# Pure-Python Watertight Native Solid Primitives & B-Rep Operations
-# ---------------------------------------------------------------------------
+# --- Pure-Python Watertight Native Solid Primitives & B-Rep Operations ---
 
 def _make_box_solid(width_mm=20.0, depth_mm=20.0, height_mm=10.0):
     hw, hd, h = 0.0005 * float(width_mm), 0.0005 * float(depth_mm), 0.001 * float(height_mm)
@@ -214,8 +207,7 @@ def _make_cylinder_solid(radius_mm=10.0, height_mm=20.0, segments=48):
     return verts, faces
 
 
-def _make_ring_band_solid(inner_diameter_mm=17.3, thickness_mm=2.0, width_mm=4.0,
-                          profile="COMFORT", seg_u=64, seg_v=20):
+def _make_ring_band_solid(inner_diameter_mm=17.3, thickness_mm=2.0, width_mm=4.0, profile="COMFORT", seg_u=64, seg_v=20):
     """Exact parametric Jewelry Studio ring band solid (mm precision, watertight quad mesh)."""
     r_in = 0.0005 * float(inner_diameter_mm)
     th = 0.001 * float(thickness_mm)
@@ -244,10 +236,8 @@ def _make_ring_band_solid(inner_diameter_mm=17.3, thickness_mm=2.0, width_mm=4.0
 
     verts = [(rad * math.cos(2.0 * math.pi * i / su), rad * math.sin(2.0 * math.pi * i / su), z)
              for i in range(su) for rad, z in cross]
-    faces = [
-        (i * sv + j, ((i + 1) % su) * sv + j, ((i + 1) % su) * sv + (j + 1) % sv, i * sv + (j + 1) % sv)
-        for i in range(su) for j in range(sv)
-    ]
+    faces = [(i * sv + j, ((i + 1) % su) * sv + j, ((i + 1) % su) * sv + (j + 1) % sv, i * sv + (j + 1) % sv)
+             for i in range(su) for j in range(sv)]
     return verts, faces
 
 
@@ -382,9 +372,7 @@ def _apply_native_shell(verts, faces, wall_thickness_m, open_top=True):
     return out_verts, out_faces
 
 
-# ---------------------------------------------------------------------------
-# Parametric Feature Tree Evaluator & Persistence
-# ---------------------------------------------------------------------------
+# --- Parametric Feature Tree Evaluator & Persistence ---
 
 def new_feature_tree(name="CAD_Part", *, units="mm", chord_tol_mm=0.05):
     return {"schema": 1, "name": str(name or "CAD_Part"), "units": str(units or "mm"),
@@ -440,9 +428,7 @@ def evaluate_feature_tree(tree, *, prefer_occt=True):
             ir_m = _ring_inner_rad_m(p, 0.00865)
             th_m = _dim_m(p, "thickness", "thickness_mm", 0.002)
             wd_m = _dim_m(p, "width", "width_mm", 0.004)
-            verts, faces = _make_ring_band_solid(
-                ir_m * 2000.0, th_m * 1000.0, wd_m * 1000.0, p.get("profile", "COMFORT"),
-            )
+            verts, faces = _make_ring_band_solid(ir_m * 2000.0, th_m * 1000.0, wd_m * 1000.0, p.get("profile", "COMFORT"))
         elif ftype == "NURBS_SURFACE" and p.get("ctrl_grid"):
             verts, faces, _n = tessellate_nurbs_surface(
                 p["ctrl_grid"], weights=p.get("weights"),
@@ -502,10 +488,8 @@ def add_feature_to_object(scene, obj, feature_type, params):
     if not (isinstance(raw, str) and raw.strip()) and getattr(obj, "data", None) is not None:
         raw = obj.data.get(CAD_FEATURE_TREE_PROP) if hasattr(obj.data, "get") else None
     if not (isinstance(raw, str) and raw.strip()):
-        raise RefusalError(
-            f"'{getattr(obj, 'name', 'Object')}' is not a parametric Angelo CAD part; "
-            "create a B-Rep Box or Ring before applying parametric Fillet, Chamfer, or Shell."
-        )
+        raise RefusalError(f"'{getattr(obj, 'name', 'Object')}' is not a parametric Angelo CAD part; "
+                           "create a B-Rep Box or Ring before applying parametric Fillet, Chamfer, or Shell.")
     tree = json.loads(raw)
     add_feature(tree, feature_type, params)
     return materialize_parametric_part(scene, tree, existing_obj=obj)

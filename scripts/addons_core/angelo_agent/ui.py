@@ -13,7 +13,7 @@ from bpy.types import AddonPreferences, Menu, Operator
 from . import grant_guard  # noqa: E402  (only the person grants: grant_guard.grant)
 from . import console, docking, preferences_ui, chat_popovers, chat_titles, chat_view, saved_keys_ui, state_paths, native_suggestions, team_account_ui
 from . import antigravity_signin, gemini_subscription, mcp_sessions, script_access, shared_keys_ui
-from . import agent_runtime, camera_preview_setting, runtime_bindings, document_identity, document_scene, external_ui, fab_preferences, job_desktop_prefs, live_windows, parallel_setting, pending_delivery, preference_definitions, rna_guard_prefs, script_errors, strict_protection, text_layout, worker_consent_lead, worker_dispatch, worker_mirror_reader, worker_resume
+from . import acp_harness_ui, agent_runtime, camera_preview_setting, runtime_bindings, document_identity, document_scene, external_ui, fab_preferences, job_desktop_prefs, live_windows, parallel_setting, pending_delivery, preference_definitions, rna_guard_prefs, script_errors, strict_protection, text_layout, worker_consent_lead, worker_dispatch, worker_mirror_reader, worker_resume
 from . import agent_changes_forget, approval_wait, changes_popup, chat_changes, chat_guard, chat_pending, chat_start_states, chat_workspace_notice, conversations_ui, edit_tool_hold, goal_loop, main_wake, model_picker_ui, layout_hold, new_chat_model, project_folder_ui, timer_jobs
 from .ui_kit import paragraph   # Dialog sentences wrap, so a longer translation is never clipped.
 from .pump_guard import keep_alive
@@ -123,8 +123,7 @@ def resolve_collaborator(connection_id):
     models = catalogs().entries.get(connection_id, [])
     if not models:
         raise RuntimeError("Refresh the collaborator's available models before delegating")
-    return {"provider": record["mode"], "name": record["name"], "settings": connection_settings(record["mode"], record=record),
-            "api_key": _memory_keys.get(record["id"], ""), "models": list(models)}
+    return {"provider": record["mode"], "name": record["name"], "settings": connection_settings(record["mode"], record=record), "api_key": _memory_keys.get(record["id"], ""), "models": list(models)}
 
 
 def refresh_connected_models(force=False):
@@ -132,8 +131,7 @@ def refresh_connected_models(force=False):
     for target in _controllers.values():
         catalog.seed(target.state.get("connection_id"), target.models)
     for record in ready_connections():
-        catalog.refresh(record, connection_settings(record["mode"], record=record),
-                        _memory_keys.get(record["id"], ""), force)
+        catalog.refresh(record, connection_settings(record["mode"], record=record), _memory_keys.get(record["id"], ""), force)
 
 
 def choose_model_connection(controller, connection_id, model="", remember=True):
@@ -145,8 +143,7 @@ def choose_model_connection(controller, connection_id, model="", remember=True):
     models = catalogs().entries.get(connection_id, [])
     if not models and connection_id == controller.state.get("connection_id"):
         models = controller.models
-    controller.choose_connection(record["mode"], connection_settings(record["mode"], record=record),
-        _memory_keys.get(record["id"], ""), connection_id, models, model)
+    controller.choose_connection(record["mode"], connection_settings(record["mode"], record=record), _memory_keys.get(record["id"], ""), connection_id, models, model)
     if remember:
         remember_preferred_mode(record["mode"])
         new_chat_model.remember(state_directory(), connection_id, model or "")   # Next new chat starts on it.
@@ -236,8 +233,7 @@ def capture_checkpoint(controller, *, purpose="request", _retain_native=False):
     from .document_checkpoint import capture
     try:
         _capturing_checkpoint = True
-        result = capture(bpy, controller.checkpoints, window, original, capture_mode=policy["capture_mode"],
-                         purpose=purpose, retain_native=_retain_native, load=_document_serial)
+        result = capture(bpy, controller.checkpoints, window, original, capture_mode=policy["capture_mode"], purpose=purpose, retain_native=_retain_native, load=_document_serial)
     finally:
         _capturing_checkpoint = False
     record = result[0] if _retain_native else result
@@ -259,8 +255,7 @@ def console_spaces():
 
 def remember_draft(controller):
     from .editor_types import read_chat_draft
-    visible = [area.spaces.active for _window, area in live_windows.window_areas(bpy.context.window_manager)
-               if console.is_chat(area)]
+    visible = [area.spaces.active for _window, area in live_windows.window_areas(bpy.context.window_manager) if console.is_chat(area)]
     # Prefer visible editors, matching the existing multi-view policy. When all
     # chats are hidden, read their coding buffers without touching Python input.
     for space in visible or [s for _, s in console_spaces()]:
@@ -319,8 +314,7 @@ def connection_settings(mode, prefs=None, record=None):
     # The executables chosen in Preferences go to the launches by ``cli_runtime.choose``, never in settings, which a
     # chat keeps for its lifetime (where a script could change them in place).
     from . import cli_runtime
-    cli_runtime.choose(prefs.codex_path if prefs else "", prefs.claude_path if prefs else "",
-                       getattr(prefs, "opencode_path", ""))
+    acp_harness_ui.choose_paths(cli_runtime, prefs)
     settings = {
         "model": (prefs.claude_model if mode.startswith("claude_") else prefs.codex_model) if prefs and not custom_provider(mode) else "",
         "reuse_codex_login": prefs.reuse_codex_login if prefs else True,
@@ -329,6 +323,8 @@ def connection_settings(mode, prefs=None, record=None):
     }
     if mode == "opencode":
         settings.update(model="", opencode_agent=getattr(prefs, "opencode_agent", "build"))
+    elif mode in ("deepseek_harness", "qwen_code", "minimax_code", "kimi_code"):
+        settings.update(model="")
     if record:
         settings.update(reuse_codex_login=record["reuse_native"], extended_context_1m=record.get("extended_context_1m") is True, connection_id=None if record["reuse_native"] else record["id"], record=record, model=migrate_model(record.get("model") or "", record["mode"]), native_profile=record.get("native_profile"))
     return settings
@@ -430,6 +426,7 @@ def draw_ai_providers(layout, context):
         if group == CODING:
             draw_native_suggestions(layout, store)
             layout.operator("angelo.connect_opencode", text="Connect OpenCode")
+            acp_harness_ui.draw_connect_buttons(layout)
         from .providers_page_model import visible_records   # The feed's rule, as on the canvas.
         records = [r for r in visible_records(sys.modules[__name__], store) if spec_for(r["mode"])["group"] == group]
         if not records:
@@ -443,11 +440,10 @@ def draw_ai_providers(layout, context):
             if not spec_for(record["mode"]).get("connect_only"):   # A Connect-only subscription has no form to edit.
                 (edit := row.operator("angelo.new_connection", text="", icon='GREASEPENCIL')).connection_id, edit.group = record["id"], group
             row.operator("angelo.connection_menu", text="", icon='DOWNARROW_HLT').connection_id = record["id"]
-            method = n_("Subscription") if record["method"] == "SUBSCRIPTION" else n_("API key")
-            if record["mode"] == "opencode":
-                method = n_("OpenCode account")
-            box.label(text=iface_("{provider} · {method} · {status}", provider=PROVIDER_NAMES[record["provider"]],
-                                  method=iface_(method), status=shown(connection_status(record))), translate=False)
+            method = (n_("OpenCode account") if record["mode"] == "opencode" else
+                      n_("Local CLI account") if record["method"] == "LOCAL" else
+                      n_("Subscription") if record["method"] == "SUBSCRIPTION" else n_("API key"))
+            box.label(text=iface_("{provider} · {method} · {status}", provider=PROVIDER_NAMES[record["provider"]], method=iface_(method), status=shown(connection_status(record))), translate=False)
             terms = plan_terms(record["mode"])
             if terms:
                 box.label(text=terms["note"], icon='INFO')
@@ -495,45 +491,21 @@ class ANGELO_Preferences(fab_preferences.FabPreferences, job_desktop_prefs.JobDe
     reasoning: EnumProperty(name="Reasoning", items=[("low", "Low — responsive edits", ""), ("medium", "Medium", ""), ("high", "High — complex planning", "")], default="low")
     # Settings that widen take a change only from the person (grant_guard.setting: the Preferences editor, Angelo's own
     # click paths, never a script, an add-on or a keymap entry, never in background); narrowing is always taken.
-    codex_path: StringProperty(name="Codex executable", subtype="FILE_PATH",
-                               update=grant_guard.setting("codex_path"))
-    opencode_path: StringProperty(name="OpenCode executable", subtype="FILE_PATH",
-                                   update=grant_guard.setting("opencode_path"))
+    codex_path: StringProperty(name="Codex executable", subtype="FILE_PATH", update=grant_guard.setting("codex_path"))
+    opencode_path: StringProperty(name="OpenCode executable", subtype="FILE_PATH", update=grant_guard.setting("opencode_path"))
     opencode_agent: StringProperty(name="OpenCode agent", default="build", update=grant_guard.setting("opencode_agent"))
-    claude_path: StringProperty(name="Claude Code executable", subtype="FILE_PATH",
-                                update=grant_guard.setting("claude_path"))
+    deepseek_harness_path: StringProperty(name="DeepSeek Harness executable", subtype="FILE_PATH", update=grant_guard.setting("deepseek_harness_path"))
+    qwen_code_path: StringProperty(name="Qwen Code executable", subtype="FILE_PATH", update=grant_guard.setting("qwen_code_path"))
+    minimax_code_path: StringProperty(name="MiniMax Code executable", subtype="FILE_PATH", update=grant_guard.setting("minimax_code_path"))
+    kimi_code_path: StringProperty(name="Kimi Code executable", subtype="FILE_PATH", update=grant_guard.setting("kimi_code_path"))
+    claude_path: StringProperty(name="Claude Code executable", subtype="FILE_PATH", update=grant_guard.setting("claude_path"))
     default_project_folder: StringProperty(name="Default project folder", subtype="DIR_PATH", default="", update=grant_guard.setting("default_project_folder"), description="Default folder where Angelo saves renders, exports and files for new unsaved scenes")
-    reuse_codex_login: BoolProperty(name="Use existing native Codex sign-in", default=True,
-                                   update=grant_guard.setting("reuse_codex_login"),
-                                   description="Use your CLI's existing login; configuration overrides are process-local. API-key mode always uses its own profile")
-    allow_local_cli: BoolProperty(name="Allow apps on this computer to reach Angelo", default=False,
-                                  update=grant_guard.setting("allow_local_cli"),
-                                  description="Let AI apps and coding agents on this computer, running as you, use Angelo through "
-                                              "its MCP server and `angelo` CLI; edits wait for your approval. Off by default")
-    # Standing helper consent (doc/angelo/model_routing.rst): drawn in
-    # AI Providers and the add-on preferences so it can be turned off.
-    helper_standing_consent: BoolProperty(
-        name="Run fast helper models without asking", default=True,
-        update=grant_guard.setting("helper_standing_consent"),
-        description="Let the agent consult a fast model (for example Claude Haiku) on the same connection "
-                    "without an approval click. Each consultation is still shown in the chat and recorded with "
-                    "its usage; other accounts or providers always ask")
-    # Always allow scripts: a view of the choice always_allow.py saves; only the person changes it (the setter's guard).
-    always_allow_scripts: BoolProperty(
-        name="Always allow scripts", get=always_allow_get, set=always_allow_set,
-        description=" ".join(("In chats set to Auto, connected apps' chats included, run Angelo's agent's Python scripts "
-                              "without asking (never code an app sends itself).", script_access.SENTENCE,
-                              "Ask before changes still asks; Read only still refuses")))
-    # Voice is hidden by default until it can be tested properly; this opt-in shows the microphone again (voice_ui.py).
-    experimental_voice: BoolProperty(name="Experimental voice", default=False,
-                                     description="Show the microphone in the chat. Needs macOS, a ChatGPT (Codex) connection "
-                                                 "and ffmpeg/ffplay; not yet tested with real microphone audio")
-    # Off by default pending a product decision on its presentation (see
-    # context_rebase). Not drawn in the preferences UI yet.
-    context_rebase_tokens: IntProperty(name="Refresh Claude context at (tokens)", default=0, min=0, max=1000000,
-                                       description="When a Claude chat's measured prompt reaches this size, its next message "
-                                                   "starts a fresh model session seeded from the chat's task memory, requests, "
-                                                   "recent results and open previews. 0 turns this off")
+    reuse_codex_login: BoolProperty(name="Use existing native Codex sign-in", default=True, update=grant_guard.setting("reuse_codex_login"), description="Use your CLI's existing login; configuration overrides are process-local. API-key mode always uses its own profile")
+    allow_local_cli: BoolProperty(name="Allow apps on this computer to reach Angelo", default=False, update=grant_guard.setting("allow_local_cli"), description="Let AI apps and coding agents on this computer, running as you, use Angelo through its MCP server and `angelo` CLI; edits wait for your approval. Off by default")
+    helper_standing_consent: BoolProperty(name="Run fast helper models without asking", default=True, update=grant_guard.setting("helper_standing_consent"), description="Let the agent consult a fast model (for example Claude Haiku) on the same connection without an approval click. Each consultation is still shown in the chat and recorded with its usage; other accounts or providers always ask")
+    always_allow_scripts: BoolProperty(name="Always allow scripts", get=always_allow_get, set=always_allow_set, description=" ".join(("In chats set to Auto, connected apps' chats included, run Angelo's agent's Python scripts without asking (never code an app sends itself).", script_access.SENTENCE, "Ask before changes still asks; Read only still refuses")))
+    experimental_voice: BoolProperty(name="Experimental voice", default=False, description="Show the microphone in the chat (macOS, Windows, Linux). Needs a ChatGPT (Codex) connection and ffmpeg/ffplay or optional sounddevice")
+    context_rebase_tokens: IntProperty(name="Refresh Claude context at (tokens)", default=0, min=0, max=1000000, description="When a Claude chat's measured prompt reaches this size, its next message starts a fresh model session seeded from the chat's task memory, requests, recent results and open previews. 0 turns this off")
 
     def draw(self, context):
         self.layout.label(text="Connections are in Preferences > AI Providers.")
@@ -764,8 +736,7 @@ class ANGELO_OT_new_connection(Operator):
                 if mode in HTTP_MODES and _memory_keys.get(record["id"]):
                     _api_connections.start(record, _memory_keys[record["id"]])
                 if secret and mode == "codex_api":
-                    _authentication.start(mode, connection_settings(mode, record=record), state_directory(),
-                                          login=True, identity=record["id"], api_key=secret)
+                    _authentication.start(mode, connection_settings(mode, record=record), state_directory(), login=True, identity=record["id"], api_key=secret)
             elif not self.connection_id and not record["reuse_native"]:
                 _authentication.start(mode, connection_settings(mode, record=record), state_directory(), login=True, identity=record["id"])
         except Exception as error:
@@ -806,8 +777,7 @@ class ANGELO_OT_connection_menu(Operator):
             elif is_native_signin(record["mode"]):
                 menu.layout.operator("angelo.connection_signin", text="Reconnect").connection_id = record["id"]
             if saved_keys_ui.can_load(record, bool(_memory_keys.get(record["id"]))):
-                menu.layout.operator("angelo.connection_load_key",
-                                     text=iface_(saved_keys_ui.store_text().load_label), translate=False).connection_id = record["id"]
+                menu.layout.operator("angelo.connection_load_key", text=iface_(saved_keys_ui.store_text().load_label), translate=False).connection_id = record["id"]
             menu.layout.operator("angelo.connection_check", text="Refresh status").connection_id = record["id"]
             menu.layout.separator()
             menu.layout.operator("angelo.connection_remove", icon='X').connection_id = record["id"]
@@ -1375,8 +1345,7 @@ class ANGELO_MT_sessions(Menu):
             elif controller and controller.busy:
                 title = iface_("Working · {title}", title=title)
             row = self.layout.row()
-            row.operator("angelo.switch_session", text=title, translate=False,
-                         icon='CHECKMARK' if record["id"] == current.state["id"] else 'NONE').session_id = record["id"]
+            row.operator("angelo.switch_session", text=title, translate=False, icon='CHECKMARK' if record["id"] == current.state["id"] else 'NONE').session_id = record["id"]
 
 
 class ANGELO_OT_stop(Operator):
@@ -1901,8 +1870,7 @@ def pump():
                                                         session_id=target.state["id"])
                 def commit_mutation(target, call):
                     with bpy.context.temp_override(window=window):
-                        return bpy.ops.angelo.commit_native_job('EXEC_DEFAULT', True,
-                            call_id=call.id, session_id=target.state["id"])
+                        return bpy.ops.angelo.commit_native_job('EXEC_DEFAULT', True, call_id=call.id, session_id=target.state["id"])
                 from .controller import pump_controller_tools
                 _tool_pump_cursor = pump_controller_tools(
                     controllers, _tool_pump_cursor, BlenderExecutor(window), document_key(), apply_mutation,
@@ -1966,6 +1934,9 @@ def document_load_pre(filepath, *_args):
     agent_target_labels.clear()
     from .memory_project_ui import clear
     clear()
+    _vrr = sys.modules.get(__package__ + ".view_render_runner")
+    if _vrr is not None:
+        _vrr.release_look_persistent()
     if _restoring_snapshot:
         return
     document_identity.follow(sys.modules[__name__], left)
@@ -2006,6 +1977,11 @@ def invalidate_workspace_state(reason):
     from .native_preview_images import clear; clear()
     agent_target_labels.clear()
     write_roots.on_undo_redo()
+    try:
+        from .view_render_runner import release_look_persistent
+        release_look_persistent(None)
+    except Exception:
+        pass
     for controller in tuple(c for c in _controllers.values()  # Not a worker's, bound or hosted in it (worker_mirror).
                             if not getattr(c, "remote_executor", None) and not getattr(c, "hosted_in_worker", False)):
         controller.cancel_tools("Native state changed by " + reason + "; uncommitted work was cancelled")  # i18n: tool-result error returned to the model
@@ -2189,6 +2165,9 @@ def unregister():
     main_wake.unbind_timer()
     from . import edit_tool_hold
     edit_tool_hold.clear()
+    _vrr = sys.modules.get(__package__ + ".view_render_runner")
+    if _vrr is not None:
+        _vrr.release_look_persistent()
     if document_load_pre in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.remove(document_load_pre)
     if document_load_post in bpy.app.handlers.load_post:
