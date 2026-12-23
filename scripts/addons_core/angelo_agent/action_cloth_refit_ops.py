@@ -81,16 +81,16 @@ def _live_name(context, ref, fallback_obj):
 def apply_cloth_refit_avatar(context, obj, operation):
     """Staged kernel for ``cloth_refit_avatar``: profile-free align + XPBD collision + weight repaint."""
     params = operation["parameters"]
-    _mesh(context, obj)
+    _mesh(context, obj, max_vertices=MAX_GARMENT_VERTS)
     _require_private_keys(context, obj)
     _check_not_linked_or_override(obj, "cloth_refit_avatar target")
 
     body_obj = context.resolve(params["body_object"])
-    _mesh(context, body_obj, readonly=True)
+    _mesh(context, body_obj, readonly=True, max_vertices=MAX_BODY_VERTS)
     src_body = None
     if params["source_body"] is not None:
         src_body = context.resolve(params["source_body"])
-        _mesh(context, src_body, readonly=True)
+        _mesh(context, src_body, readonly=True, max_vertices=MAX_BODY_VERTS)
     arm_obj = _resolve_armature(context, params, body_obj, "cloth_refit_avatar")
 
     if len(obj.data.vertices) > MAX_GARMENT_VERTS:
@@ -147,14 +147,14 @@ def apply_cloth_refit_clipping_fix(context, obj, operation):
     """Staged kernel for ``cloth_refit_clipping_fix``: multi-pose clipping scan & automatic repair."""
     params = operation["parameters"]
     scan_only = bool(params.get("scan_only", False))
-    _mesh(context, obj, readonly=scan_only)
+    _mesh(context, obj, readonly=scan_only, max_vertices=MAX_GARMENT_VERTS)
     if not scan_only:
         _require_private_keys(context, obj)
         _check_not_linked_or_override(obj, "cloth_refit_clipping_fix target")
 
     writes_body = cloth_refit_writes_body("cloth_refit_clipping_fix", params)
     body_obj = context.resolve(params["body_object"])
-    _mesh(context, body_obj, readonly=(not writes_body))
+    _mesh(context, body_obj, readonly=(not writes_body), max_vertices=MAX_BODY_VERTS)
     if writes_body:
         _check_not_linked_or_override(body_obj, "cloth_refit_clipping_fix body_object")
     arm_obj = _resolve_armature(context, params, body_obj, "cloth_refit_clipping_fix")
@@ -220,14 +220,14 @@ def apply_cloth_refit_clipping_fix(context, obj, operation):
 def apply_cloth_refit_export_toggle(context, obj, operation):
     """Staged kernel for ``cloth_refit_export_toggle``: Shape Key export + body sync + toggle setup."""
     params = operation["parameters"]
-    _mesh(context, obj)
+    _mesh(context, obj, max_vertices=MAX_GARMENT_VERTS)
     _require_private_keys(context, obj)
     _check_not_linked_or_override(obj, "cloth_refit_export_toggle target")
 
     mode = params["export_mode"]
     writes_body = cloth_refit_writes_body("cloth_refit_export_toggle", params)
     body_obj = context.resolve(params["body_object"])
-    _mesh(context, body_obj, readonly=(not writes_body))
+    _mesh(context, body_obj, readonly=(not writes_body), max_vertices=MAX_BODY_VERTS)
     if writes_body:
         _check_not_linked_or_override(body_obj, "cloth_refit_export_toggle body_object")
     arm_obj = None

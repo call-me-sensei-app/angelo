@@ -12,6 +12,7 @@ import bpy
 
 from .action_budget import _modifier_bound, _update_stage
 from .action_context import _mesh, _readback
+from .cloth_refit_spec import MAX_BODY_VERTS, MAX_GARMENT_VERTS
 from .cloth_refit_weights import find_body_armature
 from .garment_studio_ops import (
     apply_garment_trim_and_shade,
@@ -48,7 +49,7 @@ def apply_garment_pattern_create(context, _obj, operation):
     """Staged creation kernel for ``garment_pattern_create``."""
     params = operation["parameters"]
     body_obj = context.resolve(params["body_object"])
-    _mesh(context, body_obj, readonly=True)
+    _mesh(context, body_obj, readonly=True, max_vertices=MAX_BODY_VERTS)
     arm_obj = _resolve_armature(context, params, body_obj, "garment_pattern_create")
     try:
         created, res = create_pattern_garment_obj(
@@ -86,18 +87,18 @@ def apply_garment_pattern_create(context, _obj, operation):
 def apply_garment_sew_drape(context, obj, operation):
     """Staged kernel for ``garment_sew_drape`` (supports simultaneous multi-layer drape)."""
     params = operation["parameters"]
-    _mesh(context, obj)
+    _mesh(context, obj, max_vertices=MAX_GARMENT_VERTS)
     _require_private_keys(context, obj)
     _check_not_linked(obj, "garment_sew_drape target")
 
     body_obj = context.resolve(params["body_object"])
-    _mesh(context, body_obj, readonly=True)
+    _mesh(context, body_obj, readonly=True, max_vertices=MAX_BODY_VERTS)
     arm_obj = _resolve_armature(context, params, body_obj, "garment_sew_drape")
 
     extra_objs = []
     for ref in params["garments"]:
         g_obj = context.resolve(ref)
-        _mesh(context, g_obj)
+        _mesh(context, g_obj, max_vertices=MAX_GARMENT_VERTS)
         _require_private_keys(context, g_obj)
         _check_not_linked(g_obj, "garment_sew_drape garment")
         extra_objs.append(g_obj)
@@ -137,11 +138,11 @@ def apply_garment_sew_drape(context, obj, operation):
 def apply_garment_quad_finalize(context, obj, operation):
     """Staged kernel for ``garment_quad_finalize``."""
     params = operation["parameters"]
-    _mesh(context, obj)
+    _mesh(context, obj, max_vertices=MAX_GARMENT_VERTS)
     _require_private_keys(context, obj)
     _check_not_linked(obj, "garment_quad_finalize target")
     body_obj = context.resolve(params["body_object"])
-    _mesh(context, body_obj, readonly=True)
+    _mesh(context, body_obj, readonly=True, max_vertices=MAX_BODY_VERTS)
 
     try:
         res = finalize_garment_quads(
@@ -165,7 +166,7 @@ def apply_garment_quad_finalize(context, obj, operation):
 def apply_garment_trim_shade(context, obj, operation):
     """Staged kernel for ``garment_trim_shade``."""
     params = operation["parameters"]
-    _mesh(context, obj)
+    _mesh(context, obj, max_vertices=MAX_GARMENT_VERTS)
     _require_private_keys(context, obj)
     _check_not_linked(obj, "garment_trim_shade target")
 

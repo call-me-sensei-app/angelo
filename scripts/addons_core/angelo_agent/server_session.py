@@ -170,7 +170,7 @@ class HeadlessSession:
                     init_dict[k] = str(v)
             load_payload = {
                 k: str(init_dict[k])
-                for k in ("input_blend", "blend_b64", "input_glb", "glb_b64",
+                for k in ("input_blend", "blend_b64", "input_glb", "glb_b64", "input_file",
                           "_staged_upload_path", "_staged_upload_ext")
                 if init_dict.get(k)
             }

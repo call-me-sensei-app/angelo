@@ -93,7 +93,13 @@ def _private_root_snapshot(state_directory=None, environ=None):
 def _is_private_path(path, *, state_directory=None, environ=None, extra_roots=(), extra_families=()):
     target = Path(os.path.abspath(str(path)))
     ancestors = [target, *target.parents]
-    existing_ancestors = [anc for anc in ancestors if anc.exists()]
+    existing_ancestors = []
+    for anc in ancestors:
+        try:
+            if anc.exists():
+                existing_ancestors.append(anc)
+        except OSError:
+            pass
     candidates = [str(target)]
     try:
         candidates.append(os.path.realpath(str(target)))
@@ -106,7 +112,11 @@ def _is_private_path(path, *, state_directory=None, environ=None, extra_roots=()
     for root in roots:
         root_path = Path(os.path.abspath(str(root)))
         # Primary check: filesystem (st_dev, st_ino) identity across existing ancestors (immune to macOS case folding).
-        if root_path.exists():
+        try:
+            root_exists = root_path.exists()
+        except OSError:
+            root_exists = False
+        if root_exists:
             for anc in existing_ancestors:
                 if _same_file(anc, root_path):
                     return True
@@ -129,10 +139,18 @@ def _is_private_path(path, *, state_directory=None, environ=None, extra_roots=()
     for parent, prefix in families:
         parent_path = Path(os.path.abspath(str(parent)))
         pref_fold = prefix.casefold() if sys.platform in ("darwin", "win32") else os.path.normcase(prefix)
-        if parent_path.exists():
+        try:
+            parent_exists = parent_path.exists()
+        except OSError:
+            parent_exists = False
+        if parent_exists:
             for anc in ancestors:
                 anc_parent = anc.parent
-                if anc_parent != anc and anc_parent.exists() and _same_file(anc_parent, parent_path):
+                try:
+                    anc_parent_exists = anc_parent != anc and anc_parent.exists()
+                except OSError:
+                    anc_parent_exists = False
+                if anc_parent_exists and _same_file(anc_parent, parent_path):
                     name_fold = anc.name.casefold() if sys.platform in ("darwin", "win32") else os.path.normcase(anc.name)
                     if name_fold.startswith(pref_fold):
                         return True
@@ -355,6 +373,12 @@ def _check_blend_path(raw, *, must_exist, require_absolute=False, label="file", 
             raise ValueError(f"{label} must be an absolute .blend file path")
         path = Path.cwd() / path
     if path.suffix.lower() != ".blend":
+        if path.suffix.lower() in (".fbx", ".glb", ".gltf", ".usd", ".usdc", ".usda", ".usdz",
+                                   ".obj", ".abc", ".stl", ".ply", ".step", ".stp", ".iges", ".igs", ".dxf", ".3dm"):
+            raise ValueError(
+                f"{label} must end with .blend (open a working .blend with mode='background', "
+                "then call angelo_import_file to import 3D/CAD files)"
+            )
         raise ValueError(f"{label} must end with .blend")
     check_no_link_ancestors(path, include_leaf=must_exist or os.path.lexists(path), label=label)
     if _is_private_path(path, state_directory=state_directory, environ=environ):

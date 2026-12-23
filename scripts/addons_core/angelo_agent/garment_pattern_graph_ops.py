@@ -8,11 +8,12 @@ import json
 import bpy
 
 from . import card_scene
-from .action_budget import _update_stage
+from .action_budget import _modifier_bound, _update_stage
 from .action_context import _mesh, _readback
 from .cloth_fabric_kes import read_panel_fabrics, resolve_directional_fabric, write_panel_fabrics
 from .cloth_refit_ops import check_readable_meshes, check_writable_targets
-from .cloth_refit_weights import find_body_armature
+from .cloth_refit_spec import MAX_BODY_VERTS, MAX_GARMENT_VERTS
+from .cloth_refit_weights import find_body_armature, repaint_garment_weights
 from .display_text import Text, error_message
 from .garment_pattern_graph import build_template_graph, inspect_pattern_graph_summary
 from .garment_pattern_graph_mesh import (
@@ -59,6 +60,25 @@ def read_garment_graph(obj, *, allow_fallback=False):
     return build_template_graph("PULLOVER_HOODIE")
 
 
+def _transfer_pattern_weights(garment_obj, body_obj, armature_obj):
+    """Transfer bone weights and bind ARMATURE modifier after Pattern Graph drape when body is rigged."""
+    if garment_obj is None or body_obj is None:
+        return None
+    arm = armature_obj or find_body_armature(body_obj)
+    if arm is None:
+        return None
+    try:
+        meta = json.loads(str(garment_obj.data.get("angelo_garment_pattern", "{}")))
+    except (TypeError, ValueError):
+        meta = {}
+    seams = meta.get("seam_pairs") or None
+    return repaint_garment_weights(
+        body_obj, garment_obj, arm,
+        smooth_iters=4, preserve_rigid_islands=True, max_influences=4,
+        weight_transfer_mode="GEODESIC", seam_pairs=seams,
+    )
+
+
 def execute_pattern_graph_op(
     scene, *, operation="INSPECT", garment_obj=None, body_obj=None, armature_obj=None,
     name=None, template="PULLOVER_HOODIE", mesh_resolution_mm=None, panels=(), seams=(),
@@ -92,6 +112,9 @@ def execute_pattern_graph_op(
                 obj, body_obj, scene, frames=sim_frames, substeps=substeps, iterations=iterations,
                 thicken_collision_only=thicken_collision_only, view_layer=view_layer,
             )
+            w_res = _transfer_pattern_weights(obj, body_obj, armature_obj)
+            if w_res is not None:
+                res["weights_written"] = w_res
         return obj, res
 
     if garment_obj is None or garment_obj.type != "MESH":
@@ -116,6 +139,9 @@ def execute_pattern_graph_op(
             garment_obj, body_obj, scene, frames=sim_frames, substeps=substeps, iterations=iterations,
             thicken_collision_only=thicken_collision_only, view_layer=view_layer,
         )
+        w_res = _transfer_pattern_weights(garment_obj, body_obj, armature_obj)
+        if w_res is not None:
+            sim_res["weights_written"] = w_res
         return garment_obj, sim_res
 
     graph = read_garment_graph(garment_obj, allow_fallback=False)
@@ -207,6 +233,9 @@ def execute_pattern_graph_op(
                 garment_obj, body_obj, scene, frames=sim_frames, substeps=substeps, iterations=iterations,
                 thicken_collision_only=thicken_collision_only, view_layer=view_layer,
             )
+            w_res = _transfer_pattern_weights(garment_obj, body_obj, armature_obj)
+            if w_res is not None:
+                res["weights_written"] = w_res
         return garment_obj, res
     else:
         raise ValueError("Unsupported garment_pattern_graph operation %r" % (op,))
@@ -220,6 +249,9 @@ def execute_pattern_graph_op(
             obj, body_obj, scene, frames=sim_frames, substeps=substeps, iterations=iterations,
             thicken_collision_only=thicken_collision_only, view_layer=view_layer,
         )
+        w_res = _transfer_pattern_weights(obj, body_obj, armature_obj)
+        if w_res is not None:
+            res["weights_written"] = w_res
     return obj, res
 
 
@@ -233,9 +265,9 @@ def apply_garment_pattern_graph(context, operation):
     arm_obj = context.resolve(params["armature"]) if params.get("armature") is not None else None
 
     if garment_obj is not None:
-        _mesh(context, garment_obj, readonly=is_readonly)
+        _mesh(context, garment_obj, readonly=is_readonly, max_vertices=MAX_GARMENT_VERTS)
     if body_obj is not None:
-        _mesh(context, body_obj, readonly=True)
+        _mesh(context, body_obj, readonly=True, max_vertices=MAX_BODY_VERTS)
         if arm_obj is None:
             arm_obj = find_body_armature(body_obj)
     elif arm_obj is not None and arm_obj.type != "ARMATURE":
@@ -267,7 +299,9 @@ def apply_garment_pattern_graph(context, operation):
     writes = {}
     g_ref = params.get("garment_object")
     if not is_readonly and op not in ("BUILD", "PRESET_TEMPLATE") and isinstance(g_ref, str) and not g_ref.startswith("$"):
-        writes[g_ref] = ["object", "mesh", "materials", "vertex_groups", "kind:garment_pattern_graph"]  # i18n: staged program mutation token
+        writes[g_ref] = ["object", "mesh", "materials", "modifiers", "vertex_groups", "kind:garment_pattern_graph"]  # i18n: staged program mutation token
+    if arm_obj is not None and obj is not None and (op == "SIMULATE" or params["simulate"]):
+        _modifier_bound(context, obj, prospective=True)
     mutated_topo = (
         op in ("EDIT_PANEL", "DELETE_PANEL", "ADD_SEAM", "EDIT_SEAM", "REMOVE_SEAM")
         or (op == "SNAPSHOT" and params["snapshot_mode"] == "RESTORE")

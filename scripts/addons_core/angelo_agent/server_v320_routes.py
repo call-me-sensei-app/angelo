@@ -12,7 +12,10 @@ import urllib.parse
 
 from . import cas_chunk_sync, video_conform, video_conform_ffmpeg as vff
 
-_ALLOWED_UPLOAD_EXTS = frozenset({".blend", ".glb", ".gltf", ".obj", ".usd", ".usda", ".usdc"})
+_ALLOWED_UPLOAD_EXTS = frozenset({
+    ".blend", ".fbx", ".glb", ".gltf", ".usd", ".usdc", ".usda", ".usdz",
+    ".obj", ".abc", ".stl", ".ply", ".step", ".stp", ".iges", ".igs", ".dxf", ".3dm",
+})
 _FRAME_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".exr", ".tif", ".tiff"})
 _VIDEO_EXTS = frozenset({".mp4", ".mov", ".mkv", ".webm"})
 _AUDIO_EXTS = frozenset({".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg"})

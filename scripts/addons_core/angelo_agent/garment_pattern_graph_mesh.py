@@ -192,6 +192,9 @@ def build_garment_mesh_from_graph(
         tess = tessellate_panel_2d(norm_panel, mesh_resolution_mm=res_mm)
         pts_3d = place_panel_3d(tess["pts_2d_m"], norm_panel, frame, panel_index=pid)
         tess["tris"] = _orient_panel_tris_outward(pts_3d, tess["tris"], norm_panel.get("placement"), frame)
+        orient = getattr(frame, "orient", None)
+        if orient is not None and not orient.is_canonical:
+            pts_3d = orient.from_canonical(pts_3d)
 
         overrides = {k: norm_panel[k] for k in ("color", "elastic_shrink", "puckering") if norm_panel.get(k) is not None}
         if isinstance(norm_panel.get("fabric_overrides"), dict):
@@ -289,6 +292,11 @@ def build_garment_mesh_from_graph(
     mesh[PATTERN_GRAPH_PROP] = json.dumps(graph_norm)
     write_panel_fabrics(mesh, panel_fabrics)
     primary_fab = panel_meshes[0]["fabric"]["fabric_preset"]
+    fwd_xy = [0.0, -1.0]
+    orient = getattr(frame, "orient", None)
+    if orient is not None:
+        fx, fy, _fz = orient.world_vec_from_canonical_tuple(0.0, -1.0, 0.0)
+        fwd_xy = [round(float(fx), 6), round(float(fy), 6)]
     mesh[PATTERN_META_PROP] = json.dumps({
         "block": "CUSTOM_GRAPH", "fabric_preset": primary_fab,
         "layer_order": int(panel_meshes[0]["panel"].get("layer_order") or 1),
@@ -299,7 +307,7 @@ def build_garment_mesh_from_graph(
         "vert_puckering": {str(k): round(float(v), 3) for k, v in seam_res["vert_puckering"].items()},
         "fold_edge_angles": {f"{a},{b}": round(float(v), 4) for (a, b), v in seam_res["fold_edge_angles"].items()},
         "seam_edge_elastic": {f"{a},{b}": round(float(v), 4) for (a, b), v in seam_res["seam_edge_elastic"].items()},
-        "uv_pack_scale": pack_scale, "seams_welded": False,
+        "uv_pack_scale": pack_scale, "seams_welded": False, "forward_xy": fwd_xy,
     })
     mesh.update()
     return obj, {

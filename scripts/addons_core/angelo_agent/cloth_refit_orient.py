@@ -13,11 +13,14 @@ import math
 import re
 
 
-_SIDE_SUFFIX_L = (".l", "_l", "-l", " left", "_left", ".left")
-_SIDE_SUFFIX_R = (".r", "_r", "-r", " right", "_right", ".right")
-_SIDE_PREFIX_L = ("l_", "left_", "left.")
-_SIDE_PREFIX_R = ("r_", "right_", "right.")
+_SIDE_SUFFIX_L = (".l", "_l", "-l", " left", "_left", ".left", "-left")
+_SIDE_SUFFIX_R = (".r", "_r", "-r", " right", "_right", ".right", "-right")
+_SIDE_PREFIX_L = ("l_", "l.", "l-", "left_", "left.", "left-", "left ")
+_SIDE_PREFIX_R = ("r_", "r.", "r-", "right_", "right.", "right-", "right ")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_INFIX_SIDE_RE = re.compile(r"^(.*?)[\s._-]+(left|right|l|r)[\s._-]+(.+)$", re.IGNORECASE)
+_CAMEL_SIDE_PREFIX_RE = re.compile(r"^(Left|Right)([A-Z0-9].*)$")
+_CAMEL_SIDE_SUFFIX_RE = re.compile(r"^(.+?[a-z0-9])(Left|Right)$")
 
 
 @dataclass(frozen=True)
@@ -116,7 +119,10 @@ def identity_orient(origin_xy=(0.0, 0.0)):
 
 
 def _split_side_base(name):
-    low = name.lower().strip()
+    raw = str(name or "").strip()
+    if ":" in raw:
+        raw = raw.rsplit(":", 1)[-1].strip()
+    low = raw.lower()
     for suf in _SIDE_SUFFIX_L:
         if low.endswith(suf):
             return "L", _NON_ALNUM_RE.sub("", low[:-len(suf)])
@@ -129,7 +135,48 @@ def _split_side_base(name):
     for pre in _SIDE_PREFIX_R:
         if low.startswith(pre):
             return "R", _NON_ALNUM_RE.sub("", low[len(pre):])
+    # Mixamo / Unity Humanoid CamelCase prefixes/suffixes (e.g. LeftArm, RightUpperArm, ShoulderLeft).
+    m_pre = _CAMEL_SIDE_PREFIX_RE.match(raw)
+    if m_pre:
+        side = "L" if m_pre.group(1) == "Left" else "R"
+        return side, _NON_ALNUM_RE.sub("", m_pre.group(2).lower())
+    m_suf = _CAMEL_SIDE_SUFFIX_RE.match(raw)
+    if m_suf:
+        side = "L" if m_suf.group(2) == "Left" else "R"
+        return side, _NON_ALNUM_RE.sub("", m_suf.group(1).lower())
+    # VRM / 3ds Max Biped / UE infix markers (e.g. J_Bip_L_UpperArm, Bip001 L UpperArm).
+    m_in = _INFIX_SIDE_RE.match(raw)
+    if m_in:
+        tok = m_in.group(2).lower()
+        side = "L" if tok in ("l", "left") else "R"
+        return side, _NON_ALNUM_RE.sub("", (m_in.group(1) + m_in.group(3)).lower())
     return "", ""
+
+
+def skeleton_vertical_bounds(verts, bones):
+    """Return ``(z_min, z_max, is_partial_mesh)`` anchored to full skeleton height for modular meshes."""
+    import numpy as np
+
+    z = verts[:, 2]
+    z_min, z_max = float(np.min(z)), float(np.max(z))
+    mesh_h = max(z_max - z_min, 1e-4)
+    if not bones or len(bones) < 4:
+        return z_min, z_max, False
+    deform = [b for b in bones if b.get("deform", True)] or list(bones)
+    zs = []
+    for b in deform:
+        h, t = b["head"], b["tail"]
+        blen = math.sqrt((t[0] - h[0]) ** 2 + (t[1] - h[1]) ** 2 + (t[2] - h[2]) ** 2)
+        if blen > 1e-4:
+            zs.append(float(h[2]))
+            zs.append(float(t[2]))
+    if len(zs) < 6:
+        return z_min, z_max, False
+    b_zmin, b_zmax = min(zs), max(zs)
+    b_h = b_zmax - b_zmin
+    if b_h > mesh_h * 1.35:
+        return min(z_min, b_zmin), max(z_max, b_zmax), True
+    return z_min, z_max, False
 
 
 def _lateral_from_bones(bones, height):
@@ -205,13 +252,15 @@ def infer_avatar_orientation(body_verts, bones=None):
     z = verts[:, 2]
     z_min, z_max = float(np.min(z)), float(np.max(z))
     height = max(z_max - z_min, 1e-4)
+    ref_z_min, ref_z_max, _is_partial = skeleton_vertical_bounds(verts, bones)
+    ref_height = max(ref_z_max - ref_z_min, height)
     t = (z - z_min) / height
     mid = verts[(t >= 0.45) & (t <= 0.68)]
     if len(mid) < 4:
         mid = verts
     ox, oy = float(np.median(mid[:, 0])), float(np.median(mid[:, 1]))
 
-    lat = _lateral_from_bones(bones, height)
+    lat = _lateral_from_bones(bones, ref_height)
     if lat is None:
         # Geometric PCA on shoulder/torso band (0.52..0.85 H) where body is wider laterally than deep.
         band = verts[(t >= 0.52) & (t <= 0.85)]

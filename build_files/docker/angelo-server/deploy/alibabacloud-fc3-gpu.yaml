@@ -6,7 +6,7 @@
 # worker pool + idle/PreStop session parking + HeaderField session affinity.
 #
 # 1. Push linux/amd64 image to Alibaba Cloud ACR (enable ACR Enterprise Image Acceleration for fast cold starts):
-#      scripts/angelo/publish_server_images.sh --variant gpu --tag 3.3.0 \
+#      scripts/angelo/publish_server_images.sh --variant gpu --tag 3.3.1 \
 #        --registry registry.ap-southeast-1.aliyuncs.com/$ANGELO_ACR_NAMESPACE/angelo-server --push
 # 2. Export secrets and deploy:
 #      export ANGELO_ACR_NAMESPACE=your-acr-namespace
@@ -28,7 +28,7 @@ access: default
 vars:
   region: ${env(ALIBABA_CLOUD_REGION, 'ap-southeast-1')}
   acrNamespace: ${env(ANGELO_ACR_NAMESPACE)}
-  imageVersion: ${env(ANGELO_SERVER_VERSION, '3.3.0')}
+  imageVersion: ${env(ANGELO_SERVER_VERSION, '3.3.1')}
 
 resources:
   angelo_server_gpu:

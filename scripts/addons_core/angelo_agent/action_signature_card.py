@@ -44,6 +44,8 @@ TASK_VERB_CHOOSER = (
     "- Material, World, Light, Geometry Nodes, or Compositor graph -> node_graph_patch",
     "- Unified PBR material or GN modifier inputs -> material_pbr_setup, modifier_input_set",
     "- Armature, bones, skinning, weights, IK, bone constraints -> armature_create, bones_from_data, skin_bind, weights_op, ik_setup, bone_constraint_manage",
+    "- Clothing, pattern sewing, draping, cloth refit & clipping repair -> garment_pattern_create, garment_sew_drape, garment_quad_finalize, garment_trim_shade, garment_pattern_graph, cloth_refit_avatar, cloth_refit_clipping_fix, cloth_refit_export_toggle",
+    "- Sandboxed FBX/GLB/glTF/OBJ/STL import or export inside a scene program -> asset_import, asset_export",
     "- World HDRI/sky, view-layer passes/AOVs, collections, append/link, data transfer, orphans -> scene_hygiene_ops (image PACK/UNPACK: image_manage)",
 )
 

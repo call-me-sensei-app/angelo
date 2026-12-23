@@ -29,41 +29,15 @@ from pathlib import Path
 
 from . import external_cli_protocol as protocol, external_requests, nofollow, worker_refusals  # noqa: F401
 from .external_background_cli import (  # noqa: F401 - re-exported for callers/tests.
-    MAX_BATCH_CALLS,
-    _B36,
-    _PublishDeniedError,
-    _cleanup_stage,
-    _prepare_cli_stage,
-    _publish_staged,
-    _rand_b36,
-    _reserve_stage_dir,
-    _stage_dir_candidates,
-    _stage_file_candidates,
-    run_cli,
+    MAX_BATCH_CALLS, _B36, _PublishDeniedError, _cleanup_stage, _prepare_cli_stage, _publish_staged,
+    _rand_b36, _reserve_stage_dir, _stage_dir_candidates, _stage_file_candidates, run_cli,
 )
 from .external_background_paths import (  # noqa: F401 - re-exported for callers/tests.
-    MAX_BLEND_COPY_BYTES,
-    _DARWIN_SYSTEM_LINKS,
-    _accepts_kwarg,
-    _check_blend_path,
-    _claim_working_copy,
-    _is_private_path,
-    _private_root_paths,
-    _private_root_snapshot,
-    _project_text,
-    _projection_roots,
-    _same_file,
-    _verify_owned_target,
-    _within,
-    _working_copy_candidates,
-    app_connection_stamp,
-    check_no_link_ancestors,
-    check_policy,
-    copy_blend_exclusive,
-    open_verified_blend,
-    prepare_target,
-    prepare_target_plan,
-    remove_if_owned,
+    MAX_BLEND_COPY_BYTES, _DARWIN_SYSTEM_LINKS, _accepts_kwarg, _check_blend_path, _claim_working_copy,
+    _is_private_path, _private_root_paths, _private_root_snapshot, _project_text, _projection_roots,
+    _same_file, _verify_owned_target, _within, _working_copy_candidates, app_connection_stamp,
+    check_no_link_ancestors, check_policy, copy_blend_exclusive, open_verified_blend,
+    prepare_target, prepare_target_plan, remove_if_owned,
 )
 from .routing import TOOLSET_VERSION
 from .worker_direct_client import WorkerDirectClient
@@ -71,9 +45,9 @@ from .worker_script import SCRIPT
 
 BACKGROUND_NEXT = (
     "Angelo is running on this file in zero-UI --background mode (works even while Angelo's GUI is open). "
-    "Direct typed tools (scene queries, views, checks, recipes, scene programs) and angelo_export_file "
-    "(including target='ROBLOX'/'GODOT'/'UNITY'/'UNREAL' or raw GLB/FBX/USD/OBJ/ABC/BLEND) now run against "
-    "this file with zero inner LLM overhead. Call angelo_close_file when finished to save and stop the worker."
+    "Direct typed tools (scene queries, views, checks, recipes, scene programs), angelo_import_file "
+    "(FBX/GLB/glTF/OBJ/STL), and angelo_export_file (target='ROBLOX'/'GODOT'/'UNITY'/'UNREAL' or raw "
+    "GLB/FBX/USD/OBJ/ABC/BLEND) now run against this file with zero inner LLM overhead. Call angelo_close_file when done."
 )
 BACKGROUND_READ_ONLY_NEXT = (
     "Angelo is running on this file in zero-UI --background read-only mode (your approval mode or organization "
@@ -462,6 +436,12 @@ class BackgroundSession:
         shown_out = (projected or {}).get("relative_path") or (projected or {}).get("exported_path") or out_path.name
         return protocol.envelope("ok", _project_text(f"Exported {fmt} to {shown_out}", roots),
                                  toolset_version=TOOLSET_VERSION, result=projected)
+
+    def import_file(self, source_file, *, asset_format=None, scale=1.0, max_objects=64, max_vertices=250_000):
+        from . import worker_import
+        return worker_import.background_session_import(
+            self, source_file=source_file, asset_format=asset_format, scale=scale,
+            max_objects=max_objects, max_vertices=max_vertices)
 
     def close(self, *, save_on_close=True):
         with self._lock:

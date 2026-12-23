@@ -141,6 +141,11 @@ def create_pattern_garment_obj(
         if float(w) > 1e-4:
             pin_vg.add([vi], float(w), "REPLACE")
 
+    fwd_xy = [0.0, -1.0]
+    orient = getattr(frame, "orient", None)
+    if orient is not None:
+        fx, fy, _fz = orient.world_vec_from_canonical_tuple(0.0, -1.0, 0.0)
+        fwd_xy = [round(float(fx), 6), round(float(fy), 6)]
     _write_pattern_meta(obj, {
         "block": draft.block,
         "fabric_preset": draft.fabric_preset,
@@ -149,6 +154,7 @@ def create_pattern_garment_obj(
         "seam_pairs": [[int(a), int(b)] for a, b in draft.seam_pairs],
         "uv_pack_scale": pack_scale,
         "seams_welded": False,
+        "forward_xy": fwd_xy,
     })
     audit = audit_garment_topology(obj)
     if fabric_preset and fabric_preset != "AUTO":

@@ -2353,6 +2353,10 @@ msgstr "匯入前請先接受上方所有必要授權條款。"
 msgid "Accept this preview?"
 msgstr "要接受此預覽嗎？"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accept valid centimeter and millimeter FBX arm transforms, skip unused leaf bones during rest-matrix checks and raise character mesh limits to 250,000 body vertices."
+msgstr "接受有效的公分與公釐 FBX 手臂變換，在靜止矩陣檢查中略過未使用的末端骨骼，並將角色網格上限提高至 250,000 個身體頂點。"
+
 #. src: angelo_agent/scene_qa_ui.py
 msgid "Accepted current Scene QA findings as session baseline"
 msgstr "已將目前場景 QA 結果接受為工作階段基準"
@@ -4216,6 +4220,10 @@ msgstr "對齊與傾斜"
 msgid "Align 5 Fingers"
 msgstr "對齊五根手指"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Align generated sleeves to real arm poses from T-pose through A-pose instead of assuming a fixed shoulder angle, and auto-skin simulated pattern garments to the body rig."
+msgstr "依 T-pose 至 A-pose 的實際手臂姿勢對齊生成的衣袖，不再假設固定肩角，並自動將模擬後的版型服裝蒙皮至身體骨架。"
+
 #. src: bpy.types.ANGELO_OT_anim_repath_apply.align_heading
 msgid "Align Heading"
 msgstr "對齊朝向"
@@ -5216,6 +5224,10 @@ msgstr "Angelo 3.2.1 修正了 Claude Code、Codex 與 Gemini CLI 的 MCP 連線
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Angelo 3.3 brings end-to-end stylized and real-time hair studios, local Image to PBR, procedural fracture, Reference Studio, Blender 5.3 per-light anime shading, Live-Link v2, four new local coding harnesses and faster cross-platform startup and rendering."
 msgstr "Angelo 3.3 帶來端到端風格化與即時髮絲工作室、本機影像轉 PBR、程序化破碎、參考工作室、Blender 5.3 逐燈光動漫著色、Live-Link v2、四種全新本機程式設計框架，以及更快的跨平台啟動與算繪速度。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 3.3.1 adds headless import and export across all supported 3D formats, fixes Garment Studio and Cloth Refit for Unity, Mixamo and modular character rigs, and improves external MCP tool discovery."
+msgstr "Angelo 3.3.1 新增所有受支援 3D 格式的無頭匯入與匯出，修復 Unity、Mixamo 與模組化角色骨架上的 Garment Studio 與 Cloth Refit，並改進外部 MCP 工具探索。"
 
 #. src: bpy.types.ANGELO_OT_pbr_brush_paint
 msgctxt "Operator"
@@ -16868,6 +16880,10 @@ msgstr "將其轉換為網格（物件 > 轉換 > 網格）"
 msgid "Convert it to a mesh (Object > Convert > Mesh) if it should appear on the web"
 msgstr "如果它需要顯示在網頁上，請將其轉換為網格（物件 > 轉換 > 網格）"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Convert local shape-key deltas to world space during engine preflight so centimeter-scaled Unity FBX blendshapes no longer trigger false oversize warnings."
+msgstr "在引擎預檢期間將區域形態鍵位移轉換至世界空間，使公分比例的 Unity FBX 混合形狀不再觸發錯誤的超尺寸警告。"
+
 #. src: angelo_agent/gsplat_quad_pbr.py
 msgid "Convert selected 3D Gaussian Splats into a quad mesh with Auto-UV and baked Albedo/Normal/Roughness PBR maps"
 msgstr "將所選 3D 高斯潑濺轉換為含自動 UV 與烘焙反照率/法線/粗糙度 PBR 貼圖的四邊面網格"
@@ -19166,6 +19182,10 @@ msgstr "偵測並修復動作穿模"
 msgctxt "Operator"
 msgid "Detect Character Conform Landmarks"
 msgstr "偵測角色貼合特徵點"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Detect Mixamo, Unity, VRM and Biped bone naming conventions and modular torso-only rigs so garments face the right direction and scale accurately."
+msgstr "偵測 Mixamo、Unity、VRM 與 Biped 骨骼命名慣例及僅含軀幹的模組化骨架，使服裝朝向正確並準確縮放。"
 
 #. src: angelo_agent/unreal_render_ui.py
 msgid "Detected ({source}): {name}"
@@ -23301,6 +23321,14 @@ msgctxt "Operator"
 msgid "Export…"
 msgstr "匯出…"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Expose file status, headless import and headless export directly in compact MCP sessions and surface garment, cloth refit and asset import verbs in agent routing cards."
+msgstr "在精簡 MCP 工作階段中直接提供檔案狀態、無頭匯入與無頭匯出，並在代理路由卡中標示服裝、布料重貼合與資產匯入動作。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Expose headless import, export and garment workflows upfront in compact external MCP sessions so AI coding agents use native tools first."
+msgstr "在精簡外部 MCP 工作階段中直接呈現無頭匯入、匯出與服裝工作流程，讓 AI 程式代理優先使用原生工具。"
+
 #. src: angelo_agent/web_preview.py
 #. src: bpy.types.ANGELO_OT_camera_look.exposure
 msgid "Exposure"
@@ -25368,6 +25396,10 @@ msgstr "修復服裝穿模"
 #. src: angelo_agent/engine_export_card.py
 msgid "Fix face winding in the linked source file"
 msgstr "在連結的來源檔案中修復面繞序"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix Garment Studio, Pattern Graph and Cloth Refit on Unity, Mixamo, VRM and modular body rigs while preserving skin weights and shape keys."
+msgstr "修復 Unity、Mixamo、VRM 與模組化身體骨架上的 Garment Studio、Pattern Graph 與 Cloth Refit，同時保留蒙皮權重與形態鍵。"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Fix MCP server handshakes so Claude Code, Codex, Gemini CLI and other MCP clients connect cleanly and load all Angelo tools."
@@ -30341,6 +30373,10 @@ msgstr "將影像檔匯入素材庫"
 #. src: angelo_agent/flow_pick_ui.py
 msgid "Import an image file into the Media Studio library and use it as a reference"
 msgstr "將影像檔匯入 Media Studio 素材庫並作為參考使用"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Import and export all supported 3D and CAD formats headlessly in background MCP and Angelo Server, including FBX, glTF, USD and OBJ."
+msgstr "在背景 MCP 與 Angelo Server 中無頭匯入與匯出所有受支援的 3D 與 CAD 格式，包含 FBX、glTF、USD 與 OBJ。"
 
 # Machine-produced; pending native review.
 #. src: source/blender/editors/undo/angelo_undo.cc
@@ -45693,6 +45729,10 @@ msgstr "保留 3D 座標"
 msgid "Preserve all data layers in the mesh, like UV maps and vertex groups. By default Angelo only computes the subset of data layers needed for viewport display and rendering, for better performance."
 msgstr "保留網格中的所有資料層，例如 UV 映射與頂點群組。預設情況下，為了更好的效能，Angelo 只會計算視圖區顯示與算繪所需的資料層子集。"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve bone weights and relative shape keys across welded seams, rolled hems, collars, piping and rigid trim, and place front hardware using the detected forward axis."
+msgstr "在焊接縫線、捲邊下擺、衣領、滾邊與剛性配件上保留骨骼權重與相對形態鍵，並依偵測到的前向軸配置正面配件。"
+
 #. src: bpy.types.ANGELO_OT_mesh_flow_connect.preserve_boundaries
 #. src: bpy.types.ANGELO_OT_mesh_set_flow.preserve_boundaries
 msgid "Preserve Boundaries"
@@ -60678,6 +60718,10 @@ msgstr "在 Claude 連線中支援 Claude Opus 5.6 與 Sonnet 5.6，並要求 Cl
 #. src: bpy.types.ANGELO_OT_char_pose_support.plane_z
 msgid "Support Floor Z (m)"
 msgstr "支撐地面 Z（m）"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Support headless import across 15 mesh and CAD formats and headless export across all 20 supported formats in background MCP sessions and Angelo Server, including engine preflight for Unity, Unreal, Godot and Roblox."
+msgstr "在背景 MCP 工作階段與 Angelo Server 中支援 15 種網格與 CAD 格式的無頭匯入，以及全部 20 種受支援格式的無頭匯出，並包含 Unity、Unreal、Godot 與 Roblox 引擎預檢。"
 
 #. src: source/blender/editors/mesh/editmesh_bevel_edit.cc
 msgid "Support Ratio"

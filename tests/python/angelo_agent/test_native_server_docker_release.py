@@ -127,7 +127,7 @@ class TestServerDockerAndCmakeConfigs(unittest.TestCase):
         self.assertIn("--digest-out", help_proc.stdout)
         self.assertIn("--push", help_proc.stdout)
         self.assertIn("--platform", help_proc.stdout)
-        self.assertIn("3.3.0", help_proc.stdout)
+        self.assertIn("3.3.1", help_proc.stdout)
 
     def test_one_command_deploy_manifests(self):
         deploy_dir = DOCKER_DIR / "deploy"

@@ -6,6 +6,7 @@ All geometry builders operate cleanly on Blender ``bmesh`` data with clamped off
 never invert or explode, keeping triangle counts within mobile/real-time budgets.
 """
 
+import json
 import math
 
 import bmesh
@@ -18,16 +19,48 @@ from .garment_studio_spec import (
     ATTR_FOLD_MASK,
     ATTR_PANEL_ID,
     ATTR_SEAM_AO,
+    PATTERN_META_PROP,
     PHONE_TRI_BUDGET,
 )
 
+_UTILITY_VGROUPS = frozenset({
+    "angelo_hem", "angelo_cuff", "angelo_collar", "angelo_seam",
+    "angelo_pleat", "angelo_pin", "angelo_outline_weight",
+})
+
+
+def _utility_group_indices(obj):
+    return {vg.index for vg in obj.vertex_groups if vg.name in _UTILITY_VGROUPS}
+
+def _copy_vert_deform_and_shapes(src_v, dst_v, deform_layer, shape_layers, skip_groups=()):
+    """Copy deform weights and relative shape-key deltas from ``src_v`` onto newly created ``dst_v``."""
+    if deform_layer is not None:
+        dst_d = dst_v[deform_layer]
+        for gid, w in src_v[deform_layer].items():
+            if gid not in skip_groups and w > 1e-6:
+                dst_d[gid] = w
+    for sk_layer in shape_layers:
+        dst_v[sk_layer] = dst_v.co + (src_v[sk_layer] - src_v.co)
+
+
+def _garment_forward_xy(garment_obj):
+    """Return unit ``(fx, fy)`` world front direction from pattern metadata (canonical fallback ``(0, -1)``)."""
+    raw = garment_obj.data.get(PATTERN_META_PROP)
+    if raw:
+        try:
+            fwd = json.loads(str(raw)).get("forward_xy")
+            if isinstance(fwd, (list, tuple)) and len(fwd) >= 2:
+                fx, fy = float(fwd[0]), float(fwd[1])
+                ln = math.hypot(fx, fy)
+                if ln > 1e-5:
+                    return fx / ln, fy / ln
+        except (TypeError, ValueError):
+            pass
+    return 0.0, -1.0
+
 _PANEL_PALETTE = (
-    (0.85, 0.25, 0.25, 1.0),
-    (0.25, 0.72, 0.35, 1.0),
-    (0.25, 0.48, 0.88, 1.0),
-    (0.88, 0.68, 0.20, 1.0),
-    (0.70, 0.30, 0.82, 1.0),
-    (0.22, 0.78, 0.78, 1.0),
+    (0.85, 0.25, 0.25, 1.0), (0.25, 0.72, 0.35, 1.0), (0.25, 0.48, 0.88, 1.0),
+    (0.88, 0.68, 0.20, 1.0), (0.70, 0.30, 0.82, 1.0), (0.22, 0.78, 0.78, 1.0),
 )
 
 
@@ -72,17 +105,18 @@ def weld_pattern_seams(garment_obj, seam_pairs, merge_dist_m=0.012):
         if r not in groups[r]:
             groups[r].append(r)
 
+    shape_layers = list(bm.verts.layers.shape.values())
     targetmap = {}
     welded = 0
     for root, members in groups.items():
         if len(members) < 2:
             continue
-        centroid = Vector((0.0, 0.0, 0.0))
-        for m in members:
-            centroid += bm.verts[m].co
-        centroid /= float(len(members))
+        centroid = sum((bm.verts[m].co for m in members), Vector((0.0, 0.0, 0.0))) / float(len(members))
         v_root = bm.verts[root]
         v_root.co = centroid
+        for sk in shape_layers:
+            sk_c = sum((bm.verts[m][sk] for m in members), Vector((0.0, 0.0, 0.0))) / float(len(members))
+            v_root[sk] = sk_c
         for m in members:
             if m != root:
                 vm = bm.verts[m]
@@ -120,19 +154,24 @@ def apply_rolled_hem_rim(garment_obj, rim_mm=2.4):
     eff_rim = min(rim_m, max(0.0005, min_edge * 0.45))
 
     # Ring 1: rounded lip inward along negative vertex normal.
+    shape_layers = list(bm.verts.layers.shape.values())
     res1 = bmesh.ops.extrude_edge_only(bm, edges=boundary_edges)
     verts1 = [el for el in res1["geom"] if isinstance(el, bmesh.types.BMVert)]
     edges1 = [el for el in res1["geom"] if isinstance(el, bmesh.types.BMEdge)]
     for v in verts1:
-        nrm = v.normal if v.normal.length > 1e-6 else Vector((0.0, -1.0, 0.0))
-        v.co -= nrm.normalized() * eff_rim
+        off = (v.normal if v.normal.length > 1e-6 else Vector((0.0, -1.0, 0.0))).normalized() * eff_rim
+        v.co -= off
+        for sk in shape_layers:
+            v[sk] = v[sk] - off
 
     # Ring 2: clean tucked return parallel to adjacent face tangent (gives solid silhouette rim at 2x fewer tris).
     res2 = bmesh.ops.extrude_edge_only(bm, edges=edges1)
     verts2 = [el for el in res2["geom"] if isinstance(el, bmesh.types.BMVert)]
     for v in verts2:
-        nrm = v.normal if v.normal.length > 1e-6 else Vector((0.0, -1.0, 0.0))
-        v.co -= nrm.normalized() * (eff_rim * 0.65)
+        off = (v.normal if v.normal.length > 1e-6 else Vector((0.0, -1.0, 0.0))).normalized() * (eff_rim * 0.65)
+        v.co -= off
+        for sk in shape_layers:
+            v[sk] = v[sk] - off
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bm.to_mesh(garment_obj.data)
@@ -150,6 +189,8 @@ def add_structured_collar(garment_obj, height_mm=20.0, fold_mm=11.0):
     bm.from_mesh(garment_obj.data)
     bm.verts.ensure_lookup_table()
     bm.normal_update()
+    deform_layer = bm.verts.layers.deform.active
+    shape_layers = list(bm.verts.layers.shape.values())
 
     collar_edges = [
         e for e in bm.edges
@@ -225,8 +266,12 @@ def add_structured_collar(garment_obj, height_mm=20.0, fold_mm=11.0):
             hl, fl = h_m * taper, f_m * taper
             p1 = v.co + Vector((0.0, 0.0, hl)) + n_out * 0.003
             p2 = p1 + n_out * (fl * 0.78) - Vector((0.0, 0.0, fl * 0.55))
-            ring_top.append(bm.verts.new(p1))
-            ring_fold.append(bm.verts.new(p2))
+            vt = bm.verts.new(p1)
+            vf = bm.verts.new(p2)
+            _copy_vert_deform_and_shapes(v, vt, deform_layer, shape_layers)
+            _copy_vert_deform_and_shapes(v, vf, deform_layer, shape_layers)
+            ring_top.append(vt)
+            ring_fold.append(vf)
         seg_count = len(chain) if is_closed else (len(chain) - 1)
         for i in range(seg_count):
             j = (i + 1) % len(chain)
@@ -256,6 +301,8 @@ def add_seam_piping_tubes(garment_obj, radius_mm=1.4, sides=6):
     bm.from_mesh(garment_obj.data)
     bm.verts.ensure_lookup_table()
     bm.normal_update()
+    deform_layer = bm.verts.layers.deform.active
+    shape_layers = list(bm.verts.layers.shape.values())
 
     seam_edges = [e for e in bm.edges if e.verts[0].index in seam_set and e.verts[1].index in seam_set]
     if not seam_edges:
@@ -285,8 +332,12 @@ def add_seam_piping_tubes(garment_obj, radius_mm=1.4, sides=6):
         for k in range(s_n):
             ang = 2.0 * math.pi * k / float(s_n)
             off = (b_dir * math.cos(ang) + n_orth * math.sin(ang)) * r_m
-            ring0.append(bm.verts.new(c0 + off))
-            ring1.append(bm.verts.new(c1 + off))
+            v0 = bm.verts.new(c0 + off)
+            v1 = bm.verts.new(c1 + off)
+            _copy_vert_deform_and_shapes(a, v0, deform_layer, shape_layers)
+            _copy_vert_deform_and_shapes(b, v1, deform_layer, shape_layers)
+            ring0.append(v0)
+            ring1.append(v1)
         for k in range(s_n):
             k1 = (k + 1) % s_n
             try:
@@ -311,24 +362,28 @@ def add_rigid_hardware(garment_obj, mode="BUTTONS", count=4):
     bm.from_mesh(garment_obj.data)
     bm.verts.ensure_lookup_table()
     bm.normal_update()
+    deform_layer = bm.verts.layers.deform.active
+    shape_layers = list(bm.verts.layers.shape.values())
 
-    # Select outward front-facing main-panel placket vertices (exclude rolled-hem tucked lips).
+    # Select outward front-facing main-panel placket vertices (orient-aware; exclude rolled-hem tucked lips).
+    fx, fy = _garment_forward_xy(garment_obj)
+    skip_util = _utility_group_indices(garment_obj)
     e_lens = sorted(e.calc_length() for e in bm.edges if e.calc_length() > 1e-6)
     med_e = e_lens[len(e_lens) // 2] if e_lens else 0.01
     front_cands = [
         v for v in bm.verts
-        if v.normal.y < -0.25 and any(e.calc_length() >= med_e * 0.45 for e in v.link_edges)
+        if (v.normal.x * fx + v.normal.y * fy) > 0.25 and any(e.calc_length() >= med_e * 0.45 for e in v.link_edges)
     ]
     if len(front_cands) < 6:
         front_cands = list(bm.verts)
     if mode_u == "BUTTONS":
-        # Keep buttons aligned cleanly along one consistent front placket (+X side on open-front garments).
-        pos_x = [v for v in front_cands if v.co.x >= -0.004]
-        if len(pos_x) >= 4:
-            front_cands = pos_x
+        # Keep buttons aligned cleanly along one consistent front placket (left/+lat side on open-front garments).
+        pos_lat = [v for v in front_cands if (-fy * v.co.x + fx * v.co.y) >= -0.004]
+        if len(pos_lat) >= 4:
+            front_cands = pos_lat
     front_verts = sorted(
         front_cands,
-        key=lambda v: (abs(v.co.x) * 2.5 + v.co.y),
+        key=lambda v: (abs(-fy * v.co.x + fx * v.co.y) * 2.5 - (v.co.x * fx + v.co.y * fy)),
     )[:max(12, len(front_cands) // 5)]
     if not front_verts:
         bm.free()
@@ -342,8 +397,8 @@ def add_rigid_hardware(garment_obj, mode="BUTTONS", count=4):
     for k in range(n_items):
         t = 0.22 + 0.58 * (k / float(max(1, n_items - 1))) if n_items > 1 else 0.5
         zt = z_lo + t * span
-        anchor = min(front_verts, key=lambda v: abs(v.co.z - zt) + abs(v.co.x) * 0.6)
-        nrm = anchor.normal.normalized() if anchor.normal.length > 1e-6 else Vector((0.0, -1.0, 0.0))
+        anchor = min(front_verts, key=lambda v: abs(v.co.z - zt) + abs(-fy * v.co.x + fx * v.co.y) * 0.6)
+        nrm = anchor.normal.normalized() if anchor.normal.length > 1e-6 else Vector((fx, fy, 0.0))
         up = Vector((0.0, 0.0, 1.0))
         side = up.cross(nrm)
         side = side.normalized() if side.length > 1e-5 else Vector((1.0, 0.0, 0.0))
@@ -352,14 +407,16 @@ def add_rigid_hardware(garment_obj, mode="BUTTONS", count=4):
         center = anchor.co + nrm * 0.0032
         if mode_u == "BUTTONS":
             mat = Matrix.Translation(center) @ rot @ Matrix.Diagonal((0.0065, 0.0065, 0.0022, 1.0))
-            bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=8, radius1=1.0, radius2=0.88, depth=1.0, matrix=mat)
+            created = bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=8, radius1=1.0, radius2=0.88, depth=1.0, matrix=mat)
         elif mode_u == "ZIPPER":
             sx, sy, sz = (0.0055, 0.011, 0.0026) if k == n_items - 1 else (0.004, 0.004, 0.002)
             mat = Matrix.Translation(center) @ rot @ Matrix.Diagonal((sx, sy, sz, 1.0))
-            bmesh.ops.create_cube(bm, size=1.0, matrix=mat)
+            created = bmesh.ops.create_cube(bm, size=1.0, matrix=mat)
         else:  # BUCKLES
             mat = Matrix.Translation(center) @ rot @ Matrix.Diagonal((0.022, 0.016, 0.0035, 1.0))
-            bmesh.ops.create_cube(bm, size=1.0, matrix=mat)
+            created = bmesh.ops.create_cube(bm, size=1.0, matrix=mat)
+        for nv in created.get("verts", ()):
+            _copy_vert_deform_and_shapes(anchor, nv, deform_layer, shape_layers, skip_groups=skip_util)
         placed += 1
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)

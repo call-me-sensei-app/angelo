@@ -2355,6 +2355,10 @@ msgstr ".ﺩﺍﺮﻴﺘﺳﻻﺍ ﻞﺒﻗ ﻩﻼﻋﺃ ﺔﺑﻮﻠﻄﻤﻟ�
 msgid "Accept this preview?"
 msgstr "؟ﺔﻨﻳﺎﻌﻤﻟﺍ ﻩﺬﻫ ﻝﻮﺒﻗ"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accept valid centimeter and millimeter FBX arm transforms, skip unused leaf bones during rest-matrix checks and raise character mesh limits to 250,000 body vertices."
+msgstr ".ﻢﺴﺠﻠﻟ ﺱﺃﺭ 250,000 ﻰﻟﺇ ﺕﺎﻴﺼﺨﺸﻟﺍ ﺕﺎﻜﺒﺷ ﺪﺣ ﻊﻓﺭﻭ ،ﻥﻮﻜﺴﻟﺍ ﺔﻓﻮﻔﺼﻣ ﺕﺎﺻﻮﺤﻓ ءﺎﻨﺛﺃ ﺔﻣﺪﺨﺘﺴﻤﻟﺍ ﺮﻴﻏ ﺔﻴﻓﺮﻄﻟﺍ ﻡﺎﻈﻌﻟﺍ ﻲﻄﺨﺗﻭ ،ﺮﺘﻤﻴﻠﻤﻟﺍﻭ ﺮﺘﻤﻴﺘﻨﺴﻟﺎﺑ ﺔﺤﻴﺤﺼﻟﺍ FBX ﻡﺎﻈﻋ ﺕﻼﻳﻮﺤﺗ ﻝﻮﺒﻗ"
+
 #. src: angelo_agent/scene_qa_ui.py
 msgid "Accepted current Scene QA findings as session baseline"
 msgstr "ﺔﺴﻠﺠﻠﻟ ﺱﺎﺳﺃ ﻂﺨﻛ ﺔﻴﻟﺎﺤﻟﺍ ﺪﻬﺸﻤﻟﺍ ﺓﺩﻮﺟ ﺺﺤﻓ ﺞﺋﺎﺘﻧ ﻝﻮﺒﻗ ﻢﺗ"
@@ -4217,6 +4221,10 @@ msgstr "ﺔﻟﺎﻣﺇﻭ ﺓﺍﺫﺎﺤﻣ"
 msgid "Align 5 Fingers"
 msgstr "ﻊﺑﺎﺻﺃ 5 ﺓﺍﺫﺎﺤﻣ"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Align generated sleeves to real arm poses from T-pose through A-pose instead of assuming a fixed shoulder angle, and auto-skin simulated pattern garments to the body rig."
+msgstr ".ﻢﺴﺠﻟﺍ ﻞﻜﻴﻬﺑ ﺎًﻴﺋﺎﻘﻠﺗ ﺓﺎﻛﺎﺤﻤﻟﺍ ﺲﺑﻼﻤﻟﺍ ﻂﺑﺭﻭ ،ﺔﺘﺑﺎﺛ ﻒﺘﻛ ﺔﻳﻭﺍﺯ ﺽﺍﺮﺘﻓﺍ ﻦﻣ ﻻًﺪﺑ A ﺔﻴﻌﺿﻭ ﻰﻟﺇ T ﺔﻴﻌﺿﻭ ﻦﻣ ﺔﻴﻘﻴﻘﺤﻟﺍ ﻉﺍﺭﺬﻟﺍ ﺕﺎﻴﻌﺿﻭ ﻊﻣ ﺓﺪﻟّﻮﻤُﻟﺍ ﻡﺎﻤﻛﻷﺍ ﺓﺍﺫﺎﺤﻣ"
+
 #. src: bpy.types.ANGELO_OT_anim_repath_apply.align_heading
 msgid "Align Heading"
 msgstr "ﻩﺎﺠﺗﻻﺍ ﺓﺍﺫﺎﺤﻣ"
@@ -5216,6 +5224,10 @@ msgstr ".Blender 5.3.1 ﻞﺛﺎﻤﻴﻟ Linux ﻰﻠﻋ ﺖﻴﺒﺜﺘﻟﺍ 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Angelo 3.3 brings end-to-end stylized and real-time hair studios, local Image to PBR, procedural fracture, Reference Studio, Blender 5.3 per-light anime shading, Live-Link v2, four new local coding harnesses and faster cross-platform startup and rendering."
 msgstr ".ﺕﺎﺼﻨﻤﻟﺍ ﺮﺒﻋ ﻉﺮﺳﺃ ﺍًﺮﻴﻴﺼﺗﻭ ﻞﻴﻐﺸﺗ ءﺪﺑﻭ ،ﺓﺪﻳﺪﺟ ﺔﻴﻠﺤﻣ ﺔﺠﻣﺮﺑ ﺕﺎﺌﻴﺑ ﻊﺑﺭﺃﻭ ،Live-Link v2ﻭ ،Blender 5.3 ﻲﻓ ءﻮﺿ ﻞﻜﻟ ﻲﻤﻧﻷﺍ ﻞﻴﻠﻈﺗﻭ ،Reference Studioﻭ ،ﻲﺋﺍﺮﺟﻹﺍ ﺮﻴﺴﻜﺘﻟﺍﻭ ،ﻲﻠﺤﻤﻟﺍ Image to PBRﻭ ،ﻱﺭﻮﻔﻟﺍﻭ ﻲﺑﻮﻠﺳﻷﺍ ﺮﻌﺸﻠﻟ ﺔﻠﻣﺎﻜﺘﻣ ﺕﺎﻫﻮﻳﺩﻮﺘﺳﺍ Angelo 3.3 ﺐﻠﺠﻳ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 3.3.1 adds headless import and export across all supported 3D formats, fixes Garment Studio and Cloth Refit for Unity, Mixamo and modular character rigs, and improves external MCP tool discovery."
+msgstr ".ﺔﻴﺟﺭﺎﺨﻟﺍ MCP ﺕﺍﻭﺩﺃ ﻑﺎﺸﺘﻛﺍ ﻦﺴّﺤﻳﻭ ،ﺔﻳﺭﺎﻴﻌﻤﻟﺍ ﺕﺎﻴﺼﺨﺸﻟﺍﻭ Mixamoﻭ Unity ﻞﻛﺎﻴﻬﻟ Cloth Refitﻭ Garment Studio ﺢﻠﺼﻳﻭ ،ﺔﻣﻮﻋﺪﻤﻟﺍ ﺩﺎﻌﺑﻷﺍ ﺔﻴﺛﻼﺛ ﺕﺎﻘﻴﺴﻨﺗ ﻊﻴﻤﺟ ﺮﺒﻋ ﺔﻬﺟﺍﻭ ﻥﻭﺪﺑ ﺮﻳﺪﺼﺘﻟﺍﻭ ﺩﺍﺮﻴﺘﺳﻻﺍ Angelo 3.3.1 ﻒﻴﻀﻳ"
 
 #. src: bpy.types.ANGELO_OT_pbr_brush_paint
 msgctxt "Operator"
@@ -16863,6 +16875,10 @@ msgstr "(ﻢﺴﺠﻣ < ﻞﻳﻮﺤﺗ < ﻦﺋﺎﻜﻟﺍ) ﻢﺴﺠﻣ ﻰ�
 msgid "Convert it to a mesh (Object > Convert > Mesh) if it should appear on the web"
 msgstr "ﺐﻳﻮﻟﺍ ﻰﻠﻋ ﺮﻬﻈﻳ ﻥﺃ ﺐﺠﻳ ﻥﺎﻛ ﺍﺫﺇ (ﻢﺴﺠﻣ < ﻞﻳﻮﺤﺗ < ﻦﺋﺎﻜﻟﺍ) ﻢﺴﺠﻣ ﻰﻟﺇ ﻪﻟﻮّﺣ"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Convert local shape-key deltas to world space during engine preflight so centimeter-scaled Unity FBX blendshapes no longer trigger false oversize warnings."
+msgstr ".ﺔﻔﺋﺍﺯ ﻢﺠﺣ ﺕﺍﺮﻳﺬﺤﺗ ﺮﺘﻤﻴﺘﻨﺴﻟﺍ ﺱﺎﻴﻘﻤﺑ Unity FBX ﻲﻓ ﺞﻣﺪﻟﺍ ﻝﺎﻜﺷﺃ ﻖﻠﻄﺗ ﻻ ﻰﺘﺣ ﻙﺮﺤﻤﻟﺍ ﺺﺤﻓ ءﺎﻨﺛﺃ ﻢﻟﺎﻌﻟﺍ ءﺎﻀﻓ ﻰﻟﺇ ﺔﻴﻠﺤﻤﻟﺍ ﻞﻜﺸﻟﺍ ﺢﻴﺗﺎﻔﻣ ﺕﺎﺣﺍﺯﺇ ﻞﻳﻮﺤﺗ"
+
 #. src: angelo_agent/gsplat_quad_pbr.py
 msgid "Convert selected 3D Gaussian Splats into a quad mesh with Auto-UV and baked Albedo/Normal/Roughness PBR maps"
 msgstr "ﺔﻧﻮﺸﺨﻟﺍﻭ ﻱﺩﻮﻤﻌﻟﺍﻭ ﺽﺎﻴﺒﻠﻟ ﺔﻧﺰّﺨﻣ PBR ﻂﺋﺍﺮﺧﻭ ﻲﺋﺎﻘﻠﺗ UV ﻊﻣ ﻲﻋﺎﺑﺭ ﻢﺴﺠﻣ ﻰﻟﺇ ﺓﺩﺪﺤﻤﻟﺍ 3D Gaussian Splats ﻁﺎﻘﻧ ﻝﻮّﺣ"
@@ -19160,6 +19176,10 @@ msgstr "ﺔﻛﺮﺤﻟﺍ ﻞﺧﺍﺪﺗ ﺡﻼﺻﺇﻭ ﻑﺎﺸﺘﻛﺍ"
 msgctxt "Operator"
 msgid "Detect Character Conform Landmarks"
 msgstr "ﺔﻴﺼﺨﺸﻟﺍ ﺔﻘﺑﺎﻄﻣ ﻢﻟﺎﻌﻣ ﻑﺎﺸﺘﻛﺍ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Detect Mixamo, Unity, VRM and Biped bone naming conventions and modular torso-only rigs so garments face the right direction and scale accurately."
+msgstr ".ﺔﻗﺪﺑ ﺐﺳﺎﻨﺘﺗﻭ ﺢﻴﺤﺼﻟﺍ ﻩﺎﺠﺗﻻﺍ ﻲﻓ ﺲﺑﻼﻤﻟﺍ ﻪﺠﺘﺗ ﺚﻴﺤﺑ ﻂﻘﻓ ﻉﺬﺠﻠﻟ ﺔﻳﺭﺎﻴﻌﻤﻟﺍ ﻞﻛﺎﻴﻬﻟﺍﻭ Bipedﻭ VRMﻭ Unityﻭ Mixamo ﻡﺎﻈﻋ ﺔﻴﻤﺴﺗ ﺕﺎﺣﻼﻄﺻﺍ ﻑﺎﺸﺘﻛﺍ"
 
 #. src: angelo_agent/unreal_render_ui.py
 msgid "Detected ({source}): {name}"
@@ -23295,6 +23315,14 @@ msgctxt "Operator"
 msgid "Export…"
 msgstr "…ﺭﺪّﺻ"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Expose file status, headless import and headless export directly in compact MCP sessions and surface garment, cloth refit and asset import verbs in agent routing cards."
+msgstr ".ﻞﻴﻛﻮﻟﺍ ﻪﻴﺟﻮﺗ ﺕﺎﻗﺎﻄﺑ ﻲﻓ ﻝﻮﺻﻷﺍ ﺩﺍﺮﻴﺘﺳﺍﻭ ﺵﺎﻤﻘﻟﺍ ﺔﻣءﻼﻣ ﺓﺩﺎﻋﺇﻭ ﺲﺑﻼﻤﻟﺍ ﺮﻣﺍﻭﺃ ﺯﺍﺮﺑﺇﻭ ﺔﻃﻮﻐﻀﻤﻟﺍ MCP ﺕﺎﺴﻠﺟ ﻲﻓ ﺓﺮﺷﺎﺒﻣ ﺔﻬﺟﺍﻭ ﻥﻭﺪﺑ ﺮﻳﺪﺼﺘﻟﺍﻭ ﺩﺍﺮﻴﺘﺳﻻﺍﻭ ﻒﻠﻤﻟﺍ ﺔﻟﺎﺣ ﺭﺎﻬﻇﺇ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Expose headless import, export and garment workflows upfront in compact external MCP sessions so AI coding agents use native tools first."
+msgstr ".ﻻًﻭﺃ ﺔﻴﻠﺻﻷﺍ ﺕﺍﻭﺩﻷﺍ ﻡﺍﺪﺨﺘﺳﻻ ﺔﻃﻮﻐﻀﻤﻟﺍ ﺔﻴﺟﺭﺎﺨﻟﺍ MCP ﺕﺎﺴﻠﺟ ﻲﻓ ﺓﺮﺷﺎﺒﻣ ﺲﺑﻼﻤﻟﺍ ﻞﻤﻋ ﺮﻴﺳﻭ ﺔﻬﺟﺍﻭ ﻥﻭﺪﺑ ﺮﻳﺪﺼﺘﻟﺍﻭ ﺩﺍﺮﻴﺘﺳﻻﺍ ﺭﺎﻬﻇﺇ"
+
 #. src: angelo_agent/web_preview.py
 #. src: bpy.types.ANGELO_OT_camera_look.exposure
 msgid "Exposure"
@@ -25360,6 +25388,10 @@ msgstr "ﺲﺑﻼﻤﻟﺍ ﻞﺧﺍﺪﺗ ﺡﻼﺻﺇ"
 #. src: angelo_agent/engine_export_card.py
 msgid "Fix face winding in the linked source file"
 msgstr "ﻂﺒﺗﺮﻤﻟﺍ ﺭﺪﺼﻤﻟﺍ ﻒﻠﻤﻟﺍ ﻲﻓ ﻩﻮﺟﻮﻟﺍ ﻒﻟ ﻩﺎﺠﺗﺍ ﺢﻠﺻﺃ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix Garment Studio, Pattern Graph and Cloth Refit on Unity, Mixamo, VRM and modular body rigs while preserving skin weights and shape keys."
+msgstr ".ﻞﻜﺸﻟﺍ ﺢﻴﺗﺎﻔﻣﻭ ﺪﻠﺠﻟﺍ ﻥﺍﺯﻭﺃ ﻰﻠﻋ ﻅﺎﻔﺤﻟﺍ ﻊﻣ ﺔﻳﺭﺎﻴﻌﻤﻟﺍ ﻡﺎﺴﺟﻷﺍﻭ VRMﻭ Mixamoﻭ Unity ﻞﻛﺎﻴﻫ ﻰﻠﻋ Cloth Refitﻭ Pattern Graphﻭ Garment Studio ﺡﻼﺻﺇ"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Fix MCP server handshakes so Claude Code, Codex, Gemini CLI and other MCP clients connect cleanly and load all Angelo tools."
@@ -30333,6 +30365,10 @@ msgstr "ﺔﺒﺘﻜﻤﻟﺍ ﻰﻟﺇ ﺓﺭﻮﺻ ﻒﻠﻣ ﺩﺭﻮﺘﺳ�
 #. src: angelo_agent/flow_pick_ui.py
 msgid "Import an image file into the Media Studio library and use it as a reference"
 msgstr "ﻊﺟﺮﻤﻛ ﻪﻣﺪﺨﺘﺳﺍﻭ Media Studio ﺔﺒﺘﻜﻣ ﻰﻟﺇ ﺓﺭﻮﺻ ﻒﻠﻣ ﺩﺭﻮﺘﺳﺍ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Import and export all supported 3D and CAD formats headlessly in background MCP and Angelo Server, including FBX, glTF, USD and OBJ."
+msgstr ".OBJﻭ USDﻭ glTFﻭ FBX ﻚﻟﺫ ﻲﻓ ﺎﻤﺑ ،Angelo Serverﻭ ﻲﻔﻠﺨﻟﺍ MCP ﻲﻓ ﺔﻬﺟﺍﻭ ﻥﻭﺪﺑ ﺔﻣﻮﻋﺪﻤﻟﺍ CADﻭ 3D ﺕﺎﻘﻴﺴﻨﺗ ﻊﻴﻤﺟ ﺭﺪّﺻﻭ ﺩﺭﻮﺘﺳﺍ"
 
 #. src: source/blender/editors/undo/angelo_undo.cc
 msgctxt "Operator"
@@ -45683,6 +45719,10 @@ msgstr "3D ﺕﺎﻴﺛﺍﺪﺣﺇ ﻰﻠﻋ ﻅﺎﻔﺤﻟﺍ"
 msgid "Preserve all data layers in the mesh, like UV maps and vertex groups. By default Angelo only computes the subset of data layers needed for viewport display and rendering, for better performance."
 msgstr ".ﻞﻀﻓﺃ ءﺍﺩﻷ ،ﺮﻴﻴﺼﺘﻟﺍﻭ ﺽﺮﻌﻟﺍ ﺬﻔﻨﻣ ﻲﻓ ﺽﺮﻌﻠﻟ ﺔﻣﺯﻼﻟﺍ ﺕﺎﻧﺎﻴﺒﻟﺍ ﺕﺎﻘﺒﻃ ﺔﻋﻮﻤﺠﻣ ﻻﺇ Angelo ﺐﺴﺤﻳ ﻻ ،ﺎﻴًﺿﺍﺮﺘﻓﺍ .ﺱﻭﺅﺮﻟﺍ ﺕﺎﻋﻮﻤﺠﻣﻭ UV ﻂﺋﺍﺮﺧ ﻞﺜﻣ ،ﺔﻜﺒﺸﻟﺍ ﻲﻓ ﺕﺎﻧﺎﻴﺒﻟﺍ ﺕﺎﻘﺒﻃ ﻊﻴﻤﺟ ﻰﻠﻋ ﻅﺎﻔﺤﻟﺍ"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve bone weights and relative shape keys across welded seams, rolled hems, collars, piping and rigid trim, and place front hardware using the detected forward axis."
+msgstr ".ﻒﺸﺘﻜﻤﻟﺍ ﻲﻣﺎﻣﻷﺍ ﺭﻮﺤﻤﻟﺍ ﻖﻓﻭ ﺔﻴﻣﺎﻣﻷﺍ ﺕﺎﻘﺤﻠﻤﻟﺍ ﻊﺿﻭﻭ ،ﺔﺒﻠﺼﻟﺍ ﻑﺭﺎﺧﺰﻟﺍﻭ ﺐﻴﺑﺎﻧﻷﺍﻭ ﺕﺎﻗﺎﻴﻟﺍﻭ ﺔﻓﻮﻔﻠﻤﻟﺍ ﻑﺍﻮﺤﻟﺍﻭ ﺔﻣﻮﺤﻠﻤﻟﺍ ﺕﺍﺯﺭﺪﻟﺍ ﺮﺒﻋ ﺔﻴﺒﺴﻨﻟﺍ ﻞﻜﺸﻟﺍ ﺢﻴﺗﺎﻔﻣﻭ ﻡﺎﻈﻌﻟﺍ ﻥﺍﺯﻭﺃ ﻰﻠﻋ ﻅﺎﻔﺤﻟﺍ"
+
 #. src: bpy.types.ANGELO_OT_mesh_flow_connect.preserve_boundaries
 #. src: bpy.types.ANGELO_OT_mesh_set_flow.preserve_boundaries
 msgid "Preserve Boundaries"
@@ -60664,6 +60704,10 @@ msgstr ".ﺎﻴًﺋﺎﻘﻠﺗ ﻥﺎﺟﺫﻮﻤﻨﻟﺍ ﺮﻬﻈﻳ ﻰﺘ
 #. src: bpy.types.ANGELO_OT_char_pose_support.plane_z
 msgid "Support Floor Z (m)"
 msgstr "(ﻡ) Z ﻢﻋﺪﻟﺍ ﺔﻴﺿﺭﺃ ﻉﺎﻔﺗﺭﺍ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Support headless import across 15 mesh and CAD formats and headless export across all 20 supported formats in background MCP sessions and Angelo Server, including engine preflight for Unity, Unreal, Godot and Roblox."
+msgstr ".Robloxﻭ Godotﻭ Unrealﻭ Unity ـﻟ ﺕﺎﻛﺮﺤﻤﻟﺍ ﺺﺤﻓ ﻚﻟﺫ ﻲﻓ ﺎﻤﺑ ،Angelo Serverﻭ ﺔﻴﻔﻠﺨﻟﺍ MCP ﺕﺎﺴﻠﺟ ﻲﻓ ﺔﻣﻮﻋﺪﻤﻟﺍ 20 ـﻟﺍ ﺕﺎﻘﻴﺴﻨﺘﻟﺍ ﻊﻴﻤﺠﻟ ﺔﻬﺟﺍﻭ ﻥﻭﺪﺑ ﺮﻳﺪﺼﺘﻟﺍﻭ CADﻭ ﺕﺎﻜﺒﺷ ﻖﻴﺴﻨﺗ 15 ـﻟ ﺔﻬﺟﺍﻭ ﻥﻭﺪﺑ ﺩﺍﺮﻴﺘﺳﻻﺍ ﻢﻋﺩ"
 
 #. src: source/blender/editors/mesh/editmesh_bevel_edit.cc
 msgid "Support Ratio"

@@ -1011,7 +1011,10 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
             self._send_json(413, {"ok": False, "error": f"Upload exceeds {MAX_UPLOAD_BYTES} bytes", "error_code": "PAYLOAD_TOO_LARGE"}, close=True)
             return
         raw_ext = str(self.headers.get("X-Angelo-Ext") or ".blend").strip().lower()
-        if raw_ext not in {".blend", ".glb", ".gltf", ".obj", ".usd", ".usda", ".usdc"}:
+        if raw_ext not in {
+            ".blend", ".fbx", ".glb", ".gltf", ".usd", ".usdc", ".usda", ".usdz",
+            ".obj", ".abc", ".stl", ".ply", ".step", ".stp", ".iges", ".igs", ".dxf", ".3dm",
+        }:
             raw_ext = ".blend"
         uid = secrets.token_hex(16)
         dest = (self._uploads_root() / f"{uid}{raw_ext}").resolve()
