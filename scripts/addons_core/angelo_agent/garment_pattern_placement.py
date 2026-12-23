@@ -245,24 +245,44 @@ def place_panel_3d(pts_2d_m, panel, body_frame=None, *, panel_index=0):
         out[:, 2] = z_base + v_rel * 0.90
     elif placement in ("ARM_L", "ARM_R", "CUFF_L", "CUFF_R"):
         sgn = 1.0 if placement in ("ARM_L", "CUFF_L") else -1.0
+        side_key = "l" if sgn > 0 else "r"
         r_arm = max(0.074, rx_t * 0.34) + rad_off * 0.8
-        sh_x, sh_z = cx + sgn * (rx_sh * 0.96), z0 + 0.788 * h
+        arm_y = float(getattr(body_frame, "arm_y_" + side_key, cy))
+        ang = max(-0.35, min(1.25, float(getattr(body_frame, "arm_angle_" + side_key, 0.69))))
+        sh_x = cx + sgn * (rx_sh * 0.96)
+        sh_z = float(getattr(body_frame, "z_shoulder", z0 + 0.788 * h)) - 0.010 * h
+        arm_dir = np.array([sgn * math.cos(ang), 0.0, -math.sin(ang)], dtype=np.float64)
+        arm_paths = getattr(body_frame, "arm_paths", None) or {}
+        if side_key in arm_paths and len(arm_paths[side_key]) >= 2:
+            sh_pt = np.asarray(arm_paths[side_key][0], dtype=np.float64)
+            end_pt = np.asarray(arm_paths[side_key][-1], dtype=np.float64)
+            dv = end_pt - sh_pt
+            dn = float(np.linalg.norm(dv))
+            if dn > 0.05 * h:
+                sh_x, arm_y, sh_z = float(sh_pt[0]), float(sh_pt[1]), float(sh_pt[2])
+                arm_dir = dv / dn
+        else:
+            arm_dir /= max(float(np.linalg.norm(arm_dir)), 1e-8)
         t_along = (v_max - v) / v_span
         s_start, s_len = (0.224 * h, min(0.052 * h, v_span)) if placement in ("CUFF_L", "CUFF_R") else (0.004, min(0.220 * h, v_span * 0.88))
         if placement in ("CUFF_L", "CUFF_R"):
             r_arm *= 0.92
-        arm_dir = np.array([sgn * 0.77, 0.0, -0.64], dtype=np.float64)
-        arm_dir /= np.linalg.norm(arm_dir)
         bins = np.linspace(v_min, v_max, 9)
         u_lo = np.array([float(u[np.abs(v - bv) <= v_span * 0.14].min()) if np.any(np.abs(v - bv) <= v_span * 0.14) else u_min for bv in bins])
         u_hi = np.array([float(u[np.abs(v - bv) <= v_span * 0.14].max()) if np.any(np.abs(v - bv) <= v_span * 0.14) else u_max for bv in bins])
         loc_span = np.maximum(np.interp(v, bins, u_hi - u_lo), u_span * 0.35)
         loc_mid = np.interp(v, bins, 0.5 * (u_lo + u_hi))
         r_loc = np.maximum(0.064, r_arm * (loc_span / u_span))
-        ortho_up = np.array([-arm_dir[2] * sgn, 0.0, arm_dir[0] * sgn], dtype=np.float64)
-        ortho_front = np.array([0.0, -1.0, 0.0], dtype=np.float64)
+        fwd_ref = np.array([0.0, -1.0, 0.0], dtype=np.float64)
+        ortho_up = np.cross(fwd_ref, arm_dir) * sgn
+        if float(np.linalg.norm(ortho_up)) < 1e-5:
+            ortho_up = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        else:
+            ortho_up /= float(np.linalg.norm(ortho_up))
+        ortho_front = np.cross(arm_dir, ortho_up) * sgn
+        ortho_front /= max(float(np.linalg.norm(ortho_front)), 1e-8)
         phi = np.clip((u - loc_mid) / loc_span, -0.5, 0.5) * math.tau * 0.94
-        base_pt = np.array([sh_x, cy, sh_z])[None, :] + (s_start + t_along * s_len)[:, None] * arm_dir[None, :]
+        base_pt = np.array([sh_x, arm_y, sh_z])[None, :] + (s_start + t_along * s_len)[:, None] * arm_dir[None, :]
         out = base_pt + r_loc[:, None] * (np.cos(phi)[:, None] * ortho_up[None, :] + np.sin(phi)[:, None] * ortho_front[None, :])
     elif placement in ("LEG_L", "LEG_R", "POCKET_LEG_L", "POCKET_LEG_R"):
         sgn = 1.0 if placement in ("LEG_L", "POCKET_LEG_L") else -1.0

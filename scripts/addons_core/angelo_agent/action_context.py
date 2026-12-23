@@ -244,13 +244,16 @@ def _counts(mesh):
 
 
 
-def _check_counts(vertices, edges, faces):
-    if vertices > MAX_VERTICES or edges > MAX_EDGES or faces > MAX_FACES:
+def _check_counts(vertices, edges, faces, max_vertices=None):
+    v_lim = MAX_VERTICES if max_vertices is None else max(MAX_VERTICES, int(max_vertices))
+    e_lim = MAX_EDGES if max_vertices is None else max(MAX_EDGES, v_lim * 3)
+    f_lim = MAX_FACES if max_vertices is None else max(MAX_FACES, v_lim * 2)
+    if vertices > v_lim or edges > e_lim or faces > f_lim:
         raise RefusalError('Native base mesh topology exceeds the bounded work limits', code='LIMIT_EXCEEDED')
 
 
 
-def _mesh(context, obj, topology=False, readonly=False, slots=False):
+def _mesh(context, obj, topology=False, readonly=False, slots=False, max_vertices=None):
     """The staged object's bounded, finite mesh; ``readonly`` admits data linked copies share (never to edit it), and
     ``slots`` a material kind's write to it (``require_group_slots``)."""
     context.assert_staged(obj)
@@ -259,7 +262,7 @@ def _mesh(context, obj, topology=False, readonly=False, slots=False):
     require = (getattr(context, 'require_owned', context.require_private) if readonly
                else getattr(context, 'require_group_slots', context.require_private) if slots else context.require_private)
     mesh = require(obj.data)
-    _check_counts(len(mesh.vertices), len(mesh.edges), len(mesh.polygons))
+    _check_counts(len(mesh.vertices), len(mesh.edges), len(mesh.polygons), max_vertices=max_vertices)
     if mesh.is_editmode:
         raise RefusalError('Staged mesh data must not be in Edit mode', code='INTERNAL_ERROR')
     if topology and mesh.shape_keys is not None:

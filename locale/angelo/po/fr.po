@@ -2353,6 +2353,10 @@ msgstr "Acceptez toutes les licences requises ci-dessus avant d'importer."
 msgid "Accept this preview?"
 msgstr "Accepter cet aperçu ?"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accept valid centimeter and millimeter FBX arm transforms, skip unused leaf bones during rest-matrix checks and raise character mesh limits to 250,000 body vertices."
+msgstr "Accepte les transformations FBX valides en centimètres et millimètres, ignore les os terminaux inutilisés lors des vérifications de matrice de repos et porte la limite des maillages de personnage à 250 000 sommets corporels."
+
 #. src: angelo_agent/scene_qa_ui.py
 msgid "Accepted current Scene QA findings as session baseline"
 msgstr "Résultats actuels de l’AQ de scène acceptés comme référence de session"
@@ -4216,6 +4220,10 @@ msgstr "Alignement et inclinaison"
 msgid "Align 5 Fingers"
 msgstr "Aligner les 5 doigts"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Align generated sleeves to real arm poses from T-pose through A-pose instead of assuming a fixed shoulder angle, and auto-skin simulated pattern garments to the body rig."
+msgstr "Aligne les manches générées sur la pose réelle des bras de la pose en T à la pose en A au lieu d'un angle d'épaule fixe, et applique le skinning automatique des vêtements de patron simulés sur le rig corporel."
+
 #. src: bpy.types.ANGELO_OT_anim_repath_apply.align_heading
 msgid "Align Heading"
 msgstr "Aligner le cap"
@@ -5216,6 +5224,10 @@ msgstr "Angelo 3.2.1 corrige les connexions MCP pour Claude Code, Codex et Gemin
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Angelo 3.3 brings end-to-end stylized and real-time hair studios, local Image to PBR, procedural fracture, Reference Studio, Blender 5.3 per-light anime shading, Live-Link v2, four new local coding harnesses and faster cross-platform startup and rendering."
 msgstr "Angelo 3.3 apporte des studios de coiffure stylisée et temps réel de bout en bout, Image vers PBR local, fracture procédurale, Reference Studio, ombrage anime par éclairage de Blender 5.3, Live-Link v2, quatre nouveaux environnements locaux de code ainsi qu'un démarrage et un rendu multiplateformes plus rapides."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 3.3.1 adds headless import and export across all supported 3D formats, fixes Garment Studio and Cloth Refit for Unity, Mixamo and modular character rigs, and improves external MCP tool discovery."
+msgstr "Angelo 3.3.1 ajoute l'importation et l'exportation sans interface pour tous les formats 3D pris en charge, corrige Garment Studio et Cloth Refit pour les rigs Unity, Mixamo et modulaires, et améliore la découverte des outils MCP externes."
 
 #. src: bpy.types.ANGELO_OT_pbr_brush_paint
 msgctxt "Operator"
@@ -16868,6 +16880,10 @@ msgstr "Le convertir en maillage (Objet > Convertir > Maillage)"
 msgid "Convert it to a mesh (Object > Convert > Mesh) if it should appear on the web"
 msgstr "Le convertir en maillage (Objet > Convertir > Maillage) s'il doit apparaître sur le web"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Convert local shape-key deltas to world space during engine preflight so centimeter-scaled Unity FBX blendshapes no longer trigger false oversize warnings."
+msgstr "Convertit les deltas locaux de clés de forme en espace monde lors du contrôle moteur afin que les blendshapes FBX Unity en centimètres ne déclenchent plus de faux avertissements de surdimensionnement."
+
 #. src: angelo_agent/gsplat_quad_pbr.py
 msgid "Convert selected 3D Gaussian Splats into a quad mesh with Auto-UV and baked Albedo/Normal/Roughness PBR maps"
 msgstr "Convertir les 3D Gaussian Splats sélectionnés en un maillage quad avec dépliage UV automatique et cartes PBR albédo/normale/rugosité précalculées"
@@ -19166,6 +19182,10 @@ msgstr "Détecter et corriger les transpercements"
 msgctxt "Operator"
 msgid "Detect Character Conform Landmarks"
 msgstr "Détecter repères d’ajustement"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Detect Mixamo, Unity, VRM and Biped bone naming conventions and modular torso-only rigs so garments face the right direction and scale accurately."
+msgstr "Détecte les conventions de nommage d'os Mixamo, Unity, VRM et Biped ainsi que les rigs modulaires de torse seul afin que les vêtements soient orientés dans le bon sens et mis à l'échelle avec précision."
 
 #. src: angelo_agent/unreal_render_ui.py
 msgid "Detected ({source}): {name}"
@@ -23301,6 +23321,14 @@ msgctxt "Operator"
 msgid "Export…"
 msgstr "Exporter…"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Expose file status, headless import and headless export directly in compact MCP sessions and surface garment, cloth refit and asset import verbs in agent routing cards."
+msgstr "Expose directement l'état du fichier, l'importation et l'exportation sans interface dans les sessions MCP compactes et met en avant les verbes de vêtement, d'ajustement textile et d'import d'actifs dans les cartes de routage."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Expose headless import, export and garment workflows upfront in compact external MCP sessions so AI coding agents use native tools first."
+msgstr "Expose d'emblée l'importation, l'exportation et les flux vestimentaires sans interface dans les sessions MCP externes compactes afin que les agents utilisent d'abord les outils natifs."
+
 #. src: angelo_agent/web_preview.py
 #. src: bpy.types.ANGELO_OT_camera_look.exposure
 msgid "Exposure"
@@ -25368,6 +25396,10 @@ msgstr "Corriger les transpercements"
 #. src: angelo_agent/engine_export_card.py
 msgid "Fix face winding in the linked source file"
 msgstr "Corrigez l’orientation des faces dans le fichier source lié"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix Garment Studio, Pattern Graph and Cloth Refit on Unity, Mixamo, VRM and modular body rigs while preserving skin weights and shape keys."
+msgstr "Corrige Garment Studio, Pattern Graph et Cloth Refit sur les rigs Unity, Mixamo, VRM et corps modulaires tout en préservant poids de peau et clés de forme."
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Fix MCP server handshakes so Claude Code, Codex, Gemini CLI and other MCP clients connect cleanly and load all Angelo tools."
@@ -30341,6 +30373,10 @@ msgstr "Importer un fichier image dans la bibliothèque"
 #. src: angelo_agent/flow_pick_ui.py
 msgid "Import an image file into the Media Studio library and use it as a reference"
 msgstr "Importer un fichier image dans la bibliothèque Media Studio et l’utiliser comme référence"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Import and export all supported 3D and CAD formats headlessly in background MCP and Angelo Server, including FBX, glTF, USD and OBJ."
+msgstr "Importez et exportez tous les formats 3D et CAO pris en charge sans interface dans le MCP en arrière-plan et Angelo Server, dont FBX, glTF, USD et OBJ."
 
 # Machine-produced; pending native review.
 #. src: source/blender/editors/undo/angelo_undo.cc
@@ -45693,6 +45729,10 @@ msgstr "Préserver les coordonnées 3D"
 msgid "Preserve all data layers in the mesh, like UV maps and vertex groups. By default Angelo only computes the subset of data layers needed for viewport display and rendering, for better performance."
 msgstr "Conserver toutes les couches de données du maillage, comme les cartes UV et les groupes de sommets. Par défaut, Angelo ne calcule que le sous-ensemble de couches de données nécessaire à l’affichage dans la vue 3D et au rendu, pour de meilleures performances."
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve bone weights and relative shape keys across welded seams, rolled hems, collars, piping and rigid trim, and place front hardware using the detected forward axis."
+msgstr "Préserve les poids d'os et les clés de forme relatives à travers les coutures soudées, ourlets roulés, cols, passepoils et accessoires rigides, et place les éléments avant selon l'axe avant détecté."
+
 #. src: bpy.types.ANGELO_OT_mesh_flow_connect.preserve_boundaries
 #. src: bpy.types.ANGELO_OT_mesh_set_flow.preserve_boundaries
 msgid "Preserve Boundaries"
@@ -60678,6 +60718,10 @@ msgstr "Prend en charge Claude Opus 5.6 et Sonnet 5.6 dans les connexions Claude
 #. src: bpy.types.ANGELO_OT_char_pose_support.plane_z
 msgid "Support Floor Z (m)"
 msgstr "Z du sol de support (m)"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Support headless import across 15 mesh and CAD formats and headless export across all 20 supported formats in background MCP sessions and Angelo Server, including engine preflight for Unity, Unreal, Godot and Roblox."
+msgstr "Prend en charge l'importation sans interface pour 15 formats maillage et CAO et l'exportation sans interface pour les 20 formats pris en charge dans le MCP en arrière-plan et Angelo Server, avec contrôle préalable pour Unity, Unreal, Godot et Roblox."
 
 #. src: source/blender/editors/mesh/editmesh_bevel_edit.cc
 msgid "Support Ratio"

@@ -19,31 +19,45 @@ _DEFORM_ONLY_MODIFIERS = frozenset({
 
 
 def check_invertible_matrix(mat, label, det_eps=1e-10):
-    """Raise ``ValueError`` if 4x4 or 3x3 matrix ``mat`` is non-finite or singular."""
+    """Raise ``ValueError`` if 4x4 or 3x3 matrix ``mat`` is non-finite or singular (scale-aware for cm/mm rigs)."""
     for row in mat:
         for val in row:
             if not math.isfinite(float(val)):
                 raise ValueError("'%s' has a non-finite transform matrix" % label)
     m3 = mat.to_3x3() if hasattr(mat, "to_3x3") else mat
     det = float(m3.determinant())
-    if (not math.isfinite(det)) or abs(det) <= det_eps:
+    col_norms = [
+        math.sqrt(sum(float(m3[r][c]) ** 2 for r in range(3)))
+        for c in range(3)
+    ]
+    min_col = min(col_norms)
+    vol_ref = col_norms[0] * col_norms[1] * col_norms[2]
+    eff_eps = min(float(det_eps), max(1e-18, 1e-8 * vol_ref))
+    if (not math.isfinite(det)) or min_col <= 1e-7 or abs(det) <= eff_eps:
         raise ValueError("'%s' has a singular transform matrix (zero scale)" % label)
     try:
-        mat.inverted()
+        inv = mat.inverted()
     except ValueError as err:
         raise ValueError("'%s' has a singular transform matrix" % label) from err
+    for row in inv:
+        for val in row:
+            if not math.isfinite(float(val)):
+                raise ValueError("'%s' has a singular transform matrix" % label)
 
 
 def check_armature_rest_matrices(armature_obj, garment_obj=None):
-    """Validate armature world transform and deform bone rest matrices used by ``garment_obj``."""
+    """Validate armature world transform and active deform bone rest matrices used by ``garment_obj``."""
     if armature_obj is None:
         return
     check_invertible_matrix(armature_obj.matrix_world, armature_obj.name)
     if garment_obj is None:
         return
-    g_names = {vg.name for vg in garment_obj.vertex_groups}
-    for rb in armature_obj.data.bones:
-        if rb.use_deform and rb.name in g_names:
+    used_indices = {g.group for v in garment_obj.data.vertices for g in v.groups if g.weight > 1e-6}
+    g_names = {vg.name for vg in garment_obj.vertex_groups if vg.index in used_indices}
+    bones = list(armature_obj.data.bones)
+    has_deform = any(b.use_deform for b in bones)
+    for rb in bones:
+        if (rb.use_deform or not has_deform) and rb.name in g_names:
             check_invertible_matrix(rb.matrix_local, "%s:%s" % (armature_obj.name, rb.name))
 
 
@@ -86,6 +100,8 @@ def is_garment_skinned_to_armature(garment_obj, armature_obj):
     if not has_mod:
         return False
     deform_names = {b.name for b in armature_obj.data.bones if b.use_deform}
+    if not deform_names:
+        deform_names = {b.name for b in armature_obj.data.bones}
     deform_indices = {vg.index for vg in garment_obj.vertex_groups if vg.name in deform_names}
     if not deform_indices:
         return False

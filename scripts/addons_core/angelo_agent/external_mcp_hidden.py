@@ -10,8 +10,8 @@ import json
 import os
 import threading
 
-HIDDEN_NAMES = frozenset({"angelo_open_file", "angelo_file_status", "angelo_close_file", "angelo_export_file",
-                          "angelo_show", "angelo_answer_approval"})
+HIDDEN_NAMES = frozenset({"angelo_open_file", "angelo_file_status", "angelo_close_file", "angelo_import_file",
+                          "angelo_export_file", "angelo_show", "angelo_answer_approval"})
 DECLINE_SECONDS, DECLINE_PAUSE = 10.0, 0.5   # How long a decline is read back for, and the pause between reads.
 NEEDS_PERSON = ("needs_person: only the person approves, in Angelo. Tell your human what waits and call angelo_show; "
                 "Angelo's window comes up with the card for them to press.")
@@ -333,6 +333,15 @@ class HiddenTools:
             if name == "angelo_close_file":
                 closed = background.close()
                 return _result(dict(closed, next="Direct tool calls now go to Angelo's open window."))
+            if name == "angelo_import_file":
+                env = background.import_file(
+                    arguments.get("file"),
+                    asset_format=arguments.get("format"),
+                    scale=arguments.get("scale", 1.0),
+                    max_objects=arguments.get("max_objects", 64),
+                    max_vertices=arguments.get("max_vertices", 250_000),
+                )
+                return _result(env["result"]) if env.get("code") == "ok" else coded(env.get("code") or "error", env.get("message") or "Import failed")
             if name == "angelo_export_file":
                 sel = arguments.get("selection_only", False)
                 if not isinstance(sel, bool):
@@ -348,6 +357,10 @@ class HiddenTools:
                 return coded("not_available",
                              "This file is open in zero-UI mode='background' (there is no window or approval card). "
                              "Call angelo_close_file when done, or reopen with mode='hidden' for window features.")
+        if background is None and name == "angelo_import_file":
+            return coded("no_file",
+                         "angelo_import_file requires an open mode='background' session (call angelo_open_file with "
+                         "mode='background' first — a new .blend path creates a blank file — or use asset_import in angelo_scene_program).")
         if background is None and name == "angelo_export_file":
             return coded("no_file",
                          "angelo_export_file requires an open mode='background' session (call angelo_open_file with "

@@ -283,14 +283,18 @@ def headless_dynamic_tools(*, include_view=True):
         {
             "name": "angelo_export_scene",
             "description": (
-                "Export the current scene to GLB, USD/USDC, FBX, OBJ, ABC, or BLEND inside the session workspace, "
-                "with optional game-engine target preset + preflight + read-back verification (ROBLOX, GODOT, UNITY, UNREAL)."
+                "Export the current scene to GLB, GLTF, FBX, USD/USDC/USDA/USDZ, OBJ, ABC, STL, PLY, 3MF, DAE, DXF, "
+                "X3D, PMX, STEP, IGES, 3DM, or BLEND inside the session workspace, with optional game-engine target "
+                "preset + preflight + read-back verification (ROBLOX, GODOT, UNITY, UNREAL)."
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "target": {"type": "string", "enum": ["ROBLOX", "GODOT", "UNITY", "UNREAL"]},
-                    "export_format": {"type": "string", "enum": ["AUTO", "GLB", "USD", "USDC", "ABC", "FBX", "OBJ", "BLEND"]},
+                    "export_format": {"type": "string", "enum": [
+                        "AUTO", "GLB", "GLTF", "FBX", "USD", "USDC", "USDA", "USDZ", "OBJ", "ABC",
+                        "STL", "PLY", "3MF", "DAE", "DXF", "X3D", "PMX", "STEP", "IGES", "3DM", "BLEND",
+                    ]},
                     "output_path": {"type": "string"},
                     "selection_only": {"type": "boolean", "default": False},
                 },

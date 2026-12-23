@@ -157,11 +157,16 @@ def _morph_channel_range_findings(scene, facts):
             base_co = np.empty(n_v * 3, dtype=np.float32)
             kbs[0].data.foreach_get("co", base_co)
             base_3 = base_co.reshape(n_v, 3)
+            mat_w = getattr(obj, "matrix_world", None)
+            lin_3 = np.asarray(mat_w.to_3x3(), dtype=np.float64) if mat_w is not None and hasattr(mat_w, "to_3x3") else None
             buf = np.empty(n_v * 3, dtype=np.float32)
             for kb in kbs[1:]:
                 if len(kb.data) == n_v:
                     kb.data.foreach_get("co", buf)
-                    morph_deltas[kb.name] = buf.reshape(n_v, 3) - base_3
+                    delta = buf.reshape(n_v, 3).astype(np.float64) - base_3.astype(np.float64)
+                    if lin_3 is not None:
+                        delta = delta @ lin_3.T
+                    morph_deltas[kb.name] = delta
         if not curves and not morph_deltas:
             continue
         audit = mcu.audit_morph_channel_ranges(curves, morph_deltas=morph_deltas or None)

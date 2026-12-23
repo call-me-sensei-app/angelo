@@ -209,7 +209,10 @@ def stage_inline_inputs(payload, job_dir, *, max_bytes=DEFAULT_MAX_INLINE_BYTES)
     staged_up = out.pop("_staged_upload_path", None)
     staged_ext = str(out.pop("_staged_upload_ext", ".blend") or ".blend").lower()
     if staged_up:
-        allowed_exts = {".blend", ".glb", ".gltf", ".obj", ".usd", ".usda", ".usdc"}
+        allowed_exts = {
+            ".blend", ".fbx", ".glb", ".gltf", ".usd", ".usdc", ".usda", ".usdz",
+            ".obj", ".abc", ".stl", ".ply", ".step", ".stp", ".iges", ".igs", ".dxf", ".3dm",
+        }
         if staged_ext not in allowed_exts:
             raise ServerPoolError(f"Unsupported staged upload extension: {staged_ext!r}", code="INVALID_INPUT")
         src_p = Path(str(staged_up)).resolve()
@@ -239,6 +242,8 @@ def stage_inline_inputs(payload, job_dir, *, max_bytes=DEFAULT_MAX_INLINE_BYTES)
             out["input_blend"] = fname
         elif staged_ext in {".glb", ".gltf"}:
             out["input_glb"] = fname
+        else:
+            out["input_file"] = fname
     for b64_key, path_key, filename in _INLINE_STAGE_SPECS:
         raw_b64 = out.get(b64_key)
         if not raw_b64:

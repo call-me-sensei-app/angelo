@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import math
 
 from .cloth_arm_profile import measure_arms
-from .cloth_refit_orient import _split_side_base, identity_orient, infer_avatar_orientation
+from .cloth_refit_orient import _split_side_base, identity_orient, infer_avatar_orientation, skeleton_vertical_bounds
 
 
 N_SLICES = 48
@@ -351,7 +351,7 @@ def infer_body_frame(body_verts, bones=None):
     bones_c = orient.bones_to_canonical(bones or [])
 
     z = verts[:, 2]
-    z_min, z_max = float(np.min(z)), float(np.max(z))
+    z_min, z_max, is_partial = skeleton_vertical_bounds(verts, bones_c)
     height = max(z_max - z_min, 1e-4)
 
     t_all = (z - z_min) / height
@@ -445,7 +445,7 @@ def infer_body_frame(body_verts, bones=None):
     geom_z_shoulder, geom_sh_hx = float(slice_z[sh_s]), min(max(float(slice_rx[sh_s]), chest_rx * 1.08), 0.165 * height)
     if sh_l is not None and sh_r is not None:
         bone_z_sh, bone_sh_hx = 0.5 * (float(sh_l[2]) + float(sh_r[2])), max(0.5 * abs(float(sh_l[0]) - float(sh_r[0])), 0.055 * height)
-        if bone_z_sh < geom_z_shoulder - 0.045 * height or bone_z_sh > geom_z_neck:
+        if (not is_partial) and (bone_z_sh < geom_z_shoulder - 0.045 * height or bone_z_sh > geom_z_neck):
             z_shoulder, shoulder_half_x = geom_z_shoulder, min(bone_sh_hx, geom_sh_hx)
         else:
             z_shoulder, shoulder_half_x = bone_z_sh, min(bone_sh_hx, 0.17 * height)
@@ -453,17 +453,17 @@ def infer_body_frame(body_verts, bones=None):
         z_shoulder, shoulder_half_x = geom_z_shoulder, geom_sh_hx
 
     hip_hi = min(z_shoulder - 0.16 * height, z_crotch + 0.14 * height)
-    hip_idx = np.flatnonzero((slice_z >= z_crotch) & (slice_z <= max(z_crotch + 0.03 * height, hip_hi)))
+    hip_idx = np.flatnonzero((slice_z >= z_crotch) & (slice_z <= max(z_crotch + 0.03 * height, hip_hi)) & (valid if is_partial else True))
     z_hip = float(slice_z[hip_idx[np.argmax(slice_rx[hip_idx])]]) if len(hip_idx) else (z_crotch + 0.06 * height)
-    waist_idx = np.flatnonzero((slice_z >= z_hip + 0.03 * height) & (slice_z <= z_shoulder - 0.09 * height))
+    waist_idx = np.flatnonzero((slice_z >= z_hip + 0.03 * height) & (slice_z <= z_shoulder - 0.09 * height) & (valid if is_partial else True))
     z_waist = float(slice_z[waist_idx[np.argmin(slice_rx[waist_idx])]]) if len(waist_idx) else (0.5 * (z_hip + z_shoulder))
-    chest_idx = np.flatnonzero((slice_z >= z_waist + 0.03 * height) & (slice_z <= z_shoulder - 0.01 * height))
+    chest_idx = np.flatnonzero((slice_z >= z_waist + 0.03 * height) & (slice_z <= z_shoulder - 0.01 * height) & (valid if is_partial else True))
     z_chest = float(slice_z[chest_idx[np.argmax(slice_ry[chest_idx])]]) if len(chest_idx) else (0.5 * (z_waist + z_shoulder))
-    neck_idx = np.flatnonzero((slice_z >= z_shoulder + 0.015 * height) & (slice_z <= min(z_max, z_shoulder + 0.13 * height)))
+    neck_idx = np.flatnonzero((slice_z >= z_shoulder + 0.015 * height) & (slice_z <= min(z_max, z_shoulder + 0.13 * height)) & (valid if is_partial else True))
     z_neck = float(slice_z[neck_idx[np.argmin(slice_rx[neck_idx])]]) if len(neck_idx) else min(z_max, z_shoulder + 0.05 * height)
     if "neck" in bone_roles and bone_roles["neck"] in by_name:
         nk_z = float(by_name[bone_roles["neck"]]["head"][2])
-        if z_shoulder + 0.005 * height <= nk_z <= z_max - 0.04 * height and abs(nk_z - geom_z_neck) <= 0.06 * height:
+        if z_shoulder + 0.005 * height <= nk_z <= z_max - 0.04 * height and (is_partial or abs(nk_z - geom_z_neck) <= 0.06 * height):
             z_neck = nk_z
 
     arm_band = (z >= z_crotch - 0.08 * height) & (z <= z_shoulder + 0.06 * height)

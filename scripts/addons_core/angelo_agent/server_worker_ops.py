@@ -8,9 +8,16 @@ from pathlib import Path
 from .server_worker_session import (
     confine_input_path,
     confine_output_path,
+    first_live_window,
     vet_glb_file,
     vet_opened_blend,
 )
+
+
+def _export_ext(fmt, default="glb"):
+    from . import worker_export
+    key = {"STP": "STEP", "IGS": "IGES"}.get(str(fmt or "").upper(), str(fmt or "").upper())
+    return worker_export.FORMAT_EXTENSIONS.get(key, f".{default}").lstrip(".")
 
 
 def load_input_blend_if_any(bpy, payload, job_dir, allowed_roots):
@@ -33,10 +40,11 @@ def load_input_blend_if_any(bpy, payload, job_dir, allowed_roots):
 
 
 def export_scene_file(bpy, fmt, out_path, *, selection_only=False):
-    fmt_u = str(fmt or "NONE").upper()
+    fmt_u = {"STP": "STEP", "IGS": "IGES"}.get(str(fmt or "NONE").upper(), str(fmt or "NONE").upper())
     if fmt_u in {"NONE", ""}:
         return ""
     sel = bool(selection_only)
+    res = None
     if fmt_u == "BLEND":
         if sel:
             raise ValueError("selection_only is not supported for BLEND export (saves the whole .blend file)")
@@ -44,8 +52,9 @@ def export_scene_file(bpy, fmt, out_path, *, selection_only=False):
             filepath=str(out_path), check_existing=False, relative_remap=False, copy=True,
         )
     elif fmt_u in {"GLB", "GLTF"}:
-        res = bpy.ops.export_scene.gltf(filepath=str(out_path), export_format="GLB", use_selection=sel)
-    elif fmt_u in {"USD", "USDC", "USDA"}:
+        g_fmt = "GLTF_SEPARATE" if (fmt_u == "GLTF" and str(out_path).lower().endswith(".gltf")) else "GLB"
+        res = bpy.ops.export_scene.gltf(filepath=str(out_path), export_format=g_fmt, use_selection=sel)
+    elif fmt_u in {"USD", "USDC", "USDA", "USDZ"}:
         res = bpy.ops.wm.usd_export(filepath=str(out_path), selected_objects_only=sel)
     elif fmt_u == "ABC":
         res = bpy.ops.wm.alembic_export(filepath=str(out_path), selected=sel)
@@ -56,6 +65,16 @@ def export_scene_file(bpy, fmt, out_path, *, selection_only=False):
         res = bpy.ops.export_scene.fbx(filepath=str(out_path), check_existing=False, use_selection=sel)
     elif fmt_u == "OBJ":
         res = bpy.ops.wm.obj_export(filepath=str(out_path), export_selected_objects=sel)
+    elif fmt_u == "STL":
+        res = bpy.ops.wm.stl_export(filepath=str(out_path), export_selected_objects=sel)
+    elif fmt_u == "PLY":
+        res = bpy.ops.wm.ply_export(filepath=str(out_path), export_selected_objects=sel)
+    elif fmt_u in {"3MF", "DAE", "DXF", "X3D", "PMX"}:
+        from . import worker_export
+        worker_export._run_extra_export(first_live_window(bpy), fmt_u, out_path, selection_only=sel)
+    elif fmt_u in {"STEP", "IGES", "3DM"}:
+        from . import worker_export
+        worker_export._run_cad_export(bpy, first_live_window(bpy), fmt_u, out_path, selection_only=sel)
     else:
         raise ValueError(f"Unsupported export format: {fmt_u!r}")
     if isinstance(res, set) and "FINISHED" not in res:
@@ -153,9 +172,7 @@ def op_scene_program(bpy, window, payload, job_dir, allowed_roots):
     export_fmt = str(payload.get("export_format") or "NONE").upper()
     exported_path = ""
     if commit_ok and export_fmt not in {"NONE", ""}:
-        ext = {"GLTF": "glb", "GLB": "glb", "USD": "usdc", "USDC": "usdc", "USDA": "usda",
-               "ABC": "abc", "FBX": "fbx", "OBJ": "obj", "BLEND": "blend"}.get(export_fmt, "glb")
-        out_p = confine_output_path(payload.get("output_path"), job_dir, f"scene_output.{ext}")
+        out_p = confine_output_path(payload.get("output_path"), job_dir, f"scene_output.{_export_ext(export_fmt)}")
         exported_path = export_scene_file(bpy, export_fmt, out_p)
     objects = [
         {"name": obj.name, "type": obj.type,
@@ -237,8 +254,7 @@ def op_cloth_sim(bpy, payload, job_dir, allowed_roots):
     export_fmt = str(payload.get("export_format") or "NONE").upper()
     exported_path = ""
     if export_fmt not in {"NONE", ""}:
-        ext = {"GLB": "glb", "USD": "usdc", "ABC": "abc", "BLEND": "blend", "OBJ": "obj"}.get(export_fmt, "glb")
-        out_p = confine_output_path(payload.get("output_path"), job_dir, f"cloth_sim.{ext}")
+        out_p = confine_output_path(payload.get("output_path"), job_dir, f"cloth_sim.{_export_ext(export_fmt)}")
         exported_path = export_scene_file(bpy, export_fmt, out_p)
     out = dict(res)
     out["exported_path"] = exported_path
@@ -284,9 +300,7 @@ def op_batch_rig_export(bpy, payload, job_dir, allowed_roots):
         else:
             bpy.ops.object.parent_set(type="ARMATURE_AUTO")
     fmt = str(payload.get("export_format") or "GLB").upper()
-    ext = {"GLB": "glb", "GLTF": "glb", "USD": "usdc", "USDC": "usdc", "ABC": "abc",
-           "FBX": "fbx", "OBJ": "obj", "BLEND": "blend"}.get(fmt, "glb")
-    out_p = confine_output_path(payload.get("output_path"), job_dir, f"rig_export.{ext}")
+    out_p = confine_output_path(payload.get("output_path"), job_dir, f"rig_export.{_export_ext(fmt)}")
     return {"exported_path": export_scene_file(bpy, fmt, out_p), "export_format": fmt, "objects": len(scene.objects)}
 
 
@@ -450,9 +464,7 @@ def op_mesh_to_hair(bpy, payload, job_dir, allowed_roots, *, preserve_scene=Fals
     export_fmt = str(payload.get("export_format") or default_fmt).upper()
     exported_path = ""
     if export_fmt not in {"NONE", ""}:
-        ext = {"GLB": "glb", "GLTF": "glb", "USD": "usdc", "USDC": "usdc", "USDA": "usda",
-               "ABC": "abc", "FBX": "fbx", "OBJ": "obj", "BLEND": "blend"}.get(export_fmt, "usdc")
-        out_p = confine_output_path(payload.get("output_path"), job_dir, f"{groom_name}.{ext}")
+        out_p = confine_output_path(payload.get("output_path"), job_dir, f"{groom_name}.{_export_ext(export_fmt, 'usdc')}")
         exported_path = export_scene_file(bpy, export_fmt, out_p)
     return {
         "mesh_to_hair": res["mesh_to_hair"], "exported_path": exported_path,

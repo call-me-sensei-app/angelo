@@ -246,16 +246,17 @@ class AppTests(unittest.TestCase):
         init = self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})["result"]
         self.assertEqual(init["serverInfo"]["name"], "angelo")
         self.assertNotIn("Blender MCP", init["instructions"], "Angelo never mentions another MCP server")
-        # v3.3.0 Wave 2A-2 defaults External MCP to compact mode (19 Tier-0 tools incl. job cancel + preview lifecycle, <= 18 KB).
+        # v3.3.1 defaults External MCP to compact mode (22 Tier-0 tools incl. headless import/export, <= 20 KB).
         compact_tools = self.rpc("tools/list")["result"]["tools"]
         compact_names = {tool["name"] for tool in compact_tools}
-        self.assertEqual(len(compact_names), 19)
+        self.assertEqual(len(compact_names), 22)
         self.assertTrue({"angelo_query", "angelo_measure", "angelo_action_catalog_search",
                          "angelo_scene_program", "angelo_execute_python", "angelo_job_start",
                          "angelo_job_cancel", "angelo_inspect_preview", "angelo_accept_preview",
-                         "angelo_discard_preview"} <= compact_names)
+                         "angelo_discard_preview", "angelo_file_status", "angelo_import_file",
+                         "angelo_export_file"} <= compact_names)
         compact_bytes = len(json.dumps(compact_tools, separators=(",", ":")).encode("utf-8"))
-        self.assertLessEqual(compact_bytes, 18432)
+        self.assertLessEqual(compact_bytes, 20480)
         job_tool = next(t for t in compact_tools if t["name"] == "angelo_job_start")
         self.assertIn("RENDER_STILL", job_tool["inputSchema"]["properties"]["kind"]["enum"])
         self.assertIn("output", job_tool["inputSchema"]["properties"])
@@ -265,7 +266,7 @@ class AppTests(unittest.TestCase):
         init_compact = srv.answer("initialize", {"protocolVersion": "2025-06-18",
                                                  "capabilities": {"experimental": {"angeloMode": "compact"}}})
         self.assertEqual(init_compact["capabilities"]["experimental"]["angelo"]["mode"], "compact")
-        self.assertEqual(len(srv.answer("tools/list", {})["tools"]), 19)
+        self.assertEqual(len(srv.answer("tools/list", {})["tools"]), 22)
         self.assertEqual(external_mcp._negotiate_mode({"mode": "compact"}), "compact")
         with mock.patch.object(external_mcp, "Server") as srv_cls, \
                 mock.patch.object(external_mcp, "utf8_stdio"), \

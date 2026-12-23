@@ -14,7 +14,7 @@ from . import owned_paths
 _MAX_COMPOSITOR_DEPTH = 32
 
 _AGENT_BLOCKED_LOAD_KEYS = frozenset({
-    "input_blend", "blend_b64", "input_glb", "glb_b64", "scalp_glb", "scalp_glb_b64",
+    "input_blend", "blend_b64", "input_glb", "glb_b64", "input_file", "scalp_glb", "scalp_glb_b64",
 })
 
 
@@ -285,18 +285,15 @@ def op_session_load(bpy, payload, job_dir, allowed_roots, *, reset_fn, load_blen
         in_glb = confine_input_path(payload["input_glb"], job_dir, allowed_roots)
         vet_glb_file(in_glb)
         import_glb_fn(bpy, in_glb)
+    elif payload.get("input_file"):
+        from . import worker_import
+        worker_import.import_into_scene(bpy, first_live_window(bpy), confine_input_path(payload["input_file"], job_dir, allowed_roots))
     return session_state_snapshot(bpy)
-
 
 def op_session_save(bpy, payload, job_dir):
     out_p = confine_output_path(payload.get("output_path"), job_dir, "session.blend")
-    # Preserve relative ``//`` paths rather than remapping them relative to the temp session dir.
     bpy.ops.wm.save_as_mainfile(filepath=str(out_p), check_existing=False, relative_remap=False)
-    return {
-        "saved_path": str(out_p),
-        "bytes": out_p.stat().st_size if out_p.is_file() else 0,
-        "state": session_state_snapshot(bpy),
-    }
+    return {"saved_path": str(out_p), "bytes": out_p.stat().st_size if out_p.is_file() else 0, "state": session_state_snapshot(bpy)}
 
 
 def op_session_export(bpy, payload, job_dir, *, export_scene_fn):

@@ -166,12 +166,19 @@ class CompactMcpTests(unittest.TestCase):
         compact = external_mcp_tools.app_tools("compact")
         tools = compact["tools"]
         names = {t["name"] for t in tools}
-        required_new = {"angelo_job_cancel", "angelo_inspect_preview", "angelo_accept_preview", "angelo_discard_preview"}
+        required_new = {
+            "angelo_job_cancel", "angelo_inspect_preview", "angelo_accept_preview", "angelo_discard_preview",
+            "angelo_file_status", "angelo_import_file", "angelo_export_file",
+        }
         self.assertTrue(required_new <= names)
         self.assertTrue(required_new <= set(tier0_surface.MCP_COMPACT_EXTRA))
-        self.assertEqual(len(tools), 19)
+        self.assertEqual(len(tools), 22)
         tools_bytes = len(json.dumps(tools, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        self.assertLessEqual(tools_bytes, 18 * 1024, f"Compact MCP tools JSON {tools_bytes} B > 18 KB")
+        self.assertLessEqual(tools_bytes, 20 * 1024, f"Compact MCP tools JSON {tools_bytes} B > 20 KB")
+        line1 = compact["instructions"].splitlines()[0]
+        self.assertLessEqual(len(line1), 250, f"Compact MCP Line 1 exceeds 250 chars: {len(line1)}")
+        self.assertIn("FBX/GLB", line1)
+        self.assertIn("garment", line1.lower())
         cat = next(t for t in tools if t["name"] == "angelo_action_catalog_search")
         props = cat["inputSchema"]["properties"]
         self.assertEqual(props["scope"]["enum"], ["ACTION", "TOOL", "NODE_TYPE"])

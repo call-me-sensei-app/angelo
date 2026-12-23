@@ -29,16 +29,28 @@ HIDDEN_TOOLS = [
      "description": "End the angelo_open_file session, save next to the source file, and quit.",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}},
+    {"name": "angelo_import_file", "title": "Import a 3D/CAD asset into a background file",
+     "description": ("Import FBX, GLB, glTF, USD/USDC/USDA/USDZ, OBJ, ABC, STL, PLY, STEP, IGES, DXF, or 3DM "
+                     "into the open mode='background' scene with symlink, URI, and texture-folder confinement."),
+     "inputSchema": {"type": "object", "properties": {
+         "file": {"type": "string", "description": "Asset path (absolute or beside working .blend)."},
+         "format": {"type": "string", "enum": ["FBX", "GLB", "GLTF", "USD", "USDC", "USDA", "USDZ", "OBJ", "ABC", "STL", "PLY", "STEP", "IGES", "DXF", "3DM"],
+                    "description": "Optional format (inferred from extension)."},
+         "scale": {"type": "number", "description": "Optional uniform scale factor (default 1.0)."},
+         "max_objects": {"type": "integer", "description": "Max imported objects (default 64, max 128)."},
+         "max_vertices": {"type": "integer", "description": "Max imported vertices (default 250000, max 2000000)."}},
+         "required": ["file"], "additionalProperties": False},
+     "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}},
     {"name": "angelo_export_file", "title": "Export from a headless background file",
-     "description": ("Export the open mode='background' scene to a confined file beside the working .blend "
-                     "(supports GLB, FBX, USD, OBJ, ABC, BLEND and engine targets ROBLOX, GODOT, UNITY, UNREAL with "
-                     "preflight checks). Returns the exported file path ready for upload (e.g. Roblox Studio API)."),
+     "description": ("Export the open mode='background' scene beside the working .blend to any supported format "
+                     "(GLB, GLTF, FBX, USD/USDC/USDA/USDZ, OBJ, ABC, STL, PLY, 3MF, DAE, DXF, X3D, PMX, STEP, IGES, "
+                     "3DM, BLEND) or engine target (ROBLOX, GODOT, UNITY, UNREAL with preflight & readback)."),
      "inputSchema": {"type": "object", "properties": {
          "target": {"type": "string", "enum": ["ROBLOX", "GODOT", "UNITY", "UNREAL"],
-                    "description": "Optional game engine target (runs preflight + applies engine preset)."},
-         "format": {"type": "string", "enum": ["AUTO", "GLB", "FBX", "USD", "OBJ", "ABC", "BLEND"],
-                    "description": "Output format (default AUTO: GLB for ROBLOX/GODOT, FBX for UNITY/UNREAL)."},
-         "output": {"type": "string", "description": "Relative output filename inside the working .blend folder."},
+                    "description": "Optional game engine target (preflight + preset)."},
+         "format": {"type": "string", "enum": ["AUTO", "GLB", "GLTF", "FBX", "USD", "USDC", "USDA", "USDZ", "OBJ", "ABC", "STL", "PLY", "3MF", "DAE", "DXF", "X3D", "PMX", "STEP", "IGES", "3DM", "BLEND"],
+                    "description": "Output format (AUTO: GLB for ROBLOX/GODOT, FBX for UNITY/UNREAL)."},
+         "output": {"type": "string", "description": "Relative output filename inside working folder."},
          "selection_only": {"type": "boolean", "description": "Export only selected objects (default false)."}},
          "additionalProperties": False},
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}},

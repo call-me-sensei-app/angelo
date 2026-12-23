@@ -298,6 +298,7 @@ _DEFERRED_AGENT_NAMES = (
     "angelo_stop",
     "angelo_open_file",
     "angelo_file_status",
+    "angelo_import_file",
     "angelo_export_file",
     "angelo_close_file",
     "angelo_show",
@@ -409,8 +410,8 @@ def _build_compact_mcp_tools():
 COMPACT_MCP_TOOLS = _build_compact_mcp_tools()
 COMPACT_MCP_NAMES = frozenset(tool["name"] for tool in COMPACT_MCP_TOOLS)
 COMPACT_INSTRUCTIONS = (
-    ("Angelo (Hyperbond Studio) is a 3D app built on Blender %s (compact Tier-0 MCP mode: %d core tools incl. "
-     "angelo_job_cancel and preview lifecycle; set ANGELO_MCP_MODE=full for all tools or deferred for legacy mode).\n\n"
+    ("Angelo (Hyperbond Studio) is a 3D app built on Blender %s: native 3D modeling, garment creation & cloth refit, "
+     "rigging, shaders, headless FBX/GLB import/export, and rendering (%d core tools; ANGELO_MCP_MODE=full for all).\n\n"
      % (RELEASE, len(COMPACT_MCP_TOOLS)))
     + action_signature_card.render_signature_card(include_mcp=True)
 )

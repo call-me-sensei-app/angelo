@@ -192,6 +192,9 @@ class WorkerHost:
         if op == "export_file":
             from . import worker_export
             return {"export": worker_export.handle_worker_export(self, request)}
+        if op == "import_file":
+            from . import worker_import
+            return {"import": worker_import.handle_worker_import(self, request)}
         if op == "vet_source":
             return self.vet_source(
                 check_relative=bool(request.get("check_relative")),

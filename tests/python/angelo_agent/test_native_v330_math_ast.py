@@ -84,7 +84,7 @@ class SafeMathAstTests(unittest.TestCase):
 
     def test_tier0_surface_invariants(self):
         self.assertEqual(len(tier0_surface.SHARED_CORE_3D_TOOLS), 9)
-        self.assertEqual(len(tier0_surface.MCP_COMPACT_TOOLS), 19)
+        self.assertEqual(len(tier0_surface.MCP_COMPACT_TOOLS), 22)
         self.assertFalse(tier0_surface.BUILTIN_TIER0_SET & tier0_surface.DEMOTED_LEGACY_TOOLS)
         self.assertFalse(tier0_surface.MCP_COMPACT_SET & tier0_surface.DEMOTED_LEGACY_TOOLS)
         card = tier0_surface.compact_routing_card(include_mcp=False)

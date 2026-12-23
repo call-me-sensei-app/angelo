@@ -367,6 +367,39 @@ class WorkerDirectClient:
                 raise RuntimeError("Background worker did not return an export report")
             return exported
 
+    def import_file(self, source_path, *, asset_format=None, scale=1.0, max_objects=64, max_vertices=250_000):
+        """Import a confined FBX/GLB/glTF/OBJ/STL asset into the worker's scene and auto-save."""
+        with self.lock:
+            if self._is_closed() or not self.alive():
+                raise worker_process.WorkerUnavailable("This background worker has closed", sent=False)
+            answer = self.worker.request(
+                "import_file", EDIT_SECONDS,
+                source_path=os.fspath(source_path),
+                asset_format=asset_format,
+                scale=float(scale),
+                max_objects=int(max_objects),
+                max_vertices=int(max_vertices),
+            )
+            err = _decode_worker_error(answer)
+            if err is not None:
+                raise RuntimeError(err["error"])
+            imported = answer.get("import") if isinstance(answer, dict) else None
+            if not isinstance(imported, dict):
+                raise RuntimeError("Background worker did not return an import report")
+            if isinstance(imported.get("layout"), dict):
+                self.layout = imported["layout"]
+            if isinstance(imported.get("revision"), int):
+                self.revision = imported["revision"]
+            if imported.get("saved"):
+                saved_id = imported.get("saved_identity")
+                if isinstance(saved_id, list) and len(saved_id) == 2:
+                    self.file_identity = (saved_id[0], saved_id[1])
+                    self.file_identity_unknown = False
+                else:
+                    self.file_identity = None
+                    self.file_identity_unknown = True
+            return {k: v for k, v in imported.items() if k not in ("saved_identity", "layout")}
+
     def stop(self, *, save_dirty=True):
         """Stop this worker. With ``save_dirty=False`` (revoke / disconnect / cancel), preempts immediately
         without waiting for ``self.lock`` so an active edit cannot stall revocation for 240+ seconds."""

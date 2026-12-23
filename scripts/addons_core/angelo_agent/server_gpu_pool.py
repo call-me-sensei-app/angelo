@@ -52,7 +52,7 @@ _GPU_TOOL_OPS = {
 }
 _GPU_VIEW_SHADINGS = frozenset({"RENDERED", "MATERIAL", "LIT"})
 _GPU_STATE_MUTATING_OPS = frozenset({"blockout_render", "bake_maps"})
-_AGENT_BLOCKED_LOAD_KEYS = frozenset({"input_blend", "blend_b64", "input_glb", "glb_b64", "keep_scene"})
+_AGENT_BLOCKED_LOAD_KEYS = frozenset({"input_blend", "blend_b64", "input_glb", "glb_b64", "input_file", "keep_scene"})
 
 
 def is_gpu_routed_tool(tool_name, args=None):

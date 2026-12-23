@@ -22,12 +22,19 @@ import zlib
 
 MCP_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 MCP_PROTOCOL_VERSION = MCP_PROTOCOL_VERSIONS[0]
-SERVER_INFO_VERSION = "3.3.0"
+SERVER_INFO_VERSION = "3.3.1"
 CAS_CHUNK_BYTES = 2 * 1024 * 1024
 MAX_UPLOAD_BYTES = 256 * 1024 * 1024
 MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-_ALLOWED_UPLOAD_EXTS = frozenset({".blend", ".glb", ".gltf", ".obj", ".usd", ".usda", ".usdc"})
+_ALLOWED_UPLOAD_EXTS = frozenset({
+    ".blend", ".fbx", ".glb", ".gltf", ".usd", ".usdc", ".usda", ".usdz",
+    ".obj", ".abc", ".stl", ".ply", ".step", ".stp", ".iges", ".igs", ".dxf", ".3dm",
+})
+_ALL_EXPORT_FORMATS = [
+    "GLB", "GLTF", "FBX", "USD", "USDC", "USDA", "USDZ", "OBJ", "ABC",
+    "STL", "PLY", "3MF", "DAE", "DXF", "X3D", "PMX", "STEP", "IGES", "3DM", "BLEND",
+]
 _RETRY_STATUSES = frozenset({502, 503, 504})
 _RETRY_BACKOFFS = (1.0, 2.5, 5.0)
 
@@ -58,7 +65,7 @@ TOOLS = [
     },
     {
         "name": "angelo_server_upload",
-        "description": "Upload a local .blend, .glb, .gltf, .obj, or .usd scene file to angelo-server using 2 MiB SHA-256 CAS chunks (bypasses 32 MiB serverless limits) and return a staged upload_id.",
+        "description": "Upload a local .blend, .fbx, .glb, .gltf, .usd/.usdc/.usda/.usdz, .obj, .abc, .stl, .ply, .step, .iges, .dxf, or .3dm scene file to angelo-server using 2 MiB SHA-256 CAS chunks and return a staged upload_id.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -88,7 +95,7 @@ TOOLS = [
                 "operations": {"type": "array", "description": "Ordered list of scene-program operations."},
                 "input_blend": {"type": "string", "description": "Optional starting .blend path on server."},
                 "upload_id": {"type": "string", "description": "Optional upload_id from angelo_server_upload."},
-                "export_format": {"type": "string", "enum": ["NONE", "GLB", "USD", "OBJ", "FBX", "BLEND"]},
+                "export_format": {"type": "string", "enum": ["NONE", *_ALL_EXPORT_FORMATS]},
                 "timeout_seconds": {"type": "number", "minimum": 1, "maximum": 600},
             },
             "required": ["operations"],
@@ -200,8 +207,9 @@ TOOLS = [
     {
         "name": "angelo_server_session_export",
         "description": (
-            "Export the current stateful session scene to a confined file (GLB, FBX, USD, OBJ, ABC, BLEND) with "
-            "optional game-engine target preset, preflight, and read-back verification (ROBLOX, GODOT, UNITY, UNREAL). "
+            "Export the current stateful session scene to a confined file (GLB, GLTF, FBX, USD/USDC/USDA/USDZ, OBJ, ABC, "
+            "STL, PLY, 3MF, DAE, DXF, X3D, PMX, STEP, IGES, 3DM, BLEND) with optional game-engine target preset, "
+            "preflight, and read-back verification (ROBLOX, GODOT, UNITY, UNREAL). "
             "Returns download_url that can be fetched directly via angelo_server_download."
         ),
         "inputSchema": {
@@ -209,7 +217,7 @@ TOOLS = [
             "properties": {
                 "session_id": {"type": "string"},
                 "target": {"type": "string", "enum": ["ROBLOX", "GODOT", "UNITY", "UNREAL"]},
-                "export_format": {"type": "string", "enum": ["AUTO", "GLB", "FBX", "USD", "OBJ", "ABC", "BLEND"]},
+                "export_format": {"type": "string", "enum": ["AUTO", *_ALL_EXPORT_FORMATS]},
                 "output_path": {"type": "string", "description": "Optional relative filename inside the session workspace (e.g. exports/model.glb)."},
                 "selection_only": {"type": "boolean", "default": False},
             },

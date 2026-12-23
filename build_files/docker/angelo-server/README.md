@@ -99,7 +99,7 @@ Build and push directly from any Linux build host (such as a GCP VM) with Docker
 # Build once and push to GHCR, GCP Artifact Registry, and Alibaba Cloud ACR in a single run:
 scripts/angelo/publish_server_images.sh \
   --variant both \
-  --tag 3.3.0 \
+  --tag 3.3.1 \
   --registry ghcr.io/YOUR_ORG/angelo-server \
   --registry asia-southeast1-docker.pkg.dev/YOUR_PROJECT/angelo/angelo-server \
   --registry registry.ap-southeast-1.aliyuncs.com/YOUR_NAMESPACE/angelo-server \

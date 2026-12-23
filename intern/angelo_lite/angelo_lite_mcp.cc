@@ -762,7 +762,7 @@ int run_mcp_stdio()
           resp["result"] = {
               {"protocolVersion", pver},
               {"capabilities", {{"tools", {{"listChanged", false}}}}},
-              {"serverInfo", {{"name", "angelo-lite"}, {"version", "3.3.0"}}},
+              {"serverInfo", {{"name", "angelo-lite"}, {"version", "3.3.1"}}},
               {"instructions",
                "Standalone C++20 glTF/GLB validator, optimizer, software renderer, and scene checker "
                "(zero Blender/Python/GPU required). Call tools/list to discover available angelo_lite_* tools."},

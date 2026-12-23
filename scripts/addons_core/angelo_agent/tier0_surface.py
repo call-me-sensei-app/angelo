@@ -44,13 +44,16 @@ BUILTIN_TIER0_EXTRA = (
 BUILTIN_TIER0_TOOLS = SHARED_CORE_3D_TOOLS + BUILTIN_TIER0_EXTRA
 BUILTIN_TIER0_SET = frozenset(BUILTIN_TIER0_TOOLS)
 
-# External MCP Compact default (+10 lifecycle/file/delegation tools -> 19 tools total, <= 18 KB).
+# External MCP Compact default (+13 lifecycle/file/import-export/delegation tools -> 22 tools total, <= 20 KB).
 MCP_COMPACT_EXTRA = (
     "angelo_job_cancel",
     "angelo_inspect_preview",
     "angelo_accept_preview",
     "angelo_discard_preview",
     "angelo_open_file",
+    "angelo_file_status",
+    "angelo_import_file",
+    "angelo_export_file",
     "angelo_close_file",
     "angelo_show",
     "angelo_answer_approval",
@@ -138,7 +141,7 @@ def compact_routing_card(*, include_mcp=False):
     ]
     if include_mcp:
         lines.extend([
-            "- MANAGE headless .blend files / approvals -> angelo_open_file, angelo_close_file, angelo_show, angelo_answer_approval",
+            "- MANAGE headless .blend files, FBX/GLB/OBJ/STL import/export & approvals -> angelo_open_file, angelo_file_status, angelo_import_file, angelo_export_file, angelo_close_file, angelo_show, angelo_answer_approval",
             "- DELEGATE open-ended task to Angelo's built-in agent -> angelo_send, angelo_status",
         ])
     else:

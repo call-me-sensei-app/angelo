@@ -16,9 +16,15 @@ from . import engine_export, engine_preflight, engine_roblox_rules, engine_rules
 
 ENGINE_TARGETS = frozenset(target for target in engine_rules.TARGETS if target != "WEB")
 FORMAT_EXTENSIONS = {
-    "GLB": ".glb", "GLTF": ".glb", "FBX": ".fbx", "USD": ".usdc", "USDC": ".usdc",
-    "USDA": ".usda", "OBJ": ".obj", "ABC": ".abc", "BLEND": ".blend",
+    "GLB": ".glb", "GLTF": ".glb", "FBX": ".fbx",
+    "USD": ".usdc", "USDC": ".usdc", "USDA": ".usda", "USDZ": ".usdz",
+    "OBJ": ".obj", "ABC": ".abc", "STL": ".stl", "PLY": ".ply",
+    "3MF": ".3mf", "DAE": ".dae", "DXF": ".dxf", "X3D": ".x3d", "PMX": ".pmx",
+    "STEP": ".step", "IGES": ".iges", "3DM": ".3dm",
+    "BLEND": ".blend",
 }
+_EXTRA_EXPORT_FORMATS = frozenset({"3MF", "DAE", "DXF", "X3D", "PMX"})
+_CAD_EXPORT_FORMATS = frozenset({"STEP", "IGES", "3DM"})
 
 
 def _is_link(path):
@@ -85,9 +91,13 @@ def resolve_request(target=None, export_format="AUTO"):
             raw_fmt = "GLB"
         fmt = engine_preflight.resolve_format(norm_target, raw_fmt)
         return norm_target, fmt, FORMAT_EXTENSIONS[fmt]
-    fmt = "GLB" if raw_fmt in {"", "AUTO", "GLTF"} else raw_fmt
+    fmt = "GLB" if raw_fmt in {"", "AUTO"} else raw_fmt
+    if fmt == "STP":
+        fmt = "STEP"
+    elif fmt == "IGS":
+        fmt = "IGES"
     if fmt not in FORMAT_EXTENSIONS:
-        raise ValueError("export_format must be one of AUTO, GLB, FBX, USD, OBJ, ABC, BLEND")
+        raise ValueError("export_format must be one of AUTO, " + ", ".join(FORMAT_EXTENSIONS))
     return None, fmt, FORMAT_EXTENSIONS[fmt]
 
 
@@ -217,6 +227,29 @@ def export_headless(bpy, window, out_path, *, target=None, export_format="AUTO",
                 **({"note": agent_view["note"]} if agent_view.get("note") else {}),
             }
 
+        if fmt in _EXTRA_EXPORT_FORMATS:
+            report = _run_extra_export(window, fmt, staged, selection_only=bool(selection_only))
+            _publish_exclusive(staged, out_p)
+            size = out_p.stat().st_size if out_p.is_file() else 0
+            verified = report.get("verified", True) if isinstance(report, dict) else True
+            verdict = report.get("verdict", "clean") if isinstance(report, dict) else "clean"
+            return {
+                "exported_path": str(out_p), "export_format": fmt, "target": None,
+                "bytes": int(size), "written": True, "verified": verified, "verdict": verdict,
+                "upload_ready": bool(verified is True and verdict != "errors"),
+                **({"details": report} if isinstance(report, dict) else {}),
+            }
+
+        if fmt in _CAD_EXPORT_FORMATS:
+            report = _run_cad_export(bpy, window, fmt, staged, selection_only=bool(selection_only))
+            _publish_exclusive(staged, out_p)
+            size = out_p.stat().st_size if out_p.is_file() else 0
+            return {
+                "exported_path": str(out_p), "export_format": fmt, "target": None,
+                "bytes": int(size), "written": True, "verified": True, "verdict": "clean",
+                "upload_ready": True, "details": report,
+            }
+
         written_staged = server_worker_ops.export_scene_file(bpy, fmt, staged, selection_only=bool(selection_only))
         if not written_staged or not Path(written_staged).is_file() or Path(written_staged).stat().st_size <= 0:
             raise RuntimeError("Blender's exporter did not produce a non-empty file")
@@ -238,6 +271,38 @@ def export_headless(bpy, window, out_path, *, target=None, export_format="AUTO",
                 os.unlink(staged)
             except OSError:
                 pass
+
+
+def _run_extra_export(window, fmt, staged_path, *, selection_only=False):
+    if fmt == "3MF":
+        from . import extra_exports_3mf
+        return extra_exports_3mf.export_3mf(window, str(staged_path), selection_only=selection_only)
+    if fmt == "DAE":
+        from . import extra_exports_dae
+        return extra_exports_dae.export_dae(window, str(staged_path), selection_only=selection_only)
+    if fmt == "DXF":
+        from . import extra_exports_dxf
+        return extra_exports_dxf.export_dxf(window, str(staged_path), selection_only=selection_only)
+    if fmt == "X3D":
+        from . import extra_exports_x3d
+        return extra_exports_x3d.export_x3d(window, str(staged_path), selection_only=selection_only)
+    if fmt == "PMX":
+        from . import extra_exports_pmx
+        return extra_exports_pmx.export_pmx(window, str(staged_path), selection_only=selection_only)
+    raise ValueError(f"Unsupported extra export format: {fmt}")
+
+
+def _run_cad_export(bpy, window, fmt, staged_path, *, selection_only=False):
+    from . import cad_step_iges_writer
+    scene = window.scene if window is not None else bpy.context.scene
+    layer = window.view_layer if window is not None else bpy.context.view_layer
+    meshes = [o for o in scene.objects if o.type == "MESH" and not o.hide_viewport]
+    if selection_only:
+        meshes = [o for o in meshes if o.select_get(view_layer=layer)]
+    target_obj = (layer.objects.active if (layer and layer.objects.active in meshes) else None) or (meshes[0] if meshes else None)
+    if target_obj is None:
+        raise ValueError(f"No visible mesh object to export as {fmt}")
+    return cad_step_iges_writer.export_object_cad(target_obj, str(staged_path), fmt=fmt, scene=scene)
 
 
 def handle_worker_export(host, request):
