@@ -660,11 +660,16 @@ bool PathTraceWorkGPU::enqueue_path_iteration()
 
   if (kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE && !has_shadow_catcher() && !use_mnee) {
     /* Chain strictly disjoint main shading kernels (neither creates shadow paths nor receives
-     * transitions from SHADE_SURFACE) into the same command buffer. */
-    if (queue_counter->num_queued[DEVICE_KERNEL_INTEGRATOR_SHADE_BACKGROUND] > 0) {
+     * transitions from SHADE_SURFACE) into the same command buffer, but only when their queue is
+     * large enough to amortize launch overhead (or while draining the tail of the tile). */
+    const int chain_min = work_tile_scheduler_.is_done() ?
+                              1 :
+                              max(min_num_active_main_paths_ / 4,
+                                  queue_counter->num_queued[kernel] / 4);
+    if (queue_counter->num_queued[DEVICE_KERNEL_INTEGRATOR_SHADE_BACKGROUND] >= chain_min) {
       enqueue_path_iteration(DEVICE_KERNEL_INTEGRATOR_SHADE_BACKGROUND);
     }
-    if (queue_counter->num_queued[DEVICE_KERNEL_INTEGRATOR_SHADE_LIGHT_FORWARD] > 0) {
+    if (queue_counter->num_queued[DEVICE_KERNEL_INTEGRATOR_SHADE_LIGHT_FORWARD] >= chain_min) {
       enqueue_path_iteration(DEVICE_KERNEL_INTEGRATOR_SHADE_LIGHT_FORWARD);
     }
 

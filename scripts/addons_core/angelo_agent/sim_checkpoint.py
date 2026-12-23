@@ -97,7 +97,8 @@ def _atomic_write_bytes(path, payload_bytes):
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
-    os.replace(tmp, path)
+    from . import shared_replace
+    shared_replace.replace(tmp, path)
 
 
 def save_sim_checkpoint(
@@ -162,7 +163,8 @@ def save_sim_checkpoint(
         except BaseException:
             tmp_npz.unlink(missing_ok=True)
             raise
-    os.replace(tmp_npz, npz_path)
+    from . import shared_replace
+    shared_replace.replace(tmp_npz, npz_path)
     _atomic_write_bytes(meta_path, (json.dumps(meta, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     return {
         "npz_path": str(npz_path),
@@ -178,7 +180,8 @@ def load_sim_checkpoint(path):
     npz_path, meta_path = _checkpoint_paths(path)
     if not npz_path.is_file() or not meta_path.is_file():
         raise FileNotFoundError(f"Incomplete simulation checkpoint at {path}")
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    from . import shared_replace
+    meta = json.loads(shared_replace.read_text(meta_path, encoding="utf-8"))
     if not isinstance(meta, dict) or meta.get("schema") != CHECKPOINT_SCHEMA:
         raise ValueError("Unknown simulation checkpoint schema")
     stored_sig = meta.get("signature")

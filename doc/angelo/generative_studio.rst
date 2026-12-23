@@ -916,14 +916,15 @@ route (``fal_team``, ``/v1/fal``). Angelo never
 resells model usage: fal bills the key's owner.
 
 **Models** (``fal_models.MODELS``; every row read from ``https://fal.ai/models/<endpoint>/llms.txt`` on
-``fal_models.SCHEMAS_READ``): Seedance 2.0, 2.0 Fast, 2.0 Mini, 2.5 and 2.5 Flash, MiniMax H3 Max and H3 Max Turbo,
-Veo 3.1 and 3.1 Fast, Kling 3.0 Pro and Standard, Kling O3 Pro and Standard, Wan 3.0, and HappyWan and HappyWan Prime. Each has up to three modes: **text**, **image**
+``fal_models.SCHEMAS_READ``): Seedance 2.0, 2.0 Fast, 2.0 Mini, 2.5, 2.5 Flash, 2.6 and 2.6 Flash, MiniMax H3 Max and H3 Max Turbo,
+Veo 3.1 and 3.1 Fast, Kling 3.0 Pro and Standard, Kling O3 Pro and Standard, Kling 4.5 Preview (``kling-v4.5-preview``), Wan 3.0, and HappyWan and HappyWan Prime. Each has up to three modes: **text**, **image**
 (a first frame and, on every model but Veo's image endpoint, an optional last frame; Veo sends both frames to its
-first-last-frame endpoint) and **reference** (up to four subject or style images; not Kling 3.0, which has no
-reference endpoint on fal). The table is the only place the schemas' differences live: Seedance's and Kling's
-duration is a string ("5"), Veo's a string with a unit ("8s"), H3 Max's a float, Wan's an integer; the first frame is
-``start_image_url`` on Kling 3.0 and Wan and ``image_url`` elsewhere; H3 Max requires ``prompt_expansion_mode`` (its
-default ``balanced`` is sent). Image modes send no aspect ratio: each model's image-to-video follows the frame.
+first-last-frame endpoint) and **reference** (up to four subject or style images; not Kling 3.0 or Kling 4.5 Preview,
+which have no reference endpoint on fal). The table is the only place the schemas' differences live: Seedance's and
+Kling 3.0/O3's duration is a string ("5"), Veo's a string with a unit ("8s"), H3 Max's a float, Wan's and Kling 4.5
+Preview's an integer; the first frame is ``start_image_url`` on Kling 3.0, Kling 4.5 Preview and Wan and ``image_url``
+elsewhere; H3 Max requires ``prompt_expansion_mode`` (its default ``balanced`` is sent). Image modes send no aspect
+ratio: each model's image-to-video follows the frame.
 Not confirmed until a real call (plan "Not confirmed"): Seedance 2.5 text-to-video at 1080p, and whether H3 Max adds
 audio by itself (it has no audio switch).
 
@@ -1626,9 +1627,21 @@ Cloud Model Studio, OpenAI, Google Gemini, Tripo, and Meshy:
 - **Higgsfield (``higgsfield_api`` / ``higgsfield_team``, ``higgsfield_models``, ``higgsfield_media``).**
   Adds Soul 2 / Soul Cinema image models (with optional ``soul_id`` character consistency and up to
   four portrait references), Genjutsu Motion Transfer (driving a character from a reference video
-  and 1–8 reference images), Higgsfield DoP Turbo, and HappyWan / HappyWan Prime video routes
-  (mapped into canonical ``alibaba/happy-wan`` and ``alibaba/happy-wan-prime`` in ``model_routes``
-  for explicit switching between fal, Alibaba Cloud Model Studio, and Higgsfield).
+  and 1–8 reference images), Higgsfield DoP Turbo, HappyWan / HappyWan Prime, and Kling 4.5 Preview
+  (``hf-kling-4.5-preview``, 3–45 s, 480p Draft Mode / 1080p) video routes (mapped into canonical
+  ``alibaba/happy-wan``, ``alibaba/happy-wan-prime``, and ``kling/4.5-preview`` in ``model_routes``).
+- **Kling AI (``kling_api`` / ``kling_team`` / ``kling_mcp``, ``kling_models``, ``kling_video``).**
+  Adds direct Kling 4.5 Preview (``kling-4.5-preview``, 3–45 s, 480p Draft Mode / 1080p, native audio,
+  text-to-video and first/last-frame image-to-video) over Kling AI's global Singapore API
+  (``https://api-singapore.klingai.com`` with ``Authorization: Bearer <API_KEY>``) and official
+  Kling MCP OAuth 2.1 subscription sign-in (``https://kling.ai/mcp``), mapped into canonical
+  ``kling/4.5-preview`` alongside fal (``kling-v4.5-preview``) and Higgsfield (``hf-kling-4.5-preview``).
+- **Seedance 2.6 and Seedance 2.6 Flash (``byteplus_models``, ``fal_models``, ``model_routes``).**
+  Adds Seedance 2.6 (4–30 s, 720p / 1080p / native 4K, text, first/last-frame image, and up to 30
+  image / 10 video references) and Seedance 2.6 Flash (4–30 s, 720p / 1080p, up to 10 image / 5 video
+  references) across BytePlus ModelArk (``dreamina-seedance-2-6-261215``, ``dreamina-seedance-2-6-flash-261215``)
+  and fal (``seedance-2.6``, ``seedance-2.6-flash``), mapped into canonical ``bytedance/seedance-2.6`` and
+  ``bytedance/seedance-2.6-flash`` for explicit switching and side-by-side pricing.
 - **Scenario (``scenario_api`` / ``scenario_team``, ``scenario_models``, ``scenario_media``).**
   Adds studio-trained art-style and character LoRAs in Media Studio and Generation Flows, with
   dynamic model discovery (``GET /models``), single and multi-LoRA composition (up to five LoRAs

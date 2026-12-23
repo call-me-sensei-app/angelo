@@ -19,8 +19,8 @@ from .provider_errors import MAX_ERROR_BODY, credential_values, error_detail, sa
 from .studio_http import GenerationError, _PinnedHTTPS, public_addresses, public_url
 from .ui_text import n_
 
-_RESOURCE_META_RE = re.compile(r'resource_metadata="([^"]+)"', re.IGNORECASE)
-_SCOPE_HDR_RE = re.compile(r'scope="([^"]+)"', re.IGNORECASE)
+_RESOURCE_META_RE = re.compile(r'resource_metadata=(?:"([^"]+)"|([^\s,;]+))', re.IGNORECASE)
+_SCOPE_HDR_RE = re.compile(r'scope=(?:"([^"]+)"|([^\s,;]+))', re.IGNORECASE)
 _MAX_OAUTH_BODY = 2 * 1024 * 1024
 _SUPPORTED_AUTH_METHODS = ("none", "client_secret_post", "client_secret_basic")
 _FORBIDDEN_AUTH_PARAMS = frozenset({"redirect_uri", "client_id", "state", "code_challenge", "code_challenge_method", "response_type"})
@@ -140,8 +140,8 @@ def discover(mcp_url, allowed_hosts, *, http_call=None):
     www_auth = str(probe_hdrs.get("www-authenticate") or "")
     prm_candidates = []
     if m := _RESOURCE_META_RE.search(www_auth):
-        prm_candidates.append(m.group(1))
-    header_scope = m.group(1).strip() if (m := _SCOPE_HDR_RE.search(www_auth)) else ""
+        prm_candidates.append(m.group(1) or m.group(2))
+    header_scope = (m.group(1) or m.group(2)).strip() if (m := _SCOPE_HDR_RE.search(www_auth)) else ""
     if parsed.path and parsed.path != "/":
         prm_candidates.append(f"{origin}/.well-known/oauth-protected-resource{parsed.path}")
     prm_candidates.append(f"{origin}/.well-known/oauth-protected-resource")

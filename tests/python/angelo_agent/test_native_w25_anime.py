@@ -236,11 +236,24 @@ class AnimeOpsSpecAndErgonomicsTests(unittest.TestCase):
         self.assertEqual(p['style'], 'NPR_LIGHT')
         self.assertEqual(p['base_texture'], IMG_ID)
 
-        # color alias -> base_color
+        # color alias -> base_color; default style is Blender 5.3 NPR_LIGHT with subtle directional rim
         op2 = validate_operation({
             'kind': 'anime_cel_shader', 'target': OBJ, 'parameters': {'color': [0.2, 0.3, 0.8, 1.0]},
         })
         self.assertEqual(op2['parameters']['base_color'], [0.2, 0.3, 0.8, 1.0])
+        self.assertEqual(op2['parameters']['style'], 'NPR_LIGHT')
+        self.assertAlmostEqual(op2['parameters']['rim_strength'], 0.25)
+        self.assertIn('node_group', action_anime_spec.ANIME_CREATES['anime_cel_shader'])
+
+        # default_terminator_linear derives warm coral-peach for skin & neutral low-chroma for white cloth
+        from angelo_agent import anime_npr_shader_group as npr_grp
+        term = npr_grp.default_terminator_linear([0.85, 0.58, 0.50, 1.0], [0.32, 0.20, 0.30, 1.0])
+        self.assertEqual(len(term), 4)
+        self.assertTrue(all(math.isfinite(c) and 0.0 <= c <= 1.0 for c in term))
+        self.assertGreater(term[0], term[2])
+        term_white = npr_grp.default_terminator_linear([0.96, 0.96, 0.98, 1.0], [0.65, 0.66, 0.74, 1.0])
+        self.assertLess(abs(term_white[0] - term_white[2]), 0.15)
+        self.assertGreater(npr_grp.hl_threshold_from_toon_size(0.56), npr_grp.hl_threshold_from_toon_size(0.75))
 
         # Conflicting alias + canonical must refuse
         with self.assertRaises(ValueError):

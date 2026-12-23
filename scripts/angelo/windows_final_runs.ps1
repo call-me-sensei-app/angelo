@@ -47,7 +47,7 @@ param(
     [string]$SourceDir = "C:\angelo\src", [string]$Bucket = "", [string]$Gcloud = "",
     [string]$Mode = "", [string]$Nonce = "",
     [string]$ClaudeVersion = "", [string]$CodexVersion = "", [string]$McpBundle = "", [string]$OneshotSources = "",
-    [string]$StockUrl = "https://download.blender.org/release/Blender5.2/blender-5.2.2-windows-x64.zip",
+    [string]$StockUrl = "https://download.blender.org/release/Blender5.3/blender-5.3.1-windows-x64.zip",
     [string]$CandidateMsi = "", [string]$CandidateSha256 = "",
     # -SignIn: the accounts this machine's steps use (the Astra and Sol clones run ChatGPT steps only).
     [ValidateSet("claude", "chatgpt")][string[]]$Accounts = @("claude", "chatgpt")
@@ -354,7 +354,7 @@ if (-not ((Test-Path $python313) -and (Invoke-Native $python313 $sourcesCheck) -
 }
 $candidateMsi = Get-Meta "angelo-bench-candidate-msi" ""
 $waitMinutes = [int](Get-Meta "angelo-bench-candidate-wait-minutes" "0")
-$stockUrl = Get-Meta "angelo-bench-stock-url" "https://download.blender.org/release/Blender5.2/blender-5.2.2-windows-x64.zip"
+$stockUrl = Get-Meta "angelo-bench-stock-url" "https://download.blender.org/release/Blender5.3/blender-5.3.1-windows-x64.zip"
 if (-not $candidateMsi -and $waitMinutes -gt 0) {
     if ($mode -notin "prep", "prepdry") { throw "pre-boot (angelo-bench-candidate-wait-minutes) is for prep or prepdry, not $mode" }
     $candidateMsi = Wait-PrebootCandidate $waitMinutes $nonce $commit $stockUrl @((Get-Meta "angelo-bench-only" "").Split(" ") | Where-Object { $_ })

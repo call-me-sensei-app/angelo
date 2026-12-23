@@ -158,12 +158,12 @@ def _handle(client, header, info=None, lookup=None, seq=None):   # engine_link_r
         if found is not None and found["client"] == client:
             _withdraw()
         _notify("changed"); return
-    if kind in {"sync_delta", "transform_sync", "camera_sync", "material_sync", "param_update"}:
+    if kind in {"sync_delta", "transform_sync", "camera_sync", "material_sync", "material_params", "param_update", "material_status", "blob_have", "blob_need"}:
         linked, srv = _state["session"], _state["server"]
         cinfo = info if info is not None else (srv.info_of(client) if srv is not None else {})
         if linked is not None and assets.serves(linked["asset"], cinfo) and "bidirectional" in assets.capabilities(cinfo):
             from . import engine_link_bidirectional as _bidir
-            _bidir.apply_inbound_message(bpy, cinfo.get("engine", "godot"), header, scene=_followed(_window())[0])
+            _bidir.handle_inbound(bpy, srv, client, cinfo, header, scene=_followed(_window())[0])
         return
     if kind == "status":
         if header.get("code") == "resync":   # A web page's delta didn't fit what it shows: a full frame now.
@@ -428,6 +428,13 @@ def _load_post(*_args):
 
 
 @bpy.app.handlers.persistent
+def _save_pre(filepath, *_args):
+    found = _state["session"]
+    if found is not None and not _state.get("writing") and filepath and assets.same_file(filepath, found["asset"].editable):
+        engine_link_saves.pre_save(_state, _broadcast, found, filepath)
+
+
+@bpy.app.handlers.persistent
 def _save_post(filepath, *_args):
     found = _state["session"]
     if found is None or _state.get("writing") or not filepath:
@@ -449,31 +456,26 @@ def _written():   # Ended write-backs, the whole batch staged first: the stamp a
 def _exit_pre(*_args):
     stop()
 
-
 def _atexit():   # Sockets and files only: Blender's data is already freed at atexit.
     server = _state["server"]
     if server is not None:
         server.close()
         protocol.remove_record(_state["record"])
 
-
 @bpy.app.handlers.persistent
 def _unsure(*_args):   # Undo, redo and a file read can give objects new session uids: the web's next frame is whole.
     web_link_live.unsure()
 
-
-_HANDLERS = ((bpy.app.handlers.load_post, _load_post), (bpy.app.handlers.save_post, _save_post),
-             (bpy.app.handlers.undo_post, _unsure), (bpy.app.handlers.redo_post, _unsure),
-             (bpy.app.handlers.load_post, _unsure))   # And _on_depsgraph, on every list a change arrives on (watch).
-
+_HANDLERS = tuple(pair for pair in (
+    (bpy.app.handlers.load_post, _load_post), (getattr(bpy.app.handlers, "save_pre", None), _save_pre),
+    (bpy.app.handlers.save_post, _save_post), (bpy.app.handlers.undo_post, _unsure),
+    (bpy.app.handlers.redo_post, _unsure), (bpy.app.handlers.load_post, _unsure)) if pair[0] is not None)
 
 def _listen():
-    """Every handler the link runs while it is on: files and undo, and every way a scene change arrives."""
     for handlers, function in _HANDLERS:
         if function not in handlers:
             handlers.append(function)
     follow.listen()
-
 
 def _unlisten():
     for handlers, function in _HANDLERS:
@@ -481,13 +483,11 @@ def _unlisten():
             handlers.remove(function)
     follow.unlisten()
 
-
 def register():
     import atexit
     if _exit_pre not in bpy.app.handlers.exit_pre:
         bpy.app.handlers.exit_pre.append(_exit_pre)
     atexit.register(_atexit)
-
 
 def unregister():
     import atexit

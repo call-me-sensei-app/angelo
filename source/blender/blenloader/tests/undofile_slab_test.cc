@@ -5,7 +5,9 @@
 /* First: on Windows, BLI_filereader.hh includes windows.h, whose ERROR macro glog refuses after it. */
 #include "testing/testing.h"
 
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -184,6 +186,75 @@ TEST(UndofileSlabTest, budgeted_and_slab_chunk_paths_are_equivalent)
   BLO_memfile_free(&slab_ref);
   BLO_memfile_free(&budget_cur);
   BLO_memfile_free(&budget_ref);
+}
+
+TEST(UndofileSlabTest, cold_float32_delta_shuffle_compression_roundtrip)
+{
+  /* Construct realistic mesh/shape-key float3 data (smooth wave + edge-case IEEE-754 patterns:
+   * -0.0f, +inf, -inf, quiet NaN) plus a non-multiple-of-12 float4 attribute chunk. */
+  constexpr size_t kVerts = 8192;
+  std::vector<float> shape_co(kVerts * 3);
+  for (size_t i = 0; i < kVerts; i++) {
+    const float u = float(i % 128) * 0.03f;
+    const float v = float(i / 128) * 0.03f;
+    shape_co[i * 3 + 0] = u;
+    shape_co[i * 3 + 1] = v;
+    shape_co[i * 3 + 2] = 0.05f * std::cos(u * 6.0f) * std::cos(v * 6.0f);
+  }
+  /* Inject bit-exact IEEE-754 edge cases that float subtraction would corrupt. */
+  shape_co[0] = -0.0f;
+  shape_co[1] = std::numeric_limits<float>::infinity();
+  shape_co[2] = -std::numeric_limits<float>::infinity();
+  shape_co[3] = std::numeric_limits<float>::quiet_NaN();
+
+  constexpr size_t kFloat4Count = 4097; /* (4097 * 16) % 12 != 0, % 4 == 0 -> shuffle4 path. */
+  std::vector<float> attr_f4(kFloat4Count * 4);
+  for (size_t i = 0; i < kFloat4Count; i++) {
+    attr_f4[i * 4 + 0] = 0.5f + 0.001f * float(i % 64);
+    attr_f4[i * 4 + 1] = 0.25f;
+    attr_f4[i * 4 + 2] = 0.75f;
+    attr_f4[i * 4 + 3] = 1.0f;
+  }
+
+  std::string expected;
+  expected.append(reinterpret_cast<const char *>(shape_co.data()),
+                  shape_co.size() * sizeof(float));
+  expected.append(reinterpret_cast<const char *>(attr_f4.data()), attr_f4.size() * sizeof(float));
+
+  MemFile mf{};
+  WriteData wd{};
+  MemFileWriteData mw{};
+  BLO_memfile_write_init(&wd, &mw, &mf, nullptr);
+  BLO_memfile_chunk_add(
+      &mw, reinterpret_cast<const char *>(shape_co.data()), shape_co.size() * sizeof(float));
+  BLO_memfile_chunk_add(
+      &mw, reinterpret_cast<const char *>(attr_f4.data()), attr_f4.size() * sizeof(float));
+  BLO_memfile_write_finalize(&wd, &mw);
+
+  /* Mark chunks as not shared with any future step (cold step eligibility). */
+  BLO_memfile_clear_future(&mf);
+  const size_t raw_size = mf.size;
+  const size_t saved = BLO_memfile_compress_cold(&mf);
+
+  EXPECT_TRUE(mf.has_compressed_chunks);
+  EXPECT_GT(saved, raw_size / 2); /* Expect > 2x compression across float3 + float4 payloads. */
+  EXPECT_EQ(mf.size + saved, raw_size);
+
+  const MemFileChunk *first_chunk = static_cast<const MemFileChunk *>(mf.chunks.first);
+  ASSERT_NE(first_chunk, nullptr);
+  EXPECT_EQ(first_chunk->compress_codec, MEMFILE_COMPRESS_DELTA3_SHUFFLE4_ZSTD);
+
+  /* Streaming read via UndoReader (37-byte chunks crossing chunk boundaries) must be bit-exact. */
+  EXPECT_EQ(read_all_memfile(&mf, STEP_UNDO, nullptr), expected);
+
+  /* In-place decompression must restore exact bytes, sizes, and reset codec flags. */
+  BLO_memfile_decompress(&mf);
+  EXPECT_FALSE(mf.has_compressed_chunks);
+  EXPECT_EQ(mf.size, raw_size);
+  EXPECT_EQ(first_chunk->compress_codec, MEMFILE_COMPRESS_NONE);
+  EXPECT_EQ(read_all_memfile(&mf, STEP_REDO, nullptr), expected);
+
+  BLO_memfile_free(&mf);
 }
 
 }  // namespace blender::tests

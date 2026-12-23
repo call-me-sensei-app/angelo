@@ -151,7 +151,9 @@ class ConnectionFormKeyFormatTests(unittest.TestCase):
         self.assertIn("Scenario API key", connection_form.key_placeholder("scenario_api"))
         self.assertIn("Scenario API secret", connection_form.secret_placeholder("scenario_api"))
         self.assertIn("Freepik", connection_form.key_placeholder("magnific_api"))
+        self.assertIn("Kling", connection_form.key_placeholder("kling_api"))
         self.assertTrue(connection_form.key_hint("higgsfield_api"))
+        self.assertTrue(connection_form.key_hint("kling_api"))
         self.assertTrue(connection_form.key_hint("scenario_api"))
         self.assertTrue(connection_form.key_hint("magnific_api"))
 
@@ -174,7 +176,7 @@ class ConnectionFormKeyFormatTests(unittest.TestCase):
     def test_sheet_check_status_accepts_deferred_configured_providers_and_punctuates_errors(self):
         from types import SimpleNamespace
         from angelo_agent.api_connections import CheckResult
-        for mode in ("magnific_api", "scenario_api", "higgsfield_api", "model_studio_api", "seedream_api"):
+        for mode in ("magnific_api", "scenario_api", "higgsfield_api", "kling_api", "model_studio_api", "seedream_api"):
             rec = {"id": "c1", "mode": mode, "name": "Demo"}
             res = CheckResult("configured", "Key configured · verification deferred until first generation", models=[{"id": "m"}])
             fake_ui = SimpleNamespace(

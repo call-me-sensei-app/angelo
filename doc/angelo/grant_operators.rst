@@ -128,8 +128,10 @@ Blender's own button, or, for Approve, Angelo's automatic token, are taken. It a
    * - AI provider keys, accounts, programs, and where the chat goes
      - ``new_connection``, ``api_key``, ``endpoint_key``, ``personal_endpoint`` (2.2.0: a model server the
        person adds, ``personal_endpoint_ui.add`` and ``set_key``), ``connection_load_key``, ``connection_use``,
-       ``use_connection``, ``connection_signin``, ``native_signin``, ``quick_connect``, ``team_sign_in``,
-       ``fab_connection``; settings ``codex_path``, ``claude_path``, ``reuse_codex_login``
+       ``use_connection``, ``connection_signin``, ``native_signin``, ``quick_connect``, ``connect_opencode``,
+       ``connect_acp_harness``, ``team_sign_in``, ``fab_connection``; settings ``codex_path``, ``claude_path``,
+       ``opencode_path``, ``opencode_agent``, ``deepseek_harness_path``, ``qwen_code_path``,
+       ``minimax_code_path``, ``kimi_code_path``, ``reuse_codex_login``
    * - Spending
      - ``select_model``, ``custom_model``, ``set_effort``, ``toggle_fast`` (on), ``enhancer_settings``,
        ``ai_render``, ``flow_run``, ``studio_generate``, ``studio_enhance``, ``shot_to_video``,
@@ -154,7 +156,15 @@ Blender's own button, or, for Approve, Angelo's automatic token, are taken. It a
    * - Approved project folders & voice dictation (3.0.0)
      - ``choose_default_project_folder``, ``choose_project_folder`` (``project_folder_ui.set_default_folder`` and
        ``set_project_folder``), ``places_pick_folder`` (``places_store.apply_approved_places``), and ``voice_dictate``
-       (``voice.run_dictation_capture``)
+       (``voice.run_dictation_capture``, ``voice_dictation_engines.run_dictation_with_engine``)
+   * - Compute server offload, webcam VTuber sandbox & optional component packs (3.1.0–3.3.0)
+     - ``server_offload_config`` (``server_offload_ui.configure_compute_server``), ``server_offload_run``
+       (``server_offload_ui.start_desktop_offload``), ``server_session_park`` (``server_offload_client.park_session``),
+       ``server_session_wake`` (``server_offload_client.wake_session``), ``server_frame_store_clear``
+       (``server_offload_client.clear_frame_store``), ``vrm_sandbox_toggle``
+       (``face_webcam_mocap.start_webcam_capture``, ``vrm_sandbox.start_vtuber_sandbox``), ``download_component_pack``
+       (``component_packs_download.start``, ``install_pack``), and ``remove_component_pack``
+       (``component_packs_download.remove``)
 
 2.1.0 grants made from the chat's own cards and pages rather than an operator have their entries guarded the same
 way (``grant_guard.entry``; each module's tests run them under ``agent_script``): writing standing rules and letting a

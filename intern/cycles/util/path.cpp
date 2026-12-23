@@ -9,6 +9,7 @@
 #include "util/set.h"
 #include "util/string.h"
 #include "util/vector.h"
+#include "util/version.h"
 
 #include <OpenImageIO/filesystem.h>
 #include <OpenImageIO/strutil.h>
@@ -354,6 +355,93 @@ void path_init(const string &path, const string &user_path)
 #endif
 }
 
+static string getenv_utf8(const char *name)
+{
+#ifdef _WIN32
+  const wstring wname = string_to_wstring(string(name));
+  const wchar_t *val = _wgetenv(wname.c_str());
+  if (val == nullptr || val[0] == L'\0') {
+    return "";
+  }
+  return string_from_wstring(wstring(val));
+#else
+  const char *val = getenv(name);
+  if (val == nullptr || val[0] == '\0') {
+    return "";
+  }
+  return string(val);
+#endif
+}
+
+static string cycles_series_dir_name()
+{
+  return std::to_string(CYCLES_VERSION_MAJOR) + "." + std::to_string(CYCLES_VERSION_MINOR);
+}
+
+string path_component_lib_dir()
+{
+  const string override_kernels = getenv_utf8("ANGELO_CYCLES_KERNELS_DIR");
+  if (!override_kernels.empty()) {
+    return override_kernels;
+  }
+  const string series = cycles_series_dir_name();
+  const string override_components = getenv_utf8("ANGELO_COMPONENTS_DIR");
+  if (!override_components.empty()) {
+    const string versioned = path_join(
+        path_join(path_join(override_components, "cycles"), series), "lib");
+    if (path_is_directory(versioned)) {
+      return versioned;
+    }
+    return path_join(path_join(override_components, "cycles"), "lib");
+  }
+  if (cached_user_path.empty()) {
+    return "";
+  }
+  string trimmed = cached_user_path;
+  while (trimmed.size() > 1 &&
+         (trimmed.back() == DIR_SEP
+#ifdef _WIN32
+          || trimmed.back() == DIR_SEP_ALT
+#endif
+          ))
+  {
+    trimmed.pop_back();
+  }
+  const string parent = path_dirname(trimmed);
+  if (parent.empty() || parent == ".") {
+    return "";
+  }
+  const string cycles_root = path_join(path_join(parent, "components"), "cycles");
+  const string versioned = path_join(path_join(cycles_root, series), "lib");
+  if (path_is_directory(versioned)) {
+    return versioned;
+  }
+  return path_join(cycles_root, "lib");
+}
+
+bool path_dir_has_file_with_suffix(const string &dir, const string &suffix)
+{
+  if (dir.empty() || suffix.empty() || !path_is_directory(dir)) {
+    return false;
+  }
+  std::error_code ec;
+  for (const auto &entry :
+       std::filesystem::directory_iterator(std_filesystem_path_from_string(dir), ec))
+  {
+    if (ec) {
+      break;
+    }
+    if (!entry.is_regular_file(ec)) {
+      continue;
+    }
+    const string name = std_filesystem_path_to_string(entry.path().filename());
+    if (string_endswith(name, suffix.c_str())) {
+      return true;
+    }
+  }
+  return false;
+}
+
 string path_get(const string &sub)
 {
   char *special = path_specials(sub);
@@ -361,7 +449,19 @@ string path_get(const string &sub)
     return special;
   }
 
-  return path_join(cached_path.empty() ? path_program_dir() : cached_path, sub);
+  const string bundled = path_join(cached_path.empty() ? path_program_dir() : cached_path, sub);
+  if (sub.size() > 4 && (sub.compare(0, 4, "lib/") == 0 || sub.compare(0, 4, "lib\\") == 0) &&
+      !path_exists(bundled))
+  {
+    const string ext_dir = path_component_lib_dir();
+    if (!ext_dir.empty()) {
+      const string ext_path = path_join(ext_dir, sub.substr(4));
+      if (path_exists(ext_path)) {
+        return ext_path;
+      }
+    }
+  }
+  return bundled;
 }
 
 string path_user_get(const string &sub)
@@ -811,6 +911,36 @@ uint64_t path_modified_time(const string &path)
     return 0;
   }
   return st.st_mtime;
+}
+
+bool path_file_stamp(const string &path, uint64_t &mtime_ns, uint64_t &file_size)
+{
+#ifdef _WIN32
+  WIN32_FILE_ATTRIBUTE_DATA attr;
+  if (!GetFileAttributesExW(string_to_wstring(path).c_str(), GetFileExInfoStandard, &attr)) {
+    mtime_ns = 0;
+    file_size = 0;
+    return false;
+  }
+  mtime_ns = (uint64_t(attr.ftLastWriteTime.dwHighDateTime) << 32) |
+             uint64_t(attr.ftLastWriteTime.dwLowDateTime);
+  file_size = (uint64_t(attr.nFileSizeHigh) << 32) | uint64_t(attr.nFileSizeLow);
+  return true;
+#else
+  path_stat_t st;
+  if (path_stat(path, &st) != 0) {
+    mtime_ns = 0;
+    file_size = 0;
+    return false;
+  }
+#  if defined(__APPLE__)
+  mtime_ns = uint64_t(st.st_mtimespec.tv_sec) * 1000000000ULL + uint64_t(st.st_mtimespec.tv_nsec);
+#  else
+  mtime_ns = uint64_t(st.st_mtim.tv_sec) * 1000000000ULL + uint64_t(st.st_mtim.tv_nsec);
+#  endif
+  file_size = uint64_t(st.st_size);
+  return true;
+#endif
 }
 
 bool path_remove(const string &path)

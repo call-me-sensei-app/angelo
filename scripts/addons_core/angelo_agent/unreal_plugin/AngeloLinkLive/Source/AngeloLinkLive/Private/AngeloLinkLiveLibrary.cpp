@@ -45,3 +45,13 @@ bool UAngeloLinkLiveLibrary::IsSessionLive()
 {
 	return AngeloLink::FPreviews::Get().IsLive();
 }
+
+int32 UAngeloLinkLiveLibrary::SetPreviewMaterialParams(const FString& MaterialName, const FString& ParamsJson)
+{
+	return AngeloLink::FPreviews::Get().SetMaterialParams(MaterialName, ParamsJson);
+}
+
+void UAngeloLinkLiveLibrary::SetPlaySyncCollision(bool bEnabled)
+{
+	AngeloLink::FPreviews::Get().SetPlaySyncCollision(bEnabled);
+}

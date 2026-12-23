@@ -46,10 +46,31 @@ def compact_v320_fields(receipt, result, receipt_rows_fn):
         receipt["file_rollback"] = file_rb
 
 
+def prepare_script_shim(executor, bpy, scene):
+    """Create a confined transactional ``AngeloShim`` + ``ShimBudget`` for one reviewed script."""
+    from .script_angelo_shim import AngeloShim, register_authorized_shim
+    from .script_angelo_shim_policy import ShimBudget
+    budget = ShimBudget()
+    ident = getattr(getattr(executor, "studio_context", None), "_identifiers", None)
+    shim = register_authorized_shim(AngeloShim(executor.window, scene, budget=budget, identifiers=ident, bpy_module=bpy))
+    return shim, budget
+
+
 def finish_script_success(executor, bpy, arguments, read, output, point, mode, watch,
-                          kit, prepared, observe, confinement, file_txn, scene_signature, findings_fields):
+                          kit, prepared, observe, confinement, file_txn, scene_signature, findings_fields,
+                          shim_budget=None):
     """Build the completed ``angelo_execute_python`` result for dry-run rollback or normal commit + post."""
-    from . import script_errors, script_file_rollback
+    from . import fallback_telemetry, script_errors, script_file_rollback
+    shim_tel = shim_budget.telemetry() if shim_budget is not None else None
+    shim_ops = int(shim_tel.get("shim_ops_executed", 0)) if isinstance(shim_tel, dict) else 0
+    fb = fallback_telemetry.DEFAULT_TRACKER.record_python(
+        arguments.get("code", ""), ok=True, shim_ops_count=shim_ops,
+    )
+    tel_extra = {"execution_lane": fb["lane"]}
+    if shim_ops > 0 and isinstance(shim_tel, dict):
+        tel_extra["angelo_shim"] = shim_tel
+    if fb.get("native_hint"):
+        tel_extra["native_hint"] = fb["native_hint"]
     if arguments.get("rollback"):
         moved = bool(watch and watch.moved)
         restored, reason = script_errors.undo_to(
@@ -66,14 +87,14 @@ def finish_script_success(executor, bpy, arguments, read, output, point, mode, w
             output=output.getvalue(),
             verified={"scene": cur_scene.name, "object_count": len(cur_scene.objects)},
             **kit.outcome(), external_effects_undoable=file_txn.native,
-            **observe.clock.outcome(), **findings_fields(confinement)))
+            **observe.clock.outcome(), **findings_fields(confinement), **tel_extra))
     file_txn.commit()
     cur_scene = executor.window.scene
     result = observe.clock.beside_success(dict(
         read, success=True, output=output.getvalue(), **script_errors.undo_facts(bpy, point, mode),
         verified={"scene": cur_scene.name, "object_count": len(cur_scene.objects)}, **kit.outcome(),
         external_effects_undoable=False, **prepared.after(arguments["code"]),
-        **observe.applied.outcome(), **observe.clock.outcome(), **findings_fields(confinement)))
+        **observe.applied.outcome(), **observe.clock.outcome(), **findings_fields(confinement), **tel_extra))
     if arguments.get("post"):
         from . import post_review
         refs = executor.observation_store or getattr(executor.studio_context, "references", None)

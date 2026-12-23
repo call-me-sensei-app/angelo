@@ -41,7 +41,7 @@ SAVED_MODES = sorted(mode for mode in SPECS if mode in CONNECTION_OF
 EVIDENCE = {"claude_api": "sk-ant-", "gemini_api": "AIza", "gemini_images_api": "AIza", "grok_api": "xai-",
             "kimi_code_plan": "sk-kimi-", "meshy_api": "msy_", "minimax_api": "sk-api-", "minimax_plan": "sk-cp-",
             "openai_images_api": "sk-proj-", "tripo_api": "tsk_"}   # Its own provider's recognized prefix.
-NO_EVIDENCE = ["deepseek_api", "fal_api", "higgsfield_api", "kimi_api", "magnific_api", "model_studio_api",
+NO_EVIDENCE = ["deepseek_api", "fal_api", "higgsfield_api", "kimi_api", "kling_api", "magnific_api", "model_studio_api",
                "qwen_api", "scenario_api", "seedream_api"]   # No such prefix (fal has 3 hosts; model_studio is workspace-scoped).
 
 

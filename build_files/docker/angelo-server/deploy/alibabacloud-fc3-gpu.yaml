@@ -1,0 +1,117 @@
+# SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Alibaba Cloud Function Compute 3.0 (Serverless Devs v3) GPU manifest for angelo-server:gpu.
+# Uses Ampere 24 GB GPU (`fc.gpu.ampere.1`, 8 vCPU / 32 GiB RAM) with CPU authoring + isolated GPU
+# worker pool + idle/PreStop session parking + HeaderField session affinity.
+#
+# 1. Push linux/amd64 image to Alibaba Cloud ACR (enable ACR Enterprise Image Acceleration for fast cold starts):
+#      scripts/angelo/publish_server_images.sh --variant gpu --tag 3.3.0 \
+#        --registry registry.ap-southeast-1.aliyuncs.com/$ANGELO_ACR_NAMESPACE/angelo-server --push
+# 2. Export secrets and deploy:
+#      export ANGELO_ACR_NAMESPACE=your-acr-namespace
+#      export ANGELO_SERVER_AUTH_TOKEN="$(openssl rand -hex 24)"
+#      s deploy -t build_files/docker/angelo-server/deploy/alibabacloud-fc3-gpu.yaml
+#
+# Valid Alibaba Cloud FC 3.0 GPU tiers (vCPU / Host RAM / VRAM):
+#   - fc.gpu.tesla.1   (4 vCPU / 16384 MiB RAM / 16384 MiB T4 VRAM)
+#   - fc.gpu.ampere.1  (8 vCPU / 32768 MiB RAM / 24576 MiB A10 VRAM, recommended default)
+#   - fc.gpu.ada.1     (8 vCPU / 65536 MiB RAM / 49152 MiB Ada VRAM)
+#
+# Note: Attach a custom HTTPS domain in FC Console to render /v1/preview/<token>/ inline (default
+# *.fcapp.run domains force attachment downloads).
+
+edition: 3.0.0
+name: angelo-server-fc3-gpu
+access: default
+
+vars:
+  region: ${env(ALIBABA_CLOUD_REGION, 'ap-southeast-1')}
+  acrNamespace: ${env(ANGELO_ACR_NAMESPACE)}
+  imageVersion: ${env(ANGELO_SERVER_VERSION, '3.3.0')}
+
+resources:
+  angelo_server_gpu:
+    component: fc3
+    props:
+      region: ${vars.region}
+      functionName: angelo-server-gpu
+      description: "Angelo headless GPU 3D server (CUDA Cycles, EGL Workbench/EEVEE, GPU cloth sim, Remote MCP)"
+      runtime: custom-container
+      cpu: 8
+      memorySize: 32768
+      diskSize: 10240
+      timeout: 3600
+      instanceConcurrency: 40
+      gpuConfig:
+        gpuMemorySize: 24576
+        gpuType: fc.gpu.ampere.1
+      sessionAffinity: HEADER_FIELD
+      sessionAffinityConfig:
+        affinityHeaderFieldName: X-Angelo-Session-Id
+        sessionTTLInSeconds: 1800
+        sessionConcurrencyPerInstance: 40
+      instanceLifecycleConfig:
+        preStop:
+          handler: GET /pre-stop
+          timeout: 15
+      customContainerConfig:
+        image: registry.${vars.region}.aliyuncs.com/${vars.acrNamespace}/angelo-server:${vars.imageVersion}-gpu
+        port: 8420
+        healthCheckConfig:
+          httpGetUrl: /readyz
+          initialDelaySeconds: 1
+          periodSeconds: 2
+          timeoutSeconds: 3
+          failureThreshold: 30
+      environmentVariables:
+        ANGELO_SERVER_HOST: "0.0.0.0"
+        ANGELO_SERVER_PORT: "8420"
+        ANGELO_SERVER_MODE: "both"
+        ANGELO_SERVER_WORKERS: "2"
+        ANGELO_SERVER_MIN_WORKERS: "0"
+        ANGELO_SERVER_IDLE_SECONDS: "180"
+        ANGELO_SERVER_MAX_WORKER_RSS_MB: "2048"
+        ANGELO_SERVER_HARD_WORKER_RSS_MB: "12288"
+        ANGELO_SERVER_MAX_TOTAL_RSS_MB: "24576"
+        ANGELO_AGENT_IDLE_SECONDS: "180"
+        ANGELO_SERVER_MAX_SESSIONS: "4"
+        ANGELO_SERVER_SESSION_IDLE_SECONDS: "180"
+        ANGELO_SERVER_CPU_AUTHOR: "1"
+        ANGELO_SERVER_GPU_SLOTS: "2"
+        ANGELO_SERVER_MAX_GPU_SESSIONS: "3"
+        ANGELO_SERVER_PARK_ON_IDLE: "1"
+        ANGELO_SERVER_PARK_ON_SHUTDOWN: "1"
+        ANGELO_SERVER_PARKED_TTL_SECONDS: "1209600"
+        ANGELO_SERVER_MAX_PARKED_MB: "4096"
+        ANGELO_SERVER_WORKSPACE: "/var/lib/angelo/jobs"
+        ANGELO_SERVER_PERSIST_DIR: "/var/lib/angelo/persist"
+        ANGELO_CACHE_DIR: "/var/lib/angelo/persist/_shader_cache"
+        ANGELO_SERVER_AUTH_TOKEN: ${env(ANGELO_SERVER_AUTH_TOKEN)}
+        # Optional: enable Angelo Cloud zero-static-key per-request gateway tokens:
+        # ANGELO_AGENT_BASE_URL: "https://gateway.angelo.studio/v1/codex"
+        # ANGELO_AGENT_ALLOW_REQUEST_TOKEN: "1"
+      # Recommended for production: attach Alibaba Cloud NAS (with vpcConfig) at /var/lib/angelo/persist
+      # so parked session checkpoints and OptiX/CUDA shader caches survive scale-to-zero restarts.
+      # vpcConfig:
+      #   vpcId: vpc-...
+      #   vSwitchIds: ["vsw-..."]
+      #   securityGroupId: sg-...
+      # nasConfig:
+      #   userId: 10001
+      #   groupId: 10001
+      #   mountPoints:
+      #     - serverAddr: "<nas-mount-target>.ap-southeast-1.nas.aliyuncs.com:/angelo"
+      #       mountDir: "/var/lib/angelo/persist"
+      triggers:
+        - triggerName: http-trigger
+          triggerType: http
+          triggerConfig:
+            authType: anonymous
+            methods:
+              - GET
+              - POST
+              - PUT
+              - DELETE
+              - HEAD
+              - OPTIONS

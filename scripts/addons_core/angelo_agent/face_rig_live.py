@@ -29,7 +29,13 @@ KEEPS_RECORDING = n_("The take could not be keyed, so it is still recording: {re
 LOST = n_("Live stopped, and its recording could not be keyed: {reason}")
 STOPPED_KEYED = n_("Live stopped: {reason}. The take recorded so far was keyed.")
 STOPPED_LOST = n_("Live stopped: {reason}. Its recording could not be keyed: {keying}")
-APPS = ((stream.PORT, "Live Link Face"), (49983, "iFacialMocap"), (39539, "VMC"))   # i18n: app names, untranslated
+APPS = (
+    (stream.PORT, "Live Link Face"),  # i18n: app name, untranslated
+    (49983, "iFacialMocap / MeowFace"),  # i18n: app names, untranslated
+    (39539, "VMC / OSC"),  # i18n: protocol names, untranslated
+    (11573, "OpenSeeFace"),  # i18n: app name, untranslated
+    (14043, "Rokoko"),  # i18n: app name, untranslated
+)
 
 _state = {"receiver": None, "targets": (), "frame": 0, "start_frame": 1, "timer": False, "error": "", "drawn": 0.0}
 

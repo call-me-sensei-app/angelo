@@ -13,7 +13,8 @@ import sys
 
 # Feature -> the ``sys.platform`` values it is built for.
 FEATURES = {
-    "voice": frozenset({"darwin"}),   # Microphone and speaker through macOS AVFoundation (voice.py).
+    # Cross-platform microphone and speaker capture (macOS AVFoundation, Windows dshow/WASAPI, Linux Pulse/ALSA, or PortAudio).
+    "voice": frozenset({"darwin", "win32", "linux"}),
     # Fab's sign-in browser: a private Chrome profile and process owned per system (fab_browser_platform.py); Linux
     # uses the macOS POSIX owners with /proc and X11 facts (fab_browser_linux.py, fab_browser_x11.py).
     "fab_browser": frozenset({"darwin", "win32", "linux"}),

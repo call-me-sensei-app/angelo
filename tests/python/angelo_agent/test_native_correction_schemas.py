@@ -115,10 +115,11 @@ class CorrectionSelectionTests(unittest.TestCase):
                      program(None, [], {}, op([], type={}))]
         self.assertNotIn("Exact schemas", rejection_prompt(["original error"], malformed))
         call = subdivision(levels=4)
-        call["arguments"]["operations"] = [call["arguments"]["operations"][-1]] * 40
+        from angelo_agent.program_spec import MAX_OPERATIONS
+        call["arguments"]["operations"] = [call["arguments"]["operations"][-1]] * (MAX_OPERATIONS + 8)
         with patch.object(plan_schema, "_validate", wraps=_validate) as validate:
             actual = plan_schema._correction_schemas([call] * 70)
-        self.assertEqual(validate.call_count, 64 * 32)
+        self.assertEqual(validate.call_count, 64 * MAX_OPERATIONS)
         self.assertEqual(actual, correction(subdivision(levels=4)))
         self.assertLess(len(json.dumps(actual).encode()), 2000)
         # A malformed item beyond either existing bound never contributes an additional schema.

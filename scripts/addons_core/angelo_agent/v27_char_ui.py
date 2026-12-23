@@ -10,6 +10,7 @@ from . import (
     card_scene,
     chat_destinations,
     flesh_time_ops as ft,
+    groom_abc_export as abc_exp,
     groom_rig_ops as gr,
     mesh_to_hair_ops as m2h,
     neural_deformer_ops as nd,
@@ -138,7 +139,20 @@ class _V27CharSource:
         inertia = max(0.1, float(p.get("inertia_scale", 1.0)))
         do_onnx = bool(p.get("export_onnx", True))
         cards_mode = bool(p.get("hair_cards_mode", False))
+        facial_mode = bool(p.get("facial_hair_mode", False))
         try:
+            if action == "export_groom_abc":
+                sel = card_ctx.scope_selected(self.scope)
+                active = self.scope.active() if self.scope else bpy.context.active_object
+                cobj = active if (active and active.type == "CURVES") else next((o for o in sel if o.type == "CURVES"), None)
+                if cobj is None:
+                    return (False, "warn", rpt_(n_("Select a Hair Curves object first.")), "")
+                abc_path = pal.resolve_project_output_dir(
+                    "Exports/Groom", custom_path=p.get("output_dir", ""),
+                    filename=f"{safe_filename(cobj.name)}.abc",
+                )
+                res = abc_exp.export_groom_abc(cobj, abc_path)
+                return (True, "success", rpt_(n_("Exported UE5 Groom v1.5 ({curves} strands) -> {path}"), curves=res["curves"], path=res["filepath"]), "")
             if action == "time_editor":
                 arm = _find_armature(self.scope) or card_ctx.scope_active_mesh(self.scope)
                 if arm is None:
@@ -217,6 +231,11 @@ class _V27CharSource:
                         "hair_shader": "ANISOTROPIC_CARD" if cards_mode else "PRINCIPLED_HAIR_HUANG",
                         "simulate_dynamics": False, "sim_frames": 8, "wind_strength": 0.35,
                         "keep_isolated_mesh": False, "hide_source_mesh": False,
+                        "enable_facial_hair": facial_mode, "enabled_regions": None,
+                        "facing_axis": "AUTO", "reconstruct_dermis": facial_mode,
+                        "despill_v2": True, "write_ue5_attributes": True,
+                        "export_abc_path": None, "export_abc_preset": "ALEMBIC_YUP_CM",
+                        "export_groups": None, "ue5_scale": 1.0, "ue5_offset_cm": [0.0, 0.0, 0.0],
                         "groom_name": f"{mesh.name[:40]}_Hair", "seed": 19,
                     },
                 })

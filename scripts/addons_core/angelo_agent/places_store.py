@@ -12,7 +12,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import grant_guard, owned_paths, studio_state, write_roots, write_roots_policy as policy
+from . import fixed_folders, grant_guard, owned_paths, studio_state, write_roots, write_roots_policy as policy
 from .ui_text import iface_, n_, rpt_
 
 STATE_FILE = "places.json"
@@ -319,7 +319,7 @@ def apply_approved_places(places, *, state_dir=None, bpy_module=None, create_dir
     if register_owned:
         for role in WRITABLE_KEYS:
             owned_paths.adopt(cleaned[role])
-            owned_paths.register_writable(cleaned[role])
+            fixed_folders.register(cleaned[role])
     published = ()
     if publish_roots:
         published = _publish_approved_write_roots(

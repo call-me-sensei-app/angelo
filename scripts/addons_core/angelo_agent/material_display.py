@@ -65,6 +65,7 @@ SHADERS = {
     "BSDF_HAIR_PRINCIPLED": (("Color",), 0.0, None),
     "SUBSURFACE_SCATTERING": (("Color",), 0.0, 1.0),
     "EEVEE_SPECULAR": (("Base Color",), 0.0, None),
+    "LIGHT_ACCUMULATION": (("Diffuse Color",), 0.0, 0.8),
 }
 
 
@@ -310,7 +311,25 @@ class _Walk:
             return combine([(self._value(shaders[0], scope, "shader"), 1 - f),
                             (self._value(shaders[1], scope, "shader"), f)])
         if kind == "ADD_SHADER":
-            return combine([(self._value(s, scope, "shader"), 0.5) for s in node.inputs[:2]])
+            parts = []
+            accum, emit = None, None
+            for s in node.inputs[:2]:
+                where = self._resolve(s, scope)
+                src = where[1] if (where is not None and where[0] == "out") else None
+                res = self._value(s, scope, "shader")
+                if getattr(src, "type", None) == "LIGHT_ACCUMULATION" and res is not None:
+                    accum = res
+                elif getattr(src, "type", None) == "EMISSION" and res is not None:
+                    strength = self.scalar(src, where[3], "Strength")
+                    emit = (res, 1.0 if strength is None else _clamp(strength))
+                parts.append((res, 0.5))
+            if accum is not None and emit is not None and accum.get("color") and emit[0].get("color"):
+                # Energy-conserving delta LightAccumulation + ShadowFill Emission: reconstruct lit Base Color.
+                dc, ec, es = accum["color"], emit[0]["color"], emit[1]
+                return {"color": tuple(_clamp(dc[i] + ec[i] * es) for i in range(3)),
+                        "alpha": accum.get("alpha"), "metallic": accum.get("metallic"),
+                        "roughness": accum.get("roughness")}
+            return combine(parts)
         if kind == "EMISSION":
             return {"color": self.colour(node, scope, "Color"), "alpha": None, "metallic": None, "roughness": None}
         if kind == "BSDF_TRANSPARENT":

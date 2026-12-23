@@ -373,10 +373,10 @@ def test_2_scripted_donor_ast_compile_live_and_stage_guard():
     window = bpy.context.window
     donor_mesh, donor_arm, _sinfo = studio_mod.build_studio_donor(bpy.context.scene.collection, target_height=1.70, location=(-1.5, 0.0, 0.0))
     _add_scripted_test_keys(donor_mesh, donor_arm)
-    # Also attach a nonlinear SCRIPTED driver directly on donor_arm.data (Opus C1 security check!)
+    # Also attach a non-simple Python SCRIPTED driver directly on donor_arm.data (Opus C1 security check!)
     fc_ad = donor_arm.data.driver_add('bones["pelvis"].bbone_x')
     fc_ad.driver.type = "SCRIPTED"
-    fc_ad.driver.expression = "sin(frame) * 0.1"
+    fc_ad.driver.expression = "[sin(frame) * 0.1][0]"
     tgt = _build_apose_target_mesh(name="ScriptedTarget", scale=1.0, loc=(1.5, 0.0, 0.0), yaw_deg=0.0)
 
     # Confirm security invariant: staged revision STILL refuses donor with SCRIPTED drivers

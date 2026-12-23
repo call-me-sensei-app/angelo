@@ -334,6 +334,11 @@ def dispatch(context, controller, state, action, value):
         tool_id, option = value
         controller.chosen_tools = chosen_tools.choose(getattr(controller, "chosen_tools", []) or [], tool_id, option,
                                                       fit_selected=bool(popup.get("fit")))
+        if tool_id == "base_mesh":
+            from . import base_mesh_downloads, human_base_meshes
+            row = human_base_meshes.find(option)
+            if row is not None and human_base_meshes.is_optional(row):
+                base_mesh_downloads.start(row)
         state.pop("popover", None)
     else:
         from . import grant_authority, grant_guard

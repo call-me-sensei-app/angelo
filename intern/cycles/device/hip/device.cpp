@@ -32,20 +32,47 @@ bool device_hip_init(bool *r_meets_driver_requirement)
 #if !defined(WITH_HIP)
   return false;
 #elif defined(WITH_HIP_DYNLOAD)
-  static bool initialized = false;
+  static bool driver_initialized = false;
+  static int hipew_result = HIPEW_ERROR_OPEN_FAILED;
   static bool result = false;
+  static bool cached_meets_driver = true;
 
-  if (initialized) {
-    return result;
+  if (result) {
+    if (r_meets_driver_requirement) {
+      *r_meets_driver_requirement = cached_meets_driver;
+    }
+    return true;
   }
 
-  initialized = true;
-  int hipew_result = hipewInit(HIPEW_INIT_HIP);
+  if (!driver_initialized) {
+    driver_initialized = true;
+    hipew_result = hipewInit(HIPEW_INIT_HIP);
+    if (hipew_result == HIPEW_SUCCESS) {
+      LOG_INFO << "HIPEW initialization succeeded";
+    }
+    else {
+      if (hipew_result == HIPEW_ERROR_ATEXIT_FAILED) {
+        LOG_WARNING << "HIPEW initialization failed: Error setting up atexit() handler";
+      }
+      else if (hipew_result == HIPEW_ERROR_OLD_DRIVER) {
+        LOG_WARNING << "HIPEW initialization failed: Driver version too old, requires AMD Adrenalin "
+                       "driver 24.9.1 or newer, or AMD Radeon Pro driver 24.Q4 or newer";
+        cached_meets_driver = false;
+      }
+      else {
+        LOG_WARNING << "HIPEW initialization failed: Error opening HIP dynamic library";
+      }
+    }
+  }
+
+  if (r_meets_driver_requirement) {
+    *r_meets_driver_requirement = cached_meets_driver;
+  }
 
   if (hipew_result == HIPEW_SUCCESS) {
-    LOG_INFO << "HIPEW initialization succeeded";
     if (!hipSupportsDriver()) {
       LOG_WARNING << "HIP driver version is too old";
+      cached_meets_driver = false;
       if (r_meets_driver_requirement) {
         *r_meets_driver_requirement = false;
       }
@@ -65,21 +92,6 @@ bool device_hip_init(bool *r_meets_driver_requirement)
     else {
       LOG_INFO << "Neither precompiled kernels nor HIPCC was found,"
                << " unable to use HIP";
-    }
-  }
-  else {
-    if (hipew_result == HIPEW_ERROR_ATEXIT_FAILED) {
-      LOG_WARNING << "HIPEW initialization failed: Error setting up atexit() handler";
-    }
-    else if (hipew_result == HIPEW_ERROR_OLD_DRIVER) {
-      LOG_WARNING << "HIPEW initialization failed: Driver version too old, requires AMD Adrenalin "
-                     "driver 24.9.1 or newer, or AMD Radeon Pro driver 24.Q4 or newer";
-      if (r_meets_driver_requirement) {
-        *r_meets_driver_requirement = false;
-      }
-    }
-    else {
-      LOG_WARNING << "HIPEW initialization failed: Error opening HIP dynamic library";
     }
   }
 

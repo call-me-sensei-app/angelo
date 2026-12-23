@@ -14,6 +14,7 @@ MEDIA_ROLES = {
     "FAL": n_("Images, 3D & video"),
     "ALIBABA": n_("HappyWan video"),
     "HIGGSFIELD": n_("Video & Soul images"),
+    "KLING": n_("Kling video"),
     "SCENARIO": n_("Images & LoRAs"),
     "MAGNIFIC": n_("Upscale, Relight & Style"),
 }

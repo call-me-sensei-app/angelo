@@ -84,7 +84,7 @@ ZONE="${ANGELO_GCP_ZONE:?set ANGELO_GCP_ZONE to a Compute Engine zone with T4 GP
 REGION="${ZONE%-*}"
 NAME="${ANGELO_GCP_NAME:?set ANGELO_GCP_NAME to the VM name to create or reuse (for example angelo-validate)}"
 # Official stock Blender installer for the side-by-side checks (a ~350 MB download on the VM).
-STOCK_URL="${ANGELO_GCP_STOCK_BLENDER_URL:-https://download.blender.org/release/Blender5.2/blender-5.2.2-windows-x64.msi}"
+STOCK_URL="${ANGELO_GCP_STOCK_BLENDER_URL:-https://download.blender.org/release/Blender5.3/blender-5.3.1-windows-x64.msi}"
 STOP_WHEN_DONE="${ANGELO_GCP_STOP_WHEN_DONE:-1}"   # 1 = the VM powers itself off when a run ends
 STAGES="${ANGELO_GCP_STAGES:-identity+teams}"   # which checks a run does, joined by +: identity, teams, thumbs, agent, gui
 HOLD="${ANGELO_GCP_HOLD_MINUTES:-0}"            # > 0: run remote commands until this many idle minutes (or `release`)
@@ -95,7 +95,7 @@ GPU="${ANGELO_GCP_GPU:-1}"                    # 1 = T4 virtual workstation (GUI 
 MACHINE="${ANGELO_GCP_MACHINE:-n1-standard-16}"
 MAX_HOURS="${ANGELO_GCP_MAX_HOURS:-8}"
 BUCKET="${ANGELO_GCP_BUCKET:-$PROJECT-$NAME}"
-# bench: the hours one stage may run (below the VM's own --max-run-duration), the MCP side's stock Blender (5.2.2).
+# bench: the hours one stage may run (below the VM's own --max-run-duration), the MCP side's stock Blender (5.3.1).
 BENCH_HOURS="${ANGELO_GCP_BENCH_HOURS:-$((MAX_HOURS - 1))}"
 # The run's own limit, enforced by Compute Engine outside the machine (redo sets it before each start): a stage that
 # hangs before its own deadline still ends here. A bench sets its hours plus one (boot and the last upload).
@@ -107,7 +107,7 @@ RUN_HOURS="${ANGELO_GCP_RUN_HOURS:-$MAX_HOURS}"
 HEARTBEAT_MINUTES="${ANGELO_GCP_HEARTBEAT_MINUTES:-20}"
 STALL_MINUTES="${ANGELO_GCP_STALL_MINUTES:-45}"
 STALL_CONFIRM="${ANGELO_GCP_STALL_CONFIRM:-2}"   # Consecutive stalled readings (one poll apart) before a stop.
-BENCH_STOCK_URL="${ANGELO_BENCH_STOCK_URL:-https://download.blender.org/release/Blender5.2/blender-5.2.2-windows-x64.zip}"
+BENCH_STOCK_URL="${ANGELO_BENCH_STOCK_URL:-https://download.blender.org/release/Blender5.3/blender-5.3.1-windows-x64.zip}"
 EXTRA_META=""; GCP_WAIT_LOCK=""; GCP_WAIT_BOUND=0
 GCP_BENCH_WORK=""; GCP_KEEP_GUARD=0
 GCP_SIGNING_HOLD=0; GCP_SIGNING_ACCOUNT=""

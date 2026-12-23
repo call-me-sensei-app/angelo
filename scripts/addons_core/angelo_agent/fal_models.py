@@ -24,7 +24,7 @@ follows the frame's own shape by default.
 
 from .ui_text import n_
 
-SCHEMAS_READ = "2026-12-10"
+SCHEMAS_READ = "2026-12-22"
 
 TEXT, IMAGE, REFERENCE = "text", "image", "reference"
 MODES = (TEXT, IMAGE, REFERENCE)
@@ -117,6 +117,11 @@ MODELS = {
     "seedance-2.5-flash": dict(_seedance("bytedance/seedance-2.5/flash", ("480p", "720p"), 30, 10, videos=5),
                                name="Seedance 2.5 Flash", app="bytedance/seedance-2.5",
                                prompt_required={TEXT: True, IMAGE: False, REFERENCE: False}),
+    "seedance-2.6": dict(_seedance("bytedance/seedance-2.6", ("720p", "1080p", "4k"), 30, 30),
+                         name="Seedance 2.6", prompt_required={TEXT: True, IMAGE: False, REFERENCE: False}),
+    "seedance-2.6-flash": dict(_seedance("bytedance/seedance-2.6/flash", ("720p", "1080p"), 30, 10, videos=5),
+                               name="Seedance 2.6 Flash", app="bytedance/seedance-2.6",
+                               prompt_required={TEXT: True, IMAGE: False, REFERENCE: False}),
     "h3-max": dict(_h3("minimax/h3-max"), name="MiniMax H3 Max"),
     "h3-max-turbo": dict(_h3("minimax/h3-max-turbo"), name="MiniMax H3 Max Turbo"),
     "veo-3.1": dict(_veo("fal-ai/veo3.1"), name="Veo 3.1"),
@@ -125,6 +130,13 @@ MODELS = {
     "kling-3.0-standard": dict(_kling("fal-ai/kling-video/v3/standard", "start_image_url", False), name="Kling 3.0 Standard"),
     "kling-o3-pro": dict(_kling("fal-ai/kling-video/o3/pro", "image_url", True), name="Kling O3 Pro"),
     "kling-o3-standard": dict(_kling("fal-ai/kling-video/o3/standard", "image_url", True), name="Kling O3 Standard"),
+    "kling-v4.5-preview": {"name": "Kling 4.5 Preview", "app": "kling/v4.5-preview", "durations": _seconds(3, 45),
+                           "duration_format": "integer", "resolutions": ("480p", "1080p"), "audio_field": None,
+                           "endpoints": {TEXT: "kling/v4.5-preview/text-to-video",
+                                         IMAGE: "kling/v4.5-preview/image-to-video"},
+                           "aspects": {TEXT: _SEEDANCE_ASPECTS}, "frames": ("start_image_url", "end_image_url"),
+                           "references": None, "prompt_required": {TEXT: True, IMAGE: False},
+                           "prompt_required_with_last": True},
     "wan-3.0": {"name": "Wan 3.0", "app": "alibaba/wan-3.0", "durations": _seconds(2, 30), "duration_format": "integer",
                 "resolutions": ("480p", "720p", "1080p"), "audio_field": "audio",
                 "endpoints": {TEXT: "alibaba/wan-3.0/text-to-video", IMAGE: "alibaba/wan-3.0/image-to-video",
@@ -154,19 +166,21 @@ def _catalog_video_spec(model):
 
 
 def spec(model):
-    """A video model's capability entry: fal's, BytePlus's, Alibaba Model Studio's, Higgsfield's, or signed catalog."""
-    from . import alibaba_models, byteplus_models, higgsfield_models
+    """A video model's capability entry: fal's, BytePlus's, Alibaba Model Studio's, Higgsfield's, Kling AI's, or catalog."""
+    from . import alibaba_models, byteplus_models, higgsfield_models, kling_models
     found = (MODELS.get(model) or byteplus_models.MODELS.get(model) or alibaba_models.MODELS.get(model)
-             or higgsfield_models.VIDEO_MODELS.get(model) or _catalog_video_spec(model))
+             or higgsfield_models.VIDEO_MODELS.get(model) or kling_models.MODELS.get(model)
+             or _catalog_video_spec(model))
     if found is None:
         raise _refusal(n_("Choose a supported video model"))
     return found
 
 
 def is_video_model(model):
-    from . import alibaba_models, byteplus_models, higgsfield_models
+    from . import alibaba_models, byteplus_models, higgsfield_models, kling_models
     return (model in MODELS or model in byteplus_models.MODELS or model in alibaba_models.MODELS
-            or model in higgsfield_models.VIDEO_MODELS or _catalog_video_spec(model) is not None)
+            or model in higgsfield_models.VIDEO_MODELS or model in kling_models.MODELS
+            or _catalog_video_spec(model) is not None)
 
 
 MAX_REFERENCE_VIDEOS = 1   # Angelo sends at most one (a shot's camera move); the table keeps each model's own limit.
@@ -265,7 +279,7 @@ def request(model, prompt, options, first="", last="", references=(), videos=())
     if found is None:
         raise _refusal(n_("This model can't use reference images; choose another model or use frames"))
     prompt = (prompt or "").strip()
-    if found["prompt_required"] and not prompt:
+    if (found["prompt_required"] or (last and entry.get("prompt_required_with_last"))) and not prompt:
         raise _refusal(n_("Describe the shot you want"))
     if len(prompt) > MAX_PROMPT:
         raise _refusal(n_("Keep the video prompt under {count} characters"), count=f"{MAX_PROMPT:,}")

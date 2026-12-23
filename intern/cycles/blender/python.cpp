@@ -1094,6 +1094,13 @@ static PyObject *enable_print_stats_func(PyObject * /*self*/, PyObject * /*args*
   Py_RETURN_NONE;
 }
 
+static PyObject *reset_devices_func(PyObject * /*self*/, PyObject * /*args*/)
+{
+  /* Clear cached device discovery lists so newly installed GPU kernel packs activate live. */
+  Device::tag_update();
+  Py_RETURN_NONE;
+}
+
 static PyObject *get_device_types_func(PyObject * /*self*/, PyObject * /*args*/)
 {
   const vector<DeviceType> device_types = Device::available_types();
@@ -1294,6 +1301,7 @@ static PyMethodDef methods[] = {
 
     /* Compute Device selection */
     {"get_device_types", get_device_types_func, METH_VARARGS, ""},
+    {"reset_devices", reset_devices_func, METH_NOARGS, ""},
     {"set_device_override", set_device_override_func, METH_O, ""},
 
     /* Texture cache */

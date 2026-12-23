@@ -120,6 +120,32 @@ class RequestTests(unittest.TestCase):
         self.assertAlmostEqual(five, 5 * 21600 * 5.6 / 1e6, 4)
         self.assertLess(five, flow_prices.estimate("fal_api", "seedance-2.0-fast", OPTIONS), "BytePlus is the cheaper")
 
+    def test_seedance_2_6_and_2_6_flash_specs_and_prices(self):
+        s26 = "dreamina-seedance-2-6-261215"
+        s26f = "dreamina-seedance-2-6-flash-261215"
+        self.assertEqual(fal_models.spec(s26)["resolutions"], ("720p", "1080p", "4k"))
+        self.assertEqual(fal_models.spec(s26f)["resolutions"], ("720p", "1080p"))
+        self.assertEqual(fal_models.spec(s26)["references"][1], 30)
+        self.assertEqual(fal_models.spec(s26f)["references"][1], 10)
+        self.assertAlmostEqual(flow_prices.rate("seedream_api", s26, "720p"), 0.2527, 4)
+        self.assertAlmostEqual(flow_prices.rate("seedream_api", s26, "1080p"), 0.6221, 4)
+        self.assertAlmostEqual(flow_prices.rate("seedream_api", s26, "4k"), 1.0109, 4)
+        self.assertIsNone(flow_prices.rate("seedream_api", s26, "480p"))
+        self.assertAlmostEqual(flow_prices.rate("seedream_api", s26f, "720p"), 0.1015, 4)
+        self.assertAlmostEqual(flow_prices.rate("seedream_api", s26f, "1080p"), 0.2041, 4)
+        self.assertIsNone(flow_prices.rate("seedream_api", s26f, "480p"))
+        self.assertIsNone(flow_prices.rate("seedream_api", s26f, "4k"))
+        self.assertEqual(flow_prices.as_of("seedream_api", s26), "2026-12-22")
+        self.assertEqual(flow_prices.as_of("seedream_api", s26f), "2026-12-22")
+        # 480p is rejected on both 2.6 models; 4k works on 2.6 and is rejected on 2.6 Flash.
+        for mid in (s26, s26f):
+            with self.assertRaises(StudioValueError):
+                byteplus_models.request(mid, "Shot", {"resolution": "480p", "duration": 5})
+        _r, body_4k = byteplus_models.request(s26, "Shot", {"resolution": "4k", "duration": 10, "aspect": "16:9"})
+        self.assertEqual((body_4k["model"], body_4k["resolution"], body_4k["duration"]), (s26, "4k", 10))
+        with self.assertRaises(StudioValueError):
+            byteplus_models.request(s26f, "Shot", {"resolution": "4k", "duration": 5})
+
     def test_a_stop_before_the_create_sends_nothing(self):
         cancel, ark = StopSignal(), Ark()
         cancel.set()

@@ -146,7 +146,7 @@ def validate_engine(name, args):
 
 # What AUTO means for an engine export: the format the engine's own pipeline reads best (Godot & Roblox: glTF, their
 # recommended format; Unity: FBX; Unreal: FBX, the format its skeletal pipeline is built on).
-DEFAULT_FORMAT = {"GODOT": "GLB", "UNITY": "FBX", "UNREAL": "FBX", "ROBLOX": "GLB"}
+DEFAULT_FORMAT = {"GODOT": "GLB", "UNITY": "FBX", "UNREAL": "FBX", "ROBLOX": "GLB", "VRCHAT": "FBX"}
 
 
 def _output(value, extension):

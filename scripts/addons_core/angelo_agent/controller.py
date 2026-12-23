@@ -1193,7 +1193,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         self.version += 1
         self.save()
 
-    def start_voice(self, observation=None, device="0", *, recovery_evidence=None):
+    def start_voice(self, observation=None, device=None, *, recovery_evidence=None, backend="auto"):
         self.require_model_chat()
         self.apply_next_connection()
         if self.busy or (self._worker and self._worker.is_alive()):
@@ -1208,7 +1208,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
         if self.document_invalid or getattr(self, "awaited_file", None) is not None:   # The composer's own sentence.
             raise RuntimeError(document_scene.refusal(self) or "Start a new chat for the current Angelo document")
         from .voice import availability
-        unavailable = availability()
+        unavailable = availability(backend=backend)
         if unavailable:
             raise RuntimeError(unavailable)
         self.turn_options = clean_options(self.state.get("options"))
@@ -1243,7 +1243,7 @@ class Controller(TranscriptRows, ConnectionChoice, TrustedScripts, ProgramCommit
                 if self.cancelled:
                     return
                 from .voice import NativeVoiceSession
-                voice = NativeVoiceSession(self, self.provider, native_id, device)
+                voice = NativeVoiceSession(self, self.provider, native_id, device, backend=backend)
                 self.voice = voice
                 context.voice = voice
                 voice.start(json.dumps(observation or {}, separators=(",", ":")) + shared_context(

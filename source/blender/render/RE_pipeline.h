@@ -220,6 +220,29 @@ void RE_FreeAllPersistentData();
  * Free persistent render data, optionally only for the given scene.
  */
 void RE_FreePersistentData(const struct Scene *scene);
+/**
+ * Angelo: transiently keep a scene's render engine (Cycles, EEVEE, or Workbench) across
+ * consecutive agent RENDERED looks without modifying Scene.render.use_persistent_data.
+ * #RE_angelo_look_persistent_release returns 0 if nothing was held, 1 if freed immediately, or 2
+ * if a render is still running and release was deferred to render completion.
+ */
+void RE_angelo_look_persistent_arm(const struct Scene *scene, bool enabled);
+bool RE_angelo_look_persistent_armed(const struct Scene *scene);
+int RE_angelo_look_persistent_release(const struct Scene *scene);
+void RE_angelo_look_headless_arm(const struct Scene *scene, bool enabled);
+/**
+ * Angelo: arm a single-PNG delivery sink on the render thread so an 8-bit PNG look flattens
+ * transparency onto the checkerboard and writes one opaque RGB PNG directly, avoiding a second
+ * decode/flatten/re-encode pass on the main thread.
+ */
+void RE_angelo_look_sink_arm(const struct Scene *scene, bool enabled);
+bool RE_angelo_look_sink_take(const struct Scene *scene,
+                              char *r_filepath,
+                              size_t filepath_max,
+                              int *r_width,
+                              int *r_height,
+                              double *r_transparent,
+                              size_t *r_bytes);
 
 /**
  * Free cached GPU textures to reduce memory usage.

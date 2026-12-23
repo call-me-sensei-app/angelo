@@ -76,6 +76,7 @@ set(LIB
   PRIVATE bf::nodes
   PRIVATE bf::sequencer
   PRIVATE bf::windowmanager
+  PRIVATE bf::dependencies::zlib
 )
 
 if(WITH_PYTHON)

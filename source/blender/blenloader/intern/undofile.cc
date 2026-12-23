@@ -99,6 +99,117 @@ void BLO_memfile_free(MemFile *memfile)
   memfile->has_compressed_chunks = false;
 }
 
+namespace {
+
+/* Bit-exact 4-byte transpose: packs byte lane k of every 32-bit word into contiguous plane k. */
+void shuffle4_encode(const char *src, char *dst, const size_t size)
+{
+  const size_t n = size / 4;
+  uint8_t *p0 = reinterpret_cast<uint8_t *>(dst);
+  uint8_t *p1 = p0 + n;
+  uint8_t *p2 = p1 + n;
+  uint8_t *p3 = p2 + n;
+  const auto *in = reinterpret_cast<const uint8_t *>(src);
+  for (size_t i = 0; i < n; i++) {
+    p0[i] = in[i * 4 + 0];
+    p1[i] = in[i * 4 + 1];
+    p2[i] = in[i * 4 + 2];
+    p3[i] = in[i * 4 + 3];
+  }
+}
+
+void shuffle4_decode(const char *src, char *dst, const size_t size)
+{
+  const size_t n = size / 4;
+  const auto *p0 = reinterpret_cast<const uint8_t *>(src);
+  const uint8_t *p1 = p0 + n;
+  const uint8_t *p2 = p1 + n;
+  const uint8_t *p3 = p2 + n;
+  auto *out = reinterpret_cast<uint8_t *>(dst);
+  for (size_t i = 0; i < n; i++) {
+    out[i * 4 + 0] = p0[i];
+    out[i * 4 + 1] = p1[i];
+    out[i * 4 + 2] = p2[i];
+    out[i * 4 + 3] = p3[i];
+  }
+}
+
+/* Bit-exact 3-lane wrapping uint32 delta + 4-byte transpose.
+ * Lossless for all 2^32 bit patterns (including NaN, -0.0f, denormals, and non-float structs)
+ * while achieving 2x-4x Zstd-1 compression on float3 mesh/shape-key/normal undo chunks. */
+void delta3_shuffle4_encode(const char *src, char *dst, const size_t size)
+{
+  const size_t n = size / 4;
+  uint8_t *p0 = reinterpret_cast<uint8_t *>(dst);
+  uint8_t *p1 = p0 + n;
+  uint8_t *p2 = p1 + n;
+  uint8_t *p3 = p2 + n;
+  uint32_t prev[3] = {0, 0, 0};
+  size_t lane = 0;
+  for (size_t idx = 0; idx < n; idx++) {
+    uint32_t cur = 0;
+    memcpy(&cur, src + idx * 4, 4);
+    const uint32_t diff = cur - prev[lane];
+    prev[lane] = cur;
+    p0[idx] = uint8_t(diff & 0xFFu);
+    p1[idx] = uint8_t((diff >> 8) & 0xFFu);
+    p2[idx] = uint8_t((diff >> 16) & 0xFFu);
+    p3[idx] = uint8_t((diff >> 24) & 0xFFu);
+    lane = (lane == 2) ? 0 : (lane + 1);
+  }
+}
+
+void delta3_shuffle4_decode(const char *src, char *dst, const size_t size)
+{
+  const size_t n = size / 4;
+  const auto *p0 = reinterpret_cast<const uint8_t *>(src);
+  const uint8_t *p1 = p0 + n;
+  const uint8_t *p2 = p1 + n;
+  const uint8_t *p3 = p2 + n;
+  uint32_t acc[3] = {0, 0, 0};
+  size_t lane = 0;
+  for (size_t idx = 0; idx < n; idx++) {
+    const uint32_t diff = uint32_t(p0[idx]) | (uint32_t(p1[idx]) << 8) |
+                          (uint32_t(p2[idx]) << 16) | (uint32_t(p3[idx]) << 24);
+    acc[lane] += diff;
+    memcpy(dst + idx * 4, &acc[lane], 4);
+    lane = (lane == 2) ? 0 : (lane + 1);
+  }
+}
+
+bool memfile_chunk_decompress_into(const MemFileChunk &chunk,
+                                   char *dst,
+                                   char *&tmp_buf,
+                                   size_t &tmp_cap)
+{
+  if (chunk.compress_codec == MEMFILE_COMPRESS_ZSTD ||
+      chunk.compress_codec == MEMFILE_COMPRESS_NONE)
+  {
+    const size_t decoded = ZSTD_decompress(dst, chunk.size, chunk.buf, chunk.compressed_size);
+    return !ZSTD_isError(decoded) && decoded == chunk.size;
+  }
+  if (chunk.size > tmp_cap) {
+    MEM_SAFE_DELETE(tmp_buf);
+    tmp_buf = MEM_new_array_uninitialized<char>(chunk.size, "MemFileDecodeTmp");
+    tmp_cap = chunk.size;
+  }
+  const size_t decoded = ZSTD_decompress(tmp_buf, chunk.size, chunk.buf, chunk.compressed_size);
+  if (ZSTD_isError(decoded) || decoded != chunk.size) {
+    return false;
+  }
+  if (chunk.compress_codec == MEMFILE_COMPRESS_DELTA3_SHUFFLE4_ZSTD) {
+    delta3_shuffle4_decode(tmp_buf, dst, chunk.size);
+    return true;
+  }
+  if (chunk.compress_codec == MEMFILE_COMPRESS_SHUFFLE4_ZSTD) {
+    shuffle4_decode(tmp_buf, dst, chunk.size);
+    return true;
+  }
+  return false;
+}
+
+}  // namespace
+
 size_t BLO_memfile_compress_cold(MemFile *memfile)
 {
   if (memfile == nullptr || memfile->has_compressed_chunks) {
@@ -107,8 +218,11 @@ size_t BLO_memfile_compress_cold(MemFile *memfile)
   constexpr size_t kMinCompressBytes = 4096;
   size_t total_saved = 0;
   bool any_compressed = false;
-  char *scratch = nullptr;
+  char *scratch_best = nullptr;
+  char *scratch_alt = nullptr;
+  char *filter_buf = nullptr;
   size_t scratch_cap = 0;
+  size_t filter_cap = 0;
 
   for (MemFileChunk &chunk : memfile->chunks) {
     /* Only compress chunks exclusively owned by this step and NOT aliased by any future step.
@@ -121,26 +235,67 @@ size_t BLO_memfile_compress_cold(MemFile *memfile)
     }
     const size_t bound = ZSTD_compressBound(chunk.size);
     if (bound > scratch_cap) {
-      MEM_SAFE_DELETE(scratch);
-      scratch = MEM_new_array_uninitialized<char>(bound, "MemFileZstdScratch");
+      MEM_SAFE_DELETE(scratch_best);
+      MEM_SAFE_DELETE(scratch_alt);
+      scratch_best = MEM_new_array_uninitialized<char>(bound, "MemFileZstdScratch");
+      scratch_alt = MEM_new_array_uninitialized<char>(bound, "MemFileZstdScratchAlt");
       scratch_cap = bound;
     }
-    const size_t csize = ZSTD_compress(scratch, bound, chunk.buf, chunk.size, 1);
-    if (ZSTD_isError(csize) || csize == 0 || csize + 64 >= (chunk.size * 7) / 8) {
+
+    size_t best_csize = ZSTD_compress(scratch_best, bound, chunk.buf, chunk.size, 1);
+    uint8_t best_codec = MEMFILE_COMPRESS_ZSTD;
+    if (ZSTD_isError(best_csize)) {
+      best_csize = chunk.size;
+    }
+
+    /* When raw Zstd does not already achieve >= 4x compression (typical for dense float32 mesh,
+     * shape-key, normal, UV, and weight arrays), try bit-exact byte-shuffle / 3-lane delta
+     * preconditioning and keep whichever produces the smaller payload. */
+    if (best_csize * 4 > chunk.size && (chunk.size % 4) == 0) {
+      if (chunk.size > filter_cap) {
+        MEM_SAFE_DELETE(filter_buf);
+        filter_buf = MEM_new_array_uninitialized<char>(chunk.size, "MemFileFilterScratch");
+        filter_cap = chunk.size;
+      }
+      /* Blender's writefile.cc splits large float3 arrays into MEM_CHUNK_SIZE (~32 KiB) pieces
+       * whose byte length is divisible by 4 (not necessarily 12), so run 3-lane delta whenever
+       * chunk.size % 4 == 0 (rotated 3-float chunks still stay 3-lane correlated). */
+      delta3_shuffle4_encode(chunk.buf, filter_buf, chunk.size);
+      const size_t d3_csize = ZSTD_compress(scratch_alt, bound, filter_buf, chunk.size, 3);
+      if (!ZSTD_isError(d3_csize) && d3_csize > 0 && d3_csize < best_csize) {
+        std::swap(scratch_best, scratch_alt);
+        best_csize = d3_csize;
+        best_codec = MEMFILE_COMPRESS_DELTA3_SHUFFLE4_ZSTD;
+      }
+      if (best_codec == MEMFILE_COMPRESS_ZSTD || best_csize * 2 > chunk.size) {
+        shuffle4_encode(chunk.buf, filter_buf, chunk.size);
+        const size_t alt_csize = ZSTD_compress(scratch_alt, bound, filter_buf, chunk.size, 3);
+        if (!ZSTD_isError(alt_csize) && alt_csize > 0 && alt_csize < best_csize) {
+          std::swap(scratch_best, scratch_alt);
+          best_csize = alt_csize;
+          best_codec = MEMFILE_COMPRESS_SHUFFLE4_ZSTD;
+        }
+      }
+    }
+
+    if (best_csize == 0 || best_csize + 64 >= (chunk.size * 7) / 8) {
       continue;
     }
-    char *packed = MEM_new_array_uninitialized<char>(csize, "MemFileChunkZstd");
-    memcpy(packed, scratch, csize);
+    char *packed = MEM_new_array_uninitialized<char>(best_csize, "MemFileChunkZstd");
+    memcpy(packed, scratch_best, best_csize);
     MEM_delete(chunk.buf);
     chunk.buf = packed;
-    chunk.compressed_size = csize;
-    const size_t saved = chunk.size - csize;
+    chunk.compressed_size = best_csize;
+    chunk.compress_codec = best_codec;
+    const size_t saved = chunk.size - best_csize;
     memfile->size = (memfile->size >= saved) ? (memfile->size - saved) : 0;
     total_saved += saved;
     any_compressed = true;
   }
 
-  MEM_SAFE_DELETE(scratch);
+  MEM_SAFE_DELETE(scratch_best);
+  MEM_SAFE_DELETE(scratch_alt);
+  MEM_SAFE_DELETE(filter_buf);
   if (any_compressed) {
     memfile->has_compressed_chunks = true;
   }
@@ -152,20 +307,24 @@ void BLO_memfile_decompress(MemFile *memfile)
   if (memfile == nullptr || !memfile->has_compressed_chunks) {
     return;
   }
+  char *tmp_buf = nullptr;
+  size_t tmp_cap = 0;
   for (MemFileChunk &chunk : memfile->chunks) {
     if (chunk.compressed_size == 0 || chunk.buf == nullptr) {
       continue;
     }
     BLI_assert(!chunk.is_identical);
     char *raw = MEM_new_array_uninitialized<char>(chunk.size, "Chunk buffer");
-    const size_t decoded = ZSTD_decompress(raw, chunk.size, chunk.buf, chunk.compressed_size);
-    BLI_assert(!ZSTD_isError(decoded) && decoded == chunk.size);
-    UNUSED_VARS_NDEBUG(decoded);
+    const bool ok = memfile_chunk_decompress_into(chunk, raw, tmp_buf, tmp_cap);
+    BLI_assert(ok);
+    UNUSED_VARS_NDEBUG(ok);
     MEM_delete(chunk.buf);
     chunk.buf = raw;
     memfile->size += (chunk.size - chunk.compressed_size);
     chunk.compressed_size = 0;
+    chunk.compress_codec = MEMFILE_COMPRESS_NONE;
   }
+  MEM_SAFE_DELETE(tmp_buf);
   memfile->has_compressed_chunks = false;
 }
 
@@ -319,6 +478,7 @@ void BLO_memfile_chunk_add(MemFileWriteData *mem_data, const char *buf, size_t s
   }
   curchunk->size = size;
   curchunk->compressed_size = 0;
+  curchunk->compress_codec = MEMFILE_COMPRESS_NONE;
   curchunk->buf = nullptr;
   curchunk->is_identical = false;
   /* This is unsafe in the sense that an app handler or other code that does not
@@ -430,9 +590,9 @@ static int64_t undo_read(FileReader *reader, void *buffer, size_t size)
                 chunk->size, "UndoReaderZstdScratch");
             undo->decompressed_cap = chunk->size;
           }
-          const size_t decoded = ZSTD_decompress(
-              undo->decompressed_buf, chunk->size, chunk->buf, chunk->compressed_size);
-          if (ZSTD_isError(decoded) || decoded != chunk->size) {
+          if (!memfile_chunk_decompress_into(
+                  *chunk, undo->decompressed_buf, undo->decode_tmp_buf, undo->decode_tmp_cap))
+          {
             printf("illegal zstd undo chunk read\n");
             return 0;
           }
@@ -464,6 +624,7 @@ static void undo_close(FileReader *reader)
 {
   UndoReader *undo = reinterpret_cast<UndoReader *>(reader);
   MEM_SAFE_DELETE(undo->decompressed_buf);
+  MEM_SAFE_DELETE(undo->decode_tmp_buf);
   MEM_delete(undo);
 }
 

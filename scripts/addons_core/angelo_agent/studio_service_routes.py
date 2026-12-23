@@ -11,7 +11,7 @@ from .provider_registry import PROVIDER_NAMES, SPECS
 ASYNC_IMAGE_MODES = frozenset({"fal_api", "higgsfield_api", "scenario_api", "magnific_api"})
 OVER_RECORD_KEYS = frozenset({
     "task_id", "task_route", "preview_task_id", "progress", "status", "error", "files", "thumbnail",
-    "fal", "byteplus_task", "alibaba_task", "higgsfield_request", "higgsfield_kind", "scenario_job",
+    "fal", "byteplus_task", "alibaba_task", "kling_task", "higgsfield_request", "higgsfield_kind", "scenario_job",
     "magnific_task", "mcp_task", "queue_position",
 })
 
@@ -38,6 +38,7 @@ def request_of(record):
         (fal.get("request_id") if isinstance(fal, dict) else "")
         or record.get("byteplus_task")
         or record.get("alibaba_task")
+        or record.get("kling_task")
         or record.get("higgsfield_request")
         or record.get("scenario_job")
         or (magnific.get("task_id") if isinstance(magnific, dict) else "")
@@ -52,6 +53,8 @@ def job_provider(asset):
         return PROVIDER_NAMES["ALIBABA"]
     if asset.get("byteplus_task"):
         return PROVIDER_NAMES["BYTEPLUS"]
+    if asset.get("kling_task"):
+        return PROVIDER_NAMES["KLING"]
     if asset.get("higgsfield_request"):
         return PROVIDER_NAMES["HIGGSFIELD"]
     if asset.get("scenario_job"):
@@ -104,9 +107,10 @@ def start_work(asset, binding, options, references, transport):
     if kind == "3D" and service == "fal_api":
         from . import fal_video
         return lambda d, e, c: fal_video.generate_3d(binding, model, dict(options), list(references), d, e, c, transport, prompt=prompt)
-    if kind == "VIDEO" and service in {"seedream_api", "model_studio_api"}:
-        from . import alibaba_video, byteplus_video
-        mod = alibaba_video if service == "model_studio_api" else byteplus_video
+    if kind == "VIDEO" and service in {"seedream_api", "model_studio_api", "kling_api"}:
+        from . import alibaba_video, byteplus_video, kling_video
+        mod = (alibaba_video if service == "model_studio_api"
+               else kling_video if service == "kling_api" else byteplus_video)
         return lambda d, e, c: mod.generate(binding, model, prompt, dict(options), dict(references), d, e, c, transport)
     if kind == "VIDEO" and service == "higgsfield_api":
         from . import higgsfield_media
@@ -143,7 +147,7 @@ def is_tracked_asset(asset):
 
 def has_resumable_handle(asset):
     return bool(
-        asset.get("fal") or asset.get("byteplus_task") or asset.get("alibaba_task")
+        asset.get("fal") or asset.get("byteplus_task") or asset.get("alibaba_task") or asset.get("kling_task")
         or asset.get("higgsfield_request") or asset.get("scenario_job") or asset.get("magnific_task")
         or asset.get("mcp_task")
     )
@@ -156,6 +160,8 @@ def expected_resume_service(asset):
         return "seedream_api"
     if asset.get("alibaba_task"):
         return "model_studio_api"
+    if asset.get("kling_task"):
+        return "kling_api"
     if asset.get("higgsfield_request"):
         return "higgsfield_api"
     if asset.get("scenario_job"):
@@ -177,6 +183,9 @@ def validate_resume_handle(asset):
     elif asset.get("alibaba_task"):
         from .alibaba_video import task_id
         task_id(asset["alibaba_task"])
+    elif asset.get("kling_task"):
+        from .kling_video import task_id
+        task_id(asset["kling_task"])
     elif asset.get("higgsfield_request"):
         from .higgsfield_media import request_id
         request_id(asset["higgsfield_request"])
@@ -198,11 +207,16 @@ def resume_work(asset, binding, transport):
         rec = dict(asset["mcp_task"])
         return ({"mcp_task": rec, "task_id": rec["task_id"]},
                 lambda d, e, c: mcp_media.follow(binding, rec, d, e, c, transport))
-    if asset.get("byteplus_task") or asset.get("alibaba_task"):
-        from . import alibaba_video, byteplus_video
-        key, mod = ("alibaba_task", alibaba_video) if asset.get("alibaba_task") else ("byteplus_task", byteplus_video)
+    if asset.get("byteplus_task") or asset.get("alibaba_task") or asset.get("kling_task"):
+        from . import alibaba_video, byteplus_video, kling_video
+        if asset.get("alibaba_task"):
+            key, mod = "alibaba_task", alibaba_video
+        elif asset.get("kling_task"):
+            key, mod = "kling_task", kling_video
+        else:
+            key, mod = "byteplus_task", byteplus_video
         identity = mod.task_id(asset[key])
-        extra = {"finishing": asset.get("status") == "finishing"} if key == "byteplus_task" else {}
+        extra = {"finishing": asset.get("status") == "finishing"} if key in {"byteplus_task", "kling_task"} else {}
         return ({key: identity, "task_id": identity},
                 lambda d, e, c: mod.follow(binding, identity, d, e, c, transport, **extra))
     if asset.get("higgsfield_request"):

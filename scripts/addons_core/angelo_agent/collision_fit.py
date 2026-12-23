@@ -381,6 +381,8 @@ def fit(obj, method='DECOMPOSE', max_hulls=8, max_hull_vertices=64):
     except BaseException:
         _remove(hulls)
         raise
+    from . import collision_fit_auto
+    collision_fit_auto.record_hull_fit(obj, method, max_hulls, max_hull_vertices)
     return hulls, {"hulls": len(hulls), "closed": closed, "method": method}
 
 

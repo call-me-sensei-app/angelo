@@ -33,8 +33,8 @@ _PRIVATE = "__angelo_"
 
 
 def program_objects(stage):
-    """Editable stage objects. Collider reference copies sit below the stage collection's direct objects."""
-    if getattr(stage, "binding", {}).get("colliders") is not None:
+    """Editable stage objects. Collider and boolean reference copies sit below the stage collection's direct objects."""
+    if getattr(stage, "binding", {}).get("colliders") is not None or (getattr(stage, "extras", None) or {}).get("boolean_collections"):
         return stage.collection.objects
     return getattr(stage.scene, "objects", ())
 

@@ -106,19 +106,8 @@ bool CUDADeviceQueue::enqueue(DeviceKernel kernel,
     }
   }
 
-  /* Dispatch the lean higher-occupancy surface shading kernel for standard PBR scenes without
-   * volume/SSS/hair/portal/MNEE/guiding/linking features. Internally it uses
-   * DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE as its queue slot so state counters stay identical. */
-  DeviceKernel launch_kernel = kernel;
-  if (kernel == DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE &&
-      (cuda_device_->scene_kernel_features_ & KERNEL_FEATURE_SURFACE_SIMPLE_UNSUPPORTED) == 0 &&
-      cuda_device_->kernels.available(DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_SIMPLE))
-  {
-    launch_kernel = DEVICE_KERNEL_INTEGRATOR_SHADE_SURFACE_SIMPLE;
-  }
-
   /* Compute kernel launch parameters. */
-  const CUDADeviceKernel &cuda_kernel = cuda_device_->kernels.get(launch_kernel);
+  const CUDADeviceKernel &cuda_kernel = cuda_device_->kernels.get(kernel);
 
   int num_threads_per_block = cuda_kernel.num_threads_per_block;
   int shared_mem_bytes = 0;

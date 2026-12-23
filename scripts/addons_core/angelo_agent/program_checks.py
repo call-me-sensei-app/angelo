@@ -26,7 +26,7 @@ from .refusal_codes import coded
 # guard: a new operation must justify its complete expansion before admission.
 MAX_HOST_CHECKS = MAX_OPERATIONS * 33
 MAX_PROGRAM_CHECKS = MAX_CHECKS + MAX_HOST_CHECKS
-MAX_CHECK_LEAVES = MAX_OPERATIONS * 2 * 64 * 32
+MAX_CHECK_LEAVES = 32 * 2 * 64 * 32
 MAX_CHECK_BYTES = 1024 * 1024
 
 

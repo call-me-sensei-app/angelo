@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/addons_core"))
@@ -62,10 +63,14 @@ class NoToolTests(unittest.TestCase):
             with self.subTest(client=app.label, tool=name):
                 envelope = handler.handle(call(name), app)
                 self.assertEqual((envelope["code"], envelope["exit"]), ("refused", 4))
-        # Connected apps CAN read the direct tool catalogue.
+        # Connected apps CAN read the direct tool catalogue (compact 19-tool Tier-0 default; full mode >50).
         catalog = handler.handle({"command": "tools", "args": {}}, app)
         self.assertEqual(catalog["code"], "ok")
-        self.assertTrue(len(catalog["result"]["tools"]) > 50)
+        self.assertEqual(len(catalog["result"]["tools"]), 19)
+        with mock.patch.dict(os.environ, {"ANGELO_MCP_MODE": "full"}):
+            full_catalog = handler.handle({"command": "tools", "args": {}}, app)
+            self.assertEqual(full_catalog["code"], "ok")
+            self.assertTrue(len(full_catalog["result"]["tools"]) > 50)
         self.assertEqual(len(handler.work), 0)
 
     def test_unknown_commands(self):

@@ -28,7 +28,8 @@ def _atomic_write_text(dest_path, text):
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
-        os.replace(tmp_name, safe_dest)
+        from . import shared_replace
+        shared_replace.replace(tmp_name, safe_dest)
     except Exception:
         try:
             os.unlink(tmp_name)
@@ -148,7 +149,8 @@ def _write_binary_stl_mm(scene, objs, filepath, shrinkage_pct=0.0):
             fh.write(struct.pack("<I", len(tris)))
             for n, p0, p1, p2 in tris:
                 fh.write(struct.pack("<12fH", n.x, n.y, n.z, p0.x, p0.y, p0.z, p1.x, p1.y, p1.z, p2.x, p2.y, p2.z, 0))
-        os.replace(tmp_name, out_p)
+        from . import shared_replace
+        shared_replace.replace(tmp_name, out_p)
     except Exception:
         try:
             os.unlink(tmp_name)

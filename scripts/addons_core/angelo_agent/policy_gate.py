@@ -41,6 +41,14 @@ def _named(path):
     stem = _stem(path)
     if stem == "opencode" or "/opencode-ai/" in text:
         return "opencode"
+    if stem == "dsh" or "/@deepseek-ai/dsh/" in text:
+        return "dsh"
+    if stem == "qwen" or "/@qwen-code/qwen-code/" in text:
+        return "qwen"
+    if stem in ("mcode", "code-acp") or "/@minimax-ai/code/" in text or "/@minimax-ai/code-acp/" in text:
+        return "mcode"
+    if stem == "kimi" or "/@moonshot-ai/kimi-code/" in text:
+        return "kimi"
     if stem == "codex" or "/@openai/codex/" in text:
         return CODEX
     if stem == "claude" or "/@anthropic-ai/claude-code/" in text or "/claude/versions/" in text:

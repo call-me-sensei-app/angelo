@@ -11,7 +11,8 @@
   "blend_sha256": "3c121505651140ceb4d69fd1d8923f7788ffadd81672f5be14845a5f2c75c137"
  },
  "blender_version": "5.2.0",
- "selection": "every asset whose Multires has at most 1 level",
+ "selection": "bundled when Multires has at most 1 level; heavier Multires assets downloaded on demand",
+ "optional_mirror": "https://downloads.angelo.studio/base-meshes/v1.4.1",
  "placement": "each asset is centred on the origin (the box of all its meshes); +X is its left and it faces -Y",
  "assets": [
   {
@@ -480,6 +481,121 @@
      -0.0862,
      0.7125
     ]
+   }
+  },
+  {
+   "name": "Body Female - Realistic",
+   "kind": "body",
+   "style": "Realistic",
+   "catalog": "Human Base Meshes-Realistic",
+   "datablock": "COLLECTION",
+   "datablock_name": "Body Female - Realistic",
+   "file": "body_female_realistic.blend",
+   "bytes": 12592172,
+   "sha256": "fbc86c8a897eff44374bc1d811467e3b143e4f9adcb79551c34f3e5b6c2b69fc",
+   "size": [
+    0.8423,
+    0.2845,
+    1.6395
+   ],
+   "main": "GEO-body_female_realistic",
+   "objects": [
+    {
+     "name": "GEO-body_female_realistic",
+     "type": "MESH",
+     "role": "main",
+     "vertices": 10582,
+     "faces": 10590,
+     "evaluated_vertices": 677442,
+     "box_min": [
+      -0.4212,
+      -0.1422,
+      -0.8197
+     ],
+     "box_max": [
+      0.4212,
+      0.1422,
+      0.8197
+     ],
+     "modifiers": [
+      {
+       "type": "MULTIRES",
+       "levels": 3
+      }
+     ],
+     "uv_maps": [
+      "UVMap"
+     ]
+    },
+    {
+     "name": "GEO-body_female_realistic.eye.L",
+     "type": "MESH",
+     "role": "eye L",
+     "vertices": 546,
+     "faces": 544,
+     "evaluated_vertices": 546,
+     "box_min": [
+      0.0209,
+      -0.1082,
+      0.7007
+     ],
+     "box_max": [
+      0.0449,
+      -0.0843,
+      0.7248
+     ],
+     "modifiers": [],
+     "uv_maps": [
+      "UVMap"
+     ],
+     "parent": "GEO-body_female_realistic"
+    },
+    {
+     "name": "GEO-body_female_realistic.eye.R",
+     "type": "MESH",
+     "role": "eye R",
+     "vertices": 546,
+     "faces": 544,
+     "evaluated_vertices": 546,
+     "box_min": [
+      -0.0448,
+      -0.108,
+      0.7007
+     ],
+     "box_max": [
+      -0.0208,
+      -0.0841,
+      0.7248
+     ],
+     "modifiers": [],
+     "uv_maps": [
+      "UVMap"
+     ],
+     "parent": "GEO-body_female_realistic"
+    }
+   ],
+   "other_parts": 0,
+   "total_vertices": 11674,
+   "landmarks": {
+    "top": [
+     0.0007,
+     -0.0122,
+     0.8197
+    ],
+    "eye_L": [
+     0.0329,
+     -0.0962,
+     0.7127
+    ],
+    "eye_R": [
+     -0.0328,
+     -0.0961,
+     0.7127
+    ]
+   },
+   "download": {
+    "url": "https://downloads.angelo.studio/base-meshes/v1.4.1/body_female_realistic.blend",
+    "multires_levels": 3
    }
   },
   {
@@ -1054,6 +1170,121 @@
      -0.0439,
      0.7414
     ]
+   }
+  },
+  {
+   "name": "Body Male - Realistic",
+   "kind": "body",
+   "style": "Realistic",
+   "catalog": "Human Base Meshes-Realistic",
+   "datablock": "COLLECTION",
+   "datablock_name": "Body Male - Realistic",
+   "file": "body_male_realistic.blend",
+   "bytes": 12583192,
+   "sha256": "2e02e1b51377d26faf631f22554143678c6efd28ded4fa4def45c0d82b3237fa",
+   "size": [
+    0.883,
+    0.2919,
+    1.6901
+   ],
+   "main": "GEO-body_male_realistic",
+   "objects": [
+    {
+     "name": "GEO-body_male_realistic",
+     "type": "MESH",
+     "role": "main",
+     "vertices": 10582,
+     "faces": 10590,
+     "evaluated_vertices": 677442,
+     "box_min": [
+      -0.4415,
+      -0.1459,
+      -0.845
+     ],
+     "box_max": [
+      0.4415,
+      0.1459,
+      0.845
+     ],
+     "modifiers": [
+      {
+       "type": "MULTIRES",
+       "levels": 3
+      }
+     ],
+     "uv_maps": [
+      "UVMap"
+     ]
+    },
+    {
+     "name": "GEO-body_male_realistic.eye.L",
+     "type": "MESH",
+     "role": "eye L",
+     "vertices": 546,
+     "faces": 544,
+     "evaluated_vertices": 546,
+     "box_min": [
+      0.0209,
+      -0.0999,
+      0.7223
+     ],
+     "box_max": [
+      0.0449,
+      -0.076,
+      0.7463
+     ],
+     "modifiers": [],
+     "uv_maps": [
+      "UVMap"
+     ],
+     "parent": "GEO-body_male_realistic"
+    },
+    {
+     "name": "GEO-body_male_realistic.eye.R",
+     "type": "MESH",
+     "role": "eye R",
+     "vertices": 546,
+     "faces": 544,
+     "evaluated_vertices": 546,
+     "box_min": [
+      -0.0448,
+      -0.0999,
+      0.7223
+     ],
+     "box_max": [
+      -0.0208,
+      -0.076,
+      0.7463
+     ],
+     "modifiers": [],
+     "uv_maps": [
+      "UVMap"
+     ],
+     "parent": "GEO-body_male_realistic"
+    }
+   ],
+   "other_parts": 0,
+   "total_vertices": 11674,
+   "landmarks": {
+    "top": [
+     0.0,
+     -0.0014,
+     0.845
+    ],
+    "eye_L": [
+     0.0329,
+     -0.0879,
+     0.7343
+    ],
+    "eye_R": [
+     -0.0328,
+     -0.0879,
+     0.7343
+    ]
+   },
+   "download": {
+    "url": "https://downloads.angelo.studio/base-meshes/v1.4.1/body_male_realistic.blend",
+    "multires_levels": 3
    }
   },
   {
@@ -2192,6 +2423,71 @@
    }
   },
   {
+   "name": "Head - Planar",
+   "kind": "head",
+   "style": "Planar",
+   "catalog": "Human Base Meshes-Planar",
+   "datablock": "OBJECT",
+   "datablock_name": "Head - Planar",
+   "file": "head_planar.blend",
+   "bytes": 4174991,
+   "sha256": "6d1100d8d08f6b8c4f605abccf8ccb93a81814cafb01826f95b369d26cdaed14",
+   "size": [
+    0.169,
+    0.2152,
+    0.2254
+   ],
+   "main": "Head - Planar",
+   "objects": [
+    {
+     "name": "Head - Planar",
+     "type": "MESH",
+     "role": "main",
+     "vertices": 318,
+     "faces": 316,
+     "evaluated_vertices": 323586,
+     "box_min": [
+      -0.0845,
+      -0.1076,
+      -0.1127
+     ],
+     "box_max": [
+      0.0845,
+      0.1076,
+      0.1127
+     ],
+     "modifiers": [
+      {
+       "type": "MULTIRES",
+       "levels": 5
+      }
+     ],
+     "uv_maps": [
+      "UVMap"
+     ]
+    }
+   ],
+   "other_parts": 0,
+   "total_vertices": 318,
+   "landmarks": {
+    "top": [
+     -0.0,
+     0.0203,
+     0.1127
+    ],
+    "nose_tip": [
+     0.0,
+     -0.1076,
+     -0.0378
+    ],
+    "neck_bottom_z": -0.1127
+   },
+   "download": {
+    "url": "https://downloads.angelo.studio/base-meshes/v1.4.1/head_planar.blend",
+    "multires_levels": 5
+   }
+  },
+  {
    "name": "Head - Primitives",
    "kind": "head",
    "style": "Primitive",
@@ -2918,24 +3214,66 @@
      0.1065
     ]
    }
-  }
- ],
- "left_out": [
-  {
-   "name": "Body Female - Realistic",
-   "multires_levels": 3
-  },
-  {
-   "name": "Body Male - Realistic",
-   "multires_levels": 3
-  },
-  {
-   "name": "Head - Planar",
-   "multires_levels": 5
   },
   {
    "name": "Skull - Realistic",
-   "multires_levels": 3
+   "kind": "skull",
+   "style": "Realistic",
+   "catalog": "Human Base Meshes-Realistic",
+   "datablock": "OBJECT",
+   "datablock_name": "Skull - Realistic",
+   "file": "skull_realistic.blend",
+   "bytes": 13292901,
+   "sha256": "f1d0cbd06ae06911adfdcebe385a5ccd7c5055174f6be64369fcc154ef4e7aea",
+   "size": [
+    0.1425,
+    0.2002,
+    0.2144
+   ],
+   "main": "Skull - Realistic",
+   "objects": [
+    {
+     "name": "Skull - Realistic",
+     "type": "MESH",
+     "role": "main",
+     "vertices": 11684,
+     "faces": 11634,
+     "evaluated_vertices": 744626,
+     "box_min": [
+      -0.0712,
+      -0.1001,
+      -0.1072
+     ],
+     "box_max": [
+      0.0712,
+      0.1001,
+      0.1072
+     ],
+     "modifiers": [
+      {
+       "type": "MULTIRES",
+       "levels": 3
+      }
+     ],
+     "uv_maps": [
+      "UVMap"
+     ]
+    }
+   ],
+   "other_parts": 0,
+   "total_vertices": 11684,
+   "landmarks": {
+    "top": [
+     0.0015,
+     0.0167,
+     0.1072
+    ]
+   },
+   "download": {
+    "url": "https://downloads.angelo.studio/base-meshes/v1.4.1/skull_realistic.blend",
+    "multires_levels": 3
+   }
   }
- ]
+ ],
+ "left_out": []
 }

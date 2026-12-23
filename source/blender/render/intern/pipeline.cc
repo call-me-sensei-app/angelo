@@ -8,12 +8,18 @@
 
 #include <fmt/format.h>
 
+#include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <forward_list>
 #include <memory>
+
+#include <zlib.h>
 
 #include "DNA_anim_types.h"
 #include "DNA_defs.h"
@@ -610,10 +616,20 @@ void RE_FreeAllRenderResults()
 void RE_FreeAllPersistentData()
 {
   for (Render *re : RenderGlobal.render_list) {
-    if (re->engine != nullptr) {
-      BLI_assert(!(re->engine->flag & RE_ENGINE_RENDERING));
-      RE_engine_free(re->engine);
-      re->engine = nullptr;
+    re->angelo_look_persistent.store(false, std::memory_order_release);
+    re->angelo_look_headless.store(false, std::memory_order_release);
+    re->angelo_look_release_pending.store(false, std::memory_order_release);
+    RenderEngine *to_free = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(re->angelo_engine_mutex);
+      if (re->engine != nullptr) {
+        BLI_assert(!(re->engine->flag & RE_ENGINE_RENDERING));
+        to_free = re->engine;
+        re->engine = nullptr;
+      }
+    }
+    if (to_free != nullptr) {
+      RE_engine_free(to_free);
     }
   }
 }
@@ -726,11 +742,36 @@ void RE_FreeUnusedGPUResources()
 
 static void re_free_persistent_data(Render *re)
 {
-  /* If engine is currently rendering, just wait for it to be freed when it finishes rendering.
-   */
-  if (re->engine && !(re->engine->flag & RE_ENGINE_RENDERING)) {
-    RE_engine_free(re->engine);
-    re->engine = nullptr;
+  /* If the render pipeline is still active (rendering, compositing, writing, or tearing down its
+   * display/GPU context), record a pending release so render_pipeline_free frees the engine safely
+   * before RE_display_free instead of racing or dropping the request. */
+  RenderEngine *to_free = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(re->angelo_engine_mutex);
+    if (re->engine != nullptr) {
+      const bool busy = re->angelo_pipeline_active.load(std::memory_order_acquire) ||
+                        (re->engine->flag & RE_ENGINE_RENDERING) != 0;
+      if (busy) {
+        re->angelo_look_release_pending.store(true, std::memory_order_release);
+      }
+      else {
+        to_free = re->engine;
+        re->engine = nullptr;
+        re->angelo_look_release_pending.store(false, std::memory_order_release);
+      }
+    }
+  }
+  if (to_free != nullptr) {
+    RE_engine_free(to_free);
+  }
+}
+
+void re_free_other_persistent_data(const Render *skip_re)
+{
+  for (Render *re : RenderGlobal.render_list) {
+    if (re != skip_re) {
+      re_free_persistent_data(re);
+    }
   }
 }
 
@@ -748,6 +789,162 @@ void RE_FreePersistentData(const Scene *scene)
       re_free_persistent_data(re);
     }
   }
+}
+
+void RE_angelo_look_persistent_arm(const Scene *scene, const bool enabled)
+{
+  if (scene == nullptr) {
+    return;
+  }
+  Render *re = RE_GetSceneRender(scene);
+  if (re == nullptr && enabled) {
+    re = RE_NewSceneRender(scene);
+  }
+  if (re != nullptr) {
+    if (enabled) {
+      re->angelo_look_release_pending.store(false, std::memory_order_release);
+    }
+    re->angelo_look_persistent.store(enabled, std::memory_order_release);
+  }
+}
+
+bool RE_angelo_look_persistent_armed(const Scene *scene)
+{
+  if (scene == nullptr) {
+    return false;
+  }
+  const Render *re = RE_GetSceneRender(scene);
+  return re != nullptr && re->angelo_look_persistent.load(std::memory_order_acquire);
+}
+
+void RE_angelo_look_headless_arm(const Scene *scene, const bool enabled)
+{
+  if (scene == nullptr) {
+    return;
+  }
+  Render *re = RE_GetSceneRender(scene);
+  if (re == nullptr && enabled) {
+    re = RE_NewSceneRender(scene);
+  }
+  if (re != nullptr) {
+    re->angelo_look_headless.store(enabled, std::memory_order_release);
+  }
+}
+
+void RE_angelo_look_sink_arm(const Scene *scene, const bool enabled)
+{
+  if (scene == nullptr) {
+    return;
+  }
+  Render *re = RE_GetSceneRender(scene);
+  if (re == nullptr && enabled) {
+    re = RE_NewSceneRender(scene);
+  }
+  if (re != nullptr) {
+    std::lock_guard<std::mutex> lock(re->angelo_engine_mutex);
+    re->angelo_look_sink_armed.store(enabled, std::memory_order_release);
+    if (enabled) {
+      re->angelo_look_sink_result = {};
+    }
+  }
+}
+
+bool RE_angelo_look_sink_take(const Scene *scene,
+                              char *r_filepath,
+                              const size_t filepath_max,
+                              int *r_width,
+                              int *r_height,
+                              double *r_transparent,
+                              size_t *r_bytes)
+{
+  if (scene == nullptr) {
+    return false;
+  }
+  Render *re = RE_GetSceneRender(scene);
+  if (re == nullptr) {
+    return false;
+  }
+  Render::AngeloLookSinkResult taken;
+  {
+    std::lock_guard<std::mutex> lock(re->angelo_engine_mutex);
+    if (!re->angelo_look_sink_result.valid) {
+      return false;
+    }
+    taken = std::move(re->angelo_look_sink_result);
+    re->angelo_look_sink_result = {};
+  }
+  if (r_filepath != nullptr && filepath_max > 0) {
+    BLI_strncpy(r_filepath, taken.filepath.c_str(), filepath_max);
+  }
+  if (r_width != nullptr) {
+    *r_width = taken.width;
+  }
+  if (r_height != nullptr) {
+    *r_height = taken.height;
+  }
+  if (r_transparent != nullptr) {
+    *r_transparent = taken.transparent_fraction;
+  }
+  if (r_bytes != nullptr) {
+    *r_bytes = taken.bytes_written;
+  }
+  return true;
+}
+
+static int re_angelo_look_release_one(Render *re, const bool scene_uses_persistent)
+{
+  re->angelo_look_persistent.store(false, std::memory_order_release);
+  re->angelo_look_headless.store(false, std::memory_order_release);
+  re->angelo_look_sink_armed.store(false, std::memory_order_release);
+  RenderEngine *to_free = nullptr;
+  int status = 0;
+  {
+    std::lock_guard<std::mutex> lock(re->angelo_engine_mutex);
+    if (re->engine != nullptr && (re->engine->flag & RE_ENGINE_LOOK_KEPT) != 0 &&
+        !scene_uses_persistent)
+    {
+      const bool busy = re->angelo_pipeline_active.load(std::memory_order_acquire) ||
+                        (re->engine->flag & RE_ENGINE_RENDERING) != 0;
+      if (busy) {
+        re->angelo_look_release_pending.store(true, std::memory_order_release);
+        status = 2;
+      }
+      else {
+        to_free = re->engine;
+        re->engine = nullptr;
+        re->angelo_look_release_pending.store(false, std::memory_order_release);
+        status = 1;
+      }
+    }
+  }
+  if (to_free != nullptr) {
+    RE_engine_free(to_free);
+  }
+  return status;
+}
+
+int RE_angelo_look_persistent_release(const Scene *scene)
+{
+  if (scene != nullptr) {
+    Render *re = RE_GetSceneRender(scene);
+    if (re == nullptr) {
+      return 0;
+    }
+    return re_angelo_look_release_one(re, (scene->r.mode & R_PERSISTENT_DATA) != 0);
+  }
+  int result = 0;
+  for (Render *re : RenderGlobal.render_list) {
+    /* Use re->r.mode (owned by Render) rather than dereferencing re->scene, which can dangle
+     * after a scene is removed without freeing its Render entry. */
+    const int status = re_angelo_look_release_one(re, (re->r.mode & R_PERSISTENT_DATA) != 0);
+    if (status == 2) {
+      result = 2;
+    }
+    else if (status == 1 && result == 0) {
+      result = 1;
+    }
+  }
+  return result;
 }
 
 /** \} */
@@ -1139,6 +1336,19 @@ static void do_render_compositor_scene(Render *re, Scene *sce, int cfra)
   RE_display_share(resc, re);
 
   do_render_engine(resc);
+
+  /* Free non-persistent sub-scene engine before releasing the shared display context. */
+  RenderEngine *sub_to_free = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(resc->angelo_engine_mutex);
+    if (resc->engine != nullptr && !RE_engine_use_persistent_data(resc->engine)) {
+      sub_to_free = resc->engine;
+      resc->engine = nullptr;
+    }
+  }
+  if (sub_to_free != nullptr) {
+    RE_engine_free(sub_to_free);
+  }
 
   RE_display_free(resc);
 }
@@ -2020,12 +2230,74 @@ static void render_init_depsgraph(Render *re)
   re->pipeline_scene_eval = DEG_get_evaluated_scene(re->pipeline_depsgraph);
 }
 
+/* Whether re->engine should stay alive past render_pipeline_free. Leaves RE_engine_use_persistent_data
+ * untouched for ordinary Blender behavior, while also retaining EEVEE/Workbench engines (depsgraph and
+ * shared GPU batch caches) across consecutive agent looks when RE_ENGINE_LOOK_KEPT is active. */
+static bool re_engine_keep_after_pipeline(const Render *re, RenderEngine *engine)
+{
+  if (RE_engine_use_persistent_data(engine)) {
+    return true;
+  }
+  return (engine->flag & RE_ENGINE_LOOK_KEPT) != 0 &&
+         (engine->type->flag & RE_USE_GPU_CONTEXT) != 0 &&
+         !re->angelo_look_release_pending.load(std::memory_order_acquire);
+}
+
+/* RAII guard keeping re->angelo_pipeline_active true from pipeline entry until after
+ * RE_display_free completes, preventing concurrent main-thread engine frees from racing
+ * compositing, PNG write, or ~GLContext. */
+struct AngeloPipelineActiveGuard {
+  Render *re;
+  explicit AngeloPipelineActiveGuard(Render *render) : re(render)
+  {
+    std::lock_guard<std::mutex> lock(re->angelo_engine_mutex);
+    re->angelo_pipeline_active.store(true, std::memory_order_release);
+  }
+  ~AngeloPipelineActiveGuard()
+  {
+    RenderEngine *to_free = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(re->angelo_engine_mutex);
+      re->angelo_pipeline_active.store(false, std::memory_order_release);
+      /* If a release arrived during RE_display_free, free CPU/Cycles engines immediately;
+       * GPU engines stay marked release_pending for safe main-thread or next-render teardown. */
+      if (re->engine != nullptr &&
+          re->angelo_look_release_pending.load(std::memory_order_acquire) &&
+          !(re->r.mode & R_PERSISTENT_DATA) &&
+          (re->engine->type->flag & RE_USE_GPU_CONTEXT) == 0)
+      {
+        to_free = re->engine;
+        re->engine = nullptr;
+        re->angelo_look_release_pending.store(false, std::memory_order_release);
+      }
+    }
+    if (to_free != nullptr) {
+      RE_engine_free(to_free);
+    }
+  }
+};
+
 /* Free data only needed during rendering operation. */
 static void render_pipeline_free(Render *re)
 {
-  if (re->engine && !RE_engine_use_persistent_data(re->engine)) {
-    RE_engine_free(re->engine);
-    re->engine = nullptr;
+  RenderEngine *to_free = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(re->angelo_engine_mutex);
+    if (re->engine != nullptr) {
+      if (re->angelo_look_release_pending.load(std::memory_order_acquire) &&
+          !(re->r.mode & R_PERSISTENT_DATA))
+      {
+        re->engine->flag &= ~RE_ENGINE_LOOK_KEPT;
+      }
+      if (!re_engine_keep_after_pipeline(re, re->engine)) {
+        to_free = re->engine;
+        re->engine = nullptr;
+        re->angelo_look_release_pending.store(false, std::memory_order_release);
+      }
+    }
+  }
+  if (to_free != nullptr) {
+    RE_engine_free(to_free);
   }
 
   /* Destroy compositor that was using pipeline depsgraph. */
@@ -2052,6 +2324,8 @@ void RE_RenderFrame(Render *re,
                     const bool write_still)
 {
   CLOG_INFO(&LOG, "Rendering frame %d", frame);
+
+  const AngeloPipelineActiveGuard angelo_pipeline_guard(re);
 
   /* Angelo: a render run synchronously (a script's or Python's call, the command line) is its own writer job (begun
    * inside a script region when a script called it); a render job's thread has the job's (BLI_angelo_writers.hh). */
@@ -2320,6 +2594,193 @@ bool RE_WriteRenderViewsMovie(ReportList *reports,
   return ok;
 }
 
+static void png_append_be32(Vector<uint8_t> &out, const uint32_t value)
+{
+  out.append(uint8_t((value >> 24) & 0xFF));
+  out.append(uint8_t((value >> 16) & 0xFF));
+  out.append(uint8_t((value >> 8) & 0xFF));
+  out.append(uint8_t(value & 0xFF));
+}
+
+static void png_append_chunk(Vector<uint8_t> &out,
+                             const char kind[4],
+                             const uint8_t *data,
+                             const size_t len)
+{
+  png_append_be32(out, uint32_t(len));
+  const size_t start = out.size();
+  out.reserve(start + 4 + len + 4);
+  for (int i = 0; i < 4; i++) {
+    out.append(uint8_t(kind[i]));
+  }
+  if (len > 0) {
+    out.extend(Span<uint8_t>(data, int64_t(len)));
+  }
+  uLong crc = crc32(0L, Z_NULL, 0);
+  crc = crc32(crc, reinterpret_cast<const Bytef *>(kind), 4);
+  if (len > 0) {
+    crc = crc32(crc, reinterpret_cast<const Bytef *>(data), uInt(len));
+  }
+  png_append_be32(out, uint32_t(crc & 0xFFFFFFFFu));
+}
+
+/* Angelo: single-PNG render-thread look sink. Applies the exact same view transform, dither and
+ * checkerboard alpha flattening as BKE_image_render_write + view_picture.flatten, then writes one
+ * opaque RGB filter-0 PNG directly with zlib level 1 so _outcome skips PNG #1 decode + re-encode.
+ * Returns false to fall back to BKE_image_render_write when not applicable or on error. */
+static bool re_angelo_look_write_png(Render *re,
+                                     RenderResult *rres,
+                                     const Scene *scene,
+                                     const char *filepath,
+                                     const angelo_writers::DerivedPath &output,
+                                     bool *r_handled)
+{
+  *r_handled = false;
+  if (RE_ResultIsMultiView(rres)) {
+    return false;
+  }
+  ImageFormatData image_format;
+  BKE_image_format_init_for_write(&image_format, scene, nullptr);
+  if (image_format.imtype != R_IMF_IMTYPE_PNG || image_format.depth != R_IMF_CHAN_DEPTH_8 ||
+      image_format.color_mode != ImColorMode::RGBA)
+  {
+    BKE_image_format_free(&image_format);
+    return false;
+  }
+
+  ImBuf *ibuf = RE_render_result_rect_to_ibuf(rres, &image_format, scene->r.dither_intensity, 0);
+  if (ibuf == nullptr) {
+    BKE_image_format_free(&image_format);
+    return false;
+  }
+  IMB_colormanagement_imbuf_for_write(ibuf, true, false, &image_format);
+  const uint8_t *rgba = ibuf->byte_data();
+  const int width = ibuf->x;
+  const int height = ibuf->y;
+  if (rgba == nullptr || width < 1 || height < 1 || width > 4096 || height > 4096) {
+    IMB_freeImBuf(ibuf);
+    BKE_image_format_free(&image_format);
+    return false;
+  }
+
+  *r_handled = true;
+  if (const char *refusal = angelo_writers::refusal(filepath, &output)) {
+    BKE_angelo_report_write_error(re->reports, refusal, filepath);
+    IMB_freeImBuf(ibuf);
+    BKE_image_format_free(&image_format);
+    return false;
+  }
+
+  const size_t row_bytes = 1 + size_t(width) * 3;
+  const size_t raw_size = size_t(height) * row_bytes;
+  Vector<uint8_t> raw;
+  raw.resize(int64_t(raw_size));
+  uint64_t transparent_pixels = 0;
+
+  /* Match view_picture.flatten exactly: float32, bottom-up 16px checkerboard (204 light / 153 dark),
+   * straight alpha over board, +0.5f clamped to [0, 255] then truncated to uint8. */
+  for (int y = 0; y < height; y++) {
+    const uint8_t *src_row = rgba + size_t(y) * size_t(width) * 4;
+    uint8_t *dst_row = raw.data() + size_t(height - 1 - y) * row_bytes;
+    dst_row[0] = 0; /* PNG filter 0 (None). */
+    uint8_t *dst = dst_row + 1;
+    const int cy = y / 16;
+    for (int x = 0; x < width; x++) {
+      const uint8_t r = src_row[x * 4 + 0];
+      const uint8_t g = src_row[x * 4 + 1];
+      const uint8_t b = src_row[x * 4 + 2];
+      const uint8_t a = src_row[x * 4 + 3];
+      if (a == 255) {
+        dst[0] = r;
+        dst[1] = g;
+        dst[2] = b;
+      }
+      else {
+        transparent_pixels++;
+        const float board = (((cy + (x / 16)) & 1) != 0) ? 153.0f : 204.0f;
+        const float cover = float(a) / 255.0f;
+        const float inv_cover = 1.0f - cover;
+        const float bg = board * inv_cover;
+        const float mr = float(r) * cover + bg;
+        const float mg = float(g) * cover + bg;
+        const float mb = float(b) * cover + bg;
+        dst[0] = uint8_t(std::clamp(mr + 0.5f, 0.0f, 255.0f));
+        dst[1] = uint8_t(std::clamp(mg + 0.5f, 0.0f, 255.0f));
+        dst[2] = uint8_t(std::clamp(mb + 0.5f, 0.0f, 255.0f));
+      }
+      dst += 3;
+    }
+  }
+  IMB_freeImBuf(ibuf);
+  BKE_image_format_free(&image_format);
+
+  uLongf idat_bound = compressBound(uLong(raw_size));
+  Vector<uint8_t> idat;
+  idat.resize(int64_t(idat_bound));
+  uLongf idat_len = idat_bound;
+  if (compress2(idat.data(), &idat_len, raw.data(), uLong(raw_size), Z_BEST_SPEED) != Z_OK) {
+    return false;
+  }
+
+  static constexpr uint8_t png_sig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+  Vector<uint8_t> png;
+  png.reserve(int64_t(8 + 25 + 12 + idat_len + 12));
+  png.extend(Span<uint8_t>(png_sig, 8));
+
+  uint8_t ihdr[13] = {
+      uint8_t((width >> 24) & 0xFF),
+      uint8_t((width >> 16) & 0xFF),
+      uint8_t((width >> 8) & 0xFF),
+      uint8_t(width & 0xFF),
+      uint8_t((height >> 24) & 0xFF),
+      uint8_t((height >> 16) & 0xFF),
+      uint8_t((height >> 8) & 0xFF),
+      uint8_t(height & 0xFF),
+      8, /* bit depth */
+      2, /* color type: RGB */
+      0, /* compression */
+      0, /* filter */
+      0, /* interlace */
+  };
+  png_append_chunk(png, "IHDR", ihdr, sizeof(ihdr));
+  png_append_chunk(png, "IDAT", idat.data(), size_t(idat_len));
+  png_append_chunk(png, "IEND", nullptr, 0);
+
+  if (!BLI_file_ensure_parent_dir_exists(filepath)) {
+    BKE_reportf(re->reports, RPT_ERROR, "Render error cannot save: '%s'", filepath);
+    return false;
+  }
+  FILE *fp = BLI_fopen(filepath, "wb");
+  if (fp == nullptr) {
+    BKE_reportf(
+        re->reports, RPT_ERROR, "Render error (%s) cannot save: '%s'", strerror(errno), filepath);
+    return false;
+  }
+  const size_t written = fwrite(png.data(), 1, size_t(png.size()), fp);
+  const int close_err = fclose(fp);
+  if (written != size_t(png.size()) || close_err != 0) {
+    BKE_reportf(
+        re->reports, RPT_ERROR, "Render error (%s) cannot save: '%s'", strerror(errno), filepath);
+    return false;
+  }
+
+  const double transparent_fraction = (transparent_pixels == 0) ?
+                                          0.0 :
+                                          double(transparent_pixels) /
+                                              double(uint64_t(width) * uint64_t(height));
+  {
+    std::lock_guard<std::mutex> lock(re->angelo_engine_mutex);
+    re->angelo_look_sink_result.valid = true;
+    re->angelo_look_sink_result.width = width;
+    re->angelo_look_sink_result.height = height;
+    re->angelo_look_sink_result.transparent_fraction = transparent_fraction;
+    re->angelo_look_sink_result.bytes_written = size_t(png.size());
+    re->angelo_look_sink_result.filepath = filepath;
+  }
+  CLOG_INFO_NOCHECK(&LOG, "Saved: '%s'", filepath);
+  return true;
+}
+
 static bool do_write_image_or_movie(Render *re,
                                     Main *bmain,
                                     Scene *scene,
@@ -2390,7 +2851,13 @@ static bool do_write_image_or_movie(Render *re,
         const angelo_writers::DerivedPath output{
             setting_override ? setting_override : scene->r.pic, filepath, false};
         const angelo_writers::InputScope inputs(BKE_angelo_render_inputs(*scene), false, &output);
-        ok = BKE_image_render_write(re->reports, &rres, scene, true, filepath);
+        bool sink_handled = false;
+        if (re->angelo_look_sink_armed.load(std::memory_order_acquire)) {
+          ok = re_angelo_look_write_png(re, &rres, scene, filepath, output, &sink_handled);
+        }
+        if (!sink_handled) {
+          ok = BKE_image_render_write(re->reports, &rres, scene, true, filepath);
+        }
       }
     }
 
@@ -2499,6 +2966,7 @@ void RE_RenderAnim(Render *re,
   }
 
   /* Angelo: as in #RE_RenderFrame. */
+  const AngeloPipelineActiveGuard angelo_pipeline_guard(re);
   const angelo_writers::OwnJob angelo_writer;
 
   /* Angelo: as in #RE_RenderFrame: a handler that frees the scene stops the render. */

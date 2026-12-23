@@ -7,7 +7,7 @@ import os
 
 import bpy
 
-from . import private_roots
+from . import owned_paths, private_roots
 from .vrm_spec import DEFAULT_MTOON, default_shade_linear
 
 
@@ -48,7 +48,8 @@ def image_to_png_bytes(img):
             old_fmt = img_set.file_format
             try:
                 img_set.file_format = "PNG"
-                img.save_render(out_path, scene=scene)
+                with owned_paths.angelo_writes(tmp):
+                    img.save_render(out_path, scene=scene)
                 if os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
                     with open(out_path, "rb") as fh:
                         return fh.read(), "image/png"
@@ -70,8 +71,43 @@ def image_to_png_bytes(img):
 
 
 def _active_output_node(tree):
-    out_node = next((n for n in tree.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output), None)
-    return out_node or next((n for n in tree.nodes if n.type == "OUTPUT_MATERIAL"), None)
+    outputs = [n for n in tree.nodes if n.type == "OUTPUT_MATERIAL" and not getattr(n, "mute", False)]
+    for target, active in (("EEVEE", True), ("ALL", True), ("EEVEE", False), ("ALL", False), ("CYCLES", True)):
+        for node in outputs:
+            if getattr(node, "target", "ALL") == target and (not active or getattr(node, "is_active_output", True)):
+                return node
+    return outputs[0] if outputs else None
+
+
+def _all_active_outputs(tree):
+    """Return the effective Material Output node for each distinct target (EEVEE, ALL, CYCLES).
+
+    Blender clears ``is_active_output`` on all other OUTPUT_MATERIAL nodes when any one is
+    marked active, yet ``ntreeShaderOutputNode`` still resolves EEVEE and CYCLES targets
+    independently. Bridging every per-target effective output keeps glTF export consistent.
+    """
+    outputs = [n for n in tree.nodes if n.type == "OUTPUT_MATERIAL" and not getattr(n, "mute", False)]
+    chosen = []
+    for target in ("EEVEE", "ALL", "CYCLES"):
+        matching = [n for n in outputs if getattr(n, "target", "ALL") == target]
+        if not matching:
+            continue
+        act = next((n for n in matching if getattr(n, "is_active_output", False)), matching[0])
+        chosen.append(act)
+    return chosen or outputs[:1]
+
+
+def _find_npr_group(nodes):
+    for nd in nodes:
+        if nd.type != "GROUP":
+            continue
+        if nd.get("angelo_npr_stylized_group"):
+            return nd
+        if "Base Color" in nd.inputs and "Shadow Color" in nd.inputs:
+            nt = getattr(nd, "node_tree", None)
+            if nt is not None and any(sn.type == "LIGHT_ACCUMULATION" for sn in nt.nodes):
+                return nd
+    return None
 
 
 def _walk_upstream(start_node):
@@ -148,6 +184,8 @@ def extract_material_mtoon(mat, extra_textures, export_mtoon=True):
     if surf_node is not None:
         upstream = _walk_upstream(surf_node)
         normal_image = _find_normal_image(upstream)
+        npr_group = _find_npr_group(upstream)
+        light_acc = next((n for n in upstream if n.type == "LIGHT_ACCUMULATION"), None)
         s2rgb = next((n for n in upstream if n.type == "SHADERTORGB"), None)
         ramps = [n for n in upstream if n.type == "VALTORGB"]
         toon = next((n for n in upstream if n.type == "BSDF_TOON"), None)
@@ -155,7 +193,46 @@ def extract_material_mtoon(mat, extra_textures, export_mtoon=True):
         emissions = [n for n in upstream if n.type == "EMISSION"]
         layer_w = next((n for n in upstream if n.type == "LAYER_WEIGHT"), None)
 
-        if s2rgb is not None:
+        if npr_group is not None:
+            # Blender 5.3 AngeloNPRStylized node group (per-light LightAccumulation + Shadow/Rim sockets).
+            has_toon = True
+            bridge_needed = True
+            bc = npr_group.inputs.get("Base Color")
+            sc = npr_group.inputs.get("Shadow Color")
+            rc = npr_group.inputs.get("Rim Color")
+            rs = npr_group.inputs.get("Rim Strength")
+            nrm_in = npr_group.inputs.get("Normal")
+            if bc is not None:
+                base_image = _find_upstream_image(bc, max_depth=8)
+                if base_image is not None:
+                    base_rgba = [1.0, 1.0, 1.0, 1.0]
+                else:
+                    base_rgba = [float(c) for c in bc.default_value[:4]]
+                    explicit_base_color = True
+            if sc is not None and not sc.is_linked:
+                shade_rgb = [float(c) for c in sc.default_value[:3]]
+            if rc is not None and not rc.is_linked:
+                r_str = float(rs.default_value) if (rs is not None and not rs.is_linked) else 0.25
+                if r_str > 1e-4:
+                    rim_rgb = [min(1.0, float(c) * min(1.0, r_str)) for c in rc.default_value[:3]]
+            if normal_image is None and nrm_in is not None and nrm_in.is_linked:
+                normal_image = _find_upstream_image(nrm_in, max_depth=4)
+        elif light_acc is not None:
+            # Standalone Blender 5.3 LightAccumulation NPR graph.
+            has_toon = True
+            bridge_needed = True
+            dc = light_acc.inputs.get("Diffuse Color")
+            base_image = _find_upstream_image(dc, max_depth=8) if dc is not None else None
+            if base_image is not None:
+                base_rgba = [1.0, 1.0, 1.0, 1.0]
+            elif dc is not None:
+                base_rgba = [float(c) for c in dc.default_value[:4]]
+                explicit_base_color = True
+            if emissions:
+                sh_col = [float(c) for c in emissions[0].inputs["Color"].default_value[:3]]
+                sh_st = float(emissions[0].inputs["Strength"].default_value)
+                shade_rgb = [min(1.0, c * max(0.35, sh_st)) for c in sh_col]
+        elif s2rgb is not None:
             # EEVEE Cel / ShaderToRGB -> ColorRamp toon pipelines (including Angelo EEVEE_CEL).
             has_toon = True
             bridge_needed = True
@@ -224,7 +301,8 @@ def extract_material_mtoon(mat, extra_textures, export_mtoon=True):
             if alp is not None and not alp.is_linked and alpha_val < 0.999:
                 alpha_mode = "BLEND"
         elif surf_node.type == "EMISSION" and not any(
-            n.type in ("BSDF_PRINCIPLED", "BSDF_DIFFUSE", "BSDF_TOON", "SHADERTORGB") for n in upstream
+            n.type in ("BSDF_PRINCIPLED", "BSDF_DIFFUSE", "BSDF_TOON", "SHADERTORGB", "LIGHT_ACCUMULATION")
+            for n in upstream
         ):
             is_unlit = True
             ec = surf_node.inputs.get("Color")
@@ -331,16 +409,11 @@ def bridged_toon_materials(meshes, mat_configs):
                 cfg = mat_configs.get(mat.name)
                 if tree is None or not cfg or not cfg.get("_bridge_needed"):
                     continue
-                out_node = _active_output_node(tree)
-                if out_node is None:
+                out_nodes = _all_active_outputs(tree)
+                surf_ins = [o.inputs.get("Surface") for o in out_nodes if o.inputs.get("Surface") is not None]
+                if not surf_ins:
                     continue
-                surf_in = out_node.inputs.get("Surface")
-                if surf_in is None:
-                    continue
-                old_from = surf_in.links[0].from_socket if surf_in.is_linked else None
                 added = []
-                # Record rollback entry BEFORE creating nodes or breaking links so partial failures roll back cleanly.
-                restores.append((tree, surf_in, old_from, added))
                 bsdf = tree.nodes.new("ShaderNodeBsdfPrincipled")
                 added.append(bsdf)
                 bc = cfg["baseColorFactor"]
@@ -362,9 +435,13 @@ def bridged_toon_materials(meshes, mat_configs):
                     added.append(nmap)
                     tree.links.new(ntex.outputs["Color"], nmap.inputs["Color"])
                     tree.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
-                for lk in list(surf_in.links):
-                    tree.links.remove(lk)
-                tree.links.new(bsdf.outputs["BSDF"], surf_in)
+                for idx_s, surf_in in enumerate(surf_ins):
+                    old_from = surf_in.links[0].from_socket if surf_in.is_linked else None
+                    # Only free the shared temp nodes once (on the first restored output).
+                    restores.append((tree, surf_in, old_from, added if idx_s == 0 else []))
+                    for lk in list(surf_in.links):
+                        tree.links.remove(lk)
+                    tree.links.new(bsdf.outputs["BSDF"], surf_in)
         yield
     finally:
         for tree, surf_in, old_from, added in reversed(restores):

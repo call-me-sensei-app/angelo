@@ -3,6 +3,49 @@
   "product": "Angelo",
   "releases": [
     {
+      "version": "3.3.0",
+      "date": "2026-12-23",
+      "title": "Angelo 3.3",
+      "blender": "5.3.1",
+      "summary": "Angelo 3.3 brings end-to-end stylized and real-time hair studios, local Image to PBR, procedural fracture, Reference Studio, Blender 5.3 per-light anime shading, Live-Link v2, four new local coding harnesses and faster cross-platform startup and rendering.",
+      "highlights": [
+        "Create, optimize, strip-unwrap, texture, colorway, rig and export stylized and real-time card hair for games and VRChat.",
+        "Turn a single photo into delighted Base Color, Roughness, Normal, Height, AO and Metallic PBR maps locally with zero cloud calls.",
+        "Fracture props with 3D cut gizmos, drape clothes in Reference Studio and shade characters with Blender 5.3 per-light anime nodes.",
+        "Compile shaders, auto-refit collision hulls and hot-swap live meshes in Unreal, Unity, Godot and Web with Live-Link v2.",
+        "Connect DeepSeek Harness, Qwen Code, MiniMax Code and Kimi Code in chat and MCP, with cross-platform voice, mocap and faster EEVEE."
+      ],
+      "sections": [
+        {
+          "heading": "New",
+          "items": [
+            "Add Real-Time Hair Card Studio with 6 styles, a 12-strip strand atlas, melanin palettes, dome normals, live view modes and glTF 2.0 export.",
+            "Add strand-aware hair optimization, width-rhythm variation, dual-view silhouette split, native Hair Strip UV rectification and a flow stripe checker.",
+            "Build procedural hair textures with strand fibers, toon-safe AO and light bakes, face-proximity warm blush, reflection masks and batch gradient-map colorways.",
+            "Add one-click hair physics rigging with outward bone roll, smooth normalized gradient weights, sway pose tests, live collider previews, hair refit, customization shape keys and VRChat FBX plus Unity setup export.",
+            "Add local Image to PBR Studio and 1-click photo drop conversion with glare-free delighting, normal and POM or displacement relief, GTAO, seamless tiling, channel inspection and ORM PNG export.",
+            "Add procedural Fracture and Edge Damage with Auto and manual 3D cut gizmos, interior relief, hairline cracks, SDF edge chipping and watertight shard baking.",
+            "Add Reference Studio with rigged studio mannequins, 3-style rigged hands across 16 anatomical poses, 11 body poses, live pose-coupled cloth draping, fold snapshots and Default, Notan and Line Art looks.",
+            "Add Character Anatomy, Proportion, Skinning and Textile Studio with anthropometric measurement, extremity sculpting, simplex 4-bone skin reduction, strain fit maps, procedural textile baking and relightable portrait skin and iris PBR.",
+            "Add 64 contact-aware hand motion takes for NLA layering, live eye gaze with vergence and auto-blink, 5-zone facial hair with UE5 Groom Alembic export, morph-preserving character LODs and glTF 2.0 conformance sanitization.",
+            "Add four on-demand high-Multires realistic human base meshes for 25 total CC0 base meshes, universal GGML local text-to-motion across Metal, Vulkan and CPU, and Pose Connector's resizable Prompt Timeline with zero-rig auditioning.",
+            "Add Blender 5.3 per-light NPR stylized shading as the default across anime characters, hair, garments and props with automatic Cycles fallback and VRM MToon export.",
+            "Add Live-Link v2 compiling procedural nodes into Godot spatial shaders, Unity HLSL functions and MaterialX 1.39 sidecars, with selective auto-baking, automatic collision hull refit and live Play Mode, PIE and Godot runtime sync.",
+            "Add Kling 4.5 Preview across direct Kling AI, official MCP, fal and Higgsfield, plus Seedance 2.6 and 2.6 Flash on BytePlus ModelArk and fal.",
+            "Add DeepSeek Harness, Qwen Code, MiniMax Code and Kimi Code as built-in ACP chat harnesses and external MCP clients, plus one-command hosted Angelo Server deploy templates for Cloud Run and Alibaba Cloud.",
+            "Add cross-platform voice capture, selectable local dictation engines including OS native, whisper.cpp, faster-whisper, sherpa-onnx, Vosk and Cloud STT, MediaPipe and OpenSeeFace webcam mocap, and VMC, Live Link Face, iFacialMocap and Rokoko live streams."
+          ]
+        },
+        {
+          "heading": "Improved",
+          "items": [
+            "Speed up multi-view rendering, EEVEE animation playback, warm startup and undo memory while lowering GPU memory usage and Windows startup library load time across macOS, Windows and Linux.",
+            "Add Preferences management for optional UI language packs and Cycles GPU kernel packs with SHA-256 verification while keeping all languages and GPU kernels ready out of the box."
+          ]
+        }
+      ]
+    },
+    {
       "version": "3.2.1",
       "date": "2026-12-22",
       "title": "Angelo 3.2.1",

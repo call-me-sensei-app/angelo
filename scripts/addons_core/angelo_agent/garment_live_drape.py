@@ -23,7 +23,7 @@ from .garment_live_drape_sim import (  # noqa: F401  (re-exported for callers/te
 from .ui_text import iface_, n_, rpt_
 
 HUD_TITLE = n_("Live Drape ({engine}) · {mode} · Force:{force} · Stretch:{stretch}% · R:{rad} mm · {sim} · Pins:{pins}")
-HUD_HINT = n_("Drag: Force-Limited Grab · Shift+Drag: Smooth · Alt+Drag: Pass-Through · -/=: Force Cap · 0: Uncapped · [/]: Radius · P: Pin · G: Grav · F: Floor · S: Strong · C: Repair · K: Rec · Space: Pause · Enter: Commit · Esc: Cancel")
+HUD_HINT = n_("Drag: Grab · Shift+Drag: Smooth · W: Wind · R: Redrape · P: Pin · G: Grav · F: Floor · Space: Pause · Enter: Commit · Esc: Cancel")
 HUD_ON = n_("On")
 HUD_OFF = n_("Off")
 HUD_RUNNING = n_("Running")
@@ -121,6 +121,11 @@ class ANGELO_OT_garment_live_drape(bpy.types.Operator):
     fabric_preset: bpy.props.StringProperty(name="Fabric Preset", default="AUTO", options={"SKIP_SAVE"})
     clearance_mm: bpy.props.FloatProperty(name="Body Clearance (mm)", default=3.5, min=0.5, max=20.0)
     grab_max_force_n: bpy.props.FloatProperty(name="Grab Force Limit (N)", default=2.0, min=0.0, max=50.0)
+    stiffness: bpy.props.FloatProperty(name="Stiffness", default=0.5, min=0.0, max=1.0)
+    creases: bpy.props.FloatProperty(name="Creases", default=0.5, min=0.0, max=1.0)
+    wind_speed: bpy.props.FloatProperty(name="Wind Speed", default=0.0, min=0.0, max=1.0)
+    wind_dir: bpy.props.StringProperty(name="Wind Direction", default="FRONT")
+    unbutton_top: bpy.props.IntProperty(name="Unbutton Top", default=0, min=0, max=7)
 
     def _cleanup(self, context):
         viewport_hud.clear_status(context)
@@ -165,6 +170,12 @@ class ANGELO_OT_garment_live_drape(bpy.types.Operator):
                 depsgraph=getattr(layer, "depsgraph", None), fabric_preset=self.fabric_preset,
                 clearance_mm=clearance, grab_max_force_n=self.grab_max_force_n,
             )
+            if self.properties.is_property_set("stiffness") or self.properties.is_property_set("creases"):
+                self._session.set_macro_fabric(self.stiffness, self.creases)
+            if float(self.wind_speed) > 1e-4:
+                self._session.set_wind(self.wind_speed, self.wind_dir)
+            if int(self.unbutton_top) > 0:
+                self._session.set_unbutton_count(self.unbutton_top)
         except (ValueError, card_scene.Refused) as err:
             self.report({"ERROR"}, error_message(err))
             return {"CANCELLED"}
@@ -186,6 +197,9 @@ class ANGELO_OT_garment_live_drape(bpy.types.Operator):
     def modal(self, context, event):
         if event.type == "TIMER":
             if not self._paused:
+                self._tick = getattr(self, "_tick", 0) + 1
+                if self._tick % 4 == 0 and self._session.body is not None:
+                    self._session.refresh_colliders(context.evaluated_depsgraph_get())
                 self._session.step(dt=1.0 / 60.0, substeps=3)
                 self._session.write_to_mesh()
                 if self._session.recording and self._session.recorded_frames < 120:
@@ -212,6 +226,13 @@ class ANGELO_OT_garment_live_drape(bpy.types.Operator):
             t, s = event.type, self._session
             if t == "SPACE":
                 self._paused = not self._paused
+                return {"RUNNING_MODAL"}
+            if t == "W":
+                nxt = 0.0 if float(getattr(s, "wind_speed", 0.0)) > 0.05 else 0.65
+                s.set_wind(nxt, getattr(s, "wind_dir", "FRONT"))
+                return {"RUNNING_MODAL"}
+            if t == "R":
+                s.redrape()
                 return {"RUNNING_MODAL"}
             if t in {"G", "F", "K", "S", "C"}:
                 attr = {"G": "gravity_on", "F": "floor_on", "K": "recording", "S": "strengthen_on", "C": "crossing_repair"}[t]

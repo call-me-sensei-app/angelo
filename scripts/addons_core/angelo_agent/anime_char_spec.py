@@ -182,20 +182,20 @@ ANIME_CHAR_SCHEMAS = {
 ANIME_CHAR_CREATE_KINDS = frozenset({'anime_character_base'})
 
 ANIME_CHAR_MUTATIONS = {
-    'anime_character_base': ('object', 'mesh', 'materials'),
+    'anime_character_base': ('object', 'mesh', 'materials', 'node_groups'),
     'anime_eye_kit': ('object',),
-    'anime_hair_style': ('object',),
+    'anime_hair_style': ('object', 'materials', 'node_groups'),
     'anime_face_sdf_shader': ('object', 'mesh', 'materials', 'node_groups'),
-    'anime_garment_fit': ('object', 'mesh', 'modifiers', 'vertex_groups'),
+    'anime_garment_fit': ('object', 'mesh', 'modifiers', 'vertex_groups', 'materials', 'node_groups'),
     'anime_character_check': (),
 }
 
 ANIME_CHAR_CREATES = {
-    'anime_character_base': ['object', 'mesh', 'material'],
+    'anime_character_base': ['object', 'mesh', 'material', 'node_group'],
     'anime_eye_kit': ['object', 'mesh', 'material'],
-    'anime_hair_style': ['object', 'mesh', 'material'],
+    'anime_hair_style': ['object', 'mesh', 'material', 'node_group'],
     'anime_face_sdf_shader': ['material', 'node_group', 'image'],
-    'anime_garment_fit': ['object', 'mesh', 'material'],
+    'anime_garment_fit': ['object', 'mesh', 'material', 'node_group'],
     'anime_character_check': [],
 }
 

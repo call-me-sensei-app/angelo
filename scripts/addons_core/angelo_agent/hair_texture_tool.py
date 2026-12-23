@@ -166,7 +166,10 @@ class ANGELO_OT_hair_texture_draw(bpy.types.Operator):
         params = {"operation": "STROKE", "slot_index": obj.active_material_index, "layer": self.layer,
                   "stroke": {"strand": self.strand, "points": self.points, "mode": self.mode,
                              "color": list(brush.color), "radius": brush.radius, "target": brush.target,
-                             "softness": brush.softness, "fade_start": brush.fade_start, "fade_end": brush.fade_end}}
+                             "softness": brush.softness, "fade_start": brush.fade_start, "fade_end": brush.fade_end,
+                             "hm_role": getattr(brush, "hm_role", "SHADOW"),
+                             "tilt": float(getattr(brush, "tilt", 0.0)),
+                             "jagged": float(getattr(brush, "jagged", 0.0))}}
         if not obj.active_material or paint.STACK not in obj.active_material:
             params["resolution"] = int(brush.resolution)
         paint.apply_texture(obj, params, expected_signature=self.surface.signature)

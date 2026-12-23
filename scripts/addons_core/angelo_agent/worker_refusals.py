@@ -41,7 +41,7 @@ def worker_tools():
     from .view_spec import TOOL_NAME as VIEW
     reads = (SCENE_NAMES | VALIDATION_NAMES | (RECIPE_NAMES - {"angelo_apply_recipe"})
              | {"angelo_inspect_scene", "angelo_scene_settings", "angelo_read_data", "angelo_blender_api",
-                "angelo_agent_capabilities", "angelo_engine_check", VIEW})
+                "angelo_agent_capabilities", "angelo_engine_check", "angelo_query", "angelo_measure", VIEW})
     edits = frozenset({"angelo_create_cube", "angelo_set_transform", "angelo_apply_batch", "angelo_scene_program",
                        "angelo_apply_recipe"})
     return frozenset(reads & WINDOWLESS), frozenset(edits & WINDOWLESS) | {SCRIPT}
@@ -53,7 +53,8 @@ def local_tools():
     ``worker_references``)."""
     from .memory_spec import MEMORY_NAMES
     from .worker_spec import PART_NAMES   # A worker's progress goes to its tile in Angelo.
-    return frozenset(MEMORY_NAMES | {"angelo_agent_metrics", "angelo_script", "angelo_read_reference"} | PART_NAMES)
+    return frozenset(MEMORY_NAMES | {"angelo_agent_metrics", "angelo_script", "angelo_read_reference",
+                                     "angelo_action_catalog_search"} | PART_NAMES)
 
 
 def nothing_ran(error):

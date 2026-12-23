@@ -17,12 +17,125 @@ frame is what admission measured. ``reader`` gives admission the greatest value
 an animated setting takes on the job's frames when the job does not set it.
 """
 
+import os
+
 from . import job_animated_settings as animated
 from .job_settings import get, scene_value
 
 SAMPLES = {"CYCLES": "cycles.samples", "BLENDER_EEVEE": "eevee.taa_render_samples",
            "BLENDER_EEVEE_NEXT": "eevee.taa_render_samples"}
 POLICY = "cycles.use_layer_samples"
+CPU_DRAFT_ENV = "ANGELO_CPU_DRAFT"
+CPU_DRAFT_THRESHOLD = 0.05
+CPU_DRAFT_MIN_SAMPLES = 8
+CPU_FAST_GI_ENV = "ANGELO_CPU_FAST_GI"
+CPU_FAST_GI_BOUNCES = (("max_bounces", 4), ("diffuse_bounces", 2), ("glossy_bounces", 2))
+_FAST_GI_KEYS = frozenset({"cycles.use_fast_gi", "cycles.fast_gi_method", "cycles.ao_bounces_render",
+                           *(f"cycles.{prop}" for prop, _ in CPU_FAST_GI_BOUNCES)})
+_DRAFT_KEYS = frozenset({"cycles.use_adaptive_sampling", "cycles.adaptive_threshold",
+                         "cycles.adaptive_min_samples", "cycles.denoising_prefilter"})
+
+
+def _env_truthy(name, default):
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() not in {"", "0", "false", "no", "off"}
+
+
+def _cycles_device_state(scene):
+    """Authoritative Cycles execution backend: ``'gpu'``, ``'cpu'``, or ``'unknown'``.
+
+    Consults ``render_device.shown(scene)`` first so ``--cycles-device`` overrides win over
+    ``scene.cycles.device`` and an unresolved startup ``'listing'`` state is never misclassified
+    as CPU. Falls back to ``scene.cycles.device`` when Cycles preferences are unavailable.
+    """
+    if getattr(getattr(scene, "render", None), "engine", None) != "CYCLES":
+        return "unknown"
+    try:
+        from . import render_device
+        shown = render_device.shown(scene)
+        if isinstance(shown, dict) and "gpu" in shown:
+            if shown["gpu"]:
+                return "gpu"
+            if shown.get("reason") == "listing":
+                return "unknown"
+            return "cpu"
+    except Exception:
+        pass
+    cycles = getattr(scene, "cycles", None)
+    dev = getattr(cycles, "device", "CPU")
+    if dev == "GPU":
+        return "gpu"
+    if dev == "CPU":
+        return "cpu"
+    return "unknown"
+
+
+def cycles_is_cpu(scene):
+    """Whether a Cycles render of ``scene`` is confirmed to execute on CPU."""
+    return _cycles_device_state(scene) == "cpu"
+
+
+def cycles_is_gpu(scene):
+    """Whether a Cycles render of ``scene`` is confirmed to execute on GPU."""
+    return _cycles_device_state(scene) == "gpu"
+
+
+def cpu_look_settings(scene):
+    """Temporary Cycles settings for opt-in CPU draft / Fast GI RENDERED looks (restored by ``LookSettings``).
+
+    Default CPU looks keep exact F12 sampling and GI parity (no adaptive-sampling no-op, no GI
+    bias). Explicit opt-ins:
+    - ``ANGELO_CPU_DRAFT=1``: active adaptive early termination (``adaptive_min_samples <= 8``,
+      ``adaptive_threshold >= 0.05``) and ``FAST`` denoiser prefilter.
+    - ``ANGELO_CPU_FAST_GI=1``: 1-bounce REPLACE Fast GI + capped diffuse/glossy/max bounces.
+    """
+    if not cycles_is_cpu(scene):
+        return {}
+    cycles = getattr(scene, "cycles", None)
+    if cycles is None:
+        return {}
+    values = {}
+    if _env_truthy(CPU_DRAFT_ENV, False):
+        if hasattr(cycles, "use_adaptive_sampling"):
+            values["cycles.use_adaptive_sampling"] = True
+        if hasattr(cycles, "adaptive_threshold"):
+            cur_thresh = float(getattr(cycles, "adaptive_threshold", 0.01))
+            values["cycles.adaptive_threshold"] = max(cur_thresh, CPU_DRAFT_THRESHOLD)
+        if hasattr(cycles, "adaptive_min_samples"):
+            cur_min = int(getattr(cycles, "adaptive_min_samples", 0))
+            values["cycles.adaptive_min_samples"] = min(cur_min, CPU_DRAFT_MIN_SAMPLES) if cur_min > 0 else CPU_DRAFT_MIN_SAMPLES
+        if hasattr(cycles, "denoising_prefilter"):
+            values["cycles.denoising_prefilter"] = "FAST"
+    if _env_truthy(CPU_FAST_GI_ENV, False) and hasattr(cycles, "use_fast_gi"):
+        values["cycles.use_fast_gi"] = True
+        if hasattr(cycles, "fast_gi_method"):
+            values["cycles.fast_gi_method"] = "REPLACE"
+        if hasattr(cycles, "ao_bounces_render"):
+            raw_ao = getattr(cycles, "ao_bounces_render", None)
+            cur_ao = 1 if raw_ao is None else int(raw_ao)
+            values["cycles.ao_bounces_render"] = min(cur_ao, 1)
+        for prop, limit in CPU_FAST_GI_BOUNCES:
+            if hasattr(cycles, prop):
+                values["cycles." + prop] = min(int(getattr(cycles, prop)), limit)
+    return values
+
+
+def cpu_look_mutations(scene, values):
+    """Return ``(fast_gi_changed, draft_changed)`` comparing planned look ``values`` against ``scene``."""
+    cycles = getattr(scene, "cycles", None)
+    if cycles is None:
+        return False, False
+    fast_gi = any(
+        key in values and getattr(cycles, key.split(".", 1)[1], None) != values[key]
+        for key in _FAST_GI_KEYS
+    )
+    draft = any(
+        key in values and getattr(cycles, key.split(".", 1)[1], None) != values[key]
+        for key in _DRAFT_KEYS
+    )
+    return fast_gi, draft
 
 
 def layers(window):
@@ -104,7 +217,12 @@ def settings(window, cap, *, look=False):
     them; EEVEE, which has no Bounded policy, gets each nonzero count capped.
     """
     scene = window.scene
-    values = {"cycles.use_denoising": True} if look and scene.render.engine == "CYCLES" else {}
+    values = {}
+    if look and scene.render.engine == "CYCLES":
+        values["cycles.use_denoising"] = True
+        if cycles_is_gpu(scene) and hasattr(scene.cycles, "denoising_use_gpu"):
+            values["cycles.denoising_use_gpu"] = True
+        values.update(cpu_look_settings(scene))
     mode = _mode(scene, lambda path: get(scene, path))
     if scene.render.engine == "CYCLES" and hasattr(scene.cycles, "use_layer_samples"):
         values[POLICY] = "BOUNDED" if mode == "USE" else mode

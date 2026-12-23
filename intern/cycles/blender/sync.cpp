@@ -373,6 +373,18 @@ void BlenderSync::sync_data(blender::RenderData &b_render,
   const bool frame_update = frame_last_synced != frame;
   const bool auto_refresh_update = image_manager->set_animation_frame_update(frame);
 
+  /* Angelo: detect external textures overwritten on disk between persistent renders even without
+   * an explicit bpy.data.images.reload() or depsgraph update. */
+  if (has_synced_once_ && !b_v3d && image_manager->tag_reload_stale_images(scene)) {
+    scene->background->tag_update(scene);
+    scene->light_manager->tag_update(scene, LightManager::SHADER_MODIFIED);
+    for (Shader *shader : scene->shaders) {
+      if (shader && shader->has_displacement) {
+        shader->tag_update(scene);
+      }
+    }
+  }
+
   if (frame_update) {
     frame_last_synced = frame;
     has_updates_ = true;
@@ -1031,8 +1043,10 @@ void BlenderSync::free_data_after_sync(blender::Depsgraph &b_depsgraph)
 
   const bool is_interface_locked = engine_render_get(b_engine) &&
                                    engine_render_get(b_engine)->use_lock_interface;
-  const bool is_persistent_data = engine_render_get(b_engine) &&
-                                  engine_render_get(b_engine)->mode & blender::R_PERSISTENT_DATA;
+  const bool is_persistent_data =
+      (engine_render_get(b_engine) &&
+       (engine_render_get(b_engine)->mode & blender::R_PERSISTENT_DATA)) ||
+      (b_engine != nullptr && (b_engine->flag & blender::RE_ENGINE_LOOK_KEPT) != 0);
   const bool can_free_caches =
       (BlenderSession::headless || is_interface_locked) &&
       /* Baking re-uses the depsgraph multiple times, clearing crashes
@@ -1170,7 +1184,6 @@ SessionParams BlenderSync::get_session_params(blender::RenderEngine &b_engine,
   }
 
   /* Headless and background rendering. */
-  params.headless = BlenderSession::headless;
   params.background = background;
 
   /* Device */
@@ -1180,6 +1193,13 @@ SessionParams BlenderSync::get_session_params(blender::RenderEngine &b_engine,
                                       params.background,
                                       (b_engine.flag & blender::RE_ENGINE_PREVIEW) != 0,
                                       params.denoise_device);
+
+  /* Angelo: invisible agent RENDERED looks on GPU devices use headless batch scheduling
+   * (16-sample initial batch, no progressive display redraws), while CPU looks keep normal
+   * 1-sample progress updates so slow CPU renders remain responsive to time budgets. */
+  params.headless = BlenderSession::headless ||
+                    ((b_engine.flag & blender::RE_ENGINE_LOOK_HEADLESS) != 0 &&
+                     params.device.type != DEVICE_CPU);
 
   /* samples */
   const int samples = get_int(cscene, "samples");

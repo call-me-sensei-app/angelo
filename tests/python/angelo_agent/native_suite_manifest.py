@@ -4931,6 +4931,99 @@ SUITES = (
           Report("unreal-render.json"), marker="ANGELO_UNREAL_RENDER_TEST_OK", timeout=180,
           notes="Runs against a local subprocess stand-in implementing -AgentEditorCLI; no Unreal install, account, "
                 "or network."),
+    Suite("test_blender_hair_v330.py", BACKGROUND,
+          "Angelo v3.3.0 End-to-End Stylized & Avatar Hair Studio: shared strand analysis, Strip UV rectifier & "
+          "50x Flow Checker leak check, strand optimizer & shape-key refusal, L/M/S rhythm, Texture Studio v2 & "
+          "colorway batch export, Auto-Rig parallel-transport Bone Roll & Sway restore, Head Refit & pinned custom "
+          "shape keys, and VRChat FBX round-trip + Unity companion bundle",
+          marker="ANGELO_HAIR_V330_TEST_OK", timeout=180,
+          notes="No provider, account or network."),
+    Suite("test_blender_image_to_pbr.py", BACKGROUND,
+          "Angelo v3.3.0 Image to PBR Studio: single surface photo -> delighted Base Color, Roughness, Normal, "
+          "Height/Displacement, AO (+Metallic & Seamless) via angelo_scene_program, operators, POM mode, Photo Drop "
+          "1-click PBR, Retune/Inspect, PNG+ORM export, Undo/Redo, and linked-data refusal",
+          marker="ANGELO_IMAGE_TO_PBR_TEST_OK", timeout=180,
+          notes="No provider, account or network."),
+    Suite("test_blender_char_studio_v330.py", BACKGROUND,
+          "Angelo v3.3.0 Character & Textile Studio: anthropometric measurement & canonical cameras, Woodbury "
+          "measurement-pinned proportion sculpt, foot/plantar/nail extremity detailing, motion-fitted <=4-bone "
+          "simplex-QP skin weight reduction vs naive truncation, procedural textile PBR baking + striped hem + "
+          "strain-reactive sheer + confined PNG/ORM export, garment fit-map + chord clearance, Undo and refusals",
+          marker="ANGELO_CHAR_STUDIO_V330_TEST_OK", timeout=180,
+          notes="No provider, account or network."),
+    Suite("test_blender_char_studio_card_gui.py", GUI,
+          "The Character Studio card in Director: opened from the + menu (Model -> Character Studio) on CC0 "
+          "body_female_stylized, clear of overlays, Measure Tapes + Frame View, Proportions/Extremity/Textile "
+          "disclosures, live Textile PBR bake, 1.5x UI scale fit check, and Done close with screenshots",
+          Report("char-studio-card-gui.json", require_complete_phase=True), timeout=240, event_simulate=True,
+          default_chat=True, notes="No provider, account or network."),
+    Suite("test_blender_hair_hm.py", BACKGROUND,
+          "Angelo v3.3.0 Anime Hair HM & Live Ring Studio: proxy-free arbitrary-mesh hair normals & per-strand fix, "
+          "multi-channel HM shadow/shift/cavity map, live multi-layer Ring editor & in-place slider updates, "
+          "autoexec-safe 3D light gizmo drivers, upgraded Hair Texture v1 (blend modes, HSV Adjust, jagged HM strokes, "
+          "ALBEDO_FEED), staged hair_hm_studio commit/rollback, Undo/Redo, and VRChat/lilToon HM bundle export",
+          marker="ANGELO_HAIR_HM_TEST_OK", timeout=180,
+          notes="No provider, account or network."),
+    Suite("test_blender_fracture_damage.py", BACKGROUND,
+          "Angelo v3.3.0 Procedural Fracture & Edge Damage: CC0 bundled Geometry Nodes loader & deduplication, "
+          "Auto PCA cuts, Manual live 3D cut-plane gizmo, Interior Detail relief, SDF Edge Damage + Harden Boundary + "
+          "Min-Z ground mask, open-mesh refusal & auto_solidify recovery, WeightedNormal finishing, Bake to Shards + "
+          "Active Rigid Body physics, staged angelo_scene_program commit/rollback, Undo/Redo, and linked-data refusal",
+          marker="ANGELO_FRACTURE_DAMAGE_TEST_OK", timeout=180,
+          notes="No provider, account or network."),
+    Suite("test_blender_base_mesh_downloads.py", BACKGROUND,
+          "Angelo v3.3.0 on-demand high-Multires Human Base Meshes: startup fixed_folders registration, write-only "
+          "script confinement refusal, Send download guard, loopback HTTP download + SHA-256 verification into user "
+          "cache, asset_start.place with Multires intact, and tampered-cache refusal",
+          marker="ANGELO_BASE_MESH_DOWNLOADS_TEST_OK", timeout=180,
+          notes="Loopback mirror only; no provider, account or external network."),
+    Suite("test_blender_v330_wave2_e2e.py", BACKGROUND,
+          "Angelo v3.3.0 Coding-Agent Wave 2A/2B/2C E2E: glTF data: and OBJ/MTL confinement, canonical asset_import, "
+          "post-verify asset_export with atomic disk rollback, texture_bake hydration, channel-scoped lossless drivers, "
+          "zero-leak BOOLEAN(COLLECTION), live GN spoof refusal, local VOXEL remesh, mesh_loop_cut provenance, "
+          "read-only frame_range unkeyed-edit refusal, and AngeloShim v2 conflict preservation",
+          marker="ANGELO_V330_WAVE2_E2E_TEST_OK", timeout=180,
+          notes="No provider, account or network."),
+    Suite("test_blender_ffmpeg_perf.py", BACKGROUND,
+          "Native FFmpeg hardware/SIMD encode & decode parity, fallback safety (lossless 4:4:4, CBR, small/odd "
+          "dimensions, non-multiple-of-16 SIMD tails), and 1080p H.264/HEVC speedup benchmark",
+          marker="ANGELO_FFMPEG_PERF_TEST_OK", timeout=300, serial=True,
+          notes="No provider, account or network."),
+    Suite("test_blender_jewelry_studio.py", BACKGROUND,
+          "Jewelry Studio end-to-end: single-program $alias millimeter ring/gem/prong/halo/engrave/preflight "
+          "chaining, Cycles spectral dispersion & Ruby absorption, RESIZE/SEAT_CUT/JEWELRY_MACRO/BOM/STL/3MF/"
+          "Rhino .3dm v7 + Undo, castability across all 6 profiles & heads/bezels, scale invariance & card actions",
+          marker="ANGELO_JEWELRY_STUDIO_SUITE_PASSED", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v320_baku_adoption.py", BACKGROUND,
+          "v3.2.0 Baku-adoption pillars in Blender: native BVH4 clearance states & NumPy parity, UV quality batch "
+          "& canonical hash invariance, multi-frame animated auto-QA, write-time strict RNA guardrails, atomic "
+          "C++ file rollback & hardlink protection, and Scene QA / Compute Server UI operators",
+          marker="ANGELO_V320_BAKU_ADOPTION_TEST_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v320_sequence_farm_nle.py", BACKGROUND,
+          "v3.2.0 Blockout Video FrameStore sparse reuse, corrupt-frame repair, and fast MP4 stitch",
+          marker="ANGELO_V320_SEQUENCE_FARM_NLE_TEST_OK", timeout=240,
+          notes="Cycles on the CPU at 160 x 120, 1 sample; no provider, account or network."),
+    Suite("test_blender_char_pillars_v330.py", BACKGROUND,
+          "v3.3.0 Character Pillars 14-17 E2E: Handcraft 64-take NLA retargeting & flatten, Mesh-to-Hair v2 "
+          "5-zone facial hair + UE5 Groom v1.5 .abc libAlembic round-trip, Live Eye Motion + capture blink "
+          "preservation, char_measure CSV & support-plane lock, Portrait Skin/Iris PBR, Morph-Preserving LODs, "
+          "Khronos glTF 2.0 conformance, and v330_character_commit rollback",
+          Report("results.json"), timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_hair_card_studio.py", BACKGROUND,
+          "v3.3.0 Hair Card Studio E2E: staged create_hair_cards (WAVY_PONYTAIL, CURLY_FADE, FROM_CURVES), "
+          "read-only inspect_hair_cards, revision-checked edit_hair_cards, CURVES/SOLID/TEXTURED/TRIPTYCH view, "
+          "packed atlas images, atomic Undo, UI card bridge, and verified glTF 2.0 MASK + Clearcoat + ORM GLB round-trip",
+          Report("hair-card-studio.json"), marker="ANGELO_HAIR_CARD_STUDIO_TEST_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_ref_sandbox.py", BACKGROUND,
+          "v3.3.0 Reference & Fold Sandbox E2E: staged ref_sandbox_stage (HANDS/TOPS/BOTTOMS), live pose-coupled "
+          "cloth re-drape with wind/unbutton/Shape Key fold snapshots, roll-invariant 16-preset hand posing, "
+          "Default/Notan/Line Art shading restoration, 6 studio light presets, PNG capture, atomic Undo & UI card bridge",
+          Report("ref-sandbox.json"), marker="ANGELO_REF_SANDBOX_TEST_OK", timeout=240,
+          notes="No provider, account or network."),
 )
 # The suites on production_jobs_harness, which discounts Cycles' kernel loads (test_native_kernel_load keeps it whole).
 KERNEL_LOAD_CAPPED = ("test_blender_disk_simulation.py", "test_blender_fluid_jobs.py", "test_blender_fluid_varied.py",

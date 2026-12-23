@@ -7,11 +7,9 @@ keyboard/mouse input in other apps is never interrupted. Opens all 10 v2.6-v3.0 
 verifies drawn layout bounds & hit rectangles, checks Arabic RTL mirroring, and captures PNGs.
 """
 
-import os
-import sys
-
+import os, sys  # noqa: E401  The suite's own folder, for its first import:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import suite_isolation  # noqa: E402,F401
+import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
 
 import json
 import tempfile

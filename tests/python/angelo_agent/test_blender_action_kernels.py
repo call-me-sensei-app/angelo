@@ -299,7 +299,7 @@ def main():
     reject(unbounded, action('uv_project'), 'outside')
     check('unknown_existing_stack_refused_for_transform_and_uv', tuple(unbounded_obj.location) == (0, 0, 0) and not unbounded_obj.data.uv_layers)
     driver = stage(); driver_obj = cube(driver)
-    driver_obj.driver_add('location', 0).driver.expression = '1.0'
+    driver_obj.driver_add('location', 0).driver.expression = 'len([])'
     reject(driver, action('uv_project'), 'drivers')
     check('preexisting_driver_not_evaluated')
     image_count, allocation_count = len(bpy.data.images), len(appearance.created_ids)

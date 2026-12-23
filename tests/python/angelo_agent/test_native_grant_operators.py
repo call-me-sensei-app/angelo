@@ -45,6 +45,7 @@ AUDIT = {
     "angelo.new_connection": False, "angelo.api_key": False, "angelo.endpoint_key": False,
     "angelo.connection_use": False, "angelo.use_connection": False, "angelo.connection_signin": False,
     "angelo.connect_opencode": False,
+    "angelo.connect_acp_harness": False,
     "angelo.native_signin": False, "angelo.quick_connect": False, "angelo.connection_load_key": False,
     "angelo.team_sign_in": False, "angelo.fab_connection": False,
     "angelo.select_model": False, "angelo.custom_model": False, "angelo.set_effort": False,
@@ -77,10 +78,12 @@ AUDIT = {
     "angelo.voice_dictate": False,   # 3.0.0: opens the microphone for on-device Speech dictation.
     "angelo.server_offload_config": False,   # 3.1.0: configures remote angelo-server URL & keychain auth token.
     "angelo.server_offload_run": False,      # 3.1.0: uploads active scene & offloads compute job to angelo-server.
-    "angelo.server_session_park": False,     # 3.2.0: parks a remote compute server session.
-    "angelo.server_session_wake": False,     # 3.2.0: wakes a parked remote compute server session.
-    "angelo.server_frame_store_clear": False,   # 3.2.0: clears cached frames on the remote compute server.
+    "angelo.server_session_park": False,     # 3.2.0: parks a remote session on the configured angelo-server.
+    "angelo.server_session_wake": False,     # 3.2.0: wakes a parked remote session on the configured angelo-server.
+    "angelo.server_frame_store_clear": False,  # 3.2.0: clears cached sequence frames on the configured angelo-server.
     "angelo.vrm_sandbox_toggle": False,      # 3.2.0: toggles VTuber sandbox and can activate the local webcam.
+    "angelo.download_component_pack": False,  # 3.3.0: downloads signed optional UI language or Cycles GPU kernel packs.
+    "angelo.remove_component_pack": False,    # 3.3.0: removes cached optional UI language or Cycles GPU kernel packs.
 }
 
 
@@ -103,6 +106,7 @@ ENTRY_FOR = {
     "angelo.connection_signin": (["authentication.NativeAuthentication.start"], "_authentication.start"),
     "angelo.native_signin": (["authentication.NativeAuthentication.start"], "_authentication.start"),
     "angelo.connect_opencode": (["connections.ConnectionStore.add", "authentication.NativeAuthentication.start"], ".add("),
+    "angelo.connect_acp_harness": (["connections.ConnectionStore.add", "authentication.NativeAuthentication.start"], ".add("),
     "angelo.quick_connect": (["quick_connect.start"], "start("),
     "angelo.connection_load_key": (["saved_keys_ui.load"], "saved_keys_ui.load"),
     "angelo.team_sign_in": (["team_account.TeamAccount.begin_sign_in"], "begin_sign_in"),
@@ -141,13 +145,15 @@ ENTRY_FOR = {
     "angelo.choose_default_project_folder": (["project_folder_ui.set_default_folder"], "set_default_folder("),
     "angelo.choose_project_folder": (["project_folder_ui.set_project_folder"], "set_project_folder("),
     "angelo.places_pick_folder": (["places_store.apply_approved_places"], "PlacesCard"),
-    "angelo.voice_dictate": (["voice.run_dictation_capture"], "run_dictation_capture"),
+    "angelo.voice_dictate": (["voice.run_dictation_capture", "voice_dictation_engines.run_dictation_with_engine"], "_run_dictation_job"),
     "angelo.server_offload_config": (["server_offload_ui.configure_compute_server"], "configure_compute_server"),
     "angelo.server_offload_run": (["server_offload_ui.start_desktop_offload"], "start_desktop_offload"),
     "angelo.server_session_park": (["server_offload_client.park_session"], "park_session"),
     "angelo.server_session_wake": (["server_offload_client.wake_session"], "wake_session"),
     "angelo.server_frame_store_clear": (["server_offload_client.clear_frame_store"], "clear_frame_store"),
-    "angelo.vrm_sandbox_toggle": (["face_webcam_mocap.start_webcam_capture"], "start_webcam_capture"),
+    "angelo.vrm_sandbox_toggle": (["face_webcam_mocap.start_webcam_capture", "vrm_sandbox.start_vtuber_sandbox"], "start_webcam_capture"),
+    "angelo.download_component_pack": (["component_packs_download.start", "component_packs_download.install_pack"], "dl.start("),
+    "angelo.remove_component_pack": (["component_packs_download.remove"], "dl.remove("),
 }
 PACKAGE = "angelo_agent."   # ENTRIES names each entry by its full module name (r2 N4); the tables above omit it.
 
@@ -658,7 +664,9 @@ class SettingTests(unittest.TestCase):
         angelo_guard_twin.reset()
         self.addCleanup(angelo_guard_twin.reset)
         self.prefs = SimpleNamespace(allow_local_cli=False, helper_standing_consent=True, reuse_codex_login=True,
-                                     codex_path="", claude_path="", opencode_path="", opencode_agent="build")
+                                     codex_path="", claude_path="", opencode_path="", opencode_agent="build",
+                                     deepseek_harness_path="", qwen_code_path="", minimax_code_path="",
+                                     kimi_code_path="")
         grant_guard.remember(self.prefs)
 
     def change(self, name, value):

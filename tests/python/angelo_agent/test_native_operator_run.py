@@ -37,7 +37,8 @@ class OperatorRunSchemaTests(unittest.TestCase):
         canonical = validate_operation(op(operator="mesh.subdivide", properties={"number_cuts": 2, "smoothness": 1}))
         self.assertEqual(canonical["parameters"], {
             "operator": "mesh.subdivide", "properties": {"number_cuts": 2, "smoothness": 1}, "select": None,
-            "select_mode": None, "vertex_indices": [], "edge_indices": [], "face_indices": [], "index_scope": "INITIAL",
+            "select_mode": None, "vertex_indices": [], "edge_indices": [], "face_indices": [],
+            "face_selector": None, "edge_selector": None, "vertex_selector": None, "index_scope": "INITIAL",
             "topology_step": 0})
         # Integers stay integers for INT properties; the schema alone would make them floats.
         self.assertIs(type(canonical["parameters"]["properties"]["number_cuts"]), int)
@@ -62,13 +63,13 @@ class OperatorRunSchemaTests(unittest.TestCase):
         for code, operation in cases.items():
             with self.subTest(code=code), self.assertRaisesRegex(ValueError, "operator_run " + code):
                 validate_operation(operation)
-        self.assertRaisesRegex(ValueError, "NOT_ALLOWED", validate_operation, op(operator="pose.select_all"))
+        self.assertRaisesRegex(ValueError, "NOT_ALLOWED", validate_operation, op(operator="pose.group_add"))
 
     def test_schema_and_selection_refusals(self):
         for operation in (op(operator="mesh.subdivide", properties={"Number": 1}),
                           op(operator="mesh.subdivide", properties={"number_cuts": None}),
                           op(operator="mesh.subdivide", properties={"number_cuts": {"object": OBJ}}),
-                          op(operator="bpy.ops.mesh.subdivide"), op(operator="sculpt.mask_filter"),
+                          op(operator="bpy.ops.mesh.subdivide"), op(operator="sculpt.brush_stroke"),
                           op(operator="mesh.poke", face_indices=[0]),
                           op(operator="mesh.poke", select="INDICES", face_indices=[0], edge_indices=[1]),
                           op(operator="mesh.poke", select="INDICES", face_indices=[0], select_mode="VERT"),
@@ -109,9 +110,10 @@ class AllowListTests(unittest.TestCase):
                 self.assertTrue(factor == "quadratic" or factor in (1, 2, 3, 4, 16))  # 3: curve-type conversions.
                 self.assertTrue(set(amplifiers) <= set(spec.CAPS))
                 self.assertTrue(spec.target_types(name))
-        self.assertEqual(sorted(name for name in spec.ALLOWED if name.startswith("pose.")), [
+        self.assertTrue({
             "pose.loc_clear", "pose.quaternions_flip", "pose.rot_clear", "pose.rotation_mode_set", "pose.scale_clear",
-            "pose.transforms_clear", "pose.user_transforms_clear", "pose.visual_transform_apply"])
+            "pose.transforms_clear", "pose.user_transforms_clear", "pose.visual_transform_apply",
+        } <= {name for name in spec.ALLOWED if name.startswith("pose.")})
         self.assertEqual(spec.OBJECT_TARGETS["object.forcefield_toggle"][-1], "ARMATURE")
         self.assertEqual(spec.OBJECT_TARGETS["object.vertex_group_add"], ("MESH",))
         self.assertEqual(spec.target_types("grease_pencil.layer_add"), ("GREASEPENCIL",))

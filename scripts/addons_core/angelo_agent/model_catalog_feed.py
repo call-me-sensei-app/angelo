@@ -27,7 +27,7 @@ CLIENT_SCHEMA_VERSION = 1
 CACHE_FILE, STATE_FILE = "model-catalog.json", "model-catalog-state.json"
 
 SUPPORTED_PROVIDERS = frozenset({
-    "fal_api", "seedream_api", "model_studio_api", "higgsfield_api", "scenario_api", "magnific_api",
+    "fal_api", "seedream_api", "model_studio_api", "higgsfield_api", "kling_api", "scenario_api", "magnific_api",
     "meshy_api", "tripo_api",
 })
 SUPPORTED_KINDS = frozenset({"VIDEO", "IMAGE", "3D"})

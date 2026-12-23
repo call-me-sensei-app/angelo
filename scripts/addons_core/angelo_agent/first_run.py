@@ -224,10 +224,12 @@ def notice(text):
 
 
 def voice_supported(enabled, platform, provider, audio_tools_ready):
-    """Voice is opt-in at 1.0 (Experimental voice preference), and relays through Codex
-    realtime with macOS AVFoundation via ffmpeg/ffplay (voice.py).
+    """Voice is opt-in (Experimental voice preference) and relays through Codex realtime across
+    macOS, Windows, and Linux via FFmpeg OS audio or PortAudio/sounddevice (voice.py / voice_backends.py).
 
     Anywhere else the microphone control would be dead, so the chat hides it.
     """
-    return (bool(enabled) and platform == "darwin" and str(provider or "").startswith("codex_")
-            and bool(audio_tools_ready))
+    from . import platform_features
+    norm_plat = "linux" if str(platform or "").startswith("linux") else platform
+    return (bool(enabled) and platform_features.supported("voice", norm_plat)
+            and str(provider or "").startswith("codex_") and bool(audio_tools_ready))

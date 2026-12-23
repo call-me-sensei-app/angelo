@@ -43,9 +43,8 @@ def _resolve_window(context):
     win = getattr(bpy.context, "window", None)
     if win is not None:
         return win
-    wm = getattr(bpy.context, "window_manager", None)
-    wins = getattr(wm, "windows", None) if wm is not None else None
-    return wins[0] if wins else None
+    from . import live_windows
+    return live_windows.first(getattr(bpy.context, "window_manager", None))
 
 
 def _fresh_target_binding(context, obj):

@@ -44,6 +44,7 @@ from .action_schema_types import MAX_EDGES, MAX_EVALUATED_BONES, MAX_FACES, MAX_
 from .rna_rules import FILE_SUBTYPES, PropertyPathError, check_value
 from . import operator_state
 from .rna_fields import property_declarations
+from . import v330_selector_handles as _sel_h
 
 # Blender flags marking interactive, cursor-bound, internal or macro operators.
 DENIED_OPTIONS = frozenset({"INTERNAL", "MACRO", "BLOCKING", "GRAB_CURSOR", "GRAB_CURSOR_X", "GRAB_CURSOR_Y",
@@ -54,6 +55,10 @@ INTERNAL_BY_NAME = frozenset(name for name in ALLOWED if name.startswith("object
 BLOCKING_BY_MODULE = frozenset({"transform"})
 MAX_OPERATOR_ELEMENTS = MAX_VERTICES + MAX_EDGES + MAX_FACES
 _FILE_WORDS = ("filepath", "file_path", "directory", "filename", "files")
+IO_OPERATORS = frozenset({
+    "image.pack", "image.unpack", "image.save", "image.save_as",
+    "image.save_all_modified", "file.pack_all", "file.unpack_all",
+})
 
 
 def operator(idname):
@@ -71,6 +76,8 @@ def operator(idname):
 
 def admission(idname):
     """(call, rna, growth spec) for an operator the allow-list and the installed-RNA rules both admit."""
+    if idname in IO_OPERATORS:
+        raise OperatorError("FILE_PROPERTY", "%s performs disk or packed-file I/O" % idname)
     spec = admitted_by_name(idname)
     call, rna = operator(idname)
     if bpy.types.Operator.bl_rna_get_subclass_py(call.idname()) is not None:
@@ -157,6 +164,15 @@ def element_counts(obj):
         return {"elements": len(data.points) + len(data.curves), "edges": len(data.points)}
     if obj.type == "FONT":  # Characters (text operators grow the body by at most one insertion).
         return {"elements": len(data.body), "edges": len(data.body)}
+    if obj.type == "META":
+        count = len(data.elements)
+        return {"elements": count, "edges": count}
+    if obj.type == "POINTCLOUD":
+        count = len(data.points)
+        return {"elements": count, "edges": count}
+    if obj.type == "SURFACE":
+        points = sum(len(spline.points) for spline in data.splines) + len(data.splines)
+        return {"elements": points, "edges": points}
     return {"elements": 0, "edges": 0}
 
 
@@ -167,9 +183,12 @@ def poll_mode(context, obj, idname):
         return None
     window = program_window()
     for mode in _modes(idname, obj, {"select": None}):
-        with mode_override(context, obj, mode) as members, call_override(context, obj, idname, window, members):
-            if call.poll():
-                return mode
+        try:
+            with mode_override(context, obj, mode) as members, call_override(context, obj, idname, window, members):
+                if call.poll():
+                    return mode
+        except OperatorError:
+            continue
     return None
 
 
@@ -289,10 +308,11 @@ def _check_work(idname, obj, keywords):
 
 
 _MODES = {"VERT": (True, False, False), "EDGE": (False, True, False), "FACE": (False, False, True)}
-_DOMAINS = {"vertex_indices": "VERT", "edge_indices": "EDGE", "face_indices": "FACE"}
+_DOMAINS = {"vertex_indices": "VERT", "edge_indices": "EDGE", "face_indices": "FACE",
+            "vertex_selector": "VERT", "edge_selector": "EDGE", "face_selector": "FACE"}
 
 
-def _execute(context, obj, idname, call, keywords, params, modes, window):
+def _execute(context, obj, idname, call, keywords, params, modes, window, pre_sel=None, wanted=None, out_snap=None):
     """Run the operator in the first mode whose poll passes; return (that mode or None, baseline digest).
 
     The requested Edit-mode selection is applied in its own Edit-mode pass
@@ -303,22 +323,37 @@ def _execute(context, obj, idname, call, keywords, params, modes, window):
     for mode in modes:
         if mode in {"EDIT", "POSE"} and (params["select"] or "ALL") != "KEEP":
             with mode_override(context, obj, mode):
-                _select(obj, params)
+                if pre_sel is not None:
+                    _sel_h.apply_edit_selection(obj, pre_sel[0], pre_sel[1])
+                else:
+                    _select(obj, params)
+            if pre_sel is None and mode == "EDIT":
+                _sel_h.check_operator_legacy_expect(obj, params, wanted)
         baseline = operator_state.data_digest(obj)
         _check_work(idname, obj, keywords)
-        with mode_override(context, obj, mode) as members, call_override(context, obj, idname, window, members):
-            if not call.poll():
-                continue
-            require_stage_context(context)  # The stage's scene and view layer, never the artist's.
-            try:
-                result = call("EXEC_DEFAULT", **keywords)
-            except RuntimeError as error:
-                raise OperatorError("OPERATOR_FAILED", str(error).strip()[:300], refusal_policy=refusal_code(error), details=refusal_details(error)) from error
-            except TypeError as error:
-                raise OperatorError("PROPERTY_REJECTED", str(error).strip()[:300], refusal_policy=refusal_code(error), details=refusal_details(error)) from error
-            if "FINISHED" not in result:
-                raise OperatorError("NOT_FINISHED", "%s returned %s" % (idname, ", ".join(sorted(result))))
+        orig_data = obj.data
+        prov = _sel_h.tag_mesh_provenance(orig_data) if (out_snap is not None and obj.type == "MESH") else None
+        try:
+            with mode_override(context, obj, mode) as members, call_override(context, obj, idname, window, members):
+                if not call.poll():
+                    continue
+                require_stage_context(context)  # The stage's scene and view layer, never the artist's.
+                try:
+                    result = call("EXEC_DEFAULT", **keywords)
+                except RuntimeError as error:
+                    raise OperatorError("OPERATOR_FAILED", str(error).strip()[:300], refusal_policy=refusal_code(error), details=refusal_details(error)) from error
+                except TypeError as error:
+                    raise OperatorError("PROPERTY_REJECTED", str(error).strip()[:300], refusal_policy=refusal_code(error), details=refusal_details(error)) from error
+                if "FINISHED" not in result:
+                    raise OperatorError("NOT_FINISHED", "%s returned %s" % (idname, ", ".join(sorted(result))))
+            if out_snap is not None and obj.type == "MESH":
+                out_snap["provenance"] = _sel_h.collect_mesh_provenance_diff(obj.data, out_snap)
             return mode, baseline
+        finally:
+            if prov is not None:
+                _sel_h.clear_mesh_provenance(orig_data, prov)
+                if obj.data is not orig_data:
+                    _sel_h.clear_mesh_provenance(obj.data, prov)
     return None, baseline
 
 
@@ -354,8 +389,12 @@ def run(context, obj, operation):
     modes = _modes(idname, obj, params)
     if not modes:
         raise OperatorError("SELECTION", "element selection needs an object type with Edit mode")
-    if (params["select_mode"] is not None or params["select"] == "INDICES") and obj.type != "MESH":
-        raise OperatorError("SELECTION", "select_mode and element indexes choose mesh vertices, edges or faces")
+    if (params["select_mode"] is not None or params["select"] in {"INDICES", "SELECTOR"}) and obj.type != "MESH":
+        raise OperatorError("SELECTION", "select_mode, element indexes and selectors choose mesh vertices, edges or faces")
+    if params.get("out") is not None and obj.type != "MESH":
+        raise OperatorError("SELECTION", "out topology result handles require a MESH target")
+    pre_sel = _sel_h.prepare_operator_selection(context, obj, idname, params) if obj.type == "MESH" else None
+    out_snap = _sel_h.snapshot_mesh(data) if (params.get("out") is not None and obj.type == "MESH") else None
     shape = operator_state.topology(data) if obj.type == "MESH" else None
     stacks = _stacks(obj)
     if module_of(idname) == "armature" and obj.pose is None:
@@ -363,14 +402,19 @@ def run(context, obj, operation):
     pose = operator_state.pose_extras(obj) if module_of(idname) == "armature" else None
     settings = context.scene.tool_settings  # The private stage scene's; later operations inherit the select mode.
     sync, select_mode = settings.use_uv_select_sync, tuple(settings.mesh_select_mode)
-    wanted = params["select_mode"] or next((_DOMAINS[key] for key in _DOMAINS if params[key]), None)
+    wanted = (pre_sel[0] if pre_sel is not None
+              else params["select_mode"] or next((_DOMAINS[key] for key in _DOMAINS if params[key]), None))
     if obj.type == "MESH" and wanted:
         settings.mesh_select_mode = _MODES[wanted]
     settings.use_uv_select_sync = True  # Mesh selection is the UV selection for uv operators.
     before, ran, refusal, window = _ids(), None, None, program_window()
     try:
         with pinned_tool_settings(context, idname):
-            ran, digest = _execute(context, obj, idname, call, keywords, params, modes, window)
+            if pre_sel is None and out_snap is None and wanted is None:
+                ran, digest = _execute(context, obj, idname, call, keywords, params, modes, window)
+            else:
+                ran, digest = _execute(context, obj, idname, call, keywords, params, modes, window,
+                                       pre_sel, wanted, out_snap)
     finally:
         settings.use_uv_select_sync = sync
         if ran is None:
@@ -385,7 +429,7 @@ def run(context, obj, operation):
         raise OperatorError("DATA_REPLACED", "%s replaced the object's data" % idname)
     if obj.type == "MESH":
         _mesh(context, obj)
-    elif obj.type in {"CURVE", "GREASEPENCIL", "CURVES"} and element_counts(obj)["elements"] > MAX_VERTICES:
+    elif obj.type in {"CURVE", "GREASEPENCIL", "CURVES", "META", "POINTCLOUD", "SURFACE"} and element_counts(obj)["elements"] > MAX_VERTICES:
         # Points (and splines, layers or curves): growth the estimate allowed must still fit the budget.
         raise OperatorError("GROWTH_BOUND", "%s left more than %d points on this staged %s object (the native point "
                                             "budget)" % (idname, MAX_VERTICES, obj.type))
@@ -419,4 +463,6 @@ def run(context, obj, operation):
     if shape is not None and operator_state.topology(obj.data) != shape:
         context.topology_versions[obj] = context.topology_versions.get(obj, 0) + 1
         extra["topology_step"] = context.topology_versions[obj]
+    if out_snap is not None:
+        extra["result_handles"] = _sel_h.capture_operator_run(context, obj, params["out"], out_snap)
     return _readback(obj, operation, **extra)

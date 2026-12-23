@@ -55,7 +55,7 @@ REVISION_MODIFIERS = frozenset({"BEVEL", "SUBSURF", "MIRROR", "SOLIDIFY", "ARRAY
                                 "DECIMATE", "WEIGHTED_NORMAL", "SHRINKWRAP", "DISPLACE", "SCREW", "CURVE", "REMESH", "FLESH"})
 
 # These collection pointers read their members as bounded geometry dependencies.
-MODIFIER_OBJECT_COLLECTIONS = {"FLESH": ("collection",)}
+MODIFIER_OBJECT_COLLECTIONS = {"FLESH": ("collection",), "BOOLEAN": ("collection",)}
 
 CONSTRAINT_COMMON_FIELDS = ("owner_space", "target_space", "space_object", "space_subtarget", "influence", "mute", "enabled")
 CONSTRAINT_TARGET_FIELDS = ("target", "subtarget")

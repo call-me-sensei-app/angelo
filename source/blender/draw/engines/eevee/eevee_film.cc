@@ -753,11 +753,13 @@ void Film::init(const int2 &extent, const rcti *output_rect)
     const bool stats_fits_ssbo = (pixel_count > 0) &&
                                  (stats_bytes <= uint64_t(GPU_max_storage_buffer_size()));
 
+    const bool is_animation = (inst_.render != nullptr &&
+                               (inst_.render->flag & RE_ENGINE_ANIMATION) != 0);
     bool allow_adaptive = inst_.is_image_render && !inst_.is_viewport() && !inst_.is_baking() &&
-                          !inst_.camera.is_panoramic() && (scene.r.mode & R_MBLUR) == 0 &&
-                          !camera_dof_enabled && (data_.scaling_factor == 1) &&
-                          (data_.combined_id != -1) && !has_untracked_aux_passes &&
-                          stats_fits_ssbo;
+                          !is_animation && !inst_.camera.is_panoramic() &&
+                          (scene.r.mode & R_MBLUR) == 0 && !camera_dof_enabled &&
+                          (data_.scaling_factor == 1) && (data_.combined_id != -1) &&
+                          !has_untracked_aux_passes && stats_fits_ssbo;
     int min_samples = 14;
     float threshold = 0.012f;
     float tail_fraction = 0.02f;

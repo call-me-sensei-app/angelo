@@ -1,10 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Procedural export through file and approved agent destinations, no model or engine required."""
-import os
-import sys
+import os, sys  # noqa: E401  The suite's own folder, for its first import:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import suite_isolation  # noqa: F401  First, before loading Angelo.
+import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
 
 import json
 from pathlib import Path

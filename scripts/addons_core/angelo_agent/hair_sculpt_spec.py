@@ -274,8 +274,8 @@ HAIR_MUTATIONS = {
     'stylized_hair_panel': ('object', 'mesh'),
     'stylized_hair_wall': ('object', 'mesh'),
     'stylized_hair_braid': ('object', 'mesh'),
-    'stylized_hair_highlight': ('object', 'mesh', 'materials', 'modifiers'),
-    'stylized_hair_spec': ('object', 'mesh', 'materials'),
+    'stylized_hair_highlight': ('object', 'mesh', 'materials', 'modifiers', 'node_groups'),
+    'stylized_hair_spec': ('object', 'mesh', 'materials', 'node_groups'),
     'stylized_hair_texture': ('object', 'mesh', 'materials', 'images'),
 }
 
@@ -283,8 +283,8 @@ HAIR_CREATES = {
     'stylized_hair_panel': ['object', 'mesh'],
     'stylized_hair_wall': ['object', 'mesh'],
     'stylized_hair_braid': ['object', 'mesh'],
-    'stylized_hair_highlight': ['material'],
-    'stylized_hair_spec': ['object', 'mesh', 'material'],
+    'stylized_hair_highlight': ['material', 'node_group'],
+    'stylized_hair_spec': ['object', 'mesh', 'material', 'node_group'],
     'stylized_hair_texture': ['material', 'image'],
 }
 

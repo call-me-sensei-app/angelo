@@ -108,6 +108,16 @@ def compiled_elf_files(install, runtime_folder=None):
     runtime = Path(runtime_folder).parts if runtime_folder else ()
     for folder, dirs, files in os.walk(install):
         rel = Path(folder).relative_to(install)
+        if rel.parts == ("lib",):
+            # Pinned third-party libraries in lib/ ship as upstream built them,
+            # but our own lazy dlopen bridges (libangelo_*_bridge.so) are compiled here and must be split/stripped.
+            dirs[:] = []
+            for name in sorted(files):
+                if name.startswith("libangelo_") and name.endswith("_bridge.so"):
+                    path = Path(folder) / name
+                    if not path.is_symlink() and is_elf(path):
+                        yield path
+            continue
         if rel.parts[:1] == ("lib",) or "python" in rel.parts[:2] or (runtime and rel.parts[:len(runtime)] == runtime):
             dirs[:] = []
             continue

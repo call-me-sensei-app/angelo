@@ -16,7 +16,8 @@ from .external_app_names import reported_name
 from .external_clients import APP_NAMES, AppRegistry, DEFAULT_CLIENT
 from .ui_text import iface_, n_
 
-APP_ORDER = ("claude_code", "codex", "claude_desktop", "cursor", "vscode")   # Then each other MCP app, then "other".
+APP_ORDER = ("claude_code", "codex", "claude_desktop", "cursor", "vscode",
+             "deepseek_harness", "qwen_code", "minimax_code", "kimi_code")   # Then each other MCP app, then "other".
 # Each other MCP app connected: the name it gives for itself (external_clients.reported), else numbered from 1; then
 # the row that adds another (UI audit 2.2.0, MW-5: two rows both read "MCP app").
 OTHER_NUMBERED = n_("MCP app {number}")
@@ -30,7 +31,8 @@ ADDONS_OFF = n_("Your organization doesn't allow add-ons to accept connections i
                 "other bridges can't start their servers. Apps connected here aren't affected.")
 # Each row's mark, drawn (app_marks.APP_STROKES): no two apps share one (UI/UX audit 2.2.0, MP-3).
 APP_GLYPHS = {"claude_code": "app_prompt", "codex": "app_braces", "claude_desktop": "app_chat", "cursor": "app_pointer",
-              "vscode": "app_code", "other": "app_plug"}
+              "vscode": "app_code", "deepseek_harness": "app_deepseek", "qwen_code": "app_qwen",
+              "minimax_code": "app_minimax", "kimi_code": "app_kimi", "other": "app_plug"}
 # A generic app's record whose key went missing (Copy setup break-it r2, S5): its row stays, so it can be repaired.
 KEY_MISSING = n_("Not connected: its key is missing. Copy Setup connects it again; what you pasted keeps working.")
 # Actions providers_page_host.act runs: action -> operator. A row's value is "app" or "app/client".

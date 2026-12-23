@@ -130,7 +130,10 @@ def compare_shape_key_libraries(first, second):
 def _digest_rna_array(items, attr, count, typecode):
     try:
         import numpy as np
-        dt = np.dtype("<f4" if typecode == "f" else "<i4")
+        if typecode == "f":
+            dt = np.dtype(np.float32) if sys.byteorder == "little" else np.dtype("<f4")
+        else:
+            dt = np.dtype(np.intc) if (sys.byteorder == "little" and np.dtype(np.intc).itemsize == 4) else np.dtype("<i4")
         buf = np.empty(count, dtype=dt)
         items.foreach_get(attr, buf)
         if typecode == "f" and not np.isfinite(buf).all():
@@ -251,26 +254,48 @@ def read_shape_key_library(obj, *, scene=None):
     return row
 
 
-def read_mesh_bind_inventory(obj, *, scene=None):
-    """Read authored mesh geometry, UV, shape-key, and skin-weight integrity fingerprint."""
+def read_mesh_geom_uv_digests(obj, *, scene=None, mesh_cache=None):
+    """Read only authored mesh geometry and UV digests (byte-identical to ``read_mesh_bind_inventory``).
+
+    Skips per-vertex skin-weight hashing, shape-key library traversal, and triangle summation,
+    and optionally memoizes per-datablock arrays across instanced mesh objects in ``mesh_cache``.
+    """
     import bpy
     if obj is None or obj.type != "MESH":
         raise ValueError("Expected a mesh object.")
     sc = scene or bpy.context.scene
     unit = float(sc.unit_settings.scale_length)
     m = obj.data
-    geom_sig = _canon_hash([
-        _digest_rna_array(m.vertices, "co", len(m.vertices) * 3, "f"),
-        _digest_rna_array(m.loops, "vertex_index", len(m.loops), "i"),
-        _digest_rna_array(m.polygons, "loop_start", len(m.polygons), "i"),
-        _digest_rna_array(m.polygons, "loop_total", len(m.polygons), "i"),
-        _mat(obj.matrix_world),
-        unit,
-    ])
-    uv_digests = [
-        _digest_rna_array(layer.uv, "vector", len(layer.uv) * 2, "f")
-        for layer in m.uv_layers
-    ]
+    m_key = getattr(m, "session_uid", None) or id(m)
+    cached = mesh_cache.get(m_key) if mesh_cache is not None else None
+    if cached is not None:
+        raw_geom, uv_digest = cached
+    else:
+        raw_geom = (
+            _digest_rna_array(m.vertices, "co", len(m.vertices) * 3, "f"),
+            _digest_rna_array(m.loops, "vertex_index", len(m.loops), "i"),
+            _digest_rna_array(m.polygons, "loop_start", len(m.polygons), "i"),
+            _digest_rna_array(m.polygons, "loop_total", len(m.polygons), "i"),
+        )
+        uv_digest = _canon_hash([
+            _digest_rna_array(layer.uv, "vector", len(layer.uv) * 2, "f")
+            for layer in m.uv_layers
+        ])
+        if mesh_cache is not None:
+            mesh_cache[m_key] = (raw_geom, uv_digest)
+    geom_sig = _canon_hash([*raw_geom, _mat(obj.matrix_world), unit])
+    return {"mesh_digest": geom_sig, "uv_digest": uv_digest}
+
+
+def read_mesh_bind_inventory(obj, *, scene=None):
+    """Read authored mesh geometry, UV, shape-key, and skin-weight integrity fingerprint."""
+    import bpy
+    if obj is None or obj.type != "MESH":
+        raise ValueError("Expected a mesh object.")
+    sc = scene or bpy.context.scene
+    m = obj.data
+    digests = read_mesh_geom_uv_digests(obj, scene=sc)
+    geom_sig = digests["mesh_digest"]
     arm = obj.find_armature()
     skin = None
     if arm is not None:
@@ -305,7 +330,7 @@ def read_mesh_bind_inventory(obj, *, scene=None):
         "vertices": len(m.vertices),
         "authored_triangles": sum(max(0, p.loop_total - 2) for p in m.polygons),
         "uv_sets": len(m.uv_layers),
-        "uv_digest": _canon_hash(uv_digests),
+        "uv_digest": digests["uv_digest"],
         "skin": skin,
         "shape_library_digest": shapes["digest"] if shapes else None,
     }

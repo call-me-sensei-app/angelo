@@ -11,7 +11,7 @@ public class AngeloLinkLive : ModuleRules
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine" });
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
-			"UnrealEd", "GLTFCore", "GeometryCore", "GeometryFramework",
+			"UnrealEd", "GLTFCore", "GeometryCore", "GeometryFramework", "ImageWrapper", "Json",
 		});
 	}
 }

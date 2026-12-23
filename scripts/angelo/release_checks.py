@@ -503,6 +503,12 @@ def main(argv=None):
                         help="refuse a Windows build that clang-cl and lld-link did not make (windows_toolset.py)")
     commands.add_parser("gpu-sdks", add_help=False,
                         help="refuse a build whose GPU SDKs are not the versions Blender pins (gpu_sdk_pins.py)")
+    opt_packs = commands.add_parser("optional-packs",
+                                    help="verify optional component manifest signature and out-dir archive checksums")
+    opt_packs.add_argument("--manifest", required=True)
+    opt_packs.add_argument("--out-dir", required=True)
+    opt_packs.add_argument("--allow-unsigned", action="store_true")
+    opt_packs.add_argument("--allow-empty", action="store_true")
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["prompt-audit"]:
         import prompt_audit  # noqa: E402  (beside this file; standard library only)
@@ -516,6 +522,9 @@ def main(argv=None):
     if argv[:1] == ["gpu-sdks"]:
         import gpu_sdk_pins  # noqa: E402  (beside this file; standard library only)
         return gpu_sdk_pins.main(["check"] + argv[1:])
+    if argv[:1] == ["optional-packs"]:
+        import pack_optional_components  # noqa: E402  (beside this file; standard library only)
+        return pack_optional_components.main(["verify"] + argv[1:])
     if argv[:1] == ["windows-toolset"]:
         import windows_toolset  # noqa: E402  (beside this file; standard library only)
         return windows_toolset.main(argv[1:])

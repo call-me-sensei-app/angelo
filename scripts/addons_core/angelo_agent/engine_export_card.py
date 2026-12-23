@@ -71,6 +71,11 @@ TITLES = {
     "roblox_mesh_size": n_("Mesh over Roblox 2048-stud size limit"),
     "roblox_texture_resolution": n_("Texture resolution for Roblox Studio"),
     "roblox_file_size": n_("File over Roblox 20 MB upload limit"),
+    "vrchat_tris_pc": n_("Hair over VRChat PC triangle advisory"),
+    "vrchat_tris_quest": n_("Hair over VRChat Quest triangle advisory"),
+    "vrchat_material_slots": n_("Many hair material slots for VRChat"),
+    "vrchat_physbone_budget": n_("Hair physics chains over VRChat budget"),
+    "vrchat_missing_uv": n_("Hair mesh missing UVs for VRChat"),
     "reimport_missing": n_("Objects missing from the file"), "reimport_extra": n_("Extra objects in the file"),
     "reimport_kind": n_("Objects arrive as another kind"), "reimport_parent": n_("Parent changed"),
     "reimport_bounds": n_("Size or place changed"), "reimport_units": n_("Units changed"),
@@ -92,6 +97,7 @@ TITLES = {
     "reimport_skipped": n_("Not read back in this mode"), "path_in_file": n_("Paths of this computer in the file"),
     "reimport_media_missing": n_("Texture data missing from the file"),
     "morph_channel_range": n_("Shape-key weights or deltas out of safe range"),
+    "gltf_spec_check_error": n_("glTF 2.0 specification check failed"),
 }
 OTHER = n_("Other finding")
 # What to do, one line per code (the rules' own fix, as a person reads it). test_native_engine_export keeps it complete.
@@ -128,6 +134,11 @@ FIXES = {
     "roblox_mesh_size": n_("Scale the mesh below 573 m (2048 studs) per axis or split it into pieces"),
     "roblox_texture_resolution": n_("Resize textures to 1024x1024 px for SurfaceAppearance (max 8000x8000 px upload)"),
     "roblox_file_size": n_("Reduce triangles or texture resolution so the exported .glb or .fbx stays under 20 MB"),
+    "vrchat_tris_pc": n_("Run Optimize Hair Strands to lower triangles for VRChat PC"),
+    "vrchat_tris_quest": n_("Build a lower-poly Quest LOD with Optimize Hair Strands if targeting Quest"),
+    "vrchat_material_slots": n_("Merge hair materials into one atlas slot and keep accessories separate"),
+    "vrchat_physbone_budget": n_("Re-run Auto-Rig Hair with a smaller Bone Budget to cluster thin strands"),
+    "vrchat_missing_uv": n_("Run Rectify Hair Strip UVs before exporting for VRChat"),
     "reimport_missing": n_("Check that these objects are in the view layer and of a kind the format writes"),
     "reimport_extra": n_("The file has objects the scene doesn't: check hidden helpers"),
     "reimport_kind": n_("Give meshes faces, or expect empties in the engine"),
@@ -163,6 +174,7 @@ FIXES = {
     "path_in_file": n_("Export with image names only, or pack the images"),
     "reimport_media_missing": n_("Supply the textures to the engine or export a format that includes them"),
     "morph_channel_range": n_("Keep morph weights within [0, 1] (or apply dyadic unit scaling) and bound vertex deltas"),
+    "gltf_spec_check_error": n_("Fix or sanitize the reported glTF 2.0 specification errors before shipping"),
 }
 
 

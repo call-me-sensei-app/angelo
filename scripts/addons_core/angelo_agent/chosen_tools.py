@@ -33,11 +33,49 @@ BASE_MESH_PROPERTY = human_base_meshes.PROPERTY
 KIND_ORDER = ("head", "body", "hand", "foot", "eye", "jaw", "skull", "skeleton")
 
 OPTION_DETAIL = n_("{cm} cm · {verts} verts")
+OPTION_DOWNLOAD = n_("{cm} cm · {verts} verts · Download ({mb} MB)")
+OPTION_DOWNLOADING = n_("Downloading… {pct}%")
+OPTION_FAILED = n_("{cm} cm · Download failed — click to retry")
 FIT = n_("Match the size of {name}")
 FOOTER = n_("Angelo adds it when you send your message, before the agent starts.")
 CHIP_KIND = n_("Start from")
+CHIP_DOWNLOADING = n_("Downloading {pct}%")
+CHIP_FAILED = n_("Download failed")
+STILL_DOWNLOADING = n_("Still downloading {choice} ({pct}%) — send again once it finishes.")
+DOWNLOAD_FAILED_SEND = n_("Couldn't download {choice} ({reason}). Pick it again to retry or remove the tool.")
 HANDS_CHIP = n_("Hands")
 HANDS_KIND = n_("Work on")
+
+_ERROR_REASONS = {
+    "offline": n_("no internet connection"),
+    "timeout": n_("download timed out"),
+    "disk_space": n_("not enough free disk space"),
+    "digest": n_("file check failed"),
+    "cancelled": n_("download cancelled"),
+    "http_404": n_("not available on the download server yet"),
+    "bad_url": n_("download link blocked"),
+    "io": n_("could not save to cache"),
+}
+_ERROR_SERVER = n_("download server error")
+_ERROR_NETWORK = n_("network error")
+
+
+def error_reason(code):
+    """Plain-language explanation for a ``base_mesh_downloads`` error code (never an internal code)."""
+    if code in _ERROR_REASONS:
+        return _ERROR_REASONS[code]
+    if isinstance(code, str) and code.startswith("http_"):
+        return _ERROR_SERVER
+    return _ERROR_NETWORK
+
+
+def _download_percent(state):
+    total = max(int(state.get("total") or 0), 1)
+    return max(0, min(100, int(round(100 * int(state.get("done") or 0) / total))))
+
+
+def _download_mb(total_bytes):
+    return max(1, int(round(int(total_bytes or 0) / (1024 * 1024))))
 
 
 @dataclass(frozen=True)
@@ -71,8 +109,19 @@ def option(tool_id, value):
     return next((row for row in item.options if row[0] == value), None) if item else None
 
 
-def option_detail(row):
+def option_detail(row, download_state=None):
     """An option's subtitle as (template, fields), translated where it is drawn."""
+    if download_state is None:
+        from . import base_mesh_downloads
+        download_state = base_mesh_downloads.status(row[0])
+    phase = download_state.get("phase")
+    if phase == "downloading":
+        return OPTION_DOWNLOADING, {"pct": _download_percent(download_state)}
+    if phase == "failed":
+        return OPTION_FAILED, {"cm": row[2]}
+    if phase in ("remote", "cancelled"):
+        return OPTION_DOWNLOAD, {"cm": row[2], "verts": "{:,}".format(row[3]),
+                                 "mb": _download_mb(download_state.get("total"))}
     return OPTION_DETAIL, {"cm": row[2], "verts": "{:,}".format(row[3])}
 
 
@@ -94,8 +143,9 @@ def menu_rows(chosen=(), fit_target="", open_groups=(), worker=False):
 
 
 def base_mesh_rows(chosen=(), fit_target=""):
-    """The base-mesh group's rows (``chat_destinations``): the fit toggle, then every bundled base mesh, heads first.
+    """The base-mesh group's rows (``chat_destinations``): the fit toggle, then every base mesh, heads first.
     Option labels are asset names, shown as they are."""
+    from . import base_mesh_downloads
     picked = {(choice["tool"], choice["option"]): choice for choice in chosen}
     item, rows = tool("base_mesh"), []
     if fit_target:
@@ -103,9 +153,11 @@ def base_mesh_rows(chosen=(), fit_target=""):
         rows.append({"kind": "toggle", "action": "popup_add_fit", "value": item.id,
                      "label": (FIT, {"name": fit_target}), "on": on})
     for row in item.options:
+        dl = base_mesh_downloads.status(row[0])
         rows.append({"kind": "row", "action": "popup_add_pick", "value": (item.id, row[0]), "label": row[1],
-                     "subtitle": option_detail(row), "glyph": item.id, "selected": (item.id, row[0]) in picked,
+                     "subtitle": option_detail(row, dl), "glyph": item.id, "selected": (item.id, row[0]) in picked,
                      "translate": False, "thumbnail": row[0],   # Its own picture (base_mesh_thumbs).
+                     "download_state": dl["phase"],
                      "opens": "done"})   # A pick: chosen for the next message (chat_destinations.OPENS).
     return rows
 
@@ -118,3 +170,42 @@ def chip(choice):
         return iface_(HANDS_CHIP), HANDS_KIND
     row = option(choice["tool"], choice["option"])
     return (row[1] if row else choice["option"]), CHIP_KIND
+
+
+def chip_status(choice):
+    """(label, meta_text, problem_text_or_None) for drawing a chosen tool's composer chip."""
+    from .ui_text import iface_
+    label, kind = chip(choice)
+    if choice["tool"] != "base_mesh":
+        return label, iface_(kind), None
+    from . import base_mesh_downloads
+    dl = base_mesh_downloads.status(choice["option"])
+    if dl["phase"] == "downloading":
+        return label, iface_(CHIP_DOWNLOADING, pct=_download_percent(dl)), None
+    if dl["phase"] == "failed":
+        return label, iface_(CHIP_FAILED), iface_(error_reason(dl["error"]))
+    return label, iface_(kind), None
+
+
+def pending_download_error(choices):
+    """Translated message refusing Send while a chosen optional base mesh is still downloading or failed, else None."""
+    from . import base_mesh_downloads
+    from .ui_text import iface_
+    for choice in choices or ():
+        if choice.get("tool") != "base_mesh":
+            continue
+        asset_name = choice.get("option") or ""
+        row = human_base_meshes.find(asset_name)
+        if row is None or human_base_meshes.is_bundled(row):
+            continue
+        dl = base_mesh_downloads.status(row)
+        if dl["phase"] == "ready":
+            continue
+        label = chip(choice)[0]
+        if dl["phase"] in ("remote", "cancelled"):
+            dl = base_mesh_downloads.start(row)
+        if dl["phase"] == "downloading":
+            return iface_(STILL_DOWNLOADING, choice=label, pct=_download_percent(dl))
+        if dl["phase"] == "failed":
+            return iface_(DOWNLOAD_FAILED_SEND, choice=label, reason=iface_(error_reason(dl["error"])))
+    return None

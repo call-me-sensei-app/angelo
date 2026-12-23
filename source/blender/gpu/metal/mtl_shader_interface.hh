@@ -90,6 +90,9 @@ class MTLShaderInterface : public ShaderInterface {
   int image_names_offsets_[MTL_MAX_IMAGE_SLOTS];
   int sampler_names_offsets_[MTL_MAX_SAMPLER_SLOTS];
 
+  /* Monotonic identifier preventing pointer-reuse ABA collisions in batch descriptor caches. */
+  uint64_t interface_uid_ = 0;
+
   /* Debug. */
   char name[256];
 
@@ -133,6 +136,11 @@ class MTLShaderInterface : public ShaderInterface {
 
   /* Name buffer fetching. */
   const char *name_at_offset(uint32_t offset) const;
+
+  uint64_t interface_uid() const
+  {
+    return interface_uid_;
+  }
 
   /* Interface name. */
   const char *name_get() const

@@ -199,7 +199,8 @@ def export_scene_glb(filepath):
         minimal = {"filepath": str(tmp), "export_format": "GLB", "export_yup": True, "use_visible": True}
         bpy.ops.export_scene.gltf(**minimal)
     if tmp.is_file():
-        tmp.replace(target)
+        from . import shared_replace
+        shared_replace.replace(tmp, target)
     return str(target)
 
 

@@ -32,17 +32,13 @@ from .ui_text import n_
 MENU_LABEL = n_("Photo to 3D model…")
 MENU_WHY = n_("Pick a photo: Angelo makes it a 3D model where you are working")
 PREVIEW_SIZE = 256
-UNDO_MATERIAL, UNDO_PICTURE = n_("Photo as material"), n_("Photo as picture")   # Undo History names.
+UNDO_MATERIAL, UNDO_PBR, UNDO_PICTURE = n_("Photo as material"), n_("Photo to PBR material"), n_("Photo as picture")
 _last_model = []   # The last photo drop's model key: the next card offers it first after Media Studio's choice.
 _stock = None      # Blender's VIEW3D_FH_empty_image while Angelo stands in for it.
 
 
-def _image_extensions():
-    return ";".join(sorted(bpy.path.extensions_image))
-
-
-def _movie_extensions():
-    return ";".join(sorted(set(bpy.path.extensions_movie) - set(bpy.path.extensions_image)))
+def _movie_extensions(): return ";".join(sorted(set(bpy.path.extensions_movie) - set(bpy.path.extensions_image)))
+def _image_extensions(): return ";".join(sorted(bpy.path.extensions_image))
 
 
 def _view_takes_drop(context):
@@ -77,8 +73,8 @@ class ANGELO_FH_movie_empty(FileHandler):
 class ANGELO_OT_photo_drop(Operator):
     bl_idname = "angelo.photo_drop"
     bl_label = "Photo to 3D Model"
-    bl_description = ("Choose what a photo becomes: a 3D model placed where it was dropped, a chat reference, a "
-                      "material or a picture in the scene")
+    bl_description = ("Choose what a photo becomes: a 3D model, chat reference, material, 5-map PBR material, decals "
+                      "or picture in the scene")
     bl_options = {'INTERNAL'}   # The card's choices make their own Undo steps; opening it changes nothing.
 
     filepath: StringProperty(subtype='FILE_PATH', options={'SKIP_SAVE'})
@@ -390,22 +386,28 @@ class Drop:
         window, area, region = self._drop_view()
         item = place.Item("IMAGE", photo_id(self.path), "", name=self.path.stem, picture=str(self.path))
         obj = None
-        if action == choices.MATERIAL:   # Checked before anything changes, the mode included (W-20 r1).
-            obj = self.target_held() if self.target else None   # Its own object, in this drop's scene only:
-            if obj is None or not any(o == obj for o in window.scene.objects):   # never a namesake or another's.
+        if action in (choices.MATERIAL, choices.PBR_MATERIAL):   # Checked before anything changes (W-20 r1).
+            obj = self.target_held() if self.target else None
+            if obj is None or not any(o == obj for o in window.scene.objects):
                 raise ValueError(n_("Drop it on an object to make it that object's material"))
-        with self._in_drop(window, area, region):
-            if bpy.context.mode != 'OBJECT' and bpy.context.active_object is not None:
-                # As Blender's own Add leaves Edit Mode: an edit-mode Undo step would not hold the new data.
-                bpy.ops.object.mode_set(mode='OBJECT')
-            if action == choices.MATERIAL:
-                if not place.apply_picture_materials([obj], [item]):
-                    raise ValueError(n_("Drop it on an object to make it that object's material"))
-                message = UNDO_MATERIAL
-            else:
-                place.add_references(bpy.context, [item], self.point, self.rotation, self.across)
-                message = UNDO_PICTURE
-            bpy.ops.ed.undo_push(message=message)   # A script's operator pushes none: one step to undo the choice.
+        restore = self._leave_edit_mode()
+        try:
+            with self._in_drop(window, area, region):
+                if action == choices.PBR_MATERIAL:
+                    from .image_to_pbr_ops import apply_photo_drop_pbr
+                    apply_photo_drop_pbr(obj, self.path)
+                    message = UNDO_PBR
+                elif action == choices.MATERIAL:
+                    if not place.apply_picture_materials([obj], [item]):
+                        raise ValueError(n_("Drop it on an object to make it that object's material"))
+                    message = UNDO_MATERIAL
+                else:
+                    place.add_references(bpy.context, [item], self.point, self.rotation, self.across)
+                    message = UNDO_PICTURE
+                bpy.ops.ed.undo_push(message=message)
+        except Exception:
+            if restore: restore()
+            raise
 
 
 class Preview:
@@ -476,24 +478,17 @@ def register():
     global _stock
     from . import chat_destinations, photo_drop_jobs
     _stock = getattr(bpy.types, "VIEW3D_FH_empty_image", None)
-    if _stock is not None:   # Its images are the card's Add as a picture; its movies ANGELO_FH_movie_empty's.
-        bpy.utils.unregister_class(_stock)
-    for cls in CLASSES:
-        bpy.utils.register_class(cls)
+    if _stock is not None: bpy.utils.unregister_class(_stock)
+    for cls in CLASSES: bpy.utils.register_class(cls)
     photo_drop_jobs.register()
-    chat_destinations.register(chat_destinations.Feature(   # The chat bar's + menu: Angelo's main navigation.
+    chat_destinations.register(chat_destinations.Feature(
         "photo_to_3d", MENU_LABEL, MENU_WHY, glyph="photo_3d", order=12, section=chat_destinations.CREATE,
         operator="angelo.photo_drop", owner="photo_drop", opens="files"))
-
 
 def unregister():
     global _stock
     from . import chat_destinations, photo_drop_jobs
-    chat_destinations.unregister("photo_to_3d")
-    photo_drop_jobs.unregister()
-    for cls in reversed(CLASSES):
-        bpy.utils.unregister_class(cls)
-    if _stock is not None and getattr(bpy.types, "VIEW3D_FH_empty_image", None) is None:
-        bpy.utils.register_class(_stock)
-    _stock = None
-    _last_model.clear()
+    chat_destinations.unregister("photo_to_3d"); photo_drop_jobs.unregister()
+    for cls in reversed(CLASSES): bpy.utils.unregister_class(cls)
+    if _stock is not None and getattr(bpy.types, "VIEW3D_FH_empty_image", None) is None: bpy.utils.register_class(_stock)
+    _stock = None; _last_model.clear()

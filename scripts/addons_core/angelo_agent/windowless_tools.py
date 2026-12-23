@@ -19,6 +19,7 @@ READS = frozenset({
     "angelo_script", "angelo_view", "angelo_sculpt_view", "angelo_sculpt_review", "angelo_sculpt_target",
     "angelo_web_check", "angelo_engine_check", "angelo_skeleton_check", "angelo_game_ready_check",
     "angelo_engine_link_status", "angelo_library_search",
+    "angelo_query", "angelo_measure", "angelo_action_catalog_search",
 })
 # Typed, bounded scene edits, each one Undo step. Generation Flows are Media Studio work (paid generation), and a
 # merge of parallel workers' parts is the lead chat's own (worker_merge).

@@ -66,8 +66,8 @@ namespace Hyperbond.AngeloLink
                 ["engine"] = LinkProtocol.Engine, ["unity"] = Application.unityVersion,
                 ["project"] = AssetRules.ProjectRoot, ["project_name"] = Application.productName,
                 ["plugin"] = PluginVersion,
-                // "acks": previewed/reimported; "bidirectional": live two-way transform/material/camera sync (v3.2.0).
-                ["capabilities"] = new List<object> { "durable", "live", "acks", "bidirectional" },
+                // "acks": previewed/reimported; Live Link v2 (v3.3.0): preview material registry, OMI physics, Play sync.
+                ["capabilities"] = new List<object> { "durable", "live", "acks", "bidirectional", "shaders", "material_v2", "blobs", "play_sync" },
             };
         }
 
@@ -92,13 +92,31 @@ namespace Hyperbond.AngeloLink
             });
         }
 
-        public static void PushMaterialDelta(string matName, Dictionary<string, object> parameters)
+        public static void PushMaterialDelta(string matName, Dictionary<string, object> parameters, string colorSpace = "srgb")
         {
             if (string.IsNullOrEmpty(matName) || parameters == null || Linked == "" || Client == null || !Client.IsReady) return;
             Client.Request(new Dictionary<string, object>
             {
-                ["type"] = "material_sync", ["material"] = matName, ["parameters"] = parameters,
+                ["type"] = "material_params", ["material"] = matName, ["parameters"] = parameters,
+                ["color_space"] = colorSpace, ["origin"] = "manual",
             });
+        }
+
+        public static void PushSelectedMaterial()
+        {
+            var go = Selection.activeGameObject;
+            var rend = go != null ? go.GetComponentInChildren<Renderer>(true) : null;
+            var mat = rend != null ? rend.sharedMaterial : null;
+            if (mat == null)
+            {
+                Notify("Select an object with a Material to send its parameters to Angelo.", true);
+                return;
+            }
+            var p = PreviewMaterialRegistry.ReadMaterialForAngelo(mat);
+            if (p.Count == 0)
+                return;
+            PushMaterialDelta(mat.name.Replace(" (Instance)", ""), p, "srgb");
+            Notify("Sent " + mat.name + " parameters to Angelo.", false);
         }
 
         // What the person does --------------------------------------------------------------------------------
@@ -226,7 +244,12 @@ namespace Hyperbond.AngeloLink
         static void OnPlayMode(PlayModeStateChange change)
         {
             if (change == PlayModeStateChange.ExitingEditMode)
-                Preview.Suspend();   // Play Mode shows the project's asset; nothing of the preview enters it.
+            {
+                if (!Preview.PlayModeSync)
+                    Preview.Suspend();
+            }
+            else if (change == PlayModeStateChange.EnteredPlayMode && Preview.PlayModeSync && Preview.HasExport)
+                Preview.Apply();
             else if (change == PlayModeStateChange.EnteredEditMode)
                 Preview.Apply();
         }
@@ -304,6 +327,10 @@ namespace Hyperbond.AngeloLink
                     break;
                 case "scene_delta":
                     ApplySceneDelta(header, payload);
+                    break;
+                case "material_state":
+                case "material_params":
+                    ApplyMaterialMessage(header);
                     break;
                 case "status":
                     Notify(LinkProtocol.Text(header, "message"), LinkProtocol.Text(header, "code").EndsWith("failed"));
@@ -423,6 +450,28 @@ namespace Hyperbond.AngeloLink
 
         // Presentation -------------------------------------------------------------------------------------------
 
+        static void ApplyMaterialMessage(Dictionary<string, object> msg)
+        {
+            if (msg == null || string.IsNullOrEmpty(Linked))
+                return;
+            var uid = LinkProtocol.Text(msg, "uid");
+            var name = LinkProtocol.Text(msg, "material");
+            var p = msg.TryGetValue("parameters", out var pObj) ? pObj as Dictionary<string, object> : null;
+            var pSrgb = msg.TryGetValue("parameters_srgb", out var sObj) ? sObj as Dictionary<string, object> : null;
+            if (p == null)
+                return;
+            var patched = Preview.ApplyMaterialParams(uid, name, p, pSrgb);
+            if (Client != null && Client.IsReady && LinkProtocol.Text(msg, "type") == "material_state")
+            {
+                Client.Request(new Dictionary<string, object>
+                {
+                    ["type"] = "material_status", ["uid"] = uid, ["material"] = name,
+                    ["topology_hash"] = LinkProtocol.Text(msg, "topology_hash"),
+                    ["status"] = "applied", ["patched"] = patched,
+                });
+            }
+        }
+
         static void SetLinked(string asset)
         {
             Linked = asset;
@@ -455,38 +504,10 @@ namespace Hyperbond.AngeloLink
             }
             if (header.TryGetValue("materials", out var mObj) && mObj is List<object> mList)
             {
-                var matParams = new Dictionary<string, Dictionary<string, object>>();
                 foreach (var entry in mList)
                 {
-                    if (entry is Dictionary<string, object> d && d.TryGetValue("material", out var mn) && d.TryGetValue("parameters", out var pObj) && pObj is Dictionary<string, object> pd)
-                        matParams[mn.ToString()] = pd;
-                }
-                foreach (var root in AssetRules.FindInstances(Linked))
-                {
-                    if (root == null) continue;
-                    foreach (var rend in root.GetComponentsInChildren<Renderer>(true))
-                    {
-                        foreach (var mat in rend.sharedMaterials)
-                        {
-                            if (mat == null || !matParams.TryGetValue(mat.name, out var pd)) continue;
-                            Undo.RecordObject(mat, "Angelo Material Live Sync");
-                            if (pd.TryGetValue("base_color", out var bcObj) && bcObj is List<object> bc && bc.Count >= 3)
-                            {
-                                var col = new Color(System.Convert.ToSingle(bc[0]), System.Convert.ToSingle(bc[1]), System.Convert.ToSingle(bc[2]), bc.Count > 3 ? System.Convert.ToSingle(bc[3]) : 1f);
-                                if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", col);
-                                else if (mat.HasProperty("_Color")) mat.SetColor("_Color", col);
-                            }
-                            if (pd.TryGetValue("roughness", out var rObj))
-                            {
-                                var rough = Mathf.Clamp01(System.Convert.ToSingle(rObj));
-                                if (mat.HasProperty("_Roughness")) mat.SetFloat("_Roughness", rough);
-                                else if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", 1f - rough);
-                                else if (mat.HasProperty("_Glossiness")) mat.SetFloat("_Glossiness", 1f - rough);
-                            }
-                            if (pd.TryGetValue("metallic", out var metObj) && mat.HasProperty("_Metallic"))
-                                mat.SetFloat("_Metallic", Mathf.Clamp01(System.Convert.ToSingle(metObj)));
-                        }
-                    }
+                    if (entry is Dictionary<string, object> d)
+                        ApplyMaterialMessage(d);
                 }
             }
             if (payload != null && payload.Length > 0 && header.TryGetValue("mesh_deltas", out var mdObj) && mdObj is List<object> mdList)

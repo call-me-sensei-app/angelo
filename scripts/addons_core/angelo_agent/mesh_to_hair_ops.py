@@ -13,7 +13,6 @@ Converts any sculpted or AI-generated (e.g. Tripo green-mannequin GLB) hairstyle
 
 import math
 
-import bmesh
 import bpy
 import numpy as np
 
@@ -24,11 +23,16 @@ from .groom_rig_live import attach_child_strands_geonodes
 from .mesh_to_hair_math import (
     build_hair_cards_geometry,
     resolve_bust_collisions,
-    solve_mesh_to_hair,
+    solve_mesh_to_hair_v2,
     srgb_to_linear,
+)
+from .mesh_to_hair_v2_ops import (
+    apply_v2_materialization,
+    extract_world_triangles_and_colors as _extract_world_triangles_and_colors,
 )
 from .multiphysics_ops import _step_strand_xpbd
 from .refusal_codes import RefusalError
+from .v300_path_guard import require_write_path
 from .mesh_to_hair_materials import (  # noqa: F401
     _build_hair_cards_material,
     _build_hair_curves_material,
@@ -57,106 +61,6 @@ def _resolve_obj(context, scene, ref):
     return objs.get(ref) or aliases.get(ref) or scene.objects.get(ref) or bpy.data.objects.get(ref)
 
 
-def _extract_world_triangles_and_colors(obj, sample_colors=True):
-    """Extract triangulated world-space ``(verts, tris, tri_rgb, colors_are_srgb)`` from a MESH."""
-    if obj is None or obj.type != "MESH" or obj.data is None:
-        raise RefusalError("mesh_to_hair_groom: expected a MESH object", code="VALIDATION")
-    mw = obj.matrix_world
-    if abs(mw.determinant()) < 1e-12:
-        raise RefusalError(f"mesh_to_hair_groom: object {obj.name!r} has singular (zero-scale) transform", code="VALIDATION")
-
-    bm = bmesh.new()
-    bm.from_mesh(obj.data)
-    if len(bm.verts) == 0 or len(bm.faces) == 0:
-        bm.free()
-        raise RefusalError(f"mesh_to_hair_groom: mesh {obj.name!r} has no faces", code="VALIDATION")
-    bmesh.ops.triangulate(bm, faces=list(bm.faces))
-    bm.verts.ensure_lookup_table()
-    bm.faces.ensure_lookup_table()
-
-    nv = len(bm.verts)
-    nt = len(bm.faces)
-    local_v = np.empty((nv, 3), dtype=np.float64)
-    for i, v in enumerate(bm.verts):
-        local_v[i] = (v.co.x, v.co.y, v.co.z)
-    m_arr = np.array(mw, dtype=np.float64)
-    verts = local_v @ m_arr[:3, :3].T + m_arr[:3, 3][None, :]
-
-    tris = np.empty((nt, 3), dtype=np.int32)
-    mat_idx = np.empty(nt, dtype=np.int32)
-    for fi, f in enumerate(bm.faces):
-        tris[fi] = (f.verts[0].index, f.verts[1].index, f.verts[2].index)
-        mat_idx[fi] = int(f.material_index)
-
-    tri_rgb = None
-    colors_are_srgb = False
-    if sample_colors:
-        uv_layer = bm.loops.layers.uv.active
-        col_loop = bm.loops.layers.float_color.active or bm.loops.layers.color.active
-        col_vert = bm.verts.layers.float_color.active or bm.verts.layers.color.active
-
-        mats = list(obj.data.materials)
-        mat_cache = {}
-        has_any_tex = False
-        has_any_mat = len(mats) > 0
-        tex_is_srgb = False
-        for mi, mat in enumerate(mats):
-            img, base_rgb = _material_image_and_base_color(mat)
-            px_arr = None
-            if img is not None and img.size[0] > 0 and img.size[1] > 0:
-                w, h = int(img.size[0]), int(img.size[1])
-                raw = np.empty(w * h * 4, dtype=np.float32)
-                try:
-                    img.pixels.foreach_get(raw)
-                    px_arr = raw.reshape(h, w, 4)[:, :, :3]
-                    has_any_tex = True
-                    cs = getattr(getattr(img, "colorspace_settings", None), "name", "sRGB")
-                    if str(cs).lower() in {"srgb", "display p3"}:
-                        tex_is_srgb = True
-                except Exception:
-                    px_arr = None
-            mat_cache[mi] = (px_arr, np.asarray(base_rgb, dtype=np.float64))
-
-        if has_any_tex and uv_layer is not None:
-            tri_rgb = np.empty((nt, 3), dtype=np.float64)
-            colors_are_srgb = tex_is_srgb
-            for fi, f in enumerate(bm.faces):
-                mi = int(mat_idx[fi])
-                px_arr, base_c = mat_cache.get(mi, (None, np.array([0.5, 0.5, 0.5])))
-                if px_arr is not None:
-                    h, w, _ = px_arr.shape
-                    uvs = [l[uv_layer].uv for l in f.loops]
-                    u = (uvs[0].x + uvs[1].x + uvs[2].x) / 3.0
-                    v = (uvs[0].y + uvs[1].y + uvs[2].y) / 3.0
-                    ix = int(round((u % 1.0) * (w - 1)))
-                    iy = int(round((v % 1.0) * (h - 1)))
-                    tri_rgb[fi] = px_arr[iy, ix]
-                else:
-                    tri_rgb[fi] = base_c
-        elif col_loop is not None:
-            tri_rgb = np.empty((nt, 3), dtype=np.float64)
-            for fi, f in enumerate(bm.faces):
-                c0, c1, c2 = f.loops[0][col_loop], f.loops[1][col_loop], f.loops[2][col_loop]
-                tri_rgb[fi] = ((c0[0] + c1[0] + c2[0]) / 3.0,
-                               (c0[1] + c1[1] + c2[1]) / 3.0,
-                               (c0[2] + c1[2] + c2[2]) / 3.0)
-        elif col_vert is not None:
-            tri_rgb = np.empty((nt, 3), dtype=np.float64)
-            for fi, f in enumerate(bm.faces):
-                c0, c1, c2 = f.verts[0][col_vert], f.verts[1][col_vert], f.verts[2][col_vert]
-                tri_rgb[fi] = ((c0[0] + c1[0] + c2[0]) / 3.0,
-                               (c0[1] + c1[1] + c2[1]) / 3.0,
-                               (c0[2] + c1[2] + c2[2]) / 3.0)
-        elif has_any_mat:
-            tri_rgb = np.empty((nt, 3), dtype=np.float64)
-            for fi in range(nt):
-                _px, base_c = mat_cache.get(int(mat_idx[fi]), (None, np.array([0.5, 0.5, 0.5])))
-                tri_rgb[fi] = base_c
-
-    bm.free()
-    return verts, tris, tri_rgb, colors_are_srgb
-
-
 def _materialize_submesh(scene, name, verts, tris):
     """Create a clean Blender MESH object from NumPy ``(verts, tris)``."""
     me = bpy.data.meshes.new(f"{name}_Mesh")
@@ -167,10 +71,12 @@ def _materialize_submesh(scene, name, verts, tris):
     return obj
 
 
-def materialize_mesh_to_hair(scene, payload):
+def materialize_mesh_to_hair(scene, payload, *, allow_file_export=True, on_alloc=None):
     """Materialize a solved Mesh-to-Hair payload into live Blender objects, materials & modifiers.
 
     Returns ``(primary_obj, extra_objects, created_materials, created_node_groups)``.
+    Calls ``on_alloc(kind, block)`` immediately as datablocks are allocated so rollback journals stay
+    complete even if a mid-build exception occurs.
     """
     name = payload["name"]
     output_mode = payload["output_mode"]
@@ -215,6 +121,8 @@ def materialize_mesh_to_hair(scene, payload):
         col_attr.data.foreach_set("color", rgba.ravel())
 
         obj = bpy.data.objects.new(name, cd)
+        if on_alloc is not None:
+            on_alloc("object", obj)
         scene.collection.objects.link(obj)
         obj["angelo_mesh_to_hair_v1"] = True
         obj["angelo_macro_locks"] = int(payload["unique_locks"])
@@ -222,6 +130,8 @@ def materialize_mesh_to_hair(scene, payload):
 
         if shader_mode != "NONE":
             mat = _build_hair_curves_material(f"{name}_HairMat", shader_mode, base_color, use_strand_color=True)
+            if on_alloc is not None:
+                on_alloc("material", mat)
             obj.data.materials.append(mat)
         # Area-adaptive scalp-coverage root spread: scales with inter-guide Voronoi cell radius so
         # scalp coverage stays seamless at any strand count or hairstyle length!
@@ -237,30 +147,44 @@ def materialize_mesh_to_hair(scene, payload):
         )
 
     elif output_mode == "HAIR_CARDS":
-        c_verts, c_quads, c_uvs, c_fcols = build_hair_cards_geometry(
+        from .hair_card_geom_math import upgrade_strands_to_hair_cards
+        from .hair_card_shader import build_upgraded_mesh_to_hair_card_material
+
+        c_verts, c_faces, c_uvs, c_lnrms, c_lcols, c_rawcols = upgrade_strands_to_hair_cards(
             strands, lock_ids, cranial_center, card_width=card_width,
-            strand_colors=strand_colors, max_cards=min(len(strands), 320),
+            strand_colors=strand_colors, atlas_res=1024, max_cards=min(len(strands), 900), profile="FLAT",
+            base_color=base_color, return_raw_colors=True,
         )
         me = bpy.data.meshes.new(f"{name}_CardsMesh")
-        me.from_pydata(c_verts.tolist(), [], c_quads.tolist())
+        me.from_pydata(c_verts.tolist(), [], c_faces)
         me.update()
         uv_layer = me.uv_layers.new(name="UVMap")
         if len(c_uvs) == len(uv_layer.data):
             uv_layer.data.foreach_set("uv", c_uvs.astype(np.float32).ravel())
-        col_attr = me.color_attributes.new(name="strand_color", type="FLOAT_COLOR", domain="CORNER")
-        if len(c_fcols) > 0:
-            corner_rgba = np.ones((len(c_fcols) * 4, 4), dtype=np.float32)
-            corner_rgba[:, :3] = np.repeat(np.clip(c_fcols, 0.0, 1.0).astype(np.float32), 4, axis=0)
-            col_attr.data.foreach_set("color", corner_rgba.ravel())
+        col_attr = me.color_attributes.new(name="Color", type="BYTE_COLOR", domain="CORNER")
+        if len(c_lcols) == len(col_attr.data):
+            col_attr.data.foreach_set("color", c_lcols.astype(np.float32).ravel())
+        sc_attr = me.color_attributes.new(name="strand_color", type="FLOAT_COLOR", domain="CORNER")
+        if len(c_rawcols) == len(sc_attr.data):
+            sc_attr.data.foreach_set("color", c_rawcols.astype(np.float32).ravel())
+        col_ref = me.color_attributes.get("Color")
+        if col_ref is not None:
+            me.color_attributes.active_color = col_ref
         for p in me.polygons:
             p.use_smooth = True
+        if len(c_lnrms) == len(me.loops):
+            me.normals_split_custom_set(c_lnrms.tolist())
 
         obj = bpy.data.objects.new(name, me)
+        if on_alloc is not None:
+            on_alloc("object", obj)
         scene.collection.objects.link(obj)
         obj["angelo_mesh_to_hair_v1"] = True
         obj["angelo_output_mode"] = "HAIR_CARDS"
         if shader_mode != "NONE":
-            mat = _build_hair_cards_material(f"{name}_CardMat", base_color)
+            mat = build_upgraded_mesh_to_hair_card_material(
+                f"{name}_CardMat", base_color, resolution=1024, seed=seed, on_alloc=on_alloc,
+            )
             obj.data.materials.append(mat)
 
     else:  # POLY_CURVE
@@ -278,10 +202,14 @@ def materialize_mesh_to_hair(scene, payload):
                 sp.points[i].co = (float(co[0]), float(co[1]), float(co[2]), 1.0)
                 sp.points[i].radius = max(0.12, 1.0 - 0.86 * (i / float(max(1, n - 1))))
         obj = bpy.data.objects.new(name, cu)
+        if on_alloc is not None:
+            on_alloc("object", obj)
         scene.collection.objects.link(obj)
         obj["angelo_mesh_to_hair_v1"] = True
         if shader_mode != "NONE":
             mat = _build_hair_curves_material(f"{name}_HairMat", shader_mode, base_color, use_strand_color=False)
+            if on_alloc is not None:
+                on_alloc("material", mat)
             obj.data.materials.append(mat)
         if child_mult > 1:
             spread = max(0.0025, min(0.011, head_width * 0.019))
@@ -291,14 +219,24 @@ def materialize_mesh_to_hair(scene, payload):
         hv = np.asarray(payload["hair_verts"], dtype=np.float64)
         ht = np.asarray(payload["hair_tris"], dtype=np.int32)
         if len(ht) > 0:
-            extra_objs.append(_materialize_submesh(scene, f"{name}_IsolatedHair", hv, ht))
+            iso_h = _materialize_submesh(scene, f"{name}_IsolatedHair", hv, ht)
+            if on_alloc is not None:
+                on_alloc("object", iso_h)
+            extra_objs.append(iso_h)
         mv = np.asarray(payload["mannequin_verts"], dtype=np.float64)
         mt = np.asarray(payload["mannequin_tris"], dtype=np.int32)
         if len(mt) > 0:
-            extra_objs.append(_materialize_submesh(scene, f"{name}_KeyedMannequin", mv, mt))
+            iso_m = _materialize_submesh(scene, f"{name}_KeyedMannequin", mv, mt)
+            if on_alloc is not None:
+                on_alloc("object", iso_m)
+            extra_objs.append(iso_m)
 
+    apply_v2_materialization(scene, obj, payload, extra_objs, allow_file_export=allow_file_export, on_alloc=on_alloc)
     created_mats = [m for m in bpy.data.materials if m not in before_mats]
     created_ngs = [g for g in bpy.data.node_groups if g not in before_ngs]
+    if on_alloc is not None:
+        for g in created_ngs:
+            on_alloc("node_group", g)
     return obj, extra_objs, created_mats, created_ngs
 
 
@@ -308,8 +246,21 @@ def apply_mesh_to_hair_groom(context, obj, operation):
     p = operation["parameters"]
     scene = context.scene
 
-    src_verts, src_tris, src_rgb, src_is_srgb = _extract_world_triangles_and_colors(
-        obj, sample_colors=(p["chroma_key_mode"] != "OFF" or bool(p["sample_albedo"])),
+    abc_path_canon = None
+    if p.get("export_abc_path") is not None and str(p["export_abc_path"]).strip():
+        if str(p.get("output_mode") or "CURVES").upper() != "CURVES":
+            raise RefusalError("mesh_to_hair_groom: export_abc_path requires output_mode='CURVES'", code="VALIDATION")
+        abc_path_canon = str(require_write_path(p["export_abc_path"], forbid_symlinks=True))
+        if not abc_path_canon.lower().endswith(".abc"):
+            raise RefusalError("mesh_to_hair_groom: export_abc_path must end with '.abc'", code="VALIDATION")
+
+    use_despill_v2 = bool(p.get("despill_v2", True))
+    src_verts, src_tris, src_rgb, src_is_srgb, src_lookahead = _extract_world_triangles_and_colors(
+        obj,
+        sample_colors=(p["chroma_key_mode"] != "OFF" or bool(p["sample_albedo"])),
+        use_uv_lookahead=use_despill_v2,
+        key_rgb=p["chroma_key_color"],
+        return_lookahead=True,
     )
 
     scalp_obj = _resolve_obj(context, scene, p.get("scalp_object"))
@@ -326,8 +277,10 @@ def apply_mesh_to_hair_groom(context, obj, operation):
         col_v, col_t, _, _ = _extract_world_triangles_and_colors(col_obj, sample_colors=False)
 
     try:
-        res = solve_mesh_to_hair(
+        res = solve_mesh_to_hair_v2(
             src_verts, src_tris, source_tri_rgb=src_rgb,
+            source_colors_srgb=src_is_srgb,
+            source_tri_rgb_lookahead=src_lookahead,
             scalp_verts=scalp_v, scalp_tris=scalp_t,
             collision_verts=col_v, collision_tris=col_t,
             chroma_key_mode=p["chroma_key_mode"],
@@ -340,19 +293,23 @@ def apply_mesh_to_hair_groom(context, obj, operation):
             curl_amplitude=float(p["curl_amplitude"]),
             curl_frequency=float(p["curl_frequency"]),
             frizz_strength=float(p["frizz_strength"]),
+            strand_radius=float(p["strand_radius"]),
             collision_margin=float(p["collision_margin"]),
             sample_albedo=bool(p["sample_albedo"]),
             despill_strength=float(p["despill_strength"]),
             base_color=p["base_color"],
             seed=int(p["seed"]),
+            enable_facial_hair=bool(p.get("enable_facial_hair", False)),
+            enabled_regions=p.get("enabled_regions"),
+            facing_axis=str(p.get("facing_axis") or "AUTO"),
+            reconstruct_dermis=bool(p.get("reconstruct_dermis", False)),
+            despill_v2=use_despill_v2,
         )
     except ValueError as exc:
         raise RefusalError(f"mesh_to_hair_groom: {exc}", code="VALIDATION") from exc
 
-    # Convert sampled sRGB texture colors into Scene Linear RGB so Principled Hair BSDF / Principled BSDF
-    # match the source mesh's rich hair color instead of washing out 4x brighter.
     strand_colors = res["strand_colors"]
-    if bool(p["sample_albedo"]) and src_is_srgb:
+    if bool(p["sample_albedo"]) and src_is_srgb and not res.get("colors_already_linear"):
         strand_colors = srgb_to_linear(strand_colors)
     res["strand_colors"] = strand_colors
 
@@ -425,6 +382,10 @@ def apply_mesh_to_hair_groom(context, obj, operation):
         "strands": strands.tolist(),
         "macro_lock_ids": res["macro_lock_ids"].tolist(),
         "zone_ids": res["zone_ids"].tolist(),
+        "hair_region_ids": res["hair_region_ids"].tolist(),
+        "groom_guide": res["groom_guide"].tolist(),
+        "groom_root_uv": res["groom_root_uv"].tolist(),
+        "strand_radii": res["strand_radii"].tolist(),
         "strand_colors": res["strand_colors"].tolist(),
         "strand_radius": float(p["strand_radius"]),
         "child_multiplier": cmult,
@@ -436,6 +397,15 @@ def apply_mesh_to_hair_groom(context, obj, operation):
         "base_color": list(p["base_color"]),
         "unique_locks": int(res["unique_locks"]),
         "scalp_source": res["scalp_source"],
+        "write_ue5_attributes": bool(p.get("write_ue5_attributes", True)),
+        "reconstruct_dermis": bool(p.get("reconstruct_dermis", False)),
+        "reconstructed_scalp_verts": res["reconstructed_scalp_verts"].tolist() if p.get("reconstruct_dermis") else [],
+        "reconstructed_scalp_tris": res["reconstructed_scalp_tris"].tolist() if p.get("reconstruct_dermis") else [],
+        "export_abc_path": abc_path_canon,
+        "export_abc_preset": str(p.get("export_abc_preset") or "ALEMBIC_YUP_CM"),
+        "export_groups": p.get("export_groups"),
+        "ue5_scale": float(p.get("ue5_scale", 1.0)),
+        "ue5_offset_cm": list(p.get("ue5_offset_cm", [0.0, 0.0, 0.0])),
         "keep_isolated_mesh": bool(p.get("keep_isolated_mesh", False)),
         "hair_verts": res["hair_verts"].tolist() if p.get("keep_isolated_mesh") else [],
         "hair_tris": res["hair_tris"].tolist() if p.get("keep_isolated_mesh") else [],
@@ -449,7 +419,7 @@ def apply_mesh_to_hair_groom(context, obj, operation):
     if hasattr(context, "track_id") and hasattr(context, "extras"):
         context.extras.setdefault("v300_mesh_hair_builds", []).append(payload)
     else:
-        materialize_mesh_to_hair(scene, payload)
+        materialize_mesh_to_hair(scene, payload, allow_file_export=True)
         if p.get("hide_source_mesh"):
             obj.hide_viewport = True
 
@@ -472,4 +442,9 @@ def apply_mesh_to_hair_groom(context, obj, operation):
         "max_strand_length_m": round(float(res["max_strand_length"]), 4),
         "collision_pushes": int(res["collision_pushes"]),
         "dynamics_backend": sim_backend,
+        "region_counts": res["region_counts"],
+        "dermis_info": res["dermis_info"],
+        "despill_info": res["despill_info"],
+        "ue5_attributes": bool(p.get("write_ue5_attributes", True)),
+        "export_abc_path": abc_path_canon,
     })

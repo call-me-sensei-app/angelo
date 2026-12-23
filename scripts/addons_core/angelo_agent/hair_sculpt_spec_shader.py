@@ -335,7 +335,62 @@ def build_anime_hair_cel_material(head_frame, style_cfg=None, track_id=None):
     mix.inputs['Fac'].default_value = p['cel_emission_mix']
     nt.links.new(bsdf.outputs['BSDF'], mix.inputs[1])
     nt.links.new(em.outputs['Emission'], mix.inputs[2])
+    out.target = 'CYCLES'
+    out.name = out.label = 'Material Output (Cycles)'
+    out.is_active_output = True
     nt.links.new(mix.outputs['Shader'], out.inputs['Surface'])
+
+    # EEVEE output: Blender 5.3 AngeloNPRStylized per-light node group with real shadows, glossy & directional rim.
+    from .anime_npr_shader_group import (
+        NPR_GROUP_NAME,
+        default_terminator_linear,
+        get_or_create_npr_node_group,
+        instantiate_npr_group,
+    )
+    sh_rgba = (*p['shadow_rgb'], 1.0)
+    hi_rgba = (*p['highlight_rgb'], 1.0)
+    rim_rgba = (*p['rim_rgb'], 1.0)
+    base_rgba = (*p['base_rgb'], 1.0)
+    ng = get_or_create_npr_node_group(None)
+    if callable(track_id):
+        track_id(ng)
+    npr = instantiate_npr_group(
+        nt, None,
+        values={
+            'Shadow Color': sh_rgba,
+            'Shadow Floor': 0.72,
+            'AO Factor': 1.0,
+            'Shadow Threshold': 0.66,
+            'Shadow Softness': 0.035,
+            'Midtone Threshold': 0.82,
+            'Midtone Strength': 0.24,
+            'Terminator Color': default_terminator_linear(base_rgba, sh_rgba),
+            'Terminator Width': 0.06,
+            'Terminator Strength': 0.28,
+            'Cast Shadow Softness': 0.04,
+            'Cast Shadow Threshold': 0.45,
+            'Cast Shadow Crispness': 0.82,
+            'Specular Color': hi_rgba,
+            'Specular Strength': 0.24,
+            'Specular Roughness': 0.26,
+            'Specular Threshold': 0.48,
+            'Specular Softness': 0.06,
+            'Rim Color': rim_rgba,
+            'Rim Strength': min(0.55, max(0.0, float(p['rim_strength']) * 1.1)),
+            'Rim Threshold': 0.66,
+            'Rim Softness': 0.06,
+            'Rim Light Gating': 0.82,
+        },
+        links={'Base Color': final_col},
+        location=(420, 260),
+        name=NPR_GROUP_NAME,
+    )
+    out_eevee = nt.nodes.new('ShaderNodeOutputMaterial')
+    out_eevee.name = out_eevee.label = 'Material Output (EEVEE)'
+    out_eevee.target = 'EEVEE'
+    out_eevee.is_active_output = True
+    out_eevee.location = (760, 260)
+    nt.links.new(npr.outputs['Shader'], out_eevee.inputs['Surface'])
     from . import material_display_sync
     material_display_sync.sync(mat, material_display_sync.CREATED)
     return mat

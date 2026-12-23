@@ -13,6 +13,10 @@ from .cloth_refit_ops import check_readable_meshes
 from .cloth_st_knn import SpatioTemporalKnnDetector
 from .deformable_solver_colliders import _extract_evaluated_colliders, _make_evaluated_collider_query
 from .deformable_solver_core import DeformableSimSession
+from .garment_live_drape_controls import (
+    load_fold_shape_key, redrape_session, refresh_live_colliders,
+    save_fold_shape_key, set_live_macro_fabric, set_live_unbutton_count, set_live_wind,
+)
 from .garment_pattern_tools import read_piece_physics
 
 
@@ -113,7 +117,9 @@ class LiveDrapeSession:
     def __init__(self, garment_obj, body_obj=None, *, obstacles=(), depsgraph=None, fabric_preset=None,
                  clearance_mm=None, grab_max_force_n=2.0, crossing_repair=False):
         fabric_preset, overrides = motion_fabric(garment_obj, fabric_preset)
-        self.garment, self.body, self.fabric_preset = garment_obj, body_obj, fabric_preset
+        self.garment, self.body, self.obstacles, self.fabric_preset = garment_obj, body_obj, tuple(obstacles), fabric_preset
+        self.wind_vec, self.wind_speed, self.wind_dir = np.zeros(3, dtype=np.float64), 0.0, "FRONT"
+        self.macro_stretch_mult, self.macro_bend_mult, self.macro_damping, self.unbutton_top = 1.0, 1.0, None, 0
         self.phys, self.piece_cfg = resolve_fabric_physics(fabric_preset, overrides=overrides), read_piece_physics(garment_obj)
         self.pos, self.edges, self.rest_lens, self.bends, self.bend_rest, self.adj = _extract_cloth_topology(garment_obj)
         self.initial_pos, self.prev_pos, self.vel = self.pos.copy(), self.pos.copy(), np.zeros_like(self.pos)
@@ -144,6 +150,7 @@ class LiveDrapeSession:
                                      if 0 <= a < nv and 0 <= b < nv and a != b]
             except (ValueError, TypeError, KeyError):
                 pass
+        self._all_button_pairs = list(self.button_pairs)
         if raw_meta := garment_obj.data.get("angelo_pattern_meta"):
             try:
                 import json
@@ -208,6 +215,19 @@ class LiveDrapeSession:
     def close(self):
         if self._gpu_sim is not None:
             self._gpu_sim.close(); self._gpu_sim = None
+
+    refresh_colliders = refresh_live_colliders
+    set_wind = set_live_wind
+    set_macro_fabric = set_live_macro_fabric
+    set_unbutton_count = set_live_unbutton_count
+    redrape = redrape_session
+
+    def save_fold_snapshot(self, name="Fold_01"):
+        return save_fold_shape_key(self.garment, name=name, world_pos=self.pos)
+
+    def load_fold_snapshot(self, name):
+        self.pos[:] = load_fold_shape_key(self.garment, name)
+        self.vel[:] = 0.0; self._native_dirty = True
 
     def record_frame_shape_key(self):
         """Record current draped vertex positions as a timeline Shape Key for scrubbing & Fix This Frame."""
@@ -353,10 +373,10 @@ class LiveDrapeSession:
         if self.frozen or len(self.pos) == 0:
             return
         sub_dt = float(dt) / max(1, int(substeps))
-        damping = max(0.05, min(0.92, float(self.phys["damping"])))
+        damping = max(0.05, min(0.92, float(self.macro_damping if self.macro_damping is not None else self.phys["damping"])))
         str_mult = max(5.0 if self.strengthen_on else 1.0, float(self.piece_cfg["strengthen_factor"]) if self.strengthen_on else 1.0)
-        stretch_k = min(0.98, float(self.phys["stiffness"]) * (1.0 + 0.15 * math.log10(str_mult)))
-        bend_k = min(0.96, float(self.phys["bend_stiffness"]) * self.interlining_bend_mult * (1.0 + 0.35 * math.log10(str_mult)))
+        stretch_k = min(0.98, float(self.phys["stiffness"]) * self.macro_stretch_mult * (1.0 + 0.15 * math.log10(str_mult)))
+        bend_k = min(0.96, float(self.phys["bend_stiffness"]) * self.interlining_bend_mult * self.macro_bend_mult * (1.0 + 0.35 * math.log10(str_mult)))
         eff_rest = self.rest_lens * self.elastic_shrink
         pin_mask = np.zeros(len(self.pos), dtype=bool)
         if self.pinned:
@@ -376,8 +396,9 @@ class LiveDrapeSession:
                 self._gpu_sim.native.set_positions(self.pos, self.vel)
                 self._gpu_sim._last_native_pos, self._native_dirty = self.pos.copy(), False
             self._gpu_sim.gravity = np.array([0.0, 0.0, -9.81 if self.gravity_on else 0.0])
-            self._gpu_sim.cloth_k = 120.0 * float(self.phys["stiffness"]) * str_mult
-            self._gpu_sim.bend_k = 18.0 * float(self.phys["bend_stiffness"]) * self.interlining_bend_mult * str_mult
+            self._gpu_sim.wind_vec = self.wind_vec.copy()
+            self._gpu_sim.cloth_k = 120.0 * float(self.phys["stiffness"]) * self.macro_stretch_mult * str_mult
+            self._gpu_sim.bend_k = 18.0 * float(self.phys["bend_stiffness"]) * self.interlining_bend_mult * self.macro_bend_mult * str_mult
             self._gpu_sim.enable_crossing_repair = bool(self.crossing_repair)
             self._gpu_sim.report_crossings = bool(self.crossing_repair)
             stats = self._gpu_sim.step_frame(
@@ -399,6 +420,8 @@ class LiveDrapeSession:
             self.prev_pos[:] = self.pos
             if self.gravity_on:
                 self.vel[free_mask, 2] -= 9.81 * sub_dt
+            if np.any(self.wind_vec != 0.0):
+                self.vel[free_mask] += self.wind_vec[None, :] * (0.35 * sub_dt)
             self.vel *= (1.0 - damping * 0.25)
             self.pos[free_mask] += self.vel[free_mask] * sub_dt
             self._apply_force_grab_xpbd(free_mask, sub_dt)

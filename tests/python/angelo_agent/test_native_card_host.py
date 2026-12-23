@@ -1664,7 +1664,7 @@ class PopoverRoutingTests(HostCase):
             (shape_key_card.ShapeKeyCard(FakeSource(shape_key_card.Snapshot(active_name="Body", key_count=3))),
              "sync_mode", "COPY_VALUES", lambda c: c.sync_mode),
             (anime_card.AnimeCard(FakeSource(anime_card.Snapshot(names=("Cube",)))),
-             "style", "NPR_LIGHT", lambda c: c.style),
+             "style", "EEVEE_CEL", lambda c: c.style),
             (hand_grab_card.HandGrabCard(FakeSource(hand_grab_card.Snapshot(armature="Rig", props=("Cup",)))),
              "clearance", "2mm", lambda c: c.clearance),
         )

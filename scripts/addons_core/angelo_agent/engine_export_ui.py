@@ -22,7 +22,9 @@ TARGET_ITEMS = (("UNITY", "Unity", n_("Unity's own FBX profile (as Unity convert
                  n_("FBX with smoothing groups and without leaf bones")),
                 ("GODOT", "Godot", n_("glTF, Godot's recommended format, or FBX (Godot 4.3 and later)")),
                 ("ROBLOX", "Roblox Studio",  # i18n: product name
-                 n_("glTF (.glb) or FBX checked for Roblox Studio limits (20k tris, 4 bone weights, 20 MB)")))
+                 n_("glTF (.glb) or FBX checked for Roblox Studio limits (20k tris, 4 bone weights, 20 MB)")),
+                ("VRCHAT", "VRChat",  # i18n: product name
+                 n_("Unity/VRChat Avatar FBX (-Z Forward, Y Up, no leaf bones) with PC & Quest hair advisories")))
 FORMAT_ITEMS = (("AUTO", n_("Engine's Usual"), n_("FBX for Unity and Unreal Engine, glTF for Godot and Roblox Studio")),
                 ("FBX", "FBX", n_("Autodesk FBX (.fbx)")),
                 ("GLB", n_("glTF (.glb)"), n_("glTF 2.0 binary (.glb)")),
@@ -31,7 +33,7 @@ FORMAT_ITEMS = (("AUTO", n_("Engine's Usual"), n_("FBX for Unity and Unreal Engi
                 ("PROCEDURAL", n_("Procedural Motion (.zip)"),
                  n_("Active Pose Connector take and runtime source for a matching skeleton. Excludes the mesh")))
 EXTENSIONS = {"FBX": ".fbx", "GLB": ".glb", "VRM": ".vrm", "VRM0": ".vrm", "PROCEDURAL": ".zip"}
-DEFAULT_FORMAT = {"GODOT": "GLB", "UNITY": "FBX", "UNREAL": "FBX", "ROBLOX": "GLB"}
+DEFAULT_FORMAT = {"GODOT": "GLB", "UNITY": "FBX", "UNREAL": "FBX", "ROBLOX": "GLB", "VRCHAT": "FBX"}
 EXPORTED = n_("Exported {file} for {engine}. {verdict}")   # {verdict}: the report card's (engine_export_card)
 
 

@@ -798,6 +798,115 @@ class SealCheckTests(unittest.TestCase):
         self.assertFalse((cache / "other.cpython-313.opt-1.pyc").exists())
         self.assertFalse((cache / "other.cpython-313.opt-2.pyc").exists())
 
+    def test_prune_windows_install_layout_prunes_unused_and_packs_bytecode_without_symlinks(self):
+        """Windows portable installs (`<ver>/python/lib/site-packages`, `python3XX.dll`) prune unused build
+        packages, preserve `tzdata` and Windows distlib launchers, avoid symlinks in MaterialX, keep
+        pre-sitecustomize startup modules loose, and pack remaining checked-hash bytecode into `.angelo_bytecode.pak`."""
+        import py_compile
+
+        tag = sys.implementation.cache_tag
+        digits = tag.split("-", 1)[1]
+        win = self.folder / "AngeloWin"
+        ver = win / "5.3"
+        py_root = ver / "python"
+        py_lib = py_root / "lib"
+        site = py_lib / "site-packages"
+        scripts = ver / "scripts"
+        for d in (
+            py_root / "bin", py_root / "DLLs", py_root / "Scripts",
+            py_lib / "encodings", py_lib / "ensurepip", py_lib / "pydoc_data",
+            py_lib / "tkinter", py_lib / "idlelib", py_lib / "test",
+            site / "Cython", site / "cython-3.0.0.dist-info",
+            site / "setuptools", site / "setuptools-70.0.0.dist-info",
+            site / "mesonbuild", site / "meson-1.9.1.dist-info",
+            site / "tzdata", site / "tzdata-2025.1.dist-info",
+            site / "numpy/_core", site / "pip/_vendor/distlib",
+            site / "useful_pkg", site / "MaterialX/libraries",
+            win / "lib/materialx/libraries", scripts / "startup",
+        ):
+            d.mkdir(parents=True, exist_ok=True)
+
+        (win / "Angelo.exe").write_bytes(b"MZ")
+        (py_root / "bin/python.exe").write_bytes(b"MZ")
+        (py_root / f"bin/python{digits}.dll").write_bytes(b"MZ")
+        (py_root / "bin/python3.dll").write_bytes(b"MZ")
+        (py_root / "DLLs/_tkinter.pyd").write_bytes(b"tk")
+        (py_root / "DLLs/_curses.pyd").write_bytes(b"cur")
+        (py_root / "Scripts/cython.exe").write_bytes(b"cy")
+        (py_lib / "ensurepip/stub.py").write_text("x = 1\n")
+        (py_lib / "pydoc_data/topics.py").write_text("x = 1\n")
+        (py_lib / "tkinter/__init__.py").write_text("x = 1\n")
+        (py_lib / "test/test_big.py").write_text("x = 1\n")
+        (site / "Cython/__init__.py").write_text("x = 1\n")
+        (site / "setuptools/__init__.py").write_text("x = 1\n")
+        (site / "mesonbuild/__init__.py").write_text("x = 1\n")
+        (site / "tzdata/__init__.py").write_text("TZ = 'UTC'\n")
+        (site / "numpy/_core/_multiarray_tests.cp313-win_amd64.pyd").write_bytes(b"tst")
+        (site / "pip/_vendor/distlib/t64.exe").write_bytes(b"MZ")
+        (win / "lib/materialx/libraries/a.mtlx").write_text("<materialx/>\n")
+        (site / "MaterialX/libraries/a.mtlx").write_text("<materialx/>\n")
+
+        # Real modules: pre-sitecustomize startup modules (flat python/lib/<mod>.py) vs normal packed modules.
+        pre_os = py_lib / "os.py"
+        pre_nt = py_lib / "ntpath.py"
+        pre_enc = py_lib / "encodings/utf_8.py"
+        pkg_mod = site / "useful_pkg/mod.py"
+        boot_mod = scripts / "startup/boot.py"
+        for src in (pre_os, pre_nt, pre_enc, pkg_mod, boot_mod, site / "tzdata/__init__.py"):
+            src.write_text("VALUE = 7\n", encoding="utf-8")
+            rel = src.relative_to(ver).as_posix()
+            cfile = src.parent / "__pycache__" / f"{src.stem}.{tag}.pyc"
+            py_compile.compile(str(src), cfile=str(cfile), dfile=rel, doraise=True,
+                               invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+        # Checked-hash opt-1/opt-2 startup caches must survive pruning on Windows.
+        for level in (1, 2):
+            copt = pre_os.parent / "__pycache__" / f"os.{tag}.opt-{level}.pyc"
+            py_compile.compile(str(pre_os), cfile=str(copt), dfile="python/lib/os.py", doraise=True,
+                               optimize=level, invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+
+        rc = prune_bundle.main([str(win), "--apply", "--skip-strip"])
+        self.assertEqual(rc, 0)
+
+        for gone in (
+            site / "Cython", site / "setuptools", site / "mesonbuild",
+            py_lib / "ensurepip", py_lib / "pydoc_data", py_lib / "tkinter", py_lib / "idlelib", py_lib / "test",
+            py_root / "DLLs/_tkinter.pyd", py_root / "DLLs/_curses.pyd",
+            py_root / "Scripts/cython.exe",
+            site / "numpy/_core/_multiarray_tests.cp313-win_amd64.pyd",
+        ):
+            self.assertFalse(gone.exists(), f"{gone} should be pruned")
+
+        # Windows-specific preservations.
+        self.assertTrue((site / "tzdata/__init__.py").is_file(), "tzdata must stay on Windows")
+        self.assertTrue((site / "pip/_vendor/distlib/t64.exe").is_file(), "pip launcher stays on Windows")
+        self.assertFalse((site / "MaterialX/libraries/a.mtlx").is_symlink(), "no symlinks on Windows")
+
+        # Pre-sitecustomize startup modules remain loose (including opt-1/opt-2).
+        for src in (pre_os, pre_nt, pre_enc):
+            self.assertTrue((src.parent / "__pycache__" / f"{src.stem}.{tag}.pyc").is_file(), src)
+        self.assertTrue((pre_os.parent / "__pycache__" / f"os.{tag}.opt-1.pyc").is_file())
+        self.assertTrue((pre_os.parent / "__pycache__" / f"os.{tag}.opt-2.pyc").is_file())
+
+        # Non-startup modules are packed into .angelo_bytecode.pak and their loose .pyc removed.
+        for src in (pkg_mod, boot_mod, site / "tzdata/__init__.py"):
+            self.assertFalse((src.parent / "__pycache__" / f"{src.stem}.{tag}.pyc").exists(), src)
+        pak = ver / ".angelo_bytecode.pak"
+        self.assertTrue(pak.is_file())
+        self.assertTrue((ver / ".angelo_sealed_bytecode").is_file())
+        entries = prune_bundle._read_existing_pak(pak, tag)
+        self.assertIn("scripts/startup/boot.py", entries)
+        self.assertIn("python/lib/site-packages/useful_pkg/mod.py", entries)
+        self.assertIn("python/lib/site-packages/tzdata/__init__.py", entries)
+        self.assertNotIn("python/lib/os.py", entries)
+
+        probe_report = seal_probe.bytecode([str(py_lib), str(scripts)])
+        self.assertEqual(probe_report["files"], 6)
+        self.assertEqual(probe_report["pak_files"], 3)
+        self.assertEqual(probe_report["stale"], [])
+        self.assertEqual(probe_report["unchecked"], [])
+        self.assertEqual(probe_report["missing"], [])
+        self.assertEqual(probe_report["pak_errors"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -38,13 +38,16 @@ class ComboCard(MotionCard):
     drag_action, reorder_action = "move_panel", "pose"
     scene_actions = frozenset({"mode", "capture", "recall", "replace", "generate", "refine", "load", "insert",
                                "start", "play", "drop_clip", "nudge_clip", "drag_clip", "generate_all_gaps",
-                               "revise_gap", "toggle_ghost", "set_transition_mode", "check_joins"})
+                               "revise_gap", "toggle_ghost", "set_transition_mode", "check_joins",
+                               "prompt_add", "prompt_shorter", "prompt_longer", "prompt_toggle_chain",
+                               "prompt_remove", "prompt_generate", "prompt_seed_dec", "prompt_seed_inc",
+                               "prompt_seed_rand"})
     open_section = anchor = playing = saved_uid = None
     dirty = closing = False
     pending_insert = None
 
     def __init__(self, rig):
-        from . import motion_combo as poses
+        from . import motion_combo as poses, motion_combo_prompt_ui as prompt_ui
         super().__init__(rig, ("free", None))
         self.entries, self.effects, self.past, self.future = [], [], [], []
         self.selected, self.start = 0, 1
@@ -54,6 +57,13 @@ class ComboCard(MotionCard):
         self.transition_mode = (self.timeline_items[0].get("transition_mode", "AUDITION_CUT") if self.timeline_items else "AUDITION_CUT")
         self.show_ghost_overlay, self.status_note = False, ""
         self.last_check_report, self.contact_anchors, self.clearance_warnings = None, [], []
+        prompt_ui.init_prompt_state(self, saved)
+
+    def editor_fields(self):
+        from . import motion_combo_prompt_ui as prompt_ui; return prompt_ui.prompt_editor_fields(self)
+
+    def key_event(self, event, host):
+        from . import motion_combo_prompt_ui as prompt_ui; return prompt_ui.prompt_key_event(self, event, host)
 
     def _auto_key(self):
         scene = card_scene.scene_of(self) if hasattr(self, "opened_scene") else None
@@ -63,40 +73,32 @@ class ComboCard(MotionCard):
         rig = self.rig_object()
         action = _action(rig)
         scene = card_scene.scene_of(self) if hasattr(self, "opened_scene") else None
+        from . import motion_combo_prompt_ui as prompt_ui
         return super().version() + (self.anchor, self.playing, getattr(rig, "mode", None),
                                     (scene.frame_current, scene.frame_subframe) if scene and not self.playing else None,
                                     getattr(action, "session_uid", None), self._auto_key(),
                                     self.show_ghost_overlay, len(self.timeline_items), len(self.transitions),
-                                    self.transition_mode, self.status_note, self.last_check_report is not None)
+                                    self.transition_mode, self.status_note, self.last_check_report is not None,
+                                    prompt_ui.prompt_version(self))
 
     def closed(self, how):
         preview.clear_ghost_path_overlay()
         super().closed(how)
 
-    def _effective_timeline_items(self):
-        return ops.effective_timeline_items(self)
-
-    def _refresh_ghost_overlay(self):
-        ops.refresh_ghost_overlay(self)
+    def _effective_timeline_items(self): return ops.effective_timeline_items(self)
+    def _refresh_ghost_overlay(self): ops.refresh_ghost_overlay(self)
+    def drag(self, x, top): self.anchor = x, top
+    def _timing(self): return list(spec.timing([e[0] for e in self.entries], self.start))
 
     def job_finished(self):
         if self.phase == "done":
             if self.pending_insert is not None:
                 self.entries, self.selected = self.pending_insert
-                self.past.clear()
-                self.future.clear()
-            self.saved_uid = self.record["receipt"]["action_uid"]
-            self.dirty = False
+                self.past.clear(); self.future.clear()
+            self.saved_uid, self.dirty = self.record["receipt"]["action_uid"], False
         else:
-            self.error = self.failure_reason()
-            self.phase = "compose"
+            self.error, self.phase = self.failure_reason(), "compose"
         self.pending_insert = None
-
-    def drag(self, x, top):
-        self.anchor = x, top
-
-    def _timing(self):
-        return list(spec.timing([e[0] for e in self.entries], self.start))
 
     def _recall_frame(self, rig):
         # Only a clean take has an arrival time on the active action. Keep drafts on the playhead.
@@ -146,6 +148,7 @@ class ComboCard(MotionCard):
             b.notice("warn", iface_(T.SAVE))
         else:
             if times:
+                self.selected = max(0, min(int(self.selected), len(times) - 1))
                 preview.strip(b, self.entries, self.selected, times, lambda f: iface_(T.FRAME, frame=f))
                 b.paragraph(iface_(T.SELECTED, index=self.selected + 1, total=len(times),
                                    frame=times[self.selected][0]), 12.5, kit.MUTED)
@@ -382,7 +385,7 @@ class ComboCard(MotionCard):
             self.closing = False
         elif action == "pose":
             self.selected = int(value)
-        elif action in ("edit", "effects", "clips"):
+        elif action in ("edit", "effects", "clips", "prompts"):
             self.open_section = None if self.open_section == action else action
         elif action == "toggle_ghost":
             self.show_ghost_overlay = not self.show_ghost_overlay
@@ -396,8 +399,8 @@ class ComboCard(MotionCard):
             self.error = ""
             try:
                 self._perform(action, value, host)
-            except (ValueError, RuntimeError, ReferenceError, KeyError, IndexError):
-                self.error = iface_(T.CHANGED)
+            except (ValueError, RuntimeError, ReferenceError, KeyError, IndexError) as err:
+                self.error = str(err) if str(action).startswith("prompt_") else iface_(T.CHANGED)
         self._version += 1
         host.redraw()
 
@@ -474,7 +477,8 @@ class ANGELO_OT_motion_combo(Operator):
         return {'FINISHED'}
 
 
-CLASSES = (ANGELO_OT_motion_combo, *ops.EXTRA_CLASSES)
+from . import motion_prompt_ops as _prompt_ops
+CLASSES = (ANGELO_OT_motion_combo, *ops.EXTRA_CLASSES, *_prompt_ops.CLASSES)
 
 
 def register():

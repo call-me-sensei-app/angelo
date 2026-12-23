@@ -50,6 +50,30 @@ DENIED_PREFIXES = ("GeometryNodeImport", "GeometryNodeTool", "GeometryNodeVolume
 COMPATIBLE_DATA = frozenset({"VALUE", "INT", "BOOLEAN", "VECTOR", "RGBA", "ROTATION", "MATRIX"})
 
 
+def _require_count_mode(node, *, attr="mode", allowed=("COUNT",)):
+    """Refuse length/resolution/evaluated curve or line modes whose output count is unbounded."""
+    val = getattr(node, attr, None)
+    if val is not None and str(val).upper() not in allowed:
+        raise NodeRuleError(f"UNSUPPORTED_NODE_MODE: {node.bl_idname} {attr}={val!r} is unbounded", code="UNSUPPORTED")
+    msock = find_socket(getattr(node, "inputs", ()), "Mode")
+    if msock is not None:
+        if getattr(msock, "is_linked", False):
+            raise NodeRuleError(f"UNSUPPORTED_NODE_MODE: {node.bl_idname} linked Mode is unbounded", code="UNSUPPORTED")
+        mval = getattr(msock, "default_value", None)
+        if mval is not None and str(mval).upper() not in allowed:
+            raise NodeRuleError(f"UNSUPPORTED_NODE_MODE: {node.bl_idname} Mode={mval!r} is unbounded", code="UNSUPPORTED")
+
+
+def _mesh_line_bound(node, _parents):
+    _require_count_mode(node, attr="count_mode", allowed=("TOTAL", "COUNT"))
+    return _literal(node, "Count")
+
+
+def _curve_count_bound(node, parents):
+    _require_count_mode(node, attr="mode", allowed=("COUNT",))
+    return max(parents, default=0) * max(1, _literal(node, "Count"))
+
+
 def _count(name):
     return lambda node, parents: _literal(node, name)
 
@@ -78,9 +102,9 @@ GEOMETRY_BOUNDS = {
     "GeometryNodeMeshCube": lambda node, parents: 2 * sum(_literal(node, "Vertices " + a) * _literal(node, "Vertices " + b)
                                                          for a, b in (("X", "Y"), ("Y", "Z"), ("Z", "X"))),
     "GeometryNodeMeshCircle": lambda node, parents: _literal(node, "Vertices") + 1,
-    "GeometryNodeMeshLine": _count("Count"),
+    "GeometryNodeMeshLine": _mesh_line_bound,
     "GeometryNodeMeshUVSphere": lambda node, parents: _literal(node, "Segments") * (_literal(node, "Rings") + 1),
-    "GeometryNodeMeshIcoSphere": lambda node, parents: 10 * 4 ** min(_literal(node, "Subdivisions"), 10) + 2,
+    "GeometryNodeMeshIcoSphere": lambda node, parents: 10 * 4 ** min(int(_literal(node, "Subdivisions")), 10) + 2,
     "GeometryNodeMeshCylinder": lambda node, parents: _literal(node, "Vertices") * (
         _literal(node, "Side Segments") + 1 + 2 * _literal(node, "Fill Segments")) + 2,
     "GeometryNodeMeshCone": lambda node, parents: _literal(node, "Vertices") * (
@@ -93,16 +117,16 @@ GEOMETRY_BOUNDS = {
     "GeometryNodeCurvePrimitiveBezierSegment": _count("Resolution"),
     "GeometryNodeCurveSpiral": lambda node, parents: _literal(node, "Resolution") * max(1, math.ceil(_literal(node, "Rotations"))),
     "GeometryNodeCurveStar": lambda node, parents: 2 * _literal(node, "Points"),
-    "GeometryNodeSubdivideMesh": lambda node, parents: max(parents, default=0) * 4 ** _literal(node, "Level"),
-    "GeometryNodeSubdivisionSurface": lambda node, parents: max(parents, default=0) * 4 ** _literal(node, "Level"),
+    "GeometryNodeSubdivideMesh": lambda node, parents: max(parents, default=0) * 4 ** min(int(_literal(node, "Level")), 12),
+    "GeometryNodeSubdivisionSurface": lambda node, parents: max(parents, default=0) * 4 ** min(int(_literal(node, "Level")), 12),
     "GeometryNodeExtrudeMesh": lambda node, parents: max(parents, default=0) * 6,
     "GeometryNodeDuplicateElements": lambda node, parents: max(parents, default=0) * max(1, _literal(node, "Amount")),
     "GeometryNodeTriangulate": lambda node, parents: max(parents, default=0) * 2,
     "GeometryNodeDualMesh": lambda node, parents: max(parents, default=0) * 4,
     "GeometryNodeSplitEdges": lambda node, parents: max(parents, default=0) * 4,
     "GeometryNodeFillCurve": lambda node, parents: max(parents, default=0) * 2,
-    "GeometryNodeResampleCurve": lambda node, parents: max(parents, default=0) * max(1, _literal(node, "Count")),
-    "GeometryNodeCurveToPoints": lambda node, parents: max(parents, default=0) * max(1, _literal(node, "Count")),
+    "GeometryNodeResampleCurve": _curve_count_bound,
+    "GeometryNodeCurveToPoints": _curve_count_bound,
     "GeometryNodeSubdivideCurve": lambda node, parents: max(parents, default=0) * (_literal(node, "Cuts") + 1),
     "GeometryNodeFilletCurve": lambda node, parents: max(parents, default=0) * max(1, _literal(node, "Count")),
     "GeometryNodeCurveToMesh": lambda node, parents: max(1, parents[0] if parents else 0) * max(1, parents[1] if len(parents) > 1 else 1),
@@ -180,15 +204,41 @@ def screen_definition(definition, family):
         json_value(value, name)
 
 
-def _literal(node, name):
-    """An unlinked numeric input's value; a linked amplifier input has no static bound."""
-    value = _unlinked(node, name).default_value
+_ACTIVE_MODIFIER = None
+_ACTIVE_TREE = None
+
+
+def _literal(node, name, modifier=None):
+    """An unlinked numeric input's value, or a modifier-bound NodeGroupInput scalar."""
+    mod = modifier if modifier is not None else _ACTIVE_MODIFIER
+    socket = find_socket(node.inputs, name)
+    if socket is None:
+        raise NodeRuleError("%s has no %s input in this build" % (node.bl_idname, name), code="UNSUPPORTED")
+    if socket.is_linked:
+        if mod is not None:
+            from .v330_live_gn_registry import resolve_modifier_linked_scalar
+            resolved = resolve_modifier_linked_scalar(socket, mod, _ACTIVE_TREE)
+            if resolved is not None:
+                return max(0, resolved)
+        raise NodeRuleError("AMPLIFIER_INPUT_LINKED: %s %s must be a literal value" % (node.bl_idname, name), code="UNSUPPORTED")
+    value = socket.default_value
     return max(0, value) if isinstance(value, (int, float)) else 0
 
 
-def _vector(node, name):
-    """An unlinked vector input's component sizes."""
-    return [abs(float(value)) for value in _unlinked(node, name).default_value]
+def _vector(node, name, modifier=None):
+    """An unlinked vector input's component sizes, or a modifier-bound NodeGroupInput vector."""
+    mod = modifier if modifier is not None else _ACTIVE_MODIFIER
+    socket = find_socket(node.inputs, name)
+    if socket is None:
+        raise NodeRuleError("%s has no %s input in this build" % (node.bl_idname, name), code="UNSUPPORTED")
+    if socket.is_linked:
+        if mod is not None:
+            from .v330_live_gn_registry import resolve_modifier_linked_vector
+            resolved = resolve_modifier_linked_vector(socket, mod, _ACTIVE_TREE)
+            if resolved is not None:
+                return resolved
+        raise NodeRuleError("AMPLIFIER_INPUT_LINKED: %s %s must be a literal value" % (node.bl_idname, name), code="UNSUPPORTED")
+    return [abs(float(value)) for value in socket.default_value]
 
 
 def _unlinked(node, name):
@@ -201,12 +251,15 @@ def _unlinked(node, name):
 
 
 def find_socket(collection, name):
-    """A socket by identifier, else the first enabled one with this name."""
+    """An enabled socket by identifier, else the first enabled one with this name, else any exact identifier."""
     for socket in collection:
-        if socket.identifier == name:
+        if socket.identifier == name and getattr(socket, "enabled", True):
             return socket
     for socket in collection:
         if socket.name == name and getattr(socket, "enabled", True):
+            return socket
+    for socket in collection:
+        if socket.identifier == name:
             return socket
     return None
 
@@ -220,11 +273,42 @@ def compatible(output, input_socket):
     return output.type in COMPATIBLE_DATA and input_socket.type in COMPATIBLE_DATA
 
 
-def tree_bound(tree, input_count, input_area=None):
+def _scatter_obj_info_key(node, tree, scatter_object_bounds):
+    if not scatter_object_bounds or node.bl_idname != "GeometryNodeObjectInfo":
+        return None
+    obj_sock = find_socket(getattr(node, "inputs", ()), "Object")
+    if obj_sock is None:
+        return None
+    sp = obj_sock.as_pointer() if hasattr(obj_sock, "as_pointer") else id(obj_sock)
+    src = getattr(obj_sock, "links", None) or [
+        lk for lk in (getattr(tree, "links", ()) or ())
+        if (lk.to_socket.as_pointer() if hasattr(lk.to_socket, "as_pointer") else id(lk.to_socket)) == sp
+    ]
+    valid = [lk for lk in src if getattr(lk, "is_valid", True) and not getattr(lk, "is_muted", False)]
+    if len(valid) == 1 and getattr(valid[0].from_node, "bl_idname", "") == "NodeGroupInput":
+        sname = getattr(valid[0].from_socket, "name", "")
+        if sname in scatter_object_bounds:
+            return sname
+    return None
+
+
+def tree_bound(tree, input_count, input_area=None, modifier=None, *, scatter_object_bounds=None):
     """The evaluated-vertex bound of a geometry tree read from its nodes, or raise (no evaluation).
 
     ``input_area`` returns the group input's surface area, or is None when it is unknown.
+    ``modifier`` enables reading concrete ``NodeGroupInput``-driven scalar/vector bounds.
+    ``scatter_object_bounds`` is strictly for verified ``SCATTER`` kit trees: ``{socket_name: (count, area)}``.
     """
+    global _ACTIVE_MODIFIER, _ACTIVE_TREE
+    prev_mod, prev_tree = _ACTIVE_MODIFIER, _ACTIVE_TREE
+    _ACTIVE_MODIFIER, _ACTIVE_TREE = modifier, tree
+    try:
+        return _tree_bound_inner(tree, input_count, input_area, scatter_object_bounds=scatter_object_bounds)
+    finally:
+        _ACTIVE_MODIFIER, _ACTIVE_TREE = prev_mod, prev_tree
+
+
+def _tree_bound_inner(tree, input_count, input_area=None, *, scatter_object_bounds=None):
     incoming = {node: [] for node in tree.nodes}
     for link in tree.links:
         if link.to_socket.type == "GEOMETRY" and link.from_socket.type == "GEOMETRY":
@@ -236,6 +320,8 @@ def tree_bound(tree, input_count, input_area=None):
         if node not in areas:
             if node.bl_idname == "NodeGroupInput":
                 areas[node] = input_area() if input_area is not None else None
+            elif (skey := _scatter_obj_info_key(node, tree, scatter_object_bounds)) is not None:
+                areas[node] = scatter_object_bounds[skey][1]
             elif node.bl_idname in AREA_SOURCES:
                 areas[node] = AREA_SOURCES[node.bl_idname](node)
             elif node.bl_idname in AREA_KEEPING:
@@ -255,6 +341,8 @@ def tree_bound(tree, input_count, input_area=None):
         visiting.discard(node)
         if node.bl_idname == "NodeGroupInput":
             count = input_count
+        elif (skey := _scatter_obj_info_key(node, tree, scatter_object_bounds)) is not None:
+            count = int(scatter_object_bounds[skey][0])
         elif node.bl_idname in AREA_BOUNDS:
             surfaces = [area(parent) for parent in incoming[node]]
             count = int(AREA_BOUNDS[node.bl_idname](node, parents, None if None in surfaces else sum(surfaces)))

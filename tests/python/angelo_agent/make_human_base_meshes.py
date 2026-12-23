@@ -1,18 +1,17 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Make the Human Base Meshes Angelo bundles, and their facts, from Blender's own asset bundle.
+"""Make the Human Base Meshes Angelo bundles and mirrors, and their facts, from Blender's own asset bundle.
 
 Blender publishes the Human Base Meshes (CC0, by the Blender community and the
-Blender Studio) as one 49 MB file. Angelo ships the assets one file each, so a
-script appends one head without reading the rest, and
+Blender Studio) as one 49 MB file. Angelo ships 21 assets one file each in
+``human_base_meshes/`` (every asset whose Multires carries at most one level),
+so a script appends one head without reading the rest, and offers the four
+heavy Multires assets (4 to 13 MB each, together 85 % of the bundle) as
+on-demand downloads from Angelo's mirror (``OPTIONAL_MIRROR``, pinned by size
+and SHA-256 in ``human_base_meshes.json``, fetched by ``base_mesh_downloads``).
 ``angelo_blender_api`` domain BASE_MESHES answers from
 ``human_base_meshes.json`` (``human_base_meshes.py``): each asset's objects,
 sizes, topology, modifiers, a few landmarks and the face-set regions.
-
-Which assets: every asset whose Multires carries at most one level. The four
-with more (the realistic bodies and skull at three levels, the planar head at
-five) are 4 to 13 MB each and together 85 % of the bundle; their shapes are
-the same bodies the stylised and primitive assets give a start for.
 
 Each asset is moved so the bounding box of its meshes is centred on the origin
 (the bundle lays them out side by side), keeping rotation and scale; nothing
@@ -22,10 +21,15 @@ they are what a script that appends the file finds.
 Run in a stock background Blender with the official zip (checked against its
 pinned SHA-256)::
 
-    Blender -b --factory-startup --disable-autoexec --python make_human_base_meshes.py -- ZIP [--check]
+    Blender -b --factory-startup --disable-autoexec --python make_human_base_meshes.py -- ZIP [--check] [--optional-out DIR] [--optional-only]
 
 ``--check`` compares the facts with the committed table and the committed
 files' digests without writing (a Blender upgrade that reads them otherwise).
+``--optional-out DIR`` writes the four on-demand ``.blend`` files (plus
+``LICENSE.txt`` and ``SHA256SUMS`` for ``scripts/angelo/publish_base_meshes.py``)
+into ``DIR`` and their 96 px preview PNGs into ``assets/base_mesh_thumbs/``.
+``--optional-only`` leaves the 21 committed bundled ``.blend`` files and their
+recorded digests untouched while updating the four on-demand entries.
 """
 
 import hashlib
@@ -33,9 +37,12 @@ import json
 import math
 import os
 import re
+import shutil
+import struct
 import sys
 import tempfile
 import zipfile
+import zlib
 from pathlib import Path
 
 import bpy
@@ -43,6 +50,9 @@ import bpy
 ADDON = Path(__file__).resolve().parents[3] / "scripts/addons_core/angelo_agent"
 TABLE = ADDON / "human_base_meshes.json"
 FILES = ADDON / "human_base_meshes"
+THUMBS = ADDON / "assets" / "base_mesh_thumbs"
+THUMB_SIZE = 96
+OPTIONAL_MIRROR = "https://downloads.angelo.studio/base-meshes/v1.4.1"
 SOURCE = {
     "name": "Human Base Meshes: Asset Bundle",
     "version": "1.4.1",
@@ -257,47 +267,151 @@ def _facts(idb, objects, depsgraph, file_name, data, catalog):
     return asset
 
 
+def _encode_png_rgba(width, height, rgba_rows):
+    """Encode an 8-bit RGBA, non-interlaced PNG (decoded by ``base_mesh_thumbs.decode_png``)."""
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+
+    raw = b"".join(b"\x00" + row for row in rgba_rows)
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", ihdr)
+            + chunk(b"IDAT", zlib.compress(raw, 9))
+            + chunk(b"IEND", b""))
+
+
+def _thumb_png(idb, size=THUMB_SIZE):
+    """Extract ``idb.preview`` as a crisp ``size`` x ``size`` RGBA PNG with transparent background."""
+    preview = getattr(idb, "preview", None)
+    if preview is None:
+        raise SystemExit("%s has no embedded asset preview" % idb.name)
+    pw, ph = int(preview.image_size[0]), int(preview.image_size[1])
+    if pw <= 0 or ph <= 0:
+        raise SystemExit("%s preview has empty size (%dx%d)" % (idb.name, pw, ph))
+    pixels = list(preview.image_pixels_float)
+    sx, sy = pw / size, ph / size
+    rows = []
+    for oy in range(size):
+        # PNG row 0 is the top; Blender preview row ph - 1 is the top.
+        y0_top, y1_top = oy * sy, (oy + 1) * sy
+        y_low = max(0, int(math.floor(ph - y1_top)))
+        y_high = min(ph, int(math.ceil(ph - y0_top)))
+        row = bytearray(size * 4)
+        for ox in range(size):
+            x0, x1 = ox * sx, (ox + 1) * sx
+            x_low = max(0, int(math.floor(x0)))
+            x_high = min(pw, int(math.ceil(x1)))
+            ra = ga = ba = aa = weight_sum = 0.0
+            for py in range(y_low, y_high):
+                py_top0, py_top1 = ph - (py + 1), ph - py
+                wy = min(y1_top, py_top1) - max(y0_top, py_top0)
+                if wy <= 0.0:
+                    continue
+                base = py * pw
+                for px in range(x_low, x_high):
+                    wx = min(x1, px + 1) - max(x0, px)
+                    if wx <= 0.0:
+                        continue
+                    w = wx * wy
+                    idx = (base + px) * 4
+                    a = max(0.0, min(1.0, pixels[idx + 3]))
+                    ra += max(0.0, min(1.0, pixels[idx])) * a * w
+                    ga += max(0.0, min(1.0, pixels[idx + 1])) * a * w
+                    ba += max(0.0, min(1.0, pixels[idx + 2])) * a * w
+                    aa += a * w
+                    weight_sum += w
+            if weight_sum > 0.0 and aa > 1e-6:
+                r, g, b, a = ra / aa, ga / aa, ba / aa, aa / weight_sum
+            else:
+                r = g = b = a = 0.0
+            off = ox * 4
+            row[off] = max(0, min(255, int(round(r * 255.0))))
+            row[off + 1] = max(0, min(255, int(round(g * 255.0))))
+            row[off + 2] = max(0, min(255, int(round(b * 255.0))))
+            row[off + 3] = max(0, min(255, int(round(a * 255.0))))
+        rows.append(bytes(row))
+    return _encode_png_rgba(size, size, rows)
+
+
+def _parse_args(argv):
+    zip_path = argv[0]
+    rest = argv[1:]
+    check = "--check" in rest
+    optional_only = "--optional-only" in rest
+    optional_out = None
+    if "--optional-out" in rest:
+        idx = rest.index("--optional-out")
+        if idx + 1 >= len(rest):
+            raise SystemExit("--optional-out requires a directory path")
+        optional_out = Path(rest[idx + 1])
+    return zip_path, check, optional_out, optional_only
+
+
 def main(argv):
-    zip_path, check = argv[0], "--check" in argv[1:]
+    zip_path, check, optional_out, optional_only = _parse_args(argv)
     digest = hashlib.sha256(Path(zip_path).read_bytes()).hexdigest()
     if digest != SOURCE["sha256"]:
         raise SystemExit("%s is not the pinned bundle (sha256 %s)" % (zip_path, digest))
+    existing = json.loads(TABLE.read_text(encoding="utf-8")) if TABLE.is_file() else {}
+    existing_by_file = {asset["file"]: asset for asset in existing.get("assets", ())}
     with tempfile.TemporaryDirectory() as work:
         with zipfile.ZipFile(zip_path) as archive:
             source_blend = archive.extract(BLEND, work)
         blend_digest = hashlib.sha256(Path(source_blend).read_bytes()).hexdigest()
         bpy.ops.wm.open_mainfile(filepath=source_blend, load_ui=False, use_scripts=False)
         depsgraph = bpy.context.evaluated_depsgraph_get()
-        out = Path(work) / "out"
-        out.mkdir()
+        out_bundled = Path(work) / "bundled"
+        out_optional = Path(work) / "optional"
+        out_thumbs = Path(work) / "thumbs"
+        out_bundled.mkdir()
+        out_optional.mkdir()
+        out_thumbs.mkdir()
         table = {"source": dict(SOURCE, blend=BLEND, blend_sha256=blend_digest),
-                 "blender_version": ".".join(str(part) for part in bpy.app.version),
-                 "selection": "every asset whose Multires has at most %d level" % MAX_MULTIRES_LEVELS,
+                 "blender_version": existing.get("blender_version", ".".join(str(part) for part in bpy.app.version))
+                 if optional_only else ".".join(str(part) for part in bpy.app.version),
+                 "selection": "bundled when Multires has at most %d level; heavier Multires assets downloaded on demand"
+                              % MAX_MULTIRES_LEVELS,
+                 "optional_mirror": OPTIONAL_MIRROR,
                  "placement": "each asset is centred on the origin (the box of all its meshes); +X is its left and it faces -Y",
                  "assets": [], "left_out": []}
         for idb, objects in _assets():
             levels = max((_multires_levels(o) for o in objects), default=0)
-            if levels > MAX_MULTIRES_LEVELS:
-                table["left_out"].append({"name": idb.name.strip(), "multires_levels": levels})
-                continue
-            _place(objects, depsgraph)
-            depsgraph = bpy.context.evaluated_depsgraph_get()
+            optional = levels > MAX_MULTIRES_LEVELS
             file_name = _slug(idb.name) + ".blend"
             if any(asset["file"] == file_name for asset in table["assets"]):
                 raise SystemExit("Two assets share the file name %s" % file_name)
+            if optional_only and not optional:
+                if file_name not in existing_by_file:
+                    raise SystemExit("--optional-only requires %s to exist in %s" % (file_name, TABLE))
+                table["assets"].append(existing_by_file[file_name])
+                continue
+            thumb_bytes = _thumb_png(idb) if optional else None
+            _place(objects, depsgraph)
+            depsgraph = bpy.context.evaluated_depsgraph_get()
             catalog = idb.asset_data.catalog_simple_name
             idb.asset_clear()   # An appended copy would otherwise mark the person's IDs as assets of no catalog.
-            path = out / file_name
+            target_dir = out_optional if optional else out_bundled
+            path = target_dir / file_name
             bpy.data.libraries.write(str(path), {idb}, path_remap="NONE", fake_user=False, compress=True)
-            plain = out / ("plain-" + file_name)
+            plain = target_dir / ("plain-" + file_name)
             bpy.data.libraries.write(str(plain), {idb}, path_remap="NONE", fake_user=False, compress=False)
             _refuse_builder_identity(plain.read_bytes(), file_name)
             plain.unlink()
-            table["assets"].append(_facts(idb, objects, depsgraph, file_name, path.read_bytes(), catalog))
+            row = _facts(idb, objects, depsgraph, file_name, path.read_bytes(), catalog)
+            if optional:
+                row["download"] = {"url": "%s/%s" % (OPTIONAL_MIRROR, file_name), "multires_levels": levels}
+                (out_thumbs / (Path(file_name).stem + ".png")).write_bytes(thumb_bytes)
+            table["assets"].append(row)
         if check:
             committed = json.loads(TABLE.read_text(encoding="utf-8"))
             ok = _same_facts(committed, table)
             for asset in committed["assets"]:
+                if asset.get("download"):
+                    if optional_out is not None:
+                        on_disk = optional_out / asset["file"]
+                        if hashlib.sha256(on_disk.read_bytes()).hexdigest() != asset["sha256"]:
+                            raise SystemExit("%s differs from its recorded digest" % on_disk)
+                    continue
                 on_disk = FILES / asset["file"]
                 if hashlib.sha256(on_disk.read_bytes()).hexdigest() != asset["sha256"]:
                     raise SystemExit("%s differs from its recorded digest" % on_disk)
@@ -305,20 +419,43 @@ def main(argv):
                 raise SystemExit("The facts differ from the committed table; regenerate it")
             print("human base meshes: table and files agree")
             return
-        FILES.mkdir(exist_ok=True)
-        for old in FILES.glob("*.blend"):
-            old.unlink()
-        for asset in table["assets"]:
-            (FILES / asset["file"]).write_bytes((out / asset["file"]).read_bytes())
+        if not optional_only:
+            FILES.mkdir(exist_ok=True)
+            for old in FILES.glob("*.blend"):
+                old.unlink()
+            for asset in table["assets"]:
+                if not asset.get("download"):
+                    (FILES / asset["file"]).write_bytes((out_bundled / asset["file"]).read_bytes())
+        if optional_out is not None:
+            optional_out.mkdir(parents=True, exist_ok=True)
+            sums = []
+            for asset in table["assets"]:
+                if asset.get("download"):
+                    (optional_out / asset["file"]).write_bytes((out_optional / asset["file"]).read_bytes())
+                    sums.append("%s  %s" % (asset["sha256"], asset["file"]))
+            license_src = FILES / "LICENSE.txt"
+            if license_src.is_file():
+                license_dst = optional_out / "LICENSE.txt"
+                shutil.copyfile(license_src, license_dst)
+                sums.append("%s  LICENSE.txt" % hashlib.sha256(license_dst.read_bytes()).hexdigest())
+            (optional_out / "SHA256SUMS").write_text("\n".join(sorted(sums)) + "\n", encoding="utf-8")
+        THUMBS.mkdir(parents=True, exist_ok=True)
+        for thumb in out_thumbs.glob("*.png"):
+            (THUMBS / thumb.name).write_bytes(thumb.read_bytes())
         TABLE.write_text(json.dumps(table, indent=1, sort_keys=False) + "\n", encoding="utf-8")
-        print("wrote %d assets, %d bytes" % (len(table["assets"]), sum(a["bytes"] for a in table["assets"])))
+        bundled = [a for a in table["assets"] if not a.get("download")]
+        optional_rows = [a for a in table["assets"] if a.get("download")]
+        print("wrote %d bundled (%d bytes) + %d optional (%d bytes)" % (
+            len(bundled), sum(a["bytes"] for a in bundled),
+            len(optional_rows), sum(a["bytes"] for a in optional_rows)))
 
 
 def _same_facts(committed, made):
     """Facts compared without the files' bytes and digests (a .blend's bytes vary between writes)."""
     def strip(table):
         return [{k: v for k, v in asset.items() if k not in ("bytes", "sha256")} for asset in table["assets"]]
-    same = all(committed[key] == made[key] for key in ("source", "blender_version", "selection", "placement", "left_out"))
+    same = all(committed.get(key) == made.get(key) for key in (
+        "source", "blender_version", "selection", "optional_mirror", "placement", "left_out"))
     return same and strip(committed) == strip(made)
 
 

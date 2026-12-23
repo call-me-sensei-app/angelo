@@ -30,7 +30,8 @@ def write_atomic_json(path, payload):
     tmp = path.with_suffix(path.suffix + ".tmp")
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     tmp.write_bytes(data)
-    os.replace(tmp, path)
+    from . import shared_replace
+    shared_replace.replace(tmp, path)
 
 
 def _uproject_payload():
@@ -202,7 +203,8 @@ def decode_png_linear_rgba(png_path):
     Returns ``(width, height, flat_float32_sequence)`` where the sequence is a 1D ``numpy.ndarray`` when
     NumPy is installed, or an ``array.array('f')`` otherwise.
     """
-    data = Path(png_path).read_bytes()
+    from . import shared_replace
+    data = shared_replace.read_bytes(png_path)
     if len(data) < 33 or data[:8] != _PNG_SIG:
         raise ValueError(f"Not a valid PNG file: {png_path}")
     pos = 8

@@ -257,12 +257,12 @@ def observe_committed(table, result):
     pre-edit revision and fail as changed. Call after ``table.compact`` numbered
     the result's handles. Uncommitted, failed and staged results change nothing.
     """
-    live = result.get("live_revisions") if isinstance(result, dict) else None
-    after = result.get("after") if isinstance(result, dict) else None
+    live, after = (result.get("live_revisions"), result.get("after")) if isinstance(result, dict) else (None, None)
     if table is not None and isinstance(after, dict):
-        # A completed reviewed script's read-back (script_after): what it changed, and the scene entry as it is now.
-        table.observe({"objects": [row for row in after.get("objects") or () if isinstance(row, dict)]})
-        from . import scene_binding; scene_binding.observe(table, after)
+        rows = [r for r in after.get("objects") or () if isinstance(r, dict)] + [
+            {"handle": h, "object_revision": r} for h, r in (after.get("compact_revisions") or {}).items()
+            if isinstance(h, str) and isinstance(r, str)]
+        table.observe({"objects": rows}); from . import scene_binding; scene_binding.observe(table, after)
     if table is None or not isinstance(live, dict) or live.get("status") != "COMMITTED":
         return
     table.observe({"objects": [row for row in live.get("objects") or () if isinstance(row, dict)]})

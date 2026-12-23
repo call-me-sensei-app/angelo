@@ -70,6 +70,7 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
         membership_journal = []  # ("link"|"unlink"|"created", collection, object or None), undone in reverse.
         new_tracks = []  # (animation data, NLA track) appended by push-downs.
         undo_journal = []  # Whole-stack undo callables (NLA, markers; anim_commit), run first on rollback.
+        disk_journal = []  # Disk-write rollback callables (asset_export, texture_bake), run even if writes is set.
         doomed = []  # Deleted objects to remove from Main once the commit has succeeded.
         kept_worlds, replaced_worlds, replaced_particles, replaced_trees = [], [], [], []
         keep = set()
@@ -90,6 +91,7 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
         # The last step before the first write, after the rollback journal's reads (RNA getters can settle):
         # final_checks' proofs still hold, or nothing is written.
         self.require_proof_current()
+        from . import v330_commit_hooks
         try:
             replayed_data = set()
             if writes:
@@ -238,6 +240,7 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
             from . import v250_commit_hooks, v260_commit_hooks
             v250_commit_hooks.apply(stage, self.scene, source_map, undo_journal)
             v260_commit_hooks.apply(stage, self.scene, source_map, undo_journal)
+            v330_commit_hooks.apply(stage, self.scene, source_map, field_journal, undo_journal, keep_roots)
             _adopt_names(replaced, field_journal)
             apply_renames(stage, field_journal)  # action_set RENAME, after names are adopted.
             owned_identities = capture_cleanup_identities(stage.owned_ids + list(stage.context.created_ids))
@@ -289,6 +292,7 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
             camera_guards.verify(cameras)  # The cameras, at the frame the program ends on (rolls back on failure).
             camera_guards.measure(cameras)  # What an animation replaces of what it stored, measured, for the result.
             program_preimages.verify_live(self, stage)
+            v330_commit_hooks.publish(stage, stage.originals, self.scene, self.view_layer, disk_journal, field_journal, keep_roots)
             retained = _dependency_closure(keep_roots)
             keep = {_uid(block) for block in retained}
             if scope is not None:
@@ -297,12 +301,15 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
             cleanup_identities = capture_cleanup_identities(
                 [block for block in stage.owned_ids + list(stage.context.created_ids)
                  if _uid(block) not in keep])
-        except Exception as error:
+        except BaseException as error:
+            disk_rb = v330_commit_hooks.rollback_disk(disk_journal) if disk_journal else []
+            if not isinstance(error, Exception):
+                raise
             if scope is not None:
                 scope.job.committed_transfers = None  # A rollback never publishes a partial correspondence.
             if writes:
                 raise  # The native owner restores Before after the job releases its staged IDs.
-            rollback_errors = []
+            rollback_errors = list(disk_rb)
             try:
                 stage_links.rollback(stage)
             except Exception as rollback:
@@ -441,6 +448,12 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
         result.update(self._world_after(world))  # The World and Sun lights it changed, as a script's result says.
         result.update(self._motion_after(stage, new_objects))  # Where what it edits that moves is, at a few frames.
         camera_guards.annotate(cameras, result)  # Unkeyed animated values its frame update replaced.
+        for obj in stage.extras.get("_v330_doomed_objects") or ():
+            if obj is not None and not getattr(obj, "users_collection", None):
+                try:
+                    bpy.data.objects.remove(obj)
+                except Exception:
+                    pass
         if isolated:
             result["isolated_shared_data"] = isolated
         if stage.extras.get(shared_edits.EDITS):  # Materials edited for all their users, and who they are.
@@ -480,4 +493,4 @@ LIVE_REVISIONS_NOTE = ("Post-commit handles and exact object revisions from the 
                        "did not change objects that were only read.")
 _CURRENT_TRANSFORM_EFFECTS = frozenset({"transforms", "kind:transform", "kind:parent_set", "kind:keyframe_insert"})
 # Families whose commit replaces the written object's data with its staged copy.
-DATA_SWAP_RESOURCES = frozenset({"mesh", "armature", "camera", "light", "curve", "data"})
+DATA_SWAP_RESOURCES = frozenset({"mesh", "armature", "camera", "light", "curve", "data", "grease_pencil"})

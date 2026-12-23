@@ -321,9 +321,9 @@ def deliver_pin_to_chat(task, *, window=None, controller=None):
     reproj_pt = None
     if window is not None:
         try:
-            from . import markup_ui
+            from . import live_windows, markup_ui
             from .picture_budget import encode_within
-            area = next((a for a in window.screen.areas if a.type == "VIEW_3D"), None) if getattr(window, "screen", None) else None
+            area = next((a for a in live_windows.areas(window) if a.type == "VIEW_3D"), None)
             if area is not None:
                 rows = markup_ui.view_rows(window, area)
                 png_bytes, w, h = encode_within(rows.tobytes(), rows.shape[1], rows.shape[0], controller.references.image_limit)
@@ -377,8 +377,8 @@ def deliver_pin_to_chat(task, *, window=None, controller=None):
     wrote_native = False
     if window is not None and getattr(window, "screen", None) is not None:
         try:
-            from . import drafts
-            for area in window.screen.areas:
+            from . import drafts, live_windows
+            for area in live_windows.areas(window):
                 if area.type == "CONSOLE" and area.spaces:
                     sp = area.spaces.active
                     cur_d = drafts.read_chat_draft(sp, None)

@@ -4,5 +4,6 @@
             "Veo", "Kling", "MiniMax", "Wan", "BytePlus", "ModelArk", "fal", "Tripo", "Meshy", "ChatGPT", "Claude",
             "Codex", "Unreal", "Unreal 5.9", "ARKit", "Unity", "glTF", "Godot", "OMI", "Three.js", "Vite", "npm", "Python", "Fab", "NVIDIA",
             "OptiX", "CUDA", "Apple Metal", "Direct3D 12", "Open Shading Language", "Ollama", "LM Studio", "vLLM", "llama.cpp",
-            "HappyWan", "Higgsfield", "Magnific", "Alibaba Cloud Model Studio", "Deep EXR"]
+            "HappyWan", "Higgsfield", "Magnific", "Alibaba Cloud Model Studio", "Deep EXR",
+            "DeepSeek Harness", "Qwen Code", "MiniMax Code", "Kimi Code", "Live Link Face"]
 }

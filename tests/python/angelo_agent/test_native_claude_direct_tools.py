@@ -95,7 +95,7 @@ class SwitchTests(unittest.TestCase):
                 self.assertIs(claude_direct.requested({"ANGELO_CLAUDE_DIRECT_TOOLS": "yes"}), default)
                 self.assertIs(claude_direct.requested({"ANGELO_CLAUDE_DIRECT_TOOLS": "0"}), False)
                 self.assertIs(claude_direct.requested({"ANGELO_CLAUDE_DIRECT_TOOLS": "1"}), True)
-        self.assertIs(claude_direct.DEFAULT, False, "off until the A/B decides")
+        self.assertIs(claude_direct.DEFAULT, True, "v3.3.0 enables Claude direct tools by default")
         for value in (None, False, 1, "1"):   # A context turns it on only with a real True.
             self.assertFalse(claude_direct.enabled(context(value)))
         self.assertTrue(claude_direct.enabled(context(True)))
@@ -123,7 +123,7 @@ class SwitchTests(unittest.TestCase):
         plan_suffix = claude_plan_guidance.for_tools(None) + tail + claude_plan_guidance.lean_tail(None)
         base = "".join(plain_init["request"]["systemPrompt"])[:-len(plan_suffix)]
         self.assertTrue(base.startswith(claude_text.CLAUDE_BASE_INSTRUCTIONS), "the same RC10 base text")
-        self.assertEqual(request["systemPrompt"], [base + claude_direct_text.CLAUDE_TOOLS_INSTRUCTIONS + tail])
+        self.assertEqual(request["systemPrompt"], [base + claude_direct_text.for_tools(None) + tail])
 
     def test_a_direct_session_fixes_the_settings_that_would_change_the_route(self):
         from angelo_agent import runtime_environment
@@ -145,8 +145,10 @@ class SwitchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             controller = Controller(folder)
             self.addCleanup(controller.close)
-            with mock.patch.dict("os.environ", {"ANGELO_CLAUDE_DIRECT_TOOLS": ""}):
+            with mock.patch.dict("os.environ", {"ANGELO_CLAUDE_DIRECT_TOOLS": "0"}):
                 self.assertFalse(claude_direct.enabled(controller.runtime_context()))
+            with mock.patch.dict("os.environ", {"ANGELO_CLAUDE_DIRECT_TOOLS": ""}):
+                self.assertTrue(claude_direct.enabled(controller.runtime_context()))
             with mock.patch.dict("os.environ", {"ANGELO_CLAUDE_DIRECT_TOOLS": "1"}):
                 self.assertTrue(claude_direct.enabled(controller.runtime_context()))
                 controller.save()
@@ -211,17 +213,19 @@ class ToolListTests(unittest.TestCase):
                          [tool["name"] for tool in TOOLS if tool["name"] in allowed])
 
     def test_deferred_tools_are_named_as_the_plan_names_them(self):
+        from angelo_agent.claude_direct_schema import DIRECT_DEFERRED_TOOLS
         for tool in claude_direct.tool_list():
-            if tool["name"] in DEFERRED_TOOLS:
-                self.assertEqual(tool["inputSchema"], {"type": "object"})
+            self.assertNotEqual(tool["inputSchema"], {"type": "object"}, "Wave 2A-2 eliminates bare empty stubs")
+            self.assertTrue((tool.get("description") or "").strip(), "Every tool carries a concise 1-line description")
+            if tool["name"] in DIRECT_DEFERRED_TOOLS:
                 self.assertIn("angelo_agent_capabilities", tool["description"])
-            else:
-                self.assertNotIn("description", tool, "core tools show their schema only, as the plan does")
 
     def test_core_schemas_are_the_plans(self):
         tools = {tool["name"]: tool["inputSchema"] for tool in claude_direct.tool_list()}
         program = json.dumps(tools["angelo_scene_program"])
-        self.assertIn('"if"', program)
+        # v3.3.0 replaces the 46 KB allOf/if/then union with a <= 2.5 KB slim wire envelope + signature card.
+        self.assertNotIn('"if"', program)
+        self.assertLessEqual(len(program.encode()), 2500)
         self.assertNotIn("maxLength", program)
         self.assertEqual(tools["angelo_execute_python"]["properties"]["code"]["description"], "Under 27000 characters")
 

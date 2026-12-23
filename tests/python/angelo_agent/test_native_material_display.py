@@ -310,6 +310,33 @@ class DeriveTests(Near):
         link(green, "BSDF", eevee, "Surface")
         self.near(md.derive(Tree(cycles, red, eevee, green))["color"], (0.0, 1.0, 0.0))
 
+    def test_light_accumulation_and_energy_conserving_npr_group_recover_base_color(self):
+        # Standalone LightAccumulation derives Diffuse Color.
+        acc = Node("LIGHT_ACCUMULATION", [Socket("Diffuse Color", (0.2, 0.5, 0.9, 1.0), "RGBA")],
+                   [Socket("Shader", kind="SHADER")])
+        self.near(md.derive(shaded(acc, "Shader"))["color"], (0.2, 0.5, 0.9))
+
+        # Energy-conserving AddShader(LightAccumulation(base - floor*shadow), Emission(shadow, floor)) inside a group.
+        base = (0.90, 0.60, 0.50, 1.0)
+        shadow = (0.30, 0.20, 0.35, 1.0)
+        floor = 0.70
+        delta = (base[0] - shadow[0] * floor, base[1] - shadow[1] * floor, base[2] - shadow[2] * floor, 1.0)
+        acc_in = Node("LIGHT_ACCUMULATION", [Socket("Diffuse Color", delta, "RGBA")], [Socket("Shader", kind="SHADER")])
+        sh_emit = Node("EMISSION", [Socket("Color", shadow, "RGBA"), Socket("Strength", floor)],
+                       [Socket("Emission", kind="SHADER")])
+        add = Node("ADD_SHADER", [Socket("Shader", kind="SHADER"), Socket("Shader_001", kind="SHADER")],
+                   [Socket("Shader", kind="SHADER")])
+        link(acc_in, "Shader", add, "Shader")
+        link(sh_emit, "Emission", add, "Shader_001")
+        g_out = Node("GROUP_OUTPUT", [Socket("Shader", kind="SHADER")], [], is_active_output=True)
+        link(add, "Shader", g_out, "Shader")
+        grp = Node("GROUP", [], [Socket("Shader", kind="SHADER")], node_tree=Tree(acc_in, sh_emit, add, g_out))
+        eevee_out, cycles_out = output("EEVEE"), output("CYCLES")
+        fallback = principled((0.1, 0.1, 0.1, 1.0))
+        link(grp, "Shader", eevee_out, "Surface")
+        link(fallback, "BSDF", cycles_out, "Surface")
+        self.near(md.derive(Tree(eevee_out, cycles_out, grp, fallback))["color"], base[:3])
+
 
 class Material:
     """A material's display values and graph, as ``material_display_sync`` reads and writes them."""

@@ -100,6 +100,14 @@ BARE = {
         (1, "A fresh name in the job's own new private folder: nothing is there to replace, nothing reads it."),
     ("unreal_plugin/AngeloLink/Content/Python/angelo_link/live.py", "os.replace(path + \".part\", path)"):
         (1, "Runs inside Unreal (no add-on modules there); its only reader is the same thread, after it."),
+    ("unreal_plugin/AngeloRender/angelo_render_bridge.py", "os.replace(tmp, path)"):
+        (1, "Runs inside Unreal (no add-on modules there); writes its own status/frame manifest atomically."),
+    ("motion_ggml_import.py", "owned_paths.require_writable(dest).rename(backup)"):
+        (1, "Directory rename during exclusive _import_lock GGML bundle swap (folders cannot use win32_replace)."),
+    ("motion_ggml_import.py", "staging.rename(dest)"):
+        (1, "Directory rename of verified GGML staging folder onto free destination under exclusive _import_lock."),
+    ("motion_ggml_import.py", "backup.rename(dest)"):
+        (1, "Directory rollback rename restoring backup onto free destination under exclusive _import_lock."),
     ("worker_crash_evidence.py", "shutil.move(str(log), str(target))"):
         (1, "Across volumes, to a name with the worker's process ID (only a reused ID finds one there); a "
             "failure is said and the crash log goes with its private folder."),
@@ -161,6 +169,9 @@ READERS = {
     ("worker_routing.py", "registry"): "worker-chats.json",
     ("project_folder_store.py", "_load"): "project-folders.json",
     ("custom_shelves_store.py", "load_shelves"): "custom_shelves.json",
+    ("server_park_store.py", "load_preview_snapshot"): "preview.glb and preview_report.json (save_preview_snapshot replaces them)",
+    ("web_preview.py", "refresh"): "scene.glb exported by web_preview for live browser preview",
+    ("worker_host.py", "handle"): "headless preview scene.glb read for worker response",
 }
 
 _FOLDER_SYNC = "Opens a folder to sync it after a replace: no file is read."
@@ -197,6 +208,10 @@ PLAIN = {
     ("engine_preflight.py", "after_writeback"):
         "In the preflight child: a copy of the asset made for that child alone; nothing replaces it.",
     ("external_requests.py", "record"): _OWN_NEW,
+    ("component_packs_archive.py", "extract_zip_verified"): _OWN_NEW,
+    ("component_packs_archive.py", "swap_files_transactional"):
+        "Backs up an existing pack file into a private per-run backup folder right before replacing it.",
+    ("component_packs_download.py", "_install_pack_impl"): _OWN_NEW,
     ("session_journal.py", "open_shared"): _SHARED_ITSELF,
     ("session_kept.py", "_sync_folder"): _FOLDER_SYNC,
     ("state_file_writes.py", "write_receipts"): _OWN_NEW,
@@ -210,6 +225,14 @@ PLAIN = {
     ("update_download.py", "_copy"): "Writes the partial download (its mode is a variable): nothing is read.",
     ("update_stage_mac.py", "info"): "Info.plist inside a staged app, read after staging; never replaced.",
     ("web_export.py", "_write"): "The file gltfpack just wrote, read and rewritten by this function alone.",
+    ("motion_ggml_import.py", "_copy_tree_no_symlinks"):
+        "Copies immutable source GGML bundle into a fresh private staging directory under exclusive _import_lock.",
+    ("motion_ggml_import.py", "import_local_pack"):
+        "Copies immutable user-selected local model pack files under exclusive _import_lock.",
+    ("motion_package.py", "contents"):
+        "Reads read-only shipped procedural plugin template files beside the add-on (never replaced at runtime).",
+    ("unreal_render_io.py", "prepare_scratch_workspace"):
+        "Copies read-only shipped Unreal bridge script beside the add-on into scratch workspace (never replaced at runtime).",
 }
 
 _TEXT = re.compile(r"\b(?:os\.(?:replace|rename|renames)|shutil\.move|win32_replace\.replace)\(")

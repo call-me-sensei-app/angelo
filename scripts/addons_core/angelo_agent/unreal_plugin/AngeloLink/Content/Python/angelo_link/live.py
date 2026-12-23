@@ -92,6 +92,24 @@ def set_live(on):
         native.set_session_live(bool(on))
 
 
+def set_preview_material_params(material_name, params):
+    """Patch PBR parameters live onto visible transient preview MIDs via C++ AngeloLinkLiveLibrary."""
+    import json
+    native = library()
+    if native is None or not material_name or not params or not hasattr(native, "set_preview_material_params"):
+        return 0
+    try:
+        return int(native.set_preview_material_params(str(material_name), json.dumps(params)))
+    except Exception:
+        return 0
+
+
+def set_play_sync_collision(enabled):
+    native = library()
+    if native is not None and hasattr(native, "set_play_sync_collision"):
+        native.set_play_sync_collision(bool(enabled))
+
+
 def shutdown():
     """End everything live: previews, the unthrottled tick, the scene files."""
     clear()

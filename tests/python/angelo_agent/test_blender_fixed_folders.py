@@ -168,6 +168,8 @@ def main(home):
                 lambda: probe(external_cli.create_private_directory(external_cli.runtime_directory())))
     if startup.get("motion") is not None:   # Generated motion's folder (motion_install), as an install makes it.
         attempt("motion_folder_written", lambda: probe(startup["motion"]))
+    if startup.get("base_meshes") is not None:   # Optional base meshes cache (base_mesh_downloads).
+        attempt("base_meshes_folder_written", lambda: probe(startup["base_meshes"]))
     attempt("essentials_cache_written", lambda: probe(blender_assets.configuration()[1]))
     downloads = []   # The unsaved document's downloads folder, as a download makes it (make_dir_beside).
     attempt("unsaved_downloads_folder_made", lambda: downloads.append(download_folders.root(bpy)))
@@ -309,7 +311,7 @@ try:
     home = environment()
     addon_utils.enable("angelo_agent", default_set=False, persistent=False)
     from angelo_agent import download_folders, fixed_folders
-    for entry in ("updates", "motion", "essentials_cache"):
+    for entry in ("updates", "motion", "base_meshes", "essentials_cache"):
         made_here(fixed_folders.at_startup.get(entry))
     made_here(Path(download_folders.unsaved_base(bpy)) / download_folders._key(bpy))
     main(home)

@@ -179,7 +179,7 @@ class Launches:
                 elif not self._boundary.admit(publish):   # Never across a failed check (it shares their lock).
                     self.close()
                     raise gemini_subscription.failure(gemini_subscription.NOT_KEPT, not_sent=True)
-            context.emit("native_session", {"id": session, "model": MODEL})
+            context.emit("native_session", {"id": session, "model": staged.get("_model") or MODEL})
 
     def _session_tools(self, connection, epoch):
         """The tool server this session attempt names, its descriptor and proof wait bound to it: the process's own,
@@ -324,10 +324,12 @@ class Launches:
 
     def _configure(self, context, connection, session, result, *, fresh):
         effort, chosen = self._request_effort(context), self._effort_chosen(context)
+        requested_model = self._request_model(context)
         with self._lock:
             boundary = self._boundary
         try:
-            options, wanted = antigravity_session.configure(connection, session, result, effort, chosen, boundary)
+            options, wanted = antigravity_session.configure(
+                connection, session, result, effort, chosen, boundary, requested_model=requested_model)
             if boundary is not None and not boundary.settle(wanted, chosen):   # What the server reported since, too.
                 raise Refused(gemini_subscription.NOT_KEPT)
         except Refused as refusal:
@@ -340,7 +342,27 @@ class Launches:
             self.close()
             raise gemini_subscription.failure(gemini_subscription.PROTOCOL, not_sent=True) from error
         return {"_session": session, "_fresh": fresh, "_options": options, "_wanted": wanted, "_effort": effort,
+                "_model": requested_model,
                 "_level_set": antigravity_session.option_of(options, "thought_level") is not None}   # Verified.
+
+    @staticmethod
+    def _request_model(context):
+        """Selected Gemini 4 model for this session (Carbon or Neon); defaults to Carbon."""
+        turn_opts = getattr(context, "turn_options", None)
+        state = getattr(context, "state", None)
+        state_opts = state.get("options") if isinstance(state, dict) else None
+        candidates = (
+            turn_opts.get("model") if isinstance(turn_opts, dict) else None,
+            state_opts.get("model") if isinstance(state_opts, dict) else None,
+            getattr(context, "model", None),
+            state.get("model") if isinstance(state, dict) else None,
+        )
+        for raw in candidates:
+            if isinstance(raw, str) and raw.strip():
+                resolved = antigravity_session.model_id(raw)
+                if resolved in antigravity_session.ADMITTED_GEMINI_MODELS:
+                    return resolved
+        return MODEL
 
     @staticmethod
     def _effort_chosen(context):

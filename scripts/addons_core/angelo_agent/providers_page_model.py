@@ -63,8 +63,9 @@ def readiness(ready, status, group, was_ready=False, mode=None):
 
 
 def _fix(chip, record, ui):
-    if record["mode"] == "opencode":
-        return iface_("Configure…"), "connect_opencode", record["id"]
+    from . import acp_harness_ui_text
+    if (action := acp_harness_ui_text.fix_action(record)) is not None:
+        return action
     label = chip[0]
     if label == n_("Sign-in expired") or (label == n_("Not connected") and is_native_signin(record["mode"])):
         return iface_("Sign in again"), "reconnect", record["id"]
@@ -114,7 +115,8 @@ def _connection_row(ui, record, group):
     chip = (iface_(label), tone, spin)
     subtitle = (page_groups.media_status_line(record["provider"], status) if group == GENAI
                 else iface_("{provider} · {status}", provider=PROVIDER_NAMES[record["provider"]], status=status))
-    buttons = [(iface_("Configure…"), "connect_opencode", record["id"], "secondary")] if ready and record["mode"] == "opencode" else []
+    from . import acp_harness_ui_text
+    buttons = acp_harness_ui_text.row_buttons(record, ready)
     if ready and group == CODING and getattr(ui.catalogs(), "errors", {}).get(record["id"]):
         buttons.append((iface_("Retry loading models"), "menu_check", record["id"], "secondary"))
     return {"kind": "connection", "tile": PROVIDER_NAMES[record["provider"]][:1].upper(), "dot": tone if tone != "muted" or not ready else "teal",
@@ -384,10 +386,8 @@ def build(ui, prefs):
             coding_sections.append({"title": iface_("Get started"), "description": iface_("Connect an account to start chatting. "
                                     "Nothing is added until you choose."), "rows": rows})
         coding_rows = ([] if first_run else list(suggestions)) + [_connection_row(ui, r, CODING) for r in coding]
-        if not any(record["mode"] == "opencode" for record in coding):
-            coding_rows.append({"kind": "connection", "glyph": "spark", "name": iface_("OpenCode"),
-                                "lines": [iface_("Use the models configured in your local OpenCode CLI.")],
-                                "buttons": [(iface_("Connect OpenCode"), "connect_opencode", "", "primary")]})
+        from . import acp_harness_ui_text
+        coding_rows.extend(acp_harness_ui_text.connect_rows(coding))
         c_desc = DESCRIPTIONS[CODING] if policy.allow_collaborators else DESCRIPTION_NO_COLLABORATORS
         c_sec = {"title": iface_(TITLES[CODING]), "description": iface_(c_desc), "rows": coding_rows,
                  "add": (iface_("Add"), "add", CODING)}

@@ -21,6 +21,7 @@ process with a time limit, so a hung driver can't stall Angelo), the platform, m
 """
 
 import os
+from pathlib import Path
 import platform
 import shutil
 import subprocess
@@ -38,7 +39,10 @@ MOTIONBRICKS_MIN_RAM_GB = 8.0     # The 760 MB FP32 graph and ONNX Runtime's wor
 # x86-64 Windows and Linux, Apple silicon; Arm Linux has no runtime yet, so it isn't offered, NIT 4).
 MOTIONBRICKS_PLATFORMS = {("win32", "amd64"), ("win32", "x86_64"), ("linux", "x86_64"), ("darwin", "arm64")}
 MIN_DRIVER = {"linux": (525, 60), "win32": (528, 33)}   # CUDA 12's minimum drivers.
-RUNTIME_GB = {"kimodo": 6.0, "motionbricks": 0.5}   # The private Python runtime of each pack.
+RUNTIME_GB = {"kimodo": 6.0, "motionbricks": 0.5, "kimodo_ggml": 0.25}   # The private runtime of each pack.
+GGML_MIN_MACOS = (14, 0)
+GGML_MIN_RAM_GB = 8.0
+GGML_PLATFORMS = {("win32", "amd64"), ("win32", "x86_64"), ("linux", "x86_64"), ("darwin", "arm64")}
 DISK_SPARE_GB = 2.0
 PROBE_TIMEOUT_S = 8
 
@@ -116,7 +120,7 @@ def _driver_ok(facts, gpu):
     return need is None or tuple(gpu.driver) >= need
 
 
-def assess(engine, facts, pack_gb, environ=None):
+def assess(engine, facts, pack_gb, environ=None, *, already_installed=False):
     """The verdict for ``engine`` ("kimodo" or "motionbricks") on a machine with ``facts``; ``pack_gb`` maps each pack
     id to its download size (motion_models.pack_size / 1e9). Kimodo's GPU: the best one, or the one the person's
     ``CUDA_VISIBLE_DEVICES`` gives the worker (``visible``)."""
@@ -151,15 +155,48 @@ def assess(engine, facts, pack_gb, environ=None):
                                       "need": "%d.%d" % MOTIONBRICKS_MIN_MACOS}))
         if facts.ram_gb < MOTIONBRICKS_MIN_RAM_GB:
             missing.append(("ram", {"have": round(facts.ram_gb, 1), "need": MOTIONBRICKS_MIN_RAM_GB}))
+    elif engine == "kimodo_ggml":
+        from . import motion_ggml
+        missing, pack = [], "kimodo_ggml"
+        encoder = motion_ggml.detect_ggml_backend(facts)
+        if (facts.platform, facts.machine) not in GGML_PLATFORMS:
+            pack = ""
+            missing.append(("platform", {"platform": facts.platform}))
+        elif facts.platform == "darwin" and tuple(facts.macos) < GGML_MIN_MACOS:
+            missing.append(("macos", {"have": "%d.%d" % tuple((tuple(facts.macos) + (0, 0))[:2]),
+                                      "need": "%d.%d" % GGML_MIN_MACOS}))
+        if facts.ram_gb < GGML_MIN_RAM_GB:
+            missing.append(("ram", {"have": round(facts.ram_gb, 1), "need": GGML_MIN_RAM_GB}))
     else:
         raise ValueError("unknown engine %r" % engine)
     if pack:
-        need = pack_gb.get(pack, 0.0) + RUNTIME_GB[pack] + DISK_SPARE_GB
+        if already_installed:
+            need = 0.25   # Already installed: only temporary clip scratch space needed at run time.
+        else:
+            need = pack_gb.get(pack, 5.6 if pack == "kimodo_ggml" else 0.0) + RUNTIME_GB[pack] + DISK_SPARE_GB
         if facts.free_disk_gb < need:
             missing.append(("disk", {"have": round(facts.free_disk_gb, 1), "need": round(need, 1)}))
     ok = not missing
-    return Verdict(pack, ok, tuple(missing), gpu.name if gpu else "", encoder if ok else "",
-                   gpu.index if gpu is not None and engine == "kimodo" else -1)
+    return Verdict(pack, ok, tuple(missing), gpu.name if gpu else (encoder.upper() if engine == "kimodo_ggml" and ok else ""),
+                   encoder if ok else "", gpu.index if gpu is not None and engine == "kimodo" else -1)
+
+
+def choose_motion_engine(base, facts, pack_gb, environ=None):
+    """Pick the best local text-to-motion engine (``kimodo`` CUDA vs ``kimodo_ggml`` Metal/Vulkan/CPU)."""
+    from . import motion_ggml, motion_install, motion_runtime
+    cuda_ready = base is not None and motion_install.installed(base, "kimodo") and motion_runtime.installed(base, "kimodo")
+    ggml_ready = base is not None and motion_ggml.ggml_installed(base)
+    cuda_v = assess("kimodo", facts, pack_gb, environ, already_installed=cuda_ready)
+    ggml_v = assess("kimodo_ggml", facts, pack_gb, environ, already_installed=ggml_ready)
+    if cuda_v.ok and cuda_ready:
+        return "kimodo", cuda_v
+    if ggml_v.ok and ggml_ready:
+        return "kimodo_ggml", ggml_v
+    if cuda_v.ok:
+        return "kimodo", cuda_v
+    if ggml_v.ok:
+        return "kimodo_ggml", ggml_v
+    return "kimodo", cuda_v
 
 
 def _version(text):
@@ -219,17 +256,30 @@ def recent(install_root):
     return hit[1] if hit is not None and time.monotonic() - hit[0] < CACHE_S else None
 
 
-def probe(install_root):
+def _existing_ancestor(path):
+    cur = Path(path)
+    while not cur.exists() and cur.parent != cur:
+        cur = cur.parent
+    return cur
+
+
+def probe(install_root, *, create=True):
     """This machine's facts (a few hundred milliseconds: run it off the main thread)."""
     from .parallel_capability import _memory_gb
     from . import owned_paths
-    try:
-        os.makedirs(owned_paths.require_writable(install_root), exist_ok=True)   # The motion folder (C vouches).
-        free = shutil.disk_usage(install_root).free / 1e9
-    except OSError:
-        free = 0.0
+    free = 0.0
+    if install_root:
+        try:
+            if create:
+                os.makedirs(owned_paths.require_writable(install_root), exist_ok=True)   # The motion folder (C vouches).
+                free = shutil.disk_usage(install_root).free / 1e9
+            else:
+                free = shutil.disk_usage(_existing_ancestor(install_root)).free / 1e9
+        except OSError:
+            free = 0.0
     gpus = () if sys.platform == "darwin" else _nvidia_smi()
     macos = _version(platform.mac_ver()[0]) if sys.platform == "darwin" else ()
     facts = Facts(sys.platform, platform.machine().lower(), _memory_gb(), free, gpus, macos)
-    remember(install_root, facts)
+    if install_root:
+        remember(install_root, facts)
     return facts

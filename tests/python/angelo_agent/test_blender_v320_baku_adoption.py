@@ -8,10 +8,12 @@ Run via:
 
 from __future__ import annotations
 
+import os, sys  # noqa: E401  The suite's own folder, for its first import:
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
+
 import json
-import os
 import shutil
-import sys
 import tempfile
 import unittest
 
@@ -53,7 +55,6 @@ def _cube_arrays(center=(0.0, 0.0, 0.0), half=0.5):
     return verts, tris
 
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from confinement_attacks_admit import admit  # noqa: E402
 
 _CALL_SEQ = 0
@@ -513,4 +514,6 @@ class AuditFixesBlenderTests(unittest.TestCase):
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    sys.exit(0 if result.wasSuccessful() else 1)
+    if not result.wasSuccessful():
+        sys.exit(1)
+    print("ANGELO_V320_BAKU_ADOPTION_TEST_OK", flush=True)

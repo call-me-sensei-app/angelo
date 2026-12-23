@@ -126,11 +126,11 @@ class MotionRunner(Runner):
         self.admit()
 
     def admit(self):
-        from . import motion_install, motion_runtime
+        from . import motion_install, motion_job_ext
         target = self.target
         name = admit_rig(target)
         base = motion_install.root()
-        if base is None or not motion_install.installed(base, PACK) or not motion_runtime.installed(base, ENGINE):
+        if not motion_job_ext.any_kimodo_installed(base):
             raise refusal(NOT_INSTALLED, "UNSUPPORTED")
         refuse_stretched_time(self.scene)
         # Where the motion begins: the playhead at admission (frame 0 included), never wherever it is when the model
@@ -203,9 +203,15 @@ class MotionRunner(Runner):
         return self._copy_values(), motion_revision.rig_print(self.target, scene=self.scene)
 
     def _hand_over(self, ready):
-        """The new action onto the person's rig (``job_motion_apply.hand_over``); its note in the receipt."""
+        """The new action onto the person's rig (``job_motion_apply.hand_over``); its note and slot UIDs in receipt."""
+        from . import motion_job_ext
         from .job_motion_apply import hand_over
+        ad_before = self.target.animation_data
+        prev_action = ad_before.action if ad_before is not None else None
+        prev_slot = ad_before.action_slot if ad_before is not None else None
         note = hand_over(self.target, ready["action"], ready["slot"])
+        motion_job_ext.record_handover_receipt(
+            self, self.apply_slices.result, self.target, ready["action"], ready["slot"], prev_action, prev_slot)
         if note is not None:
             self.apply_slices.result["notes"] = ([note] + list(self.apply_slices.result.get("notes") or []))[:6]
 
@@ -283,25 +289,26 @@ class MotionRunner(Runner):
         threading.Thread(target=run, daemon=True, name="angelo-motion-probe").start()
 
     def _launch(self, facts):
-        import os
-        import time
-        from . import motion_capability, motion_models, motion_runtime
-        verdict = motion_capability.assess(ENGINE, facts, {PACK: motion_models.pack_size(PACK) / 1e9})
+        import os, time
+        from . import motion_job_ext, motion_runtime
+        chosen, verdict = motion_job_ext.resolve_launch_engine(self.base, facts, getattr(self, "preferred_engine", None))
+        self.active_engine = chosen
         self.encoder_on, self.facts, self.gpu_index = verdict.encoder_on, facts, verdict.gpu_index
         if not verdict.ok:
             raise JobStartError("This computer can't run the motion model: " + ", ".join(verdict.codes()))
+        seed_err = motion_job_ext.check_segment_seed_support(chosen, self.request)
+        if seed_err:
+            raise JobStartError(seed_err)
         constraints, self.placement = self._constraints()
         stem = self.base / "clips" / ("%s-%s" % (self.identity or "job", int(time.time())))
         os.makedirs(owned_paths.require_writable(stem.parent), exist_ok=True)
-        # Kimodo's own clean-up is a C++ extension (MotionCorrection) that would need a compiler on the person's
-        # machine; retargeting plants the feet from the model's contact labels instead (plant_feet), measured by the
-        # checks.
         self.generate_fields = dict(segments=self.request["segments"], constraints=constraints,
                                     seed=self.request["seed"], steps=100, out=str(stem), postprocess=False,
                                     units="hips")
+        needs_skel = bool(self.request.get("poses")) or getattr(self, "start_snapshot", None) is not None or getattr(self, "end_snapshot", None) is not None
         try:
-            self.worker = motion_runtime.engine(self.base, ENGINE, verdict.encoder_on, verdict.gpu_index)
-            if self.request.get("poses"):   # The skeleton first: the poses are measured on it (poll).
+            self.worker = motion_runtime.engine(self.base, chosen, verdict.encoder_on, verdict.gpu_index)
+            if needs_skel:
                 self.stage, self.pending = "skeleton", self.worker.request("skeleton")
             else:
                 self.last_fields = self.generate_fields
@@ -327,22 +334,8 @@ class MotionRunner(Runner):
         return True
 
     def _pose_constraints(self, skeleton):
-        """Kimodo constraints for the request's poses: one set per kind (the whole body, or a hand or foot), each
-        with the character's own pose at its frames, on the model's skeleton and in its start frame
-        (motion_poses)."""
-        from . import motion_poses
-        kinds = {"body": "fullbody", "left_hand": "left-hand", "right_hand": "right-hand",
-                 "left_foot": "left-foot", "right_foot": "right-foot"}
-        out = []
-        refuse_rest_position(self.target, self.target.name)   # Where the poses are read too (r8 MUST 5).
-        reader = self.reader()   # Read in the work scene: the person's meshes never evaluate for it.
-        with self.work.override():
-            for keep, kind in kinds.items():
-                frames = [p["frame"] for p in self.request["poses"] if p["keep"] == keep]
-                if frames:
-                    out += motion_poses.constraints_from_poses(reader, skeleton, frames, [kind], self.work.scene,
-                                                               self.pose_start)
-        return out
+        from . import motion_job_ext
+        return motion_job_ext.build_pose_constraints(self, skeleton)
 
     def poll(self):
         if self.stage == "failed" or getattr(self, "stopping", False):

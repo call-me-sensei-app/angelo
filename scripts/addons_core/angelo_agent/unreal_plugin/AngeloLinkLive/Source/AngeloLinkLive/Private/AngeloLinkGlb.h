@@ -8,12 +8,27 @@
 
 namespace AngeloLink
 {
-	/** A .glb read for a preview: every mesh node baked into one mesh in the asset's own space, as Interchange's
-	 * default static mesh import bakes it, and each material slot's base colour (linear). */
+	/** Per-slot PBR material factors and optional embedded glTF texture bytes (Live Link v2). */
+	struct FPreviewSlotMaterial
+	{
+		FString Name;
+		FLinearColor BaseColor = FLinearColor::White;
+		float Roughness = 0.5f;
+		float Metallic = 0.0f;
+		FLinearColor Emissive = FLinearColor::Black;
+		float Opacity = 1.0f;
+		TArray<uint8> BaseColorImage;
+		TArray<uint8> MetallicRoughnessImage;
+		TArray<uint8> NormalImage;
+		TArray<uint8> EmissiveImage;
+	};
+
+	/** A .glb read for a preview: mesh with normals & UV0 in Unreal space, plus per-slot PBR data. */
 	struct FPreviewMesh
 	{
 		UE::Geometry::FDynamicMesh3 Mesh;
 		TArray<FLinearColor> SlotColors;
+		TArray<FPreviewSlotMaterial> Slots;
 	};
 
 	/** Read GlbPath into Out (glTF's axes and metres converted to Unreal's as Interchange does). False with Error. */

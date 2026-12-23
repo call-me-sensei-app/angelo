@@ -215,6 +215,9 @@ def handle_cas_put_chunk(handler, sha256_hex):
     except ValueError as exc:
         handler._send_json(400, {"ok": False, "error": str(exc), "error_code": "BAD_REQUEST"}, close=True)
         return
+    if (handler.headers.get("Transfer-Encoding") or "").strip():
+        handler._send_json(411, {"ok": False, "error": "Chunked Transfer-Encoding requires Content-Length", "error_code": "LENGTH_REQUIRED"}, close=True)
+        return
     try:
         clen = int(handler.headers.get("Content-Length", "0"))
     except ValueError:
@@ -285,6 +288,9 @@ def handle_frame_store_stats(handler):
 
 
 def handle_frame_store_clear(handler):
+    if (handler.headers.get("Transfer-Encoding") or "").strip():
+        handler._send_json(411, {"ok": False, "error": "Chunked Transfer-Encoding requires Content-Length", "error_code": "LENGTH_REQUIRED"}, close=True)
+        return
     try:
         clen = int(handler.headers.get("Content-Length", "0"))
     except ValueError:

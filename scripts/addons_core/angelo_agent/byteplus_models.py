@@ -7,14 +7,14 @@ already holds for Seedream images (``seedream_api``). Its models sit in the same
 (``fal_models.spec`` finds them by id), so Media Studio's Video tab, Generation Flows' Generate Video step and the
 agent offer and check them the same way; only the request differs.
 
-Read from BytePlus ModelArk's API reference on 2026-10-30 ("Create a video generation task", ``POST
-/api/v3/contents/generations/tasks``): a ``content`` list with the prompt (``text``) and images as ``image_url``
-(a URL or a base64 data URI) with a ``role`` (``first_frame``, ``last_frame`` or ``reference_image``); ``resolution``,
-``ratio`` (``adaptive`` for image-to-video: Seedance 2.5 accepts nothing else there), ``duration`` (an integer),
-``generate_audio`` and ``watermark``. Images go inline as data URIs (the request may be up to 64 MB), so nothing is
-uploaded anywhere first. Reference videos must be a public URL BytePlus can fetch, which Angelo doesn't have for a
-local file, so they are not offered here (fal takes them). Models need activating in the BytePlus console (a
-balance of USD 30 or a resource pack); a key without it is refused by BytePlus at submit.
+Read from BytePlus ModelArk's API reference on 2026-10-30 (updated 2026-12-22 for Seedance 2.6 / 2.6 Flash; "Create a
+video generation task", ``POST /api/v3/contents/generations/tasks``): a ``content`` list with the prompt (``text``) and
+images as ``image_url`` (a URL or a base64 data URI) with a ``role`` (``first_frame``, ``last_frame`` or
+``reference_image``); ``resolution``, ``ratio`` (``adaptive`` for image-to-video: Seedance 2.5/2.6 accepts nothing else
+there), ``duration`` (an integer), ``generate_audio`` and ``watermark``. Images go inline as data URIs (the request may
+be up to 64 MB), so nothing is uploaded anywhere first. Reference videos must be a public URL BytePlus can fetch, which
+Angelo doesn't have for a local file, so they are not offered here (fal takes them). Models need activating in the
+BytePlus console (a balance of USD 30 or a resource pack); a key without it is refused by BytePlus at submit.
 """
 
 TEXT, IMAGE, REFERENCE = "text", "image", "reference"
@@ -35,6 +35,8 @@ MODELS = {
     "dreamina-seedance-2-0-260128": _seedance("Seedance 2.0", ("480p", "720p", "1080p", "4k"), 15, 9),
     "dreamina-seedance-2-5-260628": _seedance("Seedance 2.5", ("480p", "720p", "1080p"), 30, 30),
     "dreamina-seedance-2-5-flash-261115": _seedance("Seedance 2.5 Flash", ("480p", "720p"), 30, 30),
+    "dreamina-seedance-2-6-261215": _seedance("Seedance 2.6", ("720p", "1080p", "4k"), 30, 30),
+    "dreamina-seedance-2-6-flash-261215": _seedance("Seedance 2.6 Flash", ("720p", "1080p"), 30, 10),
 }
 DEFAULT_MODEL = "dreamina-seedance-2-0-fast-260128"
 

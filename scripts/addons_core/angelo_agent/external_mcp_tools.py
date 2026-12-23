@@ -18,23 +18,28 @@ import json
 import os
 
 from .blender_release import RELEASE
+from . import action_signature_card, schema_dialects, tier0_surface
 from .claude_direct_schema import tool_list as direct_tool_list
 from .external_clients import DIRECT_TOOLS
 from .external_mcp_visibility import VISIBILITY_TOOLS
+from .job_spec import FORMATS as JOB_FORMATS, KINDS as JOB_KINDS
 from .tool_specs import TOOL_MAP
 from . import worker_refusals
 from .worker_script import SCRIPT
 
 MAX_AGENT_WAIT = 50   # external_service.MAX_AGENT_WAIT: one read never outlasts an MCP client's tool timeout.
-MCP_MODES = frozenset({"full", "deferred"})
+MCP_MODES = frozenset({"compact", "deferred", "full"})
 CATALOG_TOOL_NAME = "angelo_action_catalog_search"
 
 INSTRUCTIONS = """Angelo (Hyperbond Studio) is a 3D app built on Blender %s with both direct typed 3D tools and its own AI \
 agent. This is Angelo's own MCP server.
-Direct tools: call Angelo's typed tools directly (scene queries, views, mesh/sculpt/UV/material/rig/animation edits, \
-engine checks/exports, angelo_attachment_file for attached context folders, and angelo_execute_python) with zero inner \
-LLM loop. Short o<n> handles and inferred bindings work across calls; discover 200+ scene-program actions with \
-action_catalog_search or angelo_agent_capabilities; call angelo_blender_api before writing angelo_execute_python.
+Direct tools: read scene/object/RNA/NODE_TYPE/.blend state with angelo_query, measure evaluated 3D bounds/distances/gaps/contacts/raycasts \
+with angelo_measure, judge visuals with angelo_view, and edit with angelo_scene_program (mesh_from_data, mesh_profile, mesh_heightfield, \
+mesh_parametric, repeat, generate, scene_assemble, node_graph_patch, bone_constraint_manage, skin_bind, weights_op, driver_set, keyframes_set, \
+scene_hygiene_ops, operator_run). Short o<n> handles and inferred bindings work across calls; discover actions/tools/node types via \
+angelo_action_catalog_search (scope=ACTION|TOOL|NODE_TYPE, family_index=true) or angelo_agent_capabilities; run/cancel long jobs via \
+angelo_job_start / angelo_job_cancel; manage PREVIEW runs via angelo_inspect_preview / angelo_accept_preview / angelo_discard_preview; \
+call angelo_blender_api before writing angelo_execute_python (which includes the transactional angelo.run/query/measure shim).
 Parallel parts: open isolated background workers with angelo_part_open, pass part="<id>" to worker-compatible direct \
 tools, inspect with angelo_part_list, merge in one Undo step with angelo_part_merge, and close with angelo_part_close.
 Background files: angelo_open_file mode="background" runs direct tools on a .blend without GUI; mode="hidden" opens a \
@@ -47,15 +52,15 @@ edits run automatically in Auto mode while angelo_execute_python and Ask mode wa
 prove what changed.""" % RELEASE
 
 DEFERRED_INSTRUCTIONS = """Angelo (Hyperbond Studio) is a 3D app built on Blender %s (deferred compact MCP mode).
-Discovery: call angelo_action_catalog_search first to search all 200+ scene-program actions (returns compact schemas, \
-routing hints, and copy-pasteable valid examples with zero approval/Undo). Call angelo_agent_capabilities for exact \
-schemas of any deferred Angelo tool (all 81 direct/agent/part tools remain callable once discovered); call \
-angelo_blender_api before angelo_execute_python.
-Core workflow: inspect with angelo_inspect_scene / angelo_scene_object / angelo_scene_settings / angelo_view, edit \
-with angelo_scene_program (short o<n> handles and inferred bindings work across calls), or run parallel workers via \
-angelo_part_open / angelo_part_list / angelo_part_merge / angelo_part_close and background files via angelo_open_file \
-/ angelo_file_status / angelo_close_file / angelo_show / angelo_answer_approval. Delegate autonomous work via \
-angelo_send / angelo_read / angelo_status / angelo_stop.
+Discovery: call angelo_action_catalog_search (scope=ACTION|TOOL|NODE_TYPE, family_index=true) to search 200+ scene-program \
+actions, tools, and node types (compact schemas, routing hints, valid minimal examples; zero approval/Undo). Call \
+angelo_agent_capabilities for exact schemas of any deferred Angelo tool or recipe; call angelo_blender_api before angelo_execute_python.
+Core workflow: read with angelo_inspect_scene / angelo_scene_object / angelo_scene_settings / angelo_view, edit with \
+angelo_scene_program (mesh_from_data, mesh_profile, repeat, generate, scene_assemble, node_graph_patch; short o<n> \
+handles and inferred bindings work across calls), run parallel workers (angelo_part_open / angelo_part_list / \
+angelo_part_merge / angelo_part_close) and background files (angelo_open_file / angelo_file_status / angelo_export_file / \
+angelo_close_file / angelo_show / angelo_answer_approval). Delegate autonomous work via angelo_send / angelo_read / \
+angelo_status / angelo_stop.
 Approvals, loosening the approval setting, script consent and Undo always belong to the person in Angelo.""" % RELEASE
 
 _WAIT = {"type": "number", "minimum": 0, "maximum": MAX_AGENT_WAIT,
@@ -64,15 +69,22 @@ _CONVERSATION = {"type": "string", "description": "Earlier conversation id (defa
 
 CATALOG_SEARCH_TOOL = {
     "name": CATALOG_TOOL_NAME,
-    "title": "Search Angelo's 200+ scene-program actions",
-    "description": ("Instant read-only search across all Angelo scene-program actions. Returns compact parameter "
-                    "schemas, routing hints (see_also/instead_of), and validated minimal_example payloads. "
-                    "No Blender mutation, approval card, or Undo step."),
+    "title": "Search Angelo's actions, tools, and node types",
+    "description": ("Instant read-only search across Angelo scene-program actions, tools, and Blender node types "
+                    "(scope=ACTION|TOOL|NODE_TYPE, or family_index=true). Returns compact schemas, routing hints, "
+                    "and validated minimal_example payloads. No mutation, approval, or Undo."),
     "inputSchema": {
         "type": "object",
         "properties": {
             "query": {"type": "string", "maxLength": 128,
-                      "description": "Action kind or keyword query (e.g. 'mesh_smart_extrude', 'openpbr', 'export')."},
+                      "description": "Kind, tool, node type, or keyword query (e.g. 'mesh_profile', 'ShaderNodeNoise')."},
+            "queries": {"type": "array", "minItems": 1, "maxItems": 8,
+                        "items": {"type": "string", "minLength": 1, "maxLength": 128},
+                        "description": "Batch 1-8 keyword queries in one read-only call."},
+            "scope": {"type": "string", "enum": ["ACTION", "TOOL", "NODE_TYPE"], "default": "ACTION",
+                      "description": "Search scope: ACTION (scene-program), TOOL (Angelo tools), or NODE_TYPE (nodes)."},
+            "family_index": {"type": "boolean", "default": False,
+                             "description": "Return a compact family/domain index with counts instead of keyword matches."},
             "category": {"type": "string", "maxLength": 32,
                          "description": "Optional domain/category filter."},
             "limit": {"type": "integer", "minimum": 1, "maximum": 25, "default": 6,
@@ -230,16 +242,8 @@ def _short_description(text, limit=160):
 
 
 def _strip_nested_prose(node, *, root=True):
-    """Strip redundant nested schema description/title prose while keeping every structural constraint intact."""
-    if isinstance(node, dict):
-        return {
-            k: _strip_nested_prose(v, root=False)
-            for k, v in node.items()
-            if not (not root and k in ("description", "title"))
-        }
-    if isinstance(node, list):
-        return [_strip_nested_prose(item, root=False) for item in node]
-    return node
+    """Preserve concise nested parameter hints/units (<=72 chars) while keeping schemas compact."""
+    return schema_dialects.preserve_compact_descriptions(node, max_len=72, root=root)
 
 
 def _build_direct_mcp_tools():
@@ -250,8 +254,15 @@ def _build_direct_mcp_tools():
         name = item["name"]
         spec = TOOL_MAP.get(name, {})
         schema = _strip_nested_prose(copy.deepcopy(item["inputSchema"]), root=True)
+        if name == CATALOG_TOOL_NAME and isinstance(schema, dict):
+            props = schema.setdefault("properties", {})
+            for extra_key in ("scope", "family_index"):
+                if extra_key not in props:
+                    props[extra_key] = copy.deepcopy(CATALOG_SEARCH_TOOL["inputSchema"]["properties"][extra_key])
         entry = {"name": name, "inputSchema": schema}
-        entry["description"] = _short_description(item.get("description") or spec.get("description", ""))
+        desc_src = CATALOG_SEARCH_TOOL["description"] if name == CATALOG_TOOL_NAME else (
+            item.get("description") or spec.get("description", ""))
+        entry["description"] = _short_description(desc_src)
         if isinstance(spec.get("annotations"), dict):
             entry["annotations"] = dict(spec["annotations"])
         if name in part_compatible:
@@ -265,8 +276,9 @@ def _build_direct_mcp_tools():
 
 DIRECT_MCP_TOOLS = _build_direct_mcp_tools()
 DIRECT_NAMES = frozenset(tool["name"] for tool in DIRECT_MCP_TOOLS)
-ALL_TOOLS = AGENT_TOOLS + PART_TOOLS + DIRECT_MCP_TOOLS
-ALL_NAMES = AGENT_NAMES | PART_NAMES | DIRECT_NAMES
+_EXTRA_CATALOG = [] if CATALOG_TOOL_NAME in DIRECT_NAMES else [copy.deepcopy(CATALOG_SEARCH_TOOL)]
+ALL_TOOLS = AGENT_TOOLS + PART_TOOLS + _EXTRA_CATALOG + DIRECT_MCP_TOOLS
+ALL_NAMES = AGENT_NAMES | PART_NAMES | DIRECT_NAMES | {CATALOG_TOOL_NAME}
 _CATALOG = json.dumps({"tools": ALL_TOOLS, "instructions": INSTRUCTIONS}, ensure_ascii=False, separators=(",", ":"))
 
 _DEFERRED_CORE_DIRECT_NAMES = (
@@ -301,15 +313,17 @@ _COMPACT_PROGRAM_SCHEMA = {
         "operations": {
             "type": "array",
             "minItems": 1,
-            "maxItems": 32,
+            "maxItems": 128,
             "items": {
                 "type": "object",
                 "properties": {
                     "kind": {"type": "string"},
-                    "target": {},
-                    "parameters": {"type": "object"},
+                    "target": {"type": ["string", "null"]},
+                    "parameters": {"type": "object", "additionalProperties": True},
+                    "if_revision": {"type": "string"},
                 },
                 "required": ["kind"],
+                "additionalProperties": True,
             },
         },
         "expected_checks": {"type": "array", "items": {"type": "object"}},
@@ -346,6 +360,66 @@ def _build_deferred_mcp_tools():
     return compact
 
 
+_COMPACT_JOB_START_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "kind": {"type": "string", "enum": list(JOB_KINDS)},
+        "output": {"type": "string"},
+        "target": {"type": "string"},
+        "frame_start": {"type": "integer"},
+        "frame_end": {"type": "integer"},
+        "resolution": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2},
+        "samples": {"type": "integer"},
+        "format": {"type": "string", "enum": list(JOB_FORMATS)},
+        "minutes": {"type": "number"},
+        "queue": {"type": "boolean"},
+    },
+    "required": ["kind"],
+    "additionalProperties": True,
+}
+
+
+def _build_compact_mcp_tools():
+    by_name = {tool["name"]: tool for tool in ALL_TOOLS}
+    compact = []
+    for name in tier0_surface.MCP_COMPACT_TOOLS:
+        tool = by_name.get(name)
+        if tool is None:
+            continue
+        entry = copy.deepcopy(tool)
+        if name == "angelo_scene_program":
+            entry["description"] = (
+                "Run 1-128 closed native Blender actions (APPLY or PREVIEW, 1 Undo). "
+                "See signature card or call angelo_action_catalog_search for exact schemas."
+            )
+            entry["inputSchema"] = copy.deepcopy(_COMPACT_PROGRAM_SCHEMA)
+        elif name == "angelo_job_start":
+            entry["description"] = (
+                "Start background render, bake, export, retopology, UV layout, or motion job "
+                "(returns job ID immediately)."
+            )
+            entry["inputSchema"] = copy.deepcopy(_COMPACT_JOB_START_SCHEMA)
+        entry.pop("title", None)
+        entry["description"] = _short_description(entry.get("description", ""), limit=108)
+        entry["inputSchema"] = schema_dialects.preserve_compact_descriptions(entry["inputSchema"], max_len=40, root=True)
+        compact.append(entry)
+    return compact
+
+
+COMPACT_MCP_TOOLS = _build_compact_mcp_tools()
+COMPACT_MCP_NAMES = frozenset(tool["name"] for tool in COMPACT_MCP_TOOLS)
+COMPACT_INSTRUCTIONS = (
+    ("Angelo (Hyperbond Studio) is a 3D app built on Blender %s (compact Tier-0 MCP mode: %d core tools incl. "
+     "angelo_job_cancel and preview lifecycle; set ANGELO_MCP_MODE=full for all tools or deferred for legacy mode).\n\n"
+     % (RELEASE, len(COMPACT_MCP_TOOLS)))
+    + action_signature_card.render_signature_card(include_mcp=True)
+)
+_COMPACT_CATALOG = json.dumps(
+    {"tools": COMPACT_MCP_TOOLS, "instructions": COMPACT_INSTRUCTIONS},
+    ensure_ascii=False,
+    separators=(",", ":"),
+)
+
 DEFERRED_MCP_TOOLS = _build_deferred_mcp_tools()
 DEFERRED_MCP_NAMES = frozenset(tool["name"] for tool in DEFERRED_MCP_TOOLS)
 _DEFERRED_CATALOG = json.dumps(
@@ -356,20 +430,22 @@ _DEFERRED_CATALOG = json.dumps(
 
 
 def mcp_mode(environ=None):
-    """Return active MCP discovery mode: 'deferred' when ANGELO_MCP_MODE=deferred|compact, else 'full'."""
+    """Return active MCP discovery mode: 'compact' (v3.3.0 default), 'deferred', or 'full'."""
     env = os.environ if environ is None else environ
     raw = str(env.get("ANGELO_MCP_MODE", "") or "").strip().lower()
-    if raw in {"deferred", "compact"}:
-        return "deferred"
-    return "full"
+    if raw in MCP_MODES:
+        return raw
+    return "compact"
 
 
 def app_tools(mode=None):
     """The ``tools`` answer for a connected app: its MCP tool list and server instructions.
 
-    Defaults to full mode (all 81 tools) unless ``mode='deferred'`` or ``ANGELO_MCP_MODE=deferred``.
+    Defaults to compact Tier-0 mode (19 tools, <= 18 KB) unless ``ANGELO_MCP_MODE=full`` or ``deferred``.
     """
     resolved = str(mode or mcp_mode()).strip().lower()
-    if resolved in {"deferred", "compact"}:
+    if resolved == "compact":
+        return json.loads(_COMPACT_CATALOG)
+    if resolved == "deferred":
         return json.loads(_DEFERRED_CATALOG)
     return json.loads(_CATALOG)

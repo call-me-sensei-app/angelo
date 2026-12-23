@@ -5,6 +5,7 @@
 The executor supplies copies only. This module never resolves global names or
 evaluates a dependency graph; action_budget owns pre-evaluation work limits."""
 
+import copy
 import math
 import re
 import weakref
@@ -41,7 +42,7 @@ class StagedActionContext:
     """
 
     def __init__(self, scene, collection, objects=None, aliases=None, owned_ids=None, view_layer=None,
-                 scene_handles=(), extras=None):
+                 scene_handles=(), extras=None, operations=None):
         _local(scene)
         _local(collection)
         self.scene, self.collection = scene, collection
@@ -51,6 +52,10 @@ class StagedActionContext:
         # Small JSON state kernels hand to commit, persisted with the stage
         # (world_configure's intended environment image).
         self.extras = {} if extras is None else extras
+        raw_ops = operations if operations is not None else (self.extras.get('program_operations') or ())
+        self.operations = tuple(copy.deepcopy(op) for op in raw_ops)
+        self._stage_owned_ids = None
+        self.live_scene = None
         self.view_layer = view_layer or scene.view_layers[0]
         if self.view_layer.id_data != scene:
             raise RefusalError('The staged view layer must belong to the staged scene', code='INTERNAL_ERROR')
@@ -65,6 +70,7 @@ class StagedActionContext:
         self.members = None  # Session numbers of the stage collection's objects during action_budget.assert_stage_budgets.
         self.borrowing = None  # Live materials the stage reads in place (stage_borrowing), set by the backend.
         self.topology_versions = {}
+        self.result_sets = {}
         for reference, staged in (objects or {}).items():
             self.admit_object(reference, staged)
         for alias, staged in (aliases or {}).items():
@@ -94,6 +100,14 @@ class StagedActionContext:
         if block not in self.owned_ids:
             self.owned_ids.add(block)
             self.created_ids.append(block)
+        return block
+
+    def track_reference_id(self, block):
+        """Record a reference copy in owned_ids ONLY (not created_ids) so stage_links.references keeps its marker."""
+        _local(block)
+        self.owned_ids.add(block)
+        if self._stage_owned_ids is not None and block not in self._stage_owned_ids:
+            self._stage_owned_ids.append(block)
         return block
 
     def untrack_id(self, block):

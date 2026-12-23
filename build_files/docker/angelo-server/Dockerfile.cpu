@@ -67,9 +67,16 @@ LABEL org.opencontainers.image.title="angelo-server-cpu" \
 
 RUN microdnf -y install --nodocs \
       ca-certificates \
+      libICE \
+      libSM \
+      libXfixes \
+      libXi \
+      libXrender \
+      libXxf86vm \
       libglvnd-glx \
       libgomp \
       libstdc++ \
+      libxkbcommon \
       shadow-utils \
       zlib \
     && useradd --create-home --home-dir /var/lib/angelo --uid 10001 angelo \

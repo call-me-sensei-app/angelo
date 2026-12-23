@@ -169,11 +169,18 @@ class Live:
         if scene is None or layer is None:
             return False, card_mod.ERROR_KIND, iface_(card_scene.SCENE_GONE), ""
         body, garment = self._resolve(layer)
+        if action == "spawn_mannequin":
+            bpy.ops.angelo.ref_sandbox_quick_mannequin("EXEC_DEFAULT")
+            if layer is not None and getattr(layer.objects, "active", None) is not None:
+                self._body, self._manual_sel_sig = card_identity.Ref(layer.objects.active), self._sel_sig(layer)
+            return True, card_mod.SUCCESS_KIND, iface_(n_("Spawned rigged studio mannequin")), ""
+        if action == "open_ref_sandbox":
+            if host is not None and hasattr(host, "close"): host.close("done")
+            bpy.ops.angelo.ref_sandbox_card("EXEC_DEFAULT")
+            return True, card_mod.INFO_KIND, "", ""
         if action == "swap_roles":
-            if body is None and garment is None:
-                return False, card_mod.ERROR_KIND, iface_(card_mod.SELECT_BODY_HINT), ""
-            self._body, self._garment = card_identity.Ref(garment), card_identity.Ref(body)
-            self._manual_sel_sig = self._sel_sig(layer)
+            if body is None and garment is None: return False, card_mod.ERROR_KIND, iface_(card_mod.SELECT_BODY_HINT), ""
+            self._body, self._garment, self._manual_sel_sig = card_identity.Ref(garment), card_identity.Ref(body), self._sel_sig(layer)
             return True, card_mod.INFO_KIND, iface_(SWAPPED_ROLES), ""
         if action == "clear_diagnosis":
             bpy.ops.angelo.garment_diagnose("EXEC_DEFAULT", clear_overlay=True)
@@ -348,32 +355,20 @@ class Live:
                     )
                 elif action == "draft":
                     res = bpy.ops.angelo.garment_pattern_create(
-                        "EXEC_DEFAULT", True,
-                        body_name=body.name,
+                        "EXEC_DEFAULT", True, body_name=body.name,
                         garment_name=options["block"].replace("_", " ").title(),
-                        block=options["block"],
-                        fabric_preset=options["fabric_preset"],
-                    )
+                        block=options["block"], fabric_preset=options["fabric_preset"])
                 elif action == "drape":
                     res = bpy.ops.angelo.garment_sew_drape(
-                        "EXEC_DEFAULT", True,
-                        garment_name=garment.name, body_name=body.name,
-                        fabric_preset=options["fabric_preset"],
-                        tag_spring_chains=bool(options["tag_spring_chains"]),
-                    )
+                        "EXEC_DEFAULT", True, garment_name=garment.name, body_name=body.name,
+                        fabric_preset=options["fabric_preset"], tag_spring_chains=bool(options["tag_spring_chains"]))
                 elif action == "finalize":
                     res = bpy.ops.angelo.garment_quad_finalize(
-                        "EXEC_DEFAULT", True,
-                        garment_name=garment.name, body_name=body.name,
-                    )
+                        "EXEC_DEFAULT", True, garment_name=garment.name, body_name=body.name)
                 else:
                     res = bpy.ops.angelo.garment_trim_shade(
-                        "EXEC_DEFAULT", True,
-                        garment_name=garment.name,
-                        fabric_preset=options["fabric_preset"],
-                        add_collar=bool(options["add_collar"]),
-                        add_hardware=options["hardware"],
-                    )
+                        "EXEC_DEFAULT", True, garment_name=garment.name, fabric_preset=options["fabric_preset"],
+                        add_collar=bool(options["add_collar"]), add_hardware=options["hardware"])
             except (ValueError, ReferenceError, RuntimeError) as err:
                 return False, card_mod.ERROR_KIND, operator_reason(err), ""
 

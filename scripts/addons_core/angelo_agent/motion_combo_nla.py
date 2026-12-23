@@ -290,8 +290,15 @@ def items_from_rig_nla(rig, existing_items=(), *, track_name=None):
     if not tracks:
         return items
     known = {
-        (str(it.get("nla_track") or t_target), str(it.get("action_name", "")), int(it["start"]), int(it["end"]))
-        for it in items if it.get("kind") == "clip"
+        (str(it.get("nla_track") or t_target), str(it.get("cached_action") or it.get("action_name") or ""),
+         int(it["start"]), int(it["end"]))
+        for it in items if it.get("kind") in ("clip", "prompt")
+    }
+    known_starts = {(k[0], k[1], k[2]) for k in known if k[1]}
+    known_track_starts = {(str(it.get("nla_track") or t_target), int(it["start"])) for it in items if it.get("kind") in ("clip", "prompt")}
+    owned_prompt_acts = {
+        (str(it.get("nla_track") or t_target), str(it.get("cached_action") or it.get("action_name") or ""))
+        for it in items if it.get("kind") == "prompt" and (it.get("cached_action") or it.get("action_name"))
     }
     for trk in tracks:
         tname = str(getattr(trk, "name", "") or "")
@@ -301,13 +308,19 @@ def items_from_rig_nla(rig, existing_items=(), *, track_name=None):
             act = getattr(strip, "action", None)
             if act is None or not getattr(act, "name", ""):
                 continue
+            aname = str(act.name)
+            if aname.startswith("__angelo_"):
+                continue
             f_start = int(round(float(getattr(strip, "frame_start", 1))))
             f_end = int(round(float(getattr(strip, "frame_end", f_start + 1))))
             dur = max(1, f_end - f_start + 1)
-            key = (tname, str(act.name), f_start, f_start + dur - 1)
-            if key in known:
+            key = (tname, aname, f_start, f_start + dur - 1)
+            if (key in known or (tname, aname, f_start) in known_starts
+                    or (tname, aname) in owned_prompt_acts or (tname, f_start) in known_track_starts):
                 continue
             known.add(key)
+            known_starts.add((tname, aname, f_start))
+            known_track_starts.add((tname, f_start))
             src_s = getattr(strip, "action_frame_start", None)
             src_e = getattr(strip, "action_frame_end", None)
             items.append(clip_slot(
@@ -332,10 +345,13 @@ def load_or_init_timeline_from_rig(rig, *, track_name=None):
     base_items = list(saved["items"]) if isinstance(saved, dict) else []
     base_trans = dict(saved["transitions"]) if isinstance(saved, dict) else {}
     merged_items = items_from_rig_nla(rig, base_items, track_name=t_target)
-    return {
+    out = {
         "items": merged_items,
         "transitions": prune_stale_transitions(merged_items, base_trans),
     }
+    if isinstance(saved, dict) and isinstance(saved.get("global_seed"), int):
+        out["global_seed"] = int(saved["global_seed"])
+    return out
 
 
 def sync_nla_clips_on_rig(rig, items, *, track_name=None):
@@ -372,6 +388,12 @@ def sync_nla_clips_on_rig(rig, items, *, track_name=None):
             if action is None:
                 continue
             strip = track.strips.new(entry["strip_name"], int(entry["frame_start"]), action)
+            slot_h = int(entry.get("action_slot_handle") or 0)
+            if slot_h and hasattr(strip, "action_slot_handle"):
+                try:
+                    strip.action_slot_handle = slot_h
+                except (AttributeError, RuntimeError, TypeError, ValueError):
+                    pass
             src_s, src_e = entry.get("source_frame_start"), entry.get("source_frame_end")
             if src_s is not None and src_e is not None and float(src_e) > float(src_s):
                 strip.action_frame_start = float(src_s)

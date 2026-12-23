@@ -27,6 +27,25 @@ namespace AngeloLink
 			return false;
 		}
 
+		void CopyTextureImage(const GLTF::FAsset& Asset, int32 TextureIndex, TArray<uint8>& OutBytes)
+		{
+			if (!Asset.Textures.IsValidIndex(TextureIndex))
+			{
+				return;
+			}
+			const int32 ImageIndex = Asset.Textures[TextureIndex].Source.Index;
+			if (!Asset.Images.IsValidIndex(ImageIndex))
+			{
+				return;
+			}
+			const GLTF::FImage& Img = Asset.Images[ImageIndex];
+			if (Img.Data && Img.DataByteLength > 0)
+			{
+				OutBytes.SetNumUninitialized(static_cast<int32>(Img.DataByteLength));
+				FMemory::Memcpy(OutBytes.GetData(), Img.Data, Img.DataByteLength);
+			}
+		}
+
 		struct FBuilder
 		{
 			const GLTF::FAsset& Asset;
@@ -40,13 +59,23 @@ namespace AngeloLink
 				{
 					return *Found;
 				}
-				FLinearColor Color = FLinearColor::White;
+				FPreviewSlotMaterial SlotMat;
 				if (Asset.Materials.IsValidIndex(MaterialIndex))
 				{
-					const FVector4f& Factor = Asset.Materials[MaterialIndex].BaseColorFactor;
-					Color = FLinearColor(Factor.X, Factor.Y, Factor.Z, Factor.W);
+					const GLTF::FMaterial& M = Asset.Materials[MaterialIndex];
+					SlotMat.Name = M.Name;
+					SlotMat.BaseColor = FLinearColor(M.BaseColorFactor.X, M.BaseColorFactor.Y, M.BaseColorFactor.Z, M.BaseColorFactor.W);
+					SlotMat.Roughness = M.MetallicRoughness.RoughnessFactor;
+					SlotMat.Metallic = M.MetallicRoughness.MetallicFactor;
+					SlotMat.Emissive = FLinearColor(M.EmissiveFactor.X, M.EmissiveFactor.Y, M.EmissiveFactor.Z, 1.0f);
+					SlotMat.Opacity = M.BaseColorFactor.W;
+					CopyTextureImage(Asset, M.BaseColor.TextureIndex, SlotMat.BaseColorImage);
+					CopyTextureImage(Asset, M.MetallicRoughness.Map.TextureIndex, SlotMat.MetallicRoughnessImage);
+					CopyTextureImage(Asset, M.Normal.TextureIndex, SlotMat.NormalImage);
+					CopyTextureImage(Asset, M.Emissive.TextureIndex, SlotMat.EmissiveImage);
 				}
-				const int32 NewSlot = Out.SlotColors.Add(Color);
+				const int32 NewSlot = Out.Slots.Add(MoveTemp(SlotMat));
+				Out.SlotColors.Add(Out.Slots[NewSlot].BaseColor);
 				SlotOfMaterial.Add(MaterialIndex, NewSlot);
 				return NewSlot;
 			}
@@ -60,6 +89,7 @@ namespace AngeloLink
 				}
 				TArray<FVector3f> Positions;
 				TArray<FVector3f> Normals;
+				TArray<FVector2f> UVs;
 				TArray<uint32> Indices;
 				Primitive.GetPositions(Positions);
 				Primitive.GetTriangleIndices(Indices);
@@ -67,8 +97,13 @@ namespace AngeloLink
 				{
 					Primitive.GetNormals(Normals);
 				}
+				if (Primitive.HasTexCoords(0))
+				{
+					Primitive.GetTexCoords(0, UVs);
+				}
 				const bool bNormals = Normals.Num() == Positions.Num();
-				// The mesh's current shape: its morph targets at their default weights, as Interchange imports it.
+				const bool bUVs = UVs.Num() == Positions.Num();
+
 				TArray<FVector3f> Displacements;
 				for (int32 Target = 0; Target < Primitive.MorphTargets.Num() && Target < Weights.Num(); ++Target)
 				{
@@ -92,10 +127,11 @@ namespace AngeloLink
 					}
 				}
 				const FMatrix ForNormals = Global.Inverse().GetTransposed();
-				const bool bMirrored = Global.Determinant() < 0.0;   // Reverse the winding, as Interchange does.
+				const bool bMirrored = Global.Determinant() < 0.0;
 
 				FDynamicMesh3& Mesh = Out.Mesh;
 				FDynamicMeshNormalOverlay* NormalOverlay = Mesh.Attributes()->PrimaryNormals();
+				FDynamicMeshUVOverlay* UVOverlay = Mesh.Attributes()->PrimaryUV();
 				FDynamicMeshMaterialAttribute* Materials = Mesh.Attributes()->GetMaterialID();
 				const int32 MaterialSlot = Slot(Primitive.MaterialIndex);
 				TArray<int32> VertexOf;
@@ -119,12 +155,12 @@ namespace AngeloLink
 					if (Corners[0] >= (uint32)Positions.Num() || Corners[1] >= (uint32)Positions.Num() ||
 						Corners[2] >= (uint32)Positions.Num())
 					{
-						continue;   // FPrimitive::IsValid rejects these already; kept so a reader change can't overrun.
+						continue;
 					}
 					FIndex3i Triangle(Vertex(Corners[0]), Vertex(Corners[1]), Vertex(Corners[2]));
 					int32 Added = Mesh.AppendTriangle(Triangle);
 					if (Added == FDynamicMesh3::NonManifoldID || Added == FDynamicMesh3::DuplicateTriangleID)
-					{   // Give the triangle its own vertices: Interchange keeps both faces of a two-sided sheet too.
+					{
 						for (int32 Side = 0; Side < 3; ++Side)
 						{
 							Triangle[Side] = Mesh.AppendVertex(Mesh.GetVertex(Triangle[Side]));
@@ -133,20 +169,30 @@ namespace AngeloLink
 					}
 					if (Added < 0)
 					{
-						continue;   // Degenerate (a repeated corner).
+						continue;
 					}
 					const FVector3f Flat = (FVector3f)Mesh.GetTriNormal(Added);
-					FIndex3i Elements;
+					FIndex3i NormElems;
+					FIndex3i UVElems;
 					for (int32 Side = 0; Side < 3; ++Side)
 					{
-						FVector3f Normal = Flat;   // Missing normals are flat, as Interchange makes them.
+						FVector3f Normal = Flat;
 						if (bNormals)
 						{
 							Normal = (FVector3f)FVector(ForNormals.TransformVector(FVector(Normals[Corners[Side]]))).GetSafeNormal();
 						}
-						Elements[Side] = NormalOverlay->AppendElement(Normal);
+						NormElems[Side] = NormalOverlay->AppendElement(Normal);
+						if (UVOverlay)
+						{
+							const FVector2f UV = bUVs ? UVs[Corners[Side]] : FVector2f::ZeroVector;
+							UVElems[Side] = UVOverlay->AppendElement(UV);
+						}
 					}
-					NormalOverlay->SetTriangle(Added, Elements);
+					NormalOverlay->SetTriangle(Added, NormElems);
+					if (UVOverlay)
+					{
+						UVOverlay->SetTriangle(Added, UVElems);
+					}
 					Materials->SetValue(Added, MaterialSlot);
 				}
 			}
@@ -165,7 +211,6 @@ namespace AngeloLink
 					const GLTF::FMesh& Mesh = Asset.Meshes[Node.MeshIndex];
 					const TArray<float>& Weights = Node.MorphTargetWeights.Num() ? Node.MorphTargetWeights
 																				 : Mesh.MorphTargetWeights;
-					// A skinned mesh's vertices are in its skeleton's space: glTF ignores the node's own transform.
 					const FMatrix& Placed = Node.Type == GLTF::FNode::EType::MeshSkinned ? FMatrix::Identity : Global;
 					for (const GLTF::FPrimitive& Primitive : Mesh.Primitives)
 					{
@@ -189,7 +234,8 @@ namespace AngeloLink
 		}
 		GLTF::FAsset Asset;
 		GLTF::FFileReader Reader;
-		Reader.ReadFile(GlbPath, /*bInLoadImageData=*/false, /*bInLoadMetadata=*/false, Asset);
+		// Live Link v2: load embedded glTF image bytes so Unreal live previews display full PBR textures & UVs.
+		Reader.ReadFile(GlbPath, /*bInLoadImageData=*/true, /*bInLoadMetadata=*/false, Asset);
 		for (const GLTF::FLogMessage& Message : Reader.GetLogMessages())
 		{
 			if (Message.Get<0>() == GLTF::EMessageSeverity::Error)
@@ -201,9 +247,11 @@ namespace AngeloLink
 		Out.Mesh.Clear();
 		Out.Mesh.EnableAttributes();
 		Out.Mesh.Attributes()->EnableMaterialID();
+		Out.Mesh.Attributes()->SetNumUVLayers(1);
 		Out.SlotColors.Reset();
+		Out.Slots.Reset();
 		FBuilder Builder{Asset, Out};
-		TArray<int32> Roots;   // Every scene's, as Interchange imports every scene; else the root nodes.
+		TArray<int32> Roots;
 		for (const GLTF::FScene& Scene : Asset.Scenes)
 		{
 			Roots.Append(Scene.Nodes);

@@ -19,7 +19,7 @@ import re
 
 from .ui_text import n_
 
-SCHEMAS_READ = "2026-12-11"
+SCHEMAS_READ = "2026-12-22"
 BASE_URL = "https://api.higgsfield.ai"
 
 TEXT, IMAGE, REFERENCE = "text", "image", "reference"
@@ -63,6 +63,14 @@ VIDEO_MODELS = {
         "resolutions": ("720p", "1080p"), "audio_field": None,
         "endpoints": {TEXT: "higgsfield-ai/dop/turbo", IMAGE: "higgsfield-ai/dop/turbo"},
         "aspects": {TEXT: _DOP_ASPECTS}, "frames": ("image_url", "tail_image_url"), "references": None,
+        "prompt_required": {TEXT: True, IMAGE: False},
+    },
+    "hf-kling-4.5-preview": {
+        "name": "Kling 4.5 Preview", "durations": tuple(range(3, 46)), "duration_format": "integer",
+        "resolutions": ("480p", "1080p"), "audio_field": None,
+        "endpoints": {TEXT: "kling-video/v4.5-preview/text-to-video",
+                      IMAGE: "kling-video/v4.5-preview/image-to-video"},
+        "aspects": {TEXT: _ASPECTS}, "frames": ("image_url", "end_image_url"), "references": None,
         "prompt_required": {TEXT: True, IMAGE: False},
     },
 }

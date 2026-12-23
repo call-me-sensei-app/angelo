@@ -4554,6 +4554,7 @@ static wmOperatorStatus bake_exec(bContext *C, wmOperator *op)
   angelo_mark(&bkr, false); /* Angelo: this run's outcome is not known yet (#angelo_mark_complete). */
   angelo_mark_stale(&bkr, true);
   angelo_baseline_take(&bkr); /* Angelo: on the main thread, before its destinations are checked and cleared. */
+  RE_angelo_look_persistent_release(nullptr);
   re = bkr.render = RE_NewSceneRender(bkr.scene);
 
   /* setup new render */
@@ -5000,6 +5001,7 @@ static wmOperatorStatus bake_invoke(bContext *C, wmOperator *op, const wmEvent *
   /* The callback may have changed the editor that displays the bake. Find it on the current screen. */
   bScreen *screen = CTX_wm_screen(C);
   bkr->area = screen ? BKE_screen_find_big_area(screen, SPACE_IMAGE, 10) : nullptr;
+  RE_angelo_look_persistent_release(nullptr);
   re = bkr->render = RE_NewSceneRender(scene);
 
   /* setup new render */

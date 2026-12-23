@@ -32,15 +32,42 @@ from .action_operator_spec import POSE_MODULES, OperatorError, edit_only, module
 EDITABLE = frozenset({"MESH", "CURVE", "ARMATURE", "LATTICE"})
 # Tuples, not dicts: a wrapped kind's run reads them, and a script cannot edit a tuple in place (break-it S2-R3).
 _SELECT_ALL = (("MESH", "mesh"), ("CURVE", "curve"), ("ARMATURE", "armature"), ("LATTICE", "lattice"),
-               ("GREASEPENCIL", "grease_pencil"), ("CURVES", "curves"))
+               ("GREASEPENCIL", "grease_pencil"), ("CURVES", "curves"), ("META", "mball"),
+               ("POINTCLOUD", "pointcloud"), ("SURFACE", "curve"))
 # Stage tool settings the transform system reads when an operator property is unset.
 _TRANSFORM_SETTINGS = (("use_snap", False), ("use_mesh_automerge", False), ("use_transform_correct_face_attributes", False),
                        ("use_transform_correct_keep_connected", False), ("use_proportional_edit", False))
 
 
+# Modes beyond OBJECT/EDIT/POSE supported cleanly via mode_set with guaranteed OBJECT restore.
+_EXTRA_MODES = frozenset({
+    "SCULPT", "VERTEX_PAINT", "WEIGHT_PAINT", "TEXTURE_PAINT", "PARTICLE_EDIT",
+    "SCULPT_CURVES", "WEIGHT_GREASE_PENCIL", "VERTEX_GREASE_PENCIL",
+})
+_ALL_MODES = frozenset({"OBJECT", "EDIT", "POSE"}) | _EXTRA_MODES
+
+
+def _enter_or_leave_mode(context, obj, mode, **members):
+    if mode in {"EDIT", "POSE"} or (mode == "OBJECT" and obj.mode in {"EDIT", "POSE"}):
+        switch_mode(context, obj, mode, **members)
+        return
+    with bpy.context.temp_override(window=None, area=None, region=None), \
+            stage_override(context, obj, **dict(members, view_layer=False)):
+        if not bpy.ops.object.mode_set.poll():
+            raise OperatorError("POLL_FAILED", f"Cannot switch staged object to mode {mode}")
+        try:
+            result = bpy.ops.object.mode_set(mode=mode)
+        except TypeError as exc:
+            raise OperatorError("POLL_FAILED", f"Mode {mode} unavailable for staged object") from exc
+    if "FINISHED" not in result or obj.mode != mode:
+        if mode == "OBJECT":
+            raise RefusalError(f"Unable to leave isolated staged {obj.mode} mode", code="INTERNAL_ERROR")
+        raise OperatorError("POLL_FAILED", f"Unable to enter isolated staged {mode} mode")
+
+
 @contextmanager
 def mode_override(context, obj, mode):
-    """The staged target alone, selected and active in the disposable view layer, in ``mode`` (OBJECT, EDIT or POSE).
+    """The staged target alone, selected and active in the disposable view layer, in ``mode``.
 
     Yields the context members it overrides, so ``call_override`` can enter
     them again. No editor area or region: no operator reads the artist's view.
@@ -59,28 +86,23 @@ def mode_override(context, obj, mode):
         for item, _before in selection:
             item.select_set(item == obj, view_layer=layer)
         layer.objects.active = obj
-        # No window either: Blender resolves every context member not overridden here (visible, editable
-        # and selectable objects, bones...) through the window's own view layer, the artist's. A mode switch
-        # drops the scene override when other windows exist, so it gets an override of its own and the work
-        # after it a newly entered one (action_edit_context.switch_mode, stage_override).
         objects = [obj]
-        members = dict(editable_objects=objects, visible_objects=objects, selectable_objects=objects)
+        base_members = dict(editable_objects=objects, visible_objects=objects, selectable_objects=objects)
         with bpy.context.temp_override(window=None, area=None, region=None):
             if mode == "OBJECT":
-                with stage_override(context, obj, **members):
-                    yield members
+                with stage_override(context, obj, **base_members):
+                    yield base_members
                 return
-            switch_mode(context, obj, mode, **members)
+            _enter_or_leave_mode(context, obj, mode, **base_members)
             try:
-                bones = _bone_members(obj) if mode == "EDIT" else _pose_members(obj)  # Never kept past the mode.
-                members = dict(members, objects_in_mode=objects, objects_in_mode_unique_data=objects,
+                bones = _bone_members(obj) if mode == "EDIT" else (_pose_members(obj) if mode == "POSE" else {})
+                members = dict(base_members, objects_in_mode=objects, objects_in_mode_unique_data=objects,
                                **({"edit_object": obj} if mode == "EDIT" else {}), **bones)
                 with stage_override(context, obj, **members):
                     yield members
             finally:
                 if obj.mode != "OBJECT":
-                    switch_mode(context, obj, "OBJECT", **dict(editable_objects=objects, visible_objects=objects,
-                                                               selectable_objects=objects))
+                    _enter_or_leave_mode(context, obj, "OBJECT", **base_members)
     finally:
         layer.objects.active = active
         for item, selected_before in selection:
@@ -164,6 +186,25 @@ def select(obj, params):
         if "FINISHED" not in select_all(action="SELECT" if choice == "ALL" else "DESELECT"):
             raise OperatorError("SELECTION", "the staged elements could not be selected")
         return
+    if choice == "SELECTOR":
+        import bmesh
+        from .action_selectors import select_bm_faces, select_edges
+        from .action_selectors_v2 import select_vertices_v2
+        bm = bmesh.from_edit_mesh(obj.data)
+        for sequence in (bm.verts, bm.edges, bm.faces):
+            for element in sequence:
+                element.select = False
+        if params.get("face_selector") is not None:
+            matched = select_bm_faces(bm, params["face_selector"])
+        elif params.get("edge_selector") is not None:
+            matched = select_edges(bm, params["edge_selector"])
+        else:
+            matched = select_vertices_v2(bm, params["vertex_selector"])
+        for element in matched:
+            element.select_set(True)
+        bm.select_flush_mode()
+        bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
+        return
     import bmesh
     bm = bmesh.from_edit_mesh(obj.data)
     key = next(key for key in ("vertex_indices", "edge_indices", "face_indices") if params[key])
@@ -182,7 +223,13 @@ def select(obj, params):
 
 def modes(idname, obj, params):
     """The modes to try, in order: Edit modules and strokes in Edit, pose in Pose, constraints in Object."""
+    from . import operator_run_v330_families as _v330_ops
     module = module_of(idname)
+    contract = _v330_ops.contract_for(idname)
+    if contract is not None and params["select"] is None:
+        mode = contract.get("mode")
+        if mode in _ALL_MODES:
+            return (mode,)
     if edit_only(idname):
         return ("EDIT",)
     if module in POSE_MODULES:

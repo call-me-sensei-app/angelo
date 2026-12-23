@@ -21,7 +21,8 @@ SIMPLE_OPERATORS = {"team_sign_in": ("team_sign_in", 'INVOKE_DEFAULT', None), "t
                     "choose_project_folder": ("choose_project_folder", 'INVOKE_DEFAULT', None),
                     "clear_project_folder": ("clear_project_folder", 'EXEC_DEFAULT', None),
                     "configure_compute_server": ("server_offload_config", 'INVOKE_DEFAULT', None),
-                    "probe_compute_server": ("server_offload_probe", 'EXEC_DEFAULT', None)}   # Folder browsers & server.
+                    "probe_compute_server": ("server_offload_probe", 'EXEC_DEFAULT', None),
+                    "connect_acp_harness": ("connect_acp_harness", 'INVOKE_DEFAULT', "mode")}   # Folder browsers, server & ACP CLIs.
 MENU_OPERATORS = {"menu_cancel_signin": ("cancel_signin", "mode"), "menu_reconnect": ("connection_signin", "connection_id"),
                   "menu_load_key": ("connection_load_key", "connection_id"), "menu_check": ("connection_check", "connection_id")}
 

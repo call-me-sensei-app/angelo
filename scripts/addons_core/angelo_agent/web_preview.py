@@ -274,8 +274,8 @@ def refresh(window):
         _state["last_ms"] = (time.perf_counter() - started) * 1000.0
         _state["scene"] = scene_key(window.scene, window.view_layer)
     _state["picture_pending"] = report["settings"].get("environment", {}).get("status") == "pending"
-    with open(path, "rb") as handle:
-        body = handle.read()
+    from . import shared_replace
+    body = shared_replace.read_bytes(path)
     _state["exports"] += 1
     _state["materials"] = _exported_materials(window)
     page = dict(_rendered(report), status="ok", updated=time.time(), scene_version=_state["exports"])

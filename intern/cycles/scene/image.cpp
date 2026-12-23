@@ -246,6 +246,32 @@ bool ImageManager::set_animation_frame_update(const int frame)
   return false;
 }
 
+bool ImageManager::tag_reload_stale_images(Scene *scene)
+{
+  const thread_scoped_lock device_lock(images_mutex);
+  bool any_stale = false;
+  for (auto [image_texture_id, img] : images.enumerate()) {
+    if (!img || img->users == 0 || !img->loader || !img->loader->is_stale()) {
+      continue;
+    }
+    if (!img->need_load && image_texture_id < scene->dscene.image_textures.size()) {
+      const KernelImageTexture &tex = scene->dscene.image_textures[image_texture_id];
+      image_cache.free_image(scene->dscene, tex);
+      scene->dscene.image_textures[image_texture_id] = KernelImageTexture();
+      scene->dscene.image_textures.tag_modified();
+    }
+    img->loader->refresh_stat();
+    img->metadata = ImageMetaData();
+    img->need_metadata = true;
+    img->need_load = true;
+    any_stale = true;
+  }
+  if (any_stale) {
+    tag_update();
+  }
+  return any_stale;
+}
+
 void ImageManager::load_image_metadata(ImageSingle *img, Progress &progress)
 {
   if (!img->need_metadata) {

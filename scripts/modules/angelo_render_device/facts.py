@@ -94,14 +94,37 @@ def _facts(scene, preferences):
         entry["device_why"] = "the scene asks for the GPU; Angelo is still listing GPU devices (it started with the app)"
         card["reason"] = "listing"
     elif state in {"no_gpu", "failed", "unavailable"}:
-        entry["device_why"], card["reason"] = "the scene asks for the GPU; " + core._status["note"], state
+        missing = _missing_gpu_packs()
+        if state == "no_gpu" and missing:
+            labels = ", ".join(p["label"] for p in missing)
+            entry["device_why"] = (
+                "the scene asks for the GPU, but optional Cycles GPU kernel packs are not installed yet (%s); "
+                "ask the artist to download them in Preferences > System > Cycles Render Devices; Cycles currently "
+                "renders on the CPU" % labels
+            )
+            entry["missing_gpu_packs"] = [p["pack_id"] for p in missing]
+            entry["reason_code"] = "GPU_KERNEL_PACK_MISSING"
+            card["reason"] = "missing_kernel_pack"
+        else:
+            entry["device_why"], card["reason"] = "the scene asks for the GPU; " + core._status["note"], state
     elif kind == "NONE":
         # The person's None: their decision, or a change since Angelo's (someone set it in Preferences > System).
         person = state == "person" or (core._seen is not None and core._setup_of(prefs) != core._seen)
-        entry["device_why"] = "the scene asks for the GPU, but the Cycles compute device in Preferences > System is None"
-        if not person:
-            entry["device_why"] += " (Angelo has not set a GPU up yet)"
-        card["reason"] = "none" if person else "not_set_up"
+        missing = _missing_gpu_packs()
+        if missing and not person:
+            labels = ", ".join(p["label"] for p in missing)
+            entry["device_why"] = (
+                "the scene asks for the GPU, the Cycles compute device is None, and optional GPU kernel packs "
+                "are not installed yet (%s); download them in Preferences > System > Cycles Render Devices" % labels
+            )
+            entry["missing_gpu_packs"] = [p["pack_id"] for p in missing]
+            entry["reason_code"] = "GPU_KERNEL_PACK_MISSING"
+            card["reason"] = "missing_kernel_pack"
+        else:
+            entry["device_why"] = "the scene asks for the GPU, but the Cycles compute device in Preferences > System is None"
+            if not person:
+                entry["device_why"] += " (Angelo has not set a GPU up yet)"
+            card["reason"] = "none" if person else "not_set_up"
     else:
         entry["device_why"] = ("the scene asks for the GPU, but no %s device is enabled in Preferences > System"
                                % core.NAMES.get(kind, kind))
@@ -266,6 +289,15 @@ def describe(scene, entry, preferences=None):
         entry.update(found)
         entry.update(estimate(entry, getattr(scene, "session_uid", None)))
     return entry
+
+
+def _missing_gpu_packs():
+    """Return missing optional Cycles GPU kernel packs (read-only cached lookup), or []."""
+    try:
+        from angelo_agent import component_packs_spec
+        return component_packs_spec.missing_gpu_packs()
+    except Exception:  # noqa: BLE001
+        return []
 
 
 # At the end: render_device re-exports this module's names, so whichever of the two is imported first, the other

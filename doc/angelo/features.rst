@@ -843,6 +843,111 @@ scale: chat bar :menuselection:`+ --> Model --> Jewelry Studio`, :menuselection:
 
 Contract: :doc:`jewelry_studio`.
 
+Character Studio
+================
+
+Measure, proportion-sculpt, detail extremities, optimize 4-bone skinning and bake export-ready garment textiles on
+any humanoid or garment mesh: chat bar :menuselection:`+ --> Model --> Character Studio`, **View > Angelo > Character
+Studio**, or ``F3 > Character Studio``.
+
+* **Anthropometric Tapes & Canonical Views**: plane-sliced convex-hull height, shoulder, bust, waist, hip and limb
+  girths (isolated from hanging arms), hand/foot extremity metrics, symmetry error and 1-click canonical close-up
+  viewport framing.
+* **Measurement-Pinned Proportions & Foot/Nail Detail**: smooth anatomical body sculpting with Woodbury/Gauss-Newton
+  cm target pinning, plus normalized ankle-ball padding, medial arch lift, multi-chamber plantar ground squash, toe
+  grooves and dorsal nail-bed / cuticle ridge sculpting.
+* **Motion-Fit 4-Bone Skinning & Baked Textile PBR**: exact combinatorial simplex-QP <=4-influence weight reduction
+  fitted against sampled rig poses, 8 seamless procedural weave/knit/lace/sheer PBR map bakes (with striped hems and
+  strain-reactive sheer coverage) and per-panel ``Angelo_FitMap`` strain/proximity diagnostics with chord clearance.
+
+Contract: :doc:`character_studio`.
+
+Fracture & Edge Damage
+======================
+
+Fracture and weather manifold meshes non-destructively with a live Geometry Nodes modifier, interactive 3D
+cut-plane gizmos, interior break relief, SDF-intersected geometric edge chipping and one-click shard baking:
+chat bar :menuselection:`+ --> Model --> Fracture & Edge Damage`, **View > Angelo > Fracture & Edge Damage**,
+or ``F3 > Fracture & Edge Damage``.
+
+* **Auto & Manual 3D Cut Gizmo**: split meshes automatically along each chunk's longest principal axis (with
+  iterations, noise, hairline cracks and seed) or switch to **Manual** mode to drag and rotate a live 3D cut-plane
+  gizmo directly in the viewport (with Horizontal, Vertical and Diagonal quick presets).
+* **Interior Relief, Edge Chipping & Ground Mask**: add displaced interior surface detail, chip corners and
+  bevels with scale-relative SDF edge damage and ``Harden Boundary`` sharp edges, mask ground-contact faces
+  (``Minimum Z``) to keep bases planted, auto-solidify open shells and finish with ``Weighted Normal`` shading.
+* **Standard Material Slots & Bake to Shards**: edit Exterior (slot 0), Interior (slot 1) and Edge Damage
+  (slot 2) directly in Material Properties (with Stone, Concrete and Molten presets), preview live exploded
+  chunks and bake separated watertight shard objects with centered origins, preserved UVs and optional Active
+  Rigid Body physics.
+
+Contract: :doc:`fracture_damage`.
+
+Image to PBR
+============
+
+Turn a single surface photograph or image into a complete 5-map PBR material locally on your machine: chat bar
+:menuselection:`+ --> Model --> Image to PBR`, **View > Angelo > Model > Image to PBR**, drop a photo onto a mesh in
+the 3D view and choose **Make PBR material**, or ``F3 > Image to PBR``.
+
+* **Delighted 5-Map Generation**: produces Base Color (specular glare removed, lighting flattened and cast shadows
+  lifted), Roughness, tangent-space Normal (OpenGL ``+Y`` or DirectX ``-Y``), multi-scale Height and tangent-aware
+  Ambient Occlusion wired into ``glTF Material Output``, plus optional Metallic separation and seamless tiling.
+* **Surface Profiles, Channel Preview & Export**: auto-detects or applies 8 surface profiles (ceramic tile, masonry,
+  wood, fabric, concrete, metal, leather, organic), previews any channel on the mesh in one click, drives
+  Displacement, Parallax Occlusion (POM) or Normal-only relief, and exports 8/16-bit PNGs and packed ``_ORM.png``.
+
+Contract: :doc:`image_to_pbr`.
+
+Hair Card Studio
+================
+
+Generate real-time, game-ready layered hair cards directly on any head mesh (or convert an existing hair mesh or curves)
+with a baked 12-entry multi-density procedural strand atlas, dome-transferred split normals, optical-depth vertex AO,
+and verified glTF 2.0 export for Three.js, Unity, Unreal Engine and Godot: chat bar
+:menuselection:`+ --> Model --> Hair Card Studio`, **View > Angelo > Model > Hair Card Studio**, or
+``F3 > Hair Card Studio``.
+
+* **Multi-Tier Grooming & Six Styles**: ships with Wavy Ponytail (with anchored tie band and flower pins), Curly Fade
+  (dropped behind-ear hairline and dense helical coil clumps), Layered Bob, Long Waves, Short Crop and Side Part, plus
+  six melanin-driven natural pigment palettes with root darkness, tip lightening and silver/grey blending.
+* **Live Curves | Solid | Textured Inspection**: switch between curve guides, pastel per-layer solid cards and full
+  textured dual-lobe shading in one click, or capture synchronized ``Curves | Solid | Textured`` diagnostic triptych
+  PNGs and one-click ``.glb`` exports.
+
+Contract: :doc:`hair_card_studio`.
+
+Agent Macros
+============
+
+Save any verified AI tool sequence (scene programs, recipes, or map bakes) as a reusable, parameterized macro outside
+the ``.blend`` file and replay it deterministically on selected meshes or folders of 100+ assets at zero LLM token
+cost: chat bar :menuselection:`+ --> Render --> Agent Macros`, or ``F3 > Agent Macros``.
+
+* **Record & Parameterize**: captures mutating steps from the last verified AI turn, strips scene-specific revisions
+  so replay always binds fresh live targets, and lifts tunable parameters automatically.
+* **Single-Asset & Batch Replay**: run saved macros on the active selection in one click or batch-process folders of
+  ``.glb``, ``.gltf``, ``.obj``, ``.usd``, and ``.blend`` files via the card or ``batch_pipeline_flow`` (``RUN_MACRO``).
+
+Reference & Fold Sandbox
+========================
+
+Zero-setup 3D artist reference and quick-drape sandbox for studying hands, live pose-coupled clothing folds,
+Notan value grouping, and Line Art contours across macOS, Windows, and Linux: chat bar
+:menuselection:`+ --> Model --> Reference Studio`, **View > Angelo > Model > Reference Studio**, or
+``F3 > Reference Studio``.
+
+* **Rigged Hands (Realistic, BJD & Planar)**: pose one or both 16-bone hands (or any selected character rig)
+  using 16 roll-invariant anatomical presets and per-finger ``MCP``/``PIP``/``DIP`` flexion and spread sliders.
+* **Live Pose-Coupled Clothing Folds**: spawn a rigged studio mannequin (or dress your selected avatar) wearing
+  a Shirt, Coat, Hoodie, Pleated Skirt, Long Skirt, or Trousers, switch across 11 body poses while cloth physics
+  updates around moving colliders, tune **Stiffness**, **Creases**, **Fit**, **Unbutton (0–7)**, and **Wind**,
+  pull fabric interactively, and save/load fold Shape Keys.
+* **Study Shading, Lighting & Capture**: switch non-destructively between **Default**, **Notan**, and
+  **Line Art** outlines, pick from 6 studio lighting presets, frame canonical views, and export reference PNGs.
+
+Contract: :doc:`reference_sandbox`.
+
 Send feedback
 =============
 

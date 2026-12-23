@@ -262,7 +262,7 @@ class BenchUserTests(unittest.TestCase):
                 self.assertNotIn(name, mac)
 
     def test_the_mcp_side_runs_the_current_stock_release_wherever_a_default_is_named(self):
-        stock = "https://download.blender.org/release/Blender5.2/blender-5.2.2-windows-x64.zip"
+        stock = "https://download.blender.org/release/Blender5.3/blender-5.3.1-windows-x64.zip"
         launcher = re.search(r'^BENCH_STOCK_URL="\$\{ANGELO_BENCH_STOCK_URL:-([^}]+)\}"$',
                              text("gcp_windows_validate.sh"), re.M)
         self.assertEqual(launcher.group(1), stock)

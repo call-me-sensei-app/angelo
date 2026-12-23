@@ -66,7 +66,9 @@ class ToolSchemaTests(unittest.TestCase):
                 self.assertFalse({"oneOf", "anyOf", "allOf"} & set(schema))
 
     def test_a_root_union_keeps_each_variants_fields_and_what_goes_with_what(self):
-        recipe = {tool["name"]: tool for tool in claude_direct.tool_list()}["angelo_apply_recipe"]["inputSchema"]
+        from angelo_agent import claude_direct_schema, plan_kinds, plan_schema, tool_specs
+        raw = plan_schema.plan_arguments(tool_specs.TOOL_MAP["angelo_apply_recipe"], plan_kinds.CLAUDE_CORE_ACTIONS)
+        recipe = claude_direct_schema.object_root(plan_schema.without_lengths(raw))
         names = recipe["properties"]["recipe"]["enum"]
         self.assertIn("bevel-and-shade", names)
         titles = [form["title"] for form in recipe["properties"]["parameters"]["anyOf"]]
@@ -203,7 +205,21 @@ class TransportTypeTests(Base):
         self.assertEqual(typed, dict(sent, frame_start=60, resolution=[1920, 1080], queue=True, minutes=1.5))
         self.assertEqual(typed["output"], "60", "a string property stays a string")
         self.assertEqual(typed["samples"], "lots", "what is not JSON of the declared type is left for validation")
-        self.assertIs(typed_arguments("angelo_scene_search", {"limit": "5"})["limit"], "5", "core tools are typed")
+        # ASTRA-13: conservative coercion applies across all direct tools while rejecting bool-as-int.
+        self.assertEqual(typed_arguments("angelo_scene_search", {"limit": "5"})["limit"], 5)
+        self.assertEqual(typed_arguments("angelo_scene_search", {"limit": "true"})["limit"], "true")
+        self.assertIs(typed_arguments("angelo_execute_python", {"description": "x", "code": "y", "rollback": "true"})["rollback"], True)
+        prog = typed_arguments("angelo_scene_program", {
+            "mode": "APPLY",
+            "operations": [{"kind": "create_primitive", "parameters": {"primitive": "CUBE", "size": "2.5", "location": "[1, 2, 3]"}}],
+        })
+        self.assertEqual(prog["operations"][0]["parameters"]["size"], 2.5)
+        self.assertEqual(prog["operations"][0]["parameters"]["location"], [1, 2, 3])
+        bad_bool = typed_arguments("angelo_scene_program", {
+            "mode": "APPLY",
+            "operations": [{"kind": "create_primitive", "parameters": {"primitive": "CUBE", "size": "true"}}],
+        })
+        self.assertEqual(bad_bool["operations"][0]["parameters"]["size"], "true")
 
     def test_the_call_runs_with_the_decoded_values(self):
         self.run_calls([("angelo_job_start", {"kind": "RENDER_STILL", "output": "out.png", "frame_start": "60"})],

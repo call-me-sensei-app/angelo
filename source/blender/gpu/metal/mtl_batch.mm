@@ -76,11 +76,15 @@ void MTLBatch::MTLVertexDescriptorCache::vertex_descriptor_cache_ensure()
 }
 
 MTLBatch::VertexDescriptorShaderInterfacePair *MTLBatch::MTLVertexDescriptorCache::find(
-    const ShaderInterface *interface)
+    const uint64_t interface_uid)
 {
   this->vertex_descriptor_cache_ensure();
+  if (interface_uid == 0) {
+    return nullptr;
+  }
   for (int i = 0; i < GPU_VAO_STATIC_LEN; ++i) {
-    if (cache_[i].interface == interface && cache_[i].cache_life_index == cache_life_index_) {
+    if (cache_[i].interface_uid == interface_uid && cache_[i].cache_life_index == cache_life_index_)
+    {
       return &cache_[i];
     }
   }
@@ -94,7 +98,7 @@ bool MTLBatch::MTLVertexDescriptorCache::insert(
 {
   vertex_descriptor_cache_ensure();
   for (int i = 0; i < GPU_VAO_STATIC_LEN; ++i) {
-    if (cache_[i].interface == nullptr || cache_[i].cache_life_index != cache_life_index_) {
+    if (cache_[i].interface_uid == 0 || cache_[i].cache_life_index != cache_life_index_) {
       data.uid = g_mtl_vdesc_next_uid.fetch_add(1, std::memory_order_relaxed);
       cache_[i] = data;
       cache_[i].cache_life_index = cache_life_index_;
@@ -357,7 +361,7 @@ void MTLBatch::prepare_vertex_descriptor_and_bindings(MutableSpan<MTLVertBuf *> 
    * currently bound shader. We cache this data, for a given Batch<->ShaderInterface pairing in a
    * VAO cache to avoid the need to recalculate this data. */
 
-  VertexDescriptorShaderInterfacePair *pair = this->vao_cache.find(&interface);
+  VertexDescriptorShaderInterfacePair *pair = this->vao_cache.find(interface.interface_uid());
   if (pair) {
     if (ctx->last_bound_vdesc_uid_ != pair->uid) {
       if (!desc.vertex_descriptor.layout_equals(pair->vertex_descriptor)) {
@@ -382,7 +386,7 @@ void MTLBatch::prepare_vertex_descriptor_and_bindings(MutableSpan<MTLVertBuf *> 
     ctx->pipeline_state.dirty_flags |= MTL_PIPELINE_STATE_PSO_FLAG;
 
     VertexDescriptorShaderInterfacePair pair{};
-    pair.interface = &interface;
+    pair.interface_uid = interface.interface_uid();
 
     for (int i = 0; i < GPU_BATCH_VBO_MAX_LEN; ++i) {
       pair.bufferIds[i].id = -1;

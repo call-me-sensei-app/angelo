@@ -605,7 +605,7 @@ class SeedanceVideoTests(unittest.TestCase):
                          ("byteplus", model, "720p", 10))
 
     def test_fal_seedance_2_5_flash_and_2_0_mini_and_2_5_4k(self):
-        self.assertEqual(fal_models.SCHEMAS_READ, "2026-12-10")
+        self.assertEqual(fal_models.SCHEMAS_READ, "2026-12-22")
         self.assertIn("4k", fal_models.MODELS["seedance-2.5"]["resolutions"])
         self.assertEqual(flow_prices.rate("fal_api", "seedance-2.5", "4k"), 1.84)
         self.assertEqual(flow_prices.estimate("fal_team", "seedance-2.5", {"resolution": "4k", "duration": 5}), 9.20)
@@ -629,6 +629,37 @@ class SeedanceVideoTests(unittest.TestCase):
             fal_models.request("seedance-2.0-mini", "", {"duration": 5}, first=URL)   # Prompt required
         with self.assertRaises(ValueError):
             fal_models.request("seedance-2.0-mini", "x", {"duration": 16})   # Max 15s
+
+    def test_seedance_2_6_and_2_6_flash_on_byteplus_and_fal(self):
+        # BytePlus direct + team
+        for mode in ("seedream_api", "seedream_team"):
+            self.assertAlmostEqual(flow_prices.rate(mode, "dreamina-seedance-2-6-261215", "720p"), 0.2527, 4)
+            self.assertAlmostEqual(flow_prices.rate(mode, "dreamina-seedance-2-6-261215", "1080p"), 0.6221, 4)
+            self.assertAlmostEqual(flow_prices.rate(mode, "dreamina-seedance-2-6-261215", "4k"), 1.0109, 4)
+            self.assertAlmostEqual(flow_prices.rate(mode, "dreamina-seedance-2-6-flash-261215", "720p"), 0.1015, 4)
+            self.assertAlmostEqual(flow_prices.rate(mode, "dreamina-seedance-2-6-flash-261215", "1080p"), 0.2041, 4)
+        # fal personal + team
+        for mode in ("fal_api", "fal_team"):
+            self.assertEqual(flow_prices.rate(mode, "seedance-2.6", "720p"), 0.5054)
+            self.assertEqual(flow_prices.rate(mode, "seedance-2.6", "1080p"), 1.2442)
+            self.assertEqual(flow_prices.rate(mode, "seedance-2.6", "4k"), 2.0218)
+            self.assertIsNone(flow_prices.rate(mode, "seedance-2.6", "480p"))
+            self.assertEqual(flow_prices.rate(mode, "seedance-2.6-flash", "720p"), 0.203)
+            self.assertEqual(flow_prices.rate(mode, "seedance-2.6-flash", "1080p"), 0.4082)
+            self.assertIsNone(flow_prices.rate(mode, "seedance-2.6-flash", "480p"))
+            self.assertIsNone(flow_prices.rate(mode, "seedance-2.6-flash", "4k"))
+            self.assertEqual(flow_prices.as_of(mode, "seedance-2.6"), "2026-12-22")
+            self.assertEqual(flow_prices.as_of(mode, "seedance-2.6-flash"), "2026-12-22")
+        ep, body = fal_models.request("seedance-2.6", "", {"resolution": "4k", "duration": 30}, first=URL)
+        self.assertEqual((ep, body["resolution"], body["duration"]), ("bytedance/seedance-2.6/image-to-video", "4k", "30"))
+        ep_f, body_f = fal_models.request("seedance-2.6-flash", "", {"resolution": "1080p", "duration": 15}, first=URL)
+        self.assertEqual((ep_f, body_f["resolution"], body_f["duration"]),
+                         ("bytedance/seedance-2.6/flash/image-to-video", "1080p", "15"))
+        for mid in ("seedance-2.6", "seedance-2.6-flash"):
+            with self.assertRaises(ValueError):
+                fal_models.request(mid, "Shot", {"resolution": "480p", "duration": 5})
+        with self.assertRaises(ValueError):
+            fal_models.request("seedance-2.6-flash", "Shot", {"resolution": "4k", "duration": 5})
 
     def test_fal_happy_wan_and_prime_capabilities_and_pricing(self):
         for model, prefix, rates, ref_720_5_5 in (
@@ -883,9 +914,11 @@ class CanonicalModelRoutesTests(unittest.TestCase):
     def test_all_canonical_families_match_registry(self):
         expected = {
             "bytedance/seedream-5.5", "bytedance/seedream-5.0-pro", "bytedance/seedream-5.0-flash",
+            "bytedance/seedance-2.6", "bytedance/seedance-2.6-flash",
             "bytedance/seedance-2.5", "bytedance/seedance-2.5-flash", "bytedance/seedance-2.0",
             "bytedance/seedance-2.0-fast", "bytedance/seedance-2.0-mini",
             "alibaba/happy-wan", "alibaba/happy-wan-prime",
+            "kling/4.5-preview",
             "tripo/p2", "tripo/3.1", "meshy/7.1",
         }
         self.assertEqual(set(model_routes.CANONICAL_MODELS), expected)
@@ -919,6 +952,14 @@ class CanonicalModelRoutesTests(unittest.TestCase):
         # Valid cross-route remaps (personal & team)
         self.assertEqual(model_routes.resolve_portable_model("seedream_api", "seedance-2.5-flash", options={"resolution": "720p", "duration": 10}),
                          "dreamina-seedance-2-5-flash-261115")
+        self.assertEqual(model_routes.resolve_portable_model("seedream_api", "seedance-2.6", options={"resolution": "4k", "duration": 10}),
+                         "dreamina-seedance-2-6-261215")
+        self.assertEqual(model_routes.resolve_portable_model("fal_team", "dreamina-seedance-2-6-261215", options={"resolution": "4k", "duration": 10}, reference_videos=1),
+                         "seedance-2.6")
+        self.assertEqual(model_routes.resolve_portable_model("seedream_api", "seedance-2.6-flash", options={"resolution": "1080p", "duration": 10}),
+                         "dreamina-seedance-2-6-flash-261215")
+        self.assertEqual(model_routes.resolve_portable_model("fal_api", "dreamina-seedance-2-6-flash-261215", options={"resolution": "1080p", "duration": 10}, reference_videos=1),
+                         "seedance-2.6-flash")
         self.assertEqual(model_routes.resolve_portable_model("fal_team", "dreamina-seedance-2-5-flash-261115", reference_videos=1),
                          "seedance-2.5-flash")
         self.assertIn("Up to 1 reference video", model_routes.capability_notes("fal_api", "seedance-2.5-flash"))

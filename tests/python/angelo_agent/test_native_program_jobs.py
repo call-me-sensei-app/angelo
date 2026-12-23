@@ -141,8 +141,9 @@ class ProgramTests(unittest.TestCase):
         value = program(); value["read_set"] = value["write_set"]; value["write_set"] = []
         with self.assertRaisesRegex(ValueError, "write set"):
             validate_program(value)
-        value = program(); value["operations"] *= 33
-        with self.assertRaisesRegex(ValueError, "32"):
+        from angelo_agent.program_spec import MAX_OPERATIONS
+        value = program(); value["operations"] *= MAX_OPERATIONS + 1
+        with self.assertRaisesRegex(ValueError, str(MAX_OPERATIONS)):
             validate_program(value)
 
     def test_poll_never_commits_and_one_explicit_commit(self):

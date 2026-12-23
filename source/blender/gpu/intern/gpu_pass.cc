@@ -35,11 +35,14 @@ static bool gpu_pass_validate(GPUCodegenCreateInfo *create_info);
 /** \name GPUPass
  * \{ */
 
+static std::atomic<int> g_active_async_passes{0};
+
 struct GPUPass {
   static inline std::atomic<uint64_t> compilation_counts = 0;
 
   GPUCodegenCreateInfo *create_info = nullptr;
   AsyncCompilationHandle compilation_handle = 0;
+  bool tracked_async_ = false;
   std::atomic<gpu::Shader *> shader = nullptr;
   std::atomic<GPUPassStatus> status = GPU_PASS_QUEUED;
   /* Orphaned GPUPasses gets freed by the garbage collector. */
@@ -79,6 +82,10 @@ struct GPUPass {
 
     if (deferred_compilation) {
       compilation_handle = GPU_shader_async_compilation(base_info, compilation_priority());
+      if (compilation_handle) {
+        tracked_async_ = true;
+        g_active_async_passes.fetch_add(1, std::memory_order_release);
+      }
     }
     else {
       /* Angelo: compiled by the thread that asked (#GPUPipelineStats::shaders_waited), as below where a queued pass
@@ -97,6 +104,10 @@ struct GPUPass {
     else {
       BLI_assert(create_info == nullptr || (is_optimization_pass && status == GPU_PASS_QUEUED));
     }
+    if (tracked_async_) {
+      tracked_async_ = false;
+      g_active_async_passes.fetch_sub(1, std::memory_order_release);
+    }
     MEM_delete(create_info);
     GPU_SHADER_FREE_SAFE(shader);
   }
@@ -112,6 +123,10 @@ struct GPUPass {
 
     if (compilation_handle) {
       shader = GPU_shader_async_compilation_finalize(compilation_handle);
+    }
+    if (tracked_async_) {
+      tracked_async_ = false;
+      g_active_async_passes.fetch_sub(1, std::memory_order_release);
     }
 
     compilation_timestamp = ++compilation_counts;
@@ -145,6 +160,10 @@ struct GPUPass {
       BLI_assert(is_optimization_pass);
       GPUShaderCreateInfo *base_info = reinterpret_cast<GPUShaderCreateInfo *>(create_info);
       compilation_handle = GPU_shader_async_compilation(base_info, compilation_priority());
+      if (compilation_handle && !tracked_async_) {
+        tracked_async_ = true;
+        g_active_async_passes.fetch_add(1, std::memory_order_release);
+      }
     }
   }
 
@@ -346,6 +365,11 @@ void GPU_pass_cache_init()
 void GPU_pass_cache_update()
 {
   g_cache->update();
+}
+
+bool GPU_pass_cache_has_pending()
+{
+  return g_active_async_passes.load(std::memory_order_acquire) > 0;
 }
 
 void GPU_pass_cache_wait_for_all()

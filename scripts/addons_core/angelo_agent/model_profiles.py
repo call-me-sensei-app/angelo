@@ -13,6 +13,8 @@ entitlement; only a connection's catalog says what may run
 the new date.
 """
 
+import re
+
 READ_ON = "2026-10-08"
 SOURCES = {
     "anthropic": "https://platform.claude.com/docs/en/about-claude/pricing",
@@ -175,11 +177,59 @@ def migrate_model(model_id, mode=None):
     return REPLACED_MODELS.get(model_id, model_id)
 
 
-def resolve(model_id):
-    """The canonical ID for a model ID or a catalog alias, or None when unknown."""
-    if model_id in MODELS:
-        return model_id
-    return next((identity for identity, facts in MODELS.items() if model_id in facts["aliases"]), None)
+_RELEASE_TAG = r"(?:\d{8}|\d{4}-\d{2}-\d{2}|\d{3}|latest|preview|exp)"
+_RELEASE_SUFFIX_RE = re.compile(_RELEASE_TAG)
+_FAMILY_PATTERNS = (
+    re.compile(rf"^claude-opus-5(?:-\d+(?:\.\d+)?)?(?:-{_RELEASE_TAG})?$"),
+    re.compile(rf"^claude-sonnet-5(?:-\d+(?:\.\d+)?)?(?:-{_RELEASE_TAG})?$"),
+    re.compile(rf"^claude-fable-5(?:-\d+(?:\.\d+)?)?(?:-{_RELEASE_TAG})?$"),
+    re.compile(rf"^claude-haiku-5(?:-\d+(?:\.\d+)?)?(?:-{_RELEASE_TAG})?$"),
+    re.compile(rf"^gpt-6(?:\.\d+)?-astra(?:-{_RELEASE_TAG})?$"),
+    re.compile(rf"^gpt-6(?:\.\d+)?-sol(?:-{_RELEASE_TAG})?$"),
+    re.compile(rf"^gpt-6(?:\.\d+)?-luna(?:-{_RELEASE_TAG})?$"),
+    re.compile(rf"^gemini-4-neon(?:\.\d+)?(?:-{_RELEASE_TAG})?$"),
+    re.compile(rf"^gemini-4-carbon(?:\.\d+)?(?:-{_RELEASE_TAG})?$"),
+)
+
+
+def _version_key(identity):
+    return tuple(int(part) for part in re.findall(r"\d+", identity))
+
+
+def _exact_or_alias(name):
+    if name in MODELS:
+        return name
+    return next((identity for identity, facts in MODELS.items() if name in facts["aliases"]), None)
+
+
+def resolve(model_id, *, family_fallback=True):
+    """The canonical ID for a model ID, catalog alias, or known family point release, or None when unknown."""
+    if not isinstance(model_id, str) or not model_id:
+        return None
+    direct = _exact_or_alias(model_id)
+    if direct is not None:
+        return direct
+    base = model_id.split("[", 1)[0] if "[" in model_id and model_id.endswith("]") else model_id
+    if base != model_id:
+        direct = _exact_or_alias(base)
+        if direct is not None:
+            return direct
+    if not family_fallback:
+        return None
+    # Dated or release-tag suffix of an exact registered model (e.g. claude-opus-5-5-20261001) keeps its own row.
+    dated = [
+        identity for identity in MODELS
+        if base.startswith(identity + "-") and _RELEASE_SUFFIX_RE.fullmatch(base[len(identity) + 1:])
+    ]
+    if dated:
+        return max(dated, key=len)
+    # Deterministic family prefix fallback to the latest registered member of that family.
+    for pattern in _FAMILY_PATTERNS:
+        if pattern.fullmatch(base):
+            members = [identity for identity in MODELS if pattern.fullmatch(identity)]
+            if members:
+                return max(members, key=_version_key)
+    return None
 
 
 def rates(model_id, cache_ttl="1h", *, prompt_tokens=0):

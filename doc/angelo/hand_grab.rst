@@ -163,3 +163,14 @@ changed while the preview waited never installs keys that play at other frames.
 Validation: ``test_native_hand_grab_clearance`` (host: rest curl, verdicts, held-out hands and props, the evaluated
 bases), ``hand_grab_placements.py`` (the placement grid as a table), ``test_blender_hand_grab_rigs`` (in the app:
 metaball hands flat and curled, both sides; Rigify's generated rig, keyed and refused cases).
+
+Hand Motion Library (v3.3.0)
+----------------------------
+
+Angelo ships a distilled, MIT-licensed 64-take bilateral 60 fps Handcraft motion library (``hand_motion_catalog`` and
+``hand_motion_apply``, card ``angelo.hand_motion_card``) spanning 8 categories (Presence, Signals, Dexterity, Touch,
+Grips, Manipulation, Climbing, Exchange) including 4 synchronized two-hand partner pairs. Clips retarget onto any
+deform or Rigify control rig via bone-roll-invariant anatomical ``(flex, spread, twist)`` frames with rest-curl
+compensation, layer non-destructively on dedicated ``Angelo Hand L/R`` and ``Angelo Wrist L/R`` NLA tracks over
+full-body motion, optionally settle contact windows against props via ``hand_grab_ops``, or flatten into a single
+export-ready Blender 5.3 Slotted Action for FBX/glTF export.

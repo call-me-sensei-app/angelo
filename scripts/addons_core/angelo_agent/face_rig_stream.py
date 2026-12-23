@@ -1,23 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""A live face-tracking stream from a phone on the local network (doc/angelo/face_expressions.rst, "Live"). No
-Blender: a receiving thread and the packet readers; ``face_rig_live`` applies the values on Blender's main thread.
-
-Face-tracking apps send one UDP packet per tracked frame. Read, by what the packet holds:
-
-* **Live Link Face** (Epic Games, iPhone): a version byte, the device's and the subject's names (each a big-endian
-  32-bit length and UTF-8 bytes), the frame time (frame, sub-frame, rate numerator and denominator), a count byte and
-  that many big-endian 32-bit floats: ARKit's 52 shapes in ``LIVE_LINK`` order, then the head's and eyes' turns (not
-  shapes, left out). Its default target port is ``PORT``.
-* **Text pairs**, as iFacialMocap and others send: ``name-value|name-value|...`` (also ``&``, ``:`` or ``=`` between
-  name and value); values above 1 are percentages. Items that are not shapes (head turns, ``#`` groups) are left out.
-* **JSON**: an object of ``{"name": value}``, or one under ``"blendshapes"``, values 0..1.
-* **OSC** (VMC protocol senders, Waidayo and others): ``/VMC/Ext/Blend/Val`` with a name and a value, any address whose
-  last part names a shape with a value, in messages or bundles.
-
-Names are ARKit's in any spelling (``face_rig_spec.canonical``); values are clamped to 0..1. A packet that is none of
-these is counted as unreadable, never guessed at. The receiver keeps the latest frame and, while recording, every
-frame with its arrival time, for ``take`` to turn into a ``face_rig_capture.Take``.
+"""A live face & body tracking UDP stream (doc/angelo/face_expressions.rst, "Live"). No Blender: a
+receiving thread and packet readers for Live Link Face, iFacialMocap/MeowFace text pairs, JSON
+(including Rokoko Studio Live v2/v3), OSC/VMC (XR Animator/VSeeFace/Warudo/Waidayo/SlimeVR), and
+OpenSeeFace binary UDP. Names map to ARKit's 52 shapes (``face_rig_spec.canonical``), clamped 0..1.
 """
 
 import json
@@ -29,6 +15,7 @@ import time
 
 import numpy as np
 
+from . import mocap_backends
 from .face_rig_capture import Take
 from .face_rig_spec import SHAPES, canonical
 
@@ -45,7 +32,7 @@ LIVE_LINK = tuple(
     "mouthLowerDownLeft mouthLowerDownRight mouthUpperUpLeft mouthUpperUpRight browDownLeft browDownRight "
     "browInnerUp browOuterUpLeft browOuterUpRight cheekPuff cheekSquintLeft cheekSquintRight noseSneerLeft "
     "noseSneerRight tongueOut".split())
-FORMATS = ("Live Link Face", "text", "JSON", "OSC")
+FORMATS = ("Live Link Face", "text", "JSON", "OSC", "OpenSeeFace", "Rokoko")
 
 
 def _clamp(value):
@@ -199,6 +186,7 @@ def _osc_message(data, out, pose=None):
             bones = pose.setdefault("vmc_bones", {})
             if bname in bones or len(bones) < _MAX_VMC_BONES:
                 bones[bname] = {"pos": vals[:3], "quat_xyzw": vals[3:7]}
+            pose.setdefault("bone_space", "local_lh_yup")
         return
     shape = canonical(names[0]) if names else canonical(address.rstrip("/").rsplit("/", 1)[-1])
     if shape is not None and numbers:
@@ -223,24 +211,35 @@ def _osc(data, out, depth=0, pose=None):
 
 
 def read_packet_full(data, units=None):
-    """(format, {shape: value}, pose_dict) including Live Link head/eye & VMC bone poses (v3.2.0)."""
+    """(format, {shape: value}, pose_dict) including Live Link, OpenSeeFace, Rokoko v2/v3 & VMC."""
     if not data or len(data) > MAX_PACKET:
         return None, None, {}
-    if data[:1] in (b"/", b"#"):
+    from . import mocap_retarget
+    raw = mocap_retarget.unwrap_lz4_packet(bytes(data), units=units)
+    if not raw:
+        return None, None, {}
+    if mocap_backends.is_openseeface_packet_size(len(raw)):
+        osf_shapes, osf_pose = mocap_backends.parse_openseeface_packet(raw)
+        if osf_shapes or osf_pose:
+            return "OpenSeeFace", osf_shapes, osf_pose
+    if raw[:1] in (b"/", b"#"):
         out, pose = {}, {}
         try:
-            _osc(bytes(data), out, pose=pose)
+            _osc(raw, out, pose=pose)
         except (ValueError, struct.error, UnicodeDecodeError, IndexError):
             out, pose = {}, {}
         return ("OSC", out, pose) if (out or pose) else (None, None, {})
-    found, pose = _live_link_full(data)
+    found, pose = _live_link_full(raw)
     if found:
         return "Live Link Face", found, pose
     try:
-        text = bytes(data).decode("utf-8").strip()
+        text = raw.decode("utf-8").strip()
     except UnicodeDecodeError:
         return None, None, {}
     if text.startswith("{"):
+        found, pose = mocap_retarget.try_parse_rokoko_text(text, units=units)
+        if found or pose:
+            return "Rokoko", found, pose
         found, pose = _json_full(text)
         return ("JSON", found, pose) if found else (None, None, {})
     found = _text(text, units)
@@ -349,7 +348,7 @@ class Receiver:
                         if bk in dst or len(dst) < _MAX_VMC_BONES:
                             dst[bk] = bv
                 for pk, pv in pose.items():
-                    if pk != "vmc_bones" and pk in _POSE_KEY_SET:
+                    if pk != "vmc_bones" and (pk in _POSE_KEY_SET or pk == "bone_space"):
                         self._pose[pk] = pv
             self._frame += 1
             self.packets += 1
@@ -436,7 +435,8 @@ class Receiver:
                     "seconds": float(self._recording[0][self._recording[2] - 1] - self._recording[0][0])
                     if self._recording is not None and self._recording[2] > 1 else 0.0,
                     "pinned": self.pinned, "other": self.other, "others": self.others,
-                    "running": self.running}
+                    "running": self.running, "host": self.host,
+                    "last_error": str(self._units.get("last_error") or "")}
 
     def record(self):
         """Start keeping incoming frames; returns False and preserves the active take when already recording."""

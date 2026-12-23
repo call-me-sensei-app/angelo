@@ -96,14 +96,20 @@ static std::string mtl_pso_cache_dir_get()
   return std::string(cache_dir);
 }
 
+/* Hard cap for opt-in MTLBinaryArchive files. An unbounded archive can grow to hundreds of
+ * megabytes, forcing Metal to deserialize the entire flatbuffer into permanent dirty heap memory
+ * on startup and re-serialize on exit. */
+static constexpr size_t kMaxPSOArchiveBytes = 32ULL * 1024ULL * 1024ULL;
+
 static bool mtl_pso_archive_enabled()
 {
+  /* macOS already maintains an OS-managed, bounded Metal shader cache across launches. Keep the
+   * in-process MTLBinaryArchive disabled by default (explicit opt-in via ANGELO_METAL_PSO_CACHE=1)
+   * so startup, EEVEE, and idle GUI footprint never pay monolithic archive deserialization cost. */
   if (const char *env = std::getenv("ANGELO_METAL_PSO_CACHE")) {
-    if (std::atoi(env) == 0) {
-      return false;
-    }
+    return std::atoi(env) > 0;
   }
-  return true;
+  return false;
 }
 
 static void mtl_pso_archive_ensure_locked(id<MTLDevice> device)
@@ -139,14 +145,22 @@ static void mtl_pso_archive_ensure_locked(id<MTLDevice> device)
       MTLBinaryArchiveDescriptor *desc = [[MTLBinaryArchiveDescriptor alloc] init];
       NSError *err = nil;
       if (BLI_exists(fullpath)) {
-        desc.url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:fullpath]];
-        g_pso_archive = [device newBinaryArchiveWithDescriptor:desc error:&err];
-        if (g_pso_archive == nil) {
-          /* Stale or corrupt cache file (e.g. OS driver update): remove and recreate empty. */
+        const size_t existing_size = BLI_file_size(fullpath);
+        if (existing_size > kMaxPSOArchiveBytes) {
+          /* Refuse to deserialize oversized archives into process memory; reset cleanly. */
           BLI_delete(fullpath, false, false);
-          desc.url = nil;
-          err = nil;
           g_pso_archive = [device newBinaryArchiveWithDescriptor:desc error:&err];
+        }
+        else {
+          desc.url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:fullpath]];
+          g_pso_archive = [device newBinaryArchiveWithDescriptor:desc error:&err];
+          if (g_pso_archive == nil) {
+            /* Stale or corrupt cache file (e.g. OS driver update): remove and recreate empty. */
+            BLI_delete(fullpath, false, false);
+            desc.url = nil;
+            err = nil;
+            g_pso_archive = [device newBinaryArchiveWithDescriptor:desc error:&err];
+          }
         }
       }
       else {
@@ -172,7 +186,11 @@ static void mtl_pso_archive_flush_locked()
       NSURL *tmp_url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:tmp_path.c_str()]];
       NSError *err = nil;
       if ([g_pso_archive serializeToURL:tmp_url error:&err]) {
-        if (std::rename(tmp_path.c_str(), g_pso_archive_path.c_str()) == 0) {
+        if (BLI_file_size(tmp_path.c_str()) > kMaxPSOArchiveBytes) {
+          BLI_delete(tmp_path.c_str(), false, false);
+          g_pso_archive_dirty_count = 0;
+        }
+        else if (std::rename(tmp_path.c_str(), g_pso_archive_path.c_str()) == 0) {
           g_pso_archive_dirty_count = 0;
         }
         else {
@@ -316,12 +334,15 @@ void MTLBackend::shader_cache_dir_clear_old()
   const uint32_t dir_len = BLI_filelist_dir_contents(dir.c_str(), &entries);
   const time_t ts_now = std::time(nullptr);
   const time_t delete_threshold = 60 * 60 * 24 * 30; /* 30 days */
+  const bool archive_enabled = mtl_pso_archive_enabled();
   for (uint32_t i = 0; i < dir_len; i++) {
     const direntry &entry = entries[i];
     if (S_ISDIR(entry.s.st_mode)) {
       continue;
     }
-    if (entry.s.st_mtime + delete_threshold < ts_now) {
+    const bool expired = (entry.s.st_mtime + delete_threshold < ts_now);
+    const bool oversized = (entry.s.st_size > 0 && size_t(entry.s.st_size) > kMaxPSOArchiveBytes);
+    if (!archive_enabled || expired || oversized) {
       BLI_delete(entry.path, false, false);
     }
   }

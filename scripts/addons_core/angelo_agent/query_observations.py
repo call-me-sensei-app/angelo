@@ -16,7 +16,7 @@ observation".
 """
 
 from . import context_ledger, scene_binding
-from .binding_refusals import INEXACT, SEARCH_BUDGET
+from .binding_refusals import INEXACT, SEARCH_BUDGET, listing_only
 from .identifiers import FULL_REVISION, LONG_HANDLE, IdentifierTable
 from .request_fences import DeliveryOwner
 
@@ -44,14 +44,50 @@ def prepare_observation(context, tool, result, table, owner):
     if not current():
         return None
     observed = query_rows(tool, result)
-    if observed is None:
+    scene_obs = _scene_settings_obs(tool, result)
+    if observed is None and scene_obs is None:
         return None
 
     def delivered():
         if current():
-            table.observe(_rows(observed))
+            if observed:
+                table.observe(_rows(observed))
+            if scene_obs is not None:
+                scene_binding.observe(table, {"scene_settings": scene_obs})
 
     return delivered
+
+
+def _clean_omitted(omitted):
+    if not isinstance(omitted, dict) or not omitted.get("reason"):
+        return None
+    return {k: str(omitted[k])[:200] for k in ("reason", "detail", "counts") if omitted.get(k) is not None}
+
+
+def _scene_settings_obs(tool, result):
+    """Immutable snapshot of scene_settings observed by ``angelo_query``, or None."""
+    if tool != "angelo_query" or not isinstance(result, dict) or result.get("error") or result.get("success") is False:
+        return None
+    cand = result.get("observed_scene_settings")
+    if not isinstance(cand, dict):
+        for entry in result.get("results") or ():
+            if not isinstance(entry, dict) or not entry.get("ok") or not isinstance(entry.get("data"), dict):
+                continue
+            kind, data = entry.get("kind"), entry["data"]
+            if kind == "SETTINGS" and isinstance(data.get("handle"), str):
+                cand = data
+            elif kind == "SUMMARY" and isinstance(data.get("scene_settings"), dict):
+                cand = data["scene_settings"]
+    if not isinstance(cand, dict):
+        return None
+    handle = cand.get("handle")
+    if not isinstance(handle, str) or not LONG_HANDLE.fullmatch(handle):
+        return None
+    rev = cand.get("revision") if "revision" in cand else cand.get("object_revision")
+    if isinstance(rev, str) and FULL_REVISION.fullmatch(rev):
+        return {"handle": handle, "revision": rev}
+    omitted = _clean_omitted(cand.get("revision_omitted"))
+    return {"handle": handle, "revision_omitted": omitted} if omitted else None
 
 
 def _omitted(tool, row):
@@ -64,6 +100,10 @@ def _omitted(tool, row):
     limitations = row.get("revision_limitations")
     limitations = [str(code)[:64] for code in limitations if isinstance(code, str)][:8] if isinstance(
         limitations, list) else []
+    if tool == "angelo_query":
+        cleaned = _clean_omitted(row.get("revision_omitted"))
+        if cleaned is not None and (not limitations or not listing_only(cleaned)):
+            return cleaned
     reason = row.get("uncertain_reason")
     if not limitations and reason == "original_state_work_budget":
         return ({"reason": SEARCH_BUDGET} if tool == "angelo_scene_search"
@@ -84,16 +124,20 @@ def query_rows(tool, result):
             return None
     elif tool == "angelo_scene_object":
         rows = result["objects"] if isinstance(result.get("objects"), list) else [result]
+    elif tool == "angelo_query":
+        rows = result.get("observed_objects")
+        if not isinstance(rows, list):
+            return None
     else:
         return None  # Never infer from arbitrary script output or nested metadata.
     observed = []
     for row in rows:
-        handle = row.get("object") if isinstance(row, dict) else None
+        handle = (row.get("object") or row.get("handle")) if isinstance(row, dict) else None
         if not isinstance(handle, str) or not LONG_HANDLE.fullmatch(handle):
             continue
-        revision = row.get("object_revision")
-        exact = (row.get("revision_exact") is True and row.get("program_revision_supported") is True
-                 and row.get("revision_limitations") == [] and not row.get("uncertain_reason")
+        revision = row.get("object_revision") if "object_revision" in row else row.get("revision")
+        exact = (row.get("revision_exact") is True and row.get("program_revision_supported", True) is True
+                 and (row.get("revision_limitations") or []) == [] and not row.get("uncertain_reason")
                  and isinstance(revision, str) and FULL_REVISION.fullmatch(revision))
         # A present inexact row revokes older inferred authority unless only the search's budget left it
         # inexact (binding_refusals.listing_only); missing page rows are untouched. Detail-section/page
@@ -138,9 +182,13 @@ def observe_lookups(context, operations, results, observation=None):
     if not getattr(context, "short_identifiers", False) or not isinstance(table, IdentifierTable):
         return
     for operation, result in zip(operations, results):
-        rows = query_rows(operation.get("tool") if isinstance(operation, dict) else None, result)
+        tool = operation.get("tool") if isinstance(operation, dict) else None
+        rows = query_rows(tool, result)
         if rows:
             table.observe(_rows(rows))
+        scene_obs = _scene_settings_obs(tool, result)
+        if scene_obs is not None:
+            scene_binding.observe(table, {"scene_settings": scene_obs})
         context_ledger.observe_committed(table, result)  # Already recorded once; again, as the later view.
     if isinstance(observation, dict) and not observation.get("error"):
         table.observe(observation)

@@ -34,7 +34,7 @@ INDIVIDUAL_ONLY = n_("Google allows this for individual accounts only: not under
 MACHINE_POLICY = n_("An organization policy is installed on this computer. Google allows a Gemini subscription for "
                     "individual accounts only, so it can't be used here.")
 INSTALL = n_("This connection requires the official Google Antigravity CLI.")
-MODEL = n_("The personal Google plan and Antigravity must both offer Gemini 4 Carbon.")
+MODEL = n_("The personal Google plan and Antigravity must both offer Gemini 4 Carbon or Gemini 4 Neon.")
 FEED_OFF = n_("Gemini subscriptions are turned off for now. Use a Gemini API key instead.")
 PROTOCOL = n_("The Antigravity CLI answered in a way Angelo doesn't support, so Angelo won't use it.")
 NO_HTTP_TOOLS = n_("This Antigravity CLI says it can't connect to tools over HTTP, which Angelo's tools need, so Angelo "
@@ -44,7 +44,8 @@ NO_TOOLS = n_("Antigravity started a session but didn't connect to Angelo's tool
 NO_PERSONAL = n_("This Antigravity CLI doesn't offer the personal Google sign-in, so Angelo won't use it.")
 SIGN_IN = n_("Sign in to Gemini with your personal Google account in Preferences > AI Providers to continue.")
 NO_CARBON = n_("Your Google plan doesn't offer Gemini 4 Carbon in Antigravity, so this connection can't run.")
-NOT_KEPT = n_("Antigravity didn't keep Gemini 4 Carbon or its default mode as Angelo set them, so the turn stopped.")
+NO_MODEL = n_("Your Google plan doesn't offer {model} in Antigravity, so this connection can't run.")
+NOT_KEPT = n_("Antigravity didn't keep the selected Gemini 4 model or its default mode as Angelo set them, so the turn stopped.")
 NO_DEFAULT_MODE = n_("Antigravity didn't offer its default mode, which asks before acting, so Angelo won't run it.")
 NATIVE_TOOL_RAN = n_("Antigravity ran its own tool ({tool}) instead of using Angelo's, so Angelo stopped the turn and "
                      "closed Antigravity.")
@@ -59,8 +60,8 @@ PROFILE_PERMISSIONS = n_("Angelo couldn't secure its private Gemini profile fold
                          "Check folder permissions in your user profile, or use a Gemini API key instead.")
 REVOKE_NOT_SAVED = n_("Angelo stopped trusting this Gemini sign-in but couldn't record that on disk. Close any other "
                       "Angelo window that uses it, then sign in again in Preferences > AI Providers.")
-EFFORT_UNAVAILABLE = n_("Antigravity doesn't offer the thinking level you chose for Gemini 4 Carbon. Choose another "
-                        "one in the model picker.")
+EFFORT_UNAVAILABLE = n_("Antigravity doesn't offer the thinking level you chose for the selected Gemini 4 model. Choose "
+                        "another one in the model picker.")
 PERSON_ONLY = n_("A Gemini subscription answers only the messages you send in its chat, so it can't run this. Choose "
                  "another connection for it.")
 UNTRUSTED_FILE = n_("Angelo won't run the Antigravity CLI at {path}: another account on this computer could change "
@@ -106,10 +107,10 @@ def refusal_code(template):
 
 
 NOT_CONNECTED = "Not connected"                                # i18n: protocol status value (shared with the others)
-MESSAGES = (NAME, INDIVIDUAL_ONLY, INSTALL, MODEL, FEED_OFF, PROTOCOL, NO_PERSONAL, SIGN_IN, NO_CARBON, NOT_KEPT,
-            NO_DEFAULT_MODE, NATIVE_TOOL_RAN, ISOLATION, DISCONNECTED, MALFORMED, REFUSAL, LIMIT, SIGN_IN_FAILED,
-            PROFILE_PERMISSIONS, PERSON_ONLY, UNTRUSTED_FILE, UNSIGNED, CONNECTED, EFFORT_UNAVAILABLE, MACHINE_POLICY,
-            NO_HTTP_TOOLS, NO_TOOLS)
+MESSAGES = (NAME, INDIVIDUAL_ONLY, INSTALL, MODEL, FEED_OFF, PROTOCOL, NO_PERSONAL, SIGN_IN, NO_CARBON, NO_MODEL,
+            NOT_KEPT, NO_DEFAULT_MODE, NATIVE_TOOL_RAN, ISOLATION, DISCONNECTED, MALFORMED, REFUSAL, LIMIT,
+            SIGN_IN_FAILED, PROFILE_PERMISSIONS, PERSON_ONLY, UNTRUSTED_FILE, UNSIGNED, CONNECTED, EFFORT_UNAVAILABLE,
+            MACHINE_POLICY, NO_HTTP_TOOLS, NO_TOOLS)
 
 
 def failure(template, error_type=None, *, not_sent=False, **fields):

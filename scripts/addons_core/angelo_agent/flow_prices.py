@@ -45,6 +45,8 @@ FAL_AS_OF = "2026-12-10"
 BYTEPLUS_AS_OF = "2026-12-03"
 ALIBABA_AS_OF = "2026-12-10"
 HIGGSFIELD_AS_OF = "2026-12-10"
+KLING_AS_OF = "2026-12-22"
+SEEDANCE_26_AS_OF = "2026-12-22"
 FAL_3D_AS_OF = "2026-12-01"
 
 OPENAI = "https://developers.openai.com/api/docs/guides/image-generation#calculating-costs"
@@ -52,6 +54,7 @@ GEMINI = "https://ai.google.dev/gemini-api/docs/pricing"
 SEEDREAM = "https://docs.byteplus.com/en/docs/ModelArk/1544106"
 ALIBABA = "https://www.alibabacloud.com/help/en/model-studio/models"
 HIGGSFIELD = "https://docs.higgsfield.ai/"
+KLING = "https://kling.ai/document-api/pricing/base/video"
 TRIPO = "https://developers.tripo3d.ai/en/pricing"
 MESHY = "https://docs.meshy.ai/api/pricing.md"
 
@@ -175,14 +178,16 @@ def _per_second(rates, audio_rates=None, reference_rates=None, reference_audio_r
     return estimate
 
 
-def _fal(model, endpoint, rates, audio_rates=None, reference_rates=None, reference_audio_rates=None, video_input=None):
+def _fal(model, endpoint, rates, audio_rates=None, reference_rates=None, reference_audio_rates=None, video_input=None,
+         as_of=None):
     from . import fal_models
     per_second = _per_second(rates, audio_rates, reference_rates, reference_audio_rates, video_input)
     # A flow step may leave options to the model's defaults (fal_models.defaults), as its run does.
     estimate = lambda options, references: per_second(  # noqa: E731
         dict(fal_models.defaults(model), **fal_models.fitted_options(model, fal_models.TEXT, options)), references)
     rate = lambda options, references: per_second(dict(options, duration=1, reference_video_seconds=0), references)  # noqa: E731
-    return {("fal_api", model): {"estimate": estimate, "rate": rate, "source": _fal_page(endpoint), "as_of": FAL_AS_OF}}
+    return {("fal_api", model): {"estimate": estimate, "rate": rate, "source": _fal_page(endpoint),
+                                 "as_of": as_of or FAL_AS_OF}}
 
 
 _KLING = lambda off, on: ({"": off}, {"": on})   # noqa: E731 (Kling has no resolution control)
@@ -197,6 +202,10 @@ PRICES.update({
            video_input="seedance"),
     **_fal("seedance-2.5-flash", "bytedance/seedance-2.5/flash/text-to-video", {"480p": 0.1345, "720p": 0.3024},
            video_input=0.614),
+    **_fal("seedance-2.6", "bytedance/seedance-2.6/text-to-video", {"720p": 0.5054, "1080p": 1.2442, "4k": 2.0218},
+           video_input="seedance", as_of=SEEDANCE_26_AS_OF),
+    **_fal("seedance-2.6-flash", "bytedance/seedance-2.6/flash/text-to-video", {"720p": 0.203, "1080p": 0.4082},
+           video_input=0.596, as_of=SEEDANCE_26_AS_OF),
     **_fal("h3-max", "minimax/h3-max/text-to-video", {"480P": 0.05, "768P": 0.08, "1080P": 0.16}),
     **_fal("h3-max-turbo", "minimax/h3-max-turbo/text-to-video", {"480P": 0.025, "768P": 0.04, "1080P": 0.08},
            reference_rates={"480P": 0.05, "768P": 0.05, "1080P": 0.05}),
@@ -207,6 +216,8 @@ PRICES.update({
     **_fal("kling-3.0-standard", "fal-ai/kling-video/v3/standard/text-to-video", *_KLING(0.084, 0.126)),
     **_fal("kling-o3-pro", "fal-ai/kling-video/o3/pro/text-to-video", *_KLING(0.112, 0.14)),
     **_fal("kling-o3-standard", "fal-ai/kling-video/o3/standard/text-to-video", *_KLING(0.084, 0.112)),
+    **_fal("kling-v4.5-preview", "kling/v4.5-preview/text-to-video", {"480p": 0.066, "1080p": 0.246},
+           as_of=KLING_AS_OF),
     **_fal("wan-3.0", "alibaba/wan-3.0/text-to-video", {"480p": 0.05, "720p": 0.10, "1080p": 0.20}, video_input="flat"),
     **_fal("happy-wan", "alibaba/happy-wan/text-to-video", {"480p": 0.05, "720p": 0.10, "1080p": 0.20}, video_input=1.0),
     **_fal("happy-wan-prime", "alibaba/happy-wan/prime/text-to-video", {"480p": 0.068, "720p": 0.14, "1080p": 0.28},
@@ -222,7 +233,7 @@ PRICES.update({
 _BYTEPLUS_TOKENS = {"480p": 9720, "720p": 21600, "1080p": 48600, "4k": 194400}
 
 
-def _byteplus(model, per_million):
+def _byteplus(model, per_million, as_of=None):
     rates = {r: round(_BYTEPLUS_TOKENS[r] * usd / 1e6, 5) for r, usd in per_million.items()}
     per_second = _per_second(rates)
     from . import fal_models
@@ -230,7 +241,7 @@ def _byteplus(model, per_million):
         "estimate": lambda options, references: per_second(
             dict(fal_models.defaults(model), **fal_models.fitted_options(model, fal_models.TEXT, options)), references),
         "rate": lambda options, references: per_second(dict(options, duration=1), references),
-        "source": SEEDREAM, "as_of": BYTEPLUS_AS_OF}}
+        "source": SEEDREAM, "as_of": as_of or BYTEPLUS_AS_OF}}
 
 
 PRICES.update({
@@ -239,6 +250,8 @@ PRICES.update({
     **_byteplus("dreamina-seedance-2-0-mini-260615", {"480p": 3.5, "720p": 3.5}),
     **_byteplus("dreamina-seedance-2-5-260628", {"480p": 10.70, "720p": 10.70, "1080p": 11.7}),
     **_byteplus("dreamina-seedance-2-5-flash-261115", {"480p": 7.0, "720p": 7.0}),
+    **_byteplus("dreamina-seedance-2-6-261215", {"720p": 11.70, "1080p": 12.80, "4k": 5.20}, as_of=SEEDANCE_26_AS_OF),
+    **_byteplus("dreamina-seedance-2-6-flash-261215", {"720p": 4.70, "1080p": 4.20}, as_of=SEEDANCE_26_AS_OF),
 })
 
 
@@ -259,7 +272,7 @@ PRICES.update({
 })
 
 
-def _higgsfield_video(model, rates, video_input=None):
+def _higgsfield_video(model, rates, video_input=None, as_of=None):
     per_second = _per_second(rates, video_input=video_input)
     from . import fal_models
     mode = fal_models.TEXT if fal_models.capabilities(model, fal_models.TEXT) else fal_models.REFERENCE
@@ -267,17 +280,34 @@ def _higgsfield_video(model, rates, video_input=None):
         "estimate": lambda options, references: per_second(
             dict(fal_models.defaults(model, mode), **fal_models.fitted_options(model, mode, options)), references),
         "rate": lambda options, references: per_second(dict(options, duration=1, reference_video_seconds=0), references),
-        "source": HIGGSFIELD, "as_of": HIGGSFIELD_AS_OF}}
+        "source": HIGGSFIELD, "as_of": as_of or HIGGSFIELD_AS_OF}}
 
 
-# Higgsfield published per-second / per-image estimates (2026-12-10).
+# Higgsfield published per-second / per-image estimates (2026-12-10; Kling 4.5 Preview verified 2026-12-22).
 PRICES.update({
     **_higgsfield_video("hf-happy-wan", {"480p": 0.05, "720p": 0.10, "1080p": 0.20}, video_input=1.0),
     **_higgsfield_video("hf-happy-wan-prime", {"480p": 0.068, "720p": 0.14, "1080p": 0.28}, video_input=(1.0, 0.6)),
     **_higgsfield_video("hf-genjutsu-motion", {"480p": 0.08, "720p": 0.14, "1080p": 0.24}),
     **_higgsfield_video("hf-dop-turbo", {"720p": 0.08, "1080p": 0.16}),
+    **_higgsfield_video("hf-kling-4.5-preview", {"480p": 0.049, "1080p": 0.197}, as_of=KLING_AS_OF),
     ("higgsfield_api", "hf-soul-2"): {"estimate": _by_resolution({"720p": 0.05, "1080p": 0.09}), "source": HIGGSFIELD, "as_of": HIGGSFIELD_AS_OF},
     ("higgsfield_api", "hf-soul-cinema"): {"estimate": _by_resolution({"720p": 0.05, "1080p": 0.09}), "source": HIGGSFIELD, "as_of": HIGGSFIELD_AS_OF},
+})
+
+
+def _kling_direct(model, rates):
+    per_second = _per_second(rates)
+    from . import fal_models
+    return {("kling_api", model): {
+        "estimate": lambda options, references: per_second(
+            dict(fal_models.defaults(model), **fal_models.fitted_options(model, fal_models.TEXT, options)), references),
+        "rate": lambda options, references: per_second(dict(options, duration=1), references),
+        "source": KLING, "as_of": KLING_AS_OF}}
+
+
+# Kling AI direct API list prices per second (verified 2026-12-22; native audio included).
+PRICES.update({
+    **_kling_direct("kling-4.5-preview", {"480p": 0.066, "1080p": 0.246}),
 })
 PRICES[("fal_api", "trellis-2")] = {"estimate": lambda options, references: 0.30 if references <= 1 else None,
                                     "source": _fal_page("fal-ai/trellis-2"), "as_of": FAL_AS_OF}

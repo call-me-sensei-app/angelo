@@ -419,7 +419,13 @@ def _expand(value, schema, table, references, check_types):
             output[key] = table.handle(item)  # A handle/revision binding.
         else:
             inner = references + check_types if key in _CHECK_FIELDS else references
-            output[key] = _expand(item, properties[key], table, inner, check_types)
+            child = properties[key]
+            if (key == "checks" and value.get("kind") == "VERIFY" and isinstance(item, list)
+                    and isinstance(child, _MAPS) and isinstance(child.get("items"), _MAPS)
+                    and child["items"].get("additionalProperties") is True):
+                from .validation_spec import CHECKS_SCHEMA, VALIDATED_CHECKS
+                child = VALIDATED_CHECKS if type(schema) is MappingProxyType else CHECKS_SCHEMA
+            output[key] = _expand(item, child, table, inner, check_types)
     if "revision" in output and "revision" in properties:
         handle = next((output[key] for key in _BINDING_KEYS if isinstance(output.get(key), str)), None)
         output["revision"] = table.revision(handle, output["revision"])
@@ -526,7 +532,8 @@ def expand_call(name, arguments, table):
     handles, check_types = _frozen_reference_schemas() if type(schema) is MappingProxyType else _reference_schemas()
     from .scene_binding import named_targets
     expanded = _expand(named_targets(name, arguments), schema, table, handles, check_types)
+    if name == "angelo_scene_program":
+        from .handles_v2 import apply_if_revision_bindings
+        expanded = apply_if_revision_bindings(expanded, None if table is _NO_TABLE else table)
     return expanded if table is _NO_TABLE else _infer(name, expanded, table)
-
-
 from .identifiers_schema import model_facing  # noqa: E402

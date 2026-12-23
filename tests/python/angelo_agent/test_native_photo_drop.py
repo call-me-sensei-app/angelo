@@ -47,7 +47,8 @@ class RowTests(unittest.TestCase):
     def test_a_photo_on_an_object_offers_all_five(self):
         rows = choices.rows(facts())
         self.assertEqual([r.action for r in rows],
-                         [choices.MAKE_3D, choices.REFERENCE, choices.MATERIAL, choices.DECAL, choices.PICTURE])
+                         [choices.MAKE_3D, choices.REFERENCE, choices.MATERIAL, choices.PBR_MATERIAL,
+                          choices.DECAL, choices.PICTURE])
         self.assertTrue(all(r.enabled for r in rows))
         make = rows[0]
         self.assertEqual(make.subtitle, choices.MODEL_LINE)
@@ -55,6 +56,7 @@ class RowTests(unittest.TestCase):
         self.assertAlmostEqual(make.price, 0.60)   # flow_prices: Meshy 7, textured.
         self.assertEqual(choices.price_label(make), (choices.PRICE, (("amount", "0.60"),)))
         self.assertEqual(dict(rows[2].fields), {"object": "Table"})
+        self.assertEqual(dict(rows[3].fields), {"object": "Table"})
 
     def test_a_team_model_says_the_team_pays(self):
         make = choices.rows(facts(models=[TRIPO], model=TRIPO))[0]
@@ -109,6 +111,8 @@ class RowTests(unittest.TestCase):
         rows = by_action(choices.rows(facts(chat_busy=True, target="")))
         self.assertEqual((rows[choices.REFERENCE].enabled, rows[choices.REFERENCE].subtitle), (False, choices.CHAT_BUSY))
         self.assertEqual((rows[choices.MATERIAL].enabled, rows[choices.MATERIAL].subtitle), (False, choices.NO_TARGET))
+        self.assertEqual((rows[choices.PBR_MATERIAL].enabled, rows[choices.PBR_MATERIAL].subtitle),
+                         (False, choices.NO_PBR_TARGET))
 
     def test_unknown_price_is_unknown_never_zero(self):
         other = dict(MESHY, id="meshy-9", name="Meshy 9")
@@ -119,7 +123,7 @@ class RowTests(unittest.TestCase):
     def test_every_row_text_is_a_translatable_constant(self):
         source = (ADDON / "photo_drop_choices.py").read_text(encoding="utf-8")
         for name in ("NOT_A_PHOTO_3D", "NOT_A_PHOTO_CHAT", "CONNECT_FIRST", "MODEL_LINE", "TEAM_LINE", "UNCHECKED_LINE", "CHAT_BUSY",
-                     "CHAT_LINE", "MATERIAL_ON", "NO_TARGET", "PICTURE_LINE", "PRICE", "PRICE_UNKNOWN", "DECAL_ON",
+                     "CHAT_LINE", "MATERIAL_ON", "NO_TARGET", "PBR_MATERIAL_ON", "NO_PBR_TARGET", "PICTURE_LINE", "PRICE", "PRICE_UNKNOWN", "DECAL_ON",
                      "DECALS_ON", "NO_DECAL_TARGET", "NOT_A_DECAL_PICTURE"):
             self.assertRegex(source, r"\n%s = n_\(" % name)
 
@@ -290,7 +294,7 @@ class WiringTests(unittest.TestCase):
     def test_the_cards_scene_writing_choices(self):
         from angelo_agent.photo_drop_card import PhotoDropCard
         self.assertEqual(PhotoDropCard.scene_actions,
-                         {choices.MAKE_3D, choices.MATERIAL, choices.PICTURE, choices.DECAL})
+                         {choices.MAKE_3D, choices.MATERIAL, choices.PBR_MATERIAL, choices.PICTURE, choices.DECAL})
 
     def test_choices_in_the_scene_push_an_undo_step(self):
         for source in (self.source, (ADDON / "photo_drop_jobs.py").read_text(encoding="utf-8")):

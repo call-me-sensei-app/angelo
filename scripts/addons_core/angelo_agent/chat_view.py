@@ -601,7 +601,11 @@ def dispatch_action(context, controller, action, value):
     elif action in ("usage", "goal", "goal_action"):   # The usage meter's card; the goal chip's card or pills (chat_goal).
         chat_goal.act(controller, value) if action == "goal_action" else show_popover(context, action)
     elif action == "remove_chosen":
-        controller.chosen_tools = [c for i, c in enumerate(getattr(controller, "chosen_tools", []) or []) if i != value]
+        previous = list(getattr(controller, "chosen_tools", []) or [])
+        if 0 <= value < len(previous) and previous[value].get("tool") == "base_mesh":
+            from . import base_mesh_downloads
+            base_mesh_downloads.cancel(previous[value].get("option") or "")
+        controller.chosen_tools = [c for i, c in enumerate(previous) if i != value]
         controller.version += 1
     elif action in ("remove_reference", "open_reference"):   # A chip's x, or its picture (markup_ui).
         (bpy.ops.angelo.remove_reference if action == "remove_reference" else bpy.ops.angelo.markup_picture)(index=value)
@@ -738,8 +742,7 @@ def dispatch_popup(context, controller, state, action, value=None):
 def popover_event(context, controller, state, event, x, y):
     """Modal input shield: popup events must never send/type/scroll behind it."""
     from .chat_settings import clean_options, pinned_effort, selected_model
-    from .chat_popovers import (by_key, effort_choices, effective_effort, key_focus, reveal_model, slider_value, tab,
-                                wheel_scroll)
+    from .chat_popovers import by_key, effort_choices, effective_effort, key_focus, reveal_model, slider_value, tab, wheel_scroll
     popup = state.get("popover")
     if not popup:
         return False
@@ -819,8 +822,7 @@ def popover_event(context, controller, state, event, x, y):
                 tab(popup, getattr(event, "shift", False))
                 return True
             target = popup.get("tab_focus")
-            if target and (event.type in {'RET', 'NUMPAD_ENTER'}
-                           or event.type == 'SPACE' and popup["kind"] != "models"):
+            if target and (event.type in {'RET', 'NUMPAD_ENTER'} or event.type == 'SPACE' and popup["kind"] != "models"):
                 if (not chat_fast_confirm.stale(popup, getattr(context, "region", None), ui_scale())
                         and target in [(action, value) for _, action, value in state["popup_hits"]]):
                     by_key(context, target, dispatch_popup, controller, state, *target)
@@ -871,8 +873,7 @@ def popover_event(context, controller, state, event, x, y):
             elif rows and event.type in {'RET', 'NUMPAD_ENTER'} and isinstance(popup.get("cursor"), int):
                 row = rows[min(popup["cursor"], len(rows) - 1)]
                 if row["kind"] != "empty":
-                    by_key(context, key_focus(state), dispatch_popup, controller, state,
-                           ("popup_select_model", "popup_group")[row["kind"] == "provider"], row["value"])
+                    by_key(context, key_focus(state), dispatch_popup, controller, state, ("popup_select_model", "popup_group")[row["kind"] == "provider"], row["value"])
         elif popup["kind"] == "controls" and event.type in {'LEFT_ARROW', 'RIGHT_ARROW', 'HOME', 'END'}:
             if key_focus(state) != ("popup_slider", None):
                 return True
@@ -909,8 +910,7 @@ class ANGELO_OT_chat_input(bpy.types.Operator):
     @classmethod
     def poll(cls, context):
         from . import console
-        return bool(_enabled and context.area and console.is_chat(context.area) and context.region
-                    and context.region.type == 'WINDOW')
+        return bool(_enabled and context.area and console.is_chat(context.area) and context.region and context.region.type == 'WINDOW')
 
     def invoke(self, context, event):
         from .input_policy import handler_running
@@ -986,8 +986,7 @@ class ANGELO_OT_chat_input(bpy.types.Operator):
                     chat.tag_redraw()
                 if self.pending_click is None:   # A pressed button still gets its release.
                     return {'RUNNING_MODAL'}
-        area, pointer, captured, readonly = routing.target(self, areas, _views, console.is_chat, event,
-                                                           ui.get_controller)
+        area, pointer, captured, readonly = routing.target(self, areas, _views, console.is_chat, event, ui.get_controller)
         over_chat = pointer is not None
         region = routing.window_region(area)
         if readonly and (not mouse_event or event.type == 'RIGHTMOUSE'):
@@ -1011,8 +1010,7 @@ class ANGELO_OT_chat_input(bpy.types.Operator):
         if event.type == 'MOUSEMOVE':
             approval_arming.view(state, window.session_uid).moved((x, y))   # A move into a grant arms it.
         controller = ui.get_controller()
-        covered, taken = chat_cover_input.gate(self, state, event, (x, y), window, area, region, mouse_event,
-                                               captured)
+        covered, taken = chat_cover_input.gate(self, state, event, (x, y), window, area, region, mouse_event, captured)
         if taken:   # On a cover only the cover answers (chat_cover_input): nothing beneath moves, no drop lands.
             return taken
         if event.type == 'EVT_DROP':

@@ -54,7 +54,7 @@ def _version():
 
 
 def _negotiate_mode(params):
-    """Read optional client-negotiated MCP mode ('deferred'/'full') from initialize params."""
+    """Read optional client-negotiated MCP mode ('compact'/'deferred'/'full') from initialize params."""
     if not isinstance(params, dict):
         return None
     caps = params.get("capabilities") if isinstance(params.get("capabilities"), dict) else {}
@@ -65,15 +65,16 @@ def _negotiate_mode(params):
     for raw in (exp_angelo.get("mode"), angelo_cap.get("mode"), exp.get("angeloMode"), exp.get("angelo_mcp_mode"),
                 meta.get("angeloMode"), params.get("mode")):
         val = str(raw or "").strip().lower()
-        if val in {"deferred", "compact"}:
-            return "deferred"
-        if val == "full":
-            return "full"
+        if val in {"compact", "deferred", "full"}:
+            return val
     return None
 
 
 def _catalog_summary_text(result):
     """Concise human/agent one-line summary for MCP text content (full payload lives in structuredContent)."""
+    if result.get("batch") and isinstance(result.get("results"), dict):
+        parts = [_catalog_summary_text(sub) for sub in result["results"].values() if isinstance(sub, dict)]
+        return "; ".join(parts) if parts else "Batch catalog search completed."
     matches = result.get("matches") or []
     query, total = result.get("query", ""), int(result.get("total_actions", 0))
     if not matches:
@@ -82,6 +83,25 @@ def _catalog_summary_text(result):
     extra = f" (+{len(matches) - 10} more)" if len(matches) > 10 else ""
     mode_note = " [compact]" if result.get("compact") else ""
     return f"Found {len(matches)}/{total} actions for {query!r}{mode_note}: {kinds}{extra}"
+
+
+def _coerce_arguments(name, arguments):
+    if not isinstance(name, str) or not isinstance(arguments, dict):
+        return arguments
+    from . import schema_dialects
+    if name == CATALOG_TOOL_NAME:
+        from . import v330_tools_registry
+        tool_map = {CATALOG_TOOL_NAME: v330_tools_registry.CATALOG_SEARCH_TOOL}
+    elif name in DIRECT_NAMES:
+        from . import tool_specs
+        tool_map = tool_specs.TOOL_MAP
+    elif name in PART_NAMES:
+        from .external_mcp_tools import PART_TOOLS
+        tool_map = {t["name"]: t for t in PART_TOOLS}
+    else:
+        return arguments
+    coerced, _warnings = schema_dialects.coerce_direct_arguments(name, arguments, tool_map)
+    return coerced
 
 
 class Server(AgentTools, DirectTools, HiddenTools):
@@ -178,7 +198,7 @@ class Server(AgentTools, DirectTools, HiddenTools):
             return {"protocolVersion": requested if requested in PROTOCOLS else PROTOCOLS[0],
                     "capabilities": {"tools": {"listChanged": False},
                                      "experimental": {"angelo": {"mode": active_mode,
-                                                                 "supportedModes": ["full", "deferred"]}}},
+                                                                 "supportedModes": ["compact", "deferred", "full"]}}},
                     "serverInfo": {"name": SERVER_NAME, "title": SERVER_TITLE, "version": _version()},
                     "instructions": text}
         if method == "ping":
@@ -242,54 +262,31 @@ class Server(AgentTools, DirectTools, HiddenTools):
         return cli_client.run(request, self.state, self.client, wait + cli_client.RESPONSE_MARGIN, key=key)
 
     def _catalog_search_call(self, arguments):
-        from .agent_catalog_ux import search_action_catalog
-        allowed_keys = {"query", "category", "limit", "compact", "include_schema"}
-        unknown = [k for k in arguments if k not in allowed_keys]
-        if unknown:
-            bad_key = unknown[0]
-            hint = {
-                "ok": False,
-                "error_code": "UNKNOWN_PARAMETER",
-                "tool": CATALOG_TOOL_NAME,
-                "field": bad_key,
-                "received": bad_key,
-                "allowed_fields": sorted(allowed_keys),
-            }
-            close = difflib.get_close_matches(bad_key, sorted(allowed_keys), n=2, cutoff=0.4)
-            if close:
-                hint["did_you_mean"] = close[0]
-            msg = f"Unknown parameter {bad_key!r} for {CATALOG_TOOL_NAME}"
+        from . import v330_tools_registry
+        allowed_keys = set(v330_tools_registry.CATALOG_SEARCH_TOOL["inputSchema"]["properties"])
+        try:
+            validated = v330_tools_registry.validate_v330_tool(CATALOG_TOOL_NAME, arguments)
+        except ValueError as err:
+            msg = str(err)
+            unknown = [k for k in (arguments if isinstance(arguments, dict) else {}) if k not in allowed_keys]
+            if unknown:
+                bad_key = unknown[0]
+                hint = {
+                    "ok": False,
+                    "error_code": "UNKNOWN_PARAMETER",
+                    "tool": CATALOG_TOOL_NAME,
+                    "field": bad_key,
+                    "received": bad_key,
+                    "allowed_fields": sorted(allowed_keys),
+                }
+                close = difflib.get_close_matches(bad_key, sorted(allowed_keys), n=2, cutoff=0.4)
+                if close:
+                    hint["did_you_mean"] = close[0]
+            else:
+                hint = {"ok": False, "error_code": "VALIDATION_ERROR", "tool": CATALOG_TOOL_NAME, "message": msg}
             payload = {"code": "invalid", "message": msg, "recovery_hint": hint}
             return {"content": [{"type": "text", "text": msg}], "structuredContent": payload, "isError": True}
-        try:
-            limit = max(1, min(25, int(arguments.get("limit", 6))))
-        except (TypeError, ValueError):
-            msg = "limit must be an integer between 1 and 25"
-            payload = {"code": "invalid", "message": msg,
-                       "recovery_hint": {"ok": False, "error_code": "OUT_OF_RANGE", "tool": CATALOG_TOOL_NAME,
-                                         "field": "limit", "received": arguments.get("limit"), "range": [1, 25]}}
-            return {"content": [{"type": "text", "text": msg}], "structuredContent": payload, "isError": True}
-        compact_arg = arguments.get("compact")
-        if compact_arg is not None and not isinstance(compact_arg, bool):
-            msg = "compact must be a boolean"
-            payload = {"code": "invalid", "message": msg,
-                       "recovery_hint": {"ok": False, "error_code": "VALIDATION_ERROR", "tool": CATALOG_TOOL_NAME,
-                                         "field": "compact", "received": compact_arg}}
-            return {"content": [{"type": "text", "text": msg}], "structuredContent": payload, "isError": True}
-        inc_schema = arguments.get("include_schema", False)
-        if not isinstance(inc_schema, bool):
-            msg = "include_schema must be a boolean"
-            payload = {"code": "invalid", "message": msg,
-                       "recovery_hint": {"ok": False, "error_code": "VALIDATION_ERROR", "tool": CATALOG_TOOL_NAME,
-                                         "field": "include_schema", "received": inc_schema}}
-            return {"content": [{"type": "text", "text": msg}], "structuredContent": payload, "isError": True}
-        result = search_action_catalog(
-            query=arguments.get("query", ""),
-            category=arguments.get("category"),
-            limit=limit,
-            compact=compact_arg,
-            include_schema=inc_schema,
-        )
+        result = v330_tools_registry.execute_catalog_search(validated)
         return {"content": [{"type": "text", "text": _catalog_summary_text(result)}],
                 "structuredContent": result, "isError": False}
 
@@ -320,7 +317,7 @@ class Server(AgentTools, DirectTools, HiddenTools):
 
     def call(self, identity, params):
         name, arguments = params.get("name"), params.get("arguments")
-        arguments = arguments if isinstance(arguments, dict) else {}
+        arguments = _coerce_arguments(name, arguments if isinstance(arguments, dict) else {})
         if name == CATALOG_TOOL_NAME:
             return self._catalog_search_call(arguments)
         if name not in ALL_NAMES:
@@ -366,8 +363,8 @@ def main(argv=None, environ=None):
     parser = argparse.ArgumentParser(prog="angelo-mcp", description="Angelo's MCP server (stdio) for external AI apps.")
     parser.add_argument("--client", required=True, help="this app's name as connected in Angelo (e.g. claude-code)")
     parser.add_argument("--state-dir", help="Angelo agent state directory (default: as the angelo CLI finds it)")
-    parser.add_argument("--mode", choices=("full", "deferred"), default=None,
-                        help="MCP tool discovery mode (default: ANGELO_MCP_MODE env or 'full')")
+    parser.add_argument("--mode", choices=("compact", "deferred", "full"), default=None,
+                        help="MCP tool discovery mode (default: ANGELO_MCP_MODE env or 'compact')")
     options = parser.parse_args(argv)
     if not protocol.valid_label(options.client):
         parser.error("--client must be 1-32 characters from [A-Za-z0-9._-]")

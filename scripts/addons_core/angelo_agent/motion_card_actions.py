@@ -38,6 +38,9 @@ def act(card, action, value, host):
         for index, (fs, _) in enumerate(card.steps):
             fs.editing = str(index) == value
     elif action == "paste":
+        if card.phase == "setup_local" and card.local_bundle_field.editing:
+            field.paste(card.local_bundle_field, (bpy.context.window_manager.clipboard or "").strip())
+            return
         editing = next((fs for fs, _ in card.steps if fs.editing), None)
         if editing is not None:
             from .job_motion_spec import MAX_TEXT
@@ -60,11 +63,21 @@ def act(card, action, value, host):
     elif action == "generate":
         _generate(card, host)
     elif action == "again":
-        card.seed, card.phase, card.error = card.seed + 1, "compose", ""
+        from . import card_scene, motion_card_extras
+        motion_card_extras.restore_on_close(card)
+        scene = card_scene.scene(card, host)
+        if scene is not None and getattr(card, "start_frame", None) is not None:
+            scene.frame_set(int(card.start_frame))
+        card.seed, card.phase, card.error, card.apply_notice = card.seed + 1, "compose", "", ""
+        card.playing = None
+        card.comparing_previous = False
     elif action == "stop":
         from . import job_ui
         if card.job:
             job_ui.manager().cancel(card.job, by="person")
+    else:
+        from . import motion_card_extras
+        motion_card_extras.handle_extra_action(card, action, value, host)
 
 
 def _download(card, host):
@@ -103,11 +116,18 @@ def generate_between(card, host):
 
 
 def _generate(card, host):
+    from . import card_scene
     from .scene_queries import object_handle
     rig = card.rig_object()
     if rig is None:
         card.error = _gone(GONE, card.rig)
         return
+    scene = card_scene.scene(card, host)
+    if scene is not None and getattr(card, "start_frame", None) is None:
+        card.start_frame = int(scene.frame_current)
+    elif scene is not None and getattr(card, "start_frame", None) is not None:
+        scene.frame_set(int(card.start_frame))
+    card.apply_notice = ""
     arguments = {"kind": "MOTION", "target": object_handle(rig), "root_motion": card.root_motion, "seed": card.seed,
                  "segments": [{"text": fs.text.strip(), "seconds": seconds} for fs, seconds in card.steps]}
     if card.keep_poses:
@@ -122,7 +142,10 @@ def _generate(card, host):
         arguments["path"] = object_handle(where)
     elif where is not None and card.where_choice() == "reach":
         arguments["reach"] = [{"segment": 0, "to": object_handle(where)}]
-    _submit(card, host, arguments)
+    _submit(card, host, arguments,
+            start_snapshot=getattr(card, "start_pose_snap", None),
+            end_snapshot=getattr(card, "end_pose_snap", None),
+            preferred_engine=getattr(card, "engine", None))
 
 
 def refusal_text(error):
@@ -143,7 +166,8 @@ def _gone(template, name):
     return iface_(template, name=name)
 
 
-def _submit(card, host, arguments, *, snapshots=None, insertion=None):
+def _submit(card, host, arguments, *, snapshots=None, insertion=None, start_snapshot=None, end_snapshot=None,
+            preferred_engine=None):
     from . import job_host, job_ui, ui
     from .job_spec import JobRequestError
     controller, window = ui.get_controller(), host.window()
@@ -153,6 +177,12 @@ def _submit(card, host, arguments, *, snapshots=None, insertion=None):
             # The animator's unkeyed inputs are local to this job, never serialized into a chat or job log.
             runner.captured = tuple(snapshots)
             runner.insertion = insertion
+        if start_snapshot is not None:
+            runner.start_snapshot = start_snapshot
+        if end_snapshot is not None:
+            runner.end_snapshot = end_snapshot
+        if preferred_engine in ("kimodo", "kimodo_ggml"):
+            runner.preferred_engine = preferred_engine
         record = job_ui.manager().submit(controller.state["id"], "", request, runner)
     except (JobRequestError, RuntimeError, ReferenceError) as error:
         card.error = refusal_text(error)   # The job's own refusal, with the fix, in the person's language.
@@ -211,9 +241,13 @@ def _remove_models(card, host):
     motion_runtime.stop_all()
 
     def run():
+        from . import motion_ggml
         try:
-            motion_runtime.remove(base, card.engine, stop=False)
-            motion_install.remove(base, card.pack)
+            if card.pack == "kimodo_ggml":
+                motion_ggml.remove_ggml(base)
+            else:
+                motion_runtime.remove(base, card.engine, stop=False)
+                motion_install.remove(base, card.pack)
         finally:
             card._check()
     threading.Thread(target=run, daemon=True, name="angelo-motion-remove").start()

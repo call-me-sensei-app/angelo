@@ -57,6 +57,7 @@ Model-facing text is English and never translated.
 """
 
 import datetime
+import os
 from pathlib import Path
 
 import bpy
@@ -73,7 +74,7 @@ from .view_framing import output_size
 from .view_picture import MIN_REGION_PIXELS
 from .view_render_restore import SLOT  # noqa: F401  (the suites read it here)
 from . import job_failure_reports as failure_reports
-from .view_render_runner import NO_IMAGE, LookRunner
+from .view_render_runner import NO_IMAGE, LookRunner, release_look_persistent
 from .view_spec import RENDER_REQUEST_SECONDS, RENDER_SAMPLES, RENDER_SECONDS, RENDERED, SCENE_CAMERA
 from .refusal_codes import coded, refusal_code
 from . import owned_paths
@@ -338,15 +339,38 @@ def _outcome(pending):
                 "read_only": True, "scene_changed": False}
     from .view_capture import _public_camera
     reference = dict(context["reference"])
-    try:  # Blender wrote the render with its alpha; the model gets it opaque, transparency over a checkerboard.
-        png, picture = view_picture.scaled(reference["path"])
-        owned_paths.require_writable(reference["path"])
-        Path(reference["path"]).write_bytes(png)
+    try:  # Prefer the render-thread single-PNG sink when armed; fall back to view_picture.scaled otherwise.
+        sink = None
+        try:
+            take_sink = getattr(native(), "look_sink_take", None)
+            if take_sink is not None:
+                sink = take_sink(runner.scene)
+        except Exception:
+            sink = None
+        ref_path = Path(reference["path"])
+        sink_ok = (
+            isinstance(sink, dict)
+            and bool(sink.get("filepath"))
+            and ref_path.is_file()
+            and os.path.normcase(os.path.realpath(str(sink["filepath"]))) ==
+                os.path.normcase(os.path.realpath(str(ref_path)))
+            and int(sink.get("width", 0)) > 0
+            and int(sink.get("height", 0)) > 0
+        )
+        if sink_ok:
+            picture = {"size": [int(sink["width"]), int(sink["height"])],
+                       "transparent": round(float(sink.get("transparent", 0.0)), 4)}
+            reference["bytes"] = int(sink.get("bytes") or ref_path.stat().st_size)
+        else:
+            png, picture = view_picture.scaled(reference["path"])
+            owned_paths.require_writable(reference["path"])
+            ref_path.write_bytes(png)
+            reference["bytes"] = len(png)
     except Exception as error:
         pending.discard()
+        release_look_persistent(None)
         return {"error": "The rendered image could not be read (%s)" % str(error)[:120], "read_only": True,
                 "scene_changed": False}
-    reference["bytes"] = len(png)
     (width, height), region = picture["size"], context["region"]
     camera = context["camera"]
     if camera is not None:
@@ -367,6 +391,12 @@ def _outcome(pending):
         rendered.update(samples=samples, scene_samples=context["scene_samples"])
         if complete or engine != "CYCLES":  # Cycles denoises as a render ends: whether a stopped one was is not known.
             rendered["denoised"] = engine == "CYCLES"
+    cpu_fast_gi = bool(getattr(runner, "cpu_fast_gi", False))
+    cpu_draft = bool(getattr(runner, "cpu_draft", False))
+    if cpu_fast_gi:
+        rendered["fast_gi"] = True
+    if cpu_draft or cpu_fast_gi:
+        rendered["draft"] = True
     # Why it took that long, so the model can choose: a one-time kernel compile, the scene's preparation, sampling.
     compiled = pending.compiled if pending.compiled is not None else _look_compile(runner, engine == "CYCLES")
     timing = view_render_timing.look_timing(runner.seconds, runner.first_sample, *compiled)
@@ -375,15 +405,25 @@ def _outcome(pending):
     rendered.update(timing)
     request, spent = _spent.get(context["session"], (None, 0.0))
     rendered["request_seconds_left"] = max(0, round(RENDER_REQUEST_SECONDS - (spent if request == context["request"] else 0.0)))
-    note = ("An actual %s render of %s, as F12 renders it (scene lights, world, volumes, compositing, render-level "
-            "modifiers, the scene's %s view transform) at %dx%d"
-            % (engine, "the scene camera" if not region else "one part of the scene camera's frame (region, of a "
-               "%dx%d frame)" % tuple(context["frame_size"]), context["color"]["view_transform"], width, height))
+    target_desc = ("the scene camera" if not region else "one part of the scene camera's frame (region, of a "
+                   "%dx%d frame)" % tuple(context["frame_size"]))
+    if cpu_fast_gi or cpu_draft:
+        note = ("A CPU draft %s render of %s (faster CPU lookdev approximation, not final F12 parity; "
+                "uses the scene's %s view transform) at %dx%d"
+                % (engine, target_desc, context["color"]["view_transform"], width, height))
+    else:
+        note = ("An actual %s render of %s, as F12 renders it (scene lights, world, volumes, compositing, render-level "
+                "modifiers, the scene's %s view transform) at %dx%d"
+                % (engine, target_desc, context["color"]["view_transform"], width, height))
     if engine in SAMPLE_PATHS:
         note += " and %d of the scene's %d samples" % (samples, context["scene_samples"])
     note += ": judge lighting, atmosphere and the %s from it. It is not a viewport image." % (
         "detail of that part" if region else "overall picture")
     note += " " + took + "."
+    if cpu_fast_gi:
+        note += " CPU Fast GI draft approximation was enabled (1 AO bounce) for faster CPU lookdev."
+    if cpu_draft:
+        note += " CPU draft adaptive sampling and fast denoising prefilter were enabled for faster CPU lookdev."
     if context.get("motion_blur"):
         note += " The scene renders with motion blur, so anything moving at this frame is blurred."
     if context["own_border"]:

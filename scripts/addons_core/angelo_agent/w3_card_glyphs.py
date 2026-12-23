@@ -15,7 +15,7 @@ _GLYPHS = frozenset({
     "helpers", "pixel_art", "layers",
     "garment_studio", "char_precision", "char_conform", "rig_transfer", "takes", "light_mixer",
     "animator_pack", "volume_array", "shelves_migrator",
-    "blockout_video", "pbr_paint", "openpbr_fx", "mograph_fields", "pro_scene", "skin_voxel",
+    "blockout_video", "pbr_paint", "image_to_pbr", "char_studio", "fracture_damage", "openpbr_fx", "mograph_fields", "pro_scene", "skin_voxel",
     "v27_physics", "v27_char", "v30_fluids", "v30_pipeline", "jewelry_studio",
 })
 
@@ -202,6 +202,27 @@ def draw_tile(view, glyph, tx, ty, size=32, tile=True):
         sh(8.5, 9.5, 13, 7, cut, 1.2)
         st(9, 23, 24, 13, teal, 2.2)
         sh(7, 21, 5, 5, teal, 2.5)
+    elif glyph == "image_to_pbr":   # Photo frame on the left splitting into stacked PBR map channels on the right.
+        sh(4.5, 8.5, 11.5, 15.0, teal, 2.0)
+        sh(6.5, 10.5, 7.5, 11.0, cut, 1.0)
+        st(7.5, 12.0, 10.2, 16.5, teal, 1.4)
+        st(10.2, 16.5, 13.0, 13.5, teal, 1.4)
+        sh(18.5, 17.5, 9.0, 7.5, teal, 1.6)
+        sh(18.5, 7.5, 9.0, 7.5, teal, 1.6)
+        sh(20.5, 9.5, 5.0, 3.5, cut, 0.8)
+    elif glyph == "char_studio":   # Stylized humanoid figure with horizontal anthropometric caliper lines.
+        sh(13.0, 21.5, 6.0, 6.0, teal, 3.0)
+        st(16.0, 21.0, 16.0, 11.5, teal, 2.2)
+        st(10.0, 18.0, 22.0, 18.0, teal, 1.8)
+        st(16.0, 11.8, 12.2, 5.2, teal, 2.0)
+        st(16.0, 11.8, 19.8, 5.2, teal, 2.0)
+        st(6.5, 14.5, 25.5, 14.5, cut, 1.4)
+    elif glyph == "fracture_damage":   # Chipped stone block split by a jagged diagonal fracture crack.
+        sh(6.0, 6.0, 20.0, 20.0, teal, 2.4)
+        st(7.0, 23.0, 14.0, 17.0, cut, 2.2)
+        st(14.0, 17.0, 18.0, 13.5, cut, 2.2)
+        st(18.0, 13.5, 25.0, 8.0, cut, 2.2)
+        sh(21.5, 21.5, 5.0, 5.0, cut, 1.0)
     elif glyph == "openpbr_fx":   # Shader sphere with glossy specular ring and POM relief layers.
         sh(7, 7, 18, 18, teal, 9.0)
         sh(10.5, 10.5, 11, 11, cut, 5.5)

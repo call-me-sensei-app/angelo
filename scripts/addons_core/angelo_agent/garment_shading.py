@@ -12,6 +12,13 @@ from mathutils import Vector
 from . import material_display_sync
 from .action_anime_shaders import _ensure_node_tree
 from .anime_char_shaders import default_anime_shadow_srgb, srgb_to_linear_rgba
+from .anime_npr_shader_group import (
+    NPR_GROUP_NAME,
+    default_terminator_linear,
+    hl_threshold_from_toon_size,
+    instantiate_npr_group,
+    wire_dual_outputs,
+)
 from .cloth_fabric_library import FABRIC_LIBRARY
 from .cloth_refit_pipeline import _mesh_world_arrays
 from .garment_quad_transfer import compute_proxy_blended_normals
@@ -161,8 +168,54 @@ def build_stylized_fabric_material(
         tree.links.new(rim_e.outputs["Emission"], add_r.inputs[1])
         cur = add_r.outputs["Shader"]
 
-    out = tree.nodes.new("ShaderNodeOutputMaterial")
-    tree.links.new(cur, out.inputs["Surface"])
+    # EEVEE output: Blender 5.3 per-light AngeloNPRStylized with live Seam AO & fabric-calibrated specular/rim.
+    hl_thr = hl_threshold_from_toon_size(sh_size)
+    rim_col = (
+        min(1.0, base_lin[0] * 0.75 + 0.25),
+        min(1.0, base_lin[1] * 0.75 + 0.25),
+        min(1.0, base_lin[2] * 0.75 + 0.25),
+        1.0,
+    )
+    ao_blend = tree.nodes.new("ShaderNodeMapRange")
+    ao_blend.clamp = True
+    ao_blend.inputs["From Min"].default_value = 0.0
+    ao_blend.inputs["From Max"].default_value = 1.0
+    ao_blend.inputs["To Min"].default_value = 0.22
+    ao_blend.inputs["To Max"].default_value = 1.0
+    tree.links.new(ao_node.outputs["Fac"], ao_blend.inputs["Value"])
+
+    npr = instantiate_npr_group(
+        tree, context,
+        values={
+            "Base Color": base_lin,
+            "Shadow Color": sh_lin,
+            "Shadow Floor": sh_emit,
+            "Shadow Threshold": hl_thr,
+            "Shadow Softness": max(0.02, float(sh_smooth) * 0.80),
+            "Midtone Threshold": min(0.92, hl_thr + 0.14),
+            "Midtone Strength": 0.26,
+            "Terminator Color": default_terminator_linear(base_lin, sh_lin),
+            "Terminator Width": 0.06,
+            "Terminator Strength": 0.30,
+            "Cast Shadow Softness": 0.04,
+            "Cast Shadow Threshold": 0.45,
+            "Cast Shadow Crispness": 0.85,
+            "Specular Color": rim_col,
+            "Specular Strength": min(0.55, max(0.04, sheen_w * 1.25)),
+            "Specular Roughness": max(0.16, min(0.85, float(_rough) * 0.62)),
+            "Specular Threshold": 0.60,
+            "Specular Softness": 0.06,
+            "Rim Color": rim_col,
+            "Rim Strength": min(0.65, max(0.0, eff_rim * 1.35)),
+            "Rim Threshold": 0.66,
+            "Rim Softness": 0.05,
+            "Rim Light Gating": 0.88,
+        },
+        links={"AO Factor": ao_blend.outputs["Result"]},
+        location=(260, 280),
+        name=NPR_GROUP_NAME,
+    )
+    wire_dual_outputs(tree, npr.outputs["Shader"], cur, x=640, y=40)
     material_display_sync.sync(mat, material_display_sync.CREATED)
 
     if len(garment_obj.data.materials) == 0:

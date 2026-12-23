@@ -77,7 +77,7 @@ class AgentCard(unittest.TestCase):
     def test_every_video_model_resolves_to_its_own_provider(self):
         from angelo_agent import media_disclosure
         models = video_models()
-        self.assertEqual({provider for _, provider in models}, {"FAL", "BYTEPLUS", "ALIBABA", "HIGGSFIELD"})
+        self.assertEqual({provider for _, provider in models}, {"FAL", "BYTEPLUS", "ALIBABA", "HIGGSFIELD", "KLING"})
         for model, provider in models:
             with self.subTest(model=model):
                 self.assertEqual(media_disclosure.provider(media_disclosure.mode_of(model)), provider)
@@ -87,7 +87,8 @@ class AgentCard(unittest.TestCase):
         for provider, other, stop in (("FAL", "BytePlus", studio_approvals.AGENT_FAL_STOP),
                                       ("BYTEPLUS", "fal", studio_approvals.ONCE_SENT),
                                       ("ALIBABA", "fal", studio_approvals.ONCE_SENT),
-                                      ("HIGGSFIELD", "fal", studio_approvals.ONCE_SENT)):
+                                      ("HIGGSFIELD", "fal", studio_approvals.ONCE_SENT),
+                                      ("KLING", "fal", studio_approvals.ONCE_SENT)):
             model = sorted(m for m, p in video_models() if p == provider)[0]
             card = studio_approvals.message("angelo_studio_generate", {
                 "connection_id": "c", "model": model, "prompt": "a cat", "frames": ["a"], "references": ["b"]},

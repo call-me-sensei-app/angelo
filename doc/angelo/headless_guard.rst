@@ -56,7 +56,8 @@ Even when no flags are passed:
 Headless HTTP Server (``angelo_server.py``)
 ===========================================
 
-``ServerWorkerPool``, ``HeadlessSessionManager``, and ``scripts/angelo/angelo_server.py`` add two
+``ServerWorkerPool``, ``HeadlessSessionManager``, and ``scripts/angelo/angelo_server.py`` (see
+:doc:`headless_server` for full deployment, API, Desktop offload, and remote MCP usage) add two
 additional memory controls:
 
 * ``--max-total-rss-mb <MB>`` (``ANGELO_SERVER_MAX_TOTAL_RSS_MB``): Atomically queues additional

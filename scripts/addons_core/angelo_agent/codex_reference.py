@@ -222,6 +222,16 @@ def _build_program_reference(short_identifiers, plan, include_scene_lines, skip_
     body += list(dict.fromkeys(kind_notes.mode_statement(kind) for kind in CODEX_REFERENCE_ACTIONS
                                if kind in kind_notes.MODE_FIELDS))
     body.append(_deferred_lines())
+    body.append(
+        "Tier-0 read/catalog tools: angelo_query (batched SUMMARY/SEARCH/OBJECT/RNA/NODE_TYPE/BLEND/VERIFY), "
+        "angelo_measure (BOUNDS/DISTANCE/GAP/CONTACT/RAYCAST/MANIFOLD/AREA/VOLUME/UV/ALL_PAIRS), "
+        "angelo_action_catalog_search (scope=ACTION|TOOL|NODE_TYPE, family_index=true)."
+    )
+    body.append(
+        "Canonical v3.3.0 action families: mesh_from_data, mesh_profile, mesh_heightfield, mesh_parametric, "
+        "repeat, generate, scene_assemble, node_graph_patch, bone_constraint_manage, skin_bind, weights_op, "
+        "driver_set, keyframes_set, material_pbr_setup, modifier_input_set, scene_hygiene_ops, operator_run."
+    )
     if include_scene_lines:
         body += _scene_lines(aliases)
     decls = _used_declarations(declarations, body) if plan or not include_scene_lines else declarations
@@ -256,16 +266,17 @@ def program_reference(short_identifiers=True, plan=False, *, include_scene_lines
     return _build_program_reference(short_identifiers, plan, include_scene_lines, skip_key)
 
 
-def _core_tool_signatures(allowed=None, *, short_identifiers=True):
+def _core_tool_signatures(allowed=None, *, short_identifiers=True, deferred_tools=None):
     """``(signatures, deferred_names, alias_decls)`` for core Angelo tools as compact TypeScript."""
     from .identifiers import INFERRED_FIELDS
     from .plan_schema import DEFERRED_TOOLS
     from .tool_specs import CODEX_REFERENCED_ITEMS, declared
+    deferred_set = DEFERRED_TOOLS if deferred_tools is None else deferred_tools
     aliases, declarations = _reference_aliases()
     signatures, deferred = [], []
     for tool in declared(allowed):
         name = tool["name"]
-        if name in DEFERRED_TOOLS:
+        if name in deferred_set:
             deferred.append(name)
             continue
         if name in CODEX_REFERENCED_ITEMS:
@@ -402,7 +413,11 @@ def lean_tool_reference(allowed=None, *, short_identifiers=True, include_scene_l
 
 
 def _build_code_mode_declarations(allowed, short_identifiers, include_scene_lines=False):
-    signatures, deferred, declarations = _core_tool_signatures(allowed, short_identifiers=short_identifiers)
+    from .plan_schema import DEFERRED_TOOLS
+    from .v330_tools_registry import V330_NAMES
+    signatures, deferred, declarations = _core_tool_signatures(
+        allowed, short_identifiers=short_identifiers, deferred_tools=DEFERRED_TOOLS - V330_NAMES,
+    )
     used_decls = _used_declarations(declarations, [sig for _name, sig in signatures])
     helper_decls = []
     if signatures or deferred:
@@ -439,10 +454,10 @@ def code_mode_declarations(allowed=None, *, short_identifiers=True, include_scen
     """
     allowed_key = None if allowed is None else frozenset(allowed)
     if _ref_cacheable():
-        from . import identifiers as _ids, plan_schema as _ps, tool_specs
+        from . import identifiers as _ids, plan_schema as _ps, tool_specs, v330_tools_registry as _v330
         catalog_key = tool_specs._catalog_cache_key()
         if catalog_key is not None:
-            decls_key = (catalog_key, _ps.DEFERRED_TOOLS,
+            decls_key = (catalog_key, _ps.DEFERRED_TOOLS - _v330.V330_NAMES,
                          tuple(sorted((k, tuple(v)) for k, v in _ids.INFERRED_FIELDS.items())))
             return _code_mode_declarations_cached(allowed_key, bool(short_identifiers),
                                                   bool(include_scene_lines), decls_key)

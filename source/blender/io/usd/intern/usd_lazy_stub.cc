@@ -26,7 +26,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <dlfcn.h>
-#include <mach-o/dyld.h>
+#include <limits.h>
+#ifdef __APPLE__
+#  include <mach-o/dyld.h>
+#else
+#  include <unistd.h>
+#endif
 #include <mutex>
 #include <optional>
 #include <string>
@@ -70,9 +75,11 @@ void write_env(const char *name, const std::optional<std::string> &val)
 
 std::string executable_dir()
 {
+  std::string buf;
+#ifdef __APPLE__
   uint32_t size = 0;
   _NSGetExecutablePath(nullptr, &size);
-  std::string buf(size, '\0');
+  buf.assign(size, '\0');
   if (_NSGetExecutablePath(buf.data(), &size) != 0) {
     return "";
   }
@@ -80,6 +87,15 @@ std::string executable_dir()
   if (nul != std::string::npos) {
     buf.resize(nul);
   }
+#else
+  char link_buf[PATH_MAX];
+  const ssize_t len = readlink("/proc/self/exe", link_buf, sizeof(link_buf) - 1);
+  if (len <= 0) {
+    return "";
+  }
+  link_buf[len] = '\0';
+  buf.assign(link_buf, size_t(len));
+#endif
   char resolved[PATH_MAX];
   if (realpath(buf.c_str(), resolved) != nullptr) {
     buf = resolved;
@@ -97,6 +113,7 @@ bool file_exists(const std::string &path)
 std::string find_bridge_dylib_path()
 {
   const std::string exe_dir = executable_dir();
+#ifdef __APPLE__
   if (!exe_dir.empty()) {
     const std::string bundled = exe_dir + "/../Resources/lib/libangelo_usd_bridge.dylib";
     if (file_exists(bundled)) {
@@ -108,6 +125,23 @@ std::string find_bridge_dylib_path()
     }
   }
   return "@rpath/libangelo_usd_bridge.dylib";
+#else
+  if (!exe_dir.empty()) {
+    const std::string installed = exe_dir + "/lib/libangelo_usd_bridge.so";
+    if (file_exists(installed)) {
+      return installed;
+    }
+    const std::string build_lib = exe_dir + "/../lib/libangelo_usd_bridge.so";
+    if (file_exists(build_lib)) {
+      return build_lib;
+    }
+    const std::string sibling = exe_dir + "/libangelo_usd_bridge.so";
+    if (file_exists(sibling)) {
+      return sibling;
+    }
+  }
+  return "libangelo_usd_bridge.so";
+#endif
 }
 
 bool confined_plugin_manifest_present()
@@ -116,10 +150,18 @@ bool confined_plugin_manifest_present()
   if (exe_dir.empty()) {
     return false;
   }
+#ifdef __APPLE__
   const std::string paths[] = {
       exe_dir + "/../Resources/lib/usd/blenderConfinedResolver/resources/plugInfo.json",
       exe_dir + "/../Resources/5.3/datafiles/usd/blenderConfinedResolver/resources/plugInfo.json",
   };
+#else
+  const std::string paths[] = {
+      exe_dir + "/lib/usd/blenderConfinedResolver/resources/plugInfo.json",
+      exe_dir + "/5.3/datafiles/usd/blenderConfinedResolver/resources/plugInfo.json",
+      exe_dir + "/../lib/usd/blenderConfinedResolver/resources/plugInfo.json",
+  };
+#endif
   for (const std::string &p : paths) {
     if (file_exists(p)) {
       return true;

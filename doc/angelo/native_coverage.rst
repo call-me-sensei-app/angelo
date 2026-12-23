@@ -291,13 +291,13 @@ Summary
      - Current
    * - Native typed
      - 30
-     - 136
+     - 147
    * - Native partial
      - 5
-     - 54
+     - 56
    * - Reviewed Python
      - 70
-     - 26
+     - 24
    * - Not covered
      - 9
      - 5
@@ -454,7 +454,17 @@ Mesh editing
      - Native partial
      - ``operator_run`` (``mesh.*``)
      - H ``test_native_operator_run``; N ``test_blender_operator_run``
-     - Blender's own operator on the private copy in isolated Edit mode, on all, none or indexed elements; amplifiers (cuts, steps, segments) bounded before running. Loop cut, knife, rip and other interactive, cursor or macro operators are reviewed Python; ``mesh.intersect`` and ``mesh.separate`` are denied.
+     - Blender's own operator on the private copy in isolated Edit mode, on all, none or indexed elements; amplifiers (cuts, steps, segments) bounded before running. Knife, rip and other interactive, cursor or macro operators are reviewed Python; ``mesh.intersect`` and ``mesh.separate`` are denied.
+   * - Loop cut and slide along quad rings
+     - Native typed
+     - ``mesh_loop_cut``
+     - H ``test_native_v330_wave2c_mesh_mod_anim``
+     - Non-modal BMesh quad-ring expansion with ``cuts``, ``smoothness``, ``offset``, consistent per-component ring orientation, and exact element-provenance ``out`` handles (``new_verts``, ``new_edges``, ``new_faces``).
+   * - Mesh remesh (Voxel and Quadriflow)
+     - Native typed
+     - ``mesh_remesh``
+     - H ``test_native_v330_wave2c_mesh_mod_anim``
+     - Local-space voxel cell budget (``VOXEL``) and face-count cap (``QUADRIFLOW``) enforced before remeshing, with topology-version tracking and post-remesh count verification.
    * - Move, rotate, scale, mirror, slide, shrink or fatten, push or pull, to-sphere selected elements; creases, bevel weights, skin radii and marks, custom-normal rotation, random offsets
      - Native partial
      - ``operator_run`` (``transform.*``, ``object.skin_*``)
@@ -633,10 +643,55 @@ Mesh editing
      - H ``test_native_v30_tracks``; N ``test_blender_v30_fluids_usd``
      - Bundled ``pxr.Usd``/``Sdf`` non-destructive stage editor (sublayers, variants, payloads, ``over`` overrides without flattening), declarative library batch flows (budget audit, decimate retopology, metric UVs, PBR bake, GLB/USD export), and Geometry Nodes parameter introspection with Unity C# / Unreal DataAsset / Godot 4 ``@tool`` GDScript bridges.
    * - Dynamic flesh inertia, clip Time Editor, MMD PMX/VMD/VPD & Arm IK, heavy-scene proxy & Deep EXR (v3.0.0)
-     - Native typed & operators
+     - Native typed
      - ``flesh_dynamic_sim``, ``time_editor_clips`` (incl. ``LAYER_CLIPS``), ``heavy_scene_perf``, ``deep_exr_exchange``; ``angelo.import_pmx``, ``angelo.import_vmd``, ``angelo.export_vmd``, ``angelo.add_ik_controls``, ``angelo.set_ik_fk``
      - H ``test_native_v30_tracks``, ``test_native_pmx_format``, ``test_native_vmd_format``; N ``test_blender_v30_anim_comp``, ``test_blender_mmd_ik_time_editor``
      - Second-order viscoelastic soft-tissue inertia & tangential sliding over bone capsules/colliders, non-linear Blender 5.3 Slotted Action Time Editor (planar root-motion stitching, cubic Hermite crossfades, and Bezier-preserving multi-slot body/face/camera ``LAYER_CLIPS``), native PMX 2.0/2.1 model import (with IK limits & 付与) and VMD/VPD motion/orbit-camera import & plateau-preserving VMD export, partial-limb Arm IK + guarded single-pass IK/FK range baking with Pose-Mode visibility, heavy-scene viewport bounds proxy & sparse vertex-delta undo, and Deep EXR + ``.chan``/JSON exchange.
+   * - Procedural foliage studio & generator (v3.0.0)
+     - Native typed
+     - ``foliage_studio``, ``foliage_generate``
+     - H ``test_native_action_catalog``
+     - Procedural branching trees, bushes, leaves and surface foliage scattering.
+   * - End-to-end stylized & avatar hair studio (v3.3.0)
+     - Native typed
+     - ``hair_analyze_strands``, ``hair_strip_uv``, ``hair_optimize_strands``, ``hair_rhythm_vary``, ``hair_texture_studio``, ``hair_physics_rig``, ``hair_refit_avatar``, ``hair_custom_shapekeys``, ``hair_hm_studio``
+     - H ``test_native_action_catalog``
+     - Strand inspection, strip UVs, rhythm/LOD optimization, procedural hair textures, physics rigs, avatar refit and custom shape keys.
+   * - Image-to-PBR material derivation (v3.3.0)
+     - Native typed
+     - ``image_to_pbr``
+     - H ``test_native_action_catalog``
+     - Derives PBR material channels from reference images.
+   * - Character anatomy, measurement pinning, motion-fit 4-bone skinning & procedural textile PBR (v3.3.0)
+     - Native typed
+     - ``char_measure``, ``char_proportion_sculpt``, ``char_extremity_detail``, ``char_skin_reduce``, ``garment_textile_bake``, ``garment_fit_map``
+     - H ``test_native_char_studio_v330``; N ``test_blender_char_studio_v330``
+     - Convex-hull anthropometric tape survey & canonical close-up cameras, Woodbury measurement-pinned body proportions, foot/hand plantar & nail-bed detail, exact simplex-QP motion-fitted <=4-bone skin weight reduction, 8 baked weave/knit/lace/sheer textile PBR maps + striped hems, and per-panel garment fit-map heatmap + chord clearance.
+   * - Procedural non-destructive Fracture & Edge Damage + Shard Bake (v3.3.0)
+     - Native typed
+     - ``fracture_edge_damage``, ``fracture_bake_shards``
+     - H ``test_native_fracture_damage``; N ``test_blender_fracture_damage``
+     - Bundled CC0 Geometry Nodes live fracture & SDF edge chipping with Auto PCA cuts, Manual 3D cut-plane gizmo, displaced interior detail, hairline cracks, Harden Boundary, Min-Z ground mask, auto-Solidify open-mesh guard, Weighted Normal finishing, 3-slot Material Properties separation, and one-click watertight shard baking with optional Active Rigid Body physics.
+   * - Pure-Python procedural mesh creation, 2D CSG profiles, heightfields, parametric surfaces & repeats (v3.3.0)
+     - Native typed
+     - ``mesh_from_data``, ``mesh_profile``, ``mesh_heightfield``, ``mesh_parametric``, ``repeat``
+     - H ``test_native_v330_procedural``, ``test_native_v330_math_ast``
+     - Custom mesh construction (verts/edges/faces/UVs/symmetry/normals), 2D CSG contours (EXTRUDE/REVOLVE/SWEEP/LOFT), safe ``=expr`` heightfields and parametric surfaces, and deterministic linear/grid/radial/curve/surface/values instancing.
+   * - Declarative scene upsert & 13 parametric procedural kits (v3.3.0)
+     - Native typed
+     - ``scene_assemble``, ``generate``
+     - H ``test_native_v330_assemble_kits``
+     - Ownership-tracked upsert-by-key scene assembly with reusable defs, bbox placement and conflict/prune safety, plus 13 pure-Python/optional-GN kits (STAIRS, ARCH, WALL, WINDOW, DOOR, ROOF, FENCE, PIPE, GEAR, CHAIN, ROCK, TREE_SIMPLE, SCATTER).
+   * - Rigging, bone constraints, IK, skinning, weights, simple drivers & bulk keyframes (v3.3.0)
+     - Native typed
+     - ``bone_constraint_manage``, ``ik_setup``, ``bones_from_data``, ``skin_bind``, ``weights_op``, ``driver_set``, ``keyframes_set``
+     - H ``test_native_v330_coverage``
+     - All 29 PoseBone constraints, IK chain setup, declarative skeleton construction, skin binding, vertex weight ops, safe simple-expression/native drivers and Blender 5.3 channelbag bulk/expr keyframes.
+   * - Modifier inputs, node graph patching, PBR setup, images, attributes, rigid bodies, GP draw & scene hygiene (v3.3.0)
+     - Native typed
+     - ``modifier_input_set``, ``node_graph_patch``, ``material_pbr_setup``, ``image_manage``, ``attribute_fill``, ``rigidbody_setup``, ``gp_draw``, ``scene_hygiene_ops``
+     - H ``test_native_v330_coverage``
+     - GN modifier socket inputs (Blender 5.3.1 aware), provenance-free node graph patching across Material/World/Light/Geometry/Compositor, unified PBR setup, workspace-sandboxed image ops, attribute fills, rigid-body setup, Data-API Grease Pencil strokes and scene hygiene (dry_run orphan purge, data transfer, bulk set, collections, world, view-layer passes, blend append/link).
 
    * - Scene checkpoints, snapshot verification and action search
      - Native typed
@@ -1179,9 +1234,9 @@ Render settings and rendering
      - Compiled out of the development build. In the full build, renders and texture bakes run as background jobs; Cycles settings are ``property_set`` paths.
    * - Bake textures (Cycles)
      - Native partial
-     - ``angelo_job_start`` (tool: ``BAKE_TEXTURE``)
-     - H ``test_native_long_jobs``; N ``test_blender_long_jobs``, ``test_blender_production_bakes``, ``test_blender_udim_bakes``, ``test_blender_job_restore``, ``test_blender_render_deadline``
-     - Full build only. Onto a target from its own surface or from ``sources`` (high to low, with an optional cage, extrusion and ray distance), into a named image (``image``), a new one (``resolution``) or each material's active Image Texture node; the person's selection and the materials are left as they were; a cancel puts the images back up to 4096 x 4096 pixels in all. UDIM images are baked into the tiles the target's faces lie in, each tile identified in the receipt, and put back from their saved tiles on cancel. Displacement needs Blender's Multires baker (reviewed Python).
+     - ``angelo_job_start`` (tool: ``BAKE_TEXTURE``), ``texture_bake``
+     - H ``test_native_long_jobs``, ``test_native_v330_wave2c_io_bake``; N ``test_blender_long_jobs``, ``test_blender_production_bakes``, ``test_blender_udim_bakes``, ``test_blender_job_restore``, ``test_blender_render_deadline``
+     - Full build only. ``texture_bake`` runs a bounded Cycles bake inside ``angelo_scene_program`` (with early material journaling, staging-time hydration packing, and post-``verify_live`` disk publication + rollback); ``angelo_job_start`` handles long background/UDIM bakes up to 4096 x 4096 pixels. Displacement needs Blender's Multires baker (reviewed Python).
    * - Bake every map at once (texture sets)
      - Native partial
      - ``angelo_job_start`` (tool: ``BAKE_MAPS``); the Bake Maps card (chat bar :menuselection:`+ --> Create
@@ -1447,11 +1502,11 @@ Armatures, constraints, drivers and shape keys
      - none
      -
      - Scripted expressions are arbitrary Python. Expression-free types (average, sum, min or max of declared transform channels) could be made safe, but staging refuses every driver before evaluation and revisions treat drivers as unsupported; admitting even those needs a reviewed change to both guards.
-   * - Shape keys (add, set value, keyframe, cross-mesh sync, cleanup, batch ops, audit)
+   * - Shape keys (add, set value, edit deltas, keyframe, cross-mesh sync, cleanup, batch ops, audit)
      - Native partial
-     - ``shape_key_add``, ``shape_key_value``, ``shape_key_sync``, ``shape_key_cleanup``, ``shape_key_batch``
-     - H ``test_native_animation_edits``, ``test_native_w25_shapekeys``; N ``test_blender_animation_edits``, ``test_blender_w25_shapekeys``
-     - ``shape_key_sync`` links/unlinks native ``AVERAGE``/``SINGLE_PROP`` drivers across character meshes or copies values; ``shape_key_cleanup`` removes empty/duplicate keys and broken drivers while protecting Basis and animated keys; ``shape_key_batch`` runs batch value/mute/solo/sort ops; ``shape_key_audit`` inspects categories, empties, duplicates, broken drivers, and sync coverage read-only. ``operator_run`` adds remove, clear, copy, mirror, move, lock, retime and apply to basis. Shaping a key's vertices is reviewed Python; typed topology kinds still refuse shape-key meshes.
+     - ``shape_key_add``, ``shape_key_value``, ``shape_key_edit``, ``shape_key_sync``, ``shape_key_cleanup``, ``shape_key_batch``
+     - H ``test_native_animation_edits``, ``test_native_w25_shapekeys``, ``test_native_v330_wave2c_mesh_mod_anim``; N ``test_blender_animation_edits``, ``test_blender_w25_shapekeys``
+     - ``shape_key_edit`` adds vertex-delta editing (``SET_DELTAS``, ``MIRROR``, ``MIX_FROM_SHAPE``, ``ADD``, ``REMOVE``, ``RENAME``, ``SET_VALUE``, ``SET_RANGE``) with Basis protection, duplicate-index refusal, and selector ``expect_count`` enforcement; ``shape_key_sync`` links/unlinks native ``AVERAGE``/``SINGLE_PROP`` drivers across character meshes or copies values; ``shape_key_cleanup`` removes empty/duplicate keys and broken drivers while protecting Basis and animated keys; ``shape_key_batch`` runs batch value/mute/solo/sort ops; ``shape_key_audit`` inspects categories, empties, duplicates, broken drivers, and sync coverage read-only. ``operator_run`` adds remove, clear, copy, mirror, move, lock, retime and apply to basis; typed topology kinds still refuse shape-key meshes.
    * - Rigify rigs
      - Reviewed Python
      - none
@@ -1531,9 +1586,9 @@ Animation
      - Any channel of the object's slot (``data.<path>`` for its data's); a channel left without keys or modifiers is removed, as Delete Keyframes does. ``keyframes`` check.
    * - Interpolation, easing, handles and key type of keys; extrapolation and mute of channels
      - Native typed
-     - ``keyframe_configure``
-     - H ``test_native_anim_edits``; N ``test_blender_anim_keys``
-     - Any channel or every channel, keys at frames, in a range or all; a named frame without a key fails. Cyclic extrapolation is an F-Curve ``CYCLES`` modifier.
+     - ``keyframe_configure``, ``fcurve_edit``
+     - H ``test_native_anim_edits``, ``test_native_v330_wave2c_mesh_mod_anim``; N ``test_blender_anim_keys``
+     - Any channel or every channel, keys at frames, in a range or all; a named frame without a key fails. ``fcurve_edit`` provides unified F-curve interpolation, handles, extrapolation, F-modifiers (``CYCLES``, ``NOISE``, ``LIMITS``, ``GENERATOR``, ``STEPPED``), and cleaning.
    * - Insert, move, scale, mirror and snap keys in time and value
      - Native typed
      - ``keyframe_edit`` (``INSERT``, ``OFFSET``, ``SCALE``, ``SNAP``)
@@ -1728,16 +1783,16 @@ Import and export
      - ``angelo_game_ready_check`` (tool; deferred; read-only)
      - H ``test_native_game_ready_check``; N ``test_blender_game_ready_check``
      - ``game_ready_check.rst``: what each fact measures, the native simplifier and its version check.
-   * - Export the scene or selection in other formats (glTF with custom settings, FBX)
-     - Reviewed Python
-     - none
-     -
-     - The Python glTF and FBX add-ons are bundled; the catalog lists ``export`` as unsupported.
-   * - Import arbitrary files from disk
-     - Reviewed Python
-     - none
-     -
-     - The catalog lists ``external_assets`` as unsupported.
+   * - Export the scene or selection in other formats (glTF/GLB, FBX, OBJ, STL)
+     - Native partial
+     - ``asset_export``
+     - H ``test_native_v330_wave2c_io_bake``
+     - Sandboxed deferred export running after ``verify_live`` with format/extension parity, atomic temp-dir multi-file staging, sidecar symlink guards, and pre-write ``disk_journal`` rollback (including when settings writes are present).
+   * - Import arbitrary files from disk (glTF/GLB, FBX, OBJ, STL)
+     - Native partial
+     - ``asset_import``
+     - H ``test_native_v330_wave2c_io_bake``
+     - Confined staged import with strict glTF ``data:`` URI and OBJ/MTL parser parity scanning, FBX fail-closed confinement kwargs, post-import unpacked-image backstop, canonical staged memberships, and vertex/object caps.
    * - OBJ, STL and PLY import and export
      - Not covered
      - none
@@ -1925,19 +1980,19 @@ estimates.
      - Current
    * - Claude plan schema (core plus deferred names)
      - 39,519 (about 20,480)
-     - 2,685 (about 1,391)
+     - 2,748 (about 1,424)
    * - Claude appended instructions
      - 8,875
-     - 36,084
+     - 38,819
    * - Codex dynamic tools
      - 134,781 (about 69,840)
-     - 94,771 (about 49,104)
+     - 103,963 (about 53,860)
    * - Codex instructions
      - 13,077
-     - 13,240
+     - 13,539
    * - Action kinds: core, deferred
      - 7, 16
-     - 7, 186
+     - 7, 243
 
 **What a deferred kind costs.** A deferred kind or check adds only its name to
 the always-sent schemas (about 15 bytes on each side for one name, for example

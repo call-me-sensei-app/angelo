@@ -194,6 +194,17 @@ with your own click on the card's button.
    Every step that writes (Make, the controls, a take, Live) refuses a face, key, board or animation from a linked
    file before it writes anything (``face_rig_blender.check_writable``).
 
+Live Eye Motion, World-Target Gaze & Auto-Blink (v3.3.0)
+--------------------------------------------------------
+
+``face_eye_motion`` (card ``angelo.face_eye_card``, operator ``angelo.face_eye_motion``) drives lifelike per-eye
+world-target gaze tracking with physiological binocular vergence, smooth elliptical travel clamping, behind-head target
+guards, piecewise-fixation micro-saccades, and FPS-independent renewal-process blinking (including double-blinks and
+saccade-coupled blinks). Existing face-capture blink curves compose non-destructively via ``1 - (1 - b_cap)(1 - b_life)``,
+and rigs whose ARKit ``eyeLookUp/Down`` keys already include eyelid follow are automatically detected so lid motion is
+never doubled. Choose portable ``KEYFRAMES`` (FBX/glTF-ready) or live ``CONSTRAINTS`` (named ``Angelo_EyeGaze``
+Damped Track + Limit Rotation constraints on eyeball bones).
+
 Landmarks and the face frame
 ----------------------------
 

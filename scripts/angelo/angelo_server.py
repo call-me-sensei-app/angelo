@@ -49,16 +49,19 @@ from angelo_agent import (  # noqa: E402
     cas_chunk_sync,
     external_cli_protocol as protocol,
     frame_store,
+    server_gateway_auth,
     server_v320_routes,
 )
 from angelo_agent.headless_main import self_rss_mb  # noqa: E402
 from angelo_agent.server_agent import (  # noqa: E402
+    CheckpointInvalidError,
     DEFAULT_AGENT_IDLE_SECONDS,
     DEFAULT_MAX_SESSIONS,
     DEFAULT_SESSION_IDLE_SECONDS,
     HeadlessSessionManager,
     MAX_PROMPT_CHARS,
     SessionBusyError,
+    SessionCapacityError,
     SharedCodexRuntime,
 )
 from angelo_agent.server_pool import (  # noqa: E402
@@ -124,7 +127,8 @@ class AngeloHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, server_address, pool, auth_token="", *, mode="both", sessions=None):
+    def __init__(self, server_address, pool, auth_token="", *, mode="both", sessions=None,
+                 allow_request_agent_token=False):
         eff_mode = str(mode or "both").strip().lower()
         if eff_mode not in VALID_SERVER_MODES:
             raise ValueError(f"Unsupported server mode {mode!r}; expected one of {sorted(VALID_SERVER_MODES)}")
@@ -135,6 +139,7 @@ class AngeloHTTPServer(ThreadingHTTPServer):
         self.jobs = AsyncJobManager(pool)
         self.mode = eff_mode
         self.sessions = sessions
+        self.allow_request_agent_token = bool(allow_request_agent_token)
         ws_root = Path(getattr(pool, "workspace_root", Path.cwd())).resolve()
         self.max_upload_bytes = MAX_UPLOAD_BYTES
         self.cas_store = cas_chunk_sync.CasChunkStore(ws_root / "_cas_chunks")
@@ -164,7 +169,7 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def _send_json(self, status, payload, *, close=False):
+    def _send_json(self, status, payload, *, close=False, extra_headers=None):
         if close:
             self.close_connection = True
         body = json.dumps(payload, allow_nan=False).encode("utf-8")
@@ -172,6 +177,9 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for hk, hv in (extra_headers or {}).items():
+            if hv:
+                self.send_header(str(hk), str(hv))
         if close:
             self.send_header("Connection", "close")
         self.end_headers()
@@ -268,6 +276,9 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
         return hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8"))
 
     def _read_json_body(self):
+        if (self.headers.get("Transfer-Encoding") or "").strip():
+            self._send_json(411, {"ok": False, "error": "Chunked Transfer-Encoding requires Content-Length", "error_code": "LENGTH_REQUIRED"}, close=True)
+            return None
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
@@ -422,11 +433,28 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
             minimal["frame_store_hits"] = int(fs.get("hits") or 0)
         return minimal
 
+    def _send_head_status(self, status):
+        self.send_response(int(status))
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
     def do_HEAD(self):
         if not self._host_ok():
             self._send_json(403, {"ok": False, "error": "Invalid Host header", "error_code": "FORBIDDEN"}, close=True)
             return
         path = self.path.split("?", 1)[0]
+        if path == "/healthz":
+            self._send_head_status(503 if getattr(self.server, "_closing", False) else 200)
+            return
+        if path in {"/health", "/readyz"}:
+            if getattr(self.server, "_closing", False):
+                self._send_head_status(503)
+                return
+            st = self.server.pool.health().get("status")
+            self._send_head_status(200 if st == "ready" else 503)
+            return
         prev = self._route_preview(path)
         if prev is not None and self.server.sessions is not None:
             tok, subpath, needs_slash = prev
@@ -444,11 +472,26 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
             return
         self._send_json(405, {"ok": False, "error": "Method not allowed", "error_code": "METHOD_NOT_ALLOWED"})
 
+    def _handle_pre_stop(self):
+        peer = str((self.client_address[0] if self.client_address else "") or "")
+        is_local = peer in {"127.0.0.1", "::1"}
+        if not is_local and not self._authorized():
+            self._send_json(401, {"ok": False, "error": "Unauthorized", "error_code": "UNAUTHORIZED"}, close=True)
+            return
+        self.server._closing = True
+        summary = {"parked": 0, "skipped_busy": 0, "failed": 0}
+        if self.server.sessions is not None:
+            summary = self.server.sessions.park_all_active(deadline_s=6.0)
+        self._send_json(200, {"ok": True, "stopping": True, **summary}, close=True)
+
     def do_GET(self):
         if not self._host_ok():
             self._send_json(403, {"ok": False, "error": "Invalid Host header", "error_code": "FORBIDDEN"}, close=True)
             return
         path = self.path.split("?", 1)[0]
+        if path == "/pre-stop":
+            self._handle_pre_stop()
+            return
         if path == "/healthz":
             code = 503 if self.server._closing else 200
             self._send_json(code, {"status": "stopping" if self.server._closing else "alive", "mode": self.server.mode})
@@ -570,7 +613,12 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
                     if hasattr(sess, "scene_state_if_awake")
                     else (None if getattr(sess, "parked", False) else sess.state())
                 )
-                self._send_json(200, {"ok": True, "session": sess.summary(), "scene": scene_info})
+                _, _, raw_qs = self.path.partition("?")
+                qs = urllib.parse.parse_qs(raw_qs) if raw_qs else {}
+                out_body = {"ok": True, "session": sess.summary(), "scene": scene_info}
+                if (qs.get("include_history") or ["0"])[0].strip().lower() in {"1", "true", "yes"}:
+                    out_body["history"] = list(getattr(sess, "history", ()))
+                self._send_json(200, out_body)
                 return
             if len(parts) == 2 and parts[1] == "events":
                 try:
@@ -614,7 +662,13 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
                 self._serve_confined_file(job_dir, "/".join(parts[2:]))
                 return
             if len(parts) == 1:
-                snap = self.server.jobs.snapshot(parts[0])
+                _, _, raw_qs = self.path.partition("?")
+                qs = urllib.parse.parse_qs(raw_qs) if raw_qs else {}
+                try:
+                    wait_s = max(0.0, min(55.0, float((qs.get("wait_seconds") or ["0"])[0] or "0")))
+                except ValueError:
+                    wait_s = 0.0
+                snap = self.server.jobs.snapshot(parts[0], wait_seconds=wait_s) if wait_s > 0 else self.server.jobs.snapshot(parts[0])
                 if snap is None:
                     self._send_json(404, {"ok": False, "error": "Job not found", "error_code": "NOT_FOUND"})
                 else:
@@ -673,6 +727,28 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
             body["retry_after_seconds"] = 5
         self._send_json(status, body)
 
+    def _send_session_error(self, exc, *, secret=""):
+        msg = server_gateway_auth.redact_secret(str(exc), secret)
+        if isinstance(exc, SessionCapacityError):
+            self._send_json(
+                429, {"ok": False, "error": msg, "error_code": "LIMIT_EXCEEDED", "retryable": True, "retry_after_seconds": 5},
+                extra_headers={"Retry-After": "5"},
+            )
+            return True
+        if isinstance(exc, server_gateway_auth.GatewaySlotsBusyError):
+            self._send_json(
+                429, {"ok": False, "error": msg, "error_code": "GATEWAY_SLOTS_BUSY", "retryable": True, "retry_after_seconds": 2},
+                extra_headers={"Retry-After": "2"},
+            )
+            return True
+        if isinstance(exc, CheckpointInvalidError):
+            self._send_json(409, {"ok": False, "error": msg, "error_code": "CHECKPOINT_INVALID", "retryable": False})
+            return True
+        if isinstance(exc, SessionBusyError):
+            self._send_json(409, {"ok": False, "error": msg, "error_code": "SESSION_BUSY", "retryable": True})
+            return True
+        return False
+
     def _handle_session_post(self, path):
         if self.server.sessions is None:
             self._send_json(404, {"ok": False, "error": "Sessions not configured", "error_code": "NOT_FOUND"}, close=True)
@@ -689,6 +765,7 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
                 })
                 return
             try:
+                self._resolve_upload_id_in_payload(payload)
                 sess = self.server.sessions.create(payload)
             except ValueError as exc:
                 self._send_json(400, {"ok": False, "error": str(exc), "error_code": "BAD_REQUEST"})
@@ -697,7 +774,8 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
                 self._send_pool_error(exc)
                 return
             except RuntimeError as exc:
-                self._send_json(429, {"ok": False, "error": str(exc), "error_code": "LIMIT_EXCEEDED"})
+                if not self._send_session_error(exc):
+                    self._send_json(429, {"ok": False, "error": str(exc), "error_code": "LIMIT_EXCEEDED"})
                 return
             except Exception as exc:
                 self._send_json(500, {"ok": False, "error": str(exc), "error_code": "INTERNAL_ERROR"})
@@ -719,17 +797,17 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
             try:
                 res = self.server.sessions.park_session(sess.session_id)
                 self._send_json(200, res)
-            except SessionBusyError as exc:
-                self._send_json(409, {"ok": False, "error": str(exc), "error_code": "SESSION_BUSY"})
             except Exception as exc:
-                self._send_json(500, {"ok": False, "error": str(exc), "error_code": "INTERNAL_ERROR"})
+                if not self._send_session_error(exc):
+                    self._send_json(500, {"ok": False, "error": str(exc), "error_code": "INTERNAL_ERROR"})
             return
         if action == "wake":
             try:
                 status = self.server.sessions.wake_session(sess.session_id)
                 self._send_json(200, {"ok": True, "session": status})
             except Exception as exc:
-                self._send_json(500, {"ok": False, "error": str(exc), "error_code": "INTERNAL_ERROR"})
+                if not self._send_session_error(exc):
+                    self._send_json(500, {"ok": False, "error": str(exc), "error_code": "INTERNAL_ERROR"})
             return
         if action == "chat":
             if self.server.mode == "stateless" or not sess.enable_agent:
@@ -738,6 +816,30 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
                     "error_code": "AGENT_DISABLED",
                 })
                 return
+            req_agent_token = str(self.headers.get(server_gateway_auth.REQUEST_TOKEN_HEADER) or "").strip()
+            if req_agent_token and not self.server.allow_request_agent_token:
+                self._send_json(403, {
+                    "ok": False,
+                    "error": (
+                        "Per-request agent tokens are disabled on this server "
+                        "(enable --allow-request-agent-token / ANGELO_AGENT_ALLOW_REQUEST_TOKEN=1)"
+                    ),
+                    "error_code": "REQUEST_TOKEN_DISABLED",
+                })
+                return
+            if self.server.allow_request_agent_token:
+                if not req_agent_token:
+                    self._send_json(401, {
+                        "ok": False,
+                        "error": f"Missing {server_gateway_auth.REQUEST_TOKEN_HEADER} header for hosted agent turn",
+                        "error_code": "AGENT_AUTH_REQUIRED",
+                    })
+                    return
+                try:
+                    req_agent_token = server_gateway_auth.validate_agent_token(req_agent_token)
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc), "error_code": "BAD_REQUEST"})
+                    return
             prompt = str(payload.get("prompt") or "").strip()
             if not prompt:
                 self._send_json(400, {"ok": False, "error": "prompt is required", "error_code": "BAD_REQUEST"})
@@ -750,15 +852,31 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
                 return
             try:
                 timeout_s = float(payload.get("timeout_seconds") or 240.0)
-                out = sess.chat(prompt, model=str(payload.get("model") or ""), timeout=max(1.0, min(600.0, timeout_s)))
-            except SessionBusyError as exc:
-                self._send_json(409, {"ok": False, "error": str(exc), "error_code": "SESSION_BUSY"})
+                chat_kwargs = {"model": str(payload.get("model") or ""), "timeout": max(1.0, min(600.0, timeout_s))}
+                if req_agent_token:
+                    chat_kwargs["agent_token"] = req_agent_token
+                out = sess.chat(prompt, **chat_kwargs)
+            except PermissionError as exc:
+                self._send_json(401, {
+                    "ok": False,
+                    "error": server_gateway_auth.redact_secret(str(exc), req_agent_token),
+                    "error_code": "AGENT_AUTH_REQUIRED",
+                })
                 return
             except TimeoutError as exc:
-                self._send_json(504, {"ok": False, "error": str(exc), "error_code": "AGENT_TIMEOUT"})
+                self._send_json(504, {
+                    "ok": False,
+                    "error": server_gateway_auth.redact_secret(str(exc), req_agent_token),
+                    "error_code": "AGENT_TIMEOUT",
+                })
                 return
             except Exception as exc:
-                self._send_json(500, {"ok": False, "error": str(exc), "error_code": "AGENT_ERROR"})
+                if not self._send_session_error(exc, secret=req_agent_token):
+                    self._send_json(500, {
+                        "ok": False,
+                        "error": server_gateway_auth.redact_secret(str(exc), req_agent_token),
+                        "error_code": "AGENT_ERROR",
+                    })
                 return
             out["preview_url"] = sess.summary().get("preview_url")
             self._send_json(200 if out.get("ok") else 422, out)
@@ -772,16 +890,23 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
             if args_obj is not None and not isinstance(args_obj, dict):
                 self._send_json(400, {"ok": False, "error": "arguments must be a JSON object", "error_code": "BAD_REQUEST"})
                 return
+            call_args = dict(args_obj or {})
             try:
+                if tool_name == "angelo_session_load" and call_args.get("upload_id"):
+                    self._resolve_upload_id_in_payload(call_args)
                 out = sess.run_tool(
-                    tool_name, args_obj or {},
+                    tool_name, call_args,
                     refresh_preview=bool(payload.get("refresh_preview", True)),
                 )
+            except ValueError as exc:
+                self._send_json(400, {"ok": False, "error": str(exc), "error_code": "BAD_REQUEST"})
+                return
             except ServerPoolError as exc:
                 self._send_pool_error(exc)
                 return
             except Exception as exc:
-                self._send_json(500, {"ok": False, "error": str(exc), "error_code": "INTERNAL_ERROR"})
+                if not self._send_session_error(exc):
+                    self._send_json(500, {"ok": False, "error": str(exc), "error_code": "INTERNAL_ERROR"})
                 return
             out = dict(out)
             out["preview_url"] = sess.summary().get("preview_url")
@@ -801,7 +926,8 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
                 self._send_pool_error(exc)
                 return
             except Exception as exc:
-                self._send_json(500, {"ok": False, "error": str(exc), "error_code": "INTERNAL_ERROR"})
+                if not self._send_session_error(exc):
+                    self._send_json(500, {"ok": False, "error": str(exc), "error_code": "INTERNAL_ERROR"})
                 return
             if isinstance(out, dict) and out.get("ok") and isinstance(out.get("result"), dict):
                 rel = out["result"].get("relative_path")
@@ -818,7 +944,8 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
             try:
                 out = sess.save(output_path=payload.get("output_path"))
             except Exception as exc:
-                self._send_json(500, {"ok": False, "error": str(exc), "error_code": "INTERNAL_ERROR"})
+                if not self._send_session_error(exc):
+                    self._send_json(500, {"ok": False, "error": str(exc), "error_code": "INTERNAL_ERROR"})
                 return
             self._send_json(200 if out.get("ok") else 422, out)
             return
@@ -826,7 +953,8 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
             try:
                 res = sess.refresh_preview(force=bool(payload.get("force", True)))
             except Exception as exc:
-                self._send_json(500, {"ok": False, "error": str(exc), "error_code": "INTERNAL_ERROR"})
+                if not self._send_session_error(exc):
+                    self._send_json(500, {"ok": False, "error": str(exc), "error_code": "INTERNAL_ERROR"})
                 return
             self._send_json(200, {"ok": True, "preview": res, "session": sess.summary()})
             return
@@ -867,6 +995,9 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
     def _handle_binary_upload(self):
         """Stream a large binary .blend/.glb/.usd file (up to 256 MiB) into confined workspace/_uploads."""
         import secrets
+        if (self.headers.get("Transfer-Encoding") or "").strip():
+            self._send_json(411, {"ok": False, "error": "Chunked Transfer-Encoding requires Content-Length", "error_code": "LENGTH_REQUIRED"}, close=True)
+            return
         self._sweep_uploads()
         try:
             clen = int(self.headers.get("Content-Length", "0"))
@@ -953,6 +1084,9 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
             self._send_json(403, {"ok": False, "error": "Invalid Host header", "error_code": "FORBIDDEN"}, close=True)
             return
         path = self.path.split("?", 1)[0]
+        if path == "/pre-stop":
+            self._handle_pre_stop()
+            return
         prev = self._route_preview(path)
         if prev is not None:
             if self.server.sessions is None:
@@ -1152,6 +1286,10 @@ def parse_args(argv=None):
                         default=float(os.environ.get("ANGELO_SERVER_MAX_TOTAL_RSS_MB", str(DEFAULT_MAX_TOTAL_RSS_MB))),
                         help="Queue additional concurrent jobs when combined live worker RSS reaches this MiB cap (0 = disabled)")
     parser.add_argument("--workspace", default=os.environ.get("ANGELO_SERVER_WORKSPACE"))
+    parser.add_argument("--persist-dir", default=os.environ.get("ANGELO_SERVER_PERSIST_DIR", ""),
+                        help="Optional persistent volume root for parked checkpoints (_parked) & shader cache (keeps active scratch local)")
+    parser.add_argument("--preview-frame-ancestors", default=os.environ.get("ANGELO_SERVER_PREVIEW_FRAME_ANCESTORS", ""),
+                        help="Optional explicit https:// origins allowed to embed /v1/preview/<token>/ in an iframe (default: 'none')")
     parser.add_argument("--job-timeout", type=float, default=300.0)
     parser.add_argument("--max-jobs-per-worker", type=int, default=64)
     parser.add_argument("--allow-input-root", action="append", default=[])
@@ -1162,6 +1300,9 @@ def parse_args(argv=None):
     parser.add_argument("--agent-provider", default=os.environ.get("ANGELO_AGENT_PROVIDER", "auto"))
     parser.add_argument("--agent-model", default=os.environ.get("ANGELO_AGENT_MODEL", ""))
     parser.add_argument("--agent-base-url", default=os.environ.get("ANGELO_AGENT_BASE_URL", ""))
+    parser.add_argument("--allow-request-agent-token", action="store_true",
+                        default=os.environ.get("ANGELO_AGENT_ALLOW_REQUEST_TOKEN", "") == "1",
+                        help="Accept ephemeral per-turn gateway tokens via X-Angelo-Agent-Token (no static LLM keys in env)")
     parser.add_argument("--agent-idle-seconds", type=float,
                         default=float(os.environ.get("ANGELO_AGENT_IDLE_SECONDS", str(DEFAULT_AGENT_IDLE_SECONDS))))
     parser.add_argument("--max-sessions", type=int,
@@ -1180,6 +1321,12 @@ def parse_args(argv=None):
     parser.add_argument("--park-on-idle", action="store_true",
                         default=os.environ.get("ANGELO_SERVER_PARK_ON_IDLE", "") == "1",
                         help="Checkpoint idle sessions to disk and exit Blender instead of closing them")
+    parser.add_argument("--park-on-shutdown", action="store_true",
+                        default=os.environ.get("ANGELO_SERVER_PARK_ON_SHUTDOWN", "") == "1",
+                        help="Auto-park active sessions on SIGTERM and preserve parked checkpoints across container restarts")
+    parser.add_argument("--no-rehydrate-parked", action="store_true",
+                        default=os.environ.get("ANGELO_SERVER_REHYDRATE_PARKED", "1") == "0",
+                        help="Disable automatic discovery of parked session checkpoints from persistent storage on boot")
     parser.add_argument("--parked-ttl-seconds", type=float,
                         default=float(os.environ.get("ANGELO_SERVER_PARKED_TTL_SECONDS", "86400")),
                         help="Seconds before expired parked session checkpoints are collected (0 = never)")
@@ -1225,6 +1372,10 @@ def serve(args):
     httpd = None
     try:
         pool.start()
+        persist_root = str(getattr(args, "persist_dir", "") or "").strip() or None
+        shader_dir = getattr(args, "shader_cache_dir", "") or (
+            str(Path(persist_root) / "_shader_cache") if persist_root else None
+        )
         if getattr(args, "cpu_author", False):
             from angelo_agent.server_gpu_pool import GpuRenderPool
             gpu_pool = GpuRenderPool(
@@ -1236,8 +1387,9 @@ def serve(args):
                 max_worker_rss_mb=getattr(args, "max_worker_rss_mb", DEFAULT_MAX_WORKER_RSS_MB),
                 hard_worker_rss_mb=getattr(args, "hard_worker_rss_mb", DEFAULT_HARD_WORKER_RSS_MB),
                 job_timeout=args.job_timeout,
-                shader_cache_dir=getattr(args, "shader_cache_dir", "") or None,
+                shader_cache_dir=shader_dir,
             )
+        allow_req_tok = bool(getattr(args, "allow_request_agent_token", False))
         codex_rt = None
         if mode in {"agent", "both"}:
             codex_rt = SharedCodexRuntime(
@@ -1247,13 +1399,17 @@ def serve(args):
                 model=getattr(args, "agent_model", ""),
                 base_url=getattr(args, "agent_base_url", ""),
                 idle_seconds=getattr(args, "agent_idle_seconds", DEFAULT_AGENT_IDLE_SECONDS),
+                allow_request_token=allow_req_tok,
+                gateway_slots=getattr(args, "max_sessions", DEFAULT_MAX_SESSIONS),
             )
         sessions = HeadlessSessionManager(
             binary=args.binary,
             workspace_root=pool.workspace_root,
+            persist_root=persist_root,
             allowed_input_roots=args.allow_input_root,
             codex_runtime=codex_rt,
             allow_agent=(mode in {"agent", "both"}),
+            preview_frame_ancestors=getattr(args, "preview_frame_ancestors", "") or None,
             max_sessions=getattr(args, "max_sessions", DEFAULT_MAX_SESSIONS),
             session_idle_seconds=getattr(args, "session_idle_seconds", DEFAULT_SESSION_IDLE_SECONDS),
             max_worker_rss_mb=getattr(args, "max_worker_rss_mb", DEFAULT_MAX_WORKER_RSS_MB),
@@ -1262,15 +1418,19 @@ def serve(args):
             gpu_pool=gpu_pool,
             cpu_author=getattr(args, "cpu_author", False),
             park_on_idle=getattr(args, "park_on_idle", False),
+            park_on_shutdown=getattr(args, "park_on_shutdown", False),
+            rehydrate_parked=not bool(getattr(args, "no_rehydrate_parked", False)),
             parked_ttl_seconds=getattr(args, "parked_ttl_seconds", 86400.0),
             max_parked_bytes=int(max(0.0, float(getattr(args, "max_parked_mb", 4096.0))) * 1024 * 1024),
         )
         httpd = AngeloHTTPServer(
             (args.host, args.port), pool, auth_token=clean_token, mode=mode, sessions=sessions,
+            allow_request_agent_token=allow_req_tok,
         )
         stop_event = threading.Event()
 
         def _stop(_sig, _frame):
+            httpd._closing = True
             stop_event.set()
             threading.Thread(target=httpd.shutdown, daemon=True).start()
 

@@ -12,12 +12,15 @@
 extends RefCounted
 
 const PREVIEW_NAME: String = "AngeloLivePreview"
+const GltfMaterialExt := preload("gltf_material_ext.gd")
 
 var asset: String = ""                          # res:// path of the linked asset.
 var version: int = 0
 var last_error: String = ""
 var _glb: PackedByteArray = PackedByteArray()   # The newest export, re-applied when another scene tab opens.
 var _previews: Array[Shown] = []
+var _ext: GLTFDocumentExtension = GltfMaterialExt.new()
+var _shaders: Dictionary = {}                   # material_uid -> {code, uniforms, topology_hash}
 
 
 ## One instance showing the export: what was added under it and what was hidden on the rendering server.
@@ -131,11 +134,13 @@ static func find_instances(root: Node, asset_path: String) -> Array[Node3D]:
 func _build() -> Node3D:
 	var document: GLTFDocument = GLTFDocument.new()
 	var state: GLTFState = GLTFState.new()
+	GLTFDocument.register_gltf_document_extension(_ext, false)
 	var error: Error = document.append_from_buffer(_glb, "", state)
+	var scene: Node = document.generate_scene(state) if error == OK else null
+	GLTFDocument.unregister_gltf_document_extension(_ext)
 	if error != OK:
 		last_error = "Godot couldn't read Angelo's export (%s)." % error_string(error)
 		return null
-	var scene: Node = document.generate_scene(state)
 	if scene == null:
 		last_error = "Godot couldn't build Angelo's export."
 		return null
@@ -147,6 +152,78 @@ func _build() -> Node3D:
 		root.add_child(scene)
 	_renderable(root)
 	return root
+
+
+## Live Link v2: patch materials on the VISIBLE internal previews (never hidden originals), duplicating first.
+func apply_material_params(mat_uid: String, mat_name: String, params: Dictionary, params_srgb: Dictionary) -> int:
+	var patched: int = 0
+	for shown: Shown in _previews:
+		if not is_instance_valid(shown.preview):
+			continue
+		var stack: Array[Node] = [shown.preview]
+		while not stack.is_empty():
+			var node: Node = stack.pop_back()
+			if node is MeshInstance3D:
+				var mi: MeshInstance3D = node as MeshInstance3D
+				if mi.mesh != null:
+					for s_idx: int in range(mi.mesh.get_surface_count()):
+						var mat: Material = mi.get_active_material(s_idx)
+						if mat == null or not _matches_material(mat, mat_uid, mat_name):
+							continue
+						if not mat.has_meta("angelo_preview_cloned"):
+							mat = mat.duplicate() as Material
+							mat.set_meta("angelo_preview_cloned", true)
+							mi.set_surface_override_material(s_idx, mat)
+						if mat is ShaderMaterial:
+							GltfMaterialExt.apply_shader_params(mat as ShaderMaterial, params, params_srgb)
+							patched += 1
+						elif mat is StandardMaterial3D:
+							GltfMaterialExt.apply_standard_params(mat as StandardMaterial3D, params, params_srgb)
+							patched += 1
+			for child: Node in node.get_children(true):
+				stack.append(child)
+	return patched
+
+
+## Live Link v2: install or update a compiled spatial ShaderMaterial on the visible previews (keeps previous on failure).
+func apply_material_shader(mat_uid: String, mat_name: String, topo_hash: String, shader_code: String, uniforms: Dictionary) -> int:
+	if shader_code == "":
+		return 0
+	_shaders[mat_uid] = {"code": shader_code, "uniforms": uniforms, "topology_hash": topo_hash}
+	var swapped: int = 0
+	for shown: Shown in _previews:
+		if not is_instance_valid(shown.preview):
+			continue
+		var stack: Array[Node] = [shown.preview]
+		while not stack.is_empty():
+			var node: Node = stack.pop_back()
+			if node is MeshInstance3D:
+				var mi: MeshInstance3D = node as MeshInstance3D
+				if mi.mesh != null:
+					for s_idx: int in range(mi.mesh.get_surface_count()):
+						var cur: Material = mi.get_active_material(s_idx)
+						if cur == null or not _matches_material(cur, mat_uid, mat_name):
+							continue
+						if cur is ShaderMaterial and str(cur.get_meta("angelo_topology_hash", "")) == topo_hash:
+							continue
+						var smat: ShaderMaterial = GltfMaterialExt.build_shader_material(shader_code, uniforms, cur)
+						if smat != null:
+							if mat_uid != "":
+								smat.set_meta("angelo_uid", mat_uid)
+							smat.set_meta("angelo_topology_hash", topo_hash)
+							smat.set_meta("angelo_preview_cloned", true)
+							mi.set_surface_override_material(s_idx, smat)
+							swapped += 1
+			for child: Node in node.get_children(true):
+				stack.append(child)
+	return swapped
+
+
+static func _matches_material(mat: Material, mat_uid: String, mat_name: String) -> bool:
+	var stored_uid: String = str(mat.get_meta("angelo_uid", ""))
+	if mat_uid != "" and stored_uid != "":
+		return stored_uid == mat_uid
+	return mat_name != "" and mat.resource_name == mat_name
 
 
 ## In the editor GLTFDocument builds ImporterMeshInstance3D nodes (the import pipeline's, which never draw): swap each

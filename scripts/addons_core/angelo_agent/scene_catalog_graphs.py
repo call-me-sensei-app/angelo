@@ -203,6 +203,44 @@ def read_catalog_geometry(modifier, metadata, work):
     tree = modifier.node_group
     if tree is None or tree.bl_idname != "GeometryNodeTree" or tree.library or not tree.is_editable:
         _unsupported("local_tree_required")
+    if tree.get("angelo_fracture_damage_v1") == 1:
+        from .engine_asset_ops import get_gn_input
+        from .fracture_damage_spec import INDEX_TO_METHOD, PARAM_TO_SOCKET, verify_fracture_node_group
+        from .v330_live_gn_registry import is_modifier_input_attribute_driven
+        import math
+        ok, digest, detail = verify_fracture_node_group(tree)
+        if not ok:
+            _unsupported(f"fracture_graph_unverified:{detail}")
+        work.take(items=len(PARAM_TO_SOCKET) + 4)
+        sock_vals = {}
+        for key, (sid, kind) in PARAM_TO_SOCKET.items():
+            if is_modifier_input_attribute_driven(modifier, sid):
+                _unsupported(f"fracture_attribute_input:{sid}")
+            val = get_gn_input(modifier, sid, None)
+            if val is None:
+                sock_vals[key] = None
+            elif kind == "menu":
+                sock_vals[key] = INDEX_TO_METHOD.get(int(val), str(val)) if isinstance(val, int) else str(val)
+            elif kind == "euler_deg":
+                seq = list(val.to_list()) if hasattr(val, "to_list") else list(val)
+                sock_vals[key] = [round(math.degrees(float(a)), 4) for a in seq[:3]]
+            else:
+                if hasattr(val, "to_list"):
+                    val = list(val.to_list())
+                sock_vals[key] = metadata.safe_value(val)
+        return {
+            "resource": metadata.resource(tree),
+            "settings": metadata.settings(tree, TREE_FIELDS),
+            "socket_values": sock_vals,
+            "tree_fingerprint": digest,
+            "node_count": len(tree.nodes),
+            "link_count": len(tree.links),
+            "revision_limitations": [],
+            "scope": "ANGELO_FRACTURE_DAMAGE_V1",
+        }
+    from .v330_live_gn_registry import read_verified_live_gn_metadata
+    if (live_gn := read_verified_live_gn_metadata(modifier, metadata, work, TREE_FIELDS)) is not None:
+        return live_gn
     if len(tree.nodes) > 16 or len(tree.links) > 32 or tree.animation_data is not None:
         _unsupported("size_or_animation")
     if tree.is_tool or tree.node_tool_idname:

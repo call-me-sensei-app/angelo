@@ -39,6 +39,23 @@ SMOOTH_GUIDES = n_("Smooth")
 OPTIMIZE_GUIDES = n_("Optimize")
 EDGES_TO_CURVES = n_("Edges → Curves")
 
+PIPELINE_SECTION = n_("Production Pipeline (UV · Bake · Rig · Fit)")
+STRIP_UV = n_("Strip UV")
+FLOW_CHECKER = n_("Flow Check")
+OPT_STRANDS = n_("Opt Strands")
+RHYTHM_LMS = n_("L/M/S Rhythm")
+SILHOUETTE_SPLIT = n_("2-Pane Silh")
+BAKE_TEX_V2 = n_("Bake Tex v2")
+COLORWAY_NEXT = n_("Colorway")
+HM_GEN_ALL = n_("HM Generate")
+HM_NORMALS = n_("HM Normals")
+HM_LIGHT = n_("HM Light")
+AUTO_RIG_HAIR = n_("Auto-Rig")
+SWAY_TEST = n_("Sway Test")
+REFIT_HEAD = n_("Refit Head")
+CUSTOM_KEYS = n_("Custom Keys")
+VRCHAT_EXPORT = n_("VRChat Pack")
+
 CUSTOM_PROFILES = (
     ("DIAMOND", n_("Diamond")), ("CRESCENT", n_("Crescent")), ("FLAT_RIBBON", n_("Ribbon")),
     ("OVAL", n_("Oval")), ("TRIANGLE", n_("Triangle")), ("TRAPEZOID", n_("Trapezoid")),
@@ -160,6 +177,45 @@ def build_sculpt_disclosure(card, b, state):
         ("smooth_guides", None, iface_(SMOOTH_GUIDES), "secondary", state.curve_count > 0),
         ("optimize_guides", None, iface_(OPTIMIZE_GUIDES), "secondary", state.curve_count > 0),
         ("edges_to_curves", None, iface_(EDGES_TO_CURVES), "secondary", state.has_meshes),
+    ], align="left", height=30)
+    b.gap(4)
+
+
+def build_pipeline_v330_disclosure(card, b, state):
+    """Collapsible v3.3.0 end-to-end hair production tools (Strip UV, Optimize, Bake v2, Auto-Rig, Refit, VRChat)."""
+    b.disclosure("toggle_pipeline", iface_(PIPELINE_SECTION), card.pipeline_open)
+    if not card.pipeline_open:
+        return
+    b.gap(4)
+    has_mesh = state.has_meshes or state.has_walls
+    b.buttons([
+        ("hair_strip_uv", None, iface_(STRIP_UV), "secondary", has_mesh),
+        ("hair_flow_checker", None, iface_(FLOW_CHECKER), "secondary", has_mesh),
+        ("hair_optimize_strands", None, iface_(OPT_STRANDS), "secondary", has_mesh),
+    ], align="left", height=30)
+    b.gap(3)
+    b.buttons([
+        ("hair_rhythm_vary", None, iface_(RHYTHM_LMS), "secondary", has_mesh),
+        ("hair_silhouette_split", None, iface_(SILHOUETTE_SPLIT), "secondary", True),
+        ("hair_texture_studio_bake", None, iface_(BAKE_TEX_V2), "secondary", has_mesh),
+    ], align="left", height=30)
+    b.gap(3)
+    b.buttons([
+        ("hair_hm_generate_all", None, iface_(HM_GEN_ALL), "secondary", has_mesh),
+        ("hair_hm_normals", None, iface_(HM_NORMALS), "secondary", has_mesh),
+        ("hair_hm_light_gizmo", None, iface_(HM_LIGHT), "secondary", has_mesh),
+    ], align="left", height=30)
+    b.gap(3)
+    b.buttons([
+        ("hair_colorway_cycle", None, iface_(COLORWAY_NEXT), "secondary", has_mesh),
+        ("hair_physics_rig", None, iface_(AUTO_RIG_HAIR), "secondary", has_mesh),
+        ("hair_sway_test", None, iface_(SWAY_TEST), "secondary", True),
+    ], align="left", height=30)
+    b.gap(3)
+    b.buttons([
+        ("hair_refit_avatar", None, iface_(REFIT_HEAD), "secondary", has_mesh),
+        ("hair_custom_shapekeys", None, iface_(CUSTOM_KEYS), "secondary", has_mesh),
+        ("hair_vrchat_export", None, iface_(VRCHAT_EXPORT), "secondary", has_mesh),
     ], align="left", height=30)
     b.gap(4)
 

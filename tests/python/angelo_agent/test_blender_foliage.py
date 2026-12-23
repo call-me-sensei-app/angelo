@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """End-to-end Blender verification of Angelo Foliage Studio (all 6 modes, strokes, shaders, LODs, library, actions)."""
 
-import os
-import sys
+import os, sys  # noqa: E401  The suite's own folder, for its first import:
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
+
 from pathlib import Path
 import tempfile
 
@@ -11,9 +13,6 @@ OUT = Path(os.environ.get("ANGELO_QA_DIR") or Path(tempfile.gettempdir(), "angel
 OUT.mkdir(parents=True, exist_ok=True)
 # Isolate Angelo's foliage library inside the QA dir BEFORE importing angelo_agent so ~/.angelo is never touched.
 os.environ["ANGELO_LIBRARY_DIR"] = str((OUT / "library").resolve())
-
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import suite_isolation  # noqa: E402,F401
 
 import json  # noqa: E402
 import math  # noqa: E402

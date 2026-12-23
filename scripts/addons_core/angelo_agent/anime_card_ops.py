@@ -25,8 +25,8 @@ from .refusal_codes import RefusalError
 from .ui_text import n_, plural_, rpt_
 
 STYLE_ITEMS = (
-    ("EEVEE_CEL", n_("EEVEE Cel"), n_("Stepped cel shading for EEVEE")),
     ("NPR_LIGHT", n_("NPR Light"), n_("Per-light NPR shading for EEVEE")),
+    ("EEVEE_CEL", n_("EEVEE Cel"), n_("Stepped cel shading for EEVEE")),
     ("CYCLES_TOON", n_("Cycles Toon"), n_("Toon BSDF shading for Cycles and EEVEE")),
 )
 HAIR_PROFILE_ITEMS = (
@@ -123,7 +123,7 @@ class ANGELO_OT_anime_cel_shader(bpy.types.Operator):
     bl_description = "Build and assign a stepped cel or toon shader to the selected meshes"
     bl_options = {"REGISTER", "UNDO"}
 
-    style: bpy.props.EnumProperty(name="Style", items=STYLE_ITEMS, default="EEVEE_CEL")
+    style: bpy.props.EnumProperty(name="Style", items=STYLE_ITEMS, default="NPR_LIGHT")
     bands: bpy.props.IntProperty(name="Bands", default=3, min=2, max=4)
     rim_strength: bpy.props.FloatProperty(name="Rim Strength", default=0.35, min=0.0, max=5.0)
     hair_specular: bpy.props.BoolProperty(name="Hair Specular", default=False)

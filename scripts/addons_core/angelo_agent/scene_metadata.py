@@ -14,6 +14,7 @@ from .action_camera_light_spec import is_default_light_graph
 from .program_custom_values import _uid
 from .rna_fields import property_declarations, read_optional
 from .rna_rules import plain
+from .fracture_damage_spec import fracture_metadata_summary
 
 _MISSING = object()
 _VALUE_SOCKETS = frozenset({"VALUE", "INT", "BOOLEAN", "VECTOR", "RGBA", "ROTATION"})
@@ -119,6 +120,7 @@ class MetadataReader:
     def nodes(self, tree, work, seen=None):
         if tree is None:
             return None
+        if (summary := fracture_metadata_summary(tree, self.resource, work)) is not None: return summary
         if len(tree.nodes) > self.max_list or len(tree.links) > self.max_list:
             raise BudgetExceeded("Node graph exceeds observation budget")
         seen = set() if seen is None else set(seen)
@@ -199,10 +201,16 @@ class MetadataReader:
                 item["image"] = self.resource(image, "IMAGE")
                 if image:
                     digest = None
+                    is_i2pbr = False
                     if (shader and len(seen) == 1 and node.bl_idname == "ShaderNodeTexImage"
                             and read_optional(image, "alpha_mode") == "CHANNEL_PACKED"):
                         from .hair_texture_revision import atlas
                         digest = atlas(node, work)
+                    if digest is None and shader and len(seen) <= 2 and node.bl_idname == "ShaderNodeTexImage" and (image.get("angelo_i2pbr_img") is True or image.get("angelo_hc_atlas_img") is True):
+                        from .image_to_pbr_revision import map_image_digest
+                        from .scene_shared_reads import shared_read
+                        digest = shared_read(work, ("i2pbr_img_digest", _uid(image)), lambda _b, _u, _r, nd=node: map_image_digest(nd, _b))
+                        is_i2pbr = digest is not None
                     if digest is None:
                         result["revision_limitations"].append("image_pixel_dependency")
                         try:
@@ -216,6 +224,9 @@ class MetadataReader:
                                 item["image_content_digest"] = img_dig
                         except Exception:  # noqa: BLE001
                             pass
+                    elif is_i2pbr:
+                        item["i2pbr_map_digest"] = digest
+                        result["i2pbr_maps"] = True
                     else:
                         item["hair_atlas_digest"] = digest
                         result["hair_atlas"] = True
@@ -265,6 +276,11 @@ class MetadataReader:
                     item["hair_stack_digest"] = history(material, work)
                     if item["hair_stack_digest"] is None:
                         item["revision_limitations"] = ["unread_hair_layers"]
+                if item["node_tree"] and item["node_tree"].get("i2pbr_maps"):
+                    from .image_to_pbr_revision import recipe_digest
+                    item["i2pbr_recipe_digest"] = recipe_digest(material, work)
+                    if item["i2pbr_recipe_digest"] is None:
+                        item["revision_limitations"] = ["unread_i2pbr_recipe"]
             result.append(item)
         return result
 

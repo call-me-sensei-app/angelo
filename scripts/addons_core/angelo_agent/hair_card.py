@@ -138,6 +138,11 @@ class HairCard(kit.BaseCard):
         "add_curl", "add_noise", "clear_extras", "crown_parting", "attach_parting",
         "smooth_guides", "optimize_guides", "edges_to_curves",
         "inspect_mode", "crown_normals", "hair_outline",
+        "hair_strip_uv", "hair_flow_checker", "hair_optimize_strands", "hair_rhythm_vary",
+        "hair_silhouette_split", "hair_texture_studio_bake", "hair_colorway_cycle",
+        "hair_hm_generate_all", "hair_hm_normals", "hair_hm_light_gizmo",
+        "hair_physics_rig", "hair_sway_test", "hair_refit_avatar", "hair_custom_shapekeys",
+        "hair_vrchat_export",
     })
 
     def __init__(self, source):
@@ -152,6 +157,7 @@ class HairCard(kit.BaseCard):
         self.highlight_preset = "CRISP_COMB"
         self.panels_open = False
         self.sculpt_open = False
+        self.pipeline_open = False
         self.pose_open = False
         self.open_choice = None
         self.status = None   # (notice kind, title, body): card kit status contract
@@ -178,7 +184,7 @@ class HairCard(kit.BaseCard):
             state.live_wall, state.mirror_on, state.total_tris, state.inspect_mode,
             self.profile, self.custom_profile, self.parting_style, self.projection_mode,
             self._current_trace_guide(), self.hair_color, self.panel_preset, self.highlight_preset,
-            self.panels_open, self.sculpt_open, self.pose_open, self.open_choice,
+            self.panels_open, self.sculpt_open, self.pipeline_open, self.pose_open, self.open_choice,
             self.status, self.error, self.fold.folded, SESSION["anchor"], self._version, language(),
         )
 
@@ -265,12 +271,13 @@ class HairCard(kit.BaseCard):
         else:
             _label(b, TRACE_GUIDE_LABEL)
             b.segmented("trace_guide", guide_segs, self._current_trace_guide(), width=b.inner)
-        b.gap(4)
-        b.rule()
         b.gap(3)
+        b.rule()
+        b.gap(2)
 
         sections.build_panels_disclosure(self, b, state, PANEL_PRESETS)
         sections.build_sculpt_disclosure(self, b, state)
+        sections.build_pipeline_v330_disclosure(self, b, state)
 
         pose_expanded = self.pose_open or state.pose_locked
         b.disclosure("toggle_pose", iface_(POSE_SECTION), pose_expanded)
@@ -291,21 +298,21 @@ class HairCard(kit.BaseCard):
 
         b.gap(1)
         b.rule()
-        b.gap(3)
+        b.gap(2)
 
         _section_label(b, HIGHLIGHT_SECTION)
         _label(b, HAIR_COLOR_LABEL)
         b.segmented("hair_color", [(k, iface_(lbl), rgba) for k, lbl, rgba in SWATCH_ROW_1],
                     self.hair_color, width=b.inner)
-        b.gap(3)
+        b.gap(2)
         b.segmented("hair_color", [(k, iface_(lbl), rgba) for k, lbl, rgba in SWATCH_ROW_2],
                     self.hair_color, width=b.inner)
-        b.gap(4)
+        b.gap(3)
         _label(b, HIGHLIGHT_LABEL)
         b.choice("highlight_preset", [(k, iface_(lbl)) for k, lbl in HIGHLIGHT_PRESETS], self.highlight_preset,
                  "choice_open", open=lambda: not self.fold.folded and self.open_choice == "highlight_preset",
                  close_action="choice_close")
-        b.gap(6)
+        b.gap(4)
         b.buttons(
             [("done", None, iface_(DONE), "secondary", True)],
             left=[("apply_highlight", None, iface_(APPLY_HIGHLIGHT), "secondary", state.has_walls),
@@ -332,6 +339,8 @@ class HairCard(kit.BaseCard):
             self.sculpt_open = not self.sculpt_open
             if not self.sculpt_open and self.open_choice == "custom_profile":
                 self.open_choice = None
+        elif action == "toggle_pipeline":
+            self.pipeline_open = not self.pipeline_open
         elif action == "toggle_pose":
             self.pose_open = not self.pose_open
         elif action == "choice_open":

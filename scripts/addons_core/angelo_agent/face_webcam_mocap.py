@@ -18,7 +18,7 @@ import time
 
 import numpy as np
 
-from . import child_process, grant_guard
+from . import child_process, grant_guard, mocap_backends, owned_paths
 
 FACECAM_HELPER = "angelo_facecam"
 
@@ -49,7 +49,7 @@ def facecam_helper_path():
 
 
 def probe_webcam_backends():
-    """Return available local webcam capture & landmark backends without opening any camera."""
+    """Return available cross-platform webcam MoCap & live-stream backends without opening any camera."""
     helper = facecam_helper_path()
     has_vision = False
     vision_info = {}
@@ -63,24 +63,46 @@ def probe_webcam_backends():
             has_vision = False
     has_cv2 = False
     has_mp = False
+    has_mp_solutions = False
     try:
         import cv2  # noqa: F401
         has_cv2 = True
     except Exception:
         pass
     try:
-        import mediapipe  # noqa: F401
+        import mediapipe as mp
         has_mp = True
+        has_mp_solutions = bool(getattr(getattr(mp, "solutions", None), "face_mesh", None))
     except Exception:
         pass
-    backend = "apple_vision" if has_vision else ("mediapipe_cv2" if (has_cv2 and has_mp) else ("opencv_only" if has_cv2 else "geometric_only"))
+    catalog = mocap_backends.probe_mocap_backends(
+        has_vision=has_vision, vision_helper=helper or "", has_cv2=has_cv2,
+        has_mp=has_mp, has_mp_solutions=has_mp_solutions,
+    )
+    has_mp_tasks = catalog["mediapipe_tasks"]
+    has_mp_mesh = catalog["mediapipe_mesh"]
+    has_osf = catalog["openseeface"]
+    backend = (
+        "mediapipe_tasks" if has_mp_tasks
+        else ("apple_vision" if has_vision
+              else ("mediapipe_cv2" if has_mp_mesh
+                    else ("openseeface" if has_osf
+                          else ("opencv_only" if has_cv2 else "geometric_only"))))
+    )
     return {
         "apple_vision": has_vision,
         "vision_helper": helper or "",
         "camera_count": int(vision_info.get("camera_count", 0)) if vision_info else 0,
         "opencv": has_cv2,
         "mediapipe": has_mp,
-        "ready": has_vision or (has_cv2 and has_mp),
+        "mediapipe_mesh": has_mp_mesh,
+        "mediapipe_tasks": has_mp_tasks,
+        "mediapipe_model": catalog["mediapipe_model"],
+        "openseeface": has_osf,
+        "openseeface_cli": catalog["openseeface_cli"],
+        "backends": catalog["webcam_backends"],
+        "stream_presets": catalog["stream_presets"],
+        "ready": has_vision or has_mp_tasks or (has_cv2 and has_mp) or has_osf,
         "backend": backend,
     }
 
@@ -178,11 +200,13 @@ def landmarks_to_arkit_and_pose(landmarks):
 class WebcamFaceTracker:
     """Background webcam capture loop streaming ARKit-52 + head pose into a callback or ``Receiver``."""
 
-    def __init__(self, camera_index=0, fps=30.0, receiver=None, on_frame=None):
+    def __init__(self, camera_index=0, fps=30.0, receiver=None, on_frame=None, backend="auto"):
         self.camera_index = int(camera_index)
         self.fps = float(max(5.0, min(60.0, fps)))
         self.receiver = receiver
         self.on_frame = on_frame
+        self.backend = str(backend or "auto").strip().lower()
+        self.active_backend = ""
         self._stop = threading.Event()
         self._thread = None
         self._lock = threading.Lock()
@@ -190,25 +214,39 @@ class WebcamFaceTracker:
         self._pose = {}
         self._frames = 0
         self._proc = None
+        self._osf_receiver = None
         self.last_error = ""
 
     @property
     def running(self):
         return self._thread is not None and self._thread.is_alive()
 
+    def _select_backend(self, info):
+        return mocap_backends.select_webcam_backend(self.backend, info)
+
     def start(self):
         if grant_guard.script_running():
             raise grant_guard.Refused()
         info = probe_webcam_backends()
-        if not info["ready"]:
-            self.last_error = "Local webcam MoCap requires macOS Vision helper or optional `opencv-python` + `mediapipe`."
+        selected = self._select_backend(info)
+        if not selected:
+            self.last_error = (
+                "Local webcam MoCap requires MediaPipe (`opencv-python` + `mediapipe`), OpenSeeFace "
+                "(`facetracker`), or macOS Apple Vision; or use a live stream (VMC/OSC, Live Link, Rokoko)."
+            )
             return False
         if self.running:
             self.stop()
         stop_evt = threading.Event()
         self._stop = stop_evt
-        target = self._loop_vision if info["apple_vision"] else self._loop
-        self._thread = threading.Thread(target=target, args=(stop_evt,), name="angelo-webcam-mocap", daemon=True)
+        self.active_backend = selected
+        targets = {
+            "apple_vision": self._loop_vision,
+            "mediapipe_tasks": self._loop_mediapipe_tasks,
+            "mediapipe_mesh": self._loop,
+            "openseeface": self._loop_openseeface,
+        }
+        self._thread = threading.Thread(target=targets[selected], args=(stop_evt,), name="angelo-webcam-mocap", daemon=True)
         self._thread.start()
         return True
 
@@ -216,6 +254,13 @@ class WebcamFaceTracker:
         self._stop.set()
         with self._lock:
             proc = self._proc
+            osf_rec = self._osf_receiver
+            self._osf_receiver = None
+        if osf_rec is not None:
+            try:
+                osf_rec.stop()
+            except Exception:
+                pass
         if proc is not None:
             try:
                 proc.terminate()
@@ -306,6 +351,14 @@ class WebcamFaceTracker:
         if callable(self.on_frame):
             self.on_frame(shapes, pose)
 
+    def _loop_mediapipe_tasks(self, stop_evt):
+        from . import face_webcam_runners
+        face_webcam_runners.loop_mediapipe_tasks(self, stop_evt)
+
+    def _loop_openseeface(self, stop_evt):
+        from . import face_webcam_runners
+        face_webcam_runners.loop_openseeface(self, stop_evt)
+
     def _loop(self, stop_evt):
         try:
             import cv2
@@ -313,28 +366,31 @@ class WebcamFaceTracker:
         except Exception as exc:
             self.last_error = str(exc)
             return
+        mesh_mod = getattr(getattr(mp, "solutions", None), "face_mesh", None)
+        if mesh_mod is None:
+            self.last_error = "Installed mediapipe lacks mp.solutions.face_mesh; provide a face_landmarker.task model for MediaPipe Tasks."
+            return
         cap = cv2.VideoCapture(self.camera_index)
         if not cap.isOpened():
             self.last_error = f"Unable to open camera index {self.camera_index}."
             return
-        mesh_mod = getattr(getattr(mp, "solutions", None), "face_mesh", None)
-        face_mesh = mesh_mod.FaceMesh(max_num_faces=1, refine_landmarks=True) if mesh_mod else None
+        face_mesh = None
         period = 1.0 / self.fps
         try:
+            face_mesh = mesh_mod.FaceMesh(max_num_faces=1, refine_landmarks=True)
             while not stop_evt.is_set():
                 t0 = time.monotonic()
                 ok, frame = cap.read()
                 if not ok:
                     time.sleep(0.05)
                     continue
-                if face_mesh is not None:
-                    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                    res = face_mesh.process(rgb)
-                    if res.multi_face_landmarks:
-                        lm = res.multi_face_landmarks[0].landmark
-                        pts = np.array([[p.x, p.y, p.z] for p in lm], dtype=np.float64)
-                        shapes, pose = landmarks_to_arkit_and_pose(pts)
-                        self._publish(shapes, pose)
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                res = face_mesh.process(rgb)
+                if res.multi_face_landmarks:
+                    lm = res.multi_face_landmarks[0].landmark
+                    pts = np.array([[p.x, p.y, p.z] for p in lm], dtype=np.float64)
+                    shapes, pose = landmarks_to_arkit_and_pose(pts)
+                    self._publish(shapes, pose)
                 dt = time.monotonic() - t0
                 if dt < period:
                     time.sleep(period - dt)
@@ -346,8 +402,20 @@ class WebcamFaceTracker:
             cap.release()
 
 
+_LAST_START_ERROR = ""
+
+
+def last_start_error():
+    return _LAST_START_ERROR
+
+
 @grant_guard.entry
-def start_webcam_capture(camera_index=0, fps=30.0, receiver=None, on_frame=None):
-    """Guarded webcam MoCap entry point (refuses calls from agent scripts)."""
-    cam = WebcamFaceTracker(camera_index=camera_index, fps=fps, receiver=receiver, on_frame=on_frame)
-    return cam if cam.start() else None
+def start_webcam_capture(camera_index=0, fps=30.0, receiver=None, on_frame=None, backend="auto"):
+    """Guarded cross-platform webcam MoCap entry point (refuses calls from agent scripts)."""
+    global _LAST_START_ERROR
+    cam = WebcamFaceTracker(camera_index=camera_index, fps=fps, receiver=receiver, on_frame=on_frame, backend=backend)
+    if cam.start():
+        _LAST_START_ERROR = ""
+        return cam
+    _LAST_START_ERROR = cam.last_error or "Webcam MoCap backend unavailable."
+    return None

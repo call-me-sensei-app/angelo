@@ -40,8 +40,8 @@ DONE = n_("Done")
 CYCLES_WARN = n_("EEVEE Cel and NPR Light use EEVEE-only shader nodes. Switch to Cycles Toon or change the render engine to EEVEE.")
 
 STYLES = (
-    ("EEVEE_CEL", n_("EEVEE Cel")),
     ("NPR_LIGHT", n_("NPR Light")),
+    ("EEVEE_CEL", n_("EEVEE Cel")),
     ("CYCLES_TOON", n_("Cycles Toon")),
 )
 BANDS = ((2, "2"), (3, "3"), (4, "4"))
@@ -118,7 +118,7 @@ class AnimeCard(kit.BaseCard):
 
     def __init__(self, source):
         self.source = source
-        self.style = "EEVEE_CEL"
+        self.style = "NPR_LIGHT"
         self.bands = 3
         self.outline = "medium"
         self.normals_mode = "modifier"

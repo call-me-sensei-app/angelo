@@ -12,7 +12,10 @@
 /* exposed internal in render module only! */
 /* ------------------------------------------------------------------------- */
 
+#include <atomic>
 #include <memory>
+#include <mutex>
+#include <string>
 
 #include "DNA_scene_types.h"
 
@@ -130,6 +133,29 @@ struct Render : public BaseRender {
   RenderResult *pushedresult = nullptr;
   /* Angelo: a region render over the last render (RE_angelo_region.hh). */
   render::angelo::RegionRender *angelo_region = nullptr;
+  /* Angelo: true across the entire RE_RenderFrame / RE_RenderAnim pipeline until RE_display_free
+   * completes, preventing concurrent main-thread engine frees from racing compositing, PNG write,
+   * or ~GLContext. */
+  std::atomic<bool> angelo_pipeline_active{false};
+  /* Angelo: keep the render engine transiently across consecutive agent RENDERED looks. */
+  std::atomic<bool> angelo_look_persistent{false};
+  /* Angelo: skip display driver and use GPU headless batching for invisible agent looks. */
+  std::atomic<bool> angelo_look_headless{false};
+  /* Angelo: write one opaque checkerboard-flattened RGB PNG directly on the render thread. */
+  std::atomic<bool> angelo_look_sink_armed{false};
+  /* Angelo: deferred release requested while an agent look render was still active. */
+  std::atomic<bool> angelo_look_release_pending{false};
+  /* Angelo: guards re->engine lifecycle transitions and look sink results. */
+  std::mutex angelo_engine_mutex;
+  struct AngeloLookSinkResult {
+    bool valid = false;
+    int width = 0;
+    int height = 0;
+    double transparent_fraction = 0.0;
+    size_t bytes_written = 0;
+    std::string filepath;
+  };
+  AngeloLookSinkResult angelo_look_sink_result;
   /** A list of #RenderResults, for full-samples. */
   ListBaseT<RenderResult> fullresult = {nullptr, nullptr};
   /* True if result has GPU textures, to quickly skip cache clear. */

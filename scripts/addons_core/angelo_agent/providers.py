@@ -25,7 +25,7 @@ from .api_connections import check_connection, latest_verified_limits, model_win
 from .runtime_launch import child_environment, codex_command, launch_binding, profile_environment  # noqa: F401 (re-exported)
 from . import agent_runtime, codex_bases, codex_connect, codex_runtime, request_path, runtime_environment, runtime_prewarm, steering_delivery, unsent_loss
 from . import codex_attempts, codex_retry, debug_thinking, image_proof, model_results, pump_guard, query_observations, team_runtime, web_search_access
-from . import claude_direct, claude_transport, plan_notice, plan_patch, recovery_reads, turn_activity, usage_windows, worker_news
+from . import claude_direct, claude_transport, plan_notice, plan_patch, recovery_reads, schema_dialects, turn_activity, usage_windows, worker_news
 from .claude_transport import claude_session  # noqa: F401  (re-exported: the launch is built there)
 from .provider_errors import codex_error_text as _codex_error_text
 from .codex_connect import ContextLost  # noqa: F401  (re-exported to the controller)
@@ -45,7 +45,6 @@ from .plan_recovery import (PREVIEW_IMAGE_TOOLS as _PREVIEW_IMAGE_TOOLS, PROGRAM
                             run_operations, stopped_note, unchanged_failure)
 from .plan_validation import (EMPTY_PLAN, RefusalMemory, lookups_only as _lookups_only, plan_problems as _plan_problems,  # noqa: F401
                               screen_plan, superseded_plans)  # _plan_problems: tests
-
 
 # The instruction text a Codex thread reads (codex_text), re-exported for the providers' callers and the suites.
 from .codex_text import (CODEX_CONTEXT_GUIDANCE, CODEX_DEFERRED_GUIDANCE, CODEX_DEFERRED_INSTRUCTIONS,  # noqa: E402,F401
@@ -282,8 +281,7 @@ class CodexProvider:
         reconnecting = isinstance(self.rpc, codex_runtime.Lease)
         if self.rpc is not None:
             self.rpc.close()  # A reconnect (new context or updated tier limits) closes its earlier runtime.
-            self.rpc = None
-            self._launched_windows = None
+            self.rpc, self._launched_windows = None, None
         connected = False   # ``transport`` reports a runtime lost under it itself; after it, the except below does.
         try:
             # Eligible OpenAI plan chats (subscription and API key) lease their connection's shared app-server.
@@ -309,7 +307,8 @@ class CodexProvider:
             parameters, selected = self._thread_parameters(models)
             images = model_allows_images(models, selected, mode)
             tools = lambda: filter_image_tools(codex_tools(getattr(self.controller, "allowed_tools", None),  # noqa: E731 (built late)
-                                               short_identifiers=self._short_identifiers(), defer=team_runtime.openai_service(mode)), images)
+                                               short_identifiers=self._short_identifiers(), defer=team_runtime.openai_service(mode),
+                                               gemini_safe=(mode == "gemini_api")), images)
             if opening:
                 return codex_connect.prepare_opening(self, parameters, tools)
             if self.controller.state.get("toolset_version", 1) < TOOLSET_VERSION:
@@ -356,6 +355,8 @@ class CodexProvider:
                 short_identifiers=self._short_identifiers(), deferred=team_runtime.openai_service(mode),
                 team=allowed is None, plan=plan_mode(self.controller, not team_runtime.openai_service(mode)),
                 allowed=allowed, forwarded=image_proof.forwards_images(self), images=model_allows_images(models, selected, mode))
+            if not voice and mode == "gemini_api":
+                base = schema_dialects.gemini_api_instructions(base, allowed)
         parameters = {"cwd": str(self.controller.workspace), "modelProvider": mode if external else "openai",
                       "sandbox": "read-only", "approvalPolicy": "on-request", "serviceTier": "default",
                       "baseInstructions": base + getattr(self.controller, "instructions", "") + ("" if voice else lead_guidance(self.controller))}
@@ -585,6 +586,7 @@ class CodexProvider:
                 return refuse_foreign_call(self, request_id, rpc, params)
             with self._scope.lock:   # A call is the model's output: a steer it showed before was read.
                 steering_delivery.codex_event(context, method, params, self._plan)
+            params = schema_dialects.coerce_codex_call(params)
             arguments = params.get("arguments")   # The call's own: what its refusal echoes of them is data.
             dispatch_dynamic_call(self, request_id, params, context, rpc, owner, token,
                                   pack=lambda context, tool, result: tool_content(context, tool, result, arguments),
@@ -612,12 +614,10 @@ class CodexProvider:
 
     def close(self):
         with self._prewarm_lock:
-            prewarmed, self._prewarmed = self._prewarmed, None
-            self._prewarmed_windows = None
+            prewarmed, self._prewarmed, self._prewarmed_windows = self._prewarmed, None, None
         if prewarmed is not None:
             prewarmed[0].close()
-        self._launched_windows = None
-        self._pending_models = None
+        self._launched_windows, self._pending_models = None, None
         self._scope.new_transport()
         self._transport_token = None
         if self.turn_status is None:
@@ -1378,10 +1378,11 @@ def provider_type(mode, codex=None, claude=None):
     runtime = runtime_kind(mode)
     if runtime == "codex":
         return codex or CodexProvider
+    if runtime in ("deepseek_harness", "qwen_code", "minimax_code", "kimi_code"):
+        from .acp_harness_provider import PROVIDER_CLASSES
+        return PROVIDER_CLASSES[runtime]
     if runtime == "opencode":
-        from .opencode_provider import OpenCodeProvider
-        return OpenCodeProvider
+        from .opencode_provider import OpenCodeProvider; return OpenCodeProvider
     if runtime == "antigravity":
-        from .antigravity_provider import AntigravityProvider
-        return AntigravityProvider
+        from .antigravity_provider import AntigravityProvider; return AntigravityProvider
     return claude or ClaudeProvider

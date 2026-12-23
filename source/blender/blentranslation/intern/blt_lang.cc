@@ -36,6 +36,7 @@
 #ifdef WITH_INTERNATIONAL
 #  include "BLI_fileops.hh"
 #  include "BLI_linklist.hh"
+#  include "BLI_vector.hh"
 #  include "messages.hh"
 #endif
 
@@ -250,6 +251,38 @@ static uint lang_from_userdef()
 #  define LOCALE(_id) (locales ? locales[(_id)] : "")
 #endif
 
+#ifdef WITH_INTERNATIONAL
+static std::string angelo_component_locales_dir()
+{
+  if (const char *override_dir = BLI_getenv("ANGELO_LOCALES_DIR");
+      override_dir != nullptr && override_dir[0] != '\0')
+  {
+    return std::string(override_dir);
+  }
+  if (const char *components_dir = BLI_getenv("ANGELO_COMPONENTS_DIR");
+      components_dir != nullptr && components_dir[0] != '\0')
+  {
+    char joined[FILE_MAX];
+    BLI_path_join(joined, sizeof(joined), components_dir, "locales");
+    return std::string(joined);
+  }
+  const std::optional<std::string> user_root = BKE_appdir_resource_path_id(
+      BLENDER_RESOURCE_PATH_USER, false);
+  if (!user_root.has_value() || user_root->empty()) {
+    return "";
+  }
+  char parent[FILE_MAX];
+  STRNCPY(parent, user_root->c_str());
+  BLI_path_slash_rstrip(parent);
+  if (!BLI_path_parent_dir(parent)) {
+    return "";
+  }
+  char joined[FILE_MAX];
+  BLI_path_join(joined, sizeof(joined), parent, "components", "locales");
+  return std::string(joined);
+}
+#endif
+
 void BLT_lang_set(const char *str)
 {
 #ifdef WITH_INTERNATIONAL
@@ -258,9 +291,19 @@ void BLT_lang_set(const char *str)
 
   /* #locale assumes UTF8, no need to put it in the name. */
   const std::optional<std::string> messagepath = BKE_appdir_folder_id(BLENDER_DATAFILES, "locale");
+  Vector<std::string> search_paths;
+  if (messagepath.has_value() && !messagepath->empty()) {
+    search_paths.append(*messagepath);
+  }
+  const std::string component_locales = angelo_component_locales_dir();
+  if (!component_locales.empty()) {
+    search_paths.append(component_locales);
+  }
+  if (search_paths.is_empty()) {
+    search_paths.append("");
+  }
   /* Domain 0 is Blender's catalog, domain 1 Angelo's (see `BLT_pgettext`). */
-  locale::init(
-      locale_name, {TEXT_DOMAIN_NAME, ANGELO_TEXT_DOMAIN_NAME}, {messagepath.value_or("")});
+  locale::init(locale_name, {TEXT_DOMAIN_NAME, ANGELO_TEXT_DOMAIN_NAME}, search_paths);
 
 #else
   (void)str;

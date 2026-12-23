@@ -678,4 +678,7 @@ HELPERS = frozenset({
     "wrapped_ops_qa.py",   # Shared QA fixture and runner helpers for test_blender_wrapped_ops* suites.
     "wrapped_op_registration_fixture.py",   # The child script of the ownership suite's registration rollback cases.
     "eval_discovery_tasks.py",   # Live discovery eval task definitions; imported by eval drivers.
+    "v330_benchmark_tasks.py",   # Wave 2C 10-task benchmark definitions, milestone scoring & ablation arms.
+    "v330_benchmark_checkers.py",   # Wave 2C independent raw-bpy .blend checkers for the 10 benchmark tasks.
+    "pmx_fixtures.py",   # Synthetic PMX model & PNG fixtures for PMX Blender and GUI suites (no Blender).
 })

@@ -172,6 +172,7 @@ class ImageManager {
                           const set<const ImageSingle *> &images);
 
   bool set_animation_frame_update(const int frame);
+  bool tag_reload_stale_images(Scene *scene);
 
   void evict_unused(Device *device, Scene *scene);
 

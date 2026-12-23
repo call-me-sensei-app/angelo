@@ -174,16 +174,20 @@ ccl_device void integrator_intersect_shadow(KernelGlobals kg,
     return;
   }
 
+#if defined(__KERNEL_METAL__) || defined(__KERNEL_CPU__)
   /* When no transparent surface intersections were recorded and the shadow volume stack is empty,
    * write direct light directly to the render buffer and terminate the shadow path here. This
    * eliminates the SHADE_SHADOW kernel dispatch, shadow state re-read, and queue synchronization
-   * for all opaque-scene shadow rays and unoccluded transparent-scene shadow rays. */
+   * on Metal (which also chains shadow rays via indirect dispatch) and CPU.
+   *
+   * On CUDA/OptiX/HIP/oneAPI, keep BVH shadow traversal decoupled from film/guiding writes so
+   * `integrator_intersect_shadow` stays below the 128-register SM occupancy cliff. */
   bool can_fuse_direct_light = (num_hits == 0);
-#ifdef __VOLUME__
+#  ifdef __VOLUME__
   if (can_fuse_direct_light && !integrator_state_shadow_volume_stack_is_empty(kg, state)) {
     can_fuse_direct_light = false;
   }
-#endif
+#  endif
 
   if (can_fuse_direct_light) {
     guiding_record_direct_light(kg, state);
@@ -191,6 +195,9 @@ ccl_device void integrator_intersect_shadow(KernelGlobals kg,
     integrator_shadow_path_terminate(state, DEVICE_KERNEL_INTEGRATOR_INTERSECT_SHADOW);
     return;
   }
+#else
+  (void)render_buffer;
+#endif
 
   if (num_hits == 0) {
     INTEGRATOR_STATE_WRITE(state, shadow_path, packed_num_hits) = 0;

@@ -7,6 +7,12 @@ names below are defined there."""
 from native_suite_manifest import BACKGROUND, GUI, LIVE, Report, Suite, TimingHeadroom, Variant  # noqa: F401
 
 MOTION_SUITES = (
+    Suite("test_blender_motion_v330.py", BACKGROUND,
+          "Angelo v3.3.0 Motion Studio improvements: zero-rig SOMA preview mannequin create/reuse and retarget apply, "
+          "incremental Prompt Timeline strips (add/edit/resize/reorder/cache reuse/NLA sync), live unkeyed start/end "
+          "pose capture into fullbody constraints, MotionCard seed/duration/A-B compare extras, and backend inspect",
+          Report("motion-v330.json"),
+          notes="Background; procedural humanoids and SOMA preview mannequin; no model, GPU, account or network."),
     Suite("test_blender_motion_procedural.py", BACKGROUND,
           "Procedural Motion ZIPs through the file browser and agent on a rootless character, "
           "including held poses, axes, scene preservation and refused exports.",

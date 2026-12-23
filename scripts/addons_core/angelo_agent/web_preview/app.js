@@ -102,8 +102,16 @@ async function loadScene() {
     compare.sceneLoaded();
     review.setRoot(root);
     $("empty").hidden = !new THREE.Box3().setFromObject(root).isEmpty();
+    return true;
   } catch (error) {
     console.warn("Angelo web preview: the scene did not load", error);
+    if (!content) {
+      $("empty").hidden = false;
+      if (latest && latest.status !== "parked") {
+        status("down", text.empty || "No scene loaded yet");
+      }
+    }
+    return false;
   } finally {
     loading = false;
     $("loading").classList.remove("on");
@@ -154,6 +162,16 @@ function show(report) {
     $(id).textContent = text[key] || "";
   $("empty").textContent = text.empty || "";
   framing.setText(text);
+  const caps = report.capabilities || {};
+  const hideCompare = caps.compare === false;
+  const hidePins = caps.pins === false;
+  const hideDiff = caps.diff === false;
+  $("compare").hidden = hideCompare;
+  $("compare-tools").hidden = hideCompare;
+  $("pin-mode").hidden = hidePins;
+  $("diff-toggle").hidden = hideDiff;
+  const pinsSection = document.querySelector(".review-pins");
+  if (pinsSection) pinsSection.hidden = hidePins && hideDiff;
   if (report.status === "failed") { status("down", text.failed || ""); return; }
   const budget = report.budget || {};
   $("v-download").textContent = budget.bytes != null ? bytes(budget.bytes) : "–";
@@ -214,16 +232,54 @@ function chips(report) {
 }
 
 function settled(report) {
-  // The state of the export shown: live with its time, or down when it failed.
+  // The state of the export shown: live, sleeping/parked, waking, or down when it failed.
   if (report.status === "failed") { status("down", text.failed || ""); return; }
+  if (report.status === "parked") { status("busy", text.parked || "Sleeping · Scene saved"); return; }
+  if (report.status === "waking") { status("busy", text.waking || "Restoring scene..."); return; }
   const when = new Date((report.updated || Date.now() / 1000) * 1000)
     .toLocaleTimeString(document.documentElement.lang || undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   status("live", (text.live || "") + " · " + (text.updated || "{time}").replace("{time}", when));
 }
 
+function applyMaterialParams(entries) {
+  // Live Link v2: patch Three.js MeshPhysicalMaterial / MeshStandardMaterial uniforms directly in place.
+  if (!content || !Array.isArray(entries) || !entries.length) return;
+  const byKey = new Map();
+  for (const item of entries) {
+    if (!item || !item.properties) continue;
+    if (item.uid) byKey.set(String(item.uid), item.properties);
+    if (item.material) byKey.set(String(item.material), item.properties);
+  }
+  if (!byKey.size) return;
+  content.traverse((node) => {
+    if (!node.isMesh || !node.material) return;
+    for (const mat of [].concat(node.material)) {
+      const uid = mat.userData && mat.userData.angelo_material && mat.userData.angelo_material.uid;
+      const props = (uid && byKey.get(String(uid))) || (mat.name && byKey.get(String(mat.name)));
+      if (!props) continue;
+      if (Array.isArray(props.color) && props.color.length >= 3 && mat.color)
+        mat.color.setRGB(props.color[0], props.color[1], props.color[2]);
+      if (Array.isArray(props.emissive) && props.emissive.length >= 3 && mat.emissive)
+        mat.emissive.setRGB(props.emissive[0], props.emissive[1], props.emissive[2]);
+      if (Array.isArray(props.sheenColor) && props.sheenColor.length >= 3 && mat.sheenColor)
+        mat.sheenColor.setRGB(props.sheenColor[0], props.sheenColor[1], props.sheenColor[2]);
+      for (const k of ["roughness", "metalness", "ior", "specularIntensity", "clearcoat", "clearcoatRoughness",
+                       "sheen", "sheenRoughness", "transmission", "anisotropy", "iridescence", "iridescenceIOR",
+                       "emissiveIntensity", "opacity"]) {
+        if (props[k] !== undefined && k in mat) mat[k] = props[k];
+      }
+      if (Array.isArray(props.iridescenceThicknessRange) && "iridescenceThicknessRange" in mat)
+        mat.iridescenceThicknessRange = props.iridescenceThicknessRange;
+      if (props.opacity !== undefined) mat.transparent = props.opacity < 0.999;
+      mat.needsUpdate = true;
+    }
+  });
+}
+
 function applyShaders(report) {
   // Web shaders swap in over the stand-ins; their compile status goes back to Angelo.
   if (!content) return;
+  if (report && Array.isArray(report.material_params)) applyMaterialParams(report.material_params);
   const statuses = shaders.apply(content, report);
   fetch("feedback", { method: "POST", headers: { "Content-Type": "application/json" },
                       body: JSON.stringify({ version: report.version, shaders: statuses, look: look.report() }) })
@@ -250,9 +306,14 @@ async function capture() {
 async function refresh() {
   const response = await fetch("report.json", { cache: "no-store" });
   const report = await response.json();
-  // The stream announces the version it starts at, which this page may already show (its own first refresh, or a
-  // reconnect): nothing new, so the status goes back to what is shown, never left at "Updating…".
-  if (report.version === version) { if (latest) settled(latest); return; }
+  if (report.status === "parked" && events) {
+    events.close();
+    events = null;
+  }
+  if (report.version === version && latest && latest.status === report.status) {
+    settled(latest);
+    return;
+  }
   const hadScene = version >= 0;
   version = report.version;
   latest = report;
@@ -263,19 +324,47 @@ async function refresh() {
     return;
   }
   sceneVersion = report.scene_version;
-  await loadScene();
+  const loaded = await loadScene();
+  if (loaded) settled(report);
 }
 
-const events = new EventSource("events");
-events.addEventListener("version", (event) => {
-  if (Number(event.data) !== version) status("busy", text.updating || "");   // Only a version not yet shown.
-  refresh();
+let events = null;
+function connectEvents() {
+  if (events || (latest && latest.status === "parked")) return;
+  events = new EventSource("events");
+  events.addEventListener("version", (event) => {
+    if (Number(event.data) !== version) status("busy", text.updating || "");
+    refresh();
+  });
+  events.addEventListener("capture", () => { capture(); });
+  events.addEventListener("viewport", () => { compare.arrived(); });
+  events.addEventListener("focus", () => { framing.focused(); });
+  events.addEventListener("parked", () => {
+    if (events) { events.close(); events = null; }
+    status("busy", text.parked || "Sleeping · Scene saved");
+  });
+  events.addEventListener("closed", () => {
+    status("down", text.offline || "");
+    if (events) { events.close(); events = null; }
+  });
+  events.onerror = () => {
+    if (latest && latest.status === "parked") {
+      if (events) { events.close(); events = null; }
+      return;
+    }
+    status("down", text.offline || "");
+  };
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && events) {
+    events.close();
+    events = null;
+  } else if (!document.hidden && (!latest || latest.status !== "parked")) {
+    connectEvents();
+    refresh();
+  }
 });
-events.addEventListener("capture", () => { capture(); });
-events.addEventListener("viewport", () => { compare.arrived(); });
-events.addEventListener("focus", () => { framing.focused(); });
-events.addEventListener("closed", () => { status("down", text.offline || ""); events.close(); });
-events.onerror = () => status("down", text.offline || "");   // It reconnects by itself while Angelo runs.
+connectEvents();
 
 renderer.setAnimationLoop(() => {
   timer.update();

@@ -104,14 +104,38 @@ class NativeActionCatalogTests(unittest.TestCase):
         # Multi-Physics/Fracture/Neural/Groom/Creature Rig, Terrain/Crowd/Sculpt/ProcTex/AST Math/CAD,
         # Sparse Smoke/Fire, PBF Liquid, Field Particles, Live USD, Batch Flows, Engine Link, Flesh, Deep EXR,
         # Foliage, Garment Pattern Graph, Jewelry Studio, Soft Leg Anti-Pop, Animation Sliders & Motion Tools (203 total).
-        self.assertLess(len(encoded), 495000)
+        # v3.3.0 End-to-End Stylized & Avatar Hair Studio (+8 verbs: hair_analyze_strands, hair_strip_uv,
+        # hair_optimize_strands, hair_rhythm_vary, hair_texture_studio, hair_physics_rig, hair_refit_avatar,
+        # hair_custom_shapekeys = 211 total).
+        # v3.3.0 Coding-Agent Optimization (+22 verbs: mesh_from_data, mesh_profile, mesh_heightfield,
+        # mesh_parametric, repeat, generate, scene_assemble, bone_constraint_manage, ik_setup, bones_from_data,
+        # skin_bind, weights_op, driver_set, keyframes_set, modifier_input_set, node_graph_patch,
+        # material_pbr_setup, image_manage, attribute_fill, rigidbody_setup, gp_draw, scene_hygiene_ops = 233 total).
+        # v3.3.0 Image to PBR Studio (+1 verb: image_to_pbr = 234 total).
+        # v3.3.0 Anime Hair HM & Live Ring Studio (+1 verb: hair_hm_studio = 235 total).
+        # v3.3.0 Character Anatomy, Skinning & Textile Studio (+6 verbs: char_measure, char_proportion_sculpt,
+        # char_extremity_detail, char_skin_reduce, garment_textile_bake, garment_fit_map = 241 total).
+        # v3.3.0 Procedural Fracture & Edge Damage (+2 verbs: fracture_edge_damage, fracture_bake_shards = 243 total;
+        # measured 825,594).
+        # v3.3.0 Wave 2B/2C (+7 verbs: asset_import, asset_export, texture_bake, mesh_loop_cut, mesh_remesh,
+        # shape_key_edit, fcurve_edit + Selectors v2 + widened ARRAY/BOOLEAN/BEVEL/DISPLACE = 250 total).
+        # v3.3.0 Universal GGML Motion, Incremental Prompt Timeline & Audition Studio (+3 verbs:
+        # motion_prompt_timeline, motion_preview_mannequin, motion_backend_inspect = 253 total).
+        # v3.3.0 Pillars 14-17 Character Motion, Facial Hair/UE5 Groom, Eye Motion, Portrait PBR, Morph LODs & glTF 2.0
+        # (+7 verbs: hand_motion_catalog, hand_motion_apply, face_eye_motion, char_pose_support,
+        # char_portrait_skin_bake, char_lod_chain, gltf_conformance_check = 260 total).
+        # v3.3.0 Pillar 19 Hair Card Studio (+4 verbs: create_hair_cards, edit_hair_cards, view_hair_cards,
+        # inspect_hair_cards = 264 total).
+        # v3.3.0 Pillar 22 Reference & Fold Sandbox (+3 verbs: ref_sandbox_stage, ref_sandbox_pose,
+        # ref_sandbox_look = 267 total).
+        self.assertLess(len(encoded), 920000)
         from angelo_agent.action_catalog import action_index
         index = action_index()
-        self.assertLess(len(json.dumps(index, allow_nan=False)), 39500)
+        self.assertLess(len(json.dumps(index, allow_nan=False)), 48000)
         self.assertEqual([entry['kind'] for entry in index['actions']], list(ACTION_SCHEMAS))
-        self.assertEqual(len(discovery["actions"]), 203)
+        self.assertEqual(len(discovery["actions"]), 267)
         discovery['summary']['kinds'].clear()
-        self.assertEqual(len(CAPABILITIES["kinds"]), 203)
+        self.assertEqual(len(CAPABILITIES["kinds"]), 267)
         for kind in ACTION_SCHEMAS:
             detail = catalog(kind)
             detail['parameters'].clear()

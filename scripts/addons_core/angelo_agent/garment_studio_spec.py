@@ -233,7 +233,7 @@ GARMENT_STUDIO_MUTATIONS = {
     "garment_pattern_create": ("object", "mesh", "vertex_groups"),
     "garment_sew_drape": ("object", "mesh", "modifiers", "vertex_groups"),
     "garment_quad_finalize": ("object", "mesh"),
-    "garment_trim_shade": ("object", "mesh", "materials", "modifiers", "vertex_groups"),
+    "garment_trim_shade": ("object", "mesh", "materials", "modifiers", "vertex_groups", "node_groups"),
     "garment_stylized_folds": ("object", "mesh", "modifiers"),
 }
 

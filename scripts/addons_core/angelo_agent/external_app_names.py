@@ -10,9 +10,13 @@ import re
 # nothing so the busy launch stays light, and test_native_external_app_names pins the keys). Any other MCP client
 # connects as "other".
 APP_NAMES = {"claude_code": "Claude Code", "codex": "Codex", "claude_desktop": "Claude Desktop",
-             "cursor": "Cursor", "vscode": "VS Code", "other": "MCP app"}
+             "cursor": "Cursor", "vscode": "VS Code", "deepseek_harness": "DeepSeek Harness",
+             "qwen_code": "Qwen Code", "minimax_code": "MiniMax Code", "kimi_code": "Kimi Code",
+             "other": "MCP app"}
 DEFAULT_CLIENT = {"claude_code": "claude-code", "codex": "codex", "claude_desktop": "claude-desktop",
-                  "cursor": "cursor", "vscode": "vscode", "other": "mcp-app"}
+                  "cursor": "cursor", "vscode": "vscode", "deepseek_harness": "deepseek-harness",
+                  "qwen_code": "qwen-code", "minimax_code": "minimax-code", "kimi_code": "kimi-code",
+                  "other": "mcp-app"}
 CLI = "cli"   # The kind a local CLI client's conversation records (external_host): its label is its name.
 LABEL = re.compile(r"[A-Za-z0-9._-]{1,32}\Z")   # external_cli_protocol.LABEL (test_native_external_app_names).
 

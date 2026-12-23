@@ -2,22 +2,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Shared on-demand Codex ``app-server`` runtime for headless Angelo (pure stdlib, ``NO_NUMPY_OK``)."""
 
-import json
-import os
+import json, os, tempfile, threading, time
 from pathlib import Path
-import tempfile
-import threading
-import time
 
-from . import agent_runtime, guard_work, owned_paths, protocol
+from . import agent_runtime, guard_work, owned_paths, protocol, server_gateway_auth
 from .server_codex_spec import (
-    DECLINE_METHODS,
-    DEFAULT_AGENT_IDLE_SECONDS,
-    DEFAULT_TURN_TIMEOUT,
-    HEADLESS_SYSTEM_INSTRUCTIONS,
-    build_codex_app_server_launch,
-    find_codex_binary,
-    headless_dynamic_tools,
+    DECLINE_METHODS, DEFAULT_AGENT_IDLE_SECONDS, DEFAULT_TURN_TIMEOUT,
+    HEADLESS_SYSTEM_INSTRUCTIONS, build_codex_app_server_launch,
+    find_codex_binary, headless_dynamic_tools,
 )
 from .server_pool_worker import process_rss_mb
 
@@ -48,7 +40,7 @@ class SharedCodexRuntime:
 
     def __init__(self, *, codex_binary=None, binary_hint=None, provider="auto", model="",
                  base_url="", idle_seconds=DEFAULT_AGENT_IDLE_SECONDS, cwd=None, environ=None,
-                 command_override=None):
+                 command_override=None, allow_request_token=False, gateway_slots=8):
         self._explicit_binary = codex_binary
         self._binary_hint = binary_hint
         self._command_override = list(command_override) if command_override else None
@@ -58,19 +50,18 @@ class SharedCodexRuntime:
         self.idle_seconds = max(0.0, float(idle_seconds or 0.0))
         self.cwd = str(Path(cwd).resolve()) if cwd else str(Path.cwd())
         self._environ = None if environ is None else dict(environ)
-        self._lock = threading.Lock()
-        self._start_lock = threading.Lock()
-        self._rpc = None
-        self._generation = 0
-        self._launch_meta = {}
-        self._profile_dir = None
+        self.gateway_proxy = (
+            server_gateway_auth.build_gateway_proxy(
+                self.provider, self.base_url, slots=gateway_slots, environ=self._environ,
+            )
+            if allow_request_token else None
+        )
+        self._lock, self._start_lock = threading.Lock(), threading.Lock()
+        self._rpc, self._generation, self._launch_meta, self._profile_dir = None, 0, {}, None
         self._threads = {}  # (gen, thread_id) -> {"on_event": fn, "on_tool": fn}
-        self._active_turns = 0
-        self._pending_ops = 0
-        self._last_used = time.monotonic()
-        self._closed = False
-        self._stop_ev = threading.Event()
-        self._reaper = None
+        self._active_turns, self._pending_ops = 0, 0
+        self._last_used, self._closed = time.monotonic(), False
+        self._stop_ev, self._reaper = threading.Event(), None
         self.starts, self.idle_shutdowns = 0, 0
 
     def available(self):
@@ -114,6 +105,7 @@ class SharedCodexRuntime:
             "model": self._launch_meta.get("model", self.model),
             "active_turns": active, "starts": starts, "idle_shutdowns": shutdowns,
             "idle_seconds": self.idle_seconds, "rss_mb": self.rss_mb(),
+            "request_token_auth": self.gateway_proxy is not None,
         }
 
     def _start_reaper_if_needed(self):
@@ -199,10 +191,15 @@ class SharedCodexRuntime:
             try:
                 if self._command_override:
                     binary = str(self._command_override[0])
+                    ov_env = dict(os.environ if self._environ is None else self._environ)
+                    if self.gateway_proxy is not None:
+                        port = self.gateway_proxy.ensure_started()
+                        ov_env["ANGELO_AGENT_API_KEY"] = self.gateway_proxy.proxy_secret
+                        ov_env["ANGELO_GATEWAY_PROXY_URL"] = f"http://127.0.0.1:{port}"
                     launch = {
-                        "cmd": list(self._command_override),
-                        "env": dict(os.environ if self._environ is None else self._environ),
-                        "provider": "override", "model_provider": None,
+                        "cmd": list(self._command_override), "env": ov_env,
+                        "provider": "gateway" if self.gateway_proxy is not None else "override",
+                        "model_provider": self.gateway_proxy.slot_provider_name(0) if self.gateway_proxy else None,
                         "model": self.model, "bundled": False, "api_key_login": "",
                     }
                 else:
@@ -220,7 +217,7 @@ class SharedCodexRuntime:
                             self._profile_dir.chmod(0o700)
                     launch = build_codex_app_server_launch(
                         binary, provider=self.provider, model=self.model, base_url=self.base_url,
-                        codex_home=self._profile_dir, environ=self._environ,
+                        codex_home=self._profile_dir, environ=self._environ, gateway_proxy=self.gateway_proxy,
                     )
                 with self._lock:
                     gen = self._generation + 1
@@ -259,6 +256,8 @@ class SharedCodexRuntime:
                     self._launch_meta = launch
                     self.starts += 1
                     self._last_used = time.monotonic()
+                    if self.gateway_proxy is not None:
+                        self.gateway_proxy.clear_quarantine()
                     self._start_reaper_if_needed()
                     return rpc, gen, dict(launch)
             except BaseException:
@@ -326,12 +325,9 @@ class SharedCodexRuntime:
                         args = json.loads(raw_args)
                     except ValueError:
                         args = {}
-                elif isinstance(raw_args, dict):
-                    args = raw_args
                 else:
-                    args = {}
-                result_payload = guard_work.run(tool_cb, tool_name, args)
-                rpc.respond(req_id, result_payload)
+                    args = raw_args if isinstance(raw_args, dict) else {}
+                rpc.respond(req_id, guard_work.run(tool_cb, tool_name, args))
             except Exception as exc:  # noqa: BLE001
                 try:
                     rpc.respond(req_id, {
@@ -344,7 +340,8 @@ class SharedCodexRuntime:
         threading.Thread(target=_exec_tool, daemon=True, name="AngeloCodexToolCall").start()
 
     def ensure_thread(self, *, thread_id=None, thread_gen=0, cwd=None,
-                      instructions=HEADLESS_SYSTEM_INSTRUCTIONS, tools=None, model=None):
+                      instructions=HEADLESS_SYSTEM_INSTRUCTIONS, tools=None, model=None,
+                      model_provider=None):
         """Ensure a thread exists on the current runtime generation (resume on restart, fallback to fresh)."""
         with self._lock:
             self._pending_ops += 1
@@ -369,8 +366,9 @@ class SharedCodexRuntime:
                 "baseInstructions": str(instructions or HEADLESS_SYSTEM_INSTRUCTIONS),
                 "dynamicTools": list(tools if tools is not None else headless_dynamic_tools()),
             }
-            if launch.get("model_provider"):
-                params["modelProvider"] = launch["model_provider"]
+            eff_mp = model_provider or launch.get("model_provider")
+            if eff_mp:
+                params["modelProvider"] = eff_mp
             if eff_model:
                 params["model"] = eff_model
             res = rpc.request("thread/start", params, timeout=30.0)
@@ -493,6 +491,8 @@ class SharedCodexRuntime:
         if self._reaper is not None and self._reaper.is_alive():
             self._reaper.join(timeout=2.0)
         _terminate_rpc_transport(rpc)
+        if self.gateway_proxy is not None:
+            self.gateway_proxy.close()
         if self._profile_dir is not None:
             owned_paths.remove_tree(self._profile_dir)
             self._profile_dir = None

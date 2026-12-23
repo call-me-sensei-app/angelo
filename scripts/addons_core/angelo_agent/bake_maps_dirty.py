@@ -152,7 +152,8 @@ def load_tile_ledger(output_dir):
     if not p.is_file():
         return {}
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
+        from . import shared_replace
+        data = json.loads(shared_replace.read_text(p, encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -172,7 +173,8 @@ def save_tile_ledger(output_dir, fingerprints, *, tile_files=None):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(json.dumps(payload, indent=2, sort_keys=True))
-        os.replace(tmp, p)
+        from . import shared_replace
+        shared_replace.replace(tmp, p)
     except Exception:
         tmp.unlink(missing_ok=True)
         raise

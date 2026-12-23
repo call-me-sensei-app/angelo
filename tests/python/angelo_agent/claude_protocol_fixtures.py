@@ -99,7 +99,7 @@ class NativeInitializeFixture:
 
     def receive(self, event):
         if event["type"] == "control_request" and event["request"]["subtype"] == "initialize":
-            self.initialized_schema = event["request"]["jsonSchema"]
+            self.initialized_schema = event["request"].get("jsonSchema")
             self.system_prompt = "".join(event["request"]["systemPrompt"])
             self.prompt_snapshot = event["request"]["systemPromptSnapshot"]
             response = {"subtype": "success", "request_id": event["request_id"],
@@ -156,7 +156,7 @@ def host():
 
 def completed(reply="Verified"):
     return {"type": "result", "subtype": "success", "is_error": False,
-            "session_id": "fixture-native", "structured_output": {
+            "session_id": "fixture-native", "result": reply, "structured_output": {
                 "reply": reply, "operations": [], "verify": False}}
 
 

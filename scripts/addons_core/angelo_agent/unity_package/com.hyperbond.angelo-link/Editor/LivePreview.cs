@@ -51,7 +51,10 @@ namespace Hyperbond.AngeloLink
         {
             public GameObject Root;
             public List<Renderer> Hidden = new List<Renderer>();
+            public List<Collider> HiddenColliders = new List<Collider>();
         }
+
+        public bool PlayModeSync { get; set; } = true;
 
         readonly Dictionary<GameObject, Entry> _entries = new Dictionary<GameObject, Entry>();
         IPreviewModel _model;
@@ -135,6 +138,7 @@ namespace Hyperbond.AngeloLink
                     ok = false;
                 }
                 MarkPreview(root);
+                OmiPhysicsApplier.ApplyToPreviewRoot(root, _glb, EditorApplication.isPlaying && PlayModeSync);
                 if (!ok || generation != _generation || instance == null)
                 {
                     UnityEngine.Object.DestroyImmediate(root);
@@ -163,19 +167,41 @@ namespace Hyperbond.AngeloLink
                 if (pair.Value.Root != null)
                     UnityEngine.Object.DestroyImmediate(pair.Value.Root);
                 if (built.TryGetValue(pair.Key, out var next))
+                {
                     next.Hidden = pair.Value.Hidden;   // Still hidden; the new preview takes over.
+                    next.HiddenColliders = pair.Value.HiddenColliders;
+                }
                 else
+                {
                     Unhide(pair.Value.Hidden);
+                    EnableColliders(pair.Value.HiddenColliders);
+                }
             }
             _entries.Clear();
+            var hideColliders = EditorApplication.isPlaying && PlayModeSync;
             foreach (var pair in built)
             {
                 Hide(pair.Key, pair.Value.Hidden);
+                if (hideColliders)
+                    DisableColliders(pair.Key, pair.Value.HiddenColliders);
                 _entries[pair.Key] = pair.Value;
             }
             _model?.Dispose();   // Its meshes, materials and textures go with the old previews.
             _model = model;
             LastError = "";
+        }
+
+        /// <summary>Live Link v2: patch cloned materials on the visible preview objects (never shared project assets).</summary>
+        public int ApplyMaterialParams(string matUid, string matName,
+            Dictionary<string, object> parameters, Dictionary<string, object> parametersSrgb)
+        {
+            var patched = 0;
+            foreach (var entry in _entries.Values)
+                if (entry.Root != null)
+                    patched += PreviewMaterialRegistry.ApplyToRoot(entry.Root, matUid, matName, parameters, parametersSrgb);
+            if (patched > 0)
+                SceneView.RepaintAll();
+            return patched;
         }
 
         /// <summary>Every editor tick: follow the instances' transforms; drop previews whose instance is gone.
@@ -225,6 +251,7 @@ namespace Hyperbond.AngeloLink
                 if (entry.Root != null)
                     UnityEngine.Object.DestroyImmediate(entry.Root);
                 Unhide(entry.Hidden);
+                EnableColliders(entry.HiddenColliders);
             }
             _entries.Clear();
             _model?.Dispose();
@@ -302,6 +329,26 @@ namespace Hyperbond.AngeloLink
                 if (renderer != null)
                     renderer.forceRenderingOff = false;
             hidden.Clear();
+        }
+
+        static void DisableColliders(GameObject instance, List<Collider> disabled)
+        {
+            foreach (var col in instance.GetComponentsInChildren<Collider>(true))
+            {
+                if (col != null && col.enabled)
+                {
+                    col.enabled = false;
+                    disabled.Add(col);
+                }
+            }
+        }
+
+        static void EnableColliders(List<Collider> disabled)
+        {
+            foreach (var col in disabled)
+                if (col != null)
+                    col.enabled = true;
+            disabled.Clear();
         }
     }
 }

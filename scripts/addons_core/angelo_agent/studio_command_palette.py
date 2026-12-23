@@ -26,6 +26,9 @@ STUDIO_COMMANDS = (
     {"id": "pbr_paint", "dock": "LOOKDEV", "label": n_("3D PBR Layer Painter"),
      "keywords": "pbr paint texture brush smart material curvature ao",  # i18n: internal search keywords
      "card_kind": "pbr_paint", "operator": "angelo.pbr_paint_card"},
+    {"id": "image_to_pbr", "dock": "LOOKDEV", "label": n_("Image to PBR"),
+     "keywords": "image photo to pbr albedo delight roughness normal height displacement ao seamless material",  # i18n: internal search keywords
+     "card_kind": "image_to_pbr", "operator": "angelo.image_to_pbr_card", "catalog_query": "image_to_pbr"},
     {"id": "openpbr", "dock": "LOOKDEV", "label": n_("OpenPBR, MaterialX & POM"),
      "keywords": "openpbr materialx mtlx parallax pom shader preview swatch",  # i18n: internal search keywords
      "card_kind": "openpbr_fx", "operator": "angelo.openpbr_card"},
@@ -47,6 +50,9 @@ STUDIO_COMMANDS = (
     {"id": "v27_physics", "dock": "PHYSICS", "label": n_("Unified GPU Multi-Physics & Fracture"),
      "keywords": "cloth tearing strand rope rigid destruction fracture wood glass concrete",  # i18n: internal search keywords
      "card_kind": "v27_physics", "operator": "angelo.v27_physics_card"},
+    {"id": "fracture_damage", "dock": "PHYSICS", "label": n_("Fracture & Edge Damage (Live Geometry Nodes & 3D Cut Gizmo)"),
+     "keywords": "fracture edge damage chip chipping wear weathering crack hairline shatter rubble stone concrete gizmo manual cut bake shards",  # i18n: internal search keywords
+     "card_kind": "fracture_damage", "operator": "angelo.fracture_damage_card", "catalog_query": "fracture_edge_damage"},
     {"id": "v30_fluids", "dock": "PHYSICS", "label": n_("GPU Smoke, Fire, OpenVDB & Liquids"),
      "keywords": "smoke fire vdb openvdb liquid water buoyancy particles mpm snow sand",  # i18n: internal search keywords
      "card_kind": "v30_fluids", "operator": "angelo.v30_fluids_card"},
@@ -56,6 +62,9 @@ STUDIO_COMMANDS = (
     {"id": "pattern_cad", "dock": "PHYSICS", "label": n_("2D Pattern CAD Editor (Live GPU Drape)"),
      "keywords": "pattern cad 2d editor sew seam fabric kes nonlinear warp weft shear hoodie garment",  # i18n: internal search keywords
      "card_kind": "garment_studio", "operator": "angelo.garment_pattern_editor", "catalog_query": "garment_pattern_graph"},
+    {"id": "char_studio", "dock": "CHARACTER", "label": n_("Character Studio (Anatomy, Proportions, 4-Bone Skin & Textile PBR)"),
+     "keywords": "character anthropometric measure tape proportion pinning foot plantar nail skin reduce 4-bone weave knit lace hosiery sheer textile pbr fit map",  # i18n: internal search keywords
+     "card_kind": "char_studio", "operator": "angelo.char_studio_card", "catalog_query": "char_measure"},
     {"id": "motion_combo", "dock": "CHARACTER", "label": n_("Pose Connector"),
      "keywords": "pose connector animation timing keyframes rig transition hold",  # i18n: internal search keywords
      "card_kind": "motion_combo", "operator": "angelo.motion_combo"},
@@ -71,6 +80,12 @@ STUDIO_COMMANDS = (
     {"id": "v27_char", "dock": "CHARACTER", "label": n_("Neural Deformer, Groom, Creature Rig & Time Editor"),
      "keywords": "neural deformer onnx hlsl hair fur feather groom mesh to hair tripo strands cards macro-locks creature quadruped gallop time editor layer clips vmd lip sync mmd",  # i18n: internal search keywords
      "card_kind": "v27_char", "operator": "angelo.v27_char_card", "catalog_query": "time_editor_clips"},
+    {"id": "hair_card_studio", "dock": "CHARACTER", "label": n_("Hair Card Studio (Real-Time Game Hair Cards & Atlas)"),
+     "keywords": "hair card studio game hair cards ponytail curly fade layered bob strand atlas dome normals gltf threejs triptych",  # i18n: internal search keywords
+     "card_kind": "hair_card_studio", "operator": "angelo.hair_card_studio_card", "catalog_query": "create_hair_cards"},
+    {"id": "ref_sandbox", "dock": "CHARACTER", "label": n_("Reference Studio (Hands, Live Clothing Folds, Notan & Line Art)"),
+     "keywords": "reference studio handref hand pose folds clothing mannequin drape wind unbutton notan line art bjd planar",  # i18n: internal search keywords
+     "card_kind": "ref_sandbox", "operator": "angelo.ref_sandbox_card", "catalog_query": "ref_sandbox_stage"},
     {"id": "mmd_import_pmx", "dock": "CHARACTER", "label": n_("Import MikuMikuDance Model (.pmx)"),
      "keywords": "mmd pmx import model mikumikudance anime avatar rig morph shape keys",  # i18n: internal search keywords
      "card_kind": "mmd_io", "operator": "angelo.import_pmx", "catalog_query": "time_editor_clips"},
@@ -244,7 +259,7 @@ def _palette_items(_self, _context):
     lang_key = str(iface_(STUDIO_COMMANDS[0]["label"])) if STUDIO_COMMANDS else ""
     cached = _PALETTE_ITEMS_CACHE.get(lang_key)
     if cached is None:
-        cached = [(it["id"], str(iface_(it["label"])), it["keywords"][:80]) for it in STUDIO_COMMANDS]
+        cached = [(it["id"], str(iface_(it["label"])), it["keywords"][:80].strip()) for it in STUDIO_COMMANDS]
         _PALETTE_ITEMS_CACHE[lang_key] = cached
     return cached
 

@@ -100,7 +100,7 @@ class CapabilityTableTests(unittest.TestCase):
 
     def test_duration_types_follow_each_schema(self):
         expected = {"seedance-2.0": "5", "veo-3.1": "6s", "h3-max": 5.0, "wan-3.0": 5, "happy-wan": 5,
-                    "happy-wan-prime": 5, "kling-o3-pro": "5"}
+                    "happy-wan-prime": 5, "kling-o3-pro": "5", "kling-v4.5-preview": 5}
         for model, value in expected.items():
             with self.subTest(model=model):
                 options = dict(fal_models.defaults(model), duration=6 if model == "veo-3.1" else 5)
@@ -227,7 +227,9 @@ class HandleTests(unittest.TestCase):
 
 class ReferenceVideoTests(unittest.TestCase):
     def test_models_that_take_a_reference_video_send_it_in_their_own_field(self):
-        expected = {"seedance-2.0": "video_urls", "seedance-2.5": "video_urls", "h3-max": "reference_video_urls",
+        expected = {"seedance-2.0": "video_urls", "seedance-2.5": "video_urls",
+                    "seedance-2.6": "video_urls", "seedance-2.6-flash": "video_urls",
+                    "h3-max": "reference_video_urls",
                     "wan-3.0": "reference_video_urls", "happy-wan": "reference_video_urls",
                     "happy-wan-prime": "reference_video_urls"}
         for model, field in expected.items():
@@ -242,6 +244,9 @@ class ReferenceVideoTests(unittest.TestCase):
     def test_a_reference_videos_price_follows_each_models_rule(self):
         seconds = {"duration": 5, "resolution": "720p", "reference_video_seconds": 4.0}
         self.assertAlmostEqual(flow_prices.estimate("fal_api", "seedance-2.0", seconds), round(0.3034 * 0.6 * 9, 4))
+        self.assertAlmostEqual(flow_prices.estimate("fal_api", "seedance-2.6", seconds), round(0.5054 * 0.6 * 9, 4))
+        self.assertAlmostEqual(flow_prices.estimate("fal_api", "seedance-2.6-flash", seconds),
+                               round(0.203 * 0.596 * 9, 4))
         self.assertAlmostEqual(flow_prices.estimate("fal_api", "wan-3.0", seconds), 0.5)
         self.assertAlmostEqual(flow_prices.estimate("fal_api", "happy-wan", dict(seconds, reference_video_seconds=5.0)), 1.0)
         self.assertAlmostEqual(flow_prices.estimate("fal_api", "happy-wan-prime",
@@ -271,7 +276,9 @@ class PriceTests(unittest.TestCase):
                  ("happy-wan", {"duration": 45, "resolution": "1080p"}, 0, 9.0),
                  ("happy-wan-prime", {"duration": 5, "resolution": "480p"}, 0, 0.34),
                  ("happy-wan-prime", {"duration": 5, "resolution": "720p"}, 0, 0.70),
-                 ("happy-wan-prime", {"duration": 5, "resolution": "1080p"}, 0, 1.40)]
+                 ("happy-wan-prime", {"duration": 5, "resolution": "1080p"}, 0, 1.40),
+                 ("kling-v4.5-preview", {"duration": 5, "resolution": "480p"}, 0, 0.33),
+                 ("kling-v4.5-preview", {"duration": 5, "resolution": "1080p"}, 0, 1.23)]
         for model, options, references, usd in cases:
             for mode in ("fal_api", "fal_team"):
                 with self.subTest(model=model, mode=mode):
@@ -300,7 +307,7 @@ class PriceTests(unittest.TestCase):
         for model in fal_models.MODELS:
             with self.subTest(model=model):
                 entry = flow_prices.PRICES[("fal_api", model)]
-                self.assertEqual(entry["as_of"], flow_prices.FAL_AS_OF)
+                self.assertIn(entry["as_of"], {flow_prices.FAL_AS_OF, flow_prices.KLING_AS_OF})
                 self.assertTrue(entry["source"].startswith("https://fal.ai/models/"))
                 self.assertIsNotNone(entry["estimate"]({}, 0), "a step that keeps the model's defaults has a price")
                 self.assertGreater(flow_prices.price({"model": model, "options": {}}), 0)

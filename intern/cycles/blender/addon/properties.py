@@ -1999,7 +1999,20 @@ class CyclesPreferences(bpy.types.AddonPreferences):
         oneapi_minimum_linux_driver_version = "XX.XX.37435.3"
 
         if not found_device:
+            missing_pack = False
+            try:
+                from angelo_agent import component_packs_ui
+                missing_pack = component_packs_ui.is_gpu_pack_missing(device_type)
+            except Exception:  # noqa: BLE001
+                missing_pack = False
             col = box.column(align=True)
+            if missing_pack:
+                col.label(
+                    text=rpt_("GPU kernel pack not installed yet — download it below to enable %s") % device_type,
+                    icon='IMPORT',
+                    translate=False,
+                )
+                return
             col.label(text=rpt_("No compatible GPUs found for Cycles"), icon='STATUS_INFO', translate=False)
 
             if device_type == 'CUDA':
@@ -2136,10 +2149,20 @@ class CyclesPreferences(bpy.types.AddonPreferences):
 
         compute_device_type = self.get_compute_device_type()
         if compute_device_type == 'NONE':
+            try:
+                from angelo_agent import component_packs_ui
+                component_packs_ui.draw_cycles_gpu_pack_controls(layout, compute_device_type)
+            except Exception:  # noqa: BLE001
+                pass
             return
         row = layout.row()
         devices = self.get_device_list(compute_device_type)
         self._draw_devices(row, compute_device_type, devices)
+        try:
+            from angelo_agent import component_packs_ui
+            component_packs_ui.draw_cycles_gpu_pack_controls(layout, compute_device_type)
+        except Exception:  # noqa: BLE001
+            pass
 
         import _cycles
         has_peer_memory = False

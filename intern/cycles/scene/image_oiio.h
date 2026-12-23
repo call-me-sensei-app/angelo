@@ -40,11 +40,17 @@ class OIIOImageLoader : public ImageLoader {
 
   bool equals(const ImageLoader &other) const override;
 
+  bool is_stale() const override;
+  void refresh_stat() override;
+
  protected:
   const string &get_filepath() const;
 
   string original_filepath_;
   string texture_cache_filepath_;
+  uint64_t file_mtime_ns_ = 0;
+  uint64_t file_size_ = 0;
+  bool file_stamp_valid_ = false;
   CacheHandle<ImageInput> texture_cache_file_handle;
   bool texture_cache_file_handle_failed = false;
 };

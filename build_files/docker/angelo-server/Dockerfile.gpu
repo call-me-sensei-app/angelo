@@ -66,11 +66,18 @@ LABEL org.opencontainers.image.title="angelo-server-gpu" \
 
 RUN dnf -y install --setopt=install_weak_deps=False \
       ca-certificates \
+      libICE \
+      libSM \
+      libXfixes \
+      libXi \
+      libXrender \
+      libXxf86vm \
       libglvnd \
       libglvnd-egl \
       libglvnd-glx \
       libglvnd-opengl \
       libgomp \
+      libxkbcommon \
       mesa-libEGL \
       shadow-utils \
       zlib \

@@ -48,14 +48,16 @@ def refresh_ghost_overlay(card):
 
 
 def draw_clips_and_overlay(card, b, times):
+    from . import motion_combo_prompt_ui
     b.checkbox("toggle_ghost", None, iface_(T.SHOW_GHOST_PATH), card.show_ghost_overlay)
     b.gap(6)
+    items = effective_timeline_items(card)
+    motion_combo_prompt_ui.draw_prompt_timeline_section(card, b, items)
     b.disclosure("clips", iface_(T.CLIP_SECTION), card.open_section == "clips")
     if card.open_section != "clips":
         b.gap(6)
         return
     b.gap(6)
-    items = effective_timeline_items(card)
     gaps = spec.find_timeline_gaps(items, existing_transitions=card.transitions)
     clip_count = sum(1 for it in items if it.get("kind") == "clip")
     filled = sum(1 for g in gaps if g["filled"])
@@ -101,6 +103,9 @@ def draw_clips_and_overlay(card, b, times):
 
 
 def perform_timeline_action(card, action, value, rig, scene, host):
+    from . import motion_combo_prompt_ui as prompt_ui
+    if prompt_ui.perform_prompt_action(card, action, value, rig, scene, host=host):
+        return True
     from . import card_host, motion_combo as poses, motion_combo_checks_ui as checks_ui
     if action == "set_transition_mode":
         if value in ("AUDITION_CUT", "CONTINUOUS_PERFORMANCE"):
@@ -124,35 +129,32 @@ def perform_timeline_action(card, action, value, rig, scene, host):
         )
         card.timeline_items = dropped["items"]
         card.transitions = spec.prune_stale_transitions(card.timeline_items, card.transitions)
-        card.selected = dropped["inserted_index"]
+        card.selected_timeline_idx = dropped["inserted_index"]
         card.status_note = ""
         poses.save_timeline_on_rig(rig, {"items": card.timeline_items, "transitions": card.transitions})
         refresh_ghost_overlay(card)
         return True
     if action == "nudge_clip":
-        if card.timeline_items and 0 <= card.selected < len(card.timeline_items):
-            card.timeline_items, _ = spec.drag_clip_offset(card.timeline_items, card.selected, int(value))
+        idx = int(getattr(card, "selected_timeline_idx", card.selected))
+        if card.timeline_items and 0 <= idx < len(card.timeline_items):
+            card.timeline_items, _ = spec.drag_clip_offset(card.timeline_items, idx, int(value))
             card.transitions = spec.prune_stale_transitions(card.timeline_items, card.transitions)
             poses.sync_nla_clips(rig, card.timeline_items)
             poses.save_timeline_on_rig(rig, {"items": card.timeline_items, "transitions": card.transitions})
             refresh_ghost_overlay(card)
         return True
     if action == "drag_clip":
-        if card.timeline_items and 0 <= card.selected < len(card.timeline_items):
+        idx = int(getattr(card, "selected_timeline_idx", card.selected))
+        if card.timeline_items and 0 <= idx < len(card.timeline_items):
             with bpy.context.temp_override(**card_host.context_of(host.origin())):
-                bpy.ops.angelo.motion_combo_drag_strip('INVOKE_DEFAULT', item_index=card.selected)
+                bpy.ops.angelo.motion_combo_drag_strip('INVOKE_DEFAULT', item_index=idx)
         return True
     if action == "generate_all_gaps":
-        items = effective_timeline_items(card)
-        result = poses.generate_all_missing_gaps_on_rig(
-            rig, {"items": items, "transitions": card.transitions},
-        )
-        card.timeline_items = result["timeline"]["items"]
-        card.transitions = result["timeline"]["transitions"]
-        poses.save_timeline_on_rig(rig, result["timeline"])
-        card.status_note = _gaps_filled_text(len(result["generated_gaps"])) if result["generated_gaps"] else iface_(T.NO_GAPS_MISSING)
-        refresh_ghost_overlay(card)
-        return True
+        res = poses.generate_all_missing_gaps_on_rig(rig, {"items": effective_timeline_items(card), "transitions": card.transitions})
+        card.timeline_items, card.transitions = res["timeline"]["items"], res["timeline"]["transitions"]
+        poses.save_timeline_on_rig(rig, res["timeline"])
+        card.status_note = _gaps_filled_text(len(res["generated_gaps"])) if res["generated_gaps"] else iface_(T.NO_GAPS_MISSING)
+        refresh_ghost_overlay(card); return True
     if action == "revise_gap":
         items = effective_timeline_items(card)
         gap_idx = int(value) if value is not None else max(0, card.selected - 1)

@@ -73,12 +73,19 @@ class WebExportExtension:
     (each hook checks ``gltf_export_id``)."""
 
     def gather_material_hook(self, gltf2_material, blender_material, export_settings):
-        if export_settings.get("gltf_export_id") != EXPORT_ID or blender_material is None:
+        export_id = export_settings.get("gltf_export_id")
+        if blender_material is None:
             return
-        from . import web_shader
-        shader = web_shader.extras(blender_material)   # Read by the preview page; other tools ignore extras.
-        if shader is not None:
-            gltf2_material.extras = dict(gltf2_material.extras or {}, **shader)
+        if export_id == EXPORT_ID:
+            from . import web_shader
+            shader = web_shader.extras(blender_material)   # Read by the preview page; other tools ignore extras.
+            if shader is not None:
+                gltf2_material.extras = dict(gltf2_material.extras or {}, **shader)
+        if export_id in {"angelo_link", LINK_EXPORT_ID, EXPORT_ID}:
+            from . import engine_link_materials
+            extra = engine_link_materials.gltf_material_extras(blender_material)
+            if extra is not None:
+                gltf2_material.extras = dict(gltf2_material.extras or {}, **extra)
 
     def gather_tree_filter_tag_hook(self, vtree, export_settings):
         """The web link's live delta writes only the objects that changed (web_link_live.filter_tree)."""

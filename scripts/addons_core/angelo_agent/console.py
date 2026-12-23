@@ -178,9 +178,13 @@ def submit(controller, text, references=None, *, pending=(), unsent=None, run_ch
     from . import worker_routing
     worker_chat = worker_routing.worker_snapshots(controller)   # Bound to a worker, or parked or ended.
     if run_chosen_tools and getattr(controller, "chosen_tools", None) and not worker_chat:
+        # An optional base mesh still downloading (or failed) keeps the draft and chip intact until ready.
+        from . import chosen_tools, chosen_tools_host
+        pending_error = chosen_tools.pending_download_error(controller.chosen_tools)
+        if pending_error:
+            raise ValueError(pending_error)
         # The person's chosen tools run first, so the observation shows what they added (chosen_tools.py).
         # They act on this window's scene, so a chat on a worker's document does not run them.
-        from . import chosen_tools_host
         performed = chosen_tools_host.perform_for_request(controller, ui.main_window())
     failures = []   # A worker chat's send fails later (on its lane, or once its worker starts again): in its chat.
     def failed(error):

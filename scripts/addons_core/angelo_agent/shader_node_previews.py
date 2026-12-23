@@ -178,16 +178,10 @@ _REDRAW_QUEUED = False
 def _redraw_node_editors():
     global _REDRAW_QUEUED
     _REDRAW_QUEUED = False
-    wm = getattr(bpy.context, "window_manager", None)
-    if wm is None:
-        return None
-    for win in wm.windows:
-        scr = getattr(win, "screen", None)
-        if scr is None:
-            continue
-        for area in scr.areas:
-            if area.type == "NODE_EDITOR":
-                area.tag_redraw()
+    from . import live_windows
+    for _win, area in live_windows.window_areas(getattr(bpy.context, "window_manager", None)):
+        if area.type == "NODE_EDITOR":
+            area.tag_redraw()
     return None
 
 

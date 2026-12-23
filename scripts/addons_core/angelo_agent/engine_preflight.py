@@ -22,8 +22,8 @@ from pathlib import Path
 
 from . import engine_rules, owned_paths, shared_replace
 
-TARGET_FOR_ENGINE = {"godot": "GODOT", "unity": "UNITY", "unreal": "UNREAL", "roblox": "ROBLOX"}
-DEFAULT_FORMAT = {"GODOT": "GLB", "UNITY": "FBX", "UNREAL": "GLB", "ROBLOX": "GLB", "WEB": "GLB"}
+TARGET_FOR_ENGINE = {"godot": "GODOT", "unity": "UNITY", "unreal": "UNREAL", "roblox": "ROBLOX", "vrchat": "VRCHAT"}
+DEFAULT_FORMAT = {"GODOT": "GLB", "UNITY": "FBX", "UNREAL": "GLB", "ROBLOX": "GLB", "VRCHAT": "FBX", "WEB": "GLB"}
 # Angelo's web export (web_export._operator_settings) as the rules read it.
 WEB_PROFILE = {"use_visible": True, "export_apply": True, "export_gpu_instances": True, "export_extras": False}
 # Blender's FBX exporter defaults that the rules read (io_scene_fbx 5.2), for an FBX that no adapter writes.
@@ -87,6 +87,9 @@ def profile(target, fmt, params=None):
     if target == "GODOT":
         from .godot_link_assets import godot_options
         return godot_options(params or {})
+    if target == "VRCHAT" and fmt == "FBX":
+        from .vrchat_companion import VRCHAT_FBX_OPTIONS
+        return dict(VRCHAT_FBX_OPTIONS)
     if target == "UNITY" and fmt == "FBX":
         from .unity_link_assets import UNITY_FBX
         return dict(UNITY_FBX)

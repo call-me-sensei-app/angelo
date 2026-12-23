@@ -257,8 +257,9 @@ class ANGELO_OT_vrm_panel(bpy.types.Operator):
 
     def execute(self, context):
         area = context.area if getattr(context, "area", None) and context.area.type == "VIEW_3D" else None
-        if area is None and context.window and context.window.screen:
-            area = next((a for a in context.window.screen.areas if a.type == "VIEW_3D"), None)
+        if area is None and context.window:
+            from . import live_windows
+            area = next((a for a in live_windows.areas(context.window) if a.type == "VIEW_3D"), None)
         if area is not None and context.window is not None:
             sidebar_tab.show(context.window, area, iface_(TAB_CATEGORY))
             return {'FINISHED'}

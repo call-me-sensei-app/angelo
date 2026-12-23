@@ -9,14 +9,22 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Dom/JsonObject.h"
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
 #include "EngineUtils.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/Texture2D.h"
+#include "IImageWrapper.h"
+#include "IImageWrapperModule.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/ITransaction.h"
+#include "Modules/ModuleManager.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "TextureResource.h"
 
 namespace AngeloLink
 {
@@ -24,6 +32,47 @@ namespace AngeloLink
 	{
 		const TCHAR* BaseMaterial = TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial");
 		const FName ColorParameter(TEXT("Color"));
+		const FName BaseColorParameter(TEXT("BaseColor"));
+		const FName RoughnessParameter(TEXT("Roughness"));
+		const FName MetallicParameter(TEXT("Metallic"));
+		const FName EmissiveParameter(TEXT("EmissiveColor"));
+		const FName OpacityParameter(TEXT("Opacity"));
+		const FName BaseColorTexParam(TEXT("BaseColorTexture"));
+		const FName MetallicRoughnessTexParam(TEXT("MetallicRoughnessTexture"));
+		const FName NormalTexParam(TEXT("NormalTexture"));
+
+		UTexture2D* DecodeTransientTexture(const TArray<uint8>& Bytes, bool bSRGB, UObject* Outer)
+		{
+			if (Bytes.Num() == 0)
+			{
+				return nullptr;
+			}
+			IImageWrapperModule& WrapperMod = FModuleManager::LoadModuleChecked<IImageWrapperModule>(TEXT("ImageWrapper"));
+			const EImageFormat Fmt = WrapperMod.DetectImageFormat(Bytes.GetData(), Bytes.Num());
+			TSharedPtr<IImageWrapper> Wrapper = (Fmt != EImageFormat::Invalid) ? WrapperMod.CreateImageWrapper(Fmt) : nullptr;
+			TArray<uint8> RawBGRA;
+			if (!Wrapper.IsValid() || !Wrapper->SetCompressed(Bytes.GetData(), Bytes.Num()) || !Wrapper->GetRaw(ERGBFormat::BGRA, 8, RawBGRA))
+			{
+				return nullptr;
+			}
+			const int32 W = Wrapper->GetWidth();
+			const int32 H = Wrapper->GetHeight();
+			UTexture2D* Tex = (W > 0 && H > 0) ? UTexture2D::CreateTransient(W, H, PF_B8G8R8A8) : nullptr;
+			if (!Tex)
+			{
+				return nullptr;
+			}
+			Tex->SRGB = bSRGB;
+			Tex->SetFlags(RF_Transient);
+			if (FTexturePlatformData* PlatformData = Tex->GetPlatformData(); PlatformData && PlatformData->Mips.Num() > 0)
+			{
+				void* Dest = PlatformData->Mips[0].BulkData.Lock(LOCK_READ_WRITE);
+				FMemory::Memcpy(Dest, RawBGRA.GetData(), FMath::Min<int64>(RawBGRA.Num(), (int64)W * H * 4));
+				PlatformData->Mips[0].BulkData.Unlock();
+				Tex->UpdateResource();
+			}
+			return Tex;
+		}
 
 		UWorld* EditorWorld()
 		{
@@ -59,7 +108,8 @@ namespace AngeloLink
 
 		void SetMaterials(UDynamicMeshComponent* Drawn, const FPreviewMesh& Mesh, UMaterialInterface* Base)
 		{
-			for (int32 Slot = 0; Slot < Mesh.SlotColors.Num(); ++Slot)
+			const int32 Count = Mesh.Slots.Num() > 0 ? Mesh.Slots.Num() : Mesh.SlotColors.Num();
+			for (int32 Slot = 0; Slot < Count; ++Slot)
 			{
 				UMaterialInstanceDynamic* Material = Cast<UMaterialInstanceDynamic>(Drawn->GetMaterial(Slot));
 				if (!Material || Material->Parent != Base)
@@ -68,7 +118,32 @@ namespace AngeloLink
 					Material->SetFlags(RF_Transient);
 					Drawn->SetMaterial(Slot, Material);
 				}
-				Material->SetVectorParameterValue(ColorParameter, Mesh.SlotColors[Slot]);
+				if (Mesh.Slots.IsValidIndex(Slot))
+				{
+					const FPreviewSlotMaterial& S = Mesh.Slots[Slot];
+					Material->SetVectorParameterValue(ColorParameter, S.BaseColor);
+					Material->SetVectorParameterValue(BaseColorParameter, S.BaseColor);
+					Material->SetScalarParameterValue(RoughnessParameter, S.Roughness);
+					Material->SetScalarParameterValue(MetallicParameter, S.Metallic);
+					Material->SetVectorParameterValue(EmissiveParameter, S.Emissive);
+					Material->SetScalarParameterValue(OpacityParameter, S.Opacity);
+					if (UTexture2D* BaseTex = DecodeTransientTexture(S.BaseColorImage, true, Drawn))
+					{
+						Material->SetTextureParameterValue(BaseColorTexParam, BaseTex);
+					}
+					if (UTexture2D* MRTex = DecodeTransientTexture(S.MetallicRoughnessImage, false, Drawn))
+					{
+						Material->SetTextureParameterValue(MetallicRoughnessTexParam, MRTex);
+					}
+					if (UTexture2D* NormTex = DecodeTransientTexture(S.NormalImage, false, Drawn))
+					{
+						Material->SetTextureParameterValue(NormalTexParam, NormTex);
+					}
+				}
+				else
+				{
+					Material->SetVectorParameterValue(ColorParameter, Mesh.SlotColors[Slot]);
+				}
 			}
 		}
 	}
@@ -171,6 +246,74 @@ namespace AngeloLink
 		return Current.IsValid() ? Current->Mesh.TriangleCount() : 0;
 	}
 
+	int32 FPreviews::SetMaterialParams(const FString& MaterialName, const FString& ParamsJson)
+	{
+		if (bExiting || !Current.IsValid() || MaterialName.IsEmpty() || ParamsJson.IsEmpty())
+		{
+			return 0;
+		}
+		TSharedPtr<FJsonObject> Root;
+		const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(ParamsJson);
+		if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid())
+		{
+			return 0;
+		}
+		int32 Patched = 0;
+		for (int32 Slot = 0; Slot < Current->Slots.Num(); ++Slot)
+		{
+			FPreviewSlotMaterial& S = Current->Slots[Slot];
+			if (S.Name != MaterialName)
+			{
+				continue;
+			}
+			const TArray<TSharedPtr<FJsonValue>>* BcArr = nullptr;
+			if (Root->TryGetArrayField(TEXT("base_color"), BcArr) && BcArr && BcArr->Num() >= 3)
+			{
+				S.BaseColor = FLinearColor(
+					static_cast<float>((*BcArr)[0]->AsNumber()),
+					static_cast<float>((*BcArr)[1]->AsNumber()),
+					static_cast<float>((*BcArr)[2]->AsNumber()),
+					BcArr->Num() > 3 ? static_cast<float>((*BcArr)[3]->AsNumber()) : 1.0f);
+				if (Current->SlotColors.IsValidIndex(Slot))
+				{
+					Current->SlotColors[Slot] = S.BaseColor;
+				}
+			}
+			double Scalar = 0.0;
+			if (Root->TryGetNumberField(TEXT("roughness"), Scalar))
+			{
+				S.Roughness = FMath::Clamp(static_cast<float>(Scalar), 0.0f, 1.0f);
+			}
+			if (Root->TryGetNumberField(TEXT("metallic"), Scalar))
+			{
+				S.Metallic = FMath::Clamp(static_cast<float>(Scalar), 0.0f, 1.0f);
+			}
+			if (Root->TryGetNumberField(TEXT("alpha"), Scalar))
+			{
+				S.Opacity = FMath::Clamp(static_cast<float>(Scalar), 0.0f, 1.0f);
+			}
+			for (const FShown& Item : Shown)
+			{
+				if (AAngeloLinkPreviewActor* Preview = Item.Preview.Get())
+				{
+					if (UDynamicMeshComponent* Drawn = Preview->GetMeshComponent())
+					{
+						if (UMaterialInstanceDynamic* Mat = Cast<UMaterialInstanceDynamic>(Drawn->GetMaterial(Slot)))
+						{
+							Mat->SetVectorParameterValue(ColorParameter, S.BaseColor);
+							Mat->SetVectorParameterValue(BaseColorParameter, S.BaseColor);
+							Mat->SetScalarParameterValue(RoughnessParameter, S.Roughness);
+							Mat->SetScalarParameterValue(MetallicParameter, S.Metallic);
+							Mat->SetScalarParameterValue(OpacityParameter, S.Opacity);
+							++Patched;
+						}
+					}
+				}
+			}
+		}
+		return Patched;
+	}
+
 	int32 FPreviews::Apply()
 	{
 		UWorld* World = EditorWorld();
@@ -235,6 +378,12 @@ namespace AngeloLink
 				UDynamicMeshComponent* Drawn = Preview->GetMeshComponent();
 				Drawn->SetMesh(UE::Geometry::FDynamicMesh3(Current->Mesh));
 				SetMaterials(Drawn, *Current, Base);
+				if (bPlaySyncCollision)
+				{
+					Drawn->SetComplexAsSimpleCollisionEnabled(true, true);
+					Drawn->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+					Drawn->UpdateCollision(false);
+				}
 				Preview->SetActorTransform(Component->GetComponentTransform());
 				Preview->SetIsTemporarilyHiddenInEditor(!IsSeen(Component));
 				Component->SetIsTemporarilyHiddenInEditor(true);

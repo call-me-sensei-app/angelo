@@ -309,10 +309,10 @@ class OfferAndNoticeTests(unittest.TestCase):
             self.assertIsNone(first_run.notice(text), text)
 
     def test_voice_is_off_unless_opted_in_and_only_where_it_can_work(self):
-        self.assertFalse(first_run.voice_supported(False, "darwin", "codex_subscription", True), "Hidden at 1.0 by default")
-        self.assertTrue(first_run.voice_supported(True, "darwin", "codex_subscription", True))
-        self.assertFalse(first_run.voice_supported(True, "win32", "codex_subscription", True))
-        self.assertFalse(first_run.voice_supported(True, "linux", "codex_subscription", True))
+        self.assertFalse(first_run.voice_supported(False, "darwin", "codex_subscription", True), "Hidden by default")
+        for plat in ("darwin", "win32", "linux"):
+            self.assertTrue(first_run.voice_supported(True, plat, "codex_subscription", True), plat)
+        self.assertFalse(first_run.voice_supported(True, "freebsd14", "codex_subscription", True))
         self.assertFalse(first_run.voice_supported(True, "darwin", "claude_subscription", True))
         self.assertFalse(first_run.voice_supported(True, "darwin", "codex_subscription", False))
 

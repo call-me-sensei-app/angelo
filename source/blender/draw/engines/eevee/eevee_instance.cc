@@ -832,10 +832,16 @@ void Instance::render_frame(RenderEngine *engine, RenderLayer *render_layer, con
 
   DebugScope debug_scope(debug_scope_render_frame, "EEVEE.render_frame");
 
-  /* TODO: Break on RE_engine_test_break(engine) */
   double start_time = BLI_time_now_seconds();
   bool adaptive_stopped_early = false;
+  bool cancelled_before_first_sample = false;
   while (!sampling.finished()) {
+    if (RE_engine_test_break(engine)) {
+      if (sampling.sample_index() == 0) {
+        cancelled_before_first_sample = true;
+      }
+      break;
+    }
     if (film.adaptive_check_converged()) {
       adaptive_stopped_early = true;
       break;
@@ -843,12 +849,16 @@ void Instance::render_frame(RenderEngine *engine, RenderLayer *render_layer, con
     samples_in_flight->begin_work();
     this->render_sample();
 
-    if ((sampling.sample_index() == 1) || ((sampling.sample_index() % 25) == 0) ||
-        sampling.finished())
-    {
+    const uint64_t sample_done = sampling.sample_index();
+    const uint64_t sample_total = sampling.sample_count();
+    if (sample_total > 0) {
+      RE_engine_update_progress(engine, float(sample_done) / float(sample_total));
+    }
+
+    if ((sample_done == 1) || ((sample_done % 25) == 0) || sampling.finished()) {
       /* TODO: Use `fmt`. */
-      std::string re_info = "Rendering " + std::to_string(sampling.sample_index()) + " / " +
-                            std::to_string(sampling.sample_count()) + " samples";
+      std::string re_info = "Rendering " + std::to_string(sample_done) + " / " +
+                            std::to_string(sample_total) + " samples";
       RE_engine_update_stats(engine, nullptr, re_info.c_str());
     }
 
@@ -858,6 +868,7 @@ void Instance::render_frame(RenderEngine *engine, RenderLayer *render_layer, con
   }
 
   if (adaptive_stopped_early) {
+    RE_engine_update_progress(engine, 1.0f);
     std::string re_info = "Rendering " + std::to_string(sampling.sample_index()) + " / " +
                           std::to_string(sampling.sample_count()) + " samples";
     RE_engine_update_stats(engine, nullptr, re_info.c_str());
@@ -866,9 +877,11 @@ void Instance::render_frame(RenderEngine *engine, RenderLayer *render_layer, con
 
   main_view.release_cached_gbuffer();
 
-  this->film.cryptomatte_sort();
+  if (!cancelled_before_first_sample) {
+    this->film.cryptomatte_sort();
 
-  this->render_read_result(render_layer, view_name);
+    this->render_read_result(render_layer, view_name);
+  }
 
   if (!is_viewport()) {
     double time_elapsed = BLI_time_now_seconds() - start_time;

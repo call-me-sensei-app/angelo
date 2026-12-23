@@ -193,13 +193,13 @@ class CountingTests(unittest.TestCase):
     """A batch is one operation; what it expands to has its own bounds."""
 
     def test_a_batch_is_one_of_the_programs_operations_whatever_it_makes(self):
-        operations = [POST, batch(array=[{"step": [1, 0, 0], "count": 100}])] + [
+        operations = [POST, batch(array=[{"step": [1, 0, 0], "count": MAX_OPERATIONS}])] + [
             {"kind": "transform", "target": "$post_%d" % index, "parameters": {"rotation": [0, 0, 0.1]}}
             for index in range(2, MAX_OPERATIONS)]
         canonical = validate_program(program(*operations))
         self.assertEqual(len(canonical["operations"]), MAX_OPERATIONS)
-        self.assertEqual(batch_spec.copies(canonical["operations"][1]["parameters"]), 99)
-        with self.assertRaisesRegex(ValueError, "1-32 bounded operations"):
+        self.assertEqual(batch_spec.copies(canonical["operations"][1]["parameters"]), MAX_OPERATIONS - 1)
+        with self.assertRaisesRegex(ValueError, f"1-{MAX_OPERATIONS} bounded operations"):
             validate_program(program(*operations, operations[-1]))
 
     def test_copies_are_bounded_per_batch_and_per_program(self):

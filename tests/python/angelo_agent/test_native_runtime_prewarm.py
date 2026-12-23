@@ -41,6 +41,10 @@ SIGNED_IN = json.dumps({"loggedIn": True, "subscriptionType": "max", "authMethod
 
 class ClaudePrewarmTests(unittest.TestCase):
     def setUp(self):
+        import os
+        env = patch.dict(os.environ, {"ANGELO_CLAUDE_DIRECT_TOOLS": "0"})
+        env.start()
+        self.addCleanup(env.stop)
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.launches, self.probes, self.version, self.probe_delay = [], [], SUPPORTED, 0.0

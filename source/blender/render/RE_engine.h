@@ -82,6 +82,12 @@ enum RenderEngineFlag {
   /** Angelo: the engine's #RenderEngineType.update ran for a bake (its session exists): a kept engine's next
    * pass bakes in that session, without another update. */
   RE_ENGINE_BAKE_SYNCED = (1 << 12),
+  /** Angelo: a Cycles engine kept transiently across consecutive agent RENDERED looks without
+   * mutating Scene.render.use_persistent_data (released on idle, file load, or next ordinary render). */
+  RE_ENGINE_LOOK_KEPT = (1 << 13),
+  /** Angelo: an invisible agent RENDERED look (DisplayNone) that needs no display driver and can
+   * use headless batch scheduling on GPU devices. */
+  RE_ENGINE_LOOK_HEADLESS = (1 << 14),
 };
 
 extern ListBaseT<RenderEngineType> R_engines;

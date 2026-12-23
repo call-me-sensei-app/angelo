@@ -126,6 +126,7 @@ def key_placeholder(mode, editing=False):
         return iface_("Leave blank to keep the current key")
     return {
         "higgsfield_api": iface_("Paste your Higgsfield Key ID"),
+        "kling_api": iface_("Paste your Kling AI API key"),
         "scenario_api": iface_("Paste your Scenario API key"),
         "magnific_api": iface_("Paste your Freepik API key"),
     }.get(mode) or iface_("Paste your API key")
@@ -143,6 +144,7 @@ def secret_placeholder(mode, editing=False):
 def key_hint(mode):
     return {
         "higgsfield_api": iface_("Find your Key ID and Key secret in Higgsfield Cloud. Verification is deferred until generation."),
+        "kling_api": iface_("Create a Kling API key in the Kling AI Developer Console (not legacy AK/SK). Verification is deferred until generation."),
         "scenario_api": iface_("Find your API key and API secret in Scenario Settings. Verification is deferred until generation."),
         "magnific_api": iface_("Freepik API key (x-freepik-api-key). Verification is deferred until generation."),
     }.get(mode, "")

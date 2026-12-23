@@ -11,26 +11,27 @@ from .ui_text import iface_, n_, plural_
 WARN, ERROR, INFO = "warn", "error", "info"   # i18n: notice kinds (ui_kit_status), never shown
 CAPTURE = n_("Import Capture")
 FULL = n_("The recording is full (an hour): later frames are not kept. Press Stop and Key.")
-LIVE_TITLE = n_("Live from a phone")
-LIVE_ABOUT = n_("Stream a phone's face tracking onto this face: Live Link Face, iFacialMocap or any app that sends "
-                "ARKit names. Phone and computer must be on the same network.")
+LIVE_TITLE = n_("Live face capture")
+LIVE_ABOUT = n_("Stream facial tracking from Live Link Face, iFacialMocap / MeowFace, VMC / OSC, OpenSeeFace, "
+                "or Rokoko Studio Live (use VRM Sandbox for full-body retargeting).")
 GO_LIVE, STOP_LIVE = n_("Go Live"), n_("Stop Live")
 RECORD, STOP_RECORD = n_("Record"), n_("Stop and Key")
-RECORD_WAITS = n_("Record starts once the phone's frames arrive.")
+RECORD_WAITS = n_("Record starts once tracking frames arrive.")
 COPY, COPIED = n_("Copy"), n_("Copied")
 OTHER_SENDER = n_("Another device is sending too")
 OTHER_SENDER_WHY = n_("Frames from {sender} are left out: this face follows {pinned}.")
 USE_OTHER = n_("Use This Device")
 STOPPED = n_("Live stopped")
 STOPPED_WHY = n_("The receiver ended. Press Stop Live, then Go Live again.")
-WAITING = n_("Waiting for the phone")
-WAITING_WHY = n_("In the app, set the target to {address}, port {port}.")
+WAITING = n_("Waiting for tracking stream")
+WAITING_WHY = n_("In your tracking app, set the target to {address}, port {port}.")
 RECEIVING = n_("{frames} from {app} at {sender}")
-QUIET = n_("The phone stopped sending")
-QUIET_WHY = n_("Check the app is still streaming and on the same network. Nothing is lost: the face keeps its last "
-               "frame.")
+QUIET = n_("The tracking stream paused")
+QUIET_WHY = n_("Check the app is still streaming and reachable. Nothing is lost: the face keeps its last frame.")
 RECORDING, LIVE = n_("Recording: {seconds} s"), n_("Live")
-STREAMS = {"Live Link Face": "Live Link Face",   # i18n: an app's name, untranslated
+STREAMS = {"Live Link Face": "Live Link Face",   # i18n: app names, untranslated
+           "OpenSeeFace": "OpenSeeFace",         # i18n: app name, untranslated
+           "Rokoko": "Rokoko Studio Live",       # i18n: app name, untranslated
            "text": n_("a name-value stream"), "JSON": n_("a JSON stream"), "OSC": n_("an OSC stream")}
 UNREADABLE = n_("{packets} could not be read")
 QUIET_AFTER = 1.5   # Seconds without a frame before the phone counts as gone quiet.

@@ -7,8 +7,8 @@ Angelo's MCP server for external AI apps
 
 **Status: 2.4.0** (direct typed tools, parallel external-subagent parts, background file mode, and specialist agent mode).
 
-An external AI app (Claude Code, Codex, Claude Desktop, Cursor, VS Code or any other MCP client) can work with Angelo in
-**three ways** over the same authenticated local MCP transport:
+An external AI app (Claude Code, Codex, DeepSeek Harness, Qwen Code, MiniMax Code, Kimi Code, Claude Desktop, Cursor,
+VS Code or any other MCP client) can work with Angelo in **three ways** over the same authenticated local MCP transport:
 
 * **Direct typed tools** (2.4.0, ``external_direct`` / ``external_mcp_direct``): call Angelo's closed typed 3D tools
   directly (scene inspection, views, mesh/sculpt/UV/material/rig/animation edits, engine checks/exports,
@@ -90,7 +90,7 @@ Angelo:
   ``angelo.external_addon_disable``, both consent-guarded) that turns the add-on off cleanly via Blender's add-on API
   without deleting any user files and turns on or connects Angelo's own MCP server.
 
-External creative MCP servers (such as Fal, Higgsfield, Scenario, or Magnific) compose cleanly alongside Angelo MCP:
+External creative MCP servers (such as Fal, Higgsfield, Kling AI, Scenario, or Magnific) compose cleanly alongside Angelo MCP:
 external agents can keep using their own media-generation MCPs and pass resulting images, textures, or 3D assets into
 Angelo via chat attachments or Media Studio, or configure the provider directly in **Preferences > AI Providers** so
 Angelo's agent can invoke it natively.
@@ -143,6 +143,9 @@ Module                          Responsibility
 ``external_mcp_visibility.py``  The launcher's visibility tools
 ``external_clients.py``         Connected apps: registry and per-app keys
 ``external_setup.py``           Adding Angelo to an app's MCP settings
+``external_setup_harnesses.py`` External MCP setup paths, 900 s timeouts and
+                                snippets for DeepSeek Harness, Qwen Code,
+                                MiniMax Code and Kimi Code
 ``external_ui.py``              Connect, Disconnect, Copy Setup, the status-bar
                                 notice of an app's conversation waiting for the
                                 person
@@ -437,43 +440,56 @@ Connect, Copy Setup and Disconnect invalidate discovery; busy/result changes inv
 setup finishes (including failure or completion between two draws). Live connections are never cached with discovery.
 ``test_native_external_discovery_cache`` covers these rules with a controlled clock and worker.
 
-Preferences > AI Providers > **External AI apps (MCP)** lists Claude Code, Codex, Claude Desktop, Cursor and VS Code,
-each MCP app connected by Copy Setup, and *MCP app* for any other MCP client, each with a button that names what it
-does ("Connect Claude Code", "Connect Codex"; "Copy Setup" for the others and for an app not found). The card says
-what an app gets: *Works through Angelo's agent: sends it messages, follows its progress and sees what it sees.* Every
-button that grants takes only the person's click (``grant_operators.rst``). A click on Connect:
+Preferences > AI Providers > **External AI apps (MCP)** lists Claude Code, Codex, DeepSeek Harness, Qwen Code, MiniMax
+Code, Kimi Code, Claude Desktop, Cursor and VS Code, each MCP app connected by Copy Setup, and *MCP app* for any other
+MCP client, each with a button that names what it does ("Connect Claude Code", "Connect Codex", "Connect Qwen Code",
+"Connect MiniMax Code", "Connect Kimi Code"; "Copy Setup" for DeepSeek Harness, the editor apps, and any app not found).
+The card says what an app gets: *Works through Angelo's agent: sends it messages, follows its progress and sees what it
+sees.* Every button that grants takes only the person's click (``grant_operators.rst``). A click on Connect:
 
-1. records the app in ``<state>/mcp/clients.json`` (owner-only) under its client name (``claude-code``, ``codex``)
-   and writes a fresh 32-byte key to ``<state>/mcp/keys/<name>`` (``0600``, directory ``0700``);
+1. records the app in ``<state>/mcp/clients.json`` (owner-only) under its client name (``claude-code``, ``codex``,
+   ``qwen-code``, ``minimax-code``, ``kimi-code``) and writes a fresh 32-byte key to ``<state>/mcp/keys/<name>``
+   (``0600``, directory ``0700``);
 2. adds one ``angelo`` server entry to that app's settings, which runs the launcher above;
 3. turns on **Allow apps on this computer to reach Angelo** (the CLI's switch).
 
-=============== ======================================================================
-App             Where the entry goes
-=============== ======================================================================
-Claude Code     ``claude mcp add --scope user angelo -- <command>`` (its own CLI)
-Codex           ``$CODEX_HOME/config.toml`` (``~/.codex``), ``[mcp_servers.angelo]``
-                with ``tool_timeout_sec = 900`` and ``startup_timeout_sec = 30``
-=============== ======================================================================
+================ ======================================================================
+App              Where the entry goes
+================ ======================================================================
+Claude Code      ``claude mcp add --scope user angelo -- <command>`` (its own CLI)
+Codex            ``$CODEX_HOME/config.toml`` (``~/.codex``), ``[mcp_servers.angelo]``
+                 with ``tool_timeout_sec = 900`` and ``startup_timeout_sec = 30``
+Qwen Code        ``~/.qwen/settings.json``, ``mcpServers.angelo`` with
+                 ``timeout: 900000``
+MiniMax Code     ``$MINIMAX_DATA_DIR/mcp.json`` (``~/.minimax/mcp.json``),
+                 ``mcpServers.angelo`` with ``timeout: 900000``
+Kimi Code        ``$KIMI_CODE_HOME/mcp.json`` (``~/.kimi-code/mcp.json``),
+                 ``mcpServers.angelo`` with ``toolTimeoutMs: 900000``
+================ ======================================================================
 
-``external_setup`` also knows Claude Desktop, Cursor and VS Code settings (tested), but the card writes settings only
-for the two apps above. Any MCP client can use Angelo with the snippet **Copy Setup** gives: the click is the person's
-act in the window, as Connect is, so it connects the app in Angelo (steps 1 and 3; ``external_copy``) and copies the
-snippet to paste into the app's MCP settings; it never writes the app's own settings.
+DeepSeek Harness configures MCP servers inside a YAML Cordis patch file
+(``$DSH_HOME/profiles/web/cordis.patch.yml`` or the user's active profile), so Angelo never rewrites user YAML in place:
+its row offers **Copy Setup**, which registers the ``deepseek-harness`` client and copies a ``@deepseek-ai/dsh-mcp-client``
+YAML snippet (``transport: stdio``, ``serverName: angelo``, ``toolCallTimeoutMs: 900000``) to paste into the profile's
+``cordis.patch.yml``. ``external_setup`` also knows Claude Desktop, Cursor and VS Code settings (tested), but the card
+writes settings only for the five CLI apps above. Any MCP client can use Angelo with the snippet **Copy Setup** gives:
+the click is the person's act in the window, as Connect is, so it connects the app in Angelo (steps 1 and 3;
+``external_copy``) and copies the snippet to paste into the app's MCP settings; it never writes the app's own settings.
 
 * **Connected** means a record with a key Angelo can read: a record whose key is missing or unusable shows as not
   connected, and Copy Setup registers it again. Copying again otherwise keeps the key.
 * **One client per app**, so attribution, consent and revocation stay per app: Claude Desktop, Cursor and VS Code
   have their own clients (``claude-desktop``, ``cursor``, ``vscode``), and each Copy Setup on the *MCP app* row
   connects a new one (``mcp-app``, ``mcp-app-2``, ...), shown as its own row with its own Disconnect.
-* **The snippet takes the app's form**: a ``[mcp_servers.angelo]`` table for Codex's ``config.toml``, ``servers``
-  with ``"type": "stdio"`` for VS Code, and ``mcpServers`` JSON for the others. It holds no key or token (the
+* **The snippet takes the app's form**: a ``[mcp_servers.angelo]`` table for Codex's ``config.toml``, a
+  ``@deepseek-ai/dsh-mcp-client`` YAML plugin block for DeepSeek Harness's ``cordis.patch.yml``, ``servers`` with
+  ``"type": "stdio"`` for VS Code, and ``mcpServers`` JSON (with 900 s timeouts for Qwen Code, MiniMax Code and Kimi
+  Code) for the others. It holds no key or token (the
   launcher reads the key from Angelo's private store). It does hold the absolute paths of Angelo's bundled Python and
   state folder, which name the account: clipboard managers and sync tools keep what is copied (accepted; nothing
   secret is in it).
-* A connected Claude Code or Codex that is installed without Angelo's entry offers **Connect** again, on the card and in
-  the chat bar (:menuselection:`+ --> Apps and settings --> Connect Claude Code` or
-  :menuselection:`+ --> Apps and settings --> Connect Codex`).
+* A connected Claude Code, Codex, Qwen Code, MiniMax Code or Kimi Code that is installed without Angelo's entry offers
+  **Connect** again, on the card (and in the chat bar for Claude Code and Codex).
 * An entry that starts another Angelo build's server offers **Connect** too ("Two Angelo builds" below).
 * **Disconnect** says what it did: "Removed Angelo from <app>" when it removed the app's entry, or that it
   disconnected in Angelo and the entry, if the person pasted one, is theirs to remove. It deletes the key and the
@@ -510,22 +526,28 @@ On Windows
 
 The same card, buttons, keys and launcher; what differs is where things live (``external_setup``):
 
-=============== ======================================================================
-App             Windows settings file (``%APPDATA%`` = ``AppData\Roaming``)
-=============== ======================================================================
-Claude Code     its own CLI, as on macOS
-Codex           ``%USERPROFILE%\.codex\config.toml`` (``CODEX_HOME`` wins)
-Claude Desktop  ``%APPDATA%\Claude\claude_desktop_config.json``; the Microsoft
-                Store / WinGet (MSIX) build reads only its virtualized copy,
-                ``%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude\...``,
-                which is written whenever that package is installed
-Cursor          ``%USERPROFILE%\.cursor\mcp.json``
-VS Code         ``%APPDATA%\Code\User\mcp.json``
-=============== ======================================================================
+================ ======================================================================
+App              Windows settings file (``%APPDATA%`` = ``AppData\Roaming``)
+================ ======================================================================
+Claude Code      its own CLI, as on macOS
+Codex            ``%USERPROFILE%\.codex\config.toml`` (``CODEX_HOME`` wins)
+DeepSeek Harness ``%USERPROFILE%\.dsh\profiles\web\cordis.patch.yml`` (``DSH_HOME`` wins;
+                 Copy Setup only)
+Qwen Code        ``%USERPROFILE%\.qwen\settings.json``
+MiniMax Code     ``%USERPROFILE%\.minimax\mcp.json`` (``MINIMAX_DATA_DIR`` wins)
+Kimi Code        ``%USERPROFILE%\.kimi-code\mcp.json`` (``KIMI_CODE_HOME`` wins)
+Claude Desktop   ``%APPDATA%\Claude\claude_desktop_config.json``; the Microsoft
+                 Store / WinGet (MSIX) build reads only its virtualized copy,
+                 ``%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude\...``,
+                 which is written whenever that package is installed
+Cursor           ``%USERPROFILE%\.cursor\mcp.json``
+VS Code          ``%APPDATA%\Code\User\mcp.json``
+================ ======================================================================
 
 * **Finding apps.** Besides its settings folder, an app counts as installed where its Windows installer puts it
   (``%LOCALAPPDATA%\AnthropicClaude``, ``%LOCALAPPDATA%\Programs\cursor``, ``...\Microsoft VS Code`` per user or
-  per machine, the Claude MSIX package), and a CLI (``claude``, ``codex``) is also looked for in the folders npm,
+  per machine, the Claude MSIX package), and a CLI (``claude``, ``codex``, ``dsh``, ``qwen``, ``mcode``, ``kimi``) is
+  also looked for in the folders npm,
   pnpm, Volta, Scoop, WinGet and Chocolatey use and in the PATH Windows saved in the registry (an install made after
   Angelo started), as Angelo's own connections find them (``cli_windows``); a folder or program another account could
   change is never used (``ai_providers.rst``, "Only folders nobody else can change").

@@ -21,7 +21,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 from angelo_agent import (alibaba_video, byteplus_video, fal_video, generative, higgsfield_media,  # noqa: E402
-                          magnific_media, scenario_media, studio_generation)
+                          kling_video, magnific_media, scenario_media, studio_generation)
 from angelo_agent.generative import GenerationBinding  # noqa: E402
 from angelo_agent.provider_registry import GENAI, SPECS, model_kind, service_mode  # noqa: E402
 from angelo_agent.studio_generation import StudioJobs  # noqa: E402
@@ -32,6 +32,7 @@ MEDIA = sorted(mode for mode, spec in SPECS.items() if spec.get("group") == GENA
 WORKERS = {("VIDEO", "model_studio_api"): "alibaba", ("VIDEO", "seedream_api"): "byteplus",
            ("VIDEO", "fal_api"): "fal_video", ("3D", "fal_api"): "fal_3d", ("IMAGE", "fal_api"): "fal_image",
            ("VIDEO", "higgsfield_api"): "higgsfield_video", ("IMAGE", "higgsfield_api"): "higgsfield_image",
+           ("VIDEO", "kling_api"): "kling",
            ("IMAGE", "scenario_api"): "scenario", ("IMAGE", "magnific_api"): "magnific"}
 
 
@@ -72,8 +73,9 @@ class Routes(unittest.TestCase):
         workers = {"alibaba": (alibaba_video, "generate"), "byteplus": (byteplus_video, "generate"),
                    "fal_video": (fal_video, "generate"), "fal_3d": (fal_video, "generate_3d"),
                    "fal_image": (fal_video, "generate_image"), "higgsfield_video": (higgsfield_media, "generate_video"),
-                   "higgsfield_image": (higgsfield_media, "generate_image"), "scenario": (scenario_media, "generate"),
-                   "magnific": (magnific_media, "generate"), "generate": (studio_generation, "generate")}
+                   "higgsfield_image": (higgsfield_media, "generate_image"), "kling": (kling_video, "generate"),
+                   "scenario": (scenario_media, "generate"), "magnific": (magnific_media, "generate"),
+                   "generate": (studio_generation, "generate")}
         for kind, service in sorted(generative.ROUTES):
             with self.subTest(kind=kind, service=service):
                 expected = WORKERS.get((kind, service), "generate")
@@ -94,7 +96,7 @@ class Routes(unittest.TestCase):
                 self.assertEqual(calls, [expected])
                 reached.append(expected)
         self.assertEqual(set(reached), {"alibaba", "byteplus", "fal_video", "fal_3d", "fal_image",
-                                        "higgsfield_video", "higgsfield_image", "scenario", "magnific", "generate"})
+                                        "higgsfield_video", "higgsfield_image", "kling", "scenario", "magnific", "generate"})
 
     def test_every_kind_the_catalog_offers_has_a_route(self):
         # Each media connection's own kind and every listed model's kind run on that connection's provider.

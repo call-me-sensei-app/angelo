@@ -54,8 +54,8 @@ from . import (brand_picture, canvas_controls, canvas_rtl, input_policy, live_wi
 from .ui_text import iface_, n_
 
 ASSETS = Path(__file__).resolve().parent / "assets"
-MEDIA = ({"release": "3.2", "kind": "image", "file": "hero-lynx-aqueduct.webp", "credit": n_("Made with Angelo"),
-          "title": n_("Speedster lynx sprinting across a sunlit stone bridge")},)
+MEDIA = ({"release": "3.3", "kind": "image", "file": "hero-marble-awakening.webp", "credit": n_("Made with Angelo"),
+          "title": n_("Marble bust breaking free from fractured stone")},)
 PROMPT = n_("Connect an AI account in the chat to start creating.")
 EXPLORE = n_("Explore the empty scene")
 FADE_SECONDS = 0.35

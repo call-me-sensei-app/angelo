@@ -365,7 +365,11 @@ void GPU_memory_pressure_reclaim(bool critical)
 bool GPU_has_pending_housekeeping()
 {
   GPUBackend *backend = GPUBackend::get();
-  return backend != nullptr && backend->has_pending_housekeeping();
+  if (backend == nullptr) {
+    return false;
+  }
+  return backend->has_pending_housekeeping() || GPU_pass_cache_has_pending() ||
+         GPU_shader_compiler_has_pending_work();
 }
 
 /** \} */

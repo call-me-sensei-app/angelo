@@ -92,7 +92,7 @@ def _enforce_deny_read(raw_norm, resolved, workspaces=()):
                 raise RefusalError(policy_deny_read.TOOL_DENIED, code="READ_ONLY")
 
 
-def require_write_path(raw_path, default_name=None):
+def require_write_path(raw_path, default_name=None, *, forbid_symlinks=False):
     """Validate and resolve an output file or directory path under active server or native guard confinement."""
     text = str(raw_path or "").strip()
     if "\0" in text:
@@ -108,10 +108,13 @@ def require_write_path(raw_path, default_name=None):
             p = Path(text)
             target = p if p.is_absolute() else (job_dir / p)
         raw_norm = Path(os.path.abspath(str(target)))
+        if forbid_symlinks:
+            _check_no_symlinks(raw_norm)
         resolved = Path(os.path.realpath(raw_norm))
         if not _is_within(resolved, job_dir):
             raise RefusalError(f"Output path escapes isolated job workspace: {raw_path!r}", code="READ_ONLY")
         _enforce_deny_read(raw_norm, resolved, workspaces=(job_dir, *roots))
+        _enforce_private_roots(raw_norm, resolved)
         owned_paths.vouch(resolved, persist=False)
         return resolved
 
@@ -119,8 +122,11 @@ def require_write_path(raw_path, default_name=None):
         raise RefusalError("Output path is required", code="VALIDATION")
     expanded = os.path.expanduser(_expand_blend_relative(text))
     raw_norm = Path(os.path.abspath(expanded))
+    if forbid_symlinks:
+        _check_no_symlinks(raw_norm)
     resolved = Path(os.path.realpath(raw_norm))
     _enforce_deny_read(raw_norm, resolved)
+    _enforce_private_roots(raw_norm, resolved)
     try:
         owned_paths.require_writable(resolved)
     except PermissionError as err:

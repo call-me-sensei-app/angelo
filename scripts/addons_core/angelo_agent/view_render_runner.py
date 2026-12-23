@@ -9,12 +9,13 @@ once it is past its budget with samples to show, and puts the person's settings 
 Model-facing text is English and never translated.
 """
 
+import os
 import time
 from pathlib import Path
 
 import bpy
 
-from . import job_deadline, job_render_samples, render_extensions, view_scene_check
+from . import job_deadline, job_render_route, job_render_samples, render_extensions, view_scene_check
 from . import job_failure_reports as failure_reports
 from .job_manager import JobStartError
 from .job_runners import SAMPLES as SAMPLE_PATHS, RenderRunner, native
@@ -25,6 +26,156 @@ NO_IMAGE = "Blender ended the render without writing an image; see its Info log"
 # Settings a look writes besides its render settings (ResultSlot, job_settings.DisplayNone): message-bus keys.
 OTHER_WRITES = frozenset({("RenderSlots", "active_index"), ("PreferencesView", "render_display_type"),
                           ("Preferences", "is_dirty")})
+LOOK_PERSISTENT_ENV = "ANGELO_LOOK_PERSISTENT"
+GPU_LOOK_PERSISTENT_ENV = "ANGELO_GPU_LOOK_PERSISTENT"
+LOOK_PNG_SINK_ENV = "ANGELO_LOOK_PNG_SINK"
+_GPU_PERSISTENT_ENGINES = frozenset({"BLENDER_EEVEE", "BLENDER_WORKBENCH"})
+_GPU_PERSISTENT_EXCLUDED_MODIFIERS = frozenset({
+    "CLOTH", "SOFT_BODY", "FLUID", "DYNAMIC_PAINT", "COLLISION",
+    "PARTICLE_SYSTEM", "PARTICLE_INSTANCE", "OCEAN",
+})
+LOOK_PERSISTENT_TTL_SECONDS = 90.0
+LOOK_PERSISTENT_MAX_AGE_SECONDS = 600.0
+LOOK_PERSISTENT_MAX_REUSES = 30
+LOOK_PERSISTENT_RETRY_SECONDS = 5.0
+
+_persistent_started_at = None
+_persistent_reuse_count = 0
+_persistent_expires_at = None
+
+
+def _look_persistent_enabled():
+    return os.environ.get(LOOK_PERSISTENT_ENV, "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _gpu_look_persistent_enabled():
+    return os.environ.get(GPU_LOOK_PERSISTENT_ENV, "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _look_png_sink_enabled():
+    return os.environ.get(LOOK_PNG_SINK_ENV, "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _scene_allows_gpu_persistent(scene):
+    """Conservative guard for EEVEE/Workbench engine retention across consecutive looks.
+
+    Excludes Freestyle, multiview, motion blur, multi-scene compositing, simulation zones,
+    particles, and physics modifiers until proven safe with A/B parity evidence.
+    """
+    try:
+        render = scene.render
+        if getattr(render, "use_freestyle", False):
+            return False
+        if getattr(render, "use_multiview", False):
+            return False
+        if getattr(render, "use_motion_blur", False):
+            return False
+        if getattr(render, "use_compositing", False):
+            comp_tree = getattr(scene, "compositing_node_group", None) or getattr(scene, "node_tree", None)
+            if comp_tree is not None:
+                for node in getattr(comp_tree, "nodes", ()):
+                    if getattr(node, "mute", False):
+                        continue
+                    ntype = getattr(node, "type", "")
+                    if ntype in {"R_LAYERS", "CRYPTOMATTE_V2", "CRYPTOMATTE"}:
+                        node_scene = getattr(node, "scene", None)
+                        if node_scene is not None and node_scene != scene:
+                            return False
+        for obj in getattr(scene, "objects", ()):
+            if len(getattr(obj, "particle_systems", ())):
+                return False
+            for mod in getattr(obj, "modifiers", ()):
+                mtype = getattr(mod, "type", "")
+                if mtype in _GPU_PERSISTENT_EXCLUDED_MODIFIERS:
+                    return False
+                if mtype == "NODES":
+                    ng = getattr(mod, "node_group", None)
+                    if ng is not None:
+                        for node in getattr(ng, "nodes", ()):
+                            if getattr(node, "type", "") == "SIMULATION_INPUT":
+                                return False
+        return True
+    except Exception:
+        return False
+
+
+def _memory_allows_persistent():
+    """Return False when system RAM is under pressure (do not retain Cycles device/scene caches)."""
+    try:
+        total = job_render_route.physical_mb()
+        if total is not None and total > 0:
+            low, _free = job_render_route.memory_low(total, job_render_route.reserve_mb(total))
+            if low:
+                return False
+    except Exception:
+        pass
+    return True
+
+
+def _timers():
+    return getattr(getattr(bpy, "app", None), "timers", None)
+
+
+def _cancel_persistent_timer():
+    timers = _timers()
+    if timers is not None and timers.is_registered(_idle_persistent_release):
+        timers.unregister(_idle_persistent_release)
+
+
+def _reset_persistent_tracking():
+    global _persistent_started_at, _persistent_reuse_count, _persistent_expires_at
+    _persistent_started_at = None
+    _persistent_reuse_count = 0
+    _persistent_expires_at = None
+
+
+def release_look_persistent(scene=None, *, _from_timer=False):
+    """Disarm and free any Cycles engine transiently kept across consecutive RENDERED looks.
+
+    Returns the native status (0=none, 1=freed, 2=deferred while rendering). When deferred,
+    keeps a short retry timer armed so VRAM/host caches are never orphaned.
+    """
+    if not _from_timer:
+        _cancel_persistent_timer()
+    status = 0
+    try:
+        release = getattr(native(), "look_persistent_release", None)
+        if release is not None:
+            res = release(scene)
+            status = int(res) if isinstance(res, int) else 0
+    except Exception:
+        status = 0
+    if status == 2:
+        if not _from_timer:
+            _schedule_persistent_release(delay=LOOK_PERSISTENT_RETRY_SECONDS)
+    else:
+        _reset_persistent_tracking()
+    return status
+
+
+def _idle_persistent_release():
+    try:
+        is_running = getattr(bpy.app, "is_job_running", lambda _kind: False)
+        if is_running("RENDER") or is_running("OBJECT_BAKE") or is_running("RENDER_PREVIEW"):
+            return LOOK_PERSISTENT_RETRY_SECONDS
+    except Exception:
+        pass
+    now = time.monotonic()
+    if _persistent_expires_at is not None and now < _persistent_expires_at - 0.1:
+        return max(LOOK_PERSISTENT_RETRY_SECONDS, _persistent_expires_at - now)
+    status = release_look_persistent(None, _from_timer=True)
+    return LOOK_PERSISTENT_RETRY_SECONDS if status == 2 else None
+
+
+def _schedule_persistent_release(delay=None):
+    global _persistent_expires_at
+    wait = LOOK_PERSISTENT_TTL_SECONDS if delay is None else float(delay)
+    _persistent_expires_at = time.monotonic() + wait
+    timers = _timers()
+    if timers is None:
+        return
+    _cancel_persistent_timer()
+    timers.register(_idle_persistent_release, first_interval=wait, persistent=True)
 
 
 class LookRunner(RenderRunner):
@@ -37,6 +188,11 @@ class LookRunner(RenderRunner):
         self.unrestored, self.slot, self.over, self.exact_colour = [], None, False, True
         self.mode, self.check, self.scene_check, self.handlers_ran = mode, None, None, []  # Approval mode; check.
         self.unknown = False  # Whether this build could not list message-bus subscribers.
+        self._persistent_armed = False
+        self._headless_armed = False
+        self._sink_armed = False
+        self.cpu_fast_gi = False
+        self.cpu_draft = False
         super().__init__(window, request, None)  # Admission: camera, stereoscopy, File Output nodes, bounds.
 
     def admit(self):
@@ -77,22 +233,86 @@ class LookRunner(RenderRunner):
         self.check = view_scene_check.SceneCheck(self.window, deep=bool(self.handlers_ran))
         self.overrides, self.slot = LookSettings(self.scene, self.identity), ResultSlot()
         try:
-            self.overrides.apply(self._values())
+            values = self._values()
+            self.cpu_fast_gi, self.cpu_draft = job_render_samples.cpu_look_mutations(self.scene, values)
+            self.overrides.apply(values)
             self.slot.enter()
+            if _look_png_sink_enabled() and self.request.get("format", "PNG") == "PNG":
+                sink_arm = getattr(native(), "look_sink_arm", None)
+                if sink_arm is not None:
+                    sink_arm(self.scene, True)
+                    self._sink_armed = True
+            engine = self.scene.render.engine
+            if engine == "CYCLES":
+                headless_arm = getattr(native(), "look_headless_arm", None)
+                if headless_arm is not None:
+                    headless_arm(self.scene, True)
+                    self._headless_armed = True
+            wants_persistent = _look_persistent_enabled() and (
+                engine == "CYCLES"
+                or (engine in _GPU_PERSISTENT_ENGINES
+                    and _gpu_look_persistent_enabled()
+                    and _scene_allows_gpu_persistent(self.scene))
+            )
+            if wants_persistent:
+                now = time.monotonic()
+                aged_out = (
+                    _persistent_started_at is not None
+                    and (now - _persistent_started_at >= LOOK_PERSISTENT_MAX_AGE_SECONDS
+                         or _persistent_reuse_count >= LOOK_PERSISTENT_MAX_REUSES)
+                )
+                if not _memory_allows_persistent():
+                    release_look_persistent(None)
+                else:
+                    if aged_out:
+                        release_look_persistent(None)
+                    _cancel_persistent_timer()
+                    arm = getattr(native(), "look_persistent_arm", None)
+                    if arm is not None:
+                        arm(self.scene, True)
+                        self._persistent_armed = True
             with DisplayNone():
                 self._invoke(bpy.ops.render.render, write_still=True, use_viewport=False)
         except Exception:
-            self._restore()
+            self._restore(release=True)
             raise
         self.began = time.monotonic()
 
-    def _restore(self):
+    def _restore(self, *, release=False):
         try:
             if self.overrides is not None:
                 self.unrestored = self.overrides.restore() or self.unrestored
         finally:   # The person's render slot comes back whatever the settings did (break-it SW-M-1).
-            if self.slot is not None:
-                self.slot.leave()
+            try:
+                if self.slot is not None:
+                    self.slot.leave()
+            finally:
+                if self._sink_armed:
+                    self._sink_armed = False
+                    try:
+                        sink_arm = getattr(native(), "look_sink_arm", None)
+                        if sink_arm is not None:
+                            sink_arm(self.scene, False)
+                    except Exception:
+                        pass
+                if self._headless_armed:
+                    self._headless_armed = False
+                    try:
+                        headless_arm = getattr(native(), "look_headless_arm", None)
+                        if headless_arm is not None:
+                            headless_arm(self.scene, False)
+                    except Exception:
+                        pass
+                if self._persistent_armed:
+                    self._persistent_armed = False
+                    try:
+                        arm = getattr(native(), "look_persistent_arm", None)
+                        if arm is not None:
+                            arm(self.scene, False)
+                    except Exception:
+                        pass
+                if release:
+                    release_look_persistent(None)
 
     def poll(self):
         progress = native().progress(self.scene, self.job_type)
@@ -116,7 +336,9 @@ class LookRunner(RenderRunner):
 
     def finish(self, stopped):
         """Restore the person's settings and slot, then say whether an image exists: ``(status, reason, receipt)``."""
+        global _persistent_started_at, _persistent_reuse_count
         own = list(self.overrides.originals) if self.overrides is not None else []
+        was_persistent_armed = self._persistent_armed
         self._restore()
         if self.check is not None:  # Did anything else change the document meanwhile?
             self.scene_check = self.check.finish(own)
@@ -124,6 +346,19 @@ class LookRunner(RenderRunner):
         job_deadline.catch_up(self)   # Samples its render reported after the last poll.
         # A stopped render still writes the samples that finished; one stopped before its first has none.
         image = self.written() and (not (stopped or self.over) or self.progress > 0)
+        if was_persistent_armed:
+            if image and not stopped and not self.over and _memory_allows_persistent():
+                now = time.monotonic()
+                if _persistent_started_at is None:
+                    _persistent_started_at = now
+                _persistent_reuse_count += 1
+                if (_persistent_reuse_count >= LOOK_PERSISTENT_MAX_REUSES
+                        or now - _persistent_started_at >= LOOK_PERSISTENT_MAX_AGE_SECONDS):
+                    release_look_persistent(self.scene)
+                else:
+                    _schedule_persistent_release()
+            else:
+                release_look_persistent(self.scene)
         checked = {"scene_check": self.scene_check} if self.scene_check is not None else {}
         if stopped:
             return "cancelled", "", dict(checked, image=image)  # The manager's reason stands.
@@ -136,4 +371,4 @@ class LookRunner(RenderRunner):
                                                           failure_reports.take(self.scene, self.job_type))
 
     def abandon(self):
-        self._restore()
+        self._restore(release=True)

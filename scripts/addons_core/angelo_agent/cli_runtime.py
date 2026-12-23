@@ -65,45 +65,44 @@ def _process_path():
 RUNTIMES = {
     "opencode": {"label": "OpenCode", "floor": (1, 19, 6), "ceiling": (1, 19, 6),
                  "relies_on": "acp --pure, HTTP MCP and session config options", "update": "opencode upgrade"},
+    "dsh": {"label": "DeepSeek Harness", "floor": (0, 3, 0), "ceiling": (0, 3, 0),
+            "relies_on": "dsh --profile acp, HTTP MCP and session config options", "update": "npm install -g @deepseek-ai/dsh@latest"},
+    "qwen": {"label": "Qwen Code", "floor": (0, 31, 0), "ceiling": (0, 31, 0),
+             "relies_on": "qwen --acp, HTTP MCP and session config options", "update": "npm install -g @qwen-code/qwen-code@latest"},
+    "mcode": {"label": "MiniMax Code", "floor": (0, 9, 1), "ceiling": (0, 9, 1),
+              "relies_on": "mcode acp, HTTP MCP and session config options", "update": "mcode update"},
+    "kimi": {"label": "Kimi Code", "floor": (1, 0, 0), "ceiling": (1, 7, 2),
+             "relies_on": "kimi acp, HTTP MCP and session config options", "update": "kimi upgrade"},
     # Moved at every release (doc/angelo/ai_providers.rst, "Claude Code's range"): 2.1.354 is the first release
     # exposing Claude Opus 5.6 and Sonnet 5.6 and passed runtime_launch_check.py.
     "claude": {"label": "Claude Code", "floor": (2, 1, 354), "ceiling": (2, 1, 354),
                "relies_on": "stream-json initialize.jsonSchema, systemPrompt, and Opus 5.6 / Sonnet 5.6 model catalog",
                "update": "claude update, npm install -g @anthropic-ai/claude-code or brew upgrade --cask claude-code"},
-    # 0.162.0-alpha.2 (the ChatGPT app's bundled Codex from 2026-10-09) passed the release's zero-failure
-    # gates; a pre-release counts as its release (0, 162, 0).
     "codex": {"label": "Codex", "floor": (0, 160, 0), "ceiling": (0, 162, 0),
               "relies_on": "app-server experimentalApi and the undocumented -c keys",
               "update": "npm install -g @openai/codex, or brew upgrade --cask codex"},
-    # Google's official Antigravity CLI, for its ACP server (``agy acp``, doc/angelo/ai_providers.rst, "Gemini
-    # subscription"): the floor is 1.5.16, the first release that honours ``AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1``
-    # for per-home OAuth isolation off the shared OS keyring (Windows Credential Manager / macOS Keychain); the
-    # ceiling is the newest release verified live.
     "agy": {"label": "Antigravity CLI", "floor": (1, 5, 16), "ceiling": (1, 6, 1),
             "relies_on": "agy acp with session config options and file token storage isolation", "update": "agy update"},
 }
 INSTALL = {"opencode": "npm install -g opencode-ai", "claude": "npm install -g @anthropic-ai/claude-code, or brew install --cask claude-code",
-           "codex": "npm install -g @openai/codex, or brew install --cask codex",
-           "agy": "curl -fsSL https://antigravity.google/cli/install.sh | bash"}
-# Linux has no Homebrew casks: Claude Code's own installer or npm, and npm for Codex (a release bundles its own).
+           "codex": "npm install -g @openai/codex, or brew install --cask codex", "agy": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+           "dsh": "npm install -g @deepseek-ai/dsh", "qwen": "npm install -g @qwen-code/qwen-code, or brew install qwen-code",
+           "mcode": "npm install -g @minimax-ai/code", "kimi": "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash"}
 LINUX_INSTALL = {"opencode": "npm install -g opencode-ai", "claude": "curl -fsSL https://claude.ai/install.sh | bash, or npm install -g @anthropic-ai/claude-code",
-                 "codex": "npm install -g @openai/codex",
-                 "agy": "curl -fsSL https://antigravity.google/cli/install.sh | bash"}
+                 "codex": "npm install -g @openai/codex", "agy": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+                 "dsh": "npm install -g @deepseek-ai/dsh", "qwen": "npm install -g @qwen-code/qwen-code",
+                 "mcode": "npm install -g @minimax-ai/code", "kimi": "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash"}
 LINUX_UPDATE = {"opencode": "opencode upgrade", "claude": "claude update, or npm install -g @anthropic-ai/claude-code",
-                "codex": "npm install -g @openai/codex", "agy": "agy update"}
+                "codex": "npm install -g @openai/codex", "agy": "agy update", "dsh": "npm install -g @deepseek-ai/dsh@latest",
+                "qwen": "npm install -g @qwen-code/qwen-code@latest", "mcode": "mcode update", "kimi": "kimi upgrade"}
 CODEX_BUNDLE = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
 
 PROBE_SECONDS = 2.0          # The login-shell probe is killed after this long, once per process.
 PROBE_OUTPUT_LIMIT = 16384   # Bytes of its output read; a profile that prints more is ignored.
 VERSION_DIRECTORIES = 6      # Newest nvm/fnm node versions searched; never an unbounded walk.
-# Under ~: version managers and package-manager prefixes, then the CLIs' own install locations.
-# ``.claude/local`` is Claude Code's own per-user install; ``.linuxbrew`` and ``.nix-profile`` are Homebrew on Linux
-# and Nix's per-user profile.
 HOME_DIRECTORIES = (".local/bin", ".npm-global/bin", ".volta/bin", ".asdf/shims", ".local/share/mise/shims",
                     ".nodenv/shims", ".bun/bin", ".yarn/bin", "Library/pnpm", ".local/share/pnpm", ".cargo/bin",
                     ".claude/local", ".linuxbrew/bin", ".nix-profile/bin")
-# Then Snap and Nix's shared profiles: a Linux desktop launcher's PATH often lacks them. Homebrew on Linux is found
-# through HOMEBREW_PREFIX (its shellenv exports it) or ~/.linuxbrew.
 SYSTEM_DIRECTORIES = ("/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/usr/bin", "/snap/bin",
                       "/nix/var/nix/profiles/default/bin", "/run/current-system/sw/bin")
 VERSION_HOMES = (".nvm/versions/node", ".local/share/fnm/node-versions", "Library/Application Support/fnm/node-versions")
@@ -271,8 +270,10 @@ def _find_executable(name, configured=""):
         if _is_executable(candidate):
             return candidate
     directories = known_directories()
-    if name == "opencode":
-        directories = (str(Path.home() / ".opencode" / "bin"), *directories)
+    extra = {"opencode": (".opencode/bin",), "dsh": (".dsh/bin",), "qwen": (".qwen/bin",),
+             "mcode": (".minimax/bin",), "kimi": (".kimi-code/bin", ".kimi/bin")}.get(name, ())
+    if extra:
+        directories = (*(str(Path.home() / rel) for rel in extra), *directories)
     found = shutil.which(name, path=os.pathsep.join(directories))
     if found:
         return found
@@ -292,12 +293,12 @@ def _find_executable(name, configured=""):
 _chosen = (("codex", ""), ("claude", ""))
 
 
-def choose(codex_path="", claude_path="", opencode_path=""):
+def choose(codex_path="", claude_path="", opencode_path="", **extra):
     """Take the person's chosen executables as read from Preferences now (the main thread)."""
     global _chosen
-    value = (("codex", str(codex_path or "")), ("claude", str(claude_path or "")),
-             ("opencode", str(opencode_path or "")))
-    if value != _chosen:
+    items = [("codex", str(codex_path or "")), ("claude", str(claude_path or "")), ("opencode", str(opencode_path or ""))]
+    items += [(key, str(extra.get(key) or "")) for key in ("dsh", "qwen", "mcode", "kimi")]
+    if (value := tuple(items)) != _chosen:
         _chosen = value
 
 

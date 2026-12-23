@@ -8,6 +8,7 @@ from pathlib import Path
 import secrets
 import threading
 import time
+import urllib.parse
 
 from . import web_preview_frame
 from .web_preview_server import (
@@ -27,6 +28,8 @@ MAX_STREAM_SECONDS = 3600.0
 DEFAULT_PAGE_STRINGS = {
     "title": "Headless Live Preview",
     "live": "Live",
+    "parked": "Sleeping · Scene saved",
+    "waking": "Restoring scene...",
     "updating": "Updating...",
     "offline": "Angelo closed the preview",
     "failed": "The last export failed; showing the previous preview",
@@ -102,19 +105,41 @@ def default_fonts():
     return {}
 
 
+def validate_frame_ancestors(raw):
+    """Validate optional ``frame-ancestors`` origins (strict explicit ``https://`` origins only)."""
+    if not raw:
+        return ()
+    items = raw.replace(",", " ").split() if isinstance(raw, str) else list(raw)
+    valid = []
+    for item in items:
+        s = str(item or "").strip().rstrip("/")
+        if not s:
+            continue
+        pu = urllib.parse.urlparse(s)
+        if pu.scheme != "https" or not pu.netloc or pu.path or pu.query or pu.fragment or "*" in pu.netloc:
+            raise ValueError(f"Invalid preview frame-ancestors origin (explicit https:// origin required): {s!r}")
+        origin = f"https://{pu.netloc}"
+        if origin not in valid:
+            valid.append(origin)
+    return tuple(valid)
+
+
 class HeadlessPreviewSite:
     """Thread-safe Three.js live preview site mountable on ``angelo_server`` (``/v1/preview/<token>/``).
 
     Pure standard library (zero ``bpy`` dependency). Enforces strict CSP, token isolation,
-    bounded SSE streams, and live reloads without exposing any other session or server route.
+    bounded SSE streams (automatically closed when parked for serverless scale-to-zero), and
+    live reloads without exposing any other session or server route.
     """
 
     def __init__(self, *, token=None, extra_files=None, marks=None, session_id="",
-                 max_streams=MAX_PREVIEW_STREAMS, max_stream_seconds=MAX_STREAM_SECONDS):
+                 max_streams=MAX_PREVIEW_STREAMS, max_stream_seconds=MAX_STREAM_SECONDS,
+                 frame_ancestors=None):
         self.token = str(token or secrets.token_urlsafe(18))
         self.session_id = str(session_id or "")
         self.max_streams = max(1, int(max_streams))
         self.max_stream_seconds = max(1.0, float(max_stream_seconds))
+        self.frame_ancestors = validate_frame_ancestors(frame_ancestors)
         html = (PAGE_ROOT / "index.html").read_text(encoding="utf-8")
         applied_marks = {"<!--WORDMARK-->": default_wordmark()}
         if marks:
@@ -122,14 +147,23 @@ class HeadlessPreviewSite:
         for mark, value in applied_marks.items():
             html = html.replace(mark, value)
         self._page = html.encode("utf-8")
-        self.policy = page_policy(html)
+        base_policy = page_policy(html)
+        if self.frame_ancestors:
+            anc = " ".join(self.frame_ancestors)
+            self.policy = base_policy.replace("frame-ancestors 'none'", f"frame-ancestors 'self' {anc}")
+        else:
+            self.policy = base_policy
         self._extra = dict(default_fonts() if extra_files is None else extra_files)
         self.closed = False
+        self._parked = False
+        self._waking = False
         self._changed = threading.Condition()
         self._version = 0
         self._scene = b""
+        self._headless_caps = {"compare": False, "pins": False, "diff": False}
         self._report = json.dumps(
             {"status": "ok", "version": 0, "scene_version": 0, "lang": "en",
+             "capabilities": self._headless_caps,
              "strings": DEFAULT_PAGE_STRINGS, "budget": {}, "findings": [], "settings": {}},
             ensure_ascii=False,
         ).encode("utf-8")
@@ -154,12 +188,15 @@ class HeadlessPreviewSite:
             if self.closed:
                 return self._version
             next_v = self._version + 1
+            self._parked = False
+            self._waking = False
             if scene_bytes is not None:
                 self._scene = bytes(scene_bytes)
             if report is not None:
                 merged = dict(report)
                 merged.setdefault("strings", DEFAULT_PAGE_STRINGS)
                 merged.setdefault("lang", "en")
+                merged.setdefault("capabilities", self._headless_caps)
                 merged["version"] = next_v
                 self._report = json.dumps(merged, ensure_ascii=False).encode("utf-8")
             if isinstance(focus, dict) and set(focus) >= {"selected", "active", "camera"}:
@@ -211,12 +248,53 @@ class HeadlessPreviewSite:
         if not head and body:
             handler.wfile.write(body)
 
+    def snapshot_bytes(self):
+        """Return ``(scene_glb_bytes, report_json_bytes)`` for durable parked-session persistence."""
+        with self._changed:
+            return bytes(self._scene), bytes(self._report)
+
+    def mark_parked(self, *, parked_at=None):
+        """Mark preview as parked/sleeping and close open SSE streams so serverless instances scale to zero."""
+        with self._changed:
+            if self.closed:
+                return
+            self._parked = True
+            self._waking = False
+            try:
+                rep = json.loads(self._report.decode("utf-8"))
+            except Exception:  # noqa: BLE001
+                rep = {}
+            rep["status"] = "parked"
+            rep["parked_at"] = float(parked_at) if parked_at is not None else time.time()
+            rep.setdefault("strings", DEFAULT_PAGE_STRINGS)
+            rep.setdefault("capabilities", self._headless_caps)
+            rep["scene_available"] = bool(self._scene)
+            self._report = json.dumps(rep, ensure_ascii=False).encode("utf-8")
+            self._changed.notify_all()
+
+    def mark_waking(self):
+        """Announce that a parked session is restoring its Blender worker."""
+        with self._changed:
+            if self.closed:
+                return
+            self._waking = True
+            try:
+                rep = json.loads(self._report.decode("utf-8"))
+            except Exception:  # noqa: BLE001
+                rep = {}
+            rep["status"] = "waking"
+            rep.setdefault("strings", DEFAULT_PAGE_STRINGS)
+            rep.setdefault("capabilities", self._headless_caps)
+            self._report = json.dumps(rep, ensure_ascii=False).encode("utf-8")
+            self._changed.notify_all()
+
     def _security_headers(self, handler):
         handler.send_header("Cache-Control", "no-store")
         handler.send_header("Content-Security-Policy", self.policy)
         handler.send_header("X-Content-Type-Options", "nosniff")
         handler.send_header("Referrer-Policy", "no-referrer")
-        handler.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        corp = "cross-origin" if self.frame_ancestors else "same-origin"
+        handler.send_header("Cross-Origin-Resource-Policy", corp)
 
     def static(self, name):
         if name in ("", "index.html"):
@@ -327,7 +405,7 @@ class HeadlessPreviewSite:
                 with self._changed:
                     if (self._version == seen and self.captures_asked == asked
                             and self.viewports == drawn and self.focuses == focused
-                            and not self.closed):
+                            and not self.closed and not self._parked):
                         remaining = max(0.05, min(EVENT_WAIT, deadline - time.monotonic()))
                         self._changed.wait(remaining)
                     version = self._version
@@ -335,8 +413,13 @@ class HeadlessPreviewSite:
                     viewport = self.viewports
                     focus_v = self.focuses
                     closed = self.closed
+                    parked = self._parked
                 if closed:
                     handler.wfile.write(b"event: closed\ndata: {}\n\n")
+                    handler.wfile.flush()
+                    break
+                if parked:
+                    handler.wfile.write(b'event: parked\ndata: {"state":"parked"}\n\n')
                     handler.wfile.flush()
                     break
                 if version != seen:

@@ -33,31 +33,36 @@ class ProgramLimitRemedies(unittest.TestCase):
         self.assertNotIn("limited", text)
 
     def test_each_set_names_its_own_count_and_shared_bound(self):
+        cap = program_spec.MAX_INPUT_OBJECTS
         for key in ("read_set", "write_set"):
             with self.subTest(key=key):
-                text = self.refusal(**{key: [binding(i) for i in range(65)]})
-                self.assertIn(key + " lists 65", text)
-                self.assertIn("at most 64", text)
+                text = self.refusal(**{key: [binding(i) for i in range(cap + 1)]})
+                self.assertIn(f"{key} lists {cap + 1}", text)
+                self.assertIn(f"at most {cap}", text)
                 self.assertIn("read_set and write_set together", text)
                 self.assertIn("split", text)
 
     def test_combined_count_names_scene_settings_truthfully(self):
-        text = self.refusal(read_set=[binding(i) for i in range(40)],
-                            write_set=[binding(i) for i in range(40, 80)])
-        self.assertIn("binds 80 existing objects and scene settings", text)
-        self.assertIn("at most 64", text)
+        cap = program_spec.MAX_INPUT_OBJECTS
+        half = cap // 2 + 16
+        text = self.refusal(read_set=[binding(i) for i in range(half)],
+                            write_set=[binding(i) for i in range(half, half * 2)])
+        self.assertIn(f"binds {half * 2} existing objects and scene settings", text)
+        self.assertIn(f"at most {cap}", text)
         self.assertIn("split", text)
 
     def test_shared_entries_still_count_once_and_exact_boundary_is_admitted(self):
-        entries = [binding(i) for i in range(64)]
+        cap = program_spec.MAX_INPUT_OBJECTS
+        entries = [binding(i) for i in range(cap)]
         result = program_spec.validate_program("angelo_scene_program", arguments(read_set=entries, write_set=entries))
         self.assertEqual(result["read_set"], entries)
         self.assertEqual(result["write_set"], entries)
 
     def test_operation_overflow_names_count_and_existing_bound(self):
-        text = self.refusal(operations=[{}] * 33)
-        self.assertIn("1-32 bounded operations", text)
-        self.assertIn("this one has 33", text)
+        cap = program_spec.MAX_OPERATIONS
+        text = self.refusal(operations=[{}] * (cap + 1))
+        self.assertIn(f"1-{cap} bounded operations", text)
+        self.assertIn(f"this one has {cap + 1}", text)
         self.assertIn("split", text)
 
     def test_numbers_follow_enforcing_constants(self):
@@ -66,9 +71,10 @@ class ProgramLimitRemedies(unittest.TestCase):
             self.assertIn("1-2 bounded operations", self.refusal(operations=[{}] * 3))
 
     def test_empty_or_nonlist_operations_keep_their_existing_refusal(self):
+        cap = program_spec.MAX_OPERATIONS
         for operations in ([], {}, None):
             with self.subTest(operations=operations):
-                self.assertEqual(self.refusal(operations=operations), "A native program requires 1-32 bounded operations")
+                self.assertEqual(self.refusal(operations=operations), f"A native program requires 1-{cap} bounded operations")
 
 
 if __name__ == "__main__":

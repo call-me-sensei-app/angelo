@@ -132,7 +132,8 @@ def atomic_write_and_verify(filepath, write_fn, verify_fn, *, readback_hook=None
                 if i.get("severity") == "error"
             )
             raise ValueError(f"{label} verification failed: {errs or 'invalid output'}")
-        os.replace(tmp_path, filepath)
+        from . import shared_replace
+        shared_replace.replace(tmp_path, filepath)
         tmp_path = None
     finally:
         if tmp_path is not None:

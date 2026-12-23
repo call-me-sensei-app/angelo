@@ -16,18 +16,76 @@ import json
 from .plan_kinds import CLAUDE_CORE_ACTIONS, DEFERRED_TOOLS
 from .plan_schema import PLAN_MIN_SHARED_BYTES, SCRIPT_TARGETS, plan_arguments, without_lengths
 from .schema_compaction import compact_nullable_scalars, compact_schema
+from . import schema_dialects, tier0_surface
 from .tagged_unions import discriminated
+from .tool_guidance import described
 from .tool_specs import TOOLS, TOOL_MAP, declared
+from .v330_tools_registry import V330_NAMES
 
 DEFERRED_DESCRIPTION = "Deferred: angelo_agent_capabilities family TOOLS."
+# Direct-tools route promotes v3.3.0 Tier-0 query/measure/catalog tools to exact schemas
+# and uses lean typed stubs for deferred/demoted tools (zero bare {"type":"object"} shells).
+DIRECT_DEFERRED_TOOLS = (DEFERRED_TOOLS | tier0_surface.DEMOTED_LEGACY_TOOLS) - V330_NAMES
+_STUB_DISCRIMINATORS = frozenset({
+    "op", "operation", "mode", "kind", "action", "type", "family", "recipe", "target", "name", "job", "id",
+})
+
+
+def _one_line_desc(text, limit=92):
+    clean = " ".join(str(text or "").split())
+    if len(clean) <= limit:
+        return clean
+    first = clean.split(". ", 1)[0]
+    if 16 <= len(first) <= limit:
+        return first if first.endswith(".") else first + "."
+    return clean[: limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
+
+
+def _lean_deferred_stub(tool, allowed, *, max_optional=2):
+    """Build a compact typed stub preserving required + discriminator/enum properties."""
+    stub = schema_dialects.thin_typed_stub(tool, max_desc=48)
+    schema = stub["inputSchema"]
+    props = schema.get("properties") or {}
+    req = list(schema.get("required") or ())
+    if not props:
+        out_schema = {"type": "object", "properties": {}, "additionalProperties": False}
+    else:
+        keep = list(req)
+        extras = [k for k, v in props.items()
+                  if k not in keep and isinstance(v, dict) and ("enum" in v or k in _STUB_DISCRIMINATORS)]
+        extras.sort(key=lambda k: (0 if "enum" in props[k] else 1))
+        keep.extend(extras[:max_optional])
+        if not keep:
+            keep = list(props)[:max_optional]
+        out_schema = {"type": "object", "properties": {k: props[k] for k in keep}}
+        if req:
+            out_schema["required"] = req
+        if len(keep) < len(props):
+            out_schema["additionalProperties"] = True
+    raw_desc = described(tool.get("description", ""), allowed)
+    lead = _one_line_desc(raw_desc, limit=38) if raw_desc else tool["name"]
+    if allowed is None or "angelo_agent_capabilities" in allowed:
+        desc = "%s (angelo_agent_capabilities)" % lead.rstrip(".")
+    else:
+        desc = lead
+    return {"name": tool["name"], "description": desc, "inputSchema": out_schema}
 
 
 def _build_tools(allowed):
     tools = []
     for tool in declared(allowed):   # A lead's "every tool" never lists a worker's own progress tool (P1-6 L).
         name = tool["name"]
-        if name in DEFERRED_TOOLS:
-            tools.append({"name": name, "description": DEFERRED_DESCRIPTION, "inputSchema": {"type": "object"}})
+        if name in DIRECT_DEFERRED_TOOLS:
+            tools.append(_lean_deferred_stub(tool, allowed))
+            continue
+        desc = _one_line_desc(described(tool.get("description", ""), allowed), limit=92) or name
+        if name == "angelo_scene_program":
+            schema = schema_dialects.slim_program_envelope(tool["inputSchema"])
+            tools.append({"name": name, "description": desc, "inputSchema": object_root(schema)})
+            continue
+        if name == "angelo_scene_verify":
+            schema = schema_dialects.slim_verify_envelope(tool["inputSchema"])
+            tools.append({"name": name, "description": desc, "inputSchema": object_root(schema)})
             continue
         schema = without_lengths(plan_arguments(tool, CLAUDE_CORE_ACTIONS))
         if name == "angelo_execute_python":
@@ -35,8 +93,7 @@ def _build_tools(allowed):
                 schema["properties"][field] = dict(schema["properties"][field], description=target)
         schema = object_root(compact_nullable_scalars(
             compact_schema(discriminated(schema), min_shared_bytes=PLAN_MIN_SHARED_BYTES)))
-        # No description, as the plan's variants have none: the instructions carry each tool's guidance.
-        tools.append({"name": name, "inputSchema": schema})
+        tools.append({"name": name, "description": desc, "inputSchema": schema})
     return json.dumps(tools, ensure_ascii=False, sort_keys=False, separators=(",", ":"))
 
 
@@ -111,39 +168,12 @@ def tool_list(allowed=None):
     cache_key = tool_specs._catalog_cache_key() if TOOLS is tool_specs.TOOLS else None
     if cache_key is None:
         return json.loads(_build_tools(allowed_key))
-    return json.loads(_tools(allowed_key, (cache_key, DEFERRED_TOOLS, CLAUDE_CORE_ACTIONS)))
-
-
-_JSON_TYPES = {"integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
-               "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
-               "boolean": lambda v: isinstance(v, bool), "array": lambda v: isinstance(v, list),
-               "object": lambda v: isinstance(v, dict), "null": lambda v: v is None}
+    return json.loads(_tools(allowed_key, (cache_key, DIRECT_DEFERRED_TOOLS, CLAUDE_CORE_ACTIONS)))
 
 
 def typed_arguments(name, arguments):
-    """A deferred tool's arguments with the values the transport turned into strings decoded again.
-
-    A deferred tool is declared with no properties (``DEFERRED_DESCRIPTION``), and Claude's tool calls carry the
-    value of a property no schema types as a string: Opus wrote ``"frame_start": "60"`` to angelo_job_start on this
-    route where the plan route's JSON carried ``60`` (Windows A/B round 1, 3 of 3 bridge trials, each refused). A
-    top-level string is decoded only where the tool's exact schema gives that property non-string types and the
-    string is JSON of one of them; anything else stays as sent, and ``validate_call`` still checks every call
-    exactly. Core tools declare their schemas, so their values arrive typed and are left alone.
-    """
-    if name not in DEFERRED_TOOLS or not isinstance(arguments, dict):
+    """Decode unambiguous stringified JSON arguments on all direct tools (v3.3.0)."""
+    if not isinstance(arguments, dict) or name not in TOOL_MAP:
         return arguments
-    properties = TOOL_MAP[name]["inputSchema"].get("properties", {})
-    typed = dict(arguments)
-    for key, value in arguments.items():
-        schema = properties.get(key)
-        kinds = schema.get("type") if isinstance(schema, dict) else None
-        kinds = kinds if isinstance(kinds, list) else [kinds]
-        if not isinstance(value, str) or not kinds or "string" in kinds or not all(k in _JSON_TYPES for k in kinds):
-            continue
-        try:
-            decoded = json.loads(value)
-        except ValueError:
-            continue
-        if any(_JSON_TYPES[kind](decoded) for kind in kinds):
-            typed[key] = decoded
-    return typed
+    coerced, _warnings = schema_dialects.coerce_direct_arguments(name, arguments, TOOL_MAP)
+    return coerced

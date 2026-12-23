@@ -77,7 +77,7 @@ class ToolTests(unittest.TestCase):
     def test_arguments_default_and_refuse(self):
         self.assertIn(EXPORT, ENGINE_NAMES)
         spec = next(tool for tool in ENGINE_TOOLS if tool["name"] == EXPORT)
-        self.assertEqual(set(spec["inputSchema"]["properties"]["target"]["enum"]), {"UNITY", "UNREAL", "GODOT", "ROBLOX"})
+        self.assertEqual(set(spec["inputSchema"]["properties"]["target"]["enum"]), {"UNITY", "UNREAL", "GODOT", "ROBLOX", "VRCHAT"})
         unity = validate_engine(EXPORT, {"target": "UNITY"})
         self.assertEqual((unity["format"], unity["output"], unity["selection_only"]), ("FBX", "engine/unity.fbx", False))
         self.assertEqual(validate_engine(EXPORT, {"target": "GODOT"})["output"], "engine/godot.glb")

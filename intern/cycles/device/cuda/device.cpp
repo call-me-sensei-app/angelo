@@ -26,17 +26,29 @@ bool device_cuda_init()
 #if !defined(WITH_CUDA)
   return false;
 #elif defined(WITH_CUDA_DYNLOAD)
-  static bool initialized = false;
+  static bool driver_initialized = false;
+  static int cuew_result = CUEW_ERROR_OPEN_FAILED;
   static bool result = false;
 
-  if (initialized) {
-    return result;
+  if (result) {
+    return true;
   }
 
-  initialized = true;
-  int cuew_result = cuewInit(CUEW_INIT_CUDA);
+  if (!driver_initialized) {
+    driver_initialized = true;
+    cuew_result = cuewInit(CUEW_INIT_CUDA);
+    if (cuew_result == CUEW_SUCCESS) {
+      LOG_INFO << "CUEW initialization succeeded";
+    }
+    else {
+      LOG_WARNING << "CUEW initialization failed: "
+                  << ((cuew_result == CUEW_ERROR_ATEXIT_FAILED) ?
+                          "Error setting up atexit() handler" :
+                          "Error opening the library");
+    }
+  }
+
   if (cuew_result == CUEW_SUCCESS) {
-    LOG_INFO << "CUEW initialization succeeded";
     if (CUDADevice::have_precompiled_kernels()) {
       LOG_INFO << "CUDA: Found precompiled kernels";
       result = true;
@@ -49,12 +61,6 @@ bool device_cuda_init()
       LOG_INFO << "Neither precompiled kernels nor CUDA compiler was found,"
                << " unable to use CUDA";
     }
-  }
-  else {
-    LOG_WARNING << "CUEW initialization failed: "
-                << ((cuew_result == CUEW_ERROR_ATEXIT_FAILED) ?
-                        "Error setting up atexit() handler" :
-                        "Error opening the library");
   }
 
   return result;

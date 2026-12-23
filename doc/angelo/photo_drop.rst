@@ -7,7 +7,8 @@ Photo drop on the 3D view (1.0.8)
 
 Dropping a photo from Finder or Explorer on the 3D view opens Angelo's drop card at the drop point. It offers
 **Make a 3D model** (image to 3D through Media Studio's providers, placed where the photo landed when it is
-ready), **Use as a reference** (the chat's next message), **Use as a material** (on the object it landed on), **Use
+ready), **Use as a reference** (the chat's next message), **Use as a material** (on the object it landed on), **Make
+PBR material** (locally generates Base Color, Roughness, Normal, Height and AO maps on the object it landed on), **Use
 as decals** (every dropped picture stuck on the mesh it landed on, decals.rst "Your own pictures") and **Add as a
 picture** (a reference image standing at the drop point). No browser, no import dialog: two clicks from
 a photo to a model in the scene. Chat bar :menuselection:`+ --> Photo to 3D model…` offers the same card for a
@@ -55,6 +56,7 @@ Make a 3D model         PNG or JPEG by its bytes (what Tripo and     Not such a 
                         a 3D model ready to bill                     Providers first" (a click opens AI Providers)
 Use as a reference      PNG, JPEG or WebP, and the chat is idle      Names the formats, or asks to wait for the turn
 Use as a material       The photo landed on a local mesh object      "Drop it on an object…"
+Make PBR material       The photo landed on a local mesh object      "Drop it on an object…"
 Use as decals           Every dropped file is a PNG, JPEG or         Names the formats, or "Drop it on a mesh…"
                         OpenEXR picture and it landed on a mesh
 Add as a picture        Always (any image Blender reads)             —
@@ -90,13 +92,16 @@ Each choice reuses the code the same choice already has elsewhere:
   message is written.
 * **Use as a material**: ``media_place.apply_picture_materials`` on the object under the pointer (Principled with
   the picture as Base Color and Alpha), one Undo step (``Photo as material``).
+* **Make PBR material**: ``image_to_pbr_ops.apply_photo_drop_pbr`` on the object under the pointer (locally extracts
+  delighted Base Color, Roughness, Normal, Height/Displacement and Ambient Occlusion maps and wires them to Principled
+  BSDF), one Undo step (``Photo to PBR material``).
 * **Use as decals**: ``decal_picture_ops.place_dropped``: the pictures added and placed at the drop point on the mesh
   (by its identity) in the view it landed in, one Undo step (``Place Decals``); a refusal leaves the file as it was.
   Some placed and some not: the card stays, says how many, and keeps that row done (decals.rst, "Results").
 * **Add as a picture**: ``media_place.add_references`` at the drop point, facing the view, one Undo step
   (``Photo as picture``).
 
-Material and picture leave Edit or Sculpt Mode first, as Blender's own Add does, so their Undo step holds them.
+Material, PBR material and picture leave Edit or Sculpt Mode first, as Blender's own Add does, so their Undo step holds them (and restore the earlier mode if placement fails).
 
 A photo lands in the file through ``studio_assets_landing.land``, keyed by its content (``photo-`` and its SHA-256),
 so the same photo dropped twice is packed once.

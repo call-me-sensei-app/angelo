@@ -4,9 +4,11 @@
 
 from __future__ import annotations
 
-import os
+import os, sys  # noqa: E401  The suite's own folder, for its first import:
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
+
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
@@ -79,4 +81,6 @@ class BlockoutFrameStoreBlenderTests(unittest.TestCase):
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     res = unittest.TextTestRunner(verbosity=2).run(suite)
-    sys.exit(0 if res.wasSuccessful() else 1)
+    if not res.wasSuccessful():
+        sys.exit(1)
+    print("ANGELO_V320_SEQUENCE_FARM_NLE_TEST_OK", flush=True)

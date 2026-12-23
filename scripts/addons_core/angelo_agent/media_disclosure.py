@@ -25,7 +25,7 @@ from .ui_text import iface_, n_, plural_
 
 ROUTES = {"FAL": "fal_storage", "TRIPO": "provider_files", "OPENAI": "inline", "GOOGLE": "inline",
           "BYTEPLUS": "inline", "MESHY": "inline", "ALIBABA": "inline",
-          "HIGGSFIELD": "inline", "SCENARIO": "inline", "MAGNIFIC": "inline"}
+          "HIGGSFIELD": "inline", "KLING": "inline", "SCENARIO": "inline", "MAGNIFIC": "inline"}
 ONE_OUTPUT = n_("One output requested.")
 NOTHING_INSERTED = n_("Nothing is inserted into the scene automatically.")
 
@@ -113,6 +113,9 @@ def stop_note(mode, mcp=False):
         return iface_("Stop asks Alibaba Model Studio to cancel; a video already started may still be billed.")
     if routed == "HIGGSFIELD":
         return iface_("Stop asks Higgsfield to cancel; a video already started may still be billed.")
+    if routed == "KLING":
+        return iface_("Stop can't cancel a video Kling AI has started: Kling AI may still bill it, and Angelo tries to "
+                      "download it when it's ready.")
     return None
 
 

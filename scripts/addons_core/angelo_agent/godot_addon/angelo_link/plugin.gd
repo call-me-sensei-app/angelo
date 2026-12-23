@@ -29,10 +29,12 @@ const SEVERITY_WARNING: int = 1  # EditorToaster.SEVERITY_WARNING
 const REIMPORT_RETRY: float = 0.25    # Seconds between tries of a re-import Godot refused while importing.
 const REIMPORT_GIVE_UP: float = 30.0  # Seconds after the save that a refused re-import stops being tried.
 
-enum Item { EDIT, STOP, USE_ANGELO, STATUS, DISMISS }
+enum Item { EDIT, STOP, USE_ANGELO, STATUS, DISMISS, PUSH_MAT }
 
 var client: LinkClient = null
 var preview: LivePreview = null
+var _gltf_ext: GLTFDocumentExtension = null
+var _blobs: Dictionary = {}      # sha256 -> PackedByteArray
 var linked: String = ""          # res:// path of the asset linked to Angelo, or "".
 var waiting: String = ""         # res:// path of a request Angelo hasn't answered yet.
 var _waiting_id: String = ""     # That request's id: only its own answer ends the wait (an earlier one may come first).
@@ -67,12 +69,17 @@ func _enter_tree() -> void:
 	_icon = load(script.resource_path.get_base_dir().path_join("icon.svg"))
 	client = LinkClient.new({"engine": "godot", "godot": str(Engine.get_version_info().get("string", "")),
 			"project": _project_root(), "project_name": _project_name(), "plugin": VERSION,
-			# "acks": this editor tells Angelo what it showed (previewed) and re-imported (reimported).
-			# "bidirectional": live two-way transform, camera, and MaterialX parameter sync (v3.2.0).
-			"capabilities": ["durable", "live", "acks", "bidirectional"]})
+			# "acks": previewed/reimported; "bidirectional"/"shaders"/"material_v2"/"blobs": Live Link v2 (v3.3.0).
+			"capabilities": ["durable", "live", "acks", "bidirectional", "shaders", "material_v2", "blobs"]})
 	_connect(client.message, _on_message)
 	_connect(client.state_changed, _on_state)
 	preview = LivePreview.new()
+	var ext_script: Variant = load(script.resource_path.get_base_dir().path_join("gltf_material_ext.gd"))
+	if ext_script is GDScript:
+		var ext_inst: Variant = (ext_script as GDScript).new()
+		if ext_inst is GLTFDocumentExtension:
+			_gltf_ext = ext_inst as GLTFDocumentExtension
+			GLTFDocument.register_gltf_document_extension(_gltf_ext, false)
 	_add_context_menus(script.resource_path.get_base_dir().path_join("context_menu.gd"))
 	_button = MenuButton.new()
 	_button.flat = false
@@ -103,6 +110,9 @@ func _exit_tree() -> void:
 	linked = ""
 	waiting = ""
 	preview.clear()
+	if _gltf_ext != null:
+		GLTFDocument.unregister_gltf_document_extension(_gltf_ext)
+		_gltf_ext = null
 	client.close()
 	for menu: RefCounted in _menus:
 		var _removed: Variant = call("remove_context_menu_plugin", menu)
@@ -137,10 +147,40 @@ func push_transform_delta(node: Node3D) -> void:
 	})
 
 
-func push_material_delta(mat_name: String, params: Dictionary) -> void:
+func push_material_delta(mat_name: String, params: Dictionary, color_space: String = "srgb") -> void:
 	if mat_name == "" or params.is_empty() or linked == "" or client == null or not client.is_ready():
 		return
-	client.request({"type": "material_sync", "material": mat_name, "parameters": params})
+	client.request({"type": "material_params", "material": mat_name, "parameters": params,
+			"color_space": color_space, "origin": "manual"})
+
+
+func push_selected_material() -> void:
+	var node: Node = _selected_node()
+	if not (node is MeshInstance3D):
+		_notify("Select a MeshInstance3D to send its material parameters to Angelo.", true)
+		return
+	var mi: MeshInstance3D = node as MeshInstance3D
+	if mi.mesh == null or mi.mesh.get_surface_count() <= 0:
+		return
+	var mat: Material = mi.get_active_material(0)
+	if not (mat is StandardMaterial3D):
+		_notify("Selected surface does not use a StandardMaterial3D.", true)
+		return
+	var std: StandardMaterial3D = mat as StandardMaterial3D
+	var c: Color = std.albedo_color
+	var params: Dictionary = {
+		"base_color": [c.r, c.g, c.b, c.a],
+		"roughness": std.roughness,
+		"metallic": std.metallic,
+		"specular_ior_level": std.metallic_specular,
+		"coat_weight": std.clearcoat if std.clearcoat_enabled else 0.0,
+		"coat_roughness": std.clearcoat_roughness,
+		"emission_strength": std.emission_energy_multiplier if std.emission_enabled else 0.0,
+		"emission_color": [std.emission.r, std.emission.g, std.emission.b, 1.0],
+		"alpha": c.a,
+	}
+	push_material_delta(std.resource_name, params, "srgb")
+	_notify("Sent %s parameters to Angelo." % std.resource_name, false)
 
 
 func _linked_roots() -> Array[Node]:
@@ -156,7 +196,7 @@ func _linked_roots() -> Array[Node]:
 		if n.scene_file_path == linked:
 			roots.append(n)
 			continue
-		for child in n.get_children():
+		for child: Node in n.get_children():
 			stack.append(child)
 	return roots
 
@@ -164,7 +204,7 @@ func _linked_roots() -> Array[Node]:
 func _find_linked_node(target_name: String) -> Node:
 	if target_name == "":
 		return null
-	for r in _linked_roots():
+	for r: Node in _linked_roots():
 		if String(r.name) == target_name:
 			return r
 		var found: Node = r.find_child(target_name, true, false)
@@ -179,28 +219,29 @@ func _poll_outbound_edits() -> void:
 		return
 	var now_ms: int = Time.get_ticks_msec()
 	var seen: Dictionary = {}
-	for r in _linked_roots():
+	for r: Node in _linked_roots():
 		var stack: Array[Node] = [r]
 		while not stack.is_empty():
 			var n: Node = stack.pop_back()
 			if n is Node3D:
-				var nid: int = n.get_instance_id()
+				var n3: Node3D = n as Node3D
+				var nid: int = n3.get_instance_id()
 				seen[nid] = true
-				var cur: Array = [n.position, n.quaternion, n.scale]
+				var cur: Array = [n3.position, n3.quaternion, n3.scale]
 				if int(_suppress_until.get(nid, 0)) > now_ms:
 					_last_node_xforms[nid] = cur
 				elif _last_node_xforms.has(nid):
 					var prev: Array = _last_node_xforms[nid]
 					if (prev[0] as Vector3).distance_squared_to(cur[0]) > 1e-8 or not (prev[1] as Quaternion).is_equal_approx(cur[1]) or (prev[2] as Vector3).distance_squared_to(cur[2]) > 1e-8:
 						_last_node_xforms[nid] = cur
-						push_transform_delta(n)
+						push_transform_delta(n3)
 				else:
 					_last_node_xforms[nid] = cur
-			for child in n.get_children():
+			for child: Node in n.get_children():
 				stack.append(child)
-	for nid in _last_node_xforms.keys():
+	for nid: Variant in _last_node_xforms.keys():
 		if not seen.has(nid):
-			_last_node_xforms.erase(nid)
+			var _erased: bool = _last_node_xforms.erase(nid)
 
 
 func _process(delta: float) -> void:
@@ -377,13 +418,62 @@ func _on_message(header: Dictionary, payload: PackedByteArray) -> void:
 					_notify("Angelo stopped editing %s. It shows here as last saved." % asset.get_file(), false)
 		"scene_delta":
 			_apply_scene_delta(header, payload)
+		"material_state":
+			_apply_material_state(header, payload)
+		"material_params":
+			_apply_material_params(header)
+		"blob_put":
+			var bhash: String = LinkClient.text_of(header.get("hash"))
+			if bhash != "" and not payload.is_empty():
+				_blobs[bhash] = payload
 		"status":
 			var code: String = LinkClient.text_of(header.get("code"))
 			_notify(LinkClient.text_of(header.get("message")), code.ends_with("failed"))
 	_update_button()
 
 
-## Bidirectional Live-Link v3.2.0: apply incremental transforms, materials, lights & vertex deltas strictly under linked roots.
+## Live Link v2: apply compiled spatial shader + parameters onto visible preview meshes and report status.
+func _apply_material_state(header: Dictionary, payload: PackedByteArray) -> void:
+	if linked == "":
+		return
+	var uid: String = LinkClient.text_of(header.get("uid"))
+	var mat_name: String = LinkClient.text_of(header.get("material"))
+	var topo: String = LinkClient.text_of(header.get("topology_hash"))
+	var lang: String = LinkClient.text_of(header.get("shader_language"))
+	var shash: String = LinkClient.text_of(header.get("shader_hash"))
+	var shader_code: String = ""
+	if lang == "gdshader":
+		if not payload.is_empty():
+			_blobs[shash] = payload
+			shader_code = payload.get_string_from_utf8()
+		elif shash != "" and _blobs.has(shash):
+			var cached: PackedByteArray = _blobs[shash]
+			shader_code = cached.get_string_from_utf8()
+		elif shash != "" and client != null and client.is_ready():
+			client.request({"type": "blob_need", "hashes": [shash]})
+	var uniforms: Dictionary = header.get("uniforms", {}) if header.get("uniforms") is Dictionary else {}
+	var swapped: int = 0
+	if shader_code != "":
+		swapped = preview.apply_material_shader(uid, mat_name, topo, shader_code, uniforms)
+	var params: Dictionary = header.get("parameters", {}) if header.get("parameters") is Dictionary else {}
+	var params_srgb: Dictionary = header.get("parameters_srgb", {}) if header.get("parameters_srgb") is Dictionary else {}
+	var patched: int = preview.apply_material_params(uid, mat_name, params, params_srgb)
+	if client != null and client.is_ready():
+		client.request({"type": "material_status", "uid": uid, "material": mat_name,
+				"topology_hash": topo, "status": "applied", "swapped": swapped, "patched": patched})
+
+
+func _apply_material_params(header: Dictionary) -> void:
+	if linked == "":
+		return
+	var uid: String = LinkClient.text_of(header.get("uid"))
+	var mat_name: String = LinkClient.text_of(header.get("material"))
+	var params: Dictionary = header.get("parameters", {}) if header.get("parameters") is Dictionary else {}
+	var params_srgb: Dictionary = header.get("parameters_srgb", {}) if header.get("parameters_srgb") is Dictionary else {}
+	var _patched: int = preview.apply_material_params(uid, mat_name, params, params_srgb)
+
+
+## Bidirectional Live-Link v3.3.0: apply incremental transforms, preview materials, lights & vertex deltas.
 func _apply_scene_delta(header: Dictionary, payload: PackedByteArray) -> void:
 	if linked == "":
 		return
@@ -392,82 +482,74 @@ func _apply_scene_delta(header: Dictionary, payload: PackedByteArray) -> void:
 	var transforms: Array = header.get("transforms", [])
 	if not transforms.is_empty():
 		ur.create_action("Angelo Live Sync")
-		for item in transforms:
-			if not (item is Dictionary):
+		for item_v: Variant in transforms:
+			if not (item_v is Dictionary):
 				continue
+			var item: Dictionary = item_v as Dictionary
 			var target: Node = _find_linked_node(str(item.get("name", "")))
 			if target is Node3D:
-				var nid: int = target.get_instance_id()
+				var t3: Node3D = target as Node3D
+				var nid: int = t3.get_instance_id()
 				_suppress_until[nid] = now_ms + 400
 				var loc: Array = item.get("location", [])
 				if loc.size() == 3:
-					var new_pos := Vector3(float(loc[0]), float(loc[1]), float(loc[2]))
-					ur.add_do_property(target, "position", new_pos)
-					ur.add_undo_property(target, "position", target.position)
+					var new_pos: Vector3 = Vector3(float(loc[0]), float(loc[1]), float(loc[2]))
+					ur.add_do_property(t3, "position", new_pos)
+					ur.add_undo_property(t3, "position", t3.position)
 				var q: Array = item.get("rotation_quat", [])
 				if q.size() == 4:
-					var new_q := Quaternion(float(q[0]), float(q[1]), float(q[2]), float(q[3])).normalized()
-					ur.add_do_property(target, "quaternion", new_q)
-					ur.add_undo_property(target, "quaternion", target.quaternion)
+					var new_q: Quaternion = Quaternion(float(q[0]), float(q[1]), float(q[2]), float(q[3])).normalized()
+					ur.add_do_property(t3, "quaternion", new_q)
+					ur.add_undo_property(t3, "quaternion", t3.quaternion)
 				var sc: Array = item.get("scale", [])
 				if sc.size() == 3:
-					var new_sc := Vector3(float(sc[0]), float(sc[1]), float(sc[2]))
-					ur.add_do_property(target, "scale", new_sc)
-					ur.add_undo_property(target, "scale", target.scale)
+					var new_sc: Vector3 = Vector3(float(sc[0]), float(sc[1]), float(sc[2]))
+					ur.add_do_property(t3, "scale", new_sc)
+					ur.add_undo_property(t3, "scale", t3.scale)
 				if item.has("visible"):
-					ur.add_do_property(target, "visible", bool(item["visible"]))
-					ur.add_undo_property(target, "visible", target.visible)
+					ur.add_do_property(t3, "visible", bool(item["visible"]))
+					ur.add_undo_property(t3, "visible", t3.visible)
 		ur.commit_action()
-	for l_item in header.get("lights", []):
-		if not (l_item is Dictionary):
+	var lights: Array = header.get("lights", [])
+	for l_v: Variant in lights:
+		if not (l_v is Dictionary):
 			continue
+		var l_item: Dictionary = l_v as Dictionary
 		var lnode: Node = _find_linked_node(str(l_item.get("name", "")))
 		if lnode is Light3D:
+			var l3: Light3D = lnode as Light3D
 			if l_item.has("energy"):
-				lnode.light_energy = float(l_item["energy"])
+				l3.light_energy = float(l_item["energy"])
 			var col: Array = l_item.get("color", [])
 			if col.size() >= 3:
-				lnode.light_color = Color(float(col[0]), float(col[1]), float(col[2]))
+				l3.light_color = Color(float(col[0]), float(col[1]), float(col[2])).linear_to_srgb()
 	var mats: Array = header.get("materials", [])
-	if not mats.is_empty():
-		var mat_map: Dictionary = {}
-		for m_item in mats:
-			if m_item is Dictionary and m_item.has("material") and m_item.get("parameters") is Dictionary:
-				mat_map[str(m_item["material"])] = m_item["parameters"]
-		for r in _linked_roots():
-			var stack: Array[Node] = [r]
-			while not stack.is_empty():
-				var n: Node = stack.pop_back()
-				if n is MeshInstance3D and n.mesh != null:
-					for s_idx in range(n.mesh.get_surface_count()):
-						var mat: Material = n.get_active_material(s_idx)
-						if mat is StandardMaterial3D and mat_map.has(mat.resource_name):
-							var p: Dictionary = mat_map[mat.resource_name]
-							if p.has("base_color") and p["base_color"] is Array and p["base_color"].size() >= 3:
-								var bc: Array = p["base_color"]
-								mat.albedo_color = Color(float(bc[0]), float(bc[1]), float(bc[2]), float(bc[3]) if bc.size() > 3 else 1.0)
-							if p.has("roughness"):
-								mat.roughness = clampf(float(p["roughness"]), 0.0, 1.0)
-							if p.has("metallic"):
-								mat.metallic = clampf(float(p["metallic"]), 0.0, 1.0)
-				for child in n.get_children():
-					stack.append(child)
-	for md in header.get("mesh_deltas", []):
-		if not (md is Dictionary) or payload.is_empty():
+	for m_v: Variant in mats:
+		if not (m_v is Dictionary):
 			continue
+		var m_item: Dictionary = m_v as Dictionary
+		var params: Dictionary = m_item.get("parameters", {}) if m_item.get("parameters") is Dictionary else {}
+		var params_srgb: Dictionary = m_item.get("parameters_srgb", {}) if m_item.get("parameters_srgb") is Dictionary else {}
+		var _p: int = preview.apply_material_params(
+				LinkClient.text_of(m_item.get("uid")), LinkClient.text_of(m_item.get("material")), params, params_srgb)
+	var mesh_deltas: Array = header.get("mesh_deltas", [])
+	for md_v: Variant in mesh_deltas:
+		if not (md_v is Dictionary) or payload.is_empty():
+			continue
+		var md: Dictionary = md_v as Dictionary
 		var mnode: Node = _find_linked_node(str(md.get("name", "")))
 		var off: int = int(md.get("byte_offset", 0))
 		var blen: int = int(md.get("byte_length", 0))
-		if mnode is MeshInstance3D and mnode.mesh is ArrayMesh and off >= 0 and blen > 0 and off + blen <= payload.size():
+		if mnode is MeshInstance3D and (mnode as MeshInstance3D).mesh is ArrayMesh and off >= 0 and blen > 0 and off + blen <= payload.size():
 			var floats: PackedFloat32Array = payload.slice(off, off + blen).to_float32_array()
-			var nv: int = floats.size() / 3
-			var am: ArrayMesh = mnode.mesh
+			var nv: int = int(floats.size() / 3)
+			var am: ArrayMesh = (mnode as MeshInstance3D).mesh as ArrayMesh
 			if am.get_surface_count() > 0:
 				var arrs: Array = am.surface_get_arrays(0)
 				if arrs.size() > Mesh.ARRAY_VERTEX and arrs[Mesh.ARRAY_VERTEX] is PackedVector3Array and (arrs[Mesh.ARRAY_VERTEX] as PackedVector3Array).size() == nv:
-					var verts := PackedVector3Array()
-					verts.resize(nv)
-					for vi in range(nv):
+					var verts: PackedVector3Array = PackedVector3Array()
+					var _rz: int = verts.resize(nv)
+					for vi: int in range(nv):
 						verts[vi] = Vector3(floats[vi * 3], floats[vi * 3 + 1], floats[vi * 3 + 2])
 					arrs[Mesh.ARRAY_VERTEX] = verts
 					var smat: Material = am.surface_get_material(0)
@@ -605,6 +687,8 @@ func _fill_menu() -> void:
 	popup.set_item_metadata(popup.get_item_index(Item.EDIT), target)
 	popup.add_item("Stop Live Link", Item.STOP)
 	popup.set_item_disabled(popup.get_item_index(Item.STOP), linked == "")
+	popup.add_item("Send Selected Material to Angelo", Item.PUSH_MAT)
+	popup.set_item_disabled(popup.get_item_index(Item.PUSH_MAT), linked == "" or not (node is MeshInstance3D))
 	if lost != "":
 		popup.add_item("Dismiss Lost Connection", Item.DISMISS)
 	popup.add_separator()
@@ -633,6 +717,8 @@ func _on_menu(id: int) -> void:
 				edit_asset(target, "")
 		Item.STOP:
 			stop_link()
+		Item.PUSH_MAT:
+			push_selected_material()
 		Item.DISMISS:
 			lost = ""
 			_update_button()

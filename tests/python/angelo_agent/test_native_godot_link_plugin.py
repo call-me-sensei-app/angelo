@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 from angelo_agent import engine_link_protocol as protocol, godot_link_assets as godot, storage  # noqa: E402
 
 PLUGIN = godot.PLUGIN_SOURCE
-SCRIPTS = ("plugin.gd", "link_client.gd", "live_preview.gd", "context_menu.gd")
+SCRIPTS = ("plugin.gd", "link_client.gd", "live_preview.gd", "context_menu.gd", "gltf_material_ext.gd", "live_runtime.gd")
 # Godot 4.4 names plugin.gd must reach only through load()/call(), so Godot 4.2 and 4.3 can parse it.
 NEWER_THAN_4_2 = ("EditorContextMenuPlugin", "EditorToaster", "add_context_menu_plugin(", "remove_context_menu_plugin(",
                   "get_editor_toaster(")

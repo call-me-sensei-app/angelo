@@ -11,6 +11,12 @@ import bpy
 from . import material_display_sync
 from .action_anime_shaders import _by_id, _ensure_node_tree
 from .action_node_graphs import configure_color_ramp
+from .anime_npr_shader_group import (
+    NPR_GROUP_NAME,
+    default_terminator_linear,
+    instantiate_npr_group,
+    wire_dual_outputs,
+)
 
 
 def _max_masks(tree, a, b, clamp=False):
@@ -267,8 +273,47 @@ def build_stylized_hair_highlight_material(context, name, params, *, srgb_to_lin
         tree.links.new(glossy.outputs['BSDF'], add_hl.inputs[1])
         cur = add_hl.outputs['Shader']
 
-    out = tree.nodes.new('ShaderNodeOutputMaterial')
-    tree.links.new(cur, out.inputs['Surface'])
+    # EEVEE output: Blender 5.3 per-light AngeloNPRStylized driven by ombre + anisotropic angel-ring specular.
+    hair_spec_str = tree.nodes.new('ShaderNodeMath')
+    hair_spec_str.operation = 'MULTIPLY'
+    hair_spec_str.use_clamp = True
+    hair_spec_str.inputs[1].default_value = min(1.2, max(0.0, hl_strength * 0.85))
+    tree.links.new(mask.outputs['Value'], hair_spec_str.inputs[0])
+
+    npr = instantiate_npr_group(
+        tree, context,
+        values={
+            'Shadow Color': sh_lin,
+            'Shadow Floor': sh_emit,
+            'AO Factor': 1.0,
+            'Shadow Threshold': 0.66,
+            'Shadow Softness': 0.035,
+            'Midtone Threshold': 0.82,
+            'Midtone Strength': 0.26,
+            'Terminator Color': default_terminator_linear(base_lin, sh_lin),
+            'Terminator Width': 0.06,
+            'Terminator Strength': 0.30,
+            'Cast Shadow Softness': 0.04,
+            'Cast Shadow Threshold': 0.45,
+            'Cast Shadow Crispness': 0.85,
+            'Specular Color': ring_lin,
+            'Specular Roughness': 0.24,
+            'Specular Threshold': 0.36,
+            'Specular Softness': 0.08,
+            'Rim Color': ring_lin,
+            'Rim Strength': 0.26,
+            'Rim Threshold': 0.66,
+            'Rim Softness': 0.06,
+            'Rim Light Gating': 0.88,
+        },
+        links={
+            'Base Color': _by_id(ring_mix.outputs, 'Result_Color'),
+            'Specular Strength': hair_spec_str.outputs['Value'],
+        },
+        location=(420, 320),
+        name=NPR_GROUP_NAME,
+    )
+    wire_dual_outputs(tree, npr.outputs['Shader'], cur, x=760, y=80)
     mat['angelo_hair_highlight'] = True
     material_display_sync.sync(mat, material_display_sync.CREATED)
     return mat

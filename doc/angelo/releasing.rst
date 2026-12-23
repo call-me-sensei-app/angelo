@@ -1352,6 +1352,14 @@ Angelo 2.5.0 carries:
   ``Co-authored-by: KaiYe <11613080+yekailove@users.noreply.github.com>``
   before pushing the rest of ``Angelo 2.5.0``).
 
+Angelo 3.2.1 carries:
+
+* PR #8 (``5ec5be94`` on ``call-me-sensei-app/angelo``):
+  External MCP ``capabilities.experimental`` object wrapping and
+  ``InitializeCapabilitiesTest.test_experimental_capabilities_are_objects``
+  (by Maulik Shakya / ``@maulikshakya``, fixes #7; landed cleanly on top of
+  ``v3.2.0`` ahead of ``v3.2.1``).
+
 Upstream Blender fixes
 ======================
 
@@ -1553,12 +1561,16 @@ forwards ``-Cprofile-generate``/``-Cprofile-use`` into Clang, both scripts pass
 ``-fno-profile-generate``/``-fno-profile-use`` in ``CFLAGS``/``CXXFLAGS`` so C/C++
 dependencies compiled with a host Clang of a different LLVM major version do not emit
 incompatible ``__llvm_prf_data`` records into Rust's profile section.
-On Windows use upstream's MSVC Build Tools, Windows SDK and MSVC environment,
-with ``cargo build --target x86_64-pc-windows-msvc --release --bin codex
---bin codex-code-mode-host --bin codex-windows-sandbox-setup``; keep the
-``.pdb`` files apart, never bundled. Only ``codex-command-runner.exe`` remains
-OpenAI's unchanged signed release asset of the pinned tag, checked against its
-published SHA-256 and valid signature.
+On Windows use upstream's MSVC Build Tools, Windows SDK and MSVC environment
+with ``scripts\angelo\build_agent_runtime_windows.ps1 -ForkCheckout <checkout>
+-OutDir <folder> -CommandRunnerExe <upstream codex-command-runner.exe>``, which
+defaults to the same Wave 4C slimmed profile as macOS and Linux
+(``codex-angelo`` with ``opt-level=z`` / fat LTO / ``/OPT:REF /OPT:ICF``,
+``codex-code-mode-host`` with ``--no-default-features`` and ``panic=unwind``,
+and ``codex-windows-sandbox-setup``; pass ``-NoSlim`` for a standard ThinLTO
+build); keep the ``.pdb`` files apart (``-DebugDir``), never bundled. Only
+``codex-command-runner.exe`` remains OpenAI's unchanged signed release asset of
+the pinned tag, checked against its published SHA-256 and valid signature.
 
 3.0.0 pins fork commit ``4f6ee63cdf6edbea43ad05ac64d47a48614ccf58``
 on ``angelo/rust-v0.177.3-3.0.0-perf`` (on top of ``d54276f512e2de462cf9e740e169334606255ff9``).
