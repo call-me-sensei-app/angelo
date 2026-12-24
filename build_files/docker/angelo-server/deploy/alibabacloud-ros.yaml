@@ -57,7 +57,7 @@ Parameters:
     Type: String
     Description: >-
       Alibaba Cloud ACR linux/amd64 image URI for angelo-server, e.g.
-      registry.ap-southeast-1.aliyuncs.com/<namespace>/angelo-server:3.3.1-gpu
+      registry.ap-southeast-1.aliyuncs.com/<namespace>/angelo-server:3.3.2-gpu
 
   ServerMode:
     Type: String

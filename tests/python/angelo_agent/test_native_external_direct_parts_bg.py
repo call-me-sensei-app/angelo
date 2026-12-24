@@ -881,7 +881,8 @@ class BackgroundHeadlessModeTests(unittest.TestCase):
         self.assertFalse(res1_box["r"]["isError"], res1_box["r"])
         self.assertEqual(len(spawned), 1)
         copy_path = Path(res1_box["r"]["structuredContent"]["working_file"])
-        self.assertEqual(os.stat(copy_path).st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual(os.stat(copy_path).st_mode & 0o777, 0o600)
 
         # Disconnect IMMEDIATELY revokes the open background session, and follow-up calls return no_file
         # instead of silently falling through to Angelo's open GUI window!
@@ -1668,6 +1669,204 @@ class BackgroundHeadlessModeTests(unittest.TestCase):
         # Non-canceled request id 100 -> sends and fires delivery hook!
         srv_c._call(100, {"name": "angelo_inspect_scene", "arguments": {}})
         self.assertEqual(delivered_flags, ["angelo_inspect_scene"])
+
+    def test_batch_defers_intermediate_saves_and_parallel_merge_saves_concurrently(self):
+        """Staged and multi-edit --in-place batches defer intermediate saves, and multi-part merge saves concurrently."""
+        # 1. Staged batch passes defer_save=True on all edit steps and flushes once via op='save'.
+        staged_workers = []
+
+        class DeferTrackingWorker(FakeWorkerProcess):
+            def request(self, op, timeout=60.0, **fields):
+                res = super().request(op, timeout=timeout, **fields)
+                if op == "execute" and fields.get("defer_save"):
+                    res["saved"] = None
+                elif op == "execute" and fields.get("name") == "angelo_create_cube":
+                    res["saved"] = str(self.part)
+                return res
+
+        batch_out = self.root / "defer_staged.blend"
+        opts = cli_client.parser().parse_args([
+            "--state-dir", str(self.state), "--file", str(self.blend), "--output", str(batch_out),
+            "batch", json.dumps([
+                {"tool": "angelo_create_cube", "arguments": {"name": "A", "size": 1, "location": [0, 0, 0]}},
+                {"tool": "angelo_create_cube", "arguments": {"name": "B", "size": 1, "location": [2, 0, 0]}},
+                {"tool": "angelo_create_cube", "arguments": {"name": "C", "size": 1, "location": [4, 0, 0]}},
+            ]),
+        ])
+        res = external_background.run_cli(
+            opts, cli_client.build_request(opts), self.state,
+            worker_factory=lambda p, environ=None: (staged_workers.append(DeferTrackingWorker(p, environ=environ))
+                                                    or staged_workers[-1]),
+        )
+        self.assertEqual(res["code"], "ok", res)
+        exec_calls = [f for op, f in staged_workers[0].calls if op == "execute"]
+        self.assertEqual([bool(f.get("defer_save")) for f in exec_calls], [True, True, True])
+        save_calls = [f for op, f in staged_workers[0].calls if op == "save"]
+        self.assertEqual(len(save_calls), 1)
+        self.assertTrue(batch_out.is_file())
+
+        # 2. Multi-edit --in-place batch defers intermediate edits and saves on the final edit step.
+        ip_workers = []
+        ip_blend = self.root / "defer_inplace.blend"
+        ip_blend.write_bytes(self.blend.read_bytes())
+        opts_ip = cli_client.parser().parse_args([
+            "--state-dir", str(self.state), "--file", str(ip_blend), "--in-place",
+            "batch", json.dumps([
+                {"tool": "angelo_create_cube", "arguments": {"name": "A", "size": 1, "location": [0, 0, 0]}},
+                {"tool": "angelo_create_cube", "arguments": {"name": "B", "size": 1, "location": [2, 0, 0]}},
+                {"tool": "angelo_inspect_scene", "arguments": {}},
+            ]),
+        ])
+        res_ip = external_background.run_cli(
+            opts_ip, cli_client.build_request(opts_ip), self.state,
+            worker_factory=lambda p, environ=None: (ip_workers.append(DeferTrackingWorker(p, environ=environ))
+                                                    or ip_workers[-1]),
+        )
+        self.assertEqual(res_ip["code"], "ok", res_ip)
+        ip_execs = [(f.get("name"), bool(f.get("defer_save"))) for op, f in ip_workers[0].calls if op == "execute"]
+        self.assertEqual(ip_execs, [
+            ("angelo_create_cube", True),
+            ("angelo_create_cube", False),
+            ("angelo_inspect_scene", False),
+        ])
+
+        # 3. Multi-part prepare_saves flushes saves across all merging parts concurrently (2-party barrier).
+        save_barrier = threading.Barrier(2)
+
+        class BarrierSaveClient:
+            def __init__(self, path):
+                self.path = path
+                self.layout = {"objects": ["M"], "collections": [], "size": [1, 1, 1], "bounds": [[0, 0, 0], [1, 1, 1]]}
+                self.busy = False
+                self.saved = 0
+
+            def alive(self):
+                return True
+
+            def save(self, *, if_dirty=False):
+                save_barrier.wait(timeout=CAP_S)
+                self.saved += 1
+                self.path.write_bytes(b"BLENDER-v500")
+                return str(self.path)
+
+        from types import SimpleNamespace
+        p1, p2 = self.root / "par_save_1.blend", self.root / "par_save_2.blend"
+        c1, c2 = BarrierSaveClient(p1), BarrierSaveClient(p2)
+        rec1 = {"part": "p1", "name": "P1", "number": 1, "path": p1, "state": "ready",
+                "client": c1, "in_flight": 0, "merged": False, "document_key": ("doc", 1)}
+        rec2 = {"part": "p2", "name": "P2", "number": 2, "path": p2, "state": "ready",
+                "client": c2, "in_flight": 0, "merged": False, "document_key": ("doc", 1)}
+
+        class MiniMergeHost(external_parts.PartChannels, external_direct.DirectChannels):
+            pass
+
+        host = MiniMergeHost()
+        host._parts = {"app": {"items": {"p1": rec1, "p2": rec2}}}
+        host._direct_calls = {}
+        host._owned = {}
+        host._policy = Policy()
+        host._snapshot = {"document": "d"}
+        ctrl = SimpleNamespace(
+            state={"id": "c-par-save", "options": {"approval": "AUTO_BOUNDED"}},
+            turn_running=lambda: False, pending={}, document_invalid=False, awaited_file=None, document=("doc", 1),
+        )
+        host.conversation = lambda label, create=True: ctrl
+        host.env = SimpleNamespace(
+            document_key=lambda: ("doc", 1),
+            private_roots=lambda: (),
+            merge_parts=lambda *a, **kw: {"success": True},
+        )
+        host._part_edit_refusal = lambda c, what: None
+        host._park_or_reply = lambda work, record, wait: None
+        work = SimpleNamespace(client=SimpleNamespace(label="app"), payload={"id": "merge-par-1"})
+        host._part_merge(work, {"parts": [{"part": "p1"}, {"part": "p2"}]}, key=("app", "merge-par-1"), digest="h", wait=0)
+        deadline = time.monotonic() + CAP_S
+        while not getattr(host, "_part_merges", None) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(len(getattr(host, "_part_merges", [])), 1, "Both part saves must pass barrier concurrently")
+        self.assertEqual((c1.saved, c2.saved), (1, 1))
+
+    def test_warm_cli_daemon_pool_reuses_workers_and_resets_idle(self):
+        """WarmWorkerPool & BackgroundDaemon reuse pre-booted workers via switch_part/reset_idle without
+        respawning, and cli_client parses daemon subcommands and --daemon/--no-daemon flags."""
+        from angelo_agent import cli_client, external_background_daemon as bg_daemon
+
+        # 1. CLI parser supports daemon start/status/stop/serve and --daemon / --no-daemon flags.
+        p = cli_client.parser()
+        o_start = p.parse_args(["daemon", "start", "--workers", "4", "--idle-seconds", "90"])
+        self.assertEqual(cli_client.build_request(o_start), {
+            "command": "daemon", "args": {"action": "start", "workers": 4, "idle_seconds": 90.0},
+        })
+        o_call = p.parse_args(["--file", str(self.blend), "--daemon", "call", "angelo_inspect_scene"])
+        self.assertTrue(o_call.daemon)
+        self.assertFalse(o_call.no_daemon)
+        o_no = p.parse_args(["--file", str(self.blend), "--no-daemon", "call", "angelo_inspect_scene"])
+        self.assertTrue(o_no.no_daemon)
+
+        # 2. WarmWorkerPool pre-warms, switches part on checkout, resets idle on release, and reuses 1 process.
+        spawned = []
+
+        class SwitchableFakeWorker(FakeWorkerProcess):
+            def __init__(self, path, environ=None):
+                super().__init__(path, environ=environ)
+                self.switches = []
+                self.resets = 0
+                spawned.append(self)
+
+            def request(self, op, timeout=60.0, **fields):
+                if op == "switch_part":
+                    self.path = Path(fields["part"])
+                    self.switches.append(str(self.path))
+                    return {"value": str(self.path), "layout": {"objects": ["Cube"], "revision": 0}}
+                if op == "reset_idle":
+                    self.resets += 1
+                    return {"ok": True}
+                return super().request(op, timeout=timeout, **fields)
+
+        daemon = bg_daemon.BackgroundDaemon(
+            self.state, workers=1, idle_seconds=60.0,
+            worker_factory=lambda path, environ=None: SwitchableFakeWorker(path, environ=environ),
+        )
+        try:
+            # Wait for the single pre-warmed worker to become ready.
+            deadline = time.monotonic() + CAP_S
+            while daemon.pool.stats()["warm_ready"] < 1 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(len(spawned), 1)
+
+            # Dispatch 3 consecutive run_file calls through BackgroundDaemon._dispatch (no socket needed).
+            for i in range(3):
+                out_path = self.root / f"daemon_out_{i}.blend"
+                env, stop_after = daemon._dispatch({
+                    "op": "run_file",
+                    "options": {"blend_file": str(self.blend), "output": str(out_path), "in_place": False},
+                    "request": {"command": "call", "args": {
+                        "tool": "angelo_create_cube",
+                        "arguments": {"name": f"D{i}", "size": 1, "location": [i, 0, 0]},
+                        "id": f"d-{i}", "wait": 25.0,
+                    }},
+                    "client": None,
+                })
+                self.assertFalse(stop_after)
+                self.assertEqual(env["code"], "ok", env)
+                self.assertTrue(out_path.is_file())
+
+            # All 3 requests reused the single pre-warmed worker (3 switches, 3 idle resets, 1 spawn!).
+            self.assertEqual(len(spawned), 1)
+            self.assertEqual(len(spawned[0].switches), 3)
+            self.assertEqual(spawned[0].resets, 3)
+
+            st_env, _ = daemon._dispatch({"op": "status"})
+            self.assertTrue(st_env["ok"])
+            self.assertEqual(st_env["result"]["requests_served"], 3)
+            self.assertEqual(st_env["result"]["warm_ready"], 1)
+            self.assertEqual(st_env["result"]["busy"], 0)
+
+            stop_env, should_stop = daemon._dispatch({"op": "stop"})
+            self.assertTrue(stop_env["ok"])
+            self.assertTrue(should_stop)
+        finally:
+            daemon.pool.close()
 
 
 if __name__ == "__main__":

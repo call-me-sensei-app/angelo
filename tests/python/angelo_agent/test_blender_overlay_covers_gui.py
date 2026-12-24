@@ -147,12 +147,14 @@ def kept_clear(view):
         from angelo_agent import studio_notice
     except ImportError:
         return False
-    return studio_notice.measure(view, region().width, region().height)[2]
+    scale = view.get("scale") or 1.0
+    return studio_notice.measure(view, region().width / scale, region().height / scale)[2]
 
 
 def cover(view):
-    """The notice's rectangle, region pixels, as Studio draws it now."""
-    width = region().width
+    """The notice's rectangle, layout units, as Studio draws it now."""
+    scale = view.get("scale") or 1.0
+    width, height = region().width / scale, region().height / scale
     try:
         from angelo_agent import studio_notice
     except ImportError:   # The negative control's add-on: the notice as F5final16 drew it (studio.py).
@@ -161,7 +163,7 @@ def cover(view):
         from angelo_agent.studio_state import notice_rows
         rows = notice_rows(shown(view["notice"]), lambda part: canvas.measure(part, 11), max(100, width - 58))
         return (14, 15, width - 28, 21 + 14 * len(rows))
-    return studio_notice.cover(width, studio_notice.measure(view, width, region().height))
+    return studio_notice.cover(width, studio_notice.measure(view, width, height))
 
 
 def rect_of(view, action):
@@ -169,8 +171,8 @@ def rect_of(view, action):
 
 
 def surface():
-    """Studio's layout as drawn now: mirrored about its axis in a right-to-left language (qa_hit, the one mapping)."""
-    return qa_hit.mirrored_about(studio.view(area()).get("mirror"))
+    """Studio's layout as drawn now: scaled and mirrored about its axis in RTL (qa_hit, the one mapping)."""
+    return qa_hit.mirrored_about(studio.view(area()).get("mirror"), scaled=True)
 
 
 def window_point(x, y):

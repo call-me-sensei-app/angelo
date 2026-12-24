@@ -51,7 +51,8 @@ def gather_gltf2(export_settings):
             active_scene = len(scenes) - 1
 
     # restore user scene
-    bpy.context.window.scene = store_user_scene
+    if bpy.context.window and bpy.context.window.scene != store_user_scene:
+        bpy.context.window.scene = store_user_scene
     return active_scene, scenes, animations
 
 

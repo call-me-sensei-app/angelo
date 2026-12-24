@@ -20,7 +20,7 @@ from .v300_path_guard import require_write_path
 from . import mesh_buffers
 
 
-def apply(stage, live_scene, _source_map=None, undo_journal=None, commit_receipts=None):
+def apply(stage, live_scene, _source_map=None, undo_journal=None, commit_receipts=None, *, deferred_renders=None):
     """Apply all queued live post-commit effects for v2.7.0 + v3.0.0 operations and collect live receipts."""
     ex = stage.extras
     originals = getattr(stage, "originals", {})
@@ -411,7 +411,7 @@ def apply(stage, live_scene, _source_map=None, undo_journal=None, commit_receipt
             _record_receipt(receipts, "v300_particle_builds", {"object": p_obj.name if p_obj is not None else None})
 
     # 11-18b. USD, Batch Flows, Engine Link, Time Editor, Heavy Perf, Deep EXR, Checkpoints & Neural Hooks
-    apply_pipeline_hooks(stage, live_scene, originals, aliases, undo_journal, receipts)
+    apply_pipeline_hooks(stage, live_scene, originals, aliases, undo_journal, receipts, deferred_renders=deferred_renders)
 
     # 19. Wave 3A (Architect/OpenBIM) & Wave 3B (Pro DCC White-Space) live hooks
     from .v300_ext_commit_hooks import apply_ext

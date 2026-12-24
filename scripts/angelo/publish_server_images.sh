@@ -13,7 +13,7 @@ REPO_PARENT="$(cd "${ROOT_DIR}/.." && pwd)"
 
 VARIANT="both"
 REGISTRIES=()
-TAG="${ANGELO_SERVER_TAG:-3.3.1}"
+TAG="${ANGELO_SERVER_TAG:-3.3.2}"
 PLATFORM="${ANGELO_SERVER_PLATFORM:-linux/amd64}"
 CONTAINER_TOOL="${CONTAINER_TOOL:-}"
 SKIP_CMAKE=0
@@ -61,7 +61,7 @@ Options:
                                asia-southeast1-docker.pkg.dev/<project>/angelo/angelo-server
                                registry.ap-southeast-1.aliyuncs.com/<namespace>/angelo-server
                              (default: local-only "angelo-server")
-  --tag <version>            Release version tag (default: 3.3.1 -> <tag>-cpu, <tag>-gpu)
+  --tag <version>            Release version tag (default: 3.3.2 -> <tag>-cpu, <tag>-gpu)
   --platform <os/arch>       Target OCI image platform (default: linux/amd64)
   --no-latest                Do not also tag :cpu / :gpu rolling tags
   --skip-cmake               Skip running build_server_linux.sh; use existing install dirs

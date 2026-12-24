@@ -2301,6 +2301,7 @@ MovieWriter *MOV_write_begin(const Scene *scene,
 
   MovieWriter *writer = nullptr;
 #ifdef WITH_FFMPEG
+  MOV_init();
   writer = ffmpeg_movie_open(scene, project, rd, imf, rectx, recty, reports, preview, suffix);
 #else
   UNUSED_VARS(scene, project, rd, imf, rectx, recty, reports, preview, suffix);
@@ -2354,6 +2355,7 @@ void MOV_filepath_from_settings(char filepath[/*FILE_MAX*/ 1024],
 {
 #ifdef WITH_FFMPEG
   if (rd->im_format.imtype == R_IMF_IMTYPE_FFMPEG) {
+    MOV_init();
     ffmpeg_get_filepath(filepath, scene, project, rd, preview, suffix, reports);
     return;
   }

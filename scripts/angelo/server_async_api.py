@@ -519,7 +519,7 @@ def build_openapi_schema(routes):
             paths[r]["post"]["responses"].setdefault("507", {"description": "Worker exceeded hard memory limit (MEMORY_LIMIT_EXCEEDED)"})
     return {
         "openapi": "3.1.0",
-        "info": {"title": "Angelo Headless Server API", "version": "3.3.1"},
+        "info": {"title": "Angelo Headless Server API", "version": "3.3.2"},
         "components": {
             "securitySchemes": {
                 "bearerAuth": {

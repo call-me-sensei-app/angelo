@@ -41,7 +41,7 @@ GARMENT_SHORTCUTS = MappingProxyType({
 GARMENT_KEYS = tuple(GARMENT_SHORTCUTS.keys())
 TOP_GARMENT_KEYS = ("SHIRT", "COAT", "HOODIE")
 BOTTOM_GARMENT_KEYS = ("PLEATED_SKIRT", "LONG_SKIRT", "TROUSERS")
-FIT_EASE_MM = MappingProxyType({"SLIM": 6.0, "REGULAR": 14.0, "LOOSE": 26.0})
+FIT_EASE_MM = MappingProxyType({"SLIM": 4.0, "REGULAR": 9.0, "LOOSE": 20.0})
 
 
 def _d(m, p, d, sp=0.0, tw=0.0):
@@ -77,8 +77,8 @@ HAND_POSE_PRESETS = MappingProxyType({
     "FIST": MappingProxyType({
         "label": n_("Fist"),
         "digits": MappingProxyType({
-            "thumb": _t(36, 54, 22, 38, 48), "index": _d(84, 96, 68, -4),
-            "middle": _d(86, 98, 70, 0), "ring": _d(88, 100, 72, 4), "little": _d(90, 100, 72, 8),
+            "thumb": _t(40, 32, 28, 36, 42), "index": _d(86, 102, 72, -3),
+            "middle": _d(88, 104, 74, 0), "ring": _d(90, 104, 74, 3), "little": _d(92, 104, 74, 6),
         }),
     }),
     "POINT": MappingProxyType({
@@ -147,8 +147,8 @@ HAND_POSE_PRESETS = MappingProxyType({
     "CUP_GRIP": MappingProxyType({
         "label": n_("Cup Grip"),
         "digits": MappingProxyType({
-            "thumb": _t(24, 48, 18, 22, 28), "index": _d(46, 52, 34, 4),
-            "middle": _d(48, 54, 36, 0), "ring": _d(50, 56, 38, -2), "little": _d(52, 58, 40, -6),
+            "thumb": _t(8, 30, 14, 16, 22), "index": _d(36, 44, 26, 2),
+            "middle": _d(38, 46, 28, 0), "ring": _d(40, 48, 30, -1), "little": _d(42, 50, 32, -3),
         }),
     }),
     "PEN_GRIP": MappingProxyType({
@@ -174,9 +174,10 @@ BODY_POSE_PRESETS = MappingProxyType({
     "HANDS_ON_HIPS": MappingProxyType({
         "subject": "TOPS", "label": n_("Hands on Hips"),
         "rotations": (
-            ("upper_arm_l", "ABDUCT", 34.0), ("upper_arm_r", "ABDUCT", 34.0),
-            ("forearm_l", "BEND_ELBOW", 78.0), ("forearm_r", "BEND_ELBOW", 78.0),
-            ("chest", "FLEX_FWD", -4.0),
+            ("upper_arm_l", "ABDUCT", 18.0), ("upper_arm_r", "ABDUCT", 18.0),
+            ("forearm_l", "ABDUCT", -64.0), ("forearm_r", "ABDUCT", -64.0),
+            ("forearm_l", "FLEX_FWD", 8.0), ("forearm_r", "FLEX_FWD", 8.0),
+            ("chest", "FLEX_FWD", -3.0),
         ),
     }),
     "HOLDING": MappingProxyType({

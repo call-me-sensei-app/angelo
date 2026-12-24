@@ -27,6 +27,7 @@ _POLICY_ENV_VARS = (
 )
 _MAC_DOMAIN_PLIST = "studio.hyperbond.angelo.plist"
 _MAC_MANAGED_DIR = "/Library/Managed Preferences"
+_WIN_POLICY_KEY = r"SOFTWARE\Policies\Hyperbond\Angelo"
 _LINUX_POLICY_FILE = "/etc/angelo/policy.json"
 _ORG_POLICY_FILES = ("team-org-policy.json", "team-org-policy.json.pending")
 
@@ -53,7 +54,7 @@ def _has_no_policy_sources():
     if "bpy" not in sys.modules or PACKAGE in sys.modules:
         return False
     platform = sys.platform
-    if platform != "darwin" and not platform.startswith("linux"):
+    if platform != "darwin" and platform != "win32" and not platform.startswith("linux"):
         return False
     environ = os.environ
     for var in _POLICY_ENV_VARS:
@@ -64,7 +65,7 @@ def _has_no_policy_sources():
     if not home or not os.path.isabs(home):
         return False
 
-    if sys.platform == "darwin":   # As ``platform``; named so a reader sees no Windows path reaches os.getuid().
+    if platform == "darwin":
         try:
             import pwd
             user = pwd.getpwuid(os.getuid()).pw_name
@@ -74,6 +75,31 @@ def _has_no_policy_sources():
         if user and "/" not in user and user not in {".", ".."}:
             paths.append(os.path.join(_MAC_MANAGED_DIR, user, _MAC_DOMAIN_PLIST))
         conn_dir = os.path.join(home, "Library", "Application Support", "Angelo", "connections")
+    elif platform == "win32":
+        # Match policy_windows.sources() (HKLM then HKCU, 64-bit view) and storage.connection_directory().
+        try:
+            import winreg
+        except ImportError:
+            return False
+        reg_flags = winreg.KEY_READ | getattr(winreg, "KEY_WOW64_64KEY", 0)
+        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            try:
+                key = winreg.OpenKey(hive, _WIN_POLICY_KEY, 0, reg_flags)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return False
+            winreg.CloseKey(key)
+            return False
+        local_app_data = environ.get("LOCALAPPDATA")
+        if local_app_data:
+            if not os.path.isabs(local_app_data):
+                return False
+            data_base = local_app_data
+        else:
+            data_base = os.path.join(home, "AppData", "Local")
+        paths = []
+        conn_dir = os.path.join(data_base, "Angelo", "connections")
     else:
         xdg_state = environ.get("XDG_STATE_HOME")
         if xdg_state:

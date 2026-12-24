@@ -146,39 +146,49 @@ def _scenario_scope(client, tools, options=None):
     return tid, pid
 
 
-def _put_presigned(put_url, data, mime, transport):
+def _put_presigned(put_url, data, mime, transport, extra_headers=None):
     public_url(put_url)
-    transport(put_url, method="PUT", headers={"Content-Type": mime, "User-Agent": "Angelo-MediaStudio/0.1"},
-              body=data, service=False, accept=(200, 201, 204))
+    headers = {"Content-Type": mime, "User-Agent": "Angelo-MediaStudio/0.1"}
+    if isinstance(extra_headers, dict):
+        for k, v in extra_headers.items():
+            if (isinstance(k, str) and isinstance(v, str)
+                    and k.lower() not in {"authorization", "host", "cookie", "content-length"}
+                    and not any(c in "\r\n" for c in k + v)):
+                for ek in [e for e in headers if e.lower() == k.lower()]: del headers[ek]
+                headers[k] = v
+    transport(put_url, method="PUT", headers=headers, body=data, service=False, accept=(200, 201, 204))
 
 def _magnific_upload(client, data, mime, transport, cancel):
     ext = {"image/jpeg": "jpg", "image/webp": "webp"}.get(mime, "png")
     req = client.call_tool("creations_request_upload", {"mimeType": mime}, cancel=cancel, timeout=30)
     up = (req.get("json_objects") or [{}])[0]
     put_url, tmp_path = up.get("proxyUploadUrl") or up.get("uploadUrl") or up.get("url") or "", up.get("path") or ""
-    if not (put_url and tmp_path):
-        raise GenerationError(n_("Couldn't upload the input image to Magnific"))
+    if not (put_url and tmp_path): raise GenerationError(n_("Couldn't upload the input image to Magnific"))
     _put_presigned(put_url, data, mime, transport)
     fin = client.call_tool("creations_finalize_upload", {"path": tmp_path, "fileName": f"angelo-input.{ext}", "visible": False}, cancel=cancel, timeout=30)
     cid = mma.extract_task_id(fin)
-    if not cid:
-        raise GenerationError(n_("Couldn't finalize the uploaded image on Magnific"))
+    if not cid: raise GenerationError(n_("Couldn't finalize the uploaded image on Magnific"))
     return cid
 
-
-def _presigned_upload(client, tool_name, args, id_keys, data, mime, transport, cancel):
+def _presigned_upload(client, tool_name, args, id_keys, data, mime, transport, cancel, *, required=False):
     try:
         req = client.call_tool(tool_name, args, cancel=cancel, timeout=30)
-        up = (req.get("json_objects") or [{}])[0]
-        put_url = up.get("upload_url") or up.get("signed_url") or up.get("presigned_url") or up.get("url") or ""
-        ident = next((up.get(k) for k in id_keys if up.get(k)), "") or mma.extract_file_token(req)
+        dicts = [d for obj in (req.get("json_objects") or ()) for d in mma.walk_dicts(obj)]
+        hdr_ids = {id(d[k]) for d in dicts for k in ("upload_headers", "headers", "required_headers") if isinstance(d.get(k), dict)}
+        non_hdr = [d for d in dicts if id(d) not in hdr_ids]
+        put_url = next((d[k] for k in ("upload_url", "signed_url", "presigned_url", "put_url", "url")
+                        for d in non_hdr if isinstance(d.get(k), str) and d[k].startswith("https://")), "")
+        ident = next((str(d[k]) for k in id_keys for d in non_hdr
+                      if isinstance(d.get(k), (str, int)) and not isinstance(d.get(k), bool) and str(d[k])), "") or mma.extract_file_token(req)
+        extra = next((d[k] for k in ("upload_headers", "headers", "required_headers") for d in dicts if isinstance(d.get(k), dict)), None)
         if put_url and ident:
-            _put_presigned(put_url, data, mime, transport)
-            return str(ident)
+            _put_presigned(put_url, data, mime, transport, extra)
+            return ident
     except McpError:
-        pass
+        if required: raise
+        return ""
+    if required: raise GenerationError(n_("The MCP server returned an invalid tool response"))
     return ""
-
 
 def _upload_one(client, tools, service, upload_tool, data, mime, transport, cancel, scope=("", "")):
     b64, uri = base64.b64encode(data).decode("ascii"), f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
@@ -186,9 +196,13 @@ def _upload_one(client, tools, service, upload_tool, data, mime, transport, canc
     ext = {"image/jpeg": "jpg", "image/webp": "webp", "video/mp4": "mp4"}.get(mime, "png")
     if service == "magnific_api" and _tool_named(tools, "creations_request_upload") and _tool_named(tools, "creations_finalize_upload"):
         return url, b64, uri, _magnific_upload(client, data, mime, transport, cancel)
-    if service == "tripo_api" and _tool_named(tools, "tripo_create_image_upload_grant"):
-        token = _presigned_upload(client, "tripo_create_image_upload_grant", {"content_type": mime, "size_bytes": len(data)},
-                                  ("image_key", "resource_key", "key"), data, mime, transport, cancel)
+    if service == "tripo_api" and (grant_tool := _tool_named(tools, "tripo_create_image_upload_grant")):
+        props = (grant_tool.get("inputSchema") or {}).get("properties")
+        pool = {"content_type": mime, "mime_type": mime, "size_bytes": len(data), "file_size": len(data),
+                "file_name": f"angelo-ref.{ext}", "filename": f"angelo-ref.{ext}", "idempotency_key": str(uuid.uuid4())}
+        g_args = ({k: pool[k] for k in props if k in pool} if isinstance(props, dict) and props else {}) or {"content_type": mime, "size_bytes": len(data)}
+        token = _presigned_upload(client, "tripo_create_image_upload_grant", g_args,
+                                  ("object_key", "image_key", "resource_key", "file_key", "key"), data, mime, transport, cancel, required=True)
         return url, b64, uri, token
     if service == "meshy_api" and _tool_named(tools, "create_upload"):
         token = _presigned_upload(client, "create_upload", {"purpose": "image", "format": ext, "size_bytes": len(data)},
@@ -211,15 +225,12 @@ def _upload_one(client, tools, service, upload_tool, data, mime, transport, canc
                                  ("file_url", "url"), data, mime, transport, cancel)
         return (furl or url), b64, uri, token
     if upload_tool is not None:
-        args = mma.fit_arguments(upload_tool, {
-            "image_b64": b64, "image_data_uri": uri, "content_type": mime, "mime_type": mime,
-        })
+        args = mma.fit_arguments(upload_tool, {"image_b64": b64, "image_data_uri": uri, "content_type": mime, "mime_type": mime})
         if args:
             try:
                 res = client.call_tool(upload_tool["name"], args, cancel=cancel, timeout=60)
                 token = mma.extract_file_token(res)
-                found = mma.extract_media_urls(res, "VIDEO" if mime.startswith("video/") else "IMAGE")
-                if found:
+                if (found := mma.extract_media_urls(res, "VIDEO" if mime.startswith("video/") else "IMAGE")):
                     url = found[0]
             except McpError:
                 pass
@@ -293,15 +304,10 @@ def _resolve_output_payload(client, tools, service, kind, payload, result_tool, 
 
 def _is_complete_payload(payload, kind):
     state = mma.extract_status(payload)
-    if state in mma.ACTIVE_STATES:
-        return False
-    has_media = bool(payload.get("images") or payload.get("blobs") or mma.extract_media_urls(payload, kind))
-    if state in mma.DONE_STATES:
-        return True
-    if not has_media:
-        return False
+    if state in mma.ACTIVE_STATES: return False
+    if state in mma.DONE_STATES: return True
     # If a task_id was returned with no explicit DONE state, only treat as complete if actual media bytes/URLs exist.
-    return has_media
+    return bool(payload.get("images") or payload.get("blobs") or mma.extract_media_urls(payload, kind))
 
 
 def _poll_task(client, tools, service, kind, provider_name, tid, endpoint_id, model, status_tool, result_tool,
@@ -350,19 +356,13 @@ def _poll_task(client, tools, service, kind, provider_name, tid, endpoint_id, mo
 def generate(binding, kind, model, prompt, options, references, directory, emit, cancel,
              transport=request_bytes, *, mcp_transport=None, poll_interval=POLL_SECONDS, timeout=TIMEOUT_SECONDS):
     """Execute ONE confirmed Media Studio generation over an authenticated provider MCP connection."""
-    if (refusal := connection_access.personal_refusal_now(GENAI)) is not None:
-        raise GenerationError(str(refusal))
-    if model not in binding.model_ids:
-        raise GenerationError(n_("This model is not available on the selected MCP connection"))
-    if cancel.is_set():
-        raise GenerationCancelled(n_("Stopped before anything was sent to the MCP server"))
-    spec = spec_for(binding.mode)
-    service = binding.service
+    if (refusal := connection_access.personal_refusal_now(GENAI)) is not None: raise GenerationError(str(refusal))
+    if model not in binding.model_ids: raise GenerationError(n_("This model is not available on the selected MCP connection"))
+    if cancel.is_set(): raise GenerationCancelled(n_("Stopped before anything was sent to the MCP server"))
+    spec, service = spec_for(binding.mode), binding.service
     client = McpClient(spec["mcp_url"], spec["mcp_hosts"], binding._tokens, transport=mcp_transport)
     tools = mcp_sessions.cached_tools(binding.connection_id)
-    if not tools:
-        client.initialize()
-        tools = client.list_tools()
+    if not tools: client.initialize(); tools = client.list_tools()
     scope = _scenario_scope(client, tools, options) if service == "scenario_api" else ("", "")
     prepared = _prepare_inputs(client, tools, service, kind, references, transport, cancel, scope)
     has_refs = bool(prepared["urls"] or prepared["video_urls"])

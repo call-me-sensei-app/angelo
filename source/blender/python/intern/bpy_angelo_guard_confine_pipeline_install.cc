@@ -19,7 +19,7 @@
 
 #include "bpy_angelo_guard_confine_intern.hh"
 #include "bpy_angelo_guard_confine_pipeline.hh"
-#ifdef WITH_USD_LAZY_DLOPEN
+#ifdef WITH_USD
 #  include "usd_confined_resolver.hh"
 #endif
 
@@ -353,11 +353,11 @@ static PyObject *hooked(PyObject *index, PyObject *args, PyObject *kwargs)
       confine_ask_always();
     }
   }
-#ifdef WITH_USD_LAZY_DLOPEN
+#ifdef WITH_USD
   if (create && (name == "pxr" || name.rfind("pxr.", 0) == 0)) {
-    /* Load the USD bridge, sync confinement judges, and set BlenderConfinedResolver as preferred
-     * without invoking ArGetUnderlyingResolver()/PlugRegistry mid-import, releasing the GIL to
-     * avoid lock inversion with concurrent threads loading USD. */
+    /* Load the USD bridge (on Unix), sync confinement judges, and set BlenderConfinedResolver as
+     * preferred without invoking ArGetUnderlyingResolver()/PlugRegistry mid-import, releasing the
+     * GIL to avoid lock inversion with concurrent threads loading USD. */
     Py_BEGIN_ALLOW_THREADS
     io::usd::confined_resolver_prepare_bridge();
     Py_END_ALLOW_THREADS

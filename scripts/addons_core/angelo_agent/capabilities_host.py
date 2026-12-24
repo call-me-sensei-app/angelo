@@ -92,7 +92,9 @@ def agent_capabilities(family, names=None, controller=None):
               'scene_changed':False,'permissions':'Discovery does not grant permission; the configured host approval policy still applies.'}
     from .team_library_access import hidden_tools
     from . import parallel_access
-    hidden = hidden_tools() | parallel_access.discovery_hidden(controller)   # A worker chat's: only what it may call.
+    team_hidden = hidden_tools()
+    worker_hidden = parallel_access.discovery_hidden(controller)
+    hidden = team_hidden | worker_hidden   # A worker chat's: only what it may call.
     if names:
         names = [n[6:] if isinstance(n, str) and n.startswith("more__") else n for n in names]
     if family=='FEATURES':   # Angelo's app features (feature_guide), with this build's and computer's facts.
@@ -104,6 +106,18 @@ def agent_capabilities(family, names=None, controller=None):
     if names:
         found = dict(result,**lookup(family,names,hidden,see=lambda: _feature_facts()[0]),   # Unknown names: where.
                      **({'runtime':_runtime_facts()} if family=='ACTIONS' else {}))
+        if family=='TOOLS' and worker_hidden:
+            from .tool_specs import TOOL_MAP
+            blocked = [n for n in names if n in TOOL_MAP and n in worker_hidden and n not in team_hidden]
+            if blocked:
+                found['unavailable_in_worker'] = {
+                    'tools': blocked,
+                    'note': (
+                        'These tools exist in Angelo but do not run inside a background worker Blender directly '
+                        '(use Angelo\'s main window or a hidden session; host-managed background file sessions '
+                        'may intercept specific tools such as angelo_job_start(kind=\'RENDER_STILL\')).'
+                    ),
+                }
         if family=='ACTIONS':   # A feature doing these actions' work as a whole, one line each (Guide.instead_of).
             from . import feature_guide
             related = feature_guide.see_also(names, _available_operators())

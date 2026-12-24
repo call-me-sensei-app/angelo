@@ -3,11 +3,18 @@
 """Post-commit hooks for Angelo v2.6.0 staged operations (no staged external disk writes)."""
 
 
-def apply(stage, live_scene, _source_map=None, undo_journal=None):
-    """Apply live post-commit effects recorded by v2.6.0 staged kernels."""
+def apply(stage, live_scene, _source_map=None, undo_journal=None, *, deferred_renders=None):
+    """Apply live post-commit effects recorded by v260 staged kernels."""
     if stage.extras.get("v260_blockout_render_jobs"):
         from .blockout_video_ops import commit_blockout_video_renders
-        commit_blockout_video_renders(stage, live_scene, undo_journal=undo_journal)
+        if deferred_renders is not None:
+            scene_uid = int(getattr(live_scene, "session_uid", 0) or 0)
+            for item in stage.extras.get("v260_blockout_render_jobs") or ():
+                if not (item.get("params") or {}).get("dry_run"):
+                    deferred_renders.append(("blockout_video_render", scene_uid, dict(item["params"])))
+            commit_blockout_video_renders(stage, live_scene, undo_journal=undo_journal, skip_render=True)
+        else:
+            commit_blockout_video_renders(stage, live_scene, undo_journal=undo_journal)
     if stage.extras.get("v260_pbr_paint_targets"):
         from .pbr_paint_ops import commit_pbr_paint_stacks
         commit_pbr_paint_stacks(stage, undo_journal=undo_journal)
@@ -29,4 +36,4 @@ def apply(stage, live_scene, _source_map=None, undo_journal=None):
         from .skin_voxel_ops import commit_v260_skin_voxel_effects
         commit_v260_skin_voxel_effects(stage, live_scene, undo_journal=undo_journal)
     from . import v300_commit_hooks
-    v300_commit_hooks.apply(stage, live_scene, _source_map, undo_journal=undo_journal)
+    v300_commit_hooks.apply(stage, live_scene, _source_map, undo_journal=undo_journal, deferred_renders=deferred_renders)

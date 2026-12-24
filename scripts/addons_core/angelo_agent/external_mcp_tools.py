@@ -18,7 +18,7 @@ import json
 import os
 
 from .blender_release import RELEASE
-from . import action_signature_card, schema_dialects, tier0_surface
+from . import action_signature_card, measure_tool_spec, query_tool_spec, schema_dialects, tier0_surface, view_spec
 from .claude_direct_schema import tool_list as direct_tool_list
 from .external_clients import DIRECT_TOOLS
 from .external_mcp_visibility import VISIBILITY_TOOLS
@@ -396,8 +396,7 @@ def _build_compact_mcp_tools():
             entry["inputSchema"] = copy.deepcopy(_COMPACT_PROGRAM_SCHEMA)
         elif name == "angelo_job_start":
             entry["description"] = (
-                "Start background render, bake, export, retopology, UV layout, or motion job "
-                "(returns job ID immediately)."
+                "Start render/bake/export/retopo/UV/motion job (sync RENDER_STILL in background; async job ID in window)."
             )
             entry["inputSchema"] = copy.deepcopy(_COMPACT_JOB_START_SCHEMA)
         entry.pop("title", None)
@@ -409,11 +408,31 @@ def _build_compact_mcp_tools():
 
 COMPACT_MCP_TOOLS = _build_compact_mcp_tools()
 COMPACT_MCP_NAMES = frozenset(tool["name"] for tool in COMPACT_MCP_TOOLS)
+_COMPACT_QUERY_KINDS = "/".join(query_tool_spec.QUERY_KINDS)
+_COMPACT_MEASURE_KINDS = "/".join(measure_tool_spec.MEASURE_KINDS)
+_COMPACT_VIEW_SHADINGS = "/".join(k for k in ("SOLID", "MATERIAL", "LIT", "RENDERED") if k in view_spec.SHADINGS)
 COMPACT_INSTRUCTIONS = (
     ("Angelo (Hyperbond Studio) is a 3D app built on Blender %s: native 3D modeling, garment creation & cloth refit, "
      "rigging, shaders, headless FBX/GLB import/export, and rendering (%d core tools; ANGELO_MCP_MODE=full for all).\n\n"
      % (RELEASE, len(COMPACT_MCP_TOOLS)))
-    + action_signature_card.render_signature_card(include_mcp=True)
+    + (
+        "Workflow:\n"
+        f"- Inspect & measure first: angelo_query ({_COMPACT_QUERY_KINDS}), "
+        f"angelo_measure ({_COMPACT_MEASURE_KINDS}), angelo_view ({_COMPACT_VIEW_SHADINGS}).\n"
+        "- Edit atomically with angelo_scene_program (1 Undo; mode APPLY or PREVIEW). Key v3.3 action families: "
+        "mesh_from_data, mesh_profile, repeat, generate, scene_assemble, node_graph_patch, plus garment/cloth refit, "
+        "modifiers, materials, lighting, cameras, and asset_import/asset_export. Call angelo_action_catalog_search "
+        "(scope ACTION/TOOL/NODE_TYPE, family_index=true for overview) for exact action schemas and minimal_example payloads.\n"
+        "- Previews & docs: angelo_inspect_preview, angelo_accept_preview, angelo_discard_preview; "
+        "angelo_blender_api for RNA/BMesh docs; angelo_execute_python only for reviewed scripts when no typed action fits.\n"
+        "- Headless files: angelo_open_file (mode='background' zero-UI cross-platform; mode='hidden' hidden window), "
+        "angelo_file_status, angelo_import_file (FBX/GLB/USD/OBJ/STL/STEP/IGES/DXF), angelo_export_file "
+        "(preserves shape keys; structural GLB readback; full engine preflight/readback; optional overwrite=true), angelo_close_file.\n"
+        "- Rendering: angelo_view(views=['SCENE_CAMERA'], shading='RENDERED') renders inline (synchronously in mode='background'); "
+        "angelo_job_start(kind='RENDER_STILL', output='render.png', resolution=[W,H], samples=N) writes full-resolution "
+        "PNG/JPEG/EXR to disk in mode='background' (or async jobs with angelo_job_cancel in windowed/hidden sessions); "
+        "angelo_scene_program post.preview.out also saves SOLID/MATERIAL/LIT PNGs (plus RENDERED in mode='background')."
+    )
 )
 _COMPACT_CATALOG = json.dumps(
     {"tools": COMPACT_MCP_TOOLS, "instructions": COMPACT_INSTRUCTIONS},

@@ -316,10 +316,24 @@ def run_post(post, *, window=None, workspace_root=None, call_view=None,
                 if threading.current_thread() is not threading.main_thread():
                     raise RuntimeError("post.preview view capture must run on Blender's main thread")
                 from . import view_capture
-                view_res = view_capture.execute(window, view_req, references, controller, True)
+                view_res = view_capture.execute(window, view_req, references, controller, False)
 
             preview_rec = {"attach": prev["attach"]}
             render_rgba = header_size = captured_views = png_bytes_src = png_path_src = None
+
+            if view_res is None:
+                raise RuntimeError("post.preview had no view capture backend or active Blender window available")
+            if not isinstance(view_res, dict):
+                cancel_fn = getattr(view_res, "cancel", None)
+                if callable(cancel_fn):
+                    try:
+                        cancel_fn()
+                    except Exception:  # noqa: BLE001
+                        pass
+                raise RuntimeError(
+                    "post.preview could not finish synchronously (async view pending); "
+                    "in windowed/hidden sessions call angelo_view or angelo_job_start(kind='RENDER_STILL') directly"
+                )
 
             if isinstance(view_res, dict):
                 if view_res.get("error"):
@@ -355,6 +369,8 @@ def run_post(post, *, window=None, workspace_root=None, call_view=None,
                             preview_out_path = str(src_png)
                         preview_rec["path"] = png_path_src = preview_out_path
                         header_size = _png_header_size(png_path_src)
+            if out_path is not None and preview_out_path is None:
+                raise RuntimeError("post.preview produced no image file for post.preview.out")
 
             need_downscale = prev["attach"] == "small" and (header_size is None or max(header_size) > SMALL_PREVIEW_MAX_SIDE)
             if ref_path is not None or need_downscale or (prev["attach"] != "none" and header_size is None):

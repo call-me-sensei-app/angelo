@@ -289,9 +289,11 @@ def run_cli(options, request, state_directory, environ=None, *, worker_factory=N
     partial_in_place = False
     outcomes = []
     edit_succeeded = False
+    edit_saved_in_place = False
     all_succeeded = True
     last_code, last_message, last_result = "ok", "ok", None
     revoked_mid_run = False
+    last_edit_idx = max((i for i, s in enumerate(steps) if s["tool"] not in reads), default=-1)
 
     def authorize_publish():
         denied_now = external_background.check_policy(
@@ -306,7 +308,8 @@ def run_cli(options, request, state_directory, environ=None, *, worker_factory=N
         external_background._vet_background_source(
             worker_client, source, work_target, state_directory=state_directory, environ=environ,
         )
-        for step in steps:
+        call_accepts_defer = external_background._accepts_kwarg(worker_client.call, "defer_save")
+        for idx, step in enumerate(steps):
             step_tool = step["tool"]
             step_args = step.get("arguments") or {}
             step_is_edit = step_tool not in reads
@@ -316,7 +319,7 @@ def run_cli(options, request, state_directory, environ=None, *, worker_factory=N
             if step_denied is not None:
                 revoked_mid_run = True
                 # Never emit retry:same_id_later if an earlier --in-place edit already saved to disk.
-                if edit_succeeded and not is_staged:
+                if edit_saved_in_place:
                     last_code = "refused"
                 else:
                     last_code = "unavailable" if step_denied[0] in ("not_connected", "unavailable") else "refused"
@@ -325,12 +328,20 @@ def run_cli(options, request, state_directory, environ=None, *, worker_factory=N
                                  "message": _project_text(last_message, roots), "result": None})
                 all_succeeded = False
                 break
-            last_code, last_message, last_result = worker_client.call(step_tool, step_args)
+            # Defer redundant intermediate saves: staged runs flush once before publish, and multi-edit
+            # --in-place batches flush on the final edit step (keeping earlier failures non-destructive).
+            step_defer_save = bool(step_is_edit and call_accepts_defer and (is_staged or idx < last_edit_idx))
+            if step_defer_save:
+                last_code, last_message, last_result = worker_client.call(step_tool, step_args, defer_save=True)
+            else:
+                last_code, last_message, last_result = worker_client.call(step_tool, step_args)
             projected = external_requests.project(last_result, roots) if last_result is not None else None
             outcomes.append({"tool": step_tool, "code": last_code,
                              "message": _project_text(last_message, roots), "result": projected})
             if step_is_edit and last_code == "ok":
                 edit_succeeded = True
+                if not is_staged and (not step_defer_save or getattr(worker_client, "last_call_saved", False)):
+                    edit_saved_in_place = True
             if last_code != "ok":
                 all_succeeded = False
                 break
@@ -363,14 +374,14 @@ def run_cli(options, request, state_directory, environ=None, *, worker_factory=N
                 saved_to = source
         else:
             worker_client.stop(save_dirty=False)
-            if not all_succeeded and edit_succeeded and not is_staged:
+            if not all_succeeded and edit_saved_in_place:
                 partial_in_place = True
                 saved_to = source
                 # Suppress any retry hint (e.g. same_id_later / after_observe / poll) once --in-place edits saved.
                 if protocol.RETRY.get(last_code) != "never" or last_code == "not_applied":
                     last_code = "refused" if revoked_mid_run else "tool_failed"
     except _PublishDeniedError as error:
-        if edit_succeeded and not is_staged:
+        if edit_saved_in_place:
             partial_in_place = True
             saved_to = source
             last_code = "refused"
@@ -379,7 +390,7 @@ def run_cli(options, request, state_directory, environ=None, *, worker_factory=N
         last_message = error.message
         all_succeeded = False
     except ValueError as error:
-        if edit_succeeded and not is_staged:
+        if edit_saved_in_place:
             payload = {"mode": "background", "file": str(source), "saved_to": str(source),
                        "partial_changes_possible": True, "calls": outcomes}
             return protocol.envelope("tool_failed",
@@ -387,7 +398,7 @@ def run_cli(options, request, state_directory, environ=None, *, worker_factory=N
                                      toolset_version=TOOLSET_VERSION, result=payload)
         return protocol.envelope("invalid", _project_text(error, roots), toolset_version=TOOLSET_VERSION)
     except Exception as error:  # noqa: BLE001
-        if edit_succeeded and not is_staged:
+        if edit_saved_in_place:
             payload = {"mode": "background", "file": str(source), "saved_to": str(source),
                        "partial_changes_possible": True, "calls": outcomes}
             return protocol.envelope("uncertain",

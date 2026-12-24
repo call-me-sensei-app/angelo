@@ -370,7 +370,7 @@ def execute(window, args, references, controller=None, wait_shaders=False):
         if checked["views"] != [SCENE_CAMERA]:   # The others drawn LIT (view_spec.rendered_split).
             return view_split.begin(window, args, references, controller, wait_shaders)
         return view_render.begin(window, checked, references, controller)
-    if wait_shaders and checked["shading"] in EEVEE_SHADINGS and not tool_running(window):
+    if wait_shaders and checked["shading"] in EEVEE_SHADINGS and not tool_running(window) and not getattr(bpy.app, "background", False):
         pending = view_warm.view(window, args, references, controller, checked["shading"] == "LIT")
         if pending is not None:
             return pending

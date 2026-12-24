@@ -9,6 +9,7 @@
 #include "BKE_attribute_legacy_convert.hh"
 #include "BKE_customdata.hh"
 
+#include "BKE_volume.hh"
 #include "BKE_volume_grid.hh"
 #include "BKE_volume_grid_fields.hh"
 #include "BKE_volume_grid_process.hh"
@@ -33,6 +34,7 @@ namespace blender::bke::volume_grid {
 
 VolumeGridData::VolumeGridData()
 {
+  BKE_volumes_init();
   tree_access_token_ = std::make_shared<AccessToken>(*this);
 }
 
@@ -45,6 +47,7 @@ struct CreateGridOp {
 
 static openvdb::GridBase::Ptr create_grid_for_type(const VolumeGridType grid_type)
 {
+  BKE_volumes_init();
   return BKE_volume_grid_type_operation(grid_type, CreateGridOp{});
 }
 
@@ -56,6 +59,7 @@ VolumeGridData::VolumeGridData(const VolumeGridType grid_type)
 VolumeGridData::VolumeGridData(std::shared_ptr<openvdb::GridBase> grid)
     : grid_(std::move(grid)), tree_loaded_(true), transform_loaded_(true), meta_data_loaded_(true)
 {
+  BKE_volumes_init();
   BLI_assert(grid_);
   BLI_assert(grid_.use_count() == 1);
   BLI_assert(grid_->isTreeUnique());
@@ -68,6 +72,7 @@ VolumeGridData::VolumeGridData(std::function<LazyLoadedGrid()> lazy_load_grid,
                                std::shared_ptr<openvdb::GridBase> meta_data_and_transform_grid)
     : grid_(std::move(meta_data_and_transform_grid)), lazy_load_grid_(std::move(lazy_load_grid))
 {
+  BKE_volumes_init();
   if (grid_) {
     transform_loaded_ = true;
     meta_data_loaded_ = true;

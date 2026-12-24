@@ -157,7 +157,8 @@ def refresh_gap(view, region):
         return None
     refresh, imported = rects["refresh"], rects["import"]
     left, right = refresh[0] + refresh[2] + 1, imported[0] - 1
-    return (qa_hit.rect(qa_hit.mirrored_about(view.get("mirror")), region, (left, refresh[1] + 3, right - left, refresh[3] - 6))
+    return (qa_hit.rect(qa_hit.mirrored_about(view.get("mirror"), scaled=True), region,
+                        (left, refresh[1] + 3, right - left, refresh[3] - 6))
             if right > left else None)
 
 
@@ -296,7 +297,7 @@ def tick():
             view = studio.view(area)
             tab_rect = next(r for r, action, value in view["hits"] if action == "tab" and value == tab)
             create = view["geometry"]["create"]
-            studio_space = qa_hit.mirrored_about(view.get("mirror"))   # Layout rects, drawn mirrored right to left.
+            studio_space = qa_hit.mirrored_about(view.get("mirror"), scaled=True)   # Layout rects, drawn scaled & mirrored.
             state["captures"][label] = {
                 "palette": palette, "violet": round(violet_share(px), 4),
                 "tab_contrast": round(contrast(px, qa_hit.rect(studio_space, region, tab_rect)), 2),

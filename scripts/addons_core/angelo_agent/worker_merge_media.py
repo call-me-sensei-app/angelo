@@ -27,15 +27,21 @@ decoded pixels would be larger than Blender packs (``PIXELS``: their copy is hel
 again; BREAKIT-C7A-9 M2), is not written again (BREAKIT-C7A-7 L4).
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import os
 import re
 import shutil
+import struct
+import zlib
 
 from . import owned_paths
 from .rna_fields import property_declarations
 
 PACK_LIMIT = (1 << 31) - 1   # The largest file Blender packs (``BKE_packedfile_new``).
 PIXELS = PACK_LIMIT // 16   # The most pixels written again: their float RGBA copy no larger than a packed file.
+_FAST_PNG_BATCH_BYTES = 128 << 20   # Cap in-flight uint8 pixel buffers across PNG encoder threads.
+_FAST_PNG_ALPHA_MODES = frozenset({"STRAIGHT", "CHANNEL_PACKED"})
+_FAST_PNG_DEPTHS = frozenset({8, 16, 24, 32})
 failures = []   # Why each file of the last merge was not kept (kind, error): read by the tests, never shown.
 
 
@@ -57,11 +63,17 @@ def secure(bpy, kept, found, private, scratch):
     failures.clear()
     candidates = [item for item in kept if packed(item) and item.library is None]
     candidates += [item for item in found if item not in candidates]
+    fast_results = _encode_fast_png_batch(candidates)
     for number, item in enumerate(candidates):
         kind, had = type_name(item), bool(packed(item))
         try:
-            kept_it = (_image(bpy, item) if kind == "Image" else
-                       _sound(bpy, item, os.path.join(scratch, str(number))) if kind == "Sound" else False)
+            if kind == "Image":
+                fast = fast_results.pop(item.as_pointer(), None)
+                kept_it = (_apply_fast_png(item, *fast) if fast is not None else False) or _image(bpy, item)
+            elif kind == "Sound":
+                kept_it = _sound(bpy, item, os.path.join(scratch, str(number)))
+            else:
+                kept_it = False
         except Exception as error:   # noqa: BLE001 - Blender or audaspace (``aud.error``) could not decode or pack it.
             failures.append((kind, type(error).__name__, str(error)[:300]))
             kept_it = False
@@ -72,6 +84,138 @@ def secure(bpy, kept, found, private, scratch):
         else:
             detached.append(item.name)
     return written, sorted(detached), sorted(unsafe)
+
+
+def _native_image_png_scanlines():
+    """Return ``_bpy._angelo_saved.image_png_scanlines`` when running inside Angelo, else ``None``."""
+    try:
+        from _bpy import _angelo_saved
+        return getattr(_angelo_saved, "image_png_scanlines", None)
+    except Exception:   # noqa: BLE001
+        return None
+
+
+def _frame_clean_png(raw_scanlines, width, height):
+    """Wrap PNG filter-0 RGBA scanlines as a minimal metadata-free PNG (IHDR + IDAT + IEND only)."""
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    idat = zlib.compress(raw_scanlines, 1)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+
+
+def _encode_clean_png_rgba(rgba_u8, width, height):
+    """Encode an 8-bit bottom-to-top RGBA array as a minimal metadata-free PNG (IHDR + IDAT + IEND only)."""
+    import numpy
+
+    rows = numpy.flipud(rgba_u8.reshape((height, width, 4)))
+    raw = numpy.empty((height, width * 4 + 1), dtype=numpy.uint8)
+    raw[:, 0] = 0   # PNG filter type 0 (None): fast deflate level 1 with zero metadata chunks.
+    raw[:, 1:] = rows.reshape((height, width * 4))
+    return _frame_clean_png(raw.tobytes(), width, height)
+
+
+def _fast_png_eligible(item):
+    """Return ``(width, height, colorspace, alpha_mode, name)`` if ``item`` can be bit-exactly re-encoded as an
+    8-bit clean RGBA PNG off the main thread, else ``None`` (caller falls back to ``_image``)."""
+    if (item.source not in ("FILE", "GENERATED") or item.type != "IMAGE" or item.use_multiview
+            or len(packed(item)) > 1 or item.is_float):
+        return None
+    if item.alpha_mode not in _FAST_PNG_ALPHA_MODES:
+        return None
+    if int(getattr(item, "depth", 0)) not in _FAST_PNG_DEPTHS:
+        return None
+    width, height = item.size
+    if width <= 0 or height <= 0 or width * height > PIXELS:
+        return None
+    sizes = property_declarations(item.bl_rna)
+    if width > sizes["generated_width"].hard_max or height > sizes["generated_height"].hard_max:
+        return None
+    if len(item.pixels) != width * height * 4:
+        return None
+    stem = os.path.splitext(os.path.basename(item.filepath_raw.replace("\\", "/")))[0] or "image"
+    return (width, height, item.colorspace_settings.name, item.alpha_mode, "//%s.png" % stem)
+
+
+def _encode_fast_png_batch(candidates):
+    """Extract 8-bit decoded pixels on Blender's main thread and compress clean PNGs in parallel across worker
+    threads, bounding total in-flight pixel memory to ``_FAST_PNG_BATCH_BYTES``."""
+    from .worker_merge_paths import type_name
+    eligible = []
+    for item in candidates:
+        if type_name(item) != "Image":
+            continue
+        try:
+            meta = _fast_png_eligible(item)
+        except Exception:   # noqa: BLE001 - fall back to ``_image`` for any unusual Image state.
+            meta = None
+        if meta is not None:
+            eligible.append((item, meta))
+    if not eligible:
+        return {}
+    native_scanlines = _native_image_png_scanlines()
+    numpy_mod = None
+    results = {}
+    max_workers = min(len(eligible), os.cpu_count() or 4, 8)
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        pending = []
+        pending_bytes = 0
+
+        def drain_one():
+            nonlocal pending_bytes
+            ptr, meta, fut, nbytes = pending.pop(0)
+            pending_bytes -= nbytes
+            try:
+                png = fut.result()
+            except Exception:   # noqa: BLE001 - fall back to ``_image`` if PNG encoding fails.
+                return
+            if 0 < len(png) <= PACK_LIMIT:
+                results[ptr] = (png, meta[2], meta[3], meta[4])
+
+        for item, meta in eligible:
+            width, height = meta[0], meta[1]
+            nbytes = width * height * 4
+            while pending and pending_bytes + nbytes > _FAST_PNG_BATCH_BYTES:
+                drain_one()
+            try:
+                direct = native_scanlines(item) if native_scanlines is not None else None
+                if direct is not None and direct[0] == width and direct[1] == height:
+                    fut = pool.submit(_frame_clean_png, direct[2], width, height)
+                else:
+                    if numpy_mod is None:
+                        import numpy as numpy_mod
+                    pixels = numpy_mod.empty(nbytes, dtype=numpy_mod.float32)
+                    item.pixels.foreach_get(pixels)
+                    rgba_u8 = numpy_mod.rint(numpy_mod.clip(pixels, 0.0, 1.0) * 255.0).astype(numpy_mod.uint8)
+                    del pixels
+                    fut = pool.submit(_encode_clean_png_rgba, rgba_u8, width, height)
+            except Exception:   # noqa: BLE001 - fall back to ``_image``.
+                continue
+            pending.append((item.as_pointer(), meta, fut, nbytes))
+            pending_bytes += nbytes
+        while pending:
+            drain_one()
+    return results
+
+
+def _apply_fast_png(item, png_bytes, colorspace, alpha_mode, name):
+    """Replace ``item``'s packed data with clean metadata-free ``png_bytes`` in place, clearing its path buffer."""
+    from .worker_merge_paths import overwrite
+    overwrite(item, "filepath_raw", name)
+    if packed(item) and not _unpacked(item):
+        return False
+    item.source = "FILE"
+    try:
+        item.file_format = "PNG"
+    except (AttributeError, TypeError, ValueError):
+        pass
+    item.pack(data=png_bytes, data_len=len(png_bytes))
+    item.buffers_free()
+    overwrite(item, "filepath_raw", name)
+    item.colorspace_settings.name = colorspace
+    item.alpha_mode = alpha_mode
+    return item.source == "FILE" and len(packed(item)) == 1
 
 
 def _unpacked(item):

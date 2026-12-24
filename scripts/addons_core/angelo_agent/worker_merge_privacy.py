@@ -70,6 +70,10 @@ def scrub(scene, introduced, roots, private, allocations):
     # What a save writes for them besides: each kept linked datablock's name (its placeholder), and a Library this
     # append added: never cleaned (a name links it), only checked (BREAKIT-C7A-14 H1).
     also = [item for item in kept if item.library is not None] + [item for _kind, item in added if item in libraries]
+    kinds = {}
+    for kind, item in added:
+        if item in kept and kind not in ("objects", "collections"):
+            kinds[kind] = kinds.get(kind, 0) + 1
     gone = [item for _kind, item in added if item not in kept and item not in libraries]
     if gone:
         allocations.discard(gone)
@@ -91,10 +95,6 @@ def scrub(scene, introduced, roots, private, allocations):
         raise RefusalError("A worker's part holds a packed file Angelo can't write again without the worker's own "
                            "bytes (in %s); nothing was merged" % ", ".join(unsafe[:6]), code="UNSUPPORTED")
     cleared = worker_merge_strings.clean_strings(bpy, local, private)
-    kinds = {}
-    for kind, item in _added(bpy, introduced):
-        if item in kept and kind not in ("objects", "collections"):
-            kinds[kind] = kinds.get(kind, 0) + 1
     return {"kinds": kinds, "scene_users": scene_users, "packed": packed, "detached": detached,
             "cleared": sorted(set(cleared) - set(packed) - set(detached)), "check": (local, private, rewritten, also)}
 

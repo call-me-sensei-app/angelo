@@ -3,21 +3,11 @@
 """The worker Blender's main loop: Angelo's requests, one at a time, on Blender's main thread.
 
 ``Angelo --background`` runs no window-manager event loop, so ``bpy.app.timers`` never fire: ``run`` is the loop.
-A reader thread only parses frames into ``inbox``; every request is handled here, on the main thread, against the
-worker's own document through the same ``BlenderExecutor`` the window uses, bound to the background window record
-(``worker_main``), as the headless MCP child does.
-
-Each chat Angelo forwards gets a **shadow controller** here (a ``Controller`` in the worker's private state folder,
-registered as the window registers its chats, so the window's approve and commit operators find it). It is set to
-Ask, so nothing runs on its own. An edit Angelo approved runs through it exactly as an approved call runs in the
-window: admission, the call's own precondition, staging, the native commit with its Undo step (or the Undo operator
-of a direct edit). Before approving it, the host compares the shadow's binding with the one Angelo approved and
-refuses the edit, with nothing run, when they differ. After the edit the part file is saved, so stopping a worker
-never loses committed work. A script runs only as approved, never saving another file as the part (``worker_script``).
-
-With ``ANGELO_WORKER_CHAT_HOST`` on (design A′, the default) the worker hosts the chat itself instead (``chats``,
-``worker_chat_host``): ``chat.*`` requests go there, ``run`` pumps its chats between requests, and the shadow's
-requests are refused. With it ``0`` everything above is unchanged.
+A reader thread parses frames into ``inbox``; every request runs here on the main thread against the worker's
+document through ``BlenderExecutor`` bound to the background window record (``worker_main``). Each forwarded chat
+gets a shadow controller (set to Ask) that validates bindings, stages, commits with Undo, and saves the part file
+(never saving another file for scripts: ``worker_script``). With ``ANGELO_WORKER_CHAT_HOST`` on (default) the worker
+hosts the chat directly via ``worker_chat_host``; with ``0`` shadow handling runs as above.
 """
 
 from collections import OrderedDict
@@ -176,11 +166,8 @@ class WorkerHost:
             state_dir = Path(self.ui.state_directory())
             out_glb = state_dir / "_headless_preview" / "scene.glb"
             res = headless_preview.export_headless_preview(
-                self.bpy,
-                out_glb,
-                include_look=bool(request.get("include_look", True)),
-                force=bool(request.get("force", False)),
-                previous_state=self._preview_state,
+                self.bpy, out_glb, include_look=bool(request.get("include_look", True)),
+                force=bool(request.get("force", False)), previous_state=self._preview_state,
             )
             if out_glb.is_file() and (res.get("changed") or request.get("force")):
                 # Stay safely inside the 8 MiB worker response frame ceiling; larger previews
@@ -195,18 +182,22 @@ class WorkerHost:
         if op == "import_file":
             from . import worker_import
             return {"import": worker_import.handle_worker_import(self, request)}
+        if op == "render_still":
+            from . import worker_render
+            return worker_render.handle_worker_render_still(self, request)
         if op == "vet_source":
             return self.vet_source(
-                check_relative=bool(request.get("check_relative")),
-                source_dir=request.get("source_dir"),
+                check_relative=bool(request.get("check_relative")), source_dir=request.get("source_dir"),
                 state_directory=request.get("state_directory"),
                 reject_linked_libraries=bool(request.get("reject_linked_libraries")),
-                private_roots=request.get("private_roots"),
-                private_families=request.get("private_families"),
+                private_roots=request.get("private_roots"), private_families=request.get("private_families"),
             )
         if op == "switch_part":   # Another part for this warm worker (worker_switch).
             from .worker_switch import switch_part
             return switch_part(self, request.get("part"))
+        if op == "reset_idle":   # Clear scene/file handles back to idle without writing disk (CLI warm pool).
+            from .worker_switch import reset_idle
+            return reset_idle(self)
         if self.chats is not None:
             if str(op).startswith("chat."):
                 return self.chats.handle(request)
@@ -320,10 +311,14 @@ class WorkerHost:
         result, reloaded = worker_script.after(self, result, serial) if script else (result, None)
         if reloaded is not None:   # Another file's data is never saved as the part.
             return reloaded
-        saved = self.save() if self.bpy.data.is_dirty or script and not worker_script.on_part(self) else None
+        dirty = bool(self.bpy.data.is_dirty)
+        must_save = script and not worker_script.on_part(self)
+        defer = bool(request.get("defer_save")) and not must_save
+        saved = self.save() if (dirty and not defer) or must_save else None
+        layout = self.layout() if (saved or (defer and dirty)) else None
         return {"result": result, "captured": values.encode_capture(captured), "saved": saved,
                 "saved_identity": self._last_saved_identity if saved else None,
-                "layout": self.layout() if saved else None, "revision": self.revision if saved else None}
+                "layout": layout, "revision": self.revision if saved else None}
 
     def save(self):
         """The part file as it is now (no ``.blend1``, paths as they are); its path.
@@ -350,7 +345,9 @@ class WorkerHost:
             paths.save_version = 0
             with part_leases.leases_of(self).saving(self.part), bpy.context.temp_override(window=self.ui.main_window()):
                 owned_paths.require_writable(self.part)
-                result = bpy.ops.wm.save_as_mainfile(filepath=self.part, check_existing=False, relative_remap=False)
+                result = bpy.ops.wm.save_as_mainfile(
+                    filepath=self.part, check_existing=False, relative_remap=False, compress=False,
+                )
         finally:
             if save_post is not None:
                 try:

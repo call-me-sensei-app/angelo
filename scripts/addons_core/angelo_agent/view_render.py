@@ -196,6 +196,25 @@ def begin(window, checked, references, controller):
     reference = references.new_observation("SCENE_CAMERA view · rendered" + (" · region" if region else ""))
     from .chat_settings import clean_options
     mode = clean_options(controller.state.get("options"))["approval"]
+    context = {"epoch": epoch, "scene": scene.name[:128], "frame": scene.frame_current, "targets": targets,
+               "resolution": checked["resolution"], "camera": camera, "reference": reference,
+               "scene_samples": scene_samples, "region": region, "frame_size": frame,
+               "color": view_picture.colour(scene), "own_border": region is None and bool(scene.render.use_border),
+               "session": controller.state["id"], "request": _request(controller),
+               "motion_blur": rendered_blur(scene, window.view_layer, scene.render.engine),
+               "lighting": lighting(scene, window.view_layer)}
+    if bool(getattr(bpy.app, "background", False)):
+        # --background has no WM event loop so WM_jobs never advance; run synchronously without leaking a JobManager entry.
+        try:
+            runner = LookRunner(window, request, reference["path"], min(float(RENDER_SECONDS), left), SAMPLE_SECONDS, mode)
+            record = runner.run_sync()
+        except Exception as error:
+            references.discard_observation(reference)
+            raise coded(RuntimeError(str(error)), refusal_code(error)) from None
+        pending = RenderPending(manager, record, runner, references, context)
+        pending.compiled = _charge_look_budget(context["session"], context["request"], runner,
+                                               record["detail"].get("engine") == "CYCLES")
+        return _result(pending)
     try:
         runner = LookRunner(window, request, reference["path"], min(float(RENDER_SECONDS), left), SAMPLE_SECONDS, mode)
         call = getattr(controller, "executing_call", None)
@@ -207,13 +226,6 @@ def begin(window, checked, references, controller):
         references.discard_observation(reference)
         receipt = record.get("receipt") or {}   # Its own code, UNKNOWN without one.
         raise coded(RuntimeError(record["reason"] or "Blender did not start the render"), refusal_code(receipt))
-    context = {"epoch": epoch, "scene": scene.name[:128], "frame": scene.frame_current, "targets": targets,
-               "resolution": checked["resolution"], "camera": camera, "reference": reference,
-               "scene_samples": scene_samples, "region": region, "frame_size": frame,
-               "color": view_picture.colour(scene), "own_border": region is None and bool(scene.render.use_border),
-               "session": controller.state["id"], "request": _request(controller),
-               "motion_blur": rendered_blur(scene, window.view_layer, scene.render.engine),
-               "lighting": lighting(scene, window.view_layer)}
     pending = RenderPending(manager, record, runner, references, context)
     if runner.handlers_ran or runner.unknown:  # A stopped turn's answer cannot rule out what add-on Python did.
         pending.stopped_result = view_scene_check.claims(dict(RenderPending.stopped_result, error=(
@@ -222,24 +234,30 @@ def begin(window, checked, references, controller):
     return pending
 
 
+def _charge_look_budget(session, current, runner, is_cycles):
+    """Record one finished look's render time against its request budget (exempting kernel compile up to its cap)."""
+    request, spent = _spent.get(session, (None, 0.0))
+    spent = spent if request == current else 0.0
+    request, exempted = _exempted.get(session, (None, 0.0))
+    exempted = exempted if request == current else 0.0
+    compiled = _look_compile(runner, is_cycles)
+    this = view_render_timing.exempt(compiled[0], exempted)
+    _exempted[session] = (current, exempted + this)
+    _spent[session] = (current, spent + max(0.0, runner.seconds - this))
+    return compiled
+
+
 def ended(manager, record):
     """A look's job ended (job_ui): drop its record, charge its request, discard an image nobody waits for."""
     manager.store.remove(record["id"])
     pending = _pending.pop(record["id"], None)
     if pending is None:
         return
-    session, current = pending.context["session"], pending.context["request"]
-    request, spent = _spent.get(session, (None, 0.0))
-    spent = spent if request == current else 0.0
-    request, exempted = _exempted.get(session, (None, 0.0))
-    exempted = exempted if request == current else 0.0
     # Not its kernel compile (view_render_timing): a one-time cost, never the request's look budget; at most one cap
     # of it over the request's looks, so looks that always compile still run out (break-it F3).
     # Taken now: the result is composed later (_pump_events), after a queued job's start reset the watch (r2 R3).
-    pending.compiled = _look_compile(pending.runner, record["detail"].get("engine") == "CYCLES")
-    this = view_render_timing.exempt(pending.compiled[0], exempted)
-    _exempted[session] = (current, exempted + this)
-    _spent[session] = (current, spent + max(0.0, pending.runner.seconds - this))
+    pending.compiled = _charge_look_budget(pending.context["session"], pending.context["request"],
+                                           pending.runner, record["detail"].get("engine") == "CYCLES")
     if pending.closed:
         pending.discard()
 

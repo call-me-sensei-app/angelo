@@ -136,7 +136,7 @@ def picture_centre(area, identity):
         return None
     region = region_of(area)
     x, y, w, h = hit
-    return qa_hit.xy(qa_hit.mirrored_about(studio.view(area).get("mirror")), region, x + w / 2, y + 88 + (h - 90) / 2)
+    return qa_hit.xy(qa_hit.mirrored_about(studio.view(area).get("mirror"), scaled=True), region, x + w / 2, y + 88 + (h - 90) / 2)
 
 
 def sample(path, xy, radius=4):

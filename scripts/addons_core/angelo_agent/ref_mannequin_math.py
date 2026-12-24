@@ -17,36 +17,38 @@ def map_fabric_macros(stiffness=0.5, creases=0.5):
     c = max(0.0, min(1.0, float(creases)))
     return {
         "stretch_mult": round(0.75 + 0.70 * s, 4),
-        "bend_mult": round(0.35 + 1.85 * s - 0.55 * c, 4),
-        "bend_nonlinear": round(0.15 + 1.65 * c, 4),
-        "damping": round(0.08 + 0.16 * s, 4),
+        "bend_mult": round(max(0.15, 0.22 + 1.65 * s - 0.55 * c), 4),
+        "bend_nonlinear": round(0.25 + 1.85 * c, 4),
+        "damping": round(0.06 + 0.14 * s, 4),
         "clean_fold_strength": round(0.65 - 0.50 * c, 4),
     }
 
 
 def wind_vector_for_dir(wind_dir="FRONT", wind_speed=0.0):
-    """Return a Blender-space (Z-up, -Y-front) 3D wind vector in m/s^2 for ``wind_dir`` & ``wind_speed``."""
+    """Return a Blender-space (Z-up, -Y-front) 3D wind pressure vector for ``wind_dir`` & ``wind_speed``."""
     spd = max(0.0, min(1.0, float(wind_speed)))
     if spd <= 1e-4:
         return (0.0, 0.0, 0.0)
-    # Wind "from Front" blows toward +Y (into the front of a -Y-facing figure).
+    # Wind "from Front" blows toward +Y (into the front of a -Y-facing figure), with gentle under-hem lift.
     dirs = {
-        "FRONT": (0.0, 1.0, 0.10),
-        "BACK": (0.0, -1.0, 0.10),
-        "LEFT": (-1.0, 0.0, 0.10),
-        "RIGHT": (1.0, 0.0, 0.10),
+        "FRONT": (0.0, 1.0, 0.22),
+        "BACK": (0.0, -1.0, 0.22),
+        "LEFT": (-1.0, 0.0, 0.22),
+        "RIGHT": (1.0, 0.0, 0.22),
     }
-    dx, dy, dz = dirs.get(str(wind_dir or "FRONT").upper(), (0.0, 1.0, 0.10))
-    mag = 14.0 * (spd ** 1.35)
+    dx, dy, dz = dirs.get(str(wind_dir or "FRONT").upper(), (0.0, 1.0, 0.22))
+    mag = 92.0 * (spd ** 1.25)
     return (round(dx * mag, 4), round(dy * mag, 4), round(dz * mag, 4))
 
 
 def compute_active_button_pairs(button_pairs, unbutton_top=0):
     """Keep closed placket button pairs sorted top-to-bottom after skipping the top ``unbutton_top`` buttons."""
     pairs = list(button_pairs or ())
-    skip = max(0, int(unbutton_top))
-    if skip <= 0 or not pairs:
+    btn = max(0, int(unbutton_top))
+    if btn <= 0 or not pairs:
         return pairs
+    # For dense continuous placket pairs (>7 vertices), map 0..7 buttons proportionally from collar down.
+    skip = int(round(len(pairs) * min(btn, 7) / 7.0)) if len(pairs) > 7 else btn
     return pairs[skip:]
 
 

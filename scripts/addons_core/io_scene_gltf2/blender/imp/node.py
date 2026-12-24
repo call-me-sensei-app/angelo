@@ -204,7 +204,9 @@ class BlenderNode():
         if bpy.context.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
         if not gltf.import_settings.get('angelo_one_file'):
-            bpy.context.window.scene = bpy.data.scenes[gltf.blender_scene]
+            target_scene = bpy.data.scenes[gltf.blender_scene]
+            if bpy.context.window and bpy.context.window.scene != target_scene:
+                bpy.context.window.scene = target_scene
         bpy.context.view_layer.objects.active = blender_arma
         bpy.ops.object.mode_set(mode="EDIT")
 

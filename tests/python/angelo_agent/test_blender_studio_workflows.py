@@ -234,7 +234,7 @@ def click(action, value=None):
     rect = next(r for r, v in hits(action) if value is None or v == value)
     target, area = studio_area()
     r = region()
-    x, y = qa_hit.point(qa_hit.mirrored_about(studio.view(area).get("mirror")), r, rect)   # Studio layout, as drawn.
+    x, y = qa_hit.point(qa_hit.mirrored_about(studio.view(area).get("mirror"), scaled=True), r, rect)   # Studio layout, as drawn.
     event = SimpleNamespace(type='LEFTMOUSE', value='PRESS', mouse_x=x,
                             mouse_y=y, mouse_prev_y=qa_hit.point(qa_hit.RAW, r, rect, 0.5, 0.0)[1], unicode="", ctrl=False,
                             oskey=False, alt=False, shift=False)

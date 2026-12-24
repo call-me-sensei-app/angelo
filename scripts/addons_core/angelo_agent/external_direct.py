@@ -193,7 +193,7 @@ class DirectChannels(_DirectDeliveryMixin):
             if isinstance(getattr(error, "details", None), dict):
                 details.update(error.details)
             if error.code == "VALIDATION":
-                schema = exact_schema_for(tool)
+                schema = exact_schema_for(tool, arguments=arguments, error_message=str(error))
                 if schema is not None:
                     details["exact_schema"] = schema
                 try:
@@ -206,7 +206,7 @@ class DirectChannels(_DirectDeliveryMixin):
             return self._reply(work, controller, code, str(error), result=details)
         except ValueError as error:
             details = {"tool": tool, "error": str(error)}
-            schema = exact_schema_for(tool)
+            schema = exact_schema_for(tool, arguments=arguments, error_message=str(error))
             if schema is not None:
                 details["exact_schema"] = schema
             try:

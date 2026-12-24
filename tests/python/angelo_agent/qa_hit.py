@@ -53,9 +53,10 @@ CARD = Surface("CARD", False, OWN_CARD)
 RAW = Surface("RAW", False, None)
 
 
-def mirrored_about(axis):
-    """Region pixels mirrored about ``axis`` (None: unmirrored), as ``canvas_rtl.layout_x`` reads the pointer."""
-    return Surface("mirrored_about(%r)" % (axis,), False, axis)
+def mirrored_about(axis, *, scaled=False):
+    """Region pixels (or layout units with ``scaled=True``) mirrored about ``axis`` (None: unmirrored), as
+    ``canvas_rtl.layout_x`` reads the pointer."""
+    return Surface("mirrored_about(%r, scaled=%r)" % (axis, scaled), scaled, axis)
 
 
 def ui_scale():
@@ -95,7 +96,7 @@ def xy(surface, region, x, y, *, scale=None, rtl=None):
         if _rtl(rtl):
             px = card_axis() - px
     elif surface.mirror is not None:
-        px = surface.mirror - px
+        px = surface.mirror * scale - px
     return region.x + px, region.y + py
 
 
@@ -129,6 +130,7 @@ def rect(surface, region, rect, *, scale=None, rtl=None):
 def from_window(surface, region, x, y, *, scale=None, rtl=None):
     """The point in ``surface``'s space at window pixels (x, y): what the surface's input reads there."""
     px, py = x - region.x, y - region.y
+    scale = _scale(surface, scale)
     if surface.mirror is REGION:
         if _rtl(rtl):
             px = region.width - px
@@ -136,8 +138,7 @@ def from_window(surface, region, x, y, *, scale=None, rtl=None):
         if _rtl(rtl):
             px = card_axis() - px
     elif surface.mirror is not None:
-        px = surface.mirror - px
-    scale = _scale(surface, scale)
+        px = surface.mirror * scale - px
     return px / scale, py / scale
 
 

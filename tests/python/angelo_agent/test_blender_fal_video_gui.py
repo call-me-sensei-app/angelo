@@ -116,7 +116,7 @@ def press(x, y, kind='LEFTMOUSE'):
     from angelo_agent import studio
     target, area = studio_area()
     r = region()
-    x, y = qa_hit.xy(qa_hit.mirrored_about(view().get("mirror")), r, x, y)   # Studio layout, mirrored as drawn.
+    x, y = qa_hit.xy(qa_hit.mirrored_about(view().get("mirror"), scaled=True), r, x, y)   # Studio layout, mirrored as drawn.
     event = SimpleNamespace(type=kind, value='PRESS', mouse_x=x, mouse_y=y, mouse_prev_y=y,
                             unicode="", ctrl=False, oskey=False, alt=False, shift=False)
     handler = qa_operator.stand_in(studio.ANGELO_OT_studio_input, window_pointer=target.session_uid, focus_area=None,

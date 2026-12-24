@@ -104,18 +104,77 @@ def finish_script_success(executor, bpy, arguments, read, output, point, mode, w
     return result
 
 
+def _resolve_committed_scene(win, scene_uid):
+    """Resolve the exact committed scene by ``session_uid`` (never silently rendering the wrong window scene)."""
+    win_scene = getattr(win, "scene", None) if win is not None else None
+    if win_scene is not None and (not scene_uid or int(getattr(win_scene, "session_uid", 0) or 0) == scene_uid):
+        return win_scene, getattr(win, "view_layer", None)
+    try:
+        import bpy
+        for sc in getattr(getattr(bpy, "data", None), "scenes", ()) or ():
+            if scene_uid and int(getattr(sc, "session_uid", 0) or 0) == scene_uid:
+                vl = getattr(win, "view_layer", None) if win_scene == sc else (
+                    sc.view_layers[0] if getattr(sc, "view_layers", None) else None
+                )
+                return sc, vl
+    except Exception:  # noqa: BLE001
+        pass
+    return (win_scene, getattr(win, "view_layer", None)) if not scene_uid and win_scene is not None else (None, None)
+
+
+def _run_deferred_post_renders(win, deferred):
+    """Run disk-only renders deferred past native Undo protection; never silently drops a queued render."""
+    outcomes = []
+    verify_receipts = []
+    for entry in deferred:
+        if len(entry) == 3:
+            kind, scene_uid, payload = entry
+        else:
+            kind, payload = entry
+            scene_uid = 0
+        scene, view_layer = _resolve_committed_scene(win, scene_uid)
+        if scene is None:
+            outcomes.append({"kind": kind, "ok": False,
+                             "error": "Committed scene is no longer available for deferred render"})
+            continue
+        try:
+            if kind == "blockout_video_render":
+                from .blockout_video_ops import render_blockout_video
+                manifest = render_blockout_video(scene, view_layer, payload)
+                outcomes.append({"kind": kind, "ok": True, "output_dir": manifest.get("output_dir"),
+                                 "manifest_path": manifest.get("manifest_path")})
+            elif kind == "v300_verify_sheet":
+                from .agent_verify_ux import _render_4view_contact_sheet
+                vp, ssize = payload
+                rendered_path = _render_4view_contact_sheet(scene, vp, ssize)
+                outcomes.append({"kind": kind, "ok": True, "path": rendered_path, "size": ssize})
+                verify_receipts.append(rendered_path if rendered_path is not None else {"path": str(vp), "size": ssize})
+            else:
+                outcomes.append({"kind": kind, "ok": False, "error": f"Unknown deferred render kind: {kind!r}"})
+        except Exception as exc:  # noqa: BLE001
+            outcomes.append({"kind": kind, "ok": False, "error": str(exc)})
+    return outcomes, verify_receipts
+
+
 def maybe_run_committed_post(controller, call, result, *, window=None):
-    """Run ``post: {save?, preview?, log?}`` on Blender's main thread after an APPLY program commits."""
+    """Run deferred post-commit renders and ``post: {save?, preview?, log?}`` on Blender's main thread after commit."""
     if (getattr(call, "name", "") != "angelo_scene_program"
             or not isinstance(getattr(call, "arguments", None), dict)
-            or not call.arguments.get("post")
-            or not isinstance(result, dict) or "post" in result):
+            or not isinstance(result, dict)):
         return result
-    if threading.current_thread() is not threading.main_thread():
-        return result
+    deferred = getattr(call, "_deferred_post_renders", None)
+    if hasattr(call, "_deferred_post_renders"):
+        call._deferred_post_renders = None
     from . import program_run
     op = {"tool": call.name, "arguments": call.arguments}
     if not program_run.program_committed(op, result):
+        return result
+    if threading.current_thread() is not threading.main_thread():
+        if deferred:
+            outcomes = [{"kind": e[0], "ok": False,
+                         "error": "Deferred post-commit render could not run off Blender's main thread"}
+                        for e in deferred]
+            return dict(result, post_renders=outcomes, post_renders_incomplete=True)
         return result
     win = window or getattr(controller, "window", None)
     if win is None:
@@ -124,7 +183,18 @@ def maybe_run_committed_post(controller, call, result, *, window=None):
             win = getattr(bpy.context, "window", None)
         except Exception:
             win = None
-    if win is None:
+    if deferred:
+        outcomes, verify_receipts = _run_deferred_post_renders(win, deferred)
+        if outcomes:
+            updated = dict(result, post_renders=outcomes)
+            if any(not o.get("ok") for o in outcomes):
+                updated["post_renders_incomplete"] = True
+            if verify_receipts:
+                lr = dict(updated.get("live_receipts") or {})
+                lr["v300_verify_sheets"] = list(lr.get("v300_verify_sheets") or ()) + verify_receipts
+                updated["live_receipts"] = lr
+            result = updated
+    if win is None or not call.arguments.get("post") or "post" in result:
         return result
     return program_run.run_post_actions(
         op, result, None, window=win, references=getattr(controller, "references", None),

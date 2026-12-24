@@ -347,7 +347,7 @@ def library_space(directory):
     if target is None:
         return
     region = region_of(area)
-    x, y = qa_hit.ipoint(qa_hit.mirrored_about(studio.view(area).get("mirror")), region, target)
+    x, y = qa_hit.ipoint(qa_hit.mirrored_about(studio.view(area).get("mirror"), scaled=True), region, target)
     created.event_simulate(type='MOUSEMOVE', value='NOTHING', x=x, y=y)
     created.event_simulate(type='LEFTMOUSE', value='PRESS', x=x, y=y)
     created.event_simulate(type='LEFTMOUSE', value='RELEASE', x=x, y=y)

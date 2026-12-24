@@ -64,7 +64,7 @@ def open_part(bpy, part):
                        bpy.data.collections):
         for block in list(collection):
             collection.remove(block)
-    result = bpy.ops.wm.save_as_mainfile(filepath=str(part), check_existing=False)
+    result = bpy.ops.wm.save_as_mainfile(filepath=str(part), check_existing=False, compress=False)
     if "FINISHED" not in result:
         raise RuntimeError("Blender could not create the part file")
     open_part(bpy, part)

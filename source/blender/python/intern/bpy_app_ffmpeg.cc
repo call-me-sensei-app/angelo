@@ -78,9 +78,12 @@ static PyObject *make_ffmpeg_info()
 #define SetObjItem(obj) PyStructSequence_SET_ITEM(ffmpeg_info, pos++, obj)
 
 #ifdef WITH_FFMPEG
-#  define FFMPEG_LIB_VERSION(lib) \
+/* Use the linked FFmpeg headers' version constants rather than calling
+ * `av*_version()` during startup so delay-loaded FFmpeg DLLs on Windows
+ * stay unloaded until video/audio I/O is actually invoked. */
+#  define FFMPEG_LIB_VERSION(ver_int) \
     { \
-      curversion = lib##_version(); \
+      curversion = (ver_int); \
       SetObjItem( \
           PyC_Tuple_Pack_I32({curversion >> 16, (curversion >> 8) % 256, curversion % 256})); \
       SetObjItem(PyUnicode_FromFormat( \
@@ -88,7 +91,7 @@ static PyObject *make_ffmpeg_info()
     } \
     (void)0
 #else
-#  define FFMPEG_LIB_VERSION(lib) \
+#  define FFMPEG_LIB_VERSION(ver_int) \
     { \
       SetStrItem("Unknown"); \
       SetStrItem("Unknown"); \
@@ -102,11 +105,11 @@ static PyObject *make_ffmpeg_info()
   SetObjItem(PyBool_FromLong(0));
 #endif
 
-  FFMPEG_LIB_VERSION(avcodec);
-  FFMPEG_LIB_VERSION(avdevice);
-  FFMPEG_LIB_VERSION(avformat);
-  FFMPEG_LIB_VERSION(avutil);
-  FFMPEG_LIB_VERSION(swscale);
+  FFMPEG_LIB_VERSION(LIBAVCODEC_VERSION_INT);
+  FFMPEG_LIB_VERSION(LIBAVDEVICE_VERSION_INT);
+  FFMPEG_LIB_VERSION(LIBAVFORMAT_VERSION_INT);
+  FFMPEG_LIB_VERSION(LIBAVUTIL_VERSION_INT);
+  FFMPEG_LIB_VERSION(LIBSWSCALE_VERSION_INT);
 
 #undef FFMPEG_LIB_VERSION
 

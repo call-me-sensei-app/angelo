@@ -521,7 +521,8 @@ int main(int argc,
   BKE_modifier_init();
   seq::modifiers_init();
   BKE_shaderfx_init();
-  BKE_volumes_init();
+  /* OpenVDB (`BKE_volumes_init`) is initialized lazily on first volume/grid use so startup avoids
+   * eagerly loading `openvdb.dll` (Windows `/DELAYLOAD:openvdb.dll`) and registering VDB types. */
   DEG_register_node_types();
 
   BKE_callback_global_init();
@@ -590,8 +591,8 @@ int main(int argc,
 
   /* Must be initialized after #BKE_appdir_init to account for color-management paths. */
   IMB_init();
-  /* Keep after #ARG_PASS_SETTINGS since debug flags are checked. */
-  MOV_init();
+  /* FFmpeg (`MOV_init`) is initialized lazily on first movie read/write/probe so startup avoids
+   * eagerly loading delay-loaded FFmpeg DLLs on Windows and running `avdevice_register_all()`. */
 
   /* After #ARG_PASS_SETTINGS arguments, this is so #WM_main_playanim skips #RNA_init. */
   RNA_init();

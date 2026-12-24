@@ -15,6 +15,7 @@ from . import (
     live_windows,
     ref_sandbox_build as build,
     ref_sandbox_card as card_mod,
+    ref_sandbox_custom as custom_mod,
     ref_sandbox_look as look,
     ref_sandbox_ops as ops,
     studio_command_palette as pal,
@@ -39,7 +40,33 @@ _MSG_LOOK_APPLIED = n_("Applied {shading} study look with {lighting} lighting.")
 _MSG_VIEW_FRAMED = n_("Framed {view} reference camera.")
 _MSG_CAPTURE_OK = n_("Saved reference PNG to {path}.")
 _MSG_LIVE_PULL = n_("Live Pull active: drag cloth, W wind, R redrape, Enter commit.")
+_MSG_CUSTOM_OK = n_("Fitted custom garment '{name}' onto mannequin — ready to pose & drape.")
+_MSG_LIMB_OK = n_("Posed {limb} with live cloth drape.")
 _MSG_ERR = n_("Reference Studio could not run: {reason}")
+
+
+def _limb_rotations_from_params(params):
+    limb = str(params.get("active_limb", "R_ARM")).upper()
+    front = float(params.get("limb_front", 0.0))
+    side = float(params.get("limb_side", 0.0))
+    bend = float(params.get("limb_bend", 0.0))
+    if limb == "R_ARM":
+        return [("upper_arm_r", "FLEX_FWD", front), ("upper_arm_r", "ABDUCT", side), ("forearm_r", "BEND_ELBOW", bend)]
+    if limb == "L_ARM":
+        return [("upper_arm_l", "FLEX_FWD", front), ("upper_arm_l", "ABDUCT", side), ("forearm_l", "BEND_ELBOW", bend)]
+    if limb == "R_LEG":
+        return [("thigh_r", "FLEX_FWD", front), ("thigh_r", "ABDUCT", side), ("shin_r", "BEND_KNEE", bend)]
+    if limb == "L_LEG":
+        return [("thigh_l", "FLEX_FWD", front), ("thigh_l", "ABDUCT", side), ("shin_l", "BEND_KNEE", bend)]
+    return [("spine", "FLEX_FWD", front * 0.45), ("chest", "TWIST", side * 0.60 - bend * 0.40)]
+
+
+def _is_default_cube(obj):
+    return (
+        obj is not None and obj.name == "Cube" and obj.type == "MESH" and obj.data is not None
+        and len(obj.data.vertices) == 8 and len(obj.data.polygons) == 6
+        and max(abs(c) for c in obj.location) < 1e-4
+    )
 
 
 def _find_sandbox_targets(scene, scope=None):
@@ -55,7 +82,8 @@ def _find_sandbox_targets(scene, scope=None):
     if body is None:
         body = next((o for o in objs if o.type == "MESH" and o.get(REF_ROLE_PROP) == "MANNEQUIN_BODY"), None)
     if body is None:
-        body = next((o for o in sel if o.type == "MESH" and o != garment and o.get(REF_ROLE_PROP) != "HAND_MESH"), None)
+        body = next((o for o in sel if o.type == "MESH" and o != garment
+                     and o.get(REF_ROLE_PROP) != "HAND_MESH" and not _is_default_cube(o)), None)
     hand_arm = next((o for o in sel if o.type == "ARMATURE" and o.get(REF_ROLE_PROP) == "HAND_ARMATURE"), None)
     if hand_arm is None:
         hand_arm = next((o for o in objs if o.type == "ARMATURE" and o.get(REF_ROLE_PROP) == "HAND_ARMATURE"), None)
@@ -65,6 +93,17 @@ def _find_sandbox_targets(scene, scope=None):
     if arm is None:
         arm = next((o for o in objs if o.type == "ARMATURE" and o.get(REF_ROLE_PROP) == "MANNEQUIN_ARMATURE"), None)
     return body, arm, garment, hand_arm
+
+
+def _clear_previous_sandbox(scene, *, keep_custom_body=None):
+    """Remove prior Reference Studio stage objects & untouched default Cube/Light."""
+    for obj in list(scene.objects):
+        if obj == keep_custom_body:
+            continue
+        is_prev = REF_SANDBOX_PROP in obj
+        is_default_light = obj.name == "Light" and obj.type == "LIGHT"
+        if is_prev or _is_default_cube(obj) or is_default_light:
+            bpy.data.objects.remove(obj, do_unlink=True)
 
 
 def _study_meshes(scene, body, garment, hand_arm):
@@ -104,58 +143,77 @@ class _RefSandboxSource:
     def apply(self, action, params, host=None):
         window, scene, layer = card_scene.scene_and_layer(self.card, self.scope, host)
         if scene is None:
-            return False, "needs_you", rpt_(_MSG_NO_SCENE), ""
+            return False, "warn", rpt_(_MSG_NO_SCENE), ""
         body, arm, garment, hand_arm = _find_sandbox_targets(scene, self.scope)
         subj = str(params.get("subject", "TOPS")).upper()
         area = next((a for a in live_windows.areas(window) if a.type == "VIEW_3D"), None) if window else None
         try:
             if action == "stage":
                 if subj == "HANDS":
+                    _clear_previous_sandbox(scene)
                     h_arm, h_mesh = build.spawn_reference_hand(
                         scene, hand_mode=params["hand_mode"], hand_side=params["hand_side"],
                         style=params["hand_style"],
                     )
-                    ops.apply_hand_pose_to_armature(h_arm, hand_pose=params["hand_pose"], hand_side="BOTH")
+                    h_arm.hide_viewport = True
+                    ops.apply_hand_pose_to_armature(
+                        h_arm, hand_pose=params["hand_pose"], hand_side="BOTH",
+                        curl_scale=params.get("curl_scale", 1.0),
+                    )
                     look.apply_study_shading([h_mesh], shading=params["shading"],
                                              shadow_threshold=params["shadow_threshold"], line_width_mm=params["line_width_mm"])
                     look.apply_study_lighting(scene, [h_mesh], preset=params["lighting"])
+                    look.frame_reference_camera(scene, [h_mesh], camera_view="PALM", area=area)
+                    look.apply_study_viewport_look(scene, area=area, shading=params["shading"])
                     if layer is not None:
-                        layer.objects.active = h_arm
+                        for o in list(layer.objects):
+                            o.select_set(False)
+                        layer.objects.active = h_mesh
                         layer.update()
                     card_ctx.push_undo(iface_(TITLE))
-                    return True, "done", rpt_(_MSG_STAGED_HAND, style=params["hand_style"], pose=params["hand_pose"]), ""
+                    return True, "success", rpt_(_MSG_STAGED_HAND, style=params["hand_style"], pose=params["hand_pose"]), ""
+                custom_body = body if (body is not None and REF_SANDBOX_PROP not in body) else None
+                _clear_previous_sandbox(scene, keep_custom_body=custom_body)
                 floor_obj = None
-                if body is None or body.get(REF_ROLE_PROP) == "MANNEQUIN_BODY":
+                if custom_body is None:
                     arm, body, floor_obj = build.spawn_studio_mannequin(scene, cut=params["cut"], mode=subj)
-                elif arm is None:
+                    arm.hide_viewport = True
+                else:
+                    body = custom_body
                     arm = find_body_armature(body)
                 if layer is not None:
                     layer.update()
                 g_obj, _ = build.draft_and_drape_sandbox_garment(
                     scene, body, arm, garment=params["garment"], fit=params["fit"],
-                    skirt_length=params["skirt_length"], unbutton_top=params["unbutton_top"], sim_steps=14,
+                    skirt_length=params["skirt_length"], unbutton_top=params["unbutton_top"], sim_steps=16,
                 )
                 ops.apply_body_pose_and_drape(
                     scene, arm, body, g_obj, body_pose=params["body_pose"],
                     stiffness=params["stiffness"], creases=params["creases"],
                     unbutton_top=params["unbutton_top"], wind_speed=params["wind_speed"],
-                    wind_dir=params["wind_dir"], sim_steps=14, view_layer=layer,
+                    wind_dir=params["wind_dir"], sim_steps=16, view_layer=layer,
                 )
                 meshes = [o for o in (body, g_obj, floor_obj) if o is not None]
                 look.apply_study_shading(meshes, shading=params["shading"],
                                          shadow_threshold=params["shadow_threshold"], line_width_mm=params["line_width_mm"])
                 look.apply_study_lighting(scene, meshes, preset=params["lighting"])
+                look.frame_reference_camera(scene, meshes, camera_view="FRONT", area=area)
+                look.apply_study_viewport_look(scene, area=area, shading=params["shading"])
                 if layer is not None:
+                    for o in list(layer.objects):
+                        o.select_set(False)
                     layer.objects.active = g_obj
                     layer.update()
                 card_ctx.push_undo(iface_(TITLE))
-                return True, "done", rpt_(_MSG_STAGED_CLOTH, garment=params["garment"], body=body.name, pose=params["body_pose"]), ""
+                return True, "success", rpt_(_MSG_STAGED_CLOTH, garment=params["garment"], body=body.name, pose=params["body_pose"]), ""
 
             if action == "apply_pose":
                 if subj == "HANDS":
                     target_arm = hand_arm or arm
-                    ov = [{"finger": params["finger"], "joint": params["joint"],
-                           "flex": params["finger_flex"], "spread": params["finger_spread"]}]
+                    ov = None
+                    if params.get("finger_override_active"):
+                        ov = [{"finger": params["finger"], "joint": params["joint"],
+                               "flex": params["finger_flex"], "spread": params["finger_spread"]}]
                     rec = ops.apply_hand_pose_to_armature(
                         target_arm, hand_pose=params["hand_pose"], hand_side="BOTH",
                         curl_scale=params["curl_scale"], finger_overrides=ov,
@@ -163,15 +221,60 @@ class _RefSandboxSource:
                     if layer is not None:
                         layer.update()
                     card_ctx.push_undo(iface_(TITLE))
-                    return True, "done", rpt_(_MSG_POSED_HAND, pose=rec["hand_pose"], bones=rec["bones_written"]), ""
+                    return True, "success", rpt_(_MSG_POSED_HAND, pose=rec["hand_pose"], bones=rec["bones_written"]), ""
                 ops.apply_body_pose_and_drape(
                     scene, arm, body, garment, body_pose=params["body_pose"],
+                    stiffness=params["stiffness"], creases=params["creases"],
+                    unbutton_top=params["unbutton_top"], wind_speed=params["wind_speed"],
+                    wind_dir=params["wind_dir"], sim_steps=20, view_layer=layer,
+                )
+                card_ctx.push_undo(iface_(TITLE))
+                return True, "success", rpt_(_MSG_POSED_CLOTH, pose=params["body_pose"]), ""
+
+            if action == "limb_pose":
+                rots = _limb_rotations_from_params(params)
+                ops.apply_body_pose_and_drape(
+                    scene, arm, body, garment, limb_rotations=rots,
                     stiffness=params["stiffness"], creases=params["creases"],
                     unbutton_top=params["unbutton_top"], wind_speed=params["wind_speed"],
                     wind_dir=params["wind_dir"], sim_steps=16, view_layer=layer,
                 )
                 card_ctx.push_undo(iface_(TITLE))
-                return True, "done", rpt_(_MSG_POSED_CLOTH, pose=params["body_pose"]), ""
+                return True, "success", rpt_(_MSG_LIMB_OK, limb=params.get("active_limb", "Limb")), ""
+
+            if action == "upload_garment":
+                ovr = {"scene": scene, "view_layer": layer}
+                if window is not None:
+                    ovr["window"] = window
+                if area is not None:
+                    ovr["area"] = area
+                with bpy.context.temp_override(**ovr):
+                    bpy.ops.angelo.ref_sandbox_import_garment(
+                        "INVOKE_DEFAULT", cut=params["cut"], shading=params["shading"], lighting=params["lighting"],
+                    )
+                return True, "info", rpt_("Choose a .glb, .obj, .fbx, .stl, .svg, or .dxf garment file."), ""
+
+            if action == "use_selected":
+                sel = list(card_ctx.scope_selected(self.scope)) if self.scope is not None else list(bpy.context.selected_objects)
+                cand = custom_mod.find_custom_scene_garment(scene, sel, body)
+                if cand is None:
+                    raise ValueError("Select a 3D garment mesh in the scene first (or click Upload Garment)")
+                g_obj, body_n, arm_n, floor_n, _rec = custom_mod.prepare_custom_garment_for_sandbox(
+                    scene, cand, body, arm, duplicate=True, view_layer=layer,
+                )
+                meshes = [o for o in (body_n, g_obj, floor_n) if o is not None]
+                look.apply_study_shading(meshes, shading=params["shading"],
+                                         shadow_threshold=params["shadow_threshold"], line_width_mm=params["line_width_mm"])
+                look.apply_study_lighting(scene, meshes, preset=params["lighting"])
+                look.frame_reference_camera(scene, meshes, camera_view="FRONT", area=area)
+                look.apply_study_viewport_look(scene, area=area, shading=params["shading"])
+                if layer is not None:
+                    for o in list(layer.objects):
+                        o.select_set(False)
+                    layer.objects.active = g_obj
+                    layer.update()
+                card_ctx.push_undo(iface_(TITLE))
+                return True, "success", rpt_(_MSG_CUSTOM_OK, name=g_obj.name), ""
 
             if action == "redrape":
                 ops.apply_body_pose_and_drape(
@@ -180,7 +283,7 @@ class _RefSandboxSource:
                     wind_dir=params["wind_dir"], redrape=True, sim_steps=20, view_layer=layer,
                 )
                 card_ctx.push_undo(iface_(TITLE))
-                return True, "done", rpt_(_MSG_POSED_CLOTH, pose=params["body_pose"]), ""
+                return True, "success", rpt_(_MSG_POSED_CLOTH, pose=params["body_pose"]), ""
 
             if action == "save_fold":
                 if garment is None:
@@ -188,7 +291,7 @@ class _RefSandboxSource:
                 idx = len(list_fold_shape_keys(garment)) + 1
                 sk_name = save_fold_shape_key(garment, name=f"Fold_{idx:02d}")
                 card_ctx.push_undo(iface_(TITLE))
-                return True, "done", rpt_(_MSG_FOLD_SAVED, name=sk_name), ""
+                return True, "success", rpt_(_MSG_FOLD_SAVED, name=sk_name), ""
 
             if action == "live_pull":
                 if garment is None:
@@ -212,8 +315,9 @@ class _RefSandboxSource:
                 look.apply_study_shading(meshes, shading=params["shading"],
                                          shadow_threshold=params["shadow_threshold"], line_width_mm=params["line_width_mm"])
                 look.apply_study_lighting(scene, meshes, preset=params["lighting"])
+                look.apply_study_viewport_look(scene, area=area, shading=params["shading"])
                 card_ctx.push_undo(iface_(TITLE))
-                return True, "done", rpt_(_MSG_LOOK_APPLIED, shading=params["shading"], lighting=params["lighting"]), ""
+                return True, "success", rpt_(_MSG_LOOK_APPLIED, shading=params["shading"], lighting=params["lighting"]), ""
 
             if action == "view_preset":
                 v = params.get("camera_view", "FRONT")
@@ -229,7 +333,7 @@ class _RefSandboxSource:
                     scene, meshes, camera_view=("PALM" if subj == "HANDS" else "FRONT"),
                     area=area, capture_path=out_path,
                 )
-                return True, "done", rpt_(_MSG_CAPTURE_OK, path=rec["capture_path"]), ""
+                return True, "success", rpt_(_MSG_CAPTURE_OK, path=rec["capture_path"]), ""
         except (RefusalError, ValueError, RuntimeError, OSError) as exc:
             return False, "error", rpt_(_MSG_ERR, reason=str(exc)), ""
         return False, "error", rpt_(_MSG_ERR, reason=action), ""
@@ -242,6 +346,10 @@ class ANGELO_OT_ref_sandbox_card(bpy.types.Operator):
     bl_options = {"REGISTER"}
 
     def execute(self, context):
+        from . import connect_hero
+        if connect_hero.is_shown():
+            connect_hero._dismissed = True
+            connect_hero.fade_out()
         if card_host.is_active(card_mod.KIND):
             return {"FINISHED"}
         try:
@@ -277,7 +385,57 @@ class ANGELO_OT_ref_sandbox_quick_mannequin(bpy.types.Operator):
         return {"FINISHED"}
 
 
-CLASSES = (ANGELO_OT_ref_sandbox_card, ANGELO_OT_ref_sandbox_quick_mannequin)
+class ANGELO_OT_ref_sandbox_import_garment(bpy.types.Operator):
+    bl_idname = "angelo.ref_sandbox_import_garment"
+    bl_label = "Upload Custom Garment"
+    bl_description = "Import any 3D garment (.glb/.obj/.fbx/.stl/.ply) or 2D pattern (.svg/.dxf) and fit it live"
+    bl_options = {"REGISTER", "UNDO"}
+
+    filepath: bpy.props.StringProperty(subtype="FILE_PATH")
+    filter_glob: bpy.props.StringProperty(default=custom_mod.UPLOAD_FILTER_GLOB, options={"HIDDEN"})
+    cut: bpy.props.StringProperty(default="MENS")
+    shading: bpy.props.StringProperty(default="DEFAULT")
+    lighting: bpy.props.StringProperty(default="REMBRANDT")
+
+    def invoke(self, context, _event):
+        if self.filepath:
+            return self.execute(context)
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context):
+        scene, layer = context.scene, context.view_layer
+        body, arm, _g, _ha = _find_sandbox_targets(scene)
+        area = next((a for a in live_windows.areas(context.window) if a.type == "VIEW_3D"), None) if context.window else None
+        try:
+            g_obj, body_n, _arm_n, floor_n, _rec = custom_mod.import_custom_garment_file(
+                scene, self.filepath, body_obj=body, arm_obj=arm, cut=self.cut, view_layer=layer,
+            )
+            meshes = [o for o in (body_n, g_obj, floor_n) if o is not None]
+            look.apply_study_shading(meshes, shading=self.shading)
+            look.apply_study_lighting(scene, meshes, preset=self.lighting)
+            look.frame_reference_camera(scene, meshes, camera_view="FRONT", area=area)
+            look.apply_study_viewport_look(scene, area=area, shading=self.shading)
+            for o in list(layer.objects):
+                o.select_set(False)
+            layer.objects.active = g_obj
+            layer.update()
+        except (RefusalError, ValueError, RuntimeError, OSError) as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        shown = card_host.active_card()
+        if shown is not None and shown.kind == card_mod.KIND:
+            shown.subject = "TOPS"
+            shown.active_limb = "R_ARM"
+            shown.limb_front = shown.limb_side = shown.limb_bend = 0.0
+            shown.status = ("success", rpt_(_MSG_CUSTOM_OK, name=g_obj.name), "")
+            shown.error = ""
+            shown._version += 1
+        self.report({"INFO"}, rpt_(_MSG_CUSTOM_OK, name=g_obj.name))
+        return {"FINISHED"}
+
+
+CLASSES = (ANGELO_OT_ref_sandbox_card, ANGELO_OT_ref_sandbox_quick_mannequin, ANGELO_OT_ref_sandbox_import_garment)
 
 
 def register():

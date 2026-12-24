@@ -228,6 +228,25 @@ class MergeSpellingsTest(unittest.TestCase):
         self.assertEqual(worker_merge_verify._struct_names(body), {0: b"Link", 1: b"PackedFile"})
         self.assertEqual(worker_merge_verify._struct_names(b"not dna"), {})
 
+    def test_precomputed_expanding_matches_full_unicode_scan(self):
+        """Precomputed Unicode 15.1.0 casefold-expansion pattern matches the exhaustive 0x110000 scan bit-for-bit."""
+        pattern = worker_merge_spellings._expanding()
+        expected = [chr(code) for code in range(0x110000)
+                    if not 0xD800 <= code <= 0xDFFF and len(chr(code).casefold()) > 1]
+        matched = [chr(code) for code in range(0x110000)
+                   if not 0xD800 <= code <= 0xDFFF and pattern.fullmatch(chr(code))]
+        self.assertEqual(matched, expected)
+
+    def test_any_literal_prefilter_matches_clean_and_unicode_folded_paths(self):
+        """PrivateFolders._any_literal skips non-matching text in C while still catching Unicode-folded & detour paths."""
+        private = self.folders(self.state)
+        self.assertIsNotNone(private._any_literal)
+        self.assertEqual(private.finds("Principled BSDF Base Color Mesh.001"), [])
+        sample = "İß prefix " + str(self.state) + "/x/../sessions/chat.json"
+        hits = private.finds(sample)
+        self.assertTrue(hits)
+        self.assertIn("state", sample[hits[0][0]:hits[0][1]].casefold())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -238,8 +238,11 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
             from .shape_key_sync import remap_staged_drivers
             remap_staged_drivers(stage, journals, new_objects, source_map, field_journal)
             from . import v250_commit_hooks, v260_commit_hooks
+            deferred_renders = [] if scope is not None else None
             v250_commit_hooks.apply(stage, self.scene, source_map, undo_journal)
-            v260_commit_hooks.apply(stage, self.scene, source_map, undo_journal)
+            v260_commit_hooks.apply(stage, self.scene, source_map, undo_journal, deferred_renders=deferred_renders)
+            if scope is not None and deferred_renders:
+                scope.call._deferred_post_renders = deferred_renders
             v330_commit_hooks.apply(stage, self.scene, source_map, field_journal, undo_journal, keep_roots)
             _adopt_names(replaced, field_journal)
             apply_renames(stage, field_journal)  # action_set RENAME, after names are adopted.

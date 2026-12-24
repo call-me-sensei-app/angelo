@@ -9,6 +9,7 @@
 #include "util/log.h"
 
 #ifdef WITH_OPENVDB
+#  include <mutex>
 #  include "hydra/session.h"
 #  include "scene/image_vdb.h"
 #  include "scene/scene.h"
@@ -29,6 +30,8 @@ class HdCyclesVolumeLoader : public VDBImageLoader {
     /* Disable delay loading and file copying, this has poor performance on network drives. */
     const bool delay_load = false;
     try {
+      static std::once_flag vdb_init_once;
+      std::call_once(vdb_init_once, []() { openvdb::initialize(); });
       openvdb::io::File file(filePath);
 #  ifdef OPENVDB_USE_DELAYED_LOADING
       file.setCopyMaxBytes(0);

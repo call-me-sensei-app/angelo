@@ -2316,6 +2316,10 @@ msgid "Absorbed"
 msgstr "Đã hấp thụ"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate multi-agent part assembly with native C++ leak scanning, direct PNG scanline re-encoding, parallel media writing, deferred saves and concurrent part staging."
+msgstr "Tăng tốc lắp ráp thành phần đa tác nhân bằng bộ quét rò rỉ C++ gốc, mã hóa lại dòng quét PNG trực tiếp, ghi phương tiện song song, lưu trì hoãn và dàn dựng thành phần đồng thời."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Accelerate video encoding, decoding and color conversion with hardware encoders and decoders across macOS, Windows and Linux plus parallel pixel processing."
 msgstr "Tăng tốc mã hóa, giải mã video và chuyển đổi màu bằng bộ mã hóa và giải mã phần cứng trên macOS, Windows và Linux cùng xử lý điểm ảnh song song."
 
@@ -2559,6 +2563,10 @@ msgstr "Các lớp đang hoạt động"
 msgid "Active Light: {name} ({pattern})"
 msgstr "Đèn hiện tại: {name} ({pattern})"
 
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Active Limb"
+msgstr "Chi đang chọn"
+
 #. src: angelo_agent/magnific_ops.py
 msgid "Active material has no image texture to capture"
 msgstr "Vật liệu đang hoạt động không có chất liệu hình ảnh để chụp"
@@ -2674,6 +2682,10 @@ msgstr "Hãy thêm một máy quay, đặt nó làm máy quay của cảnh, rồ
 #. src: angelo_agent/team_access.py
 msgid "Add a Claude or OpenAI key in the console → Keys"
 msgstr "Thêm khóa Claude hoặc OpenAI trong bảng điều khiển → Khóa"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add a cross-platform warm CLI worker daemon so repeated headless commands reuse warm Angelo workers instead of cold-starting."
+msgstr "Thêm daemon worker CLI ấm đa nền tảng để các lệnh không giao diện lặp lại tái sử dụng worker Angelo ấm thay vì khởi động nguội."
 
 #. src: angelo_agent/approvals.py
 msgid "Add a cube named {name}"
@@ -3319,6 +3331,10 @@ msgstr "Thêm luồng con"
 msgid "Add tapered outline-safe stylized volume thickness to selected hair wall meshes"
 msgstr "Thêm độ dày khối cách điệu thuôn dần, an toàn cho đường viền vào các lưới mảng tóc đã chọn"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add the cross-platform angelo daemon command with warm worker pools over private local sockets on macOS and Linux and named pipes on Windows."
+msgstr "Thêm lệnh angelo daemon đa nền tảng với nhóm worker ấm qua socket cục bộ riêng tư trên macOS và Linux và named pipe trên Windows."
+
 #. src: source/blender/editors/space_node/space_node.cc
 msgid "Add the images as Image steps. 3D models can't be dropped into a flow yet"
 msgstr "Thêm các hình ảnh thành bước Hình Ảnh. Chưa thể thả mô hình 3D vào luồng"
@@ -3362,14 +3378,14 @@ msgstr "Thêm vào tệp"
 msgid "Add to Palette"
 msgstr "Thêm vào bảng"
 
-#. src: angelo_agent/fab_overlay.py
-#. src: angelo_agent/fab_overlay_footer.py
-msgid "Add to scene"
-msgstr "Thêm vào cảnh"
-
 #. src: bpy.types.ANGELO_OT_media_add_to_scene
 msgctxt "Operator"
 msgid "Add to Scene"
+msgstr "Thêm vào cảnh"
+
+#. src: angelo_agent/fab_overlay.py
+#. src: angelo_agent/fab_overlay_footer.py
+msgid "Add to scene"
 msgstr "Thêm vào cảnh"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -4093,6 +4109,11 @@ msgstr "Nhà cung cấp AI…"
 msgid "AI Render"
 msgstr "Kết Xuất AI"
 
+#. src: bpy.types.ANGELO_OT_ai_render
+msgctxt "Operator"
+msgid "AI Render"
+msgstr "Kết Xuất AI"
+
 #. src: angelo_agent/flow_templates.py
 msgid "AI render"
 msgstr "Kết Xuất AI"
@@ -4100,11 +4121,6 @@ msgstr "Kết Xuất AI"
 #. src: angelo_agent/flow_templates.py
 msgctxt "Angelo"
 msgid "AI render"
-msgstr "Kết Xuất AI"
-
-#. src: bpy.types.ANGELO_OT_ai_render
-msgctxt "Operator"
-msgid "AI Render"
 msgstr "Kết Xuất AI"
 
 #. src: angelo_agent/chat_destinations.py
@@ -5229,6 +5245,10 @@ msgstr "Angelo 3.3 mang đến các studio làm tóc cách điệu và thời gi
 msgid "Angelo 3.3.1 adds headless import and export across all supported 3D formats, fixes Garment Studio and Cloth Refit for Unity, Mixamo and modular character rigs, and improves external MCP tool discovery."
 msgstr "Angelo 3.3.1 bổ sung nhập và xuất không giao diện cho mọi định dạng 3D được hỗ trợ, sửa Garment Studio và Cloth Refit cho rig Unity, Mixamo và nhân vật mô-đun, đồng thời cải thiện khả năng phát hiện công cụ MCP bên ngoài."
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 3.3.2 delivers faster multi-agent assembly, a warm CLI worker daemon, faster Windows and headless startup, upgraded Reference Studio hands and reactive cloth physics, and reliable headless rendering and shape-key-safe export."
+msgstr "Angelo 3.3.2 mang đến lắp ráp đa tác nhân nhanh hơn, daemon worker CLI ấm, khởi động nhanh hơn trên Windows và chế độ không giao diện, bàn tay Reference Studio nâng cấp với vật lý vải phản ứng, cùng kết xuất không giao diện và xuất bảo toàn shape key đáng tin cậy."
+
 #. src: bpy.types.ANGELO_OT_pbr_brush_paint
 msgctxt "Operator"
 msgid "Angelo 3D PBR Brush Paint"
@@ -6300,15 +6320,15 @@ msgstr "Angelo sẽ dừng công việc và lưu nó cạnh tệp của nó trư
 msgid "Angelo sub-process exited with error code {:d}"
 msgstr "Tiến trình phụ của Angelo thoát ra với mã lỗi {:d}"
 
+#. src: angelo_agent/team_chat.py
+msgid "Angelo Team"
+msgstr "Nhóm Angelo"
+
 #. src: angelo_agent/provider_registry.py
 #. src: angelo_agent/providers_page_team.py
 #. src: angelo_agent/team_access.py
 #. src: angelo_agent/team_account_ui.py
 msgid "Angelo team"
-msgstr "Nhóm Angelo"
-
-#. src: angelo_agent/team_chat.py
-msgid "Angelo Team"
 msgstr "Nhóm Angelo"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -10362,13 +10382,13 @@ msgstr "Uốn cong hoạt họa hiện có dọc theo đường spline 3D có th
 msgid "Bend Radius"
 msgstr "Bán kính uốn"
 
+#. src: bpy.types.ANGELO_OT_cloth_refit.bend_stiffness
+msgid "Bend Stiffness"
+msgstr "Độ cứng uốn"
+
 #. src: angelo_agent/cloth_fabric_ops.py
 #. src: bpy.types.ANGELO_OT_fabric_physics.bend_scale
 msgid "Bend stiffness"
-msgstr "Độ cứng uốn"
-
-#. src: bpy.types.ANGELO_OT_cloth_refit.bend_stiffness
-msgid "Bend Stiffness"
 msgstr "Độ cứng uốn"
 
 #. src: bpy.types.ANGELO_OT_insert_detail.conform
@@ -13267,14 +13287,14 @@ msgstr "Khớp dáng nhân vật bọc một khung lưới nhân vật sạch l�
 msgid "Character consistency Soul ID"
 msgstr "Soul ID đồng nhất nhân vật"
 
+#. src: angelo_agent/studio_workflows.py
+msgid "CHARACTER IMAGE"
+msgstr "HÌNH ẢNH NHÂN VẬT"
+
 #. src: angelo_agent/flow_templates.py
 #. src: angelo_agent/studio_workflows.py
 msgid "Character image"
 msgstr "Hình ảnh nhân vật"
-
-#. src: angelo_agent/studio_workflows.py
-msgid "CHARACTER IMAGE"
-msgstr "HÌNH ẢNH NHÂN VẬT"
 
 #. src: angelo_agent/flow_templates.py
 msgctxt "Angelo"
@@ -14125,6 +14145,10 @@ msgstr "Độ Nhám Sứt Mẻ"
 #. src: bpy.types.ANGELO_OT_fracture_edge_damage.preset:'SUBTLE_EDGE_WEAR'
 msgid "Chipped corners without splitting"
 msgstr "Góc sứt mẻ không tách rời"
+
+#. src: angelo_agent/ref_sandbox_ui.py
+msgid "Choose a .glb, .obj, .fbx, .stl, .svg, or .dxf garment file."
+msgstr "Chọn tệp trang phục .glb, .obj, .fbx, .stl, .svg hoặc .dxf."
 
 #. src: angelo_agent/rigging_ops.py
 msgid "Choose a control rig"
@@ -15765,13 +15789,13 @@ msgstr "Empty va chạm"
 msgid "Collision Hull Mode"
 msgstr "Chế độ khối va chạm"
 
-#. src: angelo_agent/collision_fit.py
-msgid "Collision hulls"
-msgstr "Vỏ va đập"
-
 #. src: angelo_agent/game_dev_card.py
 msgid "Collision Hulls"
 msgstr "Khối va chạm"
+
+#. src: angelo_agent/collision_fit.py
+msgid "Collision hulls"
+msgstr "Vỏ va đập"
 
 #. src: angelo_agent/engine_export_card.py
 msgid "Collision mesh without a render mesh"
@@ -16068,13 +16092,13 @@ msgstr "So sánh với Angelo"
 msgid "Compare with Angelo in the web preview draws Angelo's viewport from the browser's camera, beside the web picture as a wipe or as a difference, with the average difference."
 msgstr "So sánh với Angelo trong bản xem trước web vẽ cổng nhìn của Angelo từ máy quay của trình duyệt, cạnh hình ảnh web dưới dạng gạt hoặc dạng hiệu, kèm mức chênh lệch trung bình."
 
-#. src: angelo_agent/studio_workflows.py
-msgid "Compare with my image"
-msgstr "So với hình ảnh của tôi"
-
 #. src: bpy.types.ANGELO_OT_studio_workflow_check
 msgctxt "Operator"
 msgid "Compare with My Image"
+msgstr "So với hình ảnh của tôi"
+
+#. src: angelo_agent/studio_workflows.py
+msgid "Compare with my image"
 msgstr "So với hình ảnh của tôi"
 
 #. src: angelo_agent/chat_titles.py
@@ -17023,13 +17047,13 @@ msgstr "Sao chép lệnh đăng nhập gốc"
 msgid "Copy Range"
 msgstr "Chép Khoảng Khung"
 
-#. src: angelo_agent/crash_card.py
-msgid "Copy report"
-msgstr "Sao chép báo cáo"
-
 #. src: angelo_agent/engine_export_card.py
 #. src: angelo_agent/skeleton_report_card.py
 msgid "Copy Report"
+msgstr "Sao chép báo cáo"
+
+#. src: angelo_agent/crash_card.py
+msgid "Copy report"
 msgstr "Sao chép báo cáo"
 
 #. src: angelo_agent/animator_repath_offset.py
@@ -18374,6 +18398,10 @@ msgstr "Vị trí cắt"
 msgid "Cut Seat"
 msgstr "Cắt Ổ Đá"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cut Windows cold startup below stock Blender 5.3.1 by deferring FFmpeg, OpenVDB, USD plugin scanning and policy setup until first use."
+msgstr "Giảm thời gian khởi động nguội trên Windows thấp hơn Blender 5.3.1 gốc nhờ trì hoãn FFmpeg, OpenVDB, quét plugin USD và chính sách tới lần dùng đầu."
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgid "Cut {curves}"
 msgstr "Đã cắt {curves}"
@@ -18737,6 +18765,10 @@ msgstr "Mặc định: {folder}"
 msgid "Default: {model}"
 msgstr "Mặc định: {model}"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Defer disk-only post-commit renders and contact sheets outside native undo protection and guard glTF exporter window scene access."
+msgstr "Hoãn các bản kết xuất chỉ ghi đĩa và bảng tiếp xúc sau khi ghi ra ngoài cơ chế bảo vệ hoàn tác gốc và bảo vệ truy cập cảnh cửa sổ của trình xuất glTF."
+
 #. src: angelo_agent/chat_titles.py
 msgid "Define a sculpt region"
 msgstr "Xác định một vùng điêu khắc"
@@ -18979,6 +19011,10 @@ msgstr "Lượt làm mịn chiều sâu"
 #. src: bpy.types.ANGELO_OT_stylized_hair_trace_view.panel_name
 msgid "Depth Surface / Panel Name"
 msgstr "Tên bề mặt sâu / bảng vẽ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Derive scene-program validation schemas and compact MCP discovery hints directly from live tool definitions so AI coding agents get accurate guidance."
+msgstr "Suy ra lược đồ xác thực chương trình cảnh và gợi ý khám phá MCP gọn nhẹ trực tiếp từ định nghĩa công cụ đang chạy để tác nhân lập trình AI nhận hướng dẫn chính xác."
 
 #. src: angelo_agent/cloth_fabric_ops.py
 #. src: bpy.types.ANGELO_OT_fabric_physics.fabric_label
@@ -19341,6 +19377,10 @@ msgstr "Ánh sáng trực tiếp và gián tiếp không có kết cấu albedo"
 msgid "Direct Light"
 msgstr "Ánh sáng trực tiếp"
 
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Direct Limb Pose"
+msgstr "Tạo dáng chi trực tiếp"
+
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Direct MCP and CLI tools run Angelo's modeling, shading and rendering tools, parallel background parts and headless --file edits directly."
 msgstr "Công cụ MCP và CLI trực tiếp chạy thẳng các công cụ dựng hình, tô bóng và kết xuất của Angelo, các phần chạy nền song song và chỉnh sửa --file không giao diện."
@@ -19574,13 +19614,13 @@ msgstr "Loại bỏ và mở"
 msgid "Discard Draft"
 msgstr "Loại bỏ bản nháp"
 
-#. src: angelo_agent/chat_titles.py
-msgid "Discard preview"
-msgstr "Loại bỏ bản xem trước"
-
 #. src: bpy.types.ANGELO_OT_discard_native_preview
 msgctxt "Operator"
 msgid "Discard Preview"
+msgstr "Loại bỏ bản xem trước"
+
+#. src: angelo_agent/chat_titles.py
+msgid "Discard preview"
 msgstr "Loại bỏ bản xem trước"
 
 #. src: angelo_agent/approvals.py
@@ -21365,6 +21405,10 @@ msgstr "Đàn hồi"
 msgid "Elastic Shrink"
 msgstr "Co đàn hồi"
 
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Elbow / Knee Bend"
+msgstr "Gập khuỷu tay / đầu gối"
+
 #. src: angelo_agent/rig_transfer_joints_draw.py
 msgid "Elbow L"
 msgstr "Khuỷu tay trái"
@@ -22348,45 +22392,45 @@ msgctxt "plural:few"
 msgid "Every {count} frames"
 msgstr "Cứ {count} khung hình một lần"
 
-#. src: angelo_agent/job_chat.py
-msgctxt "plural:few"
-msgid "every {count} frames"
-msgstr "cứ {count} khung hình một lần"
-
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:many"
 msgid "Every {count} frames"
 msgstr "Cứ {count} khung hình một lần"
-
-#. src: angelo_agent/job_chat.py
-msgctxt "plural:many"
-msgid "every {count} frames"
-msgstr "cứ {count} khung hình một lần"
 
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:other"
 msgid "Every {count} frames"
 msgstr "Cứ {count} khung hình một lần"
 
-#. src: angelo_agent/job_chat.py
-msgctxt "plural:other"
-msgid "every {count} frames"
-msgstr "cứ {count} khung hình một lần"
-
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:two"
 msgid "Every {count} frames"
 msgstr "Cứ {count} khung hình một lần"
-
-#. src: angelo_agent/job_chat.py
-msgctxt "plural:two"
-msgid "every {count} frames"
-msgstr "cứ {count} khung hình một lần"
 
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:zero"
 msgid "Every {count} frames"
 msgstr "Cứ {count} khung hình một lần"
+
+#. src: angelo_agent/job_chat.py
+msgctxt "plural:few"
+msgid "every {count} frames"
+msgstr "cứ {count} khung hình một lần"
+
+#. src: angelo_agent/job_chat.py
+msgctxt "plural:many"
+msgid "every {count} frames"
+msgstr "cứ {count} khung hình một lần"
+
+#. src: angelo_agent/job_chat.py
+msgctxt "plural:other"
+msgid "every {count} frames"
+msgstr "cứ {count} khung hình một lần"
+
+#. src: angelo_agent/job_chat.py
+msgctxt "plural:two"
+msgid "every {count} frames"
+msgstr "cứ {count} khung hình một lần"
 
 #. src: angelo_agent/job_chat.py
 msgctxt "plural:zero"
@@ -22811,12 +22855,12 @@ msgstr "Xuất FBX, glTF hoặc trình phát chuyển động theo thủ tục c
 msgid "Export Folder"
 msgstr "Thư mục Xuất"
 
-#. src: angelo_agent/chat_titles.py
-msgid "Export for a game engine"
-msgstr "Xuất cho game engine"
-
 #. src: angelo_agent/engine_export_menu.py
 msgid "Export for a Game Engine"
+msgstr "Xuất cho game engine"
+
+#. src: angelo_agent/chat_titles.py
+msgid "Export for a game engine"
 msgstr "Xuất cho game engine"
 
 #. src: bpy.types.ANGELO_OT_engine_export
@@ -25163,16 +25207,16 @@ msgstr "Cơ săn chắc"
 msgid "First"
 msgstr "Đầu"
 
-#. src: angelo_agent/shot_capture_ui.py
-msgid "first frame"
-msgstr "khung hình đầu"
-
 #. src: angelo_agent/studio_video_ui.py
 #. src: bpy.types.ANGELO_OT_camera_autofocus_bake.frame_start
 #. src: bpy.types.ANGELO_OT_camera_autofocus_key_and_bake.frame_start
 #. src: bpy.types.ANGELO_OT_studio_files.purpose:'FRAME_FIRST'
 msgid "First frame"
 msgstr "Khung hình đầu"
+
+#. src: angelo_agent/shot_capture_ui.py
+msgid "first frame"
+msgstr "khung hình đầu"
 
 #. src: bpy.types.ANGELO_OT_export_vmd.frame_start
 msgid "First frame to bake when Use Scene Frame Range is off"
@@ -25261,13 +25305,13 @@ msgstr "Chế Độ Bản Đồ Độ Ôm"
 msgid "Fit Mode"
 msgstr "Chế Độ Vừa Khít"
 
-#. src: angelo_agent/studio_workflows.py
-msgid "Fit parts to my image"
-msgstr "Khớp các bộ phận với hình ảnh của tôi"
-
 #. src: bpy.types.ANGELO_OT_studio_workflow_fit
 msgctxt "Operator"
 msgid "Fit Parts to My Image"
+msgstr "Khớp các bộ phận với hình ảnh của tôi"
+
+#. src: angelo_agent/studio_workflows.py
+msgid "Fit parts to my image"
 msgstr "Khớp các bộ phận với hình ảnh của tôi"
 
 #. src: bpy.types.ANGELO_OT_puppet_pose_fit_ground
@@ -25331,6 +25375,10 @@ msgstr "Hình hộp khít vừa: {x} × {y} × {z}"
 #. src: angelo_agent/game_physics_ui.py
 msgid "Fitted capsule: radius {radius}, height {height}"
 msgstr "Viên nang khít vừa: bán kính {radius}, chiều cao {height}"
+
+#. src: angelo_agent/ref_sandbox_ui.py
+msgid "Fitted custom garment '{name}' onto mannequin — ready to pose & drape."
+msgstr "Đã khớp trang phục tùy chỉnh '{name}' lên ma-nơ-canh — sẵn sàng tạo dáng & rủ vải."
 
 #. src: angelo_agent/game_physics_ui.py
 msgid "Fitted cylinder: radius {radius}, height {height}"
@@ -25400,6 +25448,10 @@ msgstr "Sửa chiều mặt trong tệp nguồn được liên kết"
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Fix Garment Studio, Pattern Graph and Cloth Refit on Unity, Mixamo, VRM and modular body rigs while preserving skin weights and shape keys."
 msgstr "Sửa Garment Studio, Pattern Graph và Cloth Refit trên rig Unity, Mixamo, VRM và thân mô-đun mà vẫn giữ nguyên trọng số da và shape key."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix headless background rendering, still-render jobs and shape-key-safe GLB and FBX export while deferring disk-only post-commit renders."
+msgstr "Sửa kết xuất nền không giao diện, tác vụ kết xuất ảnh tĩnh và xuất GLB/FBX bảo toàn shape key đồng thời hoãn các bản kết xuất chỉ ghi đĩa."
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Fix MCP server handshakes so Claude Code, Codex, Gemini CLI and other MCP clients connect cleanly and load all Angelo tools."
@@ -25559,13 +25611,13 @@ msgstr "Phong cách"
 msgid "Flesh"
 msgstr "Thịt"
 
-#. src: angelo_agent/flesh.py
-msgid "Flesh colliders"
-msgstr "Vật va chạm của thịt"
-
 #. src: bpy.types.ANGELO_OT_flesh_colliders
 msgctxt "Operator"
 msgid "Flesh Colliders"
+msgstr "Vật va chạm của thịt"
+
+#. src: angelo_agent/flesh.py
+msgid "Flesh colliders"
 msgstr "Vật va chạm của thịt"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -25823,12 +25875,12 @@ msgstr "Tiêu cự"
 msgid "Focus"
 msgstr "Độ Nét"
 
-#. src: angelo_agent/look_card.py
-msgid "Focus breathing"
-msgstr "Thở lấy nét"
-
 #. src: bpy.types.ANGELO_OT_camera_look.breathing
 msgid "Focus Breathing"
+msgstr "Thở lấy nét"
+
+#. src: angelo_agent/look_card.py
+msgid "Focus breathing"
 msgstr "Thở lấy nét"
 
 #. src: bpy.types.Object.angelo_focus_distance
@@ -26322,15 +26374,15 @@ msgstr "Đã canh khung {label}"
 msgid "Framed {view} reference camera."
 msgstr "Đã canh khung máy quay phim tham chiếu {view}."
 
+#. src: angelo_agent/studio_video_ui.py
+msgid "FRAMES"
+msgstr "KHUNG HÌNH"
+
 #. src: angelo_agent/flow_nodes.py
 #. src: angelo_agent/learn_cards.py
 #. src: bpy.types.ANGELO_OT_deformable_simulate.frames
 msgid "Frames"
 msgstr "Các khung hình"
-
-#. src: angelo_agent/studio_video_ui.py
-msgid "FRAMES"
-msgstr "KHUNG HÌNH"
 
 #. src: angelo_agent/detail_keys.py
 msgctxt "Angelo"
@@ -26427,14 +26479,14 @@ msgstr "Giải phóng các khóa mà máy quay này đã chuẩn bị (không g�
 msgid "Free to use, including commercially."
 msgstr "Dùng tự do, kể cả cho mục đích thương mại."
 
-#. src: angelo_agent/studio_draw.py
-#. src: angelo_agent/studio_library_ops.py
-msgid "Free up space"
-msgstr "Giải phóng dung lượng"
-
 #. src: bpy.types.ANGELO_OT_studio_library_free
 msgctxt "Operator"
 msgid "Free Up Space"
+msgstr "Giải phóng dung lượng"
+
+#. src: angelo_agent/studio_draw.py
+#. src: angelo_agent/studio_library_ops.py
+msgid "Free up space"
 msgstr "Giải phóng dung lượng"
 
 #. src: angelo_agent/studio_library_ops.py
@@ -26497,12 +26549,12 @@ msgstr "Từ Blender 5.4: sắp xếp lại thẻ, bám điểm dừng Dốc Mà
 msgid "From Curves"
 msgstr "Từ Đường Cong"
 
-#. src: angelo_agent/motion_between_text.py
-msgid "From frame"
-msgstr "Từ khung hình"
-
 #. src: bpy.types.ANGELO_OT_sky.frame_start
 msgid "From Frame"
+msgstr "Từ khung hình"
+
+#. src: angelo_agent/motion_between_text.py
+msgid "From frame"
 msgstr "Từ khung hình"
 
 #. src: angelo_agent/flow_character_nodes.py
@@ -27193,13 +27245,13 @@ msgstr "Tạo HM trước để mở khóa các thanh trượt Live Ring"
 msgid "Generate Image"
 msgstr "Sinh tạo hình ảnh"
 
-#. src: angelo_agent/studio_draw.py
-msgid "Generate image"
-msgstr "Sinh tạo hình ảnh"
-
 #. src: angelo_agent/flow_setup.py
 msgctxt "Angelo"
 msgid "Generate Image"
+msgstr "Sinh tạo hình ảnh"
+
+#. src: angelo_agent/studio_draw.py
+msgid "Generate image"
 msgstr "Sinh tạo hình ảnh"
 
 #. src: angelo_agent/studio_draw.py
@@ -28359,16 +28411,16 @@ msgid "Guide Curves & Hair Walls"
 msgstr "Đường dẫn & Mảng tóc"
 
 #. src: angelo_agent/learn_ui.py
-msgid "Guide me step-by-step (Coach)"
-msgstr "Hướng dẫn tôi từng bước (Trợ giảng)"
-
-#. src: angelo_agent/learn_ui.py
 msgid "Guide Me Step-by-Step (Coach)"
 msgstr "Hướng dẫn tôi từng bước (Trợ giảng)"
 
 #. src: bpy.types.ANGELO_OT_learn_coach
 msgctxt "Operator"
 msgid "Guide Me Step-by-Step (Coach)"
+msgstr "Hướng dẫn tôi từng bước (Trợ giảng)"
+
+#. src: angelo_agent/learn_ui.py
+msgid "Guide me step-by-step (Coach)"
 msgstr "Hướng dẫn tôi từng bước (Trợ giảng)"
 
 #. src: angelo_agent/learn_ui.py
@@ -29097,6 +29149,10 @@ msgstr "Proxy cảnh nặng & Hoàn tác gọn nhẹ"
 msgid "Heel Pivot"
 msgstr "Trục xoay gót chân"
 
+#. src: angelo_agent/studio_workflows.py
+msgid "HEIGHT"
+msgstr "CHIỀU CAO"
+
 #. src: angelo_agent/bake_maps_text.py
 #. src: angelo_agent/hair_hm_ops.py
 #. src: angelo_agent/hair_texture_ui.py
@@ -29109,10 +29165,6 @@ msgstr "Trục xoay gót chân"
 #. src: bpy.types.ANGELO_PG_hair_hm_controls.band_v
 msgid "Height"
 msgstr "Chiều cao"
-
-#. src: angelo_agent/studio_workflows.py
-msgid "HEIGHT"
-msgstr "CHIỀU CAO"
 
 #. src: bpy.types.ANGELO_FlowPlaceCharacterNode.height
 #. src: bpy.types.AngeloPhysicsSettings.height
@@ -30377,6 +30429,10 @@ msgstr "Nhập một tập tin hình ảnh vào thư viện Media Studio và dù
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Import and export all supported 3D and CAD formats headlessly in background MCP and Angelo Server, including FBX, glTF, USD and OBJ."
 msgstr "Nhập và xuất không giao diện mọi định dạng 3D và CAD được hỗ trợ trong MCP nền và Angelo Server, bao gồm FBX, glTF, USD và OBJ."
+
+#. src: angelo_agent/ref_sandbox_ui.py
+msgid "Import any 3D garment (.glb/.obj/.fbx/.stl/.ply) or 2D pattern (.svg/.dxf) and fit it live"
+msgstr "Nhập trang phục 3D (.glb/.obj/.fbx/.stl/.ply) hoặc rập 2D (.svg/.dxf) bất kỳ và khớp trực tiếp"
 
 # Machine-produced; pending native review.
 #. src: source/blender/editors/undo/angelo_undo.cc
@@ -33127,16 +33183,16 @@ msgstr "Lần kiểm tra gần nhất: {when}."
 msgid "Last Export: {tris} tris · {anim} MiB anim · #{sha}"
 msgstr "Lần Xuất Gần Nhất: {tris} tam giác · {anim} MiB hoạt họa · #{sha}"
 
-#. src: angelo_agent/shot_capture_ui.py
-msgid "last frame"
-msgstr "khung hình cuối"
-
 #. src: angelo_agent/studio_video_ui.py
 #. src: bpy.types.ANGELO_OT_camera_autofocus_bake.frame_end
 #. src: bpy.types.ANGELO_OT_camera_autofocus_key_and_bake.frame_end
 #. src: bpy.types.ANGELO_OT_studio_files.purpose:'FRAME_LAST'
 msgid "Last frame"
 msgstr "Khung hình cuối"
+
+#. src: angelo_agent/shot_capture_ui.py
+msgid "last frame"
+msgstr "khung hình cuối"
 
 #. src: bpy.types.ANGELO_OT_export_vmd.frame_end
 msgid "Last frame to bake when Use Scene Frame Range is off"
@@ -33614,12 +33670,12 @@ msgstr "Tay trái"
 msgid "Left heel"
 msgstr "Gót chân trái"
 
-#. src: angelo_agent/rig_auto_session.py
-msgid "Left hip"
-msgstr "Hông trái"
-
 #. src: bpy.types.ANGELO_OT_garment_procedural_shell.pocket_side:'LEFT_HIP'
 msgid "Left Hip"
+msgstr "Hông trái"
+
+#. src: angelo_agent/rig_auto_session.py
+msgid "Left hip"
 msgstr "Hông trái"
 
 #. src: bpy.types.ANGELO_OT_ref_board_load_images.left_path
@@ -34435,10 +34491,6 @@ msgctxt "Operator"
 msgid "Live Eye Motion & Auto-Blink"
 msgstr "Chuyển Động Mắt & Chớp Mắt"
 
-#. src: angelo_agent/face_rig_card_live.py
-msgid "Live face capture"
-msgstr "Ghi hình khuôn mặt trực tiếp"
-
 #. src: angelo_agent/face_rig_live.py
 #. src: angelo_agent/face_rig_ui.py
 #. src: angelo_agent/view3d_angelo_menu.py
@@ -34449,6 +34501,10 @@ msgstr "Ghi khuôn mặt trực tiếp"
 msgctxt "Operator"
 msgid "Live Face Capture"
 msgstr "Ghi khuôn mặt trực tiếp"
+
+#. src: angelo_agent/face_rig_card_live.py
+msgid "Live face capture"
+msgstr "Ghi hình khuôn mặt trực tiếp"
 
 #. src: angelo_agent/face_rig_live.py
 msgid "Live face capture stopped"
@@ -34602,14 +34658,14 @@ msgstr "Xem trực tiếp · {name} · Lập Thể, giản lược · chỉ xem,
 msgid "Live VTuber & MoCap"
 msgstr "VTuber & MoCap Trực Tiếp"
 
-#. src: angelo_agent/chat_titles.py
-msgid "Live web preview"
-msgstr "Xem trước web trực tiếp"
-
 #. src: bpy.types.ANGELO_OT_web_preview
 msgctxt "Operator"
 msgid "Live Web Preview"
 msgstr "Xem Trước Web Trực Tiếp"
+
+#. src: angelo_agent/chat_titles.py
+msgid "Live web preview"
+msgstr "Xem trước web trực tiếp"
 
 #. src: angelo_agent/web_shader_ui.py
 msgid "Live Web Preview is open"
@@ -34835,12 +34891,12 @@ msgstr "Đang nạp khóa đã lưu…"
 msgid "Loading Studio Models…"
 msgstr "Đang tải mô hình studio…"
 
-#. src: angelo_agent/library_overlay_draw.py
-msgid "Loading the library…"
-msgstr "Đang tải thư viện…"
-
 #. src: angelo_agent/scatter_card.py
 msgid "Loading the Library…"
+msgstr "Đang tải thư viện…"
+
+#. src: angelo_agent/library_overlay_draw.py
+msgid "Loading the library…"
 msgstr "Đang tải thư viện…"
 
 #. src: angelo_agent/session_page.py
@@ -35649,14 +35705,14 @@ msgctxt "Operator"
 msgid "Make Face Expressions"
 msgstr "Tạo biểu cảm khuôn mặt"
 
-#. src: angelo_agent/rigging_ops.py
-msgid "Make game rig"
-msgstr "Tạo rig game"
-
 #. src: bpy.types.ANGELO_OT_make_game_rig
 msgctxt "Operator"
 msgid "Make Game Rig"
 msgstr "Tạo Rig Game"
+
+#. src: angelo_agent/rigging_ops.py
+msgid "Make game rig"
+msgstr "Tạo rig game"
 
 #. src: angelo_agent/flow_window.py
 msgid "Make images with a Media Studio model"
@@ -36263,13 +36319,13 @@ msgstr "Kết cấu MatCap"
 msgid "Match"
 msgstr "Khớp"
 
-#. src: angelo_agent/cloth_refit_card.py
-msgid "Match A/T rest pose"
-msgstr "Khớp tư thế nghỉ A/T"
-
 #. src: bpy.types.ANGELO_OT_cloth_refit.match_rest_pose
 #. src: bpy.types.ANGELO_OT_cloth_refit_multilayer.match_rest_pose
 msgid "Match A/T Rest Pose"
+msgstr "Khớp tư thế nghỉ A/T"
+
+#. src: angelo_agent/cloth_refit_card.py
+msgid "Match A/T rest pose"
 msgstr "Khớp tư thế nghỉ A/T"
 
 #. src: angelo_agent/char_conform_card.py
@@ -36281,12 +36337,12 @@ msgstr "Khớp theo UV"
 msgid "Match by UVs requires an active UV map on '{name}'"
 msgstr "Khớp theo UV yêu cầu một ánh xạ UV hiện hành trên '{name}'"
 
-#. src: angelo_agent/look_card.py
-msgid "Match exposure"
-msgstr "Khớp độ phơi sáng"
-
 #. src: bpy.types.ANGELO_OT_camera_look.match_exposure
 msgid "Match Exposure"
+msgstr "Khớp độ phơi sáng"
+
+#. src: angelo_agent/look_card.py
+msgid "Match exposure"
 msgstr "Khớp độ phơi sáng"
 
 #. src: bpy.types.ANGELO_OT_shape_key_sync.match_mode
@@ -36423,13 +36479,13 @@ msgstr "morph vật liệu"
 msgid "Material Preset"
 msgstr "Mẫu vật liệu"
 
-#. src: bpy.types.ANGELO_FlowSceneCaptureNode.shading:'MATERIAL'
-msgid "Material preview"
-msgstr "Xem trước nguyên vật liệu"
-
 #. src: angelo_agent/image_to_pbr_card.py
 msgid "Material Preview"
 msgstr "Xem Trước Nguyên Vật Liệu"
+
+#. src: bpy.types.ANGELO_FlowSceneCaptureNode.shading:'MATERIAL'
+msgid "Material preview"
+msgstr "Xem trước nguyên vật liệu"
 
 #. src: angelo_agent/decal_tool.py
 msgid "Material Preview shows the decals as they render"
@@ -36751,10 +36807,6 @@ msgstr "Đo một hàng hiển thị bằng phông chú thích của cửa sổ 
 msgid "Measure avatar body and garment circumferences against standard size charts to compute tailoring ease"
 msgstr "Đo chu vi cơ thể nhân vật và trang phục theo bảng kích thước chuẩn để tính độ cử động may đo"
 
-#. src: angelo_agent/flesh.py
-msgid "Measure body"
-msgstr "Đo cơ thể"
-
 #. src: source/blender/modifiers/intern/MOD_flesh.cc
 msgid "Measure Body"
 msgstr "Đo cơ thể"
@@ -36762,6 +36814,10 @@ msgstr "Đo cơ thể"
 #. src: bpy.types.ANGELO_OT_flesh_measure
 msgctxt "Operator"
 msgid "Measure Body"
+msgstr "Đo cơ thể"
+
+#. src: angelo_agent/flesh.py
+msgid "Measure body"
 msgstr "Đo cơ thể"
 
 #. src: bpy.types.ANGELO_OT_garment_measure_ease
@@ -37411,14 +37467,14 @@ msgctxt "Angelo"
 msgid "Metallic"
 msgstr "Kim Loại"
 
+#. src: bpy.types.ANGELO_OT_image_to_pbr_generate.generate_metallic
+msgid "Metallic Map"
+msgstr "Bản Đồ Kim Loại"
+
 #. src: angelo_agent/image_to_pbr_ui.py
 #. src: bpy.types.ANGELO_OT_image_to_pbr_preview.channel:'METALLIC'
 msgid "Metallic map"
 msgstr "Bản đồ kim loại"
-
-#. src: bpy.types.ANGELO_OT_image_to_pbr_generate.generate_metallic
-msgid "Metallic Map"
-msgstr "Bản Đồ Kim Loại"
 
 #. src: bpy.types.ANGELO_OT_export_dxf.units:'METERS'
 msgid "Meters"
@@ -37895,15 +37951,15 @@ msgstr "Mô phỏng MLS-MPM"
 msgid "MLS-MPM Snow, Sand & Continuum Physics"
 msgstr "Vật lý Tuyết, Cát & Môi trường liên tục MLS-MPM"
 
-#. src: angelo_agent/garment_pattern_editor_layout.py
-#. src: angelo_agent/jewelry_card_spec.py
-msgid "mm"
-msgstr "mm"
-
 #. src: angelo_agent/sky_card_dates.py
 msgctxt "Date entry"
 msgid "MM"
 msgstr "MM"
+
+#. src: angelo_agent/garment_pattern_editor_layout.py
+#. src: angelo_agent/jewelry_card_spec.py
+msgid "mm"
+msgstr "mm"
 
 #. src: angelo_agent/jewelry_card_spec.py
 msgid "mm Scale"
@@ -38706,17 +38762,17 @@ msgstr "Độ khít nền móng"
 msgid "Name"
 msgstr "Tên"
 
+#. src: angelo_agent/detail_keys.py
+msgctxt "Angelo"
+msgid "Name"
+msgstr "Tên"
+
 #. src: angelo_agent/scatter_card.py
 #. src: angelo_agent/scatter_card_system.py
 #. src: angelo_agent/ui.py
 #. src: scripts/startup/bl_ui/space_userpref.py
 msgid "name"
 msgstr "tên"
-
-#. src: angelo_agent/detail_keys.py
-msgctxt "Angelo"
-msgid "Name"
-msgstr "Tên"
 
 #. src: angelo_agent/personal_endpoint_sheet.py
 #. src: angelo_agent/providers_sheet.py
@@ -39044,16 +39100,16 @@ msgstr "Bo tròn mới: rộng {width}, {segments} phân đoạn"
 msgid "New character"
 msgstr "Nhân vật mới"
 
-#. src: angelo_agent/chat_notices.py
-#. src: angelo_agent/conversations_popover.py
-#. src: angelo_agent/ui_text.py
-msgid "New chat"
-msgstr "Trò chuyện mới"
-
 #. src: angelo_agent/ui.py
 #. src: bpy.types.ANGELO_OT_new_chat
 msgctxt "Operator"
 msgid "New Chat"
+msgstr "Trò chuyện mới"
+
+#. src: angelo_agent/chat_notices.py
+#. src: angelo_agent/conversations_popover.py
+#. src: angelo_agent/ui_text.py
+msgid "New chat"
 msgstr "Trò chuyện mới"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -40043,12 +40099,6 @@ msgstr "Phi tuyến (KES)"
 msgid "None"
 msgstr "Không Có"
 
-#. src: angelo_agent/rig_auto_receipt.py
-#. src: angelo_agent/skeleton_checks.py
-#. src: angelo_agent/uv_checker_card.py
-msgid "none"
-msgstr "không"
-
 #. src: angelo_agent/light_card.py
 #. src: angelo_agent/light_ui.py
 #. src: bpy.types.ANGELO_OT_light_shape.gobo:'NONE'
@@ -40058,6 +40108,12 @@ msgstr "không"
 msgctxt "Angelo"
 msgid "None"
 msgstr "Không Có"
+
+#. src: angelo_agent/rig_auto_receipt.py
+#. src: angelo_agent/skeleton_checks.py
+#. src: angelo_agent/uv_checker_card.py
+msgid "none"
+msgstr "không"
 
 #. src: angelo_agent/skeleton_checks.py
 msgid "none ({format})"
@@ -40212,13 +40268,13 @@ msgstr "Chưa kết nối: thiếu khóa của ứng dụng. Sao chép cấu hì
 msgid "Not enough credits"
 msgstr "Không đủ tín dụng"
 
-#. src: angelo_agent/chosen_tools.py
-msgid "not enough free disk space"
-msgstr "không đủ dung lượng đĩa trống"
-
 #. src: angelo_agent/component_packs_ui.py
 msgid "Not enough free disk space"
 msgstr "Không đủ dung lượng đĩa trống"
+
+#. src: angelo_agent/chosen_tools.py
+msgid "not enough free disk space"
+msgstr "không đủ dung lượng đĩa trống"
 
 #. src: bpy.types.SubsurfModifier.gpu_subdivision_status:'NOT_EVALUATED'
 #. src: source/blender/makesrna/intern/rna_modifier.cc
@@ -40842,10 +40898,6 @@ msgstr "Chế độ che khuất"
 msgid "Off"
 msgstr "Tắt"
 
-#. src: angelo_agent/light_card.py
-msgid "off"
-msgstr "tắt"
-
 #. src: angelo_agent/learn_cards.py
 #. src: angelo_agent/learn_resolver.py
 #. src: angelo_agent/sky_ui.py
@@ -40858,6 +40910,10 @@ msgstr "Tắt"
 msgctxt "Flesh"
 msgid "Off"
 msgstr "Tắt"
+
+#. src: angelo_agent/light_card.py
+msgid "off"
+msgstr "tắt"
 
 #. src: angelo_agent/animator_pack_card_text.py
 msgid "Off (0.0)"
@@ -43085,14 +43141,14 @@ msgstr "Tạo thảm thực vật bằng AI trả phí yêu cầu xác nhận h�
 msgid "Paint"
 msgstr "Tô"
 
-#. src: angelo_agent/scatter_paint_ui.py
-msgid "paint"
-msgstr "vẽ"
-
 #. src: angelo_agent/scatter_card_system.py
 msgctxt "Angelo"
 msgid "Paint"
 msgstr "Vẽ"
+
+#. src: angelo_agent/scatter_paint_ui.py
+msgid "paint"
+msgstr "vẽ"
 
 #. src: angelo_agent/hair_texture_ui.py
 #. src: bpy.types.ANGELO_PG_hair_brush.mode:'LINE'
@@ -43258,13 +43314,13 @@ msgstr "Paladi 950"
 msgid "Palladium 950 (Pd950)"
 msgstr "Paladi 950 (Pd950)"
 
-#. src: angelo_agent/hand_grab_verdict.py
-msgid "palm"
-msgstr "lòng bàn tay"
-
 #. src: angelo_agent/ref_sandbox_card.py
 msgid "Palm"
 msgstr "Lòng bàn tay"
+
+#. src: angelo_agent/hand_grab_verdict.py
+msgid "palm"
+msgstr "lòng bàn tay"
 
 #. src: angelo_agent/jewelry_card.py
 msgid "Palm Thickness"
@@ -43846,12 +43902,12 @@ msgid "Patterns, Arrange & Live Drape"
 msgstr "Rập may, Sắp xếp & Rủ trực tiếp"
 
 #. src: angelo_agent/garment_pattern_editor_draw.py
-msgid "Pause"
-msgstr "Tạm dừng"
-
-#. src: angelo_agent/garment_pattern_editor_draw.py
 msgid "PAUSE"
 msgstr "TẠM DỪNG"
+
+#. src: angelo_agent/garment_pattern_editor_draw.py
+msgid "Pause"
+msgstr "Tạm dừng"
 
 #. src: bpy.types.ANGELO_FlowRunLine.stop
 msgid "Pause after this step so you can choose a variant"
@@ -43984,12 +44040,12 @@ msgstr "Theo từng đảo"
 msgid "Per Keyframe Segment"
 msgstr "Theo từng đoạn khóa"
 
-#. src: angelo_agent/scatter_card.py
-msgid "Per square metre"
-msgstr "Trên mỗi mét vuông"
-
 #. src: bpy.types.ANGELO_OT_scatter.density
 msgid "Per Square Metre"
+msgstr "Trên mỗi mét vuông"
+
+#. src: angelo_agent/scatter_card.py
+msgid "Per square metre"
 msgstr "Trên mỗi mét vuông"
 
 #. src: angelo_agent/anime_card_ops.py
@@ -44549,23 +44605,23 @@ msgstr "Đặt decal"
 msgid "Place in Scene"
 msgstr "Đặt vào cảnh"
 
-#. src: angelo_agent/studio_workflows.py
-msgid "Place in scene"
-msgstr "Đặt vào cảnh"
-
 #. src: angelo_agent/flow_setup.py
 msgctxt "Angelo"
 msgid "Place in Scene"
 msgstr "Đặt vào cảnh"
 
-#. src: angelo_agent/flow_templates.py
-msgctxt "Angelo"
-msgid "Place in scene"
-msgstr "Đặt vào cảnh"
-
 #. src: bpy.types.ANGELO_OT_flow_place
 msgctxt "Operator"
 msgid "Place in Scene"
+msgstr "Đặt vào cảnh"
+
+#. src: angelo_agent/studio_workflows.py
+msgid "Place in scene"
+msgstr "Đặt vào cảnh"
+
+#. src: angelo_agent/flow_templates.py
+msgctxt "Angelo"
+msgid "Place in scene"
 msgstr "Đặt vào cảnh"
 
 #. src: angelo_agent/flow_nodes.py
@@ -45510,6 +45566,10 @@ msgstr "Các hiệu chỉnh RBF không gian tư thế trên {objects} cập nh�
 msgid "Posed Target Mesh"
 msgstr "Khung lưới đích đã tạo dáng"
 
+#. src: angelo_agent/ref_sandbox_ui.py
+msgid "Posed {limb} with live cloth drape."
+msgstr "Đã tạo dáng {limb} với mô phỏng rủ vải trực tiếp."
+
 #. src: angelo_agent/rigging_ops.py
 msgid "Posed, but the rig holds these away from their targets: {bones}"
 msgstr "Đã tạo dáng, nhưng rig giữ các phần này xa mục tiêu: {bones}"
@@ -45724,6 +45784,10 @@ msgstr "Độ hiện diện"
 #. src: bpy.types.ANGELO_OT_export_dxf.projection:'3D'
 msgid "Preserve 3D coordinates"
 msgstr "Giữ nguyên tọa độ 3D"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve active multi-key shape keys on headless GLB and FBX exports while selectively baking modifiers on static meshes, and add GLB readback and case-safe overwrite guards."
+msgstr "Bảo toàn các shape key đa khóa đang hoạt động khi xuất GLB và FBX không giao diện trong khi áp dụng chọn lọc bộ biến đổi trên lưới tĩnh, đồng thời thêm đọc kiểm GLB và bảo vệ ghi đè an toàn."
 
 #. src: source/blender/makesrna/intern/rna_object_api.cc
 msgid "Preserve all data layers in the mesh, like UV maps and vertex groups. By default Angelo only computes the subset of data layers needed for viewport display and rendering, for better performance."
@@ -46018,15 +46082,15 @@ msgstr "7 ngày trước"
 msgid "Price on Fab: {price}"
 msgstr "Giá trên Fab: {price}"
 
+#. src: angelo_agent/foliage_gen_spec.py
+msgid "Price unknown"
+msgstr "Chưa rõ giá"
+
 #. src: angelo_agent/flow_approvals.py
 #. src: angelo_agent/photo_drop_choices.py
 #. src: angelo_agent/provider_registry.py
 msgid "price unknown"
 msgstr "chưa rõ giá"
-
-#. src: angelo_agent/foliage_gen_spec.py
-msgid "Price unknown"
-msgstr "Chưa rõ giá"
 
 #. src: angelo_agent/media_disclosure.py
 msgid "Price unknown · confirmation before run"
@@ -46196,13 +46260,13 @@ msgstr "Tiết Diện: {profile}"
 msgid "Programmatically paint, erase, stamp, fill, or reapply multi-species foliage along a path"
 msgstr "Tự động tô, tẩy, đóng dấu, phủ hoặc áp dụng lại thảm thực vật nhiều loài dọc theo một đường đi"
 
-#. src: angelo_agent/session_page.py
-msgid "Progress"
-msgstr "Tiến độ"
-
 #. src: angelo_agent/studio_workflows.py
 msgid "PROGRESS"
 msgstr "TIẾN ĐỘ"
+
+#. src: angelo_agent/session_page.py
+msgid "Progress"
+msgstr "Tiến độ"
 
 #. src: angelo_agent/animator_sliders.py
 #. src: bpy.types.ANGELO_OT_anim_slider_apply.mode:'TIME_OFFSET_STAGGER'
@@ -47082,6 +47146,14 @@ msgstr "Biến thiên bán kính"
 #. src: bpy.types.ANGELO_OT_hair_texture_studio_bake.colorway:'RAINY_BLUE'
 msgid "Rainy Blue"
 msgstr "Xanh Mưa"
+
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Raise Front"
+msgstr "Nâng ra trước"
+
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Raise Side"
+msgstr "Nâng sang ngang"
 
 #. src: bpy.types.ANGELO_OT_detail_panels.raise_chance
 msgid "Raised"
@@ -48007,6 +48079,10 @@ msgstr "Làm lại bảng"
 #. src: angelo_agent/ref_sandbox_card.py
 msgid "Redrape"
 msgstr "Rủ Lại"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Reduce cold-start time across Windows, macOS and Linux by lazily initializing FFmpeg, OpenVDB and USD confinement on first use, checking Windows policies before importing networking modules and expanding packed bytecode caches."
+msgstr "Giảm thời gian khởi động nguội trên Windows, macOS và Linux bằng cách khởi tạo trễ FFmpeg, OpenVDB và cô lập USD khi dùng lần đầu, kiểm tra chính sách Windows trước mô-đun mạng và mở rộng bộ đệm bytecode."
 
 #. src: angelo_agent/engine_export_card.py
 msgid "Reduce triangles or texture resolution so the exported .glb or .fbx stays under 20 MB"
@@ -49074,14 +49150,14 @@ msgstr "bản xem trước kết xuất “{name}”"
 msgid "Render Queue Offset"
 msgstr "Độ lệch hàng đợi kết xuất"
 
-#. src: angelo_agent/render_region.py
-#. src: angelo_agent/render_region_pills.py
-msgid "Render region"
-msgstr "Kết xuất vùng"
-
 #. src: bpy.types.ANGELO_OT_render_region_input
 msgctxt "Operator"
 msgid "Render Region"
+msgstr "Kết xuất vùng"
+
+#. src: angelo_agent/render_region.py
+#. src: angelo_agent/render_region_pills.py
+msgid "Render region"
 msgstr "Kết xuất vùng"
 
 #. src: bpy.types.ANGELO_OT_render_region_again
@@ -49356,6 +49432,10 @@ msgstr "Thay thế hiện có"
 #. src: bpy.types.ANGELO_OT_export_action_clips.replace_existing
 msgid "Replace Existing Clip Files"
 msgstr "Thay thế các tệp clip hiện có"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Replace field-name Base64 exemptions with strict binary magic-byte detection so spoofed payloads stay redacted without corrupting real image data."
+msgstr "Thay thế ngoại lệ Base64 theo tên trường bằng phát hiện byte ma thuật nhị phân nghiêm ngặt để tải trọng giả mạo vẫn bị che mà không làm hỏng dữ liệu ảnh thật."
 
 #. src: angelo_agent/providers_menu.py
 #. src: angelo_agent/providers_page_model.py
@@ -49747,14 +49827,14 @@ msgstr "Đã hiệu chỉnh {digits}"
 msgid "Respect the private mesh's hidden faces"
 msgstr "Tôn trọng các mặt bị ẩn của lưới riêng"
 
-#. src: angelo_agent/cloth_refit_ui.py
-msgid "rest"
-msgstr "nghỉ"
-
 #. src: bpy.types.ANGELO_OT_detail_cables.rest
 #. src: bpy.types.ANGELO_OT_hand_grab_prop.start_from:'REST'
 msgid "Rest"
 msgstr "Nghỉ"
+
+#. src: angelo_agent/cloth_refit_ui.py
+msgid "rest"
+msgstr "nghỉ"
 
 #. src: bpy.types.TensionModifier.rest_attribute
 msgid "Rest Attribute"
@@ -50203,15 +50283,15 @@ msgstr "Ánh xạ lại và bám chân hành động Ma-nơ-canh Xem Trước SO
 msgid "Retarget and layer a 60 fps Handcraft motion onto the active character armature"
 msgstr "Ánh xạ lại và xếp lớp chuyển động Handcraft 60 fps lên khung rối nhân vật đang hoạt động"
 
-#. src: angelo_agent/learn_routes_angelo_text.py
-#. src: angelo_agent/rigging_ops.py
-msgid "Retarget animation"
-msgstr "Chuyển hoạt họa"
-
 #. src: bpy.types.ANGELO_OT_retarget_animation
 msgctxt "Operator"
 msgid "Retarget Animation"
 msgstr "Chuyển Hoạt Họa"
+
+#. src: angelo_agent/learn_routes_angelo_text.py
+#. src: angelo_agent/rigging_ops.py
+msgid "Retarget animation"
+msgstr "Chuyển hoạt họa"
 
 #. src: bpy.types.ANGELO_OT_garment_procedural_shell.operation:'RETARGET_BODY_SHAPE'
 msgid "Retarget Body Shape"
@@ -50855,12 +50935,12 @@ msgstr "Tay phải"
 msgid "Right heel"
 msgstr "Gót chân phải"
 
-#. src: angelo_agent/rig_auto_session.py
-msgid "Right hip"
-msgstr "Hông phải"
-
 #. src: bpy.types.ANGELO_OT_garment_procedural_shell.pocket_side:'RIGHT_HIP'
 msgid "Right Hip"
+msgstr "Hông phải"
+
+#. src: angelo_agent/rig_auto_session.py
+msgid "Right hip"
 msgstr "Hông phải"
 
 #. src: bpy.types.ANGELO_OT_ref_board_load_images.right_path
@@ -53145,14 +53225,14 @@ msgstr "Cảnh"
 msgid "Scene Batch Pipeline Flow"
 msgstr "Luồng quy trình hàng loạt cho cảnh"
 
-#. src: bpy.types.ANGELO_FlowSceneCaptureNode.framing:'CAMERA'
-msgid "Scene camera"
-msgstr "Máy quay phim của cảnh"
-
 #. src: angelo_agent/blockout_video_card.py
 #. src: bpy.types.ANGELO_OT_blockout_video_render.camera_move:'SCENE_CAMERA'
 msgid "Scene Camera"
 msgstr "Camera cảnh"
+
+#. src: bpy.types.ANGELO_FlowSceneCaptureNode.framing:'CAMERA'
+msgid "Scene camera"
+msgstr "Máy quay phim của cảnh"
 
 #. src: angelo_agent/detail_keys.py
 msgctxt "Angelo"
@@ -53173,14 +53253,14 @@ msgstr "Chụp cảnh"
 msgid "Scene changed while generating foliage"
 msgstr "Cảnh đã thay đổi trong lúc tạo thảm thực vật"
 
-#. src: angelo_agent/approval_families.py
-msgid "Scene changes"
-msgstr "Thay đổi cảnh"
-
 #. src: angelo_agent/chat_band_overflow.py
 #. src: bpy.types.ANGELO_OT_changes
 msgctxt "Operator"
 msgid "Scene Changes"
+msgstr "Thay đổi cảnh"
+
+#. src: angelo_agent/approval_families.py
+msgid "Scene changes"
 msgstr "Thay đổi cảnh"
 
 #. src: angelo_agent/v30_pipeline_card.py
@@ -54915,14 +54995,14 @@ msgctxt "Operator"
 msgid "Semantic Local & Studio Asset Search"
 msgstr "Tìm kiếm Tài nguyên Cục bộ & Studio Ngữ nghĩa"
 
-#. src: angelo_agent/chat_composer.py
-msgid "send"
-msgstr "gửi"
-
 #. src: angelo_agent/chat_destinations.py
 #. src: angelo_agent/chat_pending.py
 msgid "Send"
 msgstr "Gửi"
+
+#. src: angelo_agent/chat_composer.py
+msgid "send"
+msgstr "gửi"
 
 #. src: angelo_agent/chat_composer.py
 msgid "Send (Enter)"
@@ -55121,13 +55201,13 @@ msgstr "Đã gửi khi Angelo đang làm việc"
 msgid "Separate Accessory UV Map"
 msgstr "Ánh Xạ UV Phụ Kiện Riêng"
 
-#. src: angelo_agent/bake_maps_text.py
-msgid "Separate maps"
-msgstr "Các map riêng"
-
 #. src: bpy.types.ANGELO_OT_bake_maps.packing:'SEPARATE'
 msgid "Separate Maps"
 msgstr "Các bản đồ riêng"
+
+#. src: angelo_agent/bake_maps_text.py
+msgid "Separate maps"
+msgstr "Các map riêng"
 
 #. src: bpy.types.AngeloVRMConfig.avatar_permission:'onlySeparatelyLicensedPerson'
 msgid "Separately Licensed"
@@ -55387,13 +55467,13 @@ msgstr "Được tổ chức của bạn thiết lập trong bảng điều khi�
 msgid "Set up by your organization's IT policy"
 msgstr "Được thiết lập bởi chính sách CNTT của tổ chức bạn"
 
-#. src: angelo_agent/flesh.py
-msgid "Set up flesh"
-msgstr "Thiết lập thịt"
-
 #. src: bpy.types.ANGELO_OT_flesh
 msgctxt "Operator"
 msgid "Set Up Flesh"
+msgstr "Thiết lập thịt"
+
+#. src: angelo_agent/flesh.py
+msgid "Set up flesh"
 msgstr "Thiết lập thịt"
 
 #. src: angelo_agent/motion_between_text.py
@@ -56841,12 +56921,12 @@ msgid "Simplify's Max Subdivision is {viewport} in the viewport and {render} in 
 msgstr "Mức Phân Hóa Tối Đa của Đơn Giản Hóa là {viewport} trong cổng nhìn và {render} khi kết xuất"
 
 #. src: angelo_agent/garment_pattern_editor_draw.py
-msgid "Simulate"
-msgstr "Mô phỏng"
-
-#. src: angelo_agent/garment_pattern_editor_draw.py
 msgid "SIMULATE"
 msgstr "MÔ PHỎNG"
+
+#. src: angelo_agent/garment_pattern_editor_draw.py
+msgid "Simulate"
+msgstr "Mô phỏng"
 
 #. src: source/blender/makesrna/intern/rna_wm_api.cc
 msgid "Simulate an input method event, as GHOST reports one (only with '--enable-event-simulate')"
@@ -56860,12 +56940,12 @@ msgstr "Mô phỏng vật lý vải hoặc vật thể mềm tứ diện với v
 msgid "Simulate Frames (Headless)"
 msgstr "Mô phỏng khung hình (Không giao diện)"
 
-#. src: bpy.types.ANGELO_OT_fracture_bake_shards.rigid_body_start:'ACTIVE'
-msgid "Simulate immediately"
-msgstr "Mô phỏng ngay"
-
 #. src: bpy.types.ANGELO_OT_garment_pattern_template.simulate
 msgid "Simulate Immediately"
+msgstr "Mô phỏng ngay"
+
+#. src: bpy.types.ANGELO_OT_fracture_bake_shards.rigid_body_start:'ACTIVE'
+msgid "Simulate immediately"
 msgstr "Mô phỏng ngay"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -58518,6 +58598,10 @@ msgid "Speed"
 msgstr "Tốc độ"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Speed up multi-agent scene assembly and privacy checks by up to 6x across macOS, Windows and Linux with native C++ scanning."
+msgstr "Tăng tốc lắp ráp cảnh đa tác nhân và kiểm tra quyền riêng tư lên tới 6 lần trên macOS, Windows và Linux bằng bộ quét C++ gốc."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Speed up multi-view rendering, EEVEE animation playback, warm startup and undo memory while lowering GPU memory usage and Windows startup library load time across macOS, Windows and Linux."
 msgstr "Tăng tốc kết xuất đa góc nhìn, phát hoạt họa EEVEE, khởi động ấm và bộ nhớ hoàn tác, đồng thời giảm mức dùng bộ nhớ GPU và thời gian nạp thư viện khi khởi động Windows trên macOS, Windows và Linux."
 
@@ -58580,14 +58664,14 @@ msgstr "Các tàu lá cong xoắn ốc từ tâm chồi"
 msgid "Splat Count"
 msgstr "Số lượng Splat"
 
-#. src: angelo_agent/splat_mesh.py
-msgid "Splats to mesh"
-msgstr "Splats thành khung lưới"
-
 #. src: bpy.types.ANGELO_OT_splat_to_mesh
 msgctxt "Operator"
 msgid "Splats to Mesh"
 msgstr "Splats thành Khung Lưới"
+
+#. src: angelo_agent/splat_mesh.py
+msgid "Splats to mesh"
+msgstr "Splats thành khung lưới"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Splats to Mesh turns Gaussian splats into a collision mesh that fits its triangle budget and keeps the walls, or into a coloured mesh, and Export Splats writes them back as PLY."
@@ -59034,15 +59118,15 @@ msgstr "Bắt đầu đọc chính tả"
 msgid "Start Frame"
 msgstr "Khung bắt đầu"
 
+#. src: bpy.types.ANGELO_OT_hand_grab_prop.start_from
+#. src: bpy.types.ANGELO_OT_pixel_art.source
+msgid "Start From"
+msgstr "Bắt đầu từ"
+
 #. src: angelo_agent/chat_destinations.py
 #. src: angelo_agent/chosen_tools.py
 #. src: angelo_agent/pixel_art_card.py
 msgid "Start from"
-msgstr "Bắt đầu từ"
-
-#. src: bpy.types.ANGELO_OT_hand_grab_prop.start_from
-#. src: bpy.types.ANGELO_OT_pixel_art.source
-msgid "Start From"
 msgstr "Bắt đầu từ"
 
 #. src: angelo_agent/chosen_tools.py
@@ -59330,6 +59414,10 @@ msgstr "Độ dốc lớn nhất"
 msgid "Steering"
 msgstr "Điều hướng"
 
+#. src: angelo_agent/arch_cad_card.py
+msgid "STEP"
+msgstr "STEP"
+
 #. src: angelo_agent/mograph_fields_card.py
 #. src: angelo_agent/motion_combo_text.py
 #. src: bpy.types.ANGELO_OT_anim_layer.step
@@ -59339,10 +59427,6 @@ msgstr "Điều hướng"
 #. src: bpy.types.ANGELO_OT_motion_combo_revise_gap.style:'STEP'
 msgid "Step"
 msgstr "Bước"
-
-#. src: angelo_agent/arch_cad_card.py
-msgid "STEP"
-msgstr "STEP"
 
 #. src: angelo_agent/detail_keys.py
 msgctxt "Angelo"
@@ -59802,6 +59886,10 @@ msgstr "Ngừng chờ trình duyệt và đóng bộ lắng nghe đăng nhập"
 msgid "Stop Web Preview"
 msgstr "Dừng Xem Trước Web"
 
+#. src: angelo_agent/flow_nodes.py
+msgid "STOPPED"
+msgstr "ĐÃ DỪNG"
+
 #. src: angelo_agent/activity_text.py
 #. src: angelo_agent/bake_maps_card.py
 #. src: angelo_agent/chat_goal.py
@@ -59812,10 +59900,6 @@ msgstr "Dừng Xem Trước Web"
 #. src: angelo_agent/studio_state.py
 msgid "Stopped"
 msgstr "Đã dừng"
-
-#. src: angelo_agent/flow_nodes.py
-msgid "STOPPED"
-msgstr "ĐÃ DỪNG"
 
 #. src: angelo_agent/unreal_render_ui.py
 msgid "Stopped (starts automatically on render)"
@@ -60194,14 +60278,14 @@ msgstr "Khoảng Giãn"
 msgid "Stretch shown as full red (0.25 is 25% longer than at rest)"
 msgstr "Độ giãn hiện đỏ hoàn toàn (0.25 là dài hơn 25% so với lúc nghỉ)"
 
+#. src: bpy.types.ANGELO_OT_cloth_refit.stiffness
+msgid "Stretch Stiffness"
+msgstr "Độ cứng kéo giãn"
+
 #. src: angelo_agent/cloth_fabric_ops.py
 #. src: bpy.types.ANGELO_OT_fabric_physics.stretch_scale
 msgid "Stretch stiffness"
 msgstr "Độ cứng giãn"
-
-#. src: bpy.types.ANGELO_OT_cloth_refit.stiffness
-msgid "Stretch Stiffness"
-msgstr "Độ cứng kéo giãn"
 
 #. src: bpy.types.ANGELO_Preferences.strict_rna_guardrails
 msgid "Strict RNA guardrails"
@@ -60714,6 +60798,10 @@ msgstr "Cung cấp texture cho engine hoặc xuất sang định dạng có kèm
 msgid "Support Claude Opus 5.6 and Sonnet 5.6 in Claude connections and require Claude Code 2.1.354 or newer so both models show up automatically."
 msgstr "Hỗ trợ Claude Opus 5.6 và Sonnet 5.6 trong kết nối Claude và yêu cầu Claude Code 2.1.354 trở lên để cả hai mô hình tự động hiển thị."
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Support custom garment uploads, upgraded rigged hand geometry, reactive cloth physics and EEVEE study lighting looks inside Reference Studio."
+msgstr "Hỗ trợ tải lên trang phục tùy chỉnh, hình học bàn tay gắn xương nâng cấp, vật lý vải phản ứng và kiểu chiếu sáng học tập EEVEE trong Reference Studio."
+
 #. src: angelo_agent/char_pose_ops.py
 #. src: bpy.types.ANGELO_OT_char_pose_support.plane_z
 msgid "Support Floor Z (m)"
@@ -60726,6 +60814,10 @@ msgstr "Hỗ trợ nhập không giao diện cho 15 định dạng lưới và C
 #. src: source/blender/editors/mesh/editmesh_bevel_edit.cc
 msgid "Support Ratio"
 msgstr "Tỷ lệ mặt đỡ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Support synchronous rendered looks and still-render jobs in headless background mode with Cycles time limits and confined staging."
+msgstr "Hỗ trợ góc nhìn kết xuất đồng bộ và tác vụ kết xuất ảnh tĩnh ở chế độ nền không giao diện với giới hạn thời gian Cycles và dàn dựng cô lập."
 
 #. src: bpy.types.ANGELO_OT_detail_cables.surface
 #. src: bpy.types.ANGELO_OT_foliage_species_op.surface
@@ -61125,12 +61217,12 @@ msgstr "Đồng bộ"
 msgid "Sync 3D Mirror"
 msgstr "Đồng bộ đối xứng 3D"
 
-#. src: angelo_agent/cloth_refit_card.py
-msgid "Sync body shape keys"
-msgstr "Đồng bộ khóa hình dạng cơ thể"
-
 #. src: bpy.types.ANGELO_OT_cloth_refit_export.sync_body_shape_keys
 msgid "Sync Body Shape Keys"
+msgstr "Đồng bộ khóa hình dạng cơ thể"
+
+#. src: angelo_agent/cloth_refit_card.py
+msgid "Sync body shape keys"
 msgstr "Đồng bộ khóa hình dạng cơ thể"
 
 #. src: angelo_agent/v27_char_card.py
@@ -61426,14 +61518,14 @@ msgstr "Bản đồ pháp tuyến không gian tiếp tuyến không dịch chuy�
 msgid "Target"
 msgstr "Mục Tiêu"
 
-#. src: angelo_agent/uv_checker_card.py
-msgid "target"
-msgstr "mục tiêu"
-
 #. src: angelo_agent/detail_keys.py
 msgctxt "Angelo"
 msgid "Target"
 msgstr "Mục Tiêu"
+
+#. src: angelo_agent/uv_checker_card.py
+msgid "target"
+msgstr "mục tiêu"
 
 #. src: angelo_agent/animator_pack_card_text.py
 msgid "Target Action Layer"
@@ -61610,13 +61702,13 @@ msgstr "Đã lưu tác vụ"
 msgid "Taut"
 msgstr "Căng"
 
-#. src: angelo_agent/learn_ui.py
-msgid "Teach as you work (Cards)"
-msgstr "Dạy trong lúc làm việc (Thẻ)"
-
 #. src: bpy.types.ANGELO_OT_learn_teach
 msgctxt "Operator"
 msgid "Teach as You Work (Cards)"
+msgstr "Dạy trong lúc làm việc (Thẻ)"
+
+#. src: angelo_agent/learn_ui.py
+msgid "Teach as you work (Cards)"
 msgstr "Dạy trong lúc làm việc (Thẻ)"
 
 #. src: angelo_agent/animator_selection_sets.py
@@ -61776,13 +61868,6 @@ msgstr "Cỡ lưới địa hình"
 msgid "Test / Refresh"
 msgstr "Kiểm tra / Làm tươi"
 
-#. src: angelo_agent/endpoint_sheet.py
-#. src: angelo_agent/personal_endpoint_sheet.py
-#. src: angelo_agent/providers_page_endpoints.py
-#. src: angelo_agent/providers_page_personal.py
-msgid "Test connection"
-msgstr "Kiểm tra kết nối"
-
 #. src: bpy.types.ANGELO_OT_server_offload_config.test_connection
 msgid "Test Connection"
 msgstr "Kiểm tra kết nối"
@@ -61791,6 +61876,13 @@ msgstr "Kiểm tra kết nối"
 #. src: bpy.types.ANGELO_OT_personal_endpoint_test
 msgctxt "Operator"
 msgid "Test Connection"
+msgstr "Kiểm tra kết nối"
+
+#. src: angelo_agent/endpoint_sheet.py
+#. src: angelo_agent/personal_endpoint_sheet.py
+#. src: angelo_agent/providers_page_endpoints.py
+#. src: angelo_agent/providers_page_personal.py
+msgid "Test connection"
 msgstr "Kiểm tra kết nối"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -66790,26 +66882,26 @@ msgstr "Bỏ bản xem trước này; các thay đổi đã áp dụng vẫn gi�
 msgid "Throws away this preview only. Changes already applied stay."
 msgstr "Chỉ loại bỏ bản xem trước này. Các thay đổi đã áp dụng vẫn được giữ."
 
-#. src: angelo_agent/hand_grab_verdict.py
-msgid "thumb"
-msgstr "ngón cái"
-
 #. src: angelo_agent/ref_sandbox_card.py
 msgid "Thumb"
 msgstr "Ngón cái"
+
+#. src: angelo_agent/hand_grab_verdict.py
+msgid "thumb"
+msgstr "ngón cái"
 
 #. src: angelo_agent/rig_transfer_joints_draw.py
 msgid "Thumb L"
 msgstr "Ngón cái trái"
 
-#. src: angelo_agent/hand_grab_card.py
-msgid "Thumb opposition"
-msgstr "Ngón cái đối diện"
-
 #. src: bpy.types.ANGELO_OT_tactile_hand_feel.thumb_opposition
 #. src: bpy.types.ANGELO_OT_tactile_hand_feel_apply.thumb_opposition
 msgid "Thumb Opposition"
 msgstr "Độ đối ngón cái"
+
+#. src: angelo_agent/hand_grab_card.py
+msgid "Thumb opposition"
+msgstr "Ngón cái đối diện"
 
 #. src: angelo_agent/rig_transfer_joints_draw.py
 msgid "Thumb R"
@@ -67050,12 +67142,12 @@ msgstr "Đến"
 msgid "To bake the posed flesh, use Object > Convert > Mesh"
 msgstr "Để nướng phần thịt đang tạo dáng, hãy dùng Đối tượng > Chuyển đổi > Lưới"
 
-#. src: angelo_agent/motion_between_text.py
-msgid "To frame"
-msgstr "Đến khung hình"
-
 #. src: bpy.types.ANGELO_OT_sky.frame_end
 msgid "To Frame"
+msgstr "Đến khung hình"
+
+#. src: angelo_agent/motion_between_text.py
+msgid "To frame"
 msgstr "Đến khung hình"
 
 #. src: angelo_agent/update_card.py
@@ -69063,10 +69155,18 @@ msgstr "Đang cập nhật Tóm tắt dự án"
 msgid "Updating…"
 msgstr "Đang cập nhật…"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Upgrade Reference Studio with refined rigged hands, reactive pose-coupled cloth physics, custom garment uploads and EEVEE study looks."
+msgstr "Nâng cấp Reference Studio với bàn tay gắn xương tinh chỉnh, vật lý vải phản ứng theo dáng, tải lên trang phục tùy chỉnh và góc nhìn học tập EEVEE."
+
 #. src: source/blender/windowmanager/intern/wm_platform_support.cc
 msgctxt "WindowManager"
 msgid "Upgrading to the latest macOS version may improve Angelo support"
 msgstr "Nâng cấp lên phiên bản macOS mới nhất có thể cải thiện khả năng hỗ trợ Angelo"
+
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Upload"
+msgstr "Tải lên"
 
 #. src: angelo_agent/team_library_approvals.py
 msgid "Upload the image attached to this chat ({target}) as “{title}” · {shared}"
@@ -69555,13 +69655,13 @@ msgstr "Dùng khung đầu phát"
 msgid "Use Point"
 msgstr "Dùng điểm"
 
-#. src: bpy.types.ANGELO_OT_fabric_physics.reset
-msgid "Use preset defaults"
-msgstr "Dùng mặc định của thiết lập sẵn"
-
 #. src: bpy.types.ANGELO_OT_stylized_hair_highlight.use_preset_defaults
 msgid "Use Preset Defaults"
 msgstr "Dùng mặc định của mẫu"
+
+#. src: bpy.types.ANGELO_OT_fabric_physics.reset
+msgid "Use preset defaults"
+msgstr "Dùng mặc định của thiết lập sẵn"
 
 #. src: angelo_agent/project_brief_rebind_ui.py
 msgid "Use public brief"
@@ -69575,6 +69675,10 @@ msgstr "Dùng thư mục khuyến nghị"
 #. src: bpy.types.ANGELO_OT_export_vrma.use_scene_range
 msgid "Use Scene Frame Range"
 msgstr "Dùng khoảng khung hình cảnh"
+
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Use Selected"
+msgstr "Dùng mục đã chọn"
 
 #. src: angelo_agent/scatter_card.py
 msgid "Use Selection"
@@ -69883,13 +69987,13 @@ msgstr "Chuẩn bị UV / Trim"
 msgid "UV Checker"
 msgstr "Kiểm tra UV"
 
-#. src: angelo_agent/uv_checker_card.py
-msgid "UV checker"
-msgstr "Kiểm tra UV"
-
 #. src: bpy.types.ANGELO_OT_uv_checker
 msgctxt "Operator"
 msgid "UV Checker"
+msgstr "Kiểm tra UV"
+
+#. src: angelo_agent/uv_checker_card.py
+msgid "UV checker"
 msgstr "Kiểm tra UV"
 
 #. src: angelo_agent/uv_checker.py
@@ -70448,14 +70552,14 @@ msgstr "Hành động Máy quay VMD hoặc của cảnh"
 msgid "VMD verification failed for {file}: {reason}"
 msgstr "Xác minh VMD thất bại cho {file}: {reason}"
 
-#. src: angelo_agent/chat_composer.py
-msgid "voice"
-msgstr "giọng nói"
-
 #. src: angelo_agent/chat_destinations.py
 #. src: angelo_agent/providers_page_model.py
 msgid "Voice"
 msgstr "Giọng nói"
+
+#. src: angelo_agent/chat_composer.py
+msgid "voice"
+msgstr "giọng nói"
 
 #. src: angelo_agent/voice_ui.py
 msgid "Voice Dictation"
@@ -83817,3 +83921,15 @@ msgstr "≈ {amount}"
 
 #~ msgid "Flesh squashes knees and elbows as they bend, and a chair, a hand or another body dents the flesh with a bulge around it."
 #~ msgstr "Thịt làm đầu gối và khuỷu tay bị ép khi gập, và ghế, bàn tay hay cơ thể khác ấn lõm thịt với phần phồng xung quanh."
+
+#: scripts/addons_core/angelo_agent/ref_sandbox_ui.py:390
+msgid "Upload Custom Garment"
+msgstr "Tải lên trang phục tùy chỉnh"
+
+#: CHANGELOG.md
+msgid "Respect OS display scaling and Blender Resolution Scale across Media Studio drawing, text, clipping, hit-testing and drag interactions on Windows, macOS and Linux."
+msgstr "Tuân thủ tỷ lệ hiển thị của hệ điều hành và Tỷ lệ độ phân giải của Blender trong toàn bộ phần vẽ, văn bản, cắt vùng, kiểm tra nhấn chuột và kéo thả của Media Studio trên Windows, macOS và Linux."
+
+#: CHANGELOG.md
+msgid "Fix Tripo Studio (MCP) image-to-3D generation by forwarding required presigned upload headers and passing a single image reference key for both Tripo 3.1 and Tripo P2."
+msgstr "Sửa lỗi tạo 3D từ ảnh qua Tripo Studio (MCP) bằng cách chuyển tiếp các tiêu đề tải lên đã ký sẵn bắt buộc và chỉ truyền một khóa tham chiếu ảnh duy nhất cho cả Tripo 3.1 và Tripo P2."

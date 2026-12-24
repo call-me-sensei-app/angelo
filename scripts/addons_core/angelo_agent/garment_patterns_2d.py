@@ -112,16 +112,31 @@ def _make_torso_panels(acc, frame, spec, *, ease_m, hem_off_m, dens_m, open_fron
         z_bot = z_top - 0.16 * h
     z_span = z_top - z_bot
 
-    n_rows = max(7, min(26, int(round(z_span / dens_m)) + 1))
+    hi_res = dens_m <= 0.020
+    n_rows = max(7, min(38 if hi_res else 26, int(round(z_span / dens_m)) + 1))
     z_vals = np.linspace(z_bot, z_top, n_rows)
     _scx, _scy, srx, sry = frame.sample_slice(z_vals)
     # Clamp chest/shoulder rx to anatomical torso envelope (never bloated by arms!).
     rx_cap = frame.shoulder_half_x * 1.02
     rx = np.minimum(srx, rx_cap) + ease_m + layer_off_m
     ry = np.minimum(sry, frame.shoulder_half_x * 0.85) + ease_m * 0.92 + layer_off_m
+    if spec.key == "TAILORED_BLAZER" and hem_off_m < -0.05:
+        # Tailored long coat silhouette: gentle waist nip + flared A-line coat skirt below hip.
+        z_w = frame.z_waist
+        waist_nip = 0.045 * np.exp(-(((z_vals - z_w) / max(0.07 * h, 1e-4)) ** 2))
+        below_w = np.clip((z_w - z_vals) / max(z_w - z_bot, 1e-4), 0.0, 1.0)
+        coat_flare = 0.22 * (below_w ** 1.35)
+        rx = rx * (1.0 - waist_nip + coat_flare)
+        ry = ry * (1.0 - waist_nip * 0.6 + coat_flare * 0.85)
+    elif spec.key == "COLLARED_SHIRT":
+        z_w = frame.z_waist
+        waist_nip = 0.032 * np.exp(-(((z_vals - z_w) / max(0.08 * h, 1e-4)) ** 2))
+        below_w = np.clip((z_w - z_vals) / max(z_w - z_bot, 1e-4), 0.0, 1.0)
+        rx = rx * (1.0 - waist_nip + 0.055 * below_w)
+        ry = ry * (1.0 + 0.045 * below_w)
 
     half_arc = float(np.median(np.pi * 0.5 * (rx + ry)))
-    n_cols = max(8, min(22, int(round(half_arc / dens_m)) + 1))
+    n_cols = max(8, min(32 if hi_res else 22, int(round(half_arc / dens_m)) + 1))
 
     short = spec.key in ("OVERSIZED_TEE", "FITTED_TEE")
     sleeves = measure_sleeves(frame, short, ease_m, layer_off_m) if spec.has_sleeves else ()
@@ -239,7 +254,8 @@ def _make_skirt_panels(acc, frame, spec, *, ease_m, hem_off_m, dens_m, pleat_cou
     if z_top - z_bot < 0.12 * h: z_bot = z_top - 0.18 * h
     z_span = z_top - z_bot
 
-    n_rows = max(7, min(22, int(round(z_span / dens_m)) + 1))
+    hi_res = dens_m <= 0.020
+    n_rows = max(7, min(30 if hi_res else 22, int(round(z_span / dens_m)) + 1))
     z_vals = np.linspace(z_bot, z_top, n_rows)
     wx, wy, w_rx_a, w_ry_a = frame.sample_slice(np.array([z_top]))
     # Unrigged avatars can have a detected hip at or above this particular cut.
@@ -255,11 +271,19 @@ def _make_skirt_panels(acc, frame, spec, *, ease_m, hem_off_m, dens_m, pleat_cou
     ry_waist = float(min(w_ry_a[0], frame.shoulder_half_x * 0.78)) + ease_m * 0.4 + layer_off_m
     rx_hip = max(rx_waist + 0.015, float(min(h_rx_a[0], frame.shoulder_half_x * 1.12)) + ease_m + layer_off_m)
     ry_hip = max(ry_waist + 0.012, float(min(h_ry_a[0], frame.shoulder_half_x * 0.92)) + ease_m + layer_off_m)
-    flare = 0.085 if spec.key == "PLEATED_SKIRT" else 0.070
+    flare = (0.135 if hi_res else 0.095) if spec.key == "PLEATED_SKIRT" else 0.080
 
     pleats = max(0, int(pleat_count))
-    half_cols = max(12, min(32, (pleats * 2 + 1) if pleats > 0 else int(round(math.pi * rx_hip / dens_m)) + 1))
-    half_arc = math.pi * 0.5 * (rx_hip + ry_hip + flare)
+    knife_4 = hi_res and pleats > 0
+    if knife_4:
+        n_half_pleats = max(8, min(14, pleats))
+        half_cols = n_half_pleats * 4 + 1
+    else:
+        half_cols = max(12, min(32, (pleats * 2 + 1) if pleats > 0 else int(round(math.pi * rx_hip / dens_m)) + 1))
+    half_arc = math.pi * 0.5 * (rx_hip + ry_hip + flare) * (1.28 if knife_4 else 1.0)
+    # 4-col asymmetric knife-pleat radial wave (-1 trough -> +1 sharp outer ridge).
+    knife_prof = np.array([-1.0, -0.35, 1.0, 0.55], dtype=np.float64)
+    knife_wave = np.array([knife_prof[c % 4] for c in range(half_cols)], dtype=np.float64)
     panels = []
     for side_i, (name, a0, a1) in enumerate((
         ("Skirt_Back", 0.04 * math.pi, 0.96 * math.pi),
@@ -270,20 +294,28 @@ def _make_skirt_panels(acc, frame, spec, *, ease_m, hem_off_m, dens_m, pleat_cou
         uv = np.zeros((n_rows, half_cols, 2), dtype=np.float64)
         for r in range(n_rows):
             t = r / float(n_rows - 1)  # 0=hem, 1=waist
-            # Reach the full hip circumference at the seat, then flare to the hem.
             below = np.clip((seat_z - z_vals[r]) / (seat_z - z_bot), 0., 1.)
             rx_r = rx_waist + hip_t[r] * (rx_hip - rx_waist) + flare * below
             ry_r = ry_waist + hip_t[r] * (ry_hip - ry_waist) + flare * 0.85 * below
-            pleat_wave = (1.0 + 0.055 * (1.0 - t) * np.sin(pleats * th)) if pleats > 0 else 1.0
-            pos[r, :, 0] = centers_x[r] + rx_r * pleat_wave * np.cos(th)
-            pos[r, :, 1] = centers_y[r] + ry_r * pleat_wave * np.sin(th)
+            if knife_4:
+                amp = 0.018 + 0.105 * ((1.0 - t) ** 0.85)
+                pleat_wave = 1.0 + amp * knife_wave
+                th_shift = th + (0.018 * (1.0 - t) * (knife_wave > 0.0).astype(np.float64))
+            else:
+                pleat_wave = (1.0 + 0.065 * (1.0 - t) * np.sin(pleats * th)) if pleats > 0 else 1.0
+                th_shift = th
+            pos[r, :, 0] = centers_x[r] + rx_r * pleat_wave * np.cos(th_shift)
+            pos[r, :, 1] = centers_y[r] + ry_r * pleat_wave * np.sin(th_shift)
             pos[r, :, 2] = z_vals[r]
             uv[r, :, 0] = side_i * (half_arc + 0.05) + np.linspace(0.0, half_arc, half_cols)
             uv[r, :, 1] = t * z_span
         pos, fl = _orient_panel_outward(pos, (cx, cy))
         if fl:
             uv = uv[:, ::-1, :].copy()
-        pleat_cols = list(range(1, half_cols - 1, 2)) if pleats > 0 else None
+        pleat_cols = (
+            [c for c in range(1, half_cols - 1) if (c % 4) in (0, 2)] if knife_4
+            else (list(range(1, half_cols - 1, 2)) if pleats > 0 else None)
+        )
         g = _append_panel_grid(acc, name, uv, pos, pin_top=0.95, is_pleat_cols=pleat_cols)
         # Keep the two side-seam allowances mobile while sewing the waist.
         acc["pins"][-1].reshape(n_rows, half_cols)[-1, 1:-1] = 1.0
@@ -316,8 +348,9 @@ def _make_trouser_panels(acc, frame, spec, *, ease_m, hem_off_m, dens_m, layer_o
     leg_r_top = hip_rx * 0.42 + ease_m + layer_off_m
     leg_r_hem = hip_rx * 0.30 + ease_m * 0.75 + layer_off_m
 
-    n_rows = max(10, min(26, int(round(z_span / dens_m)) + 1))
-    n_cols = max(10, min(18, int(round(2.0 * math.pi * leg_r_top / dens_m)) + 1))
+    hi_res = dens_m <= 0.020
+    n_rows = max(10, min(34 if hi_res else 26, int(round(z_span / dens_m)) + 1))
+    n_cols = max(10, min(24 if hi_res else 18, int(round(2.0 * math.pi * leg_r_top / dens_m)) + 1))
     z_vals = np.linspace(z_bot, z_top, n_rows)
     circ = 2.0 * math.pi * leg_r_top
 
@@ -325,15 +358,18 @@ def _make_trouser_panels(acc, frame, spec, *, ease_m, hem_off_m, dens_m, layer_o
         pos = np.zeros((n_rows, n_cols, 3), dtype=np.float64)
         uv = np.zeros((n_rows, n_cols, 2), dtype=np.float64)
         lcx = cx + sign * leg_cx_off
+        th = np.linspace(0.04 * math.pi, 1.96 * math.pi, n_cols) if sign > 0 else np.linspace(-0.96 * math.pi, 0.96 * math.pi, n_cols)
+        cth, sth = np.cos(th), np.sin(th)
         for r in range(n_rows):
             t = r / float(n_rows - 1)
             rad = leg_r_hem * (1.0 - t) + leg_r_top * t
             # Pull upper hip section smoothly inward toward torso midline above crotch.
             hip_t = max(0.0, (z_vals[r] - frame.z_crotch) / max(z_top - frame.z_crotch, 1e-4))
-            rcx = lcx * (1.0 - 0.35 * hip_t) + cx * (0.35 * hip_t)
-            th = np.linspace(-0.96 * math.pi, 0.96 * math.pi, n_cols)
-            pos[r, :, 0] = rcx + rad * np.cos(th)
-            pos[r, :, 1] = cy + rad * 0.94 * np.sin(th)
+            rcx = lcx * (1.0 - 0.28 * hip_t) + cx * (0.28 * hip_t)
+            px = rcx + rad * cth
+            px = np.maximum(cx - 0.012, px) if sign > 0 else np.minimum(cx + 0.012, px)
+            pos[r, :, 0] = px
+            pos[r, :, 1] = cy + rad * 0.94 * sth
             pos[r, :, 2] = z_vals[r]
             uv[r, :, 0] = side_i * (circ + 0.05) + np.linspace(0.0, circ, n_cols)
             uv[r, :, 1] = t * z_span

@@ -93,6 +93,8 @@ def parser():
     root.add_argument("--file", dest="blend_file", help="standalone background mode: run directly against this .blend file without Angelo's GUI")
     root.add_argument("--output", help="with --file: write edited .blend to this path instead of a working copy")
     root.add_argument("--in-place", action="store_true", help="with --file: save edits back to the original --file path")
+    root.add_argument("--daemon", action="store_true", help="with --file: auto-start and use the warm background worker daemon")
+    root.add_argument("--no-daemon", action="store_true", help="with --file: bypass any running warm background worker daemon")
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("status", help="instance, document and this client's conversation")
     session = commands.add_parser("session", help="session new: rotate to a fresh External conversation")
@@ -110,6 +112,10 @@ def parser():
     batch.add_argument("--calls-file", help="read JSON call array from a file (use '-' for stdin)")
     lite = commands.add_parser("lite", help="Tier-3 native C++20 edge CLI (inspect/check/fix/weld/optimize/shrink/shot/render/mcp; zero Blender/GPU)")
     lite.add_argument("lite_args", nargs=argparse.REMAINDER, help="Arguments passed directly to angelo-lite")
+    daemon = commands.add_parser("daemon", help="manage the warm background worker pool for fast --file CLI calls")
+    daemon.add_argument("action", choices=("start", "status", "stop", "serve"))
+    daemon.add_argument("--workers", type=int, default=None, help="warm background worker count (1-16)")
+    daemon.add_argument("--idle-seconds", type=float, default=120.0, help="auto-exit after idle seconds (0 disables)")
     return root
 
 
@@ -156,6 +162,12 @@ def build_request(options):
     """Translate parsed options to the wire request. Raises UsageError."""
     if options.command == "session":
         return {"command": "session", "args": {"action": options.action}}
+    if options.command == "daemon":
+        return {"command": "daemon", "args": {
+            "action": options.action,
+            "workers": options.workers,
+            "idle_seconds": options.idle_seconds,
+        }}
     if options.command == "tools":
         return {"command": "tools", "args": {}}
     if options.command == "batch":
@@ -351,14 +363,46 @@ def main(argv=None, environ=None):
         return emit(protocol.envelope("invalid", str(error)), output_format)
     previous = signal.signal(signal.SIGTERM, _interrupt)
     try:
-        if options.blend_file:
+        if options.command == "daemon":
+            from . import external_background_daemon as bg_daemon
+            action = request["args"]["action"]
+            if action == "status":
+                value = bg_daemon.daemon_status(state)
+            elif action == "stop":
+                value = bg_daemon.daemon_stop(state)
+            elif action == "start":
+                value = bg_daemon.ensure_daemon_started(
+                    state, environ=environ,
+                    workers=request["args"]["workers"],
+                    idle_seconds=request["args"]["idle_seconds"],
+                )
+            else:
+                server = bg_daemon.BackgroundDaemon(
+                    state,
+                    workers=request["args"]["workers"],
+                    idle_seconds=request["args"]["idle_seconds"],
+                    environ=environ,
+                )
+                server.start()
+                server.serve_forever()
+                return 0
+        elif options.blend_file:
             from . import external_background
             explicit_client = options.client or product_env.get("CLIENT", environ) or None
             # Keep background worker diagnostics off JSON protocol stdout.
             saved_stdout = sys.stdout
             sys.stdout = sys.stderr
             try:
-                value = external_background.run_cli(options, request, state, environ, client=explicit_client)
+                value = None
+                use_daemon = not (getattr(options, "no_daemon", False) or environ.get("ANGELO_CLI_NO_DAEMON") == "1")
+                if use_daemon and request["command"] in ("call", "batch"):
+                    from . import external_background_daemon as bg_daemon
+                    auto_start = bool(getattr(options, "daemon", False) or environ.get("ANGELO_CLI_AUTO_DAEMON") == "1")
+                    value = bg_daemon.try_forward_cli(
+                        options, request, state, client=explicit_client, auto_start=auto_start, environ=environ,
+                    )
+                if value is None:
+                    value = external_background.run_cli(options, request, state, environ, client=explicit_client)
             finally:
                 sys.stdout = saved_stdout
         else:

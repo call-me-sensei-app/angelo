@@ -53,6 +53,47 @@ def _root_pattern(roots):
     return pattern, tokens
 
 
+_B64_CHARS = re.compile(r"^[A-Za-z0-9+/=\r\n]+$")
+_DATA_URI_B64 = re.compile(r"^data:(?:image|audio|video|model|application)/[A-Za-z0-9.+-]+;base64,([A-Za-z0-9+/=\r\n]{24,})$")
+_BINARY_MAGICS = (
+    b"\x89PNG\r\n\x1a\n",   # PNG
+    b"\xff\xd8\xff",         # JPEG
+    b"RIFF",                 # WebP / WAV
+    b"GIF87a",               # GIF
+    b"GIF89a",               # GIF
+    b"glTF",                 # GLB 2.0
+    b"v/1\x01",              # OpenEXR
+    b"BM",                   # BMP
+    b"II*\x00",              # TIFF LE
+    b"MM\x00*",              # TIFF BE
+    b"%PDF-",                # PDF
+    b"PK\x03\x04",           # ZIP / USDZ / 3MF
+    b"BLENDER",              # .blend
+)
+
+
+def _is_encoded_binary_payload(text):
+    """True when ``text`` is a strict Base64 binary payload (or data: URI) whose header decodes to known binary magic.
+
+    Prevents path-token substitution (e.g. Linux ``/tmp`` inside base64 PNGs) across all transport shapes without
+    ever exempting user-controlled text strings or paths that merely sit under a ``mimeType``/``data`` key.
+    """
+    if len(text) < 24:
+        return False
+    m = _DATA_URI_B64.match(text)
+    b64 = m.group(1) if m is not None else text
+    if len(b64) < 24 or not _B64_CHARS.fullmatch(b64):
+        return False
+    sample = b64[:64].replace("\r", "").replace("\n", "")
+    pad = (-len(sample)) % 4
+    try:
+        import base64
+        head = base64.b64decode(sample[:len(sample) - (len(sample) % 4)] if pad else sample, validate=True)
+    except Exception:  # noqa: BLE001
+        return False
+    return any(head.startswith(magic) for magic in _BINARY_MAGICS)
+
+
 def project(value, roots):
     """Remove private absolute paths from a host result before it leaves Angelo.
 
@@ -63,7 +104,9 @@ def project(value, roots):
     pattern, tokens = _root_pattern(roots)
 
     def strip(text):
-        return pattern.sub(lambda match: tokens[match.group(0)], text) if pattern else text
+        if not pattern or _is_encoded_binary_payload(text):
+            return text
+        return pattern.sub(lambda match: tokens[match.group(0)], text)
 
     def walk(item, depth):
         if depth > 96:

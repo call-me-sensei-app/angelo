@@ -41,6 +41,8 @@ ANCHOR = 6   # Most letters of a name searched in bytes: enough to be rare in da
 WIDE = (("utf-16-le", 0), ("utf-16-le", 1), ("utf-16-be", 0), ("utf-16-be", 1))   # Views 1 to 4, by units' parity.
 NARROW, WIDENED = frozenset((0,)), frozenset(range(1, len(WIDE) + 1))   # The families a place found is read in.
 _UNESCAPED = re.compile(r"[a-z0-9._~-]{3,}")   # Letters no text transport escapes, folded.
+_PERCENT_HEX = re.compile(r"%[0-9a-f]{2}")
+_ENV_PREFIX = re.compile(r"^(?:\$\{?env:|%24(?:%7b)?env%3a)")
 _PERCENT = re.compile(r"(?:%[0-9a-fA-F]{2})+")
 # A form-encoded value: a run of text between delimiters that holds a percent escape, where a "+" is a space; a "+"
 # elsewhere is the character (a person's "state+backup" folder; BREAKIT-C7A-7 review M-2). Possessive, and tried at a
@@ -147,6 +149,22 @@ def _unescaped(match):
         return data.decode("latin-1")
 
 
+_NATIVE_SCAN_CACHE = None
+
+
+def _native_scan_anchors():
+    """Return ``_bpy._angelo_saved.scan_anchors`` when running inside Angelo, else ``None``."""
+    global _NATIVE_SCAN_CACHE
+    if _NATIVE_SCAN_CACHE is None:
+        try:
+            from _bpy import _angelo_saved
+            fn = getattr(_angelo_saved, "scan_anchors", None)
+            _NATIVE_SCAN_CACHE = fn if callable(fn) else False
+        except Exception:   # noqa: BLE001
+            _NATIVE_SCAN_CACHE = False
+    return _NATIVE_SCAN_CACHE or None
+
+
 class Scanner:
     """One merge's search of written bytes for ``private`` (``PrivateFolders``)."""
 
@@ -158,7 +176,11 @@ class Scanner:
         words = set(self.literals) | set(self.names)
         anchors, self.plain = set(), []
         for word in words:
-            runs = _UNESCAPED.findall(word)   # Its longest run's start: names alike (a family's) share one.
+            # Strip URL percent-escapes (%24, %7b, %25, %3a) and PowerShell $env: prefix before choosing
+            # an anchor so all encodings of one folder/variable collapse onto one stem instead of emitting
+            # separate %24/%25/%3a/%7b anchors or a noisy 3-byte b"env" anchor; fall back to raw word.
+            cleaned = _PERCENT_HEX.sub(" ", _ENV_PREFIX.sub("", word))
+            runs = _UNESCAPED.findall(cleaned) or _UNESCAPED.findall(word)
             if runs:
                 anchors.add(max(runs, key=len)[:ANCHOR].encode("ascii"))
             else:
@@ -169,6 +191,8 @@ class Scanner:
         # Each as UTF-8, read in the UTF-8 views, and as UTF-16 (either way round: its NULs between), in those.
         self.anchors = [(anchor, NARROW) for anchor in anchors] + [
             (anchor.decode("ascii").encode("utf-16-le")[:-1], WIDENED) for anchor in anchors]
+        self._anchor_bytes = tuple(anchor for anchor, _families in self.anchors)
+        self._anchor_families = tuple(families for _anchor, families in self.anchors)
         self.reach = REACH * (max(map(len, words), default=0) + 4)
         self.overlap = self.reach + max((len(anchor) for anchor, _families in self.anchors), default=0)
         self.near = 4 * (DETOUR + self.longest + SLACK)   # Bytes first read either side (UTF-16: 2 a letter).
@@ -190,17 +214,28 @@ class Scanner:
                 found = self._plain(reader, lo, hi, base, top, chunk)
                 if found is not None:
                     return found
-            low, own, places = chunk.lower(), min(CHUNK, top - base), []
-            for anchor, families in self.anchors:   # Only places that start in this chunk's own bytes: the next
-                stop, found = own + len(anchor) - 1, []   # has the rest.
-                dense = own // (2 * self.reach + len(anchor)) + 1   # So many places that windows cover it all.
-                at = low.find(anchor, 0, stop)
-                while at >= 0 and len(found) < dense:
-                    found.append((at, at + len(anchor), families))
-                    at = low.find(anchor, at + 1, stop)
-                places += found if len(found) < dense else [
-                    (at, min(own, at + PIECE // 2), families) for at in range(0, own, PIECE // 2)]
-            del low, chunk
+            own, places = min(CHUNK, top - base), []
+            native_hits = None
+            if self._anchor_bytes:
+                native_scan = _native_scan_anchors()
+                if native_scan is not None:
+                    native_hits = native_scan(chunk, self._anchor_bytes, own, self.reach, PIECE)
+            if native_hits is not None:
+                fams = self._anchor_families
+                places = [(s, e, fams[idx]) for s, e, idx in native_hits]
+                del chunk
+            else:
+                low = chunk.lower()
+                for anchor, families in self.anchors:   # Only places that start in this chunk's own bytes: the next
+                    stop, found = own + len(anchor) - 1, []   # has the rest.
+                    dense = own // (2 * self.reach + len(anchor)) + 1   # So many places that windows cover it all.
+                    at = low.find(anchor, 0, stop)
+                    while at >= 0 and len(found) < dense:
+                        found.append((at, at + len(anchor), families))
+                        at = low.find(anchor, at + 1, stop)
+                    places += found if len(found) < dense else [
+                        (at, min(own, at + PIECE // 2), families) for at in range(0, own, PIECE // 2)]
+                del low, chunk
             for start, end, families in sorted(places):
                 for window in windows.add(max(lo, base + start - self.reach), min(hi, base + end + self.reach),
                                           families):

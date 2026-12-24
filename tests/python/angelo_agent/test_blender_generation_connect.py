@@ -141,7 +141,7 @@ def studio_click(action):
         state["observed"].setdefault("missing_controls", []).append(action)
         return
     # A person's press: onto it a beat after reaching it (qa_input.press: C's ARM_SECONDS rule for a grant).
-    qa_input.press(window(), *qa_hit.ipoint(qa_hit.mirrored_about(studio.view(area).get("mirror")), region, rect))
+    qa_input.press(window(), *qa_hit.ipoint(qa_hit.mirrored_about(studio.view(area).get("mirror"), scaled=True), region, rect))
 
 
 def build(flow, **edit):

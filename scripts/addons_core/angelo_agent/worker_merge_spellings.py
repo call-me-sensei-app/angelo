@@ -65,15 +65,36 @@ def fold(text):
     return folded, back
 
 
+# Shell per-command special variable (bash/zsh/Git Bash set $_ to the launched executable path): no reader's
+# "${_}" resolves to Angelo's private folder, and emitting "${_}" forces Scanner.plain full-file fallback decoding.
+_PER_COMMAND = frozenset({"_"})
+# Precomputed Unicode 15.1.0 codepoints whose str.casefold() expands to >1 character (104 codepoints across 29 ranges).
+_EXPANDING_15_1_0 = (
+    (0x00DF, 0x00DF), (0x0130, 0x0130), (0x0149, 0x0149), (0x01F0, 0x01F0),
+    (0x0390, 0x0390), (0x03B0, 0x03B0), (0x0587, 0x0587), (0x1E96, 0x1E9A),
+    (0x1E9E, 0x1E9E), (0x1F50, 0x1F50), (0x1F52, 0x1F52), (0x1F54, 0x1F54),
+    (0x1F56, 0x1F56), (0x1F80, 0x1FAF), (0x1FB2, 0x1FB4), (0x1FB6, 0x1FB7),
+    (0x1FBC, 0x1FBC), (0x1FC2, 0x1FC4), (0x1FC6, 0x1FC7), (0x1FCC, 0x1FCC),
+    (0x1FD2, 0x1FD3), (0x1FD6, 0x1FD7), (0x1FE2, 0x1FE4), (0x1FE6, 0x1FE7),
+    (0x1FF2, 0x1FF4), (0x1FF6, 0x1FF7), (0x1FFC, 0x1FFC), (0xFB00, 0xFB06),
+    (0xFB13, 0xFB17),
+)
 _EXPANDS = []
 
 
 def _expanding():
     """A pattern of every character that folds to more than one."""
     if not _EXPANDS:
-        letters = "".join(chr(code) for code in range(0x110000)
-                          if not 0xD800 <= code <= 0xDFFF and len(chr(code).casefold()) > 1)
-        _EXPANDS.append(re.compile("[%s]" % re.escape(letters)))
+        if unicodedata.unidata_version == "15.1.0":
+            pieces = [
+                f"{re.escape(chr(lo))}-{re.escape(chr(hi))}" if hi > lo else re.escape(chr(lo))
+                for lo, hi in _EXPANDING_15_1_0
+            ]
+            _EXPANDS.append(re.compile("[%s]" % "".join(pieces)))
+        else:
+            letters = "".join(chr(code) for code in range(0x110000)
+                              if not 0xD800 <= code <= 0xDFFF and len(chr(code).casefold()) > 1)
+            _EXPANDS.append(re.compile("[%s]" % re.escape(letters)))
     return _EXPANDS[0]
 
 
@@ -205,12 +226,13 @@ def expanded(text):
     match = _VARIABLE.match(text)
     if match:
         name = next(group for group in match.groups() if group)
-        value = os.environ.get(name) or next((value for key, value in os.environ.items()
-                                              if key.casefold() == name.casefold()), None)
-        if not value and name.upper() in ("HOME", "USERPROFILE"):
-            value = os.path.expanduser("~")
-        if value:
-            text = value + text[match.end():]
+        if name not in _PER_COMMAND:
+            value = os.environ.get(name) or next((value for key, value in os.environ.items()
+                                                  if key.casefold() == name.casefold()), None)
+            if not value and name.upper() in ("HOME", "USERPROFILE"):
+                value = os.path.expanduser("~")
+            if value:
+                text = value + text[match.end():]
     return os.path.expanduser(text)
 
 
@@ -222,8 +244,8 @@ def _starts():
     """``{folder: [spellings]}``: each folder a variable names, and how text spells it; the home folder's too."""
     found = {}
     for name, value in os.environ.items():
-        if not value or os.pathsep in value or not os.path.isabs(os.path.expanduser(value)):
-            continue   # A list of folders (PATH) or not a folder.
+        if name in _PER_COMMAND or not value or os.pathsep in value or not os.path.isabs(os.path.expanduser(value)):
+            continue   # Per-command shell var, a list of folders (PATH), or not an absolute path.
         for folder in {os.path.normpath(value), os.path.realpath(value)}:
             if os.path.dirname(folder) != folder:   # A drive's or the system's root names every path: never one.
                 found.setdefault(folder, set()).update(
@@ -248,11 +270,22 @@ def _short(path):
     return buffer.value if 0 < size < len(buffer) else path
 
 
-def spellings(path, suffix=""):
+def spellings(path, suffix="", *, starts=None, short_cache=None):
     """Every way text can spell ``path`` (then ``suffix``), separators aside (the module's list)."""
     import json
-    found, starts = set(), _starts()
-    for spelled in {str(Path(path).absolute()), os.path.realpath(str(path)), str(_short(Path(path).absolute()))}:
+    found = set()
+    if starts is None:
+        starts = _starts()
+    absolute = Path(path).absolute()
+    abs_str = str(absolute)
+    if short_cache is not None:
+        short_str = short_cache.get(abs_str)
+        if short_str is None:
+            short_str = str(_short(absolute))
+            short_cache[abs_str] = short_str
+    else:
+        short_str = str(_short(absolute))
+    for spelled in {abs_str, os.path.realpath(str(path)), short_str}:
         spelled += suffix
         forms = {spelled}
         normal = os.path.normcase(spelled)
@@ -312,9 +345,10 @@ def needles(roots, families):
     bases = [root for root in roots
              if not any(other != root and folded_path(root).startswith(folded_path(other).rstrip(os.sep) + os.sep)
                         for other in roots)]
-    found = set().union(*(spellings(base) for base in bases)) if bases else set()
+    starts, short_cache = _starts(), {}
+    found = set().union(*(spellings(base, starts=starts, short_cache=short_cache) for base in bases)) if bases else set()
     for parent, prefix in families:
-        found |= spellings(Path(parent), os.sep + prefix)
+        found |= spellings(Path(parent), os.sep + prefix, starts=starts, short_cache=short_cache)
     ordered = sorted({re.sub(r"[\\/]+", "/", item).casefold().rstrip("/") for item in found}, key=len)
     return [needle for index, needle in enumerate(ordered)
             if not any(shorter in needle for shorter in ordered[:index])]

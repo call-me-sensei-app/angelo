@@ -67,39 +67,69 @@ def _is_id(rna):
     return False
 
 
-def strings(bpy, item):
+def _rna_plan(rna, cache):
+    """Per-RNA-type walk plan ``(string_specs, pointer_names, collection_names)``, cached across a merge's walk."""
+    props = rna.properties
+    rna_ptr = rna.as_pointer() if hasattr(rna, "as_pointer") else id(rna)
+    key = (rna.identifier, rna_ptr, len(props))
+    plan = cache.get(key)
+    if plan is not None:
+        return plan
+    string_props, pointer_names, collection_names = [], [], []
+    raw_names = set()
+    for prop in props:
+        name = prop.identifier
+        if name == "rna_type":
+            continue
+        ptype = prop.type
+        if ptype == "STRING":
+            if name.endswith("_raw"):
+                raw_names.add(name)
+            string_props.append((name, prop.subtype, not prop.is_readonly))
+        elif ptype == "POINTER":
+            if getattr(prop, "fixed_type", None) is not None:
+                pointer_names.append(name)
+        elif ptype == "COLLECTION":
+            target = getattr(prop, "fixed_type", None)
+            if target is not None and not _is_id(target) and _stringy(target):
+                collection_names.append(name)
+    if raw_names:
+        string_props = [spec for spec in string_props if spec[0] + "_raw" not in raw_names]
+    plan = (tuple(string_props), tuple(pointer_names), tuple(collection_names))
+    cache[key] = plan
+    return plan
+
+
+def strings(bpy, item, _plan=None):
     """Every string ``item`` holds: ``("rna", struct, identifier, subtype, writable)`` and ``("property", group,
     key)`` for its ID properties holding text (Blender's system ones too), its own structs and embedded datablocks,
     never another datablock. A ``name_raw`` sibling is taken for ``name`` (a raw path sets no reload)."""
-    stack, seen = [item], set()
+    stack, seen, plan_cache = [item], set(), ({} if _plan is None else _plan)
+    id_type = bpy.types.ID
     while stack:
         struct = stack.pop()
-        pointer = (struct.as_pointer(), struct.bl_rna.identifier)   # A view of the same data is another struct:
-        if pointer in seen:                                          # a node modifier's ``properties`` (its inputs).
+        rna = struct.bl_rna
+        pointer = (struct.as_pointer(), rna.identifier)   # A view of the same data is another struct:
+        if pointer in seen:                                # a node modifier's ``properties`` (its inputs).
             continue
         seen.add(pointer)
         yield from _properties(struct)
-        rna = struct.bl_rna
-        for prop in rna.properties:
-            name = prop.identifier
-            if name == "rna_type":
-                continue
-            if prop.type == "STRING":
-                if name + "_raw" not in rna.properties:
-                    yield ("rna", struct, name, prop.subtype, not prop.is_readonly)
-                continue
-            target = getattr(prop, "fixed_type", None) if prop.type in ("POINTER", "COLLECTION") else None
-            if target is None or (prop.type == "COLLECTION" and (_is_id(target) or not _stringy(target))):
-                continue   # One struct is always read (it may hold only ID properties: a node modifier's inputs).
+        string_props, pointer_names, collection_names = _rna_plan(rna, plan_cache)
+        for name, subtype, writable in string_props:
+            yield ("rna", struct, name, subtype, writable)
+        for name in pointer_names:
             try:
                 value = getattr(struct, name)
             except Exception:   # A getter that refuses here (no context, an unsupported state): nothing to read.
                 continue
-            if prop.type == "POINTER":
-                if value is not None and not (isinstance(value, bpy.types.ID) and not value.is_embedded_data):
-                    stack.append(value)
-            else:
-                stack.extend(element for element in value if element is not None)
+            if value is not None and not (isinstance(value, id_type) and not value.is_embedded_data):
+                stack.append(value)
+        for name in collection_names:
+            try:
+                value = getattr(struct, name)
+            except Exception:   # A getter that refuses here (no context, an unsupported state): nothing to read.
+                continue
+            stack.extend(element for element in value if element is not None)
 
 
 def _properties(struct):
@@ -107,32 +137,39 @@ def _properties(struct):
     groups walked)."""
     groups = []
     try:
-        groups.append(struct if len(struct.keys()) else None)
+        keys = struct.keys()
+        if keys:
+            groups.append((struct, list(keys)))
     except (TypeError, AttributeError):   # A type with no ID properties.
         pass
     system = getattr(struct, "bl_system_properties_get", None)
     if callable(system):
         try:
-            groups.append(system())
+            sys_group = system()
+            if sys_group is not None:
+                sys_keys = sys_group.keys()
+                if sys_keys:
+                    groups.append((sys_group, list(sys_keys)))
         except (TypeError, RuntimeError):
             pass
-    stack = [group for group in groups if group is not None]
-    while stack:
-        group = stack.pop()
-        for key in list(group.keys()):
+    while groups:
+        group, keys = groups.pop()
+        for key in keys:
             value = group[key]
             if isinstance(value, (str, bytes, list, tuple)) or type(value).__name__ == "IDPropertyArray":
                 yield ("property", group, key)
             elif hasattr(value, "keys"):
-                stack.append(value)
+                sub_keys = value.keys()
+                if sub_keys:
+                    groups.append((value, list(sub_keys)))
 
 
 def clean_strings(bpy, kept, private):
     """Every private path in a kept datablock's strings cut (``PrivateFolders.clean``); the names of the datablocks
     changed."""
-    changed = set()
+    changed, plan_cache = set(), {}
     for item in kept:
-        for found in list(strings(bpy, item)):
+        for found in list(strings(bpy, item, _plan=plan_cache)):
             if _clean_one(found, item, private):
                 changed.add(item.name)
     return sorted(changed)

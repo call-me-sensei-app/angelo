@@ -138,7 +138,7 @@ def _record_remove_objects(undo_journal, objs, extra_actions=(), extra_materials
     undo_journal.append(_rb)
 
 
-def apply_pipeline_hooks(stage, live_scene, originals, aliases, undo_journal, receipts):
+def apply_pipeline_hooks(stage, live_scene, originals, aliases, undo_journal, receipts, *, deferred_renders=None):
     """Apply live post-commit effects for USD, batch, Engine Link, Time Editor, Heavy Perf, Deep EXR, checkpoints & hooks."""
     ex = stage.extras
 
@@ -319,8 +319,12 @@ def apply_pipeline_hooks(stage, live_scene, originals, aliases, undo_journal, re
 
     # 18b. Deferred 4-view verification contact sheets & live neural deformer hooks
     for spath, ssize in ex.get("v300_verify_sheets") or ():
-        from .agent_verify_ux import _render_4view_contact_sheet
         vp = require_write_path(spath)
+        if deferred_renders is not None:
+            scene_uid = int(getattr(live_scene, "session_uid", 0) or 0)
+            deferred_renders.append(("v300_verify_sheet", scene_uid, (str(vp), int(ssize))))
+            continue
+        from .agent_verify_ux import _render_4view_contact_sheet
         existed, prev_b = vp.is_file(), vp.read_bytes() if vp.is_file() else b""
         vs_res = _render_4view_contact_sheet(live_scene, str(vp), ssize)
         _record_receipt(receipts, "v300_verify_sheets", vs_res if vs_res is not None else {"path": str(vp), "size": ssize})

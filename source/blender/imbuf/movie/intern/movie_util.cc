@@ -20,6 +20,7 @@
 
 #include "ffmpeg_swscale.hh"
 #include "movie_util.hh"
+#include <atomic>
 #include <mutex>
 
 #ifdef WITH_FFMPEG
@@ -596,9 +597,12 @@ int MOV_thread_count()
 
 static Mutex hw_device_lock;
 static Map<AVHWDeviceType, AVBufferRef *> hw_devices;
+static std::atomic<bool> g_mov_initialized{false};
+static std::once_flag g_mov_init_once;
 
 AVBufferRef *ffmpeg_hw_device_get(const AVHWDeviceType device_type)
 {
+  MOV_init();
   std::lock_guard lock(hw_device_lock);
   return hw_devices.lookup_or_add_cb(device_type, [&]() {
     AVBufferRef *hw_device_ctx = nullptr;
@@ -622,6 +626,7 @@ bool MOV_is_movie_file(const char *filepath)
   BLI_assert(!BLI_path_is_rel(filepath));
 
 #ifdef WITH_FFMPEG
+  MOV_init();
   if (isffmpeg(filepath)) {
     return true;
   }
@@ -635,28 +640,37 @@ bool MOV_is_movie_file(const char *filepath)
 void MOV_init()
 {
 #ifdef WITH_FFMPEG
-  avdevice_register_all();
-
-  ffmpeg_last_error_buffer[0] = '\0';
-
-  if (CLOG_CHECK(&LOG, CLG_LEVEL_TRACE)) {
-    av_log_set_level(AV_LOG_TRACE);
+  if (g_mov_initialized.load(std::memory_order_acquire)) {
+    return;
   }
-  else if (CLOG_CHECK(&LOG, CLG_LEVEL_DEBUG)) {
-    av_log_set_level(AV_LOG_DEBUG);
-  }
-  else if (CLOG_CHECK(&LOG, CLG_LEVEL_INFO)) {
-    av_log_set_level(AV_LOG_INFO);
-  }
+  std::call_once(g_mov_init_once, []() {
+    avdevice_register_all();
 
-  /* set separate callback which could store last error to report to UI */
-  av_log_set_callback(ffmpeg_log_callback);
+    ffmpeg_last_error_buffer[0] = '\0';
+
+    if (CLOG_CHECK(&LOG, CLG_LEVEL_TRACE)) {
+      av_log_set_level(AV_LOG_TRACE);
+    }
+    else if (CLOG_CHECK(&LOG, CLG_LEVEL_DEBUG)) {
+      av_log_set_level(AV_LOG_DEBUG);
+    }
+    else if (CLOG_CHECK(&LOG, CLG_LEVEL_INFO)) {
+      av_log_set_level(AV_LOG_INFO);
+    }
+
+    /* set separate callback which could store last error to report to UI */
+    av_log_set_callback(ffmpeg_log_callback);
+    g_mov_initialized.store(true, std::memory_order_release);
+  });
 #endif
 }
 
 void MOV_exit()
 {
 #ifdef WITH_FFMPEG
+  if (!g_mov_initialized.load(std::memory_order_acquire)) {
+    return;
+  }
   ffmpeg_sws_exit();
   std::lock_guard lock(hw_device_lock);
   for (AVBufferRef *&hw_device_ctx : hw_devices.values()) {

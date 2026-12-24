@@ -84,6 +84,7 @@ class PrivateFolders:
         for needle in sorted(self.needles, key=len, reverse=True):
             ending.setdefault(needle.rsplit("/", 1)[-1], []).append(needle)
         self.literals = sorted(set(ending) - {""})
+        self._any_literal = re.compile("|".join(map(re.escape, self.literals))) if self.literals else None
         self.backwards = {literal: re.compile(_alternation(ending[literal])) for literal in self.literals}
         reversed_parts = {}   # Each spelling's folder names last first, and whether it starts at a separator.
         for needle in self.needles:   # (Its own name: ``parts`` is this merge's part folders, read below.)
@@ -176,29 +177,35 @@ class PrivateFolders:
     def finds(self, text):
         """``(start, end)`` in ``text`` of each private folder's spelling, in order: where one's last folder name ends
         in the folded text, the longest spelling that ends there."""
+        if not text:
+            return []
         folded, index = fold(text)
-        backwards, components, breaks, size, starts = None, None, None, len(folded), {}
-        for literal in self.literals:
-            at = folded.find(literal)
-            while at >= 0:
-                if backwards is None:
-                    backwards = folded[::-1]
-                end = at + len(literal)
-                match = self.backwards[literal].match(backwards, size - end)
-                start = size - match.end() if match else None
-                if start is None and literal in self.detours:
-                    if components is None:   # Read once per text: its names, and where its lines break.
-                        components = Components(folded)
-                        breaks = [match.start() for match in _BREAKS.finditer(folded)]
-                    line = bisect.bisect_left(breaks, end) - 1   # A path never goes past a line's start (path_end's).
-                    low = max(0, end - DETOUR, breaks[line] + 1 if line >= 0 else 0)
-                    if components.up_between(low, end):
-                        start = self.detours[literal].start(folded, components, low, end)
-                if start is not None:   # The longest spelling ending here.
-                    starts[end] = min(starts.get(end, end), start)
-                at = folded.find(literal, at + 1)
-        found = sorted((start, end) for end, start in starts.items())
-        found = [(index(start), index(end - 1) + 1) for start, end in found] if index else found
+        starts = {}
+        first_match = self._any_literal.search(folded) if self._any_literal is not None else None
+        if first_match is not None:
+            first_hit = first_match.start()
+            backwards, components, breaks, size = None, None, None, len(folded)
+            for literal in self.literals:
+                at = folded.find(literal, first_hit)
+                while at >= 0:
+                    if backwards is None:
+                        backwards = folded[::-1]
+                    end = at + len(literal)
+                    match = self.backwards[literal].match(backwards, size - end)
+                    start = size - match.end() if match else None
+                    if start is None and literal in self.detours:
+                        if components is None:   # Read once per text: its names, and where its lines break.
+                            components = Components(folded)
+                            breaks = [match.start() for match in _BREAKS.finditer(folded)]
+                        line = bisect.bisect_left(breaks, end) - 1   # A path never goes past a line's start (path_end's).
+                        low = max(0, end - DETOUR, breaks[line] + 1 if line >= 0 else 0)
+                        if components.up_between(low, end):
+                            start = self.detours[literal].start(folded, components, low, end)
+                    if start is not None:   # The longest spelling ending here.
+                        starts[end] = min(starts.get(end, end), start)
+                    at = folded.find(literal, at + 1)
+        found = sorted((start, end) for end, start in starts.items()) if starts else []
+        found = [(index(start), index(end - 1) + 1) for start, end in found] if index and found else found
         relative = self._relative(text)
         if relative:   # Each end's longest spelling, either way it was found.
             ends = {end: start for start, end in found}
@@ -298,9 +305,11 @@ class PrivateFolders:
     def clean(self, text, item, path_like):
         """``text`` with every private path in it cut to its file name, or None when it holds none. ``path_like``: a
         path property, whose relative path is resolved against ``item``'s file."""
-        import bpy
+        if not text:
+            return None
         stripped = text.strip()
         if stripped and "\n" not in stripped and (path_like or _looks_absolute(stripped)):
+            import bpy
             try:
                 resolved = _expanded(bpy.path.abspath(stripped, library=getattr(item, "library", None)))
             except (TypeError, ValueError):
@@ -339,12 +348,14 @@ def _registry():
     from . import private_roots, storage, ui
     try:
         return [Path(item) for item in private_roots.private_roots(
-            ui.state_directory(), ui.connection_directory(), ui.connections().records.values())]
+            ui.state_directory(), ui.connection_directory(), ui.connections().records.values()) if item]
     except Exception:   # A host without the full registry (host tests): its state and data folders.
         found = []
         for getter in (ui.state_directory, storage.data_directory):
             try:
-                found.append(Path(getter()))
+                item = getter()
+                if item:
+                    found.append(Path(item))
             except Exception:
                 continue
         return found

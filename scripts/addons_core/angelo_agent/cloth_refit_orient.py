@@ -174,7 +174,7 @@ def skeleton_vertical_bounds(verts, bones):
         return z_min, z_max, False
     b_zmin, b_zmax = min(zs), max(zs)
     b_h = b_zmax - b_zmin
-    if b_h > mesh_h * 1.35:
+    if b_h > mesh_h * 1.35 or (b_zmax > z_max + 0.08 * b_h and b_h > mesh_h * 1.10):
         return min(z_min, b_zmin), max(z_max, b_zmax), True
     return z_min, z_max, False
 

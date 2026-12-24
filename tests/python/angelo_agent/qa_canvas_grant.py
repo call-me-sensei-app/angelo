@@ -17,11 +17,14 @@ def rect_of(hits, action, value=None):
     return next(rect for rect, found, arg in hits if found == action and (value is None or arg == value))
 
 
-def press(window, region, hits, action, value=None):
+def press(window, region, hits, action, value=None, *, scale=None):
     """The person's press on a drawn control, through ``window``: C mints its ticket, the canvas runs it in that
-    scope. Unmirrored layouts (the suites run in English)."""
+    scope. Unmirrored layouts (the suites run in English). Defaults to ``qa_hit.ui_scale()`` (Media Studio scales
+    with ``chat_view.ui_scale()``); pass ``scale=1.0`` for an unscaled pixel-space surface."""
+    import qa_hit
     import qa_input
-    qa_input.window_click(window, region, rect_of(hits, action, value), action)
+    qa_input.window_click(window, region, rect_of(hits, action, value), action,
+                          scale=qa_hit.ui_scale() if scale is None else scale)
 
 
 def refused(state, scripted):

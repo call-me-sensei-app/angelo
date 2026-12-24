@@ -62,6 +62,14 @@ def _extract_worker_images(value, out, budget=None):
     return value
 
 
+def _read_timeout_for(tool, validated):
+    """Give background ``angelo_view(shading='RENDERED')`` a host timeout above ``LookRunner.run_sync``'s budget."""
+    if tool == "angelo_view" and isinstance(validated, dict) and str(validated.get("shading") or "").upper() == "RENDERED":
+        from . import view_render_timing
+        return max(READ_SECONDS, float(view_render_timing.look_timeout(2.0, 45.0, cycles=True)))
+    return READ_SECONDS
+
+
 def _decode_worker_error(answer):
     if not isinstance(answer, dict):
         return {"error": "Worker returned an unexpected response", "error_code": "UNSUPPORTED", "scene_changed": False}
@@ -74,6 +82,9 @@ def _decode_worker_error(answer):
         result = {"error": str(decoded), "error_code": str(code), "scene_changed": False}
         if getattr(decoded, "partial_changes_possible", None) is True:
             result["partial_changes_possible"] = True
+        details = getattr(decoded, "details", None)
+        if isinstance(details, dict):
+            result["refusal_details"] = details
         return result
     except Exception:  # noqa: BLE001
         text = raw.get("message") if isinstance(raw, dict) else str(raw)
@@ -97,6 +108,7 @@ class WorkerDirectClient:
         self.revision = 0
         self.file_identity = None
         self.file_identity_unknown = False
+        self.last_call_saved = False
         self.busy = False
         self.gpu_verdict = None
         self.closed = False
@@ -196,7 +208,7 @@ class WorkerDirectClient:
         except Exception:  # noqa: BLE001 - worker may be a minimal mock or closed; never mask real call.
             pass
 
-    def call(self, tool, arguments, *, deliver_out=None):
+    def call(self, tool, arguments, *, deliver_out=None, defer_save=False):
         """Run one typed windowless tool in this worker; returns ``(code, message, result_dict)``.
 
         When ``deliver_out`` (a list) is provided and the worker returned a deferred recovery credit token,
@@ -224,22 +236,31 @@ class WorkerDirectClient:
                 validated = tool_specs.validate_call(tool, expanded)
             except ValueError as error:
                 details = {"tool": tool, "error": str(error)}
-                schema = external_direct.exact_schema_for(tool)
+                schema = external_direct.exact_schema_for(tool, arguments=arguments, error_message=str(error))
                 if schema is not None:
                     details["exact_schema"] = schema
+                try:
+                    from .agent_catalog_ux import build_recovery_hint
+                    hint = build_recovery_hint(tool, arguments, str(error))
+                    if hint:
+                        details["recovery_hint"] = hint
+                except Exception:  # noqa: BLE001
+                    pass
                 return "invalid", str(error), details
 
             self._flush_confirmed_credits()
             self.busy = True
             try:
                 if tool in self.reads:
-                    answer = self.worker.request("execute", READ_SECONDS, session=self.session_id,
+                    answer = self.worker.request("execute", _read_timeout_for(tool, validated), session=self.session_id,
                                                  name=tool, arguments=validated, gpu_verdict=self.gpu_verdict,
                                                  direct=True)
                     verdict = answer.get("gpu_verdict") if isinstance(answer, dict) else None
                     if isinstance(verdict, list) and len(verdict) == 2 and type(verdict[0]) is bool:
                         self.gpu_verdict = verdict
                 else:
+                    self.last_call_saved = False
+                    prev_revision = self.revision
                     program_args = validated
                     if tool == "angelo_scene_program" and program_camera.needs_camera(validated):
                         hosted = self.worker.request("host_program", READ_SECONDS, session=self.session_id,
@@ -253,14 +274,18 @@ class WorkerDirectClient:
                     err = _decode_worker_error(pre)
                     if err is not None:
                         return external_direct.format_result(tool, err, table=self.table)
-                    answer = self._request_bound("execute", EDIT_SECONDS, name=tool, arguments=program_args,
-                                                 approved=pre.get("value"), direct=True)
+                    exec_fields = {"name": tool, "arguments": program_args,
+                                   "approved": pre.get("value"), "direct": True}
+                    if defer_save:
+                        exec_fields["defer_save"] = True
+                    answer = self._request_bound("execute", EDIT_SECONDS, **exec_fields)
                     if isinstance(answer, dict):
                         if isinstance(answer.get("layout"), dict):
                             self.layout = answer["layout"]
                         if isinstance(answer.get("revision"), int):
                             self.revision = answer["revision"]
                         if answer.get("saved"):
+                            self.last_call_saved = True
                             saved_id = answer.get("saved_identity")
                             if isinstance(saved_id, list) and len(saved_id) == 2:
                                 self.file_identity = (saved_id[0], saved_id[1])
@@ -268,10 +293,15 @@ class WorkerDirectClient:
                             else:
                                 self.file_identity = None
                                 self.file_identity_unknown = True
+                        elif "saved" not in answer and self.revision > prev_revision:
+                            self.last_call_saved = True
             except worker_process.RequestRefused as error:
                 return "invalid", str(error), {"tool": tool, "error": str(error), "scene_changed": False}
             except worker_process.WorkerUnavailable as error:
-                return "unavailable", str(error), {"tool": tool, "error": str(error)}
+                if getattr(error, "timed_out", False):
+                    self.stop(save_dirty=False)
+                return "unavailable", str(error), {"tool": tool, "error": str(error),
+                                                   "timed_out": bool(getattr(error, "timed_out", False))}
             finally:
                 self.busy = False
 
@@ -347,7 +377,7 @@ class WorkerDirectClient:
                 return answer["preview"]
             return None
 
-    def export_file(self, out_path, *, target=None, export_format="AUTO", selection_only=False):
+    def export_file(self, out_path, *, target=None, export_format="AUTO", selection_only=False, overwrite=False):
         """Export the worker's scene to a confined path on disk (with optional engine preset & preflight)."""
         with self.lock:
             if self._is_closed() or not self.alive():
@@ -358,6 +388,7 @@ class WorkerDirectClient:
                 target=target,
                 export_format=str(export_format or "AUTO"),
                 selection_only=bool(selection_only),
+                overwrite=bool(overwrite),
             )
             err = _decode_worker_error(answer)
             if err is not None:
@@ -399,6 +430,41 @@ class WorkerDirectClient:
                     self.file_identity = None
                     self.file_identity_unknown = True
             return {k: v for k, v in imported.items() if k not in ("saved_identity", "layout")}
+
+    def render_still(self, relative_output, *, resolution=None, samples=None, fmt="PNG", frame_start=None,
+                     budget_seconds=300.0, timeout=330.0):
+        """Render a bounded still image synchronously in the background worker."""
+        with self.lock:
+            if self._is_closed() or not self.alive():
+                raise worker_process.WorkerUnavailable("This background worker has closed", sent=False)
+            answer = self.worker.request(
+                "render_still", float(timeout),
+                relative_output=str(relative_output),
+                resolution=list(resolution) if resolution is not None else None,
+                samples=int(samples) if samples is not None else None,
+                format=str(fmt or "PNG").upper(),
+                frame_start=int(frame_start) if frame_start is not None else None,
+                budget_seconds=float(budget_seconds),
+                gpu_verdict=self.gpu_verdict,
+            )
+            err = _decode_worker_error(answer)
+            if err is not None:
+                details = err.get("refusal_details") if isinstance(err.get("refusal_details"), dict) else {}
+                verdict = details.get("gpu_verdict")
+                if isinstance(verdict, list) and len(verdict) == 2 and type(verdict[0]) is bool:
+                    self.gpu_verdict = verdict
+                exc = RuntimeError(err["error"])
+                if err.get("error_code"):
+                    exc.code = err["error_code"]
+                raise exc
+            if isinstance(answer, dict):
+                verdict = answer.get("gpu_verdict")
+                if isinstance(verdict, list) and len(verdict) == 2 and type(verdict[0]) is bool:
+                    self.gpu_verdict = verdict
+            rendered = answer.get("render") if isinstance(answer, dict) else None
+            if not isinstance(rendered, dict):
+                raise RuntimeError("Background worker did not return a render report")
+            return rendered
 
     def stop(self, *, save_dirty=True):
         """Stop this worker. With ``save_dirty=False`` (revoke / disconnect / cancel), preempts immediately

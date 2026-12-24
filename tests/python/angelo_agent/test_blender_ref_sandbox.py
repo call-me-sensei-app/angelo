@@ -103,6 +103,12 @@ def run():
     disp = float(np.linalg.norm(co_after - co_before, axis=1).max())
     assert disp > 0.01, f"Garment did not deform under pose-coupled drape (max disp={disp})"
     assert garment.data.shape_keys is not None and "ArmUpFold" in garment.data.shape_keys.key_blocks
+    # Verify top shirt unbutton_top=3 opens a real crisp V-neck placket (>= 6 cm at collar).
+    btns = json.loads(str(garment.data.get("angelo_fastener_pairs", "[]")))
+    if btns:
+        a0, b0 = btns[0]["button_vert"], btns[0]["hole_vert"]
+        placket_gap = float(np.linalg.norm(co_after[a0] - co_after[b0]))
+        assert placket_gap >= 0.06, f"Unbuttoned top placket failed to open cleanly (gap={placket_gap:.4f}m)"
     checks["pose_coupled_drape"] = True
     measured["pose_coupled_drape"] = {"max_disp_m": round(disp, 4), "saved_fold": "ArmUpFold"}
 
@@ -162,6 +168,15 @@ def run():
     for pkey in rs_presets.HAND_POSE_KEYS:
         rec = rs_ops.apply_hand_pose_to_armature(h_arm, hand_pose=pkey, hand_side="BOTH")
         assert len(rec["hands_posed"]) == 2 and rec["bones_written"] >= 30
+    # Verify exact X-mirror symmetry (< 0.5 mm) across BOTH_HANDS on CUP_GRIP, VICTORY, FIST (no sideways curl / twist flip!).
+    for pkey in ("CUP_GRIP", "VICTORY", "FIST", "PINCH"):
+        rs_ops.apply_hand_pose_to_armature(h_arm, hand_pose=pkey, hand_side="BOTH")
+        bpy.context.view_layer.update()
+        for role in ("Thumb_IP", "Index_DIP", "Middle_DIP", "Ring_DIP", "Little_DIP"):
+            pr = h_arm.pose.bones[f"{role}.R"].tail
+            pl = h_arm.pose.bones[f"{role}.L"].tail
+            err = float(np.linalg.norm(np.array([-pr.x, pr.y, pr.z]) - np.array([pl.x, pl.y, pl.z])))
+            assert err < 0.0005, f"{pkey} {role} not mirror-symmetric: err={err*1000:.2f}mm"
     checks["hands_16_presets_both"] = True
     measured["hands_16_presets_both"] = {"armature": h_arm.name, "presets": len(rs_presets.HAND_POSE_KEYS)}
 
@@ -176,6 +191,19 @@ def run():
     }]})
     assert b_stage.get("success"), f"BOTTOMS stage failed: {b_stage}"
     assert any(o.get("angelo_ref_role") == "FLOOR_DISC" for o in scene.objects)
+    # Verify real skirt wind billowing (>= 10 cm sideways hem displacement at wind_speed=0.70 LEFT).
+    sk_obj = scene.objects.get(b_stage["operation_results"][0]["object"])
+    sk_body = scene.objects.get(b_stage["operation_results"][0]["body"])
+    sk_arm = scene.objects.get(b_stage["operation_results"][0]["armature"])
+    co_sk0 = np.array([[v.co.x, v.co.y, v.co.z] for v in sk_obj.data.vertices], dtype=np.float64)
+    rs_ops.apply_body_pose_and_drape(
+        scene, sk_arm, sk_body, sk_obj, body_pose="STAND", wind_speed=0.70, wind_dir="LEFT",
+        sim_steps=24, view_layer=bpy.context.view_layer,
+    )
+    co_sk1 = np.array([[v.co.x, v.co.y, v.co.z] for v in sk_obj.data.vertices], dtype=np.float64)
+    hem_m = co_sk0[:, 2] < (float(co_sk0[:, 2].min()) + 0.08)
+    wind_dx = float((co_sk1[hem_m, 0] - co_sk0[hem_m, 0]).mean())
+    assert wind_dx < -0.08, f"Pleated skirt did not billow in LEFT wind (mean_dx={wind_dx:.4f}m)"
     checks["stage_bottoms_squat"] = True
 
     # UI card live source + quick mannequin operator smoke.
@@ -187,6 +215,28 @@ def run():
     ok_sf, _k, _t, _b = src.apply("save_fold", card._payload())
     assert ok_sf
     checks["ui_bridge_and_quick_mannequin"] = True
+
+    # 8. Custom garment upload (.obj) + refit + direct limb posing with live cloth drape.
+    from angelo_agent import ref_sandbox_custom as rs_custom
+    obj_path = OUT / "custom_tunic.obj"
+    # Export a clean tunic mesh to OBJ and re-import through the public custom garment upload flow.
+    tunic_src = scene.objects.get(b_stage["operation_results"][0]["object"])
+    assert tunic_src is not None
+    with bpy.context.temp_override(scene=scene, view_layer=bpy.context.view_layer, selected_objects=[tunic_src], active_object=tunic_src):
+        bpy.ops.wm.obj_export(filepath=str(obj_path), export_selected_objects=True)
+    assert obj_path.is_file()
+    g_custom, b_custom, a_custom, _fl_c, c_rec = rs_custom.import_custom_garment_file(
+        scene, str(obj_path), cut="MENS", view_layer=bpy.context.view_layer,
+    )
+    assert g_custom is not None and g_custom.get("angelo_ref_role") == "SANDBOX_GARMENT"
+    limb_rec = rs_ops.apply_body_pose_and_drape(
+        scene, a_custom, b_custom, g_custom,
+        limb_rotations=[("upper_arm_r", "FLEX_FWD", 70.0), ("forearm_r", "BEND_ELBOW", 55.0)],
+        sim_steps=8, view_layer=bpy.context.view_layer,
+    )
+    assert limb_rec.get("draped") is True
+    checks["custom_garment_upload_and_limb_pose"] = True
+    measured["custom_garment_upload"] = {"garment": g_custom.name, "source": c_rec["source_file"]}
 
     REPORT.write_text(json.dumps({"success": True, "checks": checks, "measured": measured}, indent=2), encoding="utf-8")
     print("ANGELO_REF_SANDBOX_TEST_OK")

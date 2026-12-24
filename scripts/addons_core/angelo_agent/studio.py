@@ -155,14 +155,16 @@ def draw():
     global last_error, draw_count
     with tokens.themed():   # Studio follows the interface theme (ui_kit.rst, "Light and dark").
         area, region = bpy.context.area, bpy.context.region
-        if not _enabled or not is_studio(area) or region.type != 'WINDOW':
-            return
+        if not _enabled or not is_studio(area) or region.type != 'WINDOW': return
         from . import canvas_rtl
+        scale = canvas.ui_scale()
+        prev_scale, canvas._scale = canvas._scale, scale
+        gpu.matrix.push(); gpu.matrix.scale((scale, scale))
         try:
             state = view(area)
-            width, height = region.width, region.height
+            width, height = region.width / scale, region.height / scale
             canvas_rtl.begin(width)   # Mirrored in a right-to-left language; ``end`` in ``finally``.
-            state["mirror"] = canvas_rtl.axis()   # Input maps the pointer back with it (studio_input).
+            state["scale"], state["mirror"] = scale, canvas_rtl.axis()   # Input maps the pointer back with them.
             if width < 300 or height < 150:
                 canvas.shape(0, 0, width, height, tokens.CARD)
                 canvas.text(iface_("Media Studio · widen this editor"), 12, max(10, height - 24), 11, tokens.TEXT)
@@ -170,8 +172,7 @@ def draw():
                 state.pop("popover", None), state.pop("asset_press", None)   # Nothing drawn takes input.
                 consent_regions(area, region, state)   # No control drawn: none for C to ticket.
                 return
-            if state["collapsed"] is None:
-                state["collapsed"] = width < 740
+            if state["collapsed"] is None: state["collapsed"] = width < 740
             state["hits"], state["fields"], state["covers"] = [], {}, []
             notice = studio_notice.measure(state, width, height)   # Kept clear below the columns (studio_notice).
             state["geometry"] = studio_layout(width, height, state["collapsed"], studio_notice.reserved(notice))
@@ -193,10 +194,8 @@ def draw():
                                    ("folders", workflows.runs if workflow else folder_panel),
                                    ("assets", workflows.board if workflow else asset_grid)):
                 rect = state["geometry"][name]
-                if rect[2] > 0 and rect[3] > 0:
-                    function(state, rect)
-            if notice:   # The whole sentence, wrapped, never cut to one line; a cover over every hit beneath.
-                studio_notice.draw(state, width, notice, hit)
+                if rect[2] > 0 and rect[3] > 0: function(state, rect)
+            if notice: studio_notice.draw(state, width, notice, hit)   # Wrapped whole; a cover over hits beneath.
             popup(state, width, height)
             expanded_prompt(state, width, height)
             focus_ring(state)   # The keyboard's ring, over everything drawn (studio_draw).
@@ -209,6 +208,7 @@ def draw():
             gpu.state.blend_set('NONE')
         finally:
             canvas_rtl.end()
+            gpu.matrix.pop(); canvas._scale = prev_scale
 
 
 def consent_regions(area, region, state):
@@ -218,8 +218,9 @@ def consent_regions(area, region, state):
     hits = ([(rect, "popup", value) for rect, value in state.get("popup_hits", [])] if state.get("popover")
             else state.get("hits", []))
     focus = canvas_focus.reported_focus(state) or (state.get("field_focus") and ("focus", state["field_focus"]))
-    grant_guard.canvas_regions(bpy.context.window, region, "studio:%d" % area.session_uid, hits, 1.0,
-                               state.get("mirror") is not None, prefix="studio.", focus=focus)
+    grant_guard.canvas_regions(bpy.context.window, region, "studio:%d" % area.session_uid, hits,
+                               state.get("scale") or canvas.ui_scale(), state.get("mirror") is not None,
+                               prefix="studio.", focus=focus)
 
 
 # Media Studio's Asset Browser library row (studio_draw.library_rows): action -> operator.

@@ -51,9 +51,10 @@ HIDDEN_TOOLS = [
          "format": {"type": "string", "enum": ["AUTO", "GLB", "GLTF", "FBX", "USD", "USDC", "USDA", "USDZ", "OBJ", "ABC", "STL", "PLY", "3MF", "DAE", "DXF", "X3D", "PMX", "STEP", "IGES", "3DM", "BLEND"],
                     "description": "Output format (AUTO: GLB for ROBLOX/GODOT, FBX for UNITY/UNREAL)."},
          "output": {"type": "string", "description": "Relative output filename inside working folder."},
-         "selection_only": {"type": "boolean", "description": "Export only selected objects (default false)."}},
+         "selection_only": {"type": "boolean", "description": "Export only selected objects (default false)."},
+         "overwrite": {"type": "boolean", "description": "Replace an existing output file atomically (default false)."}},
          "additionalProperties": False},
-     "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}},
+     "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False}},
     {"name": "angelo_answer_approval", "title": "Decline a waiting approval",
      "description": ("Decline the waiting state.approval card from angelo_read after angelo_open_file. "
                      "You can only decline: approve answers needs_person (use angelo_show for human approval)."),

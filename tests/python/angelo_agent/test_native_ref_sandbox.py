@@ -143,6 +143,10 @@ class RefSandboxHostTests(unittest.TestCase):
         wf = man_math.wind_vector_for_dir("FRONT", 0.8)
         self.assertGreater(wf[1], 5.0)
         self.assertEqual(len(man_math.compute_active_button_pairs([(0, 1), (2, 3), (4, 5)], unbutton_top=2)), 1)
+        dense_pairs = [(i, i + 100) for i in range(21)]
+        self.assertEqual(len(man_math.compute_active_button_pairs(dense_pairs, unbutton_top=0)), 21)
+        self.assertEqual(len(man_math.compute_active_button_pairs(dense_pairs, unbutton_top=3)), 12)
+        self.assertEqual(len(man_math.compute_active_button_pairs(dense_pairs, unbutton_top=7)), 0)
 
     def test_reference_hand_styles_and_all_16_poses_clamped(self):
         for style in ("REALISTIC", "BJD", "PLANAR"):
@@ -170,6 +174,57 @@ class RefSandboxHostTests(unittest.TestCase):
         self.assertAlmostEqual(ov["index"][1][0], 90.0, places=3)
         self.assertGreater(ov["index"][2][0], 50.0)
 
+    def test_wind_scaling_and_both_hands_mirror_symmetry(self):
+        # Verify scaled aerodynamic wind vector & updraft across directions.
+        wl = man_math.wind_vector_for_dir("LEFT", 0.70)
+        wr = man_math.wind_vector_for_dir("RIGHT", 0.70)
+        self.assertLess(wl[0], -40.0)
+        self.assertGreater(wr[0], 40.0)
+        self.assertAlmostEqual(wl[0], -wr[0], places=3)
+        self.assertGreater(wl[2], 5.0)
+        # Verify exact X-mirror symmetry of RIGHT and LEFT procedural hand skeletons with signed twist!
+        hr = hand_math.build_reference_hand_data(side="RIGHT", style="PLANAR", offset_x=-0.105)
+        hl = hand_math.build_reference_hand_data(side="LEFT", style="PLANAR", offset_x=0.105)
+        b_all = hr["bones"] + hl["bones"]
+        idx = {b[0]: i for i, b in enumerate(b_all)}
+        parents = [idx[b[3]] if b[3] else -1 for b in b_all]
+        rests, tails = [], []
+        for _bn, h, t, _p in b_all:
+            hv, tv = np.asarray(h, dtype=np.float64), np.asarray(t, dtype=np.float64)
+            y = tv - hv
+            y /= max(float(np.linalg.norm(y)), 1e-8)
+            ref = np.array([1.0, 0.0, 0.0]) if abs(y[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+            z = np.cross(ref, y); z /= np.linalg.norm(z)
+            x = np.cross(y, z)
+            m = np.eye(4, dtype=np.float64)
+            m[:3, 0], m[:3, 1], m[:3, 2], m[:3, 3] = x, y, z, hv
+            rests.append(m); tails.append(tv)
+        ident = [np.eye(4, dtype=np.float64) for _ in b_all]
+        skel = hand_rig.Skeleton([b[0] for b in b_all], parents, rests, tails, ident, rests, [True] * len(b_all))
+        hands = hand_rig.find_hands(skel)
+        self.assertEqual(len(hands), 2)
+        hand_rig.set_palm_normals(hands, {h.name: np.array([0.0, -1.0, 0.0]) for h in hands})
+        for pkey in ("CUP_GRIP", "VICTORY", "FIST", "PINCH"):
+            angs = hand_math.resolve_hand_preset_angles(pkey)
+            tips = {}
+            for h in hands:
+                frames = hand_rig.joint_frames(h)
+                rels = {}
+                for dig in h.digits:
+                    for ji, bidx in enumerate(dig.joints):
+                        fl, sp, tw = angs[dig.role][ji]
+                        rels[bidx] = hand_rig.joint_rotation(frames[bidx], fl, sp, tw * frames[bidx].sign)
+                bases = {}
+                posed = hand_rig.forward_kinematics(skel, h.bone, rels, bases)
+                tips[h.name] = {
+                    dig.role: (posed[dig.joints[-1]] @ (np.linalg.inv(skel.rest[dig.joints[-1]]) @ np.append(skel.tails[dig.joints[-1]], 1.0)))[:3]
+                    for dig in h.digits
+                }
+            for role in spec.HAND_FINGERS:
+                tr, tl = tips["Hand.R"][role], tips["Hand.L"][role]
+                err = float(np.linalg.norm(np.array([-tr[0], tr[1], tr[2]]) - tl))
+                self.assertLess(err, 1e-4, f"{pkey} {role} mirror error {err}")
+
     def test_card_layout_ltr_rtl_and_actions(self):
         src = _FakeSource()
         host = _FakeHost()
@@ -184,20 +239,35 @@ class RefSandboxHostTests(unittest.TestCase):
                     self.assertGreater(lay.card[2], 200.0)
                     self.assertIn("stage", lay.hit_actions())
 
-        # Toggle sections, sliders, and trigger scene actions cleanly.
+        # Toggle sections, live sliders, custom garment & direct limb actions cleanly.
         card.act("subject", "TOPS", host)
+        card.act("sec_limb", None, host)
+        card.act("slider_inc", "limb_front", host)
+        self.assertGreater(card.limb_front, 0.0)
         card.act("sec_fabric", None, host)
         card.act("slider_inc", "stiffness", host)
         self.assertGreater(card.stiffness, 0.5)
         card.act("stage", None, host)
-        card.act("apply_pose", None, host)
+        # Re-layout with active status notice (regression check: notice kind must be valid in NOTICE_KINDS).
+        lay_after = card.layout(VIEW, 1280, 800, 1.0, kit.UiState())
+        self.assertIn("upload_garment", lay_after.hit_actions())
+        self.assertIn("use_selected", lay_after.hit_actions())
         card.act("save_fold", None, host)
         card.act("sec_look", None, host)
-        card.act("shading", "NOTAN", host)
-        card.act("apply_look", None, host)
+        card.act("shading", "NOTAN", host)  # Immediately dispatches apply_look!
         card.act("view_preset", "FRONT", host)
         dispatched = [c[0] for c in src.calls]
-        self.assertEqual(dispatched, ["stage", "apply_pose", "save_fold", "apply_look", "view_preset"])
+        self.assertEqual(dispatched, ["limb_pose", "apply_pose", "stage", "save_fold", "apply_look", "view_preset"])
+
+        # Hand finger overrides stay inactive on presets until user edits finger sliders.
+        card.act("subject", "HANDS", host)
+        self.assertFalse(card._payload()["finger_override_active"])
+        card.act("hand_pose", "VICTORY", host)
+        self.assertFalse(card._payload()["finger_override_active"])
+        card.act("slider_inc", "finger_flex", host)
+        self.assertTrue(card._payload()["finger_override_active"])
+        card.act("hand_pose", "FIST", host)
+        self.assertFalse(card._payload()["finger_override_active"])
 
         # Fold/expand & done close.
         card.act("collapse", None, host)

@@ -39,8 +39,9 @@ def moved(context, window, area, region, state, x, y):
     pressed = state.get("asset_press")
     if not pressed:
         return False
+    scale = state.get("scale") or 1.0
     threshold = context.preferences.inputs.drag_threshold_mouse * context.preferences.system.ui_scale
-    if max(abs(x - pressed["x"]), abs(y - pressed["y"])) < threshold:
+    if max(abs(x - pressed["x"]), abs(y - pressed["y"])) * scale < threshold:
         return False
     state.pop("asset_press", None)
     shown = set(state.get("visible_assets") or ())   # Never items of another tab or folder the person can't see.

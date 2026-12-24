@@ -12,10 +12,16 @@ import numpy as np
 from . import action_edit_context, material_display_sync, rig_edit
 from .action_object_management import MASTER_COLLECTION
 from .anime_char_shaders import srgb_to_linear_rgba
+from .garment_clean_polish import add_structured_collar, weld_pattern_seams
 from .garment_studio_pipeline import create_pattern_garment_obj, sew_and_drape_garment
+from .garment_studio_spec import PATTERN_META_PROP
 from .program_names import name_created
 from .ref_hand_math import build_reference_hand_data
 from .ref_mannequin_math import build_mannequin_data
+from .ref_sandbox_assets import (
+    build_sculpted_mannequin_mesh_and_rig,
+    build_sculpted_realistic_hand_data,
+)
 from .ref_sandbox_spec import (
     FIT_EASE_MM,
     GARMENT_SHORTCUTS,
@@ -44,7 +50,7 @@ def _link_obj(scene, obj, *, stage_context=None, alias=None, wanted_name=None):
     return obj.name
 
 
-def _make_principled_mat(name, base_srgb, *, roughness=0.65, stage_context=None):
+def _make_principled_mat(name, base_srgb, *, roughness=0.65, subsurface=0.0, sheen=0.0, stage_context=None):
     mat = _track(stage_context, bpy.data.materials.new(name))
     mat.use_nodes = True
     tree = mat.node_tree
@@ -52,6 +58,10 @@ def _make_principled_mat(name, base_srgb, *, roughness=0.65, stage_context=None)
     bsdf = tree.nodes.new("ShaderNodeBsdfPrincipled")
     bsdf.inputs["Base Color"].default_value = srgb_to_linear_rgba(base_srgb)
     bsdf.inputs["Roughness"].default_value = float(roughness)
+    if subsurface > 0.0 and "Subsurface Weight" in bsdf.inputs:
+        bsdf.inputs["Subsurface Weight"].default_value = float(subsurface)
+    if sheen > 0.0 and "Sheen Weight" in bsdf.inputs:
+        bsdf.inputs["Sheen Weight"].default_value = float(sheen)
     out = tree.nodes.new("ShaderNodeOutputMaterial")
     tree.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
     material_display_sync.sync(mat, material_display_sync.CREATED)
@@ -115,9 +125,11 @@ def _apply_weights_and_bind(mesh_obj, arm_obj, weights):
 
 def spawn_studio_mannequin(scene, *, cut="MENS", mode="TOPS", name="Angelo_Ref_Mannequin",
                            stage_context=None, alias=None):
-    """Spawn a clean, rigged studio mannequin (+ circular floor disc for BOTTOMS)."""
+    """Spawn a sculpted, geodesically rigged studio mannequin (+ studio pedestal disc for BOTTOMS)."""
     is_bottoms = str(mode or "TOPS").upper() == "BOTTOMS"
-    data = build_mannequin_data(cut=cut, mode=mode, include_floor_disc=is_bottoms)
+    data = build_sculpted_mannequin_mesh_and_rig(cut=cut, mode=mode)
+    if data is None:
+        data = build_mannequin_data(cut=cut, mode=mode, include_floor_disc=is_bottoms)
 
     arm_data = _track(stage_context, bpy.data.armatures.new(f"{name}_RigData"))
     arm_data.display_type = "STICK"
@@ -127,9 +139,13 @@ def spawn_studio_mannequin(scene, *, cut="MENS", mode="TOPS", name="Angelo_Ref_M
     _populate_armature_bones(arm_obj, data["bones"], stage_context=stage_context)
 
     mesh = _build_mesh_from_data(name, data["verts"], data["faces"], smooth=True, stage_context=stage_context)
-    clay_mat = _make_principled_mat(f"{name}_Clay", (0.76, 0.74, 0.71, 1.0), roughness=0.72, stage_context=stage_context)
+    clay_mat = _make_principled_mat(
+        f"{name}_Clay", (0.72, 0.70, 0.67, 1.0), roughness=0.66, subsurface=0.0, stage_context=stage_context,
+    )
     mesh.materials.append(clay_mat)
     body_obj = _track(stage_context, bpy.data.objects.new(name, mesh))
+    if hasattr(body_obj, "shadow_terminator_geometry_offset"):
+        body_obj.shadow_terminator_geometry_offset = 0.14
     _link_obj(scene, body_obj, stage_context=stage_context, alias=alias, wanted_name=name)
     _apply_weights_and_bind(body_obj, arm_obj, data["weights"])
 
@@ -143,7 +159,9 @@ def spawn_studio_mannequin(scene, *, cut="MENS", mode="TOPS", name="Angelo_Ref_M
     if data["floor_disc"] is not None:
         dv, df = data["floor_disc"]
         f_mesh = _build_mesh_from_data(f"{name}_Floor", dv, df, smooth=True, stage_context=stage_context)
-        f_mat = _make_principled_mat(f"{name}_FloorMat", (0.82, 0.80, 0.76, 1.0), roughness=0.82, stage_context=stage_context)
+        f_mat = _make_principled_mat(
+            f"{name}_FloorMat", (0.78, 0.76, 0.73, 1.0), roughness=0.78, stage_context=stage_context,
+        )
         f_mesh.materials.append(f_mat)
         floor_obj = _track(stage_context, bpy.data.objects.new(f"{name}_Floor", f_mesh))
         _link_obj(scene, floor_obj, stage_context=stage_context)
@@ -155,7 +173,7 @@ def spawn_studio_mannequin(scene, *, cut="MENS", mode="TOPS", name="Angelo_Ref_M
 
 def spawn_reference_hand(scene, *, hand_mode="ONE_HAND", hand_side="RIGHT", style="REALISTIC",
                          name="Angelo_Ref_Hand", stage_context=None, alias=None):
-    """Spawn 1 or 2 rigged 16-bone Reference Hands in Realistic, BJD, or color-coded Planar style."""
+    """Spawn 1 or 2 rigged 17-bone Reference Hands (sculpted CC0 Realistic, porcelain BJD, or Loomis Planar)."""
     st = str(style or "REALISTIC").upper()
     both = str(hand_mode or "ONE_HAND").upper() == "BOTH_HANDS"
     specs = (
@@ -165,7 +183,9 @@ def spawn_reference_hand(scene, *, hand_mode="ONE_HAND", hand_side="RIGHT", styl
     parts_v, parts_f, parts_m, parts_w, all_bones = [], [], [], [], []
     off = 0
     for sd, x_off in specs:
-        hd = build_reference_hand_data(side=sd, style=st, offset_x=x_off)
+        hd = build_sculpted_realistic_hand_data(side=sd, offset_x=x_off) if st == "REALISTIC" else None
+        if hd is None:
+            hd = build_reference_hand_data(side=sd, style=st, offset_x=x_off)
         parts_v.append(hd["verts"])
         parts_f.extend(tuple(int(i) + off for i in p) for p in hd["faces"])
         parts_m.extend(hd["mat_indices"])
@@ -183,23 +203,25 @@ def spawn_reference_hand(scene, *, hand_mode="ONE_HAND", hand_side="RIGHT", styl
 
     mesh = _build_mesh_from_data(name, verts, parts_f, mat_indices=parts_m, smooth=(st != "PLANAR"), stage_context=stage_context)
     if st == "PLANAR":
-        palette = (
-            ("Wrist", (0.91, 0.88, 0.72, 1.0)),
-            ("Palm", (0.72, 0.78, 0.86, 1.0)),
-            ("Thenar", (0.92, 0.72, 0.75, 1.0)),
-            ("Fingers", (0.93, 0.81, 0.70, 1.0)),
-        )
-        for lbl, col in palette:
-            mesh.materials.append(_make_principled_mat(f"{name}_{lbl}", col, roughness=0.78, stage_context=stage_context))
+        for lbl, col in (("Wrist", (0.90, 0.87, 0.75, 1.0)), ("Palm", (0.68, 0.76, 0.85, 1.0)),
+                         ("Thenar", (0.89, 0.69, 0.72, 1.0)), ("Fingers", (0.92, 0.80, 0.68, 1.0))):
+            mesh.materials.append(_make_principled_mat(f"{name}_{lbl}", col, roughness=0.76, stage_context=stage_context))
     elif st == "BJD":
-        mesh.materials.append(_make_principled_mat(f"{name}_Porcelain", (0.90, 0.86, 0.82, 1.0), roughness=0.45, stage_context=stage_context))
-        mesh.materials.append(_make_principled_mat(f"{name}_Joints", (0.68, 0.62, 0.58, 1.0), roughness=0.55, stage_context=stage_context))
+        mesh.materials.append(_make_principled_mat(f"{name}_Porcelain", (0.91, 0.88, 0.84, 1.0), roughness=0.42, subsurface=0.0, stage_context=stage_context))
+        mesh.materials.append(_make_principled_mat(f"{name}_Joints", (0.58, 0.53, 0.49, 1.0), roughness=0.52, stage_context=stage_context))
     else:
-        mesh.materials.append(_make_principled_mat(f"{name}_Skin", (0.92, 0.77, 0.65, 1.0), roughness=0.56, stage_context=stage_context))
+        mesh.materials.append(_make_principled_mat(f"{name}_Skin", (0.89, 0.76, 0.67, 1.0), roughness=0.56, subsurface=0.0, stage_context=stage_context))
 
     hand_obj = _track(stage_context, bpy.data.objects.new(name, mesh))
+    if hasattr(hand_obj, "shadow_terminator_geometry_offset"):
+        hand_obj.shadow_terminator_geometry_offset = 0.14
     _link_obj(scene, hand_obj, stage_context=stage_context)
     _apply_weights_and_bind(hand_obj, arm_obj, parts_w)
+    if st == "REALISTIC":
+        cs = hand_obj.modifiers.new("Angelo_Hand_Smooth", "CORRECTIVE_SMOOTH")
+        cs.factor = 0.55
+        cs.iterations = 5
+        cs.smooth_type = "LENGTH_WEIGHTED"
 
     meta = json.dumps({"subject": "HANDS", "hand_mode": "BOTH_HANDS" if both else "ONE_HAND",
                        "hand_side": hand_side, "style": st, "armature": arm_obj.name, "mesh": hand_obj.name})
@@ -210,52 +232,188 @@ def spawn_reference_hand(scene, *, hand_mode="ONE_HAND", hand_side="RIGHT", styl
     return arm_obj, hand_obj
 
 
-def _tag_shirt_button_pairs(garment_obj, n_buttons=7):
-    """Find 7 top-to-bottom paired center-front placket vertices for live unbuttoning (1..7)."""
+def _collect_geometric_placket_pairs(garment_obj, max_dz=0.045, max_x=0.095):
+    """Find top-to-bottom paired center-front placket boundary vertices on ``garment_obj``."""
     mesh = garment_obj.data
-    nv = len(mesh.vertices)
-    if nv < 8:
+    if len(mesh.vertices) < 8:
         return []
-    cos = np.array([[v.co.x, v.co.y, v.co.z] for v in mesh.vertices], dtype=np.float64)
-    # Front-most vertices near x=0 (left & right placket edges facing -Y).
-    y_min = float(cos[:, 1].min())
-    y_span = max(float(cos[:, 1].max() - y_min), 1e-4)
-    front_mask = (cos[:, 1] <= y_min + 0.35 * y_span) & (np.abs(cos[:, 0]) <= 0.08)
-    left_ids = np.flatnonzero(front_mask & (cos[:, 0] > 0.002))
-    right_ids = np.flatnonzero(front_mask & (cos[:, 0] < -0.002))
-    if not len(left_ids) or not len(right_ids):
+    bm = bmesh.new()
+    try:
+        bm.from_mesh(mesh)
+        bm.verts.ensure_lookup_table()
+        bverts = [v for v in bm.verts if v.is_boundary] or list(bm.verts)
+        cos = np.array([[v.co.x, v.co.y, v.co.z] for v in bm.verts], dtype=np.float64)
+        y_min = float(cos[:, 1].min())
+        y_span = max(float(cos[:, 1].max() - y_min), 1e-4)
+        z_lo, z_hi = float(cos[:, 2].min()), float(cos[:, 2].max())
+        z_m = 0.02 * max(z_hi - z_lo, 0.1)
+        left_ids, right_ids = [], []
+        for v in bverts:
+            x, y, z = float(v.co.x), float(v.co.y), float(v.co.z)
+            if y <= y_min + 0.42 * y_span and abs(x) <= max_x and (z_lo + z_m <= z <= z_hi - z_m):
+                if x > 0.001:
+                    left_ids.append(v.index)
+                elif x < -0.001:
+                    right_ids.append(v.index)
+    finally:
+        bm.free()
+    if not left_ids or not right_ids:
         return []
-    z_hi = float(max(cos[left_ids, 2].max(), cos[right_ids, 2].max()))
-    z_lo = float(min(cos[left_ids, 2].min(), cos[right_ids, 2].min()))
-    z_targets = np.linspace(z_hi - 0.03, z_lo + 0.04, max(2, int(n_buttons)))
+    left_ids.sort(key=lambda i: (-float(cos[i, 2]), abs(float(cos[i, 0]))))
+    right_ids.sort(key=lambda i: (-float(cos[i, 2]), abs(float(cos[i, 0]))))
+    pairs, used_r = [], set()
+    for li in left_ids:
+        lz = float(cos[li, 2])
+        best_r, best_dz = None, float(max_dz)
+        for ri in right_ids:
+            if ri in used_r:
+                continue
+            dz = abs(float(cos[ri, 2]) - lz)
+            if dz < best_dz:
+                best_dz, best_r = dz, ri
+        if best_r is not None and best_r != li:
+            used_r.add(best_r)
+            pairs.append((int(li), int(best_r)))
+    return pairs
+
+
+def _prepare_pre_drape_placket(garment_obj, gkey):
+    """Ensure shirt/coat front closures are sewn straight during initial drape & tracked across seam weld."""
+    raw = garment_obj.data.get(PATTERN_META_PROP)
+    meta = json.loads(str(raw)) if raw else {}
     pairs = []
-    used = set()
-    for zt in z_targets:
-        li = int(left_ids[np.argmin(np.abs(cos[left_ids, 2] - zt) + np.abs(cos[left_ids, 0]) * 2.0)])
-        ri = int(right_ids[np.argmin(np.abs(cos[right_ids, 2] - zt) + np.abs(cos[right_ids, 0]) * 2.0)])
-        if li != ri and (li, ri) not in used:
-            used.add((li, ri))
-            pairs.append({"button_vert": li, "hole_vert": ri})
+    if gkey == "SHIRT":
+        pairs = _collect_geometric_placket_pairs(garment_obj, max_dz=0.030, max_x=0.090)
+    else:
+        pairs = [(int(a), int(b)) for a, b in (meta.get("button_pairs") or ()) if len((a, b)) == 2]
+        if not pairs:
+            all_p = _collect_geometric_placket_pairs(garment_obj, max_dz=0.030, max_x=0.095)
+            # Button lower waist half of open coat front while keeping upper chest lapels open in a V.
+            pairs = all_p[int(len(all_p) * 0.48):] if len(all_p) >= 4 else all_p
+    if pairs:
+        meta["button_pairs"] = [[int(a), int(b)] for a, b in pairs]
+        garment_obj.data[PATTERN_META_PROP] = json.dumps(meta)
+        vg_l = garment_obj.vertex_groups.get("angelo_placket_l") or garment_obj.vertex_groups.new(name="angelo_placket_l")
+        vg_r = garment_obj.vertex_groups.get("angelo_placket_r") or garment_obj.vertex_groups.new(name="angelo_placket_r")
+        vg_l.add([a for a, _ in pairs], 1.0, "REPLACE")
+        vg_r.add([b for _, b in pairs], 1.0, "REPLACE")
+    return pairs
+
+
+def _tag_shirt_button_pairs(garment_obj, n_buttons=7):
+    """Pair continuous center-front placket vertices top-to-bottom for crisp live buttoning (0..7)."""
+    mesh = garment_obj.data
+    if len(mesh.vertices) < 8:
+        return []
+    vg_l = garment_obj.vertex_groups.get("angelo_placket_l")
+    vg_r = garment_obj.vertex_groups.get("angelo_placket_r")
+    raw_pairs = []
+    if vg_l is not None and vg_r is not None:
+        il, ir = vg_l.index, vg_r.index
+        l_ids = [v.index for v in mesh.vertices if any(g.group == il and g.weight > 0.4 for g in v.groups)]
+        r_ids = [v.index for v in mesh.vertices if any(g.group == ir and g.weight > 0.4 for g in v.groups)]
+        l_ids.sort(key=lambda i: -float(mesh.vertices[i].co.z))
+        r_ids.sort(key=lambda i: -float(mesh.vertices[i].co.z))
+        used_r = set()
+        for li in l_ids:
+            lz = float(mesh.vertices[li].co.z)
+            best_r, best_dz = None, 0.045
+            for ri in r_ids:
+                if ri in used_r or ri == li:
+                    continue
+                dz = abs(float(mesh.vertices[ri].co.z) - lz)
+                if dz < best_dz:
+                    best_dz, best_r = dz, ri
+            if best_r is not None:
+                used_r.add(best_r)
+                raw_pairs.append((int(li), int(best_r)))
+    if not raw_pairs:
+        raw_pairs = _collect_geometric_placket_pairs(garment_obj, max_dz=0.065, max_x=0.095)
+    pairs = [{"button_vert": int(a), "hole_vert": int(b)} for a, b in raw_pairs]
     if pairs:
         garment_obj.data["angelo_fastener_pairs"] = json.dumps(pairs)
     return pairs
 
 
+def _ensure_sandbox_pin_anchors(garment_obj, subject, *, extra_collar_from=None):
+    """Ensure ``angelo_pin`` holds reliable waistband (BOTTOMS) or collar/shoulder ridge (TOPS) anchors."""
+    mesh = garment_obj.data
+    nv = len(mesh.vertices)
+    if nv < 8:
+        return
+    pin_vg = garment_obj.vertex_groups.get("angelo_pin") or garment_obj.vertex_groups.new(name="angelo_pin")
+    cos = np.array([[v.co.x, v.co.y, v.co.z] for v in mesh.vertices], dtype=np.float64)
+    z_hi = float(cos[:, 2].max())
+    if str(subject).upper() == "BOTTOMS":
+        # Anchor top waistband band (top 3.2 cm) cleanly so skirts & trousers never slip off the waist.
+        waist_ids = np.flatnonzero(cos[:, 2] >= z_hi - 0.032)
+        if len(waist_ids):
+            pin_vg.add([int(i) for i in waist_ids.tolist()], 1.0, "REPLACE")
+        return
+    # For TOPS: replace initial draft pins (which included rigid wrist cuffs) with clean back/side neckline
+    # and upper shoulder anchors only, keeping all front placket/collar vertices free for crisp V-neck unbuttoning.
+    pin_vg.remove(list(range(nv)))
+    placket_ids = set()
+    for pname in ("angelo_placket_l", "angelo_placket_r"):
+        pvg = garment_obj.vertex_groups.get(pname)
+        if pvg is not None:
+            pidx = pvg.index
+            placket_ids.update(v.index for v in mesh.vertices if any(g.group == pidx and g.weight > 0.25 for g in v.groups))
+    collar_vg = garment_obj.vertex_groups.get("angelo_collar")
+    anchor_ids = set()
+    front_open = (np.abs(cos[:, 0]) < 0.072) & (cos[:, 1] < -0.005)
+    if collar_vg is not None:
+        cidx = collar_vg.index
+        for v in mesh.vertices:
+            if any(g.group == cidx and g.weight > 0.25 for g in v.groups) and not front_open[v.index]:
+                anchor_ids.add(int(v.index))
+    if extra_collar_from is not None and extra_collar_from < nv:
+        for vi in range(int(extra_collar_from), nv):
+            if not front_open[vi]:
+                anchor_ids.add(vi)
+    shoulder_ids = np.flatnonzero((cos[:, 2] >= z_hi - 0.030) & (np.abs(cos[:, 0]) <= 0.19) & (~front_open))
+    anchor_ids.update(int(i) for i in shoulder_ids.tolist())
+    anchor_ids.difference_update(placket_ids)
+    if anchor_ids:
+        pin_vg.add(sorted(anchor_ids), 1.0, "REPLACE")
+
+
+def _weld_closed_sandbox_seams(garment_obj):
+    """Weld closed structural pattern seams into one continuous cloth sheet while preserving open plackets."""
+    raw = garment_obj.data.get(PATTERN_META_PROP)
+    if not raw:
+        return 0
+    try:
+        meta = json.loads(str(raw))
+    except (ValueError, TypeError):
+        return 0
+    seam_pairs = meta.get("seam_pairs") or ()
+    if not seam_pairs:
+        return 0
+    welded = weld_pattern_seams(garment_obj, seam_pairs, merge_dist_m=0.040)
+    if welded > 0:
+        meta["seams_welded"] = True
+        meta["seam_pairs"] = []
+        garment_obj.data[PATTERN_META_PROP] = json.dumps(meta)
+    return welded
+
+
 def draft_and_drape_sandbox_garment(
     scene, body_obj, arm_obj, *, garment="SHIRT", fit="REGULAR", sleeves="LONG",
-    skirt_length=0.5, unbutton_top=0, sim_steps=18, stage_context=None, alias=None,
+    skirt_length=0.5, unbutton_top=0, sim_steps=26, stage_context=None, alias=None,
 ):
-    """One-step draft + sew + drape a Reference Sandbox garment onto ``body_obj``."""
+    """One-step draft + sew + weld + drape a Reference Sandbox garment onto ``body_obj``."""
     gkey = str(garment or "SHIRT").upper()
     spec = GARMENT_SHORTCUTS[gkey]
     ease_mm = float(FIT_EASE_MM.get(str(fit or "REGULAR").upper(), 14.0))
     hem_off_mm = 0.0
     if spec["has_length"]:
-        # 0.0 = short (+120 mm higher hem), 0.5 = mid (0), 1.0 = long (-220 mm lower hem).
         sl = max(0.0, min(1.0, float(skirt_length)))
         hem_off_mm = (0.5 - sl) * 340.0 if gkey == "PLEATED_SKIRT" else -180.0 - sl * 120.0
     elif gkey == "COAT":
-        hem_off_mm = -160.0
+        hem_off_mm = -205.0
+    elif gkey == "SHIRT":
+        hem_off_mm = -75.0
 
     g_name = f"Angelo_Ref_{gkey.title()}"
     g_obj, draft_rec = create_pattern_garment_obj(
@@ -266,7 +424,7 @@ def draft_and_drape_sandbox_garment(
         fabric_preset=spec["default_fabric"],
         ease_mm=ease_mm,
         hem_offset_mm=hem_off_mm,
-        quad_density_cm=3.0,
+        quad_density_cm=1.45,
         open_front=(True if gkey in ("SHIRT", "COAT") else None),
         collection=None if stage_context is not None else scene.collection,
         link_to_collection=stage_context is None,
@@ -275,17 +433,59 @@ def draft_and_drape_sandbox_garment(
     if stage_context is not None:
         _link_obj(scene, g_obj, stage_context=stage_context, alias=alias, wanted_name=g_name)
 
-    if spec["has_buttons"]:
-        _tag_shirt_button_pairs(g_obj, n_buttons=7)
-    # Neutral warm off-white cotton material so folds read clearly in all lighting/shading modes.
-    fab_mat = _make_principled_mat(f"{g_name}_StudioFabric", (0.91, 0.89, 0.85, 1.0), roughness=0.80, stage_context=stage_context)
-    g_obj.data.materials.clear()
-    g_obj.data.materials.append(fab_mat)
+    if gkey in ("SHIRT", "COAT"):
+        _prepare_pre_drape_placket(g_obj, gkey)
 
     drape_rec = sew_and_drape_garment(
         g_obj, body_obj, armature_obj=arm_obj, fabric_preset=spec["default_fabric"],
-        sim_steps=max(0, int(sim_steps)), self_collision=True, transfer_weights=(arm_obj is not None),
+        sim_steps=max(38, int(sim_steps)), seam_stiffness=0.98, self_collision=True,
+        transfer_weights=(arm_obj is not None),
     )
+
+    # Weld closed structural seams into one tear-proof continuous cloth mesh, adding a pinned collar if none drafted.
+    _weld_closed_sandbox_seams(g_obj)
+    extra_collar_from = None
+    if gkey in ("SHIRT", "COAT"):
+        raw_m = g_obj.data.get(PATTERN_META_PROP)
+        pnames = (json.loads(str(raw_m)).get("panel_names") or ()) if raw_m else ()
+        if "Collar_Panel" not in pnames:
+            extra_collar_from = len(g_obj.data.vertices)
+            add_structured_collar(g_obj, height_mm=24.0 if gkey == "SHIRT" else 30.0, fold_mm=12.0 if gkey == "SHIRT" else 16.0)
+    _ensure_sandbox_pin_anchors(g_obj, spec["subject"], extra_collar_from=extra_collar_from)
+    if spec["has_buttons"] or gkey == "COAT":
+        _tag_shirt_button_pairs(g_obj, n_buttons=7)
+
+    # Keep vertex weights for incremental pose advection, but mute the live ARMATURE modifier so
+    # world-space simulated cloth vertices are never double-transformed when posing the mannequin.
+    for mod in g_obj.modifiers:
+        if mod.type == "ARMATURE":
+            mod.show_viewport = False
+            mod.show_render = False
+    if hasattr(g_obj, "shadow_terminator_geometry_offset"):
+        g_obj.shadow_terminator_geometry_offset = 0.14
+    if gkey == "PLEATED_SKIRT":
+        pvg = g_obj.vertex_groups.get("angelo_pleat")
+        if pvg is not None:
+            pidx = pvg.index
+            pverts = {v.index for v in g_obj.data.vertices if any(g.group == pidx and g.weight > 0.4 for g in v.groups)}
+            for e in g_obj.data.edges:
+                if e.vertices[0] in pverts and e.vertices[1] in pverts:
+                    e.use_edge_sharp = True
+    # Crisp 0.9 mm outward tailoring thickness for sharp cuffs/lapels without pillowy bloat.
+    thick_mod = g_obj.modifiers.get("Angelo_Ref_Thickness") or g_obj.modifiers.new("Angelo_Ref_Thickness", "SOLIDIFY")
+    thick_mod.thickness = 0.0009
+    thick_mod.offset = 1.0
+    thick_mod.use_even_offset = False
+    thick_mod.use_rim = True
+
+    fab_col = {
+        "SHIRT": (0.94, 0.93, 0.90, 1.0), "COAT": (0.86, 0.82, 0.76, 1.0),
+        "HOODIE": (0.84, 0.87, 0.90, 1.0), "PLEATED_SKIRT": (0.88, 0.89, 0.92, 1.0),
+        "LONG_SKIRT": (0.91, 0.88, 0.85, 1.0), "TROUSERS": (0.82, 0.84, 0.87, 1.0),
+    }.get(gkey, (0.92, 0.90, 0.87, 1.0))
+    fab_mat = _make_principled_mat(f"{g_name}_StudioFabric", fab_col, roughness=0.78, sheen=0.25, stage_context=stage_context)
+    g_obj.data.materials.clear()
+    g_obj.data.materials.append(fab_mat)
     g_obj[REF_SANDBOX_PROP] = json.dumps({
         "subject": spec["subject"], "garment": gkey, "fit": fit, "sleeves": sleeves,
         "body": body_obj.name, "armature": arm_obj.name if arm_obj else "", "unbutton_top": int(unbutton_top),

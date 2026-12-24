@@ -457,5 +457,51 @@ class CreatePanelConnectTests(unittest.TestCase):
         self.assertEqual(panel.count('"Connect in AI Providers"'), 1)
 
 
+class StudioScalingTests(unittest.TestCase):
+    """Media Studio scales with Blender's combined display + Resolution Scale (``chat_view.ui_scale()``)."""
+
+    def test_draw_scissors_consent_and_input_respect_ui_scale(self):
+        addon = ROOT / "scripts/addons_core/angelo_agent"
+        studio_src = (addon / "studio.py").read_text(encoding="utf-8")
+        draw_src = (addon / "studio_draw.py").read_text(encoding="utf-8")
+        input_src = (addon / "studio_input.py").read_text(encoding="utf-8")
+        drag_src = (addon / "studio_drag.py").read_text(encoding="utf-8")
+        # Draw pushes GPU scale, sets canvas._scale, divides region dimensions, and pops/restores in finally.
+        self.assertIn("scale = canvas.ui_scale()", studio_src)
+        self.assertIn("gpu.matrix.scale((scale, scale))", studio_src)
+        self.assertIn("width, height = region.width / scale, region.height / scale", studio_src)
+        self.assertIn('state["scale"], state["mirror"] = scale, canvas_rtl.axis()', studio_src)
+        self.assertIn("gpu.matrix.pop(); canvas._scale = prev_scale", studio_src)
+        # C consent regions receive Studio's drawn scale rather than hardcoded 1.0.
+        consent_body = studio_src.split("def consent_regions(", 1)[1].split("\n\n", 1)[0]
+        self.assertIn('state.get("scale") or canvas.ui_scale()', consent_body)
+        self.assertNotIn(", 1.0,", consent_body)
+        # Every scissor clip in studio_draw scales to window pixels via canvas._scale.
+        self.assertIn("canvas_rtl.scissor(*rect, scale=canvas._scale)", draw_src)
+        self.assertNotIn("scissor_rect.clip(*canvas_rtl.scissor(", draw_src)
+        # Pointer, scroll, caret, tab-hint spot, and drag threshold all honor state["scale"].
+        self.assertIn('canvas_rtl.layout_x((event.mouse_x - region.x) / scale, state.get("mirror")), (event.mouse_y - region.y) / scale', input_src)
+        self.assertIn("scroll_input.view_up(event, POPUP_ROW, _scale(state))", input_src)
+        self.assertIn("scroll_input.view_up(event, 48, _scale(state))", input_src)
+        self.assertIn("region.y + y * scale, width * scale, height * scale", input_src)
+        self.assertIn("_caret_x(line, i, mirrored, scale=scale)", input_src)
+        self.assertIn('max(abs(x - pressed["x"]), abs(y - pressed["y"])) * scale < threshold', drag_src)
+
+    def test_scaled_layout_point_and_drag_threshold_math(self):
+        from types import SimpleNamespace
+        import qa_hit
+        from angelo_agent import canvas_rtl
+        box = SimpleNamespace(x=100, y=50, width=1600, height=1200)
+        # At ui_scale=2.0, logical region is 800x600; LTR window click (100+40, 50+60) -> layout (20, 30).
+        scale = 2.0
+        wx, wy = qa_hit.xy(qa_hit.mirrored_about(None, scaled=True), box, 20.0, 30.0, scale=scale)
+        self.assertEqual((wx, wy), (140.0, 110.0))
+        self.assertEqual((canvas_rtl.layout_x((wx - box.x) / scale, None), (wy - box.y) / scale), (20.0, 30.0))
+        # In RTL mirrored about width=800, layout x=20 draws at region x = (800-20)*2 = 1560 -> window x=1660.
+        rwx, rwy = qa_hit.xy(qa_hit.mirrored_about(800.0, scaled=True), box, 20.0, 30.0, scale=scale)
+        self.assertEqual((rwx, rwy), (1660.0, 110.0))
+        self.assertEqual((canvas_rtl.layout_x((rwx - box.x) / scale, 800.0), (rwy - box.y) / scale), (20.0, 30.0))
+
+
 if __name__ == "__main__":
     unittest.main()

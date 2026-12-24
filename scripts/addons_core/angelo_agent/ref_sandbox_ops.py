@@ -11,7 +11,17 @@ from . import hand_rig as H, rig_pose_write
 from .action_context import _readback
 from .cloth_refit_poses import _set_pb_local_quat, _world_axis_for_action, muted_pose_constraints
 from .cloth_refit_weights import find_body_armature
-from .garment_live_drape_controls import load_fold_shape_key, save_fold_shape_key
+from .garment_live_drape_controls import (
+    advect_cloth_by_bones,
+    extract_garment_skin_table,
+    ground_body_to_floor,
+    load_fold_shape_key,
+    load_pin_group_into_session,
+    project_cloth_outside_body,
+    save_fold_shape_key,
+    snapshot_bone_world_mats,
+    sync_session_positions_and_pins,
+)
 from .garment_live_drape_sim import LiveDrapeSession
 from .ref_hand_math import resolve_hand_preset_angles
 from .ref_sandbox_build import (
@@ -69,12 +79,20 @@ def apply_hand_pose_to_armature(
     hands = H.find_hands(skel)
     if not hands:
         raise ValueError(f"No rigged hands detected on armature {arm_obj.name!r}")
-    try:
-        H.set_palm_normals(hands)
-    except H.HandError:
-        # Fallback palm normal facing -Y (front) when standalone fingers lie straight.
+    if arm_obj.get(REF_ROLE_PROP) == "HAND_ARMATURE":
+        # Studio reference hands always stand upright (+Z) with palms facing the camera (-Y) in BOTH single and pair modes.
         given = {h.name: np.array([0.0, -1.0, 0.0], dtype=np.float64) for h in hands}
         H.set_palm_normals(hands, given)
+    else:
+        try:
+            H.set_palm_normals(hands)
+        except H.HandError:
+            given = {h.name: np.array([0.0, -1.0, 0.0], dtype=np.float64) for h in hands}
+            H.set_palm_normals(hands, given)
+        for h in hands:
+            curl = H.curl_direction(h)
+            if h.palm_source == "MIDLINE" and curl is not None and abs(float(h.palm_normal @ curl)) < 0.5:
+                H.set_palm_normals([h], {h.name: curl})
 
     target_angles = resolve_hand_preset_angles(
         hand_pose, finger_overrides=finger_overrides, curl_scale=curl_scale, spread_scale=spread_scale,
@@ -92,7 +110,8 @@ def apply_hand_pose_to_armature(
                 continue
             for ji, bidx in enumerate(digit.joints):
                 if ji < len(ang_list):
-                    rels[bidx] = H.joint_rotation(frames[bidx], *ang_list[ji])
+                    fl, sp, tw = ang_list[ji]
+                    rels[bidx] = H.joint_rotation(frames[bidx], fl, sp, tw * frames[bidx].sign)
         bases = {}
         H.forward_kinematics(skel, hand.bone, rels, bases)
         for bidx, rot3 in bases.items():
@@ -144,18 +163,14 @@ def resolve_body_roles(arm_obj):
     return roles
 
 
-def _compute_pose_target_quats(arm_obj, pose_id):
-    pkey = str(pose_id or "STAND").upper()
-    if pkey not in BODY_POSE_PRESETS:
-        raise ValueError(f"Unknown body pose preset {pose_id!r}")
+def _apply_role_rotations(arm_obj, targets, rotations):
     roles = resolve_body_roles(arm_obj)
     mw = arm_obj.matrix_world
-    targets = {bn: Quaternion((1.0, 0.0, 0.0, 0.0)) for bn in roles.values()}
-    for role, axis_code, degrees in BODY_POSE_PRESETS[pkey]["rotations"]:
-        bname = roles.get(role)
-        if not bname:
+    for role, axis_code, degrees in rotations:
+        if abs(float(degrees)) < 1e-4:
             continue
-        rest_b = arm_obj.data.bones.get(bname)
+        bname = roles.get(role)
+        rest_b = arm_obj.data.bones.get(bname) if bname else None
         if rest_b is None:
             continue
         rest_dir_w = mw.to_3x3() @ (rest_b.tail_local - rest_b.head_local)
@@ -163,7 +178,27 @@ def _compute_pose_target_quats(arm_obj, pose_id):
         r_world = (mw @ rest_b.matrix_local).to_3x3().normalized()
         local_axis = (r_world.inverted() @ w_axis).normalized()
         q_step = Quaternion(local_axis, math.radians(float(degrees)))
-        targets[bname] = (targets[bname] @ q_step).normalized()
+        base_q = targets.get(bname, Quaternion((1.0, 0.0, 0.0, 0.0)))
+        targets[bname] = (base_q @ q_step).normalized()
+
+
+def _compute_pose_target_quats(arm_obj, pose_id, *, limb_rotations=None):
+    roles = resolve_body_roles(arm_obj)
+    if pose_id:
+        pkey = str(pose_id).upper()
+        if pkey not in BODY_POSE_PRESETS:
+            raise ValueError(f"Unknown body pose preset {pose_id!r}")
+        targets = {bn: Quaternion((1.0, 0.0, 0.0, 0.0)) for bn in roles.values()}
+        _apply_role_rotations(arm_obj, targets, BODY_POSE_PRESETS[pkey]["rotations"])
+    else:
+        targets = {}
+    if limb_rotations:
+        # Direct limb sliders overwrite only the active limb's bones while preserving all other bones.
+        for role, _ax, _deg in limb_rotations:
+            bn = roles.get(role)
+            if bn:
+                targets[bn] = Quaternion((1.0, 0.0, 0.0, 0.0))
+        _apply_role_rotations(arm_obj, targets, limb_rotations)
     return targets
 
 
@@ -177,11 +212,11 @@ def _current_pb_quat(pb):
 
 
 def apply_body_pose_and_drape(
-    scene, arm_obj, body_obj, garment_obj, *, body_pose=None, stiffness=0.5, creases=0.5,
+    scene, arm_obj, body_obj, garment_obj, *, body_pose=None, limb_rotations=None, stiffness=0.5, creases=0.5,
     unbutton_top=0, wind_speed=0.0, wind_dir="FRONT", redrape=False, sim_steps=18,
-    save_fold_name=None, load_fold_name=None, view_layer=None,
+    save_fold_name=None, load_fold_name=None, view_layer=None, on_step=None,
 ):
-    """Apply body pose smoothly while coupling live cloth physics to the moving body colliders."""
+    """Apply body pose smoothly with incremental skin-advected live cloth physics & floor grounding."""
     vl = view_layer or bpy.context.view_layer
     if load_fold_name and garment_obj is not None:
         load_fold_shape_key(garment_obj, load_fold_name)
@@ -189,7 +224,10 @@ def apply_body_pose_and_drape(
             vl.update()
         return {"loaded_fold": str(load_fold_name), "garment": garment_obj.name}
 
-    targets = _compute_pose_target_quats(arm_obj, body_pose) if (arm_obj is not None and body_pose) else {}
+    targets = (
+        _compute_pose_target_quats(arm_obj, body_pose, limb_rotations=limb_rotations)
+        if (arm_obj is not None and (body_pose or limb_rotations)) else {}
+    )
     starts = {}
     if arm_obj is not None and targets:
         for bn in targets:
@@ -197,8 +235,10 @@ def apply_body_pose_and_drape(
             if pb is not None:
                 starts[bn] = _current_pb_quat(pb)
 
+    obstacles = [o for o in scene.objects if o.type == "MESH" and o.get(REF_ROLE_PROP) == "FLOOR_DISC"]
+    has_floor_disc = bool(obstacles)
+
     if garment_obj is None or body_obj is None:
-        # Pose-only fallback when no garment is present.
         if arm_obj is not None and targets:
             with muted_pose_constraints(arm_obj, list(targets)):
                 for bn, q_end in targets.items():
@@ -207,39 +247,81 @@ def apply_body_pose_and_drape(
                         _set_pb_local_quat(pb, q_end)
             if vl is not None:
                 vl.update()
+                if has_floor_disc:
+                    ground_body_to_floor(arm_obj, body_obj, vl)
         return {"body_pose": str(body_pose or "").upper(), "armature": arm_obj.name if arm_obj else "", "draped": False}
 
-    # Coupled live simulation: progressively ramp armature pose while refreshing body colliders.
-    obstacles = [o for o in scene.objects if o.type == "MESH" and o.get(REF_ROLE_PROP) == "FLOOR_DISC"]
+    # Mute any ARMATURE modifier on the garment so world-space simulated positions never double-transform.
+    for mod in garment_obj.modifiers:
+        if mod.type == "ARMATURE":
+            mod.show_viewport = False
+            mod.show_render = False
+
+    bnames, skin_ids, skin_wts = extract_garment_skin_table(garment_obj, arm_obj)
+    is_skirt = "skirt" in garment_obj.name.lower()
     sess = LiveDrapeSession(
         garment_obj, body_obj, obstacles=obstacles, depsgraph=(vl.depsgraph if vl is not None else None),
-        clearance_mm=3.5,
+        clearance_mm=(6.5 if is_skirt else 6.0),
     )
     try:
+        load_pin_group_into_session(sess)
+        pin_mask = np.zeros(len(sess.pos), dtype=bool)
+        if sess.pinned:
+            pin_mask[list(sess.pinned)] = True
         sess.set_macro_fabric(stiffness, creases)
         sess.set_wind(wind_speed, wind_dir)
         sess.set_unbutton_count(unbutton_top)
         if redrape:
             sess.redrape()
         n_steps = max(0, int(sim_steps))
-        ramp_stages = 4 if (targets and n_steps >= 4) else (1 if targets else 0)
-        per_stage = max(1, n_steps // max(1, ramp_stages + 1)) if n_steps > 0 else 0
+        if n_steps > 0 and float(wind_speed) > 0.05:
+            n_steps = max(n_steps, 28)
+        elif n_steps > 0 and int(unbutton_top) > 0 and not targets:
+            n_steps = max(n_steps, 20)
+        max_deg = max((math.degrees(starts[bn].rotation_difference(q).angle) for bn, q in targets.items() if bn in starts), default=0.0)
+        ramp_stages = max(5, min(18, int(math.ceil(max_deg / 11.0)))) if (targets and n_steps > 0) else (4 if targets else 0)
+        per_stage = max(1, (n_steps * 2) // max(1, ramp_stages * 3)) if n_steps > 0 else 0
+        # Keep cloth tracking bending knees/elbows during pose deltas so limbs never punch through before drape.
+        follow = 0.96 if is_skirt else 0.97
+        step_idx = 0
         with muted_pose_constraints(arm_obj, list(targets)):
+            m_prev = snapshot_bone_world_mats(arm_obj)
             for stage_i in range(1, ramp_stages + 1):
                 t = stage_i / float(ramp_stages)
+                t_smooth = t * t * (3.0 - 2.0 * t)
                 for bn, q_end in targets.items():
                     pb = arm_obj.pose.bones.get(bn)
                     if pb is not None:
-                        _set_pb_local_quat(pb, starts[bn].slerp(q_end, t))
+                        _set_pb_local_quat(pb, starts[bn].slerp(q_end, t_smooth))
                 if vl is not None:
                     vl.update()
+                    if has_floor_disc:
+                        ground_body_to_floor(arm_obj, body_obj, vl)
+                m_curr = snapshot_bone_world_mats(arm_obj)
+                advect_cloth_by_bones(sess.pos, bnames, skin_ids, skin_wts, m_prev, m_curr, pin_mask, free_follow=follow)
+                sess.vel[pin_mask] = 0.0
+                sess.vel[~pin_mask] *= 0.45
+                m_prev = m_curr
                 sess.refresh_colliders(vl.depsgraph if vl is not None else None)
+                project_cloth_outside_body(sess, pin_mask, margin_scale=1.0, face_pass=True)
+                sync_session_positions_and_pins(sess)
                 for _ in range(per_stage):
-                    sess.step(dt=1.0 / 60.0, substeps=2)
-            # Final settle steps under gravity & wind.
-            settle = max(0, n_steps - ramp_stages * per_stage)
+                    sess.step(dt=1.0 / 60.0, substeps=4)
+                    step_idx += 1
+                    if on_step is not None:
+                        project_cloth_outside_body(sess, pin_mask, margin_scale=1.0, face_pass=True)
+                        sess.write_to_mesh()
+                        on_step(step_idx)
+            settle = max(6, n_steps - ramp_stages * per_stage) if n_steps > 0 else 0
             for _ in range(settle):
-                sess.step(dt=1.0 / 60.0, substeps=2)
+                sess.step(dt=1.0 / 60.0, substeps=4)
+                step_idx += 1
+                if on_step is not None:
+                    project_cloth_outside_body(sess, pin_mask, margin_scale=1.0, face_pass=True)
+                    sess.write_to_mesh()
+                    on_step(step_idx)
+        # Final vertex + face-centroid clearance polish so bent elbows/knees never chord-cut through cloth.
+        project_cloth_outside_body(sess, pin_mask, margin_scale=1.05, face_pass=True)
         sess.write_to_mesh()
         saved_sk = sess.save_fold_snapshot(save_fold_name) if save_fold_name else ""
         res = {
@@ -304,7 +386,7 @@ def apply_ref_sandbox_stage(context, operation):
 
     g_obj, g_rec = draft_and_drape_sandbox_garment(
         scene, body_obj, arm_obj, garment=p["garment"], fit=p["fit"], sleeves=p["sleeves"],
-        skirt_length=p["skirt_length"], unbutton_top=p["unbutton_top"], sim_steps=max(24, int(p["sim_steps"])),
+        skirt_length=p["skirt_length"], unbutton_top=p["unbutton_top"], sim_steps=max(32, int(p["sim_steps"])),
         stage_context=context, alias=p["alias"],
     )
     pose_rec = apply_body_pose_and_drape(

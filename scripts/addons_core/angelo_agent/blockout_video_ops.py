@@ -146,7 +146,8 @@ def render_blockout_video(scene, view_layer, params):
         scene.render.resolution_x, scene.render.resolution_y = plan["width"], plan["height"]
         scene.render.resolution_percentage = 100
         scene.render.fps, scene.render.fps_base = plan["fps"], 1.0
-        scene.render.engine = primary_engine
+        if scene.render.engine != primary_engine:
+            scene.render.engine = primary_engine
         if primary_engine == "CYCLES":
             scene.cycles.samples = int(params.get("cycles_samples") or 8)
 
@@ -246,7 +247,8 @@ def render_blockout_video(scene, view_layer, params):
                 if requested_engine != "AUTO" or primary_engine == "CYCLES":
                     raise
                 primary_engine = "CYCLES"
-                scene.render.engine = "CYCLES"
+                if scene.render.engine != "CYCLES":
+                    scene.render.engine = "CYCLES"
                 scene.cycles.samples = int(params.get("cycles_samples") or 8)
                 scene.compositor_effects.remove(comp_ef)
                 bpy.data.node_groups.remove(comp_ng)
@@ -273,23 +275,27 @@ def render_blockout_video(scene, view_layer, params):
 
             wb_rgb = None
             if wb_supported:
-                view_layer.material_override = None
-                scene.render.engine = "BLENDER_WORKBENCH"
-                scene.render.use_compositing = False
-                scene.display.shading.light = "FLAT"
-                scene.display.shading.color_type = "OBJECT"
-                scene.display.shading.background_type = "VIEWPORT"
-                scene.display.shading.background_color = (0.0, 0.0, 0.0)
-                wb_path = exr_dir / f"wb_{f:04d}.png"
-                scene.render.image_settings.media_type = "IMAGE"
-                scene.render.image_settings.file_format = "PNG"
-                scene.render.filepath = str(wb_path)
-                owned_paths.vouch(wb_path, persist=False)
-                bpy.ops.render.render(write_still=True, scene=scene.name)
-                wb_rgb = bs.load_image_hwc(wb_path)[..., :3]
-                scene.render.engine = primary_engine
-                scene.render.use_compositing = True
-                view_layer.material_override = created_mat
+                try:
+                    view_layer.material_override = None
+                    if scene.render.engine != "BLENDER_WORKBENCH":
+                        scene.render.engine = "BLENDER_WORKBENCH"
+                    scene.render.use_compositing = False
+                    scene.display.shading.light = "FLAT"
+                    scene.display.shading.color_type = "OBJECT"
+                    scene.display.shading.background_type = "VIEWPORT"
+                    scene.display.shading.background_color = (0.0, 0.0, 0.0)
+                    wb_path = exr_dir / f"wb_{f:04d}.png"
+                    scene.render.image_settings.media_type = "IMAGE"
+                    scene.render.image_settings.file_format = "PNG"
+                    scene.render.filepath = str(wb_path)
+                    owned_paths.vouch(wb_path, persist=False)
+                    bpy.ops.render.render(write_still=True, scene=scene.name)
+                    wb_rgb = bs.load_image_hwc(wb_path)[..., :3]
+                finally:
+                    if scene.render.engine != primary_engine:
+                        scene.render.engine = primary_engine
+                    scene.render.use_compositing = True
+                    view_layer.material_override = created_mat
 
             color_rgba = None
             if need_color:
@@ -447,7 +453,7 @@ def apply_blockout_video_render(context, operation):
     return {"planned": True, "dry_run": bool(params.get("dry_run")), **plan}
 
 
-def commit_blockout_video_renders(stage, live_scene, undo_journal=None):
+def commit_blockout_video_renders(stage, live_scene, undo_journal=None, *, skip_render=False):
     jobs = stage.extras.get("v260_blockout_render_jobs") or ()
     if not jobs:
         return ()
@@ -468,8 +474,8 @@ def commit_blockout_video_renders(stage, live_scene, undo_journal=None):
     results = []
     for item in jobs:
         live_scene["angelo_blockout_video_plan"] = json.dumps(item["plan"])
-        if not item["params"].get("dry_run"):
+        if not item["params"].get("dry_run") and not skip_render:
             results.append(render_blockout_video(live_scene, layer, item["params"]))
         else:
-            results.append(dict(item["plan"], dry_run=True))
+            results.append(dict(item["plan"], dry_run=bool(item["params"].get("dry_run"))))
     return tuple(results)
