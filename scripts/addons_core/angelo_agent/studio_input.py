@@ -17,6 +17,17 @@ from .studio import (  # noqa: E402 (studio imports this module after defining t
     POPUP_ROW, _modals, _views, click, defer_drop, is_studio, library, redraw, view)
 
 
+def _scale(state):
+    """The UI scale Studio last drew with (layout units -> window pixels)."""
+    scale = state.get("scale")
+    if scale:
+        return scale
+    try:
+        return canvas.ui_scale()
+    except (AttributeError, TypeError):
+        return 1.0
+
+
 def _dismiss_popover(state):
     """Close any open popover and clear its hit targets so stale rows never apply to another tab."""
     for key in ("popover", "popup_rect", "popup_hover"):
@@ -112,7 +123,7 @@ class ANGELO_OT_studio_input(Operator):
             if event.type in scroll_input.SCROLL_EVENTS:
                 # Whole rows from the top; a trackpad swipe carries its remainder to its next event, never past an end.
                 rest = popup_state.get("scroll_rest", 0.0) if event.type == 'TRACKPADPAN' else 0.0
-                travel = rest - scroll_input.view_up(event, POPUP_ROW)
+                travel = rest - scroll_input.view_up(event, POPUP_ROW, _scale(state))
                 rows = int(travel / POPUP_ROW)
                 limit = max(0, len(popup_state["entries"]) - 4)
                 scroll = max(0, min(limit, popup_state["scroll"] + rows))
@@ -174,7 +185,7 @@ class ANGELO_OT_studio_input(Operator):
             self.dragging = False
             return {'PASS_THROUGH'}
         if event.type in {'WHEELUPMOUSE', 'WHEELDOWNMOUSE', 'TRACKPADPAN'} and not state.get("prompt_dialog"):
-            step = -scroll_input.view_up(event, 48)  # Measured down from each column's top.
+            step = -scroll_input.view_up(event, 48, _scale(state))  # Measured down from each column's top.
             for column, key in (("create", "create_scroll"), ("folders", "folder_scroll"), ("assets", "grid_scroll")):
                 if canvas.inside(state.get("geometry", {}).get(column, (0, 0, 0, 0)), x, y):
                     state[key] = max(0, min(state.get(key.replace("_scroll", "_max_scroll"), 0), state[key] + step))
@@ -300,9 +311,10 @@ class ANGELO_OT_studio_input(Operator):
             canvas_focus.tab_taken(context.window, "studio:%d" % area.session_uid)
         hit = canvas_focus.focused_hit(state) if target else None
         if hit is not None and state.get("focus_followed"):   # Focus the draw moved: a grant answers "Tab reaches it".
-            (x, y, width, height), mirrored = hit[0], state.get("mirror") is not None
-            spot = (context.window.session_uid, region.x + (region.width - x - width if mirrored else x),
-                    region.y + y, width, height, "tab")
+            (x, y, width, height), mirrored, scale = hit[0], state.get("mirror") is not None, _scale(state)
+            spot = (context.window.session_uid,
+                    region.x + (region.width - (x + width) * scale if mirrored else x * scale),
+                    region.y + y * scale, width * scale, height * scale, "tab")
             grant_hints.answer_at(spot, self.activate, context, state, area, region, hit,   # Its Tab then retakes it.
                                   _promise=(context.window, "studio:%d" % area.session_uid, "studio." + hit[1], hit[2]))
         elif hit is not None:   # A focus C no longer holds: that Tab reaches it (grant_hints.key_answer).
@@ -315,10 +327,12 @@ class ANGELO_OT_studio_input(Operator):
 
     @staticmethod
     def layout_point(state, region, event):
-        """The pointer in ``region`` as Studio's layout sees it: mirrored back about the axis its last draw mirrored
-        about (``state["mirror"]``, a right-to-left language), so hits, carets and scrolls match what is on screen."""
+        """The pointer in ``region`` as Studio's layout sees it: scaled by ``state["scale"]`` and mirrored back about
+        the axis its last draw mirrored about (``state["mirror"]``, a right-to-left language), so hits, carets and
+        scrolls match what is on screen."""
         from . import canvas_rtl
-        return canvas_rtl.layout_x(event.mouse_x - region.x, state.get("mirror")), event.mouse_y - region.y
+        scale = _scale(state)
+        return canvas_rtl.layout_x((event.mouse_x - region.x) / scale, state.get("mirror")), (event.mouse_y - region.y) / scale
 
     def press_lands(self, window, state, event):
         """Whether the press waiting on a tile (``asset_press``) is released on that tile as drawn now: on a cover,
@@ -367,8 +381,8 @@ def point_to_caret(state, key, x, y):
     rect, rows, first = state.get("fields", {}).get(key, ((0, 0, 0, 0), ((value, 0),), 0))
     index = max(0, min(len(rows) - 1, first + int((rect[1] + rect[3] - 5 - y) / 19)))
     line, offset = rows[index]
-    mirrored = state.get("mirror") is not None
-    caret = min(range(len(line) + 1), key=lambda i: abs(rect[0] + 11 + _caret_x(line, i, mirrored) - x))
+    mirrored, scale = state.get("mirror") is not None, _scale(state)
+    caret = min(range(len(line) + 1), key=lambda i: abs(rect[0] + 11 + _caret_x(line, i, mirrored, scale=scale) - x))
     return min(len(value), offset + caret)
 
 

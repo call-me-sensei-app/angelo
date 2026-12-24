@@ -142,7 +142,8 @@ class VExportTree:
         self.nodes[uuid_parent].add_child(uuid_child)
 
     def construct(self, blender_scene):
-        bpy.context.window.scene = blender_scene
+        if bpy.context.window and bpy.context.window.scene != blender_scene:
+            bpy.context.window.scene = blender_scene
 
         # Make sure the active object is in object mode
         if bpy.context.active_object and bpy.context.active_object.mode != 'OBJECT':

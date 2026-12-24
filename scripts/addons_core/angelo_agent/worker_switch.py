@@ -47,3 +47,25 @@ def switch_part(host, part):
     host.part, host.revision = part, 0
     open_part(host.bpy, part)
     return {"value": part, "layout": host.layout()}
+
+
+def reset_idle(host):
+    """Clear ``host`` back to an empty in-memory factory scene without writing to disk, releasing any open
+    file references so a pooled CLI worker can be safely returned to its warm pool across macOS/Windows/Linux."""
+    from . import native_programs, view_cache
+    staging = getattr(native_programs, "runtime_is_staging", native_programs.has_active_programs)
+    if staging() or any(shadow.pending for shadow in host.shadows.values()):
+        raise worker_host._refused("A program stages or a call waits in this worker; cannot reset to idle")
+    if host.hosted_sessions():
+        raise worker_host._refused("A chat is still open in this worker; cannot reset to idle")
+    for session in host.shadows:
+        host.ui._controllers.pop(session, None)
+    host.shadows.clear()
+    host.tables.clear()
+    host.turns.clear()
+    view_cache.clear()
+    result = host.bpy.ops.wm.read_homefile(use_factory_startup=True, load_ui=False)
+    if "FINISHED" not in result:
+        raise RuntimeError("The worker could not reset to an empty idle scene")
+    host.revision = 0
+    return {"ok": True}

@@ -39,7 +39,8 @@ def load_input_blend_if_any(bpy, payload, job_dir, allowed_roots):
         vet_opened_blend(bpy, job_dir, allowed_roots)
 
 
-def export_scene_file(bpy, fmt, out_path, *, selection_only=False):
+def export_scene_file(bpy, fmt, out_path, *, selection_only=False, warnings_out=None):
+    from . import worker_export
     fmt_u = {"STP": "STEP", "IGS": "IGES"}.get(str(fmt or "NONE").upper(), str(fmt or "NONE").upper())
     if fmt_u in {"NONE", ""}:
         return ""
@@ -53,7 +54,13 @@ def export_scene_file(bpy, fmt, out_path, *, selection_only=False):
         )
     elif fmt_u in {"GLB", "GLTF"}:
         g_fmt = "GLTF_SEPARATE" if (fmt_u == "GLTF" and str(out_path).lower().endswith(".gltf")) else "GLB"
-        res = bpy.ops.export_scene.gltf(filepath=str(out_path), export_format=g_fmt, use_selection=sel)
+        apply_mods, sk_objs, all_mods = worker_export._analyze_export_modifiers_and_shape_keys(
+            bpy, fmt_u, selection_only=sel,
+        )
+        res = bpy.ops.export_scene.gltf(
+            filepath=str(out_path), export_format=g_fmt, use_selection=sel, export_apply=apply_mods,
+        )
+        worker_export._append_shape_key_warning(apply_mods, sk_objs, all_mods, "export_apply", warnings_out)
     elif fmt_u in {"USD", "USDC", "USDA", "USDZ"}:
         res = bpy.ops.wm.usd_export(filepath=str(out_path), selected_objects_only=sel)
     elif fmt_u == "ABC":
@@ -62,13 +69,19 @@ def export_scene_file(bpy, fmt, out_path, *, selection_only=False):
         if not hasattr(bpy.types, "EXPORT_SCENE_OT_fbx"):
             import addon_utils
             addon_utils.enable("io_scene_fbx", default_set=False, persistent=False)
-        res = bpy.ops.export_scene.fbx(filepath=str(out_path), check_existing=False, use_selection=sel)
+        apply_mods, sk_objs, all_mods = worker_export._analyze_export_modifiers_and_shape_keys(
+            bpy, fmt_u, selection_only=sel,
+        )
+        res = bpy.ops.export_scene.fbx(
+            filepath=str(out_path), check_existing=False, use_selection=sel, use_mesh_modifiers=apply_mods,
+        )
+        worker_export._append_shape_key_warning(apply_mods, sk_objs, all_mods, "use_mesh_modifiers", warnings_out)
     elif fmt_u == "OBJ":
-        res = bpy.ops.wm.obj_export(filepath=str(out_path), export_selected_objects=sel)
+        res = bpy.ops.wm.obj_export(filepath=str(out_path), export_selected_objects=sel, apply_modifiers=True)
     elif fmt_u == "STL":
-        res = bpy.ops.wm.stl_export(filepath=str(out_path), export_selected_objects=sel)
+        res = bpy.ops.wm.stl_export(filepath=str(out_path), export_selected_objects=sel, apply_modifiers=True)
     elif fmt_u == "PLY":
-        res = bpy.ops.wm.ply_export(filepath=str(out_path), export_selected_objects=sel)
+        res = bpy.ops.wm.ply_export(filepath=str(out_path), export_selected_objects=sel, apply_modifiers=True)
     elif fmt_u in {"3MF", "DAE", "DXF", "X3D", "PMX"}:
         from . import worker_export
         worker_export._run_extra_export(first_live_window(bpy), fmt_u, out_path, selection_only=sel)

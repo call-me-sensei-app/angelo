@@ -8,6 +8,7 @@
 
 #ifdef WITH_OPENVDB
 
+#  include "BKE_volume.hh"
 #  include "BKE_volume_grid_file_cache.hh"
 #  include "BKE_volume_openvdb.hh"
 
@@ -85,6 +86,7 @@ static GlobalCache &get_global_cache()
  */
 static FileCache create_file_cache(const StringRef file_path)
 {
+  BKE_volumes_init();
   FileCache file_cache;
 
   openvdb::io::File file(file_path);
@@ -187,6 +189,7 @@ class GridReadValue : public memory_cache::CachedValue {
 static openvdb::GridBase::Ptr load_single_grid_from_disk(const StringRef file_path,
                                                          const StringRef grid_name)
 {
+  BKE_volumes_init();
   /* Disable delay loading and file copying, this has poor performance
    * on network drivers. */
   const bool delay_load = false;

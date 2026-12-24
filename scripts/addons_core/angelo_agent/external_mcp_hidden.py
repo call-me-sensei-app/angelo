@@ -346,11 +346,15 @@ class HiddenTools:
                 sel = arguments.get("selection_only", False)
                 if not isinstance(sel, bool):
                     return coded("invalid", "selection_only must be a boolean")
+                ov = arguments.get("overwrite", False)
+                if not isinstance(ov, bool):
+                    return coded("invalid", "overwrite must be a boolean")
                 env = background.export_file(
                     target=arguments.get("target"),
                     export_format=arguments.get("format", "AUTO"),
                     output=arguments.get("output"),
                     selection_only=sel,
+                    overwrite=ov,
                 )
                 return _result(env["result"]) if env.get("code") == "ok" else coded(env.get("code") or "error", env.get("message") or "Export failed")
             if name in ("angelo_show", "angelo_answer_approval"):

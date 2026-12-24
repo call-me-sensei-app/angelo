@@ -194,23 +194,136 @@ def format_result(tool, raw_result, *, table=None, controller=None, moved=False,
     return (*out, promote) if defer_observe else out
 
 
-def exact_schema_for(tool):
+MAX_ERROR_SCHEMA_BYTES = 6144
+
+
+def _compact_program_error_schema(arguments=None, error_message=None):
+    """Focused schema for ``angelo_scene_program`` errors derived from ``TOOL_MAP`` (compacts only operations/checks)."""
+    from . import action_schemas, plan_schema
+
+    raw_top = copy.deepcopy(tool_specs.TOOL_MAP["angelo_scene_program"]["inputSchema"])
+    props = raw_top.get("properties") if isinstance(raw_top.get("properties"), dict) else {}
+    if isinstance(props.get("operations"), dict):
+        props["operations"] = {
+            **{k: v for k, v in props["operations"].items() if k != "items"},
+            "items": {"$ref": "#/$defs/operation"},
+        }
+    if isinstance(props.get("expected_checks"), dict):
+        props["expected_checks"] = {
+            **{k: v for k, v in props["expected_checks"].items() if k not in ("items", "description")},
+            "items": {"type": "object"},
+        }
+    try:
+        base = plan_schema._exact(raw_top)
+    except Exception:  # noqa: BLE001
+        base = raw_top
+    if not isinstance(base, dict):
+        base = raw_top
+    defs = dict(base.get("$defs") or {})
+    op_keys = sorted({k for s in action_schemas.OPERATION_SCHEMAS.values() for k in (s.get("properties") or {})})
+    op_prop_types = {
+        "kind": {"type": "string"},
+        "target": {"oneOf": [{"type": "string"}, {"type": "null"}]},
+        "parameters": {"type": "object"},
+    }
+    defs["operation"] = {
+        "type": "object",
+        "required": ["kind", "parameters"],
+        "properties": {k: op_prop_types.get(k, {}) for k in op_keys},
+        "additionalProperties": False,
+    }
+    base["$defs"] = defs
+    base["note"] = "Call angelo_action_catalog_search(query='<kind>') for full action parameter schemas and examples."
+
+    kinds = []
+    if isinstance(arguments, dict):
+        ops = arguments.get("operations")
+        if isinstance(ops, list):
+            for op in ops:
+                if isinstance(op, dict) and isinstance(op.get("kind"), str) and op["kind"] in action_schemas.OPERATION_SCHEMAS:
+                    if op["kind"] not in kinds:
+                        kinds.append(op["kind"])
+    if isinstance(error_message, str) and len(kinds) < 3:
+        for tok in error_message.replace("(", " ").replace(")", " ").replace(":", " ").replace("'", " ").split():
+            if tok in action_schemas.OPERATION_SCHEMAS and tok not in kinds:
+                kinds.append(tok)
+                if len(kinds) >= 3:
+                    break
+
+    base_bytes = len(json.dumps(base, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    budget = max(0, MAX_ERROR_SCHEMA_BYTES - base_bytes)
+    for kind in kinds[:3]:
+        raw_op = action_schemas.OPERATION_SCHEMAS[kind]
+        try:
+            op_schema = plan_schema._exact(raw_op)
+        except Exception:  # noqa: BLE001
+            op_schema = raw_op
+        encoded = len(json.dumps({kind: op_schema}, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        if encoded <= budget:
+            defs[kind] = op_schema
+            budget -= encoded
+        else:
+            params = (raw_op.get("properties") or {}).get("parameters") or {}
+            pprops = params.get("properties") if isinstance(params.get("properties"), dict) else {}
+            compact_op = {
+                "kind": kind,
+                "required_parameters": list(params.get("required") or ()),
+                "parameters": {
+                    k: ({"enum": v["enum"]} if "enum" in v else {"type": v.get("type", "object")})
+                    for k, v in list(pprops.items())[:24] if isinstance(v, dict)
+                },
+            }
+            c_bytes = len(json.dumps({kind: compact_op}, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+            if c_bytes <= budget:
+                defs[kind] = compact_op
+                budget -= c_bytes
+    return base
+
+
+def exact_schema_for(tool, *, arguments=None, error_message=None):
     """Concise exact input schema returned on validation failure so an external agent can fix its call."""
     spec = tool_specs.TOOL_MAP.get(tool)
     if spec is None:
         return None
+    if tool == "angelo_scene_program":
+        return _compact_program_error_schema(arguments=arguments, error_message=error_message)
     from . import plan_schema
+    schema = None
     try:
         found = plan_schema.lookup("TOOLS", [tool])
         tools = found.get("tools") if isinstance(found, dict) else None
         if tools and isinstance(tools[0], dict) and isinstance(tools[0].get("input_schema"), dict):
-            return tools[0]["input_schema"]
+            schema = tools[0]["input_schema"]
     except Exception:  # noqa: BLE001 - fall back to compact model schema if lookup fails.
-        pass
-    try:
-        return plan_schema._exact(spec["inputSchema"])
-    except Exception:  # noqa: BLE001
-        return spec.get("inputSchema")
+        schema = None
+    if schema is None:
+        try:
+            schema = plan_schema._exact(spec["inputSchema"])
+        except Exception:  # noqa: BLE001
+            schema = spec.get("inputSchema")
+    if isinstance(schema, dict):
+        raw_bytes = len(json.dumps(schema, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        if raw_bytes > MAX_ERROR_SCHEMA_BYTES:
+            props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+            compact_props = {}
+            for k, v in list(props.items())[:24]:
+                if isinstance(v, dict):
+                    entry = {}
+                    if "type" in v:
+                        entry["type"] = v["type"]
+                    if "enum" in v:
+                        entry["enum"] = v["enum"]
+                    compact_props[k] = entry or {"type": "any"}
+            truncated = {
+                "type": "object",
+                "required": list(schema.get("required") or ()),
+                "properties": compact_props,
+                "note": f"Schema truncated ({raw_bytes} B > {MAX_ERROR_SCHEMA_BYTES} B). Call angelo_action_catalog_search(query='{tool}', scope='TOOL').",
+            }
+            if "additionalProperties" in schema:
+                truncated["additionalProperties"] = schema["additionalProperties"]
+            return truncated
+    return schema
 
 
 def _approval_state(controller, internal_id, tool):

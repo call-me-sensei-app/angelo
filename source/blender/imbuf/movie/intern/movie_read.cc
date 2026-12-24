@@ -33,6 +33,7 @@
 #include "CLG_log.h"
 
 #include "MOV_read.hh"
+#include "MOV_util.hh"
 
 #include "IMB_metadata.hh"
 #include "movie_proxy_indexer.hh"
@@ -152,6 +153,9 @@ MovieReader *MOV_open_file(const char *filepath,
   MovieReader *anim;
 
   BLI_assert(!BLI_path_is_rel(filepath));
+#ifdef WITH_FFMPEG
+  MOV_init();
+#endif
 
   anim = MEM_new<MovieReader>("anim struct");
   if (anim != nullptr) {

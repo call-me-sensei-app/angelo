@@ -2316,6 +2316,10 @@ msgid "Absorbed"
 msgstr "ถูก​ดูดซับ"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate multi-agent part assembly with native C++ leak scanning, direct PNG scanline re-encoding, parallel media writing, deferred saves and concurrent part staging."
+msgstr "เร่งความเร็วการประกอบชิ้นส่วนหลายเอเจนต์ด้วยการสแกนการรั่วไหลด้วย C++ เนทีฟ การเข้ารหัสสแกนไลน์ PNG โดยตรง การเขียนสื่อแบบขนาน การบันทึกแบบหน่วง และการเตรียมชิ้นส่วนพร้อมกัน"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Accelerate video encoding, decoding and color conversion with hardware encoders and decoders across macOS, Windows and Linux plus parallel pixel processing."
 msgstr "เร่งความเร็วการเข้ารหัส ถอดรหัส และแปลงสีวิดีโอด้วยตัวเข้ารหัสและถอดรหัสฮาร์ดแวร์บน macOS, Windows และ Linux พร้อมการประมวลผลพิกเซลแบบขนาน"
 
@@ -2559,6 +2563,10 @@ msgstr "เลเยอร์​ที่​ใช้​งาน​อยู่
 msgid "Active Light: {name} ({pattern})"
 msgstr "แสงที่ใช้งาน: {name} ({pattern})"
 
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Active Limb"
+msgstr "แขนขาที่เลือก"
+
 #. src: angelo_agent/magnific_ops.py
 msgid "Active material has no image texture to capture"
 msgstr "วัสดุ​ที่​เลือก​อยู่​ไม่​มี​พื้นผิว​ภาพ​ให้​จับ​ภาพ"
@@ -2674,6 +2682,10 @@ msgstr "เพิ่ม​กล้อง ตั้ง​เป็น​กล�
 #. src: angelo_agent/team_access.py
 msgid "Add a Claude or OpenAI key in the console → Keys"
 msgstr "เพิ่มคีย์ Claude หรือ OpenAI ในคอนโซล → คีย์"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add a cross-platform warm CLI worker daemon so repeated headless commands reuse warm Angelo workers instead of cold-starting."
+msgstr "เพิ่มเดมอนเวิร์กเกอร์ CLI แบบอุ่นข้ามแพลตฟอร์ม ให้คำสั่งไร้หน้าต่างที่เรียกซ้ำใช้เวิร์กเกอร์ Angelo ที่อุ่นไว้แทนการเปิดใหม่"
 
 #. src: angelo_agent/approvals.py
 msgid "Add a cube named {name}"
@@ -3319,6 +3331,10 @@ msgstr "เพิ่ม​โฟลว์ย่อย"
 msgid "Add tapered outline-safe stylized volume thickness to selected hair wall meshes"
 msgstr "เพิ่ม​ความ​หนา​มี​มิติ​แบบ​เรียว​ปลาย​ที่​ปลอด​ภัย​ต่อ​เส้น​ขอบ​ให้​เมช​ผนัง​ผม​ที่​เลือก"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add the cross-platform angelo daemon command with warm worker pools over private local sockets on macOS and Linux and named pipes on Windows."
+msgstr "เพิ่มคำสั่ง angelo daemon ข้ามแพลตฟอร์มพร้อมพูลเวิร์กเกอร์แบบอุ่นผ่านซ็อกเก็ตส่วนตัวในเครื่องบน macOS และ Linux และเนมด์ไปป์บน Windows"
+
 #. src: source/blender/editors/space_node/space_node.cc
 msgid "Add the images as Image steps. 3D models can't be dropped into a flow yet"
 msgstr "เพิ่ม​ภาพ​เป็น​ขั้นตอน​ภาพ ยัง​วาง​โมเดล 3D​ลงใน​โฟลว์​ไม่ได้"
@@ -3362,15 +3378,15 @@ msgstr "เพิ่มลงในไฟล์"
 msgid "Add to Palette"
 msgstr "เพิ่ม​ลง​พา​เลต​ต์"
 
-#. src: angelo_agent/fab_overlay.py
-#. src: angelo_agent/fab_overlay_footer.py
-msgid "Add to scene"
-msgstr "เพิ่มลงในฉาก"
-
 #. src: bpy.types.ANGELO_OT_media_add_to_scene
 msgctxt "Operator"
 msgid "Add to Scene"
 msgstr "เพิ่ม​ลง​ฉาก"
+
+#. src: angelo_agent/fab_overlay.py
+#. src: angelo_agent/fab_overlay_footer.py
+msgid "Add to scene"
+msgstr "เพิ่มลงในฉาก"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Add to scene and the Library's direct add wait while an Angelo card or the Asset Shelf covers the Library panel, and the panel says what to move."
@@ -4093,6 +4109,11 @@ msgstr "ผู้ให้บริการ AI…"
 msgid "AI Render"
 msgstr "เรนเดอร์ AI"
 
+#. src: bpy.types.ANGELO_OT_ai_render
+msgctxt "Operator"
+msgid "AI Render"
+msgstr "เรนเดอร์ AI"
+
 #. src: angelo_agent/flow_templates.py
 msgid "AI render"
 msgstr "เรนเดอร์ AI"
@@ -4100,11 +4121,6 @@ msgstr "เรนเดอร์ AI"
 #. src: angelo_agent/flow_templates.py
 msgctxt "Angelo"
 msgid "AI render"
-msgstr "เรนเดอร์ AI"
-
-#. src: bpy.types.ANGELO_OT_ai_render
-msgctxt "Operator"
-msgid "AI Render"
 msgstr "เรนเดอร์ AI"
 
 #. src: angelo_agent/chat_destinations.py
@@ -5229,6 +5245,10 @@ msgstr "Angelo 3.3 มา​พร้อม​สตูดิโอ​ทรง�
 msgid "Angelo 3.3.1 adds headless import and export across all supported 3D formats, fixes Garment Studio and Cloth Refit for Unity, Mixamo and modular character rigs, and improves external MCP tool discovery."
 msgstr "Angelo 3.3.1 เพิ่มการนำเข้าและส่งออกแบบไร้หน้าต่างครบทุกรูปแบบ 3D ที่รองรับ แก้ไข Garment Studio และ Cloth Refit สำหรับริก Unity, Mixamo และตัวละครแบบโมดูลาร์ และปรับปรุงการค้นพบเครื่องมือ MCP ภายนอก"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 3.3.2 delivers faster multi-agent assembly, a warm CLI worker daemon, faster Windows and headless startup, upgraded Reference Studio hands and reactive cloth physics, and reliable headless rendering and shape-key-safe export."
+msgstr "Angelo 3.3.2 มอบการประกอบฉากหลายเอเจนต์ที่เร็วขึ้น เดมอนเวิร์กเกอร์ CLI แบบอุ่น การเปิดใช้งานบน Windows และโหมดไร้หน้าต่างที่เร็วขึ้น มือและฟิสิกส์ผ้าตอบสนองใน Reference Studio ที่อัปเกรดใหม่ รวมถึงการเรนเดอร์ไร้หน้าต่างและการส่งออกที่รักษาเชปคีย์ได้อย่างแม่นยำ"
+
 #. src: bpy.types.ANGELO_OT_pbr_brush_paint
 msgctxt "Operator"
 msgid "Angelo 3D PBR Brush Paint"
@@ -6300,15 +6320,15 @@ msgstr "Angelo จะหยุดงานและบันทึกไว้�
 msgid "Angelo sub-process exited with error code {:d}"
 msgstr "โพรเซสย่อยของ Angelo จบการทำงานด้วยรหัสข้อผิดพลาด {:d}"
 
+#. src: angelo_agent/team_chat.py
+msgid "Angelo Team"
+msgstr "ทีม Angelo"
+
 #. src: angelo_agent/provider_registry.py
 #. src: angelo_agent/providers_page_team.py
 #. src: angelo_agent/team_access.py
 #. src: angelo_agent/team_account_ui.py
 msgid "Angelo team"
-msgstr "ทีม Angelo"
-
-#. src: angelo_agent/team_chat.py
-msgid "Angelo Team"
 msgstr "ทีม Angelo"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -10362,14 +10382,14 @@ msgstr "ดัด​แอนิเมชัน​ที่​มี​อยู
 msgid "Bend Radius"
 msgstr "รัศมีการโค้ง"
 
+#. src: bpy.types.ANGELO_OT_cloth_refit.bend_stiffness
+msgid "Bend Stiffness"
+msgstr "ความ​แข็ง​การ​ดัด"
+
 #. src: angelo_agent/cloth_fabric_ops.py
 #. src: bpy.types.ANGELO_OT_fabric_physics.bend_scale
 msgid "Bend stiffness"
 msgstr "ความแข็งในการโค้งงอ"
-
-#. src: bpy.types.ANGELO_OT_cloth_refit.bend_stiffness
-msgid "Bend Stiffness"
-msgstr "ความ​แข็ง​การ​ดัด"
 
 #. src: bpy.types.ANGELO_OT_insert_detail.conform
 msgid "Bend the detail onto the surface's base mesh"
@@ -13267,13 +13287,13 @@ msgstr "การปรับทรงตัวละครจะหุ้มเ
 msgid "Character consistency Soul ID"
 msgstr "Soul ID คง​ลักษณะ​ตัวละคร"
 
+#. src: angelo_agent/studio_workflows.py
+msgid "CHARACTER IMAGE"
+msgstr "ภาพ​ตัวละคร"
+
 #. src: angelo_agent/flow_templates.py
 #. src: angelo_agent/studio_workflows.py
 msgid "Character image"
-msgstr "ภาพ​ตัวละคร"
-
-#. src: angelo_agent/studio_workflows.py
-msgid "CHARACTER IMAGE"
 msgstr "ภาพ​ตัวละคร"
 
 #. src: angelo_agent/flow_templates.py
@@ -14125,6 +14145,10 @@ msgstr "ความ​หยาบ​รอย​บิ่น"
 #. src: bpy.types.ANGELO_OT_fracture_edge_damage.preset:'SUBTLE_EDGE_WEAR'
 msgid "Chipped corners without splitting"
 msgstr "ขอบ​มุม​บิ่น​โดย​ไม่​แตก​แยก"
+
+#. src: angelo_agent/ref_sandbox_ui.py
+msgid "Choose a .glb, .obj, .fbx, .stl, .svg, or .dxf garment file."
+msgstr "เลือกไฟล์เสื้อผ้า .glb, .obj, .fbx, .stl, .svg หรือ .dxf"
 
 #. src: angelo_agent/rigging_ops.py
 msgid "Choose a control rig"
@@ -15765,13 +15789,13 @@ msgstr "เอมพ์ตีการชน"
 msgid "Collision Hull Mode"
 msgstr "โหมด​โครง​ชน"
 
-#. src: angelo_agent/collision_fit.py
-msgid "Collision hulls"
-msgstr "ฮัลล์การชน"
-
 #. src: angelo_agent/game_dev_card.py
 msgid "Collision Hulls"
 msgstr "โครง​ชน"
+
+#. src: angelo_agent/collision_fit.py
+msgid "Collision hulls"
+msgstr "ฮัลล์การชน"
 
 #. src: angelo_agent/engine_export_card.py
 msgid "Collision mesh without a render mesh"
@@ -16068,13 +16092,13 @@ msgstr "เปรียบ​เทียบ​กับ Angelo"
 msgid "Compare with Angelo in the web preview draws Angelo's viewport from the browser's camera, beside the web picture as a wipe or as a difference, with the average difference."
 msgstr "เปรียบ​เทียบ​กับ Angelo ใน​ตัวอย่าง​เว็บ จะ​วาด​วิวพอร์ต​ของ Angelo จาก​กล้อง​ของ​เบราว์เซอร์ ไว้​ข้าง​ภาพ​บน​เว็บ​แบบ​แบ่ง​จอ​หรือ​แบบ​ความ​แตกต่าง พร้อม​ค่า​ความ​ต่าง​เฉลี่ย"
 
-#. src: angelo_agent/studio_workflows.py
-msgid "Compare with my image"
-msgstr "เทียบ​กับ​ภาพ​ของ​ฉัน"
-
 #. src: bpy.types.ANGELO_OT_studio_workflow_check
 msgctxt "Operator"
 msgid "Compare with My Image"
+msgstr "เทียบ​กับ​ภาพ​ของ​ฉัน"
+
+#. src: angelo_agent/studio_workflows.py
+msgid "Compare with my image"
 msgstr "เทียบ​กับ​ภาพ​ของ​ฉัน"
 
 #. src: angelo_agent/chat_titles.py
@@ -17023,13 +17047,13 @@ msgstr "คัดลอกคำสั่งลงชื่อเข้าใช
 msgid "Copy Range"
 msgstr "คัด​ลอก​ช่วง​เฟรม"
 
-#. src: angelo_agent/crash_card.py
-msgid "Copy report"
-msgstr "คัดลอก​รายงาน"
-
 #. src: angelo_agent/engine_export_card.py
 #. src: angelo_agent/skeleton_report_card.py
 msgid "Copy Report"
+msgstr "คัดลอก​รายงาน"
+
+#. src: angelo_agent/crash_card.py
+msgid "Copy report"
 msgstr "คัดลอก​รายงาน"
 
 #. src: angelo_agent/animator_repath_offset.py
@@ -18374,6 +18398,10 @@ msgstr "ตำแหน่ง​ตัด"
 msgid "Cut Seat"
 msgstr "ตัด​เบ้า​รอง"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cut Windows cold startup below stock Blender 5.3.1 by deferring FFmpeg, OpenVDB, USD plugin scanning and policy setup until first use."
+msgstr "ลดเวลาการเปิดแบบเย็นบน Windows ให้เร็วกว่า Blender 5.3.1 เดิม โดยเลื่อนการโหลด FFmpeg, OpenVDB, การสแกนปลั๊กอิน USD และนโยบายไปจนกว่าจะใช้งานจริง"
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgid "Cut {curves}"
 msgstr "ตัด {curves} แล้ว"
@@ -18737,6 +18765,10 @@ msgstr "ค่า​เริ่ม​ต้น: {folder}"
 msgid "Default: {model}"
 msgstr "ค่าเริ่มต้น: {model}"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Defer disk-only post-commit renders and contact sheets outside native undo protection and guard glTF exporter window scene access."
+msgstr "เลื่อนการเรนเดอร์ลงดิสก์และแผ่นภาพรวมหลังคอมมิตออกนอกการป้องกันการเลิกทำเนทีฟ และป้องกันการเข้าถึงฉากหน้าต่างของตัวส่งออก glTF"
+
 #. src: angelo_agent/chat_titles.py
 msgid "Define a sculpt region"
 msgstr "กำหนด​บริเวณ​แกะสลัก"
@@ -18979,6 +19011,10 @@ msgstr "รอบ​เกลี่ย​ความ​ลึก"
 #. src: bpy.types.ANGELO_OT_stylized_hair_trace_view.panel_name
 msgid "Depth Surface / Panel Name"
 msgstr "ชื่อ​พื้นผิว​ความ​ลึก / แผง"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Derive scene-program validation schemas and compact MCP discovery hints directly from live tool definitions so AI coding agents get accurate guidance."
+msgstr "สร้างสคีมาตรวจสอบโปรแกรมฉากและคำใบ้การค้นพบ MCP แบบกระชับโดยตรงจากนิยามเครื่องมือจริง เพื่อให้เอเจนต์เขียนโค้ด AI ได้รับคำแนะนำที่แม่นยำ"
 
 #. src: angelo_agent/cloth_fabric_ops.py
 #. src: bpy.types.ANGELO_OT_fabric_physics.fabric_label
@@ -19341,6 +19377,10 @@ msgstr "แสงทางตรงและทางอ้อมโดยไม
 msgid "Direct Light"
 msgstr "แสง​โดย​ตรง"
 
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Direct Limb Pose"
+msgstr "จัดท่าแขนขาโดยตรง"
+
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Direct MCP and CLI tools run Angelo's modeling, shading and rendering tools, parallel background parts and headless --file edits directly."
 msgstr "เครื่องมือ MCP และ CLI โดยตรงเรียกใช้เครื่องมือการปั้นโมเดล การแรเงา และการเรนเดอร์ของ Angelo ส่วนงานเบื้องหลังแบบขนาน และการแก้ไข --file แบบไร้หน้าต่างได้โดยตรง"
@@ -19574,14 +19614,14 @@ msgstr "ละทิ้ง​และ​เปิด"
 msgid "Discard Draft"
 msgstr "ละทิ้ง​ฉบับ​ร่าง"
 
-#. src: angelo_agent/chat_titles.py
-msgid "Discard preview"
-msgstr "ละทิ้ง​ตัวอย่าง"
-
 #. src: bpy.types.ANGELO_OT_discard_native_preview
 msgctxt "Operator"
 msgid "Discard Preview"
 msgstr "ละทิ้งตัวอย่าง"
+
+#. src: angelo_agent/chat_titles.py
+msgid "Discard preview"
+msgstr "ละทิ้ง​ตัวอย่าง"
 
 #. src: angelo_agent/approvals.py
 msgid "Discard the preview"
@@ -21365,6 +21405,10 @@ msgstr "ยืดหยุ่น"
 msgid "Elastic Shrink"
 msgstr "หดตัวแบบยืดหยุ่น"
 
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Elbow / Knee Bend"
+msgstr "งอข้อศอก / หัวเข่า"
+
 #. src: angelo_agent/rig_transfer_joints_draw.py
 msgid "Elbow L"
 msgstr "ข้อศอกซ้าย"
@@ -22348,19 +22392,9 @@ msgctxt "plural:few"
 msgid "Every {count} frames"
 msgstr "ทุก {count} เฟรม"
 
-#. src: angelo_agent/job_chat.py
-msgctxt "plural:few"
-msgid "every {count} frames"
-msgstr "ทุก {count} เฟรม"
-
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:many"
 msgid "Every {count} frames"
-msgstr "ทุก {count} เฟรม"
-
-#. src: angelo_agent/job_chat.py
-msgctxt "plural:many"
-msgid "every {count} frames"
 msgstr "ทุก {count} เฟรม"
 
 #. src: angelo_agent/job_approvals.py
@@ -22368,24 +22402,34 @@ msgctxt "plural:other"
 msgid "Every {count} frames"
 msgstr "ทุก {count} เฟรม"
 
-#. src: angelo_agent/job_chat.py
-msgctxt "plural:other"
-msgid "every {count} frames"
-msgstr "ทุก {count} เฟรม"
-
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:two"
 msgid "Every {count} frames"
-msgstr "ทุก {count} เฟรม"
-
-#. src: angelo_agent/job_chat.py
-msgctxt "plural:two"
-msgid "every {count} frames"
 msgstr "ทุก {count} เฟรม"
 
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:zero"
 msgid "Every {count} frames"
+msgstr "ทุก {count} เฟรม"
+
+#. src: angelo_agent/job_chat.py
+msgctxt "plural:few"
+msgid "every {count} frames"
+msgstr "ทุก {count} เฟรม"
+
+#. src: angelo_agent/job_chat.py
+msgctxt "plural:many"
+msgid "every {count} frames"
+msgstr "ทุก {count} เฟรม"
+
+#. src: angelo_agent/job_chat.py
+msgctxt "plural:other"
+msgid "every {count} frames"
+msgstr "ทุก {count} เฟรม"
+
+#. src: angelo_agent/job_chat.py
+msgctxt "plural:two"
+msgid "every {count} frames"
 msgstr "ทุก {count} เฟรม"
 
 #. src: angelo_agent/job_chat.py
@@ -22811,12 +22855,12 @@ msgstr "ส่ง​ออก FBX, glTF หรือ​ตัว​เล่น�
 msgid "Export Folder"
 msgstr "โฟลเดอร์ส่งออก"
 
-#. src: angelo_agent/chat_titles.py
-msgid "Export for a game engine"
-msgstr "ส่งออกสำหรับเกมเอนจิน"
-
 #. src: angelo_agent/engine_export_menu.py
 msgid "Export for a Game Engine"
+msgstr "ส่งออกสำหรับเกมเอนจิน"
+
+#. src: angelo_agent/chat_titles.py
+msgid "Export for a game engine"
 msgstr "ส่งออกสำหรับเกมเอนจิน"
 
 #. src: bpy.types.ANGELO_OT_engine_export
@@ -25163,16 +25207,16 @@ msgstr "กล้าม​เนื้อ​กระชับ"
 msgid "First"
 msgstr "เริ่มต้น"
 
-#. src: angelo_agent/shot_capture_ui.py
-msgid "first frame"
-msgstr "เฟรมแรก"
-
 #. src: angelo_agent/studio_video_ui.py
 #. src: bpy.types.ANGELO_OT_camera_autofocus_bake.frame_start
 #. src: bpy.types.ANGELO_OT_camera_autofocus_key_and_bake.frame_start
 #. src: bpy.types.ANGELO_OT_studio_files.purpose:'FRAME_FIRST'
 msgid "First frame"
 msgstr "เฟรม​แรก"
+
+#. src: angelo_agent/shot_capture_ui.py
+msgid "first frame"
+msgstr "เฟรมแรก"
 
 #. src: bpy.types.ANGELO_OT_export_vmd.frame_start
 msgid "First frame to bake when Use Scene Frame Range is off"
@@ -25261,13 +25305,13 @@ msgstr "โหมด\\u200bแมป\\u200bความ\\u200bพอดี"
 msgid "Fit Mode"
 msgstr "โหมด\\u200bปรับ\\u200bพอดี"
 
-#. src: angelo_agent/studio_workflows.py
-msgid "Fit parts to my image"
-msgstr "จัด​ชิ้นส่วน​ให้​พอดี​กับ​ภาพ​ของ​ฉัน"
-
 #. src: bpy.types.ANGELO_OT_studio_workflow_fit
 msgctxt "Operator"
 msgid "Fit Parts to My Image"
+msgstr "จัด​ชิ้นส่วน​ให้​พอดี​กับ​ภาพ​ของ​ฉัน"
+
+#. src: angelo_agent/studio_workflows.py
+msgid "Fit parts to my image"
 msgstr "จัด​ชิ้นส่วน​ให้​พอดี​กับ​ภาพ​ของ​ฉัน"
 
 #. src: bpy.types.ANGELO_OT_puppet_pose_fit_ground
@@ -25331,6 +25375,10 @@ msgstr "กล่อง​ที่​พอดี: {x} × {y} × {z}"
 #. src: angelo_agent/game_physics_ui.py
 msgid "Fitted capsule: radius {radius}, height {height}"
 msgstr "แคปซูล​ที่​พอดี: รัศมี {radius}, สูง {height}"
+
+#. src: angelo_agent/ref_sandbox_ui.py
+msgid "Fitted custom garment '{name}' onto mannequin — ready to pose & drape."
+msgstr "ปรับชุดที่กำหนดเอง '{name}' เข้ากับหุ่นแล้ว — พร้อมจัดท่าและจำลองผ้า"
 
 #. src: angelo_agent/game_physics_ui.py
 msgid "Fitted cylinder: radius {radius}, height {height}"
@@ -25400,6 +25448,10 @@ msgstr "แก้ไข​การ​เรียง​หน้า​ใน​
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Fix Garment Studio, Pattern Graph and Cloth Refit on Unity, Mixamo, VRM and modular body rigs while preserving skin weights and shape keys."
 msgstr "แก้ไข Garment Studio, Pattern Graph และ Cloth Refit บนริก Unity, Mixamo, VRM และลำตัวแบบโมดูลาร์ พร้อมรักษาค่าน้ำหนักสกินและเชปคีย์ไว้ครบถ้วน"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix headless background rendering, still-render jobs and shape-key-safe GLB and FBX export while deferring disk-only post-commit renders."
+msgstr "แก้ไขการเรนเดอร์เบื้องหลังแบบไร้หน้าต่าง งานเรนเดอร์ภาพนิ่ง และการส่งออก GLB กับ FBX ที่รักษาเชปคีย์ พร้อมเลื่อนการเรนเดอร์ลงดิสก์หลังคอมมิต"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Fix MCP server handshakes so Claude Code, Codex, Gemini CLI and other MCP clients connect cleanly and load all Angelo tools."
@@ -25559,13 +25611,13 @@ msgstr "แนว​ภาพ"
 msgid "Flesh"
 msgstr "เนื้อหนัง"
 
-#. src: angelo_agent/flesh.py
-msgid "Flesh colliders"
-msgstr "ตัวชนของเนื้อหนัง"
-
 #. src: bpy.types.ANGELO_OT_flesh_colliders
 msgctxt "Operator"
 msgid "Flesh Colliders"
+msgstr "ตัวชนของเนื้อหนัง"
+
+#. src: angelo_agent/flesh.py
+msgid "Flesh colliders"
 msgstr "ตัวชนของเนื้อหนัง"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -25823,12 +25875,12 @@ msgstr "ทาง​ยาว​โฟกัส"
 msgid "Focus"
 msgstr "โฟกัส"
 
-#. src: angelo_agent/look_card.py
-msgid "Focus breathing"
-msgstr "การ​หายใจ​ของ​โฟกัส"
-
 #. src: bpy.types.ANGELO_OT_camera_look.breathing
 msgid "Focus Breathing"
+msgstr "การ​หายใจ​ของ​โฟกัส"
+
+#. src: angelo_agent/look_card.py
+msgid "Focus breathing"
 msgstr "การ​หายใจ​ของ​โฟกัส"
 
 #. src: bpy.types.Object.angelo_focus_distance
@@ -26322,14 +26374,14 @@ msgstr "จัด\\u200bกรอบ {label} แล้ว"
 msgid "Framed {view} reference camera."
 msgstr "จัด\\u200bกรอบ\\u200bกล้อง\\u200bอ้างอิง {view} แล้ว"
 
+#. src: angelo_agent/studio_video_ui.py
+msgid "FRAMES"
+msgstr "เฟรม"
+
 #. src: angelo_agent/flow_nodes.py
 #. src: angelo_agent/learn_cards.py
 #. src: bpy.types.ANGELO_OT_deformable_simulate.frames
 msgid "Frames"
-msgstr "เฟรม"
-
-#. src: angelo_agent/studio_video_ui.py
-msgid "FRAMES"
 msgstr "เฟรม"
 
 #. src: angelo_agent/detail_keys.py
@@ -26427,14 +26479,14 @@ msgstr "ปล่อย​คีย์​ที่​กล้อง​นี้
 msgid "Free to use, including commercially."
 msgstr "ใช้​ได้​อย่าง​อิสระ รวม​ถึง​เชิง​พาณิชย์"
 
-#. src: angelo_agent/studio_draw.py
-#. src: angelo_agent/studio_library_ops.py
-msgid "Free up space"
-msgstr "เพิ่ม​พื้นที่​ว่าง"
-
 #. src: bpy.types.ANGELO_OT_studio_library_free
 msgctxt "Operator"
 msgid "Free Up Space"
+msgstr "เพิ่ม​พื้นที่​ว่าง"
+
+#. src: angelo_agent/studio_draw.py
+#. src: angelo_agent/studio_library_ops.py
+msgid "Free up space"
 msgstr "เพิ่ม​พื้นที่​ว่าง"
 
 #. src: angelo_agent/studio_library_ops.py
@@ -26497,13 +26549,13 @@ msgstr "จาก Blender 5.4: จัดลำดับแท็บพื้น�
 msgid "From Curves"
 msgstr "จาก\\u200bเส้นโค้ง"
 
-#. src: angelo_agent/motion_between_text.py
-msgid "From frame"
-msgstr "จาก​เฟรม"
-
 #. src: bpy.types.ANGELO_OT_sky.frame_start
 msgid "From Frame"
 msgstr "จากเฟรม"
+
+#. src: angelo_agent/motion_between_text.py
+msgid "From frame"
+msgstr "จาก​เฟรม"
 
 #. src: angelo_agent/flow_character_nodes.py
 #. src: angelo_agent/flow_nodes.py
@@ -27193,13 +27245,13 @@ msgstr "สร้าง HM ก่อน\\u200bเพื่อ\\u200bปลด\\u
 msgid "Generate Image"
 msgstr "สร้างภาพ"
 
-#. src: angelo_agent/studio_draw.py
-msgid "Generate image"
-msgstr "สร้างภาพ"
-
 #. src: angelo_agent/flow_setup.py
 msgctxt "Angelo"
 msgid "Generate Image"
+msgstr "สร้างภาพ"
+
+#. src: angelo_agent/studio_draw.py
+msgid "Generate image"
 msgstr "สร้างภาพ"
 
 #. src: angelo_agent/studio_draw.py
@@ -28359,16 +28411,16 @@ msgid "Guide Curves & Hair Walls"
 msgstr "เส้น​ไกด์​และ​ผนัง​ผม"
 
 #. src: angelo_agent/learn_ui.py
-msgid "Guide me step-by-step (Coach)"
-msgstr "นำ​ทาง​ที​ละ​ขั้น (โค้ช)"
-
-#. src: angelo_agent/learn_ui.py
 msgid "Guide Me Step-by-Step (Coach)"
 msgstr "นำ​ทาง​ที​ละ​ขั้น (โค้ช)"
 
 #. src: bpy.types.ANGELO_OT_learn_coach
 msgctxt "Operator"
 msgid "Guide Me Step-by-Step (Coach)"
+msgstr "นำ​ทาง​ที​ละ​ขั้น (โค้ช)"
+
+#. src: angelo_agent/learn_ui.py
+msgid "Guide me step-by-step (Coach)"
 msgstr "นำ​ทาง​ที​ละ​ขั้น (โค้ช)"
 
 #. src: angelo_agent/learn_ui.py
@@ -29097,6 +29149,10 @@ msgstr "พร็​อก​ซี​ฉาก​หนัก​และ​ก
 msgid "Heel Pivot"
 msgstr "จุดหมุนส้นเท้า"
 
+#. src: angelo_agent/studio_workflows.py
+msgid "HEIGHT"
+msgstr "ความสูง"
+
 #. src: angelo_agent/bake_maps_text.py
 #. src: angelo_agent/hair_hm_ops.py
 #. src: angelo_agent/hair_texture_ui.py
@@ -29108,10 +29164,6 @@ msgstr "จุดหมุนส้นเท้า"
 #. src: bpy.types.ANGELO_OT_image_to_pbr_preview.channel:'HEIGHT'
 #. src: bpy.types.ANGELO_PG_hair_hm_controls.band_v
 msgid "Height"
-msgstr "ความสูง"
-
-#. src: angelo_agent/studio_workflows.py
-msgid "HEIGHT"
 msgstr "ความสูง"
 
 #. src: bpy.types.ANGELO_FlowPlaceCharacterNode.height
@@ -30377,6 +30429,10 @@ msgstr "นำเข้า​ไฟล์​ภาพ​สู่​คลัง
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Import and export all supported 3D and CAD formats headlessly in background MCP and Angelo Server, including FBX, glTF, USD and OBJ."
 msgstr "นำเข้าและส่งออกไฟล์ 3D และ CAD ที่รองรับทั้งหมดแบบไร้หน้าต่างใน MCP เบื้องหลังและ Angelo Server รวมถึง FBX, glTF, USD และ OBJ"
+
+#. src: angelo_agent/ref_sandbox_ui.py
+msgid "Import any 3D garment (.glb/.obj/.fbx/.stl/.ply) or 2D pattern (.svg/.dxf) and fit it live"
+msgstr "นำเข้าเสื้อผ้า 3D (.glb/.obj/.fbx/.stl/.ply) หรือแพตเทิร์น 2D (.svg/.dxf) แล้วปรับสวมแบบเรียลไทม์"
 
 # Machine-produced; pending native review.
 #. src: source/blender/editors/undo/angelo_undo.cc
@@ -33127,16 +33183,16 @@ msgstr "ตรวจสอบ​ล่าสุด {when}"
 msgid "Last Export: {tris} tris · {anim} MiB anim · #{sha}"
 msgstr "ส่ง​ออก​ล่าสุด: {tris} สามเหลี่ยม · แอนิเมชัน {anim} MiB · #{sha}"
 
-#. src: angelo_agent/shot_capture_ui.py
-msgid "last frame"
-msgstr "เฟรมสุดท้าย"
-
 #. src: angelo_agent/studio_video_ui.py
 #. src: bpy.types.ANGELO_OT_camera_autofocus_bake.frame_end
 #. src: bpy.types.ANGELO_OT_camera_autofocus_key_and_bake.frame_end
 #. src: bpy.types.ANGELO_OT_studio_files.purpose:'FRAME_LAST'
 msgid "Last frame"
 msgstr "เฟรม​สุดท้าย"
+
+#. src: angelo_agent/shot_capture_ui.py
+msgid "last frame"
+msgstr "เฟรมสุดท้าย"
 
 #. src: bpy.types.ANGELO_OT_export_vmd.frame_end
 msgid "Last frame to bake when Use Scene Frame Range is off"
@@ -33614,13 +33670,13 @@ msgstr "มือ​ซ้าย"
 msgid "Left heel"
 msgstr "ส้น​เท้า​ซ้าย"
 
-#. src: angelo_agent/rig_auto_session.py
-msgid "Left hip"
-msgstr "สะโพก​ซ้าย"
-
 #. src: bpy.types.ANGELO_OT_garment_procedural_shell.pocket_side:'LEFT_HIP'
 msgid "Left Hip"
 msgstr "สะโพกซ้าย"
+
+#. src: angelo_agent/rig_auto_session.py
+msgid "Left hip"
+msgstr "สะโพก​ซ้าย"
 
 #. src: bpy.types.ANGELO_OT_ref_board_load_images.left_path
 msgid "Left Image"
@@ -34435,10 +34491,6 @@ msgctxt "Operator"
 msgid "Live Eye Motion & Auto-Blink"
 msgstr "ขยับ​ตา​สด​และ​กะพริบ​ตา​อัตโนมัติ"
 
-#. src: angelo_agent/face_rig_card_live.py
-msgid "Live face capture"
-msgstr "จับ​ภาพ​ใบหน้า​แบบ​สด"
-
 #. src: angelo_agent/face_rig_live.py
 #. src: angelo_agent/face_rig_ui.py
 #. src: angelo_agent/view3d_angelo_menu.py
@@ -34449,6 +34501,10 @@ msgstr "จับใบหน้าสด"
 msgctxt "Operator"
 msgid "Live Face Capture"
 msgstr "จับใบหน้าสด"
+
+#. src: angelo_agent/face_rig_card_live.py
+msgid "Live face capture"
+msgstr "จับ​ภาพ​ใบหน้า​แบบ​สด"
 
 #. src: angelo_agent/face_rig_live.py
 msgid "Live face capture stopped"
@@ -34602,13 +34658,13 @@ msgstr "มุมมอง​สด · {name} · แบบ​ทึบ ลด​
 msgid "Live VTuber & MoCap"
 msgstr "VTuber และ MoCap แบบ​สด"
 
-#. src: angelo_agent/chat_titles.py
-msgid "Live web preview"
-msgstr "ตัวอย่าง​เว็บ​สด"
-
 #. src: bpy.types.ANGELO_OT_web_preview
 msgctxt "Operator"
 msgid "Live Web Preview"
+msgstr "ตัวอย่าง​เว็บ​สด"
+
+#. src: angelo_agent/chat_titles.py
+msgid "Live web preview"
 msgstr "ตัวอย่าง​เว็บ​สด"
 
 #. src: angelo_agent/web_shader_ui.py
@@ -34835,12 +34891,12 @@ msgstr "กำลัง​โหลด​คีย์​ที่​บันท
 msgid "Loading Studio Models…"
 msgstr "กำลัง​โหลด​โมเดล​สตูดิโอ…"
 
-#. src: angelo_agent/library_overlay_draw.py
-msgid "Loading the library…"
-msgstr "กำลัง​โหลด​คลัง…"
-
 #. src: angelo_agent/scatter_card.py
 msgid "Loading the Library…"
+msgstr "กำลัง​โหลด​คลัง…"
+
+#. src: angelo_agent/library_overlay_draw.py
+msgid "Loading the library…"
 msgstr "กำลัง​โหลด​คลัง…"
 
 #. src: angelo_agent/session_page.py
@@ -35649,13 +35705,13 @@ msgctxt "Operator"
 msgid "Make Face Expressions"
 msgstr "สร้างสีหน้าของใบหน้า"
 
-#. src: angelo_agent/rigging_ops.py
-msgid "Make game rig"
-msgstr "สร้าง​ริก​เกม"
-
 #. src: bpy.types.ANGELO_OT_make_game_rig
 msgctxt "Operator"
 msgid "Make Game Rig"
+msgstr "สร้าง​ริก​เกม"
+
+#. src: angelo_agent/rigging_ops.py
+msgid "Make game rig"
 msgstr "สร้าง​ริก​เกม"
 
 #. src: angelo_agent/flow_window.py
@@ -36263,13 +36319,13 @@ msgstr "พื้น​ผิว MatCap"
 msgid "Match"
 msgstr "จับ​คู่"
 
-#. src: angelo_agent/cloth_refit_card.py
-msgid "Match A/T rest pose"
-msgstr "ปรับ​ให้​ตรง​ท่า​พัก A/T"
-
 #. src: bpy.types.ANGELO_OT_cloth_refit.match_rest_pose
 #. src: bpy.types.ANGELO_OT_cloth_refit_multilayer.match_rest_pose
 msgid "Match A/T Rest Pose"
+msgstr "ปรับ​ให้​ตรง​ท่า​พัก A/T"
+
+#. src: angelo_agent/cloth_refit_card.py
+msgid "Match A/T rest pose"
 msgstr "ปรับ​ให้​ตรง​ท่า​พัก A/T"
 
 #. src: angelo_agent/char_conform_card.py
@@ -36281,12 +36337,12 @@ msgstr "จับคู่ตาม UV"
 msgid "Match by UVs requires an active UV map on '{name}'"
 msgstr "การจับคู่ตาม UV ต้องมีแผนที่ UV ที่ใช้งานอยู่บน '{name}'"
 
-#. src: angelo_agent/look_card.py
-msgid "Match exposure"
-msgstr "ปรับ​การ​รับ​แสง​ให้​ตรง"
-
 #. src: bpy.types.ANGELO_OT_camera_look.match_exposure
 msgid "Match Exposure"
+msgstr "ปรับ​การ​รับ​แสง​ให้​ตรง"
+
+#. src: angelo_agent/look_card.py
+msgid "Match exposure"
 msgstr "ปรับ​การ​รับ​แสง​ให้​ตรง"
 
 #. src: bpy.types.ANGELO_OT_shape_key_sync.match_mode
@@ -36423,13 +36479,13 @@ msgstr "มอร์ฟ​วัสดุ"
 msgid "Material Preset"
 msgstr "พรี​เซ็ต​วัสดุ"
 
-#. src: bpy.types.ANGELO_FlowSceneCaptureNode.shading:'MATERIAL'
-msgid "Material preview"
-msgstr "ตัวอย่าง​วัสดุ"
-
 #. src: angelo_agent/image_to_pbr_card.py
 msgid "Material Preview"
 msgstr "ดูตัวอย่าง​วัสดุ"
+
+#. src: bpy.types.ANGELO_FlowSceneCaptureNode.shading:'MATERIAL'
+msgid "Material preview"
+msgstr "ตัวอย่าง​วัสดุ"
 
 #. src: angelo_agent/decal_tool.py
 msgid "Material Preview shows the decals as they render"
@@ -36751,10 +36807,6 @@ msgstr "วัด​แถว​ที่​มองเห็น​หนึ่
 msgid "Measure avatar body and garment circumferences against standard size charts to compute tailoring ease"
 msgstr "วัดเส้นรอบลำตัวอวตารและเสื้อผ้าเทียบกับตารางไซส์มาตรฐานเพื่อคำนวณระยะเผื่อในการตัดเย็บ"
 
-#. src: angelo_agent/flesh.py
-msgid "Measure body"
-msgstr "วัดร่างกาย"
-
 #. src: source/blender/modifiers/intern/MOD_flesh.cc
 msgid "Measure Body"
 msgstr "วัดร่างกาย"
@@ -36762,6 +36814,10 @@ msgstr "วัดร่างกาย"
 #. src: bpy.types.ANGELO_OT_flesh_measure
 msgctxt "Operator"
 msgid "Measure Body"
+msgstr "วัดร่างกาย"
+
+#. src: angelo_agent/flesh.py
+msgid "Measure body"
 msgstr "วัดร่างกาย"
 
 #. src: bpy.types.ANGELO_OT_garment_measure_ease
@@ -37411,13 +37467,13 @@ msgctxt "Angelo"
 msgid "Metallic"
 msgstr "ความ​เป็น​โลหะ"
 
+#. src: bpy.types.ANGELO_OT_image_to_pbr_generate.generate_metallic
+msgid "Metallic Map"
+msgstr "แมป​ความ​เป็น​โลหะ"
+
 #. src: angelo_agent/image_to_pbr_ui.py
 #. src: bpy.types.ANGELO_OT_image_to_pbr_preview.channel:'METALLIC'
 msgid "Metallic map"
-msgstr "แมป​ความ​เป็น​โลหะ"
-
-#. src: bpy.types.ANGELO_OT_image_to_pbr_generate.generate_metallic
-msgid "Metallic Map"
 msgstr "แมป​ความ​เป็น​โลหะ"
 
 #. src: bpy.types.ANGELO_OT_export_dxf.units:'METERS'
@@ -37895,15 +37951,15 @@ msgstr "จำลอง MLS-MPM"
 msgid "MLS-MPM Snow, Sand & Continuum Physics"
 msgstr "ฟิสิกส์​หิมะ ทราย และ​สสาร​ต่อ​เนื่อง MLS-MPM"
 
-#. src: angelo_agent/garment_pattern_editor_layout.py
-#. src: angelo_agent/jewelry_card_spec.py
-msgid "mm"
-msgstr "mm"
-
 #. src: angelo_agent/sky_card_dates.py
 msgctxt "Date entry"
 msgid "MM"
 msgstr "MM"
+
+#. src: angelo_agent/garment_pattern_editor_layout.py
+#. src: angelo_agent/jewelry_card_spec.py
+msgid "mm"
+msgstr "mm"
 
 #. src: angelo_agent/jewelry_card_spec.py
 msgid "mm Scale"
@@ -38706,16 +38762,16 @@ msgstr "การ\\u200bวาง\\u200bฐาน\\u200bเล็บ"
 msgid "Name"
 msgstr "ชื่อ"
 
+#. src: angelo_agent/detail_keys.py
+msgctxt "Angelo"
+msgid "Name"
+msgstr "ชื่อ"
+
 #. src: angelo_agent/scatter_card.py
 #. src: angelo_agent/scatter_card_system.py
 #. src: angelo_agent/ui.py
 #. src: scripts/startup/bl_ui/space_userpref.py
 msgid "name"
-msgstr "ชื่อ"
-
-#. src: angelo_agent/detail_keys.py
-msgctxt "Angelo"
-msgid "Name"
 msgstr "ชื่อ"
 
 #. src: angelo_agent/personal_endpoint_sheet.py
@@ -39044,16 +39100,16 @@ msgstr "การ​ลบ​มุม​ใหม่: กว้าง {width}, 
 msgid "New character"
 msgstr "ตัวละคร​ใหม่"
 
-#. src: angelo_agent/chat_notices.py
-#. src: angelo_agent/conversations_popover.py
-#. src: angelo_agent/ui_text.py
-msgid "New chat"
-msgstr "แชทใหม่"
-
 #. src: angelo_agent/ui.py
 #. src: bpy.types.ANGELO_OT_new_chat
 msgctxt "Operator"
 msgid "New Chat"
+msgstr "แชทใหม่"
+
+#. src: angelo_agent/chat_notices.py
+#. src: angelo_agent/conversations_popover.py
+#. src: angelo_agent/ui_text.py
+msgid "New chat"
 msgstr "แชทใหม่"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -40043,12 +40099,6 @@ msgstr "ไม่​เชิง​เส้น (KES)"
 msgid "None"
 msgstr "ไม่มี"
 
-#. src: angelo_agent/rig_auto_receipt.py
-#. src: angelo_agent/skeleton_checks.py
-#. src: angelo_agent/uv_checker_card.py
-msgid "none"
-msgstr "ไม่มี"
-
 #. src: angelo_agent/light_card.py
 #. src: angelo_agent/light_ui.py
 #. src: bpy.types.ANGELO_OT_light_shape.gobo:'NONE'
@@ -40058,6 +40108,12 @@ msgstr "ไม่มี"
 msgctxt "Angelo"
 msgid "None"
 msgstr "ไม่​มี"
+
+#. src: angelo_agent/rig_auto_receipt.py
+#. src: angelo_agent/skeleton_checks.py
+#. src: angelo_agent/uv_checker_card.py
+msgid "none"
+msgstr "ไม่มี"
 
 #. src: angelo_agent/skeleton_checks.py
 msgid "none ({format})"
@@ -40212,13 +40268,13 @@ msgstr "ไม่ได้​เชื่อมต่อ: ไม่พบ​ค�
 msgid "Not enough credits"
 msgstr "เครดิต​ไม่​พอ"
 
-#. src: angelo_agent/chosen_tools.py
-msgid "not enough free disk space"
-msgstr "พื้นที่ดิสก์ว่างไม่เพียงพอ"
-
 #. src: angelo_agent/component_packs_ui.py
 msgid "Not enough free disk space"
 msgstr "พื้นที่\\u200bว่าง\\u200bใน\\u200bดิสก์\\u200bไม่\\u200bเพียง\\u200bพอ"
+
+#. src: angelo_agent/chosen_tools.py
+msgid "not enough free disk space"
+msgstr "พื้นที่ดิสก์ว่างไม่เพียงพอ"
 
 #. src: bpy.types.SubsurfModifier.gpu_subdivision_status:'NOT_EVALUATED'
 #. src: source/blender/makesrna/intern/rna_modifier.cc
@@ -40842,10 +40898,6 @@ msgstr "โหมดการบดบัง"
 msgid "Off"
 msgstr "ปิด"
 
-#. src: angelo_agent/light_card.py
-msgid "off"
-msgstr "ปิด"
-
 #. src: angelo_agent/learn_cards.py
 #. src: angelo_agent/learn_resolver.py
 #. src: angelo_agent/sky_ui.py
@@ -40857,6 +40909,10 @@ msgstr "ปิด"
 #. src: angelo_agent/flesh_logic.py
 msgctxt "Flesh"
 msgid "Off"
+msgstr "ปิด"
+
+#. src: angelo_agent/light_card.py
+msgid "off"
 msgstr "ปิด"
 
 #. src: angelo_agent/animator_pack_card_text.py
@@ -43085,13 +43141,13 @@ msgstr "การ​สร้าง​พืช​พรรณ​ด้วย AI
 msgid "Paint"
 msgstr "วาด"
 
-#. src: angelo_agent/scatter_paint_ui.py
-msgid "paint"
-msgstr "ระบาย"
-
 #. src: angelo_agent/scatter_card_system.py
 msgctxt "Angelo"
 msgid "Paint"
+msgstr "ระบาย"
+
+#. src: angelo_agent/scatter_paint_ui.py
+msgid "paint"
 msgstr "ระบาย"
 
 #. src: angelo_agent/hair_texture_ui.py
@@ -43258,13 +43314,13 @@ msgstr "แพลเลเดียม 950"
 msgid "Palladium 950 (Pd950)"
 msgstr "แพลเลเดียม 950 (Pd950)"
 
-#. src: angelo_agent/hand_grab_verdict.py
-msgid "palm"
-msgstr "ฝ่า​มือ"
-
 #. src: angelo_agent/ref_sandbox_card.py
 msgid "Palm"
 msgstr "ฝ่า\\u200bมือ"
+
+#. src: angelo_agent/hand_grab_verdict.py
+msgid "palm"
+msgstr "ฝ่า​มือ"
 
 #. src: angelo_agent/jewelry_card.py
 msgid "Palm Thickness"
@@ -43846,11 +43902,11 @@ msgid "Patterns, Arrange & Live Drape"
 msgstr "แพทเทิร์น, จัดวาง และคลุมผ้าสด"
 
 #. src: angelo_agent/garment_pattern_editor_draw.py
-msgid "Pause"
+msgid "PAUSE"
 msgstr "หยุด​ชั่วคราว"
 
 #. src: angelo_agent/garment_pattern_editor_draw.py
-msgid "PAUSE"
+msgid "Pause"
 msgstr "หยุด​ชั่วคราว"
 
 #. src: bpy.types.ANGELO_FlowRunLine.stop
@@ -43984,12 +44040,12 @@ msgstr "ต่อไอส์แลนด์"
 msgid "Per Keyframe Segment"
 msgstr "ต่อช่วงคีย์เฟรม"
 
-#. src: angelo_agent/scatter_card.py
-msgid "Per square metre"
-msgstr "ต่อ​ตาราง​เมตร"
-
 #. src: bpy.types.ANGELO_OT_scatter.density
 msgid "Per Square Metre"
+msgstr "ต่อ​ตาราง​เมตร"
+
+#. src: angelo_agent/scatter_card.py
+msgid "Per square metre"
 msgstr "ต่อ​ตาราง​เมตร"
 
 #. src: angelo_agent/anime_card_ops.py
@@ -44549,23 +44605,23 @@ msgstr "วาง​รูป​ลอก"
 msgid "Place in Scene"
 msgstr "วางในฉาก"
 
-#. src: angelo_agent/studio_workflows.py
-msgid "Place in scene"
-msgstr "วางในฉาก"
-
 #. src: angelo_agent/flow_setup.py
 msgctxt "Angelo"
 msgid "Place in Scene"
 msgstr "วางในฉาก"
 
-#. src: angelo_agent/flow_templates.py
-msgctxt "Angelo"
-msgid "Place in scene"
-msgstr "วางในฉาก"
-
 #. src: bpy.types.ANGELO_OT_flow_place
 msgctxt "Operator"
 msgid "Place in Scene"
+msgstr "วางในฉาก"
+
+#. src: angelo_agent/studio_workflows.py
+msgid "Place in scene"
+msgstr "วางในฉาก"
+
+#. src: angelo_agent/flow_templates.py
+msgctxt "Angelo"
+msgid "Place in scene"
 msgstr "วางในฉาก"
 
 #. src: angelo_agent/flow_nodes.py
@@ -45510,6 +45566,10 @@ msgstr "ท่าแก้ไข RBF ใน Pose-Space บน {objects} จะ�
 msgid "Posed Target Mesh"
 msgstr "เมชเป้าหมายที่จัดท่าแล้ว"
 
+#. src: angelo_agent/ref_sandbox_ui.py
+msgid "Posed {limb} with live cloth drape."
+msgstr "จัดท่า {limb} พร้อมจำลองผ้าแบบเรียลไทม์แล้ว"
+
 #. src: angelo_agent/rigging_ops.py
 msgid "Posed, but the rig holds these away from their targets: {bones}"
 msgstr "จัด​ท่า​แล้ว แต่​ริก​ยึด​ส่วน​เหล่านี้​ไว้​ห่าง​จาก​เป้าหมาย: {bones}"
@@ -45724,6 +45784,10 @@ msgstr "การ​ปรากฏ​ตัว"
 #. src: bpy.types.ANGELO_OT_export_dxf.projection:'3D'
 msgid "Preserve 3D coordinates"
 msgstr "รักษา​พิกัด 3D"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve active multi-key shape keys on headless GLB and FBX exports while selectively baking modifiers on static meshes, and add GLB readback and case-safe overwrite guards."
+msgstr "รักษาเชปคีย์หลายคีย์ที่ใช้งานอยู่ในการส่งออก GLB และ FBX แบบไร้หน้าต่างพร้อมเบกมอดิไฟเออร์เฉพาะเมชสถิต และเพิ่มการตรวจสอบไฟล์ GLB กลับพร้อมระบบป้องกันการเขียนทับอย่างปลอดภัย"
 
 #. src: source/blender/makesrna/intern/rna_object_api.cc
 msgid "Preserve all data layers in the mesh, like UV maps and vertex groups. By default Angelo only computes the subset of data layers needed for viewport display and rendering, for better performance."
@@ -46018,15 +46082,15 @@ msgstr "7 วัน​ก่อน​หน้า"
 msgid "Price on Fab: {price}"
 msgstr "ราคาบน Fab: {price}"
 
+#. src: angelo_agent/foliage_gen_spec.py
+msgid "Price unknown"
+msgstr "ไม่​ทราบ​ราคา"
+
 #. src: angelo_agent/flow_approvals.py
 #. src: angelo_agent/photo_drop_choices.py
 #. src: angelo_agent/provider_registry.py
 msgid "price unknown"
 msgstr "ไม่ทราบราคา"
-
-#. src: angelo_agent/foliage_gen_spec.py
-msgid "Price unknown"
-msgstr "ไม่​ทราบ​ราคา"
 
 #. src: angelo_agent/media_disclosure.py
 msgid "Price unknown · confirmation before run"
@@ -46196,12 +46260,12 @@ msgstr "หน้าตัด: {profile}"
 msgid "Programmatically paint, erase, stamp, fill, or reapply multi-species foliage along a path"
 msgstr "ระบาย ลบ ประทับ เติม หรือ​นำ​ไป​ใช้​ใหม่​กับ​พืช​พรรณ​หลาย​ชนิด​พันธุ์​ตาม​เส้น​ทาง​โดย​อัตโนมัติ"
 
-#. src: angelo_agent/session_page.py
-msgid "Progress"
-msgstr "ความคืบหน้า"
-
 #. src: angelo_agent/studio_workflows.py
 msgid "PROGRESS"
+msgstr "ความคืบหน้า"
+
+#. src: angelo_agent/session_page.py
+msgid "Progress"
 msgstr "ความคืบหน้า"
 
 #. src: angelo_agent/animator_sliders.py
@@ -47082,6 +47146,14 @@ msgstr "ความแปรผันของรัศมี"
 #. src: bpy.types.ANGELO_OT_hair_texture_studio_bake.colorway:'RAINY_BLUE'
 msgid "Rainy Blue"
 msgstr "ฟ้า​วัน​ฝน"
+
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Raise Front"
+msgstr "ยกไปด้านหน้า"
+
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Raise Side"
+msgstr "ยกไปด้านข้าง"
 
 #. src: bpy.types.ANGELO_OT_detail_panels.raise_chance
 msgid "Raised"
@@ -48007,6 +48079,10 @@ msgstr "ทำ​แผ่น​ใหม่"
 #. src: angelo_agent/ref_sandbox_card.py
 msgid "Redrape"
 msgstr "คลุม​ผ้า​ใหม่"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Reduce cold-start time across Windows, macOS and Linux by lazily initializing FFmpeg, OpenVDB and USD confinement on first use, checking Windows policies before importing networking modules and expanding packed bytecode caches."
+msgstr "ลดเวลาเปิดแบบเย็นบน Windows, macOS และ Linux โดยเริ่มการทำงาน FFmpeg, OpenVDB และการจำกัดขอบเขต USD เมื่อใช้งานครั้งแรก ตรวจสอบนโยบาย Windows ก่อนนำเข้าโมดูลเครือข่าย และขยายแคชไบต์โค้ด"
 
 #. src: angelo_agent/engine_export_card.py
 msgid "Reduce triangles or texture resolution so the exported .glb or .fbx stays under 20 MB"
@@ -49074,14 +49150,14 @@ msgstr "ดูตัวอย่างการเรนเดอร์ “{name
 msgid "Render Queue Offset"
 msgstr "ระยะ​เยื้อง​คิว​เรนเด​อร์"
 
-#. src: angelo_agent/render_region.py
-#. src: angelo_agent/render_region_pills.py
-msgid "Render region"
-msgstr "เรนเดอร์บางส่วน"
-
 #. src: bpy.types.ANGELO_OT_render_region_input
 msgctxt "Operator"
 msgid "Render Region"
+msgstr "เรนเดอร์บางส่วน"
+
+#. src: angelo_agent/render_region.py
+#. src: angelo_agent/render_region_pills.py
+msgid "Render region"
 msgstr "เรนเดอร์บางส่วน"
 
 #. src: bpy.types.ANGELO_OT_render_region_again
@@ -49356,6 +49432,10 @@ msgstr "แทนที่รายการเดิม"
 #. src: bpy.types.ANGELO_OT_export_action_clips.replace_existing
 msgid "Replace Existing Clip Files"
 msgstr "แทนที่​ไฟล์​คลิป​ที่​มี​อยู่"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Replace field-name Base64 exemptions with strict binary magic-byte detection so spoofed payloads stay redacted without corrupting real image data."
+msgstr "แทนที่ข้อยกเว้น Base64 ตามชื่อฟิลด์ด้วยการตรวจจับเมจิกไบต์แบบไบนารีที่เข้มงวด เพื่อให้เพย์โหลดปลอมยังคงถูกปิดบังโดยไม่ทำให้ข้อมูลภาพจริงเสียหาย"
 
 #. src: angelo_agent/providers_menu.py
 #. src: angelo_agent/providers_page_model.py
@@ -49747,14 +49827,14 @@ msgstr "แก้​ทะลุ {digits} แล้ว"
 msgid "Respect the private mesh's hidden faces"
 msgstr "เคารพ​หน้า​ที่​ซ่อน​ของ​เมช​ส่วนตัว"
 
-#. src: angelo_agent/cloth_refit_ui.py
-msgid "rest"
-msgstr "ท่า​พัก"
-
 #. src: bpy.types.ANGELO_OT_detail_cables.rest
 #. src: bpy.types.ANGELO_OT_hand_grab_prop.start_from:'REST'
 msgid "Rest"
 msgstr "พัก"
+
+#. src: angelo_agent/cloth_refit_ui.py
+msgid "rest"
+msgstr "ท่า​พัก"
 
 #. src: bpy.types.TensionModifier.rest_attribute
 msgid "Rest Attribute"
@@ -50203,14 +50283,14 @@ msgstr "รีทาร์เก็ต​และ​ตรึง​เท้า
 msgid "Retarget and layer a 60 fps Handcraft motion onto the active character armature"
 msgstr "รีทาร์เก็ต​และ​ซ้อน​ชั้น​การ​เคลื่อน​ไหว Handcraft 60 fps ลง​บน​โครงร่าง​ตัว​ละคร​ที่​ใช้งาน​อยู่"
 
-#. src: angelo_agent/learn_routes_angelo_text.py
-#. src: angelo_agent/rigging_ops.py
-msgid "Retarget animation"
-msgstr "รีทาร์เก็ต​แอนิเมชัน"
-
 #. src: bpy.types.ANGELO_OT_retarget_animation
 msgctxt "Operator"
 msgid "Retarget Animation"
+msgstr "รีทาร์เก็ต​แอนิเมชัน"
+
+#. src: angelo_agent/learn_routes_angelo_text.py
+#. src: angelo_agent/rigging_ops.py
+msgid "Retarget animation"
 msgstr "รีทาร์เก็ต​แอนิเมชัน"
 
 #. src: bpy.types.ANGELO_OT_garment_procedural_shell.operation:'RETARGET_BODY_SHAPE'
@@ -50855,13 +50935,13 @@ msgstr "มือ​ขวา"
 msgid "Right heel"
 msgstr "ส้น​เท้า​ขวา"
 
-#. src: angelo_agent/rig_auto_session.py
-msgid "Right hip"
-msgstr "สะโพก​ขวา"
-
 #. src: bpy.types.ANGELO_OT_garment_procedural_shell.pocket_side:'RIGHT_HIP'
 msgid "Right Hip"
 msgstr "สะโพกขวา"
+
+#. src: angelo_agent/rig_auto_session.py
+msgid "Right hip"
+msgstr "สะโพก​ขวา"
 
 #. src: bpy.types.ANGELO_OT_ref_board_load_images.right_path
 msgid "Right Image"
@@ -53145,14 +53225,14 @@ msgstr "ฉาก"
 msgid "Scene Batch Pipeline Flow"
 msgstr "โฟลว์​ไปป์​ไลน์​ฉาก​แบบ​ชุด"
 
-#. src: bpy.types.ANGELO_FlowSceneCaptureNode.framing:'CAMERA'
-msgid "Scene camera"
-msgstr "กล้องของฉาก"
-
 #. src: angelo_agent/blockout_video_card.py
 #. src: bpy.types.ANGELO_OT_blockout_video_render.camera_move:'SCENE_CAMERA'
 msgid "Scene Camera"
 msgstr "กล้อง​ของ​ฉาก"
+
+#. src: bpy.types.ANGELO_FlowSceneCaptureNode.framing:'CAMERA'
+msgid "Scene camera"
+msgstr "กล้องของฉาก"
 
 #. src: angelo_agent/detail_keys.py
 msgctxt "Angelo"
@@ -53173,15 +53253,15 @@ msgstr "จับภาพฉาก"
 msgid "Scene changed while generating foliage"
 msgstr "ฉาก​ถูก​เปลี่ยนแปลง​ขณะ​สร้าง​พืช​พรรณ"
 
-#. src: angelo_agent/approval_families.py
-msgid "Scene changes"
-msgstr "การเปลี่ยนแปลง​ฉาก"
-
 #. src: angelo_agent/chat_band_overflow.py
 #. src: bpy.types.ANGELO_OT_changes
 msgctxt "Operator"
 msgid "Scene Changes"
 msgstr "การเปลี่ยนแปลงฉาก"
+
+#. src: angelo_agent/approval_families.py
+msgid "Scene changes"
+msgstr "การเปลี่ยนแปลง​ฉาก"
 
 #. src: angelo_agent/v30_pipeline_card.py
 msgid "Scene Checkpoint Name"
@@ -54915,13 +54995,13 @@ msgctxt "Operator"
 msgid "Semantic Local & Studio Asset Search"
 msgstr "ค้นหาแอสเซตในเครื่องและสตูดิโอเชิงความหมาย"
 
-#. src: angelo_agent/chat_composer.py
-msgid "send"
-msgstr "ส่ง"
-
 #. src: angelo_agent/chat_destinations.py
 #. src: angelo_agent/chat_pending.py
 msgid "Send"
+msgstr "ส่ง"
+
+#. src: angelo_agent/chat_composer.py
+msgid "send"
 msgstr "ส่ง"
 
 #. src: angelo_agent/chat_composer.py
@@ -55121,12 +55201,12 @@ msgstr "ส่ง​ระหว่าง​ที่ Angelo ทำงาน"
 msgid "Separate Accessory UV Map"
 msgstr "แยก UV Map ของ​เครื่องประดับ"
 
-#. src: angelo_agent/bake_maps_text.py
-msgid "Separate maps"
-msgstr "แยก​แมป"
-
 #. src: bpy.types.ANGELO_OT_bake_maps.packing:'SEPARATE'
 msgid "Separate Maps"
+msgstr "แยก​แมป"
+
+#. src: angelo_agent/bake_maps_text.py
+msgid "Separate maps"
 msgstr "แยก​แมป"
 
 #. src: bpy.types.AngeloVRMConfig.avatar_permission:'onlySeparatelyLicensedPerson'
@@ -55387,13 +55467,13 @@ msgstr "ตั้งค่า​โดย​องค์กร​ใน​คอ
 msgid "Set up by your organization's IT policy"
 msgstr "ตั้งค่า​โดย​นโยบาย IT ของ​องค์กร"
 
-#. src: angelo_agent/flesh.py
-msgid "Set up flesh"
-msgstr "ตั้งค่าเนื้อหนัง"
-
 #. src: bpy.types.ANGELO_OT_flesh
 msgctxt "Operator"
 msgid "Set Up Flesh"
+msgstr "ตั้งค่าเนื้อหนัง"
+
+#. src: angelo_agent/flesh.py
+msgid "Set up flesh"
 msgstr "ตั้งค่าเนื้อหนัง"
 
 #. src: angelo_agent/motion_between_text.py
@@ -56841,11 +56921,11 @@ msgid "Simplify's Max Subdivision is {viewport} in the viewport and {render} in 
 msgstr "Max Subdivision ของ Simplify เป็น {viewport} ใน​วิว​พอร์ต และ {render} ใน​การ​เรนเดอร์"
 
 #. src: angelo_agent/garment_pattern_editor_draw.py
-msgid "Simulate"
+msgid "SIMULATE"
 msgstr "จำลอง"
 
 #. src: angelo_agent/garment_pattern_editor_draw.py
-msgid "SIMULATE"
+msgid "Simulate"
 msgstr "จำลอง"
 
 #. src: source/blender/makesrna/intern/rna_wm_api.cc
@@ -56860,12 +56940,12 @@ msgstr "จำลองฟิสิกส์ผ้าหรือซอฟต์
 msgid "Simulate Frames (Headless)"
 msgstr "จำลอง​เฟรม (โหมด​ไม่​แสดง​หน้า​จอ)"
 
-#. src: bpy.types.ANGELO_OT_fracture_bake_shards.rigid_body_start:'ACTIVE'
-msgid "Simulate immediately"
-msgstr "จำลอง​ทันที"
-
 #. src: bpy.types.ANGELO_OT_garment_pattern_template.simulate
 msgid "Simulate Immediately"
+msgstr "จำลอง​ทันที"
+
+#. src: bpy.types.ANGELO_OT_fracture_bake_shards.rigid_body_start:'ACTIVE'
+msgid "Simulate immediately"
 msgstr "จำลอง​ทันที"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -58518,6 +58598,10 @@ msgid "Speed"
 msgstr "ความ​เร็ว"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Speed up multi-agent scene assembly and privacy checks by up to 6x across macOS, Windows and Linux with native C++ scanning."
+msgstr "เร่งความเร็วการประกอบฉากหลายเอเจนต์และตรวจสอบความเป็นส่วนตัวสูงสุด 6 เท่าบน macOS, Windows และ Linux ด้วยการสแกน C++ เนทีฟ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Speed up multi-view rendering, EEVEE animation playback, warm startup and undo memory while lowering GPU memory usage and Windows startup library load time across macOS, Windows and Linux."
 msgstr "เพิ่ม​ความ​เร็ว​ใน​การ​เรนเดอร์​หลาย​มุม​มอง การ​เล่น​แอนิเมชัน EEVEE การ​เริ่ม​ต้น​แบบ​อุ่น และ​หน่วย​ความ​จำ​การ​เลิก​ทำ พร้อม​ลด​การ​ใช้​หน่วย​ความ​จำ GPU และ​เวลา​โหลด​ไลบรารี​ตอน​เริ่ม​ต้น​บน Windows ทั้ง​บน macOS, Windows และ Linux"
 
@@ -58580,13 +58664,13 @@ msgstr "ทาง​ใบ​โค้ง​เวียน​ออก​จา
 msgid "Splat Count"
 msgstr "จำนวนสแปลต"
 
-#. src: angelo_agent/splat_mesh.py
-msgid "Splats to mesh"
-msgstr "Splats เป็นเมช"
-
 #. src: bpy.types.ANGELO_OT_splat_to_mesh
 msgctxt "Operator"
 msgid "Splats to Mesh"
+msgstr "Splats เป็นเมช"
+
+#. src: angelo_agent/splat_mesh.py
+msgid "Splats to mesh"
 msgstr "Splats เป็นเมช"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -59034,16 +59118,16 @@ msgstr "เริ่ม​การ​ป้อน​ด้วย​เสีย
 msgid "Start Frame"
 msgstr "เฟรมเริ่มต้น"
 
+#. src: bpy.types.ANGELO_OT_hand_grab_prop.start_from
+#. src: bpy.types.ANGELO_OT_pixel_art.source
+msgid "Start From"
+msgstr "เริ่ม​จาก"
+
 #. src: angelo_agent/chat_destinations.py
 #. src: angelo_agent/chosen_tools.py
 #. src: angelo_agent/pixel_art_card.py
 msgid "Start from"
 msgstr "เริ่มจาก"
-
-#. src: bpy.types.ANGELO_OT_hand_grab_prop.start_from
-#. src: bpy.types.ANGELO_OT_pixel_art.source
-msgid "Start From"
-msgstr "เริ่ม​จาก"
 
 #. src: angelo_agent/chosen_tools.py
 msgid "Start from a base mesh"
@@ -59330,6 +59414,10 @@ msgstr "ความ​ลาด​ชัน​สุด"
 msgid "Steering"
 msgstr "แทรก​ข้อความ"
 
+#. src: angelo_agent/arch_cad_card.py
+msgid "STEP"
+msgstr "STEP"
+
 #. src: angelo_agent/mograph_fields_card.py
 #. src: angelo_agent/motion_combo_text.py
 #. src: bpy.types.ANGELO_OT_anim_layer.step
@@ -59339,10 +59427,6 @@ msgstr "แทรก​ข้อความ"
 #. src: bpy.types.ANGELO_OT_motion_combo_revise_gap.style:'STEP'
 msgid "Step"
 msgstr "ขั้นตอน"
-
-#. src: angelo_agent/arch_cad_card.py
-msgid "STEP"
-msgstr "STEP"
 
 #. src: angelo_agent/detail_keys.py
 msgctxt "Angelo"
@@ -59802,6 +59886,10 @@ msgstr "เลิก​รอ​เบราว์เซอร์​และ​
 msgid "Stop Web Preview"
 msgstr "หยุด​ตัวอย่าง​เว็บ"
 
+#. src: angelo_agent/flow_nodes.py
+msgid "STOPPED"
+msgstr "หยุดแล้ว"
+
 #. src: angelo_agent/activity_text.py
 #. src: angelo_agent/bake_maps_card.py
 #. src: angelo_agent/chat_goal.py
@@ -59811,10 +59899,6 @@ msgstr "หยุด​ตัวอย่าง​เว็บ"
 #. src: angelo_agent/stop_notice.py
 #. src: angelo_agent/studio_state.py
 msgid "Stopped"
-msgstr "หยุดแล้ว"
-
-#. src: angelo_agent/flow_nodes.py
-msgid "STOPPED"
 msgstr "หยุดแล้ว"
 
 #. src: angelo_agent/unreal_render_ui.py
@@ -60194,14 +60278,14 @@ msgstr "ช่วง​การ​ยืด"
 msgid "Stretch shown as full red (0.25 is 25% longer than at rest)"
 msgstr "การ​ยืด​ที่​แสดง​เป็น​สี​แดง​เต็ม​ที่ (0.25 คือ​ยาว​กว่า​ตอน​พัก 25%)"
 
+#. src: bpy.types.ANGELO_OT_cloth_refit.stiffness
+msgid "Stretch Stiffness"
+msgstr "ความ​แข็ง​การ​ยืด"
+
 #. src: angelo_agent/cloth_fabric_ops.py
 #. src: bpy.types.ANGELO_OT_fabric_physics.stretch_scale
 msgid "Stretch stiffness"
 msgstr "ความแข็งตึงการยืด"
-
-#. src: bpy.types.ANGELO_OT_cloth_refit.stiffness
-msgid "Stretch Stiffness"
-msgstr "ความ​แข็ง​การ​ยืด"
 
 #. src: bpy.types.ANGELO_Preferences.strict_rna_guardrails
 msgid "Strict RNA guardrails"
@@ -60714,6 +60798,10 @@ msgstr "ส่ง​พื้นผิว​ให้​เอนจิน​ห
 msgid "Support Claude Opus 5.6 and Sonnet 5.6 in Claude connections and require Claude Code 2.1.354 or newer so both models show up automatically."
 msgstr "รองรับ Claude Opus 5.6 และ Sonnet 5.6 ในการเชื่อมต่อ Claude และกำหนดให้ใช้ Claude Code 2.1.354 ขึ้นไปเพื่อให้ทั้งสองโมเดลแสดงขึ้นโดยอัตโนมัติ"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Support custom garment uploads, upgraded rigged hand geometry, reactive cloth physics and EEVEE study lighting looks inside Reference Studio."
+msgstr "รองรับการอัปโหลดเสื้อผ้าที่กำหนดเอง โครงสร้างมือติดริกที่อัปเกรดใหม่ ฟิสิกส์ผ้าตอบสนอง และลุคจัดแสงเพื่อการศึกษาด้วย EEVEE ใน Reference Studio"
+
 #. src: angelo_agent/char_pose_ops.py
 #. src: bpy.types.ANGELO_OT_char_pose_support.plane_z
 msgid "Support Floor Z (m)"
@@ -60726,6 +60814,10 @@ msgstr "รองรับการนำเข้าแบบไร้หน้
 #. src: source/blender/editors/mesh/editmesh_bevel_edit.cc
 msgid "Support Ratio"
 msgstr "อัตราส่วน​ที่​รองรับ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Support synchronous rendered looks and still-render jobs in headless background mode with Cycles time limits and confined staging."
+msgstr "รองรับมุมมองเรนเดอร์แบบซิงโครนัสและงานเรนเดอร์ภาพนิ่งในโหมดเบื้องหลังไร้หน้าต่าง พร้อมจำกัดเวลา Cycles และพื้นที่พักไฟล์แบบจำกัดขอบเขต"
 
 #. src: bpy.types.ANGELO_OT_detail_cables.surface
 #. src: bpy.types.ANGELO_OT_foliage_species_op.surface
@@ -61125,12 +61217,12 @@ msgstr "ซิงก์"
 msgid "Sync 3D Mirror"
 msgstr "ซิงค์สะท้อน 3D"
 
-#. src: angelo_agent/cloth_refit_card.py
-msgid "Sync body shape keys"
-msgstr "ซิงก์​เชปคีย์​ร่างกาย"
-
 #. src: bpy.types.ANGELO_OT_cloth_refit_export.sync_body_shape_keys
 msgid "Sync Body Shape Keys"
+msgstr "ซิงก์​เชปคีย์​ร่างกาย"
+
+#. src: angelo_agent/cloth_refit_card.py
+msgid "Sync body shape keys"
 msgstr "ซิงก์​เชปคีย์​ร่างกาย"
 
 #. src: angelo_agent/v27_char_card.py
@@ -61426,13 +61518,13 @@ msgstr "แผน​ที่ Normal แบบ Tangent-space โดย​ไม�
 msgid "Target"
 msgstr "เป้าหมาย"
 
-#. src: angelo_agent/uv_checker_card.py
-msgid "target"
-msgstr "เป้าหมาย"
-
 #. src: angelo_agent/detail_keys.py
 msgctxt "Angelo"
 msgid "Target"
+msgstr "เป้าหมาย"
+
+#. src: angelo_agent/uv_checker_card.py
+msgid "target"
 msgstr "เป้าหมาย"
 
 #. src: angelo_agent/animator_pack_card_text.py
@@ -61610,13 +61702,13 @@ msgstr "บันทึก​งาน​แล้ว"
 msgid "Taut"
 msgstr "ตึง"
 
-#. src: angelo_agent/learn_ui.py
-msgid "Teach as you work (Cards)"
-msgstr "สอน​ระหว่าง​ทำงาน (การ์ด)"
-
 #. src: bpy.types.ANGELO_OT_learn_teach
 msgctxt "Operator"
 msgid "Teach as You Work (Cards)"
+msgstr "สอน​ระหว่าง​ทำงาน (การ์ด)"
+
+#. src: angelo_agent/learn_ui.py
+msgid "Teach as you work (Cards)"
 msgstr "สอน​ระหว่าง​ทำงาน (การ์ด)"
 
 #. src: angelo_agent/animator_selection_sets.py
@@ -61776,13 +61868,6 @@ msgstr "ขนาด​กริด​ภูมิประเทศ"
 msgid "Test / Refresh"
 msgstr "ทดสอบ / รีเฟรช"
 
-#. src: angelo_agent/endpoint_sheet.py
-#. src: angelo_agent/personal_endpoint_sheet.py
-#. src: angelo_agent/providers_page_endpoints.py
-#. src: angelo_agent/providers_page_personal.py
-msgid "Test connection"
-msgstr "ทดสอบ​การ​เชื่อมต่อ"
-
 #. src: bpy.types.ANGELO_OT_server_offload_config.test_connection
 msgid "Test Connection"
 msgstr "ทดสอบ​การ​เชื่อมต่อ"
@@ -61791,6 +61876,13 @@ msgstr "ทดสอบ​การ​เชื่อมต่อ"
 #. src: bpy.types.ANGELO_OT_personal_endpoint_test
 msgctxt "Operator"
 msgid "Test Connection"
+msgstr "ทดสอบ​การ​เชื่อมต่อ"
+
+#. src: angelo_agent/endpoint_sheet.py
+#. src: angelo_agent/personal_endpoint_sheet.py
+#. src: angelo_agent/providers_page_endpoints.py
+#. src: angelo_agent/providers_page_personal.py
+msgid "Test connection"
 msgstr "ทดสอบ​การ​เชื่อมต่อ"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -66790,26 +66882,26 @@ msgstr "ทิ้ง​ตัวอย่าง​นี้ การ​เป�
 msgid "Throws away this preview only. Changes already applied stay."
 msgstr "ทิ้ง​เฉพาะ​ตัวอย่าง​นี้ การเปลี่ยนแปลง​ที่​นำไปใช้​แล้ว​ยังคงอยู่"
 
-#. src: angelo_agent/hand_grab_verdict.py
-msgid "thumb"
-msgstr "นิ้ว​โป้ง"
-
 #. src: angelo_agent/ref_sandbox_card.py
 msgid "Thumb"
+msgstr "นิ้ว​โป้ง"
+
+#. src: angelo_agent/hand_grab_verdict.py
+msgid "thumb"
 msgstr "นิ้ว​โป้ง"
 
 #. src: angelo_agent/rig_transfer_joints_draw.py
 msgid "Thumb L"
 msgstr "นิ้วโป้งซ้าย"
 
-#. src: angelo_agent/hand_grab_card.py
-msgid "Thumb opposition"
-msgstr "การ​ประกบ​นิ้วโป้ง"
-
 #. src: bpy.types.ANGELO_OT_tactile_hand_feel.thumb_opposition
 #. src: bpy.types.ANGELO_OT_tactile_hand_feel_apply.thumb_opposition
 msgid "Thumb Opposition"
 msgstr "การพับนิ้วโป้งเข้าหา"
+
+#. src: angelo_agent/hand_grab_card.py
+msgid "Thumb opposition"
+msgstr "การ​ประกบ​นิ้วโป้ง"
 
 #. src: angelo_agent/rig_transfer_joints_draw.py
 msgid "Thumb R"
@@ -67050,13 +67142,13 @@ msgstr "ไปที่"
 msgid "To bake the posed flesh, use Object > Convert > Mesh"
 msgstr "หากต้องการอบ เนื้อหนัง ในท่าโพส ให้ใช้ ออบเจ็กต์ > แปลง > เมช"
 
-#. src: angelo_agent/motion_between_text.py
-msgid "To frame"
-msgstr "ถึง​เฟรม"
-
 #. src: bpy.types.ANGELO_OT_sky.frame_end
 msgid "To Frame"
 msgstr "ถึงเฟรม"
+
+#. src: angelo_agent/motion_between_text.py
+msgid "To frame"
+msgstr "ถึง​เฟรม"
 
 #. src: angelo_agent/update_card.py
 msgid "To get updates automatically, move Angelo to your Applications folder and open it from there."
@@ -69063,10 +69155,18 @@ msgstr "กำลัง​อัปเดต​สรุป​โปรเจก
 msgid "Updating…"
 msgstr "กำลัง​อัปเดต…"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Upgrade Reference Studio with refined rigged hands, reactive pose-coupled cloth physics, custom garment uploads and EEVEE study looks."
+msgstr "อัปเกรด Reference Studio ด้วยมือติดริกที่ประณีตขึ้น ฟิสิกส์ผ้าที่ตอบสนองตามท่า การอัปโหลดชุดที่กำหนดเอง และลุคศึกษาด้วย EEVEE"
+
 #. src: source/blender/windowmanager/intern/wm_platform_support.cc
 msgctxt "WindowManager"
 msgid "Upgrading to the latest macOS version may improve Angelo support"
 msgstr "การอัปเกรดเป็น macOS รุ่นล่าสุดอาจช่วยให้รองรับ Angelo ได้ดีขึ้น"
+
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Upload"
+msgstr "อัปโหลด"
 
 #. src: angelo_agent/team_library_approvals.py
 msgid "Upload the image attached to this chat ({target}) as “{title}” · {shared}"
@@ -69555,13 +69655,13 @@ msgstr "ใช้​เฟรม​ของ​หัว​อ่าน"
 msgid "Use Point"
 msgstr "ใช้​จุด"
 
-#. src: bpy.types.ANGELO_OT_fabric_physics.reset
-msgid "Use preset defaults"
-msgstr "ใช้ค่าเริ่มต้นของพรีเซ็ต"
-
 #. src: bpy.types.ANGELO_OT_stylized_hair_highlight.use_preset_defaults
 msgid "Use Preset Defaults"
 msgstr "ใช้​ค่า​เริ่ม​ต้น​พรีเซ็ต"
+
+#. src: bpy.types.ANGELO_OT_fabric_physics.reset
+msgid "Use preset defaults"
+msgstr "ใช้ค่าเริ่มต้นของพรีเซ็ต"
 
 #. src: angelo_agent/project_brief_rebind_ui.py
 msgid "Use public brief"
@@ -69575,6 +69675,10 @@ msgstr "ใช้​โฟลเดอร์​แนะนำ"
 #. src: bpy.types.ANGELO_OT_export_vrma.use_scene_range
 msgid "Use Scene Frame Range"
 msgstr "ใช้​ช่วง​เฟรม​ของ​ฉาก"
+
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Use Selected"
+msgstr "ใช้รายการที่เลือก"
 
 #. src: angelo_agent/scatter_card.py
 msgid "Use Selection"
@@ -69883,13 +69987,13 @@ msgstr "เตรียม UV / Trim"
 msgid "UV Checker"
 msgstr "ตัว​ตรวจ UV"
 
-#. src: angelo_agent/uv_checker_card.py
-msgid "UV checker"
-msgstr "ตัว​ตรวจ UV"
-
 #. src: bpy.types.ANGELO_OT_uv_checker
 msgctxt "Operator"
 msgid "UV Checker"
+msgstr "ตัว​ตรวจ UV"
+
+#. src: angelo_agent/uv_checker_card.py
+msgid "UV checker"
 msgstr "ตัว​ตรวจ UV"
 
 #. src: angelo_agent/uv_checker.py
@@ -70448,13 +70552,13 @@ msgstr "แอ็​กชัน​กล้อง VMD หรือ​ฉาก"
 msgid "VMD verification failed for {file}: {reason}"
 msgstr "ตรวจ​สอบ VMD ไม่​สำเร็จ​สำหรับ {file}: {reason}"
 
-#. src: angelo_agent/chat_composer.py
-msgid "voice"
-msgstr "เสียง"
-
 #. src: angelo_agent/chat_destinations.py
 #. src: angelo_agent/providers_page_model.py
 msgid "Voice"
+msgstr "เสียง"
+
+#. src: angelo_agent/chat_composer.py
+msgid "voice"
 msgstr "เสียง"
 
 #. src: angelo_agent/voice_ui.py
@@ -83817,3 +83921,15 @@ msgstr "≈ {amount}"
 
 #~ msgid "Flesh squashes knees and elbows as they bend, and a chair, a hand or another body dents the flesh with a bulge around it."
 #~ msgstr "เนื้อหนังทำให้เข่าและศอกยุบเมื่องอ และเก้าอี้ มือ หรือร่างกายอื่นกดเนื้อให้บุ๋มพร้อมส่วนนูนรอบ ๆ"
+
+#: scripts/addons_core/angelo_agent/ref_sandbox_ui.py:390
+msgid "Upload Custom Garment"
+msgstr "อัปโหลดเสื้อผ้าแบบกำหนดเอง"
+
+#: CHANGELOG.md
+msgid "Respect OS display scaling and Blender Resolution Scale across Media Studio drawing, text, clipping, hit-testing and drag interactions on Windows, macOS and Linux."
+msgstr "รองรับการปรับขนาดจอแสดงผลของระบบปฏิบัติการและ Resolution Scale ของ Blender สำหรับการวาด ข้อความ การตัดขอบ การตรวจจับการคลิก และการลากวางใน Media Studio บน Windows, macOS และ Linux"
+
+#: CHANGELOG.md
+msgid "Fix Tripo Studio (MCP) image-to-3D generation by forwarding required presigned upload headers and passing a single image reference key for both Tripo 3.1 and Tripo P2."
+msgstr "แก้ไขการสร้างโมเดล 3D จากภาพผ่าน Tripo Studio (MCP) โดยส่งต่อส่วนหัวการอัปโหลดที่ลงนามล่วงหน้าตามที่กำหนด และส่งคีย์อ้างอิงภาพเพียงค่าเดียวทั้งสำหรับ Tripo 3.1 และ Tripo P2"

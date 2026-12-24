@@ -185,6 +185,10 @@ class QaHitArithmetic(unittest.TestCase):
         self.assertEqual(self.at(qa_hit.RAW, (10, 20, 40, 10), scale=2.0, rtl=True), (130, 75))
         self.assertEqual(self.at(qa_hit.mirrored_about(300), (10, 20, 40, 10), rtl=False), (100 + 270, 75))
         self.assertEqual(self.at(qa_hit.mirrored_about(None), (10, 20, 40, 10), rtl=True), (130, 75))
+        self.assertEqual(self.at(qa_hit.mirrored_about(None, scaled=True), (10, 20, 40, 10), scale=2.0, rtl=False),
+                         (160, 100))
+        self.assertEqual(self.at(qa_hit.mirrored_about(200, scaled=True), (10, 20, 40, 10), scale=2.0, rtl=True),
+                         (100 + 400 - 60, 100))
 
     def test_a_mirrored_rect_keeps_its_left_bottom_corner(self):
         with mock.patch.object(qa_hit, "ui_scale", return_value=2.0), mock.patch.object(qa_hit, "is_rtl", return_value=True):
@@ -192,7 +196,8 @@ class QaHitArithmetic(unittest.TestCase):
         self.assertEqual(self.at(qa_hit.LAYOUT, (10, 20, 40, 10), fx=0, fy=1), (110, 80))
 
     def test_from_window_is_the_inverse(self):
-        for surface in (qa_hit.LAYOUT, qa_hit.COMPOSER_TEXT, qa_hit.PIXELS, qa_hit.RAW, qa_hit.mirrored_about(250)):
+        for surface in (qa_hit.LAYOUT, qa_hit.COMPOSER_TEXT, qa_hit.PIXELS, qa_hit.RAW, qa_hit.mirrored_about(250),
+                        qa_hit.mirrored_about(200, scaled=True), qa_hit.mirrored_about(None, scaled=True)):
             for scale in (1.0, 1.25, 2.0):
                 for rtl in (False, True):
                     with mock.patch.object(qa_hit, "ui_scale", return_value=scale), \
@@ -215,8 +220,8 @@ class QaHitArithmetic(unittest.TestCase):
             "providers_page_host.py": "canvas_rtl.pointer_x(event.mouse_x - region.x, region.width), "
                                       "event.mouse_y - region.y",
             "flow_window.py": "canvas_rtl.pointer_x(event.mouse_x - region.x, region.width), event.mouse_y - region.y",
-            "studio_input.py": 'canvas_rtl.layout_x(event.mouse_x - region.x, state.get("mirror")), '
-                               "event.mouse_y - region.y",
+            "studio_input.py": 'canvas_rtl.layout_x((event.mouse_x - region.x) / scale, state.get("mirror")), '
+                               "(event.mouse_y - region.y) / scale",
         }
         for name, line in pins.items():
             self.assertIn(line, (ADDON / name.strip()).read_text(encoding="utf-8"), name)

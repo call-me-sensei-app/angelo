@@ -128,7 +128,7 @@ def capture(name):
 
 def event(kind, x=30, y=30, unicode="", ctrl=False, shift=False):
     r = region()
-    x, y = qa_hit.xy(qa_hit.mirrored_about(studio.view(area()).get("mirror")), r, x, y)   # Studio layout, as drawn.
+    x, y = qa_hit.xy(qa_hit.mirrored_about(studio.view(area()).get("mirror"), scaled=True), r, x, y)   # Studio layout, as drawn.
     value = SimpleNamespace(type=kind, value='PRESS', mouse_x=x, mouse_y=y, mouse_prev_y=y,
         unicode=unicode, ctrl=ctrl, oskey=False, alt=False, shift=shift, is_repeat=False)
     with bpy.context.temp_override(window=window(), area=area(), region=r):

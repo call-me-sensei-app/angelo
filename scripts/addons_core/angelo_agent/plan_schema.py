@@ -341,7 +341,7 @@ def _lookup_tool_schema(name, schema):
                         "views": {"type": "array", "minItems": 1, "maxItems": 4},
                         "resolution": {"type": "integer", "minimum": 64, "maximum": 2048},
                         "target": {"type": "string"}, "targets": {"type": "array", "items": {"type": "string"}},
-                        "shading": {"enum": ["SOLID", "MATERIAL", "RENDERED"]},
+                        "shading": {"enum": ["SOLID", "MATERIAL", "LIT", "RENDERED"]},
                         "reference": {"type": "string"},
                         "compare": {"enum": ["PAIR", "OVERLAY", "OUTLINE"]},
                         "attach": {"enum": ["small", "full", "none"]},

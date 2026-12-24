@@ -205,8 +205,9 @@ def sew_and_drape_garment(
             g_obj, fabric_preset if idx == 0 else None, fallback="COTTON_POPLIN",
         )
         eff_lo = (int(layer_order) if (idx == 0 and layer_order is not None) else int(meta.get("layer_order", min(4, 1 + idx))))
-        seams_raw = () if meta.get("seams_welded") else meta.get("seam_pairs", ())
-        seam_arr = np.asarray(seams_raw, dtype=np.int32).reshape(-1, 2) if seams_raw else None
+        seams_raw = () if meta.get("seams_welded") else list(meta.get("seam_pairs") or ())
+        sim_seams_raw = list(seams_raw) + list(meta.get("button_pairs") or ())
+        seam_arr = np.asarray(sim_seams_raw, dtype=np.int32).reshape(-1, 2) if sim_seams_raw else None
         if seam_arr is not None and len(seam_arr):
             n_v = len(g_verts)
             ok = (seam_arr[:, 0] >= 0) & (seam_arr[:, 0] < n_v) & (seam_arr[:, 1] >= 0) & (seam_arr[:, 1] < n_v)

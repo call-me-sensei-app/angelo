@@ -398,9 +398,8 @@ class ProgramCommitController:
             result = self._maybe_run_committed_post(call, result)
             return self.finish_tool(call, result, persist=preparation.persist if preparation else True) or result
         finally:
-            call.commit_result = None
+            call.commit_result = call.finished_preparation = call._deferred_post_renders = None
             call.committing = False
-            call.finished_preparation = None
 
     def _maybe_run_committed_post(self, call, result, *, window=None):
         from . import post_review_hooks
@@ -496,4 +495,6 @@ class ProgramCommitController:
             result = self._maybe_run_committed_post(call, result, window=getattr(executor, "window", None))
             return self.finish_tool(call, result) or result
         finally:
-            if not defer_finish: call.committing = False
+            if not defer_finish:
+                call.committing = False
+                call._deferred_post_renders = None

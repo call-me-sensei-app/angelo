@@ -79,6 +79,18 @@ def execute_read(host, shadow, executor, request):
             if not is_direct:
                 raise
             result = error_result(error, scene_changed=False)
+    if not isinstance(result, dict):
+        cancel_fn = getattr(result, "cancel", None)
+        if callable(cancel_fn):
+            try:
+                cancel_fn()
+            except Exception:  # noqa: BLE001
+                pass
+        result = {
+            "error": f"{name} returned an asynchronous pending handle in a background worker without a window loop",
+            "error_code": "UNSUPPORTED",
+            "scene_changed": False,
+        }
     credit_token = None
     evicted_tokens = []
     if is_direct:

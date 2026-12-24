@@ -172,7 +172,7 @@ def layout(window):
 def tile(area, identity):
     hit = next((r for r, action, value in studio.view(area).get("hits", []) if action == "asset" and value == identity),
                None)
-    return qa_hit.point(qa_hit.mirrored_about(studio.view(area).get("mirror")), region_of(area), hit) if hit else None
+    return qa_hit.point(qa_hit.mirrored_about(studio.view(area).get("mirror"), scaled=True), region_of(area), hit) if hit else None
 
 
 def red_near(path, xy, area):

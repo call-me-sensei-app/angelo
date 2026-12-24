@@ -2627,6 +2627,8 @@ if(WIN32)
       /DELAYLOAD:avformat-62.dll
       /DELAYLOAD:avutil-60.dll
       /DELAYLOAD:avdevice-62.dll
+      /DELAYLOAD:avfilter-11.dll
+      /DELAYLOAD:swresample-6.dll
       /DELAYLOAD:swscale-9.dll
       /DELAYLOAD:embree4.dll
       /DELAYLOAD:oslcomp.dll

@@ -287,7 +287,8 @@ def restore_scene_state(scene, view_layer, saved, created_cam, created_lights, c
             bpy.data.node_groups.remove(comp_ng)
         except Exception:
             pass
-    scene.render.engine = saved["engine"]
+    if scene.render.engine != saved["engine"]:
+        scene.render.engine = saved["engine"]
     scene.render.resolution_x = saved["res_x"]
     scene.render.resolution_y = saved["res_y"]
     scene.render.resolution_percentage = saved["res_pct"]

@@ -42,13 +42,12 @@ def measure_sleeves(frame, short, ease_m, layer_off_m):
         arm_r = radii.get(side)
         if arm_r is None:
             arm_r = np.array([1.0, 0.83, 0.62]) * max(0.03 * frame.height, 0.34 * frame.shoulder_half_x)
-        allowance = 0.60 * ease_m + layer_off_m
-        finished = arm_r + allowance * np.array([0.70, 0.65, 0.50])
+        allowance = 0.45 * ease_m + layer_off_m
+        finished = arm_r + allowance * np.array([0.62, 0.56, 0.42])
         if not short:
-            # A straight-cut sleeve needn't follow the full elbow-to-wrist
-            # taper. Limit extra ease on fitted cuts and very slender wrists.
-            extra = max(0.0, 0.80 * finished[1] - finished[2])
-            finished[2] += min(extra, 0.50 * allowance, 0.30 * arm_r[2])
+            # Tailored sleeve taper: keep wrist cuff crisp while honoring minimum forearm slope.
+            extra = max(0.0, 0.78 * finished[1] - finished[2])
+            finished[2] += min(extra, 0.42 * allowance, 0.25 * arm_r[2])
         sleeves.append(Sleeve(path, finished, upper, upper + fore, length))
     return sleeves
 
@@ -160,8 +159,9 @@ def append_sleeves(acc, sleeves, armholes, dens_m, u_start, append_fn):
     import numpy as np
 
     bodice = np.vstack(acc["verts"])
+    max_rows = 26 if dens_m <= 0.020 else 14
     for name, sign, sleeve, ring in zip(("Sleeve_Left", "Sleeve_Right"), (1.0, -1.0), sleeves, armholes):
-        n_rows = max(5, min(14, int(round(sleeve.length / dens_m)) + 1))
+        n_rows = max(6, min(max_rows, int(round(sleeve.length / dens_m)) + 1))
         pos, radius, dist = _sweep(sleeve, sign, bodice[ring], n_rows)
         uv = np.empty((*pos.shape[:2], 2), dtype=np.float64)
         width = math.tau * float(radius.max())

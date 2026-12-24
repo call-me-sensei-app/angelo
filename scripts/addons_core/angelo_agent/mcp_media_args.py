@@ -432,6 +432,9 @@ def build_candidates(service, kind, model, prompt, options, prepared, scope=("",
     if service == "tripo_api":
         import uuid
         candidates["submit_request_id"] = uuid.uuid4().hex
+        if tokens:
+            candidates["image_url"], candidates["image_urls"] = "", []
+            candidates.pop("image_id", None)
         m_str = str(model or "")
         if m_str.startswith("P2"):
             candidates["tripo_family"], candidates["provider_model_id"] = "smart_mesh", "Nexus-v2.0-20260801"
@@ -439,12 +442,9 @@ def build_candidates(service, kind, model, prompt, options, prepared, scope=("",
             candidates["tripo_family"], candidates["provider_model_id"] = "smart_mesh", "Nexus-v1.0-20260214"
         else:
             candidates["tripo_family"], candidates["provider_model_id"] = "hd", m_str
-        tex = bool(opts.get("texture", opts.get("textured", True)))
-        candidates["texture"] = tex
-        if tex:
-            candidates["tripo_pbr"] = True
-        if opts.get("topology") == "quad":
-            candidates["tripo_quad"] = True
+        candidates["texture"] = tex = bool(opts.get("texture", opts.get("textured", True)))
+        if tex: candidates["tripo_pbr"] = True
+        if opts.get("topology") == "quad": candidates["tripo_quad"] = True
     elif service == "meshy_api":
         import uuid
         candidates["submit_request_id"] = uuid.uuid4().hex

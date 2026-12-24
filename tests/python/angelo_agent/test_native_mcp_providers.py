@@ -763,6 +763,145 @@ class McpAuditRegressionTests(unittest.TestCase):
             self.assertEqual(meshy_calls[0][1]["ai_model"], "latest")
             self.assertEqual(meshy_calls[2], ("download_model", {"task_id": "mt-1", "format": "glb", "consumer": "dcc:blender"}))
 
+    def test_tripo_image_to_3d_upload_grant_object_key_headers_and_fail_fast(self):
+        """Tripo Studio (MCP) image-to-3D extracts object_key + upload_headers (flat or nested), passes image_key
+        exclusively for both v3.1 and P2 with empty prompt, and fails fast if the upload grant fails."""
+        tokens = type("T", (), {"access_token": lambda self, force_refresh=False: "tok", "redact": lambda self, s: s})()
+        chunk = b'{"asset":{"version":"2.0"}} '
+        glb_bytes = b"glTF" + (2).to_bytes(4, "little") + (20 + len(chunk)).to_bytes(4, "little") + len(chunk).to_bytes(4, "little") + b"JSON" + chunk
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + (1).to_bytes(4, "big") + (1).to_bytes(4, "big") + b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x00IEND\xaeB`\x82"
+        tripo_tools = [
+            {"name": "tripo_create_image_upload_grant", "inputSchema": {"properties": {
+                "content_type": {"type": "string"}, "size_bytes": {"type": "integer"}, "file_name": {"type": "string"},
+            }}},
+            {"name": "tripo_image_to_model", "inputSchema": {"properties": {
+                "idempotency_key": {"type": "string"}, "family": {"type": "string"},
+                "model_version": {"type": "string"}, "image_id": {"type": "string"},
+                "image_key": {"type": "string"}, "prompt_text": {"type": "string"},
+                "texture": {"type": "boolean"}, "pbr": {"type": "boolean"},
+            }}},
+            {"name": "tripo_get_model_task", "inputSchema": {"properties": {"task_id": {"type": "string"}}}},
+            {"name": "tripo_export_model", "inputSchema": {"properties": {"idempotency_key": {"type": "string"}, "source_model_id": {"type": "string"}, "format": {"type": "string"}}}},
+            {"name": "tripo_get_model_export", "inputSchema": {"properties": {"export_id": {"type": "string"}}}},
+        ]
+        for model_id, exp_family, exp_ver, nested in (
+            ("v3.1-20260211", "hd", "v3.1-20260211", False),
+            ("P2-20260801", "smart_mesh", "Nexus-v2.0-20260801", True),
+        ):
+            tripo_calls, put_reqs = [], []
+            def mcp_transport(url, body, headers, timeout, _nested=nested, **kw):
+                req = json.loads(body.decode("utf-8"))
+                m = req.get("method")
+                if m == "initialize":
+                    return 200, {"content-type": "application/json", "mcp-session-id": "s1"}, json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"protocolVersion": "2025-03-26"}}).encode()
+                if m == "notifications/initialized":
+                    return 202, {"mcp-session-id": "s1"}, b""
+                if m == "tools/list":
+                    return 200, {"content-type": "application/json", "mcp-session-id": "s1"}, json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"tools": tripo_tools}}).encode()
+                tname, targs = req["params"]["name"], req["params"]["arguments"]
+                tripo_calls.append((tname, targs))
+                if tname == "tripo_create_image_upload_grant":
+                    grant = {
+                        "upload_url": "https://uploads.tripo3d.ai/s3/signed-slot",
+                        "object_key": "uploads/ref-abc123.png",
+                        "upload_headers": {
+                            "content-type": "image/png",
+                            "x-amz-acl": "private",
+                            "Host": "evil.example",
+                            "Authorization": "Bearer leak",
+                        },
+                    }
+                    out = {"grant": grant} if _nested else grant
+                elif tname == "tripo_image_to_model":
+                    # Mirror Tripo's real server validation: require exactly one of image_id or image_key.
+                    if bool(targs.get("image_id")) == bool(targs.get("image_key")):
+                        return 200, {"content-type": "application/json", "mcp-session-id": "s1"}, json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {
+                            "isError": True,
+                            "content": [{"type": "text", "text": json.dumps({"error": {"code": "invalid_arguments", "message": "Pass exactly one of image_id or image_key."}})}],
+                        }}).encode()
+                    out = {"task_id": "tk-img-1", "status": "queued"}
+                elif tname == "tripo_get_model_task":
+                    out = {"task_id": "tk-img-1", "status": "succeeded", "model_ids": ["mod-img-1"]}
+                elif tname == "tripo_export_model":
+                    out = {"export_id": "exp-img-1", "status": "succeeded"}
+                else:
+                    out = {"export_id": "exp-img-1", "download_url": "https://cdn.tripo3d.ai/out/model.glb"}
+                return 200, {"content-type": "application/json", "mcp-session-id": "s1"}, json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"structuredContent": out}}).encode()
+
+            def http_transport(url, **kw):
+                if kw.get("method") == "PUT":
+                    put_reqs.append((url, kw["headers"], kw["body"]))
+                    return b""
+                return glb_bytes
+
+            binding = type("B", (), {
+                "connection_id": f"c-tripo-img-{model_id}", "mode": "tripo_mcp", "service": "tripo_api",
+                "model_ids": frozenset(m["id"] for m in SPECS["tripo_mcp"]["models"]), "_tokens": tokens,
+            })()
+            with tempfile.TemporaryDirectory() as tmp:
+                ref = Path(tmp) / "ref.png"
+                ref.write_bytes(png_bytes)
+                res = mcp_media.generate(
+                    binding, "3D", model_id, "", {"texture": True}, [{"path": str(ref)}],
+                    Path(tmp), lambda _e: None, threading.Event(),
+                    transport=http_transport, mcp_transport=mcp_transport, poll_interval=0.01,
+                )
+                self.assertEqual(res["files"], ["model.glb"])
+                self.assertEqual([c[0] for c in tripo_calls], [
+                    "tripo_create_image_upload_grant", "tripo_image_to_model",
+                    "tripo_get_model_task", "tripo_export_model", "tripo_get_model_export",
+                ])
+                self.assertEqual(tripo_calls[0][1]["content_type"], "image/png")
+                self.assertEqual(tripo_calls[0][1]["size_bytes"], len(png_bytes))
+                self.assertEqual(tripo_calls[0][1]["file_name"], "angelo-ref.png")
+                self.assertEqual(len(put_reqs), 1)
+                self.assertEqual(put_reqs[0][0], "https://uploads.tripo3d.ai/s3/signed-slot")
+                self.assertEqual(put_reqs[0][2], png_bytes)
+                hdrs = put_reqs[0][1]
+                self.assertEqual(hdrs.get("x-amz-acl"), "private")
+                self.assertEqual([k for k in hdrs if k.lower() == "content-type"], ["content-type"])
+                self.assertNotIn("Host", hdrs)
+                self.assertNotIn("Authorization", hdrs)
+                i2m = tripo_calls[1][1]
+                self.assertEqual(i2m["image_key"], "uploads/ref-abc123.png")
+                self.assertNotIn("image_id", i2m)
+                self.assertNotIn("prompt_text", i2m)
+                self.assertEqual(i2m["family"], exp_family)
+                self.assertEqual(i2m["model_version"], exp_ver)
+
+        # Grant failure raises immediately instead of calling tripo_image_to_model without an image key.
+        seen_tools = []
+        def failing_grant(url, body, headers, timeout, **kw):
+            req = json.loads(body.decode("utf-8"))
+            m = req.get("method")
+            if m == "initialize":
+                return 200, {"content-type": "application/json", "mcp-session-id": "s2"}, json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"protocolVersion": "2025-03-26"}}).encode()
+            if m == "notifications/initialized":
+                return 202, {"mcp-session-id": "s2"}, b""
+            if m == "tools/list":
+                return 200, {"content-type": "application/json", "mcp-session-id": "s2"}, json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"tools": tripo_tools}}).encode()
+            seen_tools.append(req["params"]["name"])
+            return 200, {"content-type": "application/json", "mcp-session-id": "s2"}, json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {
+                "isError": True,
+                "content": [{"type": "text", "text": json.dumps({"error": {"code": "quota_exceeded", "message": "Upload limit reached"}})}],
+            }}).encode()
+
+        binding_fail = type("B", (), {
+            "connection_id": "c-tripo-fail", "mode": "tripo_mcp", "service": "tripo_api",
+            "model_ids": frozenset(m["id"] for m in SPECS["tripo_mcp"]["models"]), "_tokens": tokens,
+        })()
+        with tempfile.TemporaryDirectory() as tmp:
+            ref = Path(tmp) / "ref.png"
+            ref.write_bytes(png_bytes)
+            with self.assertRaises(mcp_client.McpError) as ctx:
+                mcp_media.generate(
+                    binding_fail, "3D", "P2-20260801", "", {"texture": True}, [{"path": str(ref)}],
+                    Path(tmp), lambda _e: None, threading.Event(),
+                    transport=lambda u, **kw: glb_bytes, mcp_transport=failing_grant, poll_interval=0.01,
+                )
+            self.assertIn("Upload limit reached", str(ctx.exception))
+            self.assertEqual(seen_tools, ["tripo_create_image_upload_grant"])
+
 
 if __name__ == "__main__":
     unittest.main()

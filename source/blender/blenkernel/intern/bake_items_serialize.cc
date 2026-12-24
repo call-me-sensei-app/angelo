@@ -1128,6 +1128,7 @@ static Volume *try_load_volume(const DictionaryValue &io_geometry, const BlobRea
     if (!blob_reader.read_as_stream(*vdb_slice,
                                     [&](std::istream &stream) {
                                       try {
+                                        BKE_volumes_init();
                                         openvdb::io::Stream vdb_stream{stream};
                                         vdb_grids = vdb_stream.getGrids();
                                         return true;
@@ -1475,6 +1476,7 @@ static std::shared_ptr<DictionaryValue> serialize_geometry_set(const GeometrySet
     auto io_vdb = blob_writer
                       .write_as_stream(".vdb",
                                        [&](std::ostream &stream) {
+                                         BKE_volumes_init();
                                          openvdb::GridCPtrVec vdb_grids;
                                          Vector<bke::VolumeTreeAccessToken> tree_tokens;
                                          for (const int i : IndexRange(grids_num)) {
@@ -1862,6 +1864,7 @@ static void serialize_volume_grid(const volume_grid::GVolumeGrid &volume_grid,
   auto io_vdb = blob_writer
                     .write_as_stream(".vdb",
                                      [&](std::ostream &stream) {
+                                       BKE_volumes_init();
                                        openvdb::GridCPtrVec vdb_grids;
                                        bke::VolumeTreeAccessToken tree_token;
                                        vdb_grids.push_back(volume_grid->grid_ptr(tree_token));
@@ -2072,6 +2075,7 @@ static std::optional<SocketValueVariant> deserialize_bake_item(const DictionaryV
     if (!blob_reader.read_as_stream(*vdb_slice,
                                     [&](std::istream &stream) {
                                       try {
+                                        BKE_volumes_init();
                                         openvdb::io::Stream vdb_stream{stream};
                                         vdb_grids = vdb_stream.getGrids();
                                         return true;

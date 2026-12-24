@@ -278,6 +278,64 @@ class LookRunner(RenderRunner):
             raise
         self.began = time.monotonic()
 
+    def run_sync(self, identity="bg-look"):
+        """Execute this look synchronously on the main thread (for ``--background`` workers without a WM loop)."""
+        from . import owned_paths
+        self.identity = identity
+        native()
+        if self.window.scene != self.scene:
+            raise JobStartError("The look's scene is no longer shown in its window")
+        self.admit()
+        failure_reports.discard(self.scene, self.job_type)
+        self.handlers_ran = self.extensions.view_python
+        self.unknown = self.extensions.subscribers is None
+        self.check = view_scene_check.SceneCheck(self.window, deep=bool(self.handlers_ran))
+        self.overrides, self.slot = LookSettings(self.scene, self.identity), ResultSlot()
+        self.began = time.monotonic()
+        render_error = None
+        try:
+            values = self._values()
+            if self.scene.render.engine == "CYCLES" and hasattr(getattr(self.scene, "cycles", None), "time_limit"):
+                values["cycles.time_limit"] = max(1.0, float(self.limit))
+            self.cpu_fast_gi, self.cpu_draft = job_render_samples.cpu_look_mutations(self.scene, values)
+            self.overrides.apply(values)
+            self.slot.enter()
+            if _look_png_sink_enabled() and self.request.get("format", "PNG") == "PNG":
+                sink_arm = getattr(native(), "look_sink_arm", None)
+                if sink_arm is not None:
+                    sink_arm(self.scene, True)
+                    self._sink_armed = True
+            if self.scene.render.engine == "CYCLES":
+                headless_arm = getattr(native(), "look_headless_arm", None)
+                if headless_arm is not None:
+                    headless_arm(self.scene, True)
+                    self._headless_armed = True
+            with DisplayNone(), owned_paths.angelo_writes(str(self.path.parent)), \
+                    bpy.context.temp_override(window=self.window):
+                result = bpy.ops.render.render("EXEC_DEFAULT", write_still=True, use_viewport=False)
+            if "FINISHED" not in set(result):
+                render_error = "Blender did not finish the render"
+        except Exception as error:  # noqa: BLE001
+            render_error = " ".join(str(error).split()).removeprefix("Error: ")[:300] or type(error).__name__
+        finally:
+            own = list(self.overrides.originals) if self.overrides is not None else []
+            self._restore(release=True)
+            if self.check is not None:
+                self.scene_check = self.check.finish(own)
+            self.seconds = time.monotonic() - self.began
+            self.progress = 1.0 if render_error is None else 0.0
+        checked = {"scene_check": self.scene_check} if self.scene_check is not None else {}
+        image = render_error is None and self.written()
+        if image:
+            status, reason, receipt = "done", "", dict(checked, image=True)
+        else:
+            status = "failed"
+            reason = render_error or NO_IMAGE
+            receipt = failure_reports.attach(dict(checked, image=False),
+                                             failure_reports.take(self.scene, self.job_type))
+        return {"id": identity, "status": status, "reason": reason, "detail": dict(self.facts),
+                "request": dict(self.request), "receipt": receipt}
+
     def _restore(self, *, release=False):
         try:
             if self.overrides is not None:

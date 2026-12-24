@@ -28,6 +28,11 @@ NO_INPUT, NO_MODEL = n_("Describe what you want to generate"), n_("Connect this 
 from .studio import POPUP_ROW, TOP_ROW_ACTIONS, _textures, library, selected  # noqa: E402 (studio imports it)
 
 
+def _scissor(*rect):
+    """``canvas_rtl.scissor`` in window pixels: Studio lays out unscaled (``canvas._scale``), a scissor is not."""
+    return canvas_rtl.scissor(*rect, scale=canvas._scale)
+
+
 def hit(state, rect, action, value=None):
     state["hits"].append((rect, action, value))
 
@@ -87,7 +92,7 @@ def field(state, rect, key, placeholder, multiline=False):
     # Inside the caller's clip (the Create panel's; mirrored with the draw), put back however the field's draw ends
     # (scissor_rect). Scrolled wholly out of its panel: an empty clip, so no text is laid out and nothing drawn (a
     # zero-size scissor alone clips nothing on Metal, so the placeholder once showed below the Create column).
-    with scissor_rect.clip(*canvas_rtl.scissor(x + 2, y + 2, w - 4, h - 4)) as clipping:
+    with scissor_rect.clip(*_scissor(x + 2, y + 2, w - 4, h - 4)) as clipping:
         shown = [] if scissor_rect.empty(clipping.rect) else rows[first:first + visible]
         for index, (line, offset) in enumerate(shown):
             py = y + h - 23 - index * 19
@@ -105,11 +110,11 @@ def field(state, rect, key, placeholder, multiline=False):
     hit(state, rect, "focus", key)
 
 
-def _caret_x(line, index, layout_mirrored=None):
+def _caret_x(line, index, layout_mirrored=None, scale=None):
     """A caret after ``index`` characters of a field's ``line``, from the row's start as drawn: the row is upright, so
     it runs in the typed text's own direction (``canvas_rtl.caret_offset``; ``point_to_caret`` reads it too)."""
-    before = canvas.measure(line[:index], 13)   # Past trailing spaces (drawn stripped) where the text runs on.
-    return canvas_rtl.caret_offset(line, before, max(before, canvas.measure(line.rstrip(), 13)), layout_mirrored)
+    before = canvas.measure(line[:index], 13, scale=scale)   # Past trailing spaces (drawn stripped) where the text runs on.
+    return canvas_rtl.caret_offset(line, before, max(before, canvas.measure(line.rstrip(), 13, scale=scale)), layout_mirrored)
 
 
 def thumbnail(asset, rect):
@@ -142,7 +147,7 @@ def create_panel(state, rect):
     canvas.shape(x, y, w, h, tk.LINE, 12)
     canvas.shape(x + 1, y + 1, w - 2, h - 2, tk.PANEL, 11)
     footer = footer_height(state["kind"])
-    with scissor_rect.clip(*canvas_rtl.scissor(x + 2, y + footer, w - 4, h - footer - 2)):   # Mirrored with it.
+    with scissor_rect.clip(*_scissor(x + 2, y + footer, w - 4, h - footer - 2)):   # Mirrored and scaled with it.
         state["create_clip"] = rect
         px, cw, top = x + 16, w - 32, y + h - 28 + state["create_scroll"]
         heading(iface_("Model"), px, top)
@@ -259,7 +264,7 @@ def folder_panel(state, rect):
     hit(state, (x + w - 36, y + h - 40, 30, 30), "folder_new")
     records = list(FOLDER_ROWS) + [(r["id"], r["name"]) for r in library().folders.values()]
     footer = library_footer(state, x, y, w)
-    with scissor_rect.clip(*canvas_rtl.scissor(x + 2, y + 8 + footer, w - 4, h - 51 - footer)):
+    with scissor_rect.clip(*_scissor(x + 2, y + 8 + footer, w - 4, h - 51 - footer)):
         top = y + h - 78 + state["folder_scroll"]
         for identity, name in records:
             if y + 4 + footer <= top <= y + h - 56:
@@ -336,7 +341,7 @@ def asset_grid(state, rect):
     rows = math.ceil(len(records) / columns)
     state["grid_max_scroll"] = max(0, rows * (ch + 12) - (h - 50))
     state["grid_scroll"] = min(state["grid_scroll"], state["grid_max_scroll"])
-    with scissor_rect.clip(*canvas_rtl.scissor(x, y + 2, w, h - 49)):
+    with scissor_rect.clip(*_scissor(x, y + 2, w, h - 49)):
         for index, asset in enumerate(records):
             ax = x + (index % columns) * (cw + 12)
             ay = grid_top - ch - (index // columns) * (ch + 12) + state["grid_scroll"]

@@ -27,7 +27,7 @@
 #include "bpy_angelo_guard_confine_remote.hh"
 #include "bpy_angelo_guard_confine_tree.hh"
 #include "bpy_angelo_guard_confine_winpath.hh"
-#ifdef WITH_USD_LAZY_DLOPEN
+#ifdef WITH_USD
 #  include "usd_confined_resolver.hh"
 #endif
 
@@ -177,7 +177,7 @@ static bool interpreters_module(PyObject *args)
   return !name.empty() && module_is_one_of(name, file, extension_origin(file), INTERPRETER_MODULES);
 }
 
-#ifdef WITH_USD_LAZY_DLOPEN
+#ifdef WITH_USD
 static void maybe_prepare_usd_bridge_on_import(PyObject *args)
 {
   static std::atomic<bool> prepared{false};
@@ -252,7 +252,7 @@ int hook(const char *event, PyObject *args, void * /*user_data*/)
     if (interpreters_module(args)) {
       confine_ask_always();
     }
-#ifdef WITH_USD_LAZY_DLOPEN
+#ifdef WITH_USD
     maybe_prepare_usd_bridge_on_import(args);
 #endif
   }

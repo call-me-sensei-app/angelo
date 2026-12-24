@@ -29,6 +29,7 @@
 #include "IMB_colormanagement.hh"
 
 #include "MOV_read.hh"
+#include "MOV_util.hh"
 
 #include "angelo_ffmpeg_fast.hh"
 #include "ffmpeg_swscale.hh"
@@ -990,6 +991,9 @@ MovieProxyBuilder *MOV_proxy_builder_start(MovieReader *anim,
                                            Set<std::string> *processed_paths,
                                            bool build_only_on_bad_performance)
 {
+#ifdef WITH_FFMPEG
+  MOV_init();
+#endif
   int proxy_sizes_to_build = proxy_sizes_in_use;
 
   /* Check which proxies are going to be generated in this session already. */

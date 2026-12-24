@@ -474,6 +474,72 @@ class StartupTests(unittest.TestCase):
         self.assertEqual(Path(spec.origin).resolve(), init)
         self.assertEqual([Path(p).resolve() for p in spec.submodule_search_locations], [folder])
 
+    def test_windows_no_policy_fast_path_is_fail_closed(self):
+        import tempfile
+        import types
+        mod = self.startup_module()
+        self.assertEqual(mod._WIN_POLICY_KEY, managed_policy.WINDOWS_KEY)
+        self.assertEqual(mod._MAC_MANAGED_DIR, managed_policy.MAC_DIRECTORY)
+        self.assertEqual(mod._LINUX_POLICY_FILE, managed_policy.LINUX_FILE)
+        tmp = Path(tempfile.mkdtemp(prefix="win-policy-fast-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+
+        def make_winreg(hklm_behavior="missing", hkcu_behavior="missing"):
+            closed = []
+            seen = []
+            reg = types.SimpleNamespace(
+                HKEY_LOCAL_MACHINE=1, HKEY_CURRENT_USER=2, KEY_READ=0x20019, KEY_WOW64_64KEY=0x0100,
+                closed=closed, seen=seen,
+            )
+
+            def open_key(hive, subkey, reserved=0, access=0):
+                seen.append((hive, subkey, access))
+                beh = hklm_behavior if hive == 1 else hkcu_behavior
+                if beh == "missing":
+                    raise FileNotFoundError(subkey)
+                if beh == "error":
+                    raise PermissionError("access denied")
+                return ("handle", hive)
+
+            reg.OpenKey = open_key
+            reg.CloseKey = lambda h: closed.append(h)
+            return reg
+
+        base_env = {"LOCALAPPDATA": str(tmp)}
+        clean_reg = make_winreg()
+        with mock.patch.dict(sys.modules, {"bpy": object(), "winreg": clean_reg}), \
+                mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.dict(os.environ, base_env, clear=True), \
+                mock.patch.object(os.path, "expanduser", return_value=str(tmp)):
+            sys.modules.pop("angelo_agent", None)
+            # Clean unmanaged Windows machine -> fast path skips full arming.
+            self.assertTrue(mod._has_no_policy_sources())
+            self.assertEqual(
+                clean_reg.seen,
+                [
+                    (1, managed_policy.WINDOWS_KEY, 0x20019 | 0x0100),
+                    (2, managed_policy.WINDOWS_KEY, 0x20019 | 0x0100),
+                ],
+            )
+
+            # Registry policy key present in HKLM or HKCU -> fail closed (False).
+            for hklm, hkcu in (("present", "missing"), ("missing", "present"), ("error", "missing")):
+                reg = make_winreg(hklm, hkcu)
+                with mock.patch.dict(sys.modules, {"winreg": reg}):
+                    self.assertFalse(mod._has_no_policy_sources(), (hklm, hkcu))
+                    if "present" in (hklm, hkcu):
+                        self.assertEqual(len(reg.closed), 1)
+
+            # Saved team-org-policy.json or .pending file present -> fail closed (False).
+            conn = tmp / "Angelo" / "connections"
+            conn.mkdir(parents=True)
+            for fname in ("team-org-policy.json", "team-org-policy.json.pending"):
+                p = conn / fname
+                p.write_text("{}")
+                self.assertFalse(mod._has_no_policy_sources(), fname)
+                p.unlink()
+            self.assertTrue(mod._has_no_policy_sources())
+
 
 if __name__ == "__main__":
     unittest.main()

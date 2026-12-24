@@ -61,7 +61,8 @@ def _render_4view_contact_sheet(scene, out_path, size=512, *, return_meta=False)
         scene.render.use_border = False
         scene.render.image_settings.file_format = "PNG"
         if bpy.app.background:
-            scene.render.engine = "CYCLES"
+            if scene.render.engine != "CYCLES":
+                scene.render.engine = "CYCLES"
             scene.cycles.device = "CPU"
             scene.cycles.samples = 4
         with tempfile.TemporaryDirectory(prefix="angelo-verify-") as td:
@@ -87,7 +88,8 @@ def _render_4view_contact_sheet(scene, out_path, size=512, *, return_meta=False)
         scene.render.use_border = prev_border
         scene.render.filepath = prev_fp
         scene.render.image_settings.file_format = prev_fmt
-        scene.render.engine = prev_eng
+        if scene.render.engine != prev_eng:
+            scene.render.engine = prev_eng
         if prev_samp is not None:
             scene.cycles.samples = prev_samp
         if prev_dev is not None:

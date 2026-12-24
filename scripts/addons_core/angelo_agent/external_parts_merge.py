@@ -7,6 +7,7 @@ Stage 2 (``PartChannels._finish_prepared_merge``) stays defined directly on ``Pa
 No ``bpy`` at import.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
 
@@ -127,14 +128,30 @@ class _PartMergeMixin:
                     if rec["state"] == "merging":
                         rec["state"] = "ready" if rec["client"].alive() else "ended"
 
+        def _save_one(rec):
+            if not rec["client"].alive():
+                raise RuntimeError(f"Parallel part {rec['part']} ended before saving")
+            rec["client"].save(if_dirty=True)
+            if not rec["path"].is_file():
+                raise ValueError(f"Part {rec['part']} has no saved file yet")
+
         def prepare_saves():
             try:
-                for rec in records:
-                    if not rec["client"].alive():
-                        raise RuntimeError(f"Parallel part {rec['part']} ended before saving")
-                    rec["client"].save(if_dirty=True)
-                    if not rec["path"].is_file():
-                        raise ValueError(f"Part {rec['part']} has no saved file yet")
+                if len(records) <= 1:
+                    for rec in records:
+                        _save_one(rec)
+                else:
+                    with ThreadPoolExecutor(max_workers=len(records)) as pool:
+                        futures = [pool.submit(_save_one, rec) for rec in records]
+                        first_error = None
+                        for fut in futures:
+                            try:
+                                fut.result()
+                            except Exception as error:  # noqa: BLE001 - drain every save thread before reporting.
+                                if first_error is None:
+                                    first_error = error
+                        if first_error is not None:
+                            raise first_error
             except ValueError as error:
                 release_merging()
                 self._complete_part_record(

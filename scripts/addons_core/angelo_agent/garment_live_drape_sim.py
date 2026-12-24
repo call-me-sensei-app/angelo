@@ -14,8 +14,8 @@ from .cloth_st_knn import SpatioTemporalKnnDetector
 from .deformable_solver_colliders import _extract_evaluated_colliders, _make_evaluated_collider_query
 from .deformable_solver_core import DeformableSimSession
 from .garment_live_drape_controls import (
-    load_fold_shape_key, redrape_session, refresh_live_colliders,
-    save_fold_shape_key, set_live_macro_fabric, set_live_unbutton_count, set_live_wind,
+    apply_live_wind_drag, apply_unbutton_lapel_bias, get_or_init_cloth_rest_pos, load_fold_shape_key,
+    redrape_session, refresh_live_colliders, save_fold_shape_key, set_live_macro_fabric, set_live_unbutton_count, set_live_wind,
 )
 from .garment_pattern_tools import read_piece_physics
 
@@ -122,6 +122,9 @@ class LiveDrapeSession:
         self.macro_stretch_mult, self.macro_bend_mult, self.macro_damping, self.unbutton_top = 1.0, 1.0, None, 0
         self.phys, self.piece_cfg = resolve_fabric_physics(fabric_preset, overrides=overrides), read_piece_physics(garment_obj)
         self.pos, self.edges, self.rest_lens, self.bends, self.bend_rest, self.adj = _extract_cloth_topology(garment_obj)
+        self.rest_pos = get_or_init_cloth_rest_pos(garment_obj, self.pos)
+        if len(self.edges): self.rest_lens = np.linalg.norm(self.rest_pos[self.edges[:, 1]] - self.rest_pos[self.edges[:, 0]], axis=1)
+        if len(self.bends): self.bend_rest = np.linalg.norm(self.rest_pos[self.bends[:, 1]] - self.rest_pos[self.bends[:, 0]], axis=1)
         self.initial_pos, self.prev_pos, self.vel = self.pos.copy(), self.pos.copy(), np.zeros_like(self.pos)
         self.pinned, self.gravity_on, self.floor_on, self.recording, self.recorded_frames = set(), True, True, False, 0
         self.strengthen_on, self.frozen = self.piece_cfg["strengthen_factor"] > 1.05, (self.piece_cfg["piece_state"] == "FROZEN")
@@ -129,17 +132,10 @@ class LiveDrapeSession:
         self.interlining_bend_mult = float(self.piece_cfg.get("bend_mult", 1.0)) if isinstance(self.piece_cfg, dict) else 1.0
         self.grab_max_force_n = max(0.0, float(grab_max_force_n))
         self.crossing_repair = bool(crossing_repair)
-        self.grab_active = False
-        self._grab_verts = np.zeros(0, dtype=np.int32)
-        self._grab_weights = np.zeros(0, dtype=np.float64)
-        self._grab_offsets = np.zeros((0, 3), dtype=np.float64)
-        self.grab_target = None
-        self.grab_point = None
-        self.grab_stiffness = 1200.0
-        self.grab_force_n = 0.0
-        self.grab_saturated = False
-        self.p95_stretch_ratio = 1.0
-        self.crossing_edges = 0
+        self.grab_active, self.grab_saturated = False, False
+        self._grab_verts, self._grab_weights, self._grab_offsets = np.zeros(0, dtype=np.int32), np.zeros(0, dtype=np.float64), np.zeros((0, 3), dtype=np.float64)
+        self.grab_target = self.grab_point = None
+        self.grab_stiffness, self.grab_force_n, self.p95_stretch_ratio, self.crossing_edges = 1200.0, 0.0, 1.0, 0
         self.button_pairs = []
         if raw_btn := garment_obj.data.get("angelo_fastener_pairs"):
             try:
@@ -151,7 +147,8 @@ class LiveDrapeSession:
             except (ValueError, TypeError, KeyError):
                 pass
         self._all_button_pairs = list(self.button_pairs)
-        if raw_meta := garment_obj.data.get("angelo_pattern_meta"):
+        self._seam_pairs = []
+        if raw_meta := (garment_obj.data.get("angelo_garment_pattern") or garment_obj.data.get("angelo_pattern_meta")):
             try:
                 import json
                 pmeta = json.loads(str(raw_meta))
@@ -160,6 +157,7 @@ class LiveDrapeSession:
                     if len(pair) == 2:
                         a, b = int(pair[0]), int(pair[1])
                         if 0 <= a < nv and 0 <= b < nv and a != b:
+                            self._seam_pairs.append((a, b))
                             self.button_pairs.append((a, b))
             except (ValueError, TypeError, KeyError):
                 pass
@@ -182,24 +180,26 @@ class LiveDrapeSession:
         if sks_init is not None and len(sks_init.key_blocks) > 0:
             self._initial_basis_co = np.empty(len(garment_obj.data.vertices) * 3, dtype=np.float32)
             sks_init.key_blocks[0].data.foreach_get("co", self._initial_basis_co)
+        self._is_pleated = (garment_obj.vertex_groups.get("angelo_pleat") is not None) or ("pleated" in garment_obj.name.lower())
         if len(self.tris) > 0:
             sim = DeformableSimSession(
-                self.pos, self.tris, self.edges, loose_stitch_edges=self.button_pairs, fabric_preset=fabric_preset, fabric_overrides=overrides,
-                body_thickness_mm=clearance_mm, air_damping=overrides.get("damping", 0.12), self_collision=True,
-                self_friction=float(self.phys.get("friction_cloth", 0.35)), enable_dat=True,
-                chebyshev_rho=0.96, enable_crossing_repair=self.crossing_repair, report_crossings=False,
-                compute_backend="AUTO", optimizer_mode="ANALYTICAL",
+                self.rest_pos, self.tris, self.edges, loose_stitch_edges=self.button_pairs, fabric_preset=fabric_preset, fabric_overrides=overrides,
+                preserve_rest_shape=self._is_pleated, body_thickness_mm=clearance_mm, air_damping=overrides.get("damping", 0.12), self_collision=True,
+                self_friction=float(self.phys.get("friction_cloth", 0.35)), enable_dat=True, stitch_stiffness=900.0,
+                chebyshev_rho=0.96, strain_limit=1.06, enable_crossing_repair=self.crossing_repair,
+                report_crossings=False, compute_backend="AUTO", optimizer_mode="ANALYTICAL",
             )
             sim.body_friction = float(self.phys.get("friction_skin", 0.35))
             if sim.native is not None:
                 from .deformable_ortho_cloth import apply_mesh_panel_fabrics_to_session
                 apply_mesh_panel_fabrics_to_session(sim, garment_obj, fallback_preset=fabric_preset or "COTTON_POPLIN")
-                if cv is not None:
-                    sim.set_collider_mesh(cv, ct)
+                if cv is not None: sim.set_collider_mesh(cv, ct)
                 if abs(self.elastic_shrink - 1.0) > 1e-6:
                     sim.apply_rest_scale(self.elastic_shrink); self._applied_shrink = self.elastic_shrink
+                sim.pos[:], sim.vel[:] = self.pos, self.vel
+                sim.native.set_positions(self.pos, self.vel); sim._last_native_pos = self.pos.copy()
                 self._gpu_sim = sim
-                self.engine_label = f"{sim.active_backend} · {sim.device_name}" if sim.active_backend == "METAL" else sim.active_backend
+                self.engine_label = f"{sim.active_backend} · {sim.device_name}" if (sim.active_backend in ("METAL", "CUDA", "HIP", "ONEAPI") and sim.device_name) else sim.active_backend
 
     @property
     def st_knn(self):
@@ -382,15 +382,15 @@ class LiveDrapeSession:
         if self.pinned:
             pin_mask[list(self.pinned)] = True
         free_mask = ~pin_mask
+        apply_live_wind_drag(self, free_mask, dt)
+        apply_unbutton_lapel_bias(self, free_mask, dt)
         if self._gpu_sim is not None and not self.pass_through:
             brush_hit = self._apply_brushes(free_mask, grab_center, grab_delta, grab_radius_m, smooth_center, smooth_radius_m, smooth_strength)
             if abs(self.elastic_shrink - self._applied_shrink) > 1e-6:
-                self._gpu_sim.apply_rest_scale(self.elastic_shrink)
-                self._applied_shrink = self.elastic_shrink
+                self._gpu_sim.apply_rest_scale(self.elastic_shrink); self._applied_shrink = self.elastic_shrink
             cur_pins = frozenset(self.pinned)
             if cur_pins != self._last_synced_pins or (cur_pins and (brush_hit or self._native_dirty)):
-                self._gpu_sim.native.set_pins(pin_mask, self.pos)
-                self._last_synced_pins = cur_pins
+                self._gpu_sim.native.set_pins(pin_mask, self.pos); self._last_synced_pins = cur_pins
             if brush_hit or self._native_dirty:
                 self._gpu_sim.pos[:], self._gpu_sim.vel[:] = self.pos, self.vel
                 self._gpu_sim.native.set_positions(self.pos, self.vel)
@@ -398,12 +398,11 @@ class LiveDrapeSession:
             self._gpu_sim.gravity = np.array([0.0, 0.0, -9.81 if self.gravity_on else 0.0])
             self._gpu_sim.wind_vec = self.wind_vec.copy()
             self._gpu_sim.cloth_k = 120.0 * float(self.phys["stiffness"]) * self.macro_stretch_mult * str_mult
-            self._gpu_sim.bend_k = 18.0 * float(self.phys["bend_stiffness"]) * self.interlining_bend_mult * self.macro_bend_mult * str_mult
-            self._gpu_sim.enable_crossing_repair = bool(self.crossing_repair)
-            self._gpu_sim.report_crossings = bool(self.crossing_repair)
+            self._gpu_sim.bend_k = (18.0 if self._is_pleated else 11.0) * float(self.phys["bend_stiffness"]) * self.interlining_bend_mult * self.macro_bend_mult * str_mult
+            self._gpu_sim.enable_crossing_repair = self._gpu_sim.report_crossings = bool(self.crossing_repair)
             stats = self._gpu_sim.step_frame(
-                dt=dt, substeps=max(1, int(substeps)), iterations=10, init_mode="GRAVITY",
-                has_floor=self.floor_on, floor_z=0.002,
+                dt=dt, substeps=max(1, int(substeps), int(math.ceil(float(dt) * 240.0))), iterations=10,
+                init_mode="GRAVITY", has_floor=self.floor_on, floor_z=0.002,
             )
             self.pos[:], self.vel[:] = self._gpu_sim.pos, self._gpu_sim.vel
             self.p95_stretch_ratio = float(stats.get("p95_stretch_ratio", 1.0))
@@ -420,8 +419,6 @@ class LiveDrapeSession:
             self.prev_pos[:] = self.pos
             if self.gravity_on:
                 self.vel[free_mask, 2] -= 9.81 * sub_dt
-            if np.any(self.wind_vec != 0.0):
-                self.vel[free_mask] += self.wind_vec[None, :] * (0.35 * sub_dt)
             self.vel *= (1.0 - damping * 0.25)
             self.pos[free_mask] += self.vel[free_mask] * sub_dt
             self._apply_force_grab_xpbd(free_mask, sub_dt)

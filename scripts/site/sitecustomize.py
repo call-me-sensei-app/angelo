@@ -186,27 +186,30 @@ def _angelo_shipped_bytecode(version_folder):
                 pos += tag_len
                 if pak_tag != cache_tag:
                     raise ValueError("cache_tag mismatch")
-                (idx_chunks,) = struct.unpack_from("<I", index_raw, pos)
+                unpack_from = struct.unpack_from
+                (idx_chunks,) = unpack_from("<I", index_raw, pos)
                 pos += 4
                 if idx_chunks != chunk_count:
                     raise ValueError("chunk_count mismatch")
                 chunks = []
                 for _ in range(chunk_count):
-                    chunks.append(struct.unpack_from("<QIB", index_raw, pos))
+                    chunks.append(unpack_from("<QIB", index_raw, pos))
                     pos += 13
-                (entry_count,) = struct.unpack_from("<I", index_raw, pos)
+                (entry_count,) = unpack_from("<I", index_raw, pos)
                 pos += 4
                 entries = {}
                 for _ in range(entry_count):
-                    (plen,) = struct.unpack_from("<H", index_raw, pos)
+                    (plen,) = unpack_from("<H", index_raw, pos)
                     pos += 2
                     rel = index_raw[pos:pos + plen].decode("utf-8")
                     pos += plen
-                    cid, off, length = struct.unpack_from("<HII", index_raw, pos)
+                    cid, off, length = unpack_from("<HII", index_raw, pos)
                     pos += 10
                     if cid >= chunk_count:
                         raise ValueError("bad chunk id")
-                    entries[_pak_key(rel)] = (cid, off, length)
+                    if "\\" in rel:
+                        rel = rel.replace("\\", "/")
+                    entries[rel.lower() if win32 else rel] = (cid, off, length)
                 pak_state[1] = fh
                 pak_state[2] = chunks
                 pak_state[3] = entries
@@ -262,7 +265,7 @@ def _angelo_shipped_bytecode(version_folder):
                 return None
             with pak_lock:
                 if cid not in lru:
-                    if len(lru) >= 8:
+                    if len(lru) >= 32:
                         del lru[next(iter(lru))]
                     lru[cid] = chunk
         if off + length > len(chunk):
@@ -320,8 +323,17 @@ def _angelo_shipped_bytecode(version_folder):
         (machinery.SourcelessFileLoader, machinery.BYTECODE_SUFFIXES),
     )
 
+    inside_cache = {}
+
     def inside(path):
-        return os.path.normcase(os.path.join(os.path.realpath(path or os.getcwd()), "")).startswith(root)
+        raw = path or os.getcwd()
+        cached = inside_cache.get(raw)
+        if cached is not None:
+            return cached
+        res = os.path.normcase(os.path.join(os.path.realpath(raw), "")).startswith(root)
+        if len(inside_cache) < 512:
+            inside_cache[raw] = res
+        return res
 
     def shipped_path_hook(path):
         if not inside(path):

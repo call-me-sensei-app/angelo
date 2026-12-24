@@ -60,6 +60,8 @@ CLASSIFIED = {
     "engine_link_writeback.py:_run": NOT_THE_RUNTIME + "a background Blender (Angelo's binary) exporting for an engine",
     "engine_preflight_link.py:_run": NOT_THE_RUNTIME + "a background Blender re-importing an export",
     "engine_status.py:_chaos_restart": NOT_THE_RUNTIME + "macOS launchctl",
+    "external_background_daemon.py:ensure_daemon_started": NOT_THE_RUNTIME + "Angelo's own bundled Python starting "
+                                                           "the private local CLI warm-worker daemon",
     "external_setup.py:connect": NOT_THE_RUNTIME + "the person's own Claude Code CLI (claude mcp add)",
     "external_setup.py:disconnect": NOT_THE_RUNTIME + "the person's own Claude Code CLI (claude mcp remove)",
     "fab_browser_ownership.py:_run": NOT_THE_RUNTIME + "the system's process listing for Fab's browser",

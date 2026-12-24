@@ -31,7 +31,12 @@
 
 #include <Python.h>
 
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <limits>
 #include <string>
+#include <vector>
 
 #include "MEM_guardedalloc.h"
 
@@ -40,6 +45,7 @@
 #include "BLI_threads.hh"
 
 #include "BKE_global.hh"
+#include "BKE_image.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_main.hh"
 #include "BKE_report.hh"
@@ -48,7 +54,10 @@
 #include "BLO_writefile.hh"
 
 #include "DNA_ID.h"
+#include "DNA_image_types.h"
 #include "DNA_object_types.h"
+
+#include "IMB_imbuf_types.hh"
 
 #include "ED_util.hh"
 
@@ -309,6 +318,257 @@ static PyObject *write_depth(PyObject * /*self*/, PyObject * /*args*/)
   return PyLong_FromLong(WM_angelo_write_depth());
 }
 
+/** Single-pass ASCII-case-insensitive multi-anchor scan for `worker_merge_scan.Scanner`.
+ * Replaces Python's `chunk.lower()` allocation + N full-chunk `bytes.find()` passes with one
+ * linear pass using an L1-resident 8 KiB 2-byte bigram bitset, GIL released. */
+static PyObject *scan_anchors(PyObject * /*self*/, PyObject *args)
+{
+  Py_buffer view{};
+  PyObject *anchors_obj = nullptr;
+  Py_ssize_t own = 0;
+  Py_ssize_t reach = 0;
+  Py_ssize_t piece = 0;
+  if (!PyArg_ParseTuple(
+          args, "y*Onnn:scan_anchors", &view, &anchors_obj, &own, &reach, &piece))
+  {
+    return nullptr;
+  }
+  if (BPY_angelo_guard_thread_confined()) {
+    PyBuffer_Release(&view);
+    BPY_angelo_guard_raise("a confined script can't invoke the merge anchor scanner",
+                           "_bpy._angelo_saved.scan_anchors");
+    return nullptr;
+  }
+  if (own <= 0 || reach < 0 || piece < 2 || view.len <= 0) {
+    PyBuffer_Release(&view);
+    return PyList_New(0);
+  }
+  if (own > view.len) {
+    own = view.len;
+  }
+
+  PyObject *seq = PySequence_Fast(anchors_obj, "scan_anchors: anchors must be a sequence of bytes");
+  if (seq == nullptr) {
+    PyBuffer_Release(&view);
+    return nullptr;
+  }
+  const Py_ssize_t n_anchors = PySequence_Fast_GET_SIZE(seq);
+  if (n_anchors == 0) {
+    Py_DECREF(seq);
+    PyBuffer_Release(&view);
+    return PyList_New(0);
+  }
+
+  struct AnchorSpec {
+    std::vector<uint8_t> bytes;
+    size_t stop = 0;
+    size_t dense = 1;
+    uint8_t b0 = 0;
+    uint8_t b1 = 0;
+  };
+  std::vector<AnchorSpec> anchors;
+  anchors.reserve(size_t(n_anchors));
+
+  for (Py_ssize_t i = 0; i < n_anchors; i++) {
+    PyObject *item = PySequence_Fast_GET_ITEM(seq, i);
+    if (!PyBytes_Check(item)) {
+      Py_DECREF(seq);
+      PyBuffer_Release(&view);
+      PyErr_SetString(PyExc_TypeError, "scan_anchors: every anchor must be bytes");
+      return nullptr;
+    }
+    const Py_ssize_t alen = PyBytes_GET_SIZE(item);
+    if (alen < 2) {
+      Py_DECREF(seq);
+      PyBuffer_Release(&view);
+      Py_RETURN_NONE;
+    }
+    const auto *raw = reinterpret_cast<const uint8_t *>(PyBytes_AS_STRING(item));
+    AnchorSpec spec;
+    spec.bytes.resize(size_t(alen));
+    for (Py_ssize_t j = 0; j < alen; j++) {
+      uint8_t c = raw[j];
+      if (c >= 'A' && c <= 'Z') {
+        c = uint8_t(c + ('a' - 'A'));
+      }
+      spec.bytes[size_t(j)] = c;
+    }
+    spec.b0 = spec.bytes[0];
+    spec.b1 = spec.bytes[1];
+    const size_t raw_stop = size_t(own) + size_t(alen) - 1;
+    spec.stop = std::min(size_t(view.len), raw_stop);
+    const size_t denom = 2 * size_t(reach) + size_t(alen);
+    spec.dense = (denom > 0 ? size_t(own) / denom : size_t(own)) + 1;
+    anchors.push_back(std::move(spec));
+  }
+  Py_DECREF(seq);
+
+  struct Hit {
+    size_t start;
+    size_t end;
+    int anchor_idx;
+  };
+  std::vector<Hit> all_hits;
+  const auto *buf = static_cast<const uint8_t *>(view.buf);
+  const size_t buf_len = size_t(view.len);
+  const size_t own_u = size_t(own);
+  const size_t half_piece = size_t(piece / 2);
+
+  Py_BEGIN_ALLOW_THREADS
+
+  uint8_t to_lower[256];
+  for (int i = 0; i < 256; i++) {
+    to_lower[i] = (i >= 'A' && i <= 'Z') ? uint8_t(i + ('a' - 'A')) : uint8_t(i);
+  }
+
+  /* 8 KiB L1-resident bitset over lowered 2-byte bigrams + per-first-byte intrusive linked list. */
+  uint64_t bigram_mask[1024] = {};
+  int head[256];
+  std::fill(std::begin(head), std::end(head), -1);
+  std::vector<int> next_anchor(anchors.size(), -1);
+  for (int idx = int(anchors.size()) - 1; idx >= 0; idx--) {
+    const uint16_t pair = (uint16_t(anchors[idx].b0) << 8) | uint16_t(anchors[idx].b1);
+    bigram_mask[pair >> 6] |= (uint64_t(1) << (pair & 63));
+    next_anchor[idx] = head[anchors[idx].b0];
+    head[anchors[idx].b0] = idx;
+  }
+
+  std::vector<std::vector<size_t>> per_anchor(anchors.size());
+  std::vector<uint8_t> saturated(anchors.size(), 0);
+
+  if (buf_len >= 2) {
+    const size_t scan_limit = std::min(own_u, buf_len - 1);
+    uint8_t b0 = to_lower[buf[0]];
+    for (size_t pos = 0; pos < scan_limit; pos++) {
+      const uint8_t b1 = to_lower[buf[pos + 1]];
+      const uint16_t pair = (uint16_t(b0) << 8) | uint16_t(b1);
+      if ((bigram_mask[pair >> 6] & (uint64_t(1) << (pair & 63))) != 0) {
+        for (int idx = head[b0]; idx >= 0; idx = next_anchor[idx]) {
+          if (saturated[idx]) {
+            continue;
+          }
+          const AnchorSpec &spec = anchors[idx];
+          if (spec.b1 != b1) {
+            continue;
+          }
+          const size_t alen = spec.bytes.size();
+          if (pos + alen > spec.stop) {
+            continue;
+          }
+          bool match = true;
+          for (size_t j = 2; j < alen; j++) {
+            if (to_lower[buf[pos + j]] != spec.bytes[j]) {
+              match = false;
+              break;
+            }
+          }
+          if (match) {
+            per_anchor[idx].push_back(pos);
+            if (per_anchor[idx].size() >= spec.dense) {
+              saturated[idx] = 1;
+            }
+          }
+        }
+      }
+      b0 = b1;
+    }
+  }
+
+  for (int idx = 0; idx < int(anchors.size()); idx++) {
+    if (saturated[idx]) {
+      for (size_t at = 0; at < own_u; at += half_piece) {
+        all_hits.push_back({at, std::min(own_u, at + half_piece), idx});
+      }
+    }
+    else {
+      const size_t alen = anchors[idx].bytes.size();
+      for (const size_t at : per_anchor[idx]) {
+        all_hits.push_back({at, at + alen, idx});
+      }
+    }
+  }
+
+  Py_END_ALLOW_THREADS
+  PyBuffer_Release(&view);
+
+  PyObject *out = PyList_New(Py_ssize_t(all_hits.size()));
+  if (out == nullptr) {
+    return nullptr;
+  }
+  for (size_t i = 0; i < all_hits.size(); i++) {
+    PyObject *tup = Py_BuildValue("(nni)",
+                                  Py_ssize_t(all_hits[i].start),
+                                  Py_ssize_t(all_hits[i].end),
+                                  all_hits[i].anchor_idx);
+    if (tup == nullptr) {
+      Py_DECREF(out);
+      return nullptr;
+    }
+    PyList_SET_ITEM(out, Py_ssize_t(i), tup);
+  }
+  return out;
+}
+
+/** Extract top-to-bottom 8-bit RGBA PNG scanlines (each row prefixed by filter byte 0x00) directly
+ * from an Image's `ImBuf::byte_data()` without Python float32 conversion or numpy copies.
+ * Returns `(width, height, scanlines_bytes)` or `None` if the image is not an 8-bit 4-channel byte
+ * buffer (caller falls back to existing Python/Blender encoding). */
+static PyObject *image_png_scanlines(PyObject * /*self*/, PyObject *args)
+{
+  PyObject *image_obj = nullptr;
+  if (!PyArg_ParseTuple(args, "O:image_png_scanlines", &image_obj)) {
+    return nullptr;
+  }
+  if (!BLI_thread_is_main()) {
+    PyErr_SetString(PyExc_RuntimeError, "image_png_scanlines: main thread only");
+    return nullptr;
+  }
+  if (BPY_angelo_guard_thread_confined()) {
+    BPY_angelo_guard_raise("a confined script can't read raw image scanlines",
+                           "_bpy._angelo_saved.image_png_scanlines");
+    return nullptr;
+  }
+  ID *id = nullptr;
+  if (!pyrna_id_FromPyObject(image_obj, &id) || id == nullptr || GS(id->name) != ID_IM) {
+    Py_RETURN_NONE;
+  }
+  Image *ima = id_cast<Image *>(id);
+  void *lock = nullptr;
+  ImBuf *ibuf = BKE_image_acquire_ibuf(ima, nullptr, &lock);
+  if (ibuf == nullptr || ibuf->float_data() != nullptr || ibuf->byte_data() == nullptr ||
+      ibuf->channels != 4 || ibuf->x <= 0 || ibuf->y <= 0)
+  {
+    BKE_image_release_ibuf(ima, ibuf, lock);
+    Py_RETURN_NONE;
+  }
+  const int width = ibuf->x;
+  const int height = ibuf->y;
+  const uint64_t row_bytes = uint64_t(width) * 4;
+  const uint64_t stride = row_bytes + 1;
+  const uint64_t total_bytes = uint64_t(height) * stride;
+  if (total_bytes == 0 || total_bytes > uint64_t(std::numeric_limits<Py_ssize_t>::max()) ||
+      uint64_t(width) * uint64_t(height) > (uint64_t(1) << 27))
+  {
+    BKE_image_release_ibuf(ima, ibuf, lock);
+    Py_RETURN_NONE;
+  }
+
+  PyObject *bytes_obj = PyBytes_FromStringAndSize(nullptr, Py_ssize_t(total_bytes));
+  if (bytes_obj == nullptr) {
+    BKE_image_release_ibuf(ima, ibuf, lock);
+    return nullptr;
+  }
+  auto *dst = reinterpret_cast<uint8_t *>(PyBytes_AS_STRING(bytes_obj));
+  const uint8_t *src = ibuf->byte_data();
+  for (int y = 0; y < height; y++) {
+    uint8_t *row_out = dst + uint64_t(y) * stride;
+    row_out[0] = 0; /* PNG filter type 0 (None). */
+    memcpy(row_out + 1, src + uint64_t(height - 1 - y) * row_bytes, size_t(row_bytes));
+  }
+  BKE_image_release_ibuf(ima, ibuf, lock);
+  return Py_BuildValue("(iiN)", width, height, bytes_obj);
+}
+
 static void saved_module_free(void * /*module*/)
 {
   WM_angelo_post_write_set(nullptr);
@@ -359,6 +619,16 @@ static PyMethodDef methods[] = {
      write_depth,
      METH_NOARGS,
      "write_depth(): current nesting depth of active wm_file_write calls on the main thread."},
+    {"scan_anchors",
+     scan_anchors,
+     METH_VARARGS,
+     "scan_anchors(data, anchors, own, reach, piece): single-pass ASCII-case-insensitive multi-anchor "
+     "scan for worker_merge_scan; refused to a confined script."},
+    {"image_png_scanlines",
+     image_png_scanlines,
+     METH_VARARGS,
+     "image_png_scanlines(image): extract top-to-bottom 8-bit RGBA PNG filter-0 scanlines directly "
+     "from ImBuf byte_data without float32 conversion; returns (w, h, bytes) or None."},
     {nullptr, nullptr, 0, nullptr},
 };
 

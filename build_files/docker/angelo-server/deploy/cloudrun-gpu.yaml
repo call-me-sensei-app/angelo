@@ -5,7 +5,7 @@
 # Uses CPU authoring + isolated GPU render pool + durable session parking + persistent shader cache.
 #
 # 1. Push image (built for linux/amd64):
-#      scripts/angelo/publish_server_images.sh --variant gpu --tag 3.3.1 \
+#      scripts/angelo/publish_server_images.sh --variant gpu --tag 3.3.2 \
 #        --registry us-central1-docker.pkg.dev/YOUR_PROJECT/angelo/angelo-server --push
 # 2. Create Secret Manager secret + grant your runtime service account secretmanager.secretAccessor:
 #      openssl rand -hex 24 | gcloud secrets create angelo-server-auth-token --data-file=-
@@ -42,7 +42,7 @@ spec:
       nodeSelector:
         run.googleapis.com/accelerator: nvidia-l4
       containers:
-        - image: us-central1-docker.pkg.dev/YOUR_PROJECT/angelo/angelo-server:3.3.1-gpu
+        - image: us-central1-docker.pkg.dev/YOUR_PROJECT/angelo/angelo-server:3.3.2-gpu
           ports:
             - name: http1
               containerPort: 8420

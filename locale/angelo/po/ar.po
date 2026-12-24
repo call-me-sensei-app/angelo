@@ -2318,6 +2318,10 @@ msgid "Absorbed"
 msgstr "ﺺﺘَﻤﻣُ"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate multi-agent part assembly with native C++ leak scanning, direct PNG scanline re-encoding, parallel media writing, deferred saves and concurrent part staging."
+msgstr ".ﻦﻣﺍﺰﺘﻤﻟﺍ ءﺍﺰﺟﻷﺍ ﺰﻴﻬﺠﺗﻭ ﻞﺟﺆﻤﻟﺍ ﻆﻔﺤﻟﺍﻭ ﻱﺯﺍﻮﺘﻟﺎﺑ ﻂﺋﺎﺳﻮﻟﺍ ﺔﺑﺎﺘﻛﻭ ﺓﺮﺷﺎﺒﻣ PNG ﻁﻮﻄﺧ ﺰﻴﻣﺮﺗ ﺓﺩﺎﻋﺇﻭ ++C ﺔﻐﻠﺑ ﻲﻠﺻﻷﺍ ﺏﺮﺴﺘﻟﺍ ﺢﺴﻣ ﺮﺒﻋ ءﻼﻛﻮﻟﺍ ﺩﺪﻌﺘﻣ ءﺍﺰﺟﻷﺍ ﻊﻴﻤﺠﺗ ﻊﻳﺮﺴﺗ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Accelerate video encoding, decoding and color conversion with hardware encoders and decoders across macOS, Windows and Linux plus parallel pixel processing."
 msgstr ".ﺔﻳﺯﺍﻮﺘﻤﻟﺍ ﺕﻼﺴﻜﺒﻟﺍ ﺔﺠﻟﺎﻌﻣ ﻊﻣ Linuxﻭ Windowsﻭ macOS ﺮﺒﻋ ﺔﻳﺩﺎﺘﻌﻟﺍ ﺰﻴﻣﺮﺘﻟﺍ ﻚﻓﻭ ﺰﻴﻣﺮﺘﻟﺍ ﺕﺍﺪﺣﻭ ﻡﺍﺪﺨﺘﺳﺎﺑ ﻥﺍﻮﻟﻷﺍ ﻞﻳﻮﺤﺗﻭ ﻩﺰﻴﻣﺮﺗ ﻚﻓﻭ ﻮﻳﺪﻴﻔﻟﺍ ﺰﻴﻣﺮﺗ ﻉﺮّﺳ"
 
@@ -2561,6 +2565,10 @@ msgstr "ﺔﻄﺸﻨﻟﺍ ﺕﺎﻘﺒﻄﻟﺍ"
 msgid "Active Light: {name} ({pattern})"
 msgstr "{name} ({pattern}) :ﻂﺸﻨﻟﺍ ءﻮﻀﻟﺍ"
 
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Active Limb"
+msgstr "ﻂﺸﻨﻟﺍ ﻑﺮﻄﻟﺍ"
+
 #. src: angelo_agent/magnific_ops.py
 msgid "Active material has no image texture to capture"
 msgstr "ﻪﻃﺎﻘﺘﻟﻻ ﺓﺭﻮﺻ ﺞﻴﺴﻧ ﻰﻠﻋ ﺔﻄﺸﻨﻟﺍ ﺔﻣﺎﺨﻟﺍ ﻱﻮﺘﺤﺗ ﻻ"
@@ -2676,6 +2684,10 @@ msgstr ".ﻯﺮﺧﺃ ﺓﺮﻣ ﺍﺮﻴﻣﺎﻜﻟﺍ ﺮﻬﻈﻣ ﺢﺘﻓ�
 #. src: angelo_agent/team_access.py
 msgid "Add a Claude or OpenAI key in the console → Keys"
 msgstr "ﺢﻴﺗﺎﻔﻤﻟﺍ → ﻢﻜﺤﺘﻟﺍ ﺔﺣﻮﻟ ﻲﻓ OpenAI ﻭﺃ Claude ﺡﺎﺘﻔﻣ ﻒﺿﺃ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add a cross-platform warm CLI worker daemon so repeated headless commands reuse warm Angelo workers instead of cold-starting."
+msgstr ".ﺩﺭﺎﺒﻟﺍ ءﺪﺒﻟﺍ ﻝﺪﺑ ﺔﻬﺟﺍﻭ ﻥﻭﺪﺑ ﺓﺭﺮﻜﺘﻤﻟﺍ ﺮﻣﺍﻭﻷﺍ ﻲﻓ ﻦﻴﺌﻓﺍﺪﻟﺍ Angelo ﻝﺎﻤﻋ ﻡﺍﺪﺨﺘﺳﺍ ﺓﺩﺎﻋﻹ ﺕﺎﺼﻨﻤﻟﺍ ﺓﺩﺪﻌﺘﻣ ﺔﺌﻓﺍﺩ CLI ﻞﻣﺎﻋ ﺔﻣﺪﺧ ﺔﻓﺎﺿﺇ"
 
 #. src: angelo_agent/approvals.py
 msgid "Add a cube named {name}"
@@ -3321,6 +3333,10 @@ msgstr "ﺎﻴًﻋﺮﻓ ﺎﻘًﻓﺪﺗ ﻒﺿﺃ"
 msgid "Add tapered outline-safe stylized volume thickness to selected hair wall meshes"
 msgstr "ﺓﺩﺪﺤﻤﻟﺍ ﺮﻌﺸﻟﺍ ﻥﺍﺭﺪﺟ ﺕﺎﻤﺴﺠﻣ ﻰﻟﺇ ﺔﻴﺟﺭﺎﺨﻟﺍ ﻁﻮﻄﺨﻠﻟ ﺔﻨﻣﺁﻭ ﺔﻗﺪﺘﺴﻣﻭ ﺔﻘﻤّﻨﻣ ﺔﻴﻤﺠﺣ ﺔﻛﺎﻤﺳ ﺔﻓﺎﺿﺇ"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add the cross-platform angelo daemon command with warm worker pools over private local sockets on macOS and Linux and named pipes on Windows."
+msgstr ".Windows ﻰﻠﻋ ﺓﺎﻤّﺴﻣ ﺐﻴﺑﺎﻧﺃﻭ Linuxﻭ macOS ﻰﻠﻋ ﺔﺻﺎﺧ ﺔﻴﻠﺤﻣ ﺲﺑﺎﻘﻣ ﺮﺒﻋ ﺔﺌﻓﺍﺩ ﻝﺎﻤﻋ ﺕﺎﻋﻮﻤﺠﻣ ﻊﻣ ﺕﺎﺼﻨﻤﻟﺍ ﺩﺪﻌﺘﻣ angelo daemon ﺮﻣﺃ ﺔﻓﺎﺿﺇ"
+
 #. src: source/blender/editors/space_node/space_node.cc
 msgid "Add the images as Image steps. 3D models can't be dropped into a flow yet"
 msgstr "ﺪﻌﺑ ﻖﻓﺪﺗ ﻲﻓ ﺩﺎﻌﺑﻷﺍ ﺔﻴﺛﻼﺛ ﺝﺫﺎﻤﻨﻟﺍ ﺕﻼﻓﺇ ﻦﻜﻤﻳ ﻻ .«ﺓﺭﻮﺻ» ﺕﺍﻮﻄﺨﻛ ﺭﻮﺼﻟﺍ ﻒﺿﺃ"
@@ -3364,14 +3380,14 @@ msgstr "ﻒﻠﻤﻟﺍ ﻰﻟﺇ ﻒﺿﺃ"
 msgid "Add to Palette"
 msgstr "ﺔﺣﻮﻠﻟﺍ ﻰﻟﺇ ﺔﻓﺎﺿﺇ"
 
-#. src: angelo_agent/fab_overlay.py
-#. src: angelo_agent/fab_overlay_footer.py
-msgid "Add to scene"
-msgstr "ﺪﻬﺸﻤﻟﺍ ﻰﻟﺇ ﺔﻓﺎﺿﺇ"
-
 #. src: bpy.types.ANGELO_OT_media_add_to_scene
 msgctxt "Operator"
 msgid "Add to Scene"
+msgstr "ﺪﻬﺸﻤﻟﺍ ﻰﻟﺇ ﺔﻓﺎﺿﺇ"
+
+#. src: angelo_agent/fab_overlay.py
+#. src: angelo_agent/fab_overlay_footer.py
+msgid "Add to scene"
 msgstr "ﺪﻬﺸﻤﻟﺍ ﻰﻟﺇ ﺔﻓﺎﺿﺇ"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -4094,6 +4110,11 @@ msgstr "…ﻲﻋﺎﻨﻄﺻﻻﺍ ءﺎﻛﺬﻟﺍ ﻭﺩﻭﺰﻣ"
 msgid "AI Render"
 msgstr "ﻲﻋﺎﻨﻄﺻﻻﺍ ءﺎﻛﺬﻟﺎﺑ ﺮﻴﻴﺼﺗ"
 
+#. src: bpy.types.ANGELO_OT_ai_render
+msgctxt "Operator"
+msgid "AI Render"
+msgstr "ﻲﻋﺎﻨﻄﺻﻻﺍ ءﺎﻛﺬﻟﺎﺑ ﺮﻴﻴﺼﺗ"
+
 #. src: angelo_agent/flow_templates.py
 msgid "AI render"
 msgstr "ﻲﻋﺎﻨﻄﺻﻻﺍ ءﺎﻛﺬﻟﺎﺑ ﺮﻴﻴﺼﺗ"
@@ -4101,11 +4122,6 @@ msgstr "ﻲﻋﺎﻨﻄﺻﻻﺍ ءﺎﻛﺬﻟﺎﺑ ﺮﻴﻴﺼﺗ"
 #. src: angelo_agent/flow_templates.py
 msgctxt "Angelo"
 msgid "AI render"
-msgstr "ﻲﻋﺎﻨﻄﺻﻻﺍ ءﺎﻛﺬﻟﺎﺑ ﺮﻴﻴﺼﺗ"
-
-#. src: bpy.types.ANGELO_OT_ai_render
-msgctxt "Operator"
-msgid "AI Render"
 msgstr "ﻲﻋﺎﻨﻄﺻﻻﺍ ءﺎﻛﺬﻟﺎﺑ ﺮﻴﻴﺼﺗ"
 
 #. src: angelo_agent/chat_destinations.py
@@ -5229,6 +5245,10 @@ msgstr ".ﺕﺎﺼﻨﻤﻟﺍ ﺮﺒﻋ ﻉﺮﺳﺃ ﺍًﺮﻴﻴﺼﺗﻭ �
 msgid "Angelo 3.3.1 adds headless import and export across all supported 3D formats, fixes Garment Studio and Cloth Refit for Unity, Mixamo and modular character rigs, and improves external MCP tool discovery."
 msgstr ".ﺔﻴﺟﺭﺎﺨﻟﺍ MCP ﺕﺍﻭﺩﺃ ﻑﺎﺸﺘﻛﺍ ﻦﺴّﺤﻳﻭ ،ﺔﻳﺭﺎﻴﻌﻤﻟﺍ ﺕﺎﻴﺼﺨﺸﻟﺍﻭ Mixamoﻭ Unity ﻞﻛﺎﻴﻬﻟ Cloth Refitﻭ Garment Studio ﺢﻠﺼﻳﻭ ،ﺔﻣﻮﻋﺪﻤﻟﺍ ﺩﺎﻌﺑﻷﺍ ﺔﻴﺛﻼﺛ ﺕﺎﻘﻴﺴﻨﺗ ﻊﻴﻤﺟ ﺮﺒﻋ ﺔﻬﺟﺍﻭ ﻥﻭﺪﺑ ﺮﻳﺪﺼﺘﻟﺍﻭ ﺩﺍﺮﻴﺘﺳﻻﺍ Angelo 3.3.1 ﻒﻴﻀﻳ"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 3.3.2 delivers faster multi-agent assembly, a warm CLI worker daemon, faster Windows and headless startup, upgraded Reference Studio hands and reactive cloth physics, and reliable headless rendering and shape-key-safe export."
+msgstr ".ﻞﻜﺸﻟﺍ ﺢﻴﺗﺎﻔﻣ ﻰﻠﻋ ﻆﻓﺎﺤﻳ ﺍﺮًﻳﺪﺼﺗﻭ ﺔﻬﺟﺍﻭ ﻥﻭﺪﺑ ﺎﻗًﻮﺛﻮﻣ ﺍﺮًﻴﻴﺼﺗﻭ ،ﺔﻴﻠﻋﺎﻔﺗ ﺵﺎﻤﻗ ءﺎﻳﺰﻴﻓﻭ ﺓﺭﻮّﻄﻣ Reference Studio ﻱﺪﻳﺃﻭ ،ﺔﻬﺟﺍﻭ ﻥﻭﺪﺑ ﻊﺿﻮﻟﺍ ﻲﻓﻭ Windows ﻰﻠﻋ ﻉﺮﺳﺃ ﻼًﻴﻐﺸﺗﻭ ،ﺔﺌﻓﺍﺩ CLI ﻞﻣﺎﻋ ﺔﻣﺪﺧﻭ ،ءﻼﻛﻮﻟﺍ ﺩﺪﻌﺘﻣ ﻉﺮﺳﺃ ﺎﻌًﻴﻤﺠﺗ Angelo 3.3.2 ﻡﺪّﻘﻳ"
+
 #. src: bpy.types.ANGELO_OT_pbr_brush_paint
 msgctxt "Operator"
 msgid "Angelo 3D PBR Brush Paint"
@@ -6300,15 +6320,15 @@ msgstr ".ﺔﻘﻴﻗﺩ ﻚﻟﺫ ﻕﺮﻐﺘﺴﻳ ﺪﻗ .ﻻًﻭﺃ ﻪﻔ
 msgid "Angelo sub-process exited with error code {:d}"
 msgstr "{:d} ﺄﻄﺨﻟﺍ ﺰﻣﺮﺑ ﺔﻴﻋﺮﻔﻟﺍ Angelo ﺔﻴﻠﻤﻋ ﺖﻬﺘﻧﺍ"
 
+#. src: angelo_agent/team_chat.py
+msgid "Angelo Team"
+msgstr "Angelo ﻖﻳﺮﻓ"
+
 #. src: angelo_agent/provider_registry.py
 #. src: angelo_agent/providers_page_team.py
 #. src: angelo_agent/team_access.py
 #. src: angelo_agent/team_account_ui.py
 msgid "Angelo team"
-msgstr "Angelo ﻖﻳﺮﻓ"
-
-#. src: angelo_agent/team_chat.py
-msgid "Angelo Team"
 msgstr "Angelo ﻖﻳﺮﻓ"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -10358,13 +10378,13 @@ msgstr "ﺱﻮﻘﻟﺍ ﺓﻮﻄﺧ ﻝﻮﻃ ﻰﻠﻋ ﻅﺎﻔﺤﻟﺍ ﻊ�
 msgid "Bend Radius"
 msgstr "ءﺎﻨﺤﻧﻻﺍ ﺮﻄﻗ ﻒﺼﻧ"
 
+#. src: bpy.types.ANGELO_OT_cloth_refit.bend_stiffness
+msgid "Bend Stiffness"
+msgstr "ءﺎﻨﺤﻧﻻﺍ ﺔﺑﻼﺻ"
+
 #. src: angelo_agent/cloth_fabric_ops.py
 #. src: bpy.types.ANGELO_OT_fabric_physics.bend_scale
 msgid "Bend stiffness"
-msgstr "ءﺎﻨﺤﻧﻻﺍ ﺔﺑﻼﺻ"
-
-#. src: bpy.types.ANGELO_OT_cloth_refit.bend_stiffness
-msgid "Bend Stiffness"
 msgstr "ءﺎﻨﺤﻧﻻﺍ ﺔﺑﻼﺻ"
 
 #. src: bpy.types.ANGELO_OT_insert_detail.conform
@@ -13263,13 +13283,13 @@ msgstr ".ﺓﺍﺪﺗﺮﻤﻟﺍ ﺲﺑﻼﻤﻟﺍ ﺔﻣءﻼﻣ ﺓﺩﺎﻋ
 msgid "Character consistency Soul ID"
 msgstr "ﺔﻴﺼﺨﺸﻟﺍ ﺕﺎﺒﺜﻟ Soul ID"
 
+#. src: angelo_agent/studio_workflows.py
+msgid "CHARACTER IMAGE"
+msgstr "ﺔﻴﺼﺨﺸﻟﺍ ﺓﺭﻮﺻ"
+
 #. src: angelo_agent/flow_templates.py
 #. src: angelo_agent/studio_workflows.py
 msgid "Character image"
-msgstr "ﺔﻴﺼﺨﺸﻟﺍ ﺓﺭﻮﺻ"
-
-#. src: angelo_agent/studio_workflows.py
-msgid "CHARACTER IMAGE"
 msgstr "ﺔﻴﺼﺨﺸﻟﺍ ﺓﺭﻮﺻ"
 
 #. src: angelo_agent/flow_templates.py
@@ -14121,6 +14141,10 @@ msgstr "ﺮﺴّﻜﺘﻟﺍ ﺔﻧﻮﺸﺧ"
 #. src: bpy.types.ANGELO_OT_fracture_edge_damage.preset:'SUBTLE_EDGE_WEAR'
 msgid "Chipped corners without splitting"
 msgstr "ﻡﺎﺴﻘﻧﺍ ﻥﻭﺩ ﺓﺮﺴﻜﺘﻣ ﺎﻳﺍﻭﺯ"
+
+#. src: angelo_agent/ref_sandbox_ui.py
+msgid "Choose a .glb, .obj, .fbx, .stl, .svg, or .dxf garment file."
+msgstr ".«.dxf» ﻭﺃ «.svg» ﻭﺃ «.stl» ﻭﺃ «.fbx» ﻭﺃ «.obj» ﻭﺃ «.glb» ﺔﻐﻴﺼﺑ ﺲﺑﻼﻣ ﻒﻠﻣ ﺮﺘﺧﺍ"
 
 #. src: angelo_agent/rigging_ops.py
 msgid "Choose a control rig"
@@ -15761,12 +15785,12 @@ msgstr "ﻡﺩﺎﺼﺗ ﻍﺭﺎﻓ"
 msgid "Collision Hull Mode"
 msgstr "ﻡﺩﺎﺼﺘﻟﺍ ﺔﻔﻠﻏﺃ ﻊﺿﻭ"
 
-#. src: angelo_agent/collision_fit.py
-msgid "Collision hulls"
-msgstr "ﻡﺩﺎﺼﺘﻟﺍ ﺔﻔﻠﻏﺃ"
-
 #. src: angelo_agent/game_dev_card.py
 msgid "Collision Hulls"
+msgstr "ﻡﺩﺎﺼﺘﻟﺍ ﺔﻔﻠﻏﺃ"
+
+#. src: angelo_agent/collision_fit.py
+msgid "Collision hulls"
 msgstr "ﻡﺩﺎﺼﺘﻟﺍ ﺔﻔﻠﻏﺃ"
 
 #. src: angelo_agent/engine_export_card.py
@@ -16064,13 +16088,13 @@ msgstr "Angelo ﻊﻣ ﻥﺭﺎﻗ"
 msgid "Compare with Angelo in the web preview draws Angelo's viewport from the browser's camera, beside the web picture as a wipe or as a difference, with the average difference."
 msgstr ".ﻕﺮﻔﻟﺍ ﻂﺳﻮﺘﻣ ﻊﻣ ،ﻕﺮﻔﻛ ﻭﺃ ﺢﺴﻤﻛ ﺐﻳﻮﻟﺍ ﺓﺭﻮﺻ ﺭﺍﻮﺠﺑ ،ﺢﻔﺼﺘﻤﻟﺍ ﺍﺮﻴﻣﺎﻛ ﻦﻣ Angelo ﺽﺮﻋ ﺬﻔﻨﻣ ﺐﻳﻮﻟﺍ ﺔﻨﻳﺎﻌﻣ ﻲﻓ Angelo ﻊﻣ ﻥﺭﺎﻗ ﻢﺳﺮﻳ"
 
-#. src: angelo_agent/studio_workflows.py
-msgid "Compare with my image"
-msgstr "ﻲﺗﺭﻮﺼﺑ ﻥﺭﺎﻗ"
-
 #. src: bpy.types.ANGELO_OT_studio_workflow_check
 msgctxt "Operator"
 msgid "Compare with My Image"
+msgstr "ﻲﺗﺭﻮﺼﺑ ﻥﺭﺎﻗ"
+
+#. src: angelo_agent/studio_workflows.py
+msgid "Compare with my image"
 msgstr "ﻲﺗﺭﻮﺼﺑ ﻥﺭﺎﻗ"
 
 #. src: angelo_agent/chat_titles.py
@@ -17018,14 +17042,14 @@ msgstr "ﻲﻠﺻﻷﺍ ﻝﻮﺧﺪﻟﺍ ﻞﻴﺠﺴﺗ ﺮﻣﺃ ﺦﺴﻧ"
 msgid "Copy Range"
 msgstr "ﻕﺎﻄﻨﻟﺍ ﺦﺴﻧ"
 
-#. src: angelo_agent/crash_card.py
-msgid "Copy report"
-msgstr "ﺮﻳﺮﻘﺘﻟﺍ ﺦﺴﻧ"
-
 #. src: angelo_agent/engine_export_card.py
 #. src: angelo_agent/skeleton_report_card.py
 msgid "Copy Report"
 msgstr "ﺮﻳﺮﻘﺘﻟﺍ ﺦﺴﻧﺍ"
+
+#. src: angelo_agent/crash_card.py
+msgid "Copy report"
+msgstr "ﺮﻳﺮﻘﺘﻟﺍ ﺦﺴﻧ"
 
 #. src: angelo_agent/animator_repath_offset.py
 #. src: bpy.types.ANGELO_OT_anim_mirror_animation.mode:'MIRROR_R_TO_L'
@@ -18368,6 +18392,10 @@ msgstr "ﺺﻘﻟﺍ ﻊﺿﻮﻣ"
 msgid "Cut Seat"
 msgstr "ﺪﻌﻘﻤﻟﺍ ﻊﻄﻗ"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cut Windows cold startup below stock Blender 5.3.1 by deferring FFmpeg, OpenVDB, USD plugin scanning and policy setup until first use."
+msgstr ".ﻡﺍﺪﺨﺘﺳﺍ ﻝﻭﺃ ﻰﺘﺣ ﺕﺎﺳﺎﻴﺴﻟﺍ ﺩﺍﺪﻋﺇﻭ USD ﺕﺎﻓﺎﺿﺇ ﺢﺴﻣﻭ OpenVDBﻭ FFmpeg ﻞﻴﺟﺄﺗ ﺮﺒﻋ ﻲﺳﺎﻴﻘﻟﺍ Blender 5.3.1 ﻥﻭﺩ ﺎﻣ ﻰﻟﺇ Windows ﻰﻠﻋ ﺩﺭﺎﺒﻟﺍ ﻞﻴﻐﺸﺘﻟﺍ ءﺪﺑ ﺾﻔﺧ"
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgid "Cut {curves}"
 msgstr "{curves} ﺺّﻗُ"
@@ -18731,6 +18759,10 @@ msgstr "{folder} :ﻲﺿﺍﺮﺘﻓﻻﺍ"
 msgid "Default: {model}"
 msgstr "{model} :ﻲﺿﺍﺮﺘﻓﻻﺍ"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Defer disk-only post-commit renders and contact sheets outside native undo protection and guard glTF exporter window scene access."
+msgstr ".ﺓﺬﻓﺎﻨﻟﺍ ﺪﻬﺸﻣ ﻰﻟﺇ glTF ﺭﺪِّﺼﻣُ ﻝﻮﺻﻭ ﺔﻳﺎﻤﺣﻭ ﺔﻴﻠﺻﻷﺍ ﻊﺟﺍﺮﺘﻟﺍ ﺔﻳﺎﻤﺣ ﺝﺭﺎﺧ ﺩﺎﻤﺘﻋﻻﺍ ﺪﻌﺑ ﺔﻨﻳﺎﻌﻤﻟﺍ ﺕﺎﺣﻮﻟﻭ ﺹﺮﻘﻟﺍ ﻰﻠﻋ ﺮﻴﻴﺼﺘﻟﺍ ﺕﺎﻴﻠﻤﻋ ﻞﻴﺟﺄﺗ"
+
 #. src: angelo_agent/chat_titles.py
 msgid "Define a sculpt region"
 msgstr "ﺖﺤﻧ ﺔﻘﻄﻨﻣ ﺪﻳﺪﺤﺗ"
@@ -18973,6 +19005,10 @@ msgstr "ﻖﻤﻌﻟﺍ ﻢﻴﻌﻨﺗ ﺕﺍﺮﻳﺮﻤﺗ"
 #. src: bpy.types.ANGELO_OT_stylized_hair_trace_view.panel_name
 msgid "Depth Surface / Panel Name"
 msgstr "ﺔﺣﻮﻠﻟﺍ / ﻖﻤﻌﻟﺍ ﺢﻄﺳ ﻢﺳﺍ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Derive scene-program validation schemas and compact MCP discovery hints directly from live tool definitions so AI coding agents get accurate guidance."
+msgstr ".ﻖﻴﻗﺩ ﺩﺎﺷﺭﺇ ﻰﻠﻋ ﻝﻮﺼﺤﻟﺍ ﻦﻣ ﻲﻋﺎﻨﻄﺻﻻﺍ ءﺎﻛﺬﻟﺎﺑ ﺔﺠﻣﺮﺒﻟﺍ ءﻼﻛﻭ ﻦﻴﻜﻤﺘﻟ ﺔﻴﺤﻟﺍ ﺕﺍﻭﺩﻷﺍ ﺕﺎﻔﻳﺮﻌﺗ ﻦﻣ ﺓﺮﺷﺎﺒﻣ ﺔﺠﻣﺪﻤﻟﺍ MCP ﻑﺎﺸﺘﻛﺍ ﺕﺎﺤﻴﻤﻠﺗﻭ ﺪﻬﺸﻤﻟﺍ ﺞﻣﺍﺮﺑ ﻦﻣ ﻖﻘﺤﺘﻟﺍ ﺕﺎﻄﻄﺨﻣ ﺹﻼﺨﺘﺳﺍ"
 
 #. src: angelo_agent/cloth_fabric_ops.py
 #. src: bpy.types.ANGELO_OT_fabric_physics.fabric_label
@@ -19335,6 +19371,10 @@ msgstr "ﻭﺪﻴﺒﻟﻷﺍ ﺕﺎﻣﺎﺧ ﻥﻭﺪﺑ ﺓﺮﺷﺎﺒﻤﻟ
 msgid "Direct Light"
 msgstr "ﺮﺷﺎﺒﻣ ءﻮﺿ"
 
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Direct Limb Pose"
+msgstr "ﺓﺮﺷﺎﺒﻤﻟﺍ ﻑﺮﻄﻟﺍ ﺔﻴﻌﺿﻭ"
+
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Direct MCP and CLI tools run Angelo's modeling, shading and rendering tools, parallel background parts and headless --file edits directly."
 msgstr ".ﺓًﺮﺷﺎﺒﻣ ﺔﻬﺟﺍﻭ ﻥﻭﺩ --file ﺕﻼﻳﺪﻌﺗﻭ ،ﺔﻴﻔﻠﺨﻟﺍ ﻲﻓ ﺔﻳﺯﺍﻮﺘﻤﻟﺍ ءﺍﺰﺟﻷﺍﻭ ،Angelo ﻲﻓ ﺮﻴﻴﺼﺘﻟﺍﻭ ﻞﻴﻠﻈﺘﻟﺍﻭ ﺔﺟﺬﻤﻨﻟﺍ ﺕﺍﻭﺩﺃ ﺓﺮﺷﺎﺒﻤﻟﺍ CLIﻭ MCP ﺕﺍﻭﺩﺃ ﻞﻐّﺸﺗ"
@@ -19568,13 +19608,13 @@ msgstr "ﺢﺘﻓﺇﻭ ﻞﻫﺎﺠﺗ"
 msgid "Discard Draft"
 msgstr "ﺓﺩﻮﺴﻤﻟﺍ ﻞﻫﺎﺠﺗ"
 
-#. src: angelo_agent/chat_titles.py
-msgid "Discard preview"
-msgstr "ﺔﻨﻳﺎﻌﻤﻟﺍ ﻞﻫﺎﺠﺗ"
-
 #. src: bpy.types.ANGELO_OT_discard_native_preview
 msgctxt "Operator"
 msgid "Discard Preview"
+msgstr "ﺔﻨﻳﺎﻌﻤﻟﺍ ﻞﻫﺎﺠﺗ"
+
+#. src: angelo_agent/chat_titles.py
+msgid "Discard preview"
 msgstr "ﺔﻨﻳﺎﻌﻤﻟﺍ ﻞﻫﺎﺠﺗ"
 
 #. src: angelo_agent/approvals.py
@@ -21359,6 +21399,10 @@ msgstr "ﻥﺮﻣ"
 msgid "Elastic Shrink"
 msgstr "ﻥﺮﻣ ﺵﺎﻤﻜﻧﺍ"
 
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Elbow / Knee Bend"
+msgstr "ﺔﺒﻛﺮﻟﺍ / ﻖﻓﺮﻤﻟﺍ ﻲﻨﺛ"
+
 #. src: angelo_agent/rig_transfer_joints_draw.py
 msgid "Elbow L"
 msgstr "ﺮﺴﻳﻷﺍ ﻖﻓﺮﻤﻟﺍ"
@@ -22342,19 +22386,9 @@ msgctxt "plural:few"
 msgid "Every {count} frames"
 msgstr "{count} ﻞﻛ ﻦﻣ ﺭﺎﻃﺇ"
 
-#. src: angelo_agent/job_chat.py
-msgctxt "plural:few"
-msgid "every {count} frames"
-msgstr "{count} ﻞﻛ ﻦﻣ ﺭﺎﻃﺇ"
-
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:many"
 msgid "Every {count} frames"
-msgstr "{count} ﻞﻛ ﻦﻣ ﺭﺎﻃﺇ"
-
-#. src: angelo_agent/job_chat.py
-msgctxt "plural:many"
-msgid "every {count} frames"
 msgstr "{count} ﻞﻛ ﻦﻣ ﺭﺎﻃﺇ"
 
 #. src: angelo_agent/job_approvals.py
@@ -22362,24 +22396,34 @@ msgctxt "plural:other"
 msgid "Every {count} frames"
 msgstr "{count} ﻞﻛ ﻦﻣ ﺭﺎﻃﺇ"
 
-#. src: angelo_agent/job_chat.py
-msgctxt "plural:other"
-msgid "every {count} frames"
-msgstr "{count} ﻞﻛ ﻦﻣ ﺭﺎﻃﺇ"
-
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:two"
 msgid "Every {count} frames"
-msgstr "{count} ﻞﻛ ﻦﻣ ﺭﺎﻃﺇ"
-
-#. src: angelo_agent/job_chat.py
-msgctxt "plural:two"
-msgid "every {count} frames"
 msgstr "{count} ﻞﻛ ﻦﻣ ﺭﺎﻃﺇ"
 
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:zero"
 msgid "Every {count} frames"
+msgstr "{count} ﻞﻛ ﻦﻣ ﺭﺎﻃﺇ"
+
+#. src: angelo_agent/job_chat.py
+msgctxt "plural:few"
+msgid "every {count} frames"
+msgstr "{count} ﻞﻛ ﻦﻣ ﺭﺎﻃﺇ"
+
+#. src: angelo_agent/job_chat.py
+msgctxt "plural:many"
+msgid "every {count} frames"
+msgstr "{count} ﻞﻛ ﻦﻣ ﺭﺎﻃﺇ"
+
+#. src: angelo_agent/job_chat.py
+msgctxt "plural:other"
+msgid "every {count} frames"
+msgstr "{count} ﻞﻛ ﻦﻣ ﺭﺎﻃﺇ"
+
+#. src: angelo_agent/job_chat.py
+msgctxt "plural:two"
+msgid "every {count} frames"
 msgstr "{count} ﻞﻛ ﻦﻣ ﺭﺎﻃﺇ"
 
 #. src: angelo_agent/job_chat.py
@@ -22805,12 +22849,12 @@ msgstr "Roblox Studio ﻭﺃ Godot ﻭﺃ Unreal ﻭﺃ Unity ـﻟ ﻲﺋﺍﺮ
 msgid "Export Folder"
 msgstr "ﺮﻳﺪﺼﺘﻟﺍ ﺪﻠﺠﻣ"
 
-#. src: angelo_agent/chat_titles.py
-msgid "Export for a game engine"
-msgstr "ﺏﺎﻌﻟﺃ ﻙﺮّﺤﻤﻟ ﺮﻳﺪﺼﺗ"
-
 #. src: angelo_agent/engine_export_menu.py
 msgid "Export for a Game Engine"
+msgstr "ﺏﺎﻌﻟﺃ ﻙﺮّﺤﻤﻟ ﺮﻳﺪﺼﺗ"
+
+#. src: angelo_agent/chat_titles.py
+msgid "Export for a game engine"
 msgstr "ﺏﺎﻌﻟﺃ ﻙﺮّﺤﻤﻟ ﺮﻳﺪﺼﺗ"
 
 #. src: bpy.types.ANGELO_OT_engine_export
@@ -25155,15 +25199,15 @@ msgstr "ﺓﺩﻭﺪﺸﻣ ﺕﻼﻀﻋ"
 msgid "First"
 msgstr "ﻝﻭﻷﺍ"
 
-#. src: angelo_agent/shot_capture_ui.py
-msgid "first frame"
-msgstr "ﻝﻭﻷﺍ ﺭﺎﻃﻹﺍ"
-
 #. src: angelo_agent/studio_video_ui.py
 #. src: bpy.types.ANGELO_OT_camera_autofocus_bake.frame_start
 #. src: bpy.types.ANGELO_OT_camera_autofocus_key_and_bake.frame_start
 #. src: bpy.types.ANGELO_OT_studio_files.purpose:'FRAME_FIRST'
 msgid "First frame"
+msgstr "ﻝﻭﻷﺍ ﺭﺎﻃﻹﺍ"
+
+#. src: angelo_agent/shot_capture_ui.py
+msgid "first frame"
 msgstr "ﻝﻭﻷﺍ ﺭﺎﻃﻹﺍ"
 
 #. src: bpy.types.ANGELO_OT_export_vmd.frame_start
@@ -25253,13 +25297,13 @@ msgstr "ﺔﻣءﻼﻤﻟﺍ ﺔﻄﻳﺮﺧ ﻊﺿﻭ"
 msgid "Fit Mode"
 msgstr "ﺔﻣءﻼﻤﻟﺍ ﻊﺿﻭ"
 
-#. src: angelo_agent/studio_workflows.py
-msgid "Fit parts to my image"
-msgstr "ﻲﺗﺭﻮﺻ ﻊﻣ ءﺍﺰﺟﻷﺍ ﻢﺋﻻ"
-
 #. src: bpy.types.ANGELO_OT_studio_workflow_fit
 msgctxt "Operator"
 msgid "Fit Parts to My Image"
+msgstr "ﻲﺗﺭﻮﺻ ﻊﻣ ءﺍﺰﺟﻷﺍ ﻢﺋﻻ"
+
+#. src: angelo_agent/studio_workflows.py
+msgid "Fit parts to my image"
 msgstr "ﻲﺗﺭﻮﺻ ﻊﻣ ءﺍﺰﺟﻷﺍ ﻢﺋﻻ"
 
 #. src: bpy.types.ANGELO_OT_puppet_pose_fit_ground
@@ -25323,6 +25367,10 @@ msgstr "{x} × {y} × {z} :ﻢﺋﻼﻣ ﻕﻭﺪﻨﺻ"
 #. src: angelo_agent/game_physics_ui.py
 msgid "Fitted capsule: radius {radius}, height {height}"
 msgstr "{height} ﻉﺎﻔﺗﺭﻻﺍ ،{radius} ﺮﻄﻘﻟﺍ ﻒﺼﻧ :ﺔﻤﺋﻼﻣ ﺔﻟﻮﺴﺒﻛ"
+
+#. src: angelo_agent/ref_sandbox_ui.py
+msgid "Fitted custom garment '{name}' onto mannequin — ready to pose & drape."
+msgstr ".ﻝﺍﺪﺴﻧﻻﺍﻭ ﺔﻴﻌﺿﻮﻠﻟ ﺓﺰﻫﺎﺟ — ﻥﺎﻜﻴﻧﺎﻤﻟﺍ ﻰﻠﻋ '{name}' ﺔﺼﺼﺨﻤﻟﺍ ﺲﺑﻼﻤﻟﺍ ﺔﻣءﻼﻣ ﺖﻤﺗ"
 
 #. src: angelo_agent/game_physics_ui.py
 msgid "Fitted cylinder: radius {radius}, height {height}"
@@ -25392,6 +25440,10 @@ msgstr "ﻂﺒﺗﺮﻤﻟﺍ ﺭﺪﺼﻤﻟﺍ ﻒﻠﻤﻟﺍ ﻲﻓ ﻩﻮ�
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Fix Garment Studio, Pattern Graph and Cloth Refit on Unity, Mixamo, VRM and modular body rigs while preserving skin weights and shape keys."
 msgstr ".ﻞﻜﺸﻟﺍ ﺢﻴﺗﺎﻔﻣﻭ ﺪﻠﺠﻟﺍ ﻥﺍﺯﻭﺃ ﻰﻠﻋ ﻅﺎﻔﺤﻟﺍ ﻊﻣ ﺔﻳﺭﺎﻴﻌﻤﻟﺍ ﻡﺎﺴﺟﻷﺍﻭ VRMﻭ Mixamoﻭ Unity ﻞﻛﺎﻴﻫ ﻰﻠﻋ Cloth Refitﻭ Pattern Graphﻭ Garment Studio ﺡﻼﺻﺇ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix headless background rendering, still-render jobs and shape-key-safe GLB and FBX export while deferring disk-only post-commit renders."
+msgstr ".ﺹﺮﻘﻟﺍ ﻰﻠﻋ ﺩﺎﻤﺘﻋﻻﺍ ﺪﻌﺑ ﺎﻣ ﺮﻴﻴﺼﺗ ﻞﻴﺟﺄﺗ ﻊﻣ ﻞﻜﺸﻟﺍ ﺢﻴﺗﺎﻔﻤﻟ ﻦﻣﻵﺍ FBXﻭ GLB ﺮﻳﺪﺼﺗﻭ ﺔﺘﺑﺎﺜﻟﺍ ﺭﻮﺼﻟﺍ ﺮﻴﻴﺼﺗ ﻡﺎﻬﻣﻭ ﺔﻬﺟﺍﻭ ﻥﻭﺪﺑ ﺔﻴﻔﻠﺨﻟﺍ ﻲﻓ ﺮﻴﻴﺼﺘﻟﺍ ﺡﻼﺻﺇ"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Fix MCP server handshakes so Claude Code, Codex, Gemini CLI and other MCP clients connect cleanly and load all Angelo tools."
@@ -25551,13 +25603,13 @@ msgstr "ﻊﺑﺎﻄﻟﺍ"
 msgid "Flesh"
 msgstr "ﻢﺤﻠﻟﺍ"
 
-#. src: angelo_agent/flesh.py
-msgid "Flesh colliders"
-msgstr "ﻢﺤﻠﻟﺍ ﺕﺎﻣﺩﺎﺼﻣ"
-
 #. src: bpy.types.ANGELO_OT_flesh_colliders
 msgctxt "Operator"
 msgid "Flesh Colliders"
+msgstr "ﻢﺤﻠﻟﺍ ﺕﺎﻣﺩﺎﺼﻣ"
+
+#. src: angelo_agent/flesh.py
+msgid "Flesh colliders"
 msgstr "ﻢﺤﻠﻟﺍ ﺕﺎﻣﺩﺎﺼﻣ"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -25815,12 +25867,12 @@ msgstr "ﻱﺭﺆﺒﻟﺍ ﺪﻌﺒﻟﺍ"
 msgid "Focus"
 msgstr "ﺰﻴﻛﺮﺗ"
 
-#. src: angelo_agent/look_card.py
-msgid "Focus breathing"
-msgstr "ﺰﻴﻛﺮﺘﻟﺍ ﺲﻔﻨﺗ"
-
 #. src: bpy.types.ANGELO_OT_camera_look.breathing
 msgid "Focus Breathing"
+msgstr "ﺰﻴﻛﺮﺘﻟﺍ ﺲﻔﻨﺗ"
+
+#. src: angelo_agent/look_card.py
+msgid "Focus breathing"
 msgstr "ﺰﻴﻛﺮﺘﻟﺍ ﺲﻔﻨﺗ"
 
 #. src: bpy.types.Object.angelo_focus_distance
@@ -26314,15 +26366,15 @@ msgstr "{label} ﺮﻴﻃﺄﺗ ﻢﺗ"
 msgid "Framed {view} reference camera."
 msgstr ".{view} ﻊﺟﺮﻤﻟﺍ ﺍﺮﻴﻤﻛ ﺮﻴﻃﺄﺗ ﻢﺗ"
 
+#. src: angelo_agent/studio_video_ui.py
+msgid "FRAMES"
+msgstr "ﺮﻃﻷﺍ"
+
 #. src: angelo_agent/flow_nodes.py
 #. src: angelo_agent/learn_cards.py
 #. src: bpy.types.ANGELO_OT_deformable_simulate.frames
 msgid "Frames"
 msgstr "ﺕﺍﺭﺎﻃﻹﺍ"
-
-#. src: angelo_agent/studio_video_ui.py
-msgid "FRAMES"
-msgstr "ﺮﻃﻷﺍ"
 
 #. src: angelo_agent/detail_keys.py
 msgctxt "Angelo"
@@ -26419,14 +26471,14 @@ msgstr "(ﺮﺧﺁ ءﻲﺷ ﺭﺮَّﺤﻳُ ﻻﻭ ،ﻢﺳﻭ ﻼﺑ) ﺍﺮ
 msgid "Free to use, including commercially."
 msgstr ".ﺎﻳًﺭﺎﺠﺗ ﻚﻟﺫ ﻲﻓ ﺎﻤﺑ ،ﻡﺍﺪﺨﺘﺳﻻﺍ ﺮﺣ"
 
-#. src: angelo_agent/studio_draw.py
-#. src: angelo_agent/studio_library_ops.py
-msgid "Free up space"
-msgstr "ﺔﺣﺎﺴﻣ ءﻼﺧﺇ"
-
 #. src: bpy.types.ANGELO_OT_studio_library_free
 msgctxt "Operator"
 msgid "Free Up Space"
+msgstr "ﺔﺣﺎﺴﻣ ءﻼﺧﺇ"
+
+#. src: angelo_agent/studio_draw.py
+#. src: angelo_agent/studio_library_ops.py
+msgid "Free up space"
 msgstr "ﺔﺣﺎﺴﻣ ءﻼﺧﺇ"
 
 #. src: angelo_agent/studio_library_ops.py
@@ -26489,12 +26541,12 @@ msgstr ".ﺪﻳﺰﻤﻟﺍﻭ ،ﺕﺎﻴﻨﺤﻨﻤﻟﺍ ﻰﻠﻋ ﺕﺎﻈ
 msgid "From Curves"
 msgstr "ﺕﺎﻴﻨﺤﻨﻤﻟﺍ ﻦﻣ"
 
-#. src: angelo_agent/motion_between_text.py
-msgid "From frame"
-msgstr "ﺭﺎﻃﻹﺍ ﻦﻣ"
-
 #. src: bpy.types.ANGELO_OT_sky.frame_start
 msgid "From Frame"
+msgstr "ﺭﺎﻃﻹﺍ ﻦﻣ"
+
+#. src: angelo_agent/motion_between_text.py
+msgid "From frame"
 msgstr "ﺭﺎﻃﻹﺍ ﻦﻣ"
 
 #. src: angelo_agent/flow_character_nodes.py
@@ -27185,13 +27237,13 @@ msgstr "ﺔﻴﺤﻟﺍ ﺔﻘﻠﺤﻟﺍ ﺕﺎﻘﻟﺰﻨﻣ ﺢﺘﻔﻟ �
 msgid "Generate Image"
 msgstr "ﺓﺭﻮﺻ ﺪﻴﻟﻮﺗ"
 
-#. src: angelo_agent/studio_draw.py
-msgid "Generate image"
-msgstr "ﺓﺭﻮﺻ ﺪﻴﻟﻮﺗ"
-
 #. src: angelo_agent/flow_setup.py
 msgctxt "Angelo"
 msgid "Generate Image"
+msgstr "ﺓﺭﻮﺻ ﺪﻴﻟﻮﺗ"
+
+#. src: angelo_agent/studio_draw.py
+msgid "Generate image"
 msgstr "ﺓﺭﻮﺻ ﺪﻴﻟﻮﺗ"
 
 #. src: angelo_agent/studio_draw.py
@@ -28351,16 +28403,16 @@ msgid "Guide Curves & Hair Walls"
 msgstr "ﺮﻌﺸﻟﺍ ﻥﺍﺭﺪﺟﻭ ﺔﻳﺩﺎﺷﺭﻹﺍ ﺕﺎﻴﻨﺤﻨﻤﻟﺍ"
 
 #. src: angelo_agent/learn_ui.py
-msgid "Guide me step-by-step (Coach)"
-msgstr "(ﺏﺭّﺪﻤﻟﺍ) ﺓﻮﻄﺨﺑ ﺓﻮﻄﺧ ﻲﻧﺪﺷﺭﺃ"
-
-#. src: angelo_agent/learn_ui.py
 msgid "Guide Me Step-by-Step (Coach)"
 msgstr "(ﺏﺭّﺪﻤﻟﺍ) ﺓﻮﻄﺨﺑ ﺓﻮﻄﺧ ﻲﻧﺪﺷﺭﺃ"
 
 #. src: bpy.types.ANGELO_OT_learn_coach
 msgctxt "Operator"
 msgid "Guide Me Step-by-Step (Coach)"
+msgstr "(ﺏﺭّﺪﻤﻟﺍ) ﺓﻮﻄﺨﺑ ﺓﻮﻄﺧ ﻲﻧﺪﺷﺭﺃ"
+
+#. src: angelo_agent/learn_ui.py
+msgid "Guide me step-by-step (Coach)"
 msgstr "(ﺏﺭّﺪﻤﻟﺍ) ﺓﻮﻄﺨﺑ ﺓﻮﻄﺧ ﻲﻧﺪﺷﺭﺃ"
 
 #. src: angelo_agent/learn_ui.py
@@ -29089,6 +29141,10 @@ msgstr "ﻕﺮﻔﺘﻤﻟﺍ ﻊﺟﺍﺮﺘﻟﺍﻭ ﺔﻠﻴﻘﺜﻟﺍ ﺪ
 msgid "Heel Pivot"
 msgstr "ﺐﻌﻜﻟﺍ ﺭﻮﺤﻣ"
 
+#. src: angelo_agent/studio_workflows.py
+msgid "HEIGHT"
+msgstr "ﻝﻮﻄﻟﺍ"
+
 #. src: angelo_agent/bake_maps_text.py
 #. src: angelo_agent/hair_hm_ops.py
 #. src: angelo_agent/hair_texture_ui.py
@@ -29100,10 +29156,6 @@ msgstr "ﺐﻌﻜﻟﺍ ﺭﻮﺤﻣ"
 #. src: bpy.types.ANGELO_OT_image_to_pbr_preview.channel:'HEIGHT'
 #. src: bpy.types.ANGELO_PG_hair_hm_controls.band_v
 msgid "Height"
-msgstr "ﻝﻮﻄﻟﺍ"
-
-#. src: angelo_agent/studio_workflows.py
-msgid "HEIGHT"
 msgstr "ﻝﻮﻄﻟﺍ"
 
 #. src: bpy.types.ANGELO_FlowPlaceCharacterNode.height
@@ -30369,6 +30421,10 @@ msgstr "ﻊﺟﺮﻤﻛ ﻪﻣﺪﺨﺘﺳﺍﻭ Media Studio ﺔﺒﺘﻜﻣ �
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Import and export all supported 3D and CAD formats headlessly in background MCP and Angelo Server, including FBX, glTF, USD and OBJ."
 msgstr ".OBJﻭ USDﻭ glTFﻭ FBX ﻚﻟﺫ ﻲﻓ ﺎﻤﺑ ،Angelo Serverﻭ ﻲﻔﻠﺨﻟﺍ MCP ﻲﻓ ﺔﻬﺟﺍﻭ ﻥﻭﺪﺑ ﺔﻣﻮﻋﺪﻤﻟﺍ CADﻭ 3D ﺕﺎﻘﻴﺴﻨﺗ ﻊﻴﻤﺟ ﺭﺪّﺻﻭ ﺩﺭﻮﺘﺳﺍ"
+
+#. src: angelo_agent/ref_sandbox_ui.py
+msgid "Import any 3D garment (.glb/.obj/.fbx/.stl/.ply) or 2D pattern (.svg/.dxf) and fit it live"
+msgstr "ﺓﺮﺷﺎﺒﻣ ﺎﻬﺘﻣءﻼﻤﺑ ﻢﻗﻭ («.svg»/«.dxf») ﺩﺎﻌﺑﻷﺍ ﻲﺋﺎﻨﺛ ﻥﻭﺮﺗﺎﺑ ﻭﺃ («.glb»/«.obj»/«.fbx»/«.stl»/«.ply») ﺩﺎﻌﺑﻷﺍ ﺔﻴﺛﻼﺛ ﺲﺑﻼﻣ ﻱﺃ ﺩﺭﻮﺘﺳﺍ"
 
 #. src: source/blender/editors/undo/angelo_undo.cc
 msgctxt "Operator"
@@ -33118,15 +33174,15 @@ msgstr ".{when} :ﻖﻘﺤﺗ ﺮﺧﺁ"
 msgid "Last Export: {tris} tris · {anim} MiB anim · #{sha}"
 msgstr "{sha}# · ﺔﻛﺮﺣ {anim} MiB · ﺚﻠﺜﻣ {tris} :ﺮﻳﺪﺼﺗ ﺮﺧﺁ"
 
-#. src: angelo_agent/shot_capture_ui.py
-msgid "last frame"
-msgstr "ﺮﻴﺧﻷﺍ ﺭﺎﻃﻹﺍ"
-
 #. src: angelo_agent/studio_video_ui.py
 #. src: bpy.types.ANGELO_OT_camera_autofocus_bake.frame_end
 #. src: bpy.types.ANGELO_OT_camera_autofocus_key_and_bake.frame_end
 #. src: bpy.types.ANGELO_OT_studio_files.purpose:'FRAME_LAST'
 msgid "Last frame"
+msgstr "ﺮﻴﺧﻷﺍ ﺭﺎﻃﻹﺍ"
+
+#. src: angelo_agent/shot_capture_ui.py
+msgid "last frame"
 msgstr "ﺮﻴﺧﻷﺍ ﺭﺎﻃﻹﺍ"
 
 #. src: bpy.types.ANGELO_OT_export_vmd.frame_end
@@ -33605,12 +33661,12 @@ msgstr "ﻯﺮﺴﻴﻟﺍ ﺪﻴﻟﺍ"
 msgid "Left heel"
 msgstr "ﺮﺴﻳﻷﺍ ﺐﻌﻜﻟﺍ"
 
-#. src: angelo_agent/rig_auto_session.py
-msgid "Left hip"
-msgstr "ﺮﺴﻳﻷﺍ ﻙﺭﻮﻟﺍ"
-
 #. src: bpy.types.ANGELO_OT_garment_procedural_shell.pocket_side:'LEFT_HIP'
 msgid "Left Hip"
+msgstr "ﺮﺴﻳﻷﺍ ﻙﺭﻮﻟﺍ"
+
+#. src: angelo_agent/rig_auto_session.py
+msgid "Left hip"
 msgstr "ﺮﺴﻳﻷﺍ ﻙﺭﻮﻟﺍ"
 
 #. src: bpy.types.ANGELO_OT_ref_board_load_images.left_path
@@ -34426,10 +34482,6 @@ msgctxt "Operator"
 msgid "Live Eye Motion & Auto-Blink"
 msgstr "ﻲﺋﺎﻘﻠﺘﻟﺍ ﺶﻣﺮﻟﺍﻭ ﺔﻴﺤﻟﺍ ﻦﻴﻌﻟﺍ ﺔﻛﺮﺣ"
 
-#. src: angelo_agent/face_rig_card_live.py
-msgid "Live face capture"
-msgstr "ﺮﺷﺎﺒﻤﻟﺍ ﻪﺟﻮﻟﺍ ﻁﺎﻘﺘﻟﺍ"
-
 #. src: angelo_agent/face_rig_live.py
 #. src: angelo_agent/face_rig_ui.py
 #. src: angelo_agent/view3d_angelo_menu.py
@@ -34439,6 +34491,10 @@ msgstr "ﺮﺷﺎﺒﻤﻟﺍ ﻪﺟﻮﻟﺍ ﻁﺎﻘﺘﻟﺍ"
 #. src: bpy.types.ANGELO_OT_face_live
 msgctxt "Operator"
 msgid "Live Face Capture"
+msgstr "ﺮﺷﺎﺒﻤﻟﺍ ﻪﺟﻮﻟﺍ ﻁﺎﻘﺘﻟﺍ"
+
+#. src: angelo_agent/face_rig_card_live.py
+msgid "Live face capture"
 msgstr "ﺮﺷﺎﺒﻤﻟﺍ ﻪﺟﻮﻟﺍ ﻁﺎﻘﺘﻟﺍ"
 
 #. src: angelo_agent/face_rig_live.py
@@ -34593,13 +34649,13 @@ msgstr "ﻪﺘﺷﺩﺭﺩ ﻲﻓ ﻪﻬﺟّﻭﻭ ،ﻂﻘﻓ ﺓﺪﻫﺎﺸ�
 msgid "Live VTuber & MoCap"
 msgstr "ﺮﺷﺎﺒﻤﻟﺍ ﺔﻛﺮﺤﻟﺍ ﻁﺎﻘﺘﻟﺍﻭ VTuber"
 
-#. src: angelo_agent/chat_titles.py
-msgid "Live web preview"
-msgstr "ﺓﺮﺷﺎﺒﻤﻟﺍ ﺐﻳﻮﻟﺍ ﺔﻨﻳﺎﻌﻣ"
-
 #. src: bpy.types.ANGELO_OT_web_preview
 msgctxt "Operator"
 msgid "Live Web Preview"
+msgstr "ﺓﺮﺷﺎﺒﻤﻟﺍ ﺐﻳﻮﻟﺍ ﺔﻨﻳﺎﻌﻣ"
+
+#. src: angelo_agent/chat_titles.py
+msgid "Live web preview"
 msgstr "ﺓﺮﺷﺎﺒﻤﻟﺍ ﺐﻳﻮﻟﺍ ﺔﻨﻳﺎﻌﻣ"
 
 #. src: angelo_agent/web_shader_ui.py
@@ -34826,12 +34882,12 @@ msgstr "…ﻅﻮﻔﺤﻤﻟﺍ ﺡﺎﺘﻔﻤﻟﺍ ﻞﻴﻤﺤﺗ ﺭٍﺎ�
 msgid "Loading Studio Models…"
 msgstr "…ﻮﻳﺩﻮﺘﺳﻻﺍ ﺝﺫﺎﻤﻧ ﻞﻴﻤﺤﺗ ﺭٍﺎﺟ"
 
-#. src: angelo_agent/library_overlay_draw.py
-msgid "Loading the library…"
-msgstr "…ﺔﺒﺘﻜﻤﻟﺍ ﻞﻴﻤﺤﺗ ﺭٍﺎﺟ"
-
 #. src: angelo_agent/scatter_card.py
 msgid "Loading the Library…"
+msgstr "…ﺔﺒﺘﻜﻤﻟﺍ ﻞﻴﻤﺤﺗ ﺭٍﺎﺟ"
+
+#. src: angelo_agent/library_overlay_draw.py
+msgid "Loading the library…"
 msgstr "…ﺔﺒﺘﻜﻤﻟﺍ ﻞﻴﻤﺤﺗ ﺭٍﺎﺟ"
 
 #. src: angelo_agent/session_page.py
@@ -35640,13 +35696,13 @@ msgctxt "Operator"
 msgid "Make Face Expressions"
 msgstr "ﻪﺟﻮﻟﺍ ﺮﻴﺑﺎﻌﺗ ءﺎﺸﻧﺇ"
 
-#. src: angelo_agent/rigging_ops.py
-msgid "Make game rig"
-msgstr "ﺔﺒﻌﻟ ﻞﻜﻴﻫ ﺊﺸﻧﺃ"
-
 #. src: bpy.types.ANGELO_OT_make_game_rig
 msgctxt "Operator"
 msgid "Make Game Rig"
+msgstr "ﺔﺒﻌﻟ ﻞﻜﻴﻫ ﺊﺸﻧﺃ"
+
+#. src: angelo_agent/rigging_ops.py
+msgid "Make game rig"
 msgstr "ﺔﺒﻌﻟ ﻞﻜﻴﻫ ﺊﺸﻧﺃ"
 
 #. src: angelo_agent/flow_window.py
@@ -36254,13 +36310,13 @@ msgstr "MatCap ﺞﻴﺴﻧ"
 msgid "Match"
 msgstr "ﺔﻘﺑﺎﻄﻣ"
 
-#. src: angelo_agent/cloth_refit_card.py
-msgid "Match A/T rest pose"
-msgstr "A/T ﻥﻮﻜﺴﻟﺍ ﺔﻴﻌﺿﻭ ﺔﻘﺑﺎﻄﻣ"
-
 #. src: bpy.types.ANGELO_OT_cloth_refit.match_rest_pose
 #. src: bpy.types.ANGELO_OT_cloth_refit_multilayer.match_rest_pose
 msgid "Match A/T Rest Pose"
+msgstr "A/T ﻥﻮﻜﺴﻟﺍ ﺔﻴﻌﺿﻭ ﺔﻘﺑﺎﻄﻣ"
+
+#. src: angelo_agent/cloth_refit_card.py
+msgid "Match A/T rest pose"
 msgstr "A/T ﻥﻮﻜﺴﻟﺍ ﺔﻴﻌﺿﻭ ﺔﻘﺑﺎﻄﻣ"
 
 #. src: angelo_agent/char_conform_card.py
@@ -36272,12 +36328,12 @@ msgstr "UVs ﺔﻄﺳﺍﻮﺑ ﺔﻘﺑﺎﻄﻤﻟﺍ"
 msgid "Match by UVs requires an active UV map on '{name}'"
 msgstr "'{name}' ﻰﻠﻋ ﺔﻄﺸﻧ UV ﺔﻄﻳﺮﺧ UVs ﺔﻄﺳﺍﻮﺑ ﺔﻘﺑﺎﻄﻤﻟﺍ ﺐﻠﻄﺘﺗ"
 
-#. src: angelo_agent/look_card.py
-msgid "Match exposure"
-msgstr "ﺾﻳﺮﻌﺘﻟﺍ ﺔﻘﺑﺎﻄﻣ"
-
 #. src: bpy.types.ANGELO_OT_camera_look.match_exposure
 msgid "Match Exposure"
+msgstr "ﺾﻳﺮﻌﺘﻟﺍ ﺔﻘﺑﺎﻄﻣ"
+
+#. src: angelo_agent/look_card.py
+msgid "Match exposure"
 msgstr "ﺾﻳﺮﻌﺘﻟﺍ ﺔﻘﺑﺎﻄﻣ"
 
 #. src: bpy.types.ANGELO_OT_shape_key_sync.match_mode
@@ -36414,12 +36470,12 @@ msgstr "ﺕﺎﻣﺎﺨﻟﺍ ﺕﻼﻴﻜﺸﺗ"
 msgid "Material Preset"
 msgstr "ﺔﻣﺎﺨﻠﻟ ﻖﺒﺴﻣ ﺩﺍﺪﻋﺇ"
 
-#. src: bpy.types.ANGELO_FlowSceneCaptureNode.shading:'MATERIAL'
-msgid "Material preview"
-msgstr "ﺔﻣﺎﺨﻟﺍ ﺔﻨﻳﺎﻌﻣ"
-
 #. src: angelo_agent/image_to_pbr_card.py
 msgid "Material Preview"
+msgstr "ﺔﻣﺎﺨﻟﺍ ﺔﻨﻳﺎﻌﻣ"
+
+#. src: bpy.types.ANGELO_FlowSceneCaptureNode.shading:'MATERIAL'
+msgid "Material preview"
 msgstr "ﺔﻣﺎﺨﻟﺍ ﺔﻨﻳﺎﻌﻣ"
 
 #. src: angelo_agent/decal_tool.py
@@ -36742,10 +36798,6 @@ msgstr "ﻢﺳﺮﻟﺍ ﻚﻟﺫ ﺝﺭﺎﺧ ﻦﻳﺮﻔﺻ ﻊﺟﺮﻳُ .�
 msgid "Measure avatar body and garment circumferences against standard size charts to compute tailoring ease"
 msgstr "ﻞﻴﺼﻔﺘﻟﺍ ﺔﺣﺍﺭ ﺏﺎﺴﺤﻟ ﺔﻴﺳﺎﻴﻘﻟﺍ ﺕﺎﺳﺎﻘﻤﻟﺍ ﻝﻭﺍﺪﺠﺑ ﺔًﻧﺭﺎﻘﻣ ﺏﻮﺜﻟﺍﻭ ﺭﺎﺗﺎﻓﻷﺍ ﻢﺴﺟ ﻂﻴﺤﻣ ﺱﺎﻴﻗ"
 
-#. src: angelo_agent/flesh.py
-msgid "Measure body"
-msgstr "ﻢﺴﺠﻟﺍ ﺱﺎﻴﻗ"
-
 #. src: source/blender/modifiers/intern/MOD_flesh.cc
 msgid "Measure Body"
 msgstr "ﻢﺴﺠﻟﺍ ﺱﺎﻴﻗ"
@@ -36753,6 +36805,10 @@ msgstr "ﻢﺴﺠﻟﺍ ﺱﺎﻴﻗ"
 #. src: bpy.types.ANGELO_OT_flesh_measure
 msgctxt "Operator"
 msgid "Measure Body"
+msgstr "ﻢﺴﺠﻟﺍ ﺱﺎﻴﻗ"
+
+#. src: angelo_agent/flesh.py
+msgid "Measure body"
 msgstr "ﻢﺴﺠﻟﺍ ﺱﺎﻴﻗ"
 
 #. src: bpy.types.ANGELO_OT_garment_measure_ease
@@ -37402,13 +37458,13 @@ msgctxt "Angelo"
 msgid "Metallic"
 msgstr "ﻲﻧﺪﻌﻣ"
 
+#. src: bpy.types.ANGELO_OT_image_to_pbr_generate.generate_metallic
+msgid "Metallic Map"
+msgstr "ﺔﻴﻧﺪﻌﻤﻟﺍ ﺔﻄﻳﺮﺧ"
+
 #. src: angelo_agent/image_to_pbr_ui.py
 #. src: bpy.types.ANGELO_OT_image_to_pbr_preview.channel:'METALLIC'
 msgid "Metallic map"
-msgstr "ﺔﻴﻧﺪﻌﻤﻟﺍ ﺔﻄﻳﺮﺧ"
-
-#. src: bpy.types.ANGELO_OT_image_to_pbr_generate.generate_metallic
-msgid "Metallic Map"
 msgstr "ﺔﻴﻧﺪﻌﻤﻟﺍ ﺔﻄﻳﺮﺧ"
 
 #. src: bpy.types.ANGELO_OT_export_dxf.units:'METERS'
@@ -37886,15 +37942,15 @@ msgstr "MLS-MPM ﺓﺎﻛﺎﺤﻣ"
 msgid "MLS-MPM Snow, Sand & Continuum Physics"
 msgstr "MLS-MPM ﻞﺼﺘﻤﻟﺍ ﻂﺳﻮﻟﺍﻭ ﻞﻣﺮﻟﺍﻭ ﺞﻠﺜﻟﺍ ءﺎﻳﺰﻴﻓ"
 
-#. src: angelo_agent/garment_pattern_editor_layout.py
-#. src: angelo_agent/jewelry_card_spec.py
-msgid "mm"
-msgstr "mm"
-
 #. src: angelo_agent/sky_card_dates.py
 msgctxt "Date entry"
 msgid "MM"
 msgstr "MM"
+
+#. src: angelo_agent/garment_pattern_editor_layout.py
+#. src: angelo_agent/jewelry_card_spec.py
+msgid "mm"
+msgstr "mm"
 
 #. src: angelo_agent/jewelry_card_spec.py
 msgid "mm Scale"
@@ -38697,16 +38753,16 @@ msgstr "ﺮﻔﻈﻟﺍ ﺵﺍﺮﻓ ﻊﺿﻮﻤﺗ"
 msgid "Name"
 msgstr "ﻢﺳﻻﺍ"
 
+#. src: angelo_agent/detail_keys.py
+msgctxt "Angelo"
+msgid "Name"
+msgstr "ﻢﺳﻻﺍ"
+
 #. src: angelo_agent/scatter_card.py
 #. src: angelo_agent/scatter_card_system.py
 #. src: angelo_agent/ui.py
 #. src: scripts/startup/bl_ui/space_userpref.py
 msgid "name"
-msgstr "ﻢﺳﻻﺍ"
-
-#. src: angelo_agent/detail_keys.py
-msgctxt "Angelo"
-msgid "Name"
 msgstr "ﻢﺳﻻﺍ"
 
 #. src: angelo_agent/personal_endpoint_sheet.py
@@ -39035,16 +39091,16 @@ msgstr "ﺢﺋﺍﺮﺷ {width}، {segments} ﺽﺮﻋ :ﺓﺪﻳﺪﺟ ﺕﺎ�
 msgid "New character"
 msgstr "ﺓﺪﻳﺪﺟ ﺔﻴﺼﺨﺷ"
 
-#. src: angelo_agent/chat_notices.py
-#. src: angelo_agent/conversations_popover.py
-#. src: angelo_agent/ui_text.py
-msgid "New chat"
-msgstr "ﺓﺪﻳﺪﺟ ﺔﺷﺩﺭﺩ"
-
 #. src: angelo_agent/ui.py
 #. src: bpy.types.ANGELO_OT_new_chat
 msgctxt "Operator"
 msgid "New Chat"
+msgstr "ﺓﺪﻳﺪﺟ ﺔﺷﺩﺭﺩ"
+
+#. src: angelo_agent/chat_notices.py
+#. src: angelo_agent/conversations_popover.py
+#. src: angelo_agent/ui_text.py
+msgid "New chat"
 msgstr "ﺓﺪﻳﺪﺟ ﺔﺷﺩﺭﺩ"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -40034,12 +40090,6 @@ msgstr "(KES) ﻲﻄﺧ ﺮﻴﻏ"
 msgid "None"
 msgstr "ءﻲﺷ ﻻ"
 
-#. src: angelo_agent/rig_auto_receipt.py
-#. src: angelo_agent/skeleton_checks.py
-#. src: angelo_agent/uv_checker_card.py
-msgid "none"
-msgstr "ءﻲﺷ ﻻ"
-
 #. src: angelo_agent/light_card.py
 #. src: angelo_agent/light_ui.py
 #. src: bpy.types.ANGELO_OT_light_shape.gobo:'NONE'
@@ -40048,6 +40098,12 @@ msgstr "ءﻲﺷ ﻻ"
 #. src: bpy.types.AngeloPhysicsSettings.shape:'NONE'
 msgctxt "Angelo"
 msgid "None"
+msgstr "ءﻲﺷ ﻻ"
+
+#. src: angelo_agent/rig_auto_receipt.py
+#. src: angelo_agent/skeleton_checks.py
+#. src: angelo_agent/uv_checker_card.py
+msgid "none"
 msgstr "ءﻲﺷ ﻻ"
 
 #. src: angelo_agent/skeleton_checks.py
@@ -40203,13 +40259,13 @@ msgstr ".ﻞﻤﻌﻳ ﻞﻈﻳ ﻪﺘﻘﺼﻟ ﺎﻣﻭ ؛ﻪﻄﺑﺭ «ﻝ�
 msgid "Not enough credits"
 msgstr "ﻑٍﺎﻛ ﺮﻴﻏ ﺪﻴﺻﺮﻟﺍ"
 
-#. src: angelo_agent/chosen_tools.py
-msgid "not enough free disk space"
-msgstr "ﺔﻴﻓﺎﻛ ﺮﻴﻏ ﺹﺮﻘﻟﺍ ﺔﺣﺎﺴﻣ"
-
 #. src: angelo_agent/component_packs_ui.py
 msgid "Not enough free disk space"
 msgstr "ﺹﺮﻘﻟﺍ ﻰﻠﻋ ﺔﻴﻓﺎﻛ ﺔﻏﺭﺎﻓ ﺔﺣﺎﺴﻣ ﺪﺟﻮﺗ ﻻ"
+
+#. src: angelo_agent/chosen_tools.py
+msgid "not enough free disk space"
+msgstr "ﺔﻴﻓﺎﻛ ﺮﻴﻏ ﺹﺮﻘﻟﺍ ﺔﺣﺎﺴﻣ"
 
 #. src: bpy.types.SubsurfModifier.gpu_subdivision_status:'NOT_EVALUATED'
 #. src: source/blender/makesrna/intern/rna_modifier.cc
@@ -40833,10 +40889,6 @@ msgstr "ﺐﺠﺤﻟﺍ ﻊﺿﻭ"
 msgid "Off"
 msgstr "ﻒﻗﻮﺘﻣ"
 
-#. src: angelo_agent/light_card.py
-msgid "off"
-msgstr "ﺄﻔﻄﻣ"
-
 #. src: angelo_agent/learn_cards.py
 #. src: angelo_agent/learn_resolver.py
 #. src: angelo_agent/sky_ui.py
@@ -40849,6 +40901,10 @@ msgstr "ﻞﻌّﻔﻣ ﺮﻴﻏ"
 msgctxt "Flesh"
 msgid "Off"
 msgstr "ﻞﻌّﻔﻣ ﺮﻴﻏ"
+
+#. src: angelo_agent/light_card.py
+msgid "off"
+msgstr "ﺄﻔﻄﻣ"
 
 #. src: angelo_agent/animator_pack_card_text.py
 msgid "Off (0.0)"
@@ -43075,14 +43131,14 @@ msgstr "ﻞﻴﺻﺎﻔﺘﻟﺍ ﺔﻴﻧﺍﺰﻴﻣﻭ ﺩﻭﺰﻤﻟﺍﻭ 
 msgid "Paint"
 msgstr "ﻢﺳﺭﺍ"
 
-#. src: angelo_agent/scatter_paint_ui.py
-msgid "paint"
-msgstr "ﻢﺳﺮﻟﺍ"
-
 #. src: angelo_agent/scatter_card_system.py
 msgctxt "Angelo"
 msgid "Paint"
 msgstr "ﻢﺳﺭﺍ"
+
+#. src: angelo_agent/scatter_paint_ui.py
+msgid "paint"
+msgstr "ﻢﺳﺮﻟﺍ"
 
 #. src: angelo_agent/hair_texture_ui.py
 #. src: bpy.types.ANGELO_PG_hair_brush.mode:'LINE'
@@ -43248,12 +43304,12 @@ msgstr "950 ﻡﻮﻳﺩﻻﺎﺑ"
 msgid "Palladium 950 (Pd950)"
 msgstr "950 (Pd950) ﻡﻮﻳﺩﻼﺑ"
 
-#. src: angelo_agent/hand_grab_verdict.py
-msgid "palm"
-msgstr "ﺪﻴﻟﺍ ﺔﺣﺍﺭ"
-
 #. src: angelo_agent/ref_sandbox_card.py
 msgid "Palm"
+msgstr "ﺪﻴﻟﺍ ﺔﺣﺍﺭ"
+
+#. src: angelo_agent/hand_grab_verdict.py
+msgid "palm"
 msgstr "ﺪﻴﻟﺍ ﺔﺣﺍﺭ"
 
 #. src: angelo_agent/jewelry_card.py
@@ -43836,11 +43892,11 @@ msgid "Patterns, Arrange & Live Drape"
 msgstr "ﺮﺷﺎﺒﻤﻟﺍ ﻝﺍﺪﺳﻹﺍﻭ ﺐﻴﺗﺮﺘﻟﺍﻭ ﻁﺎﻤﻧﻷﺍ"
 
 #. src: angelo_agent/garment_pattern_editor_draw.py
-msgid "Pause"
+msgid "PAUSE"
 msgstr "ﺖﻗﺆﻣ ﻑﺎﻘﻳﺇ"
 
 #. src: angelo_agent/garment_pattern_editor_draw.py
-msgid "PAUSE"
+msgid "Pause"
 msgstr "ﺖﻗﺆﻣ ﻑﺎﻘﻳﺇ"
 
 #. src: bpy.types.ANGELO_FlowRunLine.stop
@@ -43974,12 +44030,12 @@ msgstr "ﺓﺮﻳﺰﺟ ﻞﻜﻟ"
 msgid "Per Keyframe Segment"
 msgstr "ﺡﺎﺘﻔﻣ ﻊﻄﻘﻣ ﻞﻜﻟ"
 
-#. src: angelo_agent/scatter_card.py
-msgid "Per square metre"
-msgstr "ﻊﺑﺮﻣ ﺮﺘﻣ ﻞﻜﻟ"
-
 #. src: bpy.types.ANGELO_OT_scatter.density
 msgid "Per Square Metre"
+msgstr "ﻊﺑﺮﻣ ﺮﺘﻣ ﻞﻜﻟ"
+
+#. src: angelo_agent/scatter_card.py
+msgid "Per square metre"
 msgstr "ﻊﺑﺮﻣ ﺮﺘﻣ ﻞﻜﻟ"
 
 #. src: angelo_agent/anime_card_ops.py
@@ -44539,23 +44595,23 @@ msgstr "ﻖﺼﻠﻣ ﻊﺿﻭ"
 msgid "Place in Scene"
 msgstr "ﺪﻬﺸﻤﻟﺍ ﻲﻓ ﻊﺿ"
 
-#. src: angelo_agent/studio_workflows.py
-msgid "Place in scene"
-msgstr "ﺪﻬﺸﻤﻟﺍ ﻲﻓ ﻊﺿ"
-
 #. src: angelo_agent/flow_setup.py
 msgctxt "Angelo"
 msgid "Place in Scene"
 msgstr "ﺪﻬﺸﻤﻟﺍ ﻲﻓ ﻊﺿ"
 
-#. src: angelo_agent/flow_templates.py
-msgctxt "Angelo"
-msgid "Place in scene"
-msgstr "ﺪﻬﺸﻤﻟﺍ ﻲﻓ ﻊﺿ"
-
 #. src: bpy.types.ANGELO_OT_flow_place
 msgctxt "Operator"
 msgid "Place in Scene"
+msgstr "ﺪﻬﺸﻤﻟﺍ ﻲﻓ ﻊﺿ"
+
+#. src: angelo_agent/studio_workflows.py
+msgid "Place in scene"
+msgstr "ﺪﻬﺸﻤﻟﺍ ﻲﻓ ﻊﺿ"
+
+#. src: angelo_agent/flow_templates.py
+msgctxt "Angelo"
+msgid "Place in scene"
 msgstr "ﺪﻬﺸﻤﻟﺍ ﻲﻓ ﻊﺿ"
 
 #. src: angelo_agent/flow_nodes.py
@@ -45500,6 +45556,10 @@ msgstr "ﻲﺋﺎﻘﻠﺘﻟﺍ ﺰﻴﻛﺮﺘﻟﺍ ﻦﻳﺰﺨﺗ ﻞﺒﻗ
 msgid "Posed Target Mesh"
 msgstr "ﺔﻴﻌﺿﻮﺑ ﻑﺪﻬﻟﺍ ﻢﺴﺠﻣ"
 
+#. src: angelo_agent/ref_sandbox_ui.py
+msgid "Posed {limb} with live cloth drape."
+msgstr ".ﺮﺷﺎﺒﻤﻟﺍ ﺵﺎﻤﻘﻟﺍ ﻝﺍﺪﺴﻧﺍ ﻊﻣ {limb} ﺔﻴﻌﺿﻭ ﻂﺒﺿ ﻢﺗ"
+
 #. src: angelo_agent/rigging_ops.py
 msgid "Posed, but the rig holds these away from their targets: {bones}"
 msgstr "{bones} :ﺎﻬﻓﺍﺪﻫﺃ ﻦﻋ ﺓﺪﻴﻌﺑ ﻩﺬﻫ ﻲﻘﺒﻳ ﻞﻜﻴﻬﻟﺍ ﻦﻜﻟ ،ﻊﻴﺿﻮﺘﻟﺍ ﻢﺗ"
@@ -45714,6 +45774,10 @@ msgstr "ﺭﻮﻀﺤﻟﺍ"
 #. src: bpy.types.ANGELO_OT_export_dxf.projection:'3D'
 msgid "Preserve 3D coordinates"
 msgstr "3D ﺕﺎﻴﺛﺍﺪﺣﺇ ﻰﻠﻋ ﻅﺎﻔﺤﻟﺍ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve active multi-key shape keys on headless GLB and FBX exports while selectively baking modifiers on static meshes, and add GLB readback and case-safe overwrite guards."
+msgstr ".ﻑﺮﺣﻷﺍ ﺔﻟﺎﺤﻟ ﺔﺳﺎﺴﺤﻟﺍ ﺔﻴﻗﻮﻔﻟﺍ ﺔﺑﺎﺘﻜﻟﺍ ﺔﻳﺎﻤﺣﻭ GLB ﻖﻘﺤﺗ ﺓءﺍﺮﻗ ﺔﻓﺎﺿﺇﻭ ،ﺔﺘﺑﺎﺜﻟﺍ ﺕﺎﻜﺒﺸﻟﺍ ﻰﻠﻋ ﺎﻴًﺋﺎﻘﺘﻧﺍ ﺕﻻﺪّﻌﻤﻟﺍ ﻖﻴﺒﻄﺗ ﻊﻣ FBXﻭ GLB ﻲﺘﻐﻴﺼﺑ ﺔﻬﺟﺍﻭ ﻥﻭﺪﺑ ﺮﻳﺪﺼﺘﻟﺍ ﺪﻨﻋ ﺔﻄﺸﻨﻟﺍ ﺓﺩﺪﻌﺘﻤﻟﺍ ﻞﻜﺸﻟﺍ ﺢﻴﺗﺎﻔﻣ ﻰﻠﻋ ﻅﺎﻔﺤﻟﺍ"
 
 #. src: source/blender/makesrna/intern/rna_object_api.cc
 msgid "Preserve all data layers in the mesh, like UV maps and vertex groups. By default Angelo only computes the subset of data layers needed for viewport display and rendering, for better performance."
@@ -46008,14 +46072,14 @@ msgstr "ﻡﺎﻳﺃ 7 ﺮﺧﺁ"
 msgid "Price on Fab: {price}"
 msgstr "Fab: {price} ﻰﻠﻋ ﺮﻌﺴﻟﺍ"
 
+#. src: angelo_agent/foliage_gen_spec.py
+msgid "Price unknown"
+msgstr "ﻑﻭﺮﻌﻣ ﺮﻴﻏ ﺮﻌﺴﻟﺍ"
+
 #. src: angelo_agent/flow_approvals.py
 #. src: angelo_agent/photo_drop_choices.py
 #. src: angelo_agent/provider_registry.py
 msgid "price unknown"
-msgstr "ﻑﻭﺮﻌﻣ ﺮﻴﻏ ﺮﻌﺴﻟﺍ"
-
-#. src: angelo_agent/foliage_gen_spec.py
-msgid "Price unknown"
 msgstr "ﻑﻭﺮﻌﻣ ﺮﻴﻏ ﺮﻌﺴﻟﺍ"
 
 #. src: angelo_agent/media_disclosure.py
@@ -46186,12 +46250,12 @@ msgstr "{profile} :ﻊﻄﻘﻤﻟﺍ"
 msgid "Programmatically paint, erase, stamp, fill, or reapply multi-species foliage along a path"
 msgstr "ﺭﺎﺴﻣ ﻝﻮﻃ ﻰﻠﻋ ﺎًﻴﺠﻣﺮﺑ ﻉﺍﻮﻧﻷﺍ ﺓﺩﺪﻌﺘﻣ ﺕﺎﺗﺎﺒﻧ ﻖﻴﺒﻄﺗ ﺓﺩﺎﻋﺇ ﻭﺃ ﺔﺌﺒﻌﺗ ﻭﺃ ﻢﺘﺧ ﻭﺃ ﺢﺴﻣ ﻭﺃ ﻢﺳﺭ"
 
-#. src: angelo_agent/session_page.py
-msgid "Progress"
-msgstr "ﻡﺪﻘﺘﻟﺍ"
-
 #. src: angelo_agent/studio_workflows.py
 msgid "PROGRESS"
+msgstr "ﻡﺪﻘﺘﻟﺍ"
+
+#. src: angelo_agent/session_page.py
+msgid "Progress"
 msgstr "ﻡﺪﻘﺘﻟﺍ"
 
 #. src: angelo_agent/animator_sliders.py
@@ -47072,6 +47136,14 @@ msgstr "ﺮﻄﻘﻟﺍ ﻒﺼﻧ ﻦﻳﺎﺒﺗ"
 #. src: bpy.types.ANGELO_OT_hair_texture_studio_bake.colorway:'RAINY_BLUE'
 msgid "Rainy Blue"
 msgstr "ﺮﻄﻤﻣ ﻕﺭﺯﺃ"
+
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Raise Front"
+msgstr "ﻡﺎﻣﻸﻟ ﻊﻓﺭ"
+
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Raise Side"
+msgstr "ﺐﻧﺎﺠﻠﻟ ﻊﻓﺭ"
 
 #. src: bpy.types.ANGELO_OT_detail_panels.raise_chance
 msgid "Raised"
@@ -47995,6 +48067,10 @@ msgstr "ﺔﻗﺭﻮﻟﺍ ءﺎﺸﻧﺇ ﺪﻋﺃ"
 #. src: angelo_agent/ref_sandbox_card.py
 msgid "Redrape"
 msgstr "ﻝﺍﺪﺳﻹﺍ ﺓﺩﺎﻋﺇ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Reduce cold-start time across Windows, macOS and Linux by lazily initializing FFmpeg, OpenVDB and USD confinement on first use, checking Windows policies before importing networking modules and expanding packed bytecode caches."
+msgstr ".ﺄﺒﻌﻤﻟﺍ ﻲﺋﺎﻨﺜﻟﺍ ﺩﻮﻜﻟﺍ ﺓﺮﻛﺍﺫ ﻊﻴﺳﻮﺗﻭ ﺔﻜﺒﺸﻟﺍ ﺕﺍﺪﺣﻭ ﺩﺍﺮﻴﺘﺳﺍ ﻞﺒﻗ Windows ﺕﺎﺳﺎﻴﺳ ﺺﺤﻓﻭ ،ﻡﺍﺪﺨﺘﺳﺍ ﻝﻭﺃ ﺪﻨﻋ USD ﻝﺰﻋﻭ OpenVDBﻭ FFmpeg ﺔﺌﻴﻬﺘﺑ Linuxﻭ macOSﻭ Windows ﺮﺒﻋ ﺩﺭﺎﺒﻟﺍ ءﺪﺒﻟﺍ ﻦﻣﺯ ﻞﻴﻠﻘﺗ"
 
 #. src: angelo_agent/engine_export_card.py
 msgid "Reduce triangles or texture resolution so the exported .glb or .fbx stays under 20 MB"
@@ -49062,15 +49138,15 @@ msgstr "«{name}» ﺔﻨﻳﺎﻌﻣ ﺮﻴﻴﺼﺗ"
 msgid "Render Queue Offset"
 msgstr "ﺮﻴﻴﺼﺘﻟﺍ ﻒﺻ ﺔﺣﺍﺯﺇ"
 
-#. src: angelo_agent/render_region.py
-#. src: angelo_agent/render_region_pills.py
-msgid "Render region"
-msgstr "ﺔﻘﻄﻨﻣ ﺮﻴﻴﺼﺗ"
-
 #. src: bpy.types.ANGELO_OT_render_region_input
 msgctxt "Operator"
 msgid "Render Region"
 msgstr "ﺔﻘﻄﻨﻣ ﺽﺮﻋ"
+
+#. src: angelo_agent/render_region.py
+#. src: angelo_agent/render_region_pills.py
+msgid "Render region"
+msgstr "ﺔﻘﻄﻨﻣ ﺮﻴﻴﺼﺗ"
 
 #. src: bpy.types.ANGELO_OT_render_region_again
 msgctxt "Operator"
@@ -49344,6 +49420,10 @@ msgstr "ﺩﻮﺟﻮﻤﻟﺍ ﻝﺍﺪﺒﺘﺳﺍ"
 #. src: bpy.types.ANGELO_OT_export_action_clips.replace_existing
 msgid "Replace Existing Clip Files"
 msgstr "ﺓﺩﻮﺟﻮﻤﻟﺍ ﻊﻃﺎﻘﻤﻟﺍ ﺕﺎﻔﻠﻣ ﻝﺍﺪﺒﺘﺳﺍ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Replace field-name Base64 exemptions with strict binary magic-byte detection so spoofed payloads stay redacted without corrupting real image data."
+msgstr ".ﺔﻴﻘﻴﻘﺤﻟﺍ ﺭﻮﺼﻟﺍ ﺕﺎﻧﺎﻴﺑ ﺩﺎﺴﻓﺇ ﻥﻭﺩ ﺔﺑﻮﺠﺤﻣ ﺔﻠﺤﺘﻨﻤﻟﺍ ﺕﻻﻮﻤﺤﻟﺍ ﻰﻘﺒﺗ ﺚﻴﺤﺑ ﻲﺋﺎﻨﺜﻟﺍ ﻊﻴﻗﻮﺘﻟﺍ ﺕﺎﺘﻳﺎﺒﻟ ﻡﺭﺎﺻ ﻒﺸﻜﺑ ﻞﻘﺤﻟﺍ ﻢﺳﺍ ﻰﻠﻋ ﺓﺪﻤﺘﻌﻤﻟﺍ Base64 ﺕﺍءﺎﻨﺜﺘﺳﺍ ﻝﺍﺪﺒﺘﺳﺍ"
 
 #. src: angelo_agent/providers_menu.py
 #. src: angelo_agent/providers_page_model.py
@@ -49735,13 +49815,13 @@ msgstr "{digits} ﻂﺒﺿ ﻢﺗ"
 msgid "Respect the private mesh's hidden faces"
 msgstr "ﺔﺻﺎﺨﻟﺍ ﺔﻜﺒﺸﻟﺍ ﻲﻓ ﺔﻴﻔﺨﻤﻟﺍ ﻪﺟﻭﻷﺍ ﻡﺍﺮﺘﺣﺍ"
 
-#. src: angelo_agent/cloth_refit_ui.py
-msgid "rest"
-msgstr "ﻥﻮﻜﺴﻟﺍ"
-
 #. src: bpy.types.ANGELO_OT_detail_cables.rest
 #. src: bpy.types.ANGELO_OT_hand_grab_prop.start_from:'REST'
 msgid "Rest"
+msgstr "ﻥﻮﻜﺴﻟﺍ"
+
+#. src: angelo_agent/cloth_refit_ui.py
+msgid "rest"
 msgstr "ﻥﻮﻜﺴﻟﺍ"
 
 #. src: bpy.types.TensionModifier.rest_attribute
@@ -50191,14 +50271,14 @@ msgstr "ﻑﺪﻬﺘﺴﻤﻟﺍ ﺔﻴﺼﺨﺸﻟﺍ ﻞﻜﻴﻫ ﻰﻠﻋ �
 msgid "Retarget and layer a 60 fps Handcraft motion onto the active character armature"
 msgstr "ﻂﺸﻨﻟﺍ ﺔﻴﺼﺨﺸﻟﺍ ﻞﻜﻴﻫ ﻰﻠﻋ ﺔﻘﺒﻄﻛ ﺔﻴﻧﺎﺛ/ﺭﺎﻃﺇ 60 ﻝﺪﻌﻤﺑ Handcraft ﺔﻛﺮﺣ ﺝﺍﺭﺩﺇﻭ ﻪﻴﺟﻮﺗ ﺓﺩﺎﻋﺇ"
 
-#. src: angelo_agent/learn_routes_angelo_text.py
-#. src: angelo_agent/rigging_ops.py
-msgid "Retarget animation"
-msgstr "ﻚﻳﺮﺤﺘﻟﺍ ﻑﺍﺪﻬﺘﺳﺍ ﺪﻋﺃ"
-
 #. src: bpy.types.ANGELO_OT_retarget_animation
 msgctxt "Operator"
 msgid "Retarget Animation"
+msgstr "ﻚﻳﺮﺤﺘﻟﺍ ﻑﺍﺪﻬﺘﺳﺍ ﺪﻋﺃ"
+
+#. src: angelo_agent/learn_routes_angelo_text.py
+#. src: angelo_agent/rigging_ops.py
+msgid "Retarget animation"
 msgstr "ﻚﻳﺮﺤﺘﻟﺍ ﻑﺍﺪﻬﺘﺳﺍ ﺪﻋﺃ"
 
 #. src: bpy.types.ANGELO_OT_garment_procedural_shell.operation:'RETARGET_BODY_SHAPE'
@@ -50843,12 +50923,12 @@ msgstr "ﻰﻨﻤﻴﻟﺍ ﺪﻴﻟﺍ"
 msgid "Right heel"
 msgstr "ﻦﻤﻳﻷﺍ ﺐﻌﻜﻟﺍ"
 
-#. src: angelo_agent/rig_auto_session.py
-msgid "Right hip"
-msgstr "ﻦﻤﻳﻷﺍ ﻙﺭﻮﻟﺍ"
-
 #. src: bpy.types.ANGELO_OT_garment_procedural_shell.pocket_side:'RIGHT_HIP'
 msgid "Right Hip"
+msgstr "ﻦﻤﻳﻷﺍ ﻙﺭﻮﻟﺍ"
+
+#. src: angelo_agent/rig_auto_session.py
+msgid "Right hip"
 msgstr "ﻦﻤﻳﻷﺍ ﻙﺭﻮﻟﺍ"
 
 #. src: bpy.types.ANGELO_OT_ref_board_load_images.right_path
@@ -53133,13 +53213,13 @@ msgstr "ﺪﻬﺸﻤﻟﺍ"
 msgid "Scene Batch Pipeline Flow"
 msgstr "ﺪﻬﺸﻤﻠﻟ ﻊﻤّﺠﻤﻟﺍ ﺝﺎﺘﻧﻹﺍ ﻂﺧ ﻖﻓﺪﺗ"
 
-#. src: bpy.types.ANGELO_FlowSceneCaptureNode.framing:'CAMERA'
-msgid "Scene camera"
-msgstr "ﺪﻬﺸﻤﻟﺍ ﺍﺮﻴﻣﺎﻛ"
-
 #. src: angelo_agent/blockout_video_card.py
 #. src: bpy.types.ANGELO_OT_blockout_video_render.camera_move:'SCENE_CAMERA'
 msgid "Scene Camera"
+msgstr "ﺪﻬﺸﻤﻟﺍ ﺍﺮﻴﻣﺎﻛ"
+
+#. src: bpy.types.ANGELO_FlowSceneCaptureNode.framing:'CAMERA'
+msgid "Scene camera"
 msgstr "ﺪﻬﺸﻤﻟﺍ ﺍﺮﻴﻣﺎﻛ"
 
 #. src: angelo_agent/detail_keys.py
@@ -53161,14 +53241,14 @@ msgstr "ﺪﻬﺸﻤﻟﺍ ﻁﺎﻘﺘﻟﺍ"
 msgid "Scene changed while generating foliage"
 msgstr "ﺕﺎﺗﺎﺒﻨﻟﺍ ﺪﻴﻟﻮﺗ ءﺎﻨﺛﺃ ﺪﻬﺸﻤﻟﺍ ﺮﻴّﻐﺗ"
 
-#. src: angelo_agent/approval_families.py
-msgid "Scene changes"
-msgstr "ﺪﻬﺸﻤﻟﺍ ﺕﺍﺮﻴﻴﻐﺗ"
-
 #. src: angelo_agent/chat_band_overflow.py
 #. src: bpy.types.ANGELO_OT_changes
 msgctxt "Operator"
 msgid "Scene Changes"
+msgstr "ﺪﻬﺸﻤﻟﺍ ﺕﺍﺮﻴﻴﻐﺗ"
+
+#. src: angelo_agent/approval_families.py
+msgid "Scene changes"
 msgstr "ﺪﻬﺸﻤﻟﺍ ﺕﺍﺮﻴﻴﻐﺗ"
 
 #. src: angelo_agent/v30_pipeline_card.py
@@ -54901,13 +54981,13 @@ msgctxt "Operator"
 msgid "Semantic Local & Studio Asset Search"
 msgstr "ﻮﻳﺩﻮﺘﺳﻻﺍ ﻝﻮﺻﺃﻭ ﺔﻴﻠﺤﻤﻟﺍ ﻝﻮﺻﻷﺍ ﻲﻓ ﻲﻟﻻﺩ ﺚﺤﺑ"
 
-#. src: angelo_agent/chat_composer.py
-msgid "send"
-msgstr "ﻝﺎﺳﺭﺇ"
-
 #. src: angelo_agent/chat_destinations.py
 #. src: angelo_agent/chat_pending.py
 msgid "Send"
+msgstr "ﻝﺎﺳﺭﺇ"
+
+#. src: angelo_agent/chat_composer.py
+msgid "send"
 msgstr "ﻝﺎﺳﺭﺇ"
 
 #. src: angelo_agent/chat_composer.py
@@ -55107,12 +55187,12 @@ msgstr "Angelo ﻞﻤﻋ ءﺎﻨﺛﺃ ﺖﻠﺳﺭﺃُ"
 msgid "Separate Accessory UV Map"
 msgstr "ﺭﺍﻮﺴﺴﻛﻺﻟ ﺔﻠﺼﻔﻨﻣ ﺭﻭﺎﺤﻣ ﺔﻄﻳﺮﺧ"
 
-#. src: angelo_agent/bake_maps_text.py
-msgid "Separate maps"
-msgstr "ﺔﻠﺼﻔﻨﻣ ﻂﺋﺍﺮﺧ"
-
 #. src: bpy.types.ANGELO_OT_bake_maps.packing:'SEPARATE'
 msgid "Separate Maps"
+msgstr "ﺔﻠﺼﻔﻨﻣ ﻂﺋﺍﺮﺧ"
+
+#. src: angelo_agent/bake_maps_text.py
+msgid "Separate maps"
 msgstr "ﺔﻠﺼﻔﻨﻣ ﻂﺋﺍﺮﺧ"
 
 #. src: bpy.types.AngeloVRMConfig.avatar_permission:'onlySeparatelyLicensedPerson'
@@ -55373,13 +55453,13 @@ msgstr "Angelo ﻢﻜﺤﺗ ﺓﺪﺣﻭ ﻲﻓ ﻚﺘﺴﺳﺆﻣ ﻦﻣ ﺪّ�
 msgid "Set up by your organization's IT policy"
 msgstr "ﻚﺘﺴﺳﺆﻣ ﻲﻓ ﺕﺎﻣﻮﻠﻌﻤﻟﺍ ﺔﻴﻨﻘﺗ ﺔﺳﺎﻴﺴﺑ ﺪّﻌَﻣُ"
 
-#. src: angelo_agent/flesh.py
-msgid "Set up flesh"
-msgstr "ﻢﺤﻠﻟﺍ ﺩﺍﺪﻋﺇ"
-
 #. src: bpy.types.ANGELO_OT_flesh
 msgctxt "Operator"
 msgid "Set Up Flesh"
+msgstr "ﻢﺤﻠﻟﺍ ﺩﺍﺪﻋﺇ"
+
+#. src: angelo_agent/flesh.py
+msgid "Set up flesh"
 msgstr "ﻢﺤﻠﻟﺍ ﺩﺍﺪﻋﺇ"
 
 #. src: angelo_agent/motion_between_text.py
@@ -56827,11 +56907,11 @@ msgid "Simplify's Max Subdivision is {viewport} in the viewport and {render} in 
 msgstr "ﺮﻴﻴﺼﺘﻟﺍ ﻲﻓ {render}ﻭ ﺽﺮﻌﻟﺍ ﺬﻔﻨﻣ ﻲﻓ {viewport} ﻲﻫ ﻂﻴﺴﺒﺘﻟﺍ ﻲﻓ Max Subdivision ﺔﻤﻴﻗ"
 
 #. src: angelo_agent/garment_pattern_editor_draw.py
-msgid "Simulate"
+msgid "SIMULATE"
 msgstr "ﺓﺎﻛﺎﺤﻣ"
 
 #. src: angelo_agent/garment_pattern_editor_draw.py
-msgid "SIMULATE"
+msgid "Simulate"
 msgstr "ﺓﺎﻛﺎﺤﻣ"
 
 #. src: source/blender/makesrna/intern/rna_wm_api.cc
@@ -56846,12 +56926,12 @@ msgstr "ﻕﺰﻤﺘﻟﺍﻭ ﺔﻧﻭﺪﻠﻟﺍﻭ DAT ﻡﺩﺎﺼﺗ ﻊ�
 msgid "Simulate Frames (Headless)"
 msgstr "(ﺔﻬﺟﺍﻭ ﻼﺑ) ﺕﺍﺭﺎﻃﻹﺍ ﺓﺎﻛﺎﺤﻣ"
 
-#. src: bpy.types.ANGELO_OT_fracture_bake_shards.rigid_body_start:'ACTIVE'
-msgid "Simulate immediately"
-msgstr "ﺔﻳﺭﻮﻓ ﺓﺎﻛﺎﺤﻣ"
-
 #. src: bpy.types.ANGELO_OT_garment_pattern_template.simulate
 msgid "Simulate Immediately"
+msgstr "ﺔﻳﺭﻮﻓ ﺓﺎﻛﺎﺤﻣ"
+
+#. src: bpy.types.ANGELO_OT_fracture_bake_shards.rigid_body_start:'ACTIVE'
+msgid "Simulate immediately"
 msgstr "ﺔﻳﺭﻮﻓ ﺓﺎﻛﺎﺤﻣ"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -58504,6 +58584,10 @@ msgid "Speed"
 msgstr "ﺔﻋﺮﺴﻟﺍ"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Speed up multi-agent scene assembly and privacy checks by up to 6x across macOS, Windows and Linux with native C++ scanning."
+msgstr ".++C ﺔﻐﻠﺑ ﻲﻠﺻﻷﺍ ﺢﺴﻤﻟﺍ ﺮﺒﻋ Linuxﻭ Windowsﻭ macOS ﻰﻠﻋ ﻑﺎﻌﺿﺃ 6 ﻰﺘﺣ ﺔﻴﺻﻮﺼﺨﻟﺍ ﺹﻮﺤﻓﻭ ءﻼﻛﻮﻟﺍ ﺩﺪﻌﺘﻣ ﺪﻫﺎﺸﻤﻟﺍ ﻊﻴﻤﺠﺗ ﻊﻳﺮﺴﺗ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Speed up multi-view rendering, EEVEE animation playback, warm startup and undo memory while lowering GPU memory usage and Windows startup library load time across macOS, Windows and Linux."
 msgstr ".Linuxﻭ Windowsﻭ macOS ﺮﺒﻋ Windows ﻰﻠﻋ ﻞﻴﻐﺸﺘﻟﺍ ءﺪﺑ ﺔﺒﺘﻜﻣ ﻞﻴﻤﺤﺗ ﻦﻣﺯﻭ GPU ﺓﺮﻛﺍﺫ ﻙﻼﻬﺘﺳﺍ ﻞﻴﻠﻘﺗ ﻊﻣ ،ﻊﺟﺍﺮﺘﻟﺍ ﺓﺮﻛﺍﺫﻭ ﻊﻳﺮﺴﻟﺍ ﻞﻴﻐﺸﺘﻟﺍ ءﺪﺑﻭ EEVEE ﺔﻛﺮﺣ ﻞﻴﻐﺸﺗﻭ ﺮﻴﻇﺎﻨﻤﻟﺍ ﺩﺪﻌﺘﻣ ﺮﻴﻴﺼﺘﻟﺍ ﻊﻳﺮﺴﺗ"
 
@@ -58566,13 +58650,13 @@ msgstr "ﻱﺰﻛﺮﻣ ﺝﺎﺗ ﻦﻣ ﻖﺜﺒﻨﺗ ﺔﻴﻧﻭﺰﻠﺣ �
 msgid "Splat Count"
 msgstr "ﻁﺎﻘﻨﻟﺍ ﺩﺪﻋ"
 
-#. src: angelo_agent/splat_mesh.py
-msgid "Splats to mesh"
-msgstr "ﺔﻜﺒﺷ ﻰﻟﺇ ﻁﺎﻘﻨﻟﺍ"
-
 #. src: bpy.types.ANGELO_OT_splat_to_mesh
 msgctxt "Operator"
 msgid "Splats to Mesh"
+msgstr "ﺔﻜﺒﺷ ﻰﻟﺇ ﻁﺎﻘﻨﻟﺍ"
+
+#. src: angelo_agent/splat_mesh.py
+msgid "Splats to mesh"
 msgstr "ﺔﻜﺒﺷ ﻰﻟﺇ ﻁﺎﻘﻨﻟﺍ"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -59020,15 +59104,15 @@ msgstr "ءﻼﻣﻹﺍ ءﺪﺑ"
 msgid "Start Frame"
 msgstr "ﺔﻳﺍﺪﺒﻟﺍ ﺭﺎﻃﺇ"
 
+#. src: bpy.types.ANGELO_OT_hand_grab_prop.start_from
+#. src: bpy.types.ANGELO_OT_pixel_art.source
+msgid "Start From"
+msgstr "ﻦﻣ ءﺪﺒﻟﺍ"
+
 #. src: angelo_agent/chat_destinations.py
 #. src: angelo_agent/chosen_tools.py
 #. src: angelo_agent/pixel_art_card.py
 msgid "Start from"
-msgstr "ﻦﻣ ءﺪﺒﻟﺍ"
-
-#. src: bpy.types.ANGELO_OT_hand_grab_prop.start_from
-#. src: bpy.types.ANGELO_OT_pixel_art.source
-msgid "Start From"
 msgstr "ﻦﻣ ءﺪﺒﻟﺍ"
 
 #. src: angelo_agent/chosen_tools.py
@@ -59316,6 +59400,10 @@ msgstr "ﻞﻴﻣ ﺪﺷﺃ"
 msgid "Steering"
 msgstr "ﻪﻴﺟﻮﺗ"
 
+#. src: angelo_agent/arch_cad_card.py
+msgid "STEP"
+msgstr "STEP"
+
 #. src: angelo_agent/mograph_fields_card.py
 #. src: angelo_agent/motion_combo_text.py
 #. src: bpy.types.ANGELO_OT_anim_layer.step
@@ -59325,10 +59413,6 @@ msgstr "ﻪﻴﺟﻮﺗ"
 #. src: bpy.types.ANGELO_OT_motion_combo_revise_gap.style:'STEP'
 msgid "Step"
 msgstr "ﺓﻮﻄﺨﻟﺍ"
-
-#. src: angelo_agent/arch_cad_card.py
-msgid "STEP"
-msgstr "STEP"
 
 #. src: angelo_agent/detail_keys.py
 msgctxt "Angelo"
@@ -59788,6 +59872,10 @@ msgstr "ﻝﻮﺧﺪﻟﺍ ﻞﻴﺠﺴﺗ ﻊﻤﺘﺴﻣ ﻖﻠﻏﺃﻭ ﺢ�
 msgid "Stop Web Preview"
 msgstr "ﺐﻳﻮﻟﺍ ﺔﻨﻳﺎﻌﻣ ﻒﻗﻭﺃ"
 
+#. src: angelo_agent/flow_nodes.py
+msgid "STOPPED"
+msgstr "ﻒﻗﻮﺘﻣ"
+
 #. src: angelo_agent/activity_text.py
 #. src: angelo_agent/bake_maps_card.py
 #. src: angelo_agent/chat_goal.py
@@ -59797,10 +59885,6 @@ msgstr "ﺐﻳﻮﻟﺍ ﺔﻨﻳﺎﻌﻣ ﻒﻗﻭﺃ"
 #. src: angelo_agent/stop_notice.py
 #. src: angelo_agent/studio_state.py
 msgid "Stopped"
-msgstr "ﻒﻗﻮﺘﻣ"
-
-#. src: angelo_agent/flow_nodes.py
-msgid "STOPPED"
 msgstr "ﻒﻗﻮﺘﻣ"
 
 #. src: angelo_agent/unreal_render_ui.py
@@ -60180,13 +60264,13 @@ msgstr "ﺩﺪﻤﺘﻟﺍ ﻕﺎﻄﻧ"
 msgid "Stretch shown as full red (0.25 is 25% longer than at rest)"
 msgstr "(ﻥﻮﻜﺴﻟﺍ ﻦﻣ 25% ﺔﺒﺴﻨﺑ ﻝﻮﻃﺃ ﻲﻨﻌﻳ 0.25) ﻞﻣﺎﻜﻟﺍ ﺮﻤﺣﻷﺎﺑ ﺽﻭﺮﻌﻤﻟﺍ ﺩﺪﻤﺘﻟﺍ"
 
+#. src: bpy.types.ANGELO_OT_cloth_refit.stiffness
+msgid "Stretch Stiffness"
+msgstr "ﺩﺪﻤﺘﻟﺍ ﺔﺑﻼﺻ"
+
 #. src: angelo_agent/cloth_fabric_ops.py
 #. src: bpy.types.ANGELO_OT_fabric_physics.stretch_scale
 msgid "Stretch stiffness"
-msgstr "ﺩﺪﻤﺘﻟﺍ ﺔﺑﻼﺻ"
-
-#. src: bpy.types.ANGELO_OT_cloth_refit.stiffness
-msgid "Stretch Stiffness"
 msgstr "ﺩﺪﻤﺘﻟﺍ ﺔﺑﻼﺻ"
 
 #. src: bpy.types.ANGELO_Preferences.strict_rna_guardrails
@@ -60700,6 +60784,10 @@ msgstr "ﺎﻬﻨﻤّﻀﺘﻳ ﻖﻴﺴﻨﺘﺑ ﺭﺪّﺻ ﻭﺃ ﻙﺮّ�
 msgid "Support Claude Opus 5.6 and Sonnet 5.6 in Claude connections and require Claude Code 2.1.354 or newer so both models show up automatically."
 msgstr ".ﺎﻴًﺋﺎﻘﻠﺗ ﻥﺎﺟﺫﻮﻤﻨﻟﺍ ﺮﻬﻈﻳ ﻰﺘﺣ ﺙﺪﺣﺃ ﻭﺃ Claude Code 2.1.354 ﻁﺍﺮﺘﺷﺍﻭ Claude ﺕﻻﺎﺼﺗﺍ ﻲﻓ Sonnet 5.6ﻭ Claude Opus 5.6 ﻢﻋﺩ"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Support custom garment uploads, upgraded rigged hand geometry, reactive cloth physics and EEVEE study lighting looks inside Reference Studio."
+msgstr ".Reference Studio ﻞﺧﺍﺩ EEVEE ﺔﺳﺍﺭﺪﻟﺍ ﺓءﺎﺿﺇ ﺮﻫﺎﻈﻣﻭ ﺔﻴﻠﻋﺎﻔﺘﻟﺍ ﺵﺎﻤﻘﻟﺍ ءﺎﻳﺰﻴﻓﻭ ﺓﺭﻮّﻄﻤﻟﺍ ﺓﺄﻴّﻬﻤﻟﺍ ﻱﺪﻳﻷﺍ ﺔﺳﺪﻨﻫﻭ ﺔﺼﺼﺨﻤﻟﺍ ﺲﺑﻼﻤﻟﺍ ﻊﻓﺭ ﻢﻋﺩ"
+
 #. src: angelo_agent/char_pose_ops.py
 #. src: bpy.types.ANGELO_OT_char_pose_support.plane_z
 msgid "Support Floor Z (m)"
@@ -60712,6 +60800,10 @@ msgstr ".Robloxﻭ Godotﻭ Unrealﻭ Unity ـﻟ ﺕﺎﻛﺮﺤﻤﻟﺍ ﺺ�
 #. src: source/blender/editors/mesh/editmesh_bevel_edit.cc
 msgid "Support Ratio"
 msgstr "ﻢﻋﺪﻟﺍ ﺔﺒﺴﻧ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Support synchronous rendered looks and still-render jobs in headless background mode with Cycles time limits and confined staging."
+msgstr ".ﺭﻮﺼﺤﻣ ﻲﻠﺣﺮﻣ ﻝﺰﻋﻭ Cycles ـﻟ ﺔﻴﻨﻣﺯ ﺩﻭﺪﺣ ﻊﻣ ﺔﻬﺟﺍﻭ ﻥﻭﺪﺑ ﺔﻴﻔﻠﺨﻟﺍ ﻊﺿﻭ ﻲﻓ ﺔﺘﺑﺎﺜﻟﺍ ﺭﻮﺼﻟﺍ ﺮﻴﻴﺼﺗ ﻡﺎﻬﻣﻭ ﺔﻨﻣﺍﺰﺘﻤﻟﺍ ﺓﺮﻴّﺼﻤﻟﺍ ﺮﻫﺎﻈﻤﻟﺍ ﻢﻋﺩ"
 
 #. src: bpy.types.ANGELO_OT_detail_cables.surface
 #. src: bpy.types.ANGELO_OT_foliage_species_op.surface
@@ -61111,12 +61203,12 @@ msgstr "ﺔﻨﻣﺍﺰﻣ"
 msgid "Sync 3D Mirror"
 msgstr "3D ﺓﺁﺮﻤﻟﺍ ﺔﻨﻣﺍﺰﻣ"
 
-#. src: angelo_agent/cloth_refit_card.py
-msgid "Sync body shape keys"
-msgstr "ﻢﺴﺠﻟﺍ ﻞﻜﺷ ﺢﻴﺗﺎﻔﻣ ﺔﻨﻣﺍﺰﻣ"
-
 #. src: bpy.types.ANGELO_OT_cloth_refit_export.sync_body_shape_keys
 msgid "Sync Body Shape Keys"
+msgstr "ﻢﺴﺠﻟﺍ ﻞﻜﺷ ﺢﻴﺗﺎﻔﻣ ﺔﻨﻣﺍﺰﻣ"
+
+#. src: angelo_agent/cloth_refit_card.py
+msgid "Sync body shape keys"
 msgstr "ﻢﺴﺠﻟﺍ ﻞﻜﺷ ﺢﻴﺗﺎﻔﻣ ﺔﻨﻣﺍﺰﻣ"
 
 #. src: angelo_agent/v27_char_card.py
@@ -61412,13 +61504,13 @@ msgstr "ﺔﺣﺍﺯﺇ ﻥﻭﺩ ﺱﺎﻤﻤﻟﺍ ءﺎﻀﻓ ﺕﺎﻳﺩﻮ
 msgid "Target"
 msgstr "ﻑﺪﻫ"
 
-#. src: angelo_agent/uv_checker_card.py
-msgid "target"
-msgstr "ﻑﺪﻬﻟﺍ"
-
 #. src: angelo_agent/detail_keys.py
 msgctxt "Angelo"
 msgid "Target"
+msgstr "ﻑﺪﻬﻟﺍ"
+
+#. src: angelo_agent/uv_checker_card.py
+msgid "target"
 msgstr "ﻑﺪﻬﻟﺍ"
 
 #. src: angelo_agent/animator_pack_card_text.py
@@ -61596,13 +61688,13 @@ msgstr "ﺔﻤﻬﻤﻟﺍ ﻆﻔﺣ ﻢﺗ"
 msgid "Taut"
 msgstr "ﺩﻭﺪﺸﻣ"
 
-#. src: angelo_agent/learn_ui.py
-msgid "Teach as you work (Cards)"
-msgstr "(ﺕﺎﻗﺎﻄﺒﻟﺍ) ﻞﻤﻌﻟﺍ ءﺎﻨﺛﺃ ﻲﻨﻤﻠّﻋ"
-
 #. src: bpy.types.ANGELO_OT_learn_teach
 msgctxt "Operator"
 msgid "Teach as You Work (Cards)"
+msgstr "(ﺕﺎﻗﺎﻄﺒﻟﺍ) ﻞﻤﻌﻟﺍ ءﺎﻨﺛﺃ ﻲﻨﻤﻠّﻋ"
+
+#. src: angelo_agent/learn_ui.py
+msgid "Teach as you work (Cards)"
 msgstr "(ﺕﺎﻗﺎﻄﺒﻟﺍ) ﻞﻤﻌﻟﺍ ءﺎﻨﺛﺃ ﻲﻨﻤﻠّﻋ"
 
 #. src: angelo_agent/animator_selection_sets.py
@@ -61762,13 +61854,6 @@ msgstr "ﺲﻳﺭﺎﻀﺘﻟﺍ ﺔﻜﺒﺷ ﻢﺠﺣ"
 msgid "Test / Refresh"
 msgstr "ﺚﻳﺪﺤﺗ / ﺭﺎﺒﺘﺧﺍ"
 
-#. src: angelo_agent/endpoint_sheet.py
-#. src: angelo_agent/personal_endpoint_sheet.py
-#. src: angelo_agent/providers_page_endpoints.py
-#. src: angelo_agent/providers_page_personal.py
-msgid "Test connection"
-msgstr "ﻝﺎﺼﺗﻻﺍ ﺭﺎﺒﺘﺧﺍ"
-
 #. src: bpy.types.ANGELO_OT_server_offload_config.test_connection
 msgid "Test Connection"
 msgstr "ﻝﺎﺼﺗﻻﺍ ﺭﺎﺒﺘﺧﺍ"
@@ -61777,6 +61862,13 @@ msgstr "ﻝﺎﺼﺗﻻﺍ ﺭﺎﺒﺘﺧﺍ"
 #. src: bpy.types.ANGELO_OT_personal_endpoint_test
 msgctxt "Operator"
 msgid "Test Connection"
+msgstr "ﻝﺎﺼﺗﻻﺍ ﺭﺎﺒﺘﺧﺍ"
+
+#. src: angelo_agent/endpoint_sheet.py
+#. src: angelo_agent/personal_endpoint_sheet.py
+#. src: angelo_agent/providers_page_endpoints.py
+#. src: angelo_agent/providers_page_personal.py
+msgid "Test connection"
 msgstr "ﻝﺎﺼﺗﻻﺍ ﺭﺎﺒﺘﺧﺍ"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -66776,25 +66868,25 @@ msgstr "ﻞﻌﻔﻟﺎﺑ ﺔﻘﺒﻄﻤﻟﺍ ﺕﺍﺮﻴﻴﻐﺘﻟﺍ ﻰ
 msgid "Throws away this preview only. Changes already applied stay."
 msgstr ".ﻞﻌﻔﻟﺎﺑ ﺔﻘﺒﻄﻤﻟﺍ ﺕﺍﺮﻴﻴﻐﺘﻟﺍ ﻰﻘﺒﺗ .ﻂﻘﻓ ﺔﻨﻳﺎﻌﻤﻟﺍ ﻩﺬﻫ ﻦﻣ ﺺﻠﺨﺘﻳ"
 
-#. src: angelo_agent/hand_grab_verdict.py
-msgid "thumb"
-msgstr "ﻡﺎﻬﺑﻹﺍ"
-
 #. src: angelo_agent/ref_sandbox_card.py
 msgid "Thumb"
+msgstr "ﻡﺎﻬﺑﻹﺍ"
+
+#. src: angelo_agent/hand_grab_verdict.py
+msgid "thumb"
 msgstr "ﻡﺎﻬﺑﻹﺍ"
 
 #. src: angelo_agent/rig_transfer_joints_draw.py
 msgid "Thumb L"
 msgstr "ﺮﺴﻳﻷﺍ ﻡﺎﻬﺑﻹﺍ"
 
-#. src: angelo_agent/hand_grab_card.py
-msgid "Thumb opposition"
-msgstr "ﻡﺎﻬﺑﻹﺍ ﺔﻠﺑﺎﻘﻣ"
-
 #. src: bpy.types.ANGELO_OT_tactile_hand_feel.thumb_opposition
 #. src: bpy.types.ANGELO_OT_tactile_hand_feel_apply.thumb_opposition
 msgid "Thumb Opposition"
+msgstr "ﻡﺎﻬﺑﻹﺍ ﺔﻠﺑﺎﻘﻣ"
+
+#. src: angelo_agent/hand_grab_card.py
+msgid "Thumb opposition"
 msgstr "ﻡﺎﻬﺑﻹﺍ ﺔﻠﺑﺎﻘﻣ"
 
 #. src: angelo_agent/rig_transfer_joints_draw.py
@@ -67036,12 +67128,12 @@ msgstr "ﻰﻟﺇ"
 msgid "To bake the posed flesh, use Object > Convert > Mesh"
 msgstr "ﺔﻜﺒﺷ < ﻞﻳﻮﺤﺗ < ﻦﺋﺎﻛ ﻡﺪﺨﺘﺳﺍ ،ﻪﻌﺿﻭ ﻲﻓ ﻢﺤﻠﻟﺍ ﺖﻴﺒﺜﺘﻟ"
 
-#. src: angelo_agent/motion_between_text.py
-msgid "To frame"
-msgstr "ﺭﺎﻃﻹﺍ ﻰﻟﺇ"
-
 #. src: bpy.types.ANGELO_OT_sky.frame_end
 msgid "To Frame"
+msgstr "ﺭﺎﻃﻹﺍ ﻰﻟﺇ"
+
+#. src: angelo_agent/motion_between_text.py
+msgid "To frame"
 msgstr "ﺭﺎﻃﻹﺍ ﻰﻟﺇ"
 
 #. src: angelo_agent/update_card.py
@@ -69049,10 +69141,18 @@ msgstr "ﻉﻭﺮﺸﻤﻟﺍ ﺰﺟﻮﻣ ﺚﻳﺪﺤﺗ ﺭٍﺎﺟ"
 msgid "Updating…"
 msgstr "…ﺚﻳﺪﺤﺘﻟﺍ ﺭٍﺎﺟ"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Upgrade Reference Studio with refined rigged hands, reactive pose-coupled cloth physics, custom garment uploads and EEVEE study looks."
+msgstr ".EEVEE ﺔﺳﺍﺭﺩ ﺮﻫﺎﻈﻣﻭ ﺔﺼﺼﺨﻣ ﺲﺑﻼﻣ ﻊﻓﺭﻭ ﺔﻴﻌﺿﻮﻟﺎﺑ ﺔﻄﺒﺗﺮﻣ ﺔﻴﻠﻋﺎﻔﺗ ﺵﺎﻤﻗ ءﺎﻳﺰﻴﻓﻭ ﺔﻨﺴّﺤﻣ ﺓﺄﻴّﻬﻣ ﺪٍﻳﺄﺑ Reference Studio ﺔﻴﻗﺮﺗ"
+
 #. src: source/blender/windowmanager/intern/wm_platform_support.cc
 msgctxt "WindowManager"
 msgid "Upgrading to the latest macOS version may improve Angelo support"
 msgstr "Angelo ﻢﻋﺩ macOS ﻦﻣ ﺭﺍﺪﺻﺇ ﺙﺪﺣﺃ ﻰﻟﺇ ﺔﻴﻗﺮﺘﻟﺍ ﻦﺴّﺤﺗ ﺪﻗ"
+
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Upload"
+msgstr "ﻊﻓﺭ"
 
 #. src: angelo_agent/team_library_approvals.py
 msgid "Upload the image attached to this chat ({target}) as “{title}” · {shared}"
@@ -69541,12 +69641,12 @@ msgstr "ﻞﻴﻐﺸﺘﻟﺍ ﺮﺷﺆﻣ ﺭﺎﻃﺇ ﻡﺍﺪﺨﺘﺳﺍ"
 msgid "Use Point"
 msgstr "ﺔﻄﻘﻧ ﻡﺍﺪﺨﺘﺳﺍ"
 
-#. src: bpy.types.ANGELO_OT_fabric_physics.reset
-msgid "Use preset defaults"
-msgstr "ﻖﺒﺴﻤﻟﺍ ﺩﺍﺪﻋﻹﺍ ﺕﺎﻴﺿﺍﺮﺘﻓﺍ ﻡﺍﺪﺨﺘﺳﺍ"
-
 #. src: bpy.types.ANGELO_OT_stylized_hair_highlight.use_preset_defaults
 msgid "Use Preset Defaults"
+msgstr "ﻖﺒﺴﻤﻟﺍ ﺩﺍﺪﻋﻹﺍ ﺕﺎﻴﺿﺍﺮﺘﻓﺍ ﻡﺍﺪﺨﺘﺳﺍ"
+
+#. src: bpy.types.ANGELO_OT_fabric_physics.reset
+msgid "Use preset defaults"
 msgstr "ﻖﺒﺴﻤﻟﺍ ﺩﺍﺪﻋﻹﺍ ﺕﺎﻴﺿﺍﺮﺘﻓﺍ ﻡﺍﺪﺨﺘﺳﺍ"
 
 #. src: angelo_agent/project_brief_rebind_ui.py
@@ -69561,6 +69661,10 @@ msgstr "ﺎﻬﺑ ﻰﺻﻮﻤﻟﺍ ﺕﺍﺪﻠﺠﻤﻟﺍ ﻡﺍﺪﺨﺘﺳ
 #. src: bpy.types.ANGELO_OT_export_vrma.use_scene_range
 msgid "Use Scene Frame Range"
 msgstr "ﺪﻬﺸﻤﻟﺍ ﺕﺍﺭﺎﻃﺇ ﻕﺎﻄﻧ ﻡﺍﺪﺨﺘﺳﺍ"
+
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Use Selected"
+msgstr "ﺩﺪﺤﻤﻟﺍ ﻡﺍﺪﺨﺘﺳﺍ"
 
 #. src: angelo_agent/scatter_card.py
 msgid "Use Selection"
@@ -69868,13 +69972,13 @@ msgstr "UV / Trim ﺮﻴﻀﺤﺗ"
 msgid "UV Checker"
 msgstr "UV ﺺﺣﺎﻓ"
 
-#. src: angelo_agent/uv_checker_card.py
-msgid "UV checker"
-msgstr "UV ﺺﺣﺎﻓ"
-
 #. src: bpy.types.ANGELO_OT_uv_checker
 msgctxt "Operator"
 msgid "UV Checker"
+msgstr "UV ﺺﺣﺎﻓ"
+
+#. src: angelo_agent/uv_checker_card.py
+msgid "UV checker"
 msgstr "UV ﺺﺣﺎﻓ"
 
 #. src: angelo_agent/uv_checker.py
@@ -70432,14 +70536,14 @@ msgstr "ﺪﻬﺸﻤﻟﺍ ﻭﺃ VMD ﺍﺮﻴﻣﺎﻛ ءﺍﺮﺟﺇ"
 msgid "VMD verification failed for {file}: {reason}"
 msgstr "{file}: {reason} ﻒﻠﻤﻠﻟ VMD ﻦﻣ ﻖﻘﺤﺘﻟﺍ ﻞﺸﻓ"
 
-#. src: angelo_agent/chat_composer.py
-msgid "voice"
-msgstr "ﺕﻮﺻ"
-
 #. src: angelo_agent/chat_destinations.py
 #. src: angelo_agent/providers_page_model.py
 msgid "Voice"
 msgstr "ﺕﻮﺼﻟﺍ"
+
+#. src: angelo_agent/chat_composer.py
+msgid "voice"
+msgstr "ﺕﻮﺻ"
 
 #. src: angelo_agent/voice_ui.py
 msgid "Voice Dictation"
@@ -80593,3 +80697,12 @@ msgstr "{resolution} ﺔﻗﺪﺑ ﺙ/{amount}$ ≈"
 #. src: angelo_agent/usage_view.py
 msgid "≈ {amount}"
 msgstr "≈ {amount}"
+
+msgid "Upload Custom Garment"
+msgstr "ﺔﺼﺼﺨﻣ ﺲﺑﻼﻣ ﻊﻓﺭ"
+
+msgid "Respect OS display scaling and Blender Resolution Scale across Media Studio drawing, text, clipping, hit-testing and drag interactions on Windows, macOS and Linux."
+msgstr ".Linuxﻭ macOSﻭ Windows ﻰﻠﻋ ﺐﺤﺴﻟﺍ ﺕﻼﻋﺎﻔﺗﻭ ﺕﺍﺮﻘﻨﻟﺍ ﺭﺎﺒﺘﺧﺍﻭ ﺹﺎﺼﺘﻗﻻﺍﻭ ﺹﻮﺼﻨﻟﺍﻭ Media Studio ﻢﺳﺭ ﻲﻓ Blender ﺔﻗﺩ ﺱﺎﻴﻘﻣﻭ ﻞﻴﻐﺸﺘﻟﺍ ﻡﺎﻈﻧ ﺽﺮﻋ ﺱﺎﻴﻘﻣ ﻡﺍﺮﺘﺣﺍ"
+
+msgid "Fix Tripo Studio (MCP) image-to-3D generation by forwarding required presigned upload headers and passing a single image reference key for both Tripo 3.1 and Tripo P2."
+msgstr ".Tripo P2ﻭ Tripo 3.1 ﻦﻣ ﻞﻜﻟ ﺪﺣﺍﻭ ﺓﺭﻮﺻ ﻊﺟﺮﻣ ﺡﺎﺘﻔﻣ ﻝﺎﺳﺭﺇﻭ ﺔﺑﻮﻠﻄﻤﻟﺍ ﺎًﻘﺒﺴﻣ ﺔﻌﻗّﻮﻤﻟﺍ ﻊﻓﺮﻟﺍ ﺕﺎﺴﻳﻭﺮﺗ ﺮﻳﺮﻤﺘﺑ Tripo Studio (MCP) ﺮﺒﻋ ﺭﻮﺼﻟﺍ ﻦﻣ ﺩﺎﻌﺑﻷﺍ ﺔﻴﺛﻼﺛ ﺝﺫﺎﻤﻨﻟﺍ ءﺎﺸﻧﺇ ﺡﻼﺻﺇ"

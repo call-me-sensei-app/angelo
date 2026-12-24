@@ -2316,6 +2316,10 @@ msgid "Absorbed"
 msgstr "अवशोषित"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate multi-agent part assembly with native C++ leak scanning, direct PNG scanline re-encoding, parallel media writing, deferred saves and concurrent part staging."
+msgstr "नेटिव C++ लीक स्कैनिंग, सीधे PNG स्कैनलाइन री-एन्कोडिंग, समानांतर मीडिया लेखन, विलंबित सेव और समवर्ती पार्ट स्टेजिंग के साथ मल्टी-एजेंट पार्ट असेंबली को तेज़ किया गया।"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Accelerate video encoding, decoding and color conversion with hardware encoders and decoders across macOS, Windows and Linux plus parallel pixel processing."
 msgstr "macOS, Windows और Linux पर हार्डवेयर एनकोडर व डिकोडर तथा समानांतर पिक्सेल प्रोसेसिंग के साथ वीडियो एन्कोडिंग, डिकोडिंग और रंग रूपांतरण तेज़ करें।"
 
@@ -2559,6 +2563,10 @@ msgstr "सक्रिय परतें"
 msgid "Active Light: {name} ({pattern})"
 msgstr "सक्रिय प्रकाश: {name} ({pattern})"
 
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Active Limb"
+msgstr "सक्रिय अंग"
+
 #. src: angelo_agent/magnific_ops.py
 msgid "Active material has no image texture to capture"
 msgstr "सक्रिय पदार्थ में कैप्चर करने के लिए कोई छवि बनावट नहीं है"
@@ -2674,6 +2682,10 @@ msgstr "एक कैमरा जोड़ें, उसे दृश्य क
 #. src: angelo_agent/team_access.py
 msgid "Add a Claude or OpenAI key in the console → Keys"
 msgstr "कंसोल → कुंजियाँ में Claude या OpenAI कुंजी जोड़ें"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add a cross-platform warm CLI worker daemon so repeated headless commands reuse warm Angelo workers instead of cold-starting."
+msgstr "क्रॉस-प्लेटफ़ॉर्म वार्म CLI वर्कर डेमन जोड़ा गया ताकि बार-बार चलने वाले हेडलेस कमांड कोल्ड-स्टार्ट के बजाय वार्म Angelo वर्कर पुनः उपयोग करें।"
 
 #. src: angelo_agent/approvals.py
 msgid "Add a cube named {name}"
@@ -3319,6 +3331,10 @@ msgstr "सबफ़्लो जोड़ें"
 msgid "Add tapered outline-safe stylized volume thickness to selected hair wall meshes"
 msgstr "चयनित हेयर वॉल मेश में टेपर्ड, आउटलाइन-सुरक्षित स्टाइलाइज़्ड वॉल्यूम मोटाई जोड़ें"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add the cross-platform angelo daemon command with warm worker pools over private local sockets on macOS and Linux and named pipes on Windows."
+msgstr "macOS और Linux पर निजी लोकल सॉकेट तथा Windows पर नेम्ड पाइप के माध्यम से वार्म वर्कर पूल के साथ क्रॉस-प्लेटफ़ॉर्म angelo daemon कमांड जोड़ा गया।"
+
 #. src: source/blender/editors/space_node/space_node.cc
 msgid "Add the images as Image steps. 3D models can't be dropped into a flow yet"
 msgstr "छवियों को “छवि” चरणों के रूप में जोड़ें। 3D मॉडल अभी फ़्लो में नहीं छोड़े जा सकते"
@@ -3362,14 +3378,14 @@ msgstr "फ़ाइल में जोड़ें"
 msgid "Add to Palette"
 msgstr "पैलेट में जोड़ें"
 
-#. src: angelo_agent/fab_overlay.py
-#. src: angelo_agent/fab_overlay_footer.py
-msgid "Add to scene"
-msgstr "दृश्य में जोड़ें"
-
 #. src: bpy.types.ANGELO_OT_media_add_to_scene
 msgctxt "Operator"
 msgid "Add to Scene"
+msgstr "दृश्य में जोड़ें"
+
+#. src: angelo_agent/fab_overlay.py
+#. src: angelo_agent/fab_overlay_footer.py
+msgid "Add to scene"
 msgstr "दृश्य में जोड़ें"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -4093,6 +4109,11 @@ msgstr "AI प्रदाता…"
 msgid "AI Render"
 msgstr "AI प्रतिपादन"
 
+#. src: bpy.types.ANGELO_OT_ai_render
+msgctxt "Operator"
+msgid "AI Render"
+msgstr "AI प्रतिपादन"
+
 #. src: angelo_agent/flow_templates.py
 msgid "AI render"
 msgstr "AI प्रतिपादन"
@@ -4100,11 +4121,6 @@ msgstr "AI प्रतिपादन"
 #. src: angelo_agent/flow_templates.py
 msgctxt "Angelo"
 msgid "AI render"
-msgstr "AI प्रतिपादन"
-
-#. src: bpy.types.ANGELO_OT_ai_render
-msgctxt "Operator"
-msgid "AI Render"
 msgstr "AI प्रतिपादन"
 
 #. src: angelo_agent/chat_destinations.py
@@ -5229,6 +5245,10 @@ msgstr "Angelo 3.3 में संपूर्ण शैलीबद्ध औ�
 msgid "Angelo 3.3.1 adds headless import and export across all supported 3D formats, fixes Garment Studio and Cloth Refit for Unity, Mixamo and modular character rigs, and improves external MCP tool discovery."
 msgstr "Angelo 3.3.1 सभी समर्थित 3D फ़ॉर्मेट के लिए हेडलेस इम्पोर्ट और एक्सपोर्ट जोड़ता है, Unity, Mixamo और मॉड्यूलर कैरेक्टर रिग्स के लिए Garment Studio और Cloth Refit को ठीक करता है, और बाहरी MCP टूल खोज को बेहतर बनाता है।"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 3.3.2 delivers faster multi-agent assembly, a warm CLI worker daemon, faster Windows and headless startup, upgraded Reference Studio hands and reactive cloth physics, and reliable headless rendering and shape-key-safe export."
+msgstr "Angelo 3.3.2 तेज़ मल्टी-एजेंट असेंबली, एक वार्म CLI वर्कर डेमन, तेज़ Windows और हेडलेस स्टार्टअप, अपग्रेडेड Reference Studio हाथ और रिएक्टिव क्लॉथ फ़िज़िक्स, तथा विश्वसनीय हेडलेस रेंडरिंग और शेप-की-सुरक्षित एक्सपोर्ट प्रदान करता है।"
+
 #. src: bpy.types.ANGELO_OT_pbr_brush_paint
 msgctxt "Operator"
 msgid "Angelo 3D PBR Brush Paint"
@@ -6300,15 +6320,15 @@ msgstr "Angelo पहले उसे रोकता है और उसकी
 msgid "Angelo sub-process exited with error code {:d}"
 msgstr "Angelo उप-प्रक्रिया त्रुटि कोड {:d} के साथ बंद हुई"
 
+#. src: angelo_agent/team_chat.py
+msgid "Angelo Team"
+msgstr "Angelo टीम"
+
 #. src: angelo_agent/provider_registry.py
 #. src: angelo_agent/providers_page_team.py
 #. src: angelo_agent/team_access.py
 #. src: angelo_agent/team_account_ui.py
 msgid "Angelo team"
-msgstr "Angelo टीम"
-
-#. src: angelo_agent/team_chat.py
-msgid "Angelo Team"
 msgstr "Angelo टीम"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -10362,13 +10382,13 @@ msgstr "आर्क-लेंथ स्ट्राइड को सुरक�
 msgid "Bend Radius"
 msgstr "मोड़ त्रिज्या"
 
+#. src: bpy.types.ANGELO_OT_cloth_refit.bend_stiffness
+msgid "Bend Stiffness"
+msgstr "मोड़ कठोरता"
+
 #. src: angelo_agent/cloth_fabric_ops.py
 #. src: bpy.types.ANGELO_OT_fabric_physics.bend_scale
 msgid "Bend stiffness"
-msgstr "मोड़ कठोरता"
-
-#. src: bpy.types.ANGELO_OT_cloth_refit.bend_stiffness
-msgid "Bend Stiffness"
 msgstr "मोड़ कठोरता"
 
 #. src: bpy.types.ANGELO_OT_insert_detail.conform
@@ -13267,13 +13287,13 @@ msgstr "कैरेक्टर कन्फ़ॉर्म आँखों औ
 msgid "Character consistency Soul ID"
 msgstr "पात्र एकरूपता Soul ID"
 
+#. src: angelo_agent/studio_workflows.py
+msgid "CHARACTER IMAGE"
+msgstr "पात्र छवि"
+
 #. src: angelo_agent/flow_templates.py
 #. src: angelo_agent/studio_workflows.py
 msgid "Character image"
-msgstr "पात्र छवि"
-
-#. src: angelo_agent/studio_workflows.py
-msgid "CHARACTER IMAGE"
 msgstr "पात्र छवि"
 
 #. src: angelo_agent/flow_templates.py
@@ -14125,6 +14145,10 @@ msgstr "चिप खुरदरापन"
 #. src: bpy.types.ANGELO_OT_fracture_edge_damage.preset:'SUBTLE_EDGE_WEAR'
 msgid "Chipped corners without splitting"
 msgstr "बिना विभाजन के टूटे हुए कोने"
+
+#. src: angelo_agent/ref_sandbox_ui.py
+msgid "Choose a .glb, .obj, .fbx, .stl, .svg, or .dxf garment file."
+msgstr "कोई .glb, .obj, .fbx, .stl, .svg, या .dxf वस्त्र फ़ाइल चुनें।"
 
 #. src: angelo_agent/rigging_ops.py
 msgid "Choose a control rig"
@@ -15765,13 +15789,13 @@ msgstr "कोलिज़न एम्प्टी"
 msgid "Collision Hull Mode"
 msgstr "कोलिज़न हल मोड"
 
-#. src: angelo_agent/collision_fit.py
-msgid "Collision hulls"
-msgstr "टक्कर हल"
-
 #. src: angelo_agent/game_dev_card.py
 msgid "Collision Hulls"
 msgstr "कोलिज़न हल"
+
+#. src: angelo_agent/collision_fit.py
+msgid "Collision hulls"
+msgstr "टक्कर हल"
 
 #. src: angelo_agent/engine_export_card.py
 msgid "Collision mesh without a render mesh"
@@ -16068,13 +16092,13 @@ msgstr "Angelo से तुलना करें"
 msgid "Compare with Angelo in the web preview draws Angelo's viewport from the browser's camera, beside the web picture as a wipe or as a difference, with the average difference."
 msgstr "वेब पूर्वावलोकन में Angelo से तुलना करें ब्राउज़र के कैमरे से Angelo का व्यूपोर्ट बनाता है, वेब चित्र के बगल में मार्जन या अंतर के रूप में, औसत अंतर के साथ।"
 
-#. src: angelo_agent/studio_workflows.py
-msgid "Compare with my image"
-msgstr "मेरी छवि से तुलना करें"
-
 #. src: bpy.types.ANGELO_OT_studio_workflow_check
 msgctxt "Operator"
 msgid "Compare with My Image"
+msgstr "मेरी छवि से तुलना करें"
+
+#. src: angelo_agent/studio_workflows.py
+msgid "Compare with my image"
 msgstr "मेरी छवि से तुलना करें"
 
 #. src: angelo_agent/chat_titles.py
@@ -17023,13 +17047,13 @@ msgstr "नेटिव साइन-इन कमांड कॉपी कर�
 msgid "Copy Range"
 msgstr "रेंज कॉपी करें"
 
-#. src: angelo_agent/crash_card.py
-msgid "Copy report"
-msgstr "रिपोर्ट कॉपी करें"
-
 #. src: angelo_agent/engine_export_card.py
 #. src: angelo_agent/skeleton_report_card.py
 msgid "Copy Report"
+msgstr "रिपोर्ट कॉपी करें"
+
+#. src: angelo_agent/crash_card.py
+msgid "Copy report"
 msgstr "रिपोर्ट कॉपी करें"
 
 #. src: angelo_agent/animator_repath_offset.py
@@ -18374,6 +18398,10 @@ msgstr "कट स्थान"
 msgid "Cut Seat"
 msgstr "सीट काटें"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cut Windows cold startup below stock Blender 5.3.1 by deferring FFmpeg, OpenVDB, USD plugin scanning and policy setup until first use."
+msgstr "FFmpeg, OpenVDB, USD प्लगइन स्कैनिंग और नीति सेटअप को पहले उपयोग तक टालकर Windows कोल्ड स्टार्टअप को स्टॉक Blender 5.3.1 से तेज़ किया।"
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgid "Cut {curves}"
 msgstr "{curves} काटे गए"
@@ -18737,6 +18765,10 @@ msgstr "डिफ़ॉल्ट: {folder}"
 msgid "Default: {model}"
 msgstr "डिफ़ॉल्ट: {model}"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Defer disk-only post-commit renders and contact sheets outside native undo protection and guard glTF exporter window scene access."
+msgstr "डिस्क-ओनली पोस्ट-कमिट रेंडर और कॉन्टैक्ट शीट को नेटिव अनडू सुरक्षा के बाहर स्थगित किया गया और glTF एक्सपोर्टर के विंडो सीन एक्सेस को सुरक्षित किया गया।"
+
 #. src: angelo_agent/chat_titles.py
 msgid "Define a sculpt region"
 msgstr "एक शिल्प क्षेत्र परिभाषित करें"
@@ -18979,6 +19011,10 @@ msgstr "गहराई स्मूथ पास"
 #. src: bpy.types.ANGELO_OT_stylized_hair_trace_view.panel_name
 msgid "Depth Surface / Panel Name"
 msgstr "गहराई सतह / पैनल नाम"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Derive scene-program validation schemas and compact MCP discovery hints directly from live tool definitions so AI coding agents get accurate guidance."
+msgstr "लाइव टूल परिभाषाओं से सीधे सीन-प्रोग्राम सत्यापन स्कीमा और कॉम्पैक्ट MCP खोज संकेत प्राप्त करें ताकि AI कोडिंग एजेंटों को सटीक मार्गदर्शन मिले।"
 
 #. src: angelo_agent/cloth_fabric_ops.py
 #. src: bpy.types.ANGELO_OT_fabric_physics.fabric_label
@@ -19341,6 +19377,10 @@ msgstr "अल्बेडो टेक्सचर के बिना प्�
 msgid "Direct Light"
 msgstr "प्रत्यक्ष प्रकाश"
 
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Direct Limb Pose"
+msgstr "सीधा अंग पोज़"
+
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Direct MCP and CLI tools run Angelo's modeling, shading and rendering tools, parallel background parts and headless --file edits directly."
 msgstr "प्रत्यक्ष MCP और CLI टूल Angelo के मॉडलिंग, शेडिंग और प्रतिपादन टूल, समानांतर पृष्ठभूमि भागों और हेडलेस --file संपादनों को सीधे चलाते हैं।"
@@ -19574,13 +19614,13 @@ msgstr "त्यागें और खोलें"
 msgid "Discard Draft"
 msgstr "ड्राफ़्ट त्यागें"
 
-#. src: angelo_agent/chat_titles.py
-msgid "Discard preview"
-msgstr "पूर्वावलोकन त्यागें"
-
 #. src: bpy.types.ANGELO_OT_discard_native_preview
 msgctxt "Operator"
 msgid "Discard Preview"
+msgstr "पूर्वावलोकन त्यागें"
+
+#. src: angelo_agent/chat_titles.py
+msgid "Discard preview"
 msgstr "पूर्वावलोकन त्यागें"
 
 #. src: angelo_agent/approvals.py
@@ -21365,6 +21405,10 @@ msgstr "इलास्टिक"
 msgid "Elastic Shrink"
 msgstr "इलास्टिक सिकुड़न"
 
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Elbow / Knee Bend"
+msgstr "कोहनी / घुटना मोड़"
+
 #. src: angelo_agent/rig_transfer_joints_draw.py
 msgid "Elbow L"
 msgstr "कोहनी बायीं"
@@ -22348,19 +22392,9 @@ msgctxt "plural:few"
 msgid "Every {count} frames"
 msgstr "हर {count} गठन में एक"
 
-#. src: angelo_agent/job_chat.py
-msgctxt "plural:few"
-msgid "every {count} frames"
-msgstr "हर {count} गठन में एक"
-
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:many"
 msgid "Every {count} frames"
-msgstr "हर {count} गठन में एक"
-
-#. src: angelo_agent/job_chat.py
-msgctxt "plural:many"
-msgid "every {count} frames"
 msgstr "हर {count} गठन में एक"
 
 #. src: angelo_agent/job_approvals.py
@@ -22368,24 +22402,34 @@ msgctxt "plural:other"
 msgid "Every {count} frames"
 msgstr "हर {count} गठन में एक"
 
-#. src: angelo_agent/job_chat.py
-msgctxt "plural:other"
-msgid "every {count} frames"
-msgstr "हर {count} गठन में एक"
-
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:two"
 msgid "Every {count} frames"
-msgstr "हर {count} गठन में एक"
-
-#. src: angelo_agent/job_chat.py
-msgctxt "plural:two"
-msgid "every {count} frames"
 msgstr "हर {count} गठन में एक"
 
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:zero"
 msgid "Every {count} frames"
+msgstr "हर {count} गठन में एक"
+
+#. src: angelo_agent/job_chat.py
+msgctxt "plural:few"
+msgid "every {count} frames"
+msgstr "हर {count} गठन में एक"
+
+#. src: angelo_agent/job_chat.py
+msgctxt "plural:many"
+msgid "every {count} frames"
+msgstr "हर {count} गठन में एक"
+
+#. src: angelo_agent/job_chat.py
+msgctxt "plural:other"
+msgid "every {count} frames"
+msgstr "हर {count} गठन में एक"
+
+#. src: angelo_agent/job_chat.py
+msgctxt "plural:two"
+msgid "every {count} frames"
 msgstr "हर {count} गठन में एक"
 
 #. src: angelo_agent/job_chat.py
@@ -22811,12 +22855,12 @@ msgstr "Unity, Unreal, Godot या Roblox Studio के लिए FBX, glTF य
 msgid "Export Folder"
 msgstr "निर्यात फ़ोल्डर"
 
-#. src: angelo_agent/chat_titles.py
-msgid "Export for a game engine"
-msgstr "गेम इंजन के लिए एक्सपोर्ट करें"
-
 #. src: angelo_agent/engine_export_menu.py
 msgid "Export for a Game Engine"
+msgstr "गेम इंजन के लिए एक्सपोर्ट करें"
+
+#. src: angelo_agent/chat_titles.py
+msgid "Export for a game engine"
 msgstr "गेम इंजन के लिए एक्सपोर्ट करें"
 
 #. src: bpy.types.ANGELO_OT_engine_export
@@ -25163,16 +25207,16 @@ msgstr "मज़बूत मांसपेशी"
 msgid "First"
 msgstr "पहला"
 
-#. src: angelo_agent/shot_capture_ui.py
-msgid "first frame"
-msgstr "पहला फ़्रेम"
-
 #. src: angelo_agent/studio_video_ui.py
 #. src: bpy.types.ANGELO_OT_camera_autofocus_bake.frame_start
 #. src: bpy.types.ANGELO_OT_camera_autofocus_key_and_bake.frame_start
 #. src: bpy.types.ANGELO_OT_studio_files.purpose:'FRAME_FIRST'
 msgid "First frame"
 msgstr "पहला गठन"
+
+#. src: angelo_agent/shot_capture_ui.py
+msgid "first frame"
+msgstr "पहला फ़्रेम"
 
 #. src: bpy.types.ANGELO_OT_export_vmd.frame_start
 msgid "First frame to bake when Use Scene Frame Range is off"
@@ -25261,13 +25305,13 @@ msgstr "फ़िट मैप मोड"
 msgid "Fit Mode"
 msgstr "फ़िट मोड"
 
-#. src: angelo_agent/studio_workflows.py
-msgid "Fit parts to my image"
-msgstr "भागों को मेरी छवि से मिलाएँ"
-
 #. src: bpy.types.ANGELO_OT_studio_workflow_fit
 msgctxt "Operator"
 msgid "Fit Parts to My Image"
+msgstr "भागों को मेरी छवि से मिलाएँ"
+
+#. src: angelo_agent/studio_workflows.py
+msgid "Fit parts to my image"
 msgstr "भागों को मेरी छवि से मिलाएँ"
 
 #. src: bpy.types.ANGELO_OT_puppet_pose_fit_ground
@@ -25331,6 +25375,10 @@ msgstr "फ़िट बॉक्स: {x} × {y} × {z}"
 #. src: angelo_agent/game_physics_ui.py
 msgid "Fitted capsule: radius {radius}, height {height}"
 msgstr "फ़िट कैप्सूल: त्रिज्या {radius}, ऊँचाई {height}"
+
+#. src: angelo_agent/ref_sandbox_ui.py
+msgid "Fitted custom garment '{name}' onto mannequin — ready to pose & drape."
+msgstr "कस्टम वस्त्र '{name}' पुतले पर फिट हो गया — पोज़ और ड्रेप के लिए तैयार।"
 
 #. src: angelo_agent/game_physics_ui.py
 msgid "Fitted cylinder: radius {radius}, height {height}"
@@ -25400,6 +25448,10 @@ msgstr "लिंक्ड स्रोत फ़ाइल में फलक �
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Fix Garment Studio, Pattern Graph and Cloth Refit on Unity, Mixamo, VRM and modular body rigs while preserving skin weights and shape keys."
 msgstr "स्किन वेट और शेप कीज़ को सुरक्षित रखते हुए Unity, Mixamo, VRM और मॉड्यूलर बॉडी रिग्स पर Garment Studio, Pattern Graph और Cloth Refit को ठीक किया गया है।"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix headless background rendering, still-render jobs and shape-key-safe GLB and FBX export while deferring disk-only post-commit renders."
+msgstr "हेडलेस बैकग्राउंड रेंडरिंग, स्टिल-रेंडर जॉब और शेप-की-सुरक्षित GLB व FBX एक्सपोर्ट को ठीक किया और डिस्क-ओनली पोस्ट-कमिट रेंडर को स्थगित किया।"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Fix MCP server handshakes so Claude Code, Codex, Gemini CLI and other MCP clients connect cleanly and load all Angelo tools."
@@ -25559,13 +25611,13 @@ msgstr "प्रकार"
 msgid "Flesh"
 msgstr "मांसलता"
 
-#. src: angelo_agent/flesh.py
-msgid "Flesh colliders"
-msgstr "मांसलता कोलाइडर"
-
 #. src: bpy.types.ANGELO_OT_flesh_colliders
 msgctxt "Operator"
 msgid "Flesh Colliders"
+msgstr "मांसलता कोलाइडर"
+
+#. src: angelo_agent/flesh.py
+msgid "Flesh colliders"
 msgstr "मांसलता कोलाइडर"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -25823,12 +25875,12 @@ msgstr "फ़ोकल लंबाई"
 msgid "Focus"
 msgstr "फ़ोकस"
 
-#. src: angelo_agent/look_card.py
-msgid "Focus breathing"
-msgstr "फ़ोकस ब्रीदिंग"
-
 #. src: bpy.types.ANGELO_OT_camera_look.breathing
 msgid "Focus Breathing"
+msgstr "फ़ोकस ब्रीदिंग"
+
+#. src: angelo_agent/look_card.py
+msgid "Focus breathing"
 msgstr "फ़ोकस ब्रीदिंग"
 
 #. src: bpy.types.Object.angelo_focus_distance
@@ -26322,15 +26374,15 @@ msgstr "{label} फ़्रेम किया गया"
 msgid "Framed {view} reference camera."
 msgstr "{view} संदर्भ प्रतिबिंबक फ़्रेम किया गया।"
 
+#. src: angelo_agent/studio_video_ui.py
+msgid "FRAMES"
+msgstr "गठन"
+
 #. src: angelo_agent/flow_nodes.py
 #. src: angelo_agent/learn_cards.py
 #. src: bpy.types.ANGELO_OT_deformable_simulate.frames
 msgid "Frames"
 msgstr "फ़्रेम"
-
-#. src: angelo_agent/studio_video_ui.py
-msgid "FRAMES"
-msgstr "गठन"
 
 #. src: angelo_agent/detail_keys.py
 msgctxt "Angelo"
@@ -26427,14 +26479,14 @@ msgstr "इस कैमरे द्वारा तैयार की गई 
 msgid "Free to use, including commercially."
 msgstr "उपयोग के लिए मुफ़्त, व्यावसायिक भी।"
 
-#. src: angelo_agent/studio_draw.py
-#. src: angelo_agent/studio_library_ops.py
-msgid "Free up space"
-msgstr "जगह खाली करें"
-
 #. src: bpy.types.ANGELO_OT_studio_library_free
 msgctxt "Operator"
 msgid "Free Up Space"
+msgstr "जगह खाली करें"
+
+#. src: angelo_agent/studio_draw.py
+#. src: angelo_agent/studio_library_ops.py
+msgid "Free up space"
 msgstr "जगह खाली करें"
 
 #. src: angelo_agent/studio_library_ops.py
@@ -26497,13 +26549,13 @@ msgstr "Blender 5.4 से: वर्कस्पेस टैब का क्�
 msgid "From Curves"
 msgstr "वक्रों से"
 
-#. src: angelo_agent/motion_between_text.py
-msgid "From frame"
-msgstr "किस फ़्रेम से"
-
 #. src: bpy.types.ANGELO_OT_sky.frame_start
 msgid "From Frame"
 msgstr "इस फ़्रेम से"
+
+#. src: angelo_agent/motion_between_text.py
+msgid "From frame"
+msgstr "किस फ़्रेम से"
 
 #. src: angelo_agent/flow_character_nodes.py
 #. src: angelo_agent/flow_nodes.py
@@ -27193,13 +27245,13 @@ msgstr "लाइव रिंग स्लाइडर अनलॉक कर�
 msgid "Generate Image"
 msgstr "छवि जनरेट करें"
 
-#. src: angelo_agent/studio_draw.py
-msgid "Generate image"
-msgstr "छवि जनरेट करें"
-
 #. src: angelo_agent/flow_setup.py
 msgctxt "Angelo"
 msgid "Generate Image"
+msgstr "छवि जनरेट करें"
+
+#. src: angelo_agent/studio_draw.py
+msgid "Generate image"
 msgstr "छवि जनरेट करें"
 
 #. src: angelo_agent/studio_draw.py
@@ -28359,16 +28411,16 @@ msgid "Guide Curves & Hair Walls"
 msgstr "गाइड वक्र व हेयर वॉल"
 
 #. src: angelo_agent/learn_ui.py
-msgid "Guide me step-by-step (Coach)"
-msgstr "मुझे चरण-दर-चरण मार्गदर्शन दें (कोच)"
-
-#. src: angelo_agent/learn_ui.py
 msgid "Guide Me Step-by-Step (Coach)"
 msgstr "मुझे चरण-दर-चरण मार्गदर्शन दें (कोच)"
 
 #. src: bpy.types.ANGELO_OT_learn_coach
 msgctxt "Operator"
 msgid "Guide Me Step-by-Step (Coach)"
+msgstr "मुझे चरण-दर-चरण मार्गदर्शन दें (कोच)"
+
+#. src: angelo_agent/learn_ui.py
+msgid "Guide me step-by-step (Coach)"
 msgstr "मुझे चरण-दर-चरण मार्गदर्शन दें (कोच)"
 
 #. src: angelo_agent/learn_ui.py
@@ -29097,6 +29149,10 @@ msgstr "भारी-दृश्य प्रॉक्सी और स्प�
 msgid "Heel Pivot"
 msgstr "एड़ी पिवट"
 
+#. src: angelo_agent/studio_workflows.py
+msgid "HEIGHT"
+msgstr "ऊँचाई"
+
 #. src: angelo_agent/bake_maps_text.py
 #. src: angelo_agent/hair_hm_ops.py
 #. src: angelo_agent/hair_texture_ui.py
@@ -29108,10 +29164,6 @@ msgstr "एड़ी पिवट"
 #. src: bpy.types.ANGELO_OT_image_to_pbr_preview.channel:'HEIGHT'
 #. src: bpy.types.ANGELO_PG_hair_hm_controls.band_v
 msgid "Height"
-msgstr "ऊँचाई"
-
-#. src: angelo_agent/studio_workflows.py
-msgid "HEIGHT"
 msgstr "ऊँचाई"
 
 #. src: bpy.types.ANGELO_FlowPlaceCharacterNode.height
@@ -30377,6 +30429,10 @@ msgstr "किसी छवि संचिका को Media Studio लाइ�
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Import and export all supported 3D and CAD formats headlessly in background MCP and Angelo Server, including FBX, glTF, USD and OBJ."
 msgstr "बैकग्राउंड MCP और Angelo Server में FBX, glTF, USD और OBJ सहित सभी समर्थित 3D और CAD फ़ॉर्मेट को हेडलेस रूप से इम्पोर्ट और एक्सपोर्ट करें।"
+
+#. src: angelo_agent/ref_sandbox_ui.py
+msgid "Import any 3D garment (.glb/.obj/.fbx/.stl/.ply) or 2D pattern (.svg/.dxf) and fit it live"
+msgstr "कोई भी 3D वस्त्र (.glb/.obj/.fbx/.stl/.ply) या 2D पैटर्न (.svg/.dxf) आयात करें और लाइव फिट करें"
 
 # Machine-produced; pending native review.
 #. src: source/blender/editors/undo/angelo_undo.cc
@@ -33127,16 +33183,16 @@ msgstr "पिछली जाँच {when} हुई।"
 msgid "Last Export: {tris} tris · {anim} MiB anim · #{sha}"
 msgstr "अंतिम निर्यात: {tris} त्रिभुज · {anim} MiB एनिम · #{sha}"
 
-#. src: angelo_agent/shot_capture_ui.py
-msgid "last frame"
-msgstr "अंतिम फ़्रेम"
-
 #. src: angelo_agent/studio_video_ui.py
 #. src: bpy.types.ANGELO_OT_camera_autofocus_bake.frame_end
 #. src: bpy.types.ANGELO_OT_camera_autofocus_key_and_bake.frame_end
 #. src: bpy.types.ANGELO_OT_studio_files.purpose:'FRAME_LAST'
 msgid "Last frame"
 msgstr "अंतिम गठन"
+
+#. src: angelo_agent/shot_capture_ui.py
+msgid "last frame"
+msgstr "अंतिम फ़्रेम"
 
 #. src: bpy.types.ANGELO_OT_export_vmd.frame_end
 msgid "Last frame to bake when Use Scene Frame Range is off"
@@ -33614,12 +33670,12 @@ msgstr "बायाँ हाथ"
 msgid "Left heel"
 msgstr "बायीं एड़ी"
 
-#. src: angelo_agent/rig_auto_session.py
-msgid "Left hip"
-msgstr "बायाँ कूल्हा"
-
 #. src: bpy.types.ANGELO_OT_garment_procedural_shell.pocket_side:'LEFT_HIP'
 msgid "Left Hip"
+msgstr "बायाँ कूल्हा"
+
+#. src: angelo_agent/rig_auto_session.py
+msgid "Left hip"
 msgstr "बायाँ कूल्हा"
 
 #. src: bpy.types.ANGELO_OT_ref_board_load_images.left_path
@@ -34435,10 +34491,6 @@ msgctxt "Operator"
 msgid "Live Eye Motion & Auto-Blink"
 msgstr "लाइव नेत्र गति और ऑटो-ब्लिंक"
 
-#. src: angelo_agent/face_rig_card_live.py
-msgid "Live face capture"
-msgstr "लाइव चेहरा कैप्चर"
-
 #. src: angelo_agent/face_rig_live.py
 #. src: angelo_agent/face_rig_ui.py
 #. src: angelo_agent/view3d_angelo_menu.py
@@ -34449,6 +34501,10 @@ msgstr "लाइव फ़ेस कैप्चर"
 msgctxt "Operator"
 msgid "Live Face Capture"
 msgstr "लाइव फ़ेस कैप्चर"
+
+#. src: angelo_agent/face_rig_card_live.py
+msgid "Live face capture"
+msgstr "लाइव चेहरा कैप्चर"
 
 #. src: angelo_agent/face_rig_live.py
 msgid "Live face capture stopped"
@@ -34602,13 +34658,13 @@ msgstr "लाइव व्यू · {name} · ठोस, सरलीकृत 
 msgid "Live VTuber & MoCap"
 msgstr "लाइव VTuber और MoCap"
 
-#. src: angelo_agent/chat_titles.py
-msgid "Live web preview"
-msgstr "लाइव वेब पूर्वावलोकन"
-
 #. src: bpy.types.ANGELO_OT_web_preview
 msgctxt "Operator"
 msgid "Live Web Preview"
+msgstr "लाइव वेब पूर्वावलोकन"
+
+#. src: angelo_agent/chat_titles.py
+msgid "Live web preview"
 msgstr "लाइव वेब पूर्वावलोकन"
 
 #. src: angelo_agent/web_shader_ui.py
@@ -34835,12 +34891,12 @@ msgstr "सहेजी गई कुंजी लोड हो रही है
 msgid "Loading Studio Models…"
 msgstr "स्टूडियो मॉडल लोड हो रहे हैं…"
 
-#. src: angelo_agent/library_overlay_draw.py
-msgid "Loading the library…"
-msgstr "लाइब्रेरी लोड हो रही है…"
-
 #. src: angelo_agent/scatter_card.py
 msgid "Loading the Library…"
+msgstr "लाइब्रेरी लोड हो रही है…"
+
+#. src: angelo_agent/library_overlay_draw.py
+msgid "Loading the library…"
 msgstr "लाइब्रेरी लोड हो रही है…"
 
 #. src: angelo_agent/session_page.py
@@ -35649,13 +35705,13 @@ msgctxt "Operator"
 msgid "Make Face Expressions"
 msgstr "चेहरे के भाव बनाएँ"
 
-#. src: angelo_agent/rigging_ops.py
-msgid "Make game rig"
-msgstr "गेम रिग बनाएँ"
-
 #. src: bpy.types.ANGELO_OT_make_game_rig
 msgctxt "Operator"
 msgid "Make Game Rig"
+msgstr "गेम रिग बनाएँ"
+
+#. src: angelo_agent/rigging_ops.py
+msgid "Make game rig"
 msgstr "गेम रिग बनाएँ"
 
 #. src: angelo_agent/flow_window.py
@@ -36263,14 +36319,14 @@ msgstr "MatCap टेक्सचर"
 msgid "Match"
 msgstr "मिलान करें"
 
-#. src: angelo_agent/cloth_refit_card.py
-msgid "Match A/T rest pose"
-msgstr "A/T रेस्ट पोज़ का मिलान करें"
-
 #. src: bpy.types.ANGELO_OT_cloth_refit.match_rest_pose
 #. src: bpy.types.ANGELO_OT_cloth_refit_multilayer.match_rest_pose
 msgid "Match A/T Rest Pose"
 msgstr "A/T रेस्ट पोज़ मिलान"
+
+#. src: angelo_agent/cloth_refit_card.py
+msgid "Match A/T rest pose"
+msgstr "A/T रेस्ट पोज़ का मिलान करें"
 
 #. src: angelo_agent/char_conform_card.py
 #. src: bpy.types.ANGELO_OT_char_conform_run.match_by_uv
@@ -36281,12 +36337,12 @@ msgstr "UV द्वारा मिलान करें"
 msgid "Match by UVs requires an active UV map on '{name}'"
 msgstr "UV द्वारा मिलान करने के लिए '{name}' पर एक सक्रिय UV मैप आवश्यक है"
 
-#. src: angelo_agent/look_card.py
-msgid "Match exposure"
-msgstr "एक्सपोज़र मिलाएँ"
-
 #. src: bpy.types.ANGELO_OT_camera_look.match_exposure
 msgid "Match Exposure"
+msgstr "एक्सपोज़र मिलाएँ"
+
+#. src: angelo_agent/look_card.py
+msgid "Match exposure"
 msgstr "एक्सपोज़र मिलाएँ"
 
 #. src: bpy.types.ANGELO_OT_shape_key_sync.match_mode
@@ -36423,12 +36479,12 @@ msgstr "मटीरियल मॉर्फ़"
 msgid "Material Preset"
 msgstr "मटेरियल प्रीसेट"
 
-#. src: bpy.types.ANGELO_FlowSceneCaptureNode.shading:'MATERIAL'
-msgid "Material preview"
-msgstr "पदार्थ पूर्वावलोकन"
-
 #. src: angelo_agent/image_to_pbr_card.py
 msgid "Material Preview"
+msgstr "पदार्थ पूर्वावलोकन"
+
+#. src: bpy.types.ANGELO_FlowSceneCaptureNode.shading:'MATERIAL'
+msgid "Material preview"
 msgstr "पदार्थ पूर्वावलोकन"
 
 #. src: angelo_agent/decal_tool.py
@@ -36751,10 +36807,6 @@ msgstr "स्वामी विंडो के ड्रॉ के दौर�
 msgid "Measure avatar body and garment circumferences against standard size charts to compute tailoring ease"
 msgstr "टेलरिंग ढील की गणना के लिए मानक आकार चार्ट के विरुद्ध अवतार शरीर और गारमेंट की परिधि मापें"
 
-#. src: angelo_agent/flesh.py
-msgid "Measure body"
-msgstr "शरीर मापें"
-
 #. src: source/blender/modifiers/intern/MOD_flesh.cc
 msgid "Measure Body"
 msgstr "शरीर मापें"
@@ -36762,6 +36814,10 @@ msgstr "शरीर मापें"
 #. src: bpy.types.ANGELO_OT_flesh_measure
 msgctxt "Operator"
 msgid "Measure Body"
+msgstr "शरीर मापें"
+
+#. src: angelo_agent/flesh.py
+msgid "Measure body"
 msgstr "शरीर मापें"
 
 #. src: bpy.types.ANGELO_OT_garment_measure_ease
@@ -37411,13 +37467,13 @@ msgctxt "Angelo"
 msgid "Metallic"
 msgstr "धात्विक"
 
+#. src: bpy.types.ANGELO_OT_image_to_pbr_generate.generate_metallic
+msgid "Metallic Map"
+msgstr "धात्विक मैप"
+
 #. src: angelo_agent/image_to_pbr_ui.py
 #. src: bpy.types.ANGELO_OT_image_to_pbr_preview.channel:'METALLIC'
 msgid "Metallic map"
-msgstr "धात्विक मैप"
-
-#. src: bpy.types.ANGELO_OT_image_to_pbr_generate.generate_metallic
-msgid "Metallic Map"
 msgstr "धात्विक मैप"
 
 #. src: bpy.types.ANGELO_OT_export_dxf.units:'METERS'
@@ -37895,15 +37951,15 @@ msgstr "MLS-MPM सिमुलेशन"
 msgid "MLS-MPM Snow, Sand & Continuum Physics"
 msgstr "MLS-MPM बर्फ़, रेत और कंटीन्यूम भौतिकी"
 
-#. src: angelo_agent/garment_pattern_editor_layout.py
-#. src: angelo_agent/jewelry_card_spec.py
-msgid "mm"
-msgstr "mm"
-
 #. src: angelo_agent/sky_card_dates.py
 msgctxt "Date entry"
 msgid "MM"
 msgstr "MM"
+
+#. src: angelo_agent/garment_pattern_editor_layout.py
+#. src: angelo_agent/jewelry_card_spec.py
+msgid "mm"
+msgstr "mm"
 
 #. src: angelo_agent/jewelry_card_spec.py
 msgid "mm Scale"
@@ -38706,16 +38762,16 @@ msgstr "नाखून आधार समायोजन"
 msgid "Name"
 msgstr "नाम"
 
+#. src: angelo_agent/detail_keys.py
+msgctxt "Angelo"
+msgid "Name"
+msgstr "नाम"
+
 #. src: angelo_agent/scatter_card.py
 #. src: angelo_agent/scatter_card_system.py
 #. src: angelo_agent/ui.py
 #. src: scripts/startup/bl_ui/space_userpref.py
 msgid "name"
-msgstr "नाम"
-
-#. src: angelo_agent/detail_keys.py
-msgctxt "Angelo"
-msgid "Name"
 msgstr "नाम"
 
 #. src: angelo_agent/personal_endpoint_sheet.py
@@ -39044,16 +39100,16 @@ msgstr "नए कटाव: {width} चौड़े, {segments} सेगमे
 msgid "New character"
 msgstr "नया पात्र"
 
-#. src: angelo_agent/chat_notices.py
-#. src: angelo_agent/conversations_popover.py
-#. src: angelo_agent/ui_text.py
-msgid "New chat"
-msgstr "नई चैट"
-
 #. src: angelo_agent/ui.py
 #. src: bpy.types.ANGELO_OT_new_chat
 msgctxt "Operator"
 msgid "New Chat"
+msgstr "नई चैट"
+
+#. src: angelo_agent/chat_notices.py
+#. src: angelo_agent/conversations_popover.py
+#. src: angelo_agent/ui_text.py
+msgid "New chat"
 msgstr "नई चैट"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -40043,12 +40099,6 @@ msgstr "नॉन-लीनियर (KES)"
 msgid "None"
 msgstr "कोई नहीं"
 
-#. src: angelo_agent/rig_auto_receipt.py
-#. src: angelo_agent/skeleton_checks.py
-#. src: angelo_agent/uv_checker_card.py
-msgid "none"
-msgstr "कोई नहीं"
-
 #. src: angelo_agent/light_card.py
 #. src: angelo_agent/light_ui.py
 #. src: bpy.types.ANGELO_OT_light_shape.gobo:'NONE'
@@ -40057,6 +40107,12 @@ msgstr "कोई नहीं"
 #. src: bpy.types.AngeloPhysicsSettings.shape:'NONE'
 msgctxt "Angelo"
 msgid "None"
+msgstr "कोई नहीं"
+
+#. src: angelo_agent/rig_auto_receipt.py
+#. src: angelo_agent/skeleton_checks.py
+#. src: angelo_agent/uv_checker_card.py
+msgid "none"
 msgstr "कोई नहीं"
 
 #. src: angelo_agent/skeleton_checks.py
@@ -40212,13 +40268,13 @@ msgstr "कनेक्ट नहीं है: इसकी कुंजी न
 msgid "Not enough credits"
 msgstr "पर्याप्त क्रेडिट नहीं"
 
-#. src: angelo_agent/chosen_tools.py
-msgid "not enough free disk space"
-msgstr "पर्याप्त डिस्क स्थान नहीं"
-
 #. src: angelo_agent/component_packs_ui.py
 msgid "Not enough free disk space"
 msgstr "पर्याप्त मुक्त डिस्क स्थान नहीं है"
+
+#. src: angelo_agent/chosen_tools.py
+msgid "not enough free disk space"
+msgstr "पर्याप्त डिस्क स्थान नहीं"
 
 #. src: bpy.types.SubsurfModifier.gpu_subdivision_status:'NOT_EVALUATED'
 #. src: source/blender/makesrna/intern/rna_modifier.cc
@@ -40842,10 +40898,6 @@ msgstr "ऑक्लूज़न मोड"
 msgid "Off"
 msgstr "बंद"
 
-#. src: angelo_agent/light_card.py
-msgid "off"
-msgstr "बंद"
-
 #. src: angelo_agent/learn_cards.py
 #. src: angelo_agent/learn_resolver.py
 #. src: angelo_agent/sky_ui.py
@@ -40857,6 +40909,10 @@ msgstr "बंद"
 #. src: angelo_agent/flesh_logic.py
 msgctxt "Flesh"
 msgid "Off"
+msgstr "बंद"
+
+#. src: angelo_agent/light_card.py
+msgid "off"
 msgstr "बंद"
 
 #. src: angelo_agent/animator_pack_card_text.py
@@ -43085,14 +43141,14 @@ msgstr "सशुल्क AI फ़ॉलिएज जनरेशन के �
 msgid "Paint"
 msgstr "पेंट करें"
 
-#. src: angelo_agent/scatter_paint_ui.py
-msgid "paint"
-msgstr "पेंट करने"
-
 #. src: angelo_agent/scatter_card_system.py
 msgctxt "Angelo"
 msgid "Paint"
 msgstr "पेंट करें"
+
+#. src: angelo_agent/scatter_paint_ui.py
+msgid "paint"
+msgstr "पेंट करने"
 
 #. src: angelo_agent/hair_texture_ui.py
 #. src: bpy.types.ANGELO_PG_hair_brush.mode:'LINE'
@@ -43258,12 +43314,12 @@ msgstr "पैलेडियम 950"
 msgid "Palladium 950 (Pd950)"
 msgstr "पैलेडियम 950 (Pd950)"
 
-#. src: angelo_agent/hand_grab_verdict.py
-msgid "palm"
-msgstr "हथेली"
-
 #. src: angelo_agent/ref_sandbox_card.py
 msgid "Palm"
+msgstr "हथेली"
+
+#. src: angelo_agent/hand_grab_verdict.py
+msgid "palm"
 msgstr "हथेली"
 
 #. src: angelo_agent/jewelry_card.py
@@ -43846,11 +43902,11 @@ msgid "Patterns, Arrange & Live Drape"
 msgstr "पैटर्न, व्यवस्थित और लाइव ड्रेप"
 
 #. src: angelo_agent/garment_pattern_editor_draw.py
-msgid "Pause"
+msgid "PAUSE"
 msgstr "रोकें"
 
 #. src: angelo_agent/garment_pattern_editor_draw.py
-msgid "PAUSE"
+msgid "Pause"
 msgstr "रोकें"
 
 #. src: bpy.types.ANGELO_FlowRunLine.stop
@@ -43984,12 +44040,12 @@ msgstr "प्रति आइलैंड"
 msgid "Per Keyframe Segment"
 msgstr "प्रति कीफ़्रेम खंड"
 
-#. src: angelo_agent/scatter_card.py
-msgid "Per square metre"
-msgstr "प्रति वर्ग मीटर"
-
 #. src: bpy.types.ANGELO_OT_scatter.density
 msgid "Per Square Metre"
+msgstr "प्रति वर्ग मीटर"
+
+#. src: angelo_agent/scatter_card.py
+msgid "Per square metre"
 msgstr "प्रति वर्ग मीटर"
 
 #. src: angelo_agent/anime_card_ops.py
@@ -44549,23 +44605,23 @@ msgstr "डेकल रखें"
 msgid "Place in Scene"
 msgstr "दृश्य में रखें"
 
-#. src: angelo_agent/studio_workflows.py
-msgid "Place in scene"
-msgstr "दृश्य में रखें"
-
 #. src: angelo_agent/flow_setup.py
 msgctxt "Angelo"
 msgid "Place in Scene"
 msgstr "दृश्य में रखें"
 
-#. src: angelo_agent/flow_templates.py
-msgctxt "Angelo"
-msgid "Place in scene"
-msgstr "दृश्य में रखें"
-
 #. src: bpy.types.ANGELO_OT_flow_place
 msgctxt "Operator"
 msgid "Place in Scene"
+msgstr "दृश्य में रखें"
+
+#. src: angelo_agent/studio_workflows.py
+msgid "Place in scene"
+msgstr "दृश्य में रखें"
+
+#. src: angelo_agent/flow_templates.py
+msgctxt "Angelo"
+msgid "Place in scene"
 msgstr "दृश्य में रखें"
 
 #. src: angelo_agent/flow_nodes.py
@@ -45510,6 +45566,10 @@ msgstr "{objects} पर पोज़-स्पेस RBF करेक्टि�
 msgid "Posed Target Mesh"
 msgstr "पोज़ किया गया लक्ष्य जाल"
 
+#. src: angelo_agent/ref_sandbox_ui.py
+msgid "Posed {limb} with live cloth drape."
+msgstr "लाइव कपड़े के ड्रेप के साथ {limb} को पोज़ किया गया।"
+
 #. src: angelo_agent/rigging_ops.py
 msgid "Posed, but the rig holds these away from their targets: {bones}"
 msgstr "पोज़ दिया गया, पर रिग इन्हें इनके लक्ष्यों से दूर रखता है: {bones}"
@@ -45724,6 +45784,10 @@ msgstr "उपस्थिति"
 #. src: bpy.types.ANGELO_OT_export_dxf.projection:'3D'
 msgid "Preserve 3D coordinates"
 msgstr "3D निर्देशांक सुरक्षित रखें"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve active multi-key shape keys on headless GLB and FBX exports while selectively baking modifiers on static meshes, and add GLB readback and case-safe overwrite guards."
+msgstr "स्टैटिक मेश पर मॉडिफ़ायर को चुनिंदा रूप से बेक करते हुए हेडलेस GLB और FBX एक्सपोर्ट में सक्रिय मल्टी-की शेप की सुरक्षित रखें, तथा GLB रीडबैक और केस-सुरक्षित ओवरराइट गार्ड जोड़ें।"
 
 #. src: source/blender/makesrna/intern/rna_object_api.cc
 msgid "Preserve all data layers in the mesh, like UV maps and vertex groups. By default Angelo only computes the subset of data layers needed for viewport display and rendering, for better performance."
@@ -46018,14 +46082,14 @@ msgstr "पिछले 7 दिन"
 msgid "Price on Fab: {price}"
 msgstr "Fab पर कीमत: {price}"
 
+#. src: angelo_agent/foliage_gen_spec.py
+msgid "Price unknown"
+msgstr "मूल्य अज्ञात"
+
 #. src: angelo_agent/flow_approvals.py
 #. src: angelo_agent/photo_drop_choices.py
 #. src: angelo_agent/provider_registry.py
 msgid "price unknown"
-msgstr "मूल्य अज्ञात"
-
-#. src: angelo_agent/foliage_gen_spec.py
-msgid "Price unknown"
 msgstr "मूल्य अज्ञात"
 
 #. src: angelo_agent/media_disclosure.py
@@ -46196,12 +46260,12 @@ msgstr "प्रोफ़ाइल: {profile}"
 msgid "Programmatically paint, erase, stamp, fill, or reapply multi-species foliage along a path"
 msgstr "किसी पथ के साथ प्रोग्रामेटिक रूप से बहु-प्रजाति फ़ॉलिएज पेंट करें, मिटाएँ, स्टैम्प करें, भरें या पुनः लागू करें"
 
-#. src: angelo_agent/session_page.py
-msgid "Progress"
-msgstr "प्रगति"
-
 #. src: angelo_agent/studio_workflows.py
 msgid "PROGRESS"
+msgstr "प्रगति"
+
+#. src: angelo_agent/session_page.py
+msgid "Progress"
 msgstr "प्रगति"
 
 #. src: angelo_agent/animator_sliders.py
@@ -47082,6 +47146,14 @@ msgstr "त्रिज्या भिन्नता"
 #. src: bpy.types.ANGELO_OT_hair_texture_studio_bake.colorway:'RAINY_BLUE'
 msgid "Rainy Blue"
 msgstr "बरसाती नीला"
+
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Raise Front"
+msgstr "सामने उठाएँ"
+
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Raise Side"
+msgstr "बगल में उठाएँ"
 
 #. src: bpy.types.ANGELO_OT_detail_panels.raise_chance
 msgid "Raised"
@@ -48007,6 +48079,10 @@ msgstr "शीट फिर से बनाएँ"
 #. src: angelo_agent/ref_sandbox_card.py
 msgid "Redrape"
 msgstr "पुनः ड्रेप करें"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Reduce cold-start time across Windows, macOS and Linux by lazily initializing FFmpeg, OpenVDB and USD confinement on first use, checking Windows policies before importing networking modules and expanding packed bytecode caches."
+msgstr "पहले उपयोग पर FFmpeg, OpenVDB और USD कन्फ़ाइनमेंट को आलसी रूप से आरंभ कर, नेटवर्किंग मॉड्यूल से पहले Windows नीतियाँ जाँचकर और पैक्ड बाइटकोड कैश बढ़ाकर Windows, macOS और Linux पर कोल्ड-स्टार्ट समय कम किया गया।"
 
 #. src: angelo_agent/engine_export_card.py
 msgid "Reduce triangles or texture resolution so the exported .glb or .fbx stays under 20 MB"
@@ -49074,14 +49150,14 @@ msgstr "पूर्वावलोकन “{name}” रेंडर करे
 msgid "Render Queue Offset"
 msgstr "रेंडर क्यू ऑफ़सेट"
 
-#. src: angelo_agent/render_region.py
-#. src: angelo_agent/render_region_pills.py
-msgid "Render region"
-msgstr "क्षेत्र रेंडर करें"
-
 #. src: bpy.types.ANGELO_OT_render_region_input
 msgctxt "Operator"
 msgid "Render Region"
+msgstr "क्षेत्र रेंडर करें"
+
+#. src: angelo_agent/render_region.py
+#. src: angelo_agent/render_region_pills.py
+msgid "Render region"
 msgstr "क्षेत्र रेंडर करें"
 
 #. src: bpy.types.ANGELO_OT_render_region_again
@@ -49356,6 +49432,10 @@ msgstr "मौजूदा को बदलें"
 #. src: bpy.types.ANGELO_OT_export_action_clips.replace_existing
 msgid "Replace Existing Clip Files"
 msgstr "मौजूदा क्लिप फ़ाइलें बदलें"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Replace field-name Base64 exemptions with strict binary magic-byte detection so spoofed payloads stay redacted without corrupting real image data."
+msgstr "फ़ील्ड-नाम आधारित Base64 छूट को सख्त बाइनरी मैजिक-बाइट पहचान से बदला गया ताकि वास्तविक इमेज डेटा को नुकसान पहुँचाए बिना नकली पेलोड संपादित रहें।"
 
 #. src: angelo_agent/providers_menu.py
 #. src: angelo_agent/providers_page_model.py
@@ -49747,14 +49827,14 @@ msgstr "{digits} समायोजित"
 msgid "Respect the private mesh's hidden faces"
 msgstr "निजी मेश के छिपे फ़ेस का सम्मान करें"
 
-#. src: angelo_agent/cloth_refit_ui.py
-msgid "rest"
-msgstr "रेस्ट"
-
 #. src: bpy.types.ANGELO_OT_detail_cables.rest
 #. src: bpy.types.ANGELO_OT_hand_grab_prop.start_from:'REST'
 msgid "Rest"
 msgstr "विश्राम"
+
+#. src: angelo_agent/cloth_refit_ui.py
+msgid "rest"
+msgstr "रेस्ट"
 
 #. src: bpy.types.TensionModifier.rest_attribute
 msgid "Rest Attribute"
@@ -50203,14 +50283,14 @@ msgstr "सक्रिय SOMA प्रीव्यू मैनीकिन �
 msgid "Retarget and layer a 60 fps Handcraft motion onto the active character armature"
 msgstr "सक्रिय पात्र आर्मेचर पर 60 fps Handcraft गति को रीटारगेट और परतबद्ध करें"
 
-#. src: angelo_agent/learn_routes_angelo_text.py
-#. src: angelo_agent/rigging_ops.py
-msgid "Retarget animation"
-msgstr "एनिमेशन रीटारगेट करें"
-
 #. src: bpy.types.ANGELO_OT_retarget_animation
 msgctxt "Operator"
 msgid "Retarget Animation"
+msgstr "एनिमेशन रीटारगेट करें"
+
+#. src: angelo_agent/learn_routes_angelo_text.py
+#. src: angelo_agent/rigging_ops.py
+msgid "Retarget animation"
 msgstr "एनिमेशन रीटारगेट करें"
 
 #. src: bpy.types.ANGELO_OT_garment_procedural_shell.operation:'RETARGET_BODY_SHAPE'
@@ -50855,12 +50935,12 @@ msgstr "दायाँ हाथ"
 msgid "Right heel"
 msgstr "दायीं एड़ी"
 
-#. src: angelo_agent/rig_auto_session.py
-msgid "Right hip"
-msgstr "दायाँ कूल्हा"
-
 #. src: bpy.types.ANGELO_OT_garment_procedural_shell.pocket_side:'RIGHT_HIP'
 msgid "Right Hip"
+msgstr "दायाँ कूल्हा"
+
+#. src: angelo_agent/rig_auto_session.py
+msgid "Right hip"
 msgstr "दायाँ कूल्हा"
 
 #. src: bpy.types.ANGELO_OT_ref_board_load_images.right_path
@@ -53145,14 +53225,14 @@ msgstr "दृश्य"
 msgid "Scene Batch Pipeline Flow"
 msgstr "दृश्य बैच पाइपलाइन फ़्लो"
 
-#. src: bpy.types.ANGELO_FlowSceneCaptureNode.framing:'CAMERA'
-msgid "Scene camera"
-msgstr "दृश्य प्रतिबिंबक"
-
 #. src: angelo_agent/blockout_video_card.py
 #. src: bpy.types.ANGELO_OT_blockout_video_render.camera_move:'SCENE_CAMERA'
 msgid "Scene Camera"
 msgstr "दृश्य कैमरा"
+
+#. src: bpy.types.ANGELO_FlowSceneCaptureNode.framing:'CAMERA'
+msgid "Scene camera"
+msgstr "दृश्य प्रतिबिंबक"
 
 #. src: angelo_agent/detail_keys.py
 msgctxt "Angelo"
@@ -53173,15 +53253,15 @@ msgstr "दृश्य कैप्चर"
 msgid "Scene changed while generating foliage"
 msgstr "फ़ॉलिएज जनरेट होते समय दृश्य बदल गया"
 
-#. src: angelo_agent/approval_families.py
-msgid "Scene changes"
-msgstr "दृश्य में बदलाव"
-
 #. src: angelo_agent/chat_band_overflow.py
 #. src: bpy.types.ANGELO_OT_changes
 msgctxt "Operator"
 msgid "Scene Changes"
 msgstr "दृश्य परिवर्तन"
+
+#. src: angelo_agent/approval_families.py
+msgid "Scene changes"
+msgstr "दृश्य में बदलाव"
 
 #. src: angelo_agent/v30_pipeline_card.py
 msgid "Scene Checkpoint Name"
@@ -54915,13 +54995,13 @@ msgctxt "Operator"
 msgid "Semantic Local & Studio Asset Search"
 msgstr "सिमैंटिक स्थानीय और स्टूडियो एसेट खोज"
 
-#. src: angelo_agent/chat_composer.py
-msgid "send"
-msgstr "भेजें"
-
 #. src: angelo_agent/chat_destinations.py
 #. src: angelo_agent/chat_pending.py
 msgid "Send"
+msgstr "भेजें"
+
+#. src: angelo_agent/chat_composer.py
+msgid "send"
 msgstr "भेजें"
 
 #. src: angelo_agent/chat_composer.py
@@ -55121,13 +55201,13 @@ msgstr "Angelo के काम करते समय भेजा गया"
 msgid "Separate Accessory UV Map"
 msgstr "पृथक सहायक UV मैप"
 
-#. src: angelo_agent/bake_maps_text.py
-msgid "Separate maps"
-msgstr "अलग-अलग मैप"
-
 #. src: bpy.types.ANGELO_OT_bake_maps.packing:'SEPARATE'
 msgid "Separate Maps"
 msgstr "अलग मैप"
+
+#. src: angelo_agent/bake_maps_text.py
+msgid "Separate maps"
+msgstr "अलग-अलग मैप"
 
 #. src: bpy.types.AngeloVRMConfig.avatar_permission:'onlySeparatelyLicensedPerson'
 msgid "Separately Licensed"
@@ -55387,13 +55467,13 @@ msgstr "आपके संगठन द्वारा Angelo कंसोल �
 msgid "Set up by your organization's IT policy"
 msgstr "आपके संगठन की IT नीति द्वारा सेट किया गया"
 
-#. src: angelo_agent/flesh.py
-msgid "Set up flesh"
-msgstr "मांसलता सेट करें"
-
 #. src: bpy.types.ANGELO_OT_flesh
 msgctxt "Operator"
 msgid "Set Up Flesh"
+msgstr "मांसलता सेट करें"
+
+#. src: angelo_agent/flesh.py
+msgid "Set up flesh"
 msgstr "मांसलता सेट करें"
 
 #. src: angelo_agent/motion_between_text.py
@@ -56841,12 +56921,12 @@ msgid "Simplify's Max Subdivision is {viewport} in the viewport and {render} in 
 msgstr "Simplify का Max Subdivision व्यूपोर्ट में {viewport} और रेंडर में {render} है"
 
 #. src: angelo_agent/garment_pattern_editor_draw.py
-msgid "Simulate"
-msgstr "सिमुलेट करें"
-
-#. src: angelo_agent/garment_pattern_editor_draw.py
 msgid "SIMULATE"
 msgstr "सिमुलेट"
+
+#. src: angelo_agent/garment_pattern_editor_draw.py
+msgid "Simulate"
+msgstr "सिमुलेट करें"
 
 #. src: source/blender/makesrna/intern/rna_wm_api.cc
 msgid "Simulate an input method event, as GHOST reports one (only with '--enable-event-simulate')"
@@ -56860,13 +56940,13 @@ msgstr "DAT टकराव, प्लास्टिसिटी और टि�
 msgid "Simulate Frames (Headless)"
 msgstr "सिमुलेट फ़्रेम (हेडलेस)"
 
-#. src: bpy.types.ANGELO_OT_fracture_bake_shards.rigid_body_start:'ACTIVE'
-msgid "Simulate immediately"
-msgstr "तुरंत अनुकरण करें"
-
 #. src: bpy.types.ANGELO_OT_garment_pattern_template.simulate
 msgid "Simulate Immediately"
 msgstr "तुरंत सिमुलेट करें"
+
+#. src: bpy.types.ANGELO_OT_fracture_bake_shards.rigid_body_start:'ACTIVE'
+msgid "Simulate immediately"
+msgstr "तुरंत अनुकरण करें"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Simulate layered clothing, hair and ropes, fracture rigid bodies and add smoke, fire, liquids and particles."
@@ -58518,6 +58598,10 @@ msgid "Speed"
 msgstr "गति"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Speed up multi-agent scene assembly and privacy checks by up to 6x across macOS, Windows and Linux with native C++ scanning."
+msgstr "नेटिव C++ स्कैनिंग के साथ macOS, Windows और Linux पर मल्टी-एजेंट सीन असेंबली और गोपनीयता जाँच को 6 गुना तक तेज़ किया गया।"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Speed up multi-view rendering, EEVEE animation playback, warm startup and undo memory while lowering GPU memory usage and Windows startup library load time across macOS, Windows and Linux."
 msgstr "macOS, Windows और Linux पर GPU स्मृति उपयोग और Windows स्टार्टअप लाइब्रेरी लोड समय कम करते हुए मल्टी-व्यू प्रतिपादन, EEVEE अनुप्राणन प्लेबैक, वार्म स्टार्टअप और पूर्ववत् स्मृति को तेज़ करें।"
 
@@ -58580,13 +58664,13 @@ msgstr "केंद्रीय मुकुट से सर्पिल घ�
 msgid "Splat Count"
 msgstr "स्प्लैट संख्या"
 
-#. src: angelo_agent/splat_mesh.py
-msgid "Splats to mesh"
-msgstr "Splats से मेश"
-
 #. src: bpy.types.ANGELO_OT_splat_to_mesh
 msgctxt "Operator"
 msgid "Splats to Mesh"
+msgstr "Splats से मेश"
+
+#. src: angelo_agent/splat_mesh.py
+msgid "Splats to mesh"
 msgstr "Splats से मेश"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -59034,16 +59118,16 @@ msgstr "श्रुतलेख शुरू करें"
 msgid "Start Frame"
 msgstr "शुरुआती फ़्रेम"
 
+#. src: bpy.types.ANGELO_OT_hand_grab_prop.start_from
+#. src: bpy.types.ANGELO_OT_pixel_art.source
+msgid "Start From"
+msgstr "प्रारंभ स्थान"
+
 #. src: angelo_agent/chat_destinations.py
 #. src: angelo_agent/chosen_tools.py
 #. src: angelo_agent/pixel_art_card.py
 msgid "Start from"
 msgstr "यहाँ से शुरू"
-
-#. src: bpy.types.ANGELO_OT_hand_grab_prop.start_from
-#. src: bpy.types.ANGELO_OT_pixel_art.source
-msgid "Start From"
-msgstr "प्रारंभ स्थान"
 
 #. src: angelo_agent/chosen_tools.py
 msgid "Start from a base mesh"
@@ -59330,6 +59414,10 @@ msgstr "सबसे खड़ी ढलान"
 msgid "Steering"
 msgstr "मार्गदर्शन"
 
+#. src: angelo_agent/arch_cad_card.py
+msgid "STEP"
+msgstr "STEP"
+
 #. src: angelo_agent/mograph_fields_card.py
 #. src: angelo_agent/motion_combo_text.py
 #. src: bpy.types.ANGELO_OT_anim_layer.step
@@ -59339,10 +59427,6 @@ msgstr "मार्गदर्शन"
 #. src: bpy.types.ANGELO_OT_motion_combo_revise_gap.style:'STEP'
 msgid "Step"
 msgstr "चरण"
-
-#. src: angelo_agent/arch_cad_card.py
-msgid "STEP"
-msgstr "STEP"
 
 #. src: angelo_agent/detail_keys.py
 msgctxt "Angelo"
@@ -59802,6 +59886,10 @@ msgstr "ब्राउज़र की प्रतीक्षा बंद �
 msgid "Stop Web Preview"
 msgstr "वेब पूर्वावलोकन रोकें"
 
+#. src: angelo_agent/flow_nodes.py
+msgid "STOPPED"
+msgstr "रोका गया"
+
 #. src: angelo_agent/activity_text.py
 #. src: angelo_agent/bake_maps_card.py
 #. src: angelo_agent/chat_goal.py
@@ -59811,10 +59899,6 @@ msgstr "वेब पूर्वावलोकन रोकें"
 #. src: angelo_agent/stop_notice.py
 #. src: angelo_agent/studio_state.py
 msgid "Stopped"
-msgstr "रोका गया"
-
-#. src: angelo_agent/flow_nodes.py
-msgid "STOPPED"
 msgstr "रोका गया"
 
 #. src: angelo_agent/unreal_render_ui.py
@@ -60194,13 +60278,13 @@ msgstr "खिंचाव सीमा"
 msgid "Stretch shown as full red (0.25 is 25% longer than at rest)"
 msgstr "पूरे लाल में दिखने वाला खिंचाव (0.25 यानी विश्राम से 25% लंबा)"
 
+#. src: bpy.types.ANGELO_OT_cloth_refit.stiffness
+msgid "Stretch Stiffness"
+msgstr "खिंचाव कठोरता"
+
 #. src: angelo_agent/cloth_fabric_ops.py
 #. src: bpy.types.ANGELO_OT_fabric_physics.stretch_scale
 msgid "Stretch stiffness"
-msgstr "खिंचाव कठोरता"
-
-#. src: bpy.types.ANGELO_OT_cloth_refit.stiffness
-msgid "Stretch Stiffness"
 msgstr "खिंचाव कठोरता"
 
 #. src: bpy.types.ANGELO_Preferences.strict_rna_guardrails
@@ -60714,6 +60798,10 @@ msgstr "इंजन को बनावटें दें या ऐसे फ
 msgid "Support Claude Opus 5.6 and Sonnet 5.6 in Claude connections and require Claude Code 2.1.354 or newer so both models show up automatically."
 msgstr "Claude कनेक्शन में Claude Opus 5.6 और Sonnet 5.6 का समर्थन करता है और दोनों मॉडल स्वतः दिखने के लिए Claude Code 2.1.354 या नया संस्करण आवश्यक करता है।"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Support custom garment uploads, upgraded rigged hand geometry, reactive cloth physics and EEVEE study lighting looks inside Reference Studio."
+msgstr "Reference Studio के भीतर कस्टम वस्त्र अपलोड, उन्नत रिग्ड हाथ ज्यामिति, रिएक्टिव क्लॉथ फ़िज़िक्स और EEVEE स्टडी लाइटिंग लुक्स का समर्थन।"
+
 #. src: angelo_agent/char_pose_ops.py
 #. src: bpy.types.ANGELO_OT_char_pose_support.plane_z
 msgid "Support Floor Z (m)"
@@ -60726,6 +60814,10 @@ msgstr "बैकग्राउंड MCP सत्रों और Angelo Serv
 #. src: source/blender/editors/mesh/editmesh_bevel_edit.cc
 msgid "Support Ratio"
 msgstr "सहारा अनुपात"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Support synchronous rendered looks and still-render jobs in headless background mode with Cycles time limits and confined staging."
+msgstr "Cycles समय सीमा और सीमित स्टेजिंग के साथ हेडलेस बैकग्राउंड मोड में सिंक्रोनस रेंडर्ड लुक्स और स्टिल-रेंडर जॉब्स का समर्थन।"
 
 #. src: bpy.types.ANGELO_OT_detail_cables.surface
 #. src: bpy.types.ANGELO_OT_foliage_species_op.surface
@@ -61125,12 +61217,12 @@ msgstr "सिंक"
 msgid "Sync 3D Mirror"
 msgstr "3D मिरर सिंक करें"
 
-#. src: angelo_agent/cloth_refit_card.py
-msgid "Sync body shape keys"
-msgstr "बॉडी शेप की सिंक करें"
-
 #. src: bpy.types.ANGELO_OT_cloth_refit_export.sync_body_shape_keys
 msgid "Sync Body Shape Keys"
+msgstr "बॉडी शेप की सिंक करें"
+
+#. src: angelo_agent/cloth_refit_card.py
+msgid "Sync body shape keys"
 msgstr "बॉडी शेप की सिंक करें"
 
 #. src: angelo_agent/v27_char_card.py
@@ -61426,13 +61518,13 @@ msgstr "विस्थापन के बिना स्पर्श-स्�
 msgid "Target"
 msgstr "लक्ष्य"
 
-#. src: angelo_agent/uv_checker_card.py
-msgid "target"
-msgstr "लक्ष्य"
-
 #. src: angelo_agent/detail_keys.py
 msgctxt "Angelo"
 msgid "Target"
+msgstr "लक्ष्य"
+
+#. src: angelo_agent/uv_checker_card.py
+msgid "target"
 msgstr "लक्ष्य"
 
 #. src: angelo_agent/animator_pack_card_text.py
@@ -61610,13 +61702,13 @@ msgstr "कार्य सहेजा गया"
 msgid "Taut"
 msgstr "कसा"
 
-#. src: angelo_agent/learn_ui.py
-msgid "Teach as you work (Cards)"
-msgstr "काम करते हुए सिखाएँ (कार्ड)"
-
 #. src: bpy.types.ANGELO_OT_learn_teach
 msgctxt "Operator"
 msgid "Teach as You Work (Cards)"
+msgstr "काम करते हुए सिखाएँ (कार्ड)"
+
+#. src: angelo_agent/learn_ui.py
+msgid "Teach as you work (Cards)"
 msgstr "काम करते हुए सिखाएँ (कार्ड)"
 
 #. src: angelo_agent/animator_selection_sets.py
@@ -61776,13 +61868,6 @@ msgstr "भू-भाग ग्रिड आकार"
 msgid "Test / Refresh"
 msgstr "जाँचें / ताज़ा करें"
 
-#. src: angelo_agent/endpoint_sheet.py
-#. src: angelo_agent/personal_endpoint_sheet.py
-#. src: angelo_agent/providers_page_endpoints.py
-#. src: angelo_agent/providers_page_personal.py
-msgid "Test connection"
-msgstr "कनेक्शन जाँचें"
-
 #. src: bpy.types.ANGELO_OT_server_offload_config.test_connection
 msgid "Test Connection"
 msgstr "कनेक्शन जाँचें"
@@ -61791,6 +61876,13 @@ msgstr "कनेक्शन जाँचें"
 #. src: bpy.types.ANGELO_OT_personal_endpoint_test
 msgctxt "Operator"
 msgid "Test Connection"
+msgstr "कनेक्शन जाँचें"
+
+#. src: angelo_agent/endpoint_sheet.py
+#. src: angelo_agent/personal_endpoint_sheet.py
+#. src: angelo_agent/providers_page_endpoints.py
+#. src: angelo_agent/providers_page_personal.py
+msgid "Test connection"
 msgstr "कनेक्शन जाँचें"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -66790,26 +66882,26 @@ msgstr "यह पूर्वावलोकन हटा दें; पहल�
 msgid "Throws away this preview only. Changes already applied stay."
 msgstr "केवल यह पूर्वावलोकन हटाता है। पहले से लागू परिवर्तन बने रहते हैं।"
 
-#. src: angelo_agent/hand_grab_verdict.py
-msgid "thumb"
-msgstr "अंगूठा"
-
 #. src: angelo_agent/ref_sandbox_card.py
 msgid "Thumb"
+msgstr "अंगूठा"
+
+#. src: angelo_agent/hand_grab_verdict.py
+msgid "thumb"
 msgstr "अंगूठा"
 
 #. src: angelo_agent/rig_transfer_joints_draw.py
 msgid "Thumb L"
 msgstr "अंगूठा बायाँ"
 
-#. src: angelo_agent/hand_grab_card.py
-msgid "Thumb opposition"
-msgstr "विपरीत अंगूठा"
-
 #. src: bpy.types.ANGELO_OT_tactile_hand_feel.thumb_opposition
 #. src: bpy.types.ANGELO_OT_tactile_hand_feel_apply.thumb_opposition
 msgid "Thumb Opposition"
 msgstr "अंगूठा विरोध"
+
+#. src: angelo_agent/hand_grab_card.py
+msgid "Thumb opposition"
+msgstr "विपरीत अंगूठा"
 
 #. src: angelo_agent/rig_transfer_joints_draw.py
 msgid "Thumb R"
@@ -67050,13 +67142,13 @@ msgstr "तक"
 msgid "To bake the posed flesh, use Object > Convert > Mesh"
 msgstr "पोज़ की गई मांसलता को बेक करने के लिए ऑब्जेक्ट > कन्वर्ट > मेश इस्तेमाल करें"
 
-#. src: angelo_agent/motion_between_text.py
-msgid "To frame"
-msgstr "किस फ़्रेम तक"
-
 #. src: bpy.types.ANGELO_OT_sky.frame_end
 msgid "To Frame"
 msgstr "इस फ़्रेम तक"
+
+#. src: angelo_agent/motion_between_text.py
+msgid "To frame"
+msgstr "किस फ़्रेम तक"
 
 #. src: angelo_agent/update_card.py
 msgid "To get updates automatically, move Angelo to your Applications folder and open it from there."
@@ -69063,10 +69155,18 @@ msgstr "प्रोजेक्ट ब्रीफ़ अपडेट किय
 msgid "Updating…"
 msgstr "अपडेट हो रहा है…"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Upgrade Reference Studio with refined rigged hands, reactive pose-coupled cloth physics, custom garment uploads and EEVEE study looks."
+msgstr "परिष्कृत रिग्ड हाथों, पोज़-आधारित रिएक्टिव क्लॉथ फ़िज़िक्स, कस्टम वस्त्र अपलोड और EEVEE स्टडी लुक्स के साथ Reference Studio को अपग्रेड किया गया।"
+
 #. src: source/blender/windowmanager/intern/wm_platform_support.cc
 msgctxt "WindowManager"
 msgid "Upgrading to the latest macOS version may improve Angelo support"
 msgstr "macOS के नवीनतम संस्करण में अपग्रेड करने से Angelo का समर्थन बेहतर हो सकता है"
+
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Upload"
+msgstr "अपलोड करें"
 
 #. src: angelo_agent/team_library_approvals.py
 msgid "Upload the image attached to this chat ({target}) as “{title}” · {shared}"
@@ -69555,12 +69655,12 @@ msgstr "प्लेहेड फ़्रेम उपयोग करें"
 msgid "Use Point"
 msgstr "बिंदु का उपयोग करें"
 
-#. src: bpy.types.ANGELO_OT_fabric_physics.reset
-msgid "Use preset defaults"
-msgstr "प्रीसेट डिफ़ॉल्ट उपयोग करें"
-
 #. src: bpy.types.ANGELO_OT_stylized_hair_highlight.use_preset_defaults
 msgid "Use Preset Defaults"
+msgstr "प्रीसेट डिफ़ॉल्ट उपयोग करें"
+
+#. src: bpy.types.ANGELO_OT_fabric_physics.reset
+msgid "Use preset defaults"
 msgstr "प्रीसेट डिफ़ॉल्ट उपयोग करें"
 
 #. src: angelo_agent/project_brief_rebind_ui.py
@@ -69575,6 +69675,10 @@ msgstr "अनुशंसित फ़ोल्डर उपयोग करे
 #. src: bpy.types.ANGELO_OT_export_vrma.use_scene_range
 msgid "Use Scene Frame Range"
 msgstr "दृश्य फ़्रेम सीमा उपयोग करें"
+
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Use Selected"
+msgstr "चयनित का उपयोग करें"
 
 #. src: angelo_agent/scatter_card.py
 msgid "Use Selection"
@@ -69883,13 +69987,13 @@ msgstr "UV / ट्रिम तैयारी"
 msgid "UV Checker"
 msgstr "UV चेकर"
 
-#. src: angelo_agent/uv_checker_card.py
-msgid "UV checker"
-msgstr "UV चेकर"
-
 #. src: bpy.types.ANGELO_OT_uv_checker
 msgctxt "Operator"
 msgid "UV Checker"
+msgstr "UV चेकर"
+
+#. src: angelo_agent/uv_checker_card.py
+msgid "UV checker"
 msgstr "UV चेकर"
 
 #. src: angelo_agent/uv_checker.py
@@ -70448,13 +70552,13 @@ msgstr "VMD या दृश्य कैमरा एक्शन"
 msgid "VMD verification failed for {file}: {reason}"
 msgstr "{file} के लिए VMD सत्यापन विफल रहा: {reason}"
 
-#. src: angelo_agent/chat_composer.py
-msgid "voice"
-msgstr "आवाज़"
-
 #. src: angelo_agent/chat_destinations.py
 #. src: angelo_agent/providers_page_model.py
 msgid "Voice"
+msgstr "आवाज़"
+
+#. src: angelo_agent/chat_composer.py
+msgid "voice"
 msgstr "आवाज़"
 
 #. src: angelo_agent/voice_ui.py
@@ -83837,3 +83941,15 @@ msgstr "≈ {amount}"
 
 #~ msgid "Flesh squashes knees and elbows as they bend, and a chair, a hand or another body dents the flesh with a bulge around it."
 #~ msgstr "मांसलता मुड़ते घुटनों और कोहनियों को दबाती है, और कुर्सी, हाथ या दूसरा शरीर मांस में गड्ढा बनाता है जिसके चारों ओर उभार आता है।"
+
+#: scripts/addons_core/angelo_agent/ref_sandbox_ui.py:390
+msgid "Upload Custom Garment"
+msgstr "कस्टम परिधान अपलोड करें"
+
+#: CHANGELOG.md
+msgid "Respect OS display scaling and Blender Resolution Scale across Media Studio drawing, text, clipping, hit-testing and drag interactions on Windows, macOS and Linux."
+msgstr "Windows, macOS और Linux पर Media Studio के ड्राइंग, टेक्स्ट, क्लिपिंग, हिट-टेस्टिंग और ड्रैग इंटरैक्शन में OS डिस्प्ले स्केलिंग और Blender रिज़ॉल्यूशन स्केल का पालन करें।"
+
+#: CHANGELOG.md
+msgid "Fix Tripo Studio (MCP) image-to-3D generation by forwarding required presigned upload headers and passing a single image reference key for both Tripo 3.1 and Tripo P2."
+msgstr "आवश्यक प्री-साइंड अपलोड हेडर भेजकर तथा Tripo 3.1 और Tripo P2 दोनों के लिए एकल इमेज संदर्भ कुंजी पास करके Tripo Studio (MCP) इमेज-टू-3D जनरेशन को ठीक किया गया।"

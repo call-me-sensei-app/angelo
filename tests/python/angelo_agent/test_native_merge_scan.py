@@ -200,6 +200,20 @@ class MergeScanTest(unittest.TestCase):
         # Valid multi-byte UTF-8 git octal escapes (e.g. \303\204 -> Ä) still decode cleanly.
         self.assertEqual(worker_merge_scan._escapes(r"Angelo Test \303\204/state"), "Angelo Test Ä/state")
 
+    def test_shell_per_command_underscore_var_does_not_trigger_plain_fallback(self):
+        """Shells set $_ to the launched executable path; emitting ${_} or $env:_ would force Scanner.plain
+        full-file decoding on every binary chunk and trigger false 'env' anchor hits on Environment nodes."""
+        with mock.patch.dict(os.environ, {"_": str(self.state / "sessions" / "angelo")}):
+            private = self.folders(self.state)
+            scanner = Scanner(private)
+            self.assertEqual(scanner.plain, [])
+            self.assertNotIn(b"env", [anchor for anchor, _families in scanner.anchors])
+            self.assertFalse(private.holds("${_}/sessions/chat.json"))
+            # Real environment variables pointing inside the private root are still caught.
+            with mock.patch.dict(os.environ, {"ANGELO_TEST_PRIV": str(self.state)}):
+                private_env = self.folders(self.state)
+                self.assertIsNotNone(self.found(b'open "$ANGELO_TEST_PRIV/sessions/chat.json"\n', private_env))
+
 
 if __name__ == "__main__":
     unittest.main()

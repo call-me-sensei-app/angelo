@@ -1,30 +1,79 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Headless scene export shared by ``--background`` workers (Option A) and ``angelo-server`` sessions (Option B).
-
-Supports both raw formats (GLB, FBX, USD, OBJ, ABC, BLEND) and engine-targeted exports (ROBLOX, GODOT, UNITY,
-UNREAL) that run desktop-equivalent ``engine_export.export`` (preflight + engine preset + read-back verification)
-and enforce Roblox's 20 MB Open Cloud upload limit. Output paths are validated lexically before resolution,
-confined without symlinks/junctions, written to an exclusive staged sibling, and published without clobbering.
-"""
+"""Headless scene export for ``--background`` workers (Option A) and ``angelo-server`` sessions (Option B)."""
 
 import os
+import unicodedata
 import uuid
 from pathlib import Path
 
-from . import engine_export, engine_preflight, engine_roblox_rules, engine_rules, owned_paths, shared_replace
+from . import engine_export, engine_preflight, engine_roblox_rules, engine_rules, job_spec, owned_paths, shared_replace
 
 ENGINE_TARGETS = frozenset(target for target in engine_rules.TARGETS if target != "WEB")
 FORMAT_EXTENSIONS = {
-    "GLB": ".glb", "GLTF": ".glb", "FBX": ".fbx",
-    "USD": ".usdc", "USDC": ".usdc", "USDA": ".usda", "USDZ": ".usdz",
-    "OBJ": ".obj", "ABC": ".abc", "STL": ".stl", "PLY": ".ply",
-    "3MF": ".3mf", "DAE": ".dae", "DXF": ".dxf", "X3D": ".x3d", "PMX": ".pmx",
-    "STEP": ".step", "IGES": ".iges", "3DM": ".3dm",
-    "BLEND": ".blend",
+    "GLB": ".glb", "GLTF": ".glb", "FBX": ".fbx", "USD": ".usdc", "USDC": ".usdc", "USDA": ".usda", "USDZ": ".usdz",
+    "OBJ": ".obj", "ABC": ".abc", "STL": ".stl", "PLY": ".ply", "3MF": ".3mf", "DAE": ".dae", "DXF": ".dxf",
+    "X3D": ".x3d", "PMX": ".pmx", "STEP": ".step", "IGES": ".iges", "3DM": ".3dm", "BLEND": ".blend",
 }
 _EXTRA_EXPORT_FORMATS = frozenset({"3MF", "DAE", "DXF", "X3D", "PMX"})
 _CAD_EXPORT_FORMATS = frozenset({"STEP", "IGES", "3DM"})
+_MAX_GLB_JSON_BYTES = 16 * 1024 * 1024
+_WINDOWS_RESERVED = job_spec._WINDOWS_DEVICES | frozenset({"CONIN$", "CONOUT$", "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³"})
+
+
+def _check_windows_segment(part, label="output"):
+    """Reject Windows reserved device names and trailing dots/spaces identically across macOS, Windows, and Linux."""
+    if part.endswith((".", " ")):
+        raise ValueError(f"{label} segment {part!r} must not end with a dot or space")
+    if part.split(".", 1)[0].rstrip(" .").upper() in _WINDOWS_RESERVED:
+        raise ValueError(f"{label} segment {part!r} uses a reserved device name")
+
+
+def _analyze_export_modifiers_and_shape_keys(bpy, fmt, *, selection_only=False):
+    """Per-format shape-key modifier policy: returns ``(apply_modifiers, real_sk_objs, all_non_arm_mods)``.
+
+    glTF drops morph targets on any modifier (incl. Armature); FBX preserves morph targets on Armature-only meshes.
+    Only meshes with >1 key blocks (real morph targets, never a lone Basis key) trigger disabling modifier apply.
+    """
+    scene = getattr(getattr(bpy, "context", None), "scene", None)
+    real_sk_objs, all_non_arm_mods, needs_disable = [], [], False
+    fmt_u = str(fmt or "").upper()
+    for obj in getattr(scene, "objects", None) or ():
+        if getattr(obj, "type", None) != "MESH" or (selection_only and hasattr(obj, "select_get") and not obj.select_get()):
+            continue
+        mods = list(getattr(obj, "modifiers", None) or ())
+        non_arm = [m.name for m in mods if getattr(m, "type", "") != "ARMATURE"]
+        if non_arm:
+            all_non_arm_mods.append({"object": obj.name, "modifiers": non_arm})
+        blocks = getattr(getattr(getattr(obj, "data", None), "shape_keys", None), "key_blocks", None)
+        if blocks and len(blocks) > 1:
+            real_sk_objs.append(obj.name)
+            if (fmt_u in {"GLB", "GLTF"} and mods) or (fmt_u == "FBX" and non_arm):
+                needs_disable = True
+    return (not needs_disable), real_sk_objs, all_non_arm_mods
+
+
+def _append_shape_key_warning(apply_modifiers, sk_objs, all_non_arm_mods, flag_name, warnings_out):
+    if warnings_out is not None and not apply_modifiers and all_non_arm_mods:
+        skipped = ", ".join(item["object"] for item in all_non_arm_mods[:16])
+        warnings_out.append({
+            "code": "MODIFIERS_SKIPPED_TO_PRESERVE_SHAPE_KEYS",
+            "message": f"Disabled {flag_name} to preserve shape keys on {', '.join(sk_objs[:8])}; skipped modifiers on: {skipped}",
+            "shape_key_objects": sk_objs[:16], "objects": all_non_arm_mods[:16],
+        })
+
+
+def _same_file_or_path(path_a, path_b):
+    """Cross-platform identity check catching macOS APFS case-insensitivity and NFC/NFD variants."""
+    pa, pb = Path(path_a), Path(path_b)
+    try:
+        if os.path.lexists(pa) and os.path.lexists(pb) and os.path.samefile(pa, pb):
+            return True
+    except OSError:
+        pass
+    na = unicodedata.normalize("NFC", os.path.normcase(str(pa.resolve(strict=False))))
+    nb = unicodedata.normalize("NFC", os.path.normcase(str(pb.resolve(strict=False))))
+    return na == nb
 
 
 def _is_link(path):
@@ -39,12 +88,16 @@ def _validate_relative_output(raw_output, default_stem, ext):
     raw = str(raw_output).strip() if raw_output else default_stem
     if not raw or any(ord(c) < 32 for c in raw):
         raise ValueError("output must be a printable filename or relative path inside the working folder")
+    if raw.startswith(("/", "\\")) or "://" in raw:
+        raise ValueError("output must be relative to the working folder, without a leading slash or UNC prefix")
     cleaned = raw.replace("\\", "/").rstrip("/")
-    if cleaned.startswith("/"):
-        raise ValueError("output must be relative to the working folder, without a leading slash")
+    if ":" in cleaned:
+        raise ValueError("output must not contain ':' (drive prefixes or NTFS alternate data streams)")
     parts = [p for p in cleaned.split("/") if p]
-    if not parts or (":" in parts[0]) or any(p in (".", "..") for p in parts):
+    if not parts or any(p in (".", "..") for p in parts):
         raise ValueError("output must be relative to the working folder, without '..' or a drive prefix")
+    for part in parts:
+        _check_windows_segment(part, label="output")
     if not cleaned.lower().endswith(ext):
         # Refuse mismatched explicit extensions (e.g. .fbx when GLB requested), append ext if bare stem.
         last = parts[-1]
@@ -102,8 +155,8 @@ def resolve_request(target=None, export_format="AUTO"):
 
 
 def prepare_background_output(target_dir, *, target=None, export_format="AUTO", output=None,
-                              state_directory=None, environ=None):
-    """Resolve a non-clobbering confined output path inside ``target_dir`` for ``mode='background'``."""
+                              overwrite=False, state_directory=None, environ=None):
+    """Resolve a confined output path inside ``target_dir`` for ``mode='background'``."""
     from .external_background_paths import _is_private_path, _within, check_no_link_ancestors
 
     norm_target, fmt, ext = resolve_request(target=target, export_format=export_format)
@@ -119,7 +172,13 @@ def prepare_background_output(target_dir, *, target=None, export_format="AUTO", 
     if not _within(candidate, base):
         raise ValueError("output path escapes the working .blend folder")
     check_no_link_ancestors(candidate.parent, include_leaf=True, label="export folder")
-    candidate = _choose_free_candidate(candidate)
+    if overwrite:
+        if _is_link(candidate):
+            raise ValueError("Export destination must not be a symbolic link")
+        if candidate.exists() and candidate.is_dir():
+            raise ValueError("Export destination must be a file path, not a directory")
+    else:
+        candidate = _choose_free_candidate(candidate)
     if _is_link(candidate):
         raise ValueError("Export destination must not be a symbolic link")
     if _is_private_path(candidate, state_directory=state_directory, environ=environ):
@@ -182,20 +241,95 @@ def _make_staged_path(out_p):
     return staged
 
 
-def export_headless(bpy, window, out_path, *, target=None, export_format="AUTO", selection_only=False):
-    """Export the open Blender scene to ``out_path`` via staged exclusive publication; returns a verified report."""
+def _publish_output(staged_path, out_path, *, overwrite=False):
+    """Atomically publish ``staged_path`` to ``out_path`` (exclusive by default; atomic replace when ``overwrite``)."""
+    if _is_link(out_path):
+        raise ValueError(f"Export destination must not be a symbolic link: {out_path.name}")
+    if out_path.exists() and out_path.is_dir():
+        raise ValueError(f"Export destination is a directory: {out_path.name}")
+    if not overwrite:
+        _publish_exclusive(staged_path, out_path)
+        return
+    owned_paths.vouch(out_path, persist=False)
+    try:
+        shared_replace.replace(staged_path, out_path, told=False)
+    finally:
+        owned_paths.unvouch(out_path, transient_only=True)
+
+
+def _verify_raw_export(out_p, fmt, *, expected_shape_keys=0):
+    """Bounded structural readback for raw GLB exports (never loads the binary buffer; reports ``'structural'``)."""
+    import json
+    import struct
+    if fmt not in {"GLB", "GLTF"}:
+        return "skipped", "unverified", False, None
+    try:
+        file_size = out_p.stat().st_size
+        with shared_replace.open_file(out_p, nofollow=True) as fh:
+            head = fh.read(20)
+            if len(head) < 20 or head[:4] != b"glTF":
+                return "structural", "errors", False, {"error": "Invalid GLB header magic"}
+            version, total_len = struct.unpack_from("<II", head, 4)
+            if version != 2 or total_len < 20 or total_len > file_size:
+                return "structural", "errors", False, {"error": f"Invalid GLB version/length ({version}, {total_len})"}
+            chunk_len, chunk_type = struct.unpack_from("<II", head, 12)
+            if chunk_type != 0x4E4F534A or 20 + chunk_len > total_len:
+                return "structural", "errors", False, {"error": "Missing or truncated GLB JSON chunk"}
+            if chunk_len > _MAX_GLB_JSON_BYTES:
+                return "structural", "errors", False, {"error": f"GLB JSON chunk exceeds {_MAX_GLB_JSON_BYTES} bytes"}
+            json_bytes = fh.read(chunk_len)
+        if len(json_bytes) != chunk_len:
+            return "structural", "errors", False, {"error": "Truncated GLB JSON chunk"}
+        doc = json.loads(json_bytes.decode("utf-8"))
+        meshes = doc.get("meshes") or []
+        primitives = sum(len(m.get("primitives") or ()) for m in meshes if isinstance(m, dict))
+        morph_targets = sum(
+            len(p.get("targets") or ())
+            for m in meshes if isinstance(m, dict)
+            for p in (m.get("primitives") or ()) if isinstance(p, dict)
+        )
+        nodes = len(doc.get("nodes") or ())
+        skins = len(doc.get("skins") or ())
+        animations = len(doc.get("animations") or ())
+        readback = {
+            "meshes": len(meshes),
+            "primitives": primitives,
+            "morph_targets": morph_targets,
+            "nodes": nodes,
+            "materials": len(doc.get("materials") or ()),
+            "skins": skins,
+            "animations": animations,
+        }
+        if primitives <= 0:
+            if nodes > 0 or skins > 0 or animations > 0:
+                readback["warning"] = "Exported GLB contains no mesh primitives (nodes/rig/animations only)"
+                return "structural", "warnings", True, readback
+            readback["error"] = "Exported GLB contains no meshes, nodes, skins, or animations"
+            return "structural", "errors", False, readback
+        if expected_shape_keys > 0 and morph_targets == 0:
+            readback["warning"] = "Source scene had shape keys, but exported GLB contains 0 morph targets"
+            return "structural", "warnings", True, readback
+        return "structural", "clean", True, readback
+    except Exception as exc:  # noqa: BLE001
+        return "structural", "errors", False, {"error": f"GLB structural readback failed: {exc}"}
+
+
+def export_headless(bpy, window, out_path, *, target=None, export_format="AUTO", selection_only=False, overwrite=False):
+    """Export the open Blender scene to ``out_path`` via staged atomic publication; returns an honest report."""
     from . import server_worker_ops
 
     norm_target, fmt, _ext = resolve_request(target=target, export_format=export_format)
     out_p = Path(out_path)
-    if _is_link(out_p) or os.path.lexists(out_p):
+    if _is_link(out_p) or (not overwrite and os.path.lexists(out_p)):
         raise ValueError(f"Export output path already exists or is a link: {out_p.name}")
+    if overwrite and out_p.exists() and out_p.is_dir():
+        raise ValueError(f"Export output path is a directory: {out_p.name}")
     staged = _make_staged_path(out_p)
     try:
         if norm_target is not None:
             req = {"target": norm_target, "format": fmt, "selection_only": bool(selection_only)}
             desktop_report = engine_export.export(window, str(staged), req)
-            _publish_exclusive(staged, out_p)
+            _publish_output(staged, out_p, overwrite=overwrite)
             pre = dict(desktop_report.get("preflight") or {})
             rb = dict(desktop_report.get("readback") or {})
             all_findings = list(pre.get("findings") or ()) + list(rb.get("findings") or ())
@@ -229,7 +363,7 @@ def export_headless(bpy, window, out_path, *, target=None, export_format="AUTO",
 
         if fmt in _EXTRA_EXPORT_FORMATS:
             report = _run_extra_export(window, fmt, staged, selection_only=bool(selection_only))
-            _publish_exclusive(staged, out_p)
+            _publish_output(staged, out_p, overwrite=overwrite)
             size = out_p.stat().st_size if out_p.is_file() else 0
             verified = report.get("verified", True) if isinstance(report, dict) else True
             verdict = report.get("verdict", "clean") if isinstance(report, dict) else "clean"
@@ -242,7 +376,7 @@ def export_headless(bpy, window, out_path, *, target=None, export_format="AUTO",
 
         if fmt in _CAD_EXPORT_FORMATS:
             report = _run_cad_export(bpy, window, fmt, staged, selection_only=bool(selection_only))
-            _publish_exclusive(staged, out_p)
+            _publish_output(staged, out_p, overwrite=overwrite)
             size = out_p.stat().st_size if out_p.is_file() else 0
             return {
                 "exported_path": str(out_p), "export_format": fmt, "target": None,
@@ -250,20 +384,30 @@ def export_headless(bpy, window, out_path, *, target=None, export_format="AUTO",
                 "upload_ready": True, "details": report,
             }
 
-        written_staged = server_worker_ops.export_scene_file(bpy, fmt, staged, selection_only=bool(selection_only))
+        export_warnings = []
+        sk_objs = (
+            _analyze_export_modifiers_and_shape_keys(bpy, fmt, selection_only=bool(selection_only))[1]
+            if bpy is not None else []
+        )
+        written_staged = server_worker_ops.export_scene_file(
+            bpy, fmt, staged, selection_only=bool(selection_only), warnings_out=export_warnings,
+        )
         if not written_staged or not Path(written_staged).is_file() or Path(written_staged).stat().st_size <= 0:
             raise RuntimeError("Blender's exporter did not produce a non-empty file")
-        _publish_exclusive(Path(written_staged), out_p)
+        _publish_output(Path(written_staged), out_p, overwrite=overwrite)
         size = out_p.stat().st_size if out_p.is_file() else 0
+        verified, verdict, upload_ready, readback = _verify_raw_export(out_p, fmt, expected_shape_keys=len(sk_objs))
         return {
             "exported_path": str(out_p),
             "export_format": fmt,
             "target": None,
             "bytes": int(size),
             "written": True,
-            "verified": "skipped",
-            "verdict": "unverified",
-            "upload_ready": True,
+            "verified": verified,
+            "verdict": verdict,
+            "upload_ready": upload_ready,
+            **({"readback": readback} if readback is not None else {}),
+            **({"warnings": export_warnings} if export_warnings else {}),
         }
     finally:
         if staged.exists() or _is_link(staged):
@@ -309,10 +453,12 @@ def handle_worker_export(host, request):
     """WorkerHost handler for ``op == 'export_file'``: re-confines lexically and without symlinks before writing."""
     from .external_background_paths import _within, check_no_link_ancestors
 
-    part_dir = Path(host.part).resolve().parent
+    part_path = Path(host.part).resolve()
+    part_dir = part_path.parent
     raw_out = request.get("output_path")
     if not raw_out:
         raise ValueError("export_file requires output_path")
+    overwrite = bool(request.get("overwrite", False))
     raw_path = Path(str(raw_out))
     # Check lexical path & ancestors BEFORE resolving so a symlink leaf cannot masquerade as a regular file.
     if _is_link(raw_path):
@@ -321,12 +467,24 @@ def handle_worker_export(host, request):
     out_p = raw_path.resolve(strict=False)
     if not _within(out_p, part_dir):
         raise ValueError("Export output path escapes the worker's document folder")
-    if os.path.lexists(out_p):
+    if _same_file_or_path(out_p, part_path):
+        raise ValueError("Export output path must not overwrite the open working .blend file")
+    for lib in getattr(getattr(host.bpy, "data", None), "libraries", ()) or ():
+        lib_fp = getattr(lib, "filepath", "") or ""
+        if lib_fp:
+            abspath = getattr(getattr(host.bpy, "path", None), "abspath", None)
+            abs_lib = abspath(lib_fp) if callable(abspath) else lib_fp
+            if abs_lib and _same_file_or_path(out_p, abs_lib):
+                raise ValueError("Export output path must not overwrite a linked library .blend file")
+    if not overwrite and os.path.lexists(out_p):
         raise ValueError("Export output path already exists")
+    if overwrite and out_p.exists() and out_p.is_dir():
+        raise ValueError("Export output path must be a file path, not a directory")
     window = host.ui.main_window()
     return export_headless(
         host.bpy, window, out_p,
         target=request.get("target"),
         export_format=request.get("export_format", "AUTO"),
         selection_only=bool(request.get("selection_only", False)),
+        overwrite=overwrite,
     )

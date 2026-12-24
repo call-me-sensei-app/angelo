@@ -2316,6 +2316,10 @@ msgid "Absorbed"
 msgstr "Terserap"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate multi-agent part assembly with native C++ leak scanning, direct PNG scanline re-encoding, parallel media writing, deferred saves and concurrent part staging."
+msgstr "Percepat perakitan bagian multi-agen dengan pemindaian kebocoran C++ native, pengkodean ulang scanline PNG langsung, penulisan media paralel, penyimpanan tertunda, dan staging serentak."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Accelerate video encoding, decoding and color conversion with hardware encoders and decoders across macOS, Windows and Linux plus parallel pixel processing."
 msgstr "Percepat enkode, dekode, dan konversi warna video dengan enkoder dan dekoder perangkat keras di macOS, Windows, dan Linux serta pemrosesan piksel paralel."
 
@@ -2559,6 +2563,10 @@ msgstr "Lapisan Aktif"
 msgid "Active Light: {name} ({pattern})"
 msgstr "Cahaya Aktif: {name} ({pattern})"
 
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Active Limb"
+msgstr "Anggota tubuh aktif"
+
 #. src: angelo_agent/magnific_ops.py
 msgid "Active material has no image texture to capture"
 msgstr "Material aktif tidak memiliki tekstur gambar untuk ditangkap"
@@ -2674,6 +2682,10 @@ msgstr "Tambahkan kamera, jadikan kamera adegan, lalu buka Tampilan Kamera lagi.
 #. src: angelo_agent/team_access.py
 msgid "Add a Claude or OpenAI key in the console → Keys"
 msgstr "Tambahkan kunci Claude atau OpenAI di konsol → Kunci"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add a cross-platform warm CLI worker daemon so repeated headless commands reuse warm Angelo workers instead of cold-starting."
+msgstr "Tambahkan daemon pekerja CLI hangat lintas platform agar perintah headless berulang menggunakan kembali pekerja Angelo hangat."
 
 #. src: angelo_agent/approvals.py
 msgid "Add a cube named {name}"
@@ -3319,6 +3331,10 @@ msgstr "Tambah subalur"
 msgid "Add tapered outline-safe stylized volume thickness to selected hair wall meshes"
 msgstr "Tambahkan ketebalan volume bergaya yang meruncing dan aman untuk garis luar ke mesh dinding rambut terpilih"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add the cross-platform angelo daemon command with warm worker pools over private local sockets on macOS and Linux and named pipes on Windows."
+msgstr "Tambahkan perintah angelo daemon lintas platform dengan pool pekerja hangat melalui soket lokal privat di macOS dan Linux serta named pipe di Windows."
+
 #. src: source/blender/editors/space_node/space_node.cc
 msgid "Add the images as Image steps. 3D models can't be dropped into a flow yet"
 msgstr "Tambahkan gambar sebagai langkah Gambar. Model 3D belum bisa dijatuhkan ke alur"
@@ -3362,15 +3378,15 @@ msgstr "Tambah ke file"
 msgid "Add to Palette"
 msgstr "Tambah ke Palet"
 
-#. src: angelo_agent/fab_overlay.py
-#. src: angelo_agent/fab_overlay_footer.py
-msgid "Add to scene"
-msgstr "Tambahkan ke adegan"
-
 #. src: bpy.types.ANGELO_OT_media_add_to_scene
 msgctxt "Operator"
 msgid "Add to Scene"
 msgstr "Tambahkan ke Adegan"
+
+#. src: angelo_agent/fab_overlay.py
+#. src: angelo_agent/fab_overlay_footer.py
+msgid "Add to scene"
+msgstr "Tambahkan ke adegan"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Add to scene and the Library's direct add wait while an Angelo card or the Asset Shelf covers the Library panel, and the panel says what to move."
@@ -4093,6 +4109,11 @@ msgstr "Penyedia AI…"
 msgid "AI Render"
 msgstr "Render AI"
 
+#. src: bpy.types.ANGELO_OT_ai_render
+msgctxt "Operator"
+msgid "AI Render"
+msgstr "Render AI"
+
 #. src: angelo_agent/flow_templates.py
 msgid "AI render"
 msgstr "Render AI"
@@ -4100,11 +4121,6 @@ msgstr "Render AI"
 #. src: angelo_agent/flow_templates.py
 msgctxt "Angelo"
 msgid "AI render"
-msgstr "Render AI"
-
-#. src: bpy.types.ANGELO_OT_ai_render
-msgctxt "Operator"
-msgid "AI Render"
 msgstr "Render AI"
 
 #. src: angelo_agent/chat_destinations.py
@@ -5229,6 +5245,10 @@ msgstr "Angelo 3.3 menghadirkan studio rambut bergaya dan waktu-nyata menyeluruh
 msgid "Angelo 3.3.1 adds headless import and export across all supported 3D formats, fixes Garment Studio and Cloth Refit for Unity, Mixamo and modular character rigs, and improves external MCP tool discovery."
 msgstr "Angelo 3.3.1 menambahkan impor dan ekspor headless untuk semua format 3D yang didukung, memperbaiki Garment Studio dan Cloth Refit untuk rig Unity, Mixamo, dan karakter modular, serta meningkatkan penemuan alat MCP eksternal."
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 3.3.2 delivers faster multi-agent assembly, a warm CLI worker daemon, faster Windows and headless startup, upgraded Reference Studio hands and reactive cloth physics, and reliable headless rendering and shape-key-safe export."
+msgstr "Angelo 3.3.2 menghadirkan perakitan multi-agen lebih cepat, daemon pekerja CLI hangat, startup Windows dan headless lebih cepat, tangan Reference Studio yang ditingkatkan dengan fisika kain reaktif, serta rendering headless dan ekspor aman bagi shape key."
+
 #. src: bpy.types.ANGELO_OT_pbr_brush_paint
 msgctxt "Operator"
 msgid "Angelo 3D PBR Brush Paint"
@@ -6300,15 +6320,15 @@ msgstr "Angelo menghentikannya dan menyimpannya di samping filenya dulu. Ini bis
 msgid "Angelo sub-process exited with error code {:d}"
 msgstr "Subproses Angelo keluar dengan kode kesalahan {:d}"
 
+#. src: angelo_agent/team_chat.py
+msgid "Angelo Team"
+msgstr "Tim Angelo"
+
 #. src: angelo_agent/provider_registry.py
 #. src: angelo_agent/providers_page_team.py
 #. src: angelo_agent/team_access.py
 #. src: angelo_agent/team_account_ui.py
 msgid "Angelo team"
-msgstr "Tim Angelo"
-
-#. src: angelo_agent/team_chat.py
-msgid "Angelo Team"
 msgstr "Tim Angelo"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -10362,14 +10382,14 @@ msgstr "Tekuk animasi yang ada di sepanjang spline 3D yang dapat diedit dengan p
 msgid "Bend Radius"
 msgstr "Radius tekukan"
 
+#. src: bpy.types.ANGELO_OT_cloth_refit.bend_stiffness
+msgid "Bend Stiffness"
+msgstr "Kekakuan Tekuk"
+
 #. src: angelo_agent/cloth_fabric_ops.py
 #. src: bpy.types.ANGELO_OT_fabric_physics.bend_scale
 msgid "Bend stiffness"
 msgstr "Kekakuan tekukan"
-
-#. src: bpy.types.ANGELO_OT_cloth_refit.bend_stiffness
-msgid "Bend Stiffness"
-msgstr "Kekakuan Tekuk"
 
 #. src: bpy.types.ANGELO_OT_insert_detail.conform
 msgid "Bend the detail onto the surface's base mesh"
@@ -13267,14 +13287,14 @@ msgstr "Penyesuaian Karakter membungkus jaring 3D karakter bersih ke pahatan 3D 
 msgid "Character consistency Soul ID"
 msgstr "Soul ID konsistensi karakter"
 
+#. src: angelo_agent/studio_workflows.py
+msgid "CHARACTER IMAGE"
+msgstr "GAMBAR KARAKTER"
+
 #. src: angelo_agent/flow_templates.py
 #. src: angelo_agent/studio_workflows.py
 msgid "Character image"
 msgstr "Gambar karakter"
-
-#. src: angelo_agent/studio_workflows.py
-msgid "CHARACTER IMAGE"
-msgstr "GAMBAR KARAKTER"
 
 #. src: angelo_agent/flow_templates.py
 msgctxt "Angelo"
@@ -14125,6 +14145,10 @@ msgstr "Kekasaran Cuilan"
 #. src: bpy.types.ANGELO_OT_fracture_edge_damage.preset:'SUBTLE_EDGE_WEAR'
 msgid "Chipped corners without splitting"
 msgstr "Sudut tercuil tanpa terbelah"
+
+#. src: angelo_agent/ref_sandbox_ui.py
+msgid "Choose a .glb, .obj, .fbx, .stl, .svg, or .dxf garment file."
+msgstr "Pilih file pakaian .glb, .obj, .fbx, .stl, .svg, atau .dxf."
 
 #. src: angelo_agent/rigging_ops.py
 msgid "Choose a control rig"
@@ -15765,13 +15789,13 @@ msgstr "Empty tabrakan"
 msgid "Collision Hull Mode"
 msgstr "Mode Hull Tabrakan"
 
-#. src: angelo_agent/collision_fit.py
-msgid "Collision hulls"
-msgstr "Hull tabrakan"
-
 #. src: angelo_agent/game_dev_card.py
 msgid "Collision Hulls"
 msgstr "Hull Tabrakan"
+
+#. src: angelo_agent/collision_fit.py
+msgid "Collision hulls"
+msgstr "Hull tabrakan"
 
 #. src: angelo_agent/engine_export_card.py
 msgid "Collision mesh without a render mesh"
@@ -16068,13 +16092,13 @@ msgstr "Bandingkan dengan Angelo"
 msgid "Compare with Angelo in the web preview draws Angelo's viewport from the browser's camera, beside the web picture as a wipe or as a difference, with the average difference."
 msgstr "Bandingkan dengan Angelo di pratinjau web menggambar jendela tampilan Angelo dari kamera browser, di samping gambar web sebagai sapuan atau sebagai perbedaan, beserta selisih rata-ratanya."
 
-#. src: angelo_agent/studio_workflows.py
-msgid "Compare with my image"
-msgstr "Bandingkan dengan gambar saya"
-
 #. src: bpy.types.ANGELO_OT_studio_workflow_check
 msgctxt "Operator"
 msgid "Compare with My Image"
+msgstr "Bandingkan dengan gambar saya"
+
+#. src: angelo_agent/studio_workflows.py
+msgid "Compare with my image"
 msgstr "Bandingkan dengan gambar saya"
 
 #. src: angelo_agent/chat_titles.py
@@ -17023,14 +17047,14 @@ msgstr "Salin perintah masuk native"
 msgid "Copy Range"
 msgstr "Salin Rentang"
 
-#. src: angelo_agent/crash_card.py
-msgid "Copy report"
-msgstr "Salin laporan"
-
 #. src: angelo_agent/engine_export_card.py
 #. src: angelo_agent/skeleton_report_card.py
 msgid "Copy Report"
 msgstr "Salin Laporan"
+
+#. src: angelo_agent/crash_card.py
+msgid "Copy report"
+msgstr "Salin laporan"
 
 #. src: angelo_agent/animator_repath_offset.py
 #. src: bpy.types.ANGELO_OT_anim_mirror_animation.mode:'MIRROR_R_TO_L'
@@ -18374,6 +18398,10 @@ msgstr "Posisi Potong"
 msgid "Cut Seat"
 msgstr "Potong Dudukan"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cut Windows cold startup below stock Blender 5.3.1 by deferring FFmpeg, OpenVDB, USD plugin scanning and policy setup until first use."
+msgstr "Pangkas waktu startup dingin Windows di bawah Blender 5.3.1 standar dengan menunda FFmpeg, OpenVDB, pemindaian plugin USD, dan kebijakan."
+
 #. src: angelo_agent/hair_sculpt_artist_ops.py
 msgid "Cut {curves}"
 msgstr "{curves} dipotong"
@@ -18737,6 +18765,10 @@ msgstr "Bawaan: {folder}"
 msgid "Default: {model}"
 msgstr "Bawaan: {model}"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Defer disk-only post-commit renders and contact sheets outside native undo protection and guard glTF exporter window scene access."
+msgstr "Tunda render khusus disk pasca-komit dan lembar kontak di luar perlindungan undo native serta lindungi akses adegan jendela pada pengekspor glTF."
+
 #. src: angelo_agent/chat_titles.py
 msgid "Define a sculpt region"
 msgstr "Tentukan wilayah pahat"
@@ -18979,6 +19011,10 @@ msgstr "Tahap Penghalusan Kedalaman"
 #. src: bpy.types.ANGELO_OT_stylized_hair_trace_view.panel_name
 msgid "Depth Surface / Panel Name"
 msgstr "Nama Permukaan Kedalaman / Panel"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Derive scene-program validation schemas and compact MCP discovery hints directly from live tool definitions so AI coding agents get accurate guidance."
+msgstr "Turunkan skema validasi program adegan dan petunjuk penemuan MCP ringkas langsung dari definisi alat aktif agar agen pengkodean AI mendapat panduan akurat."
 
 #. src: angelo_agent/cloth_fabric_ops.py
 #. src: bpy.types.ANGELO_OT_fabric_physics.fabric_label
@@ -19341,6 +19377,10 @@ msgstr "Pencahayaan langsung dan tidak langsung tanpa tekstur albedo"
 msgid "Direct Light"
 msgstr "Cahaya langsung"
 
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Direct Limb Pose"
+msgstr "Pose anggota tubuh langsung"
+
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Direct MCP and CLI tools run Angelo's modeling, shading and rendering tools, parallel background parts and headless --file edits directly."
 msgstr "Alat MCP dan CLI langsung menjalankan alat pemodelan, shading, dan perenderan Angelo, bagian latar belakang paralel, serta pengeditan --file tanpa antarmuka secara langsung."
@@ -19574,13 +19614,13 @@ msgstr "Buang dan Buka"
 msgid "Discard Draft"
 msgstr "Buang Draf"
 
-#. src: angelo_agent/chat_titles.py
-msgid "Discard preview"
-msgstr "Buang pratinjau"
-
 #. src: bpy.types.ANGELO_OT_discard_native_preview
 msgctxt "Operator"
 msgid "Discard Preview"
+msgstr "Buang pratinjau"
+
+#. src: angelo_agent/chat_titles.py
+msgid "Discard preview"
 msgstr "Buang pratinjau"
 
 #. src: angelo_agent/approvals.py
@@ -21365,6 +21405,10 @@ msgstr "Elastis"
 msgid "Elastic Shrink"
 msgstr "Susut Elastis"
 
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Elbow / Knee Bend"
+msgstr "Tekukan siku / lutut"
+
 #. src: angelo_agent/rig_transfer_joints_draw.py
 msgid "Elbow L"
 msgstr "Siku Kiri"
@@ -22348,45 +22392,45 @@ msgctxt "plural:few"
 msgid "Every {count} frames"
 msgstr "Setiap {count} bingkai"
 
-#. src: angelo_agent/job_chat.py
-msgctxt "plural:few"
-msgid "every {count} frames"
-msgstr "setiap {count} bingkai"
-
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:many"
 msgid "Every {count} frames"
 msgstr "Setiap {count} bingkai"
-
-#. src: angelo_agent/job_chat.py
-msgctxt "plural:many"
-msgid "every {count} frames"
-msgstr "setiap {count} bingkai"
 
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:other"
 msgid "Every {count} frames"
 msgstr "Setiap {count} bingkai"
 
-#. src: angelo_agent/job_chat.py
-msgctxt "plural:other"
-msgid "every {count} frames"
-msgstr "setiap {count} bingkai"
-
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:two"
 msgid "Every {count} frames"
 msgstr "Setiap {count} bingkai"
-
-#. src: angelo_agent/job_chat.py
-msgctxt "plural:two"
-msgid "every {count} frames"
-msgstr "setiap {count} bingkai"
 
 #. src: angelo_agent/job_approvals.py
 msgctxt "plural:zero"
 msgid "Every {count} frames"
 msgstr "Setiap {count} bingkai"
+
+#. src: angelo_agent/job_chat.py
+msgctxt "plural:few"
+msgid "every {count} frames"
+msgstr "setiap {count} bingkai"
+
+#. src: angelo_agent/job_chat.py
+msgctxt "plural:many"
+msgid "every {count} frames"
+msgstr "setiap {count} bingkai"
+
+#. src: angelo_agent/job_chat.py
+msgctxt "plural:other"
+msgid "every {count} frames"
+msgstr "setiap {count} bingkai"
+
+#. src: angelo_agent/job_chat.py
+msgctxt "plural:two"
+msgid "every {count} frames"
+msgstr "setiap {count} bingkai"
 
 #. src: angelo_agent/job_chat.py
 msgctxt "plural:zero"
@@ -22811,12 +22855,12 @@ msgstr "Ekspor FBX, glTF, atau pemutar gerak prosedural untuk Unity, Unreal, God
 msgid "Export Folder"
 msgstr "Folder Ekspor"
 
-#. src: angelo_agent/chat_titles.py
-msgid "Export for a game engine"
-msgstr "Ekspor untuk mesin game"
-
 #. src: angelo_agent/engine_export_menu.py
 msgid "Export for a Game Engine"
+msgstr "Ekspor untuk mesin game"
+
+#. src: angelo_agent/chat_titles.py
+msgid "Export for a game engine"
 msgstr "Ekspor untuk mesin game"
 
 #. src: bpy.types.ANGELO_OT_engine_export
@@ -25163,16 +25207,16 @@ msgstr "Otot Kencang"
 msgid "First"
 msgstr "Awal"
 
-#. src: angelo_agent/shot_capture_ui.py
-msgid "first frame"
-msgstr "bingkai pertama"
-
 #. src: angelo_agent/studio_video_ui.py
 #. src: bpy.types.ANGELO_OT_camera_autofocus_bake.frame_start
 #. src: bpy.types.ANGELO_OT_camera_autofocus_key_and_bake.frame_start
 #. src: bpy.types.ANGELO_OT_studio_files.purpose:'FRAME_FIRST'
 msgid "First frame"
 msgstr "Bingkai pertama"
+
+#. src: angelo_agent/shot_capture_ui.py
+msgid "first frame"
+msgstr "bingkai pertama"
 
 #. src: bpy.types.ANGELO_OT_export_vmd.frame_start
 msgid "First frame to bake when Use Scene Frame Range is off"
@@ -25261,14 +25305,14 @@ msgstr "Mode Peta Kesesuaian"
 msgid "Fit Mode"
 msgstr "Mode Pas"
 
-#. src: angelo_agent/studio_workflows.py
-msgid "Fit parts to my image"
-msgstr "Sesuaikan bagian dengan gambar saya"
-
 #. src: bpy.types.ANGELO_OT_studio_workflow_fit
 msgctxt "Operator"
 msgid "Fit Parts to My Image"
 msgstr "Sesuaikan Bagian dengan Gambar Saya"
+
+#. src: angelo_agent/studio_workflows.py
+msgid "Fit parts to my image"
+msgstr "Sesuaikan bagian dengan gambar saya"
 
 #. src: bpy.types.ANGELO_OT_puppet_pose_fit_ground
 msgctxt "Operator"
@@ -25331,6 +25375,10 @@ msgstr "Kotak yang disesuaikan: {x} × {y} × {z}"
 #. src: angelo_agent/game_physics_ui.py
 msgid "Fitted capsule: radius {radius}, height {height}"
 msgstr "Kapsul yang disesuaikan: radius {radius}, tinggi {height}"
+
+#. src: angelo_agent/ref_sandbox_ui.py
+msgid "Fitted custom garment '{name}' onto mannequin — ready to pose & drape."
+msgstr "Pakaian kustom '{name}' terpasang pada manekin — siap dipose & digantung."
 
 #. src: angelo_agent/game_physics_ui.py
 msgid "Fitted cylinder: radius {radius}, height {height}"
@@ -25400,6 +25448,10 @@ msgstr "Perbaiki arah bidang pada berkas sumber tertaut"
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Fix Garment Studio, Pattern Graph and Cloth Refit on Unity, Mixamo, VRM and modular body rigs while preserving skin weights and shape keys."
 msgstr "Memperbaiki Garment Studio, Pattern Graph, dan Cloth Refit pada rig Unity, Mixamo, VRM, dan tubuh modular sambil menjaga bobot skin dan shape key."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix headless background rendering, still-render jobs and shape-key-safe GLB and FBX export while deferring disk-only post-commit renders."
+msgstr "Perbaiki rendering latar headless, tugas render gambar diam, dan ekspor GLB serta FBX aman bagi shape key sambil menunda render disk pasca-komit."
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Fix MCP server handshakes so Claude Code, Codex, Gemini CLI and other MCP clients connect cleanly and load all Angelo tools."
@@ -25559,14 +25611,14 @@ msgstr "Varian"
 msgid "Flesh"
 msgstr "Daging"
 
-#. src: angelo_agent/flesh.py
-msgid "Flesh colliders"
-msgstr "Collider daging"
-
 #. src: bpy.types.ANGELO_OT_flesh_colliders
 msgctxt "Operator"
 msgid "Flesh Colliders"
 msgstr "Collider Daging"
+
+#. src: angelo_agent/flesh.py
+msgid "Flesh colliders"
+msgstr "Collider daging"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Flesh in the Rig group of the + menu sets up a posed character in one click, from the pose alone, with no simulation or bake."
@@ -25823,13 +25875,13 @@ msgstr "Panjang Fokus"
 msgid "Focus"
 msgstr "Fokus"
 
-#. src: angelo_agent/look_card.py
-msgid "Focus breathing"
-msgstr "Napas fokus"
-
 #. src: bpy.types.ANGELO_OT_camera_look.breathing
 msgid "Focus Breathing"
 msgstr "Napas Fokus"
+
+#. src: angelo_agent/look_card.py
+msgid "Focus breathing"
+msgstr "Napas fokus"
 
 #. src: bpy.types.Object.angelo_focus_distance
 #. src: source/blender/makesrna/intern/rna_object.cc
@@ -26322,15 +26374,15 @@ msgstr "{label} dibingkai"
 msgid "Framed {view} reference camera."
 msgstr "Kamera referensi {view} dibingkai."
 
+#. src: angelo_agent/studio_video_ui.py
+msgid "FRAMES"
+msgstr "BINGKAI"
+
 #. src: angelo_agent/flow_nodes.py
 #. src: angelo_agent/learn_cards.py
 #. src: bpy.types.ANGELO_OT_deformable_simulate.frames
 msgid "Frames"
 msgstr "Frame"
-
-#. src: angelo_agent/studio_video_ui.py
-msgid "FRAMES"
-msgstr "BINGKAI"
 
 #. src: angelo_agent/detail_keys.py
 msgctxt "Angelo"
@@ -26427,15 +26479,15 @@ msgstr "Bebaskan keyframe yang disiapkan kamera ini (tanpa tanda, tidak ada yang
 msgid "Free to use, including commercially."
 msgstr "Bebas digunakan, termasuk untuk komersial."
 
-#. src: angelo_agent/studio_draw.py
-#. src: angelo_agent/studio_library_ops.py
-msgid "Free up space"
-msgstr "Kosongkan ruang"
-
 #. src: bpy.types.ANGELO_OT_studio_library_free
 msgctxt "Operator"
 msgid "Free Up Space"
 msgstr "Kosongkan Ruang"
+
+#. src: angelo_agent/studio_draw.py
+#. src: angelo_agent/studio_library_ops.py
+msgid "Free up space"
+msgstr "Kosongkan ruang"
 
 #. src: angelo_agent/studio_library_ops.py
 msgid "Free up space deletes files only after you confirm in its dialog"
@@ -26497,12 +26549,12 @@ msgstr "Dari Blender 5.4: susun ulang tab ruang kerja, jepret titik Ramp Warna, 
 msgid "From Curves"
 msgstr "Dari Kurva"
 
-#. src: angelo_agent/motion_between_text.py
-msgid "From frame"
-msgstr "Dari frame"
-
 #. src: bpy.types.ANGELO_OT_sky.frame_start
 msgid "From Frame"
+msgstr "Dari frame"
+
+#. src: angelo_agent/motion_between_text.py
+msgid "From frame"
 msgstr "Dari frame"
 
 #. src: angelo_agent/flow_character_nodes.py
@@ -27193,13 +27245,13 @@ msgstr "Buat HM terlebih dahulu untuk membuka slider Live Ring"
 msgid "Generate Image"
 msgstr "Hasilkan gambar"
 
-#. src: angelo_agent/studio_draw.py
-msgid "Generate image"
-msgstr "Hasilkan gambar"
-
 #. src: angelo_agent/flow_setup.py
 msgctxt "Angelo"
 msgid "Generate Image"
+msgstr "Hasilkan gambar"
+
+#. src: angelo_agent/studio_draw.py
+msgid "Generate image"
 msgstr "Hasilkan gambar"
 
 #. src: angelo_agent/studio_draw.py
@@ -28359,10 +28411,6 @@ msgid "Guide Curves & Hair Walls"
 msgstr "Kurva Panduan & Dinding Rambut"
 
 #. src: angelo_agent/learn_ui.py
-msgid "Guide me step-by-step (Coach)"
-msgstr "Pandu saya langkah demi langkah (Pelatih)"
-
-#. src: angelo_agent/learn_ui.py
 msgid "Guide Me Step-by-Step (Coach)"
 msgstr "Pandu Saya Langkah demi Langkah (Pelatih)"
 
@@ -28370,6 +28418,10 @@ msgstr "Pandu Saya Langkah demi Langkah (Pelatih)"
 msgctxt "Operator"
 msgid "Guide Me Step-by-Step (Coach)"
 msgstr "Pandu Saya Langkah demi Langkah (Pelatih)"
+
+#. src: angelo_agent/learn_ui.py
+msgid "Guide me step-by-step (Coach)"
+msgstr "Pandu saya langkah demi langkah (Pelatih)"
 
 #. src: angelo_agent/learn_ui.py
 msgid "Guide me step-by-step (Coach) or teach as you work with how-to cards"
@@ -29097,6 +29149,10 @@ msgstr "Proksi Adegan Berat & Urungkan Jarang"
 msgid "Heel Pivot"
 msgstr "Poros Tumit"
 
+#. src: angelo_agent/studio_workflows.py
+msgid "HEIGHT"
+msgstr "TINGGI"
+
 #. src: angelo_agent/bake_maps_text.py
 #. src: angelo_agent/hair_hm_ops.py
 #. src: angelo_agent/hair_texture_ui.py
@@ -29109,10 +29165,6 @@ msgstr "Poros Tumit"
 #. src: bpy.types.ANGELO_PG_hair_hm_controls.band_v
 msgid "Height"
 msgstr "Tinggi"
-
-#. src: angelo_agent/studio_workflows.py
-msgid "HEIGHT"
-msgstr "TINGGI"
 
 #. src: bpy.types.ANGELO_FlowPlaceCharacterNode.height
 #. src: bpy.types.AngeloPhysicsSettings.height
@@ -30377,6 +30429,10 @@ msgstr "Impor berkas gambar ke perpustakaan Media Studio dan gunakan sebagai ref
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Import and export all supported 3D and CAD formats headlessly in background MCP and Angelo Server, including FBX, glTF, USD and OBJ."
 msgstr "Impor dan ekspor semua format 3D dan CAD yang didukung secara headless di MCP latar belakang dan Angelo Server, termasuk FBX, glTF, USD, dan OBJ."
+
+#. src: angelo_agent/ref_sandbox_ui.py
+msgid "Import any 3D garment (.glb/.obj/.fbx/.stl/.ply) or 2D pattern (.svg/.dxf) and fit it live"
+msgstr "Impor pakaian 3D (.glb/.obj/.fbx/.stl/.ply) atau pola 2D (.svg/.dxf) apa pun dan pasangkan langsung"
 
 # Machine-produced; pending native review.
 #. src: source/blender/editors/undo/angelo_undo.cc
@@ -33127,16 +33183,16 @@ msgstr "Pemeriksaan terakhir: {when}."
 msgid "Last Export: {tris} tris · {anim} MiB anim · #{sha}"
 msgstr "Ekspor Terakhir: {tris} segitiga · {anim} MiB anim · #{sha}"
 
-#. src: angelo_agent/shot_capture_ui.py
-msgid "last frame"
-msgstr "bingkai terakhir"
-
 #. src: angelo_agent/studio_video_ui.py
 #. src: bpy.types.ANGELO_OT_camera_autofocus_bake.frame_end
 #. src: bpy.types.ANGELO_OT_camera_autofocus_key_and_bake.frame_end
 #. src: bpy.types.ANGELO_OT_studio_files.purpose:'FRAME_LAST'
 msgid "Last frame"
 msgstr "Bingkai terakhir"
+
+#. src: angelo_agent/shot_capture_ui.py
+msgid "last frame"
+msgstr "bingkai terakhir"
 
 #. src: bpy.types.ANGELO_OT_export_vmd.frame_end
 msgid "Last frame to bake when Use Scene Frame Range is off"
@@ -33614,13 +33670,13 @@ msgstr "Tangan kiri"
 msgid "Left heel"
 msgstr "Tumit kiri"
 
-#. src: angelo_agent/rig_auto_session.py
-msgid "Left hip"
-msgstr "Pinggul kiri"
-
 #. src: bpy.types.ANGELO_OT_garment_procedural_shell.pocket_side:'LEFT_HIP'
 msgid "Left Hip"
 msgstr "Pinggul Kiri"
+
+#. src: angelo_agent/rig_auto_session.py
+msgid "Left hip"
+msgstr "Pinggul kiri"
 
 #. src: bpy.types.ANGELO_OT_ref_board_load_images.left_path
 msgid "Left Image"
@@ -34435,10 +34491,6 @@ msgctxt "Operator"
 msgid "Live Eye Motion & Auto-Blink"
 msgstr "Gerak Mata Langsung & Kedip Otomatis"
 
-#. src: angelo_agent/face_rig_card_live.py
-msgid "Live face capture"
-msgstr "Penangkapan wajah langsung"
-
 #. src: angelo_agent/face_rig_live.py
 #. src: angelo_agent/face_rig_ui.py
 #. src: angelo_agent/view3d_angelo_menu.py
@@ -34449,6 +34501,10 @@ msgstr "Tangkapan Wajah Langsung"
 msgctxt "Operator"
 msgid "Live Face Capture"
 msgstr "Tangkapan Wajah Langsung"
+
+#. src: angelo_agent/face_rig_card_live.py
+msgid "Live face capture"
+msgstr "Penangkapan wajah langsung"
 
 #. src: angelo_agent/face_rig_live.py
 msgid "Live face capture stopped"
@@ -34602,14 +34658,14 @@ msgstr "Tampilan langsung · {name} · Padat, disederhanakan · hanya untuk dili
 msgid "Live VTuber & MoCap"
 msgstr "VTuber & MoCap Langsung"
 
-#. src: angelo_agent/chat_titles.py
-msgid "Live web preview"
-msgstr "Pratinjau web langsung"
-
 #. src: bpy.types.ANGELO_OT_web_preview
 msgctxt "Operator"
 msgid "Live Web Preview"
 msgstr "Pratinjau Web Langsung"
+
+#. src: angelo_agent/chat_titles.py
+msgid "Live web preview"
+msgstr "Pratinjau web langsung"
 
 #. src: angelo_agent/web_shader_ui.py
 msgid "Live Web Preview is open"
@@ -34835,12 +34891,12 @@ msgstr "Memuat kunci tersimpan…"
 msgid "Loading Studio Models…"
 msgstr "Memuat Model Studio…"
 
-#. src: angelo_agent/library_overlay_draw.py
-msgid "Loading the library…"
-msgstr "Memuat perpustakaan…"
-
 #. src: angelo_agent/scatter_card.py
 msgid "Loading the Library…"
+msgstr "Memuat perpustakaan…"
+
+#. src: angelo_agent/library_overlay_draw.py
+msgid "Loading the library…"
 msgstr "Memuat perpustakaan…"
 
 #. src: angelo_agent/session_page.py
@@ -35649,14 +35705,14 @@ msgctxt "Operator"
 msgid "Make Face Expressions"
 msgstr "Buat ekspresi wajah"
 
-#. src: angelo_agent/rigging_ops.py
-msgid "Make game rig"
-msgstr "Buat rig game"
-
 #. src: bpy.types.ANGELO_OT_make_game_rig
 msgctxt "Operator"
 msgid "Make Game Rig"
 msgstr "Buat Rig Game"
+
+#. src: angelo_agent/rigging_ops.py
+msgid "Make game rig"
+msgstr "Buat rig game"
 
 #. src: angelo_agent/flow_window.py
 msgid "Make images with a Media Studio model"
@@ -36263,14 +36319,14 @@ msgstr "Tekstur MatCap"
 msgid "Match"
 msgstr "Cocokkan"
 
-#. src: angelo_agent/cloth_refit_card.py
-msgid "Match A/T rest pose"
-msgstr "Cocokkan pose istirahat A/T"
-
 #. src: bpy.types.ANGELO_OT_cloth_refit.match_rest_pose
 #. src: bpy.types.ANGELO_OT_cloth_refit_multilayer.match_rest_pose
 msgid "Match A/T Rest Pose"
 msgstr "Cocokkan Pose Istirahat A/T"
+
+#. src: angelo_agent/cloth_refit_card.py
+msgid "Match A/T rest pose"
+msgstr "Cocokkan pose istirahat A/T"
 
 #. src: angelo_agent/char_conform_card.py
 #. src: bpy.types.ANGELO_OT_char_conform_run.match_by_uv
@@ -36281,13 +36337,13 @@ msgstr "Cocokkan menurut UV"
 msgid "Match by UVs requires an active UV map on '{name}'"
 msgstr "Cocokkan menurut UV memerlukan peta UV aktif pada '{name}'"
 
-#. src: angelo_agent/look_card.py
-msgid "Match exposure"
-msgstr "Samakan eksposur"
-
 #. src: bpy.types.ANGELO_OT_camera_look.match_exposure
 msgid "Match Exposure"
 msgstr "Samakan Eksposur"
+
+#. src: angelo_agent/look_card.py
+msgid "Match exposure"
+msgstr "Samakan eksposur"
 
 #. src: bpy.types.ANGELO_OT_shape_key_sync.match_mode
 msgid "Match Mode"
@@ -36423,13 +36479,13 @@ msgstr "morph material"
 msgid "Material Preset"
 msgstr "Preset Material"
 
-#. src: bpy.types.ANGELO_FlowSceneCaptureNode.shading:'MATERIAL'
-msgid "Material preview"
-msgstr "Pratinjau bahan"
-
 #. src: angelo_agent/image_to_pbr_card.py
 msgid "Material Preview"
 msgstr "Pratinjau Bahan"
+
+#. src: bpy.types.ANGELO_FlowSceneCaptureNode.shading:'MATERIAL'
+msgid "Material preview"
+msgstr "Pratinjau bahan"
 
 #. src: angelo_agent/decal_tool.py
 msgid "Material Preview shows the decals as they render"
@@ -36751,10 +36807,6 @@ msgstr "Ukur satu baris visual dalam font tooltip jendela selama penggambaran je
 msgid "Measure avatar body and garment circumferences against standard size charts to compute tailoring ease"
 msgstr "Ukur lingkar tubuh avatar dan garmen terhadap tabel ukuran standar untuk menghitung kelonggaran jahitan"
 
-#. src: angelo_agent/flesh.py
-msgid "Measure body"
-msgstr "Ukur tubuh"
-
 #. src: source/blender/modifiers/intern/MOD_flesh.cc
 msgid "Measure Body"
 msgstr "Ukur Tubuh"
@@ -36763,6 +36815,10 @@ msgstr "Ukur Tubuh"
 msgctxt "Operator"
 msgid "Measure Body"
 msgstr "Ukur Tubuh"
+
+#. src: angelo_agent/flesh.py
+msgid "Measure body"
+msgstr "Ukur tubuh"
 
 #. src: bpy.types.ANGELO_OT_garment_measure_ease
 msgctxt "Operator"
@@ -37411,14 +37467,14 @@ msgctxt "Angelo"
 msgid "Metallic"
 msgstr "Metalik"
 
+#. src: bpy.types.ANGELO_OT_image_to_pbr_generate.generate_metallic
+msgid "Metallic Map"
+msgstr "Peta Metalik"
+
 #. src: angelo_agent/image_to_pbr_ui.py
 #. src: bpy.types.ANGELO_OT_image_to_pbr_preview.channel:'METALLIC'
 msgid "Metallic map"
 msgstr "Peta metalik"
-
-#. src: bpy.types.ANGELO_OT_image_to_pbr_generate.generate_metallic
-msgid "Metallic Map"
-msgstr "Peta Metalik"
 
 #. src: bpy.types.ANGELO_OT_export_dxf.units:'METERS'
 msgid "Meters"
@@ -37895,15 +37951,15 @@ msgstr "Simulasi MLS-MPM"
 msgid "MLS-MPM Snow, Sand & Continuum Physics"
 msgstr "Fisika Salju, Pasir & Kontinum MLS-MPM"
 
-#. src: angelo_agent/garment_pattern_editor_layout.py
-#. src: angelo_agent/jewelry_card_spec.py
-msgid "mm"
-msgstr "mm"
-
 #. src: angelo_agent/sky_card_dates.py
 msgctxt "Date entry"
 msgid "MM"
 msgstr "BB"
+
+#. src: angelo_agent/garment_pattern_editor_layout.py
+#. src: angelo_agent/jewelry_card_spec.py
+msgid "mm"
+msgstr "mm"
 
 #. src: angelo_agent/jewelry_card_spec.py
 msgid "mm Scale"
@@ -38706,17 +38762,17 @@ msgstr "Dudukan Dasar Kuku"
 msgid "Name"
 msgstr "Nama"
 
+#. src: angelo_agent/detail_keys.py
+msgctxt "Angelo"
+msgid "Name"
+msgstr "Nama"
+
 #. src: angelo_agent/scatter_card.py
 #. src: angelo_agent/scatter_card_system.py
 #. src: angelo_agent/ui.py
 #. src: scripts/startup/bl_ui/space_userpref.py
 msgid "name"
 msgstr "nama"
-
-#. src: angelo_agent/detail_keys.py
-msgctxt "Angelo"
-msgid "Name"
-msgstr "Nama"
 
 #. src: angelo_agent/personal_endpoint_sheet.py
 #. src: angelo_agent/providers_sheet.py
@@ -39044,16 +39100,16 @@ msgstr "Bevel baru: lebar {width}, {segments} segmen"
 msgid "New character"
 msgstr "Karakter baru"
 
-#. src: angelo_agent/chat_notices.py
-#. src: angelo_agent/conversations_popover.py
-#. src: angelo_agent/ui_text.py
-msgid "New chat"
-msgstr "Obrolan baru"
-
 #. src: angelo_agent/ui.py
 #. src: bpy.types.ANGELO_OT_new_chat
 msgctxt "Operator"
 msgid "New Chat"
+msgstr "Obrolan baru"
+
+#. src: angelo_agent/chat_notices.py
+#. src: angelo_agent/conversations_popover.py
+#. src: angelo_agent/ui_text.py
+msgid "New chat"
 msgstr "Obrolan baru"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -40043,12 +40099,6 @@ msgstr "Non-Linier (KES)"
 msgid "None"
 msgstr "Tidak ada"
 
-#. src: angelo_agent/rig_auto_receipt.py
-#. src: angelo_agent/skeleton_checks.py
-#. src: angelo_agent/uv_checker_card.py
-msgid "none"
-msgstr "tidak ada"
-
 #. src: angelo_agent/light_card.py
 #. src: angelo_agent/light_ui.py
 #. src: bpy.types.ANGELO_OT_light_shape.gobo:'NONE'
@@ -40058,6 +40108,12 @@ msgstr "tidak ada"
 msgctxt "Angelo"
 msgid "None"
 msgstr "Tidak Ada"
+
+#. src: angelo_agent/rig_auto_receipt.py
+#. src: angelo_agent/skeleton_checks.py
+#. src: angelo_agent/uv_checker_card.py
+msgid "none"
+msgstr "tidak ada"
 
 #. src: angelo_agent/skeleton_checks.py
 msgid "none ({format})"
@@ -40212,13 +40268,13 @@ msgstr "Tidak terhubung: kuncinya hilang. Salin penyiapan menghubungkannya lagi;
 msgid "Not enough credits"
 msgstr "Kredit tidak cukup"
 
-#. src: angelo_agent/chosen_tools.py
-msgid "not enough free disk space"
-msgstr "ruang disk kosong tidak cukup"
-
 #. src: angelo_agent/component_packs_ui.py
 msgid "Not enough free disk space"
 msgstr "Ruang disk bebas tidak mencukupi"
+
+#. src: angelo_agent/chosen_tools.py
+msgid "not enough free disk space"
+msgstr "ruang disk kosong tidak cukup"
 
 #. src: bpy.types.SubsurfModifier.gpu_subdivision_status:'NOT_EVALUATED'
 #. src: source/blender/makesrna/intern/rna_modifier.cc
@@ -40842,10 +40898,6 @@ msgstr "Mode Oklusi"
 msgid "Off"
 msgstr "Nonaktif"
 
-#. src: angelo_agent/light_card.py
-msgid "off"
-msgstr "mati"
-
 #. src: angelo_agent/learn_cards.py
 #. src: angelo_agent/learn_resolver.py
 #. src: angelo_agent/sky_ui.py
@@ -40858,6 +40910,10 @@ msgstr "Mati"
 msgctxt "Flesh"
 msgid "Off"
 msgstr "Mati"
+
+#. src: angelo_agent/light_card.py
+msgid "off"
+msgstr "mati"
 
 #. src: angelo_agent/animator_pack_card_text.py
 msgid "Off (0.0)"
@@ -43085,14 +43141,14 @@ msgstr "Pembuatan Dedaunan AI berbayar memerlukan konfirmasi dialog biaya untuk 
 msgid "Paint"
 msgstr "Lukis"
 
-#. src: angelo_agent/scatter_paint_ui.py
-msgid "paint"
-msgstr "melukis"
-
 #. src: angelo_agent/scatter_card_system.py
 msgctxt "Angelo"
 msgid "Paint"
 msgstr "Lukis"
+
+#. src: angelo_agent/scatter_paint_ui.py
+msgid "paint"
+msgstr "melukis"
 
 #. src: angelo_agent/hair_texture_ui.py
 #. src: bpy.types.ANGELO_PG_hair_brush.mode:'LINE'
@@ -43258,13 +43314,13 @@ msgstr "Paladium 950"
 msgid "Palladium 950 (Pd950)"
 msgstr "Paladium 950 (Pd950)"
 
-#. src: angelo_agent/hand_grab_verdict.py
-msgid "palm"
-msgstr "telapak tangan"
-
 #. src: angelo_agent/ref_sandbox_card.py
 msgid "Palm"
 msgstr "Telapak Tangan"
+
+#. src: angelo_agent/hand_grab_verdict.py
+msgid "palm"
+msgstr "telapak tangan"
 
 #. src: angelo_agent/jewelry_card.py
 msgid "Palm Thickness"
@@ -43846,12 +43902,12 @@ msgid "Patterns, Arrange & Live Drape"
 msgstr "Pola, Tata & Uraian Langsung"
 
 #. src: angelo_agent/garment_pattern_editor_draw.py
-msgid "Pause"
-msgstr "Jeda"
-
-#. src: angelo_agent/garment_pattern_editor_draw.py
 msgid "PAUSE"
 msgstr "JEDA"
+
+#. src: angelo_agent/garment_pattern_editor_draw.py
+msgid "Pause"
+msgstr "Jeda"
 
 #. src: bpy.types.ANGELO_FlowRunLine.stop
 msgid "Pause after this step so you can choose a variant"
@@ -43984,12 +44040,12 @@ msgstr "Per Pulau"
 msgid "Per Keyframe Segment"
 msgstr "Per Segmen Frame Kunci"
 
-#. src: angelo_agent/scatter_card.py
-msgid "Per square metre"
-msgstr "Per meter persegi"
-
 #. src: bpy.types.ANGELO_OT_scatter.density
 msgid "Per Square Metre"
+msgstr "Per meter persegi"
+
+#. src: angelo_agent/scatter_card.py
+msgid "Per square metre"
 msgstr "Per meter persegi"
 
 #. src: angelo_agent/anime_card_ops.py
@@ -44549,23 +44605,23 @@ msgstr "Tempatkan decal"
 msgid "Place in Scene"
 msgstr "Tempatkan di adegan"
 
-#. src: angelo_agent/studio_workflows.py
-msgid "Place in scene"
-msgstr "Tempatkan di adegan"
-
 #. src: angelo_agent/flow_setup.py
 msgctxt "Angelo"
 msgid "Place in Scene"
 msgstr "Tempatkan di adegan"
 
-#. src: angelo_agent/flow_templates.py
-msgctxt "Angelo"
-msgid "Place in scene"
-msgstr "Tempatkan di adegan"
-
 #. src: bpy.types.ANGELO_OT_flow_place
 msgctxt "Operator"
 msgid "Place in Scene"
+msgstr "Tempatkan di adegan"
+
+#. src: angelo_agent/studio_workflows.py
+msgid "Place in scene"
+msgstr "Tempatkan di adegan"
+
+#. src: angelo_agent/flow_templates.py
+msgctxt "Angelo"
+msgid "Place in scene"
 msgstr "Tempatkan di adegan"
 
 #. src: angelo_agent/flow_nodes.py
@@ -45510,6 +45566,10 @@ msgstr "Korektif RBF ruang-pose pada {objects} diperbarui saat perubahan bingkai
 msgid "Posed Target Mesh"
 msgstr "Jaring 3D Target Berpose"
 
+#. src: angelo_agent/ref_sandbox_ui.py
+msgid "Posed {limb} with live cloth drape."
+msgstr "{limb} dipose dengan drape kain langsung."
+
 #. src: angelo_agent/rigging_ops.py
 msgid "Posed, but the rig holds these away from their targets: {bones}"
 msgstr "Sudah dipose, tetapi rig menahan ini jauh dari targetnya: {bones}"
@@ -45724,6 +45784,10 @@ msgstr "Kehadiran"
 #. src: bpy.types.ANGELO_OT_export_dxf.projection:'3D'
 msgid "Preserve 3D coordinates"
 msgstr "Pertahankan koordinat 3D"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve active multi-key shape keys on headless GLB and FBX exports while selectively baking modifiers on static meshes, and add GLB readback and case-safe overwrite guards."
+msgstr "Pertahankan shape key multi-kunci aktif pada ekspor GLB dan FBX headless sambil memanggang modifier secara selektif pada mesh statis, serta tambahkan pembacaan ulang GLB dan penjaga penimpaan aman."
 
 #. src: source/blender/makesrna/intern/rna_object_api.cc
 msgid "Preserve all data layers in the mesh, like UV maps and vertex groups. By default Angelo only computes the subset of data layers needed for viewport display and rendering, for better performance."
@@ -46018,15 +46082,15 @@ msgstr "7 hari sebelumnya"
 msgid "Price on Fab: {price}"
 msgstr "Harga di Fab: {price}"
 
+#. src: angelo_agent/foliage_gen_spec.py
+msgid "Price unknown"
+msgstr "Harga tidak diketahui"
+
 #. src: angelo_agent/flow_approvals.py
 #. src: angelo_agent/photo_drop_choices.py
 #. src: angelo_agent/provider_registry.py
 msgid "price unknown"
 msgstr "harga tidak diketahui"
-
-#. src: angelo_agent/foliage_gen_spec.py
-msgid "Price unknown"
-msgstr "Harga tidak diketahui"
 
 #. src: angelo_agent/media_disclosure.py
 msgid "Price unknown · confirmation before run"
@@ -46196,13 +46260,13 @@ msgstr "Profil: {profile}"
 msgid "Programmatically paint, erase, stamp, fill, or reapply multi-species foliage along a path"
 msgstr "Lukis, hapus, cap, isi, atau terapkan ulang dedaunan multi-spesies secara terprogram di sepanjang jalur"
 
-#. src: angelo_agent/session_page.py
-msgid "Progress"
-msgstr "Kemajuan"
-
 #. src: angelo_agent/studio_workflows.py
 msgid "PROGRESS"
 msgstr "PROGRES"
+
+#. src: angelo_agent/session_page.py
+msgid "Progress"
+msgstr "Kemajuan"
 
 #. src: angelo_agent/animator_sliders.py
 #. src: bpy.types.ANGELO_OT_anim_slider_apply.mode:'TIME_OFFSET_STAGGER'
@@ -47082,6 +47146,14 @@ msgstr "Variasi radius"
 #. src: bpy.types.ANGELO_OT_hair_texture_studio_bake.colorway:'RAINY_BLUE'
 msgid "Rainy Blue"
 msgstr "Rainy Blue"
+
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Raise Front"
+msgstr "Angkat ke depan"
+
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Raise Side"
+msgstr "Angkat ke samping"
 
 #. src: bpy.types.ANGELO_OT_detail_panels.raise_chance
 msgid "Raised"
@@ -48007,6 +48079,10 @@ msgstr "Ulangi lembar"
 #. src: angelo_agent/ref_sandbox_card.py
 msgid "Redrape"
 msgstr "Drape Ulang"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Reduce cold-start time across Windows, macOS and Linux by lazily initializing FFmpeg, OpenVDB and USD confinement on first use, checking Windows policies before importing networking modules and expanding packed bytecode caches."
+msgstr "Kurangi waktu startup dingin di Windows, macOS, dan Linux dengan menginisialisasi FFmpeg, OpenVDB, dan pembatasan USD saat pertama digunakan, memeriksa kebijakan Windows sebelum modul jaringan, dan memperluas cache bytecode."
 
 #. src: angelo_agent/engine_export_card.py
 msgid "Reduce triangles or texture resolution so the exported .glb or .fbx stays under 20 MB"
@@ -49074,14 +49150,14 @@ msgstr "render pratinjau “{name}”"
 msgid "Render Queue Offset"
 msgstr "Offset Antrean Render"
 
-#. src: angelo_agent/render_region.py
-#. src: angelo_agent/render_region_pills.py
-msgid "Render region"
-msgstr "Render wilayah"
-
 #. src: bpy.types.ANGELO_OT_render_region_input
 msgctxt "Operator"
 msgid "Render Region"
+msgstr "Render wilayah"
+
+#. src: angelo_agent/render_region.py
+#. src: angelo_agent/render_region_pills.py
+msgid "Render region"
 msgstr "Render wilayah"
 
 #. src: bpy.types.ANGELO_OT_render_region_again
@@ -49356,6 +49432,10 @@ msgstr "Ganti yang Ada"
 #. src: bpy.types.ANGELO_OT_export_action_clips.replace_existing
 msgid "Replace Existing Clip Files"
 msgstr "Ganti berkas klip yang ada"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Replace field-name Base64 exemptions with strict binary magic-byte detection so spoofed payloads stay redacted without corrupting real image data."
+msgstr "Ganti pengecualian Base64 berbasis nama bidang dengan deteksi magic-byte biner ketat agar payload palsu tetap disamarkan tanpa merusak data gambar asli."
 
 #. src: angelo_agent/providers_menu.py
 #. src: angelo_agent/providers_page_model.py
@@ -49747,14 +49827,14 @@ msgstr "{digits} disesuaikan"
 msgid "Respect the private mesh's hidden faces"
 msgstr "Hormati permukaan tersembunyi mesh pribadi"
 
-#. src: angelo_agent/cloth_refit_ui.py
-msgid "rest"
-msgstr "istirahat"
-
 #. src: bpy.types.ANGELO_OT_detail_cables.rest
 #. src: bpy.types.ANGELO_OT_hand_grab_prop.start_from:'REST'
 msgid "Rest"
 msgstr "Diam"
+
+#. src: angelo_agent/cloth_refit_ui.py
+msgid "rest"
+msgstr "istirahat"
 
 #. src: bpy.types.TensionModifier.rest_attribute
 msgid "Rest Attribute"
@@ -50203,15 +50283,15 @@ msgstr "Target ulang dan tanam-kaki aksi Manekin Pratinjau SOMA yang aktif ke ri
 msgid "Retarget and layer a 60 fps Handcraft motion onto the active character armature"
 msgstr "Target ulang dan lapisi gerakan Handcraft 60 fps ke kerangka karakter yang aktif"
 
-#. src: angelo_agent/learn_routes_angelo_text.py
-#. src: angelo_agent/rigging_ops.py
-msgid "Retarget animation"
-msgstr "Retarget animasi"
-
 #. src: bpy.types.ANGELO_OT_retarget_animation
 msgctxt "Operator"
 msgid "Retarget Animation"
 msgstr "Retarget Animasi"
+
+#. src: angelo_agent/learn_routes_angelo_text.py
+#. src: angelo_agent/rigging_ops.py
+msgid "Retarget animation"
+msgstr "Retarget animasi"
 
 #. src: bpy.types.ANGELO_OT_garment_procedural_shell.operation:'RETARGET_BODY_SHAPE'
 msgid "Retarget Body Shape"
@@ -50855,13 +50935,13 @@ msgstr "Tangan kanan"
 msgid "Right heel"
 msgstr "Tumit kanan"
 
-#. src: angelo_agent/rig_auto_session.py
-msgid "Right hip"
-msgstr "Pinggul kanan"
-
 #. src: bpy.types.ANGELO_OT_garment_procedural_shell.pocket_side:'RIGHT_HIP'
 msgid "Right Hip"
 msgstr "Pinggul Kanan"
+
+#. src: angelo_agent/rig_auto_session.py
+msgid "Right hip"
+msgstr "Pinggul kanan"
 
 #. src: bpy.types.ANGELO_OT_ref_board_load_images.right_path
 msgid "Right Image"
@@ -53145,14 +53225,14 @@ msgstr "Adegan"
 msgid "Scene Batch Pipeline Flow"
 msgstr "Alur Pipeline Batch Adegan"
 
-#. src: bpy.types.ANGELO_FlowSceneCaptureNode.framing:'CAMERA'
-msgid "Scene camera"
-msgstr "Kamera adegan"
-
 #. src: angelo_agent/blockout_video_card.py
 #. src: bpy.types.ANGELO_OT_blockout_video_render.camera_move:'SCENE_CAMERA'
 msgid "Scene Camera"
 msgstr "Kamera Adegan"
+
+#. src: bpy.types.ANGELO_FlowSceneCaptureNode.framing:'CAMERA'
+msgid "Scene camera"
+msgstr "Kamera adegan"
 
 #. src: angelo_agent/detail_keys.py
 msgctxt "Angelo"
@@ -53173,14 +53253,14 @@ msgstr "Tangkapan adegan"
 msgid "Scene changed while generating foliage"
 msgstr "Adegan berubah saat membuat dedaunan"
 
-#. src: angelo_agent/approval_families.py
-msgid "Scene changes"
-msgstr "Perubahan adegan"
-
 #. src: angelo_agent/chat_band_overflow.py
 #. src: bpy.types.ANGELO_OT_changes
 msgctxt "Operator"
 msgid "Scene Changes"
+msgstr "Perubahan adegan"
+
+#. src: angelo_agent/approval_families.py
+msgid "Scene changes"
 msgstr "Perubahan adegan"
 
 #. src: angelo_agent/v30_pipeline_card.py
@@ -54915,14 +54995,14 @@ msgctxt "Operator"
 msgid "Semantic Local & Studio Asset Search"
 msgstr "Pencarian Aset Semantik Lokal & Studio"
 
-#. src: angelo_agent/chat_composer.py
-msgid "send"
-msgstr "kirim"
-
 #. src: angelo_agent/chat_destinations.py
 #. src: angelo_agent/chat_pending.py
 msgid "Send"
 msgstr "Kirim"
+
+#. src: angelo_agent/chat_composer.py
+msgid "send"
+msgstr "kirim"
 
 #. src: angelo_agent/chat_composer.py
 msgid "Send (Enter)"
@@ -55121,13 +55201,13 @@ msgstr "Dikirim saat Angelo bekerja"
 msgid "Separate Accessory UV Map"
 msgstr "Pisahkan Map UV Aksesori"
 
-#. src: angelo_agent/bake_maps_text.py
-msgid "Separate maps"
-msgstr "Map terpisah"
-
 #. src: bpy.types.ANGELO_OT_bake_maps.packing:'SEPARATE'
 msgid "Separate Maps"
 msgstr "Map Terpisah"
+
+#. src: angelo_agent/bake_maps_text.py
+msgid "Separate maps"
+msgstr "Map terpisah"
 
 #. src: bpy.types.AngeloVRMConfig.avatar_permission:'onlySeparatelyLicensedPerson'
 msgid "Separately Licensed"
@@ -55387,14 +55467,14 @@ msgstr "Diatur oleh organisasi Anda di konsol Angelo"
 msgid "Set up by your organization's IT policy"
 msgstr "Diatur oleh kebijakan TI organisasi Anda"
 
-#. src: angelo_agent/flesh.py
-msgid "Set up flesh"
-msgstr "Atur daging"
-
 #. src: bpy.types.ANGELO_OT_flesh
 msgctxt "Operator"
 msgid "Set Up Flesh"
 msgstr "Atur Daging"
+
+#. src: angelo_agent/flesh.py
+msgid "Set up flesh"
+msgstr "Atur daging"
 
 #. src: angelo_agent/motion_between_text.py
 msgid "Set up in-betweens"
@@ -56841,12 +56921,12 @@ msgid "Simplify's Max Subdivision is {viewport} in the viewport and {render} in 
 msgstr "Max Subdivision dari Menyederhanakan bernilai {viewport} di jendela tampilan dan {render} saat render"
 
 #. src: angelo_agent/garment_pattern_editor_draw.py
-msgid "Simulate"
-msgstr "Simulasikan"
-
-#. src: angelo_agent/garment_pattern_editor_draw.py
 msgid "SIMULATE"
 msgstr "SIMULASI"
+
+#. src: angelo_agent/garment_pattern_editor_draw.py
+msgid "Simulate"
+msgstr "Simulasikan"
 
 #. src: source/blender/makesrna/intern/rna_wm_api.cc
 msgid "Simulate an input method event, as GHOST reports one (only with '--enable-event-simulate')"
@@ -56860,13 +56940,13 @@ msgstr "Simulasikan fisika kain atau benda lunak tetrahedral dengan tabrakan DAT
 msgid "Simulate Frames (Headless)"
 msgstr "Simulasikan Bingkai (Headless)"
 
-#. src: bpy.types.ANGELO_OT_fracture_bake_shards.rigid_body_start:'ACTIVE'
-msgid "Simulate immediately"
-msgstr "Simulasikan segera"
-
 #. src: bpy.types.ANGELO_OT_garment_pattern_template.simulate
 msgid "Simulate Immediately"
 msgstr "Simulasikan Segera"
+
+#. src: bpy.types.ANGELO_OT_fracture_bake_shards.rigid_body_start:'ACTIVE'
+msgid "Simulate immediately"
+msgstr "Simulasikan segera"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Simulate layered clothing, hair and ropes, fracture rigid bodies and add smoke, fire, liquids and particles."
@@ -58518,6 +58598,10 @@ msgid "Speed"
 msgstr "Kecepatan"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Speed up multi-agent scene assembly and privacy checks by up to 6x across macOS, Windows and Linux with native C++ scanning."
+msgstr "Percepat perakitan adegan multi-agen dan pemeriksaan privasi hingga 6x di macOS, Windows, dan Linux dengan pemindaian C++ native."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Speed up multi-view rendering, EEVEE animation playback, warm startup and undo memory while lowering GPU memory usage and Windows startup library load time across macOS, Windows and Linux."
 msgstr "Percepat render multi-tampilan, pemutaran animasi EEVEE, startup hangat, dan memori urungkan sambil menurunkan penggunaan memori GPU dan waktu muat perpustakaan saat startup Windows di macOS, Windows, dan Linux."
 
@@ -58580,14 +58664,14 @@ msgstr "Pelepah melengkung melingkar dari mahkota pusat"
 msgid "Splat Count"
 msgstr "Jumlah Splat"
 
-#. src: angelo_agent/splat_mesh.py
-msgid "Splats to mesh"
-msgstr "Splats ke mesh"
-
 #. src: bpy.types.ANGELO_OT_splat_to_mesh
 msgctxt "Operator"
 msgid "Splats to Mesh"
 msgstr "Splats ke Mesh"
+
+#. src: angelo_agent/splat_mesh.py
+msgid "Splats to mesh"
+msgstr "Splats ke mesh"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Splats to Mesh turns Gaussian splats into a collision mesh that fits its triangle budget and keeps the walls, or into a coloured mesh, and Export Splats writes them back as PLY."
@@ -59034,16 +59118,16 @@ msgstr "Mulai Dikte"
 msgid "Start Frame"
 msgstr "Frame awal"
 
+#. src: bpy.types.ANGELO_OT_hand_grab_prop.start_from
+#. src: bpy.types.ANGELO_OT_pixel_art.source
+msgid "Start From"
+msgstr "Mulai Dari"
+
 #. src: angelo_agent/chat_destinations.py
 #. src: angelo_agent/chosen_tools.py
 #. src: angelo_agent/pixel_art_card.py
 msgid "Start from"
 msgstr "Mulai dari"
-
-#. src: bpy.types.ANGELO_OT_hand_grab_prop.start_from
-#. src: bpy.types.ANGELO_OT_pixel_art.source
-msgid "Start From"
-msgstr "Mulai Dari"
 
 #. src: angelo_agent/chosen_tools.py
 msgid "Start from a base mesh"
@@ -59330,6 +59414,10 @@ msgstr "Kemiringan tercuram"
 msgid "Steering"
 msgstr "Mengarahkan"
 
+#. src: angelo_agent/arch_cad_card.py
+msgid "STEP"
+msgstr "STEP"
+
 #. src: angelo_agent/mograph_fields_card.py
 #. src: angelo_agent/motion_combo_text.py
 #. src: bpy.types.ANGELO_OT_anim_layer.step
@@ -59339,10 +59427,6 @@ msgstr "Mengarahkan"
 #. src: bpy.types.ANGELO_OT_motion_combo_revise_gap.style:'STEP'
 msgid "Step"
 msgstr "Langkah"
-
-#. src: angelo_agent/arch_cad_card.py
-msgid "STEP"
-msgstr "STEP"
 
 #. src: angelo_agent/detail_keys.py
 msgctxt "Angelo"
@@ -59802,6 +59886,10 @@ msgstr "Berhenti menunggu peramban dan tutup pendengar proses masuk"
 msgid "Stop Web Preview"
 msgstr "Hentikan Pratinjau Web"
 
+#. src: angelo_agent/flow_nodes.py
+msgid "STOPPED"
+msgstr "DIHENTIKAN"
+
 #. src: angelo_agent/activity_text.py
 #. src: angelo_agent/bake_maps_card.py
 #. src: angelo_agent/chat_goal.py
@@ -59812,10 +59900,6 @@ msgstr "Hentikan Pratinjau Web"
 #. src: angelo_agent/studio_state.py
 msgid "Stopped"
 msgstr "Dihentikan"
-
-#. src: angelo_agent/flow_nodes.py
-msgid "STOPPED"
-msgstr "DIHENTIKAN"
 
 #. src: angelo_agent/unreal_render_ui.py
 msgid "Stopped (starts automatically on render)"
@@ -60194,14 +60278,14 @@ msgstr "Rentang Regangan"
 msgid "Stretch shown as full red (0.25 is 25% longer than at rest)"
 msgstr "Regangan yang tampil merah penuh (0.25 berarti 25% lebih panjang daripada saat diam)"
 
+#. src: bpy.types.ANGELO_OT_cloth_refit.stiffness
+msgid "Stretch Stiffness"
+msgstr "Kekakuan Regangan"
+
 #. src: angelo_agent/cloth_fabric_ops.py
 #. src: bpy.types.ANGELO_OT_fabric_physics.stretch_scale
 msgid "Stretch stiffness"
 msgstr "Kekakuan regangan"
-
-#. src: bpy.types.ANGELO_OT_cloth_refit.stiffness
-msgid "Stretch Stiffness"
-msgstr "Kekakuan Regangan"
 
 #. src: bpy.types.ANGELO_Preferences.strict_rna_guardrails
 msgid "Strict RNA guardrails"
@@ -60714,6 +60798,10 @@ msgstr "Sediakan tekstur untuk mesin atau ekspor ke format yang menyertakannya"
 msgid "Support Claude Opus 5.6 and Sonnet 5.6 in Claude connections and require Claude Code 2.1.354 or newer so both models show up automatically."
 msgstr "Mendukung Claude Opus 5.6 dan Sonnet 5.6 di koneksi Claude serta mewajibkan Claude Code 2.1.354 atau lebih baru agar kedua model tampil otomatis."
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Support custom garment uploads, upgraded rigged hand geometry, reactive cloth physics and EEVEE study lighting looks inside Reference Studio."
+msgstr "Dukung unggahan pakaian kustom, geometri tangan ber-rig yang ditingkatkan, fisika kain reaktif, dan tampilan pencahayaan studi EEVEE di dalam Reference Studio."
+
 #. src: angelo_agent/char_pose_ops.py
 #. src: bpy.types.ANGELO_OT_char_pose_support.plane_z
 msgid "Support Floor Z (m)"
@@ -60726,6 +60814,10 @@ msgstr "Mendukung impor headless pada 15 format mesh dan CAD serta ekspor headle
 #. src: source/blender/editors/mesh/editmesh_bevel_edit.cc
 msgid "Support Ratio"
 msgstr "Rasio Penopang"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Support synchronous rendered looks and still-render jobs in headless background mode with Cycles time limits and confined staging."
+msgstr "Dukung tampilan render sinkron dan tugas render gambar diam dalam mode latar headless dengan batas waktu Cycles serta staging terisolasi."
 
 #. src: bpy.types.ANGELO_OT_detail_cables.surface
 #. src: bpy.types.ANGELO_OT_foliage_species_op.surface
@@ -61125,13 +61217,13 @@ msgstr "Sinkronkan"
 msgid "Sync 3D Mirror"
 msgstr "Sinkronkan Cermin 3D"
 
-#. src: angelo_agent/cloth_refit_card.py
-msgid "Sync body shape keys"
-msgstr "Sinkronkan shape key tubuh"
-
 #. src: bpy.types.ANGELO_OT_cloth_refit_export.sync_body_shape_keys
 msgid "Sync Body Shape Keys"
 msgstr "Sinkronkan Shape Key Tubuh"
+
+#. src: angelo_agent/cloth_refit_card.py
+msgid "Sync body shape keys"
+msgstr "Sinkronkan shape key tubuh"
 
 #. src: angelo_agent/v27_char_card.py
 msgid "Sync Face & Camera Speed"
@@ -61426,14 +61518,14 @@ msgstr "Peta Normal ruang tangen tanpa pergeseran"
 msgid "Target"
 msgstr "Target"
 
-#. src: angelo_agent/uv_checker_card.py
-msgid "target"
-msgstr "target"
-
 #. src: angelo_agent/detail_keys.py
 msgctxt "Angelo"
 msgid "Target"
 msgstr "Sasaran"
+
+#. src: angelo_agent/uv_checker_card.py
+msgid "target"
+msgstr "target"
 
 #. src: angelo_agent/animator_pack_card_text.py
 msgid "Target Action Layer"
@@ -61610,14 +61702,14 @@ msgstr "Tugas disimpan"
 msgid "Taut"
 msgstr "Kencang"
 
-#. src: angelo_agent/learn_ui.py
-msgid "Teach as you work (Cards)"
-msgstr "Ajari sambil bekerja (Kartu)"
-
 #. src: bpy.types.ANGELO_OT_learn_teach
 msgctxt "Operator"
 msgid "Teach as You Work (Cards)"
 msgstr "Ajari Sambil Bekerja (Kartu)"
+
+#. src: angelo_agent/learn_ui.py
+msgid "Teach as you work (Cards)"
+msgstr "Ajari sambil bekerja (Kartu)"
 
 #. src: angelo_agent/animator_selection_sets.py
 #. src: angelo_agent/markup_layout.py
@@ -61776,13 +61868,6 @@ msgstr "Ukuran Kisi Medan"
 msgid "Test / Refresh"
 msgstr "Uji / Segarkan"
 
-#. src: angelo_agent/endpoint_sheet.py
-#. src: angelo_agent/personal_endpoint_sheet.py
-#. src: angelo_agent/providers_page_endpoints.py
-#. src: angelo_agent/providers_page_personal.py
-msgid "Test connection"
-msgstr "Uji koneksi"
-
 #. src: bpy.types.ANGELO_OT_server_offload_config.test_connection
 msgid "Test Connection"
 msgstr "Uji koneksi"
@@ -61791,6 +61876,13 @@ msgstr "Uji koneksi"
 #. src: bpy.types.ANGELO_OT_personal_endpoint_test
 msgctxt "Operator"
 msgid "Test Connection"
+msgstr "Uji koneksi"
+
+#. src: angelo_agent/endpoint_sheet.py
+#. src: angelo_agent/personal_endpoint_sheet.py
+#. src: angelo_agent/providers_page_endpoints.py
+#. src: angelo_agent/providers_page_personal.py
+msgid "Test connection"
 msgstr "Uji koneksi"
 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
@@ -66790,26 +66882,26 @@ msgstr "Buang pratinjau ini; perubahan yang sudah diterapkan tetap ada"
 msgid "Throws away this preview only. Changes already applied stay."
 msgstr "Hanya membuang pratinjau ini. Perubahan yang sudah diterapkan tetap ada."
 
-#. src: angelo_agent/hand_grab_verdict.py
-msgid "thumb"
-msgstr "ibu jari"
-
 #. src: angelo_agent/ref_sandbox_card.py
 msgid "Thumb"
 msgstr "Ibu Jari"
+
+#. src: angelo_agent/hand_grab_verdict.py
+msgid "thumb"
+msgstr "ibu jari"
 
 #. src: angelo_agent/rig_transfer_joints_draw.py
 msgid "Thumb L"
 msgstr "Ibu Jari Kiri"
 
-#. src: angelo_agent/hand_grab_card.py
-msgid "Thumb opposition"
-msgstr "Oposisi ibu jari"
-
 #. src: bpy.types.ANGELO_OT_tactile_hand_feel.thumb_opposition
 #. src: bpy.types.ANGELO_OT_tactile_hand_feel_apply.thumb_opposition
 msgid "Thumb Opposition"
 msgstr "Oposisi Ibu Jari"
+
+#. src: angelo_agent/hand_grab_card.py
+msgid "Thumb opposition"
+msgstr "Oposisi ibu jari"
 
 #. src: angelo_agent/rig_transfer_joints_draw.py
 msgid "Thumb R"
@@ -67050,13 +67142,13 @@ msgstr "Ke"
 msgid "To bake the posed flesh, use Object > Convert > Mesh"
 msgstr "Untuk memanggang daging yang berpose, gunakan Objek > Konversi > Mesh"
 
-#. src: angelo_agent/motion_between_text.py
-msgid "To frame"
-msgstr "Hingga frame"
-
 #. src: bpy.types.ANGELO_OT_sky.frame_end
 msgid "To Frame"
 msgstr "Sampai frame"
+
+#. src: angelo_agent/motion_between_text.py
+msgid "To frame"
+msgstr "Hingga frame"
 
 #. src: angelo_agent/update_card.py
 msgid "To get updates automatically, move Angelo to your Applications folder and open it from there."
@@ -69063,10 +69155,18 @@ msgstr "Sedang memperbarui Ringkasan Proyek"
 msgid "Updating…"
 msgstr "Memperbarui…"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Upgrade Reference Studio with refined rigged hands, reactive pose-coupled cloth physics, custom garment uploads and EEVEE study looks."
+msgstr "Tingkatkan Reference Studio dengan tangan ber-rig yang disempurnakan, fisika kain reaktif terikat pose, unggahan pakaian kustom, dan tampilan studi EEVEE."
+
 #. src: source/blender/windowmanager/intern/wm_platform_support.cc
 msgctxt "WindowManager"
 msgid "Upgrading to the latest macOS version may improve Angelo support"
 msgstr "Meningkatkan ke versi macOS terbaru mungkin dapat meningkatkan dukungan Angelo"
+
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Upload"
+msgstr "Unggah"
 
 #. src: angelo_agent/team_library_approvals.py
 msgid "Upload the image attached to this chat ({target}) as “{title}” · {shared}"
@@ -69555,13 +69655,13 @@ msgstr "Gunakan Bingkai Playhead"
 msgid "Use Point"
 msgstr "Gunakan titik"
 
-#. src: bpy.types.ANGELO_OT_fabric_physics.reset
-msgid "Use preset defaults"
-msgstr "Gunakan bawaan prasetel"
-
 #. src: bpy.types.ANGELO_OT_stylized_hair_highlight.use_preset_defaults
 msgid "Use Preset Defaults"
 msgstr "Gunakan Bawaan Prasetel"
+
+#. src: bpy.types.ANGELO_OT_fabric_physics.reset
+msgid "Use preset defaults"
+msgstr "Gunakan bawaan prasetel"
 
 #. src: angelo_agent/project_brief_rebind_ui.py
 msgid "Use public brief"
@@ -69575,6 +69675,10 @@ msgstr "Gunakan Folder yang Disarankan"
 #. src: bpy.types.ANGELO_OT_export_vrma.use_scene_range
 msgid "Use Scene Frame Range"
 msgstr "Gunakan Rentang Bingkai Adegan"
+
+#. src: angelo_agent/ref_sandbox_card.py
+msgid "Use Selected"
+msgstr "Gunakan yang dipilih"
 
 #. src: angelo_agent/scatter_card.py
 msgid "Use Selection"
@@ -69883,13 +69987,13 @@ msgstr "Persiapan UV / Trim"
 msgid "UV Checker"
 msgstr "Pemeriksa UV"
 
-#. src: angelo_agent/uv_checker_card.py
-msgid "UV checker"
-msgstr "Pemeriksa UV"
-
 #. src: bpy.types.ANGELO_OT_uv_checker
 msgctxt "Operator"
 msgid "UV Checker"
+msgstr "Pemeriksa UV"
+
+#. src: angelo_agent/uv_checker_card.py
+msgid "UV checker"
 msgstr "Pemeriksa UV"
 
 #. src: angelo_agent/uv_checker.py
@@ -70448,14 +70552,14 @@ msgstr "Aksi Kamera VMD atau adegan"
 msgid "VMD verification failed for {file}: {reason}"
 msgstr "Verifikasi VMD gagal untuk {file}: {reason}"
 
-#. src: angelo_agent/chat_composer.py
-msgid "voice"
-msgstr "suara"
-
 #. src: angelo_agent/chat_destinations.py
 #. src: angelo_agent/providers_page_model.py
 msgid "Voice"
 msgstr "Suara"
+
+#. src: angelo_agent/chat_composer.py
+msgid "voice"
+msgstr "suara"
 
 #. src: angelo_agent/voice_ui.py
 msgid "Voice Dictation"
@@ -83817,3 +83921,15 @@ msgstr "≈ {amount}"
 
 #~ msgid "Flesh squashes knees and elbows as they bend, and a chair, a hand or another body dents the flesh with a bulge around it."
 #~ msgstr "Daging menekan lutut dan siku saat ditekuk, dan kursi, tangan, atau tubuh lain membuat cekungan di daging dengan gembung di sekitarnya."
+
+#: scripts/addons_core/angelo_agent/ref_sandbox_ui.py:390
+msgid "Upload Custom Garment"
+msgstr "Unggah Pakaian Kustom"
+
+#: CHANGELOG.md
+msgid "Respect OS display scaling and Blender Resolution Scale across Media Studio drawing, text, clipping, hit-testing and drag interactions on Windows, macOS and Linux."
+msgstr "Menghormati penskalaan tampilan OS dan Skala Resolusi Blender di seluruh penggambaran, teks, kliping, pengujian klik, dan interaksi seret Media Studio di Windows, macOS, dan Linux."
+
+#: CHANGELOG.md
+msgid "Fix Tripo Studio (MCP) image-to-3D generation by forwarding required presigned upload headers and passing a single image reference key for both Tripo 3.1 and Tripo P2."
+msgstr "Memperbaiki pembuatan gambar ke 3D di Tripo Studio (MCP) dengan meneruskan header unggahan prapenandatanganan yang diperlukan dan mengirimkan satu kunci referensi gambar untuk Tripo 3.1 maupun Tripo P2."

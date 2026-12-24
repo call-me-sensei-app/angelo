@@ -6,6 +6,8 @@
  * \ingroup bke
  */
 
+#include <atomic>
+#include <mutex>
 #include <optional>
 
 #include "MEM_guardedalloc.h"
@@ -79,8 +81,10 @@ static CLG_LogRef LOG = {"geom.volume"};
  * the actual grids are always saved in a VDB file. */
 
 struct VolumeGridVector : public std::list<GVolumeGrid> {
-  VolumeGridVector() : metadata(new openvdb::MetaMap())
+  VolumeGridVector()
   {
+    BKE_volumes_init();
+    metadata = std::make_shared<openvdb::MetaMap>();
     filepath[0] = '\0';
   }
 
@@ -120,7 +124,15 @@ struct VolumeGridVector : public std::list<GVolumeGrid> {
 void BKE_volumes_init()
 {
 #ifdef WITH_OPENVDB
-  openvdb::initialize();
+  static std::atomic<bool> initialized{false};
+  if (initialized.load(std::memory_order_acquire)) {
+    return;
+  }
+  static std::once_flag init_once;
+  std::call_once(init_once, []() {
+    openvdb::initialize();
+    initialized.store(true, std::memory_order_release);
+  });
 #endif
 }
 

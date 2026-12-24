@@ -354,10 +354,12 @@ class _PartOpsMixin:
             deliver_hooks = []
             try:
                 call_fn = rec["client"].call
+                call_kwargs = {}
                 if external_background._accepts_kwarg(call_fn, "deliver_out"):
-                    code, message, result = call_fn(tool, arguments, deliver_out=deliver_hooks)
-                else:
-                    code, message, result = call_fn(tool, arguments)
+                    call_kwargs["deliver_out"] = deliver_hooks
+                if not is_read and external_background._accepts_kwarg(call_fn, "defer_save"):
+                    call_kwargs["defer_save"] = True   # Flushed concurrently by prepare_saves() before merge.
+                code, message, result = call_fn(tool, arguments, **call_kwargs)
             except Exception as error:  # noqa: BLE001
                 code, message, result = "unavailable", str(error), {"tool": tool, "error": str(error)}
             finally:

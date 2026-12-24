@@ -180,8 +180,15 @@ class BackgroundSession:
         self._on_expired = on_expired
         self.dirty_calls = 0
         self._closed = False
+        self._exported_blends = set()
         self._lock = threading.RLock()
         self._idle_timer = None
+
+    def _touch_used(self):
+        with self._lock:
+            if not self._closed:
+                self.last_used = time.monotonic()
+                self._schedule_idle_check()
 
     def _schedule_idle_check(self):
         if self._closed or self.idle_seconds <= 0:
@@ -270,9 +277,7 @@ class BackgroundSession:
         except BaseException:
             self.client.stop(save_dirty=False)
             raise
-        with self._lock:
-            self.last_used = time.monotonic()
-            self._schedule_idle_check()
+        self._touch_used()
         if self.preview_enabled:
             self._start_preview()
         return self.status()
@@ -374,7 +379,11 @@ class BackgroundSession:
                                          toolset_version=TOOLSET_VERSION)
             self.last_used = time.monotonic()
             self._schedule_idle_check()
+        if tool == "angelo_job_start":
+            from . import worker_render
+            return worker_render.background_session_job_start(self, arguments)
         code, message, result = self.client.call(tool, arguments, deliver_out=deliver_out)
+        self._touch_used()
         if steering and code == "ok":
             with self._lock:
                 self.dirty_calls += 1
@@ -386,7 +395,7 @@ class BackgroundSession:
         projected_message = _project_text(message, roots)
         return protocol.envelope(code, projected_message, toolset_version=TOOLSET_VERSION, result=projected_result)
 
-    def export_file(self, *, target=None, export_format="AUTO", output=None, selection_only=False):
+    def export_file(self, *, target=None, export_format="AUTO", output=None, selection_only=False, overwrite=False):
         """Export the background scene to a confined file beside the working ``.blend`` (Option A)."""
         if self.is_expired():
             self.close()
@@ -406,13 +415,22 @@ class BackgroundSession:
             return protocol.envelope(cli_code, message, toolset_version=TOOLSET_VERSION,
                                      result={"reason": code} if code in ("organization_policy", "not_connected") else None)
         from . import worker_export
+        roots = _projection_roots(self.state_directory, self.environ)
         try:
             out_path, norm_target, fmt = worker_export.prepare_background_output(
                 self.target.parent, target=target, export_format=export_format, output=output,
-                state_directory=self.state_directory, environ=self.environ,
+                overwrite=bool(overwrite), state_directory=self.state_directory, environ=self.environ,
             )
+            if overwrite and (
+                worker_export._same_file_or_path(out_path, self.source)
+                or worker_export._same_file_or_path(out_path, self.target)
+            ):
+                raise ValueError("Export output path must not overwrite the open source or working .blend file")
+            if overwrite and fmt == "BLEND" and os.path.lexists(out_path):
+                if not any(worker_export._same_file_or_path(out_path, p) for p in self._exported_blends):
+                    raise ValueError("overwrite=true for BLEND may only replace a .blend exported by this session")
         except ValueError as error:
-            return protocol.envelope("invalid", str(error), toolset_version=TOOLSET_VERSION)
+            return protocol.envelope("invalid", _project_text(str(error), roots), toolset_version=TOOLSET_VERSION)
         with self._lock:
             if self._closed:
                 return protocol.envelope("unavailable", "This background file session has closed.",
@@ -421,17 +439,20 @@ class BackgroundSession:
             self._schedule_idle_check()
         try:
             report = self.client.export_file(out_path, target=norm_target, export_format=fmt,
-                                             selection_only=bool(selection_only))
+                                             selection_only=bool(selection_only), overwrite=bool(overwrite))
         except Exception as error:  # noqa: BLE001
-            return protocol.envelope("unavailable", f"Background export failed: {error}",
+            return protocol.envelope("unavailable", _project_text(f"Background export failed: {error}", roots),
                                      toolset_version=TOOLSET_VERSION)
+        finally:
+            self._touch_used()
+        if fmt == "BLEND":
+            self._exported_blends.add(out_path.resolve(strict=False))
         if isinstance(report, dict) and report.get("exported_path"):
             try:
                 rel = Path(report["exported_path"]).resolve().relative_to(self.target.parent.resolve()).as_posix()
                 report = dict(report, relative_path=rel)
             except (OSError, ValueError):
                 pass
-        roots = _projection_roots(self.state_directory, self.environ)
         projected = external_requests.project(report, roots) if report is not None else None
         shown_out = (projected or {}).get("relative_path") or (projected or {}).get("exported_path") or out_path.name
         return protocol.envelope("ok", _project_text(f"Exported {fmt} to {shown_out}", roots),

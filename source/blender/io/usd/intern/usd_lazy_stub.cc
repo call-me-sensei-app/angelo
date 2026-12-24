@@ -50,6 +50,7 @@ struct EnvSnapshot {
 std::atomic<ConfinedPathJudge> g_saved_judge{nullptr};
 std::atomic<ConfinedUnavailable> g_saved_unavailable{nullptr};
 std::atomic<bool> g_bridge_loaded{false};
+std::atomic<bool> g_resolver_activated{false};
 std::atomic<bool> g_confined_active{false};
 EnvSnapshot g_startup_env;
 std::mutex g_env_mutex;
@@ -242,6 +243,7 @@ void activate_resolver_impl()
 
   const bool active = api->confined_resolver_active();
   g_confined_active.store(active, std::memory_order_release);
+  g_resolver_activated.store(true, std::memory_order_release);
 
   if (g_startup_env.captured) {
     write_env("PXR_AR_DISABLE_PLUGIN_RESOLVER", cur_disable);
@@ -369,6 +371,12 @@ bool confined_resolver_active()
     return false;
   }
   return g_confined_active.load(std::memory_order_acquire);
+}
+
+bool confined_resolver_ok()
+{
+  return !g_resolver_activated.load(std::memory_order_acquire) ||
+         g_confined_active.load(std::memory_order_acquire);
 }
 
 /* --- Lazily forwarded USD I/O, Hook, and CacheFile APIs --- */

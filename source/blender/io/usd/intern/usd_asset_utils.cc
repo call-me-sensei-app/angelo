@@ -4,6 +4,7 @@
 
 #include "usd_asset_utils.hh"
 #include "usd.hh"
+#include "usd_confined_resolver.hh"
 
 #include <pxr/usd/ar/asset.h>
 #include <pxr/usd/ar/packageUtils.h>
@@ -628,7 +629,7 @@ std::string get_relative_path(const std::string &path, const std::string &anchor
 
 void USD_path_abs(char *path, const char *basepath, bool for_import)
 {
-  if (!BLI_path_is_rel(path)) {
+  if (!BLI_path_is_rel(path) && confined_resolver_refusal() == nullptr) {
     pxr::ArResolvedPath resolved_path = for_import ? pxr::ArGetResolver().Resolve(path) :
                                                      pxr::ArGetResolver().ResolveForNewAsset(path);
 

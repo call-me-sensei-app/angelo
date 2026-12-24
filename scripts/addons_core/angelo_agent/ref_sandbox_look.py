@@ -12,6 +12,7 @@ from . import material_display_sync
 from .action_context import _STAGED_COPY_RE
 from .action_object_management import MASTER_COLLECTION
 from .anime_char_shaders import srgb_to_linear_rgba
+from .anime_npr_shader_group import wire_dual_outputs
 from .program_names import name_created
 from .ref_sandbox_spec import (
     CAMERA_VIEWS,
@@ -29,6 +30,26 @@ _PAPER_MAT = "Angelo_Ref_LineArt_Paper"
 _INK_MAT = "Angelo_Ref_LineArt_Ink"
 
 
+def _eevee_stepped_emit(tree, lo_pos, lo_col, hi_pos, hi_col, *, interp="CONSTANT", strength=1.12, albedo=0.32):
+    """Build real-time EEVEE Diffuse -> ShaderToRGB -> ColorRamp -> Emission shader."""
+    diff = tree.nodes.new("ShaderNodeBsdfDiffuse")
+    diff.inputs["Color"].default_value = (albedo, albedo, albedo, 1.0)
+    s2r = tree.nodes.new("ShaderNodeShaderToRGB")
+    bw = tree.nodes.new("ShaderNodeRGBToBW")
+    ramp = tree.nodes.new("ShaderNodeValToRGB")
+    ramp.color_ramp.interpolation = interp
+    e0, e1 = ramp.color_ramp.elements[0], ramp.color_ramp.elements[1]
+    e0.position, e0.color = float(lo_pos), lo_col
+    e1.position, e1.color = float(hi_pos), hi_col
+    emit = tree.nodes.new("ShaderNodeEmission")
+    emit.inputs["Strength"].default_value = float(strength)
+    tree.links.new(diff.outputs["BSDF"], s2r.inputs["Shader"])
+    tree.links.new(s2r.outputs["Color"], bw.inputs["Color"])
+    tree.links.new(bw.outputs["Val"], ramp.inputs["Fac"])
+    tree.links.new(ramp.outputs["Color"], emit.inputs["Color"])
+    return emit
+
+
 def _ensure_notan_material(shadow_threshold=0.48, *, context=None):
     staged = context is not None and hasattr(context, "track_id")
     mat = bpy.data.materials.new(_NOTAN_MAT) if staged else (bpy.data.materials.get(_NOTAN_MAT) or bpy.data.materials.new(_NOTAN_MAT))
@@ -37,22 +58,22 @@ def _ensure_notan_material(shadow_threshold=0.48, *, context=None):
     mat.use_nodes = True
     tree = mat.node_tree
     tree.nodes.clear()
-    # Clean 2-tone value grouping working identically in EEVEE Next and Cycles.
+    # High-contrast 2-tone value study (warm alabaster lit vs deep cool ink shadow) in EEVEE & Cycles.
     th = max(0.05, min(0.95, float(shadow_threshold)))
-    lit_lin = srgb_to_linear_rgba((0.94, 0.93, 0.90, 1.0))
-    sh_lin = srgb_to_linear_rgba((0.20, 0.21, 0.24, 1.0))
-    sh_emit = 0.72
+    lit_lin = srgb_to_linear_rgba((0.96, 0.95, 0.92, 1.0))
+    sh_lin = srgb_to_linear_rgba((0.14, 0.16, 0.21, 1.0))
+    sh_emit = 0.78
     delta = (
-        max(0.02, lit_lin[0] * 0.92 - sh_lin[0] * sh_emit),
-        max(0.02, lit_lin[1] * 0.92 - sh_lin[1] * sh_emit),
-        max(0.02, lit_lin[2] * 0.92 - sh_lin[2] * sh_emit),
+        max(0.02, lit_lin[0] * 0.95 - sh_lin[0] * sh_emit),
+        max(0.02, lit_lin[1] * 0.95 - sh_lin[1] * sh_emit),
+        max(0.02, lit_lin[2] * 0.95 - sh_lin[2] * sh_emit),
         1.0,
     )
     toon = tree.nodes.new("ShaderNodeBsdfToon")
     toon.component = "DIFFUSE"
     toon.inputs["Color"].default_value = delta
-    toon.inputs["Size"].default_value = max(0.08, min(0.95, 1.05 - th))
-    toon.inputs["Smooth"].default_value = 0.015
+    toon.inputs["Size"].default_value = max(0.06, min(0.94, 1.02 - th))
+    toon.inputs["Smooth"].default_value = 0.008
 
     fill = tree.nodes.new("ShaderNodeEmission")
     fill.inputs["Color"].default_value = sh_lin
@@ -62,13 +83,14 @@ def _ensure_notan_material(shadow_threshold=0.48, *, context=None):
     tree.links.new(toon.outputs["BSDF"], add_n.inputs[0])
     tree.links.new(fill.outputs["Emission"], add_n.inputs[1])
 
-    out = tree.nodes.new("ShaderNodeOutputMaterial")
-    tree.links.new(add_n.outputs["Shader"], out.inputs["Surface"])
+    e_emit = _eevee_stepped_emit(tree, 0.0, sh_lin, max(0.06, min(0.94, th * 0.92)), lit_lin,
+                                 interp="CONSTANT", strength=1.22, albedo=0.20)
+    wire_dual_outputs(tree, e_emit.outputs["Emission"], add_n.outputs["Shader"])
     material_display_sync.sync(mat, material_display_sync.CREATED)
     return mat
 
 
-def _ensure_line_art_materials(*, context=None):
+def _ensure_line_art_materials(*, ao_dist=0.14, context=None):
     staged = context is not None and hasattr(context, "track_id")
     paper = bpy.data.materials.new(_PAPER_MAT) if staged else (bpy.data.materials.get(_PAPER_MAT) or bpy.data.materials.new(_PAPER_MAT))
     ink = bpy.data.materials.new(_INK_MAT) if staged else (bpy.data.materials.get(_INK_MAT) or bpy.data.materials.new(_INK_MAT))
@@ -77,29 +99,81 @@ def _ensure_line_art_materials(*, context=None):
             context.track_id(m)
         m.use_nodes = True
 
-    # Warm drawing paper with grazing-angle crease contour ink (EEVEE Next + Cycles identical;
-    # immune to Solidify inverted-hull shell occlusion that darkens Cycles AO rays).
+    # Crisp sketchbook Line Art: bright warm drawing paper + soft cool shadow read for 3D cloth folds
+    # + dark charcoal ink on fold crevices (AO) and grazing silhouettes (LayerWeight Facing).
     pt = paper.node_tree
     pt.nodes.clear()
+    paper_lin = srgb_to_linear_rgba((0.97, 0.96, 0.93, 1.0))
+    shade_lin = srgb_to_linear_rgba((0.76, 0.80, 0.86, 1.0))
+    ink_lin = srgb_to_linear_rgba((0.07, 0.08, 0.11, 1.0))
+
+    # Grazing contour ink factor (0 = flat facing camera, 1 = sharp silhouette/fold edge).
     lw = pt.nodes.new("ShaderNodeLayerWeight")
-    lw.inputs["Blend"].default_value = 0.24
-    ramp = pt.nodes.new("ShaderNodeValToRGB")
-    ramp.color_ramp.interpolation = "LINEAR"
-    ramp.color_ramp.elements[0].position = 0.72
-    ramp.color_ramp.elements[0].color = srgb_to_linear_rgba((0.96, 0.95, 0.92, 1.0))
-    ramp.color_ramp.elements[1].position = 0.90
-    ramp.color_ramp.elements[1].color = srgb_to_linear_rgba((0.16, 0.16, 0.18, 1.0))
-    emit = pt.nodes.new("ShaderNodeEmission")
-    emit.inputs["Strength"].default_value = 0.95
-    out = pt.nodes.new("ShaderNodeOutputMaterial")
-    pt.links.new(lw.outputs["Facing"], ramp.inputs["Fac"])
-    pt.links.new(ramp.outputs["Color"], emit.inputs["Color"])
-    pt.links.new(emit.outputs["Emission"], out.inputs["Surface"])
+    lw.inputs["Blend"].default_value = 0.36
+    edge_ramp = pt.nodes.new("ShaderNodeValToRGB")
+    edge_ramp.color_ramp.interpolation = "LINEAR"
+    e0, e1 = edge_ramp.color_ramp.elements[0], edge_ramp.color_ramp.elements[1]
+    e0.position, e0.color = 0.48, (0.0, 0.0, 0.0, 1.0)
+    e1.position, e1.color = 0.74, (1.0, 1.0, 1.0, 1.0)
+    pt.links.new(lw.outputs["Facing"], edge_ramp.inputs["Fac"])
+
+    ao = pt.nodes.new("ShaderNodeAmbientOcclusion")
+    ao.samples = 12
+    ao.inputs["Distance"].default_value = float(max(0.04, min(0.40, ao_dist)))
+    ao_ramp = pt.nodes.new("ShaderNodeValToRGB")
+    ao_ramp.color_ramp.interpolation = "LINEAR"
+    a0, a1 = ao_ramp.color_ramp.elements[0], ao_ramp.color_ramp.elements[1]
+    a0.position, a0.color = 0.62, (0.96, 0.96, 0.96, 1.0)
+    a1.position, a1.color = 0.94, (0.0, 0.0, 0.0, 1.0)
+    pt.links.new(ao.outputs["AO"], ao_ramp.inputs["Fac"])
+
+    # Combine grazing contour + fold crease ink via Maximum.
+    ink_mask = pt.nodes.new("ShaderNodeMath")
+    ink_mask.operation = "MAXIMUM"
+    ink_mask.use_clamp = True
+    pt.links.new(edge_ramp.outputs["Color"], ink_mask.inputs[0])
+    pt.links.new(ao_ramp.outputs["Color"], ink_mask.inputs[1])
+
+    # Subtle 2-tone paper-to-shadow base shader calibrated for crisp bright sketchbook white under AgX.
+    toon = pt.nodes.new("ShaderNodeBsdfToon")
+    toon.component = "DIFFUSE"
+    toon.inputs["Color"].default_value = (
+        max(0.02, paper_lin[0] * 1.45 - shade_lin[0] * 1.05),
+        max(0.02, paper_lin[1] * 1.45 - shade_lin[1] * 1.05),
+        max(0.02, paper_lin[2] * 1.45 - shade_lin[2] * 1.05),
+        1.0,
+    )
+    toon.inputs["Size"].default_value = 0.56
+    toon.inputs["Smooth"].default_value = 0.04
+    base_fill = pt.nodes.new("ShaderNodeEmission")
+    base_fill.inputs["Color"].default_value = shade_lin
+    base_fill.inputs["Strength"].default_value = 1.45
+    paper_shader = pt.nodes.new("ShaderNodeAddShader")
+    pt.links.new(toon.outputs["BSDF"], paper_shader.inputs[0])
+    pt.links.new(base_fill.outputs["Emission"], paper_shader.inputs[1])
+
+    crease_ink = pt.nodes.new("ShaderNodeEmission")
+    crease_ink.inputs["Color"].default_value = ink_lin
+    crease_ink.inputs["Strength"].default_value = 0.96
+
+    mix_paper_ink = pt.nodes.new("ShaderNodeMixShader")
+    pt.links.new(ink_mask.outputs["Value"], mix_paper_ink.inputs["Fac"])
+    pt.links.new(paper_shader.outputs["Shader"], mix_paper_ink.inputs[1])
+    pt.links.new(crease_ink.outputs["Emission"], mix_paper_ink.inputs[2])
+
+    ep_emit = _eevee_stepped_emit(pt, 0.16, shade_lin, 0.48, paper_lin, interp="LINEAR", strength=1.45, albedo=0.34)
+    ep_mix = pt.nodes.new("ShaderNodeMixShader")
+    pt.links.new(ink_mask.outputs["Value"], ep_mix.inputs["Fac"])
+    pt.links.new(ep_emit.outputs["Emission"], ep_mix.inputs[1])
+    pt.links.new(crease_ink.outputs["Emission"], ep_mix.inputs[2])
+    wire_dual_outputs(pt, ep_mix.outputs["Shader"], mix_paper_ink.outputs["Shader"])
     material_display_sync.sync(paper, material_display_sync.CREATED)
 
     # Flipped-normal Solidify silhouette ink material: visible ONLY to front-facing Camera rays
     # so AO / diffuse / shadow rays from the inner Paper surface pass straight through unimpeded!
     ink.use_backface_culling = True
+    if hasattr(ink, "use_backface_culling_shadow"):
+        ink.use_backface_culling_shadow = True
     it = ink.node_tree
     it.nodes.clear()
     geom = it.nodes.new("ShaderNodeNewGeometry")
@@ -111,8 +185,8 @@ def _ensure_line_art_materials(*, context=None):
     vis.operation = "MULTIPLY"
     transp = it.nodes.new("ShaderNodeBsdfTransparent")
     i_emit = it.nodes.new("ShaderNodeEmission")
-    i_emit.inputs["Color"].default_value = srgb_to_linear_rgba((0.12, 0.12, 0.14, 1.0))
-    i_emit.inputs["Strength"].default_value = 0.90
+    i_emit.inputs["Color"].default_value = ink_lin
+    i_emit.inputs["Strength"].default_value = 0.98
     mix_s = it.nodes.new("ShaderNodeMixShader")
     it.links.new(geom.outputs["Backfacing"], inv_bf.inputs[1])
     it.links.new(lp.outputs["Is Camera Ray"], vis.inputs[0])
@@ -120,8 +194,7 @@ def _ensure_line_art_materials(*, context=None):
     it.links.new(vis.outputs["Value"], mix_s.inputs["Fac"])
     it.links.new(transp.outputs["BSDF"], mix_s.inputs[1])
     it.links.new(i_emit.outputs["Emission"], mix_s.inputs[2])
-    i_out = it.nodes.new("ShaderNodeOutputMaterial")
-    it.links.new(mix_s.outputs["Shader"], i_out.inputs["Surface"])
+    wire_dual_outputs(it, i_emit.outputs["Emission"], mix_s.outputs["Shader"])
     material_display_sync.sync(ink, material_display_sync.CREATED)
     return paper, ink
 
@@ -171,9 +244,14 @@ def apply_study_shading(objects, *, shading="DEFAULT", shadow_threshold=0.48, li
     if not meshes:
         return {"shading": mode, "objects": []}
 
+    _c, radius = _bounds_center_and_radius(meshes)
+    scale_f = max(0.35, min(2.4, radius / 0.42))
     notan_mat = _ensure_notan_material(shadow_threshold, context=context) if mode == "NOTAN" else None
-    paper_mat, ink_mat = _ensure_line_art_materials(context=context) if mode == "LINE_ART" else (None, None)
-    thick_m = max(0.0002, min(0.006, float(line_width_mm) * 0.001))
+    paper_mat, ink_mat = (
+        _ensure_line_art_materials(ao_dist=0.14 * scale_f, context=context)
+        if mode == "LINE_ART" else (None, None)
+    )
+    thick_m = max(0.0003, min(0.0065, float(line_width_mm) * 0.001 * scale_f))
 
     updated = []
     for obj in meshes:
@@ -212,11 +290,12 @@ def apply_study_shading(objects, *, shading="DEFAULT", shadow_threshold=0.48, li
                 mod = obj.modifiers.new(_OUTLINE_MOD, "SOLIDIFY")
             mod.thickness = thick_m
             mod.offset = 1.0
+            mod.use_even_offset = False
             mod.use_flip_normals = True
             mod.use_rim = False
             mod.material_offset = 1
             if hasattr(mod, "thickness_clamp"):
-                mod.thickness_clamp = 0.65
+                mod.thickness_clamp = 0.55
         obj[REF_LOOK_PROP] = mode
         updated.append(obj.name)
     return {"shading": mode, "shadow_threshold": round(float(shadow_threshold), 3),
@@ -258,9 +337,9 @@ def apply_study_lighting(scene, target_objs, preset="REMBRANDT", *, context=None
     scale_e = max(0.12, (dist / 2.2) ** 2)
 
     specs = (
-        ("Key", az_d, el_d, key_e * scale_e, (1.0, 0.98, 0.95), dist * 0.35),
-        ("Fill", -az_d * 0.85 - 25.0, max(8.0, el_d * 0.4), fill_e * scale_e, (0.90, 0.94, 1.0), dist * 0.55),
-        ("Rim", 180.0 - az_d * 0.4, 30.0, rim_e * scale_e, (0.96, 0.98, 1.0), dist * 0.30),
+        ("Key", az_d, el_d, key_e * scale_e, (1.0, 0.98, 0.95), dist * 0.22),
+        ("Fill", -az_d * 0.85 - 25.0, max(8.0, el_d * 0.4), fill_e * scale_e, (0.90, 0.94, 1.0), dist * 0.40),
+        ("Rim", 180.0 - az_d * 0.4, 30.0, rim_e * scale_e, (0.96, 0.98, 1.0), dist * 0.22),
     )
     lights = []
     for role, az_deg, el_deg, energy, col, size in specs:
@@ -281,6 +360,8 @@ def apply_study_lighting(scene, target_objs, preset="REMBRANDT", *, context=None
         ldata.energy = float(energy)
         ldata.color = col
         ldata.size = float(size)
+        ldata.use_shadow = (role == "Key")
+        if hasattr(ldata, "shadow_filter_radius"): ldata.shadow_filter_radius = 3.2
         az, el = math.radians(az_deg), math.radians(el_deg)
         # Front is -Y, +X is subject left.
         v_dir = Vector((math.cos(el) * math.sin(az), -math.cos(el) * math.cos(az), math.sin(el)))
@@ -298,13 +379,8 @@ def frame_reference_camera(scene, target_objs, *, camera_view="FRONT", lens_mm=5
         raise ValueError(f"Unknown camera view {camera_view!r}")
     center, radius = _bounds_center_and_radius(target_objs)
     angles = {
-        "FRONT": (0.0, 5.0),
-        "BACK": (180.0, 6.0),
-        "LEFT": (-90.0, 5.0),
-        "RIGHT": (90.0, 5.0),
-        "PALM": (0.0, 4.0),
-        "THUMB": (86.0, 4.0),
-        "PINKY": (-86.0, 4.0),
+        "FRONT": (0.0, 5.0), "BACK": (180.0, 6.0), "LEFT": (-90.0, 5.0), "RIGHT": (90.0, 5.0),
+        "PALM": (0.0, 4.0), "THUMB": (86.0, 4.0), "PINKY": (-86.0, 4.0),
     }
     az_d, el_d = angles[vkey]
     az, el = math.radians(az_d), math.radians(el_d)
@@ -316,9 +392,14 @@ def frame_reference_camera(scene, target_objs, *, camera_view="FRONT", lens_mm=5
     if area is not None and area.type == "VIEW_3D":
         r3d = area.spaces.active.region_3d
         if r3d is not None:
-            r3d.view_location = center
-            r3d.view_distance = dist
-            r3d.view_rotation = (center - cam_loc).to_track_quat("-Z", "Y")
+            reg = next((r for r in area.regions if r.type == "WINDOW"), None)
+            asp = (reg.width / max(1.0, float(reg.height))) if reg is not None else 1.0
+            fwd = (center - cam_loc).normalized()
+            right = fwd.cross(Vector((0.0, 0.0, 1.0)))
+            right = right.normalized() if right.length > 1e-5 else Vector((1.0, 0.0, 0.0))
+            r3d.view_location = center + right * (radius * 0.28)
+            r3d.view_distance = dist * max(1.05, asp * 0.78)
+            r3d.view_rotation = fwd.to_track_quat("-Z", "Y")
             area.spaces.active.lens = lens
 
     cam_name = "Angelo_Ref_Camera"
@@ -357,10 +438,8 @@ def frame_reference_camera(scene, target_objs, *, camera_view="FRONT", lens_mm=5
             scene.render.image_settings.file_format = "PNG"
             scene.render.filepath = out_path
             if cyc is not None:
-                cyc.samples = 6
-                cyc.use_denoising = False
-                cyc.max_bounces = 2
-                cyc.transparent_max_bounces = 4
+                cyc.samples, cyc.use_denoising = 6, False
+                cyc.max_bounces, cyc.transparent_max_bounces = 2, 4
             if bpy.app.background:
                 scene.render.engine = "CYCLES"
                 if cyc is not None:
@@ -386,3 +465,36 @@ def frame_reference_camera(scene, target_objs, *, camera_view="FRONT", lens_mm=5
         "look_at": [round(float(v), 4) for v in center],
         "capture_path": out_path,
     }
+
+
+def apply_study_viewport_look(scene, area=None, shading="DEFAULT"):
+    """Switch live 3D viewport into EEVEE rendered study lighting with studio backdrop."""
+    mode = str(shading or "DEFAULT").upper()
+    world = scene.world or bpy.data.worlds.get("Angelo_Ref_World") or bpy.data.worlds.new("Angelo_Ref_World")
+    scene.world = world
+    world.use_nodes = True
+    wt = world.node_tree
+    wt.nodes.clear()
+    lp = wt.nodes.new("ShaderNodeLightPath")
+    bg_lit = wt.nodes.new("ShaderNodeBackground")
+    bg_cam = wt.nodes.new("ShaderNodeBackground")
+    bg_lit.inputs["Color"].default_value = (0.04, 0.05, 0.07, 1.0)
+    bg_lit.inputs["Strength"].default_value = 0.08 if mode != "DEFAULT" else 0.35
+    bg_cam.inputs["Color"].default_value = (0.88, 0.85, 0.79, 1.0) if mode == "LINE_ART" else (0.018, 0.022, 0.030, 1.0)
+    bg_cam.inputs["Strength"].default_value = 1.45 if mode == "LINE_ART" else 0.70
+    mix = wt.nodes.new("ShaderNodeMixShader")
+    wt.links.new(lp.outputs["Is Camera Ray"], mix.inputs["Fac"])
+    wt.links.new(bg_lit.outputs["Background"], mix.inputs[1])
+    wt.links.new(bg_cam.outputs["Background"], mix.inputs[2])
+    wt.links.new(mix.outputs["Shader"], wt.nodes.new("ShaderNodeOutputWorld").inputs["Surface"])
+    if area is not None and area.type == "VIEW_3D":
+        if not bpy.app.background and scene.render.engine == "BLENDER_WORKBENCH":
+            scene.render.engine = "BLENDER_EEVEE"
+        eevee = getattr(scene, "eevee", None)
+        if eevee is not None:
+            for k, v in (("use_shadow_jitter_viewport", False), ("use_raytracing", False), ("shadow_ray_count", 4), ("shadow_step_count", 16)):
+                if hasattr(eevee, k): setattr(eevee, k, v)
+        sp = area.spaces.active
+        sp.shading.type, sp.shading.use_scene_lights_render, sp.shading.use_scene_world_render = "RENDERED", True, True
+        if hasattr(sp, "overlay"):
+            sp.overlay.show_extras = sp.overlay.show_relationship_lines = sp.overlay.show_object_origins = False

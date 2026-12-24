@@ -230,7 +230,7 @@ def tile(area, identity):
                None)
     if hit is None:
         return None
-    return qa_hit.point(qa_hit.mirrored_about(studio.view(area).get("mirror")), region_of(area), hit)
+    return qa_hit.point(qa_hit.mirrored_about(studio.view(area).get("mirror"), scaled=True), region_of(area), hit)
 
 
 def show_kind(area, kind):
@@ -500,7 +500,7 @@ def run():
     again = wide and (yield from wait(lambda: tile(studio_area, ids["poster"]), 10))
     if again:
         yield from drag(window, tile(studio_area, ids["poster"]),
-                        qa_hit.xy(qa_hit.mirrored_about(studio.view(studio_area).get("mirror")), studio_region,
+                        qa_hit.xy(qa_hit.mirrored_about(studio.view(studio_area).get("mirror"), scaled=True), studio_region,
                                   grid[0] + grid[2] - 40, grid[1] + 60))
     check("a_drop_back_on_the_grid_adds_nothing",
           bool(again) and len(studio.view(studio_area)["references"]) == references)

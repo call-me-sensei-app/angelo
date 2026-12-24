@@ -32,6 +32,7 @@
 #include "BKE_mesh_sample.hh"
 #include "BKE_modifier.hh"
 #include "BKE_report.hh"
+#include "BKE_volume.hh"
 
 #include "bmesh.hh"
 #include "bmesh_tools.hh"
@@ -252,6 +253,7 @@ Mesh *BKE_mesh_remesh_voxel(const Mesh *mesh,
                             ModifierData *modifier_data)
 {
 #ifdef WITH_OPENVDB
+  BKE_volumes_init();
   openvdb::math::Transform::Ptr transform;
   try {
     transform = openvdb::math::Transform::createLinearTransform(voxel_size);
@@ -299,6 +301,7 @@ Mesh *BKE_mesh_remesh_voxel(const Mesh *mesh,
                             ReportList *reports)
 {
 #ifdef WITH_OPENVDB
+  BKE_volumes_init();
   openvdb::math::Transform::Ptr transform;
   try {
     transform = openvdb::math::Transform::createLinearTransform(voxel_size);

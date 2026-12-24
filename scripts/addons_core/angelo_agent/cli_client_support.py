@@ -17,7 +17,7 @@ from .blender_release import RELEASE
 
 _VERSION_DIR_RE = re.compile(r"^\d+\.\d+$")
 _GLOBAL_VALUE_FLAGS = frozenset({"--client", "--format", "--state-dir", "--file", "--output"})
-_GLOBAL_BOOL_FLAGS = frozenset({"--in-place"})
+_GLOBAL_BOOL_FLAGS = frozenset({"--in-place", "--daemon", "--no-daemon"})
 
 
 def _bounded_lite_candidates(platform, exe_name, executable, module):
