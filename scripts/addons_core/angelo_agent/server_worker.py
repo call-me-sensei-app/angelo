@@ -37,6 +37,8 @@ from .server_worker_session import (
     vet_opened_blend,
 )
 
+OBSERVATION_SESSION_ID = "00000000-0000-0000-0000-000000000000"
+
 
 def parse_args(argv):
     parser = argparse.ArgumentParser(prog="angelo-server-worker")
@@ -233,7 +235,7 @@ class ServerWorkerHost:
             from .references import ReferenceStore
             obs_dir = Path(job_dir).resolve() / "_observations"
             obs_dir.mkdir(parents=True, exist_ok=True)
-            store = ReferenceStore(str(obs_dir), "headless-session")
+            store = ReferenceStore(str(obs_dir), OBSERVATION_SESSION_ID)
             self._obs_stores[key] = store
         return store
 

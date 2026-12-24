@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 sys.path.insert(0, str(ROOT / "scripts/angelo"))
 
 import angelo_server  # noqa: E402
-from angelo_agent import server_pool, server_worker  # noqa: E402
+from angelo_agent import server_pool, server_worker, server_worker_session  # noqa: E402
 
 
 class FakeWorker:
@@ -89,6 +89,29 @@ class AngeloServerHostTests(unittest.TestCase):
             self.assertEqual(server_worker.confine_input_path(str(in_ok), job_dir, [allowed]), in_ok.resolve())
             with self.assertRaises(ValueError):
                 server_worker.confine_input_path(str(root / "secret.blend"), job_dir, [allowed])
+
+    def test_session_views_have_a_store_that_outlives_the_worker(self):
+        with tempfile.TemporaryDirectory() as td:
+            job_dir = Path(td).resolve() / "job-view"
+
+            def open_store():
+                host = server_worker.ServerWorkerHost(None, None, job_dir.parent, (), stateful=True)
+                return host.observation_store(str(job_dir))
+
+            view = open_store().new_observation("front", data=b"\x89PNG\r\n\x1a\n")
+            path = open_store().checked_path(view)
+            self.assertTrue(path.is_relative_to(job_dir))
+            self.assertEqual(path.read_bytes(), b"\x89PNG\r\n\x1a\n")
+
+    def test_a_scene_program_preview_is_returned_once(self):
+        with tempfile.TemporaryDirectory() as td:
+            job_dir = Path(td).resolve() / "job-preview"
+            host = server_worker.ServerWorkerHost(None, None, job_dir.parent, (), stateful=True)
+            store = host.observation_store(str(job_dir))
+            view = store.new_observation("front", data=b"\x89PNG\r\n\x1a\n")
+            result = {"post": {"preview": {"attached": True, "path": view["path"], "views": [view]}}}
+            server_worker_session._collect_confined_images(result, store, [job_dir])
+            self.assertEqual(result["images_b64"], ["iVBORw0KGgo="])
 
     def test_warm_pool_recycle_and_http_routes(self):
         with tempfile.TemporaryDirectory() as td:

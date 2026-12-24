@@ -404,18 +404,6 @@ def _collect_confined_images(res, store, allowed_roots):
                 pass
     post_prev = (res.get("post") or {}).get("preview") if isinstance(res.get("post"), dict) else None
     if isinstance(post_prev, dict) and post_prev.get("attached"):
-        if store is not None and isinstance(post_prev.get("views"), list):
-            post_pics = list(worker_pictures.pictures_in({"views": post_prev["views"]}))
-            for ref in post_pics:
-                rp = Path(str(ref.get("path") or "")).resolve()
-                if not any(is_within(rp, r) for r in allowed_roots):
-                    raise ValueError("Refused post.preview image outside session directory")
-            if post_pics:
-                worker_pictures.carry({"views": post_prev["views"]}, store)
-                for ref in post_pics:
-                    b64 = ref.get("png_b64")
-                    if b64 and b64 not in images:
-                        images.append(b64)
         pp = post_prev.get("path")
         if pp and isinstance(pp, str):
             p = Path(pp).resolve()
