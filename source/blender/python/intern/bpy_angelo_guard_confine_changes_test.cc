@@ -295,6 +295,32 @@ TEST_F(ConfinementChangesTest, first_read_and_updates_require_exclusive_record_a
   EXPECT_EQ(record_text(), saved);
 }
 
+TEST_F(ConfinementChangesTest, failed_settle_retries_when_the_lock_is_available)
+{
+  const std::string sample = plain_ + "/sample";
+  const std::string lock = record_ + ".lock";
+  ASSERT_TRUE(changes_note(sample, Change::Content, {}));
+  std::ofstream(sample, std::ios::binary) << "sample bytes";
+  const std::string before = record_text();
+  ASSERT_EQ(BLI_delete(lock.c_str(), false, false), 0);
+  ASSERT_TRUE(BLI_dir_create_recursive(lock.c_str()));
+  changes_settle();
+  EXPECT_TRUE(changes_unreadable());
+  EXPECT_EQ(changes_wrote(sample), Made::Unknown);
+  EXPECT_FALSE(changes_note(sample + "2", Change::Named, {}));
+  EXPECT_EQ(record_text(), before);
+
+  ASSERT_EQ(BLI_delete(lock.c_str(), true, false), 0);
+  changes_settle();
+  EXPECT_FALSE(changes_unreadable());
+  EXPECT_EQ(changes_content_count(), 1u);
+  EXPECT_EQ(changes_wrote(sample), Made::Yes);
+  EXPECT_NE(record_text(), before);
+  changes_record_set(record_);
+  EXPECT_EQ(changes_wrote(sample), Made::Yes);
+  EXPECT_EQ(changes_content_count(), 1u);
+}
+
 TEST_F(ConfinementChangesTest, fails_closed_and_recovers)
 {
   /* A folder at the record's path: unreadable and unwritable whoever runs the test (root ignores modes). */

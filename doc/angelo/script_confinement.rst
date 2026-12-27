@@ -732,7 +732,9 @@ handed to a script.
     reading and updating the record. The lock stays on this sibling because replacing the record changes its
     file identity. Each process closes the handle to release the lock. The empty lock file can remain between
     runs. A busy process waits up to two seconds, then refuses the operation if it still needs the record.
-    Cached reads of an unchanged record need no lock.
+    If the lock is busy after a script writes, the process keeps those paths until it can record their
+    contents under the lock. Until then it refuses further changes. Cached reads of an unchanged record
+    need no lock when no writes are pending.
 
     A load is judged on the real path (links followed, the file system's own case). The record fails closed: a
     change that can't be added to it is refused (saying so), and while it can't be read, or what a region wrote

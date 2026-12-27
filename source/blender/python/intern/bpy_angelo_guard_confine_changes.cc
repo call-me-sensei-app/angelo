@@ -98,6 +98,7 @@ struct State {
     int quiet;
   };
   std::unordered_map<std::string, Watched> watched;
+  std::optional<std::vector<std::string>> to_settle;
   std::function<bool(const std::string &)> compactable;
   long long stamp[2] = {-1, -1};
   /* When a load last looked for another session's changes: a load looks at most every `FRESH_MS` (every import pays
@@ -616,6 +617,9 @@ static void recover(State &s)
   s.unreadable = !rewrite(s);
 }
 
+static std::atomic<bool> watching{false};
+static void settle_watched(State &s, const std::vector<std::string> &just_settled);
+
 class RecordAccess {
   std::unique_ptr<FILE, decltype(&std::fclose)> file_{nullptr, std::fclose};
 
@@ -660,12 +664,18 @@ class RecordAccess {
     if (!s.unreadable && changed_elsewhere(s)) {
       reread(s);
     }
+    if (!s.unreadable && s.to_settle) {
+      settle_keys(s, *s.to_settle);
+      settle_watched(s, *s.to_settle);
+      s.to_settle.reset();
+      watching.store(!s.watched.empty(), std::memory_order_relaxed);
+    }
     return !s.unreadable;
   }
 
   static bool refresh(State &s)
   {
-    if (s.loaded && !changed_elsewhere(s)) {
+    if (s.loaded && !s.to_settle && !changed_elsewhere(s)) {
       return !s.unreadable;
     }
     return RecordAccess().update(s);
@@ -744,6 +754,7 @@ void changes_record_set(const std::string &path)
   s.sizes.clear();
   s.forgiven.clear();
   s.watched.clear();
+  s.to_settle.reset();
   s.children.clear();
 }
 
@@ -857,8 +868,6 @@ static void settle_watched(State &s, const std::vector<std::string> &just_settle
   }
 }
 
-static std::atomic<bool> watching{false};
-
 void changes_settle()
 {
   if (pending.empty() && !watching.load(std::memory_order_relaxed)) {
@@ -866,17 +875,17 @@ void changes_settle()
   }
   State &s = state();
   std::lock_guard<std::mutex> guard(s.mutex);
-  RecordAccess access;
-  if (!access.update(s)) {
-    s.unreadable = true;
-    return;
+  if (!s.to_settle) {
+    s.to_settle.emplace().swap(pending);
   }
-  std::vector<std::string> keys;
-  keys.swap(pending);
+  else {
+    s.to_settle->insert(s.to_settle->end(), pending.begin(), pending.end());
+    pending.clear();
+  }
   pending_set.clear();
-  settle_keys(s, keys);
-  settle_watched(s, keys);
-  watching.store(!s.watched.empty(), std::memory_order_relaxed);
+  if (!RecordAccess().update(s)) {
+    watching.store(true, std::memory_order_relaxed);
+  }
 }
 
 Made changes_made(const std::string &path_key, const std::function<bool()> &by_content)
@@ -885,7 +894,7 @@ Made changes_made(const std::string &path_key, const std::function<bool()> &by_c
   State &s = state();
   std::lock_guard<std::mutex> guard(s.mutex);
   const auto now = std::chrono::steady_clock::now();
-  if (!s.loaded || now - s.looked >= FRESH) {
+  if (!s.loaded || s.to_settle || now - s.looked >= FRESH) {
     if (!RecordAccess::refresh(s)) {
       return Made::Unknown;
     }
@@ -1046,7 +1055,7 @@ bool changes_unreadable()
 {
   State &s = state();
   std::lock_guard<std::mutex> guard(s.mutex);
-  return s.loaded ? s.unreadable : !RecordAccess::refresh(s);
+  return s.loaded ? s.unreadable || s.to_settle.has_value() : !RecordAccess::refresh(s);
 }
 
 size_t changes_paths_count()
@@ -1070,6 +1079,7 @@ void changes_reset()
   s.sizes.clear();
   s.forgiven.clear();
   s.watched.clear();
+  s.to_settle.reset();
   s.children.clear();
   pending.clear();
   pending_set.clear();
