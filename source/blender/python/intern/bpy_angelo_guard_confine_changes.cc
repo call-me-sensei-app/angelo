@@ -23,10 +23,12 @@
 #include <filesystem>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -35,6 +37,12 @@
 #include "BLI_fileops.hh"
 
 #include <sys/stat.h>
+#ifdef _WIN32
+#  include <io.h>
+#  include <sys/locking.h>
+#else
+#  include <fcntl.h>
+#endif
 
 #include "bpy_angelo_guard_confine_changes.hh"
 #include "bpy_angelo_guard_confine_paths.hh"
@@ -608,6 +616,62 @@ static void recover(State &s)
   s.unreadable = !rewrite(s);
 }
 
+class RecordAccess {
+  std::unique_ptr<FILE, decltype(&std::fclose)> file_{nullptr, std::fclose};
+
+  bool acquire(const std::string &path)
+  {
+    file_.reset(open_ungated(path + ".lock", "ab"));
+    if (!file_) {
+      return false;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    for (;;) {
+#ifdef _WIN32
+      if (_locking(_fileno(file_.get()), _LK_NBLCK, 1) == 0) {
+        return true;
+      }
+#else
+      struct flock range{};
+      range.l_type = F_WRLCK;
+      range.l_whence = SEEK_SET;
+      range.l_len = 1;
+      if (fcntl(fileno(file_.get()), F_SETLK, &range) == 0) {
+        return true;
+      }
+#endif
+      if ((errno != EACCES && errno != EAGAIN && errno != EINTR) ||
+          std::chrono::steady_clock::now() >= deadline)
+      {
+        return false;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+
+ public:
+  bool update(State &s)
+  {
+    if (!s.file.empty() && !acquire(s.file)) {
+      return false;
+    }
+    load(s);
+    recover(s);
+    if (!s.unreadable && changed_elsewhere(s)) {
+      reread(s);
+    }
+    return !s.unreadable;
+  }
+
+  static bool refresh(State &s)
+  {
+    if (s.loaded && !changed_elsewhere(s)) {
+      return !s.unreadable;
+    }
+    return RecordAccess().update(s);
+  }
+};
+
 static void settle_keys(State &s, const std::vector<std::string> &keys)
 {
   std::string lines;
@@ -698,16 +762,9 @@ bool changes_note(const std::string &path_key,
   State &s = state();
   std::lock_guard<std::mutex> guard(s.mutex);
   s.compactable = compactable_fn;
-  load(s);
-  recover(s);
-  if (s.unreadable) {
+  RecordAccess access;
+  if (!access.update(s)) {
     return false;
-  }
-  if (changed_elsewhere(s)) {
-    reread(s);
-    if (s.unreadable) {
-      return false;
-    }
   }
   const char kind = change == Change::Moved  ? 'M' :
                     change == Change::Linked ? 'L' :
@@ -809,13 +866,16 @@ void changes_settle()
   }
   State &s = state();
   std::lock_guard<std::mutex> guard(s.mutex);
+  RecordAccess access;
+  if (!access.update(s)) {
+    s.unreadable = true;
+    return;
+  }
   std::vector<std::string> keys;
   keys.swap(pending);
   pending_set.clear();
-  if (!s.unreadable) {
-    settle_keys(s, keys);
-    settle_watched(s, keys);
-  }
+  settle_keys(s, keys);
+  settle_watched(s, keys);
   watching.store(!s.watched.empty(), std::memory_order_relaxed);
 }
 
@@ -824,14 +884,12 @@ Made changes_made(const std::string &path_key, const std::function<bool()> &by_c
   static constexpr std::chrono::milliseconds FRESH(FRESH_MS);
   State &s = state();
   std::lock_guard<std::mutex> guard(s.mutex);
-  load(s);
   const auto now = std::chrono::steady_clock::now();
-  if (now - s.looked >= FRESH) {
-    s.looked = now;
-    recover(s);
-    if (!s.unreadable && changed_elsewhere(s)) {
-      reread(s);
+  if (!s.loaded || now - s.looked >= FRESH) {
+    if (!RecordAccess::refresh(s)) {
+      return Made::Unknown;
     }
+    s.looked = now;
   }
   if (s.unreadable) {
     return Made::Unknown;
@@ -881,12 +939,7 @@ Made changes_wrote(const std::string &path_key)
 {
   State &s = state();
   std::lock_guard<std::mutex> guard(s.mutex);
-  load(s);
-  recover(s);
-  if (!s.unreadable && changed_elsewhere(s)) {
-    reread(s);
-  }
-  if (s.unreadable) {
+  if (!RecordAccess::refresh(s)) {
     return Made::Unknown;
   }
   const Facts facts = facts_of(path_key);
@@ -935,12 +988,8 @@ int changes_forget(const std::string &folder_key)
 {
   State &s = state();
   std::lock_guard<std::mutex> guard(s.mutex);
-  load(s);
-  recover(s);
-  if (!s.unreadable && changed_elsewhere(s)) {
-    reread(s);
-  }
-  if (s.unreadable) {
+  RecordAccess access;
+  if (!access.update(s)) {
     return -1;
   }
   int forgotten = 0;
@@ -997,8 +1046,7 @@ bool changes_unreadable()
 {
   State &s = state();
   std::lock_guard<std::mutex> guard(s.mutex);
-  load(s);
-  return s.unreadable;
+  return s.loaded ? s.unreadable : !RecordAccess::refresh(s);
 }
 
 size_t changes_paths_count()
