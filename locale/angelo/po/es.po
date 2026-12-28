@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/s a {resolution}"
 msgid "≈ {amount}"
 msgstr "≈ {amount}"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
+msgstr "Angelo 4.0.1 elimina la sobrecarga al guardar archivos y restablecer escenas en sesiones headless activas en macOS, Windows y Linux, reduciendo el tiempo de los flujos en segundo plano por debajo de Blender 5.3.1 mientras mantiene la durabilidad sincronizada con hardware en guardados interactivos."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
+msgstr "Acelera los guardados .blend en sesiones headless activas en macOS, Windows y Linux al eliminar volcados de disco y análisis de hooks redundantes en segundo plano."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
+msgstr "Acelera los restablecimientos de escena y guardados alternados en workers persistentes y sesiones CLI con caché multiranura de raíces de escritura consciente de enlaces simbólicos."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
+msgstr "Mantiene la durabilidad completa sincronizada con hardware para guardados interactivos de la GUI, guardados automáticos, preferencias y flujos opcionales en segundo plano."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
+msgstr "Omite por defecto los volcados de caché de escritura en hardware por guardado en modo headless en segundo plano en macOS, Windows y Linux manteniendo escrituras y renombrados atómicos de archivos temporales, con activación opcional por variable de entorno."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
+msgstr "Elimina duplicados en los manejadores de carga y guardado de raíces de escritura, comparte la resolución local de políticas y almacena en caché las raíces compartidas sin cambios entre restablecimientos y guardados manteniendo la verificación en vivo antes de ejecutar scripts confinados."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
+msgstr "Almacena en caché las consultas de carpetas de proyecto iniciales por metadatos de modificación, omite reescrituras redundantes al cargar archivos y omite recargas de fuentes del chat en sesiones headless en segundo plano."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
+msgstr "Restablece limpiamente los anclajes de documento de los workers activos cuando un worker del grupo cambia de parte o vuelve a estar inactivo para mantener sincronizadas las rutas relativas y raíces confinadas."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
+msgstr "Conserva la actualización diferida de raíces durante el modo modal del agente y la detección de cambios en destinos de enlaces simbólicos en carpetas de documentos, bibliotecas de recursos y directorios temporales."
+
 #~ msgctxt "Operator"
 #~ msgid "3D PBR Layer Painter"
 #~ msgstr "Pintor de capas PBR 3D"

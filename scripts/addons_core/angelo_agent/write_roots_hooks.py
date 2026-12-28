@@ -10,11 +10,110 @@ republish live roots while keeping the person's document anchor.
 No ``bpy`` at import: host-testable.
 """
 
+from collections import OrderedDict
+import os
+import sys
+import threading
+
 from . import write_roots_derived as derived
 
 _registered_handlers = []  # (list_name, callback) registered on bpy.app.handlers
 _init_timer_fn = [None]    # active one-shot RestrictBlend init timer callback
 _live_bpy_ref = [None]     # explicit bpy module passed to register() (tests) or None for sys.modules["bpy"]
+_cache_lock = threading.RLock()
+_boundary_cache = OrderedDict()  # sig -> (resolved_doc_folder, shared_snapshot), bounded to 4 slots (never pre-script)
+_MAX_BOUNDARY_SLOTS = 4
+
+
+def clear_boundary_sig():
+    with _cache_lock:
+        _boundary_cache.clear()
+
+
+def approved_place_roots():
+    try:
+        from . import places_store
+        return tuple(places_store.approved_write_roots())
+    except Exception:
+        return ()
+
+
+def _folder_sig(raw):
+    from . import write_roots_policy as policy
+    if not raw:
+        return ("", "", None)
+    text = str(raw)
+    if not policy._pathmod(sys.platform).isabs(text):
+        return (text, "", None)
+    real = derived._resolve_longest_existing(text, sys.platform)
+    return (text, real, policy.stat_dir_identity(text))
+
+
+def boundary_sig(bpy_mod, filepath, raw_temp_sig):
+    from . import script_confinement, write_roots_policy as policy
+    raw_parent = os.path.dirname(str(filepath)) if filepath else ""
+    restricted_ctx = derived.is_restricted_context(bpy_mod)
+    if restricted_ctx:
+        prefs_sig = ()
+    else:
+        prefs_items = []
+        for kind, raw in derived.scan.iter_live_preferences(bpy_mod):
+            cand = derived.scan._raw_to_folder_candidate(raw, base_filepath="", is_dir=True, platform=sys.platform)
+            prefs_items.append((kind, str(raw), _folder_sig(cand)))
+        prefs_sig = tuple(prefs_items)
+    temps_sig = tuple(_folder_sig(raw) for raw in raw_temp_sig)
+    places_sig = tuple(_folder_sig(root) for root in approved_place_roots())
+    return (
+        id(script_confinement._guard), id(script_confinement._hook),
+        policy._HOME, policy._TEMP, sys.platform, tuple(sorted(policy._ENVIRON.items())),
+        restricted_ctx, _folder_sig(raw_parent), temps_sig, prefs_sig, places_sig,
+    )
+
+
+def fast_boundary_check(bpy_mod, filepath, *, has_controllers, raw_temp_sig, shared_only):
+    if has_controllers or derived._is_script_made_file(filepath) or derived.is_restricted_context(bpy_mod):
+        return None, None
+    sig = boundary_sig(bpy_mod, filepath, raw_temp_sig)
+    if not shared_only or not derived.STATE.anchor_initialized() or derived.STATE.agent_replaced_document():
+        return None, sig
+    with _cache_lock:
+        entry = _boundary_cache.get(sig)
+        if type(entry) is tuple and len(entry) == 2 and type(entry[1]) is tuple:
+            _boundary_cache.move_to_end(sig)
+            return entry, sig
+    return None, sig
+
+
+def remember_boundary_sig(sig, resolved_folder, snapshot, *, filepath, bpy_mod, shared_only):
+    if (type(sig) is not tuple or type(snapshot) is not tuple or not shared_only
+            or derived._is_script_made_file(filepath) or derived.is_restricted_context(bpy_mod)):
+        return
+    if not derived.STATE.anchor_initialized() or derived.STATE.agent_replaced_document():
+        return
+    with _cache_lock:
+        _boundary_cache[sig] = (resolved_folder, snapshot)
+        _boundary_cache.move_to_end(sig)
+        while len(_boundary_cache) > _MAX_BOUNDARY_SLOTS:
+            _boundary_cache.popitem(last=False)
+
+
+def try_refresh_fast_path(bpy_mod, *, has_controllers, raw_temp_sig, shared_only, last_shared):
+    if not derived.STATE.anchor_initialized():
+        return False
+    anchored_path = derived.STATE.person_document_path()
+    hit, _sig = fast_boundary_check(
+        bpy_mod, anchored_path, has_controllers=has_controllers, raw_temp_sig=raw_temp_sig, shared_only=shared_only)
+    if hit is None:
+        return False
+    resolved_folder, snapshot = hit
+    return last_shared == snapshot and resolved_folder == derived.STATE.person_document_folder()
+
+
+def remember_refresh_sig(sig, bpy_mod, snapshot, *, shared_only):
+    if sig is None:
+        return
+    remember_boundary_sig(sig, derived.STATE.person_document_folder(), snapshot,
+                          filepath=derived.STATE.person_document_path(), bpy_mod=bpy_mod, shared_only=shared_only)
 
 
 def _handle_load_post(*_args):
@@ -35,6 +134,25 @@ def _handle_undo_redo_post(*_args):
 _handle_load_post._bpy_persistent = True
 _handle_save_post._bpy_persistent = True
 _handle_undo_redo_post._bpy_persistent = True
+
+
+def document_handlers_active(bpy_mod=None):
+    """True only while live ``load_post`` and ``save_post`` handlers for ``bpy_mod`` are actively registered."""
+    if not _registered_handlers:
+        return False
+    if bpy_mod is not None and _live_bpy_ref[0] is not None and _live_bpy_ref[0] is not bpy_mod:
+        return False
+    mod = bpy_mod if bpy_mod is not None else (_live_bpy_ref[0] or sys.modules.get("bpy"))
+    handlers = getattr(getattr(mod, "app", None), "handlers", None) if mod is not None else None
+    if handlers is None:
+        return False
+    load_list = getattr(handlers, "load_post", None)
+    save_list = getattr(handlers, "save_post", None)
+    if load_list is None or save_list is None:
+        return False
+    has_load = any(attr == "load_post" and cb in load_list for attr, cb in _registered_handlers)
+    has_save = any(attr == "save_post" and cb in save_list for attr, cb in _registered_handlers)
+    return has_load and has_save
 
 
 def _live_refresh(_family="*"):

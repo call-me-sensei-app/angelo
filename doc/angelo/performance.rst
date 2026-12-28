@@ -5111,3 +5111,33 @@ Windows and Linux wall-clock times have not yet been measured separately.
   accelerated ``2.4x`` to ``59.1x``; deferred external MCP catalog shrank from
   ``20,062 B`` to ``16,007 B`` (``-20.2%``).
 
+Angelo 4.0.1 warm headless save and reset speedups
+==================================================
+
+Angelo 4.0.1 removes warm headless ``.blend`` save and scene-reset overhead across
+macOS, Windows, and Linux without weakening interactive save durability or
+confined-script security:
+
+* **Background save durability policy** (``source/blender/windowmanager/intern/wm_files.cc``,
+  ``source/blender/blenloader/BLO_writefile.hh``): interactive GUI saves, auto-saves,
+  preferences, startup files, ``quit.blend``, and asset edits continue to run full
+  durable storage sync (``use_durable = true``: ordered file barrier plus folder sync).
+  Background/headless mainfile saves (``--background``) keep atomic temp-file writing
+  with error-checked ``write``/``close`` and atomic rename, while skipping per-save
+  hardware write-cache flushes by default across macOS, Windows, and Linux. Set
+  ``ANGELO_DURABLE_BACKGROUND_SAVE=1`` before startup when a headless pipeline requires
+  per-save hardware write-cache flushing.
+* **Write-roots boundary caching and handler deduplication**
+  (``write_roots.py``, ``write_roots_hooks.py``, ``write_roots_derived.py``,
+  ``write_roots_policy.py``, ``script_confinement_startup.py``, ``worker_switch.py``):
+  deduplicates ``save_post``/``load_post`` work between ``script_confinement_startup``
+  and ``write_roots_hooks`` (preserving ``agent_modal`` deferral), shares a single
+  call-local ``PolicyContext`` and ``realpath`` cache per full scan, and keeps a
+  bounded 4-slot symlink-aware boundary cache for unchanged shared roots across
+  alternating reset/save loops (pre-script ``refresh_before_script`` always performs
+  a live scan).
+* **Startup places and background load overhead** (``places_store.py``, ``ui.py``):
+  caches ``places.json`` by file ``mtime_ns``/size, skips redundant ``places.json``
+  rewrites on ``load_post`` once active places already match, and skips BLF chat font
+  reloads in ``--background`` mode.
+

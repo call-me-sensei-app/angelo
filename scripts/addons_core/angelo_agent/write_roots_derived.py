@@ -72,7 +72,19 @@ class DerivedState:
             self._agent_replaced_document = True
             self._anchor_initialized = True
 
-    def record_person_document(self, filepath, *, home=None, environ=None, platform=None, temp_dirs=()):
+    def restore_person_document(self, filepath, folder):
+        """Atomically restore validated ``(person_document_path, person_document_folder)`` on a boundary fast hit."""
+        path = str(filepath or "")
+        if folder is not None and not path:
+            raise ValueError("Cannot anchor a document folder for an empty filepath")
+        with self._lock:
+            self._person_document_path = path
+            self._person_document_folder = folder
+            self._anchor_initialized = True
+            self._agent_replaced_document = False
+
+    def record_person_document(self, filepath, *, home=None, environ=None, platform=None, temp_dirs=(),
+                               policy_ctx=None):
         """Record the document folder from a person-initiated open or save (NEVER an agent's)."""
         if _agent_active():
             return False
@@ -92,14 +104,16 @@ class DerivedState:
         if not parent:
             return False
         resolved = _resolve_longest_existing(parent, plat)
+        pctx = policy_ctx if policy_ctx is not None else policy.make_policy_context(
+            home=home, environ=environ, platform=plat, temp_dirs=temp_dirs)
         # RC1-04 & OP1-10: inspect un-dereferenced opened spelling (and intermediate symlink hops) BEFORE realpath!
         if (policy.has_raw_hidden_component(raw_parent, plat)
                 or policy.is_hidden_or_config_base(raw_parent, home=home, environ=environ, platform=plat,
-                                                   temp_dirs=temp_dirs)
+                                                   temp_dirs=temp_dirs, ctx=pctx)
                 or policy.is_hidden_or_config_base(parent, home=home, environ=environ, platform=plat,
-                                                   temp_dirs=temp_dirs)
+                                                   temp_dirs=temp_dirs, ctx=pctx)
                 or policy.is_hidden_or_config_base(resolved, home=home, environ=environ, platform=plat,
-                                                   temp_dirs=temp_dirs, already_real=True)
+                                                   temp_dirs=temp_dirs, ctx=pctx, already_real=True)
                 or policy._is_fs_root(policy._norm_key(resolved, plat), plat)):
             resolved = None
         with self._lock:

@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/giây ở {resolution}"
 msgid "≈ {amount}"
 msgstr "≈ {amount}"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
+msgstr "Angelo 4.0.1 loại bỏ chi phí phụ khi lưu tệp và đặt lại cảnh trong phiên headless nóng trên macOS, Windows và Linux, giúp quy trình chạy nền liên tục nhanh hơn Blender 5.3.1 trong khi vẫn giữ nguyên độ bền đồng bộ phần cứng đầy đủ cho thao tác lưu tương tác."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
+msgstr "Tăng tốc lưu .blend ở chế độ headless nóng trên macOS, Windows và Linux bằng cách bỏ các thao tác xả ổ đĩa nền và quét hook dư thừa."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
+msgstr "Tăng tốc thao tác đặt lại cảnh và lưu xen kẽ trong worker bền bỉ và phiên CLI bằng bộ nhớ đệm nhiều khe cho gốc ghi có nhận biết liên kết tượng trưng."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
+msgstr "Giữ nguyên độ bền lưu đồng bộ phần cứng đầy đủ cho lưu GUI tương tác, tự động lưu, tùy chọn và các quy trình nền bền bỉ được bật tùy chọn."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
+msgstr "Mặc định bỏ qua xả bộ đệm ghi phần cứng theo từng lần lưu ở chế độ headless nền trên macOS, Windows và Linux nhưng vẫn giữ ghi và đổi tên tệp tạm nguyên tử, với tùy chọn bật qua biến môi trường khi cần đồng bộ phần cứng."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
+msgstr "Loại bỏ trùng lặp trình xử lý gốc ghi khi tải và lưu, dùng chung phân giải chính sách cục bộ và lưu đệm các gốc dùng chung không đổi nhưng vẫn giữ xác minh trực tiếp đầy đủ trước khi chạy kịch bản tác nhân bị giới hạn."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
+msgstr "Lưu đệm tra cứu thư mục dự án khởi động theo siêu dữ liệu sửa đổi tệp, bỏ qua ghi đè thư mục dự án dư thừa khi tải tệp và bỏ qua tải lại phông chữ trò chuyện trong phiên headless nền."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
+msgstr "Đặt lại neo tài liệu của worker nóng một cách sạch sẽ khi worker trong nhóm chuyển phần hoặc trở về trạng thái nhàn rỗi để đường dẫn tương đối và gốc tài liệu bị giới hạn luôn đồng bộ."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
+msgstr "Giữ nguyên làm mới gốc trì hoãn trong chế độ modal của tác nhân và phát hiện thay đổi đích liên kết tượng trưng trên thư mục tài liệu, thư viện tài nguyên và thư mục tạm."
+
 #~ msgctxt "Operator"
 #~ msgid "3D PBR Layer Painter"
 #~ msgstr "Tô lớp PBR 3D"

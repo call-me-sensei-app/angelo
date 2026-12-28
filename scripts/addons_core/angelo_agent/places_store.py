@@ -46,6 +46,7 @@ ERR_TOO_BROAD = n_("That folder is too broad for {role}. Choose a project subfol
 ERR_INVALID = n_("Choose a valid folder path for {role}.")
 
 _ACTIVE_PLACES = None      # {"working", "renders", "exports", "references"} once configured/applied in this session.
+_DISK_CACHE = (None, None, None)  # (path_str, stat_key_or_None, raw_json_dict)
 
 
 def _pathmod(platform=None):
@@ -166,9 +167,24 @@ def places_config_path(state_dir=None):
     return storage.data_directory() / STATE_FILE
 
 
+def _read_places_json(path):
+    global _DISK_CACHE
+    key = str(path)
+    try:
+        st = os.stat(path)
+        stat_key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        stat_key = None
+    if _DISK_CACHE[0] == key and _DISK_CACHE[1] == stat_key:
+        return _DISK_CACHE[2]
+    raw = {} if stat_key is None else studio_state.read_json(path, {})
+    _DISK_CACHE = (key, stat_key, raw)
+    return raw
+
+
 def load_places(*, state_dir=None, defaults=True, home=None, environ=None, platform=None):
     """Read saved startup places configuration; fills missing keys with defaults when ``defaults=True``."""
-    raw = studio_state.read_json(places_config_path(state_dir), {})
+    raw = _read_places_json(places_config_path(state_dir))
     saved = raw.get("places") if isinstance(raw, dict) and isinstance(raw.get("places"), dict) else {}
     configured = bool(isinstance(raw, dict) and raw.get("configured") is True)
     fallback = default_places_paths(home=home, environ=environ, platform=platform) if defaults else {}
@@ -341,6 +357,16 @@ def sync_saved_places(*, state_dir=None, bpy_module=None):
     state = load_places(state_dir=state_dir, defaults=False)
     if not state["configured"]:
         return None
+    if state_dir is None and _ACTIVE_PLACES == state["places"]:
+        _sync_blender_preferences(bpy_module, _ACTIVE_PLACES)
+        return {
+            "configured": True,
+            "places": dict(_ACTIVE_PLACES),
+            "writable_roots": tuple(_ACTIVE_PLACES[role] for role in WRITABLE_KEYS),
+            "read_only_roots": tuple(_ACTIVE_PLACES[role] for role in READ_ONLY_KEYS),
+            "published_roots": (),
+            "config_path": str(places_config_path(None)),
+        }
     try:
         return apply_approved_places(
             state["places"], state_dir=state_dir, bpy_module=bpy_module, create_dirs=False,
@@ -351,8 +377,9 @@ def sync_saved_places(*, state_dir=None, bpy_module=None):
 
 
 def _reset_for_tests():
-    global _ACTIVE_PLACES
+    global _ACTIVE_PLACES, _DISK_CACHE
     _ACTIVE_PLACES = None
+    _DISK_CACHE = (None, None, None)
 
 
 apply_approved_places = grant_guard.entry(apply_approved_places)

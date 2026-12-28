@@ -131,7 +131,7 @@ def register_app_folders(bpy, private, write_only, families, trusted, output):
     return first, trusted
 
 
-def _refresh_write_roots(bpy):
+def _refresh_write_roots(bpy, *, allow_fast_path=False):
     """Publish each chat's write roots through the collector (``write_roots``), when the C confinement takes them.
     A build without the collector module publishes none: every chat then has the shared roots only (fail closed)."""
     from . import script_confinement
@@ -146,7 +146,10 @@ def _refresh_write_roots(bpy):
         if find_spec(f"{__package__}.write_roots") is not None:
             raise   # The collector exists but fails to import: never hide that.
         return
-    write_roots.refresh(bpy)
+    if allow_fast_path:
+        write_roots.refresh(bpy, allow_fast_path=True)
+    else:
+        write_roots.refresh(bpy)
 
 
 def refresh_active_roots(*_event):
@@ -162,7 +165,11 @@ def refresh_active_roots(*_event):
         if not timers.is_registered(_settle_active_roots):
             timers.register(_settle_active_roots, first_interval=0.0, persistent=True)
         return
-    _refresh_write_roots(bpy)
+    if _event:
+        # When write_roots_hooks owns live load_post/save_post handlers on this bpy, avoid duplicate work.
+        if (hooks := sys.modules.get(f"{__package__}.write_roots_hooks")) is not None and hooks.document_handlers_active(bpy):
+            return
+    _refresh_write_roots(bpy, allow_fast_path=bool(_event))
 
 
 def refresh_before_script(bpy):
@@ -171,7 +178,7 @@ def refresh_before_script(bpy):
 
     if script_confinement.confined() or script_confinement.agent_modal():
         return
-    _refresh_write_roots(bpy)
+    _refresh_write_roots(bpy, allow_fast_path=False)
 
 
 def _settle_active_roots():

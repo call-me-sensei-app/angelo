@@ -691,6 +691,170 @@ class WriteRootsRC1FixesTests(unittest.TestCase):
             self.assertEqual(len(doc_calls), 1)
             self.assertEqual(derived.STATE.person_document_folder(), str(proj))
 
+    # ---- v4.0.1 warm-headless boundary fast path & audit remediations (M2, S1-S7) ----
+    def test_v401_alternating_reset_save_fast_path_and_invalidation(self):
+        proj_a = self.home / "ProjA"
+        proj_b = self.home / "ProjB"
+        proj_a.mkdir()
+        proj_b.mkdir()
+        fake_bpy = _make_fake_bpy("")
+        with mock.patch.object(write_roots, "collect_shared", wraps=write_roots.collect_shared) as spy:
+            # 1. Warm reset ("") then save into ProjA populates 2 boundary cache slots.
+            write_roots.on_document_load(fake_bpy)
+            self.assertEqual(spy.call_count, 1)
+            self.assertIsNone(derived.STATE.person_document_folder())
+
+            fake_bpy.data.filepath = str(proj_a / "chair_0.blend")
+            write_roots.on_document_save(fake_bpy)
+            self.assertEqual(spy.call_count, 2)
+            self.assertEqual(derived.STATE.person_document_folder(), str(proj_a))
+
+            # 2. Alternating reset ("") <-> save in ProjA hits BOTH cache slots with zero collect_shared!
+            for idx in range(1, 5):
+                fake_bpy.data.filepath = ""
+                write_roots.on_document_load(fake_bpy)
+                self.assertIsNone(derived.STATE.person_document_folder())
+                self.assertEqual(derived.STATE.person_document_path(), "")
+                self.assertEqual([r for r in self.guard.snapshots[""] if r[0] == "document"], [])
+
+                fake_bpy.data.filepath = str(proj_a / f"chair_{idx}.blend")
+                write_roots.on_document_save(fake_bpy)
+                self.assertEqual(derived.STATE.person_document_folder(), str(proj_a))
+                self.assertEqual(derived.STATE.person_document_path(), str(proj_a / f"chair_{idx}.blend"))
+                self.assertEqual([r[1] for r in self.guard.snapshots[""] if r[0] == "document"], [str(proj_a)])
+            self.assertEqual(spy.call_count, 2)
+
+            # 3. Direct external _publish("", ..., force=True) (like places_store) invalidates cache (S4).
+            write_roots._publish("", self.guard.snapshots[""], force=True)
+            fake_bpy.data.filepath = str(proj_a / "chair_after_places.blend")
+            write_roots.on_document_save(fake_bpy)
+            self.assertEqual(spy.call_count, 3)
+
+            # 4. Saving to a different folder ProjB misses and updates anchor + shared roots.
+            fake_bpy.data.filepath = str(proj_b / "other.blend")
+            write_roots.on_document_save(fake_bpy)
+            self.assertEqual(spy.call_count, 4)
+            self.assertEqual(derived.STATE.person_document_folder(), str(proj_b))
+
+            # 5. Pre-script refresh_before_script NEVER uses fast path.
+            write_roots.refresh_before_script(fake_bpy)
+            self.assertEqual(spy.call_count, 5)
+
+    def test_v401_refresh_never_desyncs_anchor_and_worker_switch_resets(self):
+        proj_a = self.home / "WorkerPartA"
+        proj_b = self.home / "WorkerPartB"
+        proj_a.mkdir()
+        proj_b.mkdir()
+        fake_bpy = _make_fake_bpy(proj_a / "part_a.blend")
+
+        # Boot on Part A via refresh(allow_fast_path=True).
+        write_roots.refresh(fake_bpy, allow_fast_path=True)
+        self.assertEqual(derived.STATE.person_document_path(), str(proj_a / "part_a.blend"))
+        self.assertEqual(derived.STATE.person_document_folder(), str(proj_a))
+
+        # Without invalidate_for_lifecycle, refresh(allow_fast_path=True) on another path MUST NOT desync path/folder!
+        fake_bpy.data.filepath = str(proj_b / "part_b1.blend")
+        write_roots.refresh(fake_bpy, allow_fast_path=True)
+        fake_bpy.data.filepath = str(proj_b / "part_b2.blend")
+        write_roots.refresh(fake_bpy, allow_fast_path=True)
+        self.assertEqual(derived.STATE.person_document_path(), str(proj_a / "part_a.blend"))
+        self.assertEqual(derived.STATE.person_document_folder(), str(proj_a))
+
+        # Simulate worker_switch invalidating lifecycle between Part A and Part B -> both path & folder move to Part B!
+        write_roots.invalidate_for_lifecycle()
+        fake_bpy.data.filepath = str(proj_b / "part_b.blend")
+        write_roots.refresh(fake_bpy, allow_fast_path=True)
+        self.assertEqual(derived.STATE.person_document_path(), str(proj_b / "part_b.blend"))
+        self.assertEqual(derived.STATE.person_document_folder(), str(proj_b))
+        # Repeat load of Part B hits fast path cleanly while keeping path == folder == Part B.
+        with mock.patch.object(write_roots, "collect_shared", wraps=write_roots.collect_shared) as spy:
+            write_roots.refresh(fake_bpy, allow_fast_path=True)
+            self.assertEqual(spy.call_count, 0)
+        self.assertEqual(derived.STATE.person_document_path(), str(proj_b / "part_b.blend"))
+        self.assertEqual(derived.STATE.person_document_folder(), str(proj_b))
+
+    def test_v401_symlink_repoint_and_restricted_context_and_chat_toggle(self):
+        real_a = self.home / "RealA"
+        real_b = self.home / "RealB"
+        lib_a = self.home / "LibA"
+        lib_b = self.home / "LibB"
+        for d in (real_a, real_b, lib_a, lib_b):
+            d.mkdir()
+        doc_link = self.home / "DocLink"
+        lib_link = self.home / "LibLink"
+        os.symlink(real_a, doc_link)
+        os.symlink(lib_a, lib_link)
+
+        # Restricted context on save 1 must NOT poison boundary cache when unlocked on save 2.
+        fake_bpy = _make_fake_bpy(doc_link / "s.blend", asset_libraries=[SimpleNamespace(path=str(lib_link))],
+                                  restricted_context=True)
+        write_roots.on_document_save(fake_bpy)
+        self.assertEqual([r for r in self.guard.snapshots[""] if r[0] == "library"], [])
+
+        unlocked = _make_fake_bpy(doc_link / "s.blend", asset_libraries=[SimpleNamespace(path=str(lib_link))])
+        fake_bpy.context = unlocked.context
+        write_roots.on_document_save(fake_bpy)
+        self.assertEqual([r[1] for r in self.guard.snapshots[""] if r[0] == "library"], [str(lib_a)])
+        self.assertEqual([r[1] for r in self.guard.snapshots[""] if r[0] == "document"], [str(real_a)])
+
+        # S3: rename/re-point document parent symlink -> MUST miss and refresh to RealB!
+        os.unlink(doc_link)
+        os.symlink(real_b, doc_link)
+        write_roots.on_document_save(fake_bpy)
+        self.assertEqual([r[1] for r in self.guard.snapshots[""] if r[0] == "document"], [str(real_b)])
+
+        # S3: re-point library symlink -> MUST miss and refresh to LibB!
+        os.unlink(lib_link)
+        os.symlink(lib_b, lib_link)
+        write_roots.on_document_save(fake_bpy)
+        self.assertEqual([r[1] for r in self.guard.snapshots[""] if r[0] == "library"], [str(lib_b)])
+
+        # S6: tampering cache value with non-tuple is ignored cleanly.
+        with hooks._cache_lock:
+            for k in list(hooks._boundary_cache):
+                hooks._boundary_cache[k] = "tampered"
+        with mock.patch.object(write_roots, "collect_shared", wraps=write_roots.collect_shared) as spy:
+            write_roots.on_document_save(fake_bpy)
+            self.assertEqual(spy.call_count, 1)
+
+        # S7: ensure_chat_workspace disables fast path; forget_chat re-enables it after re-populating.
+        ws = self.home / "ToggleWS"
+        ws.mkdir()
+        write_roots.ensure_chat_workspace("chat-toggle", str(ws))
+        with mock.patch.object(write_roots, "collect_shared", wraps=write_roots.collect_shared) as spy:
+            write_roots.on_document_save(fake_bpy)
+            self.assertEqual(spy.call_count, 1)
+        write_roots.forget_chat("chat-toggle")
+        with mock.patch.object(write_roots, "collect_shared", wraps=write_roots.collect_shared) as spy:
+            write_roots.on_document_save(fake_bpy)  # populates
+            write_roots.on_document_save(fake_bpy)  # hits!
+            self.assertEqual(spy.call_count, 1)
+
+    def test_v401_startup_dedupe_preserves_agent_modal_and_checks_live_handlers(self):
+        from angelo_agent import script_confinement, script_confinement_startup as startup
+        proj = self.home / "ModalProj"
+        proj.mkdir()
+        fake_bpy = _make_fake_bpy(proj / "m.blend")
+        other_bpy = _make_fake_bpy(proj / "m.blend")
+        hooks.register(fake_bpy)
+        self.addCleanup(hooks.unregister, fake_bpy)
+
+        # S5: live handlers active on fake_bpy, False on another bpy or if save_post removed.
+        self.assertTrue(hooks.document_handlers_active(fake_bpy))
+        self.assertFalse(hooks.document_handlers_active(other_bpy))
+
+        # S2: during agent_modal(), refresh_active_roots MUST still register _settle_active_roots timer!
+        fake_bpy.app.timers.register = lambda fn, first_interval=0.0, **_kw: fake_bpy.app.timers.registered.append((fn, first_interval))
+        with mock.patch.dict(sys.modules, {"bpy": fake_bpy}), \
+                mock.patch.object(script_confinement, "confined", return_value=False), \
+                mock.patch.object(script_confinement, "agent_modal", return_value=True):
+            startup.refresh_active_roots("save_post")
+            self.assertTrue(fake_bpy.app.timers.is_registered(startup._settle_active_roots))
+
+        # S5: removing save_post handler makes document_handlers_active return False.
+        fake_bpy.app.handlers.save_post.clear()
+        self.assertFalse(hooks.document_handlers_active(fake_bpy))
+
 
 if __name__ == "__main__":
     unittest.main()

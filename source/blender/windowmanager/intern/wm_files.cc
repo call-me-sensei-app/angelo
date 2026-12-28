@@ -4068,7 +4068,15 @@ static bool wm_file_write(bContext *C,
   blend_write_params.remap_mode = remap_mode;
   blend_write_params.use_save_versions = true;
   blend_write_params.use_save_as_copy = use_save_as_copy;
-  blend_write_params.use_durable = true;
+  /* Interactive saves sync the temporary file and folder to storage (Blender #146697) so a power
+   * loss cannot leave a truncated file. Background/headless saves (--background) keep atomic
+   * temp-file write + error-checked write/close + atomic rename without per-save hardware cache
+   * flushes across macOS, Windows, and Linux; set ANGELO_DURABLE_BACKGROUND_SAVE=1 to opt in. */
+  static const bool durable_bg = []() {
+    const char *env = BLI_getenv("ANGELO_DURABLE_BACKGROUND_SAVE");
+    return env != nullptr && STREQ(env, "1");
+  }();
+  blend_write_params.use_durable = !G.background || durable_bg;
   blend_write_params.thumb = thumb;
   FileIdentity written{};
   bool written_valid = false;

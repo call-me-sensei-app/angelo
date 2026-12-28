@@ -1952,7 +1952,8 @@ def document_load_post(_):
     # Blender drops custom font IDs on .blend load even with load_ui=False.
     # Reload before pump/redraw; invalid metrics otherwise hide chat text and
     # incorrectly suppress wrapping in subsequent native review dialogs.
-    chat_view.reload_fonts()
+    if not getattr(getattr(sys.modules.get("bpy"), "app", None), "background", False):
+        chat_view.reload_fonts()
     if not _restoring_snapshot:
         from .memory_project_ui import schedule
         for controller in _controllers.values():

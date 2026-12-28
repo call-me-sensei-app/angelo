@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/s bij {resolution}"
 msgid "≈ {amount}"
 msgstr "≈ {amount}"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
+msgstr "Angelo 4.0.1 verwijdert overhead bij het opslaan van bestanden en resetten van scènes in warme headless-sessies op macOS, Windows en Linux, waardoor doorlooptijden van persistente achtergrondworkflows onder die van Blender 5.3.1 dalen met behoud van volledige hardware-gesynchroniseerde duurzaamheid bij interactief opslaan."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
+msgstr "Versnelt warme headless .blend-opslag op macOS, Windows en Linux door overbodige schijf-flushes en hook-scans op de achtergrond te verwijderen."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
+msgstr "Versnelt afwisselende scèneresets en opslagacties in persistente workers en CLI-sessies met multi-slot symlink-bewuste caching van schrijfroots."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
+msgstr "Behoudt volledige hardware-gesynchroniseerde opslagduurzaamheid voor interactieve GUI-opslag, automatisch opslaan, voorkeuren en optionele duurzame achtergrondpipelines."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
+msgstr "Slaat hardwarematige schrijfcache-flushes per opslag standaard over bij headless-achtergrondopslag op macOS, Windows en Linux met behoud van atomaire tijdelijke schrijfbewerkingen en hernoemingen, met opt-in via een omgevingsvariabele."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
+msgstr "Ontdubbelt laad- en opslaghandlers voor schrijfroots, deelt lokale beleidsresolutie en cachet ongewijzigde gedeelde roots bij afwisselende scèneresets en opslag met volledige live-verificatie voordat beperkte agentscripts draaien."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
+msgstr "Cachet opzoekingen van startprojectmappen op basis van wijzigingsmetadata, slaat overbodige herschrijvingen bij het laden over en slaat het herladen van chatlettertypen over in headless-achtergrondsessies."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
+msgstr "Reset documentankers van warme workers netjes wanneer een worker uit de pool van onderdeel wisselt of inactief wordt zodat relatieve paden en beperkte documentroots gesynchroniseerd blijven."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
+msgstr "Behoudt uitgestelde rootvernieuwing in agent-modale modus en detectie van gewijzigde symlink-doelen in documentmappen, assetbibliotheken en tijdelijke mappen."
+
 #~ msgctxt "Operator"
 #~ msgid "3D PBR Layer Painter"
 #~ msgstr "3D PBR-lagenschilder"

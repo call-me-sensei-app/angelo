@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/ث بدقة {resolution}"
 msgid "≈ {amount}"
 msgstr "≈ {amount}"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
+msgstr "يزيل Angelo 4.0.1 العبء الإضافي عند حفظ الملفات وإعادة ضبط المشاهد في جلسات الوضع الخلفي الدافئة على macOS وWindows وLinux، مما يخفض زمن تشغيل مهام الخلفية المستمرة دون Blender 5.3.1 مع الحفاظ على المتانة الكاملة المتزامنة مع العتاد لعمليات الحفظ التفاعلية."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
+msgstr "يسرّع عمليات حفظ ملفات «.blend» في الوضع الخلفي الدافئ على macOS وWindows وLinux بإزالة تفريغات القرص المتكررة وفحوصات المعالجات في الخلفية."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
+msgstr "يسرّع تناوب إعادة ضبط المشهد والحفظ في العمال المستمرين وجلسات CLI عبر ذاكرة تخزين مؤقت متعددة الخانات لجذور الكتابة تراعي الروابط الرمزية."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
+msgstr "يحافظ على المتانة الكاملة المتزامنة مع العتاد لعمليات الحفظ التفاعلية في واجهة GUI والحفظ التلقائي والتفضيلات ومسارات الخلفية الاختيارية."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
+msgstr "يتجاوز افتراضياً تفريغ ذاكرة الكتابة العتادية عند كل عملية حفظ في الوضع الخلفي على macOS وWindows وLinux مع الحفاظ على الكتابة وإعادة التسمية الذرية للملفات المؤقتة، مع خيار التفعيل عبر متغير بيئة عند الحاجة."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
+msgstr "يزيل تكرار معالجات جذور الكتابة عند التحميل والحفظ ويشارك تحليل السياسات المحلي ويخزن الجذور المشتركة غير المتغيرة مؤقتاً مع الإبقاء على التحقق المباشر الكامل قبل تشغيل نصوص الوكيل المقيدة."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
+msgstr "يخزن استعلامات مجلدات المشروع الافتتاحية مؤقتاً حسب بيانات تعديل الملف، ويتجاوز إعادة كتابة مجلدات المشروع غير الضرورية عند التحميل وإعادة تحميل خطوط الدردشة في جلسات الوضع الخلفي."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
+msgstr "يعيد ضبط نقاط ارتكاز المستندات للعمال الدافئين بنظافة عند تبديل الجزء أو العودة إلى الخمول لضمان تزامن المسارات النسبية وجذور المستندات المقيدة."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
+msgstr "يحافظ على التحديث المؤجل للجذور أثناء الوضع المشروط للوكيل واكتشاف تغيّر أهداف الروابط الرمزية في مجلدات المستندات ومكتبات الأصول والمجلدات المؤقتة."
+
 #~ msgctxt "Operator"
 #~ msgid "3D PBR Layer Painter"
 #~ msgstr "رسام طبقات 3D PBR"

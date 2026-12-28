@@ -1,10 +1,2405 @@
-{
-  "_about": "Public Ed25519 keys that may sign a Linux release's file manifest and its downloads (release_manifest.py; the minisign form of each is doc/angelo/linux_release_keys/<id>.pub). The private key is the EC_SIGN_ED25519 key linux-release in Google Cloud KMS (key ring angelo-release, project <project>), separate from the update feed's, and never leaves it; add its public key with scripts/angelo/sign_linux_release.py add-key --key-id <id> --pem <exported public key> (doc/angelo/updates_and_reports.rst, 'Linux release signing'). Mark a retired key \"revoked\", never delete it. Empty: this build trusts no Linux release, so it never installs one by itself, and a release build fails its release-ready check.",
-  "keys": [
-    {
-      "id": "linux-2026-11",
-      "public_key": "EAfyGeFY7hKWgRNZmN+nQc0tHqG3k13lMk9A4YkMnQE=",
-      "status": "active"
-    }
-  ]
-}
+commit 3791032e1a353fcd23daf93986dbd028e82d30ba
+Author: Jack Vinijtrongjit <jack@hyperbond.studio>
+Date:   Mon Dec 28 22:47:26 2026 +0700
+
+    release(v4.0.1): eliminate warm headless save/reset overhead, bump version to 4.0.1, and update 20-locale i18n
+    
+    Eliminate warm headless .blend save and scene-reset overhead across macOS,
+    Windows, and Linux without weakening interactive save durability or
+    confined-script security:
+    
+    - wm_files.cc / BLO_writefile.hh: keep full durable storage sync
+      (use_durable=true) on interactive GUI saves, auto-saves, preferences,
+      startup files, quit.blend, and asset edits; skip per-save hardware
+      write-cache flushes by default in --background mainfile saves while
+      retaining atomic temp-file write + error-checked write/close + rename,
+      with opt-in via ANGELO_DURABLE_BACKGROUND_SAVE=1.
+    - write_roots*.py / script_confinement_startup.py / worker_switch.py:
+      deduplicate save_post/load_post write-root handlers while preserving
+      agent_modal deferral and live handler checks, share call-local
+      PolicyContext and realpath caches, add a bounded 4-slot symlink-aware
+      boundary cache across alternating reset/save loops (pre-script refreshes
+      stay live), and invalidate warm worker anchors on switch_part/reset_idle.
+    - places_store.py / ui.py: cache places.json by mtime_ns/size, skip
+      redundant places.json rewrites on load_post when active places match,
+      and skip chat BLF font reloads in --background mode.
+    - Bump Angelo product version from 4.0.0 to 4.0.1 across identity,
+      app_version, angelo-lite, angelo-server, dictate/facecam helpers,
+      Docker manifests, dated CHANGELOG.md / release_notes.json, and all
+      20 locale catalogs (100.0% coverage, 0 errors, 0 release-label findings).
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index e1ef737fd6a7..6130284bc339 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -9,6 +9,25 @@ The format is checked by `scripts/angelo/changelog.py` and described in
+ [the updates and reports contract](doc/angelo/updates_and_reports.rst). Add the new release at the
+ top; run `python3 scripts/angelo/changelog.py export` after editing.
+ 
++## 4.0.1 — 2026-12-28
++Based on Blender 5.3.1.
++
++Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves.
++
++### Highlights
++- Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans.
++- Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching.
++- Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines.
++
++### Improved
++- Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync.
++- Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run.
++- Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions.
++
++### Fixed
++- Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized.
++- Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories.
++
+ ## 4.0.0 — 2026-12-28
+ Based on Blender 5.3.1.
+ 
+diff --git a/build_files/docker/angelo-server/README.md b/build_files/docker/angelo-server/README.md
+index da60d04e9854..3317ece91d4e 100644
+--- a/build_files/docker/angelo-server/README.md
++++ b/build_files/docker/angelo-server/README.md
+@@ -99,7 +99,7 @@ Build and push directly from any Linux build host (such as a GCP VM) with Docker
+ # Build once and push to GHCR, GCP Artifact Registry, and Alibaba Cloud ACR in a single run:
+ scripts/angelo/publish_server_images.sh \
+   --variant both \
+-  --tag 4.0.0 \
++  --tag 4.0.1 \
+   --registry ghcr.io/YOUR_ORG/angelo-server \
+   --registry asia-southeast1-docker.pkg.dev/YOUR_PROJECT/angelo/angelo-server \
+   --registry registry.ap-southeast-1.aliyuncs.com/YOUR_NAMESPACE/angelo-server \
+diff --git a/build_files/docker/angelo-server/deploy/alibabacloud-fc3-cpu.yaml b/build_files/docker/angelo-server/deploy/alibabacloud-fc3-cpu.yaml
+index b9a4bd0a2268..0feb4ea4e8e2 100644
+--- a/build_files/docker/angelo-server/deploy/alibabacloud-fc3-cpu.yaml
++++ b/build_files/docker/angelo-server/deploy/alibabacloud-fc3-cpu.yaml
+@@ -6,7 +6,7 @@
+ # `ap-northeast-1` Tokyo) with zero ICP requirement, auto-start on request, and scale-to-zero.
+ #
+ # 1. Push linux/amd64 image to Alibaba Cloud ACR:
+-#      scripts/angelo/publish_server_images.sh --variant cpu --tag 4.0.0 \
++#      scripts/angelo/publish_server_images.sh --variant cpu --tag 4.0.1 \
+ #        --registry registry.ap-southeast-1.aliyuncs.com/$ANGELO_ACR_NAMESPACE/angelo-server --push
+ # 2. Export secrets and deploy with Serverless Devs (`npm i -g @serverless-devs/s`):
+ #      export ANGELO_ACR_NAMESPACE=your-acr-namespace
+@@ -26,7 +26,7 @@ access: default
+ vars:
+   region: ${env(ALIBABA_CLOUD_REGION, 'ap-southeast-1')}
+   acrNamespace: ${env(ANGELO_ACR_NAMESPACE)}
+-  imageVersion: ${env(ANGELO_SERVER_VERSION, '4.0.0')}
++  imageVersion: ${env(ANGELO_SERVER_VERSION, '4.0.1')}
+ 
+ resources:
+   angelo_server_cpu:
+diff --git a/build_files/docker/angelo-server/deploy/alibabacloud-fc3-gpu.yaml b/build_files/docker/angelo-server/deploy/alibabacloud-fc3-gpu.yaml
+index 9cc447c7ae5e..fab4dc3a041d 100644
+--- a/build_files/docker/angelo-server/deploy/alibabacloud-fc3-gpu.yaml
++++ b/build_files/docker/angelo-server/deploy/alibabacloud-fc3-gpu.yaml
+@@ -6,7 +6,7 @@
+ # worker pool + idle/PreStop session parking + HeaderField session affinity.
+ #
+ # 1. Push linux/amd64 image to Alibaba Cloud ACR (enable ACR Enterprise Image Acceleration for fast cold starts):
+-#      scripts/angelo/publish_server_images.sh --variant gpu --tag 4.0.0 \
++#      scripts/angelo/publish_server_images.sh --variant gpu --tag 4.0.1 \
+ #        --registry registry.ap-southeast-1.aliyuncs.com/$ANGELO_ACR_NAMESPACE/angelo-server --push
+ # 2. Export secrets and deploy:
+ #      export ANGELO_ACR_NAMESPACE=your-acr-namespace
+@@ -28,7 +28,7 @@ access: default
+ vars:
+   region: ${env(ALIBABA_CLOUD_REGION, 'ap-southeast-1')}
+   acrNamespace: ${env(ANGELO_ACR_NAMESPACE)}
+-  imageVersion: ${env(ANGELO_SERVER_VERSION, '4.0.0')}
++  imageVersion: ${env(ANGELO_SERVER_VERSION, '4.0.1')}
+ 
+ resources:
+   angelo_server_gpu:
+diff --git a/build_files/docker/angelo-server/deploy/alibabacloud-ros.yaml b/build_files/docker/angelo-server/deploy/alibabacloud-ros.yaml
+index 891348155e96..54e277ae4c84 100644
+--- a/build_files/docker/angelo-server/deploy/alibabacloud-ros.yaml
++++ b/build_files/docker/angelo-server/deploy/alibabacloud-ros.yaml
+@@ -57,7 +57,7 @@ Parameters:
+     Type: String
+     Description: >-
+       Alibaba Cloud ACR linux/amd64 image URI for angelo-server, e.g.
+-      registry.ap-southeast-1.aliyuncs.com/<namespace>/angelo-server:4.0.0-gpu
++      registry.ap-southeast-1.aliyuncs.com/<namespace>/angelo-server:4.0.1-gpu
+ 
+   ServerMode:
+     Type: String
+diff --git a/build_files/docker/angelo-server/deploy/cloudrun-cpu.yaml b/build_files/docker/angelo-server/deploy/cloudrun-cpu.yaml
+index 284b8b043ff7..cf89be4f3d78 100644
+--- a/build_files/docker/angelo-server/deploy/cloudrun-cpu.yaml
++++ b/build_files/docker/angelo-server/deploy/cloudrun-cpu.yaml
+@@ -4,7 +4,7 @@
+ # GCP Cloud Run CPU service manifest for angelo-server:cpu (scale-to-zero, auto-start on request).
+ #
+ # 1. Push image (built for linux/amd64):
+-#      scripts/angelo/publish_server_images.sh --variant cpu --tag 4.0.0 \
++#      scripts/angelo/publish_server_images.sh --variant cpu --tag 4.0.1 \
+ #        --registry us-central1-docker.pkg.dev/YOUR_PROJECT/angelo/angelo-server --push
+ # 2. Create Secret Manager secret + grant your runtime service account secretmanager.secretAccessor:
+ #      openssl rand -hex 24 | gcloud secrets create angelo-server-auth-token --data-file=-
+@@ -36,7 +36,7 @@ spec:
+       containerConcurrency: 40
+       timeoutSeconds: 900
+       containers:
+-        - image: us-central1-docker.pkg.dev/YOUR_PROJECT/angelo/angelo-server:4.0.0-cpu
++        - image: us-central1-docker.pkg.dev/YOUR_PROJECT/angelo/angelo-server:4.0.1-cpu
+           ports:
+             - name: http1
+               containerPort: 8420
+diff --git a/build_files/docker/angelo-server/deploy/cloudrun-gpu.yaml b/build_files/docker/angelo-server/deploy/cloudrun-gpu.yaml
+index 4bc78dc8a664..02558cc52a9e 100644
+--- a/build_files/docker/angelo-server/deploy/cloudrun-gpu.yaml
++++ b/build_files/docker/angelo-server/deploy/cloudrun-gpu.yaml
+@@ -5,7 +5,7 @@
+ # Uses CPU authoring + isolated GPU render pool + durable session parking + persistent shader cache.
+ #
+ # 1. Push image (built for linux/amd64):
+-#      scripts/angelo/publish_server_images.sh --variant gpu --tag 4.0.0 \
++#      scripts/angelo/publish_server_images.sh --variant gpu --tag 4.0.1 \
+ #        --registry us-central1-docker.pkg.dev/YOUR_PROJECT/angelo/angelo-server --push
+ # 2. Create Secret Manager secret + grant your runtime service account secretmanager.secretAccessor:
+ #      openssl rand -hex 24 | gcloud secrets create angelo-server-auth-token --data-file=-
+@@ -42,7 +42,7 @@ spec:
+       nodeSelector:
+         run.googleapis.com/accelerator: nvidia-l4
+       containers:
+-        - image: us-central1-docker.pkg.dev/YOUR_PROJECT/angelo/angelo-server:4.0.0-gpu
++        - image: us-central1-docker.pkg.dev/YOUR_PROJECT/angelo/angelo-server:4.0.1-gpu
+           ports:
+             - name: http1
+               containerPort: 8420
+diff --git a/doc/angelo/performance.rst b/doc/angelo/performance.rst
+index 6f28a6f41cd3..3f9170836018 100644
+--- a/doc/angelo/performance.rst
++++ b/doc/angelo/performance.rst
+@@ -5111,3 +5111,33 @@ Windows and Linux wall-clock times have not yet been measured separately.
+   accelerated ``2.4x`` to ``59.1x``; deferred external MCP catalog shrank from
+   ``20,062 B`` to ``16,007 B`` (``-20.2%``).
+ 
++Angelo 4.0.1 warm headless save and reset speedups
++==================================================
++
++Angelo 4.0.1 removes warm headless ``.blend`` save and scene-reset overhead across
++macOS, Windows, and Linux without weakening interactive save durability or
++confined-script security:
++
++* **Background save durability policy** (``source/blender/windowmanager/intern/wm_files.cc``,
++  ``source/blender/blenloader/BLO_writefile.hh``): interactive GUI saves, auto-saves,
++  preferences, startup files, ``quit.blend``, and asset edits continue to run full
++  durable storage sync (``use_durable = true``: ordered file barrier plus folder sync).
++  Background/headless mainfile saves (``--background``) keep atomic temp-file writing
++  with error-checked ``write``/``close`` and atomic rename, while skipping per-save
++  hardware write-cache flushes by default across macOS, Windows, and Linux. Set
++  ``ANGELO_DURABLE_BACKGROUND_SAVE=1`` before startup when a headless pipeline requires
++  per-save hardware write-cache flushing.
++* **Write-roots boundary caching and handler deduplication**
++  (``write_roots.py``, ``write_roots_hooks.py``, ``write_roots_derived.py``,
++  ``write_roots_policy.py``, ``script_confinement_startup.py``, ``worker_switch.py``):
++  deduplicates ``save_post``/``load_post`` work between ``script_confinement_startup``
++  and ``write_roots_hooks`` (preserving ``agent_modal`` deferral), shares a single
++  call-local ``PolicyContext`` and ``realpath`` cache per full scan, and keeps a
++  bounded 4-slot symlink-aware boundary cache for unchanged shared roots across
++  alternating reset/save loops (pre-script ``refresh_before_script`` always performs
++  a live scan).
++* **Startup places and background load overhead** (``places_store.py``, ``ui.py``):
++  caches ``places.json`` by file ``mtime_ns``/size, skips redundant ``places.json``
++  rewrites on ``load_post`` once active places already match, and skips BLF chat font
++  reloads in ``--background`` mode.
++
+diff --git a/intern/angelo_dictate/angelo_dictate_common.hh b/intern/angelo_dictate/angelo_dictate_common.hh
+index 1e745223a39e..61874e478fc1 100644
+--- a/intern/angelo_dictate/angelo_dictate_common.hh
++++ b/intern/angelo_dictate/angelo_dictate_common.hh
+@@ -14,7 +14,7 @@
+ 
+ namespace angelo_dictate {
+ 
+-inline constexpr const char *kHelperVersion = "4.0.0";
++inline constexpr const char *kHelperVersion = "4.0.1";
+ 
+ struct Config {
+   bool show_version = false;
+diff --git a/intern/angelo_lite/angelo_lite_cad.cc b/intern/angelo_lite/angelo_lite_cad.cc
+index 6a474574814b..7ec46a485aae 100644
+--- a/intern/angelo_lite/angelo_lite_cad.cc
++++ b/intern/angelo_lite/angelo_lite_cad.cc
+@@ -481,7 +481,7 @@ static uint64_t write_parts_glb(const std::vector<CadPartOut> &parts, const std:
+   }
+ 
+   Json gltf = {
+-      {"asset", {{"version", "2.0"}, {"generator", "Angelo-Lite 4.0.0 Native Manifold CAD"}}},
++      {"asset", {{"version", "2.0"}, {"generator", "Angelo-Lite 4.0.1 Native Manifold CAD"}}},
+       {"scene", 0},
+       {"scenes", Json::array({{{"name", "Scene"}, {"nodes", std::move(scene_nodes)}}})},
+       {"nodes", std::move(nodes)},
+diff --git a/intern/angelo_lite/angelo_lite_mcp.cc b/intern/angelo_lite/angelo_lite_mcp.cc
+index b235b989d759..70796dd54836 100644
+--- a/intern/angelo_lite/angelo_lite_mcp.cc
++++ b/intern/angelo_lite/angelo_lite_mcp.cc
+@@ -784,7 +784,7 @@ int run_mcp_stdio()
+           resp["result"] = {
+               {"protocolVersion", pver},
+               {"capabilities", {{"tools", {{"listChanged", false}}}}},
+-              {"serverInfo", {{"name", "angelo-lite"}, {"version", "4.0.0"}}},
++              {"serverInfo", {{"name", "angelo-lite"}, {"version", "4.0.1"}}},
+               {"instructions",
+                "Standalone C++20 glTF/GLB validator, optimizer, software renderer, and scene checker "
+                "(zero Blender/Python/GPU required). Call tools/list to discover available angelo_lite_* tools."},
+diff --git a/intern/angelo_lite/main.cc b/intern/angelo_lite/main.cc
+index 95fb00a5ecd0..5649c37d829d 100644
+--- a/intern/angelo_lite/main.cc
++++ b/intern/angelo_lite/main.cc
+@@ -26,7 +26,7 @@ namespace {
+ using namespace angelo::gltf;
+ using namespace angelo::lite;
+ 
+-constexpr const char *kVersion = "4.0.0";
++constexpr const char *kVersion = "4.0.1";
+ 
+ static bool parse_int_strict(const std::string &s, int &out)
+ {
+diff --git a/locale/angelo/angelo.pot b/locale/angelo/angelo.pot
+index c78c826a57b6..8bf0afd08134 100644
+--- a/locale/angelo/angelo.pot
++++ b/locale/angelo/angelo.pot
+@@ -93411,3 +93411,39 @@ msgstr ""
+ #. src: angelo_agent/usage_view.py
+ msgid "≈ {amount}"
+ msgstr ""
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
++msgstr ""
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
++msgstr ""
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
++msgstr ""
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++msgstr ""
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
++msgstr ""
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
++msgstr ""
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++msgstr ""
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
++msgstr ""
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++msgstr ""
+diff --git a/locale/angelo/po/ar.po b/locale/angelo/po/ar.po
+index aa158d9c8692..2a0764d87f9c 100644
+--- a/locale/angelo/po/ar.po
++++ b/locale/angelo/po/ar.po
+@@ -93446,3 +93446,39 @@ msgstr "{resolution} ﺔﻗﺪﺑ ﺙ/{amount}$ ≈"
+ #. src: angelo_agent/usage_view.py
+ msgid "≈ {amount}"
+ msgstr "≈ {amount}"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
++msgstr ".ﺔﻴﻠﻋﺎﻔﺘﻟﺍ ﻆﻔﺤﻟﺍ ﺕﺎﻴﻠﻤﻌﻟ ﺩﺎﺘﻌﻟﺍ ﻊﻣ ﺔﻨﻣﺍﺰﺘﻤﻟﺍ ﺔﻠﻣﺎﻜﻟﺍ ﺔﻧﺎﺘﻤﻟﺍ ﻰﻠﻋ ﻅﺎﻔﺤﻟﺍ ﻊﻣ Blender 5.3.1 ﻥﻭﺩ ﺓﺮﻤﺘﺴﻤﻟﺍ ﺔﻴﻔﻠﺨﻟﺍ ﻡﺎﻬﻣ ﻞﻴﻐﺸﺗ ﻦﻣﺯ ﺾﻔﺨﻳ ﺎﻤﻣ ،Linuxﻭ Windowsﻭ macOS ﻰﻠﻋ ﺔﺌﻓﺍﺪﻟﺍ ﻲﻔﻠﺨﻟﺍ ﻊﺿﻮﻟﺍ ﺕﺎﺴﻠﺟ ﻲﻓ ﺪﻫﺎﺸﻤﻟﺍ ﻂﺒﺿ ﺓﺩﺎﻋﺇﻭ ﺕﺎﻔﻠﻤﻟﺍ ﻆﻔﺣ ﺪﻨﻋ ﻲﻓﺎﺿﻹﺍ ءﺐﻌﻟﺍ Angelo 4.0.1 ﻞﻳﺰﻳ"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
++msgstr ".ﺔﻴﻔﻠﺨﻟﺍ ﻲﻓ ﺕﺎﺠﻟﺎﻌﻤﻟﺍ ﺕﺎﺻﻮﺤﻓﻭ ﺓﺭﺮﻜﺘﻤﻟﺍ ﺹﺮﻘﻟﺍ ﺕﺎﻐﻳﺮﻔﺗ ﺔﻟﺍﺯﺈﺑ Linuxﻭ Windowsﻭ macOS ﻰﻠﻋ ﺊﻓﺍﺪﻟﺍ ﻲﻔﻠﺨﻟﺍ ﻊﺿﻮﻟﺍ ﻲﻓ «.blend» ﺕﺎﻔﻠﻣ ﻆﻔﺣ ﺕﺎﻴﻠﻤﻋ ﻉﺮّﺴﻳ"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
++msgstr ".ﺔﻳﺰﻣﺮﻟﺍ ﻂﺑﺍﻭﺮﻟﺍ ﻲﻋﺍﺮﺗ ﺔﺑﺎﺘﻜﻟﺍ ﺭﻭﺬﺠﻟ ﺕﺎﻧﺎﺨﻟﺍ ﺓﺩﺪﻌﺘﻣ ﺖﻗﺆﻣ ﻦﻳﺰﺨﺗ ﺓﺮﻛﺍﺫ ﺮﺒﻋ CLI ﺕﺎﺴﻠﺟﻭ ﻦﻳﺮﻤﺘﺴﻤﻟﺍ ﻝﺎﻤﻌﻟﺍ ﻲﻓ ﻆﻔﺤﻟﺍﻭ ﺪﻬﺸﻤﻟﺍ ﻂﺒﺿ ﺓﺩﺎﻋﺇ ﺏﻭﺎﻨﺗ ﻉﺮّﺴﻳ"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++msgstr ".ﺔﻳﺭﺎﻴﺘﺧﻻﺍ ﺔﻴﻔﻠﺨﻟﺍ ﺕﺍﺭﺎﺴﻣﻭ ﺕﻼﻴﻀﻔﺘﻟﺍﻭ ﻲﺋﺎﻘﻠﺘﻟﺍ ﻆﻔﺤﻟﺍﻭ GUI ﺔﻬﺟﺍﻭ ﻲﻓ ﺔﻴﻠﻋﺎﻔﺘﻟﺍ ﻆﻔﺤﻟﺍ ﺕﺎﻴﻠﻤﻌﻟ ﺩﺎﺘﻌﻟﺍ ﻊﻣ ﺔﻨﻣﺍﺰﺘﻤﻟﺍ ﺔﻠﻣﺎﻜﻟﺍ ﺔﻧﺎﺘﻤﻟﺍ ﻰﻠﻋ ﻆﻓﺎﺤﻳ"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
++msgstr ".ﺔﺟﺎﺤﻟﺍ ﺪﻨﻋ ﺔﺌﻴﺑ ﺮﻴﻐﺘﻣ ﺮﺒﻋ ﻞﻴﻌﻔﺘﻟﺍ ﺭﺎﻴﺧ ﻊﻣ ،ﺔﺘﻗﺆﻤﻟﺍ ﺕﺎﻔﻠﻤﻠﻟ ﺔﻳﺭﺬﻟﺍ ﺔﻴﻤﺴﺘﻟﺍ ﺓﺩﺎﻋﺇﻭ ﺔﺑﺎﺘﻜﻟﺍ ﻰﻠﻋ ﻅﺎﻔﺤﻟﺍ ﻊﻣ Linuxﻭ Windowsﻭ macOS ﻰﻠﻋ ﻲﻔﻠﺨﻟﺍ ﻊﺿﻮﻟﺍ ﻲﻓ ﻆﻔﺣ ﺔﻴﻠﻤﻋ ﻞﻛ ﺪﻨﻋ ﺔﻳﺩﺎﺘﻌﻟﺍ ﺔﺑﺎﺘﻜﻟﺍ ﺓﺮﻛﺍﺫ ﻎﻳﺮﻔﺗ ﺎًﻴﺿﺍﺮﺘﻓﺍ ﺯﻭﺎﺠﺘﻳ"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
++msgstr ".ﺓﺪﻴﻘﻤﻟﺍ ﻞﻴﻛﻮﻟﺍ ﺹﻮﺼﻧ ﻞﻴﻐﺸﺗ ﻞﺒﻗ ﻞﻣﺎﻜﻟﺍ ﺮﺷﺎﺒﻤﻟﺍ ﻖﻘﺤﺘﻟﺍ ﻰﻠﻋ ءﺎﻘﺑﻹﺍ ﻊﻣ ﺎًﺘﻗﺆﻣ ﺓﺮﻴﻐﺘﻤﻟﺍ ﺮﻴﻏ ﺔﻛﺮﺘﺸﻤﻟﺍ ﺭﻭﺬﺠﻟﺍ ﻥﺰﺨﻳﻭ ﻲﻠﺤﻤﻟﺍ ﺕﺎﺳﺎﻴﺴﻟﺍ ﻞﻴﻠﺤﺗ ﻙﺭﺎﺸﻳﻭ ﻆﻔﺤﻟﺍﻭ ﻞﻴﻤﺤﺘﻟﺍ ﺪﻨﻋ ﺔﺑﺎﺘﻜﻟﺍ ﺭﻭﺬﺟ ﺕﺎﺠﻟﺎﻌﻣ ﺭﺍﺮﻜﺗ ﻞﻳﺰﻳ"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++msgstr ".ﻲﻔﻠﺨﻟﺍ ﻊﺿﻮﻟﺍ ﺕﺎﺴﻠﺟ ﻲﻓ ﺔﺷﺩﺭﺪﻟﺍ ﻁﻮﻄﺧ ﻞﻴﻤﺤﺗ ﺓﺩﺎﻋﺇﻭ ﻞﻴﻤﺤﺘﻟﺍ ﺪﻨﻋ ﺔﻳﺭﻭﺮﻀﻟﺍ ﺮﻴﻏ ﻉﻭﺮﺸﻤﻟﺍ ﺕﺍﺪﻠﺠﻣ ﺔﺑﺎﺘﻛ ﺓﺩﺎﻋﺇ ﺯﻭﺎﺠﺘﻳﻭ ،ﻒﻠﻤﻟﺍ ﻞﻳﺪﻌﺗ ﺕﺎﻧﺎﻴﺑ ﺐﺴﺣ ﺎًﺘﻗﺆﻣ ﺔﻴﺣﺎﺘﺘﻓﻻﺍ ﻉﻭﺮﺸﻤﻟﺍ ﺕﺍﺪﻠﺠﻣ ﺕﺎﻣﻼﻌﺘﺳﺍ ﻥﺰﺨﻳ"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
++msgstr ".ﺓﺪﻴﻘﻤﻟﺍ ﺕﺍﺪﻨﺘﺴﻤﻟﺍ ﺭﻭﺬﺟﻭ ﺔﻴﺒﺴﻨﻟﺍ ﺕﺍﺭﺎﺴﻤﻟﺍ ﻦﻣﺍﺰﺗ ﻥﺎﻤﻀﻟ ﻝﻮﻤﺨﻟﺍ ﻰﻟﺇ ﺓﺩﻮﻌﻟﺍ ﻭﺃ ءﺰﺠﻟﺍ ﻞﻳﺪﺒﺗ ﺪﻨﻋ ﺔﻓﺎﻈﻨﺑ ﻦﻴﺌﻓﺍﺪﻟﺍ ﻝﺎﻤﻌﻠﻟ ﺕﺍﺪﻨﺘﺴﻤﻟﺍ ﺯﺎﻜﺗﺭﺍ ﻁﺎﻘﻧ ﻂﺒﺿ ﺪﻴﻌﻳ"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++msgstr ".ﺔﺘﻗﺆﻤﻟﺍ ﺕﺍﺪﻠﺠﻤﻟﺍﻭ ﻝﻮﺻﻷﺍ ﺕﺎﺒﺘﻜﻣﻭ ﺕﺍﺪﻨﺘﺴﻤﻟﺍ ﺕﺍﺪﻠﺠﻣ ﻲﻓ ﺔﻳﺰﻣﺮﻟﺍ ﻂﺑﺍﻭﺮﻟﺍ ﻑﺍﺪﻫﺃ ﺮﻴّﻐﺗ ﻑﺎﺸﺘﻛﺍﻭ ﻞﻴﻛﻮﻠﻟ ﻁﻭﺮﺸﻤﻟﺍ ﻊﺿﻮﻟﺍ ءﺎﻨﺛﺃ ﺭﻭﺬﺠﻠﻟ ﻞﺟﺆﻤﻟﺍ ﺚﻳﺪﺤﺘﻟﺍ ﻰﻠﻋ ﻆﻓﺎﺤﻳ"
+diff --git a/locale/angelo/po/de.po b/locale/angelo/po/de.po
+index 3d1f20e6daec..8ba5ccc29e7a 100644
+--- a/locale/angelo/po/de.po
++++ b/locale/angelo/po/de.po
+@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/s bei {resolution}"
+ msgid "≈ {amount}"
+ msgstr "≈ {amount}"
+ 
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
++msgstr "Angelo 4.0.1 beseitigt Overhead beim Speichern und Zurücksetzen von Szenen in warmen Headless-Sitzungen unter macOS, Windows und Linux, senkt die Laufzeit dauerhafter Hintergrund-Workflows unter die von Blender 5.3.1 und behält volle hardware-synchronisierte Datensicherheit für interaktive Speicherungen bei."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
++msgstr "Beschleunigt warme Headless-.blend-Speicherungen unter macOS, Windows und Linux durch den Wegfall redundanter Hintergrund-Laufwerkssynchronisierungen und Hook-Scans."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
++msgstr "Beschleunigt abwechselnde Szenen-Resets und Speicherungen in dauerhaften Workern und CLI-Sitzungen durch mehrstufiges, symlink-fähiges Caching der Schreibwurzeln."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++msgstr "Behält volle hardware-synchronisierte Speichersicherheit für interaktive GUI-Speicherungen, automatische Sicherungen, Einstellungen und optionale dauerhafte Hintergrund-Pipelines bei."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
++msgstr "Überspringt hardwareseitige Schreibcache-Flushes pro Speicherung standardmäßig bei Hintergrund-Headless-Speicherungen unter macOS, Windows und Linux bei weiterhin atomarem Schreiben und Umbenennen temporärer Dateien, mit optionaler Aktivierung über eine Umgebungsvariable."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
++msgstr "Dedupliziert Lade- und Speicher-Handler für Schreibwurzeln, teilt die lokale Richtlinienauflösung und cacht unveränderte gemeinsame Wurzeln bei abwechselnden Szenen-Resets und Speicherungen bei vollständiger Live-Prüfung vor der Ausführung isolierter Agentenskripte."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++msgstr "Cacht Abfragen von Start-Projektordnern anhand von Dateiänderungs-Metadaten, überspringt redundante Projektordner-Neuschreibungen beim Laden von Dateien und überspringt das Neuladen von Chat-Schriftarten in Hintergrund-Headless-Sitzungen."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
++msgstr "Setzt Dokumentanker warmer Worker sauber zurück, wenn ein Worker aus dem Pool Teile wechselt oder in den Leerlauf zurückkehrt, damit relative Pfade und isolierte Dokumentwurzeln synchron bleiben."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++msgstr "Behält die verzögerte Wurzelaktualisierung im Agenten-Modalmodus sowie die Erkennung geänderter Symlink-Ziele in Dokumentordnern, Asset-Bibliotheken und temporären Verzeichnissen bei."
++
+ #~ msgctxt "Operator"
+ #~ msgid "3D PBR Layer Painter"
+ #~ msgstr "3D-PBR-Ebenenmaler"
+diff --git a/locale/angelo/po/es.po b/locale/angelo/po/es.po
+index 306d297d4985..5c18ade38df9 100644
+--- a/locale/angelo/po/es.po
++++ b/locale/angelo/po/es.po
+@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/s a {resolution}"
+ msgid "≈ {amount}"
+ msgstr "≈ {amount}"
+ 
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
++msgstr "Angelo 4.0.1 elimina la sobrecarga al guardar archivos y restablecer escenas en sesiones headless activas en macOS, Windows y Linux, reduciendo el tiempo de los flujos en segundo plano por debajo de Blender 5.3.1 mientras mantiene la durabilidad sincronizada con hardware en guardados interactivos."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
++msgstr "Acelera los guardados .blend en sesiones headless activas en macOS, Windows y Linux al eliminar volcados de disco y análisis de hooks redundantes en segundo plano."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
++msgstr "Acelera los restablecimientos de escena y guardados alternados en workers persistentes y sesiones CLI con caché multiranura de raíces de escritura consciente de enlaces simbólicos."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++msgstr "Mantiene la durabilidad completa sincronizada con hardware para guardados interactivos de la GUI, guardados automáticos, preferencias y flujos opcionales en segundo plano."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
++msgstr "Omite por defecto los volcados de caché de escritura en hardware por guardado en modo headless en segundo plano en macOS, Windows y Linux manteniendo escrituras y renombrados atómicos de archivos temporales, con activación opcional por variable de entorno."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
++msgstr "Elimina duplicados en los manejadores de carga y guardado de raíces de escritura, comparte la resolución local de políticas y almacena en caché las raíces compartidas sin cambios entre restablecimientos y guardados manteniendo la verificación en vivo antes de ejecutar scripts confinados."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++msgstr "Almacena en caché las consultas de carpetas de proyecto iniciales por metadatos de modificación, omite reescrituras redundantes al cargar archivos y omite recargas de fuentes del chat en sesiones headless en segundo plano."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
++msgstr "Restablece limpiamente los anclajes de documento de los workers activos cuando un worker del grupo cambia de parte o vuelve a estar inactivo para mantener sincronizadas las rutas relativas y raíces confinadas."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++msgstr "Conserva la actualización diferida de raíces durante el modo modal del agente y la detección de cambios en destinos de enlaces simbólicos en carpetas de documentos, bibliotecas de recursos y directorios temporales."
++
+ #~ msgctxt "Operator"
+ #~ msgid "3D PBR Layer Painter"
+ #~ msgstr "Pintor de capas PBR 3D"
+diff --git a/locale/angelo/po/fr.po b/locale/angelo/po/fr.po
+index 460fcf14af44..e55265a89410 100644
+--- a/locale/angelo/po/fr.po
++++ b/locale/angelo/po/fr.po
+@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/s en {resolution}"
+ msgid "≈ {amount}"
+ msgstr "≈ {amount}"
+ 
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
++msgstr "Angelo 4.0.1 supprime la surcharge lors de l'enregistrement de fichiers et de la réinitialisation de scènes dans les sessions headless chaudes sur macOS, Windows et Linux, ramenant les temps d'exécution en arrière-plan sous ceux de Blender 5.3.1 tout en conservant la durabilité synchronisée sur matériel pour les enregistrements interactifs."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
++msgstr "Accélère les enregistrements .blend en mode headless chaud sur macOS, Windows et Linux en supprimant les vidages disque et analyses de hooks redondants en arrière-plan."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
++msgstr "Accélère l'alternance des réinitialisations de scène et des enregistrements dans les workers persistants et les sessions CLI grâce à un cache multi-emplacements des racines d'écriture sensible aux liens symboliques."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++msgstr "Conserve une durabilité complète synchronisée sur matériel pour les enregistrements interactifs de la GUI, les sauvegardes automatiques, les préférences et les pipelines en arrière-plan activés sur option."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
++msgstr "Ignore par défaut les vidages du cache d'écriture matériel par enregistrement lors des sauvegardes headless en arrière-plan sur macOS, Windows et Linux tout en conservant l'écriture et le renommage atomiques de fichiers temporaires, avec activation optionnelle par variable d'environnement."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
++msgstr "Déduplique les gestionnaires de chargement et d'enregistrement des racines d'écriture, partage la résolution locale des règles et met en cache les racines partagées inchangées tout en conservant la vérification en direct avant l'exécution de scripts d'agent confinés."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++msgstr "Met en cache les recherches de dossiers de projet de démarrage selon les métadonnées de modification, évite les réécritures redondantes au chargement et ignore le rechargement des polices de discussion en mode headless en arrière-plan."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
++msgstr "Réinitialise proprement les ancres de document des workers chauds lorsqu'un worker mutualisé change de pièce ou repasse en veille afin que les chemins relatifs et les racines confinées restent synchronisés."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++msgstr "Préserve l'actualisation différée des racines en mode modal d'agent et la détection des changements de cible de liens symboliques dans les dossiers de documents, bibliothèques d'actifs et répertoires temporaires."
++
+ #~ msgctxt "Operator"
+ #~ msgid "3D PBR Layer Painter"
+ #~ msgstr "Peintre de calques PBR 3D"
+diff --git a/locale/angelo/po/hi.po b/locale/angelo/po/hi.po
+index eeb29b74a921..62a26c0d55b9 100644
+--- a/locale/angelo/po/hi.po
++++ b/locale/angelo/po/hi.po
+@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/से, {resolution} पर"
+ msgid "≈ {amount}"
+ msgstr "≈ {amount}"
+ 
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
++msgstr "Angelo 4.0.1 macOS, Windows और Linux पर वार्म हेडलेस फ़ाइल सेविंग और सीन रीसेट ओवरहेड को हटाता है, जिससे इंटरैक्टिव सेव के लिए पूर्ण हार्डवेयर-सिंक स्थायित्व बनाए रखते हुए स्थायी बैकग्राउंड वर्कफ़्लो का समय Blender 5.3.1 से कम हो जाता है।"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
++msgstr "अनावश्यक बैकग्राउंड ड्राइव फ्लश और हुक स्कैन हटाकर macOS, Windows और Linux पर वार्म हेडलेस .blend सेविंग को तेज़ करता है।"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
++msgstr "मल्टी-स्लॉट सिमलिंक-जागरूक राइट-रूट कैशिंग के साथ स्थायी वर्कर और CLI सत्रों में बारी-बारी से होने वाले सीन रीसेट और सेव को तेज़ करता है।"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++msgstr "इंटरैक्टिव GUI सेव, ऑटो-सेव, प्राथमिकताओं और वैकल्पिक टिकाऊ बैकग्राउंड पाइपलाइन के लिए पूर्ण हार्डवेयर-सिंक सेव स्थायित्व बनाए रखता है।"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
++msgstr "macOS, Windows और Linux पर बैकग्राउंड हेडलेस सेव में एटॉमिक अस्थायी फ़ाइल लेखन और नाम बदलने को बनाए रखते हुए प्रति-सेव हार्डवेयर राइट-कैश फ्लश को डिफ़ॉल्ट रूप से छोड़ता है, और आवश्यक होने पर एनवायरनमेंट वेरिएबल से इसे चालू करने का विकल्प देता है।"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
++msgstr "लोड और सेव राइट-रूट हैंडलर का दोहराव हटाता है, कॉल-स्थानीय नीति समाधान साझा करता है और सीमित एजेंट स्क्रिप्ट चलने से पहले पूर्ण लाइव सत्यापन बनाए रखते हुए अपरिवर्तित साझा रूट को कैश करता है।"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++msgstr "फ़ाइल संशोधन मेटाडेटा के अनुसार स्टार्टअप प्रोजेक्ट फ़ोल्डर लुकअप को कैश करता है, फ़ाइल लोड पर अनावश्यक प्रोजेक्ट-फ़ोल्डर पुनर्लेखन छोड़ता है और बैकग्राउंड हेडलेस सत्रों में चैट फ़ॉन्ट रीलोड छोड़ता है।"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
++msgstr "जब पूल किया गया वर्कर भाग बदलता है या निष्क्रिय स्थिति में लौटता है, तो वार्म वर्कर दस्तावेज़ एंकर को साफ़ तौर पर रीसेट करता है ताकि सापेक्ष पथ और सीमित दस्तावेज़ रूट सिंक रहें।"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++msgstr "दस्तावेज़ फ़ोल्डरों, एसेट लाइब्रेरी और अस्थायी निर्देशिकाओं में एजेंट-मॉडल विलंबित रूट रिफ्रेश और सिमलिंक लक्ष्य परिवर्तन पहचान को सुरक्षित रखता है।"
++
+ #~ msgctxt "Operator"
+ #~ msgid "3D PBR Layer Painter"
+ #~ msgstr "3D PBR लेयर पेंटर"
+diff --git a/locale/angelo/po/id.po b/locale/angelo/po/id.po
+index 1fbfda21984b..399db322238c 100644
+--- a/locale/angelo/po/id.po
++++ b/locale/angelo/po/id.po
+@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/dtk pada {resolution}"
+ msgid "≈ {amount}"
+ msgstr "≈ {amount}"
+ 
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
++msgstr "Angelo 4.0.1 menghilangkan overhead penyimpanan file dan reset adegan pada sesi headless hangat di macOS, Windows, dan Linux, memangkas waktu alur kerja latar belakang persisten di bawah Blender 5.3.1 sambil mempertahankan daya tahan sinkronisasi perangkat keras penuh untuk penyimpanan interaktif."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
++msgstr "Mempercepat penyimpanan .blend headless hangat di macOS, Windows, dan Linux dengan menghapus flush disk latar belakang dan pemindaian hook yang berulang."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
++msgstr "Mempercepat reset adegan dan penyimpanan bergantian pada worker persisten dan sesi CLI dengan cache akar tulis multi-slot yang peka terhadap symlink."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++msgstr "Mempertahankan daya tahan penyimpanan sinkronisasi perangkat keras penuh untuk penyimpanan GUI interaktif, penyimpanan otomatis, preferensi, dan pipeline latar belakang opsional."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
++msgstr "Secara default melewati flush cache tulis perangkat keras per penyimpanan pada penyimpanan headless latar belakang di macOS, Windows, dan Linux sambil mempertahankan penulisan dan penggantian nama file sementara secara atomik, dengan opsi aktivasi melalui variabel lingkungan."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
++msgstr "Menghapus duplikasi penangan akar tulis saat memuat dan menyimpan, berbagi resolusi kebijakan lokal, dan menyimpan cache akar bersama yang tidak berubah sambil mempertahankan verifikasi langsung penuh sebelum skrip agen terbatas dijalankan."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++msgstr "Menyimpan cache pencarian folder proyek awal berdasarkan metadata modifikasi file, melewati penulisan ulang folder proyek yang tidak perlu saat memuat file, dan melewati pemuatan ulang font obrolan di sesi headless latar belakang."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
++msgstr "Mereset jangkar dokumen worker hangat secara bersih saat worker dalam pool berpindah bagian atau kembali menganggur agar jalur relatif dan akar dokumen terbatas tetap sinkron."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++msgstr "Mempertahankan penyegaran akar tertunda dalam mode modal agen serta deteksi perubahan target symlink di folder dokumen, pustaka aset, dan direktori sementara."
++
+ #~ msgctxt "Operator"
+ #~ msgid "3D PBR Layer Painter"
+ #~ msgstr "Pelukis Lapisan PBR 3D"
+diff --git a/locale/angelo/po/it.po b/locale/angelo/po/it.po
+index 7c5ab9815018..de66e15f2c1b 100644
+--- a/locale/angelo/po/it.po
++++ b/locale/angelo/po/it.po
+@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/s a {resolution}"
+ msgid "≈ {amount}"
+ msgstr "≈ {amount}"
+ 
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
++msgstr "Angelo 4.0.1 elimina il sovraccarico nel salvataggio dei file e nel ripristino della scena nelle sessioni headless calde su macOS, Windows e Linux, riducendo i tempi dei flussi persistenti in background sotto Blender 5.3.1 pur mantenendo la piena durabilità sincronizzata su hardware per i salvataggi interattivi."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
++msgstr "Velocizza i salvataggi .blend headless caldi su macOS, Windows e Linux rimuovendo flush su disco e scansioni hook ridondanti in background."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
++msgstr "Accelera i ripristini di scena e i salvataggi alternati nei worker persistenti e nelle sessioni CLI con una cache multi-slot delle radici di scrittura sensibile ai collegamenti simbolici."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++msgstr "Mantiene la piena durabilità sincronizzata su hardware per salvataggi interattivi da GUI, salvataggi automatici, preferenze e pipeline in background con attivazione opzionale."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
++msgstr "Salta per impostazione predefinita i flush della cache di scrittura hardware a ogni salvataggio headless in background su macOS, Windows e Linux mantenendo scritture e rinomine atomiche su file temporanei, con attivazione opzionale tramite variabile d'ambiente."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
++msgstr "Deduplica i gestori di caricamento e salvataggio delle radici di scrittura, condivide la risoluzione locale delle policy e memorizza nella cache le radici condivise invariate mantenendo la verifica dal vivo prima dell'esecuzione degli script confinati."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++msgstr "Memorizza nella cache le ricerche delle cartelle di progetto iniziali tramite metadati di modifica, salta le riscritture ridondanti al caricamento dei file e salta il ricaricamento dei font della chat nelle sessioni headless in background."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
++msgstr "Ripristina in modo pulito gli ancoraggi dei documenti dei worker caldi quando un worker del pool cambia parte o torna inattivo, mantenendo sincronizzati i percorsi relativi e le radici confinate."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++msgstr "Preserva l'aggiornamento differito delle radici in modalità modale dell'agente e il rilevamento delle modifiche alle destinazioni dei collegamenti simbolici tra cartelle di documenti, librerie di asset e directory temporanee."
++
+ #~ msgctxt "Operator"
+ #~ msgid "3D PBR Layer Painter"
+ #~ msgstr "Pittore livelli PBR 3D"
+diff --git a/locale/angelo/po/ja.po b/locale/angelo/po/ja.po
+index 40712bcca7ae..63aa9ace3e5b 100644
+--- a/locale/angelo/po/ja.po
++++ b/locale/angelo/po/ja.po
+@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/秒（{resolution}）"
+ msgid "≈ {amount}"
+ msgstr "≈ {amount}"
+ 
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
++msgstr "Angelo 4.0.1 は macOS、Windows、Linux におけるウォームヘッドレス環境のファイル保存とシーンリセットのオーバーヘッドを解消し、対話的な保存のハードウェア同期耐久性を維持しつつ、常駐バックグラウンド処理の実行時間を Blender 5.3.1 未満に短縮します。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
++msgstr "不要なバックグラウンドのドライブフラッシュとフックスキャンを排除し、macOS、Windows、Linux のウォームヘッドレス環境での .blend 保存を高速化します。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
++msgstr "シンボリックリンク対応のマルチスロット書き込みルートキャッシュにより、常駐ワーカーや CLI セッションで繰り返されるシーンリセットと保存を高速化します。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++msgstr "対話的な GUI 保存、自動保存、設定、およびオプトインの耐久バックグラウンドパイプラインではハードウェア同期による保存耐久性を維持します。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
++msgstr "macOS、Windows、Linux のバックグラウンドヘッドレス保存では一時ファイルへのアトミックな書き込みとリネームを維持しつつ、既定で保存ごとのハードウェア書き込みキャッシュフラッシュを省略し、環境変数によるオプトインに対応します。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
++msgstr "読み込み・保存時の書き込みルートハンドラーの重複を解消し、呼び出し単位のポリシー解決を共有して変更のない共有ルートをキャッシュしつつ、制限付きエージェントスクリプト実行前のリアルタイム検証を維持します。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++msgstr "起動プロジェクトフォルダーの参照をファイル更新メタデータでキャッシュし、ファイル読み込み時の不要な再書き込みやバックグラウンドヘッドレス時のチャットフォント再読み込みを省略します。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
++msgstr "プール内のウォームワーカーがパーツを切り替える際やアイドル状態へ戻る際にドキュメントアンカーを適切にリセットし、相対パスと制限されたドキュメントルートの整合性を保ちます。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++msgstr "エージェントのモーダル実行中に延期されたルート更新と、ドキュメントフォルダー、アセットライブラリ、一時ディレクトリでのシンボリックリンク先変更検知を維持します。"
++
+ #~ msgctxt "Operator"
+ #~ msgid "3D PBR Layer Painter"
+ #~ msgstr "3D PBRレイヤーペインター"
+diff --git a/locale/angelo/po/ko.po b/locale/angelo/po/ko.po
+index b65e27b521c0..04390ea81960 100644
+--- a/locale/angelo/po/ko.po
++++ b/locale/angelo/po/ko.po
+@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/초 ({resolution})"
+ msgid "≈ {amount}"
+ msgstr "≈ {amount}"
+ 
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
++msgstr "Angelo 4.0.1은 macOS, Windows, Linux에서 웜 헤드리스 파일 저장 및 씬 초기화 오버헤드를 제거하여 대화형 저장의 하드웨어 동기화 내구성을 유지하면서도 상주 백그라운드 워크플로 실행 시간을 Blender 5.3.1보다 빠르게 단축합니다."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
++msgstr "불필요한 백그라운드 드라이브 플러시와 훅 스캔을 제거하여 macOS, Windows, Linux의 웜 헤드리스 .blend 저장 속도를 높입니다."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
++msgstr "심볼릭 링크를 인식하는 멀티 슬롯 쓰기 루트 캐싱으로 상주 워커 및 CLI 세션에서 반복되는 씬 초기화와 저장을 가속합니다."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++msgstr "대화형 GUI 저장, 자동 저장, 환경설정 및 선택적 내구성 백그라운드 파이프라인에서는 완전한 하드웨어 동기화 저장 내구성을 유지합니다."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
++msgstr "macOS, Windows, Linux의 백그라운드 헤드리스 저장에서 원자적 임시 파일 쓰기와 이름 변경을 유지하면서 기본값으로 저장당 하드웨어 쓰기 캐시 플러시를 생략하며, 환경 변수로 선택 활성화할 수 있습니다."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
++msgstr "불러오기 및 저장 쓰기 루트 핸들러 중복을 제거하고 호출 단위 정책 해석을 공유하며 변경되지 않은 공유 루트를 캐시하면서도 제한된 에이전트 스크립트 실행 전 실시간 검증을 유지합니다."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++msgstr "파일 수정 메타데이터 기준으로 시작 프로젝트 폴더 조회를 캐시하고 파일 불러오기 시 불필요한 프로젝트 폴더 재기록과 백그라운드 헤드리스 세션의 채팅 글꼴 다시 불러오기를 생략합니다."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
++msgstr "풀의 웜 워커가 파트를 전환하거나 유휴 상태로 돌아갈 때 문서 앵커를 깔끔하게 초기화하여 상대 경로와 제한된 문서 루트의 동기화를 유지합니다."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++msgstr "문서 폴더, 에셋 라이브러리, 임시 디렉터리 전반에서 에이전트 모달 지연 루트 새로고침과 심볼릭 링크 대상 변경 감지를 유지합니다."
++
+ #~ msgctxt "Operator"
+ #~ msgid "3D PBR Layer Painter"
+ #~ msgstr "3D PBR 레이어 페인터"
+diff --git a/locale/angelo/po/nl.po b/locale/angelo/po/nl.po
+index 64723c8d736f..3b673f6f146c 100644
+--- a/locale/angelo/po/nl.po
++++ b/locale/angelo/po/nl.po
+@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/s bij {resolution}"
+ msgid "≈ {amount}"
+ msgstr "≈ {amount}"
+ 
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
++msgstr "Angelo 4.0.1 verwijdert overhead bij het opslaan van bestanden en resetten van scènes in warme headless-sessies op macOS, Windows en Linux, waardoor doorlooptijden van persistente achtergrondworkflows onder die van Blender 5.3.1 dalen met behoud van volledige hardware-gesynchroniseerde duurzaamheid bij interactief opslaan."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
++msgstr "Versnelt warme headless .blend-opslag op macOS, Windows en Linux door overbodige schijf-flushes en hook-scans op de achtergrond te verwijderen."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
++msgstr "Versnelt afwisselende scèneresets en opslagacties in persistente workers en CLI-sessies met multi-slot symlink-bewuste caching van schrijfroots."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++msgstr "Behoudt volledige hardware-gesynchroniseerde opslagduurzaamheid voor interactieve GUI-opslag, automatisch opslaan, voorkeuren en optionele duurzame achtergrondpipelines."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
++msgstr "Slaat hardwarematige schrijfcache-flushes per opslag standaard over bij headless-achtergrondopslag op macOS, Windows en Linux met behoud van atomaire tijdelijke schrijfbewerkingen en hernoemingen, met opt-in via een omgevingsvariabele."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
++msgstr "Ontdubbelt laad- en opslaghandlers voor schrijfroots, deelt lokale beleidsresolutie en cachet ongewijzigde gedeelde roots bij afwisselende scèneresets en opslag met volledige live-verificatie voordat beperkte agentscripts draaien."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++msgstr "Cachet opzoekingen van startprojectmappen op basis van wijzigingsmetadata, slaat overbodige herschrijvingen bij het laden over en slaat het herladen van chatlettertypen over in headless-achtergrondsessies."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
++msgstr "Reset documentankers van warme workers netjes wanneer een worker uit de pool van onderdeel wisselt of inactief wordt zodat relatieve paden en beperkte documentroots gesynchroniseerd blijven."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++msgstr "Behoudt uitgestelde rootvernieuwing in agent-modale modus en detectie van gewijzigde symlink-doelen in documentmappen, assetbibliotheken en tijdelijke mappen."
++
+ #~ msgctxt "Operator"
+ #~ msgid "3D PBR Layer Painter"
+ #~ msgstr "3D PBR-lagenschilder"
+diff --git a/locale/angelo/po/pl.po b/locale/angelo/po/pl.po
+index 829bbb074f33..2cd324c12d2d 100644
+--- a/locale/angelo/po/pl.po
++++ b/locale/angelo/po/pl.po
+@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/s przy {resolution}"
+ msgid "≈ {amount}"
+ msgstr "≈ {amount}"
+ 
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
++msgstr "Angelo 4.0.1 eliminuje narzut przy zapisywaniu plików i resetowaniu scen w rozgrzanych sesjach headless na macOS, Windows i Linux, skracając czas działania stałych procesów w tle poniżej Blender 5.3.1 przy zachowaniu pełnej trwałości synchronizowanej sprzętowo dla zapisów interaktywnych."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
++msgstr "Przyspiesza zapisy .blend w rozgrzanych sesjach headless na macOS, Windows i Linux przez usunięcie zbędnych opróżnień pamięci dysku i skanowań hooków w tle."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
++msgstr "Przyspiesza naprzemienne resety scen i zapisy w stałych workerach oraz sesjach CLI dzięki wieloslotowej pamięci podręcznej katalogów zapisu świadomej dowiązań symbolicznych."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++msgstr "Zachowuje pełną trwałość zapisu synchronizowaną sprzętowo dla interaktywnych zapisów GUI, autozapisu, preferencji oraz opcjonalnych trwałych potoków w tle."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
++msgstr "Pomija domyślnie sprzętowe opróżnianie bufora zapisu przy każdym zapisie headless w tle na macOS, Windows i Linux, zachowując atomowy zapis i zmianę nazwy plików tymczasowych oraz opcjonalne włączenie zmienną środowiskową."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
++msgstr "Usuwa duplikację obsługi katalogów zapisu przy wczytywaniu i zapisywaniu, współdzieli lokalne wyznaczanie zasad i buforuje niezmienione wspólne katalogi przy zachowaniu pełnej weryfikacji na żywo przed uruchomieniem izolowanych skryptów agenta."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++msgstr "Buforuje odczyty startowych folderów projektu według metadanych modyfikacji pliku, pomija zbędne nadpisywanie folderów przy wczytywaniu i pomija przeładowanie czcionek czatu w sesjach headless w tle."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
++msgstr "Czysto resetuje kotwice dokumentów rozgrzanych workerów, gdy worker z puli zmienia część lub wraca do stanu bezczynności, utrzymując spójność ścieżek względnych i izolowanych katalogów dokumentu."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++msgstr "Zachowuje odroczone odświeżanie katalogów w trybie modalnym agenta oraz wykrywanie zmian celów dowiązań symbolicznych w folderach dokumentów, bibliotekach zasobów i katalogach tymczasowych."
++
+ #~ msgctxt "Operator"
+ #~ msgid "3D PBR Layer Painter"
+ #~ msgstr "Malowanie warstw PBR 3D"
+diff --git a/locale/angelo/po/pt.po b/locale/angelo/po/pt.po
+index d0fb4c2c9245..e4082e13e6d1 100644
+--- a/locale/angelo/po/pt.po
++++ b/locale/angelo/po/pt.po
+@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/s em {resolution}"
+ msgid "≈ {amount}"
+ msgstr "≈ {amount}"
+ 
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
++msgstr "O Angelo 4.0.1 elimina a sobrecarga ao guardar ficheiros e repor cenas em sessões headless ativas no macOS, Windows e Linux, reduzindo os tempos de execução em segundo plano abaixo do Blender 5.3.1 enquanto mantém durabilidade sincronizada com hardware nos guardados interativos."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
++msgstr "Acelera os guardados .blend em sessões headless ativas no macOS, Windows e Linux ao remover descargas de disco e análises de hooks redundantes em segundo plano."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
++msgstr "Acelera reposições de cena e guardados alternados em workers persistentes e sessões CLI com cache multiranura de raízes de escrita sensível a ligações simbólicas."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++msgstr "Mantém a durabilidade completa sincronizada com hardware para guardados interativos na GUI, guardados automáticos, preferências e pipelines em segundo plano opcionais."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
++msgstr "Ignora por predefinição as descargas da cache de escrita de hardware por guardado em segundo plano no macOS, Windows e Linux mantendo escritas e renomeações atómicas de ficheiros temporários, com ativação opcional por variável de ambiente."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
++msgstr "Elimina duplicação nos gestores de carregamento e guardado de raízes de escrita, partilha a resolução local de políticas e coloca em cache raízes partilhadas inalteradas mantendo verificação em tempo real antes da execução de scripts confinados."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++msgstr "Coloca em cache consultas às pastas de projeto iniciais por metadados de modificação, evita reescritas redundantes ao carregar ficheiros e ignora recarregamentos de tipos de letra do chat em sessões headless em segundo plano."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
++msgstr "Repõe de forma limpa as âncoras de documento de workers ativos quando um worker do conjunto muda de parte ou regressa a inativo para manter caminhos relativos e raízes confinadas sincronizados."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++msgstr "Preserva a atualização diferida de raízes em modo modal de agente e a deteção de alterações em destinos de ligações simbólicas em pastas de documentos, bibliotecas de recursos e diretórios temporários."
++
+ #~ msgctxt "Operator"
+ #~ msgid "3D PBR Layer Painter"
+ #~ msgstr "Pintor de camadas PBR 3D"
+diff --git a/locale/angelo/po/pt_BR.po b/locale/angelo/po/pt_BR.po
+index 829ecd24cdbb..640438435821 100644
+--- a/locale/angelo/po/pt_BR.po
++++ b/locale/angelo/po/pt_BR.po
+@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/s em {resolution}"
+ msgid "≈ {amount}"
+ msgstr "≈ {amount}"
+ 
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
++msgstr "O Angelo 4.0.1 elimina a sobrecarga ao salvar arquivos e redefinir cenas em sessões headless aquecidas no macOS, Windows e Linux, reduzindo os tempos de fluxos persistentes em segundo plano abaixo do Blender 5.3.1 enquanto mantém durabilidade sincronizada em hardware para salvamentos interativos."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
++msgstr "Acelera salvamentos .blend em sessões headless aquecidas no macOS, Windows e Linux removendo descargas de disco e varreduras de hooks redundantes em segundo plano."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
++msgstr "Acelera redefinições de cena e salvamentos alternados em workers persistentes e sessões CLI com cache multislot de raízes de escrita sensível a links simbólicos."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++msgstr "Mantém durabilidade completa sincronizada em hardware para salvamentos interativos na GUI, salvamentos automáticos, preferências e pipelines em segundo plano opcionais."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
++msgstr "Ignora por padrão descargas de cache de escrita em hardware por salvamento em segundo plano no macOS, Windows e Linux mantendo gravações e renomeações atômicas de arquivos temporários, com ativação opcional via variável de ambiente."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
++msgstr "Remove duplicações nos manipuladores de carregamento e salvamento de raízes de escrita, compartilha a resolução local de políticas e armazena em cache raízes compartilhadas inalteradas mantendo verificação ao vivo antes da execução de scripts confinados."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++msgstr "Armazena em cache consultas de pastas de projeto iniciais por metadados de modificação, ignora regravações redundantes ao carregar arquivos e ignora recarregamentos de fontes do chat em sessões headless em segundo plano."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
++msgstr "Redefine com segurança as âncoras de documento de workers aquecidos quando um worker do pool troca de parte ou volta à ociosidade para manter caminhos relativos e raízes confinadas sincronizados."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++msgstr "Preserva a atualização adiada de raízes no modo modal de agente e a detecção de alterações em destinos de links simbólicos em pastas de documentos, bibliotecas de ativos e diretórios temporários."
++
+ #~ msgctxt "Operator"
+ #~ msgid "3D PBR Layer Painter"
+ #~ msgstr "Pintor de camadas PBR 3D"
+diff --git a/locale/angelo/po/ru.po b/locale/angelo/po/ru.po
+index 13cdc3215b55..807c2710e96f 100644
+--- a/locale/angelo/po/ru.po
++++ b/locale/angelo/po/ru.po
+@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/с при {resolution}"
+ msgid "≈ {amount}"
+ msgstr "≈ {amount}"
+ 
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
++msgstr "Angelo 4.0.1 устраняет накладные расходы при сохранении файлов и сбросе сцен в прогретых headless-сеансах на macOS, Windows и Linux, снижая время постоянных фоновых рабочих процессов ниже Blender 5.3.1 при сохранении полной аппаратной синхронизации для интерактивных сохранений."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
++msgstr "Ускоряет сохранение .blend в прогретых headless-сеансах на macOS, Windows и Linux за счёт удаления лишних фоновых сбросов кеша диска и проверок обработчиков."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
++msgstr "Ускоряет чередующиеся сбросы сцен и сохранения в постоянных воркерах и сеансах CLI с помощью многослотового кеширования корней записи с учётом символических ссылок."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++msgstr "Сохраняет полную аппаратно-синхронизированную надёжность записи для интерактивных сохранений в GUI, автосохранений, настроек и опциональных фоновых конвейеров."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
++msgstr "По умолчанию пропускает аппаратный сброс кеша записи при каждом фоновом headless-сохранении на macOS, Windows и Linux, сохраняя атомарную запись и переименование временных файлов с возможностью включения через переменную окружения."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
++msgstr "Устраняет дублирование обработчиков загрузки и сохранения корней записи, переиспользует локальное разрешение политик и кеширует неизменные общие корни при сохранении полной проверки в реальном времени перед запуском изолированных скриптов агента."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++msgstr "Кеширует чтение стартовых папок проекта по метаданным изменения файлов, пропускает лишнюю перезапись папок проекта при загрузке и пропускает перезагрузку шрифтов чата в фоновых headless-сеансах."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
++msgstr "Корректно сбрасывает привязки документов прогретых воркеров при переключении части или переходе в режим ожидания, сохраняя согласованность относительных путей и изолированных корней документов."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++msgstr "Сохраняет отложенное обновление корней в модальном режиме агента и отслеживание изменений целей символических ссылок для папок документов, библиотек ресурсов и временных каталогов."
++
+ #~ msgctxt "Operator"
+ #~ msgid "3D PBR Layer Painter"
+ #~ msgstr "3D PBR-рисование по слоям"
+diff --git a/locale/angelo/po/sv.po b/locale/angelo/po/sv.po
+index bb5651d7f7ea..e29e266ac236 100644
+--- a/locale/angelo/po/sv.po
++++ b/locale/angelo/po/sv.po
+@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/s vid {resolution}"
+ msgid "≈ {amount}"
+ msgstr "≈ {amount}"
+ 
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
++msgstr "Angelo 4.0.1 tar bort overhead vid filsparning och scenåterställning i varma headless-sessioner på macOS, Windows och Linux, vilket sänker körtider för beständiga bakgrundsflöden under Blender 5.3.1 med bibehållen hårdvarusynkroniserad hållbarhet för interaktiva sparningar."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
++msgstr "Snabbar upp varma headless-.blend-sparningar på macOS, Windows och Linux genom att ta bort onödiga diskrensningar och hook-skanningar i bakgrunden."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
++msgstr "Snabbar upp växlande scenåterställningar och sparningar i beständiga workers och CLI-sessioner med flerfackscache för skrivrötter med symlänkstöd."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++msgstr "Behåller full hårdvarusynkroniserad sparningshållbarhet för interaktiva GUI-sparningar, autosparningar, inställningar och valfria hållbara bakgrundsflöden."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
++msgstr "Hoppar som standard över hårdvaru-skrivcachetömningar per sparning i headless-bakgrundsläge på macOS, Windows och Linux med bibehållen atomär temporär filskrivning och namnändring, med valfri aktivering via miljövariabel."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
++msgstr "Avduplicerar laddnings- och sparningshanterare för skrivrötter, delar lokal policyupplösning och cachar oförändrade delade rötter vid växlande scenåterställningar och sparningar med full liveverifiering innan begränsade agentskript körs."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++msgstr "Cachar uppslag av startprojektmappar via filändringsmetadata, hoppar över onödiga omskrivningar av projektmappar vid filladdning och hoppar över omladdning av chattfonter i headless-bakgrundssessioner."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
++msgstr "Återställer dokumentankare i varma workers rent när en poolad worker byter del eller återgår till viloläge så att relativa sökvägar och begränsade dokumentrötter förblir synkroniserade."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++msgstr "Bevarar uppskjuten rotuppdatering i agent-modalt läge och detektering av ändrade symlänkmål i dokumentmappar, tillgångsbibliotek och temporära kataloger."
++
+ #~ msgctxt "Operator"
+ #~ msgid "3D PBR Layer Painter"
+ #~ msgstr "3D PBR-lagermålare"
+diff --git a/locale/angelo/po/th.po b/locale/angelo/po/th.po
+index 5e2967d9806a..5751f5516729 100644
+--- a/locale/angelo/po/th.po
++++ b/locale/angelo/po/th.po
+@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/วินาที ที่ {resolution}"
+ msgid "≈ {amount}"
+ msgstr "≈ {amount}"
+ 
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
++msgstr "Angelo 4.0.1 ขจัดโอเวอร์เฮดการบันทึกไฟล์และรีเซ็ตฉากในเซสชัน headless แบบวอร์มบน macOS, Windows และ Linux ช่วยให้เวิร์กโฟลว์เบื้องหลังแบบต่อเนื่องทำงานเร็วกว่า Blender 5.3.1 ขณะยังคงความทนทานแบบซิงก์ฮาร์ดแวร์เต็มรูปแบบสำหรับการบันทึกแบบโต้ตอบ"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
++msgstr "เร่งความเร็วการบันทึก .blend แบบวอร์มในโหมด headless บน macOS, Windows และ Linux โดยตัดการฟลัชดิสก์และการสแกนฮุกเบื้องหลังที่ซ้ำซ้อน"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
++msgstr "เร่งความเร็วการรีเซ็ตฉากและบันทึกสลับกันในเวิร์กเกอร์ต่อเนื่องและเซสชัน CLI ด้วยแคชรากการเขียนหลายช่องที่ตรวจจับซิมลิงก์ได้"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++msgstr "คงความทนทานการบันทึกแบบซิงก์ฮาร์ดแวร์เต็มรูปแบบสำหรับการบันทึกผ่าน GUI แบบโต้ตอบ การบันทึกอัตโนมัติ การตั้งค่า และไปป์ไลน์เบื้องหลังที่เลือกเปิดใช้งาน"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
++msgstr "ข้ามการฟลัชแคชการเขียนระดับฮาร์ดแวร์ต่อการบันทึกโดยค่าเริ่มต้นในโหมด headless เบื้องหลังบน macOS, Windows และ Linux โดยยังคงการเขียนและเปลี่ยนชื่อไฟล์ชั่วคราวแบบอะตอม พร้อมตัวเลือกเปิดใช้งานผ่านตัวแปรสภาพแวดล้อม"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
++msgstr "ลดการทำงานซ้ำของตัวจัดการรากการเขียนตอนโหลดและบันทึก แชร์การประเมินนโยบายภายในรอบเดียว และแคชรากที่ใช้ร่วมกันซึ่งไม่เปลี่ยนแปลง โดยยังคงการตรวจสอบสดเต็มรูปแบบก่อนรันสคริปต์เอเจนต์ที่จำกัดสิทธิ์"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++msgstr "แคชการค้นหาโฟลเดอร์โปรเจกต์เริ่มต้นตามข้อมูลเมตาการแก้ไขไฟล์ ข้ามการเขียนโฟลเดอร์โปรเจกต์ซ้ำตอนโหลดไฟล์ และข้ามการโหลดฟอนต์แชตใหม่ในเซสชัน headless เบื้องหลัง"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
++msgstr "รีเซ็ตจุดยึดเอกสารของเวิร์กเกอร์แบบวอร์มอย่างสะอาดเมื่อเวิร์กเกอร์ในพูลสลับชิ้นส่วนหรือกลับสู่สถานะว่าง เพื่อให้พาธสัมพัทธ์และรากเอกสารที่จำกัดสิทธิ์ตรงกันเสมอ"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++msgstr "คงการรีเฟรชรากแบบเลื่อนเวลาในโหมดโมดอลของเอเจนต์และการตรวจจับการเปลี่ยนปลายทางซิมลิงก์ในโฟลเดอร์เอกสาร ไลบรารีแอสเซต และไดเรกทอรีชั่วคราว"
++
+ #~ msgctxt "Operator"
+ #~ msgid "3D PBR Layer Painter"
+ #~ msgstr "ระบาย​เลเยอร์ PBR 3D"
+diff --git a/locale/angelo/po/tr.po b/locale/angelo/po/tr.po
+index 1d8f40ef78df..2805bdd4744f 100644
+--- a/locale/angelo/po/tr.po
++++ b/locale/angelo/po/tr.po
+@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/sn ({resolution})"
+ msgid "≈ {amount}"
+ msgstr "≈ {amount}"
+ 
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
++msgstr "Angelo 4.0.1, macOS, Windows ve Linux'ta sıcak headless dosya kaydetme ve sahne sıfırlama ek yükünü ortadan kaldırarak kalıcı arka plan iş akışlarını Blender 5.3.1'in altına indirirken etkileşimli kayıtlar için tam donanım eşitlemeli dayanıklılığı korur."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
++msgstr "Gereksiz arka plan disk temizlemelerini ve kanca taramalarını kaldırarak macOS, Windows ve Linux'ta sıcak headless .blend kayıtlarını hızlandırır."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
++msgstr "Çok yuvalı, sembolik bağlantı duyarlı yazma kökü önbelleğiyle kalıcı worker'larda ve CLI oturumlarında ardışık sahne sıfırlama ve kayıtlarını hızlandırır."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++msgstr "Etkileşimli GUI kayıtları, otomatik kayıtlar, tercihler ve isteğe bağlı dayanıklı arka plan hatları için tam donanım eşitlemeli kaydetme dayanıklılığını korur."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
++msgstr "macOS, Windows ve Linux'ta arka plan headless kayıtlarında atomik geçici dosya yazma ve yeniden adlandırmayı koruyarak kayıt başına donanım yazma önbelleği temizlemelerini varsayılan olarak atlar; gerektiğinde ortam değişkeniyle etkinleştirilebilir."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
++msgstr "Yükleme ve kaydetme yazma kökü işleyicilerindeki tekrarları kaldırır, yerel ilke çözümlemesini paylaşır ve sınırlı ajan betikleri çalışmadan önce tam canlı doğrulamayı koruyarak değişmeyen paylaşılan kökleri önbelleğe alır."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++msgstr "Başlangıç proje klasörü sorgularını dosya değişiklik üst verileriyle önbelleğe alır, dosya yüklemede gereksiz proje klasörü yeniden yazımlarını atlar ve arka plan headless oturumlarında sohbet yazı tipi yeniden yüklemelerini atlar."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
++msgstr "Havuzdaki sıcak bir worker parça değiştirdiğinde veya boşa çıktığında belge bağlantı noktalarını temiz biçimde sıfırlayarak göreli yolların ve sınırlı belge köklerinin uyumlu kalmasını sağlar."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++msgstr "Belge klasörleri, varlık kitaplıkları ve geçici dizinlerde ajan kipine ertelenmiş kök yenilemeyi ve sembolik bağlantı hedef değişiklik algılamasını korur."
++
+ #~ msgctxt "Operator"
+ #~ msgid "3D PBR Layer Painter"
+ #~ msgstr "3D PBR Katman Boyayıcı"
+diff --git a/locale/angelo/po/vi.po b/locale/angelo/po/vi.po
+index d6e24de76652..c7619267401b 100644
+--- a/locale/angelo/po/vi.po
++++ b/locale/angelo/po/vi.po
+@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/giây ở {resolution}"
+ msgid "≈ {amount}"
+ msgstr "≈ {amount}"
+ 
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
++msgstr "Angelo 4.0.1 loại bỏ chi phí phụ khi lưu tệp và đặt lại cảnh trong phiên headless nóng trên macOS, Windows và Linux, giúp quy trình chạy nền liên tục nhanh hơn Blender 5.3.1 trong khi vẫn giữ nguyên độ bền đồng bộ phần cứng đầy đủ cho thao tác lưu tương tác."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
++msgstr "Tăng tốc lưu .blend ở chế độ headless nóng trên macOS, Windows và Linux bằng cách bỏ các thao tác xả ổ đĩa nền và quét hook dư thừa."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
++msgstr "Tăng tốc thao tác đặt lại cảnh và lưu xen kẽ trong worker bền bỉ và phiên CLI bằng bộ nhớ đệm nhiều khe cho gốc ghi có nhận biết liên kết tượng trưng."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++msgstr "Giữ nguyên độ bền lưu đồng bộ phần cứng đầy đủ cho lưu GUI tương tác, tự động lưu, tùy chọn và các quy trình nền bền bỉ được bật tùy chọn."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
++msgstr "Mặc định bỏ qua xả bộ đệm ghi phần cứng theo từng lần lưu ở chế độ headless nền trên macOS, Windows và Linux nhưng vẫn giữ ghi và đổi tên tệp tạm nguyên tử, với tùy chọn bật qua biến môi trường khi cần đồng bộ phần cứng."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
++msgstr "Loại bỏ trùng lặp trình xử lý gốc ghi khi tải và lưu, dùng chung phân giải chính sách cục bộ và lưu đệm các gốc dùng chung không đổi nhưng vẫn giữ xác minh trực tiếp đầy đủ trước khi chạy kịch bản tác nhân bị giới hạn."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++msgstr "Lưu đệm tra cứu thư mục dự án khởi động theo siêu dữ liệu sửa đổi tệp, bỏ qua ghi đè thư mục dự án dư thừa khi tải tệp và bỏ qua tải lại phông chữ trò chuyện trong phiên headless nền."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
++msgstr "Đặt lại neo tài liệu của worker nóng một cách sạch sẽ khi worker trong nhóm chuyển phần hoặc trở về trạng thái nhàn rỗi để đường dẫn tương đối và gốc tài liệu bị giới hạn luôn đồng bộ."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++msgstr "Giữ nguyên làm mới gốc trì hoãn trong chế độ modal của tác nhân và phát hiện thay đổi đích liên kết tượng trưng trên thư mục tài liệu, thư viện tài nguyên và thư mục tạm."
++
+ #~ msgctxt "Operator"
+ #~ msgid "3D PBR Layer Painter"
+ #~ msgstr "Tô lớp PBR 3D"
+diff --git a/locale/angelo/po/zh_HANS.po b/locale/angelo/po/zh_HANS.po
+index 01298bd1c7d5..4efed2f138a9 100644
+--- a/locale/angelo/po/zh_HANS.po
++++ b/locale/angelo/po/zh_HANS.po
+@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/秒（{resolution}）"
+ msgid "≈ {amount}"
+ msgstr "≈ {amount}"
+ 
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
++msgstr "Angelo 4.0.1 消除了 macOS、Windows 和 Linux 上热启动无头模式的文件保存与场景重置开销，在保留交互式保存完整硬件同步持久性的同时，使常驻后台工作流运行时间快于原版 Blender 5.3.1。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
++msgstr "移除后台冗余的磁盘刷写与钩子扫描，加快 macOS、Windows 和 Linux 上热启动无头模式的 .blend 保存速度。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
++msgstr "通过支持符号链接检测的多槽位写入根目录缓存，加速常驻工作进程与 CLI 会话中交替进行的场景重置与保存。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++msgstr "为交互式 GUI 保存、自动保存、偏好设置以及按需启用的持久化后台流水线保留完整的硬件同步保存持久性。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
++msgstr "在 macOS、Windows 和 Linux 的后台无头保存中保留临时文件原子写入与重命名，默认跳过每次保存的硬件写缓存刷写，并支持通过环境变量按需启用硬件同步。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
++msgstr "消除加载与保存写入根目录处理程序的重复执行，共享单次调用策略解析并在交替场景重置与保存间缓存未变更的共享根目录，同时保留受限代理脚本运行前的实时校验。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++msgstr "按文件修改元数据缓存启动项目文件夹查询，跳过文件加载时的冗余项目文件夹重写以及后台无头会话中的聊天字体重载。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
++msgstr "在工作进程池中的热工作进程切换部件或回到空闲状态时彻底重置文档锚点，保持相对路径与受限文档根目录同步。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++msgstr "保留代理模态期间延迟的根目录刷新，以及文档文件夹、资产库和临时目录中的符号链接目标变更检测。"
++
+ #~ msgctxt "Operator"
+ #~ msgid "3D PBR Layer Painter"
+ #~ msgstr "3D PBR 图层绘制器"
+diff --git a/locale/angelo/po/zh_HANT.po b/locale/angelo/po/zh_HANT.po
+index 3a059ab90000..25442e9482c5 100644
+--- a/locale/angelo/po/zh_HANT.po
++++ b/locale/angelo/po/zh_HANT.po
+@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/秒（{resolution}）"
+ msgid "≈ {amount}"
+ msgstr "≈ {amount}"
+ 
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
++msgstr "Angelo 4.0.1 消除了 macOS、Windows 與 Linux 上熱啟動無頭模式的檔案儲存與場景重設開銷，在保留互動式儲存完整硬體同步持久性的同時，讓常駐背景工作流程的執行時間快於原版 Blender 5.3.1。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
++msgstr "移除背景中多餘的磁碟寫入快取刷新與掛鉤掃描，加快 macOS、Windows 與 Linux 熱啟動無頭模式的 .blend 儲存速度。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
++msgstr "透過支援符號連結偵測的多槽位寫入根目錄快取，加速常駐工作程序與 CLI 工作階段中交替進行的場景重設與儲存。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++msgstr "為互動式 GUI 儲存、自動儲存、偏好設定及選擇啟用的持久化背景流程保留完整的硬體同步儲存持久性。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
++msgstr "在 macOS、Windows 與 Linux 的背景無頭儲存中保留暫存檔原子寫入與重新命名，預設略過每次儲存的硬體寫入快取刷新，並支援透過環境變數選擇啟用硬體同步。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
++msgstr "消除載入與儲存寫入根目錄處理常式的重複執行，共用單次呼叫原則解析並在交替場景重設與儲存間快取未變更的共用根目錄，同時保留受限代理指令碼執行前的即時驗證。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++msgstr "依檔案修改中繼資料快取啟動專案資料夾查詢，略過檔案載入時多餘的專案資料夾重寫以及背景無頭工作階段中的聊天字型重新載入。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
++msgstr "當集區中的熱工作程序切換部件或回到閒置狀態時確實重設文件錨點，確保相對路徑與受限文件根目錄保持同步。"
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++msgstr "保留代理強制回應期間延後的根目錄重新整理，以及文件資料夾、資產庫與暫存目錄中的符號連結目標變更偵測。"
++
+ #~ msgctxt "Operator"
+ #~ msgid "3D PBR Layer Painter"
+ #~ msgstr "3D PBR 圖層繪製器"
+diff --git a/locale/angelo/release_labels.json b/locale/angelo/release_labels.json
+index d012753889f5..6034104b61b2 100644
+--- a/locale/angelo/release_labels.json
++++ b/locale/angelo/release_labels.json
+@@ -4691,5 +4691,29 @@
+       "Views",
+       false
+     ]
+-  ]
++  ],
++  "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves.": [
++    [
++      "Windows",
++      false
++    ]
++  ],
++  "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans.": [
++    [
++      "Windows",
++      false
++    ]
++  ],
++  "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching.": [],
++  "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines.": [],
++  "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync.": [
++    [
++      "Windows",
++      false
++    ]
++  ],
++  "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run.": [],
++  "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions.": [],
++  "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized.": [],
++  "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories.": []
+ }
+diff --git a/locale/angelo/src/ar.po b/locale/angelo/src/ar.po
+index fa6e73012e3c..9d0deaa6f793 100644
+--- a/locale/angelo/src/ar.po
++++ b/locale/angelo/src/ar.po
+@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/ث بدقة {resolution}"
+ msgid "≈ {amount}"
+ msgstr "≈ {amount}"
+ 
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
++msgstr "يزيل Angelo 4.0.1 العبء الإضافي عند حفظ الملفات وإعادة ضبط المشاهد في جلسات الوضع الخلفي الدافئة على macOS وWindows وLinux، مما يخفض زمن تشغيل مهام الخلفية المستمرة دون Blender 5.3.1 مع الحفاظ على المتانة الكاملة المتزامنة مع العتاد لعمليات الحفظ التفاعلية."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
++msgstr "يسرّع عمليات حفظ ملفات «.blend» في الوضع الخلفي الدافئ على macOS وWindows وLinux بإزالة تفريغات القرص المتكررة وفحوصات المعالجات في الخلفية."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
++msgstr "يسرّع تناوب إعادة ضبط المشهد والحفظ في العمال المستمرين وجلسات CLI عبر ذاكرة تخزين مؤقت متعددة الخانات لجذور الكتابة تراعي الروابط الرمزية."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++msgstr "يحافظ على المتانة الكاملة المتزامنة مع العتاد لعمليات الحفظ التفاعلية في واجهة GUI والحفظ التلقائي والتفضيلات ومسارات الخلفية الاختيارية."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
++msgstr "يتجاوز افتراضياً تفريغ ذاكرة الكتابة العتادية عند كل عملية حفظ في الوضع الخلفي على macOS وWindows وLinux مع الحفاظ على الكتابة وإعادة التسمية الذرية للملفات المؤقتة، مع خيار التفعيل عبر متغير بيئة عند الحاجة."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
++msgstr "يزيل تكرار معالجات جذور الكتابة عند التحميل والحفظ ويشارك تحليل السياسات المحلي ويخزن الجذور المشتركة غير المتغيرة مؤقتاً مع الإبقاء على التحقق المباشر الكامل قبل تشغيل نصوص الوكيل المقيدة."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++msgstr "يخزن استعلامات مجلدات المشروع الافتتاحية مؤقتاً حسب بيانات تعديل الملف، ويتجاوز إعادة كتابة مجلدات المشروع غير الضرورية عند التحميل وإعادة تحميل خطوط الدردشة في جلسات الوضع الخلفي."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
++msgstr "يعيد ضبط نقاط ارتكاز المستندات للعمال الدافئين بنظافة عند تبديل الجزء أو العودة إلى الخمول لضمان تزامن المسارات النسبية وجذور المستندات المقيدة."
++
++#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
++msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++msgstr "يحافظ على التحديث المؤجل للجذور أثناء الوضع المشروط للوكيل واكتشاف تغيّر أهداف الروابط الرمزية في مجلدات المستندات ومكتبات الأصول والمجلدات المؤقتة."
++
+ #~ msgctxt "Operator"
+ #~ msgid "3D PBR Layer Painter"
+ #~ msgstr "رسام طبقات 3D PBR"
+diff --git a/scripts/addons_core/angelo_agent/app_version.py b/scripts/addons_core/angelo_agent/app_version.py
+index 25dd6d85c40a..01f79463a59b 100644
+--- a/scripts/addons_core/angelo_agent/app_version.py
++++ b/scripts/addons_core/angelo_agent/app_version.py
+@@ -15,7 +15,7 @@ Standard library only; no bpy (the identity module imports ``bpy`` lazily).
+ 
+ import re
+ 
+-FALLBACK_VERSION = "4.0.0"
++FALLBACK_VERSION = "4.0.1"
+ # The identity table's destinations (angelo_identity.json "urls"), used until it is present.
+ FALLBACK_LINKS = {
+     "site": "https://angelo.studio/",
+diff --git a/scripts/addons_core/angelo_agent/assets/release_notes.json b/scripts/addons_core/angelo_agent/assets/release_notes.json
+index bac9d0a500ca..e86d115e717f 100644
+--- a/scripts/addons_core/angelo_agent/assets/release_notes.json
++++ b/scripts/addons_core/angelo_agent/assets/release_notes.json
+@@ -2,6 +2,35 @@
+   "schema": 1,
+   "product": "Angelo",
+   "releases": [
++    {
++      "version": "4.0.1",
++      "date": "2026-12-28",
++      "title": "Angelo 4.0.1",
++      "blender": "5.3.1",
++      "summary": "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves.",
++      "highlights": [
++        "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans.",
++        "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching.",
++        "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
++      ],
++      "sections": [
++        {
++          "heading": "Improved",
++          "items": [
++            "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync.",
++            "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run.",
++            "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
++          ]
++        },
++        {
++          "heading": "Fixed",
++          "items": [
++            "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized.",
++            "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
++          ]
++        }
++      ]
++    },
+     {
+       "version": "4.0.0",
+       "date": "2026-12-28",
+diff --git a/scripts/addons_core/angelo_agent/places_store.py b/scripts/addons_core/angelo_agent/places_store.py
+index 789830021782..81146f1610cc 100644
+--- a/scripts/addons_core/angelo_agent/places_store.py
++++ b/scripts/addons_core/angelo_agent/places_store.py
+@@ -46,6 +46,7 @@ ERR_TOO_BROAD = n_("That folder is too broad for {role}. Choose a project subfol
+ ERR_INVALID = n_("Choose a valid folder path for {role}.")
+ 
+ _ACTIVE_PLACES = None      # {"working", "renders", "exports", "references"} once configured/applied in this session.
++_DISK_CACHE = (None, None, None)  # (path_str, stat_key_or_None, raw_json_dict)
+ 
+ 
+ def _pathmod(platform=None):
+@@ -166,9 +167,24 @@ def places_config_path(state_dir=None):
+     return storage.data_directory() / STATE_FILE
+ 
+ 
++def _read_places_json(path):
++    global _DISK_CACHE
++    key = str(path)
++    try:
++        st = os.stat(path)
++        stat_key = (st.st_mtime_ns, st.st_size)
++    except OSError:
++        stat_key = None
++    if _DISK_CACHE[0] == key and _DISK_CACHE[1] == stat_key:
++        return _DISK_CACHE[2]
++    raw = {} if stat_key is None else studio_state.read_json(path, {})
++    _DISK_CACHE = (key, stat_key, raw)
++    return raw
++
++
+ def load_places(*, state_dir=None, defaults=True, home=None, environ=None, platform=None):
+     """Read saved startup places configuration; fills missing keys with defaults when ``defaults=True``."""
+-    raw = studio_state.read_json(places_config_path(state_dir), {})
++    raw = _read_places_json(places_config_path(state_dir))
+     saved = raw.get("places") if isinstance(raw, dict) and isinstance(raw.get("places"), dict) else {}
+     configured = bool(isinstance(raw, dict) and raw.get("configured") is True)
+     fallback = default_places_paths(home=home, environ=environ, platform=platform) if defaults else {}
+@@ -341,6 +357,16 @@ def sync_saved_places(*, state_dir=None, bpy_module=None):
+     state = load_places(state_dir=state_dir, defaults=False)
+     if not state["configured"]:
+         return None
++    if state_dir is None and _ACTIVE_PLACES == state["places"]:
++        _sync_blender_preferences(bpy_module, _ACTIVE_PLACES)
++        return {
++            "configured": True,
++            "places": dict(_ACTIVE_PLACES),
++            "writable_roots": tuple(_ACTIVE_PLACES[role] for role in WRITABLE_KEYS),
++            "read_only_roots": tuple(_ACTIVE_PLACES[role] for role in READ_ONLY_KEYS),
++            "published_roots": (),
++            "config_path": str(places_config_path(None)),
++        }
+     try:
+         return apply_approved_places(
+             state["places"], state_dir=state_dir, bpy_module=bpy_module, create_dirs=False,
+@@ -351,8 +377,9 @@ def sync_saved_places(*, state_dir=None, bpy_module=None):
+ 
+ 
+ def _reset_for_tests():
+-    global _ACTIVE_PLACES
++    global _ACTIVE_PLACES, _DISK_CACHE
+     _ACTIVE_PLACES = None
++    _DISK_CACHE = (None, None, None)
+ 
+ 
+ apply_approved_places = grant_guard.entry(apply_approved_places)
+diff --git a/scripts/addons_core/angelo_agent/script_confinement_startup.py b/scripts/addons_core/angelo_agent/script_confinement_startup.py
+index 8b2906c4aea5..3a455161dd64 100644
+--- a/scripts/addons_core/angelo_agent/script_confinement_startup.py
++++ b/scripts/addons_core/angelo_agent/script_confinement_startup.py
+@@ -131,7 +131,7 @@ def register_app_folders(bpy, private, write_only, families, trusted, output):
+     return first, trusted
+ 
+ 
+-def _refresh_write_roots(bpy):
++def _refresh_write_roots(bpy, *, allow_fast_path=False):
+     """Publish each chat's write roots through the collector (``write_roots``), when the C confinement takes them.
+     A build without the collector module publishes none: every chat then has the shared roots only (fail closed)."""
+     from . import script_confinement
+@@ -146,7 +146,10 @@ def _refresh_write_roots(bpy):
+         if find_spec(f"{__package__}.write_roots") is not None:
+             raise   # The collector exists but fails to import: never hide that.
+         return
+-    write_roots.refresh(bpy)
++    if allow_fast_path:
++        write_roots.refresh(bpy, allow_fast_path=True)
++    else:
++        write_roots.refresh(bpy)
+ 
+ 
+ def refresh_active_roots(*_event):
+@@ -162,7 +165,11 @@ def refresh_active_roots(*_event):
+         if not timers.is_registered(_settle_active_roots):
+             timers.register(_settle_active_roots, first_interval=0.0, persistent=True)
+         return
+-    _refresh_write_roots(bpy)
++    if _event:
++        # When write_roots_hooks owns live load_post/save_post handlers on this bpy, avoid duplicate work.
++        if (hooks := sys.modules.get(f"{__package__}.write_roots_hooks")) is not None and hooks.document_handlers_active(bpy):
++            return
++    _refresh_write_roots(bpy, allow_fast_path=bool(_event))
+ 
+ 
+ def refresh_before_script(bpy):
+@@ -171,7 +178,7 @@ def refresh_before_script(bpy):
+ 
+     if script_confinement.confined() or script_confinement.agent_modal():
+         return
+-    _refresh_write_roots(bpy)
++    _refresh_write_roots(bpy, allow_fast_path=False)
+ 
+ 
+ def _settle_active_roots():
+diff --git a/scripts/addons_core/angelo_agent/ui.py b/scripts/addons_core/angelo_agent/ui.py
+index 7ca00f10769a..a7b4fb0dd04b 100644
+--- a/scripts/addons_core/angelo_agent/ui.py
++++ b/scripts/addons_core/angelo_agent/ui.py
+@@ -1952,7 +1952,8 @@ def document_load_post(_):
+     # Blender drops custom font IDs on .blend load even with load_ui=False.
+     # Reload before pump/redraw; invalid metrics otherwise hide chat text and
+     # incorrectly suppress wrapping in subsequent native review dialogs.
+-    chat_view.reload_fonts()
++    if not getattr(getattr(sys.modules.get("bpy"), "app", None), "background", False):
++        chat_view.reload_fonts()
+     if not _restoring_snapshot:
+         from .memory_project_ui import schedule
+         for controller in _controllers.values():
+diff --git a/scripts/addons_core/angelo_agent/worker_switch.py b/scripts/addons_core/angelo_agent/worker_switch.py
+index 7c84357804a6..57c9a1b6634d 100644
+--- a/scripts/addons_core/angelo_agent/worker_switch.py
++++ b/scripts/addons_core/angelo_agent/worker_switch.py
+@@ -50,6 +50,8 @@ def switch_part(host, part):
+     if "FINISHED" not in result:
+         raise RuntimeError("The worker could not clear its earlier part")
+     host.part, host.revision = part, 0
++    from . import write_roots
++    write_roots.invalidate_for_lifecycle()
+     open_part(host.bpy, part)
+     return {"value": part, "layout": host.layout()}
+ 
+@@ -77,5 +79,7 @@ def reset_idle(host):
+     result = host.bpy.ops.wm.read_homefile(use_factory_startup=True, load_ui=False)
+     if "FINISHED" not in result:
+         raise RuntimeError("The worker could not reset to an empty idle scene")
++    from . import write_roots
++    write_roots.invalidate_for_lifecycle()
+     host.revision = 0
+     return {"ok": True}
+diff --git a/scripts/addons_core/angelo_agent/write_roots.py b/scripts/addons_core/angelo_agent/write_roots.py
+index 69180a1a5432..5b73f396f60c 100644
+--- a/scripts/addons_core/angelo_agent/write_roots.py
++++ b/scripts/addons_core/angelo_agent/write_roots.py
+@@ -111,25 +111,20 @@ def _dedupe_roots(roots, platform=None):
+     return tuple(by_key[k] for k in order)
+ 
+ 
+-def collect_shared(*, bpy=None, home=None, environ=None, platform=None):
++def collect_shared(*, bpy=None, home=None, environ=None, platform=None, policy_ctx=None):
+     """Collect shared roots (``chat_id == ""``) directly from live temp, open person document, and Preferences."""
+     plat = policy._platform(platform)
+     bpy_mod = _bpy_or_none(bpy)
+     temps = _temp_dirs(bpy_mod) if plat == sys.platform else (policy._TEMP,)
+     kw = dict(home=home, environ=environ, platform=plat, temp_dirs=temps)
+-    pctx = policy.make_policy_context(**kw)
++    pctx = policy_ctx if policy_ctx is not None else policy.make_policy_context(**kw)
+     libraries, defaults = derived.STATE.collect_live_preferences(bpy_mod, **kw, policy_ctx=pctx)
+     roots = [_make_root("temp", folder, True, **kw, ctx=pctx) for folder in temps]
+     if doc := derived.STATE.person_document_folder():
+         roots.append(_make_root("document", doc, True, **kw, ctx=pctx))
+     roots += [_make_root("library", folder, True, **kw, ctx=pctx) for folder in libraries]
+     roots += [_make_root("derived", folder, False, **kw, ctx=pctx) for folder in defaults]
+-    try:
+-        from . import places_card
+-        for folder in places_card.approved_write_roots():
+-            roots.append(_make_root("grant", folder, True, **kw, ctx=pctx))
+-    except Exception:
+-        pass
++    roots += [_make_root("grant", folder, True, **kw, ctx=pctx) for folder in _hooks.approved_place_roots()]
+     return _dedupe_roots(roots, plat)
+ 
+ 
+@@ -161,14 +156,9 @@ def _chat_grant_roots(chat_id, controller, grants_store, *, home=None, environ=N
+     kw = dict(home=home, environ=environ, platform=platform, temp_dirs=temp_dirs, ctx=ctx)
+     found = []
+     for record in store.records(chat_id):
+-        if not record.get("working"):
+-            continue
+-        folder = store.writable(chat_id, record["id"])
+-        if folder is not None:
+-            found.append(_make_root("grant", str(folder), True,
+-                                    identity=store.saved_identity(chat_id, record["id"]), **kw))
+-    reader = getattr(store, "write_grants", None)
+-    if callable(reader):
++        if record.get("working") and (folder := store.writable(chat_id, record["id"])) is not None:
++            found.append(_make_root("grant", str(folder), True, identity=store.saved_identity(chat_id, record["id"]), **kw))
++    if callable(reader := getattr(store, "write_grants", None)):
+         for item in reader(chat_id):
+             found.append(_make_root("grant", item["real"], bool(item["recursive"]), identity=item["identity"], **kw))
+     return found
+@@ -200,7 +190,7 @@ def collect_chat(chat_id, *, controller=None, workspace=None, grants_store=None,
+     return _dedupe_roots(roots, plat)
+ 
+ 
+-def _publish(chat_id, roots, *, force=False):
++def _publish(chat_id, roots, *, force=False, _preserve_boundary_cache=False):
+     """Publish ``roots`` for ``chat_id`` to native ``_angelo_guard`` (if supported) and Python stand-in."""
+     if derived._agent_active():
+         return 0
+@@ -208,23 +198,23 @@ def _publish(chat_id, roots, *, force=False):
+     with _lock:
+         if not force and _last_published.get(chat_id) == snapshot:
+             return 0
++    if not _preserve_boundary_cache:
++        _hooks.clear_boundary_sig()
+     version = 0
+-    guard = script_confinement._guard
+-    setter = getattr(guard, "set_write_roots", None) if guard is not None else None
+-    if callable(setter):
++    if callable(setter := getattr(script_confinement._guard, "set_write_roots", None)):
+         version = int(setter(chat_id, snapshot) or 0)
+-    hook = script_confinement._hook
+-    hook_setter = hook.get("set_write_roots") if hook else None
+-    if callable(hook_setter):
+-        hook_version = int(hook_setter(chat_id, snapshot) or 0)
+-        version = version or hook_version
++    if (hook := script_confinement._hook) and callable(hook_setter := hook.get("set_write_roots")):
++        hook_ver = int(hook_setter(chat_id, snapshot) or 0)
++        version = version or hook_ver
+     with _lock:
+         _last_published[chat_id] = snapshot
+     return version
+ 
+ 
+-def publish_shared(*, bpy=None, force=False, home=None, environ=None, platform=None):
+-    return _publish("", collect_shared(bpy=bpy, home=home, environ=environ, platform=platform), force=force)
++def publish_shared(*, bpy=None, force=False, home=None, environ=None, platform=None, policy_ctx=None,
++                   _preserve_boundary_cache=False):
++    return _publish("", collect_shared(bpy=bpy, home=home, environ=environ, platform=platform, policy_ctx=policy_ctx),
++                    force=force, _preserve_boundary_cache=_preserve_boundary_cache)
+ 
+ 
+ def publish_chat(chat_id, *, controller=None, workspace=None, grants_store=None, messages=None,
+@@ -252,11 +242,8 @@ def _in_snapshot_io():
+ 
+ 
+ def _in_state_dir(filepath):
+-    if not filepath:
+-        return False
+-    ui = sys.modules.get(f"{__package__}.ui")
+-    getter = getattr(ui, "state_directory", None)
+-    if not callable(getter):
++    ui = sys.modules.get(f"{__package__}.ui") if filepath else None
++    if not callable(getter := getattr(ui, "state_directory", None)):
+         return False
+     try:
+         return policy._within_key(policy._norm_key(os.path.realpath(str(filepath)), sys.platform),
+@@ -267,22 +254,21 @@ def _in_state_dir(filepath):
+ 
+ def _ensure_person_document_anchor(bpy_mod):
+     """Initialize person document anchor once if unrestricted and not yet recorded (e.g. after RestrictBlend)."""
+-    if bpy_mod is None or derived.is_restricted_data(bpy_mod) or _in_snapshot_io():
+-        return
+-    if derived.STATE.anchor_initialized() or derived.STATE.agent_replaced_document():
++    if (bpy_mod is None or derived.is_restricted_data(bpy_mod) or _in_snapshot_io()
++            or derived.STATE.anchor_initialized() or derived.STATE.agent_replaced_document()):
+         return
+     filepath = getattr(bpy_mod.data, "filepath", "") or ""
+-    if filepath and _in_state_dir(filepath):
+-        return
+-    derived.STATE.record_person_document(filepath, temp_dirs=_temp_dirs(bpy_mod))
++    if not (filepath and _in_state_dir(filepath)):
++        derived.STATE.record_person_document(filepath, temp_dirs=_temp_dirs(bpy_mod))
+ 
+ 
+-def publish_all(*, bpy=None, force=False, shared=True):
++def publish_all(*, bpy=None, force=False, shared=True, policy_ctx=None, _preserve_boundary_cache=False):
+     if derived._agent_active():
+         return False
+     bpy_mod = _bpy_or_none(bpy)
+     if shared:
+-        publish_shared(bpy=bpy_mod, force=force)
++        publish_shared(bpy=bpy_mod, force=force, policy_ctx=policy_ctx,
++                       _preserve_boundary_cache=_preserve_boundary_cache)
+     controllers = [
+         (state["id"], controller) for controller in _active_controllers()
+         if isinstance((state := getattr(controller, "state", None)), dict) and state.get("id")
+@@ -317,10 +303,16 @@ def _known_chat_ids():
+     return chat_ids
+ 
+ 
++def _shared_only():
++    with _lock:
++        return set(_last_published) == {""}
++
++
+ def _clear_published_tracking():
+     with _lock:
+         _last_published.clear()
+         _ensured_workspaces.clear()
++    _hooks.clear_boundary_sig()
+ 
+ 
+ def invalidate_for_lifecycle():
+@@ -345,8 +337,22 @@ def _on_document_boundary(bpy=None, *, is_load=False):
+     if is_load:
+         from . import write_refusal_notice
+         write_refusal_notice.clear_unowned()
+-    derived.STATE.record_person_document(filepath, temp_dirs=_temp_dirs(bpy_mod))
+-    return publish_all(bpy=bpy_mod)
++    hit, sig = _hooks.fast_boundary_check(bpy_mod, filepath, has_controllers=bool(_active_controllers()),
++                                          raw_temp_sig=_raw_temp_sig(bpy_mod), shared_only=_shared_only())
++    if hit is not None:
++        derived.STATE.restore_person_document(filepath, hit[0])
++        _publish("", hit[1], _preserve_boundary_cache=True)
++        return True
++    temps = _temp_dirs(bpy_mod)
++    pctx = policy.make_policy_context(temp_dirs=temps)
++    derived.STATE.record_person_document(filepath, temp_dirs=temps, policy_ctx=pctx)
++    ok = publish_all(bpy=bpy_mod, policy_ctx=pctx, _preserve_boundary_cache=True)
++    if ok and not _active_controllers():
++        with _lock:
++            snap = _last_published.get("")
++        _hooks.remember_boundary_sig(sig, derived.STATE.person_document_folder(), snap,
++                                     filepath=filepath, bpy_mod=bpy_mod, shared_only=_shared_only())
++    return ok
+ 
+ 
+ def on_snapshot_restored(bpy=None):
+@@ -356,6 +362,7 @@ def on_snapshot_restored(bpy=None):
+     bpy_mod = _bpy_or_none(bpy)
+     if derived.is_restricted_data(bpy_mod):
+         return False
++    _hooks.clear_boundary_sig()
+     return publish_all(bpy=bpy_mod, force=True, shared=False)
+ 
+ 
+@@ -441,20 +448,34 @@ def forget_chat(chat_id):
+     with _lock:
+         _last_published.pop(chat_id, None)
+         _ensured_workspaces.pop(chat_id, None)
++    _hooks.clear_boundary_sig()
+ 
+ 
+-def refresh(bpy=None, chat_id=None, *, controller=None):
++def refresh(bpy=None, chat_id=None, *, controller=None, allow_fast_path=False):
+     """Rebuild and publish write roots directly from current live sources (no cached snapshot trusted)."""
+     if derived._agent_active():
+         return False
+     bpy_mod = _bpy_or_none(bpy)
++    fast_ok = allow_fast_path and chat_id is None and controller is None and not derived.is_restricted_data(bpy_mod)
++    raw_temps = _raw_temp_sig(bpy_mod) if fast_ok else ()
++    if fast_ok:
++        with _lock:
++            last_shared = _last_published.get("")
++        if _hooks.try_refresh_fast_path(bpy_mod, has_controllers=bool(_active_controllers()),
++                                        raw_temp_sig=raw_temps, shared_only=_shared_only(), last_shared=last_shared):
++            return True
+     _ensure_person_document_anchor(bpy_mod)
+-    publish_shared(bpy=bpy_mod)
++    post_sig = _hooks.boundary_sig(bpy_mod, derived.STATE.person_document_path(), raw_temps) if (
++        fast_ok and derived.STATE.anchor_initialized() and not _active_controllers()) else None
++    publish_shared(bpy=bpy_mod, _preserve_boundary_cache=fast_ok)
+     targets = [(chat_id, controller if controller is not None else _find_controller(chat_id))] if chat_id else [
+         (c.state["id"], c) for c in _active_controllers()
+         if isinstance(getattr(c, "state", None), dict) and c.state.get("id")
+     ]
+     if not targets:
++        with _lock:
++            snap = _last_published.get("")
++        _hooks.remember_refresh_sig(post_sig, bpy_mod, snap, shared_only=_shared_only())
+         return True
+     live_derived = derived.STATE.collect_live_derived(bpy_mod, temp_dirs=_temp_dirs(bpy_mod))
+     for cid, ctrl in targets:
+diff --git a/scripts/addons_core/angelo_agent/write_roots_derived.py b/scripts/addons_core/angelo_agent/write_roots_derived.py
+index 1dfef061baae..03096cf88e4d 100644
+--- a/scripts/addons_core/angelo_agent/write_roots_derived.py
++++ b/scripts/addons_core/angelo_agent/write_roots_derived.py
+@@ -72,7 +72,19 @@ class DerivedState:
+             self._agent_replaced_document = True
+             self._anchor_initialized = True
+ 
+-    def record_person_document(self, filepath, *, home=None, environ=None, platform=None, temp_dirs=()):
++    def restore_person_document(self, filepath, folder):
++        """Atomically restore validated ``(person_document_path, person_document_folder)`` on a boundary fast hit."""
++        path = str(filepath or "")
++        if folder is not None and not path:
++            raise ValueError("Cannot anchor a document folder for an empty filepath")
++        with self._lock:
++            self._person_document_path = path
++            self._person_document_folder = folder
++            self._anchor_initialized = True
++            self._agent_replaced_document = False
++
++    def record_person_document(self, filepath, *, home=None, environ=None, platform=None, temp_dirs=(),
++                               policy_ctx=None):
+         """Record the document folder from a person-initiated open or save (NEVER an agent's)."""
+         if _agent_active():
+             return False
+@@ -92,14 +104,16 @@ class DerivedState:
+         if not parent:
+             return False
+         resolved = _resolve_longest_existing(parent, plat)
++        pctx = policy_ctx if policy_ctx is not None else policy.make_policy_context(
++            home=home, environ=environ, platform=plat, temp_dirs=temp_dirs)
+         # RC1-04 & OP1-10: inspect un-dereferenced opened spelling (and intermediate symlink hops) BEFORE realpath!
+         if (policy.has_raw_hidden_component(raw_parent, plat)
+                 or policy.is_hidden_or_config_base(raw_parent, home=home, environ=environ, platform=plat,
+-                                                   temp_dirs=temp_dirs)
++                                                   temp_dirs=temp_dirs, ctx=pctx)
+                 or policy.is_hidden_or_config_base(parent, home=home, environ=environ, platform=plat,
+-                                                   temp_dirs=temp_dirs)
++                                                   temp_dirs=temp_dirs, ctx=pctx)
+                 or policy.is_hidden_or_config_base(resolved, home=home, environ=environ, platform=plat,
+-                                                   temp_dirs=temp_dirs, already_real=True)
++                                                   temp_dirs=temp_dirs, ctx=pctx, already_real=True)
+                 or policy._is_fs_root(policy._norm_key(resolved, plat), plat)):
+             resolved = None
+         with self._lock:
+diff --git a/scripts/addons_core/angelo_agent/write_roots_hooks.py b/scripts/addons_core/angelo_agent/write_roots_hooks.py
+index 979994bc3552..7782edf24448 100644
+--- a/scripts/addons_core/angelo_agent/write_roots_hooks.py
++++ b/scripts/addons_core/angelo_agent/write_roots_hooks.py
+@@ -10,11 +10,110 @@ republish live roots while keeping the person's document anchor.
+ No ``bpy`` at import: host-testable.
+ """
+ 
++from collections import OrderedDict
++import os
++import sys
++import threading
++
+ from . import write_roots_derived as derived
+ 
+ _registered_handlers = []  # (list_name, callback) registered on bpy.app.handlers
+ _init_timer_fn = [None]    # active one-shot RestrictBlend init timer callback
+ _live_bpy_ref = [None]     # explicit bpy module passed to register() (tests) or None for sys.modules["bpy"]
++_cache_lock = threading.RLock()
++_boundary_cache = OrderedDict()  # sig -> (resolved_doc_folder, shared_snapshot), bounded to 4 slots (never pre-script)
++_MAX_BOUNDARY_SLOTS = 4
++
++
++def clear_boundary_sig():
++    with _cache_lock:
++        _boundary_cache.clear()
++
++
++def approved_place_roots():
++    try:
++        from . import places_store
++        return tuple(places_store.approved_write_roots())
++    except Exception:
++        return ()
++
++
++def _folder_sig(raw):
++    from . import write_roots_policy as policy
++    if not raw:
++        return ("", "", None)
++    text = str(raw)
++    if not policy._pathmod(sys.platform).isabs(text):
++        return (text, "", None)
++    real = derived._resolve_longest_existing(text, sys.platform)
++    return (text, real, policy.stat_dir_identity(text))
++
++
++def boundary_sig(bpy_mod, filepath, raw_temp_sig):
++    from . import script_confinement, write_roots_policy as policy
++    raw_parent = os.path.dirname(str(filepath)) if filepath else ""
++    restricted_ctx = derived.is_restricted_context(bpy_mod)
++    if restricted_ctx:
++        prefs_sig = ()
++    else:
++        prefs_items = []
++        for kind, raw in derived.scan.iter_live_preferences(bpy_mod):
++            cand = derived.scan._raw_to_folder_candidate(raw, base_filepath="", is_dir=True, platform=sys.platform)
++            prefs_items.append((kind, str(raw), _folder_sig(cand)))
++        prefs_sig = tuple(prefs_items)
++    temps_sig = tuple(_folder_sig(raw) for raw in raw_temp_sig)
++    places_sig = tuple(_folder_sig(root) for root in approved_place_roots())
++    return (
++        id(script_confinement._guard), id(script_confinement._hook),
++        policy._HOME, policy._TEMP, sys.platform, tuple(sorted(policy._ENVIRON.items())),
++        restricted_ctx, _folder_sig(raw_parent), temps_sig, prefs_sig, places_sig,
++    )
++
++
++def fast_boundary_check(bpy_mod, filepath, *, has_controllers, raw_temp_sig, shared_only):
++    if has_controllers or derived._is_script_made_file(filepath) or derived.is_restricted_context(bpy_mod):
++        return None, None
++    sig = boundary_sig(bpy_mod, filepath, raw_temp_sig)
++    if not shared_only or not derived.STATE.anchor_initialized() or derived.STATE.agent_replaced_document():
++        return None, sig
++    with _cache_lock:
++        entry = _boundary_cache.get(sig)
++        if type(entry) is tuple and len(entry) == 2 and type(entry[1]) is tuple:
++            _boundary_cache.move_to_end(sig)
++            return entry, sig
++    return None, sig
++
++
++def remember_boundary_sig(sig, resolved_folder, snapshot, *, filepath, bpy_mod, shared_only):
++    if (type(sig) is not tuple or type(snapshot) is not tuple or not shared_only
++            or derived._is_script_made_file(filepath) or derived.is_restricted_context(bpy_mod)):
++        return
++    if not derived.STATE.anchor_initialized() or derived.STATE.agent_replaced_document():
++        return
++    with _cache_lock:
++        _boundary_cache[sig] = (resolved_folder, snapshot)
++        _boundary_cache.move_to_end(sig)
++        while len(_boundary_cache) > _MAX_BOUNDARY_SLOTS:
++            _boundary_cache.popitem(last=False)
++
++
++def try_refresh_fast_path(bpy_mod, *, has_controllers, raw_temp_sig, shared_only, last_shared):
++    if not derived.STATE.anchor_initialized():
++        return False
++    anchored_path = derived.STATE.person_document_path()
++    hit, _sig = fast_boundary_check(
++        bpy_mod, anchored_path, has_controllers=has_controllers, raw_temp_sig=raw_temp_sig, shared_only=shared_only)
++    if hit is None:
++        return False
++    resolved_folder, snapshot = hit
++    return last_shared == snapshot and resolved_folder == derived.STATE.person_document_folder()
++
++
++def remember_refresh_sig(sig, bpy_mod, snapshot, *, shared_only):
++    if sig is None:
++        return
++    remember_boundary_sig(sig, derived.STATE.person_document_folder(), snapshot,
++                          filepath=derived.STATE.person_document_path(), bpy_mod=bpy_mod, shared_only=shared_only)
+ 
+ 
+ def _handle_load_post(*_args):
+@@ -37,6 +136,25 @@ _handle_save_post._bpy_persistent = True
+ _handle_undo_redo_post._bpy_persistent = True
+ 
+ 
++def document_handlers_active(bpy_mod=None):
++    """True only while live ``load_post`` and ``save_post`` handlers for ``bpy_mod`` are actively registered."""
++    if not _registered_handlers:
++        return False
++    if bpy_mod is not None and _live_bpy_ref[0] is not None and _live_bpy_ref[0] is not bpy_mod:
++        return False
++    mod = bpy_mod if bpy_mod is not None else (_live_bpy_ref[0] or sys.modules.get("bpy"))
++    handlers = getattr(getattr(mod, "app", None), "handlers", None) if mod is not None else None
++    if handlers is None:
++        return False
++    load_list = getattr(handlers, "load_post", None)
++    save_list = getattr(handlers, "save_post", None)
++    if load_list is None or save_list is None:
++        return False
++    has_load = any(attr == "load_post" and cb in load_list for attr, cb in _registered_handlers)
++    has_save = any(attr == "save_post" and cb in save_list for attr, cb in _registered_handlers)
++    return has_load and has_save
++
++
+ def _live_refresh(_family="*"):
+     """Unconfined main-thread boundary hook invoked by native C++ ``refresh_live_write_roots``."""
+     from . import write_roots
+diff --git a/scripts/addons_core/angelo_agent/write_roots_policy.py b/scripts/addons_core/angelo_agent/write_roots_policy.py
+index 4e35798b3fa0..94ad3372b3b3 100644
+--- a/scripts/addons_core/angelo_agent/write_roots_policy.py
++++ b/scripts/addons_core/angelo_agent/write_roots_policy.py
+@@ -261,12 +261,19 @@ def _real_path(path, platform):
+     return _pathmod(platform).normpath(text)
+ 
+ 
+-def _both_keys(paths, platform):
++def _cached_real(path, platform, cache=None):
++    text = str(path)
++    if cache is None:
++        return _real_path(text, platform)
++    return cache.setdefault(text, _real_path(text, platform)) if text not in cache else cache[text]
++
++
++def _both_keys(paths, platform, real_cache=None):
+     out, seen = [], set()
+     for raw in paths:
+         if not raw:
+             continue
+-        for variant in (raw, _real_path(raw, platform)):
++        for variant in (raw, _cached_real(raw, platform, real_cache)):
+             key = _norm_key(variant, platform)
+             if key not in seen:
+                 seen.add(key)
+@@ -274,7 +281,7 @@ def _both_keys(paths, platform):
+     return out
+ 
+ 
+-def _config_and_exempt_bases(home_spelled, home_real, environ, platform, temp_dirs):
++def _config_and_exempt_bases(home_spelled, home_real, environ, platform, temp_dirs, real_cache=None):
+     """Return ``(config_keys, exempt_keys, strict_exempt_keys)`` aligned 1:1 with ``write_bases.cc``."""
+     pm = _pathmod(platform)
+     bases, exempt, strict_exempt = [], [], []
+@@ -282,13 +289,13 @@ def _config_and_exempt_bases(home_spelled, home_real, environ, platform, temp_di
+     if platform == "darwin":
+         for h in homes:
+             library = pm.join(h, "Library")
+-            library_real = _real_path(library, platform)
++            library_real = _cached_real(library, platform, real_cache)
+             bases.extend([library, pm.join(h, "Applications")])
+             # Canonical, unredirected macOS synced project containers stay usable; redirected symlinks stay excluded.
+             for container in ("Mobile Documents", "CloudStorage"):
+                 candidate = pm.join(library, container)
+                 expected = pm.join(library_real, container)
+-                resolved = _real_path(candidate, platform)
++                resolved = _cached_real(candidate, platform, real_cache)
+                 if _norm_key(resolved, platform) == _norm_key(expected, platform):
+                     strict_exempt.extend((candidate, resolved))
+         bases.extend(["/Library", "/Applications", "/System", "/etc", "/private/etc"])
+@@ -319,9 +326,9 @@ def _config_and_exempt_bases(home_spelled, home_real, environ, platform, temp_di
+                 if entry and pm.isabs(entry):
+                     bases.append(entry)
+         bases.append("/etc")
+-    base_keys = _both_keys(bases, platform)
+-    exempt_keys = _both_keys(exempt, platform)
+-    strict_exempt_keys = _both_keys(strict_exempt, platform)
++    base_keys = _both_keys(bases, platform, real_cache)
++    exempt_keys = _both_keys(exempt, platform, real_cache)
++    strict_exempt_keys = _both_keys(strict_exempt, platform, real_cache)
+     temps = list(temp_dirs) if temp_dirs else ([_TEMP] if platform == sys.platform else [])
+     if platform == "win32":
+         for var in ("TEMP", "TMP"):
+@@ -331,22 +338,22 @@ def _config_and_exempt_bases(home_spelled, home_real, environ, platform, temp_di
+     for tmp in temps:
+         if not tmp or not pm.isabs(str(tmp)):
+             continue
+-        for tk in _both_keys((tmp,), platform):
++        for tk in _both_keys((tmp,), platform, real_cache):
+             if any(_within_key(tk, bk, platform) for bk in base_keys) and tk not in exempt_keys:
+                 exempt_keys.append(tk)
+     return base_keys, exempt_keys, strict_exempt_keys
+ 
+ 
+-def _broad_user_bases(home_spelled, home_real, environ, platform, *, include_win_known=False):
++def _broad_user_bases(home_spelled, home_real, environ, platform, *, include_win_known=False, real_cache=None):
+     """OS user folders (Documents, Desktop, Downloads and common redirections)."""
+     pm = _pathmod(platform)
+     homes = (home_real,) if _norm_key(home_spelled, platform) == _norm_key(home_real, platform) else (home_spelled, home_real)
+     found = [pm.join(h, name) for h in homes for name in _BROAD_USER_FOLDERS]
+     if platform == "darwin":
+         library = pm.join(home_real, "Library")
+-        library_real = _real_path(library, platform)
++        library_real = _cached_real(library, platform, real_cache)
+         mobile_docs = pm.join(library, "Mobile Documents")
+-        if _norm_key(_real_path(mobile_docs, platform), platform) == _norm_key(
++        if _norm_key(_cached_real(mobile_docs, platform, real_cache), platform) == _norm_key(
+                 pm.join(library_real, "Mobile Documents"), platform):
+             icloud_drive = pm.join(mobile_docs, "com~apple~CloudDocs")
+             found.append(icloud_drive)
+@@ -366,7 +373,7 @@ def _broad_user_bases(home_spelled, home_real, environ, platform, *, include_win
+         cfg = environ.get("XDG_CONFIG_HOME")
+         cfg_dir = cfg if cfg and pm.isabs(cfg) else pm.join(home_real, ".config")
+         found.extend(_read_xdg_user_dirs(cfg_dir, home_real))
+-    return _both_keys(found, platform)
++    return _both_keys(found, platform, real_cache)
+ 
+ 
+ def _is_fs_root(path_key, platform):
+@@ -380,23 +387,23 @@ class PolicyContext:
+     """Call-local precomputed base keys for a single live scan or publish (never cached across calls)."""
+ 
+     __slots__ = ("plat", "env", "home_spelled", "home_real", "hk", "include_win_known",
+-                 "config_keys", "exempt_keys", "strict_exempt_keys", "_broad_keys")
++                 "config_keys", "exempt_keys", "strict_exempt_keys", "_broad_keys", "_real_cache")
+ 
+     def __init__(self, *, home=None, environ=None, platform=None, temp_dirs=()):
+-        self.plat = _platform(platform)
+-        self.env = _environ(environ)
++        self.plat, self.env, self._real_cache = _platform(platform), _environ(environ), {}
+         self.home_spelled = _home(home)
+-        self.home_real = _real_path(self.home_spelled, self.plat)
++        self.home_real = _cached_real(self.home_spelled, self.plat, self._real_cache)
+         self.hk = _norm_key(self.home_real, self.plat)
+         self.include_win_known = (home is None and environ is None)
+         self.config_keys, self.exempt_keys, self.strict_exempt_keys = _config_and_exempt_bases(
+-            self.home_spelled, self.home_real, self.env, self.plat, temp_dirs)
++            self.home_spelled, self.home_real, self.env, self.plat, temp_dirs, self._real_cache)
+         self._broad_keys = None
+ 
+     def broad_keys(self):
+         if self._broad_keys is None:
+             self._broad_keys = _broad_user_bases(
+-                self.home_spelled, self.home_real, self.env, self.plat, include_win_known=self.include_win_known)
++                self.home_spelled, self.home_real, self.env, self.plat,
++                include_win_known=self.include_win_known, real_cache=self._real_cache)
+         return self._broad_keys
+ 
+ 
+diff --git a/scripts/angelo/angelo_server_mcp.py b/scripts/angelo/angelo_server_mcp.py
+index 226f56c91c14..413881beb5cd 100644
+--- a/scripts/angelo/angelo_server_mcp.py
++++ b/scripts/angelo/angelo_server_mcp.py
+@@ -22,7 +22,7 @@ import zlib
+ 
+ MCP_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+ MCP_PROTOCOL_VERSION = MCP_PROTOCOL_VERSIONS[0]
+-SERVER_INFO_VERSION = "4.0.0"
++SERVER_INFO_VERSION = "4.0.1"
+ _SERVER_MCP_MODES = frozenset({"legacy", "unified"})
+ _DEFAULT_BRIDGE = None
+ 
+diff --git a/scripts/angelo/macos/angelo_dictate.swift b/scripts/angelo/macos/angelo_dictate.swift
+index a4fc1bfbea54..c00b03347270 100644
+--- a/scripts/angelo/macos/angelo_dictate.swift
++++ b/scripts/angelo/macos/angelo_dictate.swift
+@@ -16,7 +16,7 @@ import Dispatch
+ import Foundation
+ import Speech
+ 
+-private let helperVersion = "4.0.0"
++private let helperVersion = "4.0.1"
+ 
+ private struct Config {
+     var showVersion = false
+diff --git a/scripts/angelo/macos/angelo_facecam.swift b/scripts/angelo/macos/angelo_facecam.swift
+index 289f6670d88a..7719e0e4abe2 100644
+--- a/scripts/angelo/macos/angelo_facecam.swift
++++ b/scripts/angelo/macos/angelo_facecam.swift
+@@ -14,7 +14,7 @@ import Dispatch
+ import Foundation
+ import Vision
+ 
+-private let helperVersion = "4.0.0"
++private let helperVersion = "4.0.1"
+ 
+ private struct Config {
+     var showVersion = false
+diff --git a/scripts/angelo/pack_optional_components.py b/scripts/angelo/pack_optional_components.py
+index 25a88eb5862a..ba448c646ba6 100644
+--- a/scripts/angelo/pack_optional_components.py
++++ b/scripts/angelo/pack_optional_components.py
+@@ -56,7 +56,7 @@ def default_app_version():
+             return label
+     except (OSError, ValueError):
+         pass
+-    return "4.0.0"
++    return "4.0.1"
+ 
+ 
+ def classify_kernel(filename):
+diff --git a/scripts/angelo/publish_server_images.sh b/scripts/angelo/publish_server_images.sh
+index 72af02bd0124..ceede4046401 100755
+--- a/scripts/angelo/publish_server_images.sh
++++ b/scripts/angelo/publish_server_images.sh
+@@ -13,7 +13,7 @@ REPO_PARENT="$(cd "${ROOT_DIR}/.." && pwd)"
+ 
+ VARIANT="both"
+ REGISTRIES=()
+-TAG="${ANGELO_SERVER_TAG:-4.0.0}"
++TAG="${ANGELO_SERVER_TAG:-4.0.1}"
+ PLATFORM="${ANGELO_SERVER_PLATFORM:-linux/amd64}"
+ CONTAINER_TOOL="${CONTAINER_TOOL:-}"
+ SKIP_CMAKE=0
+@@ -61,7 +61,7 @@ Options:
+                                asia-southeast1-docker.pkg.dev/<project>/angelo/angelo-server
+                                registry.ap-southeast-1.aliyuncs.com/<namespace>/angelo-server
+                              (default: local-only "angelo-server")
+-  --tag <version>            Release version tag (default: 4.0.0 -> <tag>-cpu, <tag>-gpu)
++  --tag <version>            Release version tag (default: 4.0.1 -> <tag>-cpu, <tag>-gpu)
+   --platform <os/arch>       Target OCI image platform (default: linux/amd64)
+   --no-latest                Do not also tag :cpu / :gpu rolling tags
+   --skip-cmake               Skip running build_server_linux.sh; use existing install dirs
+diff --git a/scripts/angelo/server_async_api.py b/scripts/angelo/server_async_api.py
+index 58c4c2cf4d2e..dc4227e1e09a 100644
+--- a/scripts/angelo/server_async_api.py
++++ b/scripts/angelo/server_async_api.py
+@@ -519,7 +519,7 @@ def build_openapi_schema(routes):
+             paths[r]["post"]["responses"].setdefault("507", {"description": "Worker exceeded hard memory limit (MEMORY_LIMIT_EXCEEDED)"})
+     return {
+         "openapi": "3.1.0",
+-        "info": {"title": "Angelo Headless Server API", "version": "4.0.0"},
++        "info": {"title": "Angelo Headless Server API", "version": "4.0.1"},
+         "components": {
+             "securitySchemes": {
+                 "bearerAuth": {
+diff --git a/scripts/modules/angelo_identity.json b/scripts/modules/angelo_identity.json
+index 55f7e2ae8541..6fd2c89fa1d0 100644
+--- a/scripts/modules/angelo_identity.json
++++ b/scripts/modules/angelo_identity.json
+@@ -34,7 +34,7 @@
+   },
+ 
+   "version": {
+-    "label": "4.0.0"
++    "label": "4.0.1"
+   },
+ 
+   "paths": {
+diff --git a/source/blender/blenloader/BLO_writefile.hh b/source/blender/blenloader/BLO_writefile.hh
+index 2948abd3f652..7994471564a8 100644
+--- a/source/blender/blenloader/BLO_writefile.hh
++++ b/source/blender/blenloader/BLO_writefile.hh
+@@ -55,8 +55,10 @@ struct BlendFileWriteParams {
+   uint is_copypaste_buffer : 1 = false;
+   /**
+    * Put the file and its folder on the storage device before the save counts as done, so a power
+-   * loss right after it cannot leave a truncated file (see #BLI_file_sync). For the user's own
+-   * files; temporary files (copy buffers, stage bundles) skip the cost.
++   * loss right after it cannot leave a truncated file (see #BLI_file_sync). Interactive saves,
++   * auto-save, startup file, preferences, and quit.blend enable this; temporary files (copy
++   * buffers, stage bundles) and `--background` mainfile saves skip the hardware cache flush by
++   * default across macOS, Windows, and Linux unless `ANGELO_DURABLE_BACKGROUND_SAVE=1` is set.
+    */
+   uint use_durable : 1 = false;
+   const BlendThumbnail *thumb = nullptr;
+diff --git a/source/blender/blenloader/tests/writefile_durable_test.cc b/source/blender/blenloader/tests/writefile_durable_test.cc
+index 015a0968f451..f557bee4519e 100644
+--- a/source/blender/blenloader/tests/writefile_durable_test.cc
++++ b/source/blender/blenloader/tests/writefile_durable_test.cc
+@@ -3,11 +3,13 @@
+  * SPDX-License-Identifier: GPL-2.0-or-later */
+ 
+ /** \file
+- * A durable save (#BlendFileWriteParams.use_durable: Save, auto-save, the startup file,
+- * preferences) syncs its temporary file before renaming it over the old one, then the folder, so
+- * a power loss right after it cannot leave a truncated file (Blender #146697, #157476, #151813).
+- * Other writes skip the cost. A sync that reports lost data fails the save and keeps the old
+- * file; a file system that cannot sync saves as before.
++ * A durable save (#BlendFileWriteParams.use_durable: interactive Save, auto-save, startup file,
++ * preferences, quit.blend, or `--background` with `ANGELO_DURABLE_BACKGROUND_SAVE=1`) syncs its
++ * temporary file before renaming it over the old one, then the folder, so a power loss right after
++ * it cannot leave a truncated file (Blender #146697, #157476, #151813). Other writes (including
++ * default `--background` mainfile saves) keep atomic temp-file + rename and skip the drive flush.
++ * A sync that reports lost data fails the save and keeps the old file; a file system that cannot
++ * sync saves as before.
+  *
+  * The syncs go through #BLO_write_sync_hook_set here, which records them and injects failures.
+  */
+diff --git a/source/blender/windowmanager/intern/wm_files.cc b/source/blender/windowmanager/intern/wm_files.cc
+index 1f9912be63ae..6d9a8ef98de8 100644
+--- a/source/blender/windowmanager/intern/wm_files.cc
++++ b/source/blender/windowmanager/intern/wm_files.cc
+@@ -4068,7 +4068,15 @@ static bool wm_file_write(bContext *C,
+   blend_write_params.remap_mode = remap_mode;
+   blend_write_params.use_save_versions = true;
+   blend_write_params.use_save_as_copy = use_save_as_copy;
+-  blend_write_params.use_durable = true;
++  /* Interactive saves sync the temporary file and folder to storage (Blender #146697) so a power
++   * loss cannot leave a truncated file. Background/headless saves (--background) keep atomic
++   * temp-file write + error-checked write/close + atomic rename without per-save hardware cache
++   * flushes across macOS, Windows, and Linux; set ANGELO_DURABLE_BACKGROUND_SAVE=1 to opt in. */
++  static const bool durable_bg = []() {
++    const char *env = BLI_getenv("ANGELO_DURABLE_BACKGROUND_SAVE");
++    return env != nullptr && STREQ(env, "1");
++  }();
++  blend_write_params.use_durable = !G.background || durable_bg;
+   blend_write_params.thumb = thumb;
+   FileIdentity written{};
+   bool written_valid = false;
+diff --git a/tests/python/angelo_agent/test_native_write_roots_rc1_fixes.py b/tests/python/angelo_agent/test_native_write_roots_rc1_fixes.py
+index 7de29379f303..400102d5a2ad 100644
+--- a/tests/python/angelo_agent/test_native_write_roots_rc1_fixes.py
++++ b/tests/python/angelo_agent/test_native_write_roots_rc1_fixes.py
+@@ -691,6 +691,170 @@ class WriteRootsRC1FixesTests(unittest.TestCase):
+             self.assertEqual(len(doc_calls), 1)
+             self.assertEqual(derived.STATE.person_document_folder(), str(proj))
+ 
++    # ---- v4.0.1 warm-headless boundary fast path & audit remediations (M2, S1-S7) ----
++    def test_v401_alternating_reset_save_fast_path_and_invalidation(self):
++        proj_a = self.home / "ProjA"
++        proj_b = self.home / "ProjB"
++        proj_a.mkdir()
++        proj_b.mkdir()
++        fake_bpy = _make_fake_bpy("")
++        with mock.patch.object(write_roots, "collect_shared", wraps=write_roots.collect_shared) as spy:
++            # 1. Warm reset ("") then save into ProjA populates 2 boundary cache slots.
++            write_roots.on_document_load(fake_bpy)
++            self.assertEqual(spy.call_count, 1)
++            self.assertIsNone(derived.STATE.person_document_folder())
++
++            fake_bpy.data.filepath = str(proj_a / "chair_0.blend")
++            write_roots.on_document_save(fake_bpy)
++            self.assertEqual(spy.call_count, 2)
++            self.assertEqual(derived.STATE.person_document_folder(), str(proj_a))
++
++            # 2. Alternating reset ("") <-> save in ProjA hits BOTH cache slots with zero collect_shared!
++            for idx in range(1, 5):
++                fake_bpy.data.filepath = ""
++                write_roots.on_document_load(fake_bpy)
++                self.assertIsNone(derived.STATE.person_document_folder())
++                self.assertEqual(derived.STATE.person_document_path(), "")
++                self.assertEqual([r for r in self.guard.snapshots[""] if r[0] == "document"], [])
++
++                fake_bpy.data.filepath = str(proj_a / f"chair_{idx}.blend")
++                write_roots.on_document_save(fake_bpy)
++                self.assertEqual(derived.STATE.person_document_folder(), str(proj_a))
++                self.assertEqual(derived.STATE.person_document_path(), str(proj_a / f"chair_{idx}.blend"))
++                self.assertEqual([r[1] for r in self.guard.snapshots[""] if r[0] == "document"], [str(proj_a)])
++            self.assertEqual(spy.call_count, 2)
++
++            # 3. Direct external _publish("", ..., force=True) (like places_store) invalidates cache (S4).
++            write_roots._publish("", self.guard.snapshots[""], force=True)
++            fake_bpy.data.filepath = str(proj_a / "chair_after_places.blend")
++            write_roots.on_document_save(fake_bpy)
++            self.assertEqual(spy.call_count, 3)
++
++            # 4. Saving to a different folder ProjB misses and updates anchor + shared roots.
++            fake_bpy.data.filepath = str(proj_b / "other.blend")
++            write_roots.on_document_save(fake_bpy)
++            self.assertEqual(spy.call_count, 4)
++            self.assertEqual(derived.STATE.person_document_folder(), str(proj_b))
++
++            # 5. Pre-script refresh_before_script NEVER uses fast path.
++            write_roots.refresh_before_script(fake_bpy)
++            self.assertEqual(spy.call_count, 5)
++
++    def test_v401_refresh_never_desyncs_anchor_and_worker_switch_resets(self):
++        proj_a = self.home / "WorkerPartA"
++        proj_b = self.home / "WorkerPartB"
++        proj_a.mkdir()
++        proj_b.mkdir()
++        fake_bpy = _make_fake_bpy(proj_a / "part_a.blend")
++
++        # Boot on Part A via refresh(allow_fast_path=True).
++        write_roots.refresh(fake_bpy, allow_fast_path=True)
++        self.assertEqual(derived.STATE.person_document_path(), str(proj_a / "part_a.blend"))
++        self.assertEqual(derived.STATE.person_document_folder(), str(proj_a))
++
++        # Without invalidate_for_lifecycle, refresh(allow_fast_path=True) on another path MUST NOT desync path/folder!
++        fake_bpy.data.filepath = str(proj_b / "part_b1.blend")
++        write_roots.refresh(fake_bpy, allow_fast_path=True)
++        fake_bpy.data.filepath = str(proj_b / "part_b2.blend")
++        write_roots.refresh(fake_bpy, allow_fast_path=True)
++        self.assertEqual(derived.STATE.person_document_path(), str(proj_a / "part_a.blend"))
++        self.assertEqual(derived.STATE.person_document_folder(), str(proj_a))
++
++        # Simulate worker_switch invalidating lifecycle between Part A and Part B -> both path & folder move to Part B!
++        write_roots.invalidate_for_lifecycle()
++        fake_bpy.data.filepath = str(proj_b / "part_b.blend")
++        write_roots.refresh(fake_bpy, allow_fast_path=True)
++        self.assertEqual(derived.STATE.person_document_path(), str(proj_b / "part_b.blend"))
++        self.assertEqual(derived.STATE.person_document_folder(), str(proj_b))
++        # Repeat load of Part B hits fast path cleanly while keeping path == folder == Part B.
++        with mock.patch.object(write_roots, "collect_shared", wraps=write_roots.collect_shared) as spy:
++            write_roots.refresh(fake_bpy, allow_fast_path=True)
++            self.assertEqual(spy.call_count, 0)
++        self.assertEqual(derived.STATE.person_document_path(), str(proj_b / "part_b.blend"))
++        self.assertEqual(derived.STATE.person_document_folder(), str(proj_b))
++
++    def test_v401_symlink_repoint_and_restricted_context_and_chat_toggle(self):
++        real_a = self.home / "RealA"
++        real_b = self.home / "RealB"
++        lib_a = self.home / "LibA"
++        lib_b = self.home / "LibB"
++        for d in (real_a, real_b, lib_a, lib_b):
++            d.mkdir()
++        doc_link = self.home / "DocLink"
++        lib_link = self.home / "LibLink"
++        os.symlink(real_a, doc_link)
++        os.symlink(lib_a, lib_link)
++
++        # Restricted context on save 1 must NOT poison boundary cache when unlocked on save 2.
++        fake_bpy = _make_fake_bpy(doc_link / "s.blend", asset_libraries=[SimpleNamespace(path=str(lib_link))],
++                                  restricted_context=True)
++        write_roots.on_document_save(fake_bpy)
++        self.assertEqual([r for r in self.guard.snapshots[""] if r[0] == "library"], [])
++
++        unlocked = _make_fake_bpy(doc_link / "s.blend", asset_libraries=[SimpleNamespace(path=str(lib_link))])
++        fake_bpy.context = unlocked.context
++        write_roots.on_document_save(fake_bpy)
++        self.assertEqual([r[1] for r in self.guard.snapshots[""] if r[0] == "library"], [str(lib_a)])
++        self.assertEqual([r[1] for r in self.guard.snapshots[""] if r[0] == "document"], [str(real_a)])
++
++        # S3: rename/re-point document parent symlink -> MUST miss and refresh to RealB!
++        os.unlink(doc_link)
++        os.symlink(real_b, doc_link)
++        write_roots.on_document_save(fake_bpy)
++        self.assertEqual([r[1] for r in self.guard.snapshots[""] if r[0] == "document"], [str(real_b)])
++
++        # S3: re-point library symlink -> MUST miss and refresh to LibB!
++        os.unlink(lib_link)
++        os.symlink(lib_b, lib_link)
++        write_roots.on_document_save(fake_bpy)
++        self.assertEqual([r[1] for r in self.guard.snapshots[""] if r[0] == "library"], [str(lib_b)])
++
++        # S6: tampering cache value with non-tuple is ignored cleanly.
++        with hooks._cache_lock:
++            for k in list(hooks._boundary_cache):
++                hooks._boundary_cache[k] = "tampered"
++        with mock.patch.object(write_roots, "collect_shared", wraps=write_roots.collect_shared) as spy:
++            write_roots.on_document_save(fake_bpy)
++            self.assertEqual(spy.call_count, 1)
++
++        # S7: ensure_chat_workspace disables fast path; forget_chat re-enables it after re-populating.
++        ws = self.home / "ToggleWS"
++        ws.mkdir()
++        write_roots.ensure_chat_workspace("chat-toggle", str(ws))
++        with mock.patch.object(write_roots, "collect_shared", wraps=write_roots.collect_shared) as spy:
++            write_roots.on_document_save(fake_bpy)
++            self.assertEqual(spy.call_count, 1)
++        write_roots.forget_chat("chat-toggle")
++        with mock.patch.object(write_roots, "collect_shared", wraps=write_roots.collect_shared) as spy:
++            write_roots.on_document_save(fake_bpy)  # populates
++            write_roots.on_document_save(fake_bpy)  # hits!
++            self.assertEqual(spy.call_count, 1)
++
++    def test_v401_startup_dedupe_preserves_agent_modal_and_checks_live_handlers(self):
++        from angelo_agent import script_confinement, script_confinement_startup as startup
++        proj = self.home / "ModalProj"
++        proj.mkdir()
++        fake_bpy = _make_fake_bpy(proj / "m.blend")
++        other_bpy = _make_fake_bpy(proj / "m.blend")
++        hooks.register(fake_bpy)
++        self.addCleanup(hooks.unregister, fake_bpy)
++
++        # S5: live handlers active on fake_bpy, False on another bpy or if save_post removed.
++        self.assertTrue(hooks.document_handlers_active(fake_bpy))
++        self.assertFalse(hooks.document_handlers_active(other_bpy))
++
++        # S2: during agent_modal(), refresh_active_roots MUST still register _settle_active_roots timer!
++        fake_bpy.app.timers.register = lambda fn, first_interval=0.0, **_kw: fake_bpy.app.timers.registered.append((fn, first_interval))
++        with mock.patch.dict(sys.modules, {"bpy": fake_bpy}), \
++                mock.patch.object(script_confinement, "confined", return_value=False), \
++                mock.patch.object(script_confinement, "agent_modal", return_value=True):
++            startup.refresh_active_roots("save_post")
++            self.assertTrue(fake_bpy.app.timers.is_registered(startup._settle_active_roots))
++
++        # S5: removing save_post handler makes document_handlers_active return False.
++        fake_bpy.app.handlers.save_post.clear()
++        self.assertFalse(hooks.document_handlers_active(fake_bpy))
++
+ 
+ if __name__ == "__main__":
+     unittest.main()

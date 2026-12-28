@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/dtk pada {resolution}"
 msgid "≈ {amount}"
 msgstr "≈ {amount}"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
+msgstr "Angelo 4.0.1 menghilangkan overhead penyimpanan file dan reset adegan pada sesi headless hangat di macOS, Windows, dan Linux, memangkas waktu alur kerja latar belakang persisten di bawah Blender 5.3.1 sambil mempertahankan daya tahan sinkronisasi perangkat keras penuh untuk penyimpanan interaktif."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
+msgstr "Mempercepat penyimpanan .blend headless hangat di macOS, Windows, dan Linux dengan menghapus flush disk latar belakang dan pemindaian hook yang berulang."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
+msgstr "Mempercepat reset adegan dan penyimpanan bergantian pada worker persisten dan sesi CLI dengan cache akar tulis multi-slot yang peka terhadap symlink."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
+msgstr "Mempertahankan daya tahan penyimpanan sinkronisasi perangkat keras penuh untuk penyimpanan GUI interaktif, penyimpanan otomatis, preferensi, dan pipeline latar belakang opsional."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
+msgstr "Secara default melewati flush cache tulis perangkat keras per penyimpanan pada penyimpanan headless latar belakang di macOS, Windows, dan Linux sambil mempertahankan penulisan dan penggantian nama file sementara secara atomik, dengan opsi aktivasi melalui variabel lingkungan."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
+msgstr "Menghapus duplikasi penangan akar tulis saat memuat dan menyimpan, berbagi resolusi kebijakan lokal, dan menyimpan cache akar bersama yang tidak berubah sambil mempertahankan verifikasi langsung penuh sebelum skrip agen terbatas dijalankan."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
+msgstr "Menyimpan cache pencarian folder proyek awal berdasarkan metadata modifikasi file, melewati penulisan ulang folder proyek yang tidak perlu saat memuat file, dan melewati pemuatan ulang font obrolan di sesi headless latar belakang."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
+msgstr "Mereset jangkar dokumen worker hangat secara bersih saat worker dalam pool berpindah bagian atau kembali menganggur agar jalur relatif dan akar dokumen terbatas tetap sinkron."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
+msgstr "Mempertahankan penyegaran akar tertunda dalam mode modal agen serta deteksi perubahan target symlink di folder dokumen, pustaka aset, dan direktori sementara."
+
 #~ msgctxt "Operator"
 #~ msgid "3D PBR Layer Painter"
 #~ msgstr "Pelukis Lapisan PBR 3D"

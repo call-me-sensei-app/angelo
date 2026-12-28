@@ -111,25 +111,20 @@ def _dedupe_roots(roots, platform=None):
     return tuple(by_key[k] for k in order)
 
 
-def collect_shared(*, bpy=None, home=None, environ=None, platform=None):
+def collect_shared(*, bpy=None, home=None, environ=None, platform=None, policy_ctx=None):
     """Collect shared roots (``chat_id == ""``) directly from live temp, open person document, and Preferences."""
     plat = policy._platform(platform)
     bpy_mod = _bpy_or_none(bpy)
     temps = _temp_dirs(bpy_mod) if plat == sys.platform else (policy._TEMP,)
     kw = dict(home=home, environ=environ, platform=plat, temp_dirs=temps)
-    pctx = policy.make_policy_context(**kw)
+    pctx = policy_ctx if policy_ctx is not None else policy.make_policy_context(**kw)
     libraries, defaults = derived.STATE.collect_live_preferences(bpy_mod, **kw, policy_ctx=pctx)
     roots = [_make_root("temp", folder, True, **kw, ctx=pctx) for folder in temps]
     if doc := derived.STATE.person_document_folder():
         roots.append(_make_root("document", doc, True, **kw, ctx=pctx))
     roots += [_make_root("library", folder, True, **kw, ctx=pctx) for folder in libraries]
     roots += [_make_root("derived", folder, False, **kw, ctx=pctx) for folder in defaults]
-    try:
-        from . import places_card
-        for folder in places_card.approved_write_roots():
-            roots.append(_make_root("grant", folder, True, **kw, ctx=pctx))
-    except Exception:
-        pass
+    roots += [_make_root("grant", folder, True, **kw, ctx=pctx) for folder in _hooks.approved_place_roots()]
     return _dedupe_roots(roots, plat)
 
 
@@ -161,14 +156,9 @@ def _chat_grant_roots(chat_id, controller, grants_store, *, home=None, environ=N
     kw = dict(home=home, environ=environ, platform=platform, temp_dirs=temp_dirs, ctx=ctx)
     found = []
     for record in store.records(chat_id):
-        if not record.get("working"):
-            continue
-        folder = store.writable(chat_id, record["id"])
-        if folder is not None:
-            found.append(_make_root("grant", str(folder), True,
-                                    identity=store.saved_identity(chat_id, record["id"]), **kw))
-    reader = getattr(store, "write_grants", None)
-    if callable(reader):
+        if record.get("working") and (folder := store.writable(chat_id, record["id"])) is not None:
+            found.append(_make_root("grant", str(folder), True, identity=store.saved_identity(chat_id, record["id"]), **kw))
+    if callable(reader := getattr(store, "write_grants", None)):
         for item in reader(chat_id):
             found.append(_make_root("grant", item["real"], bool(item["recursive"]), identity=item["identity"], **kw))
     return found
@@ -200,7 +190,7 @@ def collect_chat(chat_id, *, controller=None, workspace=None, grants_store=None,
     return _dedupe_roots(roots, plat)
 
 
-def _publish(chat_id, roots, *, force=False):
+def _publish(chat_id, roots, *, force=False, _preserve_boundary_cache=False):
     """Publish ``roots`` for ``chat_id`` to native ``_angelo_guard`` (if supported) and Python stand-in."""
     if derived._agent_active():
         return 0
@@ -208,23 +198,23 @@ def _publish(chat_id, roots, *, force=False):
     with _lock:
         if not force and _last_published.get(chat_id) == snapshot:
             return 0
+    if not _preserve_boundary_cache:
+        _hooks.clear_boundary_sig()
     version = 0
-    guard = script_confinement._guard
-    setter = getattr(guard, "set_write_roots", None) if guard is not None else None
-    if callable(setter):
+    if callable(setter := getattr(script_confinement._guard, "set_write_roots", None)):
         version = int(setter(chat_id, snapshot) or 0)
-    hook = script_confinement._hook
-    hook_setter = hook.get("set_write_roots") if hook else None
-    if callable(hook_setter):
-        hook_version = int(hook_setter(chat_id, snapshot) or 0)
-        version = version or hook_version
+    if (hook := script_confinement._hook) and callable(hook_setter := hook.get("set_write_roots")):
+        hook_ver = int(hook_setter(chat_id, snapshot) or 0)
+        version = version or hook_ver
     with _lock:
         _last_published[chat_id] = snapshot
     return version
 
 
-def publish_shared(*, bpy=None, force=False, home=None, environ=None, platform=None):
-    return _publish("", collect_shared(bpy=bpy, home=home, environ=environ, platform=platform), force=force)
+def publish_shared(*, bpy=None, force=False, home=None, environ=None, platform=None, policy_ctx=None,
+                   _preserve_boundary_cache=False):
+    return _publish("", collect_shared(bpy=bpy, home=home, environ=environ, platform=platform, policy_ctx=policy_ctx),
+                    force=force, _preserve_boundary_cache=_preserve_boundary_cache)
 
 
 def publish_chat(chat_id, *, controller=None, workspace=None, grants_store=None, messages=None,
@@ -252,11 +242,8 @@ def _in_snapshot_io():
 
 
 def _in_state_dir(filepath):
-    if not filepath:
-        return False
-    ui = sys.modules.get(f"{__package__}.ui")
-    getter = getattr(ui, "state_directory", None)
-    if not callable(getter):
+    ui = sys.modules.get(f"{__package__}.ui") if filepath else None
+    if not callable(getter := getattr(ui, "state_directory", None)):
         return False
     try:
         return policy._within_key(policy._norm_key(os.path.realpath(str(filepath)), sys.platform),
@@ -267,22 +254,21 @@ def _in_state_dir(filepath):
 
 def _ensure_person_document_anchor(bpy_mod):
     """Initialize person document anchor once if unrestricted and not yet recorded (e.g. after RestrictBlend)."""
-    if bpy_mod is None or derived.is_restricted_data(bpy_mod) or _in_snapshot_io():
-        return
-    if derived.STATE.anchor_initialized() or derived.STATE.agent_replaced_document():
+    if (bpy_mod is None or derived.is_restricted_data(bpy_mod) or _in_snapshot_io()
+            or derived.STATE.anchor_initialized() or derived.STATE.agent_replaced_document()):
         return
     filepath = getattr(bpy_mod.data, "filepath", "") or ""
-    if filepath and _in_state_dir(filepath):
-        return
-    derived.STATE.record_person_document(filepath, temp_dirs=_temp_dirs(bpy_mod))
+    if not (filepath and _in_state_dir(filepath)):
+        derived.STATE.record_person_document(filepath, temp_dirs=_temp_dirs(bpy_mod))
 
 
-def publish_all(*, bpy=None, force=False, shared=True):
+def publish_all(*, bpy=None, force=False, shared=True, policy_ctx=None, _preserve_boundary_cache=False):
     if derived._agent_active():
         return False
     bpy_mod = _bpy_or_none(bpy)
     if shared:
-        publish_shared(bpy=bpy_mod, force=force)
+        publish_shared(bpy=bpy_mod, force=force, policy_ctx=policy_ctx,
+                       _preserve_boundary_cache=_preserve_boundary_cache)
     controllers = [
         (state["id"], controller) for controller in _active_controllers()
         if isinstance((state := getattr(controller, "state", None)), dict) and state.get("id")
@@ -317,10 +303,16 @@ def _known_chat_ids():
     return chat_ids
 
 
+def _shared_only():
+    with _lock:
+        return set(_last_published) == {""}
+
+
 def _clear_published_tracking():
     with _lock:
         _last_published.clear()
         _ensured_workspaces.clear()
+    _hooks.clear_boundary_sig()
 
 
 def invalidate_for_lifecycle():
@@ -345,8 +337,22 @@ def _on_document_boundary(bpy=None, *, is_load=False):
     if is_load:
         from . import write_refusal_notice
         write_refusal_notice.clear_unowned()
-    derived.STATE.record_person_document(filepath, temp_dirs=_temp_dirs(bpy_mod))
-    return publish_all(bpy=bpy_mod)
+    hit, sig = _hooks.fast_boundary_check(bpy_mod, filepath, has_controllers=bool(_active_controllers()),
+                                          raw_temp_sig=_raw_temp_sig(bpy_mod), shared_only=_shared_only())
+    if hit is not None:
+        derived.STATE.restore_person_document(filepath, hit[0])
+        _publish("", hit[1], _preserve_boundary_cache=True)
+        return True
+    temps = _temp_dirs(bpy_mod)
+    pctx = policy.make_policy_context(temp_dirs=temps)
+    derived.STATE.record_person_document(filepath, temp_dirs=temps, policy_ctx=pctx)
+    ok = publish_all(bpy=bpy_mod, policy_ctx=pctx, _preserve_boundary_cache=True)
+    if ok and not _active_controllers():
+        with _lock:
+            snap = _last_published.get("")
+        _hooks.remember_boundary_sig(sig, derived.STATE.person_document_folder(), snap,
+                                     filepath=filepath, bpy_mod=bpy_mod, shared_only=_shared_only())
+    return ok
 
 
 def on_snapshot_restored(bpy=None):
@@ -356,6 +362,7 @@ def on_snapshot_restored(bpy=None):
     bpy_mod = _bpy_or_none(bpy)
     if derived.is_restricted_data(bpy_mod):
         return False
+    _hooks.clear_boundary_sig()
     return publish_all(bpy=bpy_mod, force=True, shared=False)
 
 
@@ -441,20 +448,34 @@ def forget_chat(chat_id):
     with _lock:
         _last_published.pop(chat_id, None)
         _ensured_workspaces.pop(chat_id, None)
+    _hooks.clear_boundary_sig()
 
 
-def refresh(bpy=None, chat_id=None, *, controller=None):
+def refresh(bpy=None, chat_id=None, *, controller=None, allow_fast_path=False):
     """Rebuild and publish write roots directly from current live sources (no cached snapshot trusted)."""
     if derived._agent_active():
         return False
     bpy_mod = _bpy_or_none(bpy)
+    fast_ok = allow_fast_path and chat_id is None and controller is None and not derived.is_restricted_data(bpy_mod)
+    raw_temps = _raw_temp_sig(bpy_mod) if fast_ok else ()
+    if fast_ok:
+        with _lock:
+            last_shared = _last_published.get("")
+        if _hooks.try_refresh_fast_path(bpy_mod, has_controllers=bool(_active_controllers()),
+                                        raw_temp_sig=raw_temps, shared_only=_shared_only(), last_shared=last_shared):
+            return True
     _ensure_person_document_anchor(bpy_mod)
-    publish_shared(bpy=bpy_mod)
+    post_sig = _hooks.boundary_sig(bpy_mod, derived.STATE.person_document_path(), raw_temps) if (
+        fast_ok and derived.STATE.anchor_initialized() and not _active_controllers()) else None
+    publish_shared(bpy=bpy_mod, _preserve_boundary_cache=fast_ok)
     targets = [(chat_id, controller if controller is not None else _find_controller(chat_id))] if chat_id else [
         (c.state["id"], c) for c in _active_controllers()
         if isinstance(getattr(c, "state", None), dict) and c.state.get("id")
     ]
     if not targets:
+        with _lock:
+            snap = _last_published.get("")
+        _hooks.remember_refresh_sig(post_sig, bpy_mod, snap, shared_only=_shared_only())
         return True
     live_derived = derived.STATE.collect_live_derived(bpy_mod, temp_dirs=_temp_dirs(bpy_mod))
     for cid, ctrl in targets:

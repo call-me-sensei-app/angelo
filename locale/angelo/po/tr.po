@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/sn ({resolution})"
 msgid "≈ {amount}"
 msgstr "≈ {amount}"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
+msgstr "Angelo 4.0.1, macOS, Windows ve Linux'ta sıcak headless dosya kaydetme ve sahne sıfırlama ek yükünü ortadan kaldırarak kalıcı arka plan iş akışlarını Blender 5.3.1'in altına indirirken etkileşimli kayıtlar için tam donanım eşitlemeli dayanıklılığı korur."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
+msgstr "Gereksiz arka plan disk temizlemelerini ve kanca taramalarını kaldırarak macOS, Windows ve Linux'ta sıcak headless .blend kayıtlarını hızlandırır."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
+msgstr "Çok yuvalı, sembolik bağlantı duyarlı yazma kökü önbelleğiyle kalıcı worker'larda ve CLI oturumlarında ardışık sahne sıfırlama ve kayıtlarını hızlandırır."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
+msgstr "Etkileşimli GUI kayıtları, otomatik kayıtlar, tercihler ve isteğe bağlı dayanıklı arka plan hatları için tam donanım eşitlemeli kaydetme dayanıklılığını korur."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
+msgstr "macOS, Windows ve Linux'ta arka plan headless kayıtlarında atomik geçici dosya yazma ve yeniden adlandırmayı koruyarak kayıt başına donanım yazma önbelleği temizlemelerini varsayılan olarak atlar; gerektiğinde ortam değişkeniyle etkinleştirilebilir."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
+msgstr "Yükleme ve kaydetme yazma kökü işleyicilerindeki tekrarları kaldırır, yerel ilke çözümlemesini paylaşır ve sınırlı ajan betikleri çalışmadan önce tam canlı doğrulamayı koruyarak değişmeyen paylaşılan kökleri önbelleğe alır."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
+msgstr "Başlangıç proje klasörü sorgularını dosya değişiklik üst verileriyle önbelleğe alır, dosya yüklemede gereksiz proje klasörü yeniden yazımlarını atlar ve arka plan headless oturumlarında sohbet yazı tipi yeniden yüklemelerini atlar."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
+msgstr "Havuzdaki sıcak bir worker parça değiştirdiğinde veya boşa çıktığında belge bağlantı noktalarını temiz biçimde sıfırlayarak göreli yolların ve sınırlı belge köklerinin uyumlu kalmasını sağlar."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
+msgstr "Belge klasörleri, varlık kitaplıkları ve geçici dizinlerde ajan kipine ertelenmiş kök yenilemeyi ve sembolik bağlantı hedef değişiklik algılamasını korur."
+
 #~ msgctxt "Operator"
 #~ msgid "3D PBR Layer Painter"
 #~ msgstr "3D PBR Katman Boyayıcı"

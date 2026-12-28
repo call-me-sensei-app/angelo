@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/秒（{resolution}）"
 msgid "≈ {amount}"
 msgstr "≈ {amount}"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
+msgstr "Angelo 4.0.1 は macOS、Windows、Linux におけるウォームヘッドレス環境のファイル保存とシーンリセットのオーバーヘッドを解消し、対話的な保存のハードウェア同期耐久性を維持しつつ、常駐バックグラウンド処理の実行時間を Blender 5.3.1 未満に短縮します。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
+msgstr "不要なバックグラウンドのドライブフラッシュとフックスキャンを排除し、macOS、Windows、Linux のウォームヘッドレス環境での .blend 保存を高速化します。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
+msgstr "シンボリックリンク対応のマルチスロット書き込みルートキャッシュにより、常駐ワーカーや CLI セッションで繰り返されるシーンリセットと保存を高速化します。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
+msgstr "対話的な GUI 保存、自動保存、設定、およびオプトインの耐久バックグラウンドパイプラインではハードウェア同期による保存耐久性を維持します。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
+msgstr "macOS、Windows、Linux のバックグラウンドヘッドレス保存では一時ファイルへのアトミックな書き込みとリネームを維持しつつ、既定で保存ごとのハードウェア書き込みキャッシュフラッシュを省略し、環境変数によるオプトインに対応します。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
+msgstr "読み込み・保存時の書き込みルートハンドラーの重複を解消し、呼び出し単位のポリシー解決を共有して変更のない共有ルートをキャッシュしつつ、制限付きエージェントスクリプト実行前のリアルタイム検証を維持します。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
+msgstr "起動プロジェクトフォルダーの参照をファイル更新メタデータでキャッシュし、ファイル読み込み時の不要な再書き込みやバックグラウンドヘッドレス時のチャットフォント再読み込みを省略します。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
+msgstr "プール内のウォームワーカーがパーツを切り替える際やアイドル状態へ戻る際にドキュメントアンカーを適切にリセットし、相対パスと制限されたドキュメントルートの整合性を保ちます。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
+msgstr "エージェントのモーダル実行中に延期されたルート更新と、ドキュメントフォルダー、アセットライブラリ、一時ディレクトリでのシンボリックリンク先変更検知を維持します。"
+
 #~ msgctxt "Operator"
 #~ msgid "3D PBR Layer Painter"
 #~ msgstr "3D PBRレイヤーペインター"

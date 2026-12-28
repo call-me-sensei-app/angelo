@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/से, {resolution} पर"
 msgid "≈ {amount}"
 msgstr "≈ {amount}"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
+msgstr "Angelo 4.0.1 macOS, Windows और Linux पर वार्म हेडलेस फ़ाइल सेविंग और सीन रीसेट ओवरहेड को हटाता है, जिससे इंटरैक्टिव सेव के लिए पूर्ण हार्डवेयर-सिंक स्थायित्व बनाए रखते हुए स्थायी बैकग्राउंड वर्कफ़्लो का समय Blender 5.3.1 से कम हो जाता है।"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
+msgstr "अनावश्यक बैकग्राउंड ड्राइव फ्लश और हुक स्कैन हटाकर macOS, Windows और Linux पर वार्म हेडलेस .blend सेविंग को तेज़ करता है।"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
+msgstr "मल्टी-स्लॉट सिमलिंक-जागरूक राइट-रूट कैशिंग के साथ स्थायी वर्कर और CLI सत्रों में बारी-बारी से होने वाले सीन रीसेट और सेव को तेज़ करता है।"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
+msgstr "इंटरैक्टिव GUI सेव, ऑटो-सेव, प्राथमिकताओं और वैकल्पिक टिकाऊ बैकग्राउंड पाइपलाइन के लिए पूर्ण हार्डवेयर-सिंक सेव स्थायित्व बनाए रखता है।"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
+msgstr "macOS, Windows और Linux पर बैकग्राउंड हेडलेस सेव में एटॉमिक अस्थायी फ़ाइल लेखन और नाम बदलने को बनाए रखते हुए प्रति-सेव हार्डवेयर राइट-कैश फ्लश को डिफ़ॉल्ट रूप से छोड़ता है, और आवश्यक होने पर एनवायरनमेंट वेरिएबल से इसे चालू करने का विकल्प देता है।"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
+msgstr "लोड और सेव राइट-रूट हैंडलर का दोहराव हटाता है, कॉल-स्थानीय नीति समाधान साझा करता है और सीमित एजेंट स्क्रिप्ट चलने से पहले पूर्ण लाइव सत्यापन बनाए रखते हुए अपरिवर्तित साझा रूट को कैश करता है।"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
+msgstr "फ़ाइल संशोधन मेटाडेटा के अनुसार स्टार्टअप प्रोजेक्ट फ़ोल्डर लुकअप को कैश करता है, फ़ाइल लोड पर अनावश्यक प्रोजेक्ट-फ़ोल्डर पुनर्लेखन छोड़ता है और बैकग्राउंड हेडलेस सत्रों में चैट फ़ॉन्ट रीलोड छोड़ता है।"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
+msgstr "जब पूल किया गया वर्कर भाग बदलता है या निष्क्रिय स्थिति में लौटता है, तो वार्म वर्कर दस्तावेज़ एंकर को साफ़ तौर पर रीसेट करता है ताकि सापेक्ष पथ और सीमित दस्तावेज़ रूट सिंक रहें।"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
+msgstr "दस्तावेज़ फ़ोल्डरों, एसेट लाइब्रेरी और अस्थायी निर्देशिकाओं में एजेंट-मॉडल विलंबित रूट रिफ्रेश और सिमलिंक लक्ष्य परिवर्तन पहचान को सुरक्षित रखता है।"
+
 #~ msgctxt "Operator"
 #~ msgid "3D PBR Layer Painter"
 #~ msgstr "3D PBR लेयर पेंटर"

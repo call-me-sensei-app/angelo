@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/秒（{resolution}）"
 msgid "≈ {amount}"
 msgstr "≈ {amount}"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
+msgstr "Angelo 4.0.1 消除了 macOS、Windows 與 Linux 上熱啟動無頭模式的檔案儲存與場景重設開銷，在保留互動式儲存完整硬體同步持久性的同時，讓常駐背景工作流程的執行時間快於原版 Blender 5.3.1。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
+msgstr "移除背景中多餘的磁碟寫入快取刷新與掛鉤掃描，加快 macOS、Windows 與 Linux 熱啟動無頭模式的 .blend 儲存速度。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
+msgstr "透過支援符號連結偵測的多槽位寫入根目錄快取，加速常駐工作程序與 CLI 工作階段中交替進行的場景重設與儲存。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
+msgstr "為互動式 GUI 儲存、自動儲存、偏好設定及選擇啟用的持久化背景流程保留完整的硬體同步儲存持久性。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
+msgstr "在 macOS、Windows 與 Linux 的背景無頭儲存中保留暫存檔原子寫入與重新命名，預設略過每次儲存的硬體寫入快取刷新，並支援透過環境變數選擇啟用硬體同步。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
+msgstr "消除載入與儲存寫入根目錄處理常式的重複執行，共用單次呼叫原則解析並在交替場景重設與儲存間快取未變更的共用根目錄，同時保留受限代理指令碼執行前的即時驗證。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
+msgstr "依檔案修改中繼資料快取啟動專案資料夾查詢，略過檔案載入時多餘的專案資料夾重寫以及背景無頭工作階段中的聊天字型重新載入。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
+msgstr "當集區中的熱工作程序切換部件或回到閒置狀態時確實重設文件錨點，確保相對路徑與受限文件根目錄保持同步。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
+msgstr "保留代理強制回應期間延後的根目錄重新整理，以及文件資料夾、資產庫與暫存目錄中的符號連結目標變更偵測。"
+
 #~ msgctxt "Operator"
 #~ msgid "3D PBR Layer Painter"
 #~ msgstr "3D PBR 圖層繪製器"

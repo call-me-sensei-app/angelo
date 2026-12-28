@@ -93463,6 +93463,42 @@ msgstr "≈ ${amount}/s przy {resolution}"
 msgid "≈ {amount}"
 msgstr "≈ {amount}"
 
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
+msgstr "Angelo 4.0.1 eliminuje narzut przy zapisywaniu plików i resetowaniu scen w rozgrzanych sesjach headless na macOS, Windows i Linux, skracając czas działania stałych procesów w tle poniżej Blender 5.3.1 przy zachowaniu pełnej trwałości synchronizowanej sprzętowo dla zapisów interaktywnych."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
+msgstr "Przyspiesza zapisy .blend w rozgrzanych sesjach headless na macOS, Windows i Linux przez usunięcie zbędnych opróżnień pamięci dysku i skanowań hooków w tle."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
+msgstr "Przyspiesza naprzemienne resety scen i zapisy w stałych workerach oraz sesjach CLI dzięki wieloslotowej pamięci podręcznej katalogów zapisu świadomej dowiązań symbolicznych."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
+msgstr "Zachowuje pełną trwałość zapisu synchronizowaną sprzętowo dla interaktywnych zapisów GUI, autozapisu, preferencji oraz opcjonalnych trwałych potoków w tle."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
+msgstr "Pomija domyślnie sprzętowe opróżnianie bufora zapisu przy każdym zapisie headless w tle na macOS, Windows i Linux, zachowując atomowy zapis i zmianę nazwy plików tymczasowych oraz opcjonalne włączenie zmienną środowiskową."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
+msgstr "Usuwa duplikację obsługi katalogów zapisu przy wczytywaniu i zapisywaniu, współdzieli lokalne wyznaczanie zasad i buforuje niezmienione wspólne katalogi przy zachowaniu pełnej weryfikacji na żywo przed uruchomieniem izolowanych skryptów agenta."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
+msgstr "Buforuje odczyty startowych folderów projektu według metadanych modyfikacji pliku, pomija zbędne nadpisywanie folderów przy wczytywaniu i pomija przeładowanie czcionek czatu w sesjach headless w tle."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
+msgstr "Czysto resetuje kotwice dokumentów rozgrzanych workerów, gdy worker z puli zmienia część lub wraca do stanu bezczynności, utrzymując spójność ścieżek względnych i izolowanych katalogów dokumentu."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
+msgstr "Zachowuje odroczone odświeżanie katalogów w trybie modalnym agenta oraz wykrywanie zmian celów dowiązań symbolicznych w folderach dokumentów, bibliotekach zasobów i katalogach tymczasowych."
+
 #~ msgctxt "Operator"
 #~ msgid "3D PBR Layer Painter"
 #~ msgstr "Malowanie warstw PBR 3D"

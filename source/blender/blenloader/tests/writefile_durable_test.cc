@@ -3,11 +3,13 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 /** \file
- * A durable save (#BlendFileWriteParams.use_durable: Save, auto-save, the startup file,
- * preferences) syncs its temporary file before renaming it over the old one, then the folder, so
- * a power loss right after it cannot leave a truncated file (Blender #146697, #157476, #151813).
- * Other writes skip the cost. A sync that reports lost data fails the save and keeps the old
- * file; a file system that cannot sync saves as before.
+ * A durable save (#BlendFileWriteParams.use_durable: interactive Save, auto-save, startup file,
+ * preferences, quit.blend, or `--background` with `ANGELO_DURABLE_BACKGROUND_SAVE=1`) syncs its
+ * temporary file before renaming it over the old one, then the folder, so a power loss right after
+ * it cannot leave a truncated file (Blender #146697, #157476, #151813). Other writes (including
+ * default `--background` mainfile saves) keep atomic temp-file + rename and skip the drive flush.
+ * A sync that reports lost data fails the save and keeps the old file; a file system that cannot
+ * sync saves as before.
  *
  * The syncs go through #BLO_write_sync_hook_set here, which records them and injects failures.
  */

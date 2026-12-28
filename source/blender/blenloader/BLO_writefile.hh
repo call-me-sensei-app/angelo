@@ -55,8 +55,10 @@ struct BlendFileWriteParams {
   uint is_copypaste_buffer : 1 = false;
   /**
    * Put the file and its folder on the storage device before the save counts as done, so a power
-   * loss right after it cannot leave a truncated file (see #BLI_file_sync). For the user's own
-   * files; temporary files (copy buffers, stage bundles) skip the cost.
+   * loss right after it cannot leave a truncated file (see #BLI_file_sync). Interactive saves,
+   * auto-save, startup file, preferences, and quit.blend enable this; temporary files (copy
+   * buffers, stage bundles) and `--background` mainfile saves skip the hardware cache flush by
+   * default across macOS, Windows, and Linux unless `ANGELO_DURABLE_BACKGROUND_SAVE=1` is set.
    */
   uint use_durable : 1 = false;
   const BlendThumbnail *thumb = nullptr;

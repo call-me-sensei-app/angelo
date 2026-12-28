@@ -56,7 +56,7 @@ def default_app_version():
             return label
     except (OSError, ValueError):
         pass
-    return "4.0.0"
+    return "4.0.1"
 
 
 def classify_kernel(filename):

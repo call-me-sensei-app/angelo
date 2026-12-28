@@ -261,12 +261,19 @@ def _real_path(path, platform):
     return _pathmod(platform).normpath(text)
 
 
-def _both_keys(paths, platform):
+def _cached_real(path, platform, cache=None):
+    text = str(path)
+    if cache is None:
+        return _real_path(text, platform)
+    return cache.setdefault(text, _real_path(text, platform)) if text not in cache else cache[text]
+
+
+def _both_keys(paths, platform, real_cache=None):
     out, seen = [], set()
     for raw in paths:
         if not raw:
             continue
-        for variant in (raw, _real_path(raw, platform)):
+        for variant in (raw, _cached_real(raw, platform, real_cache)):
             key = _norm_key(variant, platform)
             if key not in seen:
                 seen.add(key)
@@ -274,7 +281,7 @@ def _both_keys(paths, platform):
     return out
 
 
-def _config_and_exempt_bases(home_spelled, home_real, environ, platform, temp_dirs):
+def _config_and_exempt_bases(home_spelled, home_real, environ, platform, temp_dirs, real_cache=None):
     """Return ``(config_keys, exempt_keys, strict_exempt_keys)`` aligned 1:1 with ``write_bases.cc``."""
     pm = _pathmod(platform)
     bases, exempt, strict_exempt = [], [], []
@@ -282,13 +289,13 @@ def _config_and_exempt_bases(home_spelled, home_real, environ, platform, temp_di
     if platform == "darwin":
         for h in homes:
             library = pm.join(h, "Library")
-            library_real = _real_path(library, platform)
+            library_real = _cached_real(library, platform, real_cache)
             bases.extend([library, pm.join(h, "Applications")])
             # Canonical, unredirected macOS synced project containers stay usable; redirected symlinks stay excluded.
             for container in ("Mobile Documents", "CloudStorage"):
                 candidate = pm.join(library, container)
                 expected = pm.join(library_real, container)
-                resolved = _real_path(candidate, platform)
+                resolved = _cached_real(candidate, platform, real_cache)
                 if _norm_key(resolved, platform) == _norm_key(expected, platform):
                     strict_exempt.extend((candidate, resolved))
         bases.extend(["/Library", "/Applications", "/System", "/etc", "/private/etc"])
@@ -319,9 +326,9 @@ def _config_and_exempt_bases(home_spelled, home_real, environ, platform, temp_di
                 if entry and pm.isabs(entry):
                     bases.append(entry)
         bases.append("/etc")
-    base_keys = _both_keys(bases, platform)
-    exempt_keys = _both_keys(exempt, platform)
-    strict_exempt_keys = _both_keys(strict_exempt, platform)
+    base_keys = _both_keys(bases, platform, real_cache)
+    exempt_keys = _both_keys(exempt, platform, real_cache)
+    strict_exempt_keys = _both_keys(strict_exempt, platform, real_cache)
     temps = list(temp_dirs) if temp_dirs else ([_TEMP] if platform == sys.platform else [])
     if platform == "win32":
         for var in ("TEMP", "TMP"):
@@ -331,22 +338,22 @@ def _config_and_exempt_bases(home_spelled, home_real, environ, platform, temp_di
     for tmp in temps:
         if not tmp or not pm.isabs(str(tmp)):
             continue
-        for tk in _both_keys((tmp,), platform):
+        for tk in _both_keys((tmp,), platform, real_cache):
             if any(_within_key(tk, bk, platform) for bk in base_keys) and tk not in exempt_keys:
                 exempt_keys.append(tk)
     return base_keys, exempt_keys, strict_exempt_keys
 
 
-def _broad_user_bases(home_spelled, home_real, environ, platform, *, include_win_known=False):
+def _broad_user_bases(home_spelled, home_real, environ, platform, *, include_win_known=False, real_cache=None):
     """OS user folders (Documents, Desktop, Downloads and common redirections)."""
     pm = _pathmod(platform)
     homes = (home_real,) if _norm_key(home_spelled, platform) == _norm_key(home_real, platform) else (home_spelled, home_real)
     found = [pm.join(h, name) for h in homes for name in _BROAD_USER_FOLDERS]
     if platform == "darwin":
         library = pm.join(home_real, "Library")
-        library_real = _real_path(library, platform)
+        library_real = _cached_real(library, platform, real_cache)
         mobile_docs = pm.join(library, "Mobile Documents")
-        if _norm_key(_real_path(mobile_docs, platform), platform) == _norm_key(
+        if _norm_key(_cached_real(mobile_docs, platform, real_cache), platform) == _norm_key(
                 pm.join(library_real, "Mobile Documents"), platform):
             icloud_drive = pm.join(mobile_docs, "com~apple~CloudDocs")
             found.append(icloud_drive)
@@ -366,7 +373,7 @@ def _broad_user_bases(home_spelled, home_real, environ, platform, *, include_win
         cfg = environ.get("XDG_CONFIG_HOME")
         cfg_dir = cfg if cfg and pm.isabs(cfg) else pm.join(home_real, ".config")
         found.extend(_read_xdg_user_dirs(cfg_dir, home_real))
-    return _both_keys(found, platform)
+    return _both_keys(found, platform, real_cache)
 
 
 def _is_fs_root(path_key, platform):
@@ -380,23 +387,23 @@ class PolicyContext:
     """Call-local precomputed base keys for a single live scan or publish (never cached across calls)."""
 
     __slots__ = ("plat", "env", "home_spelled", "home_real", "hk", "include_win_known",
-                 "config_keys", "exempt_keys", "strict_exempt_keys", "_broad_keys")
+                 "config_keys", "exempt_keys", "strict_exempt_keys", "_broad_keys", "_real_cache")
 
     def __init__(self, *, home=None, environ=None, platform=None, temp_dirs=()):
-        self.plat = _platform(platform)
-        self.env = _environ(environ)
+        self.plat, self.env, self._real_cache = _platform(platform), _environ(environ), {}
         self.home_spelled = _home(home)
-        self.home_real = _real_path(self.home_spelled, self.plat)
+        self.home_real = _cached_real(self.home_spelled, self.plat, self._real_cache)
         self.hk = _norm_key(self.home_real, self.plat)
         self.include_win_known = (home is None and environ is None)
         self.config_keys, self.exempt_keys, self.strict_exempt_keys = _config_and_exempt_bases(
-            self.home_spelled, self.home_real, self.env, self.plat, temp_dirs)
+            self.home_spelled, self.home_real, self.env, self.plat, temp_dirs, self._real_cache)
         self._broad_keys = None
 
     def broad_keys(self):
         if self._broad_keys is None:
             self._broad_keys = _broad_user_bases(
-                self.home_spelled, self.home_real, self.env, self.plat, include_win_known=self.include_win_known)
+                self.home_spelled, self.home_real, self.env, self.plat,
+                include_win_known=self.include_win_known, real_cache=self._real_cache)
         return self._broad_keys
 
 

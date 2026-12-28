@@ -93446,3 +93446,39 @@ msgstr "{resolution} ﺔﻗﺪﺑ ﺙ/{amount}$ ≈"
 #. src: angelo_agent/usage_view.py
 msgid "≈ {amount}"
 msgstr "≈ {amount}"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.1 eliminates warm headless file-saving and scene-reset overhead across macOS, Windows and Linux, cutting persistent background workflow runtimes below stock Blender 5.3.1 while keeping full hardware-synced durability for interactive saves."
+msgstr ".ﺔﻴﻠﻋﺎﻔﺘﻟﺍ ﻆﻔﺤﻟﺍ ﺕﺎﻴﻠﻤﻌﻟ ﺩﺎﺘﻌﻟﺍ ﻊﻣ ﺔﻨﻣﺍﺰﺘﻤﻟﺍ ﺔﻠﻣﺎﻜﻟﺍ ﺔﻧﺎﺘﻤﻟﺍ ﻰﻠﻋ ﻅﺎﻔﺤﻟﺍ ﻊﻣ Blender 5.3.1 ﻥﻭﺩ ﺓﺮﻤﺘﺴﻤﻟﺍ ﺔﻴﻔﻠﺨﻟﺍ ﻡﺎﻬﻣ ﻞﻴﻐﺸﺗ ﻦﻣﺯ ﺾﻔﺨﻳ ﺎﻤﻣ ،Linuxﻭ Windowsﻭ macOS ﻰﻠﻋ ﺔﺌﻓﺍﺪﻟﺍ ﻲﻔﻠﺨﻟﺍ ﻊﺿﻮﻟﺍ ﺕﺎﺴﻠﺟ ﻲﻓ ﺪﻫﺎﺸﻤﻟﺍ ﻂﺒﺿ ﺓﺩﺎﻋﺇﻭ ﺕﺎﻔﻠﻤﻟﺍ ﻆﻔﺣ ﺪﻨﻋ ﻲﻓﺎﺿﻹﺍ ءﺐﻌﻟﺍ Angelo 4.0.1 ﻞﻳﺰﻳ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Speed up warm headless .blend saves across macOS, Windows and Linux by removing redundant per-save background drive flushes and hook scans."
+msgstr ".ﺔﻴﻔﻠﺨﻟﺍ ﻲﻓ ﺕﺎﺠﻟﺎﻌﻤﻟﺍ ﺕﺎﺻﻮﺤﻓﻭ ﺓﺭﺮﻜﺘﻤﻟﺍ ﺹﺮﻘﻟﺍ ﺕﺎﻐﻳﺮﻔﺗ ﺔﻟﺍﺯﺈﺑ Linuxﻭ Windowsﻭ macOS ﻰﻠﻋ ﺊﻓﺍﺪﻟﺍ ﻲﻔﻠﺨﻟﺍ ﻊﺿﻮﻟﺍ ﻲﻓ «.blend» ﺕﺎﻔﻠﻣ ﻆﻔﺣ ﺕﺎﻴﻠﻤﻋ ﻉﺮّﺴﻳ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate alternating scene resets and saves in persistent workers and CLI sessions with multi-slot symlink-aware write-root caching."
+msgstr ".ﺔﻳﺰﻣﺮﻟﺍ ﻂﺑﺍﻭﺮﻟﺍ ﻲﻋﺍﺮﺗ ﺔﺑﺎﺘﻜﻟﺍ ﺭﻭﺬﺠﻟ ﺕﺎﻧﺎﺨﻟﺍ ﺓﺩﺪﻌﺘﻣ ﺖﻗﺆﻣ ﻦﻳﺰﺨﺗ ﺓﺮﻛﺍﺫ ﺮﺒﻋ CLI ﺕﺎﺴﻠﺟﻭ ﻦﻳﺮﻤﺘﺴﻤﻟﺍ ﻝﺎﻤﻌﻟﺍ ﻲﻓ ﻆﻔﺤﻟﺍﻭ ﺪﻬﺸﻤﻟﺍ ﻂﺒﺿ ﺓﺩﺎﻋﺇ ﺏﻭﺎﻨﺗ ﻉﺮّﺴﻳ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Keep full hardware-synced save durability for interactive GUI saves, auto-saves, preferences and opt-in durable background pipelines."
+msgstr ".ﺔﻳﺭﺎﻴﺘﺧﻻﺍ ﺔﻴﻔﻠﺨﻟﺍ ﺕﺍﺭﺎﺴﻣﻭ ﺕﻼﻴﻀﻔﺘﻟﺍﻭ ﻲﺋﺎﻘﻠﺘﻟﺍ ﻆﻔﺤﻟﺍﻭ GUI ﺔﻬﺟﺍﻭ ﻲﻓ ﺔﻴﻠﻋﺎﻔﺘﻟﺍ ﻆﻔﺤﻟﺍ ﺕﺎﻴﻠﻤﻌﻟ ﺩﺎﺘﻌﻟﺍ ﻊﻣ ﺔﻨﻣﺍﺰﺘﻤﻟﺍ ﺔﻠﻣﺎﻜﻟﺍ ﺔﻧﺎﺘﻤﻟﺍ ﻰﻠﻋ ﻆﻓﺎﺤﻳ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Skip per-save hardware write-cache flushes by default in background headless saves across macOS, Windows and Linux while keeping atomic temporary-file writes and renames, with an environment-variable opt-in when headless pipelines require per-save hardware sync."
+msgstr ".ﺔﺟﺎﺤﻟﺍ ﺪﻨﻋ ﺔﺌﻴﺑ ﺮﻴﻐﺘﻣ ﺮﺒﻋ ﻞﻴﻌﻔﺘﻟﺍ ﺭﺎﻴﺧ ﻊﻣ ،ﺔﺘﻗﺆﻤﻟﺍ ﺕﺎﻔﻠﻤﻠﻟ ﺔﻳﺭﺬﻟﺍ ﺔﻴﻤﺴﺘﻟﺍ ﺓﺩﺎﻋﺇﻭ ﺔﺑﺎﺘﻜﻟﺍ ﻰﻠﻋ ﻅﺎﻔﺤﻟﺍ ﻊﻣ Linuxﻭ Windowsﻭ macOS ﻰﻠﻋ ﻲﻔﻠﺨﻟﺍ ﻊﺿﻮﻟﺍ ﻲﻓ ﻆﻔﺣ ﺔﻴﻠﻤﻋ ﻞﻛ ﺪﻨﻋ ﺔﻳﺩﺎﺘﻌﻟﺍ ﺔﺑﺎﺘﻜﻟﺍ ﺓﺮﻛﺍﺫ ﻎﻳﺮﻔﺗ ﺎًﻴﺿﺍﺮﺘﻓﺍ ﺯﻭﺎﺠﺘﻳ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Deduplicate load and save write-root handlers, share call-local policy resolution and cache unchanged shared roots across alternating scene resets and saves while keeping full live verification before confined agent scripts run."
+msgstr ".ﺓﺪﻴﻘﻤﻟﺍ ﻞﻴﻛﻮﻟﺍ ﺹﻮﺼﻧ ﻞﻴﻐﺸﺗ ﻞﺒﻗ ﻞﻣﺎﻜﻟﺍ ﺮﺷﺎﺒﻤﻟﺍ ﻖﻘﺤﺘﻟﺍ ﻰﻠﻋ ءﺎﻘﺑﻹﺍ ﻊﻣ ﺎًﺘﻗﺆﻣ ﺓﺮﻴﻐﺘﻤﻟﺍ ﺮﻴﻏ ﺔﻛﺮﺘﺸﻤﻟﺍ ﺭﻭﺬﺠﻟﺍ ﻥﺰﺨﻳﻭ ﻲﻠﺤﻤﻟﺍ ﺕﺎﺳﺎﻴﺴﻟﺍ ﻞﻴﻠﺤﺗ ﻙﺭﺎﺸﻳﻭ ﻆﻔﺤﻟﺍﻭ ﻞﻴﻤﺤﺘﻟﺍ ﺪﻨﻋ ﺔﺑﺎﺘﻜﻟﺍ ﺭﻭﺬﺟ ﺕﺎﺠﻟﺎﻌﻣ ﺭﺍﺮﻜﺗ ﻞﻳﺰﻳ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Cache startup project folder lookups by file modification metadata, skip redundant project-folder rewrites on file load and skip chat font reloads in background headless sessions."
+msgstr ".ﻲﻔﻠﺨﻟﺍ ﻊﺿﻮﻟﺍ ﺕﺎﺴﻠﺟ ﻲﻓ ﺔﺷﺩﺭﺪﻟﺍ ﻁﻮﻄﺧ ﻞﻴﻤﺤﺗ ﺓﺩﺎﻋﺇﻭ ﻞﻴﻤﺤﺘﻟﺍ ﺪﻨﻋ ﺔﻳﺭﻭﺮﻀﻟﺍ ﺮﻴﻏ ﻉﻭﺮﺸﻤﻟﺍ ﺕﺍﺪﻠﺠﻣ ﺔﺑﺎﺘﻛ ﺓﺩﺎﻋﺇ ﺯﻭﺎﺠﺘﻳﻭ ،ﻒﻠﻤﻟﺍ ﻞﻳﺪﻌﺗ ﺕﺎﻧﺎﻴﺑ ﺐﺴﺣ ﺎًﺘﻗﺆﻣ ﺔﻴﺣﺎﺘﺘﻓﻻﺍ ﻉﻭﺮﺸﻤﻟﺍ ﺕﺍﺪﻠﺠﻣ ﺕﺎﻣﻼﻌﺘﺳﺍ ﻥﺰﺨﻳ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Reset warm worker document anchors cleanly when a pooled worker switches parts or returns to idle so relative paths and confined document roots stay synchronized."
+msgstr ".ﺓﺪﻴﻘﻤﻟﺍ ﺕﺍﺪﻨﺘﺴﻤﻟﺍ ﺭﻭﺬﺟﻭ ﺔﻴﺒﺴﻨﻟﺍ ﺕﺍﺭﺎﺴﻤﻟﺍ ﻦﻣﺍﺰﺗ ﻥﺎﻤﻀﻟ ﻝﻮﻤﺨﻟﺍ ﻰﻟﺇ ﺓﺩﻮﻌﻟﺍ ﻭﺃ ءﺰﺠﻟﺍ ﻞﻳﺪﺒﺗ ﺪﻨﻋ ﺔﻓﺎﻈﻨﺑ ﻦﻴﺌﻓﺍﺪﻟﺍ ﻝﺎﻤﻌﻠﻟ ﺕﺍﺪﻨﺘﺴﻤﻟﺍ ﺯﺎﻜﺗﺭﺍ ﻁﺎﻘﻧ ﻂﺒﺿ ﺪﻴﻌﻳ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve agent-modal deferred root refresh and symlink target change detection across document folders, asset libraries and temporary directories."
+msgstr ".ﺔﺘﻗﺆﻤﻟﺍ ﺕﺍﺪﻠﺠﻤﻟﺍﻭ ﻝﻮﺻﻷﺍ ﺕﺎﺒﺘﻜﻣﻭ ﺕﺍﺪﻨﺘﺴﻤﻟﺍ ﺕﺍﺪﻠﺠﻣ ﻲﻓ ﺔﻳﺰﻣﺮﻟﺍ ﻂﺑﺍﻭﺮﻟﺍ ﻑﺍﺪﻫﺃ ﺮﻴّﻐﺗ ﻑﺎﺸﺘﻛﺍﻭ ﻞﻴﻛﻮﻠﻟ ﻁﻭﺮﺸﻤﻟﺍ ﻊﺿﻮﻟﺍ ءﺎﻨﺛﺃ ﺭﻭﺬﺠﻠﻟ ﻞﺟﺆﻤﻟﺍ ﺚﻳﺪﺤﺘﻟﺍ ﻰﻠﻋ ﻆﻓﺎﺤﻳ"

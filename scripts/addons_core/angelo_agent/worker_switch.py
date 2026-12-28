@@ -50,6 +50,8 @@ def switch_part(host, part):
     if "FINISHED" not in result:
         raise RuntimeError("The worker could not clear its earlier part")
     host.part, host.revision = part, 0
+    from . import write_roots
+    write_roots.invalidate_for_lifecycle()
     open_part(host.bpy, part)
     return {"value": part, "layout": host.layout()}
 
@@ -77,5 +79,7 @@ def reset_idle(host):
     result = host.bpy.ops.wm.read_homefile(use_factory_startup=True, load_ui=False)
     if "FINISHED" not in result:
         raise RuntimeError("The worker could not reset to an empty idle scene")
+    from . import write_roots
+    write_roots.invalidate_for_lifecycle()
     host.revision = 0
     return {"ok": True}
