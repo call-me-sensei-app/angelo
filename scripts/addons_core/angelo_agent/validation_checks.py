@@ -18,7 +18,7 @@ from .validation_properties import evaluate_property, evaluate_world
 from .validation_animation import ANIMATION_CHECKS, evaluate_animation
 
 
-def _material_values(material):
+def _material_values(material, *, keys=None):
     if not getattr(material, "use_nodes", False):
         raise Inconclusive("Material-value assertions require a simple Principled BSDF node material")
     tree = material.node_tree
@@ -32,8 +32,11 @@ def _material_values(material):
     surface = output.inputs.get("Surface")
     if surface is None or len(surface.links) != 1 or surface.links[0].from_node != node:
         raise Inconclusive("Material output is not directly connected to the supported shader")
+    wanted = set(keys) if keys is not None else {"base_color", "roughness", "metallic"}
     values = {}
     for key, name in (("base_color", "Base Color"), ("roughness", "Roughness"), ("metallic", "Metallic")):
+        if key not in wanted:
+            continue
         socket = node.inputs.get(name)
         if socket is None or socket.is_linked:
             raise Inconclusive("Linked or missing shader inputs cannot be asserted from scalar defaults")
@@ -172,7 +175,8 @@ def evaluate_check(reader, check):
         if not matching:
             return False, {"material_present": False}
         if kind == "material_values":
-            values = _material_values(matching[0])
+            req_keys = [k for k in ("base_color", "roughness", "metallic") if k in check]
+            values = _material_values(matching[0], keys=req_keys or None)
             return all(values_near(values[key], check[key], check.get("tolerance")) for key in values if key in check), values
         if not check["all_faces"]:
             # Assigned means rendered: a slot no face uses leaves the object looking unchanged. Where the base

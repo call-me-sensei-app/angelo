@@ -63,7 +63,9 @@
 
 #include "ED_view3d_offscreen.hh"
 
+#include "GPU_context.hh"
 #include "GPU_framebuffer.hh"
+#include "GPU_init_exit.hh"
 #include "GPU_material.hh"
 #include "GPU_pass.hh"
 #include "GPU_compile_ahead.hh"
@@ -128,6 +130,14 @@ PyObject *live_draw(PyObject * /*self*/, PyObject *args, PyObject *kwds)
   BPyGPUOffScreen *offscreen = reinterpret_cast<BPyGPUOffScreen *>(py_offscreen);
   if (offscreen->ofs == nullptr) {
     PyErr_SetString(PyExc_ReferenceError, "The offscreen was freed");
+    return nullptr;
+  }
+  if (GPU_context_active_get() == nullptr) {
+    PyErr_SetString(PyExc_RuntimeError, "No active GPU context found");
+    return nullptr;
+  }
+  if (GPU_offscreen_width(offscreen->ofs) <= 0 || GPU_offscreen_height(offscreen->ofs) <= 0) {
+    PyErr_SetString(PyExc_RuntimeError, "Offscreen has invalid dimensions");
     return nullptr;
   }
   /* Read only: the shading override and the clip range are copied from it. */
@@ -381,22 +391,30 @@ PyObject *live_shader_state(PyObject * /*self*/, PyObject *args, PyObject *kwds)
   if (!DEG_is_fully_evaluated(depsgraph)) {
     Py_RETURN_NONE;
   }
-  if (G.background) {
+  if (G.background && GPU_is_init()) {
     /* No window loop finishes the compiles that are ready (#GPU_render_step does after each frame). */
     GPU_pass_cache_update();
   }
   static struct {
     const Main *main = nullptr; /* A file load or an undo replaces it: what was kept went with it (VW8-M-4). */
     const Depsgraph *depsgraph = nullptr;
+    const Scene *scene = nullptr;
+    uint32_t scene_uid = 0;
+    const ViewLayer *view_layer = nullptr;
     uint64_t update = 0;
     int excluded = 0;
     Vector<Material *> materials; /* Evaluated: valid while the depsgraph is not evaluated again. */
   } kept;
+  const Scene *eval_scene = DEG_get_evaluated_scene(depsgraph);
+  const ViewLayer *eval_view_layer = DEG_get_evaluated_view_layer(depsgraph);
+  const uint32_t scene_uid = eval_scene != nullptr ? eval_scene->id.session_uid : 0;
   const uint64_t update = DEG_get_update_count(depsgraph);
-  if (kept.main != G_MAIN || kept.depsgraph != depsgraph || kept.update != update || kept.excluded != excluded) {
-    const ViewLayer *view_layer = DEG_get_evaluated_view_layer(depsgraph);
-    Material *override = view_layer->mat_override != nullptr ?
-                             DEG_get_evaluated(depsgraph, view_layer->mat_override) :
+  if (kept.main != G_MAIN || kept.depsgraph != depsgraph || kept.scene != eval_scene ||
+      kept.scene_uid != scene_uid || kept.view_layer != eval_view_layer || kept.update != update ||
+      kept.excluded != excluded)
+  {
+    Material *override = (eval_view_layer != nullptr && eval_view_layer->mat_override != nullptr) ?
+                             DEG_get_evaluated(depsgraph, eval_view_layer->mat_override) :
                              nullptr;
     Set<const Material *> seen;
     kept.materials.clear();
@@ -418,6 +436,9 @@ PyObject *live_shader_state(PyObject * /*self*/, PyObject *args, PyObject *kwds)
     DEG_OBJECT_ITER_END;
     kept.main = G_MAIN;
     kept.depsgraph = depsgraph;
+    kept.scene = eval_scene;
+    kept.scene_uid = scene_uid;
+    kept.view_layer = eval_view_layer;
     kept.update = update;
     kept.excluded = excluded;
   }
@@ -452,7 +473,9 @@ PyObject *live_shader_state(PyObject * /*self*/, PyObject *args, PyObject *kwds)
       continue;
     }
     PyObject *name = PyC_UnicodeFromBytes(material->id.name + 2); /* Never fails on a name that is no UTF-8. */
-    PyObject *uid = PyLong_FromUnsignedLong(DEG_get_original(material)->id.session_uid);
+    const Material *orig_material = DEG_get_original(material);
+    PyObject *uid = PyLong_FromUnsignedLong(
+        orig_material != nullptr ? orig_material->id.session_uid : material->id.session_uid);
     const bool ok = name != nullptr && uid != nullptr && (!broken || PyList_Append(failed, name) == 0) &&
                     (!pending || (PyList_Append(names, uid) == 0 && PyList_Append(readable, name) == 0 &&
                                   (material->gpumaterial.first() != nullptr || PyList_Append(absent, uid) == 0)));
@@ -554,7 +577,9 @@ PyObject *live_shader_state(PyObject * /*self*/, PyObject *args, PyObject *kwds)
     for (LinkData &link : need.world->gpumaterial) {
       world_queued |= GPU_material_status(static_cast<GPUMaterial *>(link.data)) == GPU_MAT_QUEUED;
     }
-    PyObject *uid = PyLong_FromUnsignedLong(DEG_get_original(need.world)->id.session_uid);
+    const World *orig_world = DEG_get_original(need.world);
+    PyObject *uid = PyLong_FromUnsignedLong(
+        orig_world != nullptr ? orig_world->id.session_uid : need.world->id.session_uid);
     ok = uid != nullptr && PyList_Append(counted, uid) == 0;
     if (ok && need.world == drawn && py_world_uid == Py_None) {
       py_world_uid = uid;

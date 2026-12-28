@@ -131,6 +131,8 @@ CHAR_EXTREMITY_DETAIL_SCHEMA = obj({
     "plantar_load": number(0.0, 1.0, 0.0),
     "ground_z": nullable(number(-1000.0, 1000.0)),
     "grip": number(0.0, 1.0, 0.35),
+    "toe_splay": number(0.0, 1.5, 0.0),
+    "coupled_arch_flatten": number(0.0, 1.5, 0.0),
     "toe_groove_strength": number(0.0, 1.0, 0.0),
     "nail_bed_depth": number(0.0, 1.0, 0.0),
     "cuticle_ridge": number(0.0, 1.0, 0.0),

@@ -125,7 +125,7 @@ def run_deformable_simulation(
     pin_group="", stiffness_group="", density_group="", bending_group="",
     soft_attach=False, attach_stiffness=600.0, attach_max_force_n=0.0, fabric_preset=None,
     soft_body_preset="SQUISHY_RUBBER", tet_resolution=4, frames=12, substeps=4, iterations=6,
-    chebyshev_rho=0.0, strain_limit=0.0, crossing_repair=False,
+    chebyshev_rho=0.0, strain_limit=0.0, local_sleep_steps=0, crossing_repair=False,
     init_mode="ADAPTIVE", gravity_z=-9.81, air_damping=None, wind_strength=0.0,
     wind_dir=(0.0, 1.0, 0.0), preserve_rest_shape=True, body_thickness_mm=None,
     self_collision=True, enable_dat=True, joint_body_dat=True, dat_gamma=0.85,
@@ -151,7 +151,17 @@ def run_deformable_simulation(
     )
 
     overrides, coupled_fabrics, requested_fabric = {}, [], fabric_preset
+    if isinstance(local_sleep_steps, bool) or not isinstance(local_sleep_steps, int) or local_sleep_steps == 1 or local_sleep_steps < 0 or local_sleep_steps > 36000:
+        raise ValueError("local_sleep_steps must be 0 (disabled) or an integer in [2, 36000]")
     if role_u == "CLOTH":
+        from .garment_interlining import extract_mesh_structure_maps
+        for t_obj, v0, v1, _t0, _t1 in slices:
+            sm = extract_mesh_structure_maps(t_obj, v1 - v0)
+            if sm["has_structure"]:
+                stiff_m = np.ones(len(verts), dtype=np.float64) if stiff_m is None else stiff_m.copy()
+                bend_m = np.ones(len(verts), dtype=np.float64) if bend_m is None else bend_m.copy()
+                stiff_m[v0:v1] *= sm["stiff_mult"]
+                bend_m[v0:v1] *= sm["bend_mult"]
         for target, start, stop, _, _ in slices[1:]:
             key, tuning = resolve_garment_fabric(target, fabric_preset, fallback="COTTON_POPLIN")
             coupled_fabrics.append((start, stop, key, tuning))
@@ -178,13 +188,7 @@ def run_deformable_simulation(
         enable_tearing=enable_tearing, tear_stretch_ratio=tear_stretch_ratio, weights_npz=weights,
         compute_backend=compute_backend, optimizer_mode=optimizer_mode,
     )
-    if role_u == "CLOTH":
-        from .deformable_ortho_cloth import apply_mesh_panel_fabrics_to_session
-        for t_obj, v0, _v1, t0, _t1 in slices:
-            apply_mesh_panel_fabrics_to_session(
-                sess, t_obj, fallback_preset=fabric_preset or "COTTON_POPLIN", vert_offset=v0, tri_offset=t0,
-            )
-
+    sleep_configured = False
     fps = float(getattr(scene.render, "fps", 24)) if scene is not None else 24.0
     dt = 1.0 / max(1.0, fps)
     n_frames = max(1, min(240, int(frames)))
@@ -226,13 +230,22 @@ def run_deformable_simulation(
     peak_steps = int(substeps)
     first_output = int(scene.frame_start) if scene is not None and bake_req in ("SHAPE_KEYS", "POINT_CACHE_PC2") else sim_start_f
     peak_stretch, peak_frame = 1., first_output
-    peak_p95_stretch, max_crossings, frames_with_crossings = 1.0, 0, 0
+    peak_p95_stretch, max_crossings, frames_with_crossings, slept_frames = 1.0, 0, 0, 0
     try:
+        sleep_configured = bool(sess.set_local_sleep(local_sleep_steps)) if local_sleep_steps > 0 else False
+        if role_u == "CLOTH":
+            from .deformable_ortho_cloth import apply_mesh_panel_fabrics_to_session
+            from .garment_interlining import apply_mesh_structure_to_session
+            for t_obj, v0, _v1, t0, _t1 in slices:
+                apply_mesh_panel_fabrics_to_session(sess, t_obj, fallback_preset=fabric_preset or "COTTON_POPLIN", vert_offset=v0, tri_offset=t0)
+                apply_mesh_structure_to_session(sess, t_obj, vert_offset=v0)
         solver = moving_cloth_solver(sess, slices, colliders, n_frames, weights is not None, requested_fabric, bend_m)
         for f_idx in range(n_frames):
             body_q = _sync_frame_colliders(f_idx)
             last_stats = solver.step_frame(dt=dt, substeps=substeps, iterations=iterations, body_query=body_q, init_mode=init_mode)
             total_dat += last_stats["dat_truncations"]
+            if last_stats.get("is_sleeping"):
+                slept_frames += 1
             peak_steps = max(peak_steps, last_stats.get("contact_steps", 0))
             if last_stats["max_stretch_ratio"] > peak_stretch:
                 peak_stretch, peak_frame = last_stats["max_stretch_ratio"], first_output + f_idx
@@ -265,33 +278,38 @@ def run_deformable_simulation(
     if role_u == "SOFT_BODY" and coupled:
         for extra_obj in coupled:
             run_deformable_simulation(
-                extra_obj, scene, role=role_u, colliders=tuple(colliders) + (obj,),
-                soft_body_preset=soft_body_preset, tet_resolution=tet_resolution, frames=n_frames,
-                substeps=substeps, iterations=iterations, init_mode=init_mode, gravity_z=gravity_z,
-                air_damping=air_damping, body_thickness_mm=body_thickness_mm, enable_dat=enable_dat,
-                joint_body_dat=joint_body_dat, dat_gamma=dat_gamma, bake_mode=bake_mode,
-                cache_dir=cache_dir, compute_backend=compute_backend, optimizer_mode=optimizer_mode,
-                weights_npz_path=weights_npz_path, weights_sha256=weights_sha256, track_id=track_id, view_layer=view_layer,
+                extra_obj, scene, role=role_u, colliders=tuple(colliders) + (obj,), soft_body_preset=soft_body_preset,
+                tet_resolution=tet_resolution, frames=n_frames, substeps=substeps, iterations=iterations, init_mode=init_mode,
+                gravity_z=gravity_z, air_damping=air_damping, body_thickness_mm=body_thickness_mm, enable_dat=enable_dat,
+                joint_body_dat=joint_body_dat, dat_gamma=dat_gamma, chebyshev_rho=chebyshev_rho, strain_limit=strain_limit,
+                local_sleep_steps=local_sleep_steps, crossing_repair=crossing_repair, bake_mode=bake_mode, cache_dir=cache_dir,
+                compute_backend=compute_backend, optimizer_mode=optimizer_mode, weights_npz_path=weights_npz_path,
+                weights_sha256=weights_sha256, track_id=track_id, view_layer=view_layer,
             )
 
+    nn_active = bool(sess.weights is not None and sess.optimizer_mode != "ANALYTICAL")
+    sleep_note = "" if local_sleep_steps == 0 else (
+        "native_sleep_unavailable_or_numpy_backend" if not sleep_configured else (
+            "sleep_deferred_while_neural_optimizer_active_use_ANALYTICAL" if nn_active else ""
+        )
+    )
     bake_u, cache_path, shape_keys_written = primary_bake
     meta = {
         "role": role_u, "frames": n_frames, "bake_mode": bake_u, "bake_mode_effective": bake_u,
-        "coupled_targets_count": len(coupled), "collider_count": len(colliders),
-        "peak_substeps": peak_steps,
+        "coupled_targets_count": len(coupled), "collider_count": len(colliders), "peak_substeps": peak_steps,
         "dat_truncations": int(total_dat), "torn_faces": int(last_stats.get("torn_faces", 0)),
-        "max_stretch_ratio": last_stats.get("max_stretch_ratio", 1.0),
-        "tet_count": int(last_stats.get("tet_count", 0)),
-        "loose_stitch_edges": len(loose_edges),
-        "neural_weights_active": bool(sess.weights is not None and sess.optimizer_mode != "ANALYTICAL"),
+        "max_stretch_ratio": last_stats.get("max_stretch_ratio", 1.0), "tet_count": int(last_stats.get("tet_count", 0)),
+        "loose_stitch_edges": len(loose_edges), "neural_weights_active": nn_active,
         "requested_backend": getattr(sess, "requested_backend", compute_backend),
         "effective_backend": last_stats.get("compute_backend", sess.active_backend),
         "compute_backend": last_stats.get("compute_backend", sess.active_backend),
         "fallback_reason": getattr(sess, "fallback_reason", ""),
         "device_name": last_stats.get("device_name", sess.device_name),
         "step_ms": float(last_stats.get("step_ms", 0.0)),
-        "shape_keys_written": shape_keys_written,
-        "cache_path": cache_path,
+        "local_sleep_steps": local_sleep_steps, "local_sleep_active": bool(sleep_configured and not nn_active),
+        "local_sleep_note": sleep_note, "slept_frames": int(slept_frames),
+        "is_sleeping": bool(last_stats.get("is_sleeping", False)),
+        "shape_keys_written": shape_keys_written, "cache_path": cache_path,
     }
     if role_u == "CLOTH":
         meta.update(
@@ -349,6 +367,7 @@ def apply_deformable_physics_sim(context, obj, operation):
                 frames=frames, substeps=params["substeps"], iterations=params["iterations"],
                 chebyshev_rho=params.get("chebyshev_rho", 0.0),
                 strain_limit=params.get("strain_limit", 0.0),
+                local_sleep_steps=params.get("local_sleep_steps", 0),
                 crossing_repair=params.get("crossing_repair", False),
                 init_mode=params["init_mode"], gravity_z=params["gravity_z"], air_damping=params["air_damping"],
                 wind_strength=params["wind_strength"], wind_dir=params["wind_dir"],
@@ -460,17 +479,12 @@ class ANGELO_OT_deformable_reset(bpy.types.Operator):
     def execute(self, context):
         try:
             _scope, _scene, layer, obj, _col = _resolve_sim_target_and_colliders(context, self.target_name)
-            check_writable_targets([obj])
-            res = reset_deformable_rest(obj)
-            if layer is not None:
-                layer.update()
+            check_writable_targets([obj]); res = reset_deformable_rest(obj)
+            if layer is not None: layer.update()
         except (ValueError, card_scene.Refused) as err:
-            self.report({"ERROR"}, error_message(err))
-            return {"CANCELLED"}
-        _LAST_DEFORMABLE_RECEIPT.clear()
-        _LAST_DEFORMABLE_RECEIPT.update(res)
-        self.report({"INFO"}, rpt_("Reset deformable mesh '{name}'", name=obj.name))
-        return {"FINISHED"}
+            self.report({"ERROR"}, error_message(err)); return {"CANCELLED"}
+        _LAST_DEFORMABLE_RECEIPT.clear(); _LAST_DEFORMABLE_RECEIPT.update(res)
+        self.report({"INFO"}, rpt_("Reset deformable mesh '{name}'", name=obj.name)); return {"FINISHED"}
 
 
 CLASSES = (ANGELO_OT_deformable_simulate, ANGELO_OT_deformable_reset)

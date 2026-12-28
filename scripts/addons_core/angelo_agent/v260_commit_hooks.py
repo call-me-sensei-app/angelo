@@ -4,20 +4,13 @@
 
 
 def apply(stage, live_scene, _source_map=None, undo_journal=None, *, deferred_renders=None):
-    """Apply live post-commit effects recorded by v260 staged kernels."""
+    """Apply live post-commit effects recorded by v2.6.0 staged kernels."""
     if stage.extras.get("v260_blockout_render_jobs"):
         from .blockout_video_ops import commit_blockout_video_renders
-        if deferred_renders is not None:
-            scene_uid = int(getattr(live_scene, "session_uid", 0) or 0)
-            for item in stage.extras.get("v260_blockout_render_jobs") or ():
-                if not (item.get("params") or {}).get("dry_run"):
-                    deferred_renders.append(("blockout_video_render", scene_uid, dict(item["params"])))
-            commit_blockout_video_renders(stage, live_scene, undo_journal=undo_journal, skip_render=True)
-        else:
-            commit_blockout_video_renders(stage, live_scene, undo_journal=undo_journal)
-    if stage.extras.get("v260_pbr_paint_targets"):
+        commit_blockout_video_renders(stage, live_scene, undo_journal=undo_journal)
+    if stage.extras.get("v260_pbr_paint_targets") or stage.extras.get("v400_pbr_brush_lib_ops"):
         from .pbr_paint_ops import commit_pbr_paint_stacks
-        commit_pbr_paint_stacks(stage, undo_journal=undo_journal)
+        commit_pbr_paint_stacks(stage, live_scene=live_scene, undo_journal=undo_journal)
     if (stage.extras.get("v260_openpbr_materials") or stage.extras.get("v260_materialx_writes")
             or stage.extras.get("v260_openpbr_swatches") or stage.extras.get("v260_openpbr_node_previews")):
         from .openpbr_ops import commit_v260_openpbr_effects

@@ -272,8 +272,10 @@ class Receiver:
     """Listens for face-tracking packets on a UDP port in a thread of its own; Blender's main thread reads
     ``latest`` and ``status``. ``start`` raises ``OSError`` when the port cannot be opened."""
 
-    def __init__(self, port=PORT, host="0.0.0.0"):
+    def __init__(self, port=PORT, host="0.0.0.0", *, decoder=None, capfile_writer=None):
         self.port, self.host = int(port), host
+        self._decoder = decoder
+        self._capfile_writer = capfile_writer
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = self._socket = None
@@ -287,8 +289,11 @@ class Receiver:
         self.pinned, self.other, self.others = None, None, 0
 
     def start(self):
+        import sys as _sys
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
+            if _sys.platform.startswith("win") and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             sock.bind((self.host, self.port))
         except OSError:
             sock.close()
@@ -328,11 +333,19 @@ class Receiver:
     def accept(self, data, sender=None, now=None):
         """One packet's bytes, as the thread receives them (tests feed packets here)."""
         stamp = time.monotonic() if now is None else now
+        if self._capfile_writer is not None:
+            try:
+                self._capfile_writer.write(time.monotonic_ns(), self.format or "stream", data, sender=str(sender or ""))
+            except Exception:
+                pass
         with self._lock:
             if sender is not None and self.pinned is not None and sender != self.pinned:
                 self.other, self.others = sender, self.others + 1   # Another device on the network: left out.
                 return
-        kind, values, pose = read_packet_full(data, self._units)
+        if self._decoder is not None:
+            kind, values, pose = self._decoder(data, self._units)
+        else:
+            kind, values, pose = read_packet_full(data, self._units)
         with self._lock:
             if values is None and not pose:
                 self.unreadable += 1

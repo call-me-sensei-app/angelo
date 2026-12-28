@@ -119,21 +119,30 @@ static bool memfile_undosys_step_encode(bContext *C, Main *bmain, UndoStep *us_p
   }
 
   /* Keep the two newest MemFile steps hot/uncompressed (for fast immediate Ctrl+Z and next-step
-   * memcmp diffing) and Zstd-compress exclusive cold chunks on the step two pushes back. */
+   * memcmp diffing) and asynchronously Zstd-compress exclusive cold chunks on the step two pushes
+   * back, polling any previously completed async cold steps to keep memory accounting exact. */
   if (us_prev != nullptr) {
     UndoStep *us_cold_p = BKE_undosys_step_same_type_prev(&us_prev->step);
     if (us_cold_p != nullptr) {
       MemFileUndoStep *us_cold = reinterpret_cast<MemFileUndoStep *>(us_cold_p);
-      if (us_cold->data != nullptr && !us_cold->data->memfile.has_compressed_chunks) {
-        const size_t size_before = us_cold->data->undo_size;
-        if (BLO_memfile_compress_cold(&us_cold->data->memfile) > 0) {
-          const size_t size_after = BLO_memfile_undo_size(&us_cold->data->memfile);
-          us_cold->data->undo_size = size_after;
-          if (size_before > size_after) {
-            const size_t delta = size_before - size_after;
-            us_cold_p->data_size = (us_cold_p->data_size > delta) ?
-                                       (us_cold_p->data_size - delta) :
-                                       0;
+      if (us_cold->data != nullptr && !us_cold->data->memfile.has_compressed_chunks &&
+          us_cold->data->memfile.async_compress == nullptr)
+      {
+        BLO_memfile_compress_cold_async(&us_cold->data->memfile);
+      }
+      /* Non-blocking reap of up to 4 older cold steps whose background compression finished. */
+      UndoStep *poll_p = us_cold_p;
+      for (int k = 0; k < 4 && poll_p != nullptr; ++k, poll_p = BKE_undosys_step_same_type_prev(poll_p)) {
+        MemFileUndoStep *poll_us = reinterpret_cast<MemFileUndoStep *>(poll_p);
+        if (poll_us->data != nullptr && poll_us->data->memfile.async_compress != nullptr) {
+          const size_t size_before = poll_us->data->undo_size;
+          if (BLO_memfile_poll_compression_saved(&poll_us->data->memfile) > 0) {
+            const size_t size_after = BLO_memfile_undo_size(&poll_us->data->memfile);
+            poll_us->data->undo_size = size_after;
+            if (size_before > size_after) {
+              const size_t delta = size_before - size_after;
+              poll_p->data_size = (poll_p->data_size > delta) ? (poll_p->data_size - delta) : 0;
+            }
           }
         }
       }

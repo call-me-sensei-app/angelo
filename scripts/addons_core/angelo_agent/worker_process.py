@@ -93,8 +93,7 @@ def worker_environment(environ, private, platform=None):
     kept.update({name: value for name, value in qa_environment.STARTED if name in QA_ENVIRONMENT}
                 if environ is os.environ else {name: environ[name] for name in QA_ENVIRONMENT if name in environ})
     kept.update(journal_checks.carried(environ))   # A suite's journal checks cover the worker's owed saves too.
-    # The test slot's non-secret owner survives a worker's separate session so
-    # bounded QA cleanup can identify it even after an intermediate parent exits.
+    # Test slot's non-secret owner survives a worker's separate session for bounded QA cleanup.
     owner = environ.get("ANGELO_QA_PROCESS_OWNER", "")
     if isinstance(owner, str) and len(owner) == 32 and all(char in "0123456789abcdef" for char in owner):
         kept["ANGELO_QA_PROCESS_OWNER"] = owner
@@ -109,8 +108,9 @@ def worker_environment(environ, private, platform=None):
     kept.update(strict_flag.carried())
     for name, allowed in RELEASE_SWITCHES.items():
         value = environ.get(name)
-        if isinstance(value, str) and value in allowed:
-            kept[name] = value
+        if isinstance(value, str) and value in allowed: kept[name] = value
+    from . import perf_flags
+    kept.update(perf_flags.carried_worker_env(environ))
     return kept
 
 

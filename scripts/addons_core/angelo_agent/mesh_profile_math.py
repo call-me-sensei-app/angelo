@@ -294,13 +294,88 @@ def _emit_ring_quads(faces, uvs, rings, loops, v_params, closed=False, flip=Fals
         off += m
 
 
-def _emit_caps(faces, uvs, r_start, r_end, tris, cuv, flip=False):
+def _emit_single_cap(faces, uvs, ring, tris, cuv, *, is_end, flip=False):
     for ia, ib, ic in tris:
-        _emit(faces, uvs, (r_start[ia], r_start[ic], r_start[ib]), (cuv[ia], cuv[ic], cuv[ib]), flip)
-        _emit(faces, uvs, (r_end[ia], r_end[ib], r_end[ic]), (cuv[ia], cuv[ib], cuv[ic]), flip)
+        if is_end:
+            _emit(faces, uvs, (ring[ia], ring[ib], ring[ic]), (cuv[ia], cuv[ib], cuv[ic]), flip)
+        else:
+            _emit(faces, uvs, (ring[ia], ring[ic], ring[ib]), (cuv[ia], cuv[ic], cuv[ib]), flip)
 
 
-def build_extrude(regions, *, plane="XY", depth=1.0, taper=1.0, twist_deg=0.0, bevel=0.0):
+def _emit_caps(faces, uvs, r_start, r_end, tris, cuv, flip=False):
+    _emit_single_cap(faces, uvs, r_start, tris, cuv, is_end=False, flip=flip)
+    _emit_single_cap(faces, uvs, r_end, tris, cuv, is_end=True, flip=flip)
+
+
+def _is_strictly_convex_ccw(pts) -> bool:
+    """Return True iff 2D loop ``pts`` is strictly convex with positive CCW winding."""
+    m = len(pts)
+    if m < 3 or polygon_signed_area_2d(pts) <= 1e-9:
+        return False
+    for i in range(m):
+        if _cross2(pts[i], pts[(i + 1) % m], pts[(i + 2) % m]) <= 1e-9:
+            return False
+    return True
+
+
+def _quad_is_valid_ccw(p0, p1, p2, p3) -> bool:
+    return (
+        _cross2(p0, p1, p2) > 1e-9
+        and _cross2(p0, p2, p3) > 1e-9
+        and _cross2(p1, p2, p3) > 1e-9
+        and _cross2(p2, p3, p0) > 1e-9
+    )
+
+
+def _emit_subd_cap(verts, faces, uvs, outer_ring, outer_pts, z_val, plane, *, is_end, flip=False):
+    """Inset a clean quad perimeter support ring + quad-ladder (convex) or ear-clip (concave) inner fill."""
+    inrad = region_min_inradius_2d([(outer_pts, [])])
+    inset_pts = offset_loop_2d(outer_pts, -0.18 * inrad) if inrad > 1e-6 else []
+    m = len(outer_pts)
+    if len(inset_pts) != m or m < 4 or polygon_signed_area_2d(inset_pts) <= 1e-9:
+        return False
+    # Validate all perimeter quads BEFORE emitting any vertices so concave self-intersections cleanly fall back.
+    for k in range(m):
+        kn = (k + 1) % m
+        if not _quad_is_valid_ccw(outer_pts[k], outer_pts[kn], inset_pts[kn], inset_pts[k]):
+            return False
+
+    use_quad_ladder = (m % 2 == 0 and m >= 4 and _is_strictly_convex_ccw(inset_pts))
+    itris = []
+    if not use_quad_ladder:
+        try:
+            _, itris = triangulate_region_2d(inset_pts, [])
+        except ValueError:
+            return False
+        if not itris:
+            return False
+
+    cuv_o, cuv_i = _cap_uvs(outer_pts), _cap_uvs(inset_pts)
+    b0 = len(verts)
+    verts.extend(_plane_pt(x, y, z_val, plane) for x, y in inset_pts)
+    inner = list(range(b0, b0 + m))
+    for k in range(m):
+        kn = (k + 1) % m
+        q = (outer_ring[k], outer_ring[kn], inner[kn], inner[k]) if is_end else (outer_ring[k], inner[k], inner[kn], outer_ring[kn])
+        quv = (cuv_o[k], cuv_o[kn], cuv_i[kn], cuv_i[k]) if is_end else (cuv_o[k], cuv_i[k], cuv_i[kn], cuv_o[kn])
+        _emit(faces, uvs, q, quv, flip)
+    if use_quad_ladder:
+        lo, hi = 0, m - 1
+        while hi - lo >= 3:
+            q = (inner[lo], inner[lo + 1], inner[hi - 1], inner[hi]) if is_end else (inner[lo], inner[hi], inner[hi - 1], inner[lo + 1])
+            quv = (cuv_i[lo], cuv_i[lo + 1], cuv_i[hi - 1], cuv_i[hi]) if is_end else (cuv_i[lo], cuv_i[hi], cuv_i[hi - 1], cuv_i[lo + 1])
+            _emit(faces, uvs, q, quv, flip)
+            lo += 1
+            hi -= 1
+    else:
+        for ia, ib, ic in itris:
+            tri = (inner[ia], inner[ib], inner[ic]) if is_end else (inner[ia], inner[ic], inner[ib])
+            tuv = (cuv_i[ia], cuv_i[ib], cuv_i[ic]) if is_end else (cuv_i[ia], cuv_i[ic], cuv_i[ib])
+            _emit(faces, uvs, tri, tuv, flip)
+    return True
+
+
+def build_extrude(regions, *, plane="XY", depth=1.0, taper=1.0, twist_deg=0.0, bevel=0.0, subd_caps=False):
     verts, faces, uvs, flip = [], [], [], (plane == "XZ")
     n_steps = max(1, int(math.ceil(abs(twist_deg) / 15.0))) if abs(twist_deg) > 1e-4 else 1
     bev = max(0.0, min(float(bevel), 0.4 * abs(depth), 0.45 * region_min_inradius_2d(regions)))
@@ -311,6 +386,7 @@ def build_extrude(regions, *, plane="XY", depth=1.0, taper=1.0, twist_deg=0.0, b
         loops = [outer, *holes]
         all_pts, cap_tris = triangulate_region_2d(outer, holes)
         rings = []
+        ring_pts_2d = []
         for li, t in enumerate(ts):
             sc, ang = 1.0 + (taper - 1.0) * t, math.radians(float(twist_deg)) * t
             c, s, lpts = math.cos(ang), math.sin(ang), all_pts
@@ -318,11 +394,22 @@ def build_extrude(regions, *, plane="XY", depth=1.0, taper=1.0, twist_deg=0.0, b
                 ins = [offset_loop_2d(lp, -bev) for lp in loops]
                 if all(len(a) == len(b) for a, b in zip(ins, loops)):
                     lpts = [p for lp in ins for p in lp]
+            pts2 = [((x * c - y * s) * sc, (x * s + y * c) * sc) for x, y in lpts]
             b0 = len(verts)
-            verts.extend(_plane_pt((x * c - y * s) * sc, (x * s + y * c) * sc, t * depth, plane) for x, y in lpts)
-            rings.append(list(range(b0, b0 + len(lpts))))
+            verts.extend(_plane_pt(px, py, t * depth, plane) for px, py in pts2)
+            rings.append(list(range(b0, b0 + len(pts2))))
+            ring_pts_2d.append(pts2)
         _emit_ring_quads(faces, uvs, rings, loops, ts, closed=False, flip=flip)
-        _emit_caps(faces, uvs, rings[0], rings[-1], cap_tris, _cap_uvs(all_pts), flip=flip)
+        cuv_all = _cap_uvs(all_pts)
+        if subd_caps and not holes:
+            ok_s = _emit_subd_cap(verts, faces, uvs, rings[0], ring_pts_2d[0], 0.0, plane, is_end=False, flip=flip)
+            ok_e = _emit_subd_cap(verts, faces, uvs, rings[-1], ring_pts_2d[-1], depth, plane, is_end=True, flip=flip)
+            if not ok_s:
+                _emit_single_cap(faces, uvs, rings[0], cap_tris, cuv_all, is_end=False, flip=flip)
+            if not ok_e:
+                _emit_single_cap(faces, uvs, rings[-1], cap_tris, cuv_all, is_end=True, flip=flip)
+        else:
+            _emit_caps(faces, uvs, rings[0], rings[-1], cap_tris, cuv_all, flip=flip)
     return verts, faces, uvs
 
 
@@ -441,7 +528,7 @@ def build_profile_mesh(params):
         raise ValueError(f"mesh_profile {op} requires 'profile'")
     regions = eval_profile_2d(params["profile"])
     if op == "EXTRUDE":
-        return build_extrude(regions, plane=plane, depth=float(params.get("depth") if params.get("depth") is not None else 1.0), taper=float(params.get("taper") if params.get("taper") is not None else 1.0), twist_deg=float(params.get("twist_deg") or 0.0), bevel=float(params.get("bevel") or 0.0))
+        return build_extrude(regions, plane=plane, depth=float(params.get("depth") if params.get("depth") is not None else 1.0), taper=float(params.get("taper") if params.get("taper") is not None else 1.0), twist_deg=float(params.get("twist_deg") or 0.0), bevel=float(params.get("bevel") or 0.0), subd_caps=bool(params.get("subd_caps", False)))
     if op == "REVOLVE":
         return build_revolve(regions, axis=str(params.get("axis") or "Z").upper(), segments=int(params.get("segments") or 32), angle_deg=float(params.get("angle_deg") if params.get("angle_deg") is not None else 360.0))
     if op == "SWEEP":

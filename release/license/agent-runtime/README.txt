@@ -1,8 +1,8 @@
 Angelo's agent runtime: a modified build of OpenAI Codex
 =======================================================
 
-Angelo bundles a build of OpenAI Codex 0.177.3 (https://github.com/openai/codex, tag
-rust-v0.177.3) and runs it as its agent runtime: the app-server behind ChatGPT and the other
+Angelo bundles a build of OpenAI Codex 0.180.0 (https://github.com/openai/codex, tag
+rust-v0.180.0) and runs it as its agent runtime: the app-server behind ChatGPT and the other
 Codex connections.
 
   macOS:    Angelo.app/Contents/Helpers/codex and codex-code-mode-host
@@ -98,10 +98,10 @@ Without the five settings, the Gemini wire and the launch option, Codex behaves 
 image() check, the notifications and the request fields (which clients that do not read them ignore). The code-mode host includes the image() argument check described above.
 The Windows sandbox setup helper uses the same pinned trust anchors as the runtime.
 
-The modified source is the branch angelo/rust-v0.177.3-3.0.0-perf of
+The modified source is the branch angelo/rust-v0.180.0-4.0.0 of
 https://github.com/call-me-sensei-app/codex, a fork of https://github.com/openai/codex based on the tag
-rust-v0.177.3: commit 274797d5b3477f087e9d002d4e70c0d02738ff3d. The fork's Cargo.lock pins the workspace
-packages at 0.177.3 and records the external dependencies. ANGELO.md at the root of
+rust-v0.180.0: commit 191289a849e5c0e46d812c1b9b0659b229a4b5dc. The fork's Cargo.lock pins the workspace
+packages at 0.180.0 and records the external dependencies. ANGELO.md at the root of
 that branch describes the changes and their tests.
 
 Angelo returns to unmodified OpenAI Codex once Codex itself offers an equivalent

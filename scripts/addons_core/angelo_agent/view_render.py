@@ -75,7 +75,7 @@ from .view_picture import MIN_REGION_PIXELS
 from .view_render_restore import SLOT  # noqa: F401  (the suites read it here)
 from . import job_failure_reports as failure_reports
 from .view_render_runner import NO_IMAGE, LookRunner, release_look_persistent
-from .view_spec import RENDER_REQUEST_SECONDS, RENDER_SAMPLES, RENDER_SECONDS, RENDERED, SCENE_CAMERA
+from .view_spec import MIN_REGION, RENDER_REQUEST_SECONDS, RENDER_SAMPLES, RENDER_SECONDS, RENDERED, SCENE_CAMERA
 from .refusal_codes import coded, refusal_code
 from . import owned_paths
 
@@ -91,6 +91,9 @@ OTHER_JOBS = ("POINTCACHE", "BAKE_GEOMETRY_NODES", "USD_EXPORT", "ALEMBIC_EXPORT
 _spent = {}    # conversation id -> (request, seconds of looks that request has rendered)
 _exempted = {}  # conversation id -> (request, seconds of kernel compile its looks were not charged; at most a cap)
 _pending = {}  # job id -> RenderPending, until its job ends
+from .view_render_diff import (  # noqa: F401
+    CHANGE_ENGINES, _camera_key, _changed_region, _compare_and_remember, _last_looks, _target_region,
+)
 
 
 def _blender_busy(scene):
@@ -187,46 +190,45 @@ def begin(window, checked, references, controller):
         window.view_layer.update()  # Targets report the revisions the render will see.
     epoch = scene_queries.document_epoch()
     _objects, targets = view_capture._targets(window, checked["targets"])
-    camera = None  # A panoramic camera, a non-camera object or a part of the frame: no view can reuse it.
-    if region is None:
-        try:
-            camera = view_capture._scene_camera(window, epoch, checked["resolution"])
-        except RuntimeError:
-            pass
+    proj_camera = None
+    try:
+        proj_camera = view_capture._scene_camera(window, epoch, checked["resolution"])
+    except RuntimeError:
+        pass
+    # A region look never leaks its camera into view["camera"] or view_cache.cameras.
+    camera = proj_camera if region is None else None
+    full_size = [int(scene.render.resolution_x), int(scene.render.resolution_y)]
+    target_region = (_target_region(window, _objects, proj_camera, full_size, checked["resolution"], view_capture)
+                     if checked["targets"] and proj_camera is not None else None)
     reference = references.new_observation("SCENE_CAMERA view · rendered" + (" · region" if region else ""))
     from .chat_settings import clean_options
     mode = clean_options(controller.state.get("options"))["approval"]
+    try:
+        runner = LookRunner(window, request, reference["path"], min(float(RENDER_SECONDS), left), SAMPLE_SECONDS, mode)
+        if getattr(bpy.app, "background", False):
+            record = runner.run_sync(identity="bg-look")
+        else:
+            call = getattr(controller, "executing_call", None)
+            record = manager.submit(controller.state["id"], getattr(call, "id", ""), request, runner)
+    except Exception as error:
+        references.discard_observation(reference)
+        raise coded(RuntimeError(str(error)), refusal_code(error)) from None   # Its own code (a busy queue's).
+    if not getattr(bpy.app, "background", False) and record["status"] in TERMINAL:  # Blender refused to start.
+        references.discard_observation(reference)
+        receipt = record.get("receipt") or {}   # Its own code, UNKNOWN without one.
+        raise coded(RuntimeError(record["reason"] or "Blender did not start the render"), refusal_code(receipt))
     context = {"epoch": epoch, "scene": scene.name[:128], "frame": scene.frame_current, "targets": targets,
-               "resolution": checked["resolution"], "camera": camera, "reference": reference,
+               "resolution": checked["resolution"], "camera": camera, "camera_key": _camera_key(proj_camera),
+               "target_region": target_region, "full_size": full_size, "reference": reference,
                "scene_samples": scene_samples, "region": region, "frame_size": frame,
                "color": view_picture.colour(scene), "own_border": region is None and bool(scene.render.use_border),
                "session": controller.state["id"], "request": _request(controller),
                "motion_blur": rendered_blur(scene, window.view_layer, scene.render.engine),
                "lighting": lighting(scene, window.view_layer)}
-    if bool(getattr(bpy.app, "background", False)):
-        # --background has no WM event loop so WM_jobs never advance; run synchronously without leaking a JobManager entry.
-        try:
-            runner = LookRunner(window, request, reference["path"], min(float(RENDER_SECONDS), left), SAMPLE_SECONDS, mode)
-            record = runner.run_sync()
-        except Exception as error:
-            references.discard_observation(reference)
-            raise coded(RuntimeError(str(error)), refusal_code(error)) from None
-        pending = RenderPending(manager, record, runner, references, context)
-        pending.compiled = _charge_look_budget(context["session"], context["request"], runner,
-                                               record["detail"].get("engine") == "CYCLES")
-        return _result(pending)
-    try:
-        runner = LookRunner(window, request, reference["path"], min(float(RENDER_SECONDS), left), SAMPLE_SECONDS, mode)
-        call = getattr(controller, "executing_call", None)
-        record = manager.submit(controller.state["id"], getattr(call, "id", ""), request, runner)
-    except Exception as error:
-        references.discard_observation(reference)
-        raise coded(RuntimeError(str(error)), refusal_code(error)) from None   # Its own code (a busy queue's).
-    if record["status"] in TERMINAL:  # Blender refused to start the render; the runner left nothing behind.
-        references.discard_observation(reference)
-        receipt = record.get("receipt") or {}   # Its own code, UNKNOWN without one.
-        raise coded(RuntimeError(record["reason"] or "Blender did not start the render"), refusal_code(receipt))
     pending = RenderPending(manager, record, runner, references, context)
+    if getattr(bpy.app, "background", False):
+        _charge_look(pending, record)
+        return _result(pending)
     if runner.handlers_ran or runner.unknown:  # A stopped turn's answer cannot rule out what add-on Python did.
         pending.stopped_result = view_scene_check.claims(dict(RenderPending.stopped_result, error=(
             "The look was stopped with its turn.")), None, runner.handlers_ran, runner.unknown)
@@ -234,17 +236,16 @@ def begin(window, checked, references, controller):
     return pending
 
 
-def _charge_look_budget(session, current, runner, is_cycles):
-    """Record one finished look's render time against its request budget (exempting kernel compile up to its cap)."""
+def _charge_look(pending, record):
+    session, current = pending.context["session"], pending.context["request"]
     request, spent = _spent.get(session, (None, 0.0))
     spent = spent if request == current else 0.0
     request, exempted = _exempted.get(session, (None, 0.0))
     exempted = exempted if request == current else 0.0
-    compiled = _look_compile(runner, is_cycles)
-    this = view_render_timing.exempt(compiled[0], exempted)
+    pending.compiled = _look_compile(pending.runner, record["detail"].get("engine") == "CYCLES")
+    this = view_render_timing.exempt(pending.compiled[0], exempted)
     _exempted[session] = (current, exempted + this)
-    _spent[session] = (current, spent + max(0.0, runner.seconds - this))
-    return compiled
+    _spent[session] = (current, spent + max(0.0, pending.runner.seconds - this))
 
 
 def ended(manager, record):
@@ -253,11 +254,7 @@ def ended(manager, record):
     pending = _pending.pop(record["id"], None)
     if pending is None:
         return
-    # Not its kernel compile (view_render_timing): a one-time cost, never the request's look budget; at most one cap
-    # of it over the request's looks, so looks that always compile still run out (break-it F3).
-    # Taken now: the result is composed later (_pump_events), after a queued job's start reset the watch (r2 R3).
-    pending.compiled = _charge_look_budget(pending.context["session"], pending.context["request"],
-                                           pending.runner, record["detail"].get("engine") == "CYCLES")
+    _charge_look(pending, record)
     if pending.closed:
         pending.discard()
 
@@ -399,6 +396,8 @@ def _outcome(pending):
                 "color": context["color"], **{key: facts[key] for key in ("device", "device_why") if facts.get(key)}}
     if region:
         rendered.update(region=region, frame_size=context["frame_size"])
+    if context.get("target_region") is not None:
+        rendered["target_region"] = context["target_region"]
     if picture["transparent"]:
         rendered["transparent"] = picture["transparent"]
     if context.get("motion_blur"):  # As F12 renders it: a moving object is blurred, not misbuilt (view_blur).
@@ -415,6 +414,13 @@ def _outcome(pending):
         rendered["fast_gi"] = True
     if cpu_draft or cpu_fast_gi:
         rendered["draft"] = True
+    change = _compare_and_remember(
+        context, ref_path, reference["id"], width, height,
+        complete=complete, engine=engine, samples=samples, device=facts.get("device"),
+        cpu_fast_gi=cpu_fast_gi, cpu_draft=cpu_draft, denoised=rendered.get("denoised"),
+    )
+    if change is not None:
+        rendered["change"] = change
     # Why it took that long, so the model can choose: a one-time kernel compile, the scene's preparation, sampling.
     compiled = pending.compiled if pending.compiled is not None else _look_compile(runner, engine == "CYCLES")
     timing = view_render_timing.look_timing(runner.seconds, runner.first_sample, *compiled)
@@ -446,6 +452,15 @@ def _outcome(pending):
         note += " The scene renders with motion blur, so anything moving at this frame is blurred."
     if context["own_border"]:
         note += " The scene's own render region is on, so only that part of the frame is rendered."
+    if change is not None:
+        if change["identical"]:
+            note += " Pixels are identical to the previous look."
+        elif change["changed_pixels"] == 0:
+            note += (" No pixels changed beyond 8-bit rounding vs the previous look (max diff %d)."
+                     % change["max_abs_diff"])
+        else:
+            note += (" %.1f%% of pixels changed vs the previous look (mean diff %.1f, max %d)."
+                     % (change["changed_pct"], change["mean_abs_diff"], change["max_abs_diff"]))
     note += view_picture.transparency_note(picture["transparent"])
     uncertainty = []
     if not runner.exact_colour:

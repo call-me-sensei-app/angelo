@@ -83,6 +83,7 @@ class ANGELO_OT_server_session_park(Operator):
     """Park an active remote session on the compute server to free GPU and CPU memory"""
     bl_idname = "angelo.server_session_park"
     bl_label = "Park Remote Session"
+    bl_description = "Park an active remote session on the compute server to free GPU and CPU memory"
     bl_options = {"REGISTER", "INTERNAL"}
 
     session_id: StringProperty(name="Session ID", default="")
@@ -111,6 +112,7 @@ class ANGELO_OT_server_session_wake(Operator):
     """Wake a parked remote session on the compute server"""
     bl_idname = "angelo.server_session_wake"
     bl_label = "Wake Remote Session"
+    bl_description = "Wake a parked remote session on the compute server"
     bl_options = {"REGISTER", "INTERNAL"}
 
     session_id: StringProperty(name="Session ID", default="")
@@ -139,6 +141,7 @@ class ANGELO_OT_server_frame_store_clear(Operator):
     """Clear cached sequence frames stored on the compute server"""
     bl_idname = "angelo.server_frame_store_clear"
     bl_label = "Clear Server Frame Cache"
+    bl_description = "Clear cached sequence frames stored on the compute server"
     bl_options = {"REGISTER"}
 
     def consent_target(self, _context):

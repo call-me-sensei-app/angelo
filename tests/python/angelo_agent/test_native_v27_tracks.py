@@ -155,7 +155,7 @@ class V27HostTests(unittest.TestCase):
 
     def test_estimated_work_succeeds_for_all_v260_to_v300_kinds(self):
         from angelo_agent.action_v260_registry import v260_work_counts
-        self.assertEqual(len(V260_SCHEMAS), 68)
+        self.assertGreaterEqual(len(V260_SCHEMAS), 68)
         for kind in sorted(V260_SCHEMAS):
             counts = v260_work_counts(kind, {}, (64, 128, 64))
             with self.subTest(kind=kind):

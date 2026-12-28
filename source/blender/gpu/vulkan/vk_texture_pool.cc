@@ -70,17 +70,22 @@ static VKResourceWithHandle<VkImage> create_and_bind_vk_image(const VKImageInfo 
   VKDevice &device = VKBackend::get().device;
 
   /* Create VkImage handle from provided VkImageCreateInfo */
-  VkImage image;
+  VkImage image = VK_NULL_HANDLE;
   VkResult create_result = device.functions.vkCreateImage(
       device.vk_handle(), &info.create_info, nullptr, &image);
-  UNUSED_VARS_NDEBUG(create_result);
-  BLI_assert(create_result == VK_SUCCESS);
+  if (create_result != VK_SUCCESS || image == VK_NULL_HANDLE) {
+    CLOG_ERROR(&LOG, "VKTexturePool: vkCreateImage failed (%d).", int(create_result));
+    return {};
+  }
 
   /* Bind VkImage handle to provided VmaAllocation. */
   VkResult bind_result = vmaBindImageMemory2(
       device.mem_allocator_get(), info.allocation, info.segment.offset, image, nullptr);
-  UNUSED_VARS_NDEBUG(bind_result);
-  BLI_assert(bind_result == VK_SUCCESS);
+  if (bind_result != VK_SUCCESS) {
+    CLOG_ERROR(&LOG, "VKTexturePool: vmaBindImageMemory2 failed (%d).", int(bind_result));
+    device.functions.vkDestroyImage(device.vk_handle(), image, nullptr);
+    return {};
+  }
 
   /* Register VkImage handle as resource for synchronization. */
   bool use_subresource_tracking = info.create_info.arrayLayers > 1 ||
@@ -115,8 +120,10 @@ inline VkMemoryRequirements get_image_memory_requirements(const VkImageCreateInf
     VkImage image = VK_NULL_HANDLE;
     VkResult result = device.functions.vkCreateImage(
         device.vk_handle(), &image_info, nullptr, &image);
-    UNUSED_VARS_NDEBUG(result);
-    BLI_assert(result == VK_SUCCESS);
+    if (result != VK_SUCCESS || image == VK_NULL_HANDLE) {
+      CLOG_ERROR(&LOG, "VKTexturePool: vkCreateImage (requirements) failed (%d).", int(result));
+      return {};
+    }
 
     VkImageMemoryRequirementsInfo2 reqs_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2,
@@ -147,6 +154,9 @@ VKResourceWithHandle<VkImage> VKImageCache::get_or_create(const VKImageInfo &inf
 
   /* Otherwise, create VkImage handle and insert into cache. */
   VKResourceWithHandle<VkImage> resource = create_and_bind_vk_image(info, name_str);
+  if (resource.vk_handle == VK_NULL_HANDLE) {
+    return {};
+  }
   cache_.add_new(info, {.resource = resource});
 
   return resource;
@@ -322,8 +332,13 @@ void VKTexturePool::AllocationHandle::alloc(VkMemoryRequirements requirements)
 
   VkResult result = vmaAllocateMemory(
       device.mem_allocator_get(), &requirements, &create_info, &allocation, &allocation_info);
-  UNUSED_VARS_NDEBUG(result);
-  BLI_assert(result == VK_SUCCESS);
+  if (result != VK_SUCCESS) {
+    CLOG_ERROR(&LOG, "VKTexturePool: vmaAllocateMemory failed (%d).", int(result));
+    allocation = VK_NULL_HANDLE;
+    allocation_info = {};
+    segments = {};
+    return;
+  }
 
   /* Start with a single segment, sized to the full range of the allocation. */
   segments = {{.offset = allocation_info.offset, .size = allocation_info.size}};
@@ -366,6 +381,10 @@ Texture *VKTexturePool::acquire_texture_impl(int3 extent,
                                              eGPUTextureUsage usage,
                                              const char *name)
 {
+  if (extent.x <= 0 || extent.y < 0 || extent.z < 0) {
+    CLOG_ERROR(&LOG, "VKTexturePool: invalid texture extent (%d, %d, %d).", UNPACK3(extent));
+    return nullptr;
+  }
   /* Determine actual mipmap depth. */
   int mip_len_max = 1 + floorf(log2f(std::max({extent.x, extent.y, extent.z})));
   mip_len = min_ii(mip_len, mip_len_max);
@@ -411,6 +430,10 @@ Texture *VKTexturePool::acquire_texture_impl(int3 extent,
       .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
   };
   VkMemoryRequirements requirements = get_image_memory_requirements(create_info);
+  if (requirements.size == 0) {
+    delete texture;
+    return nullptr;
+  }
 
   /* Info object describing the VkImage and its backing allocation. */
   VKImageInfo image_info = {.create_info = create_info};
@@ -434,6 +457,10 @@ Texture *VKTexturePool::acquire_texture_impl(int3 extent,
 
     AllocationHandle handle;
     handle.alloc(allocation_requirements);
+    if (handle.allocation == VK_NULL_HANDLE) {
+      delete texture;
+      return nullptr;
+    }
 
     std::optional<VKMemorySegment> segment_opt = handle.acquire(requirements);
     if (segment_opt) {
@@ -442,7 +469,9 @@ Texture *VKTexturePool::acquire_texture_impl(int3 extent,
       allocations_.add(handle);
     }
     else {
-      BLI_assert_unreachable();
+      handle.free();
+      delete texture;
+      return nullptr;
     }
   }
 
@@ -455,11 +484,25 @@ Texture *VKTexturePool::acquire_texture_impl(int3 extent,
   /* Get or create a VkImage handle and assign it to the texture. */
   if (image_cache_) {
     texture->resource_ = image_cache_->get_or_create(image_info);
+    if (texture->resource_.vk_handle == VK_NULL_HANDLE) {
+      AllocationHandle allocation_handle = allocations_.lookup_key({image_info.allocation});
+      allocation_handle.release(image_info.segment);
+      allocations_.add_overwrite(allocation_handle);
+      delete texture;
+      return nullptr;
+    }
     /* Reuse views of the cached image, as they are only destroyed together with the image. */
     texture->image_views_ = image_cache_->take_image_views(image_info);
   }
   else {
     texture->resource_ = create_and_bind_vk_image(image_info, name_str);
+    if (texture->resource_.vk_handle == VK_NULL_HANDLE) {
+      AllocationHandle allocation_handle = allocations_.lookup_key({image_info.allocation});
+      allocation_handle.release(image_info.segment);
+      allocations_.add_overwrite(allocation_handle);
+      delete texture;
+      return nullptr;
+    }
   }
   texture->vk_image_usage_ = create_info.usage;
   debug::object_label(texture->resource_.vk_handle, name_str);
@@ -479,6 +522,9 @@ Texture *VKTexturePool::acquire_texture_impl(int3 extent,
 
 void VKTexturePool::release_texture(Texture *texture)
 {
+  if (texture == nullptr) {
+    return;
+  }
   BLI_assert_msg(acquired_.contains({unwrap(texture)}),
                  "Unacquired texture passed to VKTexturePool::offset_users_count()");
 
@@ -528,6 +574,9 @@ void VKTexturePool::release_texture(Texture *texture)
 
 void VKTexturePool::offset_users_count(Texture *texture, int offset)
 {
+  if (texture == nullptr) {
+    return;
+  }
   BLI_assert_msg(acquired_.contains({unwrap(texture)}),
                  "Unacquired texture passed to VKTexturePool::offset_users_count()");
   TextureHandle texture_handle = acquired_.lookup_key({unwrap(texture)});

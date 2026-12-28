@@ -45,7 +45,11 @@ import release_downloads as layout  # noqa: E402
 FLOOR_GB = 30.0
 PREFIX = "models"
 BLOCK = 1 << 20
-LICENCE_FILES = {"nvidia-open-model-agreement": "nvidia-open-model-agreement.txt", "mit": "mit-llm2vec.txt"}
+LICENCE_FILES = {
+    "nvidia-open-model-agreement": "nvidia-open-model-agreement.txt",
+    "mit": "mit-llm2vec.txt",
+    "apache-2.0": "apache-2.0.txt",
+}
 UPSTREAM_LICENCE = {"nvidia-open-model-license": "LICENSE", "llama3": "LICENSE"}   # The repository's own file.
 GATED = {"meta-llama/Meta-Llama-3-8B-Instruct"}
 TEXT_TYPES = {".json": "application/json", ".md": "text/markdown; charset=utf-8", ".txt": "text/plain; charset=utf-8",
@@ -100,13 +104,16 @@ def upstream_urls(model, file):
         where = (model.repo, model.revision, model.root, file.path)
         return ["https://raw.githubusercontent.com/%s/%s/%s/%s" % where,
                 "https://media.githubusercontent.com/media/%s/%s/%s/%s" % where]
+    if model.kind == "gcs":
+        prefix = (model.root.strip("/") + "/") if getattr(model, "root", "") else ""
+        return ["https://storage.googleapis.com/%s/%s%s" % (model.repo, prefix, file.path)]
     return ["https://huggingface.co/%s/resolve/%s/%s" % (model.repo, model.revision, file.path)]
 
 
 def upstream_records(model, token):
     """{path: (size, kind, digest)} from Hugging Face's tree at the revision: ("sha256", oid) for LFS files,
-    ("git-sha1", blob oid) for the rest. Empty for GitHub models (their digests are pinned)."""
-    if model.kind == "github":
+    ("git-sha1", blob oid) for the rest. Empty for GitHub/GCS models (their digests are pinned)."""
+    if model.kind in ("github", "gcs"):
         return {}
     url = "https://huggingface.co/api/models/%s/tree/%s?recursive=true" % (model.repo, model.revision)
     try:
@@ -222,8 +229,13 @@ def stage(models, ids, root, token):
                                % model.repo)
         records = upstream_records(model, token)
         folder = root / model.id / model.revision[:12]
+        folder.mkdir(parents=True, exist_ok=True)
+        extras = dict(folder_extras(models, model))
+        pinned_by_path = {f.path: f for f in model.files}
         files = {}
         for file in model.files:
+            if file.path in extras:
+                continue   # Mirror-supplied LICENSE/NOTICE written & verified against pin below.
             target = folder.joinpath(*file.path.split("/"))
             target.parent.mkdir(parents=True, exist_ok=True)
             size, digest = fetch(model, file, records.get(file.path), target, token)
@@ -231,9 +243,16 @@ def stage(models, ids, root, token):
             print("staged %s/%s (%.1f MB)%s" % (model.id, file.path, size / 1e6,
                                                  "" if file.sha256 else "  pin: %d %s" % (size, digest)),
                   file=sys.stderr)
-        for name, data in folder_extras(models, model):
+        for name, data in extras.items():
+            digest = hashlib.sha256(data).hexdigest()
+            pin = pinned_by_path.get(name)
+            if pin is not None:
+                if pin.size is not None and len(data) != pin.size:
+                    raise PublishError("%s/%s: local licence size %d != pinned %d" % (model.id, name, len(data), pin.size))
+                if pin.sha256 is not None and digest != pin.sha256:
+                    raise PublishError("%s/%s: local licence sha256 != pinned" % (model.id, name))
             (folder / name).write_bytes(data)
-            files[name] = (len(data), hashlib.sha256(data).hexdigest())
+            files[name] = (len(data), digest)
         licence = models.LICENCES[model.licence]
         if "LICENSE" not in files or (licence.notice and "NOTICE" not in files):
             raise PublishError("%s: a mirror folder needs LICENSE%s" % (model.id, " and NOTICE" if licence.notice
@@ -307,17 +326,58 @@ def verify_public(sent):
         raise PublishError("public copies that don't match: " + ", ".join(bad))
 
 
+def check_mirror(models, ids):
+    """HEAD-check every expected object on https://downloads.angelo.studio/models for ``ids``."""
+    present, missing = [], []
+    for model_id in ids:
+        model = models.MODELS[model_id]
+        licence = models.LICENCES[model.licence]
+        expected = [f.path for f in model.files]
+        if "LICENSE" not in expected:
+            expected.append("LICENSE")
+        if licence.notice and "NOTICE" not in expected:
+            expected.append("NOTICE")
+        expected.append("SHA256SUMS")
+        expected_sizes = {f.path: f.size for f in model.files if f.size is not None}
+        for name in expected:
+            key = key_of(model, name)
+            url = "https://%s/%s" % (layout.HOST, key)
+            req = _request(url)
+            req.method = "HEAD"
+            try:
+                with urllib.request.urlopen(req, timeout=30) as answer:
+                    clen = answer.headers.get("Content-Length")
+                    want = expected_sizes.get(name)
+                    if want is not None and clen is not None and int(clen) != want:
+                        missing.append({"key": key, "reason": "size %s != %d" % (clen, want)})
+                    else:
+                        present.append({"key": key, "status": int(getattr(answer, "status", 200))})
+            except urllib.error.HTTPError as error:
+                missing.append({"key": key, "status": int(error.code)})
+            except OSError as error:
+                missing.append({"key": key, "reason": type(error).__name__})
+    return {"ok": not missing, "host": layout.HOST, "present": present, "missing": missing}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--stage", required=True, type=Path)
+    parser.add_argument("--stage", type=Path)
     parser.add_argument("--model", action="append", help="model id (default: every model in the catalogue)")
     parser.add_argument("--upload", action="store_true")
+    parser.add_argument("--check-mirror", action="store_true",
+                        help="HEAD-check published objects on downloads.angelo.studio without staging")
     args = parser.parse_args(argv)
     models = catalogue()
     ids = args.model or list(models.MODELS)
     unknown = [i for i in ids if i not in models.MODELS]
     if unknown:
         parser.error("unknown model: " + ", ".join(unknown))
+    if args.check_mirror:
+        report = check_mirror(models, ids)
+        print(json.dumps(report, indent=1))
+        return 0 if report["ok"] else 1
+    if args.stage is None:
+        parser.error("--stage is required unless --check-mirror is given")
     args.stage.mkdir(parents=True, exist_ok=True)
     token = os.environ.get("HF_READ_TOKEN", "").strip() or None
     try:

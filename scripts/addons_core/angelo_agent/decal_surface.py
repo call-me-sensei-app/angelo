@@ -51,6 +51,20 @@ class HostSurface:
                 attribute.data.foreach_get("color", data)
                 self.colours.append((attribute.name, attribute.data_type, attribute.domain, data.reshape(-1, 4)))
             self.active_colour = mesh.color_attributes.active_color_name
+            self.weathering_attrs = []
+            for attribute in mesh.attributes:
+                if not attribute.name.startswith("angelo_w_"):
+                    continue
+                if attribute.domain != 'POINT' or attribute.data_type not in {'FLOAT', 'FLOAT_VECTOR'}:
+                    continue
+                if attribute.data_type == 'FLOAT':
+                    vals = np.empty(len(mesh.vertices), dtype=np.float32)
+                    attribute.data.foreach_get("value", vals)
+                    self.weathering_attrs.append((attribute.name, 'FLOAT', vals.reshape(-1, 1)))
+                else:
+                    vals = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
+                    attribute.data.foreach_get("vector", vals)
+                    self.weathering_attrs.append((attribute.name, 'FLOAT_VECTOR', vals.reshape(-1, 3)))
         finally:
             evaluated.to_mesh_clear()
         matrix = np.array(host.matrix_world)
@@ -66,6 +80,7 @@ class HostSurface:
         normals = corner_normals.reshape(-1, 3) @ normal_matrix.T
         normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-30)
         self.name = host.name
+        self.host_uid = getattr(host, "session_uid", id(host))
         self.vertex_count = len(host.data.vertices)
         self.matrix, self.inverse = matrix, np.linalg.inv(matrix)
         self.normal_matrix = normal_matrix
@@ -81,9 +96,50 @@ class HostSurface:
         order = np.argsort(tri_polygons, kind="stable")
         self._by_polygon = (order, np.searchsorted(tri_polygons[order], np.arange(len(materials) + 1)))
         self._own_tree = None
+        self._adjacency = None
         self._local = local
+        self._geom_digest = None
+        self._shading_digest = None
         # Only a modifier makes faces Blender's queries name by another index (``CD_ORIGINDEX``).
         self._native = not any(modifier.show_viewport for modifier in host.modifiers)
+
+    @property
+    def geom_digest(self):
+        """Lazy zero-copy 64-bit blake2b geometry digest (zero overhead in PLANAR / hover previews)."""
+        if self._geom_digest is None:
+            import hashlib
+            h_w = hashlib.blake2b(memoryview(np.ascontiguousarray(self.world)), digest_size=8).digest()
+            h_t = hashlib.blake2b(memoryview(np.ascontiguousarray(self.tri_vertices)), digest_size=8).digest()
+            self._geom_digest = (len(self.triangles), h_w, h_t)
+        return self._geom_digest
+
+    @property
+    def shading_digest(self):
+        """Lazy zero-copy 64-bit blake2b digest over shading normals, materials, UVs and color attributes."""
+        if self._shading_digest is None:
+            import hashlib
+            def _h(arr):
+                return hashlib.blake2b(memoryview(np.ascontiguousarray(arr)), digest_size=8).digest()
+            uv_sig = tuple((nm, bool(act), bool(act_r), _h(arr)) for nm, act, act_r, arr in self.uv_maps)
+            col_sig = tuple((nm, dt, dom, _h(arr)) for nm, dt, dom, arr in self.colours)
+            self._shading_digest = (_h(self.corner_normals), _h(self.tri_materials), uv_sig, col_sig, self.active_colour)
+        return self._shading_digest
+
+    @property
+    def adjacency(self):
+        """Cached edge adjacency (built lazily on first CONFORM projection for hosts <= 50k tris)."""
+        if self._adjacency is None:
+            from . import decal_unfold
+            self._adjacency = decal_unfold.build_adjacency(self.triangles, tri_vertices=self.tri_vertices)
+        return self._adjacency
+
+    def adjacency_for_box(self, box_to_world):
+        """Cached full adjacency on hosts <= 50k tris, or None on massive sculpts so ``unfold_chart`` builds
+        an O(footprint) local subset adjacency in milliseconds without sorting 1M host vertices."""
+        from .decal_unfold_adj import LOCAL_ADJ_THRESHOLD
+        if len(self.triangles) <= LOCAL_ADJ_THRESHOLD:
+            return self.adjacency
+        return None
 
     def matches(self, host):
         """Whether this copy still describes ``host``: same name, transform and original vertex count."""
@@ -110,6 +166,33 @@ class HostSurface:
         a, b, c = self.triangles[tri]
         normal = np.cross(b - a, c - a)
         return normal / max(np.linalg.norm(normal), 1e-30)
+
+    def shading_normal(self, tri, point):
+        """Barycentric smooth shading normal at ``point`` on ``tri``, falling back to face normal past 60 deg."""
+        face_n = self._face_normal(tri)
+        a, b, c = self.triangles[tri]
+        p = np.asarray(point, dtype=np.float64)
+        v0, v1, v2 = b - a, c - a, p - a
+        d00, d01, d11 = float(v0 @ v0), float(v0 @ v1), float(v1 @ v1)
+        denom = d00 * d11 - d01 * d01
+        if abs(denom) < 1e-24:
+            return face_n
+        d20, d21 = float(v2 @ v0), float(v2 @ v1)
+        w1 = (d11 * d20 - d01 * d21) / denom
+        w2 = (d00 * d21 - d01 * d20) / denom
+        bary = np.clip(np.array([1.0 - w1 - w2, w1, w2], dtype=np.float64), 0.0, 1.0)
+        bsum = float(bary.sum())
+        if bsum <= 1e-12:
+            return face_n
+        bary /= bsum
+        smooth = bary @ self.corner_normals[self.tri_loops[tri]]
+        slen = float(np.linalg.norm(smooth))
+        if slen < 1e-12:
+            return face_n
+        smooth /= slen
+        if float(smooth @ face_n) < 0.5:   # 60 deg sharp-edge guard: never tilt across sharp creases.
+            return face_n
+        return smooth
 
     def _tree(self):
         """A BVH of this surface's own evaluated triangles in the host's space (as Blender's queries), built once."""

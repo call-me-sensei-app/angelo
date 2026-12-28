@@ -141,6 +141,27 @@ class SleeveDraftTests(unittest.TestCase):
             outward = abs(center[0] - self.frame.center_x) - self.frame.shoulder_half_x
             self.assertAlmostEqual(math.atan2(self.frame.z_shoulder - center[2], outward), angle)
 
+    def test_loose_and_kimono_sleeves_pin_only_cap_and_use_length_proportional_rows(self):
+        from angelo_agent.garment_sleeves import compute_sleeve_row_count, draft_kimono_jacket, measure_sleeves
+
+        long_slv = measure_sleeves(self.frame, False, 0.045, 0.008, style="LOOSE")[0]
+        self.assertFalse(long_slv.is_cuffed)
+        long_slv.length = 0.75
+        rows_std = compute_sleeve_row_count(long_slv, 14, 0.028)
+        rows_fine = compute_sleeve_row_count(long_slv, 18, 0.014)
+        self.assertGreater(rows_std, 14, "Cramped 14-row cap must be removed for long sleeves")
+        self.assertGreater(rows_fine, 26, "Cramped 26-row cap must be removed for fine long sleeves")
+
+        loose_g = draft_parametric_garment(self.frame, "TAILORED_BLAZER", ease_mm=40.0)
+        self.assertEqual(float(loose_g.pin_weights[loose_g.cuff_verts].max()), 0.0)
+
+        kimono = draft_kimono_jacket(self.frame)
+        self.assertEqual(kimono.block, "KIMONO_JACKET")
+        self.assertIn("Kimono_Sleeve_Left", kimono.panel_names)
+        self.assertIn("Kimono_Sleeve_Right", kimono.panel_names)
+        self.assertEqual(float(kimono.pin_weights[kimono.cuff_verts].max()), 0.0)
+        self.assertGreaterEqual(len(getattr(kimono, "vent_verts", ())), 8)
+
 
 if __name__ == "__main__":
     unittest.main()

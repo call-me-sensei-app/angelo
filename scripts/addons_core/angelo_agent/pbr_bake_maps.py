@@ -171,6 +171,87 @@ def rasterize_vertex_scalar_to_uv(obj, vert_vals, res, face_colors=None):
     return out
 
 
+def rasterize_vertex_vec3_to_uv(obj, vert_vec3, res):
+    """Rasterize per-vertex float32 (N, 3) vectors (e.g. world position or normal) into UV space (H, W, 3)."""
+    w = h = int(res)
+    out = np.zeros((h, w, 3), dtype=np.float32)
+    cov = np.zeros((h, w), dtype=bool)
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bm.verts.ensure_lookup_table()
+    bm.verts.index_update()
+    bm.faces.ensure_lookup_table()
+    bmesh.ops.triangulate(bm, faces=list(bm.faces))
+    uv_lay = bm.loops.layers.uv.active
+    if uv_lay is not None:
+        for f in bm.faces:
+            loops = f.loops
+            uvs = [(float(l[uv_lay].uv.x) * (w - 1), float(l[uv_lay].uv.y) * (h - 1)) for l in loops]
+            xs, ys = [p[0] for p in uvs], [p[1] for p in uvs]
+            x0, x1 = max(0, int(np.floor(min(xs)))), min(w - 1, int(np.ceil(max(xs))))
+            y0, y1 = max(0, int(np.floor(min(ys)))), min(h - 1, int(np.ceil(max(ys))))
+            if x1 < x0 or y1 < y0:
+                continue
+            (ax, ay), (bx, by), (cx, cy) = uvs[0], uvs[1], uvs[2]
+            denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+            if abs(denom) < 1e-8:
+                continue
+            inv_d = 1.0 / denom
+            gx, gy = np.meshgrid(np.arange(x0, x1 + 1, dtype=np.float32), np.arange(y0, y1 + 1, dtype=np.float32))
+            w0 = ((by - cy) * (gx - cx) + (cx - bx) * (gy - cy)) * inv_d
+            w1 = ((cy - ay) * (gx - cx) + (ax - cx) * (gy - cy)) * inv_d
+            w2 = 1.0 - w0 - w1
+            inside = (w0 >= -0.02) & (w1 >= -0.02) & (w2 >= -0.02)
+            if not np.any(inside):
+                continue
+            sub_cov = cov[y0:y1 + 1, x0:x1 + 1]
+            mask = inside & (~sub_cov)
+            p0, p1, p2 = (vert_vec3[l.vert.index] for l in loops)
+            for ch in range(3):
+                vals = w0 * float(p0[ch]) + w1 * float(p1[ch]) + w2 * float(p2[ch])
+                out[y0:y1 + 1, x0:x1 + 1, ch][mask] = vals[mask]
+            sub_cov |= inside
+    bm.free()
+    return out
+
+
+_TRIPLANAR_CACHE = {}  # (uid, name, nv, np, mw_key, res) -> (world_pos, world_nrm)
+
+
+def bake_triplanar_world_maps(obj, res):
+    """Lazily rasterize (and LRU-cache) world-space position & normal UV maps for seam-free Triplanar layers."""
+    ensure_uv_map(obj)
+    n_v = len(obj.data.vertices)
+    if n_v == 0:
+        return None, None
+    n_p = len(obj.data.polygons)
+    mw = np.array(obj.matrix_world, dtype=np.float32)
+    mw_key = tuple(round(float(v), 5) for v in mw.ravel())
+    cache_key = (getattr(obj, "session_uid", id(obj)), obj.name, n_v, n_p, mw_key, int(res))
+    cached = _TRIPLANAR_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    co = np.empty((n_v, 3), dtype=np.float32)
+    no = np.empty((n_v, 3), dtype=np.float32)
+    obj.data.vertices.foreach_get("co", co.ravel())
+    obj.data.vertices.foreach_get("normal", no.ravel())
+    wpos = co @ mw[:3, :3].T + mw[:3, 3]
+    # Inverse-transpose normal matrix preserves exact surface normals under non-uniform object scaling.
+    m3 = mw[:3, :3].astype(np.float64)
+    try:
+        nrm_mat = np.linalg.inv(m3).T.astype(np.float32)
+    except np.linalg.LinAlgError:
+        nrm_mat = np.linalg.pinv(m3).T.astype(np.float32)
+    wnrm = no @ nrm_mat.T
+    wnrm_len = np.maximum(1e-6, np.linalg.norm(wnrm, axis=1, keepdims=True))
+    wnrm = wnrm / wnrm_len
+    maps = (rasterize_vertex_vec3_to_uv(obj, wpos, res), rasterize_vertex_vec3_to_uv(obj, wnrm, res))
+    if len(_TRIPLANAR_CACHE) >= 4:
+        _TRIPLANAR_CACHE.pop(next(iter(_TRIPLANAR_CACHE)))
+    _TRIPLANAR_CACHE[cache_key] = maps
+    return maps
+
+
 def bake_support_maps(obj, resolution=256, context=None):
     """Bake Curvature, AO, Thickness, and Material-ID maps cleanly onto UV texture images."""
     ensure_uv_map(obj)
@@ -185,8 +266,14 @@ def bake_support_maps(obj, resolution=256, context=None):
     curv = np.full(n_v, 0.5, dtype=np.float32)
     ao = np.full(n_v, 1.0, dtype=np.float32)
     thick = np.full(n_v, 1.0, dtype=np.float32)
+    world_up = np.full(n_v, 0.5, dtype=np.float32)
+    mw_rot = obj.matrix_world.to_3x3().inverted_safe().transposed()
 
     for v in bm.verts:
+        wn = (mw_rot @ v.normal)
+        if wn.length > 1e-6:
+            wn.normalize()
+        world_up[v.index] = float(np.clip(wn.z * 0.5 + 0.5, 0.0, 1.0))
         if v.link_edges:
             concavity = 0.0
             for e in v.link_edges:
@@ -258,6 +345,7 @@ def bake_support_maps(obj, resolution=256, context=None):
         "CURVATURE": save_image_data(f"{base}_AngeloCurvature", rasterize_vertex_scalar_to_uv(obj, curv, res), non_color=True, context=context).name,
         "AO": save_image_data(f"{base}_AngeloAO", rasterize_vertex_scalar_to_uv(obj, ao, res), non_color=True, context=context).name,
         "THICKNESS": save_image_data(f"{base}_AngeloThickness", rasterize_vertex_scalar_to_uv(obj, thick, res), non_color=True, context=context).name,
+        "WORLD_UP": save_image_data(f"{base}_AngeloWorldUp", rasterize_vertex_scalar_to_uv(obj, world_up, res), non_color=True, context=context).name,
         "MATERIAL_ID": save_image_data(f"{base}_AngeloMatID", rasterize_vertex_scalar_to_uv(obj, curv, res, face_colors=mat_palette), non_color=False, context=context).name,
     }
 

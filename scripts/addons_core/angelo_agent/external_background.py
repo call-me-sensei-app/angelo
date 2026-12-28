@@ -22,9 +22,7 @@ Runs an isolated ``Angelo --background`` worker via ``worker_direct_client.Worke
 Standard library + pure-Python Angelo modules only; no ``bpy``.
 """
 
-import os
-import threading
-import time
+import os, threading, time  # noqa: E401
 from pathlib import Path
 
 from . import external_cli_protocol as protocol, external_requests, nofollow, worker_refusals  # noqa: F401
@@ -170,6 +168,7 @@ class BackgroundSession:
         self.client_label = client_label
         self._worker_factory = worker_factory
         self._stage_blank = bool(stage_blank)
+        self.created_new = bool(stage_blank)
         self.created_identity = created_identity
         self._connection_stamp = (app_connection_stamp(self.state_directory, self.client_label)
                                   if self.state_directory and self.client_label else None)
@@ -230,8 +229,8 @@ class BackgroundSession:
             steering=steering, expected_stamp=self._connection_stamp,
         )
         if denied is not None and denied[0] in ("not_connected", "unavailable"):
-            # Disconnected or reconnected with a new key: immediately revoke & stop without saving.
-            self.close(save_on_close=False)
+            # Disconnected or reconnected with a new key: immediately revoke & preempt without saving or pooling.
+            self.close(save_on_close=False, preempt=True)
             if callable(self._on_expired):
                 try:
                     self._on_expired(self)
@@ -240,35 +239,13 @@ class BackgroundSession:
         return denied
 
     def open(self):
+        reused_worker = False
         if self._stage_blank:
-            # Initialize a brand-new blank .blend inside an atomically reserved 0o700 staging directory, then
-            # publish exclusively to self.target so concurrent jobs never collide and a foreign file/symlink
-            # arriving at self.target can never be overwritten or unlinked.
-            stage_dir, staged, stage_dir_id = _reserve_stage_dir(self.target.parent)
-            init_client = WorkerDirectClient(staged, environ=self.environ, worker_factory=self._worker_factory)
-            published = False
-
-            def _authorize_blank():
-                if self.state_directory is None:
-                    return
-                denied = check_policy(
-                    self.state_directory, self.client_label, self.environ,
-                    steering=True, expected_stamp=self._connection_stamp,
-                )
-                if denied is not None:
-                    raise _PublishDeniedError(denied[0], denied[1])
-
-            try:
-                init_client.start()
-                init_client.stop(save_dirty=False)
-                self.created_identity = _publish_staged(staged, self.target, authorize=_authorize_blank)
-                published = True
-            finally:
-                init_client.stop(save_dirty=False)
-                _cleanup_stage(None if published else staged, stage_dir, dir_identity=stage_dir_id)
-            self._stage_blank = False
+            from . import headless_session_batch
+            reused_worker = headless_session_batch.stage_blank_session(self)
         _verify_owned_target(self.target, self.created_identity)
-        self.client.start()
+        if not reused_worker:
+            self.client.start()
         try:
             _vet_background_source(
                 self.client, self.source, self.target,
@@ -345,8 +322,14 @@ class BackgroundSession:
         with self._lock:
             preview = self._preview
         if preview is not None and not preview.closed:
-            info["live_preview_url"] = preview.url
-            info["preview_version"] = preview.version
+            info["live_preview_url"], info["preview_version"] = preview.url, preview.version
+        if self.created_new:
+            info["created_new"] = True
+        if getattr(self, "_last_job_id", None):
+            info["last_job"] = self._last_job_id
+            jobs = getattr(self, "_jobs", None)
+            if isinstance(jobs, dict) and jobs:
+                info["recent_jobs"] = list(jobs.values())[-8:]
         return info
 
     def call(self, tool, arguments, *, deliver_out=None):
@@ -382,18 +365,28 @@ class BackgroundSession:
         if tool == "angelo_job_start":
             from . import worker_render
             return worker_render.background_session_job_start(self, arguments)
-        code, message, result = self.client.call(tool, arguments, deliver_out=deliver_out)
+        from . import coding_agent_dispatch
+        code, message, result, host_post = coding_agent_dispatch.dispatch_background_call(
+            self, tool, arguments, deliver_out=deliver_out,
+        )
+        if code == "unavailable" and isinstance(result, dict) and result.get("timed_out"):
+            self.close(save_on_close=False)
+            if callable(self._on_expired):
+                try: self._on_expired(self)
+                except Exception: pass  # noqa: BLE001
         self._touch_used()
-        if steering and code == "ok":
+        if steering and (code == "ok" or (isinstance(result, dict) and result.get("scene_changed"))):
             with self._lock:
                 self.dirty_calls += 1
                 has_preview = self._preview is not None
             if has_preview:
                 self._refresh_preview(force=True)
+        if host_post is not None and code == "ok" and isinstance(result, dict):
+            from . import headless_fast_path
+            result = headless_fast_path.merge_host_post_actions(self, result, host_post)
         roots = _projection_roots(self.state_directory, self.environ)
-        projected_result = external_requests.project(result, roots) if result is not None else None
-        projected_message = _project_text(message, roots)
-        return protocol.envelope(code, projected_message, toolset_version=TOOLSET_VERSION, result=projected_result)
+        return protocol.envelope(code, _project_text(message, roots), toolset_version=TOOLSET_VERSION,
+                                 result=external_requests.project(result, roots) if result is not None else None)
 
     def export_file(self, *, target=None, export_format="AUTO", output=None, selection_only=False, overwrite=False):
         """Export the background scene to a confined file beside the working ``.blend`` (Option A)."""
@@ -464,7 +457,7 @@ class BackgroundSession:
             self, source_file=source_file, asset_format=asset_format, scale=scale,
             max_objects=max_objects, max_vertices=max_vertices)
 
-    def close(self, *, save_on_close=True):
+    def close(self, *, save_on_close=True, preempt=False):
         with self._lock:
             if self._closed:
                 return {
@@ -490,8 +483,11 @@ class BackgroundSession:
             if stamp is None or (self._connection_stamp is not None and (stamp[0], stamp[1], stamp[3]) != (
                     self._connection_stamp[0], self._connection_stamp[1], self._connection_stamp[3])):
                 save_on_close = False
+                preempt = True
         save_dirty = bool(save_on_close and not self.read_only and (dirty > 0 or not self.target.is_file()))
-        self.client.stop(save_dirty=save_dirty)
+        from . import coding_agent_dispatch
+        coding_agent_dispatch.close_session_extras(self)
+        self.client.stop(save_dirty=save_dirty, preempt=bool(preempt))
         return {
             "closed": str(self.source),
             "saved_to": str(self.target) if not self.read_only else None,

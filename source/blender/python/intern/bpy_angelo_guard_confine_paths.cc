@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -17,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -37,6 +39,7 @@
 #  include <cerrno>
 #  include <fcntl.h>
 #  include <limits.h>
+#  include <sys/file.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
 #endif
@@ -477,6 +480,136 @@ bool replace_ungated(const std::string &from, const std::string &to)
   return MoveFileExW(wide(from).c_str(), wide(to).c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 #else
   return std::rename(from.c_str(), to.c_str()) == 0;
+#endif
+}
+
+RecordFileLock::~RecordFileLock()
+{
+  release();
+}
+
+void RecordFileLock::release()
+{
+#ifdef _WIN32
+  if (handle_ != nullptr) {
+    if (locked_) {
+      OVERLAPPED ov{};
+      HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+      ov.hEvent = event;
+      if (!UnlockFileEx(static_cast<HANDLE>(handle_), 0, 1, 0, &ov) &&
+          GetLastError() == ERROR_IO_PENDING && event != nullptr)
+      {
+        DWORD unused = 0;
+        GetOverlappedResult(static_cast<HANDLE>(handle_), &ov, &unused, TRUE);
+      }
+      if (event != nullptr) {
+        CloseHandle(event);
+      }
+      locked_ = false;
+    }
+    CloseHandle(static_cast<HANDLE>(handle_));
+    handle_ = nullptr;
+  }
+#else
+  if (fd_ >= 0) {
+    ::close(fd_);
+    fd_ = -1;
+  }
+#endif
+}
+
+bool RecordFileLock::acquire(const std::string &lock_path, const int timeout_ms)
+{
+  release();
+  if (lock_path.empty()) {
+    return false;
+  }
+#ifdef _WIN32
+  const std::wstring wpath = wide(lock_path);
+  if (wpath.empty()) {
+    return false;
+  }
+  HANDLE handle = CreateFileW(wpath.c_str(),
+                              GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              nullptr,
+                              OPEN_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED,
+                              nullptr);
+  if (handle == INVALID_HANDLE_VALUE) {
+    return false;
+  }
+  const DWORD wait_ms = static_cast<DWORD>(std::max(0, timeout_ms));
+  if (wait_ms == 0) {
+    OVERLAPPED ov{};
+    if (LockFileEx(handle, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov)) {
+      handle_ = handle;
+      locked_ = true;
+      return true;
+    }
+    CloseHandle(handle);
+    return false;
+  }
+  /* Kernel FIFO overlapped wait avoids 15.6 ms Windows timer-tick polling starvation under contention. */
+  HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  if (event == nullptr) {
+    CloseHandle(handle);
+    return false;
+  }
+  OVERLAPPED ov{};
+  ov.hEvent = event;
+  if (LockFileEx(handle, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &ov)) {
+    CloseHandle(event);
+    handle_ = handle;
+    locked_ = true;
+    return true;
+  }
+  if (GetLastError() != ERROR_IO_PENDING) {
+    CloseHandle(event);
+    CloseHandle(handle);
+    return false;
+  }
+  const DWORD waited = WaitForSingleObject(event, wait_ms);
+  DWORD transferred = 0;
+  if (waited == WAIT_OBJECT_0 && GetOverlappedResult(handle, &ov, &transferred, FALSE)) {
+    CloseHandle(event);
+    handle_ = handle;
+    locked_ = true;
+    return true;
+  }
+  /* Always cancel and drain `ov` before returning so the kernel never writes to stack memory after unwind. */
+  CancelIoEx(handle, &ov);
+  if (GetOverlappedResult(handle, &ov, &transferred, TRUE)) {
+    OVERLAPPED uov{};
+    uov.hEvent = event;
+    ResetEvent(event);
+    if (!UnlockFileEx(handle, 0, 1, 0, &uov) && GetLastError() == ERROR_IO_PENDING) {
+      GetOverlappedResult(handle, &uov, &transferred, TRUE);
+    }
+  }
+  CloseHandle(event);
+  CloseHandle(handle);
+  return false;
+#else
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(0, timeout_ms));
+  const int fd = ::open(lock_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  if (fd < 0) {
+    return false;
+  }
+  for (;;) {
+    if (::flock(fd, LOCK_EX | LOCK_NB) == 0) {
+      fd_ = fd;
+      return true;
+    }
+    const int err = errno;
+    if ((err != EWOULDBLOCK && err != EAGAIN && err != EINTR) ||
+        std::chrono::steady_clock::now() >= deadline)
+    {
+      ::close(fd);
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
 #endif
 }
 

@@ -47,6 +47,99 @@ def blender_to_unity_vec3(v, unit_scale=1.0):
     return [round(-float(v[0]) * s, 6), round(float(v[2]) * s, 6), round(-float(v[1]) * s, 6)]
 
 
+def build_vrchat_jiggle_manifest(
+    *,
+    asset_name,
+    fbx_filename,
+    bone_entries,
+    chains,
+    root_path="Armature",
+    unit_scale=1.0,
+    export_mode="RUNTIME",
+):
+    """Build portable VRChat PhysBone v1.1 manifest for Body Jiggle leaf bones (explicit chest/hips parent)."""
+    digest_src = f"{asset_name}|{fbx_filename}|jiggle|{len(bone_entries)}|{len(chains)}"
+    asset_id = hashlib.sha256(digest_src.encode("utf-8")).hexdigest()[:16]
+    u_scale = max(1e-6, float(unit_scale))
+    bone_path_map = {b["name"]: b["path"] for b in bone_entries if b.get("name") and b.get("path")}
+
+    def _resolve_bone_path(bname, parent_hint=None):
+        if bname in bone_path_map:
+            return bone_path_map[bname]
+        if parent_hint and parent_hint in bone_path_map:
+            return f"{bone_path_map[parent_hint]}/{bname}"
+        return f"{root_path}/{bname}"
+
+    out_chains = []
+    for ch in chains:
+        bname = ch["bone_name"]
+        parent_b = ch.get("parent_bone") or ""
+        vrc = ch.get("vrchat") or {}
+        bpath = _resolve_bone_path(bname, parent_b)
+        b_entry = {
+            "name": bname,
+            "path": bpath,
+            "parent": parent_b,
+            "head_unity": blender_to_unity_vec3(ch["head"], u_scale),
+            "tail_unity": blender_to_unity_vec3(ch["tail"], u_scale),
+            "outward_axis_unity": blender_to_unity_vec3(ch.get("outward_z", (0.0, 0.0, 1.0)), 1.0),
+            "length": round(float(ch.get("length", 0.06)) * u_scale, 6),
+        }
+        out_chains.append({
+            "name": ch["name"],
+            "region": ch.get("region", "BREAST_L"),
+            "root_bone": bname,
+            "root_path": bpath,
+            "parent_bone": parent_b,
+            "bone_paths": [bpath],
+            "bones": [b_entry],
+            "limits": {
+                "limit_type": "Angle",
+                "max_angle": float(vrc.get("max_angle", 24.0)),
+                "pitch": 0.0, "yaw": 0.0, "roll": 0.0,
+            },
+            "physbone_v1_1": {
+                "version": "Version_1_1",
+                "integration_type": str(vrc.get("integration_type", "Advanced")),
+                "pull": float(vrc.get("pull", 0.45)),
+                "momentum": float(vrc.get("momentum", 0.50)),
+                "spring": float(vrc.get("spring", 0.50)),
+                "stiffness": float(vrc.get("stiffness", 0.35)),
+                "gravity": float(vrc.get("gravity", 0.0)),
+                "gravity_falloff": float(vrc.get("gravity_falloff", 1.0)),
+                "immobile_type": str(vrc.get("immobile_type", "AllMotion")),
+                "immobile": float(vrc.get("immobile", 0.22)),
+                "radius": round(float(vrc.get("radius", 0.035)) * u_scale, 6),
+                "max_stretch": float(vrc.get("max_stretch", 0.12)),
+                "max_squish": float(vrc.get("max_squish", 0.08)),
+                "allow_collision": False,
+                "allow_grabbing": False,
+                "allow_posing": False,
+                "single_bone_endpoint": True,
+            },
+        })
+
+    return {
+        "schema_version": MANIFEST_SCHEMA_VERSION,
+        "companion_kind": "body_jiggle",
+        "generator_version": "4.0.0",
+        "asset_id": asset_id,
+        "asset_name": str(asset_name),
+        "fbx_file": str(fbx_filename),
+        "export_mode": str(export_mode).upper(),
+        "root_path": str(root_path),
+        "chains": out_chains,
+        "collider_bindings": [],
+        "materials": [],
+        "vrchat_budget": {
+            "physbone_chains": len(out_chains),
+            "physbone_transforms": len(out_chains),
+            "pc_good_components": vrules.VRCHAT_BUDGETS["pc"]["physbone_components_good"],
+            "quest_medium_components": vrules.VRCHAT_BUDGETS["quest"]["physbone_components_medium"],
+        },
+    }
+
+
 def build_vrchat_hair_manifest(
     *,
     asset_name,

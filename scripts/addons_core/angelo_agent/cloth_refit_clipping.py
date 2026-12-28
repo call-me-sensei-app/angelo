@@ -9,69 +9,63 @@ non-stacking corrective Shape Keys, and exact visible + physical penetration rep
 
 from .cloth_body_eval import eval_body_rest_world, find_body_armature, mesh_world_arrays_fast
 from .cloth_clipping_skin import (
-    build_topo_stack_base_binding, garment_extra_deform_modifiers,
-    garment_uses_dual_quaternion, open_border_verts as _open_border_verts,
-    scatter_eval_push_to_base,
+    build_topo_stack_base_binding, garment_extra_deform_modifiers, garment_uses_dual_quaternion,
+    open_border_verts as _open_border_verts, scatter_eval_push_to_base,
 )
-from .cloth_refit_mask import active_mask_specs
-from .cloth_shoulder_drape import initial_drape, mobile_cloth
-from .cloth_sleeve_contact import refine_sleeve_contacts
 from .cloth_pose_eval import measure_pose_with_inner_layers
 from .cloth_refit_align import detect_rigid_islands, infer_body_frame
 from .cloth_refit_correctives import (
     CorrectiveHistory, _create_corrective_shape_key, create_pose_corrective_keys,  # noqa: F401
     contact_fractions, pending_samples, sample_driver_angles,
 )
+from .cloth_refit_mask import active_mask_specs
 from .cloth_refit_poses import (
-    apply_pose_definition_full, armature_bones_world, close_world_surface,
-    eval_garment_world, eval_world_surface, muted_body_masks, muted_pose_constraints,
-    restore_pose, smooth_rest_delta as _smooth_rest_delta, snapshot_pose,
-    update_covered_body_mask, verify_pose_applied, world_push_to_rest_local,  # noqa: F401
+    apply_pose_definition_full, armature_bones_world, close_world_surface, eval_garment_world,
+    eval_world_surface, muted_body_masks, muted_pose_constraints, restore_pose,
+    smooth_rest_delta as _smooth_rest_delta, snapshot_pose, update_covered_body_mask,
+    verify_pose_applied, world_push_to_rest_local,  # noqa: F401
 )
 from .cloth_refit_rollback import (
-    restore_garment_geom, restore_mask_group_and_mod,
-    snapshot_garment_geom, snapshot_mask_group_and_mod,
+    restore_garment_geom, restore_mask_group_and_mod, snapshot_garment_geom, snapshot_mask_group_and_mod,
 )
 from .cloth_refit_spec import (
-    MAX_BODY_VERTS, MAX_GARMENT_VERTS, POSE_PROFILES,
-    mask_group_name, mask_modifier_name,
+    MAX_BODY_VERTS, MAX_GARMENT_VERTS, POSE_PROFILES, mask_group_name, mask_modifier_name,
 )
 from .cloth_refit_state import (
-    check_armature_rest_matrices, check_invertible_matrix, check_mask_modifier_slot,
-    add_rest_delta_to_garment as _add_rest_delta_to_garment,
-    check_mesh_finite_coords, effective_garment_local_coords,
-    first_topology_modifier, is_garment_skinned_to_armature,
+    add_rest_delta_to_garment as _add_rest_delta_to_garment, check_armature_rest_matrices,
+    check_invertible_matrix, check_mask_modifier_slot, check_mesh_finite_coords,
+    effective_garment_local_coords, first_topology_modifier, is_garment_skinned_to_armature,
 )
+from .cloth_shoulder_drape import initial_drape, mobile_cloth
+from .cloth_sleeve_contact import refine_sleeve_contacts
+from .cloth_visibility_math import classify_body_vertex_regions, regions_for_hit_tris
 
 
 def _sweep_poses(
     scene, view_layer, body_obj, garment_obj, arm, body_frame, pose_list, frame_list,
-    saved, clearance_m, *, need_deltas=True, rest_pose_mats=None,
-    g_world_rest=None, g_edges=None, topo_binding=None, inner_garments=(), layer_gap_m=0.0025, drape_mask=None,
+    saved, clearance_m, *, need_deltas=True, rest_pose_mats=None, g_world_rest=None,
+    g_edges=None, topo_binding=None, inner_garments=(), layer_gap_m=0.0025,
+    drape_mask=None, body_vert_regions=None,
 ):
     """Evaluate visible + physical clipping across poses/frames (muting MASK drivers ONCE per sweep)."""
     import numpy as np
 
-    saved_pose = saved[0]
-    bone_roles = body_frame.bone_roles
-    orient = getattr(body_frame, "orient", None)
+    saved_pose, bone_roles, orient = saved[0], body_frame.bone_roles, getattr(body_frame, "orient", None)
     n_g = len(garment_obj.data.vertices)
-    union_clipped = np.zeros(n_g, dtype=bool)
-    phys_union = np.zeros(n_g, dtype=bool)
-    worst_pose, worst_pen_m = "rest", 0.0
-    phys_worst_pen_m = 0.0
-    pose_results = []
-    all_hit_body_verts = set()
-    all_topo_matches = True
-    unverified_poses = []
-    topo_mismatch_garment = False
+    union_clipped, phys_union = np.zeros(n_g, dtype=bool), np.zeros(n_g, dtype=bool)
+    worst_pose, worst_pen_m, phys_worst_pen_m = "rest", 0.0, 0.0
+    pose_results, all_hit_body_verts, unverified_poses = [], set(), []
+    all_topo_matches, topo_mismatch_garment = True, False
 
     with muted_body_masks(body_obj, view_layer.depsgraph) as mask_specs:
         def _eval_one(label, bone_name=None, q_local=None, role_quats=None):
             nonlocal worst_pose, worst_pen_m, phys_worst_pen_m, all_topo_matches, topo_mismatch_garment
             view_layer.update()
-            if bone_name is not None and rest_pose_mats is not None and not verify_pose_applied(arm, bone_name, rest_pose_mats, q_local):
-                unverified_poses.append(label)
+            pose_applied = True
+            if bone_name is not None and rest_pose_mats is not None:
+                pose_applied = bool(verify_pose_applied(arm, bone_name, rest_pose_mats, q_local))
+                if not pose_applied:
+                    unverified_poses.append(label)
             depsgraph = view_layer.depsgraph
             surf = eval_world_surface(body_obj, depsgraph, mask_specs=mask_specs)
             try:
@@ -91,35 +85,40 @@ def _sweep_poses(
                     p_cnt, p_mp, p_pd = c_cnt, mp, pd
                 if len(gv) != n_g:
                     if topo_binding is not None and len(gv) == topo_binding.eval_vert_count:
-                        if need_deltas and np.any(pw):
-                            base_pw = scatter_eval_push_to_base(topo_binding, pw)
-                            rest_delta = world_push_to_rest_local(garment_obj, arm, base_pw)
-                        else:
-                            rest_delta = None
+                        rest_delta = (
+                            world_push_to_rest_local(garment_obj, arm, scatter_eval_push_to_base(topo_binding, pw))
+                            if (need_deltas and np.any(pw)) else None
+                        )
                     else:
-                        topo_mismatch_garment = True
-                        rest_delta = None
+                        topo_mismatch_garment, rest_delta = True, None
                 else:
                     np.logical_or(union_clipped, pd > 1e-4, out=union_clipped)
                     np.logical_or(phys_union, p_pd > 1e-4, out=phys_union)
-                    if need_deltas and np.any(pw):
-                        rest_delta = world_push_to_rest_local(
-                            garment_obj, arm, pw,
-                            rest_world=g_world_rest, eval_world=gv, edges=g_edges,
-                        )
-                    else:
-                        rest_delta = None
+                    rest_delta = (
+                        world_push_to_rest_local(
+                            garment_obj, arm, pw, rest_world=g_world_rest, eval_world=gv, edges=g_edges,
+                        ) if (need_deltas and np.any(pw)) else None
+                    )
                 drape = None
                 if drape_mask is not None and len(gv) == n_g and not surf["hidden_tris"]:
-                    proposal = initial_drape(garment_obj, arm, body_frame, label, role_quats, surf, g_world_rest,
-                                             gv, gt, g_edges, drape_mask, clearance_m, inner_garments, c_cnt or mp)
+                    proposal = initial_drape(
+                        garment_obj, arm, body_frame, label, role_quats, surf, g_world_rest,
+                        gv, gt, g_edges, drape_mask, clearance_m, inner_garments, c_cnt or mp,
+                    )
                     if proposal is not None:
                         drape = world_push_to_rest_local(garment_obj, arm, proposal)
+                bt = surf["tris_np"]
                 if surf["topo_ok"]:
-                    bt = surf["tris_np"]
                     for ti in hit_tris:
                         if 0 <= ti < len(bt):
                             all_hit_body_verts.update((int(bt[ti, 0]), int(bt[ti, 1]), int(bt[ti, 2])))
+                regions = (
+                    regions_for_hit_tris(
+                        hit_tris, bt, body_vert_regions if surf["topo_ok"] else None,
+                        fallback_points=(gv[pd > 1e-4] if (c_cnt > 0 and len(gv) == len(pd)) else None),
+                        body_frame=body_frame,
+                    ) if (hit_tris or c_cnt > 0) else []
+                )
                 if mp > worst_pen_m:
                     worst_pen_m, worst_pose = mp, label
                 phys_worst_pen_m = max(phys_worst_pen_m, p_mp)
@@ -130,7 +129,7 @@ def _sweep_poses(
                     "physical_clipped_verts": p_cnt, "physical_max_penetration_mm": round(p_mp * 1000.0, 3),
                     "bone_name": bone_name, "q_local": q_local, "role_quats": role_quats or {},
                     "fraction": contact_fractions(pd, pw) if c_cnt and need_deltas and len(pd) == n_g else None,
-                    "rest_delta": rest_delta, "drape": drape,
+                    "rest_delta": rest_delta, "drape": drape, "regions": regions, "applied": pose_applied,
                 })
             finally:
                 close_world_surface(surf)
@@ -166,28 +165,12 @@ def _sweep_poses(
 
 
 def detect_and_fix_clipping(
-    scene,
-    view_layer,
-    body_obj,
-    garment_obj,
-    armature_obj=None,
-    *,
-    pose_profile="STANDARD",
-    frame_start=None,
-    frame_end=None,
-    frame_step=5,
-    fix_mode="HYBRID",
-    clearance_mm=3.0,
-    max_iterations=6,
-    create_corrective_keys=False,
-    mask_covered_body=False,
-    mask_group=None,
-    mask_modifier=None,
-    preserve_rigid_islands=True,
-    scan_only=False,
-    stage_context=None,
-    inner_garments=(),
-    layer_gap_mm=2.5,
+    scene, view_layer, body_obj, garment_obj, armature_obj=None, *,
+    pose_profile="STANDARD", frame_start=None, frame_end=None, frame_step=5,
+    fix_mode="HYBRID", clearance_mm=3.0, max_iterations=6,
+    create_corrective_keys=False, mask_covered_body=False, mask_group=None,
+    mask_modifier=None, preserve_rigid_islands=True, scan_only=False,
+    stage_context=None, inner_garments=(), layer_gap_mm=2.5,
 ):
     """Evaluate multi-pose movement clipping and optionally fix it, returning an exact quantitative receipt."""
     import numpy as np
@@ -202,10 +185,9 @@ def detect_and_fix_clipping(
         raise ValueError("Target body mesh must contain faces to measure clipping")
 
     arm = armature_obj or find_body_armature(body_obj)
-    check_mesh_finite_coords(garment_obj.data, garment_obj.name)
-    check_mesh_finite_coords(body_obj.data, body_obj.name)
-    check_invertible_matrix(garment_obj.matrix_world, garment_obj.name)
-    check_invertible_matrix(body_obj.matrix_world, body_obj.name)
+    for obj in (garment_obj, body_obj):
+        check_mesh_finite_coords(obj.data, obj.name)
+        check_invertible_matrix(obj.matrix_world, obj.name)
     check_armature_rest_matrices(arm, garment_obj)
 
     eff_mask_group = mask_group_name(garment_obj.name, mask_group)
@@ -230,7 +212,9 @@ def detect_and_fix_clipping(
             )
 
     b_world, _be, _bt, _bs = eval_body_rest_world(body_obj)
-    body_frame = infer_body_frame(b_world, armature_bones_world(arm))
+    arm_bones = armature_bones_world(arm)
+    body_frame = infer_body_frame(b_world, arm_bones)
+    body_vert_regions = classify_body_vertex_regions(b_world, body_frame, bones=arm_bones)
     pose_list = list(POSE_PROFILES.get(pose_profile, POSE_PROFILES["STANDARD"]))
     frame_list = (
         list(range(int(frame_start), int(frame_end) + 1, max(1, int(frame_step))))
@@ -254,11 +238,8 @@ def detect_and_fix_clipping(
     init_geom_snap = None if scan_only else snapshot_garment_geom(garment_obj)
     init_mask_snap = snapshot_mask_group_and_mod(body_obj, eff_mask_group, eff_mask_mod) if use_mask else None
 
-    corrective_created = []
-    driver_registry = {}
-    masked_n = 0
-    iters_run = 0
-    repair_skipped_reason = None
+    corrective_created, driver_registry = [], {}
+    masked_n, iters_run, repair_skipped_reason = 0, 0, None
     target_bones = set(body_frame.bone_roles.values())
 
     try:
@@ -284,6 +265,7 @@ def detect_and_fix_clipping(
                 "rest_pose_mats": rest_pose_mats, "g_world_rest": g_world_rest, "g_edges": g_edges,
                 "topo_binding": topo_binding, "inner_garments": inner_list,
                 "layer_gap_m": max(0.0005, float(layer_gap_mm) * 0.001),
+                "body_vert_regions": body_vert_regions,
             }
             drape_mask = None
             if (not scan_only and fix_mode in ("HYBRID", "CORRECTIVE_KEYS")
@@ -475,25 +457,27 @@ def detect_and_fix_clipping(
         view_layer.update()
 
     poses_eval = [r["pose"] for r in cur_sw["results"]]
+    per_pose = [
+        {
+            "pose_id": str(r["pose"]), "penetrating_verts": int(r["clipped_verts"]),
+            "max_depth_mm": float(r["max_penetration_mm"]),
+            "regions": list(r.get("regions", ())), "applied": bool(r.get("applied", True)),
+        }
+        for r in cur_sw["results"]
+    ]
     return {
-        "pre_clipped_verts": int(pre_clipped),
-        "pre_max_penetration_mm": float(pre_max_mm),
-        "worst_pose": str(worst_pose),
-        "post_clipped_verts": int(cur_sw["clipped"]),
-        "post_max_penetration_mm": float(cur_sw["max_mm"]),
-        "post_worst_pose": str(cur_sw["worst"]),
+        "pre_clipped_verts": int(pre_clipped), "pre_max_penetration_mm": float(pre_max_mm),
+        "worst_pose": str(worst_pose), "post_clipped_verts": int(cur_sw["clipped"]),
+        "post_max_penetration_mm": float(cur_sw["max_mm"]), "post_worst_pose": str(cur_sw["worst"]),
         "physical_post_clipped_verts": int(cur_sw["phys_clipped"]),
         "physical_post_max_penetration_mm": float(cur_sw["phys_max_mm"]),
-        "poses_evaluated": poses_eval,
+        "poses_evaluated": poses_eval, "per_pose": per_pose,
         "movement_poses_count": int(sum(1 for p in poses_eval if p != "rest")),
         "unverified_poses": list(dict.fromkeys(cur_sw["unverified_poses"])),
-        "repair_skipped_reason": repair_skipped_reason,
-        "skinning_mode": skinning_mode,
+        "repair_skipped_reason": repair_skipped_reason, "skinning_mode": skinning_mode,
         "modifier_stack_repaired": bool((topo_binding is not None or has_extra_deform) and not scan_only and repair_skipped_reason is None),
-        "has_armature": bool(arm is not None),
-        "iterations_run": int(iters_run),
-        "corrective_keys_created": corrective_created,
-        "masked_body_vertices": int(masked_n),
+        "has_armature": bool(arm is not None), "iterations_run": int(iters_run),
+        "corrective_keys_created": corrective_created, "masked_body_vertices": int(masked_n),
         "mask_group": eff_mask_group if masked_n > 0 else None,
         "mask_modifier": eff_mask_mod if masked_n > 0 else None,
         "clean": bool(cur_sw["clipped"] == 0 and cur_sw["max_mm"] == 0.0),

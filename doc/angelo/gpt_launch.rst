@@ -23,7 +23,7 @@ chat keeps its model and thread. GPT-6.2 Sol remains the team default.
   images and the optional Fast tier. For ChatGPT, OpenAI requires Codex
   0.177.1 or later and account access
   (https://help.openai.com/en/articles/20001275-chatgpt-work-and-codex).
-  Angelo 2.5.0 bundles Codex 0.177.3 with the Angelo patches. A normal
+  Angelo 4.0.0 bundles Codex 0.180.0 with the Angelo patches. A normal
   launch supports Astra 6.3 when the connected account offers it. No
   separate Codex installation or runtime override is required.
 * Team OpenAI and mapped Responses endpoints have no account catalog.
@@ -187,7 +187,7 @@ experimental ``cacheAffinityKey`` (1-64 visible ASCII characters) on
 thread ID as ``prompt_cache_key`` and ``session-id`` and is persisted in the
 thread's rollout. Stock Codex ignores the field. Angelo returns to stock Codex
 once upstream ships the feature (openai/codex#21796). The build is pinned in
-``agent_runtime.json`` (Codex ``0.177.3``, the fork's commit, the
+``agent_runtime.json`` (Codex ``0.180.0``, the fork's commit, the
 feature and each platform's files); how it is built, checked, bundled, signed
 and licensed is in ``releasing.rst``, "Agent runtime".
 
@@ -267,7 +267,7 @@ and licensed is in ``releasing.rst``, "Agent runtime".
   send plain JSON, and no app-server schema shows one. The release checks load,
   offline, a throwaway provider declaring each pinned value (each must load)
   and an unpinned value (it must be refused as unknown). Stock Codex 0.163.0
-  accepts the unknown value and is refused; the pinned 0.177.3 build passes.
+  accepts the unknown value and is refused; the pinned 0.180.0 build passes.
 * **First run.** Where Angelo carries the runtime, the connect card always
   offers ChatGPT (``first_run.built_in``) and never asks for a Codex CLI to be
   installed; Claude Code is still found as before.

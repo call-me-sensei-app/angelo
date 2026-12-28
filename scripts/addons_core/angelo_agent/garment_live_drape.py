@@ -3,6 +3,7 @@
 """Live XPBD garment drape with Grab, Smooth and Pin. Enter commits and Esc restores the mesh."""
 
 import math
+import time
 
 import bpy
 import gpu
@@ -23,10 +24,11 @@ from .garment_live_drape_sim import (  # noqa: F401  (re-exported for callers/te
 from .ui_text import iface_, n_, rpt_
 
 HUD_TITLE = n_("Live Drape ({engine}) · {mode} · Force:{force} · Stretch:{stretch}% · R:{rad} mm · {sim} · Pins:{pins}")
-HUD_HINT = n_("Drag: Grab · Shift+Drag: Smooth · W: Wind · R: Redrape · P: Pin · G: Grav · F: Floor · Space: Pause · Enter: Commit · Esc: Cancel")
+HUD_HINT = n_("Drag: Grab · Shift: Smooth · P: Pin · W: Wind · R: Redrape · G/F/S/C/K: Toggles · ±/0: Force · []: Radius · Space: Pause · Enter/Esc")
 HUD_ON = n_("On")
 HUD_OFF = n_("Off")
 HUD_RUNNING = n_("Running")
+HUD_SETTLED = n_("Settled · Idle")
 HUD_PAUSED = n_("Paused")
 HUD_MODE_GRAB = n_("Grab")
 HUD_MODE_SMOOTH = n_("Smooth")
@@ -50,9 +52,10 @@ def _draw_drape_hud(op, context):
     else:
         force_str = iface_(HUD_FORCE_CAP, cap=cap) if cap > 0.0 else iface_(HUD_FORCE_UNCAP)
     stretch_pct = max(0.0, (float(getattr(s, "p95_stretch_ratio", 1.0)) - 1.0) * 100.0)
+    sim_lbl = HUD_PAUSED if getattr(op, "_paused", False) else (HUD_SETTLED if getattr(s, "is_sleeping", False) else HUD_RUNNING)
     title = iface_(HUD_TITLE, engine=s.engine_label, mode=mlbl, force=force_str,
                    stretch=f"{stretch_pct:.1f}", rad=int(round(op._radius_m * 1000.0)),
-                   sim=iface_(HUD_PAUSED if getattr(op, "_paused", False) else HUD_RUNNING),
+                   sim=iface_(sim_lbl),
                    pins=len(s.pinned))
     canvas_rtl.begin(region.width)
     try:
@@ -138,8 +141,22 @@ class ANGELO_OT_garment_live_drape(bpy.types.Operator):
         viewport_hud.tag_3d_redraw(context)
 
     def cancel(self, context):
-        if getattr(self, "_session", None) is not None: self._session.restore_initial()
-        self._cleanup(context)
+        try:
+            if getattr(self, "_session", None) is not None:
+                self._session.restore_initial()
+        finally:
+            self._cleanup(context)
+
+    def _abort_on_error(self, context, err):
+        try:
+            if getattr(self, "_session", None) is not None:
+                self._session.restore_initial()
+        except Exception:
+            pass
+        finally:
+            self._cleanup(context)
+        self.report({"ERROR"}, error_message(err))
+        return {"CANCELLED"}
 
     def _ray_hit(self, context, event, depth_ref=None):
         region, rv3d = context.region, context.region_data
@@ -183,12 +200,16 @@ class ANGELO_OT_garment_live_drape(bpy.types.Operator):
         self._max_force_n = max(0.0, float(self.grab_max_force_n))
         self._grab_anchor, self._hover_pt, self._hover_nrm, self._paused = None, None, Vector((0.0, 0.0, 1.0)), False
         self._armed = False
-        self._h3d = bpy.types.SpaceView3D.draw_handler_add(_draw_drape_pins_3d, (self,), "WINDOW", "POST_VIEW")
-        self._h2d = bpy.types.SpaceView3D.draw_handler_add(_draw_drape_hud, (self, context), "WINDOW", "POST_PIXEL")
-        self._timer = context.window_manager.event_timer_add(1.0 / 60.0, window=context.window)
-        viewport_hud.set_status(context, iface_(HUD_HINT))
-        context.window_manager.modal_handler_add(self)
-        viewport_hud.tag_3d_redraw(context)
+        try:
+            self._h3d = bpy.types.SpaceView3D.draw_handler_add(_draw_drape_pins_3d, (self,), "WINDOW", "POST_VIEW")
+            self._h2d = bpy.types.SpaceView3D.draw_handler_add(_draw_drape_hud, (self, context), "WINDOW", "POST_PIXEL")
+            self._timer = context.window_manager.event_timer_add(1.0 / 60.0, window=context.window)
+            self._last_step_t = time.monotonic()
+            viewport_hud.set_status(context, iface_(HUD_HINT))
+            context.window_manager.modal_handler_add(self)
+            viewport_hud.tag_3d_redraw(context)
+        except Exception as err:
+            return self._abort_on_error(context, err)
         return {"RUNNING_MODAL"}
 
     def _ui_mode_for(self, event, fallback=None):
@@ -196,21 +217,39 @@ class ANGELO_OT_garment_live_drape(bpy.types.Operator):
 
     def modal(self, context, event):
         if event.type == "TIMER":
+            ev_timer = getattr(event, "timer", None)
+            if ev_timer is not None and ev_timer is not self._timer:
+                return {"PASS_THROUGH"}
+            now_t = time.monotonic()
+            if (now_t - getattr(self, "_last_step_t", 0.0)) < (1.0 / 90.0):
+                return {"PASS_THROUGH"}
+            self._last_step_t = now_t
             if not self._paused:
                 self._tick = getattr(self, "_tick", 0) + 1
-                if self._tick % 4 == 0 and self._session.body is not None:
-                    self._session.refresh_colliders(context.evaluated_depsgraph_get())
-                self._session.step(dt=1.0 / 60.0, substeps=3)
-                self._session.write_to_mesh()
-                if self._session.recording and self._session.recorded_frames < 120:
-                    self._session.record_frame_shape_key()
-            if context.area:
-                context.area.tag_redraw()
+                s = self._session
+                was_sleeping = bool(getattr(s, "is_sleeping", False))
+                try:
+                    if self._tick % 4 == 0 and s.body is not None:
+                        s.refresh_colliders(context.evaluated_depsgraph_get())
+                    if not getattr(s, "is_settled_idle", False):
+                        s.step(dt=1.0 / 60.0, substeps=3)
+                    now_sleeping = bool(getattr(s, "is_sleeping", False))
+                    if not (was_sleeping and now_sleeping):
+                        s.write_to_mesh()
+                        if context.area:
+                            context.area.tag_redraw()
+                    if s.recording and s.recorded_frames < 120:
+                        s.record_frame_shape_key()
+                except Exception as err:
+                    return self._abort_on_error(context, err)
             return {"PASS_THROUGH"}
         if event.type in viewport_hud.NAV_EVENTS or input_policy.overlay_passes(event, context.window_manager):
             if event.type == "WINDOW_DEACTIVATE" and self._dragging:
-                self._session.end_grab()
-                self._dragging, self._session.pass_through, self._grab_anchor = False, False, None
+                try:
+                    self._session.end_grab()
+                    self._dragging, self._session.pass_through, self._grab_anchor = False, False, None
+                except Exception as err:
+                    return self._abort_on_error(context, err)
             return {"PASS_THROUGH"}
         if context.area:
             context.area.tag_redraw()
@@ -219,82 +258,90 @@ class ANGELO_OT_garment_live_drape(bpy.types.Operator):
         if event.type in {"LEFTMOUSE", "MOUSEMOVE"}: self._armed = True
         if event.type in {"RET", "NUMPAD_ENTER"} and event.value == "PRESS":
             if not getattr(self, "_armed", False): return {"RUNNING_MODAL"}
-            self._session.write_to_mesh(); self._cleanup(context)
+            try:
+                self._session.write_to_mesh()
+            except Exception as err:
+                return self._abort_on_error(context, err)
+            self._cleanup(context)
             self.report({"INFO"}, rpt_("Committed live cloth drape on '{name}'", name=self._session.garment.name))
             return {"FINISHED"}
-        if event.value == "PRESS":
-            t, s = event.type, self._session
-            if t == "SPACE":
-                self._paused = not self._paused
-                return {"RUNNING_MODAL"}
-            if t == "W":
-                nxt = 0.0 if float(getattr(s, "wind_speed", 0.0)) > 0.05 else 0.65
-                s.set_wind(nxt, getattr(s, "wind_dir", "FRONT"))
-                return {"RUNNING_MODAL"}
-            if t == "R":
-                s.redrape()
-                return {"RUNNING_MODAL"}
-            if t in {"G", "F", "K", "S", "C"}:
-                attr = {"G": "gravity_on", "F": "floor_on", "K": "recording", "S": "strengthen_on", "C": "crossing_repair"}[t]
-                setattr(s, attr, not getattr(s, attr))
-                return {"RUNNING_MODAL"}
-            if t in {"MINUS", "NUMPAD_MINUS", "EQUAL", "PLUS", "NUMPAD_PLUS"}:
-                cur = float(s.grab_max_force_n)
-                if t in {"MINUS", "NUMPAD_MINUS"}:
-                    lower = [v for v in _FORCE_PRESETS_N if v < cur - 1e-4]
-                    self._max_force_n = lower[-1] if lower else _FORCE_PRESETS_N[0]
-                else:
-                    higher = [v for v in _FORCE_PRESETS_N if v > cur + 1e-4]
-                    self._max_force_n = higher[0] if higher else _FORCE_PRESETS_N[-1]
-                s.grab_max_force_n = self._max_force_n
-                if s.grab_active and s.grab_target is not None:
-                    s.update_grab_target(s.grab_target, max_force_n=self._max_force_n)
-                return {"RUNNING_MODAL"}
-            if t in {"ZERO", "NUMPAD_0"}:
-                self._max_force_n = 0.0 if s.grab_max_force_n > 0.0 else 2.0
-                s.grab_max_force_n = self._max_force_n
-                if s.grab_active and s.grab_target is not None:
-                    s.update_grab_target(s.grab_target, max_force_n=self._max_force_n)
-                return {"RUNNING_MODAL"}
-            if t in {"LEFT_BRACKET", "RIGHT_BRACKET"}:
-                self._radius_m = max(0.0, self._radius_m - 0.015) if t == "LEFT_BRACKET" else min(0.25, self._radius_m + 0.015)
-                return {"RUNNING_MODAL"}
-            if t == "P":
-                hit, _n = self._ray_hit(context, event)
-                if hit is not None and (idx := s.nearest_vertex(hit, max_dist=max(0.04, self._radius_m))) >= 0:
-                    s.toggle_pin(idx)
-                return {"RUNNING_MODAL"}
-        if event.type == "LEFTMOUSE" and event.value == "PRESS":
-            hit, nrm = self._ray_hit(context, event)
-            if hit is not None:
-                self._dragging, self._drag_mode = True, ("SMOOTH" if event.shift else "GRAB")
-                self._session.pass_through, self._ui_mode = bool(event.alt), self._ui_mode_for(event, self._drag_mode)
-                self._grab_anchor = (float(hit.x), float(hit.y), float(hit.z))
-                self._hover_nrm = nrm if nrm is not None else self._hover_nrm
-                if self._drag_mode == "GRAB":
-                    self._session.begin_grab(self._grab_anchor, radius_m=self._radius_m, max_force_n=self._max_force_n)
-                return {"RUNNING_MODAL"}
-        elif event.type == "LEFTMOUSE" and event.value == "RELEASE" and self._dragging:
-            self._session.end_grab()
-            self._dragging, self._session.pass_through, self._grab_anchor = False, False, None
-            self._ui_mode = self._ui_mode_for(event)
-            return {"RUNNING_MODAL"}
-        if event.type == "MOUSEMOVE":
-            self._ui_mode = self._ui_mode_for(event)
-            if self._dragging and self._grab_anchor is not None:
-                if (cur := self._ray_hit(context, event, depth_ref=self._grab_anchor)[0]) is not None:
-                    cur_t = (float(cur.x), float(cur.y), float(cur.z))
-                    if self._drag_mode == "SMOOTH":
-                        self._session.step(dt=1.0 / 60.0, substeps=2, smooth_center=cur_t, smooth_radius_m=max(0.04, self._radius_m))
-                        self._session.write_to_mesh()
+        try:
+            if event.value == "PRESS":
+                t, s = event.type, self._session
+                if t == "SPACE":
+                    self._paused = not self._paused
+                    return {"RUNNING_MODAL"}
+                if t == "W":
+                    nxt = 0.0 if float(getattr(s, "wind_speed", 0.0)) > 0.05 else 0.65
+                    s.set_wind(nxt, getattr(s, "wind_dir", "FRONT"))
+                    return {"RUNNING_MODAL"}
+                if t == "R":
+                    s.redrape()
+                    return {"RUNNING_MODAL"}
+                if t in {"G", "F", "K", "S", "C"}:
+                    attr = {"G": "gravity_on", "F": "floor_on", "K": "recording", "S": "strengthen_on", "C": "crossing_repair"}[t]
+                    setattr(s, attr, not getattr(s, attr))
+                    s.wake_idle()
+                    return {"RUNNING_MODAL"}
+                if t in {"MINUS", "NUMPAD_MINUS", "EQUAL", "PLUS", "NUMPAD_PLUS"}:
+                    cur = float(s.grab_max_force_n)
+                    if t in {"MINUS", "NUMPAD_MINUS"}:
+                        lower = [v for v in _FORCE_PRESETS_N if v < cur - 1e-4]
+                        self._max_force_n = lower[-1] if lower else _FORCE_PRESETS_N[0]
                     else:
-                        self._session.update_grab_target(cur_t, max_force_n=self._max_force_n)
-                        self._grab_anchor = cur_t
-                        if self._paused:
-                            self._session.step(dt=1.0 / 60.0, substeps=2)
-                            self._session.write_to_mesh()
+                        higher = [v for v in _FORCE_PRESETS_N if v > cur + 1e-4]
+                        self._max_force_n = higher[0] if higher else _FORCE_PRESETS_N[-1]
+                    s.grab_max_force_n = self._max_force_n
+                    if s.grab_active and s.grab_target is not None:
+                        s.update_grab_target(s.grab_target, max_force_n=self._max_force_n)
+                    return {"RUNNING_MODAL"}
+                if t in {"ZERO", "NUMPAD_0"}:
+                    self._max_force_n = 0.0 if s.grab_max_force_n > 0.0 else 2.0
+                    s.grab_max_force_n = self._max_force_n
+                    if s.grab_active and s.grab_target is not None:
+                        s.update_grab_target(s.grab_target, max_force_n=self._max_force_n)
+                    return {"RUNNING_MODAL"}
+                if t in {"LEFT_BRACKET", "RIGHT_BRACKET"}:
+                    self._radius_m = max(0.0, self._radius_m - 0.015) if t == "LEFT_BRACKET" else min(0.25, self._radius_m + 0.015)
+                    return {"RUNNING_MODAL"}
+                if t == "P":
+                    hit, _n = self._ray_hit(context, event)
+                    if hit is not None and (idx := s.nearest_vertex(hit, max_dist=max(0.04, self._radius_m))) >= 0:
+                        s.toggle_pin(idx)
+                    return {"RUNNING_MODAL"}
+            if event.type == "LEFTMOUSE" and event.value == "PRESS":
+                hit, nrm = self._ray_hit(context, event)
+                if hit is not None:
+                    self._dragging, self._drag_mode = True, ("SMOOTH" if event.shift else "GRAB")
+                    self._session.pass_through, self._ui_mode = bool(event.alt), self._ui_mode_for(event, self._drag_mode)
+                    self._grab_anchor = (float(hit.x), float(hit.y), float(hit.z))
+                    self._hover_nrm = nrm if nrm is not None else self._hover_nrm
+                    if self._drag_mode == "GRAB":
+                        self._session.begin_grab(self._grab_anchor, radius_m=self._radius_m, max_force_n=self._max_force_n)
+                    return {"RUNNING_MODAL"}
+            elif event.type == "LEFTMOUSE" and event.value == "RELEASE" and self._dragging:
+                self._session.end_grab()
+                self._dragging, self._session.pass_through, self._grab_anchor = False, False, None
+                self._ui_mode = self._ui_mode_for(event)
                 return {"RUNNING_MODAL"}
-            hit, nrm = self._ray_hit(context, event)
-            self._hover_pt = (float(hit.x), float(hit.y), float(hit.z)) if hit is not None else None
-            self._hover_nrm = nrm if nrm is not None else self._hover_nrm
+            if event.type == "MOUSEMOVE":
+                self._ui_mode = self._ui_mode_for(event)
+                if self._dragging and self._grab_anchor is not None:
+                    if (cur := self._ray_hit(context, event, depth_ref=self._grab_anchor)[0]) is not None:
+                        cur_t = (float(cur.x), float(cur.y), float(cur.z))
+                        if self._drag_mode == "SMOOTH":
+                            self._session.step(dt=1.0 / 60.0, substeps=2, smooth_center=cur_t, smooth_radius_m=max(0.04, self._radius_m))
+                            self._session.write_to_mesh()
+                        else:
+                            self._session.update_grab_target(cur_t, max_force_n=self._max_force_n)
+                            self._grab_anchor = cur_t
+                            if self._paused:
+                                self._session.step(dt=1.0 / 60.0, substeps=2)
+                                self._session.write_to_mesh()
+                    return {"RUNNING_MODAL"}
+                hit, nrm = self._ray_hit(context, event)
+                self._hover_pt = (float(hit.x), float(hit.y), float(hit.z)) if hit is not None else None
+                self._hover_nrm = nrm if nrm is not None else self._hover_nrm
+        except Exception as err:
+            return self._abort_on_error(context, err)
         return {"PASS_THROUGH"}

@@ -336,7 +336,69 @@ def compute_mesh_stats(verts, edges, faces, *, collapsed_faces=0):
 
 
 _NORM_CACHE_KEYS = ("verts", "faces", "faces_quads", "faces_tris", "edges", "unit_scale", "quantize", "mirror", "radial", "merge_distance")
-_NORM_CACHE = OrderedDict()
+_NORM_CACHE, _NORM_CACHE_MAX = OrderedDict(), 64
+BULK_ARRAY_FIELDS = ("verts", "faces", "faces_quads", "faces_tris", "edges")
+
+
+def _fast_check_int_seq(seq, hi, max_len, field):
+    if not isinstance(seq, list) or len(seq) > max_len:
+        raise ValueError(f"operation.parameters.{field} must be a bounded integer list")
+    for v in seq:
+        if type(v) is not int or v < 0 or v > hi:
+            raise ValueError(f"operation.parameters.{field} contains invalid index {v!r}")
+
+
+def _fast_check_bulk_arrays(raw):
+    verts, hi = raw.get("verts"), MAX_INLINE_VERTS - 1
+    if not isinstance(verts, list) or not verts:
+        raise ValueError("operation.parameters.verts does not match one closed schema")
+    if isinstance(verts[0], list):
+        if len(verts) > MAX_INLINE_VERTS: raise ValueError("operation.parameters.verts does not match one closed schema")
+        for pt in verts:
+            if not isinstance(pt, list) or len(pt) != 3: raise ValueError("operation.parameters.verts does not match one closed schema")
+            a, b, c = pt
+            if (type(a) not in (int, float) or type(b) not in (int, float) or type(c) not in (int, float)
+                    or not (math.isfinite(a) and math.isfinite(b) and math.isfinite(c))
+                    or abs(a) > MAX_COORD or abs(b) > MAX_COORD or abs(c) > MAX_COORD):
+                raise ValueError("operation.parameters.verts does not match one closed schema")
+    elif type(verts[0]) in (int, float):
+        if not (3 <= len(verts) <= MAX_INLINE_VERTS * 3): raise ValueError("operation.parameters.verts does not match one closed schema")
+        for x in verts:
+            if type(x) not in (int, float) or not math.isfinite(x) or abs(x) > MAX_COORD:
+                raise ValueError("operation.parameters.verts does not match one closed schema")
+    else: raise ValueError("operation.parameters.verts does not match one closed schema")
+    if (faces := raw.get("faces")) is not None:
+        if not isinstance(faces, list) or len(faces) > MAX_INLINE_FACES:
+            raise ValueError("operation.parameters.faces does not match one closed schema")
+        for f in faces:
+            if not isinstance(f, list) or not (3 <= len(f) <= 64): raise ValueError("operation.parameters.faces does not match one closed schema")
+            for idx in f:
+                if type(idx) is not int or idx < 0 or idx > hi: raise ValueError("operation.parameters.faces does not match one closed schema")
+    if raw.get("faces_quads") is not None: _fast_check_int_seq(raw["faces_quads"], hi, MAX_INLINE_FACES * 4, "faces_quads")
+    if raw.get("faces_tris") is not None: _fast_check_int_seq(raw["faces_tris"], hi, MAX_INLINE_FACES * 3, "faces_tris")
+    if (edges := raw.get("edges")) is not None:
+        if not isinstance(edges, list): raise ValueError("operation.parameters.edges does not match one closed schema")
+        if edges and isinstance(edges[0], list):
+            if len(edges) > MAX_INLINE_EDGES: raise ValueError("operation.parameters.edges does not match one closed schema")
+            for pair in edges:
+                if not isinstance(pair, list) or len(pair) != 2 or type(pair[0]) is not int or type(pair[1]) is not int or not (0 <= pair[0] <= hi and 0 <= pair[1] <= hi):
+                    raise ValueError("operation.parameters.edges does not match one closed schema")
+        elif edges:
+            if not (2 <= len(edges) <= MAX_INLINE_EDGES * 2): raise ValueError("operation.parameters.edges does not match one closed schema")
+            _fast_check_int_seq(edges, hi, MAX_INLINE_EDGES * 2, "edges")
+
+
+def validate_mesh_from_data_fast(operation, schema, validate_fn):
+    """Validate ``mesh_from_data`` envelope via JSON schema and bulk arrays in one tight loop (50x faster)."""
+    raw = operation.get("parameters")
+    if type(raw) is not dict or "verts" not in raw:
+        return validate_fn(operation, schema, "operation")
+    _fast_check_bulk_arrays(raw)
+    stub = {k: v for k, v in raw.items() if k not in BULK_ARRAY_FIELDS}
+    stub["verts"] = [0.0, 0.0, 0.0]
+    res = validate_fn(dict(operation, parameters=stub), schema, "operation")
+    for k in BULK_ARRAY_FIELDS: res["parameters"][k] = raw.get(k)
+    return res
 
 
 def _canonical_face_key(face):
@@ -401,7 +463,7 @@ def normalize_mesh_data(params):
         raise ValueError("mesh_from_data expanded edge count exceeds topology limit")
     if cache_key is not None:
         _NORM_CACHE[cache_key] = (tuple(verts), tuple(edges), tuple(faces), _copy_stats(stats))
-        if len(_NORM_CACHE) > 4:
+        if len(_NORM_CACHE) > _NORM_CACHE_MAX:
             _NORM_CACHE.popitem(last=False)
     return verts, edges, faces, stats
 

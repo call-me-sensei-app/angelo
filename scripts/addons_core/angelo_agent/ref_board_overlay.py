@@ -248,11 +248,14 @@ def audit_meshes_five_views(
         mode = "REFERENCE_MESH"
 
     mm_per_px = (2.0 * half_ext * 1000.0) / float(max(1, int(resolution) - 1))
-    per_view, gaps_in, gaps_out = {}, [], []
+    per_view, gaps_in, gaps_out, compared_n = {}, [], [], 0
     min_iou, worst_p95, all_passed = 1.0, 0.0, True
 
     for vid in views:
         vkey = str(vid).upper()
+        if mode == "REFERENCE_IMAGES" and vkey not in img_masks:
+            per_view[vid] = {"status": "not_compared", "source": "NONE", "passed": None}
+            continue
         m_t, d_t = rasterize_ortho_silhouette(tv, tt, vid, center, half_ext, resolution=resolution)
         if vkey in img_masks:
             m_r, d_r, v_src = img_masks[vkey], np.zeros_like(d_t), "REFERENCE_IMAGE"
@@ -265,6 +268,7 @@ def audit_meshes_five_views(
         mean_mm, p95_mm, max_mm = mean_px * mm_per_px, p95_px * mm_per_px, max_px * mm_per_px
         v_pass = (iou >= float(iou_min)) and (p95_mm <= float(p95_mm_max))
         min_iou, worst_p95, all_passed = min(min_iou, iou), max(worst_p95, p95_mm), all_passed and v_pass
+        compared_n += 1
         in_ys, in_xs = np.nonzero(m_r & (~m_t))
         out_ys, out_xs = np.nonzero(m_t & (~m_r))
         for xs, ys, dep, dst in ((in_xs, in_ys, d_r, gaps_in), (out_xs, out_ys, d_t, gaps_out)):
@@ -272,10 +276,12 @@ def audit_meshes_five_views(
                 ix, iy = int(xs[k]), int(ys[k])
                 dst.append(_unproject_pixel(ix, iy, dep[iy, ix], vid, center, half_ext, resolution))
         per_view[vid] = {
-            "iou": round(iou, 4), "mean_mm": round(mean_mm, 3), "p95_mm": round(p95_mm, 3),
+            "status": "compared", "iou": round(iou, 4), "mean_mm": round(mean_mm, 3), "p95_mm": round(p95_mm, 3),
             "max_mm": round(max_mm, 3), "in_pixels": int(len(in_xs)), "out_pixels": int(len(out_xs)),
             "source": v_src, "passed": v_pass,
         }
+    if compared_n == 0:
+        min_iou, all_passed = 0.0, False
 
     tri_count = int(len(tt))
     within_budget = tri_count <= int(tri_budget)
@@ -378,40 +384,43 @@ def install_pending_ref_board_overlay(stage, live_scene=None, undo_journal=None)
 def load_reference_board_images(scene, image_paths_by_view, *, target_height_m=1.70, distance_m=1.20):
     """Create camera-matched orthographic EMPTY reference image planes for FRONT/BACK/LEFT/RIGHT/TOP."""
     import bpy
-    from . import policy_deny_read
-    if scene is None:
-        raise ValueError("load_reference_board_images requires a valid scene")
+    from . import policy_deny_read, refusal_codes, v300_path_guard
+    from .refusal_codes import RefusalError
+    if scene is None: raise ValueError("load_reference_board_images requires a valid scene")
     h, d = max(0.1, float(target_height_m)), max(0.1, float(distance_m))
     transforms = {
         "FRONT": ((0.0, d, h * 0.5), (math.pi * 0.5, 0.0, 0.0)), "BACK": ((0.0, -d, h * 0.5), (math.pi * 0.5, 0.0, math.pi)),
         "LEFT": ((-d, 0.0, h * 0.5), (math.pi * 0.5, 0.0, -math.pi * 0.5)), "RIGHT": ((d, 0.0, h * 0.5), (math.pi * 0.5, 0.0, math.pi * 0.5)),
         "TOP": ((0.0, 0.0, -0.05), (0.0, 0.0, 0.0)),
     }
-    for raw_view, raw_path in (image_paths_by_view or {}).items():
-        if str(raw_view).upper() in transforms and raw_path and policy_deny_read.denies(Path(str(raw_path)).expanduser()):
-            raise policy_deny_read.Denied(policy_deny_read.TOOL_DENIED)
-    col = bpy.data.collections.get("Angelo_RefBoard") or bpy.data.collections.new("Angelo_RefBoard")
-    if col.name not in scene.collection.children:
-        scene.collection.children.link(col)
-    loaded_views, obj_names, missing = [], [], []
+    validated = []
     for raw_view, raw_path in (image_paths_by_view or {}).items():
         vid = str(raw_view).upper()
-        if vid not in transforms or not raw_path:
-            continue
-        p = Path(str(raw_path)).expanduser()
-        if not p.is_file():
-            missing.append(str(p)); continue
+        if vid not in transforms or not raw_path: continue
+        raw_text = str(raw_path).strip()
+        abs_text = bpy.path.abspath(raw_text) if hasattr(getattr(bpy, "path", None), "abspath") else raw_text
+        try:
+            resolved = v300_path_guard.require_read_path(abs_text or raw_text, forbid_symlinks=True)
+        except RefusalError as err:
+            if str(err) == policy_deny_read.TOOL_DENIED:
+                raise refusal_codes.coded(policy_deny_read.Denied(policy_deny_read.TOOL_DENIED), "READ_ONLY") from err
+            raise
+        if not resolved.is_file():
+            raise FileNotFoundError(f"Reference image not found for {vid}: {resolved.name}")
+        validated.append((vid, resolved))
+    col = bpy.data.collections.get("Angelo_RefBoard") or bpy.data.collections.new("Angelo_RefBoard")
+    if col.name not in scene.collection.children: scene.collection.children.link(col)
+    loaded_views, obj_names = [], []
+    for vid, p in validated:
         img, name = bpy.data.images.load(str(p), check_existing=True), f"Angelo_Ref_{vid}"
         emp = scene.objects.get(name) or bpy.data.objects.get(name)
-        if emp is None or emp.type != "EMPTY":
-            emp = bpy.data.objects.new(name, None); col.objects.link(emp)
-        elif emp.name not in col.objects:
-            col.objects.link(emp)
+        if emp is None or emp.type != "EMPTY": emp = bpy.data.objects.new(name, None); col.objects.link(emp)
+        elif emp.name not in col.objects: col.objects.link(emp)
         emp.empty_display_type, emp.data, emp.empty_display_size = "IMAGE", img, h
         emp.use_empty_image_alpha, emp.color = True, (1.0, 1.0, 1.0, 0.55)
         emp.location, emp.rotation_euler = transforms[vid]
         loaded_views.append(vid); obj_names.append(emp.name)
-    return {"loaded_views": loaded_views, "objects": obj_names, "missing_paths": missing}
+    return {"loaded_views": loaded_views, "objects": obj_names, "missing_paths": []}
 
 
 def export_pre_review_audit_sheet(obj, report, out_path=None):
@@ -461,10 +470,7 @@ def clear_overlay():
     viewport_hud.tag_3d_redraw()
 
 
-def _on_load_pre(*_args):
-    clear_overlay()
-
-
+def _on_load_pre(*_args): clear_overlay()
 _on_load_pre._bpy_persistent = True
 
 

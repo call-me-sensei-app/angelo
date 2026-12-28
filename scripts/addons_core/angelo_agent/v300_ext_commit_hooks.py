@@ -36,9 +36,12 @@ def _live(originals, aliases, live_scene, ref):
         return None
     scene_objs = getattr(live_scene, "objects", None)
     data_objs = getattr(getattr(bpy, "data", None), "objects", None)
+    bare = ref.lstrip("$") if isinstance(ref, str) else ref
     return (
         originals.get(ref)
         or aliases.get(ref)
+        or (aliases.get(bare) if bare != ref else None)
+        or (aliases.get(f"${bare}") if isinstance(bare, str) else None)
         or (scene_objs.get(ref) if scene_objs is not None else None)
         or (data_objs.get(ref) if data_objs is not None else None)
     )
@@ -230,6 +233,269 @@ def apply_ext(stage, live_scene, record_remove_objects, undo_journal=None, commi
             _record_receipt(receipts, "v300_jewelry_live", j_res if j_res is not None else {
                 "added": [o.name for o in added_objs],
             })
+
+    # 4.0: Whitewater & Animated OpenVDB Sequence live post-commit hooks
+    if ex.get("v400_whitewater_builds"):
+        from .studios.sim_cache.ops import materialize_whitewater_layers
+        for item in ex["v400_whitewater_builds"]:
+            parent_o = live_scene.objects.get(item.get("parent_name", ""))
+            before_objs = set(live_scene.objects)
+            before_ngs = set(bpy.data.node_groups)
+            before_mats = set(bpy.data.materials)
+            ww_obj = materialize_whitewater_layers(
+                live_scene, item["name"], item["pos"], item["vel"], item["kinds"], item["life"],
+                parent=parent_o, radius=float(item.get("radius", 0.035)),
+            )
+            added = [o for o in live_scene.objects if o not in before_objs]
+            record_remove_objects(undo_journal, added,
+                                  extra_materials=[m for m in bpy.data.materials if m not in before_mats],
+                                  extra_node_groups=[g for g in bpy.data.node_groups if g not in before_ngs])
+            _record_receipt(receipts, "v400_whitewater_builds", {"object": ww_obj.name, "particles": int(len(item["pos"]))})
+
+    if ex.get("v400_vdb_seq_builds"):
+        from .fluid_vdb_coupling import export_sparse_smoke_vdb_sequence, materialize_smoke_vdb_volume
+        for item in ex["v400_vdb_seq_builds"]:
+            before_objs = set(live_scene.objects)
+            before_mats = set(bpy.data.materials)
+            seq_info = export_sparse_smoke_vdb_sequence(
+                item["frame_grids"], item["domain_size_m"], item["out_dir"],
+                prefix=item["name"], frame_start=item["frame_start"], fps=item["fps"], params=item["params"],
+            )
+            if not seq_info or not seq_info.get("first_vdb_path"):
+                raise RefusalError(
+                    f"fluid_vdb_sequence failed to export VDB sequence for {item.get('name', 'domain')!r}",
+                    code="INTERNAL_ERROR",
+                )
+            vol_obj = materialize_smoke_vdb_volume(
+                live_scene, item["name"], seq_info["first_vdb_path"], item["domain_size_m"],
+                blackbody=bool(item.get("blackbody", True)),
+                is_sequence=True, frame_duration=seq_info["frame_count"], frame_start=item["frame_start"],
+            )
+            added = [o for o in live_scene.objects if o not in before_objs]
+            record_remove_objects(undo_journal, added,
+                                  extra_materials=[m for m in bpy.data.materials if m not in before_mats])
+            _record_receipt(receipts, "v400_vdb_seq_builds", {"object": vol_obj.name, **seq_info})
+
+    # 4.0: Unified transactional post-commit executor for all staged v4.0.0 studio actions
+    if ex.get("v400_live_ops"):
+        from .action_v400_registry import (
+            _READ_ONLY_V400_OPS,
+            _raise_if_failed,
+            dispatch_v400_live,
+            resolve_v400_operation_refs,
+        )
+
+        class _LiveV400Context:
+            is_live_card = True
+            is_read_only = False
+
+            def __init__(self, scene, uj):
+                self.scene = scene
+                self.view_layer = scene.view_layers[0] if getattr(scene, "view_layers", None) else None
+                self.active_object = getattr(getattr(self.view_layer, "objects", None), "active", None)
+                self.selected_objects = [o for o in scene.objects if o.select_get()] if bpy is not None else []
+                self.undo_journal = uj
+                self.disk_journal = []
+
+        _PURELY_ADDITIVE_V400_OPS = frozenset({
+            ("gnm_head_studio", "GENERATE_HEAD"),
+            ("gnm_head_studio", "PHOTO_TO_HEAD"),
+            ("arch_interior_suite", "FLOOR_GENERATOR"),
+            ("arch_interior_suite", "MOLDING_MILLWORK"),
+            ("print_prep_ops", "THREADED_BOLT"),
+            ("print_prep_ops", "THREADED_NUT"),
+            ("print_prep_ops", "SNAP_FIT"),
+            ("print_prep_ops", "LIVING_HINGE"),
+            ("print_prep_ops", "GRIDFINITY_BIN"),
+            ("print_prep_ops", "GRIDFINITY_BASEPLATE"),
+            ("product_viz_ops", "CREATE_DIELINE"),
+            ("puppet_25d_ops", "BUILD_PUPPET"),
+            ("gsplat_rig_ops", "MESH_TO_ANIMATED_SPLATS"),
+            ("crowd_studio_ops", "CREATE_CROWD"),
+        })
+        _JOURNALED_V400_OPS = frozenset({
+            ("motion_ref_deck_ops", "BOARD_EDIT"),
+            ("motion_ref_deck_ops", "CLIP_ADD"),
+            ("motion_ref_deck_ops", "CLIP_SET"),
+            ("motion_ref_deck_ops", "CLIP_REMOVE"),
+            ("motion_ref_deck_ops", "PLAYBACK_SET"),
+            ("motion_ref_deck_ops", "ANNOTATE"),
+        })
+
+        for item in ex["v400_live_ops"]:
+            op_copy = resolve_v400_operation_refs(
+                item["operation"],
+                lambda ref: _live(originals, aliases, live_scene, ref),
+            )
+            op_kind = op_copy["kind"]
+            op_name = str((op_copy.get("parameters") or {}).get("operation") or "").upper()
+            before_objs = set(live_scene.objects)
+            before_colls = set(bpy.data.collections) if bpy is not None else set()
+            before_meshes = set(bpy.data.meshes) if bpy is not None else set()
+            before_pcs = set(bpy.data.pointclouds) if (bpy is not None and hasattr(bpy.data, "pointclouds")) else set()
+            before_arms = set(bpy.data.armatures) if bpy is not None else set()
+            before_curves = set(bpy.data.curves) if bpy is not None else set()
+            before_mats = set(bpy.data.materials) if bpy is not None else set()
+            before_ngs = set(bpy.data.node_groups) if bpy is not None else set()
+            before_actions = set(bpy.data.actions) if bpy is not None else set()
+            before_imgs = set(bpy.data.images) if bpy is not None else set()
+            _cyc = getattr(live_scene, "cycles", None)
+            before_pf_bounces = (
+                int(_cyc.transparent_max_bounces)
+                if (op_kind == "painterly_foliage_ops" and _cyc is not None and hasattr(_cyc, "transparent_max_bounces"))
+                else None
+            )
+            prev_peel_prop = live_scene.get("angelo_photo_peel_v1") if op_kind == "photo_peel_ops" else None
+            had_peel_prop = ("angelo_photo_peel_v1" in live_scene) if op_kind == "photo_peel_ops" else False
+            live_ctx = _LiveV400Context(live_scene, undo_journal)
+            res = None
+            try:
+                res = dispatch_v400_live(live_ctx, op_copy)
+            finally:
+                if undo_journal is not None and op_kind == "photo_peel_ops" and (op_kind, op_name) not in _READ_ONLY_V400_OPS:
+                    def _rb_peel_prop(scn=live_scene, had=had_peel_prop, prev=prev_peel_prop):
+                        if had:
+                            scn["angelo_photo_peel_v1"] = prev
+                        elif "angelo_photo_peel_v1" in scn:
+                            del scn["angelo_photo_peel_v1"]
+                    undo_journal.append(_rb_peel_prop)
+                added_objs = [o for o in live_scene.objects if o not in before_objs]
+                extra_mats = [m for m in bpy.data.materials if m not in before_mats] if bpy is not None else []
+                extra_ngs = [g for g in bpy.data.node_groups if g not in before_ngs] if bpy is not None else []
+                record_remove_objects(undo_journal, added_objs, extra_materials=extra_mats, extra_node_groups=extra_ngs)
+                op_params = op_copy.get("parameters") or {}
+                is_blend_compact_in_place = op_kind == "blend_compact_ops" and bool(op_params.get("in_place", False))
+                if undo_journal is not None and bpy is not None and not is_blend_compact_in_place:
+                    added_acts = [a.name for a in bpy.data.actions if a not in before_actions]
+                    added_imgs = [im.name for im in bpy.data.images if im not in before_imgs]
+                    added_mes = [m.name for m in bpy.data.meshes if m not in before_meshes]
+                    added_pcs = [pc.name for pc in getattr(bpy.data, "pointclouds", ()) if pc not in before_pcs]
+                    added_arms = [ar.name for ar in bpy.data.armatures if ar not in before_arms]
+                    added_crvs = [cr.name for cr in bpy.data.curves if cr not in before_curves]
+                    added_colls = [c.name for c in bpy.data.collections if c not in before_colls]
+                    if added_acts or added_imgs or added_mes or added_pcs or added_arms or added_crvs or added_colls:
+                        def _rb_v400_ids(anms=added_acts, inms=added_imgs, mnms=added_mes, pcnms=added_pcs, armnms=added_arms, crnms=added_crvs, cnms=added_colls):
+                            for an in anms:
+                                a = bpy.data.actions.get(an)
+                                if a is not None:
+                                    bpy.data.actions.remove(a, do_unlink=True)
+                            for imn in inms:
+                                im = bpy.data.images.get(imn)
+                                if im is not None:
+                                    bpy.data.images.remove(im, do_unlink=True)
+                            for mn in mnms:
+                                m = bpy.data.meshes.get(mn)
+                                if m is not None and m.users == 0:
+                                    bpy.data.meshes.remove(m)
+                            for pcn in pcnms:
+                                pc = bpy.data.pointclouds.get(pcn)
+                                if pc is not None and pc.users == 0:
+                                    bpy.data.pointclouds.remove(pc)
+                            for arn in armnms:
+                                ar = bpy.data.armatures.get(arn)
+                                if ar is not None and ar.users == 0:
+                                    bpy.data.armatures.remove(ar)
+                            for crn in crnms:
+                                cr = bpy.data.curves.get(crn)
+                                if cr is not None and cr.users == 0:
+                                    bpy.data.curves.remove(cr)
+                            for cn in cnms:
+                                co = bpy.data.collections.get(cn)
+                                if co is not None and len(co.objects) == 0 and len(co.children) == 0:
+                                    bpy.data.collections.remove(co)
+                        undo_journal.append(_rb_v400_ids)
+                # Clean up any newly written disk files/directories on rollback when no pre-existing targets were overwritten.
+                if undo_journal is not None and live_ctx.disk_journal:
+                    from pathlib import Path as _Path
+                    import shutil as _shutil
+                    written_paths = list(live_ctx.disk_journal)
+
+                    def _rb_disk_files(paths=written_paths):
+                        for fp_s in reversed(paths):
+                            try:
+                                p_del = _Path(fp_s)
+                                if p_del.is_symlink():
+                                    continue
+                                if p_del.is_file():
+                                    p_del.unlink()
+                                elif p_del.is_dir():
+                                    _shutil.rmtree(p_del, ignore_errors=True)
+                            except OSError:
+                                pass
+
+                    undo_journal.append(_rb_disk_files)
+                if undo_journal is not None and before_pf_bounces is not None:
+                    cur_cyc = getattr(live_scene, "cycles", None)
+                    if cur_cyc is not None and hasattr(cur_cyc, "transparent_max_bounces") and int(cur_cyc.transparent_max_bounces) != before_pf_bounces:
+                        def _rb_pf_bounces(sc=live_scene, prev_b=before_pf_bounces):
+                            c = getattr(sc, "cycles", None)
+                            if c is not None and hasattr(c, "transparent_max_bounces"):
+                                c.transparent_max_bounces = prev_b
+                        undo_journal.append(_rb_pf_bounces)
+                # Honest rollback reporting: if an in-place/external v4.0.0 op ran and a later op fails,
+                # signal rollback_errors so program_commit sets partial_changes_possible instead of rollback_restored.
+                is_pure_disk_export = (
+                    op_kind == "blend_compact_ops"
+                    and not is_blend_compact_in_place
+                    and bool(live_ctx.disk_journal)
+                )
+                from .studios.painterly_foliage import spec as _pfol_spec
+                is_pure_add = (
+                    (op_kind, op_name) in _PURELY_ADDITIVE_V400_OPS
+                    or (op_kind == "rig_anim_studio_ops" and op_name == "RIG_BLUEPRINT_BUILD" and not op_params.get("armature"))
+                    or (op_kind, op_name) in _READ_ONLY_V400_OPS
+                    or (op_kind, op_name) in _JOURNALED_V400_OPS
+                    or (op_kind == "gsplat_rig_ops" and op_name == "OPTIMIZE_SPLATS" and not bool(op_params.get("in_place", False)))
+                    or is_pure_disk_export
+                    or (op_kind == "painterly_foliage_ops" and op_name == "CREATE_TREE" and not _pfol_spec.resolve_op_bool(op_name, op_params, "add_to_foliage_palette"))
+                    or (op_kind == "painterly_foliage_ops" and op_name == "DRESS_PROXY" and not _pfol_spec.resolve_op_bool(op_name, op_params, "in_place") and not _pfol_spec.resolve_op_bool(op_name, op_params, "add_to_foliage_palette"))
+                    or (op_kind == "painterly_foliage_ops" and op_name == "RESTYLE_MESH" and not _pfol_spec.resolve_op_bool(op_name, op_params, "in_place"))
+                    or (op_kind == "painterly_foliage_ops" and op_name == "BAKE_GAME_READY" and str(op_params.get("export_format") or "NONE").upper() == "NONE")
+                    or (op_kind == "treegen_studio" and op_name in {"GROW_PLANT", "GROW_GROUND", "GENERATE_WATER", "IMPORT_TREEGEN"} and not bool(op_params.get("add_to_palette", False)) and not bool(op_params.get("save_asset", False)))
+                )
+                has_ext = bool(isinstance(res, dict) and res.get("external_effects")) and not is_pure_disk_export
+                if undo_journal is not None and (not is_pure_add or has_ext):
+                    def _rb_mark_partial(k=op_kind, n=op_name):
+                        raise RuntimeError(f"v4.0.0 {k}/{n} performed in-place or external edits requiring checkpoint recovery")
+                    undo_journal.append(_rb_mark_partial)
+            _raise_if_failed(op_kind, op_copy, res, context=live_ctx)
+            if op_kind in {"puppet_25d_ops", "rig_anim_studio_ops"} and isinstance(res, dict):
+                alias_k = (op_copy.get("parameters") or {}).get("alias")
+                meas = res.get("measured") or {}
+                created_arm_nm = meas.get("armature") or meas.get("puppet_armature")
+                if alias_k and created_arm_nm and created_arm_nm in live_scene.objects:
+                    aliases[str(alias_k).lstrip("$")] = live_scene.objects[created_arm_nm]
+            if op_kind == "gsplat_rig_ops" and isinstance(res, dict):
+                alias_k = (op_copy.get("parameters") or {}).get("alias")
+                meas = res.get("measured") or {}
+                created_sp_nm = meas.get("splat_object")
+                if alias_k and created_sp_nm and created_sp_nm in live_scene.objects:
+                    aliases[str(alias_k).lstrip("$")] = live_scene.objects[created_sp_nm]
+            if op_kind == "painterly_foliage_ops" and isinstance(res, dict):
+                alias_k = (op_copy.get("parameters") or {}).get("alias")
+                meas = res.get("measured") or {}
+                created_pf_nm = (meas.get("root_object") if op_name == "CREATE_TREE" else None) or meas.get("object")
+                if alias_k and created_pf_nm and created_pf_nm in live_scene.objects:
+                    aliases[str(alias_k).lstrip("$")] = live_scene.objects[created_pf_nm]
+            if op_kind == "crowd_studio_ops" and isinstance(res, dict):
+                alias_k = (op_copy.get("parameters") or {}).get("alias")
+                meas = res.get("measured") or {}
+                created_cr_nm = meas.get("crowd_object")
+                if alias_k and created_cr_nm and created_cr_nm in live_scene.objects:
+                    aliases[str(alias_k).lstrip("$")] = live_scene.objects[created_cr_nm]
+            if op_kind == "painterly_studio_ops" and isinstance(res, dict):
+                alias_k = (op_copy.get("parameters") or {}).get("alias")
+                meas = res.get("measured") or {}
+                shells_l = meas.get("shells") or ()
+                created_sh_nm = shells_l[0].get("shell_object") if (shells_l and isinstance(shells_l[0], dict)) else None
+                if alias_k and created_sh_nm and created_sh_nm in live_scene.objects:
+                    aliases[str(alias_k).lstrip("$")] = live_scene.objects[created_sh_nm]
+            if op_kind == "treegen_studio" and isinstance(res, dict):
+                alias_k = (op_copy.get("parameters") or {}).get("alias")
+                created_tg_nm = (res.get("details") or {}).get("object")
+                if alias_k and created_tg_nm and created_tg_nm in live_scene.objects:
+                    aliases[str(alias_k).lstrip("$")] = live_scene.objects[created_tg_nm]
+            _record_receipt(receipts, "v400_live_ops", {"kind": op_kind, **(res if isinstance(res, dict) else {"result": res})})
 
     if receipts:
         ex["v300_live_receipts"] = receipts

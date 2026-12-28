@@ -21,7 +21,7 @@ import uuid
 
 from .external_clients import AppRegistry
 from .external_mcp_agent import NOT_OPEN, _agent_failure
-from .external_mcp_tools import DIRECT_NAMES
+from . import external_mcp_tools as _mcp_tools
 
 SLICE_WAIT = 15.0        # Per-request long-poll slice while waiting on approval or long work.
 MAX_DIRECT_WAIT = 600.0  # Total MCP launcher wait cap across long-poll slices (approval timeout governs in host).
@@ -37,7 +37,10 @@ def _direct_result(envelope, *, tool=None, arguments=None):
             if "recovery_hint" not in res:
                 try:
                     from .agent_catalog_ux import build_recovery_hint
-                    hint = build_recovery_hint(tool, arguments, str(envelope.get("message") or res.get("error") or ""))
+                    hint = build_recovery_hint(
+                        tool, arguments, str(envelope.get("message") or res.get("error") or ""),
+                        failed_operation=res.get("failed_operation"),
+                    )
                     if hint:
                         res["recovery_hint"] = hint
                         envelope = dict(envelope, result=res)
@@ -78,12 +81,23 @@ class DirectTools:
     def direct(self, identity, name, arguments, params):
         """Run one direct Angelo tool or ``angelo_part_*`` lifecycle tool."""
         call_args = dict(arguments) if isinstance(arguments, dict) else {}
-        part = call_args.pop("part", None) if name in DIRECT_NAMES else None
+        part = call_args.pop("part", None) if name in _mcp_tools.DIRECT_NAMES else None
 
         # If a --background file session is open (or recently expired without explicit close/reopen) and no GUI part
         # was named, route directly to it — never silently falling through an expired background session to the GUI.
         background = self._get_background() if hasattr(self, "_get_background") else getattr(self, "_background_session", None)
-        if background is not None and part is None and name in DIRECT_NAMES:
+        if part is not None and getattr(self, "_active_mode", lambda: "compact")() == "headless":
+            return _direct_result({
+                "code": "not_available",
+                "message": "Parallel part= routing requires Angelo's desktop host and is unavailable in --mode headless.",
+            })
+        if part is not None and (background is not None or getattr(self, "_background_expired", False)):
+            return _direct_result({
+                "code": "SESSION_MISMATCH",
+                "message": ("Parallel part= targets Angelo's desktop window, not the active background file session. "
+                            "Omit part= to act on the open background file, or call angelo_close_file first."),
+            })
+        if background is not None and part is None and name in _mcp_tools.DIRECT_NAMES:
             defer = getattr(self, "_defer_transport_delivery", None)
             if callable(defer) and defer():
                 # Synchronize ONLY background worker calls (never angelo_stop) with any preceding
@@ -97,11 +111,17 @@ class DirectTools:
                     self._register_delivery_hook(identity, hooks[0])
                 return _direct_result(envelope, tool=name, arguments=call_args)
             return _direct_result(self.background_call(name, call_args), tool=name, arguments=call_args)
-        if part is None and name in DIRECT_NAMES and getattr(self, "_background_expired", False):
+        if part is None and name in _mcp_tools.DIRECT_NAMES and getattr(self, "_background_expired", False):
             return _direct_result({
                 "code": "no_file",
                 "message": ("The background file session ended (idle timeout or disconnected); call angelo_open_file "
                             "to open a file again, or call angelo_close_file to switch back to Angelo's open window."),
+            })
+        if part is None and getattr(self, "_active_mode", lambda: "compact")() == "headless":
+            return _direct_result({
+                "code": "no_file",
+                "message": ("No background .blend session is open in --mode headless; call angelo_open_file first "
+                            "(a non-existent .blend path lazily creates a new blank scene)."),
             })
 
         call_id = uuid.uuid4().hex

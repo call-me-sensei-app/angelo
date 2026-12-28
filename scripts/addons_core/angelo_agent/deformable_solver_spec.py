@@ -95,6 +95,7 @@ DEFORMABLE_SIM_SCHEMA = obj({
     "iterations": integer(2, 32, 6),
     "chebyshev_rho": number(0.0, 0.992, 0.0),
     "strain_limit": number(0.0, 2.0, 0.0),
+    "local_sleep_steps": integer(0, 36000, 0),
     "crossing_repair": boolean(False),
     "init_mode": enum(DEFORMABLE_INIT_MODES, "ADAPTIVE"),
     "gravity_z": number(-30.0, 30.0, -9.81),
@@ -135,10 +136,12 @@ DEFORMABLE_NOTES = {
         "deformable_physics_sim: runs unified incremental-potential cloth and volumetric tetrahedral "
         "soft-body physics with swept Divide-and-Truncate (DAT) separating-plane contact truncation, moving "
         "collider Joint DAT, coupled multi-layer self-collision with cloth-to-cloth friction and optional "
-        "self-crossing repair, Chebyshev acceleration, optional unilateral strain limiting, force-limited soft "
-        "attachments (attach_max_force_n), loose-edge sewing springs, aerodynamic wind, vertex-group maps, "
-        "permanent plasticity, visual Geometry Nodes tearing, optional safe .npz learned-step weights, and "
-        "animated Shape Key or .pc2 Point Cache baking. AUTO uses each cloth mesh's fabric settings."
+        "self-crossing repair, Chebyshev acceleration, optional unilateral active-set strain limiting "
+        "(strain_limit > 1.0 or 0.0 to disable), opt-in deterministic local sleep (local_sleep_steps 0 or 2..36000; "
+        "active in ANALYTICAL optimizer_mode with static colliders, and requires >= 6 stationary substeps when self_collision=True), "
+        "force-limited soft attachments (attach_max_force_n), loose-edge sewing springs, aerodynamic wind, "
+        "vertex-group maps, permanent plasticity, visual Geometry Nodes tearing, optional safe .npz learned-step "
+        "weights, and animated Shape Key or .pc2 Point Cache baking. AUTO uses each cloth mesh's fabric settings."
     ),
 }
 
@@ -153,6 +156,12 @@ def canonical_deformable_sim(result, _raw=None):
         raise ValueError("deformable_physics_sim coupled_targets must not include target")
     if params["role"] == "COLLIDER":
         raise ValueError("deformable_physics_sim target role must be CLOTH or SOFT_BODY")
+    sl = float(params.get("strain_limit", 0.0))
+    if 0.0 < sl <= 1.0:
+        raise ValueError("deformable_physics_sim strain_limit must be 0.0 (disabled) or > 1.0")
+    lss = int(params.get("local_sleep_steps", 0))
+    if lss == 1 or lss < 0 or lss > 36000:
+        raise ValueError("deformable_physics_sim local_sleep_steps must be 0 (disabled) or in [2, 36000]")
 
 
 def deformable_spec_rules():

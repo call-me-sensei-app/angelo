@@ -154,6 +154,11 @@ def _handle(client, header, info=None, lookup=None, seq=None):   # engine_link_r
         facts.forget(_state["facts"], client); web_link_live.forget(client)
         from . import engine_link_bidirectional as _bidir
         _bidir.clear_sync_state(client)
+        try:
+            from .studios.rig_anim_studio.live_cage_stream import invalidate_client_topology
+            invalidate_client_topology(client)
+        except Exception:
+            pass
         found = _state["pending"]
         if found is not None and found["client"] == client:
             _withdraw()
@@ -166,10 +171,17 @@ def _handle(client, header, info=None, lookup=None, seq=None):   # engine_link_r
             _bidir.handle_inbound(bpy, srv, client, cinfo, header, scene=_followed(_window())[0])
         return
     if kind == "status":
-        if header.get("code") == "resync":   # A web page's delta didn't fit what it shows: a full frame now.
+        code = header.get("code")
+        if code == "resync":   # A web page's delta didn't fit what it shows: a full frame now.
             web_link_live.resync(client)
             _state["dirty_at"] = cadence.FORCED
             return
+        if code in {"cage_failed", "cage_topo_failed", "reimported", "previewed"}:
+            try:
+                from .studios.rig_anim_studio.live_cage_stream import invalidate_client_topology
+                invalidate_client_topology(client)
+            except Exception:
+                pass
         _state["reports"] = (_state["reports"] + [dict(header, client=client)])[-20:]
         if _state["session"] is not None and _state["server"] is not None:
             facts.from_editor(_state["facts"], _state["session"]["asset"], client, _state["server"].info_of(client),

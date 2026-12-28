@@ -19,11 +19,59 @@ except ImportError:
     bmesh = bpy = None
 
 SH_C0 = 0.28209479177387814
+_SPZ_COLOR_SCALE = 0.15  # Exact Niantic SPZ v2 / Blender 5.3 io/spz COLOR_SCALE (spz_read_common.hh)
 _SPZ_MAGIC = 0x5053474E  # "NGSP" little-endian (Niantic SPZ v2)
 _SPZ_VERSION = 2
 _MAX_SPZ_POINTS = 10_000_000
 _MAX_SPZ_BYTES = 512 * 1024 * 1024
 _SH_DEG_TO_BANDS = {0: 0, 1: 3, 2: 8, 3: 15}
+_SQRT1_2 = math.sqrt(0.5)
+_S3_2 = math.sqrt(3.0) * 0.5
+_S5_8 = math.sqrt(5.0 / 8.0)
+_S3_8 = math.sqrt(3.0 / 8.0)
+_S15_4 = math.sqrt(15.0) * 0.25
+
+# Exact real-SH rotation matrices for R_x(+pi/2) (SPZ RUB -> Blender RFU), matching
+# source/blender/io/spz/intern/spz_read_common.cc:ANALYTIC_ROTATE_PLUS_PI_HALF_ABOUT_X_TABLE.
+# Their exact transposes perform R_x(-pi/2) (Blender RFU -> SPZ RUB).
+_SPZ_SH_RX_PLUS_90 = (
+    np.array([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64),
+    np.array(
+        [
+            [0.0, 0.0, 0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, -0.5, 0.0, -_S3_2],
+            [-1.0, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, -_S3_2, 0.0, 0.5],
+        ],
+        dtype=np.float64,
+    ),
+    np.array(
+        [
+            [0.0, 0.0, 0.0, -_S5_8, 0.0, _S3_8, 0.0],
+            [0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, -_S3_8, 0.0, -_S5_8, 0.0],
+            [_S5_8, 0.0, _S3_8, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, -0.25, 0.0, -_S15_4],
+            [-_S3_8, 0.0, _S5_8, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, -_S15_4, 0.0, 0.25],
+        ],
+        dtype=np.float64,
+    ),
+)
+
+
+def _spz_rotate_sh_bands(sh_arr, *, inverse=False):
+    """Rotate ``(N, B, 3)`` SH coefficients by ``R_x(+pi/2)`` (SPZ->Blender) or ``R_x(-pi/2)`` (Blender->SPZ)."""
+    nb = sh_arr.shape[1]
+    out = np.empty_like(sh_arr, dtype=np.float64)
+    slices = ((0, 3, 0), (3, 8, 1), (8, 15, 2))
+    for s0, s1, band_idx in slices:
+        if nb < s1:
+            break
+        M = _SPZ_SH_RX_PLUS_90[band_idx].T if inverse else _SPZ_SH_RX_PLUS_90[band_idx]
+        out[:, s0:s1, :] = np.einsum("ij,njc->nic", M, sh_arr[:, s0:s1, :])
+    return out.astype(np.float32)
 
 
 def crop_mask(positions, *, mode="BOX", bounds=None, center=(0.0, 0.0, 0.0), radius=1.0,
@@ -201,19 +249,36 @@ def sample_mesh_to_splats(verts, faces, *, colors=None, target_splats=25000, see
 
 
 def write_spz_v2(filepath, positions, radiance_base, scales, rotations_wxyz, *, sh_bands=()):
-    """Write a compact gzipped SPZ v2 binary 3DGS file (~7x smaller than binary PLY), preserving SH bands."""
-    out_p = require_write_path(filepath)
+    """Write a spec-compliant Niantic SPZ v2 file (RUB coordinates, ``COLOR_SCALE=0.15``, SH bands 1..3).
+
+    Converts from Blender RFU ``(x, y, z)`` into standard SPZ RUB ``(x, z, -y)`` via ``R_x(-pi/2)`` so files
+    load directly into Blender 5.3's native C++ SPZ importer, PlayCanvas, Three.js, and Niantic tools.
+    """
+    out_p = require_write_path(filepath, forbid_symlinks=True)
     out_p.parent.mkdir(parents=True, exist_ok=True)
-    pos, base = np.asarray(positions, dtype=np.float32), np.asarray(radiance_base, dtype=np.float32)
-    sc, rot = np.asarray(scales, dtype=np.float32), np.asarray(rotations_wxyz, dtype=np.float32)
+    pos = np.nan_to_num(np.asarray(positions, dtype=np.float32).reshape(-1, 3), nan=0.0, posinf=0.0, neginf=0.0)
+    base = np.nan_to_num(np.asarray(radiance_base, dtype=np.float32).reshape(-1, 4), nan=0.0, posinf=0.0, neginf=0.0)
+    sc = np.nan_to_num(np.asarray(scales, dtype=np.float32).reshape(-1, 3), nan=1e-4, posinf=1.0, neginf=1e-4)
+    rot = np.nan_to_num(np.asarray(rotations_wxyz, dtype=np.float32).reshape(-1, 4), nan=0.0, posinf=0.0, neginf=0.0)
     n, frac_bits = len(pos), 12
-    qpos = np.clip(np.round(pos * float(1 << frac_bits)), -(1 << 23), (1 << 23) - 1).astype(np.int32)
+    # Convert Blender RFU -> SPZ RUB via R_x(-pi/2): (x, y, z) -> (x, z, -y)
+    pos_rub = np.column_stack([pos[:, 0], pos[:, 2], -pos[:, 1]]) if n > 0 else pos
+    qpos = np.clip(np.round(pos_rub * float(1 << frac_bits)), -(1 << 23), (1 << 23) - 1).astype(np.int32)
     pos_bytes = np.stack([(qpos & 0xFF).astype(np.uint8), ((qpos >> 8) & 0xFF).astype(np.uint8), ((qpos >> 16) & 0xFF).astype(np.uint8)], axis=2).tobytes()
-    alpha_u8 = np.clip(np.round(base[:, 3] * 255.0), 0, 255).astype(np.uint8).tobytes()
-    col_u8 = np.clip(np.round(np.clip(0.5 + SH_C0 * base[:, :3], 0.0, 1.0) * 255.0), 0, 255).astype(np.uint8).tobytes()
+    alpha_u8 = np.clip(np.round(np.clip(base[:, 3], 0.0, 1.0) * 255.0), 0, 255).astype(np.uint8).tobytes()
+    col_u8 = np.clip(np.round(np.clip(0.5 + _SPZ_COLOR_SCALE * base[:, :3], 0.0, 1.0) * 255.0), 0, 255).astype(np.uint8).tobytes()
     sc_u8 = np.clip(np.round((np.log(np.maximum(sc, 1e-6)) + 10.0) * 16.0), 0, 255).astype(np.uint8).tobytes()
-    rn = rot / np.maximum(np.linalg.norm(rot, axis=1, keepdims=True), 1e-12)
-    xyz = rn[:, 1:4] * np.where(rn[:, 0:1] < 0.0, -1.0, 1.0)
+    norms = np.linalg.norm(rot, axis=1, keepdims=True)
+    rn = np.where(norms > 1e-12, rot / np.maximum(norms, 1e-12), np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32))
+    # q_rub = q_Rx(-pi/2) * q_bl
+    w_b, x_b, y_b, z_b = rn[:, 0], rn[:, 1], rn[:, 2], rn[:, 3]
+    q_rub = np.column_stack([
+        _SQRT1_2 * (w_b + x_b),
+        _SQRT1_2 * (x_b - w_b),
+        _SQRT1_2 * (y_b + z_b),
+        _SQRT1_2 * (z_b - y_b),
+    ]) if n > 0 else rn
+    xyz = q_rub[:, 1:4] * np.where(q_rub[:, 0:1] < 0.0, -1.0, 1.0)
     rot_u8 = np.clip(np.round(xyz * 127.5 + 127.5), 0, 255).astype(np.uint8).tobytes()
     sh_deg, sh_bytes = 0, b""
     if sh_bands:
@@ -221,8 +286,12 @@ def write_spz_v2(filepath, positions, radiance_base, scales, rotations_wxyz, *, 
         sh_deg = 3 if nb >= 15 else (2 if nb >= 8 else (1 if nb >= 3 else 0))
         keep_b = _SH_DEG_TO_BANDS[sh_deg]
         if keep_b > 0:
-            sh_arr = np.stack([np.asarray(b, dtype=np.float32) for b in sh_bands[:keep_b]], axis=1)  # (N, B, 3)
-            sh_bytes = np.clip(np.round(sh_arr * 128.0 + 128.0), 0, 255).astype(np.uint8).tobytes()
+            sh_arr = np.stack(
+                [np.nan_to_num(np.asarray(b, dtype=np.float32).reshape(n, 3), nan=0.0, posinf=0.0, neginf=0.0) for b in sh_bands[:keep_b]],
+                axis=1,
+            )  # (N, B, 3)
+            sh_rub = _spz_rotate_sh_bands(sh_arr, inverse=True) if n > 0 else sh_arr
+            sh_bytes = np.clip(np.round(sh_rub * 128.0 + 128.0), 0, 255).astype(np.uint8).tobytes()
     header = struct.pack("<IIIBBBB", _SPZ_MAGIC, _SPZ_VERSION, n, sh_deg, frac_bits, 0, 0)
     with gzip.open(out_p, "wb", compresslevel=6) as gz:
         gz.write(header + pos_bytes + alpha_u8 + col_u8 + sc_u8 + rot_u8 + sh_bytes)
@@ -230,7 +299,7 @@ def write_spz_v2(filepath, positions, radiance_base, scales, rotations_wxyz, *, 
 
 
 def read_spz_v2(filepath):
-    """Read an Angelo / Niantic SPZ v2 ``.spz`` file with bounded gzip decompression & SH band preservation."""
+    """Read an Angelo / Niantic SPZ v2 ``.spz`` file into Blender RFU space with bounded gzip & SH support."""
     with gzip.open(Path(filepath), "rb") as gz:
         hdr = gz.read(16)
         if len(hdr) < 16:
@@ -252,17 +321,28 @@ def read_spz_v2(filepath):
     off = 0
     pb = np.frombuffer(raw, dtype=np.uint8, count=n * 9, offset=off).reshape(n, 3, 3); off += n * 9
     vals = pb[:, :, 0].astype(np.int32) | (pb[:, :, 1].astype(np.int32) << 8) | (pb[:, :, 2].astype(np.int32) << 16)
-    pos = np.where(vals >= (1 << 23), vals - (1 << 24), vals).astype(np.float32) / float(1 << frac_bits)
+    pos_rub = np.where(vals >= (1 << 23), vals - (1 << 24), vals).astype(np.float32) / float(1 << frac_bits)
+    # Convert SPZ RUB -> Blender RFU via R_x(+pi/2): (x, y, z) -> (x, -z, y)
+    pos = np.column_stack([pos_rub[:, 0], -pos_rub[:, 2], pos_rub[:, 1]]).astype(np.float32) if n > 0 else pos_rub
     alpha = np.frombuffer(raw, dtype=np.uint8, count=n, offset=off).astype(np.float32) / 255.0; off += n
-    rgb = np.frombuffer(raw, dtype=np.uint8, count=n * 3, offset=off).reshape(n, 3).astype(np.float32) / 255.0; off += n * 3
-    rad_base = np.column_stack([(rgb - 0.5) / SH_C0, alpha]).astype(np.float32)
+    col_enc = np.frombuffer(raw, dtype=np.uint8, count=n * 3, offset=off).reshape(n, 3).astype(np.float32) / 255.0; off += n * 3
+    rad_base = np.column_stack([(col_enc - 0.5) / _SPZ_COLOR_SCALE, alpha]).astype(np.float32)
     scales = np.exp(np.frombuffer(raw, dtype=np.uint8, count=n * 3, offset=off).reshape(n, 3).astype(np.float32) / 16.0 - 10.0).astype(np.float32); off += n * 3
     xyz = (np.frombuffer(raw, dtype=np.uint8, count=n * 3, offset=off).reshape(n, 3).astype(np.float32) - 127.5) / 127.5; off += n * 3
-    rots = np.concatenate([np.sqrt(np.maximum(0.0, 1.0 - np.sum(xyz * xyz, axis=1, keepdims=True))), xyz], axis=1).astype(np.float32)
+    w_r = np.sqrt(np.maximum(0.0, 1.0 - np.sum(xyz * xyz, axis=1)))
+    x_r, y_r, z_r = xyz[:, 0], xyz[:, 1], xyz[:, 2]
+    # q_bl = q_Rx(+pi/2) * q_rub
+    rots = np.column_stack([
+        _SQRT1_2 * (w_r - x_r),
+        _SQRT1_2 * (x_r + w_r),
+        _SQRT1_2 * (y_r - z_r),
+        _SQRT1_2 * (z_r + y_r),
+    ]).astype(np.float32) if n > 0 else np.zeros((0, 4), dtype=np.float32)
     sh_bands = []
     if sh_b > 0:
-        sh_all = (np.frombuffer(raw, dtype=np.uint8, count=n * sh_b * 3, offset=off).reshape(n, sh_b, 3).astype(np.float32) - 128.0) / 128.0
-        sh_bands = [sh_all[:, k, :] for k in range(sh_b)]
+        sh_rub = (np.frombuffer(raw, dtype=np.uint8, count=n * sh_b * 3, offset=off).reshape(n, sh_b, 3).astype(np.float32) - 128.0) / 128.0
+        sh_bl = _spz_rotate_sh_bands(sh_rub, inverse=False) if n > 0 else sh_rub
+        sh_bands = [sh_bl[:, k, :] for k in range(sh_b)]
     return {"positions": pos, "radiance_base": rad_base, "scales": scales, "rotations": rots, "sh_bands": sh_bands}
 
 
@@ -373,20 +453,27 @@ def make_relightable_gsplat_material(obj, *, relight_strength=0.85, roughness=0.
         an.data.foreach_set("vector", nrms.ravel())
 
     mat = bpy.data.materials.new(f"{obj.name}_RelightPBR")
-    mat.use_nodes = True
+    if mat.node_tree is None:
+        mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
-    n_rad = nt.nodes.new("ShaderNodeAttribute"); n_rad.attribute_name = "radiance"; n_rad.location = (-600, 120)
-    n_nrm = nt.nodes.new("ShaderNodeAttribute"); n_nrm.attribute_name = "normal"; n_nrm.location = (-600, -140)
-    n_bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled"); n_bsdf.location = (-220, 180)
+    n_rad = nt.nodes.new("ShaderNodeAttribute"); n_rad.attribute_name = "radiance"; n_rad.location = (-640, 120)
+    n_nrm = nt.nodes.new("ShaderNodeAttribute"); n_nrm.attribute_name = "normal"; n_nrm.location = (-640, -140)
+    # Transform object-space pointcloud normal attribute into world space expected by Principled BSDF.Normal.
+    n_xf = nt.nodes.new("ShaderNodeVectorTransform"); n_xf.location = (-430, -140)
+    n_xf.vector_type = "NORMAL"
+    n_xf.convert_from = "OBJECT"
+    n_xf.convert_to = "WORLD"
+    n_bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled"); n_bsdf.location = (-200, 180)
     n_bsdf.inputs["Roughness"].default_value = float(roughness)
     n_bsdf.inputs["Metallic"].default_value = float(metallic)
-    n_emit = nt.nodes.new("ShaderNodeEmission"); n_emit.location = (-220, -140)
+    n_emit = nt.nodes.new("ShaderNodeEmission"); n_emit.location = (-200, -140)
     n_mix = nt.nodes.new("ShaderNodeMixShader"); n_mix.location = (120, 40)
     n_mix.inputs["Fac"].default_value = float(max(0.0, min(1.0, relight_strength)))
     n_out = nt.nodes.new("ShaderNodeOutputMaterial"); n_out.location = (360, 40)
     nt.links.new(n_rad.outputs["Color"], n_bsdf.inputs["Base Color"])
-    nt.links.new(n_nrm.outputs["Vector"], n_bsdf.inputs["Normal"])
+    nt.links.new(n_nrm.outputs["Vector"], n_xf.inputs["Vector"])
+    nt.links.new(n_xf.outputs["Vector"], n_bsdf.inputs["Normal"])
     nt.links.new(n_rad.outputs["Color"], n_emit.inputs["Color"])
     nt.links.new(n_emit.outputs["Emission"], n_mix.inputs[1])
     nt.links.new(n_bsdf.outputs["BSDF"], n_mix.inputs[2])
@@ -396,23 +483,47 @@ def make_relightable_gsplat_material(obj, *, relight_strength=0.85, roughness=0.
     return mat
 
 
-def mesh_to_gsplat_object(mesh_obj, *, target_splats=25000, scene=None):
-    """Convert any Blender Mesh object into a native relightable 3D Gaussian Splat PointCloud."""
-    mesh = mesh_obj.data
-    mw = mesh_obj.matrix_world
-    verts = [tuple(mw @ v.co) for v in mesh.vertices]
-    faces = [list(p.vertices) for p in mesh.polygons]
-    colors = None
-    ca = getattr(mesh, "color_attributes", None)
-    if ca and ca.active_color and ca.active_color.domain == "POINT":
-        flat = np.empty(len(mesh.vertices) * 4, dtype=np.float32)
-        ca.active_color.data.foreach_get("color", flat)
-        colors = flat.reshape(-1, 4)
-    sampled = sample_mesh_to_splats(verts, faces, colors=colors, target_splats=target_splats)
+def mesh_to_gsplat_object(
+    mesh_obj,
+    *,
+    target_splats=25000,
+    scene=None,
+    sampling_mode="ADAPTIVE",
+    use_uv_textures=True,
+    silhouette_sharpness=0.75,
+    attach_rig=False,
+    deform_scale_mode="ANISOTROPIC",
+):
+    """Convert any Blender Mesh object into a native relightable 3D Gaussian Splat PointCloud.
+
+    Samples UV textures / materials / vertex colors with adaptive detail & curvature density clustering
+    and silhouette edge clamping; optionally attaches the live compiled Geometry Nodes triangle rig.
+    """
+    from .studios.gsplat_rig import gn_rig_builder as rig_b, ops as gr_ops, sampler_math as grm, texture_sampler as tex_s
+
+    data = tex_s.extract_mesh_sampling_data(mesh_obj, use_uv_textures=use_uv_textures, use_evaluated_mesh=True)
+    sampled = grm.sample_mesh_to_animated_splats(
+        data["verts"],
+        data["tris"],
+        tri_colors_fn=data["tri_colors_fn"],
+        tri_detail_scores=data["tri_detail_scores"],
+        vertex_colors=data["vertex_colors"],
+        target_splats=target_splats,
+        sampling_mode=sampling_mode,
+        silhouette_sharpness=silhouette_sharpness,
+    )
     obj = _write_pointcloud_splat(
         f"{mesh_obj.name}_3DGS", sampled["positions"], sampled["radiance_base"],
         sampled["scales"], sampled["rotations"], normals=sampled["normals"], scene=scene,
     )
+    obj.matrix_world = mesh_obj.matrix_world.copy()
+    gr_ops._write_binding_attributes(obj.data, sampled, rad_base=sampled["radiance_base"])
+    obj["angelo_gsplat_bound_verts"] = int(data["vertex_count"])
+    obj["angelo_gsplat_source_mesh"] = mesh_obj.name
+    if attach_rig:
+        rig_b.attach_gsplat_rig_modifier(
+            obj, mesh_obj, deform_scale_mode=deform_scale_mode, bound_verts=int(data["vertex_count"])
+        )
     make_relightable_gsplat_material(obj, relight_strength=0.85, skip_normals=True)
     return obj
 
@@ -479,16 +590,35 @@ if bpy is not None:
     class ANGELO_OT_mesh_to_gsplat(bpy.types.Operator):
         bl_idname = "angelo.mesh_to_gsplat"
         bl_label = "Mesh to 3DGS Splats"
-        bl_description = "Convert the active mesh into a native relightable 3D Gaussian Splat cloud"
+        bl_description = "Convert the active mesh into a UV-textured, silhouette-clean relightable 3D Gaussian Splat cloud"
         bl_options = {"REGISTER", "UNDO"}
         target_splats: IntProperty(name="Splat Count", default=25000, min=100, max=1_000_000)
+        sampling_mode: EnumProperty(
+            name="Sampling",
+            items=(
+                ("ADAPTIVE", "Adaptive Detail", ""),
+                ("UNIFORM", "Uniform Surface", ""),
+                ("CURVATURE_ONLY", "Curvature & Silhouettes", ""),
+                ("TEXTURE_ONLY", "Texture Detail", ""),
+            ),
+            default="ADAPTIVE",
+        )
+        silhouette_sharpness: FloatProperty(name="Silhouette Sharpness", default=0.75, min=0.0, max=1.0)
+        attach_rig: BoolProperty(name="Bind Live Triangle Rig", default=True)
 
         def execute(self, context):
             obj = context.active_object
             if obj is None or obj.type != "MESH":
                 self.report({"ERROR"}, "Select a Mesh object first.")
                 return {"CANCELLED"}
-            out = mesh_to_gsplat_object(obj, target_splats=self.target_splats, scene=context.scene)
+            out = mesh_to_gsplat_object(
+                obj,
+                target_splats=self.target_splats,
+                scene=context.scene,
+                sampling_mode=self.sampling_mode,
+                silhouette_sharpness=self.silhouette_sharpness,
+                attach_rig=self.attach_rig,
+            )
             self.report({"INFO"}, rpt_("Created 3DGS cloud '{name}' ({splats} splats).", name=out.name, splats=len(out.data.points)))
             return {"FINISHED"}
 

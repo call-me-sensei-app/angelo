@@ -555,14 +555,38 @@ Tested versions (``cli_runtime.RUNTIMES``):
      - What Angelo relies on
    * - Claude Code
      - 2.1.354 (first release exposing Opus 5.6 and Sonnet 5.6; `Claude Code's range`_)
-     - 2.1.354 (launch-checked; live MCP verified)
+     - 2.1.358 (launch-checked; direct-tools & plan routes verified)
      - ``stream-json`` ``initialize.jsonSchema``, ``systemPrompt``, and Opus 5.6 / Sonnet 5.6 model catalog
    * - Codex
      - 0.160.0
-     - 0.162.0 (including 0.162.0-alpha.2, the ChatGPT app's bundled Codex)
+     - 0.180.0 (bundled fork runtime and personal CLI)
      - ``app-server`` ``experimentalApi`` (dynamic tools, code mode) and the
        undocumented ``-c`` keys (feature switches, the developer-message
        switches)
+   * - Antigravity CLI (``agy``)
+     - 1.5.16
+     - 1.6.4
+     - ``agy acp`` with session config options and file token storage isolation
+   * - OpenCode (``opencode``)
+     - 1.19.6
+     - 2.6.7 (``@opencode/cli``; ``acp --pure`` kept for legacy 1.x)
+     - ``acp`` (``--pure`` on 1.x), HTTP MCP and session config options
+   * - Kimi Code (``kimi``)
+     - 1.0.0
+     - 2.11.0
+     - ``kimi acp``, ``KIMI_CODE_TOOLS_DISABLED``, HTTP MCP and session config options
+   * - Qwen Code (``qwen``)
+     - 0.31.0
+     - 0.31.1
+     - ``qwen --acp --exclude-tools``, HTTP MCP and session config options
+   * - MiniMax Code (``mcode``)
+     - 0.9.1
+     - 0.9.2
+     - ``mcode acp --no-ptc``, HTTP MCP and session config options
+   * - DeepSeek Harness (``dsh``)
+     - 0.3.0
+     - 0.3.0 (verified on ``0.3.0-rc.5``)
+     - ``dsh --profile acp --patch``, HTTP MCP and session config options
 
 * **Below the floor** nothing is launched past the check: Claude's version probe
   (``claude --version``, every launch) refuses before the process starts;
@@ -2986,7 +3010,11 @@ reads each model's server-reported image-input capability from those same APIs
 ``/props`` ``modalities.vision``, LM Studio ``/api/v1/models``
 ``capabilities.vision`` and ``/api/v0/models`` ``type``, and Ollama
 ``/api/show`` ``capabilities``), reports whether each model accepts images or is
-text-only, and refreshes open chats if a server's live vision state changed. Tasks: Codex on
+text-only, and refreshes open chats if a server's live vision state changed. Each
+listed model also exposes a manual **Vision (image input)** override toggle in the
+endpoint's Manage sheet (``personal_endpoint_ui.set_model_images``, gated by
+``grant_guard``) so models on servers that omit or misreport vision metadata can be
+enabled or disabled per model without affecting automatic probing of other models. Tasks: Codex on
   Ollama 1 of 18 (the model wrote its tool calls as JSON text with tool names of
   its own, which the server did not parse as calls: ``tool_text_notice``), Codex
   on LM Studio 3 of 18 (LM Studio parsed the calls; most were invalid), Claude
@@ -3203,12 +3231,11 @@ offline and passes Codex a catalog (``endpoint_catalog``, ``model_catalog_json``
 in which Neon has Carbon's entry under its own name, efforts and default
 (``provider_registry.RUNTIME_ENTRY_LIKE``): without it Codex would run Neon on
 its generic fallback (10 KB of tool output, generic shell and patch tools). A
-runtime that cannot list the catalog launches as before. Efforts are low, medium and
-high, **high** by default (the common rule, no exception). Google also offers
-``xhigh``, which Angelo does not list yet: the bundled runtime's Gemini wire
-sends xhigh and above as ``high``, so the choice would silently run at high;
-it waits for the runtime's mapping. Neon rejects ``minimal``, which no Gemini
-model here lists. Prices are $3 / $15 per million tokens, $0.15 for an implicit
+runtime that cannot list the catalog launches as before. Efforts are low, medium,
+high and ``xhigh``, **high** by default (the common rule, no exception). The bundled
+Codex 0.180.0 runtime's Gemini wire sends ``xhigh`` for ``gemini-4-neon`` (and
+``gemini-4-hydrogen``) while clamping to ``high`` on ``gemini-4-carbon``. Neon
+rejects ``minimal``, which no Gemini model here lists. Prices are $3 / $15 per million tokens, $0.15 for an implicit
 cache read from 4,096 tokens; there is no explicit caching. The runtime's own
 helper tasks stay on Carbon. A custom endpoint's ``gemini`` model may name
 ``gemini-4-neon`` as its profile.
@@ -3258,11 +3285,11 @@ Leave the executable blank to search the usual installation folders and PATH,
 or specify the full path to an installed executable. The default agent is
 ``build``. Enter ``plan`` or a different agent ID offered by your CLI to change it.
 Choose the provider and model in the chat picker. The CLI reports which
-reasoning levels the current model offers. When it offers none, an unpinned or
-adaptive effort leaves reasoning to OpenCode; a specifically chosen unavailable
-effort is refused. A choice made during a request applies to the next request.
-Use **Configure…** to change the path or agent and refresh the catalog after
-changing your OpenCode setup.
+reasoning levels the current model offers; OpenCode and the ACP coding-agent harnesses
+read the turn's explicit reasoning pin from ``RuntimeContext.submitted_options`` before
+defaults are merged so selecting Adaptive (or switching to a model without reasoning
+variants) never leaves a stale pinned effort active. Use **Configure…** to change the path
+or agent and refresh the catalog after changing your OpenCode setup.
 
 OpenCode runs locally, and the selected model may run on a remote service.
 Your prompts, attachments, scene observations and tool results reach OpenCode
@@ -3271,7 +3298,8 @@ OpenCode reads its own profile and retains the session. Angelo stores connection
 metadata, model choices and the session ID. Removing the connection leaves your
 OpenCode login intact.
 
-Angelo starts ``opencode acp --pure`` from a private chat folder. It requires
+Angelo starts ``opencode acp`` (or ``opencode acp --pure`` on legacy 1.x installs;
+OpenCode 2.x removed ``--pure``) from a private chat folder. It requires
 ACP v1, session configuration options and an authenticated loopback HTTP MCP
 connection. Discovery lists models without a prompt or tools. In chat, the
 agent receives only the current request's Angelo tools. The CLI's permission
@@ -3280,6 +3308,34 @@ approval, checkpoint and undo path as the other chat tools. Stop cancels the
 current turn and retires that process. The next message can reopen the saved
 session. This connection serves messages you send in Angelo chat. It is
 unavailable to worker chats, unattended requests and external apps.
+
+DeepSeek Harness, Qwen Code, MiniMax Code and Kimi Code in Angelo chat
+======================================================================
+
+Angelo 3.3.0 extends the same local ACP + authenticated loopback HTTP MCP bridge
+(``acp_harness_specs.py``, ``acp_harness_session.py``, ``acp_harness_provider.py``,
+``acp_harness_ui.py``) to four additional open-source local coding-agent harnesses:
+
+* **DeepSeek Harness (``dsh``)**: launches ``dsh --profile acp --patch <private-patch.yml>``
+  where the private Cordis patch disables all built-in ``dsh-base`` tool plugins
+  (shell, filesystem, web, skills, subagents, HMR) while reading credentials from
+  ``$DSH_HOME`` without modifying the user's profile; supports ``session/resume``
+  and provider-grouped model ``configOptions``.
+* **Qwen Code (``qwen``)**: launches ``qwen --acp --exclude-tools <core-tools>``
+  excluding all built-in file, shell, web, memory and sub-session tools, pins
+  ``mode="default"`` when offered, and supports ``session/load`` and vision.
+* **MiniMax Code (``mcode``)**: launches ``mcode acp --no-ptc`` with
+  ``MCODE_DISABLE_TELEMETRY=1`` (disabling in-process QuickJS ``run_code``), pins
+  ``permissionMode="ask"`` when offered, and cancels all ACP ``session/request_permission``
+  requests so built-in tools cannot run outside Angelo's controller.
+* **Kimi Code (``kimi``)**: launches ``kimi acp`` with ``KIMI_CODE_TOOLS_DISABLED``
+  listing all built-in tools (applied in memory without modifying ``config.toml``),
+  pins ``mode="default"`` when offered, and supports ``session/load`` and vision.
+
+Each connection runs only messages the person sends in Angelo chat
+(``person_turns_only``), refuses worker chats and external apps, enforces
+``policy_deny_read`` and ``grant_guard``, and never receives ambient provider API
+keys from Angelo's process environment.
 
 Gemini subscription
 ===================

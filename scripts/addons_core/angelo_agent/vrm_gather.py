@@ -121,7 +121,13 @@ def _read_user_humanoid(armature):
 
 def _geometric_roles_and_facing(scene, armature):
     try:
+        from .vrm_mapping import _match_spring_preset
         rig = skeleton_facts.gather(scene, armature)["rig"]
+        # Secondary soft-tissue/hair/skirt spring bones must not hijack core humanoid spine/limb detection.
+        if hasattr(rig, "deform") and hasattr(rig, "names"):
+            for i, bname in enumerate(rig.names):
+                if rig.deform[i] and _match_spring_preset(bname) is not None:
+                    rig.deform[i] = False
         mapping = skeleton_roles.map_roles(rig)
         roles = {role: rig.names[idx] for role, idx in mapping.roles.items()}
         facing_y = float(mapping.forward[1]) if mapping.forward is not None else -1.0
@@ -281,9 +287,14 @@ def gather_vrm_payload(context, armature=None, *, spec_version=None, selection_o
     if export_springs:
         hset = set(humanoid.values())
         if cfg is not None and (len(cfg.springs) > 0 or len(cfg.colliders) > 0):
+            covered_roots = set()
+            covered_bones = set()
             for sp in cfg.springs:
+                covered_roots.add(sp.root_bone)
+                chain_bones = _walk_spring_bones(armature, sp.root_bone, hset)
+                covered_bones.update(chain_bones)
                 springs.append({
-                    "name": sp.name, "root_bone": sp.root_bone, "bones": _walk_spring_bones(armature, sp.root_bone, hset),
+                    "name": sp.name, "root_bone": sp.root_bone, "bones": chain_bones,
                     "stiffness": float(sp.stiffness), "drag_force": float(sp.drag_force),
                     "gravity_power": float(sp.gravity_power), "gravity_dir": list(sp.gravity_dir),
                     "hit_radius": float(sp.hit_radius), "center_bone": sp.center_bone,
@@ -294,6 +305,22 @@ def gather_vrm_payload(context, armature=None, *, spec_version=None, selection_o
                     "group": col.group, "bone": col.bone, "shape": col.shape,
                     "offset": list(col.offset), "tail": list(col.tail), "radius": float(col.radius),
                 })
+            # Merge auto-detected springs (e.g. hair/skirt) ONLY when Angelo's Body Jiggle added manual springs
+            # and never overlapping any bone already covered by a manual spring chain.
+            has_jiggle_springs = any(str(sp.name).startswith("Jiggle_") for sp in cfg.springs)
+            if auto_map and has_jiggle_springs:
+                auto_springs, auto_cols = auto_detect_spring_bones(
+                    bone_names, parent_map, humanoid,
+                    bone_heads=bone_heads, bone_tails=bone_tails, source_reversed=source_reversed,
+                )
+                for asp in auto_springs:
+                    asp_bones = set(asp.get("bones") or ())
+                    if asp["root_bone"] not in covered_roots and not (asp_bones & covered_bones):
+                        springs.append(asp)
+                        covered_roots.add(asp["root_bone"])
+                        covered_bones.update(asp_bones)
+                if not colliders and auto_cols:
+                    colliders.extend(auto_cols)
         elif auto_map:
             springs, colliders = auto_detect_spring_bones(
                 bone_names, parent_map, humanoid,

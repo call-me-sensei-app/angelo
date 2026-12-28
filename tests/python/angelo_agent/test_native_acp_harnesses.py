@@ -147,7 +147,7 @@ def minimax_options():
 HELLO_BY_MODE = {
     "deepseek_harness": {
         "protocolVersion": 1,
-        "agentInfo": {"name": "deepseek-harness-acp", "version": "0.3.0-rc.4"},
+        "agentInfo": {"name": "deepseek-harness-acp", "version": "0.3.0-rc.5"},
         "agentCapabilities": {
             "promptCapabilities": {"image": False},
             "mcpCapabilities": {"http": True},
@@ -156,7 +156,7 @@ HELLO_BY_MODE = {
     },
     "qwen_code": {
         "protocolVersion": 1,
-        "agentInfo": {"name": "qwen-code", "version": "0.31.0"},
+        "agentInfo": {"name": "qwen-code", "version": "0.31.1"},
         "agentCapabilities": {
             "loadSession": True,
             "promptCapabilities": {"image": True},
@@ -165,7 +165,7 @@ HELLO_BY_MODE = {
     },
     "minimax_code": {
         "protocolVersion": 1,
-        "agentInfo": {"name": "minimax-code", "version": "0.9.1"},
+        "agentInfo": {"name": "minimax-code", "version": "0.9.2"},
         "agentCapabilities": {
             "loadSession": True,
             "promptCapabilities": {"image": True},
@@ -174,7 +174,7 @@ HELLO_BY_MODE = {
     },
     "kimi_code": {
         "protocolVersion": 1,
-        "agentInfo": {"name": "Kimi Code CLI", "version": "0.2.0"},
+        "agentInfo": {"name": "Kimi Code CLI", "version": "2.11.0"},
         "agentCapabilities": {
             "loadSession": True,
             "promptCapabilities": {"image": True},
@@ -430,6 +430,34 @@ class HarnessConfinementAndTurnTests(unittest.TestCase):
             with self.assertRaisesRegex(RpcError, "qwen") as caught:
                 provider.run(sid2, "Go", observation={})
             self.assertNotIn("secret internal traceback", str(caught.exception))
+
+    def test_adaptive_effort_with_runtime_context_works_on_variant_free_harness_model(self):
+        """Twin fix for PR #9 on ACP harnesses (DeepSeek/Qwen/MiniMax/Kimi)."""
+        from types import SimpleNamespace
+        from angelo_agent.routing import RuntimeContext
+        opts = carbon_options(models=["plain/model"], modes=("default", "auto"), mode="auto", thinking=())
+        ctx, _unused, launch, _calls = self._make_harness("qwen_code", options=opts)
+        host = SimpleNamespace(
+            _request_generation=0, _persons_send=True,
+            state={"options": {"model": "plain/model", "effort": "auto"}},
+            _submitted_options={"model": "plain/model", "effort": "auto"},
+            store=None, runtime_folder=ctx.workspace, references=[], models=[], cancelled=False,
+        )
+        rc = RuntimeContext(host, "qwen_code", ctx.settings, "", "conn-q", 1)
+        rc.begin({"model": "plain/model", "effort": "medium"}, [], [])
+        rc.emit, rc._persons_send = ctx.emit, True
+        rc.allowed_tools, rc.request_tool = ctx.allowed_tools, ctx.request_tool
+        provider = hp.QwenCodeProvider(rc, ctx.settings)
+        self.addCleanup(provider.close)
+        with patch.object(cli_runtime, "launch", launch), \
+                patch.object(cli_runtime, "find_executable", return_value="/example/bin/qwen"), \
+                patch.object(managed_policy, "current", return_value=managed_policy.Policy()):
+            sid = provider.connect()
+            self.assertTrue(sid)
+            host._submitted_options = {"model": "plain/model", "effort": "high"}
+            rc.begin({"model": "plain/model", "effort": "high"}, [], [])
+            with self.assertRaisesRegex(RpcError, "no longer offers"):
+                provider.connect()
 
 
 class ExternalMcpHarnessesTests(unittest.TestCase):

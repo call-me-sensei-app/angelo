@@ -18,6 +18,12 @@
    - License: MIT License (reproduced below)
    - Scope: Clean-room Metal/CUDA/CPU implementation of 2-level FP16 `SuperBox32`/`MeshletBox32` broadphase culling, `<=32F`/`<=32V` meshlet packing, CFL-gated temporal KNN reuse, fixed-width topological adjacency filtering, and K=4 VT/EE collision pair extraction.
 
+4. **ThreadFit Algorithmic Techniques (`ThreadFit`)**
+   - Copyright (c) 2026 ThreadFit contributors
+   - Source: https://github.com/ycwdjb599-hub/ThreadFit
+   - License: MIT License (reproduced below)
+   - Scope: Clean-room cross-platform (macOS/Windows/Linux, CPU/Metal/CUDA) adaptations of exact directional tri-vs-tri prism witness inter-layer projection with monotone Lipschitz slope-limited feathering, in-place O(N) BVH refitting, active-set ping-pong strain wake masks, and opt-in deterministic local sleep certificates for settled analytical sessions.
+
 ```
 MIT License
 

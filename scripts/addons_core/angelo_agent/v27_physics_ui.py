@@ -55,6 +55,9 @@ class _V27PhysicsSource:
         mpm_mat = str(p.get("mpm_material") or "SNOW")
         tear = bool(p.get("enable_tearing", True))
         try:
+            if action == "open_crowd_rvo":
+                bpy.ops.angelo.pro_scene_card("INVOKE_DEFAULT", target_tab="crowd_rvo")
+                return (True, "success", iface_("Opened Procedural Crowds (RVO2 Simulation)."), "")
             if action == "mpm_sim":
                 pd.apply_mpm_continuum_sim(ctx, {
                     "kind": "mpm_continuum_sim", "target": None,

@@ -114,10 +114,12 @@ def payload_bound(result, max_payload_bytes):
             result["truncations"].append({"field": field, "returned": len(result[field]), "page_items_before_byte_limit": original,
                                            "recovery": "Query again with a smaller limit; this cursor must not be used to skip omitted entries"})
             result["next_cursor"] = None
-            result["page"]["returned"] = len(result[field])
+            if isinstance(result.get("page"), dict):
+                result["page"]["returned"] = len(result[field])
             while result[field] and len(dump(result).encode("utf-8")) > max_payload_bytes:
                 result[field].pop()
-                result["page"]["returned"] = len(result[field])
+                if isinstance(result.get("page"), dict):
+                    result["page"]["returned"] = len(result[field])
                 result["truncations"][-1]["returned"] = len(result[field])
     if len(dump(result).encode("utf-8")) > max_payload_bytes:
         return {"read_only": True, "truncated": True, "document_epoch": result.get("document_epoch"),

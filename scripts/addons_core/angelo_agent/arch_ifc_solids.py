@@ -132,6 +132,7 @@ class _IfcGeometryResolver(_IfcPlacementProfileMixin):
             return [], []
         face_ids = _parse_ref_list(ent[1])
         verts, tris = [], []
+        verts_map = {}
         for fid in face_ids:
             fent = self.entities.get(fid)
             if not fent or not fent[0].startswith("IFCFACE"):
@@ -164,9 +165,20 @@ class _IfcGeometryResolver(_IfcPlacementProfileMixin):
             for oloop in outer_loops:
                 fv, ft = _triangulate_face_3d(oloop, inner_loops)
                 if fv and ft:
-                    base = len(verts)
-                    verts.extend(fv)
-                    tris.extend([(a + base, b + base, c + base) for a, b, c in ft])
+                    # Weld shared B-Rep shell vertices (1e-6 m grid) so IFC walls/slabs arrive manifold instead of soup.
+                    local_map = []
+                    for pt in fv:
+                        key = (int(round(pt[0] * 1e6)), int(round(pt[1] * 1e6)), int(round(pt[2] * 1e6)))
+                        idx = verts_map.get(key)
+                        if idx is None:
+                            idx = len(verts)
+                            verts_map[key] = idx
+                            verts.append(pt)
+                        local_map.append(idx)
+                    for a, b, c in ft:
+                        ia, ib, ic = local_map[a], local_map[b], local_map[c]
+                        if ia != ib and ib != ic and ic != ia:
+                            tris.append((ia, ib, ic))
         return verts, tris
 
     def _build_swept_disk_solid(self, directrix_id, radius_m, segs=12):

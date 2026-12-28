@@ -58,6 +58,10 @@ def initialize_clones(stage):
 def _clone_matches(context, block, token):
     """Source text only corroborates a captured copy, never establishes it."""
     from .node_edit_spec import SOURCE
+    if (token.startswith("live:") and _owned(context, block)
+            and block.name in (context.extras.get("_scene_material_clones") or {}).values()
+            and block.get(SOURCE) == int(token.split(":", 1)[1])):
+        return True
     marker = block.get(CLONE_MARKER)
     identity = _uid(block)
     if not marker or getattr(context, "_obligation_clone_ids", {}).get(marker) != identity:
@@ -448,7 +452,8 @@ def selected_material_report(material, check, holder=None, slot=None):
     item = {"index": 0, "kind": check["kind"], "target": check["target"]}
     try:
         if check["kind"] == "material_values":
-            values = _material_values(material)
+            req_keys = [k for k in ("base_color", "roughness", "metallic") if k in check]
+            values = _material_values(material, keys=req_keys or None)
             # The values the check states, as validation_checks reads them (one stated alone, SETTINGS_NOTE).
             passed = all(values_near(values[key], check[key], check.get("tolerance")) for key in values if key in check)
         else:

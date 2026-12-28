@@ -130,7 +130,14 @@ class TestHygieneAndRegistry(unittest.TestCase):
         self.assertIsNone(io_spec.v330_asset_io_work_counts("other_kind", {}, (8, 12, 6)))
 
         with self.assertRaises(ValueError):
-            _validate({"path": "models/x.glb", "max_objects": 129}, io_spec.ASSET_IMPORT_SCHEMA, "asset_import")
+            _validate({"path": "models/x.glb", "max_objects": 16385}, io_spec.ASSET_IMPORT_SCHEMA, "asset_import")
+        with self.assertRaises(ValueError):
+            bad_std = {"kind": "asset_import", "target": None, "parameters": _validate({"path": "models/x.glb", "max_objects": 129}, io_spec.ASSET_IMPORT_SCHEMA, "asset_import")}
+            rules["asset_import"](bad_std, bad_std)
+        arch_op = {"kind": "asset_import", "target": None, "parameters": _validate({"path": "models/revit.glb", "profile": "ARCH_ASSEMBLY"}, io_spec.ASSET_IMPORT_SCHEMA, "asset_import")}
+        rules["asset_import"](arch_op, {"kind": "asset_import", "target": None, "parameters": {"path": "models/revit.glb", "profile": "ARCH_ASSEMBLY"}})
+        self.assertEqual(arch_op["parameters"]["max_objects"], 8192)
+        self.assertEqual(arch_op["parameters"]["max_vertices"], 10_000_000)
         with self.assertRaises(RefusalError) as ctx:
             bad = {"kind": "asset_import", "target": None, "parameters": {"path": "https://evil.example/a.glb"}}
             rules["asset_import"](bad, bad)

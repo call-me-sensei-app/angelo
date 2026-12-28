@@ -97,6 +97,7 @@ NODE_GRAPH_PATCH_SCHEMA = obj({
 
 MATERIAL_PBR_SETUP_SCHEMA = obj({
     "material_name": text(64, default="AngeloPBR"),
+    "on_exists": enum(("ERROR", "REUSE", "RENAME"), "ERROR"),
     "slot_index": nullable(integer(-1, 31)),
     "base_color": nullable(_RGBA_OR_PATH),
     "metallic": nullable(_SCALAR_OR_PATH),

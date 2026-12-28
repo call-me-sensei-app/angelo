@@ -34,6 +34,7 @@ from .cli_client_support import (
     _GLOBAL_VALUE_FLAGS,
     _VERSION_DIR_RE,
     _bounded_lite_candidates,
+    _extract_convert_invocation,
     _extract_lite_invocation,
     _is_release_install,
     find_angelo_lite,
@@ -110,23 +111,55 @@ def parser():
     batch = commands.add_parser("batch", help="with --file: run a sequence of direct calls in one worker (shares handles)")
     batch.add_argument("calls", nargs="?", default="[]", help="JSON array of {tool, arguments?} objects")
     batch.add_argument("--calls-file", help="read JSON call array from a file (use '-' for stdin)")
-    lite = commands.add_parser("lite", help="Tier-3 native C++20 edge CLI (inspect/check/fix/weld/optimize/shrink/shot/render/mcp; zero Blender/GPU)")
-    lite.add_argument("lite_args", nargs=argparse.REMAINDER, help="Arguments passed directly to angelo-lite")
+    lite = commands.add_parser("lite", help="Tier-3 native C++20 edge CLI (inspect/check/fix/weld/optimize/shrink/shot/render/mcp/convert; zero Blender/GPU)")
+    lite.add_argument("lite_args", nargs=argparse.REMAINDER, help="Arguments passed directly to angelo-lite (or 'convert' for .blend <-> .angelo)")
+    conv = commands.add_parser("convert", help="Convert between stock .blend (file/folder) and compact .angelo (single scene or bundle; zero Blender/GPU)")
+    conv.add_argument("convert_args", nargs=argparse.REMAINDER, help="Arguments passed to angelo-convert (input [output] [--bundle-mode ...] [--unpack-mode ...])")
     daemon = commands.add_parser("daemon", help="manage the warm background worker pool for fast --file CLI calls")
     daemon.add_argument("action", choices=("start", "status", "stop", "serve"))
     daemon.add_argument("--workers", type=int, default=None, help="warm background worker count (1-16)")
     daemon.add_argument("--idle-seconds", type=float, default=120.0, help="auto-exit after idle seconds (0 disables)")
+    guide = commands.add_parser("guide", help="print Angelo's offline studio guides (beyond-blender, anime-and-vroid, hair-studio, unreal-and-engines, system-readiness)")
+    guide.add_argument("topic", nargs="?", default="beyond-blender",
+                       help="Guide topic (beyond-blender, anime-and-vroid, hair-studio, unreal-and-engines, system-readiness, or list)")
+    from . import coding_agent_cli
+    coding_agent_cli.register_subparsers(commands)
     return root
 
 
+def _run_convert(convert_args, output_format="json", prog="angelo convert"):
+    from .studios.blend_compact.cli import run_cli
+
+    argv = list(convert_args or ())
+    has_fmt = any(a == "--format" or a.startswith("--format=") for a in argv)
+    if not has_fmt:
+        argv = ["--format", output_format, *argv]
+    return int(run_cli(argv, prog=prog))
+
+
 def _run_lite(lite_args, environ, output_format="json"):
+    args_list = list(lite_args or ())
+    if args_list and args_list[0] in ("convert", "blend-inspect", "angelo-verify"):
+        cmd0 = args_list[0]
+        tail = args_list[1:]
+        if cmd0 == "convert":
+            # Pass nested subcommands (`angelo lite convert verify x`, `angelo lite convert inspect x`) cleanly!
+            if tail and tail[0] in ("convert", "inspect", "verify", "-h", "--help"):
+                forward = tail
+            else:
+                forward = ["convert", *tail]
+        elif cmd0 == "blend-inspect":
+            forward = ["inspect", *tail]
+        else:
+            forward = ["verify", *tail]
+        return _run_convert(forward, output_format=output_format, prog="angelo lite convert")
     binary = find_angelo_lite(environ)
     if binary is None:
         return emit(
             protocol.envelope("unavailable", "angelo-lite native binary was not found in this Angelo install"),
             output_format,
         )
-    completed = subprocess.run([str(binary), *lite_args], env=environ)
+    completed = subprocess.run([str(binary), *args_list], env=environ)
     return int(completed.returncode)
 
 
@@ -346,19 +379,47 @@ def main(argv=None, environ=None):
     if lite_call is not None:
         lite_args, lite_format = lite_call
         return _run_lite(lite_args, environ, output_format=lite_format)
+    conv_call = _extract_convert_invocation(raw_argv)
+    if conv_call is not None:
+        conv_args, conv_format = conv_call
+        return _run_convert(conv_args, output_format=conv_format, prog="angelo convert")
     output_format = "json"
     try:
         options = parser().parse_args(argv)
         output_format = options.format
         if options.command == "lite":
             return _run_lite(list(options.lite_args), environ, output_format=output_format)
+        if options.command == "convert":
+            return _run_convert(list(options.convert_args), output_format=output_format, prog="angelo convert")
+        if options.command == "guide":
+            from . import agent_discovery_guides
+            topic = str(options.topic or "beyond-blender").strip().lower()
+            if topic == "list":
+                res = agent_discovery_guides.list_resources()
+                if output_format == "text":
+                    sys.stdout.write("\n".join(f"{r['uri']}: {r['name']} — {r['description']}" for r in res) + "\n")
+                    return 0
+                return emit(protocol.envelope("ok", "Available Angelo guides", result={"resources": res}), output_format)
+            try:
+                content = agent_discovery_guides.render_guide(topic)
+            except KeyError as err:
+                return emit(protocol.envelope("invalid", str(err)), output_format)
+            if output_format == "text":
+                sys.stdout.write(content + ("" if content.endswith("\n") else "\n"))
+                return 0
+            return emit(protocol.envelope("ok", f"Guide: {topic}", result={"topic": topic, "content": content}), output_format)
         label = options.client or product_env.get("CLIENT", environ) or "external"
         if not protocol.valid_label(label):
             raise UsageError("Use a client label of 1-32 characters from [A-Za-z0-9._-]")
-        request = build_request(options)
         state = Path(options.state_dir) if options.state_dir else default_state_directory(environ)
-        # Follow the window's recorded account store and addresses (never allow env overrides to bypass org policy).
         external_places.follow(state, environ)
+        from . import coding_agent_cli
+        handled_rc = coding_agent_cli.dispatch_subcommand(
+            options, environ, emit_fn=emit, state_dir=state, client_label=label,
+        )
+        if handled_rc is not None:
+            return handled_rc
+        request = build_request(options)
     except (UsageError, OSError) as error:
         return emit(protocol.envelope("invalid", str(error)), output_format)
     previous = signal.signal(signal.SIGTERM, _interrupt)
@@ -396,8 +457,11 @@ def main(argv=None, environ=None):
                 value = None
                 use_daemon = not (getattr(options, "no_daemon", False) or environ.get("ANGELO_CLI_NO_DAEMON") == "1")
                 if use_daemon and request["command"] in ("call", "batch"):
-                    from . import external_background_daemon as bg_daemon
-                    auto_start = bool(getattr(options, "daemon", False) or environ.get("ANGELO_CLI_AUTO_DAEMON") == "1")
+                    from . import external_background_daemon as bg_daemon, worker_direct_client as _wdc
+                    auto_env = str(environ.get("ANGELO_CLI_AUTO_DAEMON", "1")).strip().lower() not in ("0", "false", "no", "off")
+                    auto_start = bool(getattr(options, "daemon", False)) or (
+                        auto_env and getattr(external_background, "WorkerDirectClient", None) is _wdc.WorkerDirectClient
+                    )
                     value = bg_daemon.try_forward_cli(
                         options, request, state, client=explicit_client, auto_start=auto_start, environ=environ,
                     )

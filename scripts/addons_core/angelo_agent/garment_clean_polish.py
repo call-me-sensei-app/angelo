@@ -15,6 +15,7 @@ from mathutils import Matrix, Vector
 
 from .cloth_refit_pipeline import _mesh_world_arrays
 from .garment_quad_transfer import compute_seam_ao_and_fold_masks
+from .garment_quality_audit import weld_closed_seam_pairs_detailed
 from .garment_studio_spec import (
     ATTR_FOLD_MASK,
     ATTR_PANEL_ID,
@@ -72,65 +73,10 @@ def _group_vertex_set(obj, group_name):
     return {v.index for v in obj.data.vertices if any(g.group == idx and g.weight > 0.1 for g in v.groups)}
 
 
-def weld_pattern_seams(garment_obj, seam_pairs, merge_dist_m=0.012):
-    """Merge closed seam vertex pairs (including 3/4-way armhole/shoulder junctions) via Union-Find."""
-    if not seam_pairs or len(garment_obj.data.vertices) == 0:
-        return 0
-    bm = bmesh.new()
-    bm.from_mesh(garment_obj.data)
-    bm.verts.ensure_lookup_table()
-    n = len(bm.verts)
-    parent = {}
-
-    def _find(i):
-        while parent.get(i, i) != i:
-            parent[i] = parent.get(parent[i], parent[i])
-            i = parent[i]
-        return i
-
-    gate = max(float(merge_dist_m) * 4.5, 0.065)
-    for pair in seam_pairs:
-        a, b = int(pair[0]), int(pair[1])
-        if 0 <= a < n and 0 <= b < n and a != b:
-            if (bm.verts[a].co - bm.verts[b].co).length <= gate:
-                ra, rb = _find(a), _find(b)
-                if ra != rb:
-                    parent[rb] = ra
-
-    groups = {}
-    for idx in parent:
-        r = _find(idx)
-        groups.setdefault(r, []).append(idx)
-    for r in list(groups.keys()):
-        if r not in groups[r]:
-            groups[r].append(r)
-
-    shape_layers = list(bm.verts.layers.shape.values())
-    targetmap = {}
-    welded = 0
-    for root, members in groups.items():
-        if len(members) < 2:
-            continue
-        centroid = sum((bm.verts[m].co for m in members), Vector((0.0, 0.0, 0.0))) / float(len(members))
-        v_root = bm.verts[root]
-        v_root.co = centroid
-        for sk in shape_layers:
-            sk_c = sum((bm.verts[m][sk] for m in members), Vector((0.0, 0.0, 0.0))) / float(len(members))
-            v_root[sk] = sk_c
-        for m in members:
-            if m != root:
-                vm = bm.verts[m]
-                vm.co = centroid
-                targetmap[vm] = v_root
-                welded += 1
-
-    if targetmap:
-        bmesh.ops.weld_verts(bm, targetmap=targetmap)
-        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-        bm.to_mesh(garment_obj.data)
-        garment_obj.data.update()
-    bm.free()
-    return welded
+def weld_pattern_seams(garment_obj, seam_pairs, merge_dist_m=0.008, *, seam_ids=None, return_details=False):
+    """Merge closed seam vertex pairs via Union-Find with a tight weld gate (never teleports open holes)."""
+    res = weld_closed_seam_pairs_detailed(garment_obj, seam_pairs, merge_dist_m=merge_dist_m, seam_ids=seam_ids)
+    return res if return_details else int(res["welded_verts"])
 
 
 def apply_rolled_hem_rim(garment_obj, rim_mm=2.4):
@@ -308,9 +254,19 @@ def add_seam_piping_tubes(garment_obj, radius_mm=1.4, sides=6):
     if not seam_edges:
         bm.free()
         return 0
+    # Keep piping lightweight for real-time/mobile triangle budgets (avoid 10k+ micro-tris on dense tailored seams).
+    s_n = max(4, min(8, int(sides)))
+    max_piping_faces = 1200
+    if len(seam_edges) * s_n > max_piping_faces:
+        s_n = 4
+    max_edges = max(32, max_piping_faces // s_n)
+    if len(seam_edges) > max_edges:
+        # Prefer structural boundary/panel-junction edges first, then stride evenly along dense chains.
+        seam_edges.sort(key=lambda e: (0 if e.is_boundary else 1, -float((e.verts[1].co - e.verts[0].co).length)))
+        step = float(len(seam_edges)) / float(max_edges)
+        seam_edges = [seam_edges[int(i * step)] for i in range(max_edges)]
 
     added_faces = 0
-    s_n = max(4, min(8, int(sides)))
     for e in seam_edges:
         a, b = e.verts[0], e.verts[1]
         seg = b.co - a.co

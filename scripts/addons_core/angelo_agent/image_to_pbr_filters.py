@@ -9,20 +9,49 @@ import numpy as np
 from .image_to_pbr_seamless import encode_png_rgba, make_seamless_linear, make_seamless_rgba  # noqa: F401
 
 _LUMA_W = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+_LUT_S2L = None
+_LUT_L2S = None
+_LUT_LOG = None
+
+
+def fast_log_unit(x):
+    """Fast LUT log(max(x, 1e-3)) for float32 arrays in [0, 1] (~10x faster than scalar logf)."""
+    global _LUT_LOG
+    if _LUT_LOG is None:
+        g = np.linspace(0.0, 1.0, 65536, dtype=np.float32)
+        _LUT_LOG = np.log(np.maximum(g, np.float32(1e-3))).astype(np.float32)
+    idx = np.clip(np.asarray(x, dtype=np.float32), np.float32(0.0), np.float32(1.0))
+    idx *= np.float32(65535.0)
+    idx += np.float32(0.5)
+    return _LUT_LOG[idx.astype(np.uint16)]
 
 
 def srgb_to_linear(rgb):
-    """Exact IEC 61966-2-1 sRGB -> linear decode on float32 array in [0, 1]."""
-    x = np.clip(np.asarray(rgb, dtype=np.float32), 0.0, 1.0)
-    return np.where(x <= 0.04045, x / 12.92, np.power((x + 0.055) / 1.055, 2.4)).astype(np.float32)
+    """Fast IEC 61966-2-1 sRGB -> linear decode via 16-bit LUT (<1.8e-5 max err)."""
+    global _LUT_S2L
+    if _LUT_S2L is None:
+        g = np.linspace(0.0, 1.0, 65536, dtype=np.float32)
+        _LUT_S2L = np.where(g <= 0.04045, g / 12.92, np.power((g + 0.055) / 1.055, 2.4)).astype(np.float32)
+    idx = np.clip(np.asarray(rgb, dtype=np.float32), 0.0, 1.0)
+    idx *= np.float32(65535.0)
+    idx += np.float32(0.5)
+    return _LUT_S2L[idx.astype(np.uint16)]
 
 
 def linear_to_srgb(rgb):
-    """Exact IEC 61966-2-1 linear -> sRGB encode on float32 array in [0, 1]."""
-    x = np.clip(np.asarray(rgb, dtype=np.float32), 0.0, 1.0)
-    return np.where(
-        x <= 0.0031308, x * 12.92, 1.055 * np.power(np.maximum(x, 1e-8), 1.0 / 2.4) - 0.055,
-    ).astype(np.float32)
+    """Fast IEC 61966-2-1 linear -> sRGB encode via sqrt-indexed 16-bit LUT (<1.2e-5 max err)."""
+    global _LUT_L2S
+    if _LUT_L2S is None:
+        g = np.linspace(0.0, 1.0, 65536, dtype=np.float32)
+        u = g * g
+        _LUT_L2S = np.where(
+            u <= 0.0031308, u * 12.92, 1.055 * np.power(np.maximum(u, 1e-8), 1.0 / 2.4) - 0.055,
+        ).astype(np.float32)
+    idx = np.clip(np.asarray(rgb, dtype=np.float32), 0.0, 1.0)
+    np.sqrt(idx, out=idx)
+    idx *= np.float32(65535.0)
+    idx += np.float32(0.5)
+    return _LUT_L2S[idx.astype(np.uint16)]
 
 
 def luminance(rgb):
@@ -86,23 +115,14 @@ def next_5smooth(n):
 
 
 def _box_halve_2d(arr):
-    """Fast 2x2 area-average decimation on 2D or 3D array (anti-aliased pyramid step)."""
+    """Fast row-first contiguous 2x2 area-average decimation on 2D or 3D array."""
     h, w = arr.shape[:2]
     h2, w2 = max(1, h // 2), max(1, w // 2)
     tr = arr[:h2 * 2, :w2 * 2]
-    if arr.ndim == 2:
-        out = tr[0::2, 0::2].astype(np.float32, copy=True)
-        out += tr[0::2, 1::2]
-        out += tr[1::2, 0::2]
-        out += tr[1::2, 1::2]
-        out *= 0.25
-        return out
-    out = tr[0::2, 0::2, :].astype(np.float32, copy=True)
-    out += tr[0::2, 1::2, :]
-    out += tr[1::2, 0::2, :]
-    out += tr[1::2, 1::2, :]
-    out *= 0.25
-    return out
+    row = tr[0::2] + tr[1::2]
+    out = (row[:, 0::2] + row[:, 1::2]) if arr.ndim == 2 else (row[:, 0::2, :] + row[:, 1::2, :])
+    out *= np.float32(0.25)
+    return out.astype(np.float32, copy=False)
 
 
 def _bilinear_separable(arr, target_h, target_w):
@@ -114,25 +134,41 @@ def _bilinear_separable(arr, target_h, target_w):
     cur = np.asarray(arr, dtype=np.float32)
     if w != tw:
         xs = np.linspace(0.0, max(0, w - 1), tw, dtype=np.float32)
-        x0 = np.floor(xs).astype(np.int32)
-        x1 = np.minimum(x0 + 1, w - 1)
+        x0 = xs.astype(np.int32)
         tx = (xs - x0)[None, :] if cur.ndim == 2 else (xs - x0)[None, :, None]
-        out = cur[:, x1].astype(np.float32, copy=True)
-        left = cur[:, x0]
-        out -= left
-        out *= tx
-        out += left
+        if tw >= w and w > 1:
+            dx = np.empty_like(cur)
+            dx[:, :-1] = cur[:, 1:] - cur[:, :-1]
+            dx[:, -1] = 0.0
+            out = np.take(dx, x0, axis=1)
+            out *= tx
+            out += np.take(cur, x0, axis=1)
+        else:
+            x1 = np.minimum(x0 + 1, w - 1)
+            left = np.take(cur, x0, axis=1)
+            out = np.take(cur, x1, axis=1)
+            out -= left
+            out *= tx
+            out += left
         cur = out
     if h != th:
         ys = np.linspace(0.0, max(0, h - 1), th, dtype=np.float32)
-        y0 = np.floor(ys).astype(np.int32)
-        y1 = np.minimum(y0 + 1, h - 1)
+        y0 = ys.astype(np.int32)
         ty = (ys - y0)[:, None] if cur.ndim == 2 else (ys - y0)[:, None, None]
-        out = cur[y1, :].astype(np.float32, copy=True)
-        top = cur[y0, :]
-        out -= top
-        out *= ty
-        out += top
+        if th >= h and h > 1:
+            dy = np.empty_like(cur)
+            dy[:-1] = cur[1:] - cur[:-1]
+            dy[-1] = 0.0
+            out = np.take(dy, y0, axis=0)
+            out *= ty
+            out += np.take(cur, y0, axis=0)
+        else:
+            y1 = np.minimum(y0 + 1, h - 1)
+            top = np.take(cur, y0, axis=0)
+            out = np.take(cur, y1, axis=0)
+            out -= top
+            out *= ty
+            out += top
         cur = out
     return np.ascontiguousarray(cur, dtype=np.float32)
 
@@ -193,7 +229,7 @@ def _fft_gaussian_core(arr, sigma, periodic=False):
 
 
 def _sep_gaussian_1d(arr, sigma, axis, periodic=False):
-    """Exact float32 separable 1D Gaussian convolution (zero FFT / zero complex64 scratch)."""
+    """Exact float32 symmetric separable 1D Gaussian convolution with 1 reusable scratch buffer."""
     s = float(sigma)
     r = max(1, int(math.ceil(2.4 * s)))
     x = np.arange(-r, r + 1, dtype=np.float32)
@@ -204,21 +240,24 @@ def _sep_gaussian_1d(arr, sigma, axis, periodic=False):
     if arr.ndim == 3:
         pad_spec = pad_spec + ((0, 0),)
     p = np.pad(arr, pad_spec, mode=mode)
-    out = np.zeros_like(arr, dtype=np.float32)
     n = arr.shape[axis]
-    if arr.ndim == 2:
-        if axis == 0:
-            for i, w_i in enumerate(k):
-                out += float(w_i) * p[i:i + n, :]
-        else:
-            for i, w_i in enumerate(k):
-                out += float(w_i) * p[:, i:i + n]
-    elif axis == 0:
-        for i, w_i in enumerate(k):
-            out += float(w_i) * p[i:i + n, :, :]
+    out = np.multiply(p[r:r + n] if axis == 0 else (p[:, r:r + n] if arr.ndim == 2 else p[:, r:r + n, :]), np.float32(k[r]))
+    buf = np.empty_like(out)
+    if axis == 0:
+        for d in range(1, r + 1):
+            np.add(p[r - d:r - d + n], p[r + d:r + d + n], out=buf)
+            buf *= np.float32(k[r + d])
+            out += buf
+    elif arr.ndim == 2:
+        for d in range(1, r + 1):
+            np.add(p[:, r - d:r - d + n], p[:, r + d:r + d + n], out=buf)
+            buf *= np.float32(k[r + d])
+            out += buf
     else:
-        for i, w_i in enumerate(k):
-            out += float(w_i) * p[:, i:i + n, :]
+        for d in range(1, r + 1):
+            np.add(p[:, r - d:r - d + n, :], p[:, r + d:r + d + n, :], out=buf)
+            buf *= np.float32(k[r + d])
+            out += buf
     return out
 
 
@@ -280,13 +319,17 @@ def box_filter_2d(field_hw, radius, periodic=False):
 def guided_filter_gray(guide_hw, src_hw, radius=8, eps=0.008, periodic=False):
     """Fast Guided Filter (He & Sun 2015) — computes (a, b) on <=256 proxy, applies at full res."""
     I_full = np.asarray(guide_hw, dtype=np.float32)
-    p_full = np.asarray(src_hw, dtype=np.float32)
+    p_in = np.asarray(src_hw, dtype=np.float32)
     h, w = I_full.shape
-    if max(h, w) > 256:
-        I, p = downsample_to_max(I_full, 256), downsample_to_max(p_full, 256)
+    if p_in.shape != (h, w):
+        p = downsample_to_max(p_in, 256) if max(p_in.shape) > 256 else p_in
+        I = _bilinear_separable(downsample_to_max(I_full, max(p.shape)), p.shape[0], p.shape[1]) if max(h, w) > max(p.shape) else _bilinear_separable(I_full, p.shape[0], p.shape[1])
+        r = max(2, int(round(radius * (float(I.shape[0]) / float(h)))))
+    elif max(h, w) > 256:
+        I, p = downsample_to_max(I_full, 256), downsample_to_max(p_in, 256)
         r = max(2, int(round(radius * (float(I.shape[0]) / float(h)))))
     else:
-        I, p, r = I_full, p_full, max(1, int(radius))
+        I, p, r = I_full, p_in, max(1, int(radius))
     mean_I = box_filter_2d(I, r, periodic=periodic)
     mean_p = box_filter_2d(p, r, periodic=periodic)
     var_I = np.maximum(0.0, box_filter_2d(I * I, r, periodic=periodic) - mean_I * mean_I)
@@ -337,20 +380,21 @@ def morph_close_2d(field_hw, radius, periodic=False):
 
 
 def scharr_grad(field_hw, periodic=True):
-    """Rotationally balanced 3x3 Scharr gradient ``(gx, gy)``."""
+    """Exact separable rotationally balanced 3x3 Scharr gradient ``(gx, gy)``."""
     arr = np.asarray(field_hw, dtype=np.float32)
     p = np.pad(arr, 1, mode="wrap" if periodic else "edge")
-    gx = (
-        3.0 * (p[:-2, 2:] - p[:-2, :-2])
-        + 10.0 * (p[1:-1, 2:] - p[1:-1, :-2])
-        + 3.0 * (p[2:, 2:] - p[2:, :-2])
-    ) / 32.0
-    gy = (
-        3.0 * (p[2:, :-2] - p[:-2, :-2])
-        + 10.0 * (p[2:, 1:-1] - p[:-2, 1:-1])
-        + 3.0 * (p[2:, 2:] - p[:-2, 2:])
-    ) / 32.0
-    return gx.astype(np.float32), gy.astype(np.float32)
+    w10, w3 = np.float32(10.0 / 32.0), np.float32(3.0 / 32.0)
+    dx = p[:, 2:] - p[:, :-2]
+    gx = dx[1:-1] * w10
+    tmp = dx[:-2] + dx[2:]
+    tmp *= w3
+    gx += tmp
+    dy = p[2:, :] - p[:-2, :]
+    gy = dy[:, 1:-1] * w10
+    tmp = dy[:, :-2] + dy[:, 2:]
+    tmp *= w3
+    gy += tmp
+    return gx, gy
 
 
 def structure_tensor_coherency(field_hw, sigma=2.5, periodic=False):

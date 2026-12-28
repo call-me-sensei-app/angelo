@@ -20,20 +20,34 @@ _posed_hosts = set()   # Animated hosts seen at a new frame: their cached surfac
 _took = [0.0]   # The last pass's seconds (its delay follows from it).
 _interval = [INTERVAL]   # The next pass's delay: longer when the last pass took long (a huge host), so a drag stays live.
 _hosts = [None]      # session_uid of every object some decal sits on; None: read again from the file.
+_decal_uids = [None]  # {session_uid: last_name} for objects carrying is_decal=True (O(D) & rename-safe!).
 _frame = [None]      # The frame the last update was seen at: a frame step is animation, not an edit.
+
+
+def _refresh_decal_index():
+    host_uids = set()
+    duids = {}
+    for obj in bpy.data.objects:
+        st = obj.angelo_decal
+        if st.is_decal:
+            duids[obj.session_uid] = obj.name
+            if st.host is not None:
+                host_uids.add(st.host.session_uid)
+    _hosts[0] = host_uids
+    _decal_uids[0] = duids
 
 
 def hosts():
     """The session_uid of every object a decal sits on (read once, again after ``stale``). Keyed by session_uid, never
     by name: a renamed host stays watched, and a new object given a deleted host's name is not taken for it."""
     if _hosts[0] is None:
-        _hosts[0] = {obj.angelo_decal.host.session_uid for obj in bpy.data.objects
-                     if obj.angelo_decal.is_decal and obj.angelo_decal.host is not None}
+        _refresh_decal_index()
     return _hosts[0]
 
 
 def stale():
     _hosts[0] = None
+    _decal_uids[0] = None
 
 
 def editable(obj):
@@ -50,6 +64,29 @@ def _redraw(self, context):
     owner = self.id_data
     if isinstance(owner, bpy.types.Object):
         owner.update_tag(refresh={'OBJECT'})
+
+
+def _look_changed(self, context):
+    """Per-decal roughness or normal_strength: synchronously swap to/from ``|controls`` material when needed,
+    detaching shared Alt+D meshes inside a transaction so sibling decals are never mutated."""
+    from . import decal, decal_images, decal_journal, decal_spec
+    owner = self.id_data
+    if not isinstance(owner, bpy.types.Object) or not self.is_decal or not editable(owner):
+        return
+    host = self.host
+    item = decal_images.item_of(owner)
+    if host is not None and item is not None and host.type == 'MESH' and len(owner.data.polygons):
+        try:
+            with decal_images.transaction():
+                wanted = decal._wanted_materials(owner, host, item)
+                if [m for m in owner.data.materials] != wanted:
+                    if owner.data.users > 1:
+                        decal_journal.own_mesh(owner)
+                    decal._assign_materials(owner, wanted)
+        except (decal_spec.Refused, RuntimeError, ReferenceError):
+            _changed(self, context)
+            return
+    owner.update_tag(refresh={'OBJECT'})
 
 
 def _changed(self, context):
@@ -97,6 +134,27 @@ MASKS = (('AUTO', "Automatic", "Transparency when the picture uses it, else the 
          ('NONE', "Whole Picture", "The whole rectangle shows"))
 
 
+PROJECTIONS = (('PLANAR', "Planar", "Box projection onto flat or gently curved surfaces (up to 89.9°)"),
+               ('CONFORM', "Conform Wrap", "Isometric surface unfolding for pipes, bottles, corrugated sheets and limbs (up to 180°)"))
+
+
+_updating_projection = [False]
+
+
+def _projection_changed(self, context):
+    if _updating_projection[0]:
+        return
+    _updating_projection[0] = True
+    try:
+        if self.projection == 'PLANAR' and self.angle > 89.9:
+            self.angle = 80.0
+        elif self.projection == 'CONFORM' and abs(self.angle - 80.0) < 1e-3:
+            self.angle = 175.0
+    finally:
+        _updating_projection[0] = False
+    _changed(self, context)
+
+
 class AngeloDecalSettings(PropertyGroup):
     is_decal: BoolProperty(name="Decal", description="This object is a decal projected onto its host")
     host: PointerProperty(name="Host", type=bpy.types.Object, poll=_poll_mesh, update=_changed,
@@ -120,8 +178,23 @@ class AngeloDecalSettings(PropertyGroup):
                                                        "share a depth")
     layer: IntProperty(name="Layer", min=0, default=0,
                        description="Overlapping decals on one host sit on separate layers, higher ones further out")
-    angle: FloatProperty(name="Wrap Angle", min=1.0, max=89.9, default=80.0, update=_changed,
-                         description="Faces turned further than this from the decal are left out (degrees)")
+    projection: EnumProperty(name="Projection", items=PROJECTIONS, default='PLANAR', update=_projection_changed,
+                             description="How the decal maps onto curved surfaces")
+    angle: FloatProperty(name="Wrap Angle", min=1.0, max=180.0, soft_min=15.0, default=80.0,
+                         precision=1, step=100, update=_changed,
+                         description="Faces turned further than this from the decal are left out (degrees; clamped to 89.9° in Planar)")
+    crease: FloatProperty(name="Crease Stop", min=0.0, max=180.0, default=75.0, precision=1, step=100,
+                          update=_changed,
+                          description="Conform Wrap: stop unfolding across sharp edges steeper than this angle (degrees)")
+    fade: FloatProperty(name="Facing Fade", min=0.0, max=180.0, soft_max=60.0, default=0.0,
+                        precision=1, step=100, update=_changed,
+                        description="Softly fade out over the last N degrees before the angle limit (0 = crisp edge)")
+    roughness: FloatProperty(name="Roughness", min=0.0, max=1.0, default=0.35, subtype='FACTOR', precision=2,
+                             update=_look_changed,
+                             description="Own Finish stickers: surface roughness override (0 = gloss, 1 = matte)")
+    normal_strength: FloatProperty(name="Normal Strength", min=0.0, max=10.0, soft_max=2.0, default=1.0,
+                                   precision=2, update=_look_changed,
+                                   description="Relief decals: normal-map bump intensity (0 = flat, 1 = default)")
     coverage: FloatProperty(name="Coverage", min=0.0, max=1.0,
                             description="The share of the decal's footprint with surface under it")
     follow: BoolProperty(name="Follow", default=True,
@@ -144,6 +217,11 @@ def _flag(scene, depsgraph):
         if settings is None:
             continue
         if settings.is_decal:
+            # Pick up Shift+D duplicated decals immediately without O(N) scanning on normal frames!
+            if _decal_uids[0] is not None and original.session_uid not in _decal_uids[0]:
+                _decal_uids[0][original.session_uid] = original.name
+                if _hosts[0] is not None and settings.host is not None:
+                    _hosts[0].add(settings.host.session_uid)
             if stepped and settings.host is not None and update.is_updated_transform:
                 if moved is None:
                     moved = {u.id.original.session_uid for u in depsgraph.updates if isinstance(u.id, bpy.types.Object)}
@@ -166,7 +244,18 @@ def _flag(scene, depsgraph):
         _schedule()
 
 
-def refit(obj):
+def _refresh_facts(obj, patch=None):
+    """Update ``angelo_decal.facts`` synchronously after refit so panel stretch & check badges stay current."""
+    import json
+    from . import decal_ops, decal_verify
+    try:
+        facts = decal_verify.decal_facts(obj, patch=patch, _flush=False)
+        obj.angelo_decal.facts = json.dumps({"facts": facts, "checks": decal_ops.decal_checks(facts)}, sort_keys=True)
+    except (RuntimeError, ReferenceError, ValueError):
+        pass
+
+
+def refit(obj, refresh_facts=False):
     """Project one decal again (the live refit's and Project Decals Again's one way): a Host edit (the Host field
     differs from the parent) must land on faces; when it is not applied (refused, or nothing drawable) the host is put
     back, and that compensating write queues no refit of its own (one would accept the miss as the old host's).
@@ -183,7 +272,62 @@ def refit(obj):
                 and (parent is None or parent.type == 'MESH'):
             settings.host = parent
             _dirty_decals.discard(obj.session_uid)
+    if patch is not None and refresh_facts:
+        _refresh_facts(obj, patch=patch)
     return patch
+
+
+def flush(host=None, obj=None):
+    """Synchronously refit pending dirty decals for ``host`` or ``obj`` before bake, verify, or inspect."""
+    from . import decal
+    if obj is not None:
+        uid = obj.session_uid
+        h = obj.angelo_decal.host if getattr(obj, "angelo_decal", None) else None
+        h_uid = h.session_uid if h is not None else None
+        uid_dirty = uid in _dirty_decals
+        host_dirty = h_uid is not None and h_uid in _dirty_hosts
+        if not (uid_dirty or host_dirty):
+            return
+        if host_dirty:
+            decal.forget(h_uid, keep_geom_state=True)
+            _dirty_hosts.discard(h_uid)
+            # Keep sibling decals queued so flushing one decal never strands the host's other decals!
+            siblings = False
+            for sibling in decal.decals_of(h):
+                if sibling != obj and not sibling.angelo_decal.baked and sibling.angelo_decal.follow:
+                    _dirty_decals.add(sibling.session_uid)
+                    siblings = True
+            if siblings:
+                _schedule()
+        if not (uid_dirty or (host_dirty and obj.angelo_decal.follow)):
+            return
+        if obj.mode != 'OBJECT':   # Wait for Object Mode; never drop pending refit.
+            return
+        _dirty_decals.discard(uid)
+        if editable(obj) and not obj.angelo_decal.baked:
+            try:
+                refit(obj)
+            except (RuntimeError, ReferenceError, ValueError):
+                pass
+        return
+    if host is not None:
+        h_uid = host.session_uid
+        host_dirty = h_uid in _dirty_hosts
+        if host_dirty:
+            decal.forget(h_uid, keep_geom_state=True)
+            _dirty_hosts.discard(h_uid)
+        for d in decal.decals_of(host):
+            d_uid = d.session_uid
+            if not (d_uid in _dirty_decals or (host_dirty and d.angelo_decal.follow)):
+                continue
+            if d.mode != 'OBJECT':
+                continue
+            _dirty_decals.discard(d_uid)
+            if editable(d) and not d.angelo_decal.baked:
+                try:
+                    refit(d)
+                except (RuntimeError, ReferenceError, ValueError):
+                    pass
 
 
 EDIT_MODE_RETRY = 0.5   # Seconds between looks at decals whose refit waits for Object Mode.
@@ -201,14 +345,38 @@ def _run():
     hosts_, uids = set(_dirty_hosts), set(_dirty_decals)
     _dirty_hosts.clear()
     _dirty_decals.clear()
-    for uid in hosts_ | _posed_hosts:
+    for uid in hosts_:
+        decal.forget(uid, keep_geom_state=True)
+    for uid in _posed_hosts:
         decal.forget(uid)
     _posed_hosts.clear()
     waiting = set()
     started = time.perf_counter()
-    for obj in bpy.data.objects:
+    live_decal_uids = set()
+    if _decal_uids[0] is None:
+        _refresh_decal_index()
+    # Resolve by cached name + session_uid verification; if any decal was renamed or duplicated, rebuild index once!
+    resolved = []
+    needs_rescan = any(u not in _decal_uids[0] for u in uids)
+    if not needs_rescan:
+        for duid, dname in tuple(_decal_uids[0].items()):
+            obj = bpy.data.objects.get(dname)
+            if obj is None or obj.session_uid != duid:
+                needs_rescan = True
+                break
+            resolved.append(obj)
+    if needs_rescan:
+        _refresh_decal_index()
+        resolved = [bpy.data.objects.get(nm) for nm in _decal_uids[0].values()]
+    stale_uids = []
+    for obj in resolved:
+        if obj is None or not obj.angelo_decal.is_decal:
+            if obj is not None:
+                stale_uids.append(obj.session_uid)
+            continue
         settings = obj.angelo_decal
-        if not settings.is_decal or settings.baked or not settings.follow and obj.session_uid not in uids:
+        live_decal_uids.add(obj.session_uid)
+        if settings.baked or (not settings.follow and obj.session_uid not in uids):
             continue
         host = settings.host
         if obj.session_uid not in uids and (host is None or host.session_uid not in hosts_):
@@ -219,11 +387,16 @@ def _run():
             waiting.add(obj.session_uid)
             continue
         try:   # A refusal comes before reproject changes the decal: that one keeps its mesh, the rest are refit.
+            if obj.session_uid not in uids and decal.sync_weathering_only(obj):
+                continue
             refit(obj)
         # A refusal (decal_spec.Refused), numpy's LinAlgError (both ValueErrors) or a host removed mid-drag: that decal
         # keeps its mesh, never the rest of the pass.
         except (RuntimeError, ReferenceError, ValueError) as error:
             print("Angelo decal: %s not projected again: %s" % (obj.name, error))
+    for duid in stale_uids:
+        _decal_uids[0].pop(duid, None)
+    decal.prune_dead_caches(live_decal_uids)
     took = _took[0] = time.perf_counter() - started
     _interval[0] = max(INTERVAL, took / BUSY_SHARE - took)
     if waiting:   # Asked again while their meshes are in Edit Mode, slowly.
@@ -262,17 +435,29 @@ classes = (AngeloDecalSettings,)
 
 def register():
     for cls in classes:
-        bpy.utils.register_class(cls)
-    bpy.types.Object.angelo_decal = PointerProperty(type=AngeloDecalSettings)
-    bpy.app.handlers.depsgraph_update_post.append(_flag)
-    bpy.app.handlers.load_post.append(_loaded)
+        if not getattr(cls, "is_registered", False):
+            bpy.utils.register_class(cls)
+    if not hasattr(bpy.types.Object, "angelo_decal"):
+        bpy.types.Object.angelo_decal = PointerProperty(type=AngeloDecalSettings)
+    if _flag not in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.append(_flag)
+    if _loaded not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_loaded)
     from . import decal_images
     try:   # The file open when the add-on is enabled: its images own their ids (at startup, load_post does it).
         decal_images.claim_owners()
     except AttributeError:   # bpy.data is not readable while Blender starts.
         pass
-    bpy.app.handlers.undo_post.append(_undone)
-    bpy.app.handlers.redo_post.append(_undone)
+    if _undone not in bpy.app.handlers.undo_post:
+        bpy.app.handlers.undo_post.append(_undone)
+    if _undone not in bpy.app.handlers.redo_post:
+        bpy.app.handlers.redo_post.append(_undone)
+
+
+def ensure_registered():
+    """Idempotently ensure Object.angelo_decal is registered (needed in fast headless -b mode)."""
+    if not hasattr(bpy.types.Object, "angelo_decal"):
+        register()
 
 
 def unregister():
@@ -282,6 +467,8 @@ def unregister():
             handlers.remove(function)
     if bpy.app.timers.is_registered(_run):
         bpy.app.timers.unregister(_run)
-    del bpy.types.Object.angelo_decal
+    if hasattr(bpy.types.Object, "angelo_decal"):
+        del bpy.types.Object.angelo_decal
     for cls in reversed(classes):
-        bpy.utils.unregister_class(cls)
+        if getattr(cls, "is_registered", False):
+            bpy.utils.unregister_class(cls)

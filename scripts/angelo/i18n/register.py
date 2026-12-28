@@ -179,6 +179,9 @@ def offending(code, text, source=None, descriptions=False):
     form = FORMS.get(code)
     if not form or not text:
         return []
+    # Format placeholders ("{dir}", "{u}") are Python field names, never translated pronouns; keep "{}" so
+    # adjacent-unit guards such as Dutch "{count} u" still see the closing brace.
+    text = re.sub(r"\{[^{}]*\}", "{}", text)
     found = []
     for match in form[1].finditer(text):
         word = match[0].strip(" .!?:;,«“\"(¡¿")

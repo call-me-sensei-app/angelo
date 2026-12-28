@@ -137,11 +137,20 @@ def operator_property_messages():
     return found
 
 
+def _addon_py_files(addon_dir):
+    return sorted(p for p in addon_dir.rglob("*.py") if "__pycache__" not in p.parts)
+
+
+def _mod_key(path, addon_dir):
+    rel = path.relative_to(addon_dir)
+    return path.stem if len(rel.parts) == 1 else rel.with_suffix("").as_posix()
+
+
 def python_literals(root):
     """``(lookup_only, literals)``, each {normalized source: {string}}: literals a Python source uses only as lookup
     keys (``scan.literal_roles``), and every string literal it contains."""
     lookup_only, literals = {}, {}
-    files = sorted((root / "scripts/addons_core/angelo_agent").glob("*.py"))
+    files = _addon_py_files(root / "scripts/addons_core/angelo_agent")
     files += [root / name for name in sources.STARTUP_FILES + sources.SHARED_PYTHON_FILES]
     for path in files:
         if path.exists():
@@ -201,6 +210,9 @@ def main():
     reports = extractor._gen_reports(None)
 
     import addon_utils
+    # Register every UI/deferred operator even under --background so the RNA dump and operator_property_messages()
+    # see every add-on class (otherwise BG_SKIP_DEFERRED drops ~1,000 operator properties).
+    os.environ["ANGELO_EAGER_REGISTER"] = "1"
     addon_utils.enable("angelo_agent", default_set=False, persistent=False)
     bundled = Path(os.path.realpath(Path(bpy.utils.system_resource('SCRIPTS')) / "addons_core/angelo_agent"))
     if bundled != (root / "scripts/addons_core/angelo_agent").resolve():
@@ -212,8 +224,9 @@ def main():
     # which must therefore be this checkout's (a development app links it).
     # Blender's extractor reads the UI modules (it also takes literals of UI-looking calls, which elsewhere are
     # data: ``label(record["name"])``); every other module contributes only what it explicitly marks.
-    addon = sorted((root / "scripts/addons_core/angelo_agent").glob("*.py"))
-    files = [path for path in addon if path.stem in sources.UI_MODULES]
+    addon_dir = root / "scripts/addons_core/angelo_agent"
+    addon = _addon_py_files(addon_dir)
+    files = [path for path in addon if _mod_key(path, addon_dir) in sources.UI_MODULES]
     files += [root / name for name in sources.STARTUP_FILES + sources.SHARED_PYTHON_FILES]
     extractor.dump_py_messages_from_files(msgs, reports, [str(f) for f in files if f.exists()], settings)
     extractor.dump_src_messages(msgs, reports, settings)
@@ -224,7 +237,7 @@ def main():
     blender_msgids = {msgid for _, msgid in known}
     cpp_files = angelo_c_files() | set(sources.SHARED_PYTHON_FILES)
     lookup_only, literals = python_literals(root)
-    addon_sources = {"angelo_agent/" + path.name: path.read_text(encoding="utf-8") for path in addon}
+    addon_sources = {"angelo_agent/" + path.relative_to(addon_dir).as_posix(): path.read_text(encoding="utf-8") for path in addon}
     class_tooltips = class_text.tooltips(addon_sources)
     class_docstrings = set().union(*(class_text.docstrings(source) for source in addon_sources.values()))
     # Each message as the catalogues key it: one spelling of the default context (""), and a C/C++ source's escape
@@ -282,13 +295,15 @@ def main():
         if keep:
             entries[(ctxt, msgid)] = origins
     for path in addon:
-        if path.stem not in sources.UI_MODULES and path.stem not in sources.MODEL_FACING:
+        mkey = _mod_key(path, addon_dir)
+        if mkey not in sources.UI_MODULES and mkey not in sources.MODEL_FACING:
             source = path.read_text(encoding="utf-8")
+            rel_origin = "angelo_agent/" + path.relative_to(addon_dir).as_posix()
             contexts = scan.explicit_contexts(source)
-            for msgid, line, wrapper in scan.scan(source, path.name, net=False)[1]:
+            for msgid, line, wrapper in scan.scan(source, rel_origin, net=False)[1]:
                 if wrapper not in ("plural_", "notice"):  # Those two carry their own contexts (below).
                     ctxt = "Operator" if wrapper == "operator" else contexts.get((line, msgid), "")
-                    entries.setdefault((ctxt, msgid), set()).add("angelo_agent/" + path.name)
+                    entries.setdefault((ctxt, msgid), set()).add(rel_origin)
     for ctxt, msgid, origin in operator_properties:
         entries.setdefault((ctxt, msgid), set()).add(origin)
     for msgid, origins in class_tooltips.items():   # What the RNA dump cannot see on a Python class.
@@ -302,7 +317,7 @@ def main():
             continue
         if (ctxt is None and msgid not in present) or (ctxt is not None and (ctxt, msgid) not in entries):
             entries[(ctxt or "", msgid)] = set(files)
-    repo_files = sorted((sources.ADDON).glob("*.py")) + [sources.ROOT / f for f in sources.STARTUP_FILES]
+    repo_files = _addon_py_files(sources.ADDON) + [sources.ROOT / f for f in sources.STARTUP_FILES]
     for ctxt, msgid, origin in plural_and_notice_messages(repo_files):
         entries.setdefault((ctxt, msgid), set()).add(origin)
 

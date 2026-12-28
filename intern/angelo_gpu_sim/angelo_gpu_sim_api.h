@@ -347,6 +347,233 @@ ANGELO_GPUSIM_API int32_t angelo_gpu_sim_proc_dag_op(
     float *out_buf,
     int32_t backend);
 
+/* ==================== v4.0.0 NATIVE C++ / GPU EXTENSIONS ==================== */
+
+typedef struct AngeloWhitewaterDesc {
+  int32_t num_liquid;          /* [1, 131072] */
+  int32_t max_whitewater;      /* [16, 131072] */
+  int32_t advect_steps;        /* [1, 16] */
+  float h;                     /* smoothing radius */
+  float dt;                    /* step duration (s) */
+  float trapped_air_thresh;    /* relative velocity diff threshold */
+  float wave_crest_thresh;     /* upward crest curvature threshold */
+  float kinetic_thresh;        /* speed^2 kinetic threshold */
+  float foam_buoyancy;         /* bubble rise / foam lift */
+  float drag;                  /* spray/foam drag */
+  float domain_min[3];
+  float domain_max[3];
+} AngeloWhitewaterDesc;
+
+enum AngeloPbrMaskKind {
+  ANGELO_PBR_MASK_NONE = 0,
+  ANGELO_PBR_MASK_CURVATURE = 1,
+  ANGELO_PBR_MASK_AO = 2,
+  ANGELO_PBR_MASK_THICKNESS = 3,
+  ANGELO_PBR_MASK_WORLD_UP = 4,
+  ANGELO_PBR_MASK_DRIP = 5,
+};
+
+enum AngeloPbrBlendMode {
+  ANGELO_PBR_BLEND_MIX = 0,
+  ANGELO_PBR_BLEND_MULTIPLY = 1,
+  ANGELO_PBR_BLEND_ADD = 2,
+  ANGELO_PBR_BLEND_SCREEN = 3,
+  ANGELO_PBR_BLEND_OVERLAY = 4,
+  ANGELO_PBR_BLEND_HEIGHT = 5,
+};
+
+typedef struct AngeloPbrLayerDesc {
+  int32_t blend_mode;          /* AngeloPbrBlendMode */
+  int32_t mask_kind;           /* AngeloPbrMaskKind */
+  int32_t mask_invert;         /* 0 or 1 */
+  int32_t has_paint_rgba;      /* 0 or 1 */
+  int32_t has_paint_rmh;       /* 0 or 1 */
+  int32_t paint_slot;          /* index into paint_rgba_stack / paint_rmh_stack */
+  float opacity;               /* [0, 1] */
+  float mask_threshold;        /* [0, 1] */
+  float mask_contrast;         /* [0.05, 8.0] */
+  float base_rgb[3];
+  float roughness;
+  float metallic;
+  float height_val;            /* [0, 1] */
+  float height_blend_contrast; /* [0.01, 1.0] */
+} AngeloPbrLayerDesc;
+
+typedef struct AngeloPbrDirtyTilesDesc {
+  int32_t resolution;          /* [64, 4096] */
+  int32_t tile_size;           /* typically 128 */
+  int32_t num_dirty_tiles;     /* [1, 1024] */
+  int32_t num_layers;          /* [1, 32] */
+  int32_t num_paint_slots;     /* [0, 16] */
+  float base_rgb[3];
+  float base_rough;
+  float base_metal;
+  float base_height;
+  float normal_strength;       /* height-to-normal Sobel scale */
+} AngeloPbrDirtyTilesDesc;
+
+/* Secondary liquid whitewater solver (Foam=0, Spray=1, Bubbles=2) from PBF liquid particles.
+ * out_ww_pos: [max_whitewater * 3], out_ww_vel: [max_whitewater * 3],
+ * out_ww_type: [max_whitewater] (0=FOAM, 1=SPRAY, 2=BUBBLE), out_ww_life: [max_whitewater]. */
+ANGELO_GPUSIM_API int32_t angelo_gpu_sim_whitewater_run(
+    const AngeloWhitewaterDesc *desc,
+    const float *liq_pos,
+    const float *liq_vel,
+    float *out_ww_pos,
+    float *out_ww_vel,
+    int32_t *out_ww_type,
+    float *out_ww_life,
+    int32_t *out_ww_count,
+    int32_t backend);
+
+/* 128x128 dirty-tile PBR layer stack compositor + Reoriented Normal Mapping (RNM).
+ * Only recomposites pixels inside dirty_tiles[num_dirty_tiles * 2] = (tile_x, tile_y).
+ * Output buffers are full-frame [res*res*3] RGB/Normal and [res*res] R/M/H updated in-place. */
+ANGELO_GPUSIM_API int32_t angelo_gpu_sim_pbr_dirty_tiles(
+    const AngeloPbrDirtyTilesDesc *desc,
+    const int32_t *dirty_tiles,
+    const AngeloPbrLayerDesc *layers,
+    const float *curv_map,
+    const float *ao_map,
+    const float *thick_map,
+    const float *world_up_map,
+    const float *paint_rgba_stack,
+    const float *paint_rmh_stack,
+    float *inout_color_rgb,
+    float *inout_rough,
+    float *inout_metal,
+    float *inout_height,
+    float *inout_normal_rgb,
+    int32_t backend);
+
+/* ==================== v4.0.0 PAINTERLY BRUSH ENGINE ABI ==================== */
+
+#define ANGELO_PBR_BRUSH_ABI_VERSION 2
+
+enum AngeloPbrDualMode {
+  ANGELO_PBR_DUAL_MULTIPLY = 0,
+  ANGELO_PBR_DUAL_DARKEN = 1,
+  ANGELO_PBR_DUAL_OVERLAY = 2,
+  ANGELO_PBR_DUAL_COLOR_BURN = 3,
+  ANGELO_PBR_DUAL_LINEAR_BURN = 4,
+  ANGELO_PBR_DUAL_HARD_MIX = 5,
+};
+
+enum AngeloPbrResolveTarget {
+  ANGELO_PBR_TARGET_CHANNELS = 0,
+  ANGELO_PBR_TARGET_MASK = 1,
+  ANGELO_PBR_TARGET_ERASE = 2,
+};
+
+typedef struct AngeloPbrBrushTip {
+  uint32_t struct_size;        /* sizeof(AngeloPbrBrushTip) */
+  int32_t analytic;            /* 1 = round tip from dab.hardness; texels unused */
+  int32_t num_mips;            /* [1, 12] */
+  int32_t _pad;
+  int32_t mip_w[12];
+  int32_t mip_h[12];
+  int64_t mip_offset[12];      /* element offsets into texels */
+  int64_t texels_count;        /* total uint16 elements in texels */
+  const uint16_t *texels;      /* unorm16 coverage, row 0 = top, all mips */
+} AngeloPbrBrushTip;
+
+typedef struct AngeloPbrBrushDab {
+  float center[3];             /* SURFACE: object space. TEXEL: (x, y, 0), texel centres at i + 0.5 */
+  float inv_u[3];              /* q.x = dot(p - center, inv_u) */
+  float inv_v[3];              /* q.y = dot(p - center, inv_v) */
+  float normal[3];             /* SURFACE: unit normal of splat plane */
+  float inv_depth;             /* SURFACE: 1 / half-thickness */
+  float flow;
+  float opacity;
+  float hardness;
+  float color[3];              /* display-encoded RGB after colour dynamics */
+  float rmh[3];                /* roughness, metallic, height */
+  float lo[3];                 /* TEXEL: texel box; SURFACE: object-space AABB min */
+  float hi[3];                 /* TEXEL: texel box; SURFACE: object-space AABB max */
+  int16_t tip;
+  int16_t mip;
+  int32_t udim;
+  uint32_t seq;                /* global dab order */
+  uint32_t flags;              /* bit0 = dual-brush dab (writes S only) */
+  uint32_t struct_size;        /* sizeof(AngeloPbrBrushDab) */
+} AngeloPbrBrushDab;
+
+typedef struct AngeloPbrStrokeTile {
+  int32_t udim;
+  int32_t tx;
+  int32_t ty;
+  uint32_t struct_size;        /* sizeof(AngeloPbrStrokeTile) */
+  float *planes;               /* packed [m, Cp(3), Qp(3), (Op), (S)] each ts*ts */
+  const float *position;       /* SURFACE: [ts*ts*3] object space */
+  const int8_t *normal;        /* SURFACE: [ts*ts*3] snorm8 */
+  const uint8_t *coverage;     /* [ts*ts] 0/255; NULL = all covered */
+  float aabb_lo[3];
+  float aabb_hi[3];
+} AngeloPbrStrokeTile;
+
+typedef struct AngeloPbrBrushBatchDesc {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  int32_t footprint;           /* 0 = TEXEL, 1 = SURFACE */
+  int32_t resolution;          /* [64, 8192] */
+  int32_t tile_size;           /* 128 */
+  int32_t num_tiles;           /* [1, 4096] */
+  int32_t num_dabs;            /* [1, 65536] */
+  int32_t num_tips;            /* [1, 8] */
+  int32_t plane_flags;         /* bit0 = Op plane, bit1 = S plane */
+  int32_t channels;            /* bit0 = colour, bit1 = RMH */
+  float noise_amount;
+  float noise_cell;
+  uint32_t noise_seed;
+  float cos_min;
+  int32_t reserved[6];
+} AngeloPbrBrushBatchDesc;
+
+typedef struct AngeloPbrStrokeResolveDesc {
+  uint32_t struct_size;
+  uint32_t abi_version;
+  int32_t resolution;
+  int32_t tile_size;
+  int32_t num_tiles;
+  int32_t plane_flags;         /* bit0 = Op plane, bit1 = S plane */
+  int32_t target;              /* AngeloPbrResolveTarget */
+  int32_t dual_enabled;
+  int32_t dual_mode;           /* AngeloPbrDualMode */
+  int32_t wet_enabled;
+  int32_t wet_radius;          /* [1, 32] */
+  float wet_strength;          /* [0, 1] */
+  float wet_darken;            /* [0, 1] */
+  float wet_ridge;             /* [0, 1] */
+  float constant_opacity;      /* used when Op plane is absent */
+  float mask_value;            /* target mask value when target == MASK */
+  int32_t dither_8bit;         /* 1 = deterministic hash dither on commit */
+  uint32_t dither_seed;
+  int32_t channels;            /* bit0 = colour, bit1 = RMH (0 treated as 3) */
+  int32_t reserved[3];
+} AngeloPbrStrokeResolveDesc;
+
+/* Deterministic tile-binned parallel CPU dab rasterizer into sparse 128x128 stroke tiles. */
+ANGELO_GPUSIM_API int32_t angelo_gpu_sim_pbr_brush_dabs(
+    const AngeloPbrBrushBatchDesc *desc,
+    const AngeloPbrBrushTip *tips,
+    const AngeloPbrBrushDab *dabs,
+    AngeloPbrStrokeTile *tiles,
+    uint8_t *out_tile_changed,
+    int32_t backend);
+
+/* Resolve stroke tiles (Dual Brush + halo-aware Wet Edges + premultiplied Opacity -> layer tiles).
+ * neighbors: [num_tiles * 8] indices (-1 if absent) in order: NW, N, NE, W, E, SW, S, SE.
+ * layer_rgba_in/out, layer_rmh_in/out: per-tile pointers to [ts*ts*4] float32 buffers. */
+ANGELO_GPUSIM_API int32_t angelo_gpu_sim_pbr_stroke_resolve(
+    const AngeloPbrStrokeResolveDesc *desc,
+    const AngeloPbrStrokeTile *tiles,
+    const int32_t *neighbors,
+    const float *const *layer_rgba_in,
+    const float *const *layer_rmh_in,
+    float *const *layer_rgba_out,
+    float *const *layer_rmh_out,
+    int32_t backend);
+
 #ifdef __cplusplus
 }
 #endif

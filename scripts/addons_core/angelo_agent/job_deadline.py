@@ -181,7 +181,7 @@ def kernel_state(record, runner):
 def budget_s(record):
     """The job's budget in seconds: its minutes, plus the kernel compile its render paid, credited up to the cap."""
     from angelo_render_device import kernels
-    return float(record["request"]["minutes"]) * 60 + kernels.credited(record["detail"].get("kernel_compile_s"))
+    return float(record["request"].get("minutes", 10.0)) * 60 + kernels.credited(record["detail"].get("kernel_compile_s"))
 
 
 def observe_kernels(record, runner, elapsed):

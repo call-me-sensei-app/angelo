@@ -176,6 +176,10 @@ void SpecializeConstant::execute(command::RecordingState &state) const
 
 void Draw::execute(RecordingState &state) const
 {
+  if (batch == nullptr || state.shader == nullptr) {
+    return;
+  }
+
   state.front_facing_set(res_id.has_inverted_handedness());
 
   /* Use same logic as in `finalize_commands`. */
@@ -215,6 +219,10 @@ void Draw::execute(RecordingState &state) const
 
 void DrawMulti::execute(RecordingState &state) const
 {
+  if (multi_draw_buf == nullptr || state.shader == nullptr) {
+    return;
+  }
+
   DrawMultiBuf::DrawCommandBuf &indirect_buf = multi_draw_buf->command_buf_;
   DrawMultiBuf::DrawGroupBuf &groups = multi_draw_buf->group_buf_;
 
@@ -222,7 +230,7 @@ void DrawMulti::execute(RecordingState &state) const
   while (group_index != uint(-1)) {
     const DrawGroup &group = groups[group_index];
 
-    if (group.vertex_len > 0) {
+    if (group.vertex_len > 0 && group.desc.gpu_batch != nullptr) {
       gpu::Batch *batch = group.desc.gpu_batch;
 
       if (GPUPrimType(group.desc.expand_prim_type) != GPU_PRIM_NONE) {
@@ -230,6 +238,11 @@ void DrawMulti::execute(RecordingState &state) const
         GPU_batch_bind_as_resources(
             group.desc.gpu_batch, state.shader, state.specialization_constants_get());
         batch = procedural_batch_get(GPUPrimType(group.desc.expand_prim_type));
+      }
+
+      if (batch == nullptr) {
+        group_index = group.next;
+        continue;
       }
 
       GPU_batch_set_shader(batch, state.shader, state.specialization_constants_get());
@@ -256,6 +269,12 @@ void DrawMulti::execute(RecordingState &state) const
 
 void DrawIndirect::execute(RecordingState &state) const
 {
+  if (batch == nullptr || indirect_buf == nullptr || *indirect_buf == nullptr ||
+      state.shader == nullptr)
+  {
+    return;
+  }
+
   state.front_facing_set(res_id.has_inverted_handedness());
 
   GPU_batch_draw_indirect(batch, *indirect_buf, 0);

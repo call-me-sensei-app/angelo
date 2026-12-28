@@ -91,6 +91,9 @@ def canonical(result, raw):
 # new material keeps for every input its statement leaves out (SETTINGS_NOTE; test_blender_kept_settings measures
 # them). Only definition() reads them, to compare two statements of one material.
 NEW_INPUTS = {"Base Color": [0.8, 0.8, 0.8, 1.0], "Metallic": 0.0, "Roughness": 0.5, "IOR": 1.5, "Alpha": 1.0,
+              "Subsurface Weight": 0.0, "Subsurface Radius": [1.0, 0.2, 0.1], "Subsurface Scale": 0.005,
+              "Specular IOR Level": 0.5, "Anisotropic": 0.0, "Transmission Weight": 0.0,
+              "Coat Weight": 0.0, "Coat Roughness": 0.03, "Coat IOR": 1.5, "Sheen Weight": 0.0,
               "Emission Color": [1.0, 1.0, 1.0, 1.0], "Emission Strength": 0.0}
 
 

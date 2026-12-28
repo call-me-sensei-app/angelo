@@ -24,23 +24,30 @@ can read the key, so it buys revocation, attribution and no accidental use;
 approvals in Angelo stay the boundary (doc/angelo/external_mcp.rst).
 """
 
+import contextlib
 import json
 import os
 import secrets
+import threading
 import time
 import uuid
 from pathlib import Path
 
-from . import owned_paths, shared_replace, windows_private
+from . import owned_paths, shared_replace, team_lock, windows_private
 # The apps Angelo knows how to set up (external_setup); any other MCP client connects as "other". The same ids are the
 # organization policy's ExternalApps (app_policy). Their names: external_app_names, the one naming rule.
 from .app_policy import APPS
 from .external_app_names import APP_NAMES, DEFAULT_CLIENT  # noqa: F401  (re-exported)
 from .external_cli_protocol import read_key, valid_label
+from .external_settings import stricter
 from .team_org_policy import read_regular
 from . import grant_guard as _grant_guard  # noqa: E402  (the entry behind a grant: grant_guard.entry)
 
 APPROVAL_FLOORS = ("AUTO_BOUNDED", "ASK", "READ_ONLY")   # chat_settings' approval modes.
+CLIENTS_LOCK = "clients.lock"   # Cross-platform OS file lock serializing load-modify-save of clients.json.
+LOCK_TIMEOUT = 10.0
+_THREAD_LOCKS_GUARD = threading.Lock()
+_THREAD_LOCKS = {}
 _LAZY_TOOL_SETS = frozenset({"NEVER_FOR_APPS", "DIRECT_EXCLUDED", "DIRECT_TOOLS", "DIRECT_READ_TOOLS"})
 
 
@@ -177,6 +184,17 @@ class AppRegistry:
                 output[name]["goal_ended"] = True
         return output
 
+    @contextlib.contextmanager
+    def _locked(self, *, create_root=False):
+        if create_root:
+            owned_paths.require_writable(self.root).mkdir(parents=True, exist_ok=True, mode=0o700)
+            _make_private(self.root)
+        key = os.path.normcase(os.path.abspath(os.fspath(self.root)))
+        with _THREAD_LOCKS_GUARD:
+            thread_lock = _THREAD_LOCKS.setdefault(key, threading.RLock())
+        with thread_lock, team_lock.held(self.root, timeout=LOCK_TIMEOUT, name=CLIENTS_LOCK):
+            yield
+
     def _save(self, apps):
         owned_paths.require_writable(self.root).mkdir(parents=True, exist_ok=True, mode=0o700)
         _make_private(self.root)
@@ -184,58 +202,98 @@ class AppRegistry:
         _write_new(temporary, "utf-8", lambda handle: json.dump(
             {"version": 1, "apps": {name: _saved(record) for name, record in apps.items()}}, handle), self.path)
 
-    def connect(self, app, name=None):
-        """Record an app and write a fresh key; returns its client name. A reconnect replaces the key."""
+    def connect(self, app, name=None, *, approval=None):
+        """Record an app and write a fresh key; returns its client name.
+
+        A reconnect rotates the key, refuses to hijack a label already registered for a different ``app`` kind,
+        retains the stricter approval floor (never weakening e.g. ``READ_ONLY`` -> ``ASK``), and preserves
+        ``goal_ended`` from the existing record.
+        """
         if app not in APPS:
             raise ValueError("Unknown app")
+        if approval is not None and approval not in APPROVAL_FLOORS:
+            raise ValueError("Unsupported approval floor")
         name = name or DEFAULT_CLIENT[app]
         if not valid_label(name):
             raise ValueError("Use a client name of 1-32 characters from [A-Za-z0-9._-]")
-        owned_paths.require_writable(self.keys).mkdir(parents=True, exist_ok=True, mode=0o700)
-        _make_private(self.keys)
-        key = self.keys / name
-        temporary = key.with_name("." + name + "." + uuid.uuid4().hex + ".tmp")
-        _write_new(temporary, "ascii", lambda handle: handle.write(secrets.token_hex(32)), key)
-        apps = self.load()
-        apps[name] = {"app": app, "connected_at": round(time.time())}
-        self._save(apps)
-        return name
+        with self._locked(create_root=True):
+            apps = self.load()
+            existing = apps.get(name)
+            if existing is not None and existing.get("app") != app:
+                raise PermissionError(
+                    f"Client label '{name}' is already registered for app '{existing['app']}', not '{app}'"
+                )
+            owned_paths.require_writable(self.keys).mkdir(parents=True, exist_ok=True, mode=0o700)
+            _make_private(self.keys)
+            key = self.keys / name
+            temporary = key.with_name("." + name + "." + uuid.uuid4().hex + ".tmp")
+            _write_new(temporary, "ascii", lambda handle: handle.write(secrets.token_hex(32)), key)
+            record = {"app": app, "connected_at": round(time.time())}
+            existing_approval = existing.get("approval") if existing is not None else None
+            if existing_approval in APPROVAL_FLOORS and approval is not None:
+                record["approval"] = stricter(existing_approval, approval)
+            elif existing_approval in APPROVAL_FLOORS:
+                record["approval"] = existing_approval
+            elif approval is not None:
+                record["approval"] = approval
+            if existing is not None and existing.get("goal_ended") is True:
+                record["goal_ended"] = True
+            apps[name] = record
+            try:
+                self._save(apps)
+            except BaseException:
+                if existing is None:
+                    try:
+                        key.unlink()
+                    except OSError:
+                        pass
+                raise
+            return name
 
     def record_end(self, name, mode, goal_ended=False):
         """What the app's conversation that ends (a move, a new chat, the person's delete) leaves for its next one:
         ``mode``, its approval, as the floor the next starts from (``ExternalHost.create_conversation``), and
         ``goal_ended`` when the person stopped its goal or its budget ran out, so the app's next goal is only
         proposed (``goal_controls``) until the person starts one. Neither is a grant: both only narrow."""
-        apps = self.load()
-        if name not in apps:
+        if not self.root.exists():
             return
-        record = dict(apps[name])
-        if mode in APPROVAL_FLOORS:
-            record["approval"] = mode
-        if goal_ended:
-            record["goal_ended"] = True
-        if record != apps[name]:
-            apps[name] = record
-            self._save(apps)
+        with self._locked():
+            apps = self.load()
+            if name not in apps:
+                return
+            record = dict(apps[name])
+            if mode in APPROVAL_FLOORS:
+                record["approval"] = mode
+            if goal_ended:
+                record["goal_ended"] = True
+            if record != apps[name]:
+                apps[name] = record
+                self._save(apps)
 
     def goal_started(self, name):
         """The person's Start on a goal in the app's conversation: its next goals follow the chat's own rule again."""
-        apps = self.load()
-        if apps.get(name, {}).pop("goal_ended", None):
-            self._save(apps)
+        if not self.root.exists():
+            return
+        with self._locked():
+            apps = self.load()
+            if apps.get(name, {}).pop("goal_ended", None):
+                self._save(apps)
 
     def disconnect(self, name):
         """Forget the app and delete its key; True when it was connected."""
-        apps = self.load()
-        known = apps.pop(name, None) is not None
-        try:
-            owned_paths.require_writable(self.keys)
-            (self.keys / name).unlink()
-        except FileNotFoundError:
-            pass
-        if known:
-            self._save(apps)
-        return known
+        if not valid_label(name) or not self.root.exists():
+            return False
+        with self._locked():
+            apps = self.load()
+            known = apps.pop(name, None) is not None
+            try:
+                owned_paths.require_writable(self.keys)
+                (self.keys / name).unlink()
+            except FileNotFoundError:
+                pass
+            if known:
+                self._save(apps)
+            return known
 
     def key(self, name):
         """The app's 32-byte key, or None (missing, unsafe or malformed: never a weaker check)."""

@@ -23,7 +23,12 @@ from pathlib import Path
 
 from . import essential_environment
 
-WORKERS = {"kimodo": "kimodo_worker.py", "kimodo_ggml": "kimodo_ggml_worker.py", "motionbricks": "motionbricks_worker.py"}   # Engine (= its pack) -> script.
+WORKERS = {
+    "kimodo": "kimodo_worker.py",
+    "kimodo_ggml": "kimodo_ggml_worker.py",
+    "motionbricks": "motionbricks_worker.py",
+    "video_capture": "video_capture_worker.py",
+}   # Engine (= its pack) -> script.
 STDERR_TAIL = 60   # Lines of the worker's log kept for a failure report (never shown raw to the agent).
 
 
@@ -109,8 +114,8 @@ class Engine:
             if proxy_key.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
                 env.pop(proxy_key, None)
         env.update(self.environment)
-        env.update(PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
-                   HF_HUB_DISABLE_TELEMETRY="1", LOCAL_CACHE="true")
+        env.update(PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", HF_HUB_OFFLINE="1",
+                   TRANSFORMERS_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1", LOCAL_CACHE="true")
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
         process = self._popen([self.python, "-I", "-s", str(worker_script(self.engine))], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",

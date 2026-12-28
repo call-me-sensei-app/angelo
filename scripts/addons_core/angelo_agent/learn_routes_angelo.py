@@ -150,6 +150,16 @@ ANGELO_EXACT = {
         ("operation", "offset_distance", "fillet_radius", "trim_start", "resample_count", "boolean_op"),
         "pro_scene_card",
     ),
+    "cad_bim_remodel_ops": (
+        "cad_bim_remodel", ("plus", "model", "arch_cad"), "OBJECT",
+        ("operation", "source_path", "revision_id", "role", "tile_size_m", "dry_run"),
+        "arch_cad_card",
+    ),
+    "subd_cage_ops": (
+        "subd_cage", ("plus", "model", "pro_scene"), "OBJECT",
+        ("operation", "target_object", "target_faces", "edge_support", "holding_offset_m", "viewport_levels", "render_levels", "dry_run"),
+        "pro_scene_card",
+    ),
     # Geodesic Voxel Skin Binding, Weight Layers & Cached Playback
     "skin_voxel_bind": (
         "skin_voxel_bind", ("plus", "rig", "skin_voxel"), "OBJECT",
@@ -192,6 +202,11 @@ ANGELO_EXACT = {
     "anim_motion_tools": (
         "anim_motion_tools", ("plus", "rig", "animator_pack"), "OBJECT",
         ("operation", "bone_name", "frame_start", "frame_end", "offset_space", "mirror_mode", "set_name"), "animator_pack_card",
+    ),
+    "motion_ref_deck_ops": (
+        "motion_ref_deck_ops", ("plus", "rig", "animator_pack"), "OBJECT",
+        ("operation", "board_action", "grid_mode", "filepath", "clip_id", "sync_mode", "timing_mode", "loop_mode", "flip_h", "tool"),
+        "animator_pack_card",
     ),
     "tactile_hand_feel": (
         "tactile_hand_feel", ("plus", "rig", "animator_pack"), "OBJECT",
@@ -325,6 +340,55 @@ ANGELO_EXACT = {
         "anime_char_check", ("plus", "create", "render", "anime_toolkit"), "OBJECT",
         ("eyes", "hair", "garments"), "anime_card",
     ),
+    "puppet_25d_ops": (
+        "puppet_25d", ("plus", "create", "render", "anime_toolkit"), "OBJECT",
+        ("operation", "preset", "shading_mode", "camera_coupling", "style", "strength"), "anime_card",
+    ),
+    "rig_anim_studio_ops": (
+        "rig_anim_studio", ("plus", "rig", "animator_pack"), "OBJECT",
+        ("operation", "preset", "layer_name", "deformer_kind", "engine", "subdiv_level"), "animator_pack_card",
+    ),
+    "painterly_studio_ops": (
+        "painterly_studio", ("plus", "create", "render", "anime_toolkit"), "OBJECT",
+        ("operation", "style", "passes", "lighting_mode", "time_of_day", "paper"), "anime_card",
+    ),
+    "gsplat_rig_ops": (
+        "gsplat_rig", ("plus", "inspect", "game_dev"), "OBJECT",
+        ("operation", "target_splats", "sampling_mode", "silhouette_sharpness", "deform_scale_mode", "export_format"), "game_dev_card",
+    ),
+    "weathering_ops": (
+        "weathering", ("plus", "model", "pbr_paint"), "OBJECT",
+        ("operation", "preset", "ground_object", "contact_objects", "mask_detail", "strength", "dent_depth_m", "erosion"), "pbr_paint_weathering_card",
+    ),
+    "cornea_eye_ops": (
+        "cornea_eye", ("plus", "model", "char_studio"), "OBJECT",
+        ("operation", "preset", "pupil_dilation", "ior", "caustic_strength", "eyeshine_strength", "targets"), "char_studio_card",
+    ),
+    "twist_corrective_ops": (
+        "twist_corrective", ("plus", "rig", "skin_voxel"), "OBJECT",
+        ("operation", "limbs", "twist_count", "twist_mode", "basis", "presets", "strength", "max_influences"), "skin_voxel_card",
+    ),
+    "painterly_foliage_ops": (
+        "painterly_foliage", ("plus", "create", "render", "anime_toolkit"), "OBJECT",
+        ("operation", "preset", "brush_style", "palette", "card_density", "card_mode", "export_format"), "anime_card",
+    ),
+    "body_jiggle_ops": (
+        "body_jiggle", ("plus", "rig", "animator_pack"), "OBJECT",
+        ("operation", "mode", "preset", "support", "amount", "export_target", "export_mode"), "animator_pack_card",
+    ),
+    "blend_compact_ops": (
+        "blend_compact", ("plus", "create", "render", "takes"), "OBJECT",
+        ("operation", "preset", "image_codec", "bundle_mode", "unpack_mode", "output_path"), "takes_card",
+    ),
+    "treegen_studio": (
+        "treegen_studio", ("plus", "model", "foliage_studio"), "OBJECT",
+        ("operation", "species", "kind", "height", "habit", "detail", "resolution", "autumn", "shader_mode", "ground_preset"),
+        "foliage_studio_sidebar",
+    ),
+    "crowd_studio_ops": (
+        "crowd_studio", ("plus", "model", "pro_scene"), "OBJECT",
+        ("operation", "formation", "count", "clip", "palette", "teams"), "pro_scene_card",
+    ),
     # Hand Grab
     "hand_grab_prop": (
         "hand_grab", ("plus", "rig", "hand_grab"), "OBJECT",
@@ -424,6 +488,7 @@ ANGELO_PREFIXES = (
     ("bake_maps", "bake_maps", ("plus", "create", "render", "bake_maps"), "OBJECT", "angelo_card"),
     ("shape_key", "shape_keys", ("plus", "rig", "shape_keys"), "OBJECT", "shape_key_card"),
     ("anim_layer", "anim_layers", ("plus", "rig", "anim_layers"), "OBJECT", "anim_layers_panel"),
+    ("motion_ref_deck", "motion_ref_deck_ops", ("plus", "rig", "animator_pack"), "OBJECT", "animator_pack_card"),
     ("motion_", "ai_motion", ("plus", "rig", "ai_motion"), "OBJECT", "angelo_card"),
 ) + _lr300.V300_ANGELO_PREFIXES
 

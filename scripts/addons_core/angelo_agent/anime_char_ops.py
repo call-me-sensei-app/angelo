@@ -7,9 +7,12 @@ and commit atomically with full rollback/Undo support across Metal, Vulkan and O
 """
 
 import json
+import math
 
 import bmesh
 import bpy
+
+from . import perf_flags
 
 from .action_budget import _modifier_bound, _update_stage
 from .action_context import _mesh, _readback, _require_subdivision, _set_initial_transform
@@ -96,6 +99,9 @@ def apply_anime_character_base(context, operation):
 
     obj = context.track_id(bpy.data.objects.new(params['name'], mesh))
     _set_initial_transform(obj, params)
+    if perf_flags.p1_treegen_tiers() and params.get('rotation_deg') is not None:
+        obj.rotation_mode = 'XYZ'
+        obj.rotation_euler = [math.radians(float(a)) for a in params['rotation_deg']]
     for vg_name, idxs in vg_indices.items():
         vg = obj.vertex_groups.new(name=vg_name)
         if idxs:

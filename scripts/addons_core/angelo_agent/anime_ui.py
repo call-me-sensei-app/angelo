@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Anime & Stylized card launcher, live scene bridge, and registration.
+"""Anime & Stylized card launcher, live scene bridge, OS file picker, and registration.
 
 Opens the non-modal ``AnimeCard`` corner card from the chat bar's + menu (Render group)
 and F3 search via ``angelo.anime_card``. Each button runs its Undoable operator inside the
@@ -13,13 +13,17 @@ import bpy
 
 from . import anime_card as card_mod, anime_card_ops as ops, card_identity, card_keep_clear as keep, live_windows
 from .display_text import operator_reason
+from .studios.painterly import card_bridge as paint_bridge
+from .studios.painterly_foliage import card_bridge as pf_bridge, ui_ops as pf_ui_ops
+from .studios.puppet_25d import card_bridge as p25_bridge
 from .ui_text import iface_, n_, plural_
 
 TITLE = n_("Anime & Stylized")
-WHY = n_("Cel shaders, outlines, face normals, line art, hair highlights and lighting")
+WHY = n_("Cel shaders, painterly brushstrokes & foliage, outlines, face normals, 2.5D puppets, 2D-look cheats, hair & lighting")
 GLYPH = "anime_style"
 FAILED = n_("That action could not run")
 NEED_OBJECT_OR_POSE = n_("Switch to Object or Pose Mode to open the Stylized Hair Toolkit")
+PICK_SOURCE_PROMPT = n_("Choose an illustration (.png / .jpg / .webp) or layered .psd file.")
 APPLIED_CEL = n_("Applied {style} ({bands}) to {objects}")
 APPLIED_OUTLINE = n_("Applied inverted-hull outline to {objects}")
 APPLIED_NORMALS_MOD = n_("Added live ellipsoidal normals to {objects}")
@@ -28,6 +32,18 @@ ADDED_LINEART = n_("Added GPv3 Line Art ({name})")
 ADDED_HAIR = n_("Added stylized hair strand ({name})")
 APPLIED_HAIR_HIGHLIGHT = n_("Applied anime hair highlight to {objects}")
 ADDED_LIGHTING = n_("Set up 3-point anime lighting")
+
+PUPPET_ACTIONS = frozenset({
+    "puppet_decompose", "puppet_build", "puppet_attach_body", "puppet_bake_sway",
+    "puppet_export_psd", "puppet_remove",
+    "cheat_apply", "cheat_tune", "cheat_reset", "cheat_bake_orbit",
+    "cheat_export_scripts", "cheat_remove",
+})
+PAINTERLY_ACTIONS = frozenset({
+    "pf_create_tree", "pf_dress_proxy", "pf_restyle_mesh",
+    "pf_tune", "pf_reroll_seed", "pf_bake_game_ready", "pf_fix_bounces", "pf_remove",
+})
+_ACTIVE_ANIME_CARD = None
 
 
 def _local_meshes(view_layer):
@@ -67,6 +83,15 @@ class Live:
             resolved = [obj for obj in resolved if layer.objects.get(obj.name) == obj]
         return resolved
 
+    def browse_source(self, _host=None):
+        global _ACTIVE_ANIME_CARD
+        _ACTIVE_ANIME_CARD = self.card
+        try:
+            bpy.ops.angelo.anime_pick_puppet_source("INVOKE_DEFAULT")
+            return True, iface_(PICK_SOURCE_PROMPT)
+        except Exception as error:
+            return False, operator_reason(error)
+
     def snapshot(self):
         from . import hair_sculpt_ops
         from .hair_sculpt_spec import WALL_TAG
@@ -75,8 +100,15 @@ class Live:
         engine = getattr(getattr(scene, "render", None), "engine", "BLENDER_EEVEE") if scene else "BLENDER_EEVEE"
         screen = keep.view_screen(meshes) if meshes else keep.NOTHING
         char_only = bool(meshes) and all(hair_sculpt_ops.is_character_mesh(o) and not o.get(WALL_TAG) for o in meshes)
+        extra = p25_bridge.snapshot_fields(scene, layer, meshes)
+        extra.update(pf_bridge.snapshot_fields(scene, layer, meshes))
+        extra.update(paint_bridge.snapshot_fields(scene, layer, meshes))
         return card_mod.Snapshot(
-            names=tuple(obj.name for obj in meshes), engine=engine, keep_clear=screen, character_only=char_only,
+            names=tuple(obj.name for obj in meshes),
+            engine=engine,
+            keep_clear=screen,
+            character_only=char_only,
+            **extra,
         )
 
     def apply(self, action, options, host):
@@ -91,6 +123,12 @@ class Live:
             if in_edit or active_mode not in {"OBJECT", "POSE"}:
                 return False, iface_(NEED_OBJECT_OR_POSE)
             return _open_hair_card(window, scene, layer)
+        if action in PUPPET_ACTIONS:
+            return p25_bridge.run_puppet_action(window, scene, layer, self._resolve_meshes(layer), action, options)
+        if action in PAINTERLY_ACTIONS:
+            return pf_bridge.run_painterly_action(window, scene, layer, self._resolve_meshes(layer), action, options)
+        if action in paint_bridge.PAINTERLY_ACTIONS:
+            return paint_bridge.run_painterly_action(window, scene, layer, self._resolve_meshes(layer), action, options)
         meshes = self._resolve_meshes(layer)
         outer = {"window": window} if window is not None else {}
         area = (next((a for a in live_windows.areas(window) if a.type == "VIEW_3D"), None)
@@ -214,15 +252,44 @@ def _feedback(action, options, receipt):
     return iface_(ADDED_LIGHTING)
 
 
+class ANGELO_OT_anime_pick_puppet_source(bpy.types.Operator):
+    """Pick an illustration (.png/.jpg/.webp) or layered .psd for the 2.5D Puppet builder."""
+
+    bl_idname = "angelo.anime_pick_puppet_source"
+    bl_label = "Pick 2.5D Puppet Source"
+    bl_description = "Choose a layered .psd or 2D illustration (.png, .jpg, .webp) for 2.5D Puppet rigging"
+    bl_options = {"INTERNAL"}
+
+    filepath: bpy.props.StringProperty(subtype="FILE_PATH")
+    filter_glob: bpy.props.StringProperty(default="*.psd;*.png;*.jpg;*.jpeg;*.webp", options={"HIDDEN"})
+
+    def invoke(self, context, _event):
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, _context):
+        from . import card_host
+        if _ACTIVE_ANIME_CARD is not None and self.filepath:
+            _ACTIVE_ANIME_CARD.set_picked_source(self.filepath)
+            card_host.refresh(card_mod.KIND)
+        return {"FINISHED"}
+
+
 class ANGELO_OT_anime_card(bpy.types.Operator):
     bl_idname = "angelo.anime_card"
     bl_label = "Anime & Stylized"
-    bl_description = "Cel shaders, outlines, smooth face normals, line art, hair highlights and 3-point anime lighting"
+    bl_description = "Cel shaders, outlines, smooth face normals, 2.5D puppets, 2D-look camera cheats, painterly foliage, line art & lighting"
     bl_options = {"REGISTER"}
+
+    target_tab: bpy.props.StringProperty(default="", options={"SKIP_SAVE"})
 
     def execute(self, context):
         from . import card_host, card_scene
         if card_host.is_active(card_mod.KIND):
+            active = card_host.active_card()
+            if active is not None and self.target_tab:
+                active.select_target_tab(self.target_tab)
+                card_host.refresh(card_mod.KIND)
             return {"FINISHED"}
         try:   # Its meshes from one scene's view layer, the scene its card then writes.
             scope = card_scene.resolve(context)
@@ -231,13 +298,15 @@ class ANGELO_OT_anime_card(bpy.types.Operator):
             self.report({"ERROR"}, str(why))
             return {"CANCELLED"}
         card = card_mod.AnimeCard(source)
+        if self.target_tab:
+            card.select_target_tab(self.target_tab)
         source.card = card
         card_host.request(card, scope=scope)
         card_host.pump(lambda: True)
         return {"FINISHED"}
 
 
-CLASSES = (*ops.CLASSES, ANGELO_OT_anime_card)
+CLASSES = (*ops.CLASSES, *pf_ui_ops.CLASSES, ANGELO_OT_anime_pick_puppet_source, ANGELO_OT_anime_card)
 
 
 def register():
@@ -251,6 +320,8 @@ def register():
 
 def unregister():
     from . import card_host, chat_destinations
+    global _ACTIVE_ANIME_CARD
+    _ACTIVE_ANIME_CARD = None
     chat_destinations.unregister("anime_toolkit")
     if card_host.is_active(card_mod.KIND):
         card_host.close("done")

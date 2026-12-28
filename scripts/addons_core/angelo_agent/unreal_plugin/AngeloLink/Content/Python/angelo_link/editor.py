@@ -57,7 +57,10 @@ def start():
 def capabilities():
     """What this editor tells Angelo it does: re-import, live preview, acks, MaterialX Interchange & Live Link v2."""
     if live.available():
-        return ["durable", "live", "acks", "bidirectional", "shaders", "material_v2", "materialx", "blobs", "play_sync"]
+        caps = ["durable", "live", "acks", "bidirectional", "shaders", "material_v2", "materialx", "blobs", "play_sync"]
+        if live.supports_cage_stream():
+            caps.append("cage_stream")
+        return caps
     return ["durable", "acks", "bidirectional", "materialx"]
 
 
@@ -286,6 +289,10 @@ def _on_message(header, payload):
                 "updates the asset." if live.available() else "Saving there updates it here."))
     elif kind == "scene" and asset == _state["linked"]:
         _show_scene(asset, int(header.get("version") or 0), payload)
+    elif kind == "cage_topo" and asset == _state["linked"]:
+        _apply_cage_topo(asset, header, payload)
+    elif kind == "cage_delta" and asset == _state["linked"]:
+        _apply_cage_delta(asset, header, payload)
     elif kind == "refused":
         if str(header.get("id", "")) == _state.get("waiting_id"):
             _state["waiting"] = ""
@@ -319,6 +326,36 @@ def _apply_material_message(header):
             "topology_hash": str(header.get("topology_hash", "")),
             "status": "applied", "patched": patched,
         })
+
+
+def _apply_cage_topo(asset, header, payload):
+    """Register an AGCT v1 base-cage topology handshake before streaming AGCD deltas."""
+    crc = int(header.get("topo_crc", 0) or 0)
+    obj_name = str(header.get("object") or header.get("mesh") or "")
+    try:
+        ok, error = live.set_cage_topology(payload, object_name=obj_name)
+    except Exception as failure:
+        ok, error = False, "%s: %s" % (type(failure).__name__, failure)
+    if not ok:
+        _notify("Couldn't register Angelo cage topology: %s" % error, True)
+        _report(asset, "cage_topo_failed", topo_crc=crc)
+        return
+    _report(asset, "cage_topo_ready", topo_crc=crc)
+
+
+def _apply_cage_delta(asset, header, payload):
+    """Apply an AGCD v1 live deformed cage frame onto existing preview meshes with optional Unreal subdivision."""
+    subdiv = max(0, min(3, int(header.get("subdiv_level", 1) or 0)))
+    frame = int(header.get("frame", 0) or 0)
+    try:
+        updated, error = live.update_cage(payload, subdiv_level=subdiv)
+    except Exception as failure:
+        updated, error = -1, "%s: %s" % (type(failure).__name__, failure)
+    if updated < 0:
+        _notify("Couldn't apply Angelo cage frame: %s" % error, True)
+        _report(asset, "cage_failed", frame=frame)
+        return
+    _report(asset, "cage_updated", frame=frame, instances=updated)
 
 
 def _apply_scene_delta(header):

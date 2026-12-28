@@ -101,10 +101,10 @@ class MarkerTests(unittest.TestCase):
     def test_lookalikes_of_the_other_form_are_not_flagged(self):
         """Words that read as the other form's pronoun but are not: French "Ton" (tone), "ta" (a language code),
         "qu'il tienne" (tenir); Turkish "Sen" (the "thou" unit); Chinese 迷你 ("mini") (Blender's catalogues, 2.2.0)."""
-        cases = [("fr", "Ton"), ("fr", "Ton de la courbe"), ("fr", "un ton plus clair"), ("fr", "Locale code: ta. Progrès"),
+        for code, text in [("fr", "Ton"), ("fr", "Ton de la courbe"), ("fr", "un ton plus clair"), ("fr", "Locale code: ta. Progrès"),
                  ("fr", "Redimensionner le texte pour qu’il tienne dans la boîte"), ("tr", "Sen"), ("tr", "Kare Sen"),
-                 ("tr", "Kübik Sen"), ("zh", "迷你坐标轴尺寸"), ("zh-TW", "迷你軸類型")]
-        for code, text in cases:
+                 ("tr", "Kübik Sen"), ("zh", "迷你坐标轴尺寸"), ("zh-TW", "迷你軸類型"),
+                 ("de", "Entpackt nach {dir}"), ("nl", "Revisionsync: {u} ongewijzigd")]:
             with self.subTest(language=code, text=text):
                 self.assertEqual([], register.offending(code, text))
         for code, text in [("fr", "Ouvre ton fichier"), ("fr", "Choisis ta scène"), ("fr", "tes réglages sont prêts"),

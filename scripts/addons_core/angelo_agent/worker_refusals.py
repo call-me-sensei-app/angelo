@@ -41,7 +41,8 @@ def worker_tools():
     from .view_spec import TOOL_NAME as VIEW
     reads = (SCENE_NAMES | VALIDATION_NAMES | (RECIPE_NAMES - {"angelo_apply_recipe"})
              | {"angelo_inspect_scene", "angelo_scene_settings", "angelo_read_data", "angelo_blender_api",
-                "angelo_agent_capabilities", "angelo_engine_check", "angelo_query", "angelo_measure", VIEW})
+                "angelo_agent_capabilities", "angelo_engine_check", "angelo_blend_file", "angelo_web_check",
+                "angelo_skeleton_check", "angelo_game_ready_check", "angelo_query", "angelo_measure", VIEW})
     edits = frozenset({"angelo_create_cube", "angelo_set_transform", "angelo_apply_batch", "angelo_scene_program",
                        "angelo_apply_recipe"})
     return frozenset(reads & WINDOWLESS), frozenset(edits & WINDOWLESS) | {SCRIPT}
@@ -77,6 +78,12 @@ def in_worker(name, arguments=None):
         return nothing_ran(RefusalError(NOT_IN_WORKER.format(name=name), code="UNSUPPORTED"))
     if isinstance(arguments, dict) and arguments.get("mode") == "PREVIEW":
         return nothing_ran(RefusalError(PREVIEW_IN_WORKER, code="UNSUPPORTED"))
+    if name == "angelo_blend_file" and isinstance(arguments, dict) and arguments.get("file"):
+        return nothing_ran(RefusalError(
+            "angelo_blend_file(file=...) inspects another .blend asynchronously and is not available in a worker; "
+            "omit 'file' to inspect the open document.",
+            code="UNSUPPORTED",
+        ))
     load = file_load(arguments) if name == SCRIPT else None
     if load:
         return nothing_ran(RefusalError(LOADS.format(name=load), code="UNSUPPORTED"))

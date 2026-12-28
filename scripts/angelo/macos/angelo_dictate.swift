@@ -16,7 +16,7 @@ import Dispatch
 import Foundation
 import Speech
 
-private let helperVersion = "3.3.2"
+private let helperVersion = "4.0.0"
 
 private struct Config {
     var showVersion = false

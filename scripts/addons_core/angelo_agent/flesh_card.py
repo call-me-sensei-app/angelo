@@ -32,6 +32,7 @@ PANEL_HINT = n_("Every setting is on the Flesh modifier in the Properties editor
 HEAVY = n_("Heavy mesh: Flesh takes tens of milliseconds a frame here. Fastest on a lighter mesh with Subdivision "
            "after Flesh.")
 REMOVE, DONE = n_("Remove"), n_("Done")
+BODY_JIGGLE = n_("Body Jiggle")
 REMOVE_NAMED = n_("Remove {name}")   # A collider row's x, as its tooltip names it (card_tips).
 CYCLE = n_("These read this body back, so they cannot press into it: {names}")
 WARN = "warn"   # i18n: a notice kind (ui_kit_status), never shown
@@ -149,6 +150,8 @@ class FleshCard(kit.BaseCard):
             if not compact:
                 b.gap(10)
                 b.paragraph(iface_(PANEL_HINT), 12, kit.MUTED)
+                b.gap(6)
+                b.buttons([("open_body_jiggle", None, iface_(BODY_JIGGLE), "secondary", True)], align="left")
         return self._footer(b, state, compact)
 
     def _warnings(self, b, state):
@@ -181,7 +184,7 @@ class FleshCard(kit.BaseCard):
             SESSION["collapsed"] = self.fold.folded
         elif action == self.drag_action:
             pass   # A press on the title bar without a move: nothing to do.
-        elif action in {"show", "strength", "influence", "add_selected", "drop_collider"}:
+        elif action in {"show", "strength", "influence", "add_selected", "drop_collider", "open_body_jiggle"}:
             _apply(self.source, action, value, host)
         elif action == "remove":
             if _apply(self.source, "remove", None, host) is not False:   # Refused: stay open to say why.

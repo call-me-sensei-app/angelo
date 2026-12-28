@@ -159,7 +159,7 @@ def v250_read_only_target(operation):
         return op_mode == "INSPECT"
     if kind == "anim_motion_tools":
         op_mode = str((operation.get("parameters") or {}).get("operation", "")).upper()
-        return op_mode in ("SELECTION_SET_INSPECT", "PATH_INSPECT")
+        return op_mode in ("SELECTION_SET_INSPECT", "PATH_INSPECT", "MULTI_PIVOT_INSPECT")
     return False
 
 

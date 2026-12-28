@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "angelo_gltf_core.hh"
+#include "angelo_lite_cad.hh"
 #include "angelo_lite_check.hh"
 #include "angelo_lite_mcp.hh"
 #include "angelo_lite_render.hh"
@@ -25,7 +26,7 @@ namespace {
 using namespace angelo::gltf;
 using namespace angelo::lite;
 
-constexpr const char *kVersion = "3.3.2";
+constexpr const char *kVersion = "4.0.0";
 
 static bool parse_int_strict(const std::string &s, int &out)
 {
@@ -208,6 +209,7 @@ static Json build_help_json()
            {"render", "angelo-lite render <layout.json> [--models-dir DIR] [--out PATH] [--size WxH] [--fov DEG] [--eye X,Y,Z] [--target X,Y,Z] [--retro] [--dusk] [--fog] [--fog-start M] [--fog-end M] [--orbit N] [--jobs N]"},
            {"diff", "angelo-lite diff <a.png> <b.png> [--out <diff.png>] [--threshold N] [--max-changed-pct F] [--max-mean-error F]"},
            {"scene", "angelo-lite scene <layout.json> [--models-dir DIR]"},
+           {"cad", "angelo-lite cad <spec.json | -> [-o <out.glb>] [--spec '<json>'] (native C++ Manifold CSG -> GLB)"},
            {"mcp", "angelo-lite mcp (in-process JSON-RPC 2.0 MCP server on stdin/stdout)"},
            {"guide", "angelo-lite guide [--human]"},
            {"help-json", "angelo-lite help-json"},
@@ -840,6 +842,32 @@ int main(int argc, char **argv)
       }
       if (pos.empty()) return usage_error("usage: angelo-lite scene <layout.json> [--models-dir DIR]", pretty);
       return emit(run_scene_check(pos[0], models_dir), pretty);
+    }
+
+    if (cmd == "cad") {
+      std::string out_path, inline_spec;
+      std::vector<std::string> pos;
+      for (size_t i = 1; i < args.size(); ++i) {
+        const std::string &a = args[i];
+        std::string v;
+        if (a == "--out" || a == "-o") {
+          if (!take_val(i, v)) return usage_error("missing value for " + a, pretty);
+          out_path = v;
+        }
+        else if (a == "--spec") {
+          if (!take_val(i, v)) return usage_error("missing value for --spec", pretty);
+          inline_spec = v;
+        }
+        else if (!a.empty() && a[0] == '-' && a != "-") return usage_error("unknown flag for cad: " + a, pretty);
+        else pos.push_back(a);
+      }
+      if (!inline_spec.empty()) {
+        if (out_path.empty() && !pos.empty()) out_path = pos[0];
+        return emit(run_cad_json(Json::parse(inline_spec), out_path), pretty);
+      }
+      if (pos.empty()) return usage_error("usage: angelo-lite cad <spec.json | -> [-o <out.glb>] | --spec '<json>' -o <out.glb>", pretty);
+      if (out_path.empty() && pos.size() >= 2) out_path = pos[1];
+      return emit(run_cad_file(pos[0], out_path), pretty);
     }
 
     return usage_error("unknown command: " + cmd + " (run `angelo-lite guide --human`)", pretty);

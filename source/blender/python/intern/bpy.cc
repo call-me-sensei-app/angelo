@@ -45,9 +45,11 @@
 #include "bpy_angelo_live.hh"
 #include "bpy_angelo_updates.hh"
 #include "bpy_angelo_digest.hh"
+#include "bpy_angelo_decal_unfold.hh"
 #include "bpy_angelo_driver_scan.hh"
 #include "bpy_angelo_fingerprint.hh"
 #include "bpy_angelo_listen.hh"
+#include "bpy_angelo_movie.hh"
 #include "bpy_angelo_picture.hh"
 #include "bpy_angelo_read.hh"
 #include "bpy_angelo_stage.hh"
@@ -908,9 +910,13 @@ void BPy_init_modules(bContext *C)
   PyModule_AddObject(mod, "_angelo_uv_inspect", BPY_angelo_uv_inspect_module());
   PyModule_AddObject(mod, "_angelo_live", BPY_angelo_live_module());
   PyModule_AddObject(mod, "_angelo_updates", BPY_angelo_updates_module());
+  PyModule_AddObject(mod, "_angelo_movie", BPY_angelo_movie_module());
   PyModule_AddObject(mod, "_angelo_picture", BPY_angelo_picture_module());
   PyModule_AddObject(mod, "_angelo_texels", BPY_angelo_texels_module());
   PyModule_AddObject(mod, "_angelo_digest", BPY_angelo_digest_module());
+  if (PyModule_Add(mod, "_angelo_decal_unfold", BPY_angelo_decal_unfold_module()) < 0) {
+    PyErr_Clear();
+  }
   /* PyModule_Add always takes the reference (a null module included); a failure leaves the
    * attribute out and Camera Look uses its Python scan (look_scan.py). */
   if (PyModule_Add(mod, "_angelo_driver_scan", BPY_angelo_driver_scan_module()) < 0) {

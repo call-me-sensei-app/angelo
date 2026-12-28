@@ -57,8 +57,14 @@ class PerModelTextTests(unittest.TestCase):
         # What the FEATURES family holds, a fact (toolset 62, flesh.rst "The agent"): +85 B, 14,890 -> 15,696 on merged v2.3.0.
         # v2.4.0 opt-r2 lossless prompt tightening: 15,696 -> 12,997 B (-2,699 B).
         # v3.3.0 native-first prompt guidance + angelo.run() shim mention (+381 B -> 13,378 B); Pillars 14-23 +13 B -> 13,391 B.
+        # v4.0.0 agent discovery (Unreal 5.9 ANGELO_UNREAL in BLENDER_API_FACTS & scene_settings_line, BUILTIN_STUDIO_SUMMARY
+        # covering Anime/4-track Hair/VRoid/VRM/Garments/Unreal 5.9/FEATURES): 13,391 -> 14,618 B (still -1,518 B vs v2.2.0).
+        # v4.0.0 Cross-Platform Multi-Person MoCap Studio & multi-cam TTO in BUILTIN_STUDIO_SUMMARY (+62 B): 14,680 B.
+        # v4.0.0 merged release/v4.0.0 (concise BUILTIN_STUDIO_SUMMARY w/ puppet_25d_ops + MoCap/TTO, -173 B): 14,507 B.
+        # v4.0.0 merged release/v4.0.0 (toolset 84: +twist_corrective_ops, +char_foot_contact, +hair_multiview/dynamics, +cad_bim_remodel_ops, +subd_cage_ops): 14,498 B.
+        # v4.0.0 merged release/v4.0.0 (toolset 87: +photo_peel_ops, +vfx_shot_ops, +crowd_studio_ops, +painterly_studio_ops in BUILTIN_STUDIO_SUMMARY): 14,595 B (+97 B).
         self.assertEqual(digest(providers.CLAUDE_INSTRUCTIONS + CLAUDE_PLAN_INSTRUCTIONS + claude_tail(None)),
-                         ("3a679c96c231", 13391))
+                         ("92bb1ad29fdc", 14595))
         # Candidate L (12-01): gap-bake's light_maps and node_maps in the job arguments, +215 B: 15,611.
         # BAKE_MAPS's mesh_maps, atlas and pairs in the job arguments (toolset 62, long_jobs.rst): +161 B, 14,966 (pack_files: +21).
         # A pair's objects as pointers, string|{object:string} (test_native_schema_consistency): +55 B, 15,021.
@@ -128,8 +134,15 @@ class PerModelTextTests(unittest.TestCase):
         # With Character Conform, Rig Transfer and Stylized Hair Spec, 131 deferred kinds.
         # Omitting spaces between deferred action and check names saves 141 bytes on both routes.
         # v3.3.0 Pillars 14-23 deferred kinds + restored angelo.typed_node_graphs anchor: 31,423 / 31,452 B.
-        self.assertEqual(digest(text), ("a6e16e57d1aa", 31423))
-        self.assertLessEqual(len(text.encode()), 32000)
+        # v4.0.0 agent discovery (Unreal 5.9 ANGELO_UNREAL + BUILTIN_STUDIO_SUMMARY + scope=FEATURE/FEATURES): 32,998 / 33,027 B.
+        # v4.0.0 Cross-Platform MoCap Studio (+1 deferred verb mocap_studio_ops, +17 B): 33,015 / 33,044 B.
+        # v4.0.0 Multi-Person MoCap Studio & multi-cam TTO in BUILTIN_STUDIO_SUMMARY (+62 B): 33,077 / 33,106 B.
+        # v4.0.0 Wave 3 Community Studios (+12 deferred verbs, +228 B; +0 B to base INSTRUCTIONS): 33,305 / 33,334 B.
+        # v4.0.0 merged release/v4.0.0 (+1 deferred verb puppet_25d_ops, +15 B; concise BUILTIN_STUDIO_SUMMARY, -173 B): 33,147 / 33,176 B.
+        # v4.0.0 merged release/v4.0.0 (toolset 84: +5 release/v4.0.0 verbs + cad_bim_remodel_ops + subd_cage_ops): 33,375 / 33,404 B.
+        # v4.0.0 merged release/v4.0.0 (toolset 87: +object_shade, +photo_peel_ops, +vfx_shot_ops, +crowd_studio_ops, +painterly_studio_ops): 33,566 / 33,595 B.
+        self.assertEqual(digest(text), ("e1633e6b8578", 33566))
+        self.assertLessEqual(len(text.encode()), 33700)
         # On a runtime that shows tools' pictures without image() (image_proof.codex_guidance): that sentence only,
         # +29 B. Every other runtime keeps the text above. The release the API facts name (Blender 5.3): +0 B, 26,137.
         forwarded = providers.codex_instructions(short_identifiers=True, deferred=True, plan=True, team=True,
@@ -141,8 +154,8 @@ class PerModelTextTests(unittest.TestCase):
         automatic = ("adds one data:image URL per further line, each shown to you automatically;\n"
                      "image(url) is optional (its second argument")
         self.assertEqual(forwarded, text.replace(manual, automatic))
-        self.assertEqual(len(forwarded.encode()), 31452)  # Same native policy, plus only the 29B picture fact.
-        self.assertLessEqual(len(forwarded.encode()), 32030)
+        self.assertEqual(len(forwarded.encode()), 33595)  # Same native policy, plus only the 29B picture fact.
+        self.assertLessEqual(len(forwarded.encode()), 33730)
 
     def test_deferred_sculpt_policy_arrives_before_any_family_lookup(self):
         from itertools import product
@@ -159,7 +172,7 @@ class PerModelTextTests(unittest.TestCase):
                 self.assertNotIn("mesh_revision", codex_tail(None, deferred=True, team=team))
                 # A non-sculpt lookup receives the same initial policy; no family request is required.
                 if plan:
-                    self.assertLessEqual(len(text.encode()), 31530 if forwarded else 31500)
+                    self.assertLessEqual(len(text.encode()), 33730 if forwarded else 33700)
         restricted = set(COLLABORATOR_TOOLS) - set(SCULPT_NAMES)
         self.assertNotIn(SCULPT_SENTENCE, codex_tail(restricted, deferred=True, team=False))
         for name in SCULPT_NAMES:
@@ -183,7 +196,12 @@ class PerModelTextTests(unittest.TestCase):
         # 15,774 -> 15,875 (toolset 63, renumbered at integration): the same Folder as context sentence after the file tools' line, +101 B.
         # v2.4.0 opt-r2 lossless prompt tightening: 15,875 -> 13,240 B (-2,635 B).
         # v3.3.0 Wave 2A-2 modernized Tier-0 Codex shared base + restored angelo.typed_node_graphs anchor: 13,628 B.
-        self.assertEqual(digest(providers.INSTRUCTIONS), ("57946f42a779", 13628))
+        # v4.0.0 agent discovery (Unreal 5.9 ANGELO_UNREAL + BUILTIN_STUDIO_SUMMARY + scope=FEATURE/FEATURES): 14,888 B (still -987 B vs v2.2.0).
+        # v4.0.0 Multi-Person MoCap Studio & multi-cam TTO in BUILTIN_STUDIO_SUMMARY (+62 B): 14,950 B.
+        # v4.0.0 merged release/v4.0.0 (concise BUILTIN_STUDIO_SUMMARY w/ puppet_25d_ops + MoCap/TTO, -173 B): 14,777 B.
+        # v4.0.0 merged release/v4.0.0 (toolset 84: +5 B upstream BUILTIN_STUDIO_SUMMARY v3.3 label, +0 B from CAD/SubD/Stability): 14,748 B.
+        # v4.0.0 merged release/v4.0.0 (toolset 87: +photo_peel_ops, +vfx_shot_ops, +crowd_studio_ops, +painterly_studio_ops in BUILTIN_STUDIO_SUMMARY): 14,845 B (+97 B).
+        self.assertEqual(digest(providers.INSTRUCTIONS), ("50749b90a12a", 14845))
 
     def test_every_runtime_text_states_each_shared_fact_once(self):
         from angelo_agent.agent_guidance import BLENDER_API_FACTS

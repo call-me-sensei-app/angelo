@@ -51,9 +51,21 @@ Key                                  Type           Default  Effect
                                                              connected stop ("External AI apps" below says
                                                              when).
 ``ExternalApps``                     string list    —        Only these apps may: ``claude_code``, ``codex``,
-                                                             ``claude_desktop``, ``cursor``, ``vscode``, ``other`` (any
-                                                             other MCP client). The setup row the person connected the
-                                                             app from, not a verified program ("External AI apps").
+                                                             ``deepseek_harness``, ``qwen_code``, ``minimax_code``,
+                                                             ``kimi_code``, ``claude_desktop``, ``cursor``, ``vscode``,
+                                                             ``other`` (any other MCP client). The setup row the person
+                                                             connected the app from, not a verified program ("External
+                                                             AI apps").
+``PreapprovedExternalApps``          string list    —        **Machine-wide OS admin policy only** (macOS device MDM
+                                                             plist, Windows ``HKLM``, Linux ``/etc/angelo/policy.json``;
+                                                             per-user plists, ``HKCU``, and ``ANGELO_POLICY_FILE`` are
+                                                             ignored). External app kinds authorized for unattended
+                                                             registration via ``angelo_mcp.py --auto-connect``. Capped
+                                                             at ``ASK`` or ``READ_ONLY`` (never ``AUTO_BOUNDED``), still
+                                                             subject to ``AllowLocalCLIAccess``, ``AllowExternalApps``,
+                                                             ``ExternalApps``, ``AllowExternalAppSteering``, and
+                                                             ``RequireAskForEdits``; any unusable value fails closed
+                                                             (admits no apps).
 ``AllowExternalAppSteering``         boolean        true     false: apps may only look (their conversation, the scene,
                                                              views, the window, state, usage) and press Stop; they can't
                                                              give Angelo's agent work.
@@ -171,7 +183,7 @@ turns off stays off; the app list is the apps all of them allow):
    * Every key that would grant, redirect or name anything is left out:
      ``ExtraCACertificates``, ``CustomEndpoints`` (an empty list too),
      ``ConsoleURL``, ``GatewayURL``, ``UpdateFeedURL``, ``Organization``,
-     ``EmailDomains``, ``ExternalApps``, ``DeniedReadFolders`` and ``AdminContact``. Deliver those through one of the
+     ``EmailDomains``, ``ExternalApps``, ``PreapprovedExternalApps``, ``DeniedReadFolders`` and ``AdminContact``. Deliver those through one of the
      managed sources above.
    * What it left out, and what was unusable in it, are said as the file's own
      (never as the organization's), on AI Providers and in Preferences' Angelo
@@ -284,6 +296,20 @@ local connection itself):
   conversation and working on a file without Angelo's window are refused.
   Declining a card a hidden Angelo relays only stops work, as Stop does, and
   stays allowed.
+* ``PreapprovedExternalApps`` (machine-wide OS admin policy only): allows IT
+  administrators to pre-approve specific app kinds for unattended CLI
+  registration (``angelo_mcp.py --auto-connect --app <app>``) on managed
+  workstations. Only root/admin-writable machine sources apply (macOS
+  ``/Library/Managed Preferences/studio.hyperbond.angelo.plist``, Windows
+  ``HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Hyperbond\Angelo``, and Linux
+  ``/etc/angelo/policy.json``); per-user macOS plists, Windows
+  ``HKEY_CURRENT_USER``, and ``ANGELO_POLICY_FILE`` cannot pre-approve apps.
+  Unattended connect still caps new registrations at ``ASK`` or ``READ_ONLY``
+  (clamped to ``READ_ONLY`` when ``AllowExternalAppSteering`` is false),
+  refuses to hijack a label belonging to another app kind, never weakens an
+  existing stricter approval floor or clears ``goal_ended``, reports live
+  listener status (``listening`` / ``listening_reason``), and logs every
+  attempt to ``<state>/mcp/pairing_audit.jsonl`` (``external_mcp.rst``).
 
 How they apply:
 

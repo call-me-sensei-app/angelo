@@ -15,8 +15,15 @@ from .garment_studio_pipeline import (  # noqa: F401
     finalize_garment_quads,
     sew_and_drape_garment,
 )
-from .garment_studio_spec import GARMENT_BLOCKS, HARDWARE_MODES, STYLIZED_FOLD_MODES
+from .garment_studio_spec import (
+    DEFAULT_STUDIO_SIM_STEPS,
+    GARMENT_BLOCKS,
+    HARDWARE_MODES,
+    SIZE_GRADING_PRESETS,
+    STYLIZED_FOLD_MODES,
+)
 from .garment_stylized_folds import apply_stylized_folds
+from .garment_undersleeve import bake_arm_raise_sleeve_correctives, generate_undersleeve
 from .ui_text import rpt_, n_
 from .display_text import Text, error_message
 
@@ -53,7 +60,8 @@ class ANGELO_OT_garment_pattern_create(bpy.types.Operator):
     garment_name: bpy.props.StringProperty(name="Garment Name", default="Tailored Garment")
     block: bpy.props.StringProperty(name="Pattern Block", default="FITTED_TEE")
     fabric_preset: bpy.props.StringProperty(name="Fabric Preset", default="")
-    quad_density_cm: bpy.props.FloatProperty(name="Quad Density (cm)", default=2.8, min=1.2, max=6.0)
+    quad_density_cm: bpy.props.FloatProperty(name="Quad Density (cm)", default=2.8, min=0.5, max=6.0)
+    size_preset: bpy.props.StringProperty(name="Size Preset", default="AVATAR_FIT")
 
     def execute(self, context):
         try:
@@ -65,9 +73,12 @@ class ANGELO_OT_garment_pattern_create(bpy.types.Operator):
             fab = self.fabric_preset.strip().upper() or None
             if fab is not None and fab not in FABRIC_PRESETS:
                 raise ValueError("Unknown fabric_preset %r" % fab)
+            sz = self.size_preset.strip().upper() or "AVATAR_FIT"
+            if sz not in SIZE_GRADING_PRESETS:
+                raise ValueError("Unknown size_preset %r" % sz)
             obj, rec = create_pattern_garment_obj(
                 body, name=self.garment_name or blk.title(), block=blk,
-                fabric_preset=fab, quad_density_cm=self.quad_density_cm, collection=scene.collection,
+                fabric_preset=fab, quad_density_cm=self.quad_density_cm, size_preset=sz, collection=scene.collection,
             )
             if layer is not None:
                 layer.objects.active = obj
@@ -90,7 +101,7 @@ class ANGELO_OT_garment_sew_drape(bpy.types.Operator):
     garment_name: bpy.props.StringProperty(name="Garment", default="")
     body_name: bpy.props.StringProperty(name="Target Body", default="")
     fabric_preset: bpy.props.StringProperty(name="Fabric Preset", default="")
-    sim_steps: bpy.props.IntProperty(name="Physics Steps", default=26, min=0, max=MAX_SIM_SUBSTEPS)
+    sim_steps: bpy.props.IntProperty(name="Physics Steps", default=DEFAULT_STUDIO_SIM_STEPS, min=0, max=MAX_SIM_SUBSTEPS)
     tag_spring_chains: bpy.props.BoolProperty(name="Tag Spring Hems", default=False)
 
     def execute(self, context):
@@ -118,7 +129,36 @@ class ANGELO_OT_garment_sew_drape(bpy.types.Operator):
             return {"CANCELLED"}
         _LAST_STUDIO_RECEIPT.clear()
         _LAST_STUDIO_RECEIPT.update(rec)
-        self.report({"INFO"}, rpt_("Draped '{name}': {clips} body clips", name=garment.name, clips=rec["post_body_clipped_verts"]))
+        prism = rec.get("prism") or {}
+        prem, pfail = int(prism.get("remaining_intersections", 0)), int(prism.get("failed_layers", 0))
+        unverified = (rec.get("clearance_verified") is False) or prism.get("status") in ("FAILED", "UNAVAILABLE")
+        fb = str(rec.get("native_fallback_reason") or "")
+        unclosed = list(rec.get("unclosed_seams") or ())
+        spikes = int(rec.get("spike_count", 0))
+        not_conv = (rec.get("converged") is False)
+        warn = bool(rec["post_body_clipped_verts"] > 0 or rec["post_inter_layer_clipped_verts"] > 0 or prem > 0 or pfail > 0 or unverified or fb or unclosed or spikes > 0 or not_conv)
+        lvl = {"WARNING"} if warn else {"INFO"}
+        notes = []
+        if unclosed:
+            notes.append(rpt_("unclosed seams: {seams}", seams=", ".join(f"{u['id']}={u['max_gap_mm']:.1f}mm" for u in unclosed[:4])))
+        if spikes > 0:
+            notes.append(rpt_("{count} mesh spikes", count=spikes))
+        if not_conv:
+            notes.append(rpt_("did not settle"))
+        if unverified or pfail > 0:
+            notes.append(rpt_("Clearance unverified (failed_layers={count})", count=pfail))
+        if fb:
+            notes.append(rpt_("fallback={reason}", reason=fb))
+        details = "; ".join(notes)
+        if len(rec.get("layers") or ()) > 1 or int(prism.get("moved_verts", 0)) > 0 or prem > 0 or pfail > 0:
+            base = rpt_(
+                "Draped '{name}': {clips} body clips, {lclips} inter-layer clips ({pmoved} prism lifts, {prem} residual)",
+                name=garment.name, clips=rec["post_body_clipped_verts"],
+                lclips=rec["post_inter_layer_clipped_verts"], pmoved=int(prism.get("moved_verts", 0)), prem=prem,
+            )
+        else:
+            base = rpt_("Draped '{name}': {clips} body clips", name=garment.name, clips=rec["post_body_clipped_verts"])
+        self.report(lvl, rpt_("{summary} · {details}", summary=base, details=details) if details else base)
         return {"FINISHED"}
 
 
@@ -154,7 +194,17 @@ class ANGELO_OT_garment_quad_finalize(bpy.types.Operator):
             return {"CANCELLED"}
         _LAST_STUDIO_RECEIPT.clear()
         _LAST_STUDIO_RECEIPT.update(rec)
-        self.report({"INFO"}, rpt_("Finalized '{name}': {quads} quads, {tris} tris", name=garment.name, quads=rec["quads"], tris=rec["tri_count"]))
+        unw = int(rec.get("unwelded_seam_pairs", 0))
+        dmg = rec.get("damage_report") or {}
+        sp_c = int((dmg.get("spikes") or {}).get("spike_count", 0))
+        lvl = {"WARNING"} if (unw > 0 or sp_c > 0) else {"INFO"}
+        extra_parts = []
+        if unw > 0:
+            extra_parts.append(rpt_("{count} unwelded seam pairs (max {gap} mm)", count=unw, gap=f"{rec.get('max_unwelded_gap_mm', 0.0):.1f}"))
+        if sp_c > 0:
+            extra_parts.append(rpt_("{count} mesh spikes", count=sp_c))
+        base = rpt_("Finalized '{name}': {quads} quads, {tris} tris", name=garment.name, quads=rec["quads"], tris=rec["tri_count"])
+        self.report(lvl, rpt_("{summary} · {details}", summary=base, details=" · ".join(extra_parts)) if extra_parts else base)
         return {"FINISHED"}
 
 
@@ -263,12 +313,89 @@ class ANGELO_OT_garment_stylized_folds(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class ANGELO_OT_garment_generate_undersleeve(bpy.types.Operator):
+    bl_idname = "angelo.garment_generate_undersleeve"
+    bl_label = "Generate Close-Fitting Undersleeve"
+    bl_description = "Extract close-fitting skin-weighted juban under-sleeve from body upper arms (zero cloth sim)"
+    bl_options = {"REGISTER", "UNDO"}
+
+    body_name: bpy.props.StringProperty(name="Target Body", default="")
+    garment_name: bpy.props.StringProperty(name="Undersleeve Name", default="Kimono_Undersleeve")
+    side: bpy.props.StringProperty(name="Side", default="BOTH")
+    offset_mm: bpy.props.FloatProperty(name="Offset (mm)", default=2.5, min=0.5, max=12.0)
+    upper_ratio: bpy.props.FloatProperty(name="Upper Ratio", default=0.0, min=0.0, max=0.85)
+    lower_ratio: bpy.props.FloatProperty(name="Lower Ratio", default=0.68, min=0.15, max=1.0)
+    mask_skin: bpy.props.BoolProperty(name="Mask Covered Skin", default=True)
+
+    def execute(self, context):
+        try:
+            _scope, scene, layer, body = _resolve_body(context, self.body_name)
+            check_readable_meshes([body])
+            if self.mask_skin:
+                check_writable_targets([body])
+            obj, rec = generate_undersleeve(
+                body, side=self.side, offset_mm=self.offset_mm,
+                upper_ratio=self.upper_ratio, lower_ratio=self.lower_ratio,
+                mask_skin=self.mask_skin, name=self.garment_name or "Kimono_Undersleeve",
+                collection=scene.collection,
+            )
+            if layer is not None:
+                layer.objects.active = obj
+                layer.update()
+        except (ValueError, OverflowError, card_scene.Refused) as err:
+            self.report({"ERROR"}, error_message(err))
+            return {"CANCELLED"}
+        _LAST_STUDIO_RECEIPT.clear()
+        _LAST_STUDIO_RECEIPT.update(rec)
+        self.report({"INFO"}, rpt_("Created undersleeve '{name}' ({verts} verts)", name=obj.name, verts=rec["verts"]))
+        return {"FINISHED"}
+
+
+class ANGELO_OT_garment_bake_arm_correctives(bpy.types.Operator):
+    bl_idname = "angelo.garment_bake_arm_correctives"
+    bl_label = "Bake Arm-Raise Sleeve Correctives"
+    bl_description = "Run progressive arm-raise drape and bake pose-driven sleeve corrective shape keys (value 0 at rest)"
+    bl_options = {"REGISTER", "UNDO"}
+
+    garment_name: bpy.props.StringProperty(name="Garment", default="")
+    body_name: bpy.props.StringProperty(name="Target Body", default="")
+    sim_steps: bpy.props.IntProperty(name="Physics Steps", default=24, min=4, max=MAX_SIM_SUBSTEPS)
+    clearance_mm: bpy.props.FloatProperty(name="Clearance (mm)", default=3.0, min=0.5, max=20.0)
+
+    def execute(self, context):
+        try:
+            scope, scene, layer, body = _resolve_body(context, self.body_name)
+            garment = scene.objects.get(self.garment_name) if self.garment_name else None
+            if garment is None:
+                garment = next((o for o in scope.selected() if o.type == "MESH" and o != body), None)
+            if garment is None:
+                raise ValueError(Text(n_("Select a garment mesh and an avatar body mesh")))
+            scope.take([garment])
+            check_writable_targets([garment])
+            check_readable_meshes([body])
+            rec = bake_arm_raise_sleeve_correctives(
+                garment, body, sim_steps=self.sim_steps, clearance_mm=self.clearance_mm,
+                scene=scene, view_layer=layer,
+            )
+            if layer is not None:
+                layer.update()
+        except (ValueError, OverflowError, card_scene.Refused) as err:
+            self.report({"ERROR"}, error_message(err))
+            return {"CANCELLED"}
+        _LAST_STUDIO_RECEIPT.clear()
+        _LAST_STUDIO_RECEIPT.update(rec)
+        self.report({"INFO"}, rpt_("Baked {count} sleeve corrective keys on '{name}'", count=len(rec["shape_keys"]), name=garment.name))
+        return {"FINISHED"}
+
+
 CLASSES = (
     ANGELO_OT_garment_pattern_create,
     ANGELO_OT_garment_sew_drape,
     ANGELO_OT_garment_quad_finalize,
     ANGELO_OT_garment_trim_shade,
     ANGELO_OT_garment_stylized_folds,
+    ANGELO_OT_garment_generate_undersleeve,
+    ANGELO_OT_garment_bake_arm_correctives,
 )
 
 

@@ -30,6 +30,8 @@
 #include "BKE_mesh.hh"
 #include "BKE_mesh_types.hh"
 #include "BKE_mesh_wrapper.hh"
+#include "BKE_modifier.hh"
+#include "BKE_modifier_memory_guard.hh"
 #include "BKE_scene.hh"
 #include "BKE_subdiv.hh"
 #include "BKE_subdiv_ccg.hh"
@@ -202,6 +204,35 @@ static Mesh *modify_mesh(ModifierData *md, const ModifierEvalContext *ctx, Mesh 
   /* Applying evaluates the modifier outside the viewport; its status stays the viewport's. */
   const bool is_applying = (ctx->flag & MOD_APPLY_TO_ORIGINAL) != 0;
   if (!BKE_subsurf_modifier_runtime_init(smd, (ctx->flag & MOD_APPLY_RENDER) != 0)) {
+    if (!is_applying) {
+      smd->gpu_subdivision_status = SUBSURF_GPU_STATUS_NOT_EVALUATED;
+    }
+    return result;
+  }
+  const int eval_level = subdiv_levels_for_modifier_get(smd, ctx);
+  bool will_use_gpu_subdiv = false;
+  if (!is_applying && (ctx->flag & MOD_APPLY_RENDER) == 0) {
+    Scene *scene = DEG_get_evaluated_scene(ctx->depsgraph);
+    const bool is_editmode = (mesh->runtime->edit_mesh != nullptr);
+    const int required_mode = BKE_subsurf_modifier_eval_required_mode(false, is_editmode);
+    ModifierData *last_md = modifier_get_last_enabled_for_mode(scene, ctx->object, required_mode);
+    const bool is_last = last_md == reinterpret_cast<const ModifierData *>(smd);
+    will_use_gpu_subdiv =
+        is_last &&
+        BKE_subsurf_modifier_gpu_status(smd, mesh, is_last) == SUBSURF_GPU_STATUS_GPU;
+  }
+  const bke::ModifierMemoryGuardResult guard = bke::modifier_memory_guard_subdiv(
+      "Subdivision Surface",
+      mesh->verts_num,
+      mesh->corners_num,
+      eval_level,
+      will_use_gpu_subdiv ? 48.0 : 180.0);
+  if (!guard.fits) {
+    BKE_modifier_set_error(ctx->object, md, "%s", guard.error_message.c_str());
+    if ((ctx->flag & MOD_APPLY_RENDER) != 0) {
+      bke::modifier_memory_guard_log_render_skip(
+          ctx->object ? (ctx->object->id.name + 2) : "", md->name, guard.error_message);
+    }
     if (!is_applying) {
       smd->gpu_subdivision_status = SUBSURF_GPU_STATUS_NOT_EVALUATED;
     }

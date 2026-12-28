@@ -234,6 +234,7 @@ class ANGELO_OT_server_offload_config(Operator):
     """Configure studio GPU or cloud compute server connection for 1-click desktop offload"""
     bl_idname = "angelo.server_offload_config"
     bl_label = "Configure Compute Server"
+    bl_description = "Configure studio GPU or cloud compute server connection for one-click desktop offload"
     bl_options = {"REGISTER"}
 
     server_url: StringProperty(name="Server URL", default="http://127.0.0.1:8420")
@@ -295,6 +296,7 @@ class ANGELO_OT_server_offload_run(Operator):
     """Send Bake, Fluid, Cloth, or Batch Export job to the compute server in the background"""
     bl_idname = "angelo.server_offload_run"
     bl_label = "Send Job to Compute Server"
+    bl_description = "Send a Bake, Fluid, Cloth, or Batch Export job to the compute server in the background"
     bl_options = {"REGISTER"}
 
     job_kind: EnumProperty(name="Job Type", items=_JOB_KIND_ITEMS, default="BAKE")
@@ -328,6 +330,7 @@ class ANGELO_OT_server_offload_cancel(Operator):
     """Cancel active background jobs running on the compute server"""
     bl_idname = "angelo.server_offload_cancel"
     bl_label = "Cancel Server Offload"
+    bl_description = "Cancel active background jobs running on the compute server"
     bl_options = {"REGISTER"}
 
     def execute(self, _context):
@@ -343,6 +346,7 @@ class ANGELO_OT_server_offload_probe(Operator):
     """Refresh health, GPU pool, and remote session status from the configured compute server"""
     bl_idname = "angelo.server_offload_probe"
     bl_label = "Refresh Compute Server"
+    bl_description = "Refresh health, GPU pool, and remote session status from the configured compute server"
     bl_options = {"REGISTER"}
 
     def execute(self, _context):

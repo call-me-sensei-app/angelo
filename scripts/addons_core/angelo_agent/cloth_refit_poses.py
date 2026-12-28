@@ -10,28 +10,18 @@ import contextlib
 import math
 
 from .cloth_clipping_skin import (
-    decompose_bone_rot_scale,
-    garment_extra_deform_modifiers,
-    garment_uses_dual_quaternion,
-    invert_dq_skinning_jacobians,
-    invert_push_via_one_ring_jacobian,
+    decompose_bone_rot_scale, garment_extra_deform_modifiers, garment_uses_dual_quaternion,
+    invert_dq_skinning_jacobians, invert_push_via_one_ring_jacobian,
 )
 from .cloth_pose_eval import (  # noqa: F401
-    close_world_surface,
-    eval_garment_world,
-    eval_world_bvh,
-    eval_world_surface,
-    measure_pose_penetration,
-    measure_surface_penetration,
-    muted_body_masks,
+    close_world_surface, eval_garment_world, eval_world_bvh, eval_world_surface,
+    measure_pose_penetration, measure_surface_penetration, muted_body_masks,
 )
 from .cloth_refit_mask import (  # noqa: F401
-    active_mask_specs,
-    classify_masked_tris,
-    is_smooth_masked_hit,
-    mask_viewport_driver_fcurves,
-    update_covered_body_mask,
+    active_mask_specs, classify_masked_tris, is_smooth_masked_hit,
+    mask_viewport_driver_fcurves, update_covered_body_mask,
 )
+from .cloth_refit_pose_spec import BODY_REGIONS, REGION_TO_ID
 from .cloth_refit_spec import POSE_DEFINITIONS
 from .cloth_refit_state import check_invertible_matrix
 
@@ -108,14 +98,35 @@ def muted_pose_constraints(armature_obj, bone_names):
             con.mute = prev
 
 
+def calibrated_adduct_to_side_degrees(rest_dir_world, target_down_deg, *, orient=None, is_left=True):
+    """Calibrate negative ABDUCT rotation (degrees) so T-pose or A-pose arms lower to side without hip collision."""
+    if rest_dir_world is None:
+        return -float(target_down_deg)
+    rx, ry, rz = float(rest_dir_world[0]), float(rest_dir_world[1]), float(rest_dir_world[2])
+    if orient is not None and not orient.is_canonical:
+        c, s = float(orient.cos_yaw), float(orient.sin_yaw)
+        rx, ry = c * rx + s * ry, -s * rx + c * ry
+    horiz = (rx if is_left else -rx)
+    down = -rz
+    if math.hypot(horiz, down) < 1e-5:
+        return 0.0
+    rest_down_deg = math.degrees(math.atan2(down, max(horiz, 1e-5)))
+    # Clamp target safely below 82 deg (leaving >= 8 deg clearance off vertical so hands/wrists never crash into hips).
+    safe_target = max(10.0, min(82.0, float(target_down_deg)))
+    delta = safe_target - rest_down_deg
+    if delta <= 0.0:
+        return 0.0
+    return -min(115.0, delta)
+
+
 def _world_axis_for_action(role, axis_code, orient=None, rest_dir_world=None):
     from mathutils import Vector
 
     is_left = role.endswith("_l")
-    if axis_code in ("ABDUCT", "SHRUG"):
+    if axis_code in ("ABDUCT", "ADDUCT_TO_SIDE", "SHRUG"):
         v = Vector((0.0, -1.0, 0.0)) if is_left else Vector((0.0, 1.0, 0.0))
-    elif axis_code == "FLEX_FWD":
-        if "arm" in role or "clavicle" in role:
+    elif axis_code == "FLEX_FWD" or axis_code == "BEND_ELBOW":
+        if axis_code == "BEND_ELBOW" or "arm" in role or "clavicle" in role:
             # Swing any T-pose OR A-pose arm cleanly forward toward -Y (never smash A-pose hands into pelvis!).
             if rest_dir_world is not None and rest_dir_world.length > 1e-5:
                 rd = rest_dir_world
@@ -136,20 +147,6 @@ def _world_axis_for_action(role, axis_code, orient=None, rest_dir_world=None):
             v = Vector((1.0, 0.0, 0.0))
     elif axis_code == "BEND_KNEE":
         v = Vector((1.0, 0.0, 0.0))
-    elif axis_code == "BEND_ELBOW":
-        if rest_dir_world is not None and rest_dir_world.length > 1e-5:
-            rd = rest_dir_world
-            if orient is not None and not orient.is_canonical:
-                import numpy as np
-                rc = orient.to_canonical_vecs(np.array([[rd.x, rd.y, rd.z]], dtype=np.float64))[0]
-                rd = Vector((float(rc[0]), float(rc[1]), float(rc[2])))
-            a_xz = Vector((rd.x, 0.0, rd.z))
-            if a_xz.length > 1e-4:
-                v = a_xz.normalized().cross(Vector((0.0, -1.0, 0.0))).normalized()
-            else:
-                v = Vector((0.0, 0.0, -1.0)) if is_left else Vector((0.0, 0.0, 1.0))
-        else:
-            v = Vector((0.0, 0.0, -1.0)) if is_left else Vector((0.0, 0.0, 1.0))
     elif axis_code == "REACH_ACROSS":
         v = Vector((0.0, 0.25, -0.968)).normalized() if is_left else Vector((0.0, -0.25, 0.968)).normalized()
     elif axis_code == "TWIST":
@@ -196,13 +193,17 @@ def apply_pose_definition_full(armature_obj, bone_roles, pose_id, saved_pose, *,
         if pb is None or rest_b is None:
             continue
         rest_dir_w = mw.to_3x3() @ (rest_b.tail_local - rest_b.head_local)
+        eff_deg = (
+            calibrated_adduct_to_side_degrees(rest_dir_w, degrees, orient=orient, is_left=role.endswith("_l"))
+            if axis_code == "ADDUCT_TO_SIDE" else float(degrees)
+        )
         w_axis = _world_axis_for_action(role, axis_code, orient=orient, rest_dir_world=rest_dir_w)
         r_world = (mw @ rest_b.matrix_local).to_3x3().normalized()
         try:
             local_axis = (r_world.inverted() @ w_axis).normalized()
         except ValueError:
             local_axis = w_axis
-        q_local = Quaternion(local_axis, math.radians(float(degrees)))
+        q_local = Quaternion(local_axis, math.radians(eff_deg))
         _set_pb_local_quat(pb, q_local)
         role_quats[role] = (bone_name, q_local)
         if role == primary_role or primary_info[0] is None:
@@ -371,3 +372,106 @@ def smooth_rest_delta(delta, edges, cloth_mask, rigid_islands, *, border_verts=N
         if float(np.max(mags)) > 1e-6:
             d[idx] = d[idx[int(np.argmax(mags))]][None, :]
     return d
+
+
+def _seg_dist_u(pts, head, tail):
+    import numpy as np
+
+    h = np.asarray(head, dtype=np.float64)
+    ab = np.asarray(tail, dtype=np.float64) - h
+    u_raw = ((pts - h) @ ab) / max(float(np.dot(ab, ab)), 1e-10)
+    u = np.clip(u_raw, 0.0, 1.0)
+    return np.sum((pts - (h[None, :] + u[:, None] * ab[None, :])) ** 2, axis=1), u_raw
+
+
+def classify_body_vertex_regions(body_verts, body_frame=None, bones=None):
+    """Classify rest-pose body vertices into ``BODY_REGIONS`` integer IDs (yaw-invariant)."""
+    import numpy as np
+    from .cloth_refit_frame import infer_body_frame
+
+    verts = np.asarray(body_verts, dtype=np.float64)
+    n = len(verts)
+    if n == 0:
+        return np.zeros(0, dtype=np.int16)
+    frame = body_frame if body_frame is not None else infer_body_frame(verts, bones)
+    orient = getattr(frame, "orient", None)
+    vc = orient.to_canonical(verts) if (orient is not None and not orient.is_canonical) else verts
+    bones_c = orient.bones_to_canonical(bones or []) if (orient is not None and bones) else list(bones or ())
+    by_name, roles = {b["name"]: b for b in bones_c}, frame.bone_roles or {}
+    h = max(float(frame.height), 1e-4)
+    cx, z0 = float(frame.center_x), float(frame.z_min)
+    x, y, z = vc[:, 0], vc[:, 1], vc[:, 2]
+    _scx, scy, srx, _sry = frame.sample_slice(z)
+
+    rid = np.full(n, REGION_TO_ID["chest"], dtype=np.int16)
+    z_pel = 0.5 * (frame.z_hip + frame.z_waist)
+    rid[z < z_pel] = REGION_TO_ID["pelvis"]
+    rid[(z >= z_pel) & (z < 0.5 * (frame.z_waist + frame.z_chest))] = REGION_TO_ID["abdomen"]
+    rid[(z >= z_pel) & (z <= frame.z_neck) & (y > scy + 0.008 * h)] = REGION_TO_ID["back"]
+    rid[(z > frame.z_shoulder + 0.015 * h) & (z <= frame.z_neck + 0.03 * h) & (np.abs(x - cx) < frame.shoulder_half_x * 0.72)] = REGION_TO_ID["neck"]
+    rid[z > frame.z_neck + 0.03 * h] = REGION_TO_ID["head"]
+
+    leg_m = z < frame.z_crotch
+    if np.any(leg_m):
+        for side, cond in (("l", leg_m & (x >= cx)), ("r", leg_m & (x < cx))):
+            if not np.any(cond):
+                continue
+            sb = by_name.get(roles.get("shin_" + side))
+            zk = float(sb["head"][2]) if sb is not None else (z0 + 0.25 * h)
+            za = float(sb["tail"][2]) if sb is not None else (z0 + 0.065 * h)
+            rid[cond] = REGION_TO_ID["thigh_" + side]
+            rid[cond & (z <= zk)] = REGION_TO_ID["shin_" + side]
+            rid[cond & (z <= za)] = REGION_TO_ID["foot_" + side]
+
+    sh_hx = max(float(frame.shoulder_half_x), 0.06 * h)
+    for side, sign in (("l", 1.0), ("r", -1.0)):
+        lat = (x - cx) * sign
+        rid[(z >= frame.z_shoulder - 0.018 * h) & (z <= frame.z_neck + 0.01 * h) & (lat >= sh_hx * 0.65)] = REGION_TO_ID["shoulder_" + side]
+        ua_b, fa_b = by_name.get(roles.get("upper_arm_" + side)), by_name.get(roles.get("forearm_" + side))
+        pit_hi = (float(ua_b["head"][2]) if ua_b is not None else frame.z_shoulder) - 0.008 * h
+        rid[(z >= frame.z_shoulder - 0.11 * h) & (z < pit_hi) & (lat >= np.maximum(srx * 0.72, sh_hx * 0.68)) & (lat <= sh_hx * 1.38)] = REGION_TO_ID["underarm_" + side]
+        if ua_b is not None:
+            d2_ua, u_ua = _seg_dist_u(vc, ua_b["head"], ua_b["tail"])
+            ar2 = max(0.065 * h, 0.08) ** 2
+            in_ua = (d2_ua <= ar2) & (lat > sh_hx * 0.75) & (u_ua >= -0.15) & (u_ua <= 1.08)
+            if fa_b is not None:
+                d2_fa, u_fa = _seg_dist_u(vc, fa_b["head"], fa_b["tail"])
+                in_fa = (d2_fa <= ar2) & (lat > sh_hx * 0.75) & (u_fa >= -0.08) & (u_fa <= 1.65)
+                rid[in_ua & (d2_ua <= d2_fa)] = REGION_TO_ID["upper_arm_" + side]
+                rid[in_ua & (u_ua < 0.34) & (z < pit_hi)] = REGION_TO_ID["underarm_" + side]
+                rid[in_ua & (u_ua < 0.24) & (z >= pit_hi)] = REGION_TO_ID["shoulder_" + side]
+                rid[in_fa & (d2_fa < d2_ua) & (u_fa <= 0.94)] = REGION_TO_ID["forearm_" + side]
+                rid[in_fa & (d2_fa < d2_ua) & (u_fa > 0.94)] = REGION_TO_ID["hand_" + side]
+            else:
+                rid[in_ua] = REGION_TO_ID["upper_arm_" + side]
+                rid[in_ua & (u_ua < 0.34) & (z < pit_hi)] = REGION_TO_ID["underarm_" + side]
+        else:
+            arm_m = (z <= frame.z_shoulder + 0.05 * h) & (z >= frame.z_crotch - 0.12 * h) & (lat > np.maximum(srx * 1.05, sh_hx * 0.92))
+            if np.any(arm_m):
+                ang = float(frame.arm_angle_l if side == "l" else frame.arm_angle_r)
+                along = np.maximum(lat[arm_m] - sh_hx, 0.0) * math.cos(ang) + np.maximum(frame.z_shoulder - z[arm_m], 0.0) * math.sin(ang)
+                frac, idx = along / max(float(np.max(along)), 0.08 * h), np.flatnonzero(arm_m)
+                rid[idx] = REGION_TO_ID["upper_arm_" + side]
+                rid[idx[(frac < 0.22) & (z[idx] < frame.z_shoulder - 0.01 * h)]] = REGION_TO_ID["underarm_" + side]
+                rid[idx[(frac < 0.22) & (z[idx] >= frame.z_shoulder - 0.01 * h)]] = REGION_TO_ID["shoulder_" + side]
+                rid[idx[(frac >= 0.48) & (frac < 0.80)]] = REGION_TO_ID["forearm_" + side]
+                rid[idx[frac >= 0.80]] = REGION_TO_ID["hand_" + side]
+    return rid
+
+
+def regions_for_hit_tris(hit_tris, body_tris, body_vert_regions, *, fallback_points=None, body_frame=None):
+    """Map hit body triangle indices (or fallback 3D points) to a sorted list of region names."""
+    import numpy as np
+
+    found = set()
+    if hit_tris and body_vert_regions is not None and len(body_tris) > 0:
+        n_v, n_t = len(body_vert_regions), len(body_tris)
+        for ti in hit_tris:
+            if 0 <= ti < n_t:
+                for vi in body_tris[ti]:
+                    if 0 <= int(vi) < n_v:
+                        found.add(BODY_REGIONS[int(body_vert_regions[int(vi)])])
+    if not found and fallback_points is not None and len(fallback_points) > 0 and body_frame is not None:
+        for r in np.unique(classify_body_vertex_regions(np.asarray(fallback_points, dtype=np.float64), body_frame)):
+            found.add(BODY_REGIONS[int(r)])
+    return sorted(found)

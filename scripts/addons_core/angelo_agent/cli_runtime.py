@@ -63,36 +63,37 @@ def _process_path():
     return os.pathsep.join(entry for entry in _process_env("PATH").split(os.pathsep) if os.path.isabs(entry))
 
 RUNTIMES = {
-    "opencode": {"label": "OpenCode", "floor": (1, 19, 6), "ceiling": (1, 19, 6),
-                 "relies_on": "acp --pure, HTTP MCP and session config options", "update": "opencode upgrade"},
+    "opencode": {"label": "OpenCode", "floor": (1, 19, 6), "ceiling": (2, 6, 7),
+                 "relies_on": "acp (--pure on 1.x), HTTP MCP and session config options",
+                 "update": "opencode upgrade, or npm install -g @opencode/cli@latest"},
     "dsh": {"label": "DeepSeek Harness", "floor": (0, 3, 0), "ceiling": (0, 3, 0),
             "relies_on": "dsh --profile acp, HTTP MCP and session config options", "update": "npm install -g @deepseek-ai/dsh@latest"},
-    "qwen": {"label": "Qwen Code", "floor": (0, 31, 0), "ceiling": (0, 31, 0),
+    "qwen": {"label": "Qwen Code", "floor": (0, 31, 0), "ceiling": (0, 31, 1),
              "relies_on": "qwen --acp, HTTP MCP and session config options", "update": "npm install -g @qwen-code/qwen-code@latest"},
-    "mcode": {"label": "MiniMax Code", "floor": (0, 9, 1), "ceiling": (0, 9, 1),
+    "mcode": {"label": "MiniMax Code", "floor": (0, 9, 1), "ceiling": (0, 9, 2),
               "relies_on": "mcode acp, HTTP MCP and session config options", "update": "mcode update"},
-    "kimi": {"label": "Kimi Code", "floor": (1, 0, 0), "ceiling": (1, 7, 2),
+    "kimi": {"label": "Kimi Code", "floor": (1, 0, 0), "ceiling": (2, 11, 0),
              "relies_on": "kimi acp, HTTP MCP and session config options", "update": "kimi upgrade"},
-    # Moved at every release (doc/angelo/ai_providers.rst, "Claude Code's range"): 2.1.354 is the first release
-    # exposing Claude Opus 5.6 and Sonnet 5.6 and passed runtime_launch_check.py.
-    "claude": {"label": "Claude Code", "floor": (2, 1, 354), "ceiling": (2, 1, 354),
+    # Moved at every release (doc/angelo/ai_providers.rst, "Claude Code's range"): 2.1.354 is the floor
+    # exposing Claude Opus 5.6 and Sonnet 5.6; 2.1.358 passed runtime_launch_check.py.
+    "claude": {"label": "Claude Code", "floor": (2, 1, 354), "ceiling": (2, 1, 358),
                "relies_on": "stream-json initialize.jsonSchema, systemPrompt, and Opus 5.6 / Sonnet 5.6 model catalog",
                "update": "claude update, npm install -g @anthropic-ai/claude-code or brew upgrade --cask claude-code"},
-    "codex": {"label": "Codex", "floor": (0, 160, 0), "ceiling": (0, 162, 0),
+    "codex": {"label": "Codex", "floor": (0, 160, 0), "ceiling": (0, 180, 0),
               "relies_on": "app-server experimentalApi and the undocumented -c keys",
               "update": "npm install -g @openai/codex, or brew upgrade --cask codex"},
-    "agy": {"label": "Antigravity CLI", "floor": (1, 5, 16), "ceiling": (1, 6, 1),
+    "agy": {"label": "Antigravity CLI", "floor": (1, 5, 16), "ceiling": (1, 6, 4),
             "relies_on": "agy acp with session config options and file token storage isolation", "update": "agy update"},
 }
-INSTALL = {"opencode": "npm install -g opencode-ai", "claude": "npm install -g @anthropic-ai/claude-code, or brew install --cask claude-code",
+INSTALL = {"opencode": "npm install -g @opencode/cli, or curl -fsSL https://opencode.ai/v2/install | bash", "claude": "npm install -g @anthropic-ai/claude-code, or brew install --cask claude-code",
            "codex": "npm install -g @openai/codex, or brew install --cask codex", "agy": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
            "dsh": "npm install -g @deepseek-ai/dsh", "qwen": "npm install -g @qwen-code/qwen-code, or brew install qwen-code",
            "mcode": "npm install -g @minimax-ai/code", "kimi": "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash"}
-LINUX_INSTALL = {"opencode": "npm install -g opencode-ai", "claude": "curl -fsSL https://claude.ai/install.sh | bash, or npm install -g @anthropic-ai/claude-code",
+LINUX_INSTALL = {"opencode": "npm install -g @opencode/cli, or curl -fsSL https://opencode.ai/v2/install | bash", "claude": "curl -fsSL https://claude.ai/install.sh | bash, or npm install -g @anthropic-ai/claude-code",
                  "codex": "npm install -g @openai/codex", "agy": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
                  "dsh": "npm install -g @deepseek-ai/dsh", "qwen": "npm install -g @qwen-code/qwen-code",
                  "mcode": "npm install -g @minimax-ai/code", "kimi": "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash"}
-LINUX_UPDATE = {"opencode": "opencode upgrade", "claude": "claude update, or npm install -g @anthropic-ai/claude-code",
+LINUX_UPDATE = {"opencode": "opencode upgrade, or npm install -g @opencode/cli@latest", "claude": "claude update, or npm install -g @anthropic-ai/claude-code",
                 "codex": "npm install -g @openai/codex", "agy": "agy update", "dsh": "npm install -g @deepseek-ai/dsh@latest",
                 "qwen": "npm install -g @qwen-code/qwen-code@latest", "mcode": "mcode update", "kimi": "kimi upgrade"}
 CODEX_BUNDLE = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"

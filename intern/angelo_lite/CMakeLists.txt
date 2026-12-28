@@ -7,6 +7,8 @@
 
 set(ANGELO_LITE_SRC
   angelo_gltf_core.hh
+  angelo_lite_cad.hh
+  angelo_lite_cad.cc
   angelo_lite_check.hh
   angelo_lite_check.cc
   angelo_lite_decoders.hh
@@ -33,6 +35,7 @@ target_include_directories(angelo-lite PRIVATE
 
 target_link_libraries(angelo-lite PRIVATE
   bf::dependencies::optional::draco
+  bf::dependencies::optional::manifold
   bf::dependencies::optional::meshoptimizer
   bf::dependencies::png
   bf::dependencies::jpeg

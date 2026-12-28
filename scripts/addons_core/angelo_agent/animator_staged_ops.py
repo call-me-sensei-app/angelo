@@ -339,6 +339,9 @@ def apply_anim_leg_antipop(context, obj, operation):
             legs=params["legs"], soft_ratio=params["soft_ratio"], max_ratio=params["max_ratio"],
             strength=params["strength"], max_pelvis_drop_ratio=params["max_pelvis_drop_ratio"],
             solve_mode=params["solve_mode"], contact_mode=params["contact_mode"],
+            output_mode=params.get("output_mode", "BASE"),
+            key_mode=params.get("key_mode", "DENSE"),
+            layer_name=params.get("layer_name") or "",
             pin_boundaries=params.get("pin_boundaries"),
             pelvis_bone=params.get("pelvis_bone") or "",
             left_foot_bone=params.get("left_foot_bone") or "",
@@ -353,7 +356,7 @@ def apply_anim_leg_antipop(context, obj, operation):
     created_action = res.pop("created_action", None)
     if created_action is not None:
         context.track_id(created_action)
-    if res.get("frames_adjusted", 0) > 0:
+    if res.get("frames_adjusted", 0) > 0 or res.get("layer_cleared"):
         if obj.animation_data is not None and obj.animation_data.action is not None:
             context.owned_ids.add(obj.animation_data.action)
         context.extras[hand_grab_keys.KEYED_TIME_MAP] = True

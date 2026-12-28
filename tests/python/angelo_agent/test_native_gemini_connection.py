@@ -81,8 +81,9 @@ class GeminiSpecTests(unittest.TestCase):
         self.assertEqual(chat_settings.default_effort(["low", "medium", "high"], "gemini-4-argon"), "high")
         for model in (carbon, neon):
             with self.subTest(model=model["id"]):
-                # Thinking cannot be turned off; Neon's xhigh waits for the runtime to send it (it sends "high").
-                self.assertEqual(model["efforts"], ["low", "medium", "high"])
+                # Thinking cannot be turned off; Neon adds xhigh (supported by Codex 0.180.0's Gemini wire).
+                expected = ["low", "medium", "high", "xhigh"] if model["id"] == "gemini-4-neon" else ["low", "medium", "high"]
+                self.assertEqual(model["efforts"], expected)
                 self.assertEqual(model["context_window"], 1048576)
                 self.assertTrue(model["images"])
                 self.assertIn(model["id"], model_profiles.MODELS)
@@ -200,7 +201,8 @@ class GeminiSpecTests(unittest.TestCase):
         self.assertEqual(carbon, CARBON_ENTRY)   # A listed model keeps its own entry.
         self.assertEqual((neon["slug"], neon["display_name"]), ("gemini-4-neon", "Gemini 4 Neon"))
         self.assertEqual(neon["default_reasoning_level"], "high")
-        self.assertEqual([level["effort"] for level in neon["supported_reasoning_levels"]], ["low", "medium", "high"])
+        self.assertEqual([level["effort"] for level in neon["supported_reasoning_levels"]],
+                         ["low", "medium", "high", "xhigh"])
         for key in ("truncation_policy", "shell_type", "context_window", "input_modalities"):
             self.assertEqual(neon[key], CARBON_ENTRY[key], key)
         self.assertEqual(json.loads(config["model_reasoning_effort"]), "medium")   # The process default: Carbon's.

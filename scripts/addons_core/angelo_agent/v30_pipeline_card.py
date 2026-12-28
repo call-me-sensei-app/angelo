@@ -17,8 +17,34 @@ from .ui_text import iface_, is_rtl, join, language, n_, plural_
 KIND = "v30_pipeline"
 WIDTH = 432
 
-TITLE = n_("Pipeline, USD & Deep EXR")
-SUBTITLE = n_("OpenUSD layers, batch flows, engine assets, heavy-scene proxies, checkpoints & Deep EXR.")
+TITLE = n_("Pipeline, USD & VFX")
+SUBTITLE = n_("OpenUSD layers, VFX OCIO/ACES color audit, 2.5D projection, 3DGS proxy, batch flows & Deep EXR.")
+TAB_PIPELINE = n_("USD & Deep EXR")
+TAB_VFX_PIPE = n_("VFX Color & Proj")
+PIPE_TAB_CHOICES = (("PIPELINE", TAB_PIPELINE), ("VFX_PIPE", TAB_VFX_PIPE))
+VFX_OCIO_LABEL = n_("OCIO / ACES View Profile")
+VFX_DCC_LABEL = n_("Camera Exchange Target")
+VFX_STATUS_FMT = n_("OCIO: {view} · Issues: {issues}")
+VFX_AUDIT_BTN = n_("Audit OCIO Color")
+VFX_FIX_BTN = n_("Auto-Fix Data Maps")
+VFX_FIX_EXR_BTN = n_("Set Multi-Layer EXR")
+VFX_OCIO_BTN = n_("Apply OCIO View")
+VFX_PROJ_BTN = n_("2.5D Projection")
+VFX_BAKE_PROJ_BTN = n_("Bake Projection")
+VFX_GSPLAT_BTN = n_("3DGS Shadow Proxy")
+VFX_CAM_EXP_BTN = n_("Export VFX Camera")
+VFX_OCIO_CHOICES = (
+    ("ACES_2_0", n_("ACES 2.0 (SDR Rec.709)")),
+    ("ACES_1_3", n_("ACES 1.3")),
+    ("AGX", n_("AgX")),
+    ("STANDARD", n_("Standard / Raw")),
+)
+VFX_DCC_CHOICES = (
+    ("NUKE", n_("Foundry Nuke (Y-up m)")),
+    ("HOUDINI", n_("Houdini (Y-up m)")),
+    ("MAYA", n_("Maya (Y-up cm)")),
+    ("AFTER_EFFECTS", n_("After Effects (Y-up cm)")),
+)
 CHIP_ACTIVE = n_("Active: {name}")
 ENGINE_LABEL = n_("Engine Asset Target")
 OUT_LABEL = n_("Output Folder")
@@ -62,6 +88,9 @@ class Snapshot:
     scene_meshes: int = 0
     keep_clear: tuple = keep.NOTHING
     default_output_dir: str = ""
+    splat_name: str = ""
+    vfx_ocio_view: str = ""
+    vfx_color_issues: int = 0
 
 
 class V30PipelineCard(kit.BaseCard):
@@ -70,15 +99,22 @@ class V30PipelineCard(kit.BaseCard):
     scene_actions = frozenset({
         "proxy_opt", "restore_full", "undo_save", "undo_revert",
         "export_engine", "deep_exr", "save_ckpt", "restore_ckpt",
+        "gs_clean", "gs_calibrate", "gs_catcher", "gs_commit",
+        "vfx_audit_color", "vfx_fix_color", "vfx_fix_exr", "vfx_set_ocio",
+        "vfx_setup_proj", "vfx_bake_proj", "vfx_gsplat_proxy", "vfx_export_cam",
     })
 
     def __init__(self, source):
         self.source = source
+        self.active_tab = "PIPELINE"
+        self.vfx_ocio_profile = "ACES_2_0"
+        self.vfx_exchange_target = "NUKE"
         self.engine = "ALL"
         self.poly_thresh = 1000
         self.deep_slices = 4
         self.exr_frames = 1
         self.usd_inplace = True
+        self.gsplat_open = False
         self.output_field = FieldState()
         self.ckpt_field = FieldState(text="Checkpoint_01")
         self._fields = {"output": self.output_field, "ckpt": self.ckpt_field}
@@ -90,6 +126,18 @@ class V30PipelineCard(kit.BaseCard):
         self.fold = card_fold.Fold(SESSION["collapsed"])
         self.screen = keep.NOTHING
         self.region_h = 0
+
+    def select_target_tab(self, target_tab):
+        tok = str(target_tab or "").strip().upper()
+        if tok in ("VFX_PIPE", "VFX_PIPELINE", "VFX", "COLOR", "OCIO", "PROJECTION"):
+            self.active_tab = "VFX_PIPE"
+        elif tok in ("GSPLAT", "3DGS", "GAUSSIAN_SPLAT"):
+            self.active_tab = "PIPELINE"
+            self.gsplat_open = True
+        elif tok in ("PIPELINE", "USD", "BATCH", "DEEP_EXR"):
+            self.active_tab = "PIPELINE"
+        self.open_choice = None
+        self._version += 1
 
     def editor_fields(self):
         return tuple(self._fields.values())
@@ -110,8 +158,9 @@ class V30PipelineCard(kit.BaseCard):
         self.screen = snap.keep_clear
         self._sync_defaults(snap)
         return (
-            snap.mesh_name, snap.scene_meshes, snap.keep_clear, self.engine,
-            self.poly_thresh, self.deep_slices, self.exr_frames, self.usd_inplace,
+            snap.mesh_name, snap.splat_name, snap.scene_meshes, snap.keep_clear, snap.vfx_ocio_view, snap.vfx_color_issues,
+            self.active_tab, self.vfx_ocio_profile, self.vfx_exchange_target, self.engine,
+            self.poly_thresh, self.deep_slices, self.exr_frames, self.usd_inplace, self.gsplat_open,
             self.output_field.text, self.output_field.editing,
             self.ckpt_field.text, self.ckpt_field.editing,
             self.open_choice, self.status, self.error, self.fold.folded, SESSION["anchor"], self._version, language(),
@@ -152,6 +201,8 @@ class V30PipelineCard(kit.BaseCard):
         chips = [(CHIP_DONE, plural_(snap.scene_meshes, "{count} mesh in scene", "{count} meshes in scene"))]
         if snap.mesh_name:
             chips.append((CHIP_DONE, iface_(CHIP_ACTIVE, name=snap.mesh_name)))
+        if snap.splat_name and snap.splat_name != snap.mesh_name:
+            chips.append((CHIP_DONE, iface_("Splat: {name}", name=snap.splat_name)))
         b.chips(chips)
         b.gap(4)
         b.paragraph(iface_(SUBTITLE), 11.5, kit.MUTED, leading=1.2)
@@ -163,6 +214,47 @@ class V30PipelineCard(kit.BaseCard):
             kind, title, body = self.status
             b.notice(kind, title, body)
             b.gap(5)
+        b.segmented("tab_select", [(k, iface_(lbl)) for k, lbl in PIPE_TAB_CHOICES], self.active_tab, width=b.inner)
+        b.gap(5)
+        if self.active_tab == "VFX_PIPE":
+            if snap.vfx_ocio_view:
+                b.paragraph(
+                    iface_(VFX_STATUS_FMT, view=snap.vfx_ocio_view, issues=snap.vfx_color_issues),
+                    11.5, kit.TEXT, leading=1.2,
+                )
+                b.gap(3)
+            b.paragraph(iface_(VFX_OCIO_LABEL), 11.5, kit.MUTED, leading=1.2)
+            b.gap(2)
+            b.choice("vfx_ocio_profile", [(k, iface_(l)) for k, l in VFX_OCIO_CHOICES], self.vfx_ocio_profile, "choice_open",
+                     open=lambda: not self.fold.folded and self.open_choice == "vfx_ocio_profile", close_action="choice_close")
+            b.gap(3)
+            b.paragraph(iface_(VFX_DCC_LABEL), 11.5, kit.MUTED, leading=1.2)
+            b.gap(2)
+            b.choice("vfx_exchange_target", [(k, iface_(l)) for k, l in VFX_DCC_CHOICES], self.vfx_exchange_target, "choice_open",
+                     open=lambda: not self.fold.folded and self.open_choice == "vfx_exchange_target", close_action="choice_close")
+            b.gap(3)
+            b.text_field("field", "output", self.output_field, placeholder=iface_(OUT_PH), label=iface_(OUT_LABEL))
+            b.gap(5)
+            b.buttons([
+                ("vfx_audit_color", None, iface_(VFX_AUDIT_BTN), "primary", True),
+                ("vfx_fix_color", None, iface_(VFX_FIX_BTN), "secondary", True),
+                ("vfx_fix_exr", None, iface_(VFX_FIX_EXR_BTN), "secondary", True),
+            ], align="left", height=28)
+            b.gap(3)
+            b.buttons([
+                ("vfx_set_ocio", None, iface_(VFX_OCIO_BTN), "secondary", True),
+                ("vfx_export_cam", None, iface_(VFX_CAM_EXP_BTN), "secondary", True),
+            ], align="left", height=28)
+            b.gap(3)
+            b.buttons([
+                ("vfx_setup_proj", None, iface_(VFX_PROJ_BTN), "secondary", bool(snap.mesh_name)),
+                ("vfx_bake_proj", None, iface_(VFX_BAKE_PROJ_BTN), "secondary", bool(snap.mesh_name)),
+                ("vfx_gsplat_proxy", None, iface_(VFX_GSPLAT_BTN), "secondary", True),
+                ("done", None, iface_(DONE), "secondary", True),
+            ], align="left", height=28)
+            b.collapse_button("collapse", False)
+            b.close_button("done")
+            return b
         b.paragraph(iface_(ENGINE_LABEL), 11.5, kit.MUTED, leading=1.2)
         b.gap(2)
         b.choice("engine", [(k, iface_(l)) for k, l in ENGINE_CHOICES], self.engine, "choice_open",
@@ -197,6 +289,20 @@ class V30PipelineCard(kit.BaseCard):
             ("save_ckpt", None, iface_(SAVE_CKPT_BTN), "secondary", True),
             ("restore_ckpt", None, iface_(RESTORE_CKPT_BTN), "secondary", True),
         ], align="left", height=26)
+        b.gap(4)
+        b.disclosure("toggle_gsplat", iface_("3DGS Splat Studio"), self.gsplat_open)
+        if self.gsplat_open:
+            has_splat = bool(snap.splat_name)
+            b.gap(3)
+            b.buttons([
+                ("gs_clean", None, iface_("SOR Clean Floaters"), "primary", has_splat),
+                ("gs_calibrate", None, iface_("AgX SH0 Color"), "secondary", has_splat),
+            ], align="left", height=25)
+            b.gap(3)
+            b.buttons([
+                ("gs_catcher", None, iface_("Shadow Catcher"), "secondary", has_splat),
+                ("gs_commit", None, iface_("Commit Mask"), "secondary", has_splat),
+            ], align="left", height=25)
         b.gap(4)
         b.buttons([
             ("undo_save", None, iface_(SAVE_UNDO_BTN), "secondary", bool(snap.mesh_name)),
@@ -234,10 +340,19 @@ class V30PipelineCard(kit.BaseCard):
         elif action in ("done", "close", "dismiss"):
             host.close("done")
             return
+        elif action == "tab_select":
+            self.active_tab = value if value in ("PIPELINE", "VFX_PIPE") else "PIPELINE"
+            self.open_choice = None
+        elif action == "vfx_ocio_profile":
+            self.vfx_ocio_profile, self.open_choice = value, None
+        elif action == "vfx_exchange_target":
+            self.vfx_exchange_target, self.open_choice = value, None
         elif action == "engine":
             self.engine, self.open_choice = value, None
         elif action == "toggle_usd":
             self.usd_inplace = not self.usd_inplace
+        elif action == "toggle_gsplat":
+            self.gsplat_open = not self.gsplat_open
         elif action in {"offload_bake", "offload_cloth", "offload_config"}:
             import bpy
             from . import grant_guard
@@ -260,6 +375,8 @@ class V30PipelineCard(kit.BaseCard):
                 "usd_inplace": self.usd_inplace,
                 "output_dir": self.output_field.text.strip(),
                 "checkpoint_name": self.ckpt_field.text.strip() or "Checkpoint_01",
+                "vfx_ocio_profile": self.vfx_ocio_profile,
+                "vfx_exchange_target": self.vfx_exchange_target,
             }
             ok, kind, title, body = self.source.apply(action, self.engine, host, params=params)
             if ok:

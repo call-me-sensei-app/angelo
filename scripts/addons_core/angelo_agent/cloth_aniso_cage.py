@@ -467,32 +467,32 @@ def solve_multilayer_via_proxy_cage(
             proxy_layers.append(lyr)
 
     solved_proxy, rec = solve_ml_fn(proxy_layers, body_query, proxy_cage_threshold=0, **kwargs)
-    out_list, p_vels = [], rec.get("layer_velocities")
+    out_list, p_vels, keep_vel = [], rec.get("layer_velocities"), bool(kwargs.get("return_velocities", False))
     out_vels = ([] if p_vels is not None else None)
-    total_clip, max_pen = 0, 0.0
+    clearances, thicknesses = [], []
     for idx, ((cage, x0, cm, lyr), sp) in enumerate(zip(cages, solved_proxy)):
+        phys = resolve_fabric_physics(lyr.fabric_preset, overrides=lyr.fabric_overrides)
+        clr_m = max(0.0005, float(lyr.clearance_mm if lyr.clearance_mm is not None else phys["clearance_mm"]) * 0.001)
+        clearances.append(clr_m); thicknesses.append(float(phys["thickness_m"]))
         if cage is not None:
-            hi = reconstruct_from_proxy_cage(cage, sp, orig_verts=x0)
-            phys = resolve_fabric_physics(lyr.fabric_preset, overrides=lyr.fabric_overrides)
-            clr_m = max(0.0005, float(lyr.clearance_mm if lyr.clearance_mm is not None else phys["clearance_mm"]) * 0.001)
-            hi, _ = polish_highres_clearance(hi, cm, body_query, clr_m)
-            if lyr.rigid_bindings:
-                apply_rigid_islands(hi, lyr.rigid_bindings)
+            hi_base = reconstruct_from_proxy_cage(cage, sp, orig_verts=x0)
+            hi = hi_base
+            if not keep_vel:
+                hi, _ = polish_highres_clearance(hi, cm, body_query, clr_m)
+                if lyr.rigid_bindings: apply_rigid_islands(hi, lyr.rigid_bindings)
             out_list.append(hi)
             if out_vels is not None:
                 pv = np.asarray(p_vels[idx], dtype=np.float64)
-                out_vels.append(pv[cage.vert_to_proxy].copy())
+                out_vels.append((reconstruct_from_proxy_cage(cage, sp + pv * 1e-4, orig_verts=x0) - hi_base) / 1e-4)
         else:
             out_list.append(sp)
-            if out_vels is not None:
-                out_vels.append(p_vels[idx])
-        _nf, _nmf, sdf = body_query(out_list[-1])
-        total_clip += int(np.count_nonzero(sdf < -1e-4))
-        max_pen = max(max_pen, round(float(max(0.0, -float(np.min(sdf)))) * 1000.0, 3) if len(sdf) else 0.0)
-    rec["post_body_clipped_verts"] = total_clip
-    rec["post_body_penetration_mm"] = round(max_pen, 3)
+            if out_vels is not None: out_vels.append(p_vels[idx])
     rec["proxy_cage_used"] = True
     rec["proxy_cage_verts"] = [int(c[0].proxy_vert_count) if c[0] is not None else int(len(c[3].verts)) for c in cages]
-    if out_vels is not None:
-        rec["layer_velocities"] = out_vels
+    from .deformable_prism_bridge import update_delivered_multilayer_receipt
+    update_delivered_multilayer_receipt(
+        rec, out_list, layers, body_query, thicknesses, clearances,
+        layer_gap_m=float(kwargs.get("layer_gap_mm", 1.8)) * 0.001, keep_vel=keep_vel,
+    )
+    if out_vels is not None: rec["layer_velocities"] = out_vels
     return out_list, rec

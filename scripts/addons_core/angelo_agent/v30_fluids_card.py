@@ -24,13 +24,19 @@ CHIP_SEL = n_("Target: {name}")
 PRESET_LABEL = n_("Smoke & Fire Preset")
 MATH_LABEL = n_("Math Expression Formula")
 MATH_PH = n_("sin(x * 3.0) * 0.25")
-OUT_LABEL = n_("OpenVDB Output Folder")
-OUT_PH = n_("Project Exports/VDB folder")
+OUT_LABEL = n_("Simulation Cache / VDB Folder")
+OUT_PH = n_("Project Exports/SimCache folder")
 SMOKE_BTN = n_("Smoke / Fire Sim")
-LIQUID_BTN = n_("PBF Liquid Sim")
+LIQUID_BTN = n_("Liquid Sim")
+WHITEWATER_BTN = n_("Liquid Whitewater")
 PARTICLE_BTN = n_("Field Particles")
 MATH_BTN = n_("Math Expression")
+CACHE_INSPECT_BTN = n_("Refresh Cache")
+CACHE_BAKE_BTN = n_("Bake Local Cache")
+CACHE_CLEAR_BTN = n_("Clear Cache")
+CACHE_CLEAR_CONFIRM_BTN = n_("Confirm Clear")
 DONE = n_("Done")
+TAB_CHOICES = (("SIM", n_("Simulation")), ("CACHE", n_("Sim Cache")))
 
 FLUID_CHOICES = (
     ("FIRE_EXPLOSION", n_("Fire & Explosion")),
@@ -42,14 +48,26 @@ MATH_PRESETS = (
     ("sin(sqrt(x * x + y * y) * 4.0) * 0.2", n_("Ripple")),  # i18n: math expression formula
     ("cos(x * 2.0) * sin(y * 2.0) * 0.3", n_("Grid")),  # i18n: math expression formula
 )
+QUALITY_PRESETS = (
+    ("PREVIEW", n_("Preview"), 24, 256, 16),
+    ("GOOD", n_("Good"), 64, 4096, 60),
+    ("FINAL", n_("Final"), 128, 32768, 120),
+)
 SLIDER_SPECS = {
-    "grid_res": ("grid_res", 12, 48, 4),
-    "particles": ("particles", 64, 2048, 64),
-    "sim_frames": ("sim_frames", 4, 60, 4),
+    "grid_res": ("grid_res", 12, 128, 4),
+    "particles": ("particles", 64, 131072, 64),
+    "sim_frames": ("sim_frames", 4, 240, 4),
     "buoyancy": ("buoyancy", 0.5, 10.0, 0.5),
     "viscosity": ("viscosity", 0.0, 0.5, 0.02),
 }
-CHIP_DONE, CHIP_WARN, ERROR_KIND = "done", "needs_you", "error"  # i18n: status kinds
+
+
+def estimate_memory_mb(grid_res, particles):
+    """Deterministic working-set estimate (MB) for smoke grids + PBF particles."""
+    smoke_bytes = (int(grid_res) ** 3) * 8 * 4  # u,v,w,div,p,dens,temp,fuel float32
+    part_bytes = int(particles) * 64
+    return max(1.0, round((smoke_bytes + part_bytes) / (1024.0 * 1024.0), 1))
+CHIP_DONE, CHIP_WARN, WARN_KIND, ERROR_KIND = "done", "needs_you", "warn", "error"  # i18n: status kinds
 SESSION = {"collapsed": None, "anchor": None}
 
 
@@ -65,15 +83,18 @@ class Snapshot:
     mesh_name: str = ""
     keep_clear: tuple = keep.NOTHING
     default_output_dir: str = ""
+    cache_summary: str = ""
+    cache_stale_count: int = 0
 
 
 class V30FluidsCard(kit.BaseCard):
     kind, modal, priority, cancel_action, outside_dismisses = KIND, False, 30, "done", False
     drag_action = "move"
-    scene_actions = frozenset({"smoke_sim", "liquid_sim", "particles", "math_expr"})
+    scene_actions = frozenset({"smoke_sim", "liquid_sim", "whitewater_sim", "particles", "math_expr", "cache_inspect", "cache_queue_bake", "cache_clear"})
 
     def __init__(self, source):
         self.source = source
+        self.active_tab = "SIM"
         self.preset = "FIRE_EXPLOSION"
         self.grid_res = 24
         self.particles = 256
@@ -81,6 +102,8 @@ class V30FluidsCard(kit.BaseCard):
         self.buoyancy = 3.2
         self.viscosity = 0.04
         self.export_vdb = True
+        self.vdb_sequence = False
+        self.confirm_clear = False
         self.expr_field = FieldState(text="sin(x * 3.0) * 0.25")
         self.output_field = FieldState()
         self._fields = {"expr": self.expr_field, "output": self.output_field}
@@ -112,8 +135,9 @@ class V30FluidsCard(kit.BaseCard):
         self.screen = snap.keep_clear
         self._sync_defaults(snap)
         return (
-            snap.mesh_name, snap.keep_clear, self.preset, self.grid_res, self.particles,
-            self.sim_frames, self.buoyancy, self.viscosity, self.export_vdb,
+            snap.mesh_name, snap.keep_clear, snap.cache_summary, snap.cache_stale_count,
+            self.active_tab, self.preset, self.grid_res, self.particles,
+            self.sim_frames, self.buoyancy, self.viscosity, self.export_vdb, self.vdb_sequence, self.confirm_clear,
             self.expr_field.text, self.expr_field.editing,
             self.output_field.text, self.output_field.editing,
             self.open_choice, self.status, self.error, self.fold.folded, SESSION["anchor"], self._version, language(),
@@ -152,9 +176,16 @@ class V30FluidsCard(kit.BaseCard):
         b.title_handle(self.drag_action, b.header_bottom, click=None)
         b.y = b.header_bottom + 4 * b.s
         has_mesh = bool(snap.mesh_name)
+        est_mb = estimate_memory_mb(self.grid_res, self.particles)
         b.chips([
             (CHIP_DONE, iface_(CHIP_SEL, name=snap.mesh_name) if has_mesh else iface_(CHIP_NONE)),
+            (CHIP_WARN if est_mb >= 64.0 else CHIP_DONE, iface_("Est. ~{mb} MB", mb=est_mb)),
         ])
+        b.gap(4)
+        b.buttons([
+            ("tab_select", k, iface_(l), "primary" if self.active_tab == k else "secondary", True)
+            for k, l in TAB_CHOICES
+        ], align="left", height=24)
         b.gap(4)
         b.paragraph(iface_(SUBTITLE), 11.5, kit.MUTED, leading=1.2)
         b.gap(5)
@@ -165,16 +196,39 @@ class V30FluidsCard(kit.BaseCard):
             kind, title, body = self.status
             b.notice(kind, title, body)
             b.gap(5)
+        if self.active_tab == "CACHE":
+            b.paragraph(snap.cache_summary or iface_("No cached simulations found yet."), 11.5, kit.TEXT, leading=1.25)
+            b.gap(3)
+            b.text_field("field", "output", self.output_field, placeholder=iface_(OUT_PH), label=iface_(OUT_LABEL))
+            b.gap(2)
+            b.toggle("toggle_server", None, iface_("Offload Bake Queue to angelo-server"), getattr(self, "send_to_server", False))
+            b.gap(5)
+            b.buttons([
+                ("cache_inspect", None, iface_(CACHE_INSPECT_BTN), "primary", True),
+                ("cache_queue_bake", None, iface_(CACHE_BAKE_BTN), "secondary", True),
+                ("cache_clear", None, iface_(CACHE_CLEAR_CONFIRM_BTN if self.confirm_clear else CACHE_CLEAR_BTN),
+                 "primary" if self.confirm_clear else "secondary", True),
+                ("done", None, iface_(DONE), "secondary", True),
+            ], align="left", height=28)
+            b.collapse_button("collapse", False)
+            b.close_button("done")
+            return b
         b.paragraph(iface_(PRESET_LABEL), 11.5, kit.MUTED, leading=1.2)
         b.gap(2)
         b.choice("preset", [(k, iface_(l)) for k, l in FLUID_CHOICES], self.preset, "choice_open",
                  open=lambda: not self.fold.folded and self.open_choice == "preset", close_action="choice_close")
         b.gap(3)
-        b.slider("slider", "grid_res", iface_("Sparse Grid Resolution"), self.grid_res, 12, 48, unit="")
+        b.buttons([
+            ("quality_preset", key, iface_(lbl),
+             "primary" if (self.grid_res == gres and self.particles == pcnt and self.sim_frames == frms) else "secondary", True)
+            for key, lbl, gres, pcnt, frms in QUALITY_PRESETS
+        ], align="left", height=24)
+        b.gap(3)
+        b.slider("slider", "grid_res", iface_("Sparse Grid Resolution"), self.grid_res, 12, 128, unit="")
         b.gap(2)
-        b.slider("slider", "particles", iface_("Liquid Particles"), self.particles, 64, 2048, unit="")
+        b.slider("slider", "particles", iface_("Liquid Particles"), self.particles, 64, 131072, unit="")
         b.gap(2)
-        b.slider("slider", "sim_frames", iface_("Simulation Frames"), self.sim_frames, 4, 60, unit=" f")
+        b.slider("slider", "sim_frames", iface_("Simulation Frames"), self.sim_frames, 4, 240, unit=" f")
         b.gap(2)
         b.slider("slider", "buoyancy", iface_("Smoke Buoyancy"), self.buoyancy, 0.5, 10.0, unit="")
         b.gap(2)
@@ -191,11 +245,14 @@ class V30FluidsCard(kit.BaseCard):
         b.gap(2)
         b.toggle("toggle_vdb", None, iface_("Sparse OpenVDB & Two-Way Coupling"), self.export_vdb)
         b.gap(2)
+        b.toggle("toggle_vdb_seq", None, iface_("Animated Per-Frame OpenVDB Sequence"), self.vdb_sequence)
+        b.gap(2)
         b.toggle("toggle_server", None, iface_("Send Fluid Sim to angelo-server"), getattr(self, "send_to_server", False))
         b.gap(5)
         b.buttons([
             ("smoke_sim", None, iface_(SMOKE_BTN), "primary", True),
             ("liquid_sim", None, iface_(LIQUID_BTN), "secondary", True),
+            ("whitewater_sim", None, iface_(WHITEWATER_BTN), "secondary", True),
         ], align="left", height=28)
         b.gap(4)
         b.buttons([
@@ -236,16 +293,34 @@ class V30FluidsCard(kit.BaseCard):
             return
         elif action == "preset":
             self.preset, self.open_choice = value, None
+        elif action == "quality_preset":
+            for key, _lbl, gres, pcnt, frms in QUALITY_PRESETS:
+                if key == value:
+                    self.grid_res, self.particles, self.sim_frames = gres, pcnt, frms
+                    break
         elif action == "math_preset":
             self.expr_field.text = str(value or "")
+        elif action == "tab_select":
+            self.active_tab = value if value in ("SIM", "CACHE") else "SIM"
+            self.confirm_clear = False
         elif action == "toggle_vdb":
             self.export_vdb = not self.export_vdb
+        elif action == "toggle_vdb_seq":
+            self.vdb_sequence = not self.vdb_sequence
         elif action == "toggle_server":
             self.send_to_server = not getattr(self, "send_to_server", False)
         elif ctrl.step_slider(self, action, value, SLIDER_SPECS):
             pass
         elif action in self.scene_actions:
             self.open_choice = None
+            if action == "cache_clear" and not self.confirm_clear:
+                self.confirm_clear = True
+                self.status = (WARN_KIND, iface_("Click Confirm Clear to delete managed caches."), "")
+                self.error = ""
+                self._version += 1
+                host.redraw()
+                return
+            self.confirm_clear = False
             params = {
                 "grid_res": int(self.grid_res),
                 "particles": int(self.particles),
@@ -255,6 +330,8 @@ class V30FluidsCard(kit.BaseCard):
                 "expression": self.expr_field.text.strip() or "sin(x * 3.0) * 0.25",
                 "output_dir": self.output_field.text.strip(),
                 "export_vdb": self.export_vdb,
+                "vdb_sequence": self.vdb_sequence,
+                "offload_server": bool(getattr(self, "send_to_server", False)),
             }
             if getattr(self, "send_to_server", False) and action in {"smoke_sim", "liquid_sim"}:
                 import bpy, json  # noqa: E401

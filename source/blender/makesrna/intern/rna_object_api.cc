@@ -929,8 +929,8 @@ static PointerRNA rna_Object_shape_key_add(
   KeyBlock *kb = nullptr;
 
   if ((kb = BKE_object_shapekey_insert(bmain, ob, name, from_mix))) {
-    /* Set the initial blend value. */
-    kb->curval = 1.0f;
+    /* Set the initial blend value to 0.0 so newly added expressions stay off until keyed. */
+    kb->curval = 0.0f;
     CLAMP(kb->curval, kb->slidermin, kb->slidermax);
 
     PointerRNA keyptr = RNA_pointer_create_discrete(

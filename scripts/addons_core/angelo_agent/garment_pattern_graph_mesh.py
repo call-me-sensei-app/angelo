@@ -25,7 +25,9 @@ from .garment_pattern_graph import (
     tessellate_panel_2d,
 )
 from .garment_pattern_graph_spec import PATTERN_GRAPH_PROP, PATTERN_SNAPSHOTS_PROP, SNAPSHOT_SK_PREFIX
+from .garment_pattern_layout import align_patch_panels_to_parents, align_sleeve_caps_to_armholes
 from .garment_pattern_sim import build_pattern_sim_session, simulate_pattern_graph_garment  # noqa: F401
+from .garment_pattern_spec import PIECE_PHYSICS_PROP
 from .garment_pattern_templates import inspect_pattern_graph_summary
 from .garment_quad_transfer import compute_packed_pattern_uvs
 from .garment_studio_spec import ATTR_PANEL_ID, PATTERN_META_PROP, UV_METRIC_NAME, UV_PACKED_NAME
@@ -79,20 +81,18 @@ def sync_garment_fabric_materials(garment_obj, panel_names, panel_fabrics, *, tr
         poly_pids = np.empty(len(mesh.polygons), dtype=np.int32)
         pid_attr.data.foreach_get("value", poly_pids)
     g_clean = _clean_asset_name(garment_obj.name)
-    mat_slots, mat_key_to_slot, pid_to_slot = [], {}, {}
+    mat_slots, pid_to_slot = [], {}
     for pid, pname in enumerate(panel_names):
         fab = panel_fabrics.get(pname) or resolve_directional_fabric("COTTON_JERSEY")
         rgba = tuple(round(float(c), 3) for c in fab["color"])
-        mkey = (fab["fabric_preset"], rgba)
-        if mkey not in mat_key_to_slot:
-            mat_key_to_slot[mkey] = len(mat_slots)
-            rough = 0.32 if fab["fabric_preset"] in ("SATIN_WEAVE", "SILK_SATIN_88", "TECHNICAL_NYLON") else (
-                0.48 if "LEATHER" in fab["fabric_preset"] else 0.82
-            )
-            sheen = 0.55 if fab["fabric_preset"] in ("COTTON_FLEECE", "COTTON_JERSEY", "RIB_KNIT", "WOOL_GABARDINE") else 0.20
-            mname = f"{g_clean}_{fab['fabric_preset']}_{len(mat_slots)}"
-            mat_slots.append(_create_fabric_material(mname, rgba, roughness=rough, sheen=sheen, track_id=track_id))
-        pid_to_slot[pid] = mat_key_to_slot[mkey]
+        rough = 0.32 if fab["fabric_preset"] in ("SATIN_WEAVE", "SILK_SATIN_88", "TECHNICAL_NYLON") else (
+            0.48 if "LEATHER" in fab["fabric_preset"] else 0.82
+        )
+        sheen = 0.55 if fab["fabric_preset"] in ("COTTON_FLEECE", "COTTON_JERSEY", "RIB_KNIT", "WOOL_GABARDINE") else 0.20
+        # Distinct material slot per pattern panel so panels remain selectable/distinguishable even on shared fabrics.
+        mname = f"{g_clean}_{pname}_{fab['fabric_preset']}"[:63]
+        pid_to_slot[pid] = len(mat_slots)
+        mat_slots.append(_create_fabric_material(mname, rgba, roughness=rough, sheen=sheen, track_id=track_id))
     mesh.materials.clear()
     for mat in mat_slots:
         mesh.materials.append(mat)
@@ -212,6 +212,50 @@ def build_garment_mesh_from_graph(
         vert_cursor += len(tess["pts_2d_m"])
 
     all_3d = np.vstack([pm["pts_3d"] for pm in panel_meshes])
+    # Auto-detect front-view vs back-view U-axis convention on back/collar panels via cross-panel seams.
+    if frame is not None and seams_work:
+        orient = getattr(frame, "orient", None)
+        graph_tmp = {"panels": [pm["panel"] for pm in panel_meshes], "seams": seams_work}
+        base_sr = resolve_graph_seams(graph_tmp, panel_meshes, verts_3d=all_3d)
+        for pm in panel_meshes:
+            pl = str(pm["panel"].get("placement") or "").upper()
+            if pl not in ("TORSO_BACK", "WAIST_BACK", "COLLAR"):
+                continue
+            pid_s = pm["id"]
+            rel_cur = [sm["gap_mm"] for sm in base_sr["seam_metrics"]
+                       if sm["seam_kind"] != "FOLD" and sm["panel_a"] != sm["panel_b"] and (sm["panel_a"] == pid_s or sm["panel_b"] == pid_s)]
+            if not rel_cur or max(rel_cur) < 120.0:
+                continue
+            pts_mir = pm["pts_2d_m"].copy()
+            u_mid = 0.5 * (float(pts_mir[:, 0].min()) + float(pts_mir[:, 0].max()))
+            pts_mir[:, 0] = 2.0 * u_mid - pts_mir[:, 0]
+            panel_mir = dict(pm["panel"])
+            if panel_mir.get("outline_mm"):
+                u_mid_mm = u_mid * 1000.0
+                panel_mir["outline_mm"] = [
+                    [2.0 * u_mid_mm - float(pt[0]), float(pt[1])]
+                    for pt in reversed(panel_mir["outline_mm"])
+                ]
+            cand_3d = place_panel_3d(pts_mir, panel_mir, frame, panel_index=pm["pid"])
+            if orient is not None and not orient.is_canonical:
+                cand_3d_w = orient.from_canonical(cand_3d)
+            else:
+                cand_3d_w = cand_3d
+            test_3d = all_3d.copy()
+            off = pm["vert_offset"]
+            test_3d[off:off + len(cand_3d_w)] = cand_3d_w
+            cand_sr = resolve_graph_seams(graph_tmp, panel_meshes, verts_3d=test_3d)
+            rel_cand = [sm["gap_mm"] for sm in cand_sr["seam_metrics"]
+                        if sm["seam_kind"] != "FOLD" and sm["panel_a"] != sm["panel_b"] and (sm["panel_a"] == pid_s or sm["panel_b"] == pid_s)]
+            if rel_cand and (sum(rel_cand) + 60.0 < sum(rel_cur)):
+                pm["pts_3d"] = cand_3d_w
+                pm["tris"] = _orient_panel_tris_outward(cand_3d, pm["tris"], pl, frame)
+                all_3d = test_3d
+                base_sr = cand_sr
+        if align_patch_panels_to_parents(panel_meshes, seams_work, offset_m=0.006, orient_tris_fn=_orient_panel_tris_outward, frame=frame) > 0:
+            all_3d = np.vstack([pm["pts_3d"] for pm in panel_meshes])
+        if align_sleeve_caps_to_armholes(panel_meshes, seams_work, blend_factor=0.88) > 0:
+            all_3d = np.vstack([pm["pts_3d"] for pm in panel_meshes])
     all_3d = _pushout_body_penetrations(all_3d, body_obj, view_layer=view_layer, min_clr_m=0.007)
     uv_offsets = _layout_panels_2d(panel_meshes)
     graph_norm = {"name": g_name, "mesh_resolution_mm": res_mm, "panels": [pm["panel"] for pm in panel_meshes], "seams": seams_work}
@@ -291,21 +335,55 @@ def build_garment_mesh_from_graph(
 
     mesh[PATTERN_GRAPH_PROP] = json.dumps(graph_norm)
     write_panel_fabrics(mesh, panel_fabrics)
+    per_panel_struct = {}
+    for pm in panel_meshes:
+        p_cfg = pm["panel"]
+        if p_cfg.get("interlining") or p_cfg.get("anchor_weight") is not None:
+            ent = {}
+            if p_cfg.get("interlining"):
+                ent["interlining"] = str(p_cfg["interlining"]).upper()
+            if p_cfg.get("anchor_weight") is not None:
+                ent["anchor_weight"] = float(p_cfg["anchor_weight"])
+            per_panel_struct[pm["id"]] = ent
+    if per_panel_struct:
+        prev_pp = {}
+        if PIECE_PHYSICS_PROP in mesh:
+            try:
+                prev_pp = json.loads(str(mesh[PIECE_PHYSICS_PROP]))
+            except (ValueError, TypeError):
+                prev_pp = {}
+        cfg_pp = dict(prev_pp) if isinstance(prev_pp, dict) else {}
+        merged_pp = dict(cfg_pp.get("per_panel") or {})
+        merged_pp.update(per_panel_struct)
+        cfg_pp["per_panel"] = merged_pp
+        mesh[PIECE_PHYSICS_PROP] = json.dumps(cfg_pp)
     primary_fab = panel_meshes[0]["fabric"]["fabric_preset"]
     fwd_xy = [0.0, -1.0]
     orient = getattr(frame, "orient", None)
     if orient is not None:
         fx, fy, _fz = orient.world_vec_from_canonical_tuple(0.0, -1.0, 0.0)
         fwd_xy = [round(float(fx), 6), round(float(fy), 6)]
+    weldable_st = seam_res.get("weldable_stitches", seam_res["stitches"])
+    _btn_p = seam_res.get("button_pairs")
+    _zip_p = seam_res.get("zipper_pairs")
+    _cls_p = seam_res.get("closure_pairs")
     mesh[PATTERN_META_PROP] = json.dumps({
         "block": "CUSTOM_GRAPH", "fabric_preset": primary_fab,
         "layer_order": int(panel_meshes[0]["panel"].get("layer_order") or 1),
         "panel_names": [pm["id"] for pm in panel_meshes], "grain_angles_deg": grain_angles,
-        "seam_pairs": [[int(a), int(b)] for a, b in seam_res["stitches"]],
+        "seam_pairs": [[int(a), int(b)] for a, b in weldable_st],
+        "seam_pair_ids": list(seam_res.get("weldable_seam_ids") or ()),
+        "closure_pairs": list(_cls_p) if _cls_p is not None else [],
+        "button_pairs": [[int(a), int(b)] for a, b in (_btn_p if _btn_p is not None else ())],
+        "zipper_pairs": [[int(a), int(b)] for a, b in (_zip_p if _zip_p is not None else ())],
+        "sim_stitches": [[int(a), int(b)] for a, b in seam_res["stitches"]],
         "stitch_rest": [round(float(r), 5) for r in seam_res["stitch_rest"]],
         "stitch_scale": [round(float(s), 4) for s in seam_res["stitch_scale"]],
+        "stitch_seam_ids": list(seam_res.get("stitch_seam_ids") or ()),
+        "stitch_kinds": list(seam_res.get("stitch_kinds") or ()),
         "vert_puckering": {str(k): round(float(v), 3) for k, v in seam_res["vert_puckering"].items()},
         "fold_edge_angles": {f"{a},{b}": round(float(v), 4) for (a, b), v in seam_res["fold_edge_angles"].items()},
+        "fold_edge_weights": {f"{a},{b}": round(float(v), 3) for (a, b), v in (seam_res.get("fold_edge_weights") or {}).items()},
         "seam_edge_elastic": {f"{a},{b}": round(float(v), 4) for (a, b), v in seam_res["seam_edge_elastic"].items()},
         "uv_pack_scale": pack_scale, "seams_welded": False, "forward_xy": fwd_xy,
     })

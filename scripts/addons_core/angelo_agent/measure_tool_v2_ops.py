@@ -82,7 +82,10 @@ def _all_pairs_overlap(window, item, depsgraph):
     tol, max_pairs = float(item.get("tolerance", DEFAULT_TOLERANCE)), int(item.get("max_pairs", DEFAULT_MAX_PAIRS))
     evaluated, view_layer, truncated_objs = bool(item.get("evaluated", True)), getattr(window, "view_layer", None), False
     if "targets" in item:
-        objs = [(h, scene_queries.resolve_object(window, h)) for h in item["targets"]]
+        from . import headless_read_helpers as _rh
+        objs = [(ch, o) for o, ch in (_rh.resolve_read_target(window, h) for h in item["targets"])]
+        if len({ch for ch, _o in objs}) != len(objs):
+            raise RefusalError("ALL_PAIRS_OVERLAP targets must refer to distinct objects", code="VALIDATION")
         if any(getattr(o, "type", None) != "MESH" or getattr(o, "data", None) is None for _h, o in objs):
             raise RefusalError("ALL_PAIRS_OVERLAP requires MESH objects", code="VALIDATION")
     else:
@@ -236,8 +239,8 @@ def _uv_tri_specs(mesh, polys):
 
 
 def _uv_audit(window, item, depsgraph):
-    from . import measure_tool_ops as mops, scene_queries
-    handle = item["target"]; obj = scene_queries.resolve_object(window, handle)
+    from . import headless_read_helpers as _rh, measure_tool_ops as mops
+    obj, handle = _rh.resolve_read_target(window, item["target"])
     if getattr(obj, "type", None) != "MESH" or getattr(obj, "data", None) is None:
         raise RefusalError("UV_AUDIT measurement requires a MESH object", code="VALIDATION")
     evaluated, space = bool(item.get("evaluated", True)), item.get("space", "WORLD")

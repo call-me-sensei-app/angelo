@@ -5,6 +5,7 @@
 import json
 import re
 
+from .ui_shell.projections import V400_MIGRATOR_ENTRIES, project_safe_angelo_operators
 from .ui_text import n_
 
 _OP_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}\.[a-z][a-z0-9_]{0,63}$")
@@ -63,7 +64,7 @@ SAFE_ANGELO_OPERATORS = frozenset({
     "angelo.puppet_pose_mirror", "angelo.puppet_pose_tween",
     "angelo.set_down", "angelo.place_origin", "angelo.line_up", "angelo.distribute",
     "angelo.mirror_across", "angelo.tidy_mesh", "angelo.toggle_proportional_edit",
-})
+}) | project_safe_angelo_operators()
 
 DENIED_OPERATORS = frozenset({
     "object.delete",
@@ -433,11 +434,14 @@ WORKFLOW_MIGRATOR_ENTRIES = (
      "keywords": ("selection set", "pickify", "rig picker", "bone set", "key set"),
      "angelo_path": n_("+ > Rig > Animator Pack > 2D Rig Picker & Selection Sets"),
      "shortcut": n_("F3 > Manage Bone Selection Sets"), "operator": "angelo.anim_selection_set"},
-)
+) + V400_MIGRATOR_ENTRIES
 
 
-def search_migrator_guide(query="", category="ALL"):
-    """Search the clean-room Workflow Migrator Coach entries by category and free-text concept query."""
+def search_migrator_guide(query="", category="ALL", profile_id=None):
+    """Search the clean-room Workflow Migrator Coach entries by category and free-text concept query,
+    prioritizing entries relevant to the active Workspace Focus without hiding any entries."""
+    from . import workspace_focus
+
     q = str(query or "").strip().lower()
     cat = str(category or "ALL").upper()
     out = []
@@ -456,7 +460,8 @@ def search_migrator_guide(query="", category="ALL"):
         )).lower()
         if all(tok in hay for tok in q.split()):
             out.append(entry)
-    return out
+    pid = profile_id if profile_id is not None else workspace_focus.active_profile_id()
+    return workspace_focus.rank_migrator_entries(out, profile_id=pid)
 
 
 search_migrator_entries = search_migrator_guide

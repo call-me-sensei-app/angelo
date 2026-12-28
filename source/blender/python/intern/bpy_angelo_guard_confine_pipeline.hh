@@ -154,6 +154,12 @@ std::string text_of(PyObject *value);
 int special_before(Gate &gate, PyObject **args, PyObject **kwargs);
 /** OpenImageIO's special cases (pipeline_oiio.cc), as `special_before`; `self` and `shift` as the gate's kind. */
 int oiio_before(Gate &gate, PyObject **args, PyObject **kwargs, PyObject *self, Py_ssize_t shift);
+/** OpenImageIO ImageInput/ImageOutput open-state crash guard (runs both confined and unconfined): prevents
+ * null-pointer segfaults inside bundled OIIO when write, read, seek_subimage, copy_image, or close methods are
+ * called on an unopened or already-closed handle. Returns true when `*r_short_circuit` (new ref) should be
+ * returned directly. */
+bool oiio_io_before(const Gate &gate, PyObject *args, PyObject *kwargs, PyObject **r_short_circuit);
+void oiio_io_after(const Gate &gate, PyObject *args, PyObject *result);
 /** OpenColorIO (pipeline_ocio.cc): every OpenColorIO `Config` among the arguments (and `self`) replaced by a copy
  * whose LUTs are read through the judging proxy; a LUT OpenImageIO names, made as a FileTransform in the default
  * configuration (`$OCIO` or the built-in one) through the proxy, so the path OpenColorIO resolves is judged; `$OCIO`;
@@ -197,6 +203,7 @@ struct OiioOriginals {
   PyObject *cache_attribute = nullptr, *texture_attribute = nullptr; /* and their own getattribute. */
   PyObject *image_buf = nullptr;                                    /* ImageBuf (a color operation's buffers). */
   PyObject *image_spec = nullptr, *spec_string = nullptr;           /* ImageSpec and its get_string_attribute. */
+  PyObject *image_input = nullptr, *image_output = nullptr;         /* ImageInput and ImageOutput (open-state guard). */
   bool ready = false;
 };
 /** What the MaterialX judges call, as its module made it (pipeline_ocio_originals.cc): its path classes, their own

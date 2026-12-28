@@ -154,6 +154,7 @@ LAUNCHERS = {
     # Its in-app phase puts the app's own scripts/addons_core first (the bundled Resources), never the checkout's.
     "check_app_policy_live.py": (APP_OWN, ["check_app_policy_live.py"]),
     "scripts/angelo/release_launch_checks.py": (APP_OWN, []),
+    "scripts/angelo/run_v400_regression_suite.py": (NAMES, []),
 }
 # Files whose checkout insert runs on the host, never in the app they start (read before exempting another).
 HOST_SIDE = {

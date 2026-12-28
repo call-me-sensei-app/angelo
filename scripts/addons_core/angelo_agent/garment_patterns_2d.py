@@ -43,6 +43,12 @@ class DraftedPattern:
     collar_verts: list         # neckline/waist top boundary vertex indices
     pleat_verts: list          # sharp pleat crest/trough crease vertex indices
     pin_weights: object        # (N,) float64 initial anatomical hang pins (shoulder/waistband)
+    button_pairs: object = None
+    fold_edge_angles: object = None
+    fold_edge_weights: object = None
+    stiff_scale: object = None
+    bend_scale: object = None
+    tailor_meta: object = None
 
 
 def _append_panel_grid(acc, name, uv_grid, pos_grid, *, pin_top=0.0, pin_bottom=0.0, is_pleat_cols=None):
@@ -57,23 +63,12 @@ def _append_panel_grid(acc, name, uv_grid, pos_grid, *, pin_top=0.0, pin_bottom=
     acc["uvs"].append(uv_grid.reshape(-1, 2))
     pins = np.zeros((rows, cols), dtype=np.float64)
     if pin_top > 0.0 and rows >= 2:
-        pins[-1, :] = pin_top
-        pins[-2, :] = pin_top * 0.45
+        pins[-1, :], pins[-2, :] = pin_top, pin_top * 0.45
     if pin_bottom > 0.0 and rows >= 2:
-        pins[0, :] = np.maximum(pins[0, :], pin_bottom)
-        pins[1, :] = np.maximum(pins[1, :], pin_bottom * 0.45)
+        pins[0, :], pins[1, :] = np.maximum(pins[0, :], pin_bottom), np.maximum(pins[1, :], pin_bottom * 0.45)
     acc["pins"].append(pins.reshape(-1))
-
     grid_idx = np.arange(base, base + rows * cols, dtype=np.int32).reshape(rows, cols)
-    quads = []
-    for r in range(rows - 1):
-        for c in range(cols - 1):
-            quads.append((
-                int(grid_idx[r, c]),
-                int(grid_idx[r, c + 1]),
-                int(grid_idx[r + 1, c + 1]),
-                int(grid_idx[r + 1, c]),
-            ))
+    quads = [(int(grid_idx[r, c]), int(grid_idx[r, c + 1]), int(grid_idx[r + 1, c + 1]), int(grid_idx[r + 1, c])) for r in range(rows - 1) for c in range(cols - 1)]
     acc["quads"].extend(quads)
     acc["panel_ids"].extend([pid] * len(quads))
     acc["n_verts"] += rows * cols
@@ -112,46 +107,42 @@ def _make_torso_panels(acc, frame, spec, *, ease_m, hem_off_m, dens_m, open_fron
         z_bot = z_top - 0.16 * h
     z_span = z_top - z_bot
 
-    hi_res = dens_m <= 0.020
-    n_rows = max(7, min(38 if hi_res else 26, int(round(z_span / dens_m)) + 1))
+    hi_res, ultra_res = dens_m <= 0.020, dens_m < 0.012
+    n_rows = max(7, min(72 if ultra_res else (38 if hi_res else 26), int(round(z_span / dens_m)) + 1))
     z_vals = np.linspace(z_bot, z_top, n_rows)
     _scx, _scy, srx, sry = frame.sample_slice(z_vals)
-    # Clamp chest/shoulder rx to anatomical torso envelope (never bloated by arms!).
-    rx_cap = frame.shoulder_half_x * 1.02
-    rx = np.minimum(srx, rx_cap) + ease_m + layer_off_m
-    ry = np.minimum(sry, frame.shoulder_half_x * 0.85) + ease_m * 0.92 + layer_off_m
+    # Clamp chest/shoulder rx to anatomical torso envelope above waist, fading cap out below waist for wide hips.
+    hip_rel = np.clip((frame.z_waist - z_vals) / max(0.04 * h, 1e-4), 0.0, 1.0)
+    rx = np.minimum(srx, frame.shoulder_half_x * (1.02 + 0.60 * hip_rel)) + ease_m + layer_off_m
+    ry = np.minimum(sry, frame.shoulder_half_x * (0.85 + 0.50 * hip_rel)) + ease_m * 0.92 + layer_off_m
     if spec.key == "TAILORED_BLAZER" and hem_off_m < -0.05:
-        # Tailored long coat silhouette: gentle waist nip + flared A-line coat skirt below hip.
         z_w = frame.z_waist
         waist_nip = 0.045 * np.exp(-(((z_vals - z_w) / max(0.07 * h, 1e-4)) ** 2))
         below_w = np.clip((z_w - z_vals) / max(z_w - z_bot, 1e-4), 0.0, 1.0)
         coat_flare = 0.22 * (below_w ** 1.35)
-        rx = rx * (1.0 - waist_nip + coat_flare)
-        ry = ry * (1.0 - waist_nip * 0.6 + coat_flare * 0.85)
+        rx, ry = rx * (1.0 - waist_nip + coat_flare), ry * (1.0 - waist_nip * 0.6 + coat_flare * 0.85)
     elif spec.key == "COLLARED_SHIRT":
         z_w = frame.z_waist
         waist_nip = 0.032 * np.exp(-(((z_vals - z_w) / max(0.08 * h, 1e-4)) ** 2))
         below_w = np.clip((z_w - z_vals) / max(z_w - z_bot, 1e-4), 0.0, 1.0)
-        rx = rx * (1.0 - waist_nip + 0.055 * below_w)
-        ry = ry * (1.0 + 0.045 * below_w)
+        rx, ry = rx * (1.0 - waist_nip + 0.055 * below_w), ry * (1.0 + 0.045 * below_w)
 
-    half_arc = float(np.median(np.pi * 0.5 * (rx + ry)))
-    n_cols = max(8, min(32 if hi_res else 22, int(round(half_arc / dens_m)) + 1))
+    row_half_arcs = np.pi * 0.5 * (rx + ry)
+    half_arc = float(np.median(row_half_arcs))
+    max_half_arc = float(np.max(row_half_arcs))
+    n_cols = max(8, min(60 if ultra_res else (32 if hi_res else 22), int(round(half_arc / dens_m)) + 1))
 
     short = spec.key in ("OVERSIZED_TEE", "FITTED_TEE")
     sleeves = measure_sleeves(frame, short, ease_m, layer_off_m) if spec.has_sleeves else ()
     armhole_r = armhole_start(z_vals, sleeves)
 
-    # Smooth top-shoulder Y taper: closes outer front/back shoulder seams to ~2 cm over the clavicle
-    # while preserving a full open round neckline in the center (|cos(th)| <= 0.34).
     def _fill_bodice_grid(th_arr, u_start, u_width):
         nc = len(th_arr)
-        pos = np.zeros((n_rows, nc, 3), dtype=np.float64)
-        uv = np.zeros((n_rows, nc, 2), dtype=np.float64)
+        pos, uv = np.zeros((n_rows, nc, 3), dtype=np.float64), np.zeros((n_rows, nc, 2), dtype=np.float64)
         su = np.clip((np.abs(np.cos(th_arr)) - 0.34) / 0.30, 0.0, 1.0)
         su = su * su * (3.0 - 2.0 * su)
         cth, sth = np.cos(th_arr), np.sin(th_arr)
-        u_row = u_start + np.linspace(0.0, u_width, nc)
+        u_center = u_start + 0.5 * u_width
         for r in range(n_rows):
             t = r / float(n_rows - 1)
             top_u = max(0.0, (r - (n_rows - 3)) / 2.0)
@@ -160,7 +151,10 @@ def _make_torso_panels(acc, frame, spec, *, ease_m, hem_off_m, dens_m, open_fron
             pos[r, :, 0] = cx + rx[r] * cth
             pos[r, :, 1] = cy + ry[r] * y_tap * sth
             pos[r, :, 2] = z_vals[r] + 0.008 * tu * su
-            uv[r, :, 0] = u_row
+            # Per-row flat width W(r) = 1.11 * placed_arc(r) centered on vertical grain line (prevents hip crumple).
+            placed_arc = float(np.sum(np.hypot(np.diff(rx[r] * cth), np.diff(ry[r] * sth))))
+            w_row = 1.11 * placed_arc
+            uv[r, :, 0] = u_center + np.linspace(-0.5 * w_row, 0.5 * w_row, nc)
             uv[r, :, 1] = t * z_span
         if sleeves:
             shape_armholes(pos, cth, sth, su, armhole_r, sleeves, frame)
@@ -171,16 +165,16 @@ def _make_torso_panels(acc, frame, spec, *, ease_m, hem_off_m, dens_m, open_fron
 
     # Back panel: angles from +0.05*pi to +0.95*pi (+Y is avatar back in Angelo's -Y front frame).
     th_back = np.linspace(0.05 * math.pi, 0.95 * math.pi, n_cols)
-    pos_b, uv_b, flipped_b = _fill_bodice_grid(th_back, 0.0, half_arc)
+    pos_b, uv_b, flipped_b = _fill_bodice_grid(th_back, 0.0, max_half_arc)
     g_back = _append_panel_grid(acc, "Back_Panel", uv_b, pos_b, pin_top=0.88)
     acc["hem_verts"].extend(int(v) for v in g_back[0, :])
     acc["collar_verts"].extend(int(v) for v in g_back[-1, :])
 
     # Front panel (single continuous front OR split left/right front lapels for open blazer/shirt).
-    u_off = half_arc + 0.05
+    u_off = max_half_arc + 0.06
     if open_front:
         n_half = max(5, n_cols // 2 + 1)
-        w_half = 0.46 * half_arc
+        w_half = 0.48 * max_half_arc
         front_grids = []
         for side_i, (name, a0, a1) in enumerate((
             ("Front_Left_Panel", -0.46 * math.pi, -0.05 * math.pi),
@@ -214,7 +208,7 @@ def _make_torso_panels(acc, frame, spec, *, ease_m, hem_off_m, dens_m, open_fron
             acc["seam_pairs"].append((int(fr_grid[-1, k if not fr_flip else (-1 - k)]), int(g_back[-1, k if flipped_b else (-1 - k)])))
     else:
         th_f = np.linspace(-0.95 * math.pi, -0.05 * math.pi, n_cols)
-        pos_f, uv_f, fl_f = _fill_bodice_grid(th_f, u_off, half_arc)
+        pos_f, uv_f, fl_f = _fill_bodice_grid(th_f, u_off, max_half_arc)
         gf = _append_panel_grid(acc, "Front_Panel", uv_f, pos_f, pin_top=0.88)
         acc["hem_verts"].extend(int(v) for v in gf[0, :])
         acc["collar_verts"].extend(int(v) for v in gf[-1, :])
@@ -254,8 +248,8 @@ def _make_skirt_panels(acc, frame, spec, *, ease_m, hem_off_m, dens_m, pleat_cou
     if z_top - z_bot < 0.12 * h: z_bot = z_top - 0.18 * h
     z_span = z_top - z_bot
 
-    hi_res = dens_m <= 0.020
-    n_rows = max(7, min(30 if hi_res else 22, int(round(z_span / dens_m)) + 1))
+    hi_res, ultra_res = dens_m <= 0.020, dens_m < 0.012
+    n_rows = max(7, min(56 if ultra_res else (30 if hi_res else 22), int(round(z_span / dens_m)) + 1))
     z_vals = np.linspace(z_bot, z_top, n_rows)
     wx, wy, w_rx_a, w_ry_a = frame.sample_slice(np.array([z_top]))
     # Unrigged avatars can have a detected hip at or above this particular cut.
@@ -348,9 +342,9 @@ def _make_trouser_panels(acc, frame, spec, *, ease_m, hem_off_m, dens_m, layer_o
     leg_r_top = hip_rx * 0.42 + ease_m + layer_off_m
     leg_r_hem = hip_rx * 0.30 + ease_m * 0.75 + layer_off_m
 
-    hi_res = dens_m <= 0.020
-    n_rows = max(10, min(34 if hi_res else 26, int(round(z_span / dens_m)) + 1))
-    n_cols = max(10, min(24 if hi_res else 18, int(round(2.0 * math.pi * leg_r_top / dens_m)) + 1))
+    hi_res, ultra_res = dens_m <= 0.020, dens_m < 0.012
+    n_rows = max(10, min(60 if ultra_res else (34 if hi_res else 26), int(round(z_span / dens_m)) + 1))
+    n_cols = max(10, min(42 if ultra_res else (24 if hi_res else 18), int(round(2.0 * math.pi * leg_r_top / dens_m)) + 1))
     z_vals = np.linspace(z_bot, z_top, n_rows)
     circ = 2.0 * math.pi * leg_r_top
 
@@ -442,7 +436,7 @@ def draft_parametric_garment(
     eff_hem_m = float(hem_offset_mm) * 0.001
     eff_pleats = spec.default_pleats if pleat_count is None else int(pleat_count)
     eff_open = spec.is_open_front if open_front is None else bool(open_front)
-    dens_m = max(0.012, float(quad_density_cm) * 0.01)
+    dens_m = max(0.005, float(quad_density_cm) * 0.01)
     # Offset initial panel wrap gently by layer order so stacked blocks start outside inner layers.
     layer_off_m = 0.004 + max(0, eff_layer - 1) * 0.0065
 
@@ -477,9 +471,6 @@ def draft_parametric_garment(
         _make_torso_panels(acc, body_frame, spec, ease_m=eff_ease_m, hem_off_m=eff_hem_m, dens_m=dens_m, open_front=eff_open, layer_off_m=layer_off_m)
 
     verts_3d = np.vstack(acc["verts"]).astype(np.float64)
-    orient = getattr(body_frame, "orient", None)
-    if orient is not None and not orient.is_canonical:
-        verts_3d = orient.from_canonical(verts_3d)
     uv_2d = np.vstack(acc["uvs"]).astype(np.float64)
     pins = np.concatenate(acc["pins"]).astype(np.float64)
     quads = np.asarray(acc["quads"], dtype=np.int32).reshape(-1, 4)
@@ -488,7 +479,7 @@ def draft_parametric_garment(
         np.asarray(acc["seam_pairs"], dtype=np.int32).reshape(-1, 2)
         if acc["seam_pairs"] else np.zeros((0, 2), dtype=np.int32)
     )
-    return DraftedPattern(
+    draft = DraftedPattern(
         block=spec.key, fabric_preset=eff_fabric, layer_order=eff_layer,
         verts_3d=verts_3d, uv_2d_metric=uv_2d, quads=quads,
         panel_ids=panel_ids, panel_names=tuple(acc["panel_names"]),
@@ -497,3 +488,11 @@ def draft_parametric_garment(
         collar_verts=sorted(set(acc["collar_verts"])), pleat_verts=sorted(set(acc["pleat_verts"])),
         pin_weights=pins,
     )
+    if spec.key in ("TAILORED_BLAZER", "COLLARED_SHIRT"):
+        from .garment_tailoring import enhance_tailored_studio_draft
+        draft, _ = enhance_tailored_studio_draft(draft, body_frame, spec, _already_canonical=True)
+    else:
+        orient = getattr(body_frame, "orient", None)
+        if orient is not None and not orient.is_canonical:
+            draft.verts_3d = orient.from_canonical(draft.verts_3d)
+    return draft

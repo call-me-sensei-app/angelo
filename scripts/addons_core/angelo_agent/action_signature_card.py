@@ -14,7 +14,7 @@ Gemini API, Antigravity ACP, and External MCP with:
 
 import functools
 
-from . import tier0_surface
+from . import agent_discovery_guides, tier0_surface
 
 # Superseded legacy aliases demoted out of Tier-A / Tier-B (still registered & callable).
 LEGACY_SUPERSEDED_VERBS = {
@@ -44,9 +44,16 @@ TASK_VERB_CHOOSER = (
     "- Material, World, Light, Geometry Nodes, or Compositor graph -> node_graph_patch",
     "- Unified PBR material or GN modifier inputs -> material_pbr_setup, modifier_input_set",
     "- Armature, bones, skinning, weights, IK, bone constraints -> armature_create, bones_from_data, skin_bind, weights_op, ik_setup, bone_constraint_manage",
-    "- Clothing, pattern sewing, draping, cloth refit & clipping repair -> garment_pattern_create, garment_sew_drape, garment_quad_finalize, garment_trim_shade, garment_pattern_graph, cloth_refit_avatar, cloth_refit_clipping_fix, cloth_refit_export_toggle",
+    "- Clothing, pattern sewing, draping, cloth refit & strand hair physics/collision -> garment_pattern_create, garment_sew_drape, garment_quad_finalize, garment_trim_shade, garment_pattern_graph, cloth_refit_avatar, cloth_refit_clipping_fix, hair_dynamics_sim",
     "- Sandboxed FBX/GLB/glTF/OBJ/STL import or export inside a scene program -> asset_import, asset_export",
     "- World HDRI/sky, view-layer passes/AOVs, collections, append/link, data transfer, orphans -> scene_hygiene_ops (image PACK/UNPACK: image_manage)",
+    "- Sim cache, liquid whitewater/foam, OpenVDB sequences -> sim_cache_manage, fluid_whitewater_sim, fluid_vdb_sequence",
+    "- Realistic human head & full body (GNM OpenXR 68/ARKit 52/tongue, 64+28 twist rig), live foot ground-contact squash/splay, DCC tools, pose/clip library & CoM HUD -> gnm_head_studio, char_foot_contact, dcc_parity_tools, pose_library_ops",
+    "- Game VAT/flipbook/Live-Link/AI cleanup, arch interior (floor/millwork/cutaway/FF&E/360), 3D print prep & Maker Kit (ISO bolts/nuts/inserts/Gridfinity) -> vat_livelink_ops, arch_interior_suite, print_prep_ops",
+    "- Perspective camera match (fSpy), physical EV/Kelvin camera & rigs, background render queue -> camera_studio_ops, render_queue_ops",
+    "- AI/scan -> game-ready (delight, cage bake, ORM/MaskMap), VRChat/VTuber avatar optimizer & atlas -> game_ready_pipeline, avatar_optimize_ops",
+    "- Audio FFT spectrum & BPM baking, editable 3D motion paths, packaging dielines/exploded views, material manager/dedup, photo peel (perspective quad/curved PBR, Stitch/Stamp, 3D surface paint & PBR atlas) -> audio_spectrum_ops, motion_path_ops, product_viz_ops, material_manager_ops, photo_peel_ops",
+    *agent_discovery_guides.EXTRA_TASK_VERB_CHOOSER,
 )
 
 # High-frequency core actions shown with exact Tier-A signatures.
@@ -56,7 +63,7 @@ TIER_A_CORE_ACTIONS = (
     "mesh_from_data", "mesh_profile", "mesh_heightfield", "mesh_parametric",
     "repeat", "generate", "scene_assemble",
     # Object & Placement
-    "transform", "transform_apply", "origin_set", "parent_set",
+    "transform", "transform_apply", "origin_set", "parent_set", "object_shade",
     "object_duplicate", "object_join", "object_delete", "object_rename",
     "object_align", "object_place_on_surface", "collection_link",
     # Mesh & UV
@@ -89,16 +96,16 @@ DOMAIN_ORDER = (
 )
 
 _DOMAIN_RULES = (
-    ("Cloth, Garment & Hair", ("hair_", "cloth_", "garment_", "groom_", "wrinkle_", "pattern_graph")),
-    ("Physics & Fluids", ("fluid_", "rigidbody_", "physics_", "multiphysics_", "fracture_", "particle_", "field_particle")),
-    ("Rigging, Bones & Weights", ("armature_", "bone_", "bones_", "ik_", "skin_", "weights_", "weight_", "hand_", "puppet_", "creature_rig", "shape_key", "char_", "flesh_", "soft_leg")),
-    ("Animation, Keyframes & NLA", ("keyframe", "keyframes_", "pose_", "anim_", "nla_", "fcurve_", "fmodifier_", "marker_", "driver_", "time_editor", "motion_", "action_set")),
-    ("Materials, Shaders & Compositor", ("material", "openpbr_", "pbr_", "shader_", "compositor_", "image_", "texture_", "attribute_", "color_attribute", "parallax_", "anime_cel", "anime_lineart", "decal_", "bake_")),
+    ("Cloth, Garment & Hair", ("hair_", "stylized_hair", "anime_hair", "anime_garment", "cloth_", "garment_", "groom_", "wrinkle_", "pattern_graph")),
+    ("Physics & Fluids", ("fluid_", "sim_cache_", "rigidbody_", "physics_", "multiphysics_", "fracture_", "particle_", "field_particle")),
+    ("Rigging, Bones & Weights", ("armature_", "bone_", "bones_", "ik_", "skin_", "weights_", "weight_", "hand_", "puppet_", "creature_rig", "shape_key", "char_", "character_", "rig_", "gnm_", "flesh_", "body_jiggle_", "soft_leg", "avatar_", "vehicle_mech_", "twist_")),
+    ("Animation, Keyframes & NLA", ("keyframe", "keyframes_", "pose_", "anim_", "nla_", "fcurve_", "fmodifier_", "marker_", "driver_", "time_editor", "motion_", "action_set", "audio_spectrum", "mocap_", "storyboard_")),
+    ("Materials, Shaders & Compositor", ("material", "openpbr_", "pbr_", "photo_peel", "shader_", "cornea_", "compositor_", "image_", "texture_", "attribute_", "color_attribute", "parallax_", "anime_cel", "anime_lineart", "anime_face_", "anime_outline", "decal_", "bake_")),
     ("Modifiers & Geometry Nodes", ("modifier_", "geometry_nodes", "node_", "mograph_", "instanced_modifier", "parametric_array", "scatter_")),
     ("Grease Pencil, Curves & Sculpt", ("gp_", "grease_pencil", "curve_", "sculpt_", "paint_", "retopo", "remesh")),
-    ("Camera, Lights, World & Render", ("camera_", "light_", "world_", "view_layer_", "render_", "studio_", "scene_studio", "blockout_video", "arch_sun", "deep_exr", "anime_lighting")),
-    ("Mesh & UV", ("mesh_", "uv_", "edit_poly")),
-    ("Creation & Procedural", ("create_", "generate", "repeat", "batch", "scene_assemble", "pattern_", "foliage_", "terrain_", "jewelry_", "arch_", "crowd_", "anime_character", "anime_hair")),
+    ("Camera, Lights, World & Render", ("camera_", "light_", "world_", "view_layer_", "render_", "studio_", "scene_studio", "blockout_video", "arch_sun", "deep_exr", "anime_lighting", "vfx_", "lookdev_")),
+    ("Mesh & UV", ("mesh_", "uv_", "edit_poly", "dcc_parity_", "game_ready_", "subd_cage_")),
+    ("Creation & Procedural", ("create_", "generate", "repeat", "batch", "scene_assemble", "pattern_", "foliage_", "painterly_foliage_", "treegen_", "terrain_", "jewelry_", "arch_", "print_prep_", "product_viz_", "crowd_", "anime_character", "anime_eye", "cad_sketcher_", "cad_bim_", "botanical_growth_", "roads_facades_", "lidar_scan_", "gsplat_")),
     ("Object & Placement", ("object_", "objects_", "transform", "origin_", "parent_", "collection_", "visibility_", "bulk_set", "data_transfer", "live_primitive", "multi_object")),
 )
 
@@ -108,14 +115,53 @@ _CONDITIONAL_NOTES = {
     "mesh_heightfield": "needs height|heights",
     "repeat": "needs source|primitive",
     "scene_hygiene_ops": "world/passes/collections/append-link/transfer/purge (image PACK/UNPACK -> image_manage)",
+    "photo_peel_ops": "EXTRACT_SWATCH->SEGMENT_SURFACES->PAINT_SURFACE->BUILD_ATLAS (local free; AI_CLEAN_SWATCH checks image-gen providers)",
+    "gsplat_rig_ops": "BIND_CAPTURED_SPLATS needs source_mesh; UPDATE_RIG_PARAMS only changes supplied keys",
+    "weathering_ops": "SCATTER_AROUND needs scatter_assets; GROW_AROUND needs growth_mode!=NONE; targets cannot appear in contact_objects",
+    "pbr_paint_layer": "omit resolution/opacity/flow to keep stack/preset; supports ERASE_STROKE, IMPORT_BRUSHES, LIST_BRUSHES & channels",
+    "cad_bim_remodel_ops": "REGISTER_BASELINE before remodeling; INSPECT_REVISION_DIFF/APPLY_REVISION_SYNC preserve remodeled meshes across architect updates",
+    "subd_cage_ops": "AUDIT (read-only) checks curved N-gons/poles/GPU SubD/Hausdorff; RECONSTRUCT_CAGE turns bought assets into clean low-LoD SubD cages",
+    "motion_ref_deck_ops": "CLIP_ADD needs filepath; EXPORT_FRAMES needs output_path; CONTACT_SHEET returns angelo_view IMAGE:<name>",
+    "painterly_foliage_ops": "DRESS_PROXY needs proxy_object; RESTYLE_MESH needs source_object; SET_PARAMS only updates supplied keys",
+    "body_jiggle_ops": "AUTO uses zero-rig-edit MESH mode; pass mode=BONE for VRM/VRChat/Godot/Unreal runtime export",
+    "blend_compact_ops": "COMPACT_BLEND/ENCODE_ANGELO need output_path; DECODE_ANGELO needs source_path+output_path; .angelo supports single file or multi-file bundle",
+    "treegen_studio": "CATALOG is read-only (2,137 species, ASCII diacritic-folded); EDIT_PLANT reuses textures on geometry-only tree edits; IMPORT_TREEGEN needs recipe_path",
+    "crowd_studio_ops": "UPDATE_CROWD preserves omitted fields; OVERRIDE_INSTANCE needs agent_id|at_location; EXPORT_CROWD needs output_dir",
+    "rig_anim_studio_ops": "RIG_BLUEPRINT+REF_LAYER keep anim; CAGE_STREAM uses AGCT/AGCD",
+    "painterly_studio_ops": "APPLY_LOOK/PAINT_PASSES/SET_FLOW/PAINT_WATER/RELIGHT/SET_PAPER/BAKE_EXPORT; BAKE_EXPORT needs export={mode,path}",
 }
 
 _PRIORITY_PARAMS = {
+    "create_primitive": ("primitive", "size", "radius", "depth", "segments", "rings", "location", "rotation", "scale", "name", "alias"),
+    "mesh_boolean": ("operation", "cutter", "cutters", "solver", "cleanup_coplanar", "strict_manifold"),
+    "modifier_add": ("type", "name", "settings"),
+    "material_principled": ("name", "inputs", "slot", "also", "face_selector", "shared"),
+    "light_create": ("name", "alias", "location", "look_at", "settings", "rotation"),
+    "camera_create": ("name", "alias", "location", "look_at", "settings", "rotation"),
+    "world_configure": ("sky", "color", "strength", "environment", "rotation"),
+    "node_graph_patch": ("domain", "material", "modifier", "node_group", "steps"),
+    "property_set": ("values", "shared"),
+    "asset_export": ("path", "format", "apply_modifiers", "overwrite", "selection_only", "targets"),
+    "anime_character_base": ("style", "body_type", "height_m", "pose", "name", "alias", "location", "rotation", "scale", "skin_color"),
+    "anime_garment_fit": ("garment_preset", "garment_object", "name", "alias", "color", "secondary_color", "hem_length", "clearance_mm", "mask_covered_body"),
+    "generate": ("generator", "params", "name", "alias", "location", "parent", "material", "live_modifier"),
     "mesh_profile": ("op", "profile", "depth", "path", "sections", "axis", "angle_deg", "alias"),
     "mesh_heightfield": ("height", "heights", "size", "resolution", "alias"),
     "repeat": ("pattern", "source", "primitive", "count", "grid", "step", "alias_prefix"),
     "scene_hygiene_ops": ("operation", "world_mode", "collection_op", "collection", "filepath", "datablock_type", "passes", "dry_run"),
     "image_manage": ("operation", "image_name", "filepath", "width", "height", "file_format", "overwrite"),
+    "photo_peel_ops": ("operation", "swatch_name", "filepath", "quad_corners", "seamless_mode", "target_object", "surface_id", "fit_mode", "output_dir", "bake_to_mesh"),
+    "gsplat_rig_ops": ("operation", "target_object", "source_mesh", "target_splats", "keep_ratio", "sampling_mode", "deform_scale_mode", "export_format", "output_dir", "alias"),
+    "weathering_ops": ("operation", "target_objects", "preset", "ground_object", "contact_objects", "mask_detail", "strength", "dent_depth_m", "erosion", "scatter_assets", "growth_mode", "dry_run"),
+    "pbr_paint_layer": ("operation", "brush_preset", "brush", "stroke_points_3d", "layer_name"),
+    "motion_ref_deck_ops": ("operation", "filepath", "clip_id", "board_id", "board_action", "grid_mode", "sync_mode", "annot_action", "tool", "points", "frames", "columns", "output_path"),
+    "painterly_foliage_ops": ("operation", "preset", "brush_style", "palette", "target_object", "proxy_object", "source_object", "card_density", "card_mode", "export_format", "output_dir", "alias"),
+    "body_jiggle_ops": ("operation", "armature", "target_object", "garments", "mode", "preset", "support", "amount", "enable_breast", "enable_glute", "loop", "export_target", "export_mode", "output_dir"),
+    "blend_compact_ops": ("operation", "source_path", "output_path", "preset", "image_codec", "bundle_mode", "include_linked_libraries", "unpack_mode", "restore_zstd", "zstd_level"),
+    "treegen_studio": ("operation", "species", "kind", "query", "target_object", "height", "habit", "detail", "resolution", "autumn", "shader_mode", "add_lods", "ground_preset", "recipe_path"),
+    "crowd_studio_ops": ("operation", "crowd", "formation", "count", "surface", "path", "focus", "obstacles", "actors", "clip", "palette", "teams", "output_dir", "alias"),
+    "rig_anim_studio_ops": ("operation", "armature", "target_mesh", "preset", "layer_name", "sculpt_name", "deformer_kind", "engine", "subdiv_level", "cache_op", "sequence_op", "output_dir", "alias"),
+    "painterly_studio_ops": ("operation", "target_object", "water_objects", "terrain_object", "flow_curves", "style", "passes", "lighting_mode", "time_of_day", "paper", "export", "alias"),
 }
 
 
@@ -128,7 +174,7 @@ def classify_domain(kind):
     return "Scene, Pipeline & Utility"
 
 
-def _short_type(prop_schema, defs=None, *, max_enums=3, full_enum=False):
+def _short_type(prop_schema, defs=None, *, max_enums=3, full_enum=False, allow_discriminator=True):
     """Render a compact 1-token type label from a JSON Schema property."""
     if not isinstance(prop_schema, dict):
         return "any"
@@ -139,7 +185,7 @@ def _short_type(prop_schema, defs=None, *, max_enums=3, full_enum=False):
     if "const" in prop_schema:
         return repr(prop_schema["const"])
     if "enum" in prop_schema and isinstance(prop_schema["enum"], list):
-        if full_enum or prop_schema.get("_discriminator_enum"):
+        if full_enum or (allow_discriminator and prop_schema.get("_discriminator_enum")):
             return "|".join(str(v) for v in prop_schema["enum"])
         vals = [str(v) for v in prop_schema["enum"][:max_enums]]
         joined = "|".join(vals)
@@ -152,10 +198,8 @@ def _short_type(prop_schema, defs=None, *, max_enums=3, full_enum=False):
     if isinstance(union, list) and union:
         non_null = [v for v in union if isinstance(v, dict) and v.get("type") != "null"]
         if len(non_null) == 1:
-            return _short_type(non_null[0], defs, max_enums=max_enums, full_enum=full_enum) + "?"
-        parts = []
-        for v in non_null[:2]:
-            parts.append(_short_type(v, defs, max_enums=2, full_enum=full_enum))
+            return _short_type(non_null[0], defs, max_enums=max_enums, full_enum=full_enum, allow_discriminator=allow_discriminator) + "?"
+        parts = [_short_type(v, defs, max_enums=2, full_enum=full_enum, allow_discriminator=allow_discriminator) for v in non_null[:2]]
         return "|".join(dict.fromkeys(parts))
     t = prop_schema.get("type")
     if isinstance(t, list):
@@ -169,7 +213,7 @@ def _short_type(prop_schema, defs=None, *, max_enums=3, full_enum=False):
                 return "vec3"
             if prop_schema.get("minItems") == 4 and prop_schema.get("maxItems") == 4 and items.get("type") == "number":
                 return "rgba"
-            return _short_type(items, defs, max_enums=2, full_enum=full_enum) + "[]"
+            return _short_type(items, defs, max_enums=2, full_enum=full_enum, allow_discriminator=allow_discriminator) + "[]"
         return "arr"
     return _abbrev_type(t or "obj")
 
@@ -215,7 +259,7 @@ def _param_object(op_schema):
     return (p_props if isinstance(p_props, dict) else {}), p_req, defs
 
 
-def format_action_signature(kind, op_schema, *, target_tag="obj", max_params=5, max_enums=3, sep=", "):
+def format_action_signature(kind, op_schema, *, target_tag="obj", max_params=5, max_enums=3, sep=", ", full_discriminators=True):
     """Render one deterministic, compact signature line for ``kind``."""
     p_props, p_req, defs = _param_object(op_schema)
     prio = _PRIORITY_PARAMS.get(kind, ())
@@ -227,7 +271,9 @@ def format_action_signature(kind, op_schema, *, target_tag="obj", max_params=5, 
     parts = []
     for key in ordered[:max_params]:
         ps = p_props[key]
-        t_str = _short_type(ps, defs, max_enums=max_enums, full_enum=(key in p_req or key in DISCRIMINATOR_PARAMS))
+        is_disc = (key in p_req or key in DISCRIMINATOR_PARAMS)
+        t_str = _short_type(ps, defs, max_enums=max_enums, full_enum=(full_discriminators and is_disc),
+                            allow_discriminator=full_discriminators)
         opt = "" if key in p_req else "?"
         parts.append("%s%s:%s" % (key, opt, t_str))
     if len(ordered) > max_params:
@@ -278,7 +324,7 @@ def _render_cached(kinds_key, include_mcp, max_tier_b_params):
         "Action signature card — each line maps to {kind, target: o<n>|$alias|null, parameters: {...}}.",
         "Tags: [create]=target:null (use alias), [scene]=scene handle or null, [scene|obj]=scene or obj, [obj]=o<n> or $alias.",
         "Common structs: FaceSelector={normal?,normal_angle?,area_min?,area_max?,preset?}; SubdivisionSettings={levels?,render_levels?}; MirrorSettings={axes?,use_merge_vertices?}.",
-        "Call angelo_action_catalog_search (scope=ACTION|TOOL|NODE_TYPE, family_index=true) for nested schemas or examples.",
+        "Call angelo_action_catalog_search (scope=ACTION|TOOL|NODE_TYPE|FEATURE, family_index=true) for nested schemas, studios, or examples.",
         "",
         "## Core Actions (Tier A — highest frequency)",
     ]
@@ -305,7 +351,7 @@ def _render_cached(kinds_key, include_mcp, max_tier_b_params):
         for k in items:
             lines.append(format_action_signature(
                 k, op_schemas[k], target_tag=_target_tag_for(k, create_kinds, scene_kinds, dual_kinds),
-                max_params=max_tier_b_params, max_enums=2, sep=",",
+                max_params=min(max_tier_b_params, 2), max_enums=3, sep=",", full_discriminators=False,
             ))
     legacy_items = [
         "%s[%s](->%s)" % (k, _target_tag_for(k, create_kinds, scene_kinds, dual_kinds), LEGACY_SUPERSEDED_VERBS[k])

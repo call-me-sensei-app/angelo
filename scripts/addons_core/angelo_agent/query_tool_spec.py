@@ -11,7 +11,7 @@ import re
 
 from .data_path import MAX_PATH_CHARS
 from .handles_v2 import DEFAULT_SIG_FIGS, MAX_SIG_FIGS, MIN_SIG_FIGS, normalize_precision
-from . import read_only
+from . import headless_read_helpers as _read_helpers, read_only
 from .read_spec import DEFAULT_ROWS as READ_DEFAULT_ROWS, MAX_FILE_CHARS, MAX_LIST_CHARS, MAX_OFFSET, MAX_ROWS
 from .scene_spec import (
     COVERAGES, CURSOR, CURSOR_PATTERN, FRAMES, HANDLE, HANDLE_PATTERN,
@@ -27,6 +27,7 @@ MAX_NODE_TYPE_LIMIT = 64
 QUERY_KINDS = (
     "SUMMARY", "SEARCH", "OBJECT", "RELATIONSHIPS", "DELTA",
     "SETTINGS", "DATA_PATH", "BLEND_FILE", "VERIFY", "ASSEMBLY", "NODE_TYPE", "SYSTEM_READINESS",
+    "SLICE", "ASSERTIONS", "SCENE_DIFF",
 )
 READINESS_DOMAINS = ("components", "render_backends", "voice", "dictation", "mocap")
 NODE_FAMILIES = ("SHADER", "GEOMETRY", "COMPOSITOR", "ALL")
@@ -77,6 +78,9 @@ _QUERY_ITEM_SCHEMA = {
         "family": {"type": "string", "enum": list(NODE_FAMILIES)},
         "domains": {"type": "array", "items": {"type": "string", "enum": list(READINESS_DOMAINS)},
                     "minItems": 1, "maxItems": len(READINESS_DOMAINS), "uniqueItems": True},
+        "verbose": {"type": "boolean"},
+        "ref": {"type": "string"},
+        "against": {"type": "string"},
     },
     "required": ["kind"],
     "additionalProperties": False,
@@ -93,10 +97,8 @@ _PRECISION_SCHEMA = {
 QUERY_TOOLS = [{
     "name": "angelo_query",
     "description": (
-        "Run 1-16 read-only scene, RNA data-path, .blend, verification, assembly, NODE_TYPE socket, or SYSTEM_READINESS queries in one snapshot. "
-        "Kinds: SUMMARY, SEARCH, OBJECT, RELATIONSHIPS, DELTA, SETTINGS, DATA_PATH, BLEND_FILE, VERIFY, ASSEMBLY, NODE_TYPE, SYSTEM_READINESS. "
-        "Returns rounded results (default precision=4 sig figs; precision='FULL' for raw floats) plus "
-        "observed_objects handles and revisions for downstream angelo_scene_program binding."
+        "Run 1-16 read-only scene, RNA, .blend, verify, assembly, NODE_TYPE, SYSTEM_READINESS, SLICE, ASSERTIONS, or SCENE_DIFF queries "
+        "(default precision=4 sig figs; precision='FULL' raw floats) returning observed_objects handles/revisions."
     ),
     "inputSchema": {
         "type": "object",
@@ -104,6 +106,8 @@ QUERY_TOOLS = [{
             "queries": {"type": "array", "items": _QUERY_ITEM_SCHEMA, "minItems": 1, "maxItems": MAX_QUERIES},
             "precision": _PRECISION_SCHEMA,
             "precision_mode": {"type": "string", "enum": list(PRECISION_MODES)},
+            "detail": {"type": "string"},
+            "max_bytes": {"type": "integer"},
         },
         "required": ["queries"],
         "additionalProperties": False,
@@ -115,19 +119,22 @@ QUERY_NAMES = frozenset(tool["name"] for tool in QUERY_TOOLS)
 QUERY_SCHEMAS = read_only.frozen({tool["name"]: tool["inputSchema"] for tool in QUERY_TOOLS})
 
 _ALLOWED_BY_KIND = {
-    "SUMMARY": frozenset({"id", "kind", "object_type", "types", "collection", "offset", "limit", "fields"}),
+    "SUMMARY": frozenset({"id", "kind", "object_type", "types", "collection", "offset", "limit", "fields", "verbose"}),
     "SEARCH": frozenset({"id", "kind", "pattern", "object_type", "types", "collection",
-                         "modifier", "material", "selected", "visible", "coverage", "limit", "cursor", "offset"}),
-    "OBJECT": frozenset({"id", "kind", "target", "targets", "fields", "limit", "frames"}),
-    "RELATIONSHIPS": frozenset({"id", "kind", "target", "direction", "fields", "limit", "cursor"}),
-    "DELTA": frozenset({"id", "kind", "observation_token", "limit", "cursor"}),
-    "SETTINGS": frozenset({"id", "kind", "fields"}),
-    "DATA_PATH": frozenset({"id", "kind", "path", "offset", "limit", "depth"}),
-    "BLEND_FILE": frozenset({"id", "kind", "file", "list", "offset", "limit"}),
-    "VERIFY": frozenset({"id", "kind", "checks", "read_set"}),
-    "ASSEMBLY": frozenset({"id", "kind", "assembly_id", "target", "offset", "limit"}),
-    "NODE_TYPE": frozenset({"id", "kind", "node_type", "node_types", "pattern", "family", "limit"}),
-    "SYSTEM_READINESS": frozenset({"id", "kind", "domains"}),
+                         "modifier", "material", "selected", "visible", "coverage", "fields", "limit", "cursor", "offset", "verbose"}),
+    "OBJECT": frozenset({"id", "kind", "target", "targets", "fields", "limit", "frames", "verbose"}),
+    "RELATIONSHIPS": frozenset({"id", "kind", "target", "direction", "fields", "limit", "cursor", "verbose"}),
+    "DELTA": frozenset({"id", "kind", "observation_token", "limit", "cursor", "verbose"}),
+    "SETTINGS": frozenset({"id", "kind", "fields", "verbose"}),
+    "DATA_PATH": frozenset({"id", "kind", "path", "offset", "limit", "depth", "verbose"}),
+    "BLEND_FILE": frozenset({"id", "kind", "file", "list", "offset", "limit", "verbose"}),
+    "VERIFY": frozenset({"id", "kind", "checks", "read_set", "verbose"}),
+    "ASSEMBLY": frozenset({"id", "kind", "assembly_id", "target", "offset", "limit", "verbose"}),
+    "NODE_TYPE": frozenset({"id", "kind", "node_type", "node_types", "pattern", "family", "limit", "verbose"}),
+    "SYSTEM_READINESS": frozenset({"id", "kind", "domains", "verbose"}),
+    "SLICE": frozenset({"id", "kind", "ref", "path", "offset", "limit", "verbose"}),
+    "ASSERTIONS": frozenset({"id", "kind", "checks", "verbose"}),
+    "SCENE_DIFF": frozenset({"id", "kind", "against", "verbose"}),
 }
 _ITEM_FIELDS = frozenset(_QUERY_ITEM_SCHEMA["properties"])
 
@@ -151,12 +158,12 @@ def _handle(value, label):
     return value
 
 
-def _choice_list(values, allowed, label, *, nonempty=True):
-    if type(values) is not list or (nonempty and not values) or len(values) > len(allowed):
-        raise ValueError("%s requires a bounded list of distinct options" % label)
-    if any(type(v) is not str or v not in allowed for v in values) or len(set(values)) != len(values):
-        raise ValueError("%s contains an unknown or repeated option" % label)
-    return list(values)
+def _target_ref(value, label):
+    return _read_helpers.validate_read_target(value, label)
+
+
+def _choice_list(values, allowed, label, *, nonempty=True, aliases=None):
+    return _read_helpers.normalize_choice_list(values, allowed, label, nonempty=nonempty, aliases=aliases)
 
 
 def _validate_read_set(entries, path):
@@ -189,6 +196,8 @@ def _validate_item(item, index):
     if unknown:
         raise ValueError("%s has unexpected fields: %s" % (prefix, ", ".join(sorted(unknown))))
     kind = item.get("kind")
+    if type(kind) is str:
+        kind = kind.strip().upper()
     if type(kind) is not str or kind not in QUERY_KINDS:
         raise ValueError("%s.kind must be one of: %s" % (prefix, ", ".join(QUERY_KINDS)))
     disallowed = set(item) - _ALLOWED_BY_KIND[kind]
@@ -199,14 +208,14 @@ def _validate_item(item, index):
     if "id" in item:
         out["id"] = _printable(item["id"], 64, prefix + ".id")
     if "target" in item:
-        out["target"] = _handle(item["target"], prefix + ".target")
+        out["target"] = _target_ref(item["target"], prefix + ".target")
     if "targets" in item:
         targets = item["targets"]
         if type(targets) is not list or not 1 <= len(targets) <= MAX_OBJECT_BATCH:
-            raise ValueError("%s.targets requires 1-%d handles" % (prefix, MAX_OBJECT_BATCH))
-        out["targets"] = [_handle(h, "%s.targets[%d]" % (prefix, i)) for i, h in enumerate(targets)]
+            raise ValueError("%s.targets requires 1-%d handles or object names" % (prefix, MAX_OBJECT_BATCH))
+        out["targets"] = [_target_ref(h, "%s.targets[%d]" % (prefix, i)) for i, h in enumerate(targets)]
         if len(set(out["targets"])) != len(out["targets"]):
-            raise ValueError("%s.targets requires distinct handles" % prefix)
+            raise ValueError("%s.targets requires distinct targets" % prefix)
     if "observation_token" in item:
         tok = item["observation_token"]
         if type(tok) is not str or re.fullmatch(TOKEN_PATTERN, tok) is None:
@@ -253,10 +262,16 @@ def _validate_item(item, index):
         if type(cov) is not str or cov not in COVERAGES: raise ValueError("%s.coverage must be SCENE or PAGE" % prefix)
         out["coverage"], out["limit"] = cov, _whole(item.get("limit", 50), 1, MAX_PAGE, prefix + ".limit")
         if "offset" in item: out["offset"] = _whole(item["offset"], 0, MAX_OFFSET, prefix + ".offset")
+        if "fields" in item:
+            out["fields"] = [_printable(f, 64, "%s.fields[%d]" % (prefix, i)) for i, f in enumerate(item["fields"])] \
+                if type(item["fields"]) is list and 1 <= len(item["fields"]) <= 16 else _raise_fields(prefix)
     elif kind == "OBJECT":
         if ("target" in out) == ("targets" in out):
             raise ValueError("%s (OBJECT) requires either target or targets, not both" % prefix)
-        out["fields"] = _choice_list(item.get("fields", list(SECTIONS)), SECTIONS, prefix + ".fields", nonempty=True)
+        out["fields"] = _choice_list(
+            item.get("fields", list(SECTIONS)), SECTIONS, prefix + ".fields",
+            nonempty=True, aliases=_read_helpers.OBJECT_FIELD_ALIASES,
+        )
         out["limit"] = _whole(item.get("limit", 50), 1, MAX_PAGE, prefix + ".limit")
         if "frames" in item:
             frames = item["frames"]
@@ -270,7 +285,10 @@ def _validate_item(item, index):
         if type(direction) is not str or direction not in DIRECTIONS:
             raise ValueError("%s.direction must be DEPENDENCIES, USES, or BOTH" % prefix)
         out["direction"] = direction
-        out["fields"] = _choice_list(item.get("fields", list(RELATION_KINDS)), RELATION_KINDS, prefix + ".fields", nonempty=True)
+        out["fields"] = _choice_list(
+            item.get("fields", list(RELATION_KINDS)), RELATION_KINDS, prefix + ".fields",
+            nonempty=True, aliases=_read_helpers.RELATION_FIELD_ALIASES,
+        )
         out["limit"] = _whole(item.get("limit", 50), 1, MAX_PAGE, prefix + ".limit")
     elif kind == "DELTA":
         if "observation_token" not in out: raise ValueError("%s (DELTA) requires observation_token" % prefix)
@@ -321,6 +339,26 @@ def _validate_item(item, index):
     elif kind == "SYSTEM_READINESS":
         if "domains" in item:
             out["domains"] = _choice_list(item["domains"], READINESS_DOMAINS, prefix + ".domains", nonempty=True)
+    elif kind == "SLICE":
+        if "ref" not in item:
+            raise ValueError("%s (SLICE) requires ref (e.g. '$res_1')" % prefix)
+        out["ref"] = _printable(item["ref"], 32, prefix + ".ref")
+        if "path" in item:
+            out["path"] = _printable(item["path"], MAX_PATH_CHARS, prefix + ".path", allow_empty=True)
+        out["offset"] = _whole(item.get("offset", 0), 0, MAX_OFFSET, prefix + ".offset")
+        out["limit"] = _whole(item.get("limit", 50), 1, MAX_PAGE, prefix + ".limit")
+    elif kind == "ASSERTIONS":
+        from . import scene_assertions
+        if "checks" not in item:
+            raise ValueError("%s (ASSERTIONS) requires checks" % prefix)
+        out["checks"] = scene_assertions.validate_assertions(item["checks"])
+    elif kind == "SCENE_DIFF":
+        if "against" in item:
+            out["against"] = _printable(item["against"], 128, prefix + ".against")
+    if "verbose" in item:
+        if type(item["verbose"]) is not bool:
+            raise ValueError("%s.verbose must be boolean" % prefix)
+        out["verbose"] = item["verbose"]
     return out
 
 
@@ -343,4 +381,12 @@ def validate_query(name, args):
             if qid in seen_ids: raise ValueError("Duplicate query id %r in queries" % qid)
             seen_ids.add(qid)
         normalized.append(checked)
-    return {"queries": normalized, "precision": precision, "precision_mode": "FULL" if precision == "FULL" else "COMPACT"}
+    res = {"queries": normalized, "precision": precision, "precision_mode": "FULL" if precision == "FULL" else "COMPACT"}
+    if "detail" in args:
+        d_val = str(args["detail"]).strip().lower()
+        if d_val not in ("delta", "summary", "full"):
+            raise ValueError("detail must be delta, summary, or full")
+        res["detail"] = d_val
+    if "max_bytes" in args:
+        res["max_bytes"] = _whole(args["max_bytes"], 512, 65536, "max_bytes")
+    return res

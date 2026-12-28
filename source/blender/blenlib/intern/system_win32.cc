@@ -187,12 +187,17 @@ static void bli_windows_system_backtrace_exception_record(FILE *fp, PEXCEPTION_R
  * calloc/free *must* be used. */
 static bool BLI_windows_system_backtrace_run_trace(FILE *fp, HANDLE hThread, PCONTEXT context)
 {
-  const int max_symbol_length = 100;
+  const int max_symbol_length = 256;
+  constexpr int max_frames = 128;
+  constexpr DWORD64 max_export_displacement = 0x1000; /* 4 KiB: reject distant DLL exports. */
 
   bool result = true;
 
   PSYMBOL_INFO symbolinfo = static_cast<PSYMBOL_INFO>(
       calloc(1, sizeof(SYMBOL_INFO) + max_symbol_length * sizeof(char)));
+  if (symbolinfo == nullptr) {
+    return false;
+  }
   symbolinfo->MaxNameLen = max_symbol_length - 1;
   symbolinfo->SizeOfStruct = sizeof(SYMBOL_INFO);
 
@@ -216,50 +221,77 @@ static bool BLI_windows_system_backtrace_run_trace(FILE *fp, HANDLE hThread, PCO
   machineType = IMAGE_FILE_MACHINE_ARM64;
 #endif
 
-  while (true) {
-    if (StackWalk64(machineType,
-                    GetCurrentProcess(),
-                    hThread,
-                    &frame,
-                    context,
-                    nullptr,
-                    SymFunctionTableAccess64,
-                    SymGetModuleBase64,
-                    0))
+  const HANDLE process = GetCurrentProcess();
+  DWORD64 prev_pc = 0;
+  DWORD64 prev_sp = 0;
+
+  for (int frame_idx = 0; frame_idx < max_frames; frame_idx++) {
+    if (!StackWalk64(machineType,
+                     process,
+                     hThread,
+                     &frame,
+                     context,
+                     nullptr,
+                     SymFunctionTableAccess64,
+                     SymGetModuleBase64,
+                     0))
     {
-      if (frame.AddrPC.Offset) {
-        char module[MAX_PATH];
+      break;
+    }
 
-        bli_windows_get_module_name((LPVOID)frame.AddrPC.Offset, module, sizeof(module));
+    const DWORD64 pc = frame.AddrPC.Offset;
+    if (pc == 0 || (frame_idx > 0 && pc == prev_pc && frame.AddrStack.Offset == prev_sp)) {
+      break;
+    }
+    prev_pc = pc;
+    prev_sp = frame.AddrStack.Offset;
 
-        if (SymFromAddr(GetCurrentProcess(), (DWORD64)(frame.AddrPC.Offset), 0, symbolinfo)) {
-          fprintf(fp, "%-20s:0x%p  %s", module, (LPVOID)symbolinfo->Address, symbolinfo->Name);
-          IMAGEHLP_LINE lineinfo;
-          lineinfo.SizeOfStruct = sizeof(lineinfo);
-          DWORD displacement = 0;
-          if (SymGetLineFromAddr(
-                  GetCurrentProcess(), (DWORD64)(frame.AddrPC.Offset), &displacement, &lineinfo))
-          {
-            fprintf(fp, " %s:%lu", lineinfo.FileName, lineinfo.LineNumber);
-          }
-          fprintf(fp, "\n");
-        }
-        else {
-          fprintf(fp,
-                  "%-20s:0x%p  %s\n",
-                  module,
-                  (LPVOID)frame.AddrPC.Offset,
-                  "Symbols not available");
-          result = false;
-          break;
-        }
+    char module[MAX_PATH];
+    bli_windows_get_module_name((LPVOID)pc, module, sizeof(module));
+
+    DWORD64 mod_base = SymGetModuleBase64(process, pc);
+    bool has_pdb_symbols = false;
+    IMAGEHLP_MODULE64 mod_info = {};
+    mod_info.SizeOfStruct = sizeof(mod_info);
+    if (SymGetModuleInfo64(process, pc, &mod_info)) {
+      if (mod_base == 0) {
+        mod_base = mod_info.BaseOfImage;
       }
-      else {
-        break;
+      has_pdb_symbols = (mod_info.SymType == SymPdb);
+    }
+    const DWORD64 rva = (mod_base != 0 && pc >= mod_base) ? (pc - mod_base) : 0;
+
+    DWORD64 sym_displacement = 0;
+    const bool has_sym = SymFromAddr(process, pc, &sym_displacement, symbolinfo) != FALSE;
+
+    if (has_sym && (has_pdb_symbols || sym_displacement < max_export_displacement)) {
+      /* Always print the true instruction pointer `pc` (never `symbolinfo->Address`, which
+       * discarded the real PC and pointed megabytes away when only DLL exports were present). */
+      fprintf(fp, "%-20s:0x%p  %s", module, (LPVOID)pc, symbolinfo->Name);
+      IMAGEHLP_LINE lineinfo;
+      lineinfo.SizeOfStruct = sizeof(lineinfo);
+      DWORD line_displacement = 0;
+      if (SymGetLineFromAddr(process, pc, &line_displacement, &lineinfo)) {
+        fprintf(fp, " %s:%lu", lineinfo.FileName, lineinfo.LineNumber);
       }
+      else if (rva != 0) {
+        fprintf(fp, " (+0x%llx)", static_cast<unsigned long long>(rva));
+      }
+      fprintf(fp, "\n");
     }
     else {
-      break;
+      if (rva != 0) {
+        fprintf(fp,
+                "%-20s:0x%p  Symbols not available (+0x%llx)\n",
+                module,
+                (LPVOID)pc,
+                static_cast<unsigned long long>(rva));
+      }
+      else {
+        fprintf(fp, "%-20s:0x%p  Symbols not available\n", module, (LPVOID)pc);
+      }
+      /* Keep walking remaining frames so the full call stack is captured even without PDBs. */
+      result = false;
     }
   }
   free(symbolinfo);
@@ -310,22 +342,51 @@ static void bli_windows_system_backtrace_modules(FILE *fp)
       char version[MAX_PATH];
       bli_windows_get_module_version(me32.szExePath, version, sizeof(version));
 
-      IMAGEHLP_MODULE64 m64;
+      IMAGEHLP_MODULE64 m64 = {};
       m64.SizeOfStruct = sizeof(m64);
       if (SymGetModuleInfo64(GetCurrentProcess(), (DWORD64)me32.modBaseAddr, &m64)) {
-        fprintf(fp,
-                "0x%p %-20s %s %s %s\n",
-                me32.modBaseAddr,
-                version,
-                me32.szModule,
-                m64.LoadedPdbName,
-                m64.PdbUnmatched ? "[unmatched]" : "");
+        const GUID &g = m64.PdbSig70;
+        const bool has_guid = (g.Data1 != 0 || g.Data2 != 0 || g.Data3 != 0 || g.Data4[0] != 0 ||
+                               g.Data4[1] != 0 || g.Data4[2] != 0 || g.Data4[3] != 0 ||
+                               g.Data4[4] != 0 || g.Data4[5] != 0 || g.Data4[6] != 0 ||
+                               g.Data4[7] != 0);
+        if (has_guid) {
+          fprintf(fp,
+                  "0x%p %-20s %s %s %s [pdb=%08lX%04X%04X%02X%02X%02X%02X%02X%02X%02X%02X%lu]\n",
+                  me32.modBaseAddr,
+                  version,
+                  me32.szModule,
+                  m64.LoadedPdbName,
+                  m64.PdbUnmatched ? "[unmatched]" : "",
+                  g.Data1,
+                  g.Data2,
+                  g.Data3,
+                  g.Data4[0],
+                  g.Data4[1],
+                  g.Data4[2],
+                  g.Data4[3],
+                  g.Data4[4],
+                  g.Data4[5],
+                  g.Data4[6],
+                  g.Data4[7],
+                  m64.PdbAge);
+        }
+        else {
+          fprintf(fp,
+                  "0x%p %-20s %s %s %s\n",
+                  me32.modBaseAddr,
+                  version,
+                  me32.szModule,
+                  m64.LoadedPdbName,
+                  m64.PdbUnmatched ? "[unmatched]" : "");
+        }
       }
       else {
         fprintf(fp, "0x%p %-20s %s\n", me32.modBaseAddr, version, me32.szModule);
       }
     }
   } while (Module32Next(hModuleSnap, &me32));
+  CloseHandle(hModuleSnap);
 }
 
 static void bli_windows_system_backtrace_threads(FILE *fp)
@@ -351,8 +412,10 @@ static void bli_windows_system_backtrace_threads(FILE *fp)
       if (GetCurrentThreadId() != te32.th32ThreadID) {
         fprintf(fp, "Thread : %.8lx\n", te32.th32ThreadID);
         HANDLE ht = OpenThread(THREAD_ALL_ACCESS, FALSE, te32.th32ThreadID);
-        bli_windows_system_backtrace_stack_thread(fp, ht);
-        CloseHandle(ht);
+        if (ht != nullptr) {
+          bli_windows_system_backtrace_stack_thread(fp, ht);
+          CloseHandle(ht);
+        }
       }
     }
   } while (Thread32Next(hThreadSnap, &te32));
@@ -394,13 +457,16 @@ static void bli_load_symbols()
 
   char pdb_file[MAX_PATH] = {0};
 
-  /* get the currently executing image */
+  /* Look for `<exe_stem>.pdb` (e.g. `Angelo.pdb`) next to the running executable first, then fall
+   * back to `blender.pdb`. */
   if (GetModuleFileNameA(nullptr, pdb_file, sizeof(pdb_file))) {
-    /* remove the filename */
-    PathRemoveFileSpecA(pdb_file);
-    /* append blender.pdb */
-    PathAppendA(pdb_file, "blender.pdb");
-    if (PathFileExistsA(pdb_file)) {
+    bool found = PathRenameExtensionA(pdb_file, ".pdb") && PathFileExistsA(pdb_file);
+    if (!found && GetModuleFileNameA(nullptr, pdb_file, sizeof(pdb_file))) {
+      PathRemoveFileSpecA(pdb_file);
+      PathAppendA(pdb_file, "blender.pdb");
+      found = PathFileExistsA(pdb_file);
+    }
+    if (found) {
       HMODULE mod = GetModuleHandle(nullptr);
       if (mod) {
         WIN32_FILE_ATTRIBUTE_DATA file_data;
@@ -437,11 +503,8 @@ void BLI_system_backtrace_with_os_info(FILE *fp, const void *os_info)
   if (exception_info) {
     bli_windows_system_backtrace_exception_record(fp, exception_info->ExceptionRecord);
   }
-  if (bli_windows_system_backtrace_stack(fp, exception_info)) {
-    /* When the blender symbols are missing the stack traces will be unreliable
-     * so only run if the previous step completed successfully. */
-    bli_windows_system_backtrace_threads(fp);
-  }
+  bli_windows_system_backtrace_stack(fp, exception_info);
+  bli_windows_system_backtrace_threads(fp);
   bli_windows_system_backtrace_modules(fp);
 }
 

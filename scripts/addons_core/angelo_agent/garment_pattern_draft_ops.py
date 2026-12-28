@@ -11,16 +11,12 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 from mathutils.kdtree import KDTree
 
+from .garment_interlining import FOLD_LINES_PROP, INTERLINING_PROFILES, VGROUP_INTERLINING
 from .garment_pattern_io import build_pattern_mesh_object
 from .garment_pattern_spec import PIECE_PHYSICS_PROP, SEAM_PAIRS_PROP
+from .garment_studio_spec import PATTERN_META_PROP
 
-INTERLINING_SPECS = {
-    "NONE": {"gsm_add": 0.0, "bend_mult": 1.0},
-    "LIGHT_FUSIBLE": {"gsm_add": 35.0, "bend_mult": 1.65},
-    "MEDIUM_WOVEN": {"gsm_add": 85.0, "bend_mult": 2.8},
-    "HEAVY_CANVAS_COLLAR": {"gsm_add": 175.0, "bend_mult": 4.6},
-}
-FOLD_LINES_PROP = "angelo_fold_lines"
+INTERLINING_SPECS = dict(INTERLINING_PROFILES)
 BUTTONS_PROP = "angelo_fastener_pairs"
 
 
@@ -304,29 +300,89 @@ def match_seam_lengths(obj_a, obj_b, *, match_to="A"):
     return {"adjusted_object": target.name, "scale_factor": round(scale, 4)}
 
 
-def set_fold_line_properties(obj, *, fold_angle_deg=90.0, direction="MOUNTAIN", taper_mm=15.0):
-    """Store internal-line / seam fold crease angle, Mountain/Valley polarity, and taper softening."""
-    if obj is None or obj.type != "MESH":
+def set_fold_line_properties(
+    obj, *, fold_angle_deg=90.0, direction="MOUNTAIN", taper_mm=15.0, edge_pairs=None, stiffness_mult=10.0,
+):
+    """Store internal-line / seam fold crease angle, Mountain/Valley polarity, and concrete mesh edge pairs."""
+    if obj is None or obj.type != "MESH" or obj.data is None:
         raise ValueError("Set Fold Line requires a MESH target")
     dir_u = "VALLEY" if str(direction or "MOUNTAIN").upper() == "VALLEY" else "MOUNTAIN"
-    cfg = {"kind": "FOLD_LINE", "fold_angle_deg": round(max(0.0, min(180.0, float(fold_angle_deg))), 1), "direction": dir_u, "taper_mm": round(max(0.0, float(taper_mm)), 1)}
-    lines = json.loads(str(obj.data.get(FOLD_LINES_PROP, "[]"))) if FOLD_LINES_PROP in obj.data else []
+    deg = round(max(0.0, min(180.0, float(fold_angle_deg))), 1)
+    mesh = obj.data
+    n_v = len(mesh.vertices)
+    resolved_edges = []
+    if edge_pairs:
+        for pair in edge_pairs:
+            if len(pair) == 2:
+                a, b = int(pair[0]), int(pair[1])
+                if 0 <= a < n_v and 0 <= b < n_v and a != b:
+                    resolved_edges.append([min(a, b), max(a, b)])
+    else:
+        bm = bmesh.new()
+        bm.from_mesh(mesh)
+        bm.edges.ensure_lookup_table()
+        cand = [e for e in bm.edges if e.select and not e.is_boundary]
+        if not cand:
+            cand = [e for e in bm.edges if e.seam and not e.is_boundary]
+        if not cand:
+            cand = [e for e in bm.edges if not e.smooth and not e.is_boundary]
+        if not cand and bm.edges:
+            xs = [v.co.x for v in bm.verts]
+            mid_x = 0.5 * (min(xs) + max(xs))
+            tol = max(0.015, 0.08 * (max(xs) - min(xs)))
+            cand = [e for e in bm.edges if not e.is_boundary and abs(0.5 * (e.verts[0].co.x + e.verts[1].co.x) - mid_x) <= tol]
+        resolved_edges = [[min(e.verts[0].index, e.verts[1].index), max(e.verts[0].index, e.verts[1].index)] for e in cand]
+        bm.free()
+    cfg = {
+        "kind": "FOLD_LINE", "fold_angle_deg": deg, "direction": dir_u,
+        "taper_mm": round(max(0.0, float(taper_mm)), 1),
+        "stiffness_mult": round(max(2.0, float(stiffness_mult)), 2),
+        "edges": resolved_edges, "edge_count": len(resolved_edges),
+    }
+    lines = json.loads(str(mesh.get(FOLD_LINES_PROP, "[]"))) if FOLD_LINES_PROP in mesh else []
     lines.append(cfg)
-    obj.data[FOLD_LINES_PROP] = json.dumps(lines)
+    mesh[FOLD_LINES_PROP] = json.dumps(lines)
+    if resolved_edges and PATTERN_META_PROP in mesh:
+        try:
+            meta = json.loads(str(mesh[PATTERN_META_PROP]))
+            rad = (1.0 if dir_u == "VALLEY" else -1.0) * math.radians(deg)
+            fa = dict(meta.get("fold_edge_angles") or {})
+            fw = dict(meta.get("fold_edge_weights") or {})
+            for a, b in resolved_edges:
+                key = f"{a},{b}"
+                fa[key] = round(rad, 5)
+                fw[key] = cfg["stiffness_mult"]
+            meta["fold_edge_angles"], meta["fold_edge_weights"] = fa, fw
+            mesh[PATTERN_META_PROP] = json.dumps(meta)
+        except (ValueError, TypeError):
+            pass
     return cfg
 
 
-def set_piece_interlining(obj, *, interlining_preset="MEDIUM_WOVEN"):
-    """Attach a physical fusible/woven/collar interlining adding real mass (GSM) and bending stiffness."""
+def set_piece_interlining(obj, *, interlining_preset="MEDIUM_WOVEN", panel_id=None, vertex_indices=None, anchor_weight=None):
+    """Attach a physical fusible/woven/collar interlining adding real mass (GSM), stiffness & optional soft anchor."""
     if obj is None or obj.type != "MESH" or obj.data is None:
         raise ValueError("Set Interlining requires a MESH target")
     key = str(interlining_preset or "NONE").upper()
     if key not in INTERLINING_SPECS:
         raise ValueError(f"Unknown interlining_preset {interlining_preset!r}")
+    spec_d = dict(INTERLINING_SPECS[key])
+    if anchor_weight is not None:
+        spec_d["anchor_weight"] = max(0.0, min(2.0, float(anchor_weight)))
     cfg = json.loads(str(obj.data.get(PIECE_PHYSICS_PROP, "{}"))) if PIECE_PHYSICS_PROP in obj.data else {}
-    cfg.update({"interlining": key, **INTERLINING_SPECS[key]})
+    if panel_id:
+        per_p = dict(cfg.get("per_panel") or {})
+        per_p[str(panel_id)] = {"interlining": key, **spec_d}
+        cfg["per_panel"] = per_p
+    else:
+        cfg.update({"interlining": key, **spec_d})
+    if vertex_indices is not None:
+        vg = obj.vertex_groups.get(VGROUP_INTERLINING) or obj.vertex_groups.new(name=VGROUP_INTERLINING)
+        v_ids = [int(i) for i in vertex_indices if 0 <= int(i) < len(obj.data.vertices)]
+        if v_ids:
+            vg.add(v_ids, 1.0, "REPLACE")
     obj.data[PIECE_PHYSICS_PROP] = json.dumps(cfg)
-    return {"interlining": key, **INTERLINING_SPECS[key]}
+    return {"interlining": key, **spec_d}
 
 
 def add_button_fastener_row(obj_a, obj_b=None, *, count=4, spacing_mm=65.0):
@@ -367,8 +423,9 @@ def pre_sim_shape_prep(obj, *, action="SETTLE_NO_PENETRATION", ref_obj=None, cle
             return {"action": act, "restored": True}
         # Snapshot current state if missing so artist can always return to it later.
         if obj.data.shape_keys is None:
-            obj.shape_key_add(name="Basis", from_mix=False)
+            obj.shape_key_add(name="Basis", from_mix=False).value = 0.0
         sk = obj.shape_key_add(name=sk_name, from_mix=False)
+        sk.value = 0.0
         for i, v in enumerate(obj.data.vertices):
             sk.data[i].co = v.co.copy()
         return {"action": act, "snapshot_saved": sk_name}

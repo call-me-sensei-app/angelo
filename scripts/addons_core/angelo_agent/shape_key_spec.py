@@ -157,3 +157,15 @@ def screen_audit(check):
 def audit_references(check):
     """Extra object references in a shape_key_audit check."""
     return list(check.get("compare_targets") or ())
+
+
+def canonical_shape_key_add(result, raw):
+    """Cross-field validation for ``shape_key_add`` (align omitted ``value`` clamping with ``shape_key_edit``)."""
+    params = result["parameters"]
+    if params["slider_min"] >= params["slider_max"]:
+        raise ValueError("The shape key slider minimum must be below its maximum")
+    raw_params = raw.get("parameters") if isinstance(raw.get("parameters"), dict) else {}
+    if "value" not in raw_params:
+        params["value"] = max(params["slider_min"], min(params["slider_max"], 0.0))
+    elif not (params["slider_min"] <= params["value"] <= params["slider_max"]):
+        raise ValueError("The shape key value lies outside its slider range")

@@ -11,6 +11,7 @@ from . import (
     chat_destinations,
     custom_shelves_store as store,
     shelves_migrator_card as card_mod,
+    workspace_focus as wf,
 )
 from .shelves_migrator_spec import (
     WORKFLOW_MIGRATOR_ENTRIES,
@@ -46,6 +47,8 @@ _MSG_REMOVED_ITEM = n_("Removed '{label}' from shelf '{shelf}'.")
 _MSG_SHELF_EMPTY = n_("Active shelf has no items to remove.")
 _MSG_PROP_ON = n_("Enabled Proportional Editing falloff.")
 _MSG_PROP_OFF = n_("Disabled Proportional Editing falloff.")
+_MSG_FOCUS_SET = n_("Switched Workspace Focus to {focus} (all tools remain searchable).")
+_MSG_FOCUS_STARTER = n_("Loaded {focus} starter shelf and 8-slot radial pie.")
 _DEFAULT_SHELF_PREFIX = n_("Custom Shelf")
 
 _PIE_KEYMAPS = []
@@ -181,9 +184,20 @@ class _ShelvesSource:
             pie_count=len(pie_items),
             pie_items=pie_items,
             keep_clear=card_keep_clear.NOTHING,
+            focus_profile=wf.active_profile_id(),
         )
 
     def apply(self, action, value, _host=None):
+        if action == "set_focus":
+            st = wf.set_active_profile(str(value or wf.DEFAULT_PROFILE_ID))
+            prof = wf.get_profile(st["primary"])
+            return True, "success", iface_(_MSG_FOCUS_SET).format(focus=iface_(prof.short_label)), ""
+        if action == "load_focus_starter":
+            pid = str(value or wf.active_profile_id())
+            prof = wf.get_profile(pid)
+            merged = wf.merge_starter_shelves_config(store.load_shelves(), prof.id)
+            store.save_shelves(merged)
+            return True, "success", iface_(_MSG_FOCUS_STARTER).format(focus=iface_(prof.short_label)), ""
         if action == "select_shelf":
             cfg = store.load_shelves()
             if value in cfg["shelves"]:

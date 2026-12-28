@@ -15,7 +15,7 @@ from .safe_math_ast import compile_expr
 from .v300_path_guard import require_read_path, require_write_path, safe_filename
 from .v330_domain_nodes_scene_helpers import (
     check_patch_socket, domain_vids, gn_entry, gn_set, gn_socket_id,
-    load_or_find_image, resolve_patch_tree, shape_points, write_attr,
+    load_or_find_image, resolve_existing_pbr_material, resolve_patch_tree, shape_points, write_attr,
 )
 from .v330_domain_nodes_scene_spec import is_denied_node_type
 from .v330_live_gn_registry import coerce_socket_value, stamp_verified_tree
@@ -130,7 +130,7 @@ def apply_node_graph_patch(context, obj, operation):
             if is_denied_node_type(step["type"]):
                 raise RefusalError(f"node_graph_patch denies node type '{step['type']}'", code="UNSUPPORTED")
             node = tree.nodes.new(step["type"])
-            if step.get("id"): node.name = step["id"]
+            if (nid := step.get("id") or step.get("node")): node.name = nid
             if step.get("location"): node.location = step["location"]
         elif op == "remove":
             node = tree.nodes.get(step.get("node") or step.get("id") or "")
@@ -159,12 +159,12 @@ def apply_node_graph_patch(context, obj, operation):
         elif op == "zone_add":
             in_t, out_t = _ZONE_BL[step["zone_type"]]
             ni, no = tree.nodes.new(in_t), tree.nodes.new(out_t)
-            bid = step.get("id") or step["zone_type"].title(); ni.name, no.name = f"{bid}_In", f"{bid}_Out"; ni.pair_with_output(no)
+            bid = step.get("id") or step.get("node") or step["zone_type"].title(); ni.name, no.name = f"{bid}_In", f"{bid}_Out"; ni.pair_with_output(no)
         elif op == "group_create":
             sub = context.track_id(bpy.data.node_groups.new(name=step.get("group_name") or "AngeloGroup", type=tree.bl_idname))
             gn = tree.nodes.new({"GeometryNodeTree": "GeometryNodeGroup", "ShaderNodeTree": "ShaderNodeGroup"}.get(tree.bl_idname, "CompositorNodeGroup"))
             gn.node_tree = sub
-            if step.get("id"): gn.name = step["id"]
+            if (nid := step.get("id") or step.get("node")): gn.name = nid
         elif op in ("socket_item_add", "socket_item_remove"):
             node = tree.nodes.get(step.get("node") or step.get("id") or "")
             if p["domain"] == "GEOMETRY" and (step.get("item_collection") == "interface" or (node is not None and node.bl_idname in ("NodeGroupInput", "NodeGroupOutput"))):
@@ -195,21 +195,21 @@ def apply_node_graph_patch(context, obj, operation):
 
 def apply_material_pbr_setup(context, obj, operation):
     p = operation["parameters"]
+    if (reused := resolve_existing_pbr_material(bpy, obj, p, context=context, target=operation.get("target"))) is not None:
+        return _readback(obj, operation, material=reused.name, reused_existing=True, nodes=sorted(n.name for n in reused.node_tree.nodes) if getattr(reused, "node_tree", None) else [])
     mat = context.track_id(bpy.data.materials.new(name=p["material_name"])); mat.use_nodes = True
     nt = mat.node_tree; nt.nodes.clear()
     out, bsdf, tc, mp = (nt.nodes.new(t) for t in ("ShaderNodeOutputMaterial", "ShaderNodeBsdfPrincipled", "ShaderNodeTexCoord", "ShaderNodeMapping"))
     out.name, bsdf.name, tc.name, mp.name = "PBR_Output", "PBR_BSDF", "PBR_TexCoord", "PBR_Mapping"
     out.location, bsdf.location, mp.location, tc.location = (400, 0), (100, 0), (-500, 0), (-700, 0)
     nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"]); nt.links.new(tc.outputs["UV"], mp.inputs["Vector"])
-    if p.get("mapping"):
-        for k, s in (("location", "Location"), ("rotation", "Rotation"), ("scale", "Scale")): mp.inputs[s].default_value = p["mapping"][k]
+    for k, s in (("location", "Location"), ("rotation", "Rotation"), ("scale", "Scale")) if p.get("mapping") else (): mp.inputs[s].default_value = p["mapping"][k]
     bsdf.inputs["IOR"].default_value = float(p["ior"])
     if "Coat Weight" in bsdf.inputs: bsdf.inputs["Coat Weight"].default_value = float(p["coat_weight"])
     for key, sock, nname, cs in (("base_color", "Base Color", "PBR_BaseColor_Tex", "sRGB"), ("metallic", "Metallic", "PBR_Metallic_Tex", "Non-Color"),
                                  ("roughness", "Roughness", "PBR_Roughness_Tex", "Non-Color"), ("alpha", "Alpha", "PBR_Alpha_Tex", "Non-Color"),
                                  ("emission", "Emission Color", "PBR_Emission_Tex", "sRGB")):
-        val = p.get(key)
-        if val is None or sock not in bsdf.inputs: continue
+        if (val := p.get(key)) is None or sock not in bsdf.inputs: continue
         if isinstance(val, str):
             tex = nt.nodes.new("ShaderNodeTexImage"); tex.name, tex.image = nname, load_or_find_image(context, val, cs)
             nt.links.new(mp.outputs["Vector"], tex.inputs["Vector"]); nt.links.new(tex.outputs["Color"], bsdf.inputs[sock])

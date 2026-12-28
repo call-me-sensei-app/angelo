@@ -318,7 +318,7 @@ const char *GPU_material_get_name(GPUMaterial *material)
 
 uint64_t GPU_material_uuid_get(GPUMaterial *mat)
 {
-  return mat->uuid;
+  return mat ? mat->uuid : 0;
 }
 
 Material *GPU_material_get_material(GPUMaterial *material)
@@ -352,6 +352,9 @@ gpu::Shader *GPU_material_get_shader(GPUMaterial *material)
 
 GPUMaterialStatus GPU_material_status(GPUMaterial *mat)
 {
+  if (mat == nullptr || mat->pass == nullptr) {
+    return GPU_MAT_FAILED;
+  }
   switch (GPU_pass_status(mat->pass)) {
     case GPU_PASS_SUCCESS:
       return GPU_MAT_SUCCESS;

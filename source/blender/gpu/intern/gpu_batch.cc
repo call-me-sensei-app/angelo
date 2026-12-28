@@ -427,8 +427,12 @@ void GPU_batch_draw_advanced(
     Batch *batch, int vertex_first, int vertex_count, int instance_first, int instance_count)
 {
   BLI_assert(batch != nullptr);
-  BLI_assert(Context::get()->shader != nullptr);
-  Context::get()->assert_framebuffer_shader_compatibility(Context::get()->shader);
+  gpu::Context *ctx = Context::get();
+  BLI_assert(ctx != nullptr && ctx->shader != nullptr);
+  if (batch == nullptr || ctx == nullptr || ctx->shader == nullptr) {
+    return;
+  }
+  ctx->assert_framebuffer_shader_compatibility(ctx->shader);
 
   if (vertex_count == 0) {
     if (batch->procedural_vertices > 0) {
@@ -437,7 +441,7 @@ void GPU_batch_draw_advanced(
     else if (batch->elem) {
       vertex_count = batch->elem_()->index_len_get();
     }
-    else {
+    else if (batch->verts_(0) != nullptr) {
       vertex_count = batch->verts_(0)->vertex_len;
     }
   }
@@ -461,8 +465,12 @@ void GPU_batch_draw_indirect(Batch *batch, gpu::StorageBuf *indirect_buf, intptr
 {
   BLI_assert(batch != nullptr);
   BLI_assert(indirect_buf != nullptr);
-  BLI_assert(Context::get()->shader != nullptr);
-  Context::get()->assert_framebuffer_shader_compatibility(Context::get()->shader);
+  gpu::Context *ctx = Context::get();
+  BLI_assert(ctx != nullptr && ctx->shader != nullptr);
+  if (batch == nullptr || indirect_buf == nullptr || ctx == nullptr || ctx->shader == nullptr) {
+    return;
+  }
+  ctx->assert_framebuffer_shader_compatibility(ctx->shader);
 
 #ifndef NDEBUG
   debug_validate_binding_image_format();
@@ -476,8 +484,12 @@ void GPU_batch_multi_draw_indirect(
 {
   BLI_assert(batch != nullptr);
   BLI_assert(indirect_buf != nullptr);
-  BLI_assert(Context::get()->shader != nullptr);
-  Context::get()->assert_framebuffer_shader_compatibility(Context::get()->shader);
+  gpu::Context *ctx = Context::get();
+  BLI_assert(ctx != nullptr && ctx->shader != nullptr);
+  if (batch == nullptr || indirect_buf == nullptr || ctx == nullptr || ctx->shader == nullptr) {
+    return;
+  }
+  ctx->assert_framebuffer_shader_compatibility(ctx->shader);
 
 #ifndef NDEBUG
   debug_validate_binding_image_format();

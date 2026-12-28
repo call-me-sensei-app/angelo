@@ -7,14 +7,8 @@ from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, St
 from mathutils import Vector
 
 from . import (
-    card_host,
-    card_keep_clear as keep,
-    card_scene,
-    char_studio_card as card_mod,
-    char_studio_ops as cops,
-    chat_destinations,
-    garment_textile_ops as gtex,
-    live_windows,
+    card_host, card_keep_clear as keep, card_scene, char_studio_card as card_mod,
+    char_studio_ops as cops, chat_destinations, garment_textile_ops as gtex, live_windows,
 )
 from .char_studio_spec import WEAVE_PRESET_SPECS
 from .cloth_refit_weights import find_body_armature
@@ -22,7 +16,7 @@ from .refusal_codes import RefusalError
 from .ui_text import iface_, n_, rpt_
 
 TITLE = n_("Character Studio")
-WHY = n_("Anthropometric tapes, measurement-pinned proportions, foot/nail detail, motion-fit 4-bone weights & textile PBR")
+WHY = n_("Tapes, pinned proportions, foot/nail detail, 4-bone weights, textile PBR, realistic head, avatar opt & cornea eyes")
 GLYPH = "char_studio"
 
 _MSG_NO_MESH = n_("Select a local editable mesh object first")
@@ -69,12 +63,7 @@ def _undo_push(msg):
 
 
 def _is_local_mesh(obj):
-    return (
-        obj is not None
-        and obj.type == "MESH"
-        and obj.library is None
-        and getattr(obj, "override_library", None) is None
-    )
+    return obj is not None and obj.type == "MESH" and obj.library is None and getattr(obj, "override_library", None) is None
 
 
 def _active_mesh_and_body(layer):
@@ -136,21 +125,23 @@ class _CardLive:
         self.scope = scope
         self.card = None
         self._last_height_by_uid = {}
+        self._gnm_cache = {}
 
     def snapshot(self):
         _win, _scene, layer = card_scene.scene_and_layer(self.card, self.scope)
         obj, body, arm = _active_mesh_and_body(layer)
         tris = max(0, len(obj.data.loops) - 2 * len(obj.data.polygons)) if (obj is not None and obj.data) else 0
         tracked = [o for o in (obj, body) if o is not None]
-        screen = keep.view_screen(tracked) if tracked else keep.NOTHING
         uid = getattr(obj, "session_uid", id(obj)) if obj is not None else None
+        from .studios.gnm_head import card_bridge as gnm_bridge
+        head_ok, body_ok, su_run, su_fail, su_txt = gnm_bridge.poll_gnm_pack_snapshot(self._gnm_cache)
         return card_mod.Snapshot(
-            object_name=obj.name if obj else "",
-            armature_name=arm.name if arm else "",
-            body_name=body.name if body else "",
-            tri_count=tris,
+            object_name=obj.name if obj else "", armature_name=arm.name if arm else "",
+            body_name=body.name if body else "", tri_count=tris,
             measured_height_cm=self._last_height_by_uid.get(uid, 0.0) if uid is not None else 0.0,
-            keep_clear=screen,
+            keep_clear=keep.view_screen(tracked) if tracked else keep.NOTHING,
+            gnm_head_installed=head_ok, gnm_body_installed=body_ok,
+            gnm_setup_running=su_run, gnm_setup_failed=su_fail, gnm_setup_status=su_txt,
         )
 
     def apply(self, action, host, params=None):
@@ -163,6 +154,18 @@ class _CardLive:
         if scene is None or layer is None:
             return False, card_mod.ERROR_KIND, iface_(_MSG_NO_SCENE), ""
         obj, body, arm = _active_mesh_and_body(layer)
+        from .studios.gnm_head import card_bridge as gnm_bridge
+        if action in gnm_bridge.HEAD_ACTIONS: return gnm_bridge.apply_head_card_action(action, scene, layer, obj, body, p, _undo_push)
+        from .studios.cornea_eye import card_bridge as eye_bridge
+        if action in eye_bridge.EYE_ACTIONS: return eye_bridge.apply_eye_card_action(action, scene, layer, obj, body, p, _undo_push)
+        from .studios.foot_contact import card_bridge as fc_bridge
+        if action in fc_bridge.FOOT_CONTACT_ACTIONS: return fc_bridge.apply_foot_contact_card_action(action, scene, layer, obj, body, arm, p, _undo_push)
+        if action in {"avatar_analyze", "avatar_mask", "avatar_restore", "avatar_atlas", "avatar_export_copy"}:
+            from .studios.avatar_opt.ops import run_avatar_card_action
+            ok, title, detail, changed = run_avatar_card_action(action, scene, layer, obj, body, p)
+            if changed and ok:
+                _undo_push(iface_("Avatar Optimizer"))
+            return (True, card_mod.INFO_KIND, title, detail) if ok else (False, card_mod.ERROR_KIND, title, "")
         if obj is None:
             return False, card_mod.ERROR_KIND, iface_(_MSG_NO_MESH), ""
         uid = getattr(obj, "session_uid", id(obj))
@@ -203,11 +206,9 @@ class _CardLive:
             if action == "skin_reduce":
                 res = cops.run_char_skin_reduce(obj, p, armature=arm, scene=scene, view_layer=layer)
                 _undo_push(iface_("Motion-Fit Skin Reduce"))
-                return (
-                    True, card_mod.INFO_KIND,
-                    iface_(_MSG_REDUCED, count=res["vertices_reduced"], max_inf=res["max_influences_after"]),
-                    iface_(_MSG_REDUCED_SUM, rms=res["rms_pose_error_mm"], naive=res["naive_rms_pose_error_mm"], pct=res["improvement_pct"]),
-                )
+                return (True, card_mod.INFO_KIND,
+                        iface_(_MSG_REDUCED, count=res["vertices_reduced"], max_inf=res["max_influences_after"]),
+                        iface_(_MSG_REDUCED_SUM, rms=res["rms_pose_error_mm"], naive=res["naive_rms_pose_error_mm"], pct=res["improvement_pct"]))
 
             if action == "bake_textile":
                 res = gtex.run_garment_textile_bake(obj, p)
@@ -219,11 +220,9 @@ class _CardLive:
                 res = gtex.run_garment_fit_map(obj, p, body_obj=body)
                 _undo_push(iface_("Paint Garment Fit Map"))
                 clips = res["penetrating_vertices"] if res["penetrating_vertices"] is not None else "n/a"
-                return (
-                    True, card_mod.INFO_KIND,
-                    iface_(_MSG_FIT_MAP, mode=res["mode"]),
-                    iface_(_MSG_FIT_SUM, attr=res["attribute"], clips=clips),
-                )
+                return (True, card_mod.INFO_KIND,
+                        iface_(_MSG_FIT_MAP, mode=res["mode"]),
+                        iface_(_MSG_FIT_SUM, attr=res["attribute"], clips=clips))
         except Exception as exc:  # noqa: BLE001 — card_host boundary must never crash the draw/event loop
             return False, card_mod.ERROR_KIND, str(exc), ""
         return False, card_mod.ERROR_KIND, iface_(_MSG_UNKNOWN_ACT, action=action), ""
@@ -234,11 +233,15 @@ class ANGELO_OT_char_studio_card(bpy.types.Operator):
 
     bl_idname = "angelo.char_studio_card"
     bl_label = "Character Studio"
-    bl_description = "Open Character Studio for anthropometric tapes, pinned proportions, foot/nail detail, motion-fit 4-bone weights and textile PBR baking"
+    bl_description = "Open Character Studio for tapes, proportions, foot/nail detail, skin weights, realistic head, avatar opt & cornea eyes"
     bl_options = {"REGISTER"}
+    target_tab: StringProperty(default="", options={"SKIP_SAVE"})
 
     def execute(self, context):
         if card_host.is_active(card_mod.KIND):
+            active = card_host.active_card()
+            if active is not None and self.target_tab:
+                active.select_target_tab(self.target_tab)
             card_host.refresh(card_mod.KIND)
             return {"FINISHED"}
         try:
@@ -248,6 +251,10 @@ class ANGELO_OT_char_studio_card(bpy.types.Operator):
             return {"CANCELLED"}
         src = _CardLive(scope)
         card = card_mod.CharStudioCard(src)
+        from . import workspace_focus
+        wanted_tab = self.target_tab or workspace_focus.preferred_tab_for("char_studio")
+        if wanted_tab:
+            card.select_target_tab(wanted_tab)
         src.card = card
         card_host.request(card, scope=scope)
         card_host.pump(lambda: True)
@@ -259,6 +266,7 @@ class ANGELO_OT_char_measure(bpy.types.Operator):
 
     bl_idname = "angelo.char_measure"
     bl_label = "Character: Measure Anthropometric Tapes"
+    bl_description = "Measure anthropometric character tapes, extremity metrics and canonical close-up cameras"
     bl_options = {"REGISTER"}
 
     def execute(self, context):
@@ -283,6 +291,7 @@ class ANGELO_OT_char_frame_preset(bpy.types.Operator):
 
     bl_idname = "angelo.char_frame_preset"
     bl_label = "Character: Frame Canonical View"
+    bl_description = "Frame the 3D Viewport on a canonical anatomical inspection preset"
     bl_options = {"REGISTER"}
 
     preset: EnumProperty(name="Preset", items=_CAM_ENUM, default="FULL_THREE_QUARTER")
@@ -309,6 +318,7 @@ class ANGELO_OT_char_proportion_sculpt(bpy.types.Operator):
 
     bl_idname = "angelo.char_proportion_sculpt"
     bl_label = "Character: Proportion Sculpt"
+    bl_description = "Apply smooth parametric body proportions, optionally as a non-destructive Shape Key"
     bl_options = {"REGISTER", "UNDO"}
 
     height_cm: FloatProperty(name="Height (cm)", default=0.0, min=0.0, max=260.0)
@@ -326,12 +336,9 @@ class ANGELO_OT_char_proportion_sculpt(bpy.types.Operator):
             return {"CANCELLED"}
         params = {
             "height_cm": (self.height_cm if self.height_cm >= 50.0 else None),
-            "shoulder_scale": self.shoulder_scale,
-            "chest_scale": self.chest_scale,
-            "waist_scale": self.waist_scale,
-            "hip_scale": self.hip_scale,
-            "thigh_scale": self.thigh_scale,
-            "write_as_shape_key": self.write_as_shape_key,
+            "shoulder_scale": self.shoulder_scale, "chest_scale": self.chest_scale,
+            "waist_scale": self.waist_scale, "hip_scale": self.hip_scale,
+            "thigh_scale": self.thigh_scale, "write_as_shape_key": self.write_as_shape_key,
         }
         try:
             res = cops.run_char_proportion_sculpt(obj, params, armature=arm)
@@ -347,6 +354,7 @@ class ANGELO_OT_char_extremity_detail(bpy.types.Operator):
 
     bl_idname = "angelo.char_extremity_detail"
     bl_label = "Character: Extremity & Plantar Detail"
+    bl_description = "Sculpt anatomical foot and hand padding, plantar squash, toe grooves and nail beds"
     bl_options = {"REGISTER", "UNDO"}
 
     plantar_load: FloatProperty(name="Plantar Load", default=0.45, min=0.0, max=1.0)
@@ -362,13 +370,9 @@ class ANGELO_OT_char_extremity_detail(bpy.types.Operator):
             self.report({"WARNING"}, rpt_(_MSG_NO_MESH))
             return {"CANCELLED"}
         params = {
-            "region": "FEET",
-            "plantar_load": self.plantar_load,
-            "arch_lift": self.arch_lift,
-            "nail_bed_depth": self.nail_bed_depth,
-            "cuticle_ridge": self.cuticle_ridge,
-            "toe_groove_strength": self.toe_groove_strength,
-            "write_as_shape_key": self.write_as_shape_key,
+            "region": "FEET", "plantar_load": self.plantar_load, "arch_lift": self.arch_lift,
+            "nail_bed_depth": self.nail_bed_depth, "cuticle_ridge": self.cuticle_ridge,
+            "toe_groove_strength": self.toe_groove_strength, "write_as_shape_key": self.write_as_shape_key,
         }
         try:
             res = cops.run_char_extremity_detail(obj, params, armature=arm)
@@ -384,6 +388,7 @@ class ANGELO_OT_char_skin_reduce(bpy.types.Operator):
 
     bl_idname = "angelo.char_skin_reduce"
     bl_label = "Character: Motion-Fit 4-Bone Skin Reduce"
+    bl_description = "Reduce skin weights to at most 4 influences via motion-fitted simplex QP"
     bl_options = {"REGISTER", "UNDO"}
 
     max_influences: IntProperty(name="Max Influences", default=4, min=1, max=8)
@@ -412,6 +417,7 @@ class ANGELO_OT_garment_textile_bake(bpy.types.Operator):
 
     bl_idname = "angelo.garment_textile_bake"
     bl_label = "Garment: Bake Procedural Textile PBR"
+    bl_description = "Bake export-ready procedural textile weave, knit, lace or sheer PBR maps onto a garment"
     bl_options = {"REGISTER", "UNDO"}
 
     weave_type: EnumProperty(name="Weave", items=_WEAVE_ENUM, default="PLAIN_WEAVE")
@@ -427,11 +433,8 @@ class ANGELO_OT_garment_textile_bake(bpy.types.Operator):
             self.report({"WARNING"}, rpt_(_MSG_NO_GARMENT))
             return {"CANCELLED"}
         params = {
-            "weave_type": self.weave_type,
-            "resolution": self.resolution,
-            "relief": self.relief,
-            "strain_reactive_sheer": self.strain_reactive_sheer,
-            "hem_stripes": self.hem_stripes,
+            "weave_type": self.weave_type, "resolution": self.resolution, "relief": self.relief,
+            "strain_reactive_sheer": self.strain_reactive_sheer, "hem_stripes": self.hem_stripes,
             "export_dir": self.export_dir.strip() or None,
         }
         try:
@@ -448,6 +451,7 @@ class ANGELO_OT_garment_fit_map(bpy.types.Operator):
 
     bl_idname = "angelo.garment_fit_map"
     bl_label = "Garment: Paint Fit Map"
+    bl_description = "Paint per-panel garment strain and body-proximity heatmap into Angelo_FitMap"
     bl_options = {"REGISTER", "UNDO"}
 
     mode: EnumProperty(name="Mode", items=_FIT_ENUM, default="STRAIN")
@@ -468,33 +472,35 @@ class ANGELO_OT_garment_fit_map(bpy.types.Operator):
 
 
 CLASSES = (
-    ANGELO_OT_char_studio_card,
-    ANGELO_OT_char_measure,
-    ANGELO_OT_char_frame_preset,
-    ANGELO_OT_char_proportion_sculpt,
-    ANGELO_OT_char_extremity_detail,
-    ANGELO_OT_char_skin_reduce,
-    ANGELO_OT_garment_textile_bake,
-    ANGELO_OT_garment_fit_map,
+    ANGELO_OT_char_studio_card, ANGELO_OT_char_measure, ANGELO_OT_char_frame_preset,
+    ANGELO_OT_char_proportion_sculpt, ANGELO_OT_char_extremity_detail, ANGELO_OT_char_skin_reduce,
+    ANGELO_OT_garment_textile_bake, ANGELO_OT_garment_fit_map,
 )
 
 
 def register():
+    from .studios.foot_contact import ui as fc_ui
     for cls in CLASSES:
         bpy.utils.register_class(cls)
+    fc_ui.register()
     chat_destinations.register(chat_destinations.Feature(
         "char_studio", TITLE, WHY, glyph=GLYPH, order=66,
         operator="angelo.char_studio_card", owner="char_studio_ui", opens="card",
-        keywords=("character", "anthropometric", "tape", "proportion", "pinning", "foot", "plantar", "nail",  # i18n: English search keywords
-                  "skin", "weights", "4-bone", "textile", "weave", "knit", "lace", "hosiery", "fit map"),  # i18n: English search keywords
+        keywords=("character", "anthropometric", "tape", "proportion", "pinning", "foot", "plantar", "toe splay", "foot contact", "nail",  # i18n: English search keywords
+                  "skin", "weights", "4-bone", "textile", "weave", "knit", "lace", "hosiery", "fit map",  # i18n: English search keywords
+                  "human head", "realistic face", "openxr", "arkit", "blendshapes", "neck stitch",  # i18n: English search keywords
+                  "cornea", "eye", "iris", "caustics", "eyeshine", "tapetum", "slit pupil",  # i18n: English search keywords
+                  "gnm body", "full body", "green man", "tongue"),  # i18n: English search keywords
     ))
 
 
 def unregister():
+    from .studios.foot_contact import ui as fc_ui
     _LAST_MEASURE.clear()
     chat_destinations.unregister("char_studio")
     if card_host.is_active(card_mod.KIND):
         card_host.close("done")
     card_host.withdraw(card_mod.KIND)
+    fc_ui.unregister()
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)

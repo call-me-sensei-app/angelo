@@ -371,6 +371,9 @@ def finished_image(window, checked, references, controller):
 
 def shown(window, checked, references, controller):
     """Decode the admitted production picture now, preserving its output and private-copy owners."""
+    if "frames" in checked:
+        from . import view_job_strip
+        return view_job_strip.shown_strip(window, checked, references, controller)
     from . import scene_queries, view_policy
     name, region, scene = checked["image"], checked.get("region"), window.scene
     with view_policy.making(controller) as python:  # Settings set for a save run add-on Python by approval mode.

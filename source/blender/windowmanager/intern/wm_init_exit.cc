@@ -864,6 +864,12 @@ void WM_exit_ex(bContext *C, const bool do_python_exit, const bool do_user_exit_
 
   bke::subdiv::exit();
 
+#ifdef WITH_PYTHON
+  /* Close any `_bpy._angelo_movie` readers before `BKE_blender_free()` -> `MOV_exit()` destroys
+   * the FFmpeg swscale cache (Python itself shuts down later via `BPY_python_end()`). */
+  BPY_angelo_movie_close_all();
+#endif
+
   /* Frees the entire library (#G_MAIN) and space-types. */
   BKE_blender_free();
 

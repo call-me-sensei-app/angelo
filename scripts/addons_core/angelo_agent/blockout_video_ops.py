@@ -2,11 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Multi-Pass 3D Blockout Reference Video Guide exporter inside Blender 5.3."""
 
-import ctypes
 import json
-import os
 from pathlib import Path
-import sys
 import tempfile
 
 import bpy
@@ -52,16 +49,9 @@ def _blockout_store_settings(plan, params, primary_engine, move, *, need_global_
 
 
 def _can_use_headless_eevee():
-    """Return False on GPU-less headless Linux servers so AUTO picks CPU Cycles before EGL aborts."""
-    if not getattr(bpy.app, "background", False) or not sys.platform.startswith("linux"):
-        return True
-    try:
-        ctypes.CDLL("libEGL.so.1")
-    except OSError:
-        return False
-    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
-        return True
-    return Path("/dev/nvidia0").exists() or any(Path("/dev/dri").glob("renderD*"))
+    """Cross-platform headless GPU/EEVEE probe across macOS, Windows, and Linux."""
+    from . import headless_gpu_probe
+    return headless_gpu_probe.can_use_headless_eevee(bpy)
 
 
 def render_blockout_video(scene, view_layer, params):

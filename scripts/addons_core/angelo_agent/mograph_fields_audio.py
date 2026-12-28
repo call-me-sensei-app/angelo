@@ -90,30 +90,38 @@ def _load_wav_samples(raw_path, read_path_fn=None):
     cached = _AUDIO_WAV_CACHE.get(key)
     if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
         return cached[2], cached[3]
-    with wave.open(key, "rb") as wf:
-        nch = int(wf.getnchannels())
-        sw = int(wf.getsampwidth())
-        sr = int(wf.getframerate())
-        nframes = int(wf.getnframes())
-        raw = wf.readframes(nframes)
-    if sr <= 0 or nch <= 0 or not raw:
-        return None
-    if sw == 1:
-        samples = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
-    elif sw == 2:
-        samples = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
-    elif sw == 3:
-        b = np.frombuffer(raw, dtype=np.uint8).reshape((-1, 3))
-        vals = (b[:, 0].astype(np.int32) | (b[:, 1].astype(np.int32) << 8) | (b[:, 2].astype(np.int32) << 16))
-        vals = np.where(vals >= 0x800000, vals - 0x1000000, vals)
-        samples = vals.astype(np.float32) / 8388608.0
-    elif sw == 4:
-        samples = np.frombuffer(raw, dtype="<i4").astype(np.float32) / 2147483648.0
-    else:
-        return None
-    if nch > 1:
-        samples = samples[: (len(samples) // nch) * nch].reshape((-1, nch)).mean(axis=1)
-    mono = np.ascontiguousarray(samples, dtype=np.float32)
+    try:
+        with wave.open(key, "rb") as wf:
+            nch = int(wf.getnchannels())
+            sw = int(wf.getsampwidth())
+            sr = int(wf.getframerate())
+            nframes = int(wf.getnframes())
+            raw = wf.readframes(nframes)
+        if sr <= 0 or nch <= 0 or not raw:
+            return None
+        if sw == 1:
+            samples = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+        elif sw == 2:
+            samples = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+        elif sw == 3:
+            b = np.frombuffer(raw, dtype=np.uint8).reshape((-1, 3))
+            vals = (b[:, 0].astype(np.int32) | (b[:, 1].astype(np.int32) << 8) | (b[:, 2].astype(np.int32) << 16))
+            vals = np.where(vals >= 0x800000, vals - 0x1000000, vals)
+            samples = vals.astype(np.float32) / 8388608.0
+        elif sw == 4:
+            samples = np.frombuffer(raw, dtype="<i4").astype(np.float32) / 2147483648.0
+        else:
+            return None
+        if nch > 1:
+            samples = samples[: (len(samples) // nch) * nch].reshape((-1, nch)).mean(axis=1)
+        mono = np.ascontiguousarray(samples, dtype=np.float32)
+    except Exception:
+        # Fallback to Wave 2 in-process aud decoder so MP3/OGG/FLAC/float WAV work identically in MoGraph Audio Fields!
+        try:
+            from .studios.audio_spectrum.decode import decode_audio_mono
+            sr, mono, _backend = decode_audio_mono(resolved)
+        except Exception:
+            return None
     cur_bytes = sum(v[3].nbytes for v in _AUDIO_WAV_CACHE.values())
     while _AUDIO_WAV_CACHE and (len(_AUDIO_WAV_CACHE) >= 16 or cur_bytes + mono.nbytes > _MAX_AUDIO_WAV_BYTES):
         old_k = next(iter(_AUDIO_WAV_CACHE))
@@ -125,7 +133,10 @@ def _load_wav_samples(raw_path, read_path_fn=None):
 def _compute_audio_energy(mono, sr, t_sec, fps, field):
     """Compute real RMS or FFT frequency-band energy over the frame window around ``t_sec``."""
     win_ms = field.get("audio_window_ms")
-    win_len = max(64, int(round(sr * (float(win_ms) * 1e-3 if win_ms is not None else (1.0 / fps)))))
+    base_win = max(64, int(round(sr * (float(win_ms) * 1e-3 if win_ms is not None else (1.0 / fps)))))
+    # Narrow low-frequency sub-bass bands need >= 2048 samples so frequency resolution covers <= 40 Hz cleanly
+    need_fft_res = field.get("audio_freq_min_hz") is not None or field.get("audio_freq_max_hz") is not None or field.get("audio_band")
+    win_len = max(base_win, 2048 if need_fft_res else 64)
     center = int(round(max(0.0, float(t_sec)) * sr))
     start = max(0, center - win_len // 2)
     end = min(len(mono), start + win_len)

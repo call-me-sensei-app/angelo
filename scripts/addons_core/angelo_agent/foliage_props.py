@@ -6,12 +6,37 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
 from . import foliage_gen_spec, foliage_spec, foliage_system, scatter_card, scatter_spec, scatter_system, scatter_wind
+from .studios.treegen import spec as treegen_spec
 from .ui_text import iface_, n_
 
 TAB_ITEMS = (
     ("PAINT", n_("Paint"), n_("Multi-species palette brush, single stamp, fill, select and reapply")),
-    ("GENERATE", n_("Generate"), n_("Turn one plant photo into a game-ready foliage asset")),
+    ("BOTANY", n_("Botany"), n_("Grow 2,137 native procedural trees, shrubs, flowers, rocks, turf & ocean PBR")),
+    ("GENERATE", n_("Photo"), n_("Turn one plant photo into a game-ready foliage asset")),
     ("BIOMES", n_("Biomes"), n_("Apply biome presets or terrain erosion masks")),
+)
+
+TG_KIND_ITEMS = tuple((k, k.title() if k != "ALL" else n_("All Kinds"), k) for k in treegen_spec.SPECIES_KINDS)
+TG_HABIT_ITEMS = tuple((h, h.title(), h) for h in treegen_spec.TREE_HABITS)
+TG_DETAIL_ITEMS = (
+    ("BALANCED", n_("Balanced (Cards)"), n_("Fast leaf cards for forests and game engines")),
+    ("CLOSEUP", n_("Close-Up (3D Leaves)"), n_("Detailed 3D outer leaves for hero shots")),
+)
+TG_RES_ITEMS = (
+    ("256", "256", n_("256px fast preview")),
+    ("512", "512", n_("512px game-ready default")),
+    ("1024", "1024", n_("1K detailed PBR")),
+    ("2048", "2048", n_("2K hero PBR")),
+)
+TG_SHADER_ITEMS = (
+    ("PORTABLE", n_("OpenPBR / glTF"), n_("Physically based material ready for Cycles, EEVEE & game engines")),
+    ("STYLIZED", n_("Stylized / Anime"), n_("Soft backlit canopy look for stylized scenes")),
+)
+TG_GROUND_ITEMS = tuple((g, g.title(), g) for g in treegen_spec.GROUND_PRESETS)
+TG_TURF_Q_ITEMS = (
+    ("LIGHT", n_("Light"), n_("Low-poly turf patch")),
+    ("BALANCED", n_("Balanced"), n_("Balanced grass blades")),
+    ("FINE", n_("Fine"), n_("Dense hero turf")),
 )
 
 MASK_ITEMS = (
@@ -241,6 +266,37 @@ class ANGELO_PG_foliage_studio(bpy.types.PropertyGroup):
     biome_preset: EnumProperty(name="Biome", items=_biome_items)
     biome_mask_attr: EnumProperty(name="Mask", items=MASK_ITEMS, default="")
     biome_density: FloatProperty(name="Fill Density", default=2.0, min=0.05, max=100.0)
+
+    # Botany tab (TreeGen Native — 2,137 species + turf/soil/ocean PBR)
+    tg_search: StringProperty(name="Search", description="Filter 2,137 botanical species by name", default="", maxlen=64)
+    tg_kind: EnumProperty(name="Kind", items=TG_KIND_ITEMS, default="ALL")
+    tg_species: StringProperty(name="Species", description="TreeGen botanical species name", default="English Oak", maxlen=64)
+    tg_seed: IntProperty(name="Seed", default=1, min=0, max=1000000)
+    tg_height: FloatProperty(name="Height (0=Auto)", description="Target height in metres (0 uses species default)",
+                             default=0.0, min=0.0, max=120.0, subtype="DISTANCE")
+    tg_habit: EnumProperty(name="Habit", items=TG_HABIT_ITEMS, default="natural")
+    tg_detail: EnumProperty(name="Detail", items=TG_DETAIL_ITEMS, default="BALANCED")
+    tg_resolution: EnumProperty(name="Texture", items=TG_RES_ITEMS, default="512")
+    tg_shader_mode: EnumProperty(name="Shader", items=TG_SHADER_ITEMS, default="PORTABLE")
+    tg_autumn: FloatProperty(name="Autumn", default=0.0, min=0.0, max=1.0, subtype="FACTOR")
+    tg_density: FloatProperty(name="Foliage Density", default=1.0, min=0.0, max=1.8)
+    tg_leaf_size: FloatProperty(name="Leaf Size (0=Auto)", description="Physical leaf size in metres (0 uses species default)",
+                                default=0.0, min=0.0, max=0.8, subtype="DISTANCE")
+    tg_droop: FloatProperty(name="Droop (0=Auto)", description="Branch droop override (0 uses species default)",
+                            default=0.0, min=0.0, max=2.0)
+    tg_add_lods: BoolProperty(name="Parametric LODs", default=False)
+    tg_add_impostor: BoolProperty(name="Octahedral Impostor", default=False)
+    tg_wind_flutter: BoolProperty(name="Wind Flutter", default=False)
+    tg_add_to_palette: BoolProperty(name="Add to Paint Palette", default=False)
+    tg_show_ground: BoolProperty(name="Ground & Ocean PBR", default=False)
+    tg_ground_preset: EnumProperty(name="Preset", items=TG_GROUND_ITEMS, default="meadow")
+    tg_turf_quality: EnumProperty(name="Quality", items=TG_TURF_Q_ITEMS, default="BALANCED")
+    tg_ground_metres: FloatProperty(name="Tile Size", default=2.0, min=0.5, max=32.0, subtype="DISTANCE")
+    tg_soil_wetness: FloatProperty(name="Soil Wetness", description="Porosity-based soil darkening and wetness sheen",
+                                   default=0.0, min=0.0, max=1.0, subtype="FACTOR")
+    tg_water_metres: FloatProperty(name="Ocean Tile", default=32.0, min=4.0, max=256.0, subtype="DISTANCE")
+    tg_water_wind: FloatProperty(name="Wind (m/s)", default=10.0, min=1.0, max=30.0)
+    tg_water_choppiness: FloatProperty(name="Choppiness", default=1.0, min=0.0, max=2.0, subtype="FACTOR")
 
 
 for _slot in range(foliage_spec.MAX_SPECIES):

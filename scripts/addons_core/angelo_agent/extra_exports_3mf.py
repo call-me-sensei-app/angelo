@@ -12,6 +12,7 @@ import time
 import xml.etree.ElementTree as ET
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from . import app_version
 from .extra_exports_common import atomic_write_and_verify, fmt_float, resolve_export_path, xml_escape
 from .vrm_spec import linear_to_srgb
 
@@ -64,7 +65,7 @@ def build_3mf_model_xml(objects, materials, *, unit="millimeter", title="Angelo 
         '<?xml version="1.0" encoding="UTF-8"?>',
         f'<model unit="{xml_escape(unit)}" xml:lang="en-US" xmlns="{NS_CORE}"{mat_ns}>',
         f'  <metadata name="Title">{xml_escape(title)}</metadata>',
-        '  <metadata name="Application">Angelo 3.0.0</metadata>',
+        f'  <metadata name="Application">Angelo {xml_escape(app_version.current())}</metadata>',
         f'  <metadata name="CreationDate">{today}</metadata>',
         '  <resources>',
     ]

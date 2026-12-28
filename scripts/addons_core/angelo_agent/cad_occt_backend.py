@@ -17,25 +17,87 @@ import sys
 _PROBE_CACHE = None
 _NATIVE_LIB = None
 _NATIVE_CHECKED = False
+_DLL_DIR_HANDLES = []
+
+
+def _native_occt_lib_name():
+    if sys.platform == "win32":
+        return "angelo_occt.dll"
+    if sys.platform == "darwin":
+        return "libangelo_occt.dylib"
+    return "libangelo_occt.so"
+
+
+def _is_system_root_or_prefix(path: Path) -> bool:
+    parts = path.parts
+    if len(parts) <= 1:
+        return True
+    norm = str(path).rstrip("/\\").lower()
+    if norm in {"/usr", "/usr/local", "/opt", "/opt/homebrew", "/library", "/system", "c:\\windows", "c:\\program files"}:
+        return True
+    return False
 
 
 def _native_occt_candidates():
+    lib_name = _native_occt_lib_name()
+    seen = set()
+
+    def _emit(p: Path):
+        key = str(p)
+        if key not in seen:
+            seen.add(key)
+            return p
+        return None
+
     env = os.environ.get("ANGELO_OCCT_LIB", "").strip()
     if env:
-        yield Path(env)
-    exe = Path(sys.executable).resolve()
-    # Inside Angelo.app/Contents/Resources/5.3/python/bin/python3.13 -> Contents/Resources/lib/occt/
-    for parent in exe.parents:
-        if parent.name == "Resources":
-            yield parent / "lib" / "occt" / "libangelo_occt.dylib"
-            break
-    # Also check beside bpy.app.binary_path when embedded inside Angelo.app/Contents/MacOS/Angelo.
+        c = _emit(Path(env))
+        if c is not None:
+            yield c
+
+    # Prefer the exact Blender/Angelo executable directory (macOS/Windows/Linux).
     try:
         import bpy
-        bin_p = Path(bpy.app.binary_path).resolve()
-        yield bin_p.parent.parent / "Resources" / "lib" / "occt" / "libangelo_occt.dylib"
+        bin_raw = getattr(getattr(bpy, "app", None), "binary_path", "") or ""
+        if bin_raw:
+            bin_p = Path(bin_raw).resolve()
+            for cand in (
+                bin_p.parent / "lib" / "occt" / lib_name,
+                bin_p.parent.parent / "Resources" / "lib" / "occt" / lib_name,
+                bin_p.parent.parent / "lib" / "occt" / lib_name,
+            ):
+                if not _is_system_root_or_prefix(cand.parent.parent.parent):
+                    c = _emit(cand)
+                    if c is not None:
+                        yield c
     except Exception:
         pass
+
+    # Bounded bundle-relative search from embedded Python (e.g. <app>/<ver>/python/bin/python*).
+    # Never traverse above the app root or into filesystem roots like /lib/occt or C:\lib\occt.
+    exe = Path(sys.executable).resolve()
+    parents = list(exe.parents)
+    for idx, parent in enumerate(parents[:5]):
+        if _is_system_root_or_prefix(parent):
+            break
+        if parent.name == "Resources":
+            c = _emit(parent / "lib" / "occt" / lib_name)
+            if c is not None:
+                yield c
+            break
+        if parent.name in {"5.3", "5.2", "5.1", "python"} and idx + 1 < len(parents):
+            app_root = parents[idx + 1]
+            if not _is_system_root_or_prefix(app_root):
+                c = _emit(app_root / "lib" / "occt" / lib_name)
+                if c is not None:
+                    yield c
+        if (parent / "lib" / "occt" / lib_name).is_file() and any(
+            (parent / marker).exists()
+            for marker in ("Angelo", "Angelo.exe", "blender", "blender.exe", "5.3", "5.2", "Resources")
+        ):
+            c = _emit(parent / "lib" / "occt" / lib_name)
+            if c is not None:
+                yield c
 
 
 def _load_native_occt():
@@ -48,8 +110,14 @@ def _load_native_occt():
     for cand in _native_occt_candidates():
         if not cand.is_file():
             continue
+        dll_dir_cookie = None
         try:
+            if sys.platform == "win32" and hasattr(os, "add_dll_directory"):
+                dll_dir_cookie = os.add_dll_directory(str(cand.parent))
             lib = ctypes.CDLL(str(cand))
+            if dll_dir_cookie is not None:
+                _DLL_DIR_HANDLES.append(dll_dir_cookie)
+                dll_dir_cookie = None
             lib.angelo_occt_version.argtypes, lib.angelo_occt_version.restype = [], c_cp
             lib.angelo_occt_shape_free.argtypes, lib.angelo_occt_shape_free.restype = [c_vp], None
             lib.angelo_occt_make_box.argtypes = [c_d, c_d, c_d, c_d, c_d, c_d, c_cp, c_i]
@@ -78,6 +146,11 @@ def _load_native_occt():
             _NATIVE_LIB = lib
             return lib
         except OSError:
+            if dll_dir_cookie is not None:
+                try:
+                    dll_dir_cookie.close()
+                except Exception:
+                    pass
             continue
     return None
 

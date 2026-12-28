@@ -244,9 +244,9 @@ ELEMENT_VIEWS = {"Curves": frozenset({"curves", "points", "position_data", "curv
                  # An F-Curve's keys and samples (Keyframe and FCurveSample declare only scalars): a baked take
                  # holds millions, which a link walk would otherwise visit and charge one by one.
                  "FCurve": frozenset({"keyframe_points", "sampled_points"}),
-                 # A shape key's points (ShapeKeyPoint, ShapeKeyBezierPoint, ShapeKeyCurvePoint: declared only as
-                 # UnknownType, values only): a dense mesh's shape keys hold millions.
-                 "ShapeKey": frozenset({"data"})}
+                 # A shape key's points (ShapeKeyPoint, ShapeKeyBezierPoint, ShapeKeyCurvePoint: values only,
+                 # exposed via both ``data`` and ``points`` in Blender 5.3): a dense mesh's shape keys hold millions.
+                 "ShapeKey": frozenset({"data", "points"})}
 _VIEW_NAMES = frozenset().union(*ELEMENT_VIEWS.values(), {"data"})
 
 

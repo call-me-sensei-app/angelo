@@ -36,7 +36,7 @@ NOT_FEATURES = {"attach", "apps_settings"} | set(cd.GROUPS)
 def defined_operators():
     """Every ``bl_idname`` an add-on module defines plus C++ operators required by the guide."""
     found = set()
-    for path in ADDON.glob("*.py"):
+    for path in ADDON.rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "bl_idname" for t in node.targets):
                 if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):

@@ -27,6 +27,7 @@ TITLE = n_("Pipeline, USD & Deep EXR")
 WHY = n_("OpenUSD layers, batch flows, engine assets, heavy-scene proxies & Deep EXR exchange")
 GLYPH = "v30_pipeline"
 _MSG_NO_SEL = n_("Select a mesh object first.")
+_MSG_NO_SPLAT = n_("Select or import a 3DGS PointCloud first.")
 _MSG_NO_SCENE = n_("No active scene available for this card.")
 _MSG_OK = n_("Updated scene proxy / sparse undo state.")
 _MSG_EXR_OK = n_("Exported Deep EXR ({frames} frames) to {folder}.")
@@ -42,13 +43,54 @@ class _V30PipelineSource:
         self.scope = scope
         self.card = None
 
+    @staticmethod
+    def _has_splat_attrs(obj):
+        data = getattr(obj, "data", None)
+        attrs = getattr(data, "attributes", None)
+        return bool(attrs is not None and ("radiance:base" in attrs or "f_dc_0" in attrs))
+
+    def _resolve_splat(self, scene):
+        if scene is None:
+            return None
+        act = self.scope.active() if self.scope else getattr(bpy.context, "active_object", None)
+        if act is not None and act.name in scene.objects:
+            if act.type == "POINTCLOUD":
+                return act
+            if act.type == "MESH" and self._has_splat_attrs(act):
+                return act
+        pcs = [o for o in scene.objects if o.type == "POINTCLOUD"]
+        for pc in pcs:
+            if self._has_splat_attrs(pc):
+                return pc
+        return pcs[0] if pcs else None
+
     def snapshot(self):
         _w, scene, _l = card_scene.scene_and_layer(self.card, self.scope)
         mesh = card_ctx.scope_active_mesh(self.scope)
+        splat = self._resolve_splat(scene)
         cnt = sum(1 for o in scene.objects if o.type == "MESH") if scene else 0
-        kc = card_keep_clear.view_screen([mesh] if mesh is not None else [])
+        tracked = [o for o in (mesh, splat) if o is not None]
+        kc = card_keep_clear.view_screen(tracked)
         out_dir = pal.resolve_project_output_dir("Exports/Pipeline")
-        return card_mod.Snapshot(mesh.name if mesh else "", cnt, kc, out_dir)
+        ocio_view = ""
+        color_issues = 0
+        if scene is not None:
+            try:
+                from .studios.vfx_shot.ops import _audit_scene_color
+                rep = _audit_scene_color(scene)
+                ocio_view = str((rep.get("ocio_view") or {}).get("view_transform") or "")
+                color_issues = int(rep.get("issue_count", 0))
+            except Exception:
+                pass
+        return card_mod.Snapshot(
+            mesh_name=mesh.name if mesh else "",
+            scene_meshes=cnt,
+            keep_clear=kc,
+            default_output_dir=out_dir,
+            splat_name=splat.name if splat else "",
+            vfx_ocio_view=ocio_view,
+            vfx_color_issues=color_issues,
+        )
 
     def apply(self, action, engine, host=None, params=None):
         ctx = card_ctx.make_live_context(self.card, self.scope, host)
@@ -62,6 +104,47 @@ class _V30PipelineSource:
         custom_out = str(p.get("output_dir") or "").strip()
         ckpt_name = str(p.get("checkpoint_name") or "Checkpoint_01").strip() or "Checkpoint_01"
         mesh = card_ctx.scope_active_mesh(self.scope)
+        if action in {
+            "vfx_audit_color", "vfx_fix_color", "vfx_fix_exr", "vfx_set_ocio",
+            "vfx_setup_proj", "vfx_bake_proj", "vfx_gsplat_proxy", "vfx_export_cam",
+        }:
+            from .studios.vfx_shot.ops import apply_vfx_shot_ops
+
+            op_map = {
+                "vfx_audit_color": ("AUDIT_COLOR", {}, iface_("Completed OCIO / ACES color pipeline audit.")),
+                "vfx_fix_color": ("FIX_COLOR", {"fix_exr_output": False}, iface_("Fixed non-color data textures.")),
+                "vfx_fix_exr": ("FIX_COLOR", {"fix_exr_output": True}, iface_("Configured Multi-Layer OpenEXR output & data textures.")),
+                "vfx_set_ocio": ("SET_OCIO_PROFILE", {"ocio_profile": p.get("vfx_ocio_profile", "ACES_2_0")}, iface_("Applied VFX OCIO view transform.")),
+                "vfx_setup_proj": ("SETUP_PROJECTION", {"target_object": mesh.name if mesh else None}, iface_("Created 2.5D feathered camera projection setup.")),
+                "vfx_bake_proj": ("BAKE_PROJECTION", {"target_object": mesh.name if mesh else None, "output_dir": custom_out or None}, iface_("Baked 2.5D projection texture to float32 EXR.")),
+                "vfx_gsplat_proxy": ("SETUP_GSPLAT_SET_EXT", {}, iface_("Created 3DGS shadow-catcher set extension proxy.")),
+                "vfx_export_cam": ("EXPORT_VFX_CAMERA", {"exchange_target": p.get("vfx_exchange_target", "NUKE"), "output_dir": custom_out or None}, iface_("Exported verified VFX camera exchange files.")),
+            }
+            vfx_op, extra, ok_msg = op_map[action]
+            try:
+                rec = apply_vfx_shot_ops(ctx, {"kind": "vfx_shot_ops", "target": None, "parameters": {"operation": vfx_op, **extra}})
+            except (RefusalError, ValueError, OSError, PermissionError) as exc:
+                return (False, "warn", rpt_(_MSG_ERR, reason=str(exc)), "")
+            if not rec.get("ok"):
+                return (False, "warn", str(rec.get("message") or rec.get("error") or action), "")
+            if rec.get("scene_changed"):
+                card_ctx.push_undo(iface_(TITLE))
+            detail = ""
+            m = rec.get("measured") or {}
+            warns = rec.get("warnings") or []
+            if vfx_op == "AUDIT_COLOR":
+                detail = iface_("Issues: {issues} · Audited: {audited}", issues=m.get("issue_count", 0), audited=m.get("audited_images", 0))
+            elif vfx_op == "SET_OCIO_PROFILE":
+                detail = str(m.get("applied_view_transform") or "")
+            elif vfx_op == "EXPORT_VFX_CAMERA":
+                wf_dict = m.get("written_files") or {}
+                detail = ", ".join(sorted(wf_dict.keys()))
+            elif vfx_op == "BAKE_PROJECTION":
+                detail = str(m.get("output_path") or "")
+            elif warns:
+                detail = str(warns[0])
+            kind = "warn" if warns else "success"
+            return (True, kind, ok_msg, detail)
         if action in {"save_ckpt", "restore_ckpt"}:
             try:
                 ckpt_ops.apply_scene_checkpoint(ctx, {
@@ -143,6 +226,35 @@ class _V30PipelineSource:
             })
             card_ctx.push_undo(iface_(TITLE))
             return (True, "success", rpt_(_MSG_OK), "")
+        if action in {"gs_clean", "gs_calibrate", "gs_catcher", "gs_commit"}:
+            splat = self._resolve_splat(ctx.scene)
+            if splat is None:
+                return (False, "warn", rpt_(_MSG_NO_SPLAT), "")
+            from .studios.gsplat_studio.ops import apply_gsplat_studio_ops
+
+            op_map = {
+                "gs_clean": {"operation": "CLEAN", "target_object": splat.name},
+                "gs_calibrate": {"operation": "CALIBRATE_COLOR", "target_object": splat.name, "color_mode": "CAPTURE_FAITHFUL"},
+                "gs_catcher": {"operation": "BUILD_SHADOW_CATCHER", "target_object": splat.name},
+                "gs_commit": {"operation": "COMMIT", "target_object": splat.name},
+            }
+            rec = apply_gsplat_studio_ops(ctx, {"kind": "gsplat_studio_ops", "target": None, "parameters": op_map[action]})
+            if not rec.get("ok"):
+                return (False, "warn", str(rec.get("message") or rec.get("error") or action), "")
+            if rec.get("scene_changed"):
+                card_ctx.push_undo(iface_(TITLE))
+            m = rec.get("measured") or {}
+            warns = rec.get("warnings") or []
+            warn_txt = str(warns[0].get("message") or warns[0].get("code") or "") if (warns and isinstance(warns[0], dict)) else (str(warns[0]) if warns else "")
+            if action == "gs_clean":
+                title = iface_("3DGS Clean: flagged {removed} / {total} floaters on '{name}'.", removed=int(m.get("masked", 0)), total=int(m.get("splats_before", 0)), name=splat.name)
+            elif action == "gs_calibrate":
+                title = iface_("3DGS Color: calibrated '{name}' ({mode}).", name=splat.name, mode=str(m.get("color_mode") or "CAPTURE_FAITHFUL"))
+            elif action == "gs_catcher":
+                title = iface_("3DGS Catcher: built '{catcher}'.", catcher=str(m.get("catcher_name") or "Angelo_GSplat_Catcher"))
+            else:
+                title = iface_("3DGS Commit: kept {kept} splats (removed {deleted}) on '{name}'.", kept=int(m.get("splats_remaining", 0)), deleted=int(m.get("removed", 0)), name=splat.name)
+            return (True, ("warn" if warn_txt else "success"), title, warn_txt)
         if mesh is None:
             return (False, "warn", rpt_(_MSG_NO_SEL), "")
         op = "INCREMENTAL_UNDO_SAVE" if action == "undo_save" else "INCREMENTAL_UNDO_REVERT"
@@ -161,15 +273,21 @@ class _V30PipelineSource:
 
 
 class ANGELO_OT_v30_pipeline_card(bpy.types.Operator):
-    """Open the Pipeline, USD & Deep EXR card"""
+    """Open the Pipeline, USD & VFX card"""
 
     bl_idname = "angelo.v30_pipeline_card"
-    bl_label = "Pipeline, USD & Deep EXR"
-    bl_description = "Open the Pipeline, USD, and Deep EXR card"
+    bl_label = "Pipeline, USD & VFX"
+    bl_description = "Open the Pipeline, USD, VFX Color/Projection, and Deep EXR card"
     bl_options = {"REGISTER"}
+
+    target_tab: bpy.props.StringProperty(default="", options={"SKIP_SAVE"})
 
     def execute(self, context):
         if card_host.is_active(card_mod.KIND):
+            active = card_host.active_card()
+            if active is not None and self.target_tab:
+                active.select_target_tab(self.target_tab)
+                card_host.refresh(card_mod.KIND)
             return {"FINISHED"}
         try:
             scope = card_scene.resolve(context)
@@ -178,6 +296,10 @@ class ANGELO_OT_v30_pipeline_card(bpy.types.Operator):
             return {"CANCELLED"}
         src = _V30PipelineSource(scope)
         card = card_mod.V30PipelineCard(src)
+        from . import workspace_focus
+        wanted_tab = self.target_tab or workspace_focus.preferred_tab_for("v30_pipeline")
+        if wanted_tab:
+            card.select_target_tab(wanted_tab)
         src.card = card
         card_host.request(card, scope=scope)
         card_host.pump(lambda: True)

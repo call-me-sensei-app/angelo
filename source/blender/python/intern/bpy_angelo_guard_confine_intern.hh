@@ -467,6 +467,7 @@ std::string write_key(const std::string &path, bool folder);
 bool write_link_at(const std::string &path);
 bool write_inside(const std::string &key, const std::string &folder);
 bool write_confinement_active();
+std::string global_blendfile_path();
 bool write_in_document_folder(const std::string &key);
 bool too_wide(const std::string &key);
 bool write_script_made_on_the_way(const std::string &plain);

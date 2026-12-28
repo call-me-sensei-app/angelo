@@ -4,6 +4,14 @@
 
 import math
 
+from .garment_pattern_layout import apply_lapel_prefold_and_overlap, shoulder_y_taper_from_outline
+
+
+def _ellipse_perimeter(rx, ry):
+    """Ramanujan perimeter approximation for an ellipse with semi-axes ``rx``, ``ry``."""
+    a, b = max(float(rx), 1e-4), max(float(ry), 1e-4)
+    return math.pi * (3.0 * (a + b) - math.sqrt(max(1e-8, (3.0 * a + b) * (a + 3.0 * b))))
+
 
 def _chain_for_edge_range(edge_chains, n_orig, edge_range, panel_id=""):
     """Walk explicitly forward CCW along closed outline edges from vertex ``i0`` to ``i1`` (strict bounds)."""
@@ -44,11 +52,12 @@ def _sample_chain_by_arc(chain, cum_arc, frac):
 
 
 def resolve_graph_seams(graph, panel_meshes, *, verts_3d=None):
-    """Resolve seams by arc-length with strict indices, AUTO direction, FOLD angles, elastic_ratio & twist telemetry."""
+    """Resolve seams by arc-length with strict indices, AUTO direction, FOLD angles/weights, elastic & telemetry."""
     import numpy as np
 
-    stitches, stitch_rest, stitch_scale = [], [], []
-    vert_puckering, fold_edge_angles, seam_edge_elastic = {}, {}, {}
+    stitches, stitch_rest, stitch_scale, stitch_seam_ids, stitch_kinds = [], [], [], [], []
+    weldable_stitches, weldable_seam_ids, closure_pairs, button_pairs, zipper_pairs = [], [], [], [], []
+    vert_puckering, fold_edge_angles, fold_edge_weights, seam_edge_elastic = {}, {}, {}, {}
     seam_metrics = []
     by_id = {pm["id"]: pm for pm in panel_meshes}
 
@@ -113,10 +122,13 @@ def resolve_graph_seams(graph, panel_meshes, *, verts_3d=None):
 
         if kind == "FOLD":
             fold_rad = math.radians(max(-180.0, min(180.0, float(seam.get("fold_angle_deg") or 90.0))))
+            fold_w = max(0.5, min(40.0, float(seam.get("fold_stiffness_mult") or 10.0)))
             off_a = pma["vert_offset"]
             for k in range(len(ch_a) - 1):
                 u_v, w_v = off_a + ch_a[k], off_a + ch_a[k + 1]
-                fold_edge_angles[(min(u_v, w_v), max(u_v, w_v))] = fold_rad
+                ek = (min(u_v, w_v), max(u_v, w_v))
+                fold_edge_angles[ek] = fold_rad
+                fold_edge_weights[ek] = max(fold_edge_weights.get(ek, 0.0), fold_w)
             seam_metrics.append({
                 "id": sid, "panel_a": pa_id, "panel_b": pb_id, "seam_kind": kind,
                 "length_a_mm": round(len_a * 1000.0, 1), "length_b_mm": round(len_b * 1000.0, 1),
@@ -142,6 +154,21 @@ def resolve_graph_seams(graph, panel_meshes, *, verts_3d=None):
                 stitches.append((va, vb))
                 stitch_rest.append(rest_m)
                 stitch_scale.append(sc)
+                stitch_seam_ids.append(sid)
+                ck = "BUTTON" if kind == "BUTTONS" else kind
+                stitch_kinds.append(ck)
+                if kind in ("BUTTONS", "ZIPPER"):
+                    closure_pairs.append({
+                        "a": int(va), "b": int(vb), "kind": ck, "seam_id": sid,
+                        "rest": round(float(rest_m), 5), "scale": round(float(sc), 4),
+                    })
+                    if kind == "BUTTONS":
+                        button_pairs.append((va, vb))
+                    else:
+                        zipper_pairs.append((va, vb))
+                else:
+                    weldable_stitches.append((va, vb))
+                    weldable_seam_ids.append(sid)
                 added += 1
             if puck > 1e-4:
                 vert_puckering[va] = max(vert_puckering.get(va, 0.0), puck)
@@ -155,13 +182,130 @@ def resolve_graph_seams(graph, panel_meshes, *, verts_3d=None):
         })
     return {
         "stitches": np.asarray(stitches, dtype=np.int32).reshape(-1, 2) if stitches else np.zeros((0, 2), dtype=np.int32),
+        "weldable_stitches": np.asarray(weldable_stitches, dtype=np.int32).reshape(-1, 2) if weldable_stitches else np.zeros((0, 2), dtype=np.int32),
+        "weldable_seam_ids": weldable_seam_ids,
+        "closure_pairs": closure_pairs,
+        "button_pairs": np.asarray(button_pairs, dtype=np.int32).reshape(-1, 2) if button_pairs else np.zeros((0, 2), dtype=np.int32),
+        "zipper_pairs": np.asarray(zipper_pairs, dtype=np.int32).reshape(-1, 2) if zipper_pairs else np.zeros((0, 2), dtype=np.int32),
         "stitch_rest": np.asarray(stitch_rest, dtype=np.float32),
         "stitch_scale": np.asarray(stitch_scale, dtype=np.float32),
+        "stitch_seam_ids": stitch_seam_ids,
+        "stitch_kinds": stitch_kinds,
         "vert_puckering": vert_puckering,
         "fold_edge_angles": fold_edge_angles,
+        "fold_edge_weights": fold_edge_weights,
         "seam_edge_elastic": seam_edge_elastic,
         "seam_metrics": seam_metrics,
     }
+
+
+def _arm_polyline(body_frame, side_key, sgn, cx, cy, z0, h, rx_sh):
+    """Return ``(shoulder, elbow, wrist)`` polyline and ``(r_sh, r_el, r_wr)`` radii for an arm side."""
+    import numpy as np
+
+    arm_paths = getattr(body_frame, "arm_paths", None) or {}
+    arm_radii = getattr(body_frame, "arm_radii", None) or {}
+    raw = arm_paths.get(side_key)
+    pts = None
+    if raw is not None and len(raw) >= 2:
+        arr = np.asarray(raw, dtype=np.float64)
+        if arr.ndim == 2 and arr.shape[1] == 3 and np.all(np.isfinite(arr)):
+            if len(arr) >= 3:
+                pts = arr[:3].copy()
+            else:
+                pts = np.vstack([arr[0], 0.5 * (arr[0] + arr[1]), arr[1]])
+            if float(np.linalg.norm(pts[2] - pts[0])) <= 0.05 * h:
+                pts = None
+    if pts is None:
+        arm_y = float(getattr(body_frame, "arm_y_" + side_key, cy))
+        ang = max(-0.35, min(1.25, float(getattr(body_frame, "arm_angle_" + side_key, 0.69))))
+        sh = np.array([cx + sgn * (rx_sh * 0.96), arm_y,
+                       float(getattr(body_frame, "z_shoulder", z0 + 0.788 * h)) - 0.010 * h], dtype=np.float64)
+        d = np.array([sgn * math.cos(ang), 0.0, -math.sin(ang)], dtype=np.float64)
+        d /= max(float(np.linalg.norm(d)), 1e-8)
+        pts = np.vstack([sh, sh + 0.165 * h * d, sh + 0.335 * h * d])
+
+    r_raw = arm_radii.get(side_key)
+    if r_raw is not None and len(r_raw) >= 3:
+        r_arr = np.maximum(0.022, np.asarray(r_raw[:3], dtype=np.float64))
+    else:
+        r0 = max(0.032 * h, 0.34 * rx_sh)
+        r_arr = np.array([r0, r0 * 0.83, r0 * 0.62], dtype=np.float64)
+    return pts, r_arr
+
+
+def _local_u_profile(u, v, u_min, u_max, v_min, v_max, u_span, v_span):
+    """Estimate local horizontal span and midpoint as a smooth function of ``v``."""
+    import numpy as np
+
+    bins = np.linspace(v_min, v_max, 9)
+    u_lo = np.array([
+        float(u[np.abs(v - bv) <= v_span * 0.14].min()) if np.any(np.abs(v - bv) <= v_span * 0.14) else u_min
+        for bv in bins
+    ])
+    u_hi = np.array([
+        float(u[np.abs(v - bv) <= v_span * 0.14].max()) if np.any(np.abs(v - bv) <= v_span * 0.14) else u_max
+        for bv in bins
+    ])
+    loc_span = np.maximum(np.interp(v, bins, u_hi - u_lo), u_span * 0.35)
+    loc_mid = np.interp(v, bins, 0.5 * (u_lo + u_hi))
+    return loc_span, loc_mid
+
+
+def _place_arm_panel(u, v, u_min, u_max, v_min, v_max, u_span, v_span, placement, rad_off, body_frame, cx, cy, z0, h, rx_sh):
+    """Sweep an arm/cuff panel smoothly along the full ``[shoulder, elbow, wrist]`` arm polyline at true ``v_span``."""
+    import numpy as np
+
+    sgn = 1.0 if placement in ("ARM_L", "CUFF_L") else -1.0
+    side_key = "l" if sgn > 0 else "r"
+    (sh, el, wr), arm_r = _arm_polyline(body_frame, side_key, sgn, cx, cy, z0, h, rx_sh)
+    dv_up, dv_fo = el - sh, wr - el
+    up_len = max(float(np.linalg.norm(dv_up)), 1e-4)
+    fo_len = max(float(np.linalg.norm(dv_fo)), 1e-4)
+    tot_len = up_len + fo_len
+    u_up, u_fo = dv_up / up_len, dv_fo / fo_len
+
+    t_along = (v_max - v) / v_span
+    if placement in ("CUFF_L", "CUFF_R"):
+        s_len = min(v_span, 0.09 * h)
+        s_start = max(0.06 * h, tot_len - s_len * 0.90)
+    else:
+        s_start = 0.004
+        # Preserve true sleeve pattern length — never squash past 115% arm length!
+        s_len = float(v_span)
+
+    s_arr = s_start + t_along * s_len
+    s_up = np.minimum(s_arr, up_len)
+    s_fo = np.clip(s_arr - up_len, 0.0, fo_len)
+    s_hang = np.maximum(s_arr - tot_len, 0.0)
+    # Excess sleeve length past the wrist hangs smoothly toward gravity without axial compression.
+    u_hang = u_fo * 0.45 + np.array([0.0, 0.0, -0.893], dtype=np.float64)
+    u_hang /= max(float(np.linalg.norm(u_hang)), 1e-8)
+    base_pt = sh[None, :] + s_up[:, None] * u_up[None, :] + s_fo[:, None] * u_fo[None, :] + s_hang[:, None] * u_hang[None, :]
+    blend = np.clip(0.5 + (s_arr - up_len) / max(2.0 * float(arm_r[1]), 0.06), 0.0, 1.0)
+    axes = u_up[None, :] + blend[:, None] * (u_fo - u_up)[None, :]
+    if np.any(s_hang > 0.0):
+        h_blend = np.clip(s_hang / max(2.0 * float(arm_r[2]), 0.05), 0.0, 1.0)
+        axes = axes + h_blend[:, None] * (u_hang[None, :] - axes)
+    axes /= np.maximum(np.linalg.norm(axes, axis=1, keepdims=True), 1e-8)
+
+    fwd_ref = np.array([0.0, -1.0, 0.0], dtype=np.float64)
+    ortho_up = np.cross(fwd_ref[None, :], axes) * sgn
+    up_n = np.linalg.norm(ortho_up, axis=1, keepdims=True)
+    deg = up_n[:, 0] < 1e-5
+    if np.any(deg):
+        ortho_up[deg] = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        up_n = np.linalg.norm(ortho_up, axis=1, keepdims=True)
+    ortho_up /= np.maximum(up_n, 1e-8)
+    ortho_front = np.cross(axes, ortho_up) * sgn
+    ortho_front /= np.maximum(np.linalg.norm(ortho_front, axis=1, keepdims=True), 1e-8)
+
+    loc_span, loc_mid = _local_u_profile(u, v, u_min, u_max, v_min, v_max, u_span, v_span)
+    r_body = np.interp(s_arr, [0.0, up_len, tot_len], arm_r)
+    r_pat = loc_span / (math.tau * 0.94)
+    r_loc = np.maximum(r_body + rad_off + 0.006, r_pat)
+    phi = np.clip((u - loc_mid) / loc_span, -0.5, 0.5) * math.tau * 0.94
+    return base_pt + r_loc[:, None] * (np.cos(phi)[:, None] * ortho_up + np.sin(phi)[:, None] * ortho_front)
 
 
 def place_panel_3d(pts_2d_m, panel, body_frame=None, *, panel_index=0):
@@ -195,43 +339,76 @@ def place_panel_3d(pts_2d_m, panel, body_frame=None, *, panel_index=0):
     rx_sh = float(body_frame.shoulder_half_x)
     z_samples = np.linspace(z0 + 0.50 * h, z0 + 0.78 * h, 9)
     _, _, srx_arr, sry_arr = body_frame.sample_slice(z_samples)
-    rx_t = float(max(np.median(srx_arr), min(float(srx_arr.max()), rx_sh * 1.06))) + rad_off + 0.028
-    ry_t = float(sry_arr.max()) + rad_off + 0.032
-    z_top_torso = z0 + 0.848 * h
+    rx_t = float(max(np.median(srx_arr), min(float(srx_arr.max()), rx_sh * 1.02))) + rad_off + 0.008
+    ry_t = float(np.percentile(sry_arr, 85)) + rad_off + 0.010
+    z_neck = float(np.clip(getattr(body_frame, "z_neck", z0 + 0.848 * h), z0 + 0.78 * h, z0 + 0.88 * h))
+    z_sh = float(getattr(body_frame, "z_shoulder", z0 + 0.815 * h))
+    z_waist = float(np.clip(getattr(body_frame, "z_waist", z0 + 0.56 * h), z0 + 0.48 * h, z0 + 0.66 * h))
+    z_crotch = float(np.clip(getattr(body_frame, "z_crotch", z0 + 0.45 * h), z0 + 0.36 * h, z0 + 0.52 * h))
+    # Top of torso panels must clear the trapezius/deltoid skin crown (~3-4% h above joint center z_neck/z_shoulder)
+    # so front/back shoulder seams meet OVER the shoulder instead of colliding across chest/deltoid flesh.
+    z_top_torso = min(z0 + 0.905 * h, max(z_neck + 0.032 * h, z_sh + 0.044 * h))
+    perim_t = _ellipse_perimeter(rx_t, ry_t)
     out = np.zeros((len(pts_2d_m), 3), dtype=np.float64)
 
     if placement in ("TORSO_FRONT", "WAIST_FRONT", "POCKET_FRONT"):
-        extra = 0.026 if placement == "POCKET_FRONT" else 0.0
+        extra = 0.020 if placement == "POCKET_FRONT" else 0.0
         if panel.get("height_frac") is not None:
             z_base = z0 + float(panel["height_frac"]) * h
         elif placement == "WAIST_FRONT":
-            z_base = z_top_torso - 0.34 * h - v_span
+            z_base = z_waist - v_span * 0.5
         elif placement == "POCKET_FRONT":
             z_base = z_top_torso - 0.315 * h
         else:
             z_base = z_top_torso - v_span
         z_v = z_base + v_rel
         _, _, z_rx, z_ry = body_frame.sample_slice(np.clip(z_v, z0 + 0.1 * h, z0 + 0.90 * h))
-        ry_eff = np.maximum(z_ry + rad_off + 0.022, ry_t * 0.82) + extra
-        rx_eff = np.maximum(np.minimum(z_rx, rx_sh * 1.12) + rad_off + 0.022, rx_t) + extra
+        ry_eff = np.maximum(z_ry + rad_off + 0.008, ry_t * 0.78) + extra
+        rx_eff = np.maximum(np.minimum(z_rx, rx_sh * 1.06) + rad_off + 0.008, rx_t * 0.88) + extra
         ang0 = -0.5 * math.pi + math.radians(float(panel.get("around_deg") or 0.0))
-        ang_span = min(math.pi * 0.90, u_span / max(0.5 * (rx_t + ry_t), 0.14))
+        ang_span = min(math.pi * 0.96, (u_span / max(perim_t, 0.35)) * math.tau)
         th = ang0 + (u_rel / max(u_span, 1e-4)) * ang_span
-        out[:, 0], out[:, 1], out[:, 2] = cx + rx_eff * np.cos(th), cy + ry_eff * np.sin(th), z_v
+        if placement == "TORSO_FRONT":
+            y_tap, z_lift = shoulder_y_taper_from_outline(u, th, z_v, z_base, u_min, u_max, v_min, v_max, panel)
+        else:
+            y_tap, z_lift = 1.0, 0.0
+        out[:, 0], out[:, 1], out[:, 2] = cx + rx_eff * np.cos(th), cy + ry_eff * y_tap * np.sin(th), z_v + z_lift
+        if placement == "TORSO_FRONT":
+            out = apply_lapel_prefold_and_overlap(out, pts_2d_m, panel, body_frame)
     elif placement in ("TORSO_BACK", "WAIST_BACK"):
         if panel.get("height_frac") is not None:
             z_base = z0 + float(panel["height_frac"]) * h
         elif placement == "WAIST_BACK":
-            z_base = z_top_torso - 0.34 * h - v_span
+            z_base = z_waist - v_span * 0.5
         else:
             z_base = z_top_torso - v_span
         z_v = z_base + v_rel
         _, _, z_rx, z_ry = body_frame.sample_slice(np.clip(z_v, z0 + 0.1 * h, z0 + 0.90 * h))
-        ry_eff = np.maximum(z_ry + rad_off + 0.022, ry_t * 0.82)
-        rx_eff = np.maximum(np.minimum(z_rx, rx_sh * 1.12) + rad_off + 0.022, rx_t)
-        ang_span = min(math.pi * 0.90, u_span / max(0.5 * (rx_t + ry_t), 0.14))
-        th = 0.5 * math.pi + (u_rel / max(u_span, 1e-4)) * ang_span
-        out[:, 0], out[:, 1], out[:, 2] = cx + rx_eff * np.cos(th), cy + ry_eff * np.sin(th), z_v
+        ry_eff = np.maximum(z_ry + rad_off + 0.008, ry_t * 0.78)
+        rx_eff = np.maximum(np.minimum(z_rx, rx_sh * 1.06) + rad_off + 0.008, rx_t * 0.88)
+        ang0 = 0.5 * math.pi + math.radians(float(panel.get("around_deg") or 0.0))
+        ang_span = min(math.pi * 0.96, (u_span / max(perim_t, 0.35)) * math.tau)
+        th = ang0 + (u_rel / max(u_span, 1e-4)) * ang_span
+        if placement == "TORSO_BACK":
+            y_tap, z_lift = shoulder_y_taper_from_outline(u, th, z_v, z_base, u_min, u_max, v_min, v_max, panel)
+        else:
+            y_tap, z_lift = 1.0, 0.0
+        out[:, 0], out[:, 1], out[:, 2] = cx + rx_eff * np.cos(th), cy + ry_eff * y_tap * np.sin(th), z_v + z_lift
+    elif placement == "COLLAR":
+        ncx_a, ncy_a, nrx_a, nry_a = body_frame.sample_slice(np.array([z_neck]))
+        ncx, ncy = float(ncx_a[0]), float(ncy_a[0])
+        rx_n = max(0.060, min(float(nrx_a[0]), rx_sh * 0.54)) + rad_off + 0.006
+        ry_n = max(0.060, min(float(nry_a[0]), rx_sh * 0.52)) + rad_off + 0.006
+        perim_n = _ellipse_perimeter(rx_n, ry_n)
+        ang0 = 0.5 * math.pi + math.radians(float(panel.get("around_deg") or 0.0))
+        ang_span = min(math.tau * 0.92, (u_span / max(perim_n, 0.28)) * math.tau)
+        th = ang0 + (u_rel / max(u_span, 1e-4)) * ang_span
+        vf = np.clip(v_rel / v_span, 0.0, 1.0)
+        flare = 1.0 + 0.20 * vf
+        z_base = (z0 + float(panel["height_frac"]) * h) if panel.get("height_frac") is not None else (z_top_torso - 0.012)
+        out[:, 0] = ncx + rx_n * flare * np.cos(th)
+        out[:, 1] = ncy + ry_n * flare * np.sin(th)
+        out[:, 2] = z_base + v_rel * 0.72
     elif placement in ("HOOD_L", "HOOD_R"):
         sgn = 1.0 if placement == "HOOD_L" else -1.0
         z_base = z_top_torso + 0.008
@@ -244,50 +421,11 @@ def place_panel_3d(pts_2d_m, panel, body_frame=None, *, panel_index=0):
         out[:, 1] = cy + 0.035 + 0.055 * vf + r_h * 1.10 * (0.55 + 0.45 * dome) * np.sin(th)
         out[:, 2] = z_base + v_rel * 0.90
     elif placement in ("ARM_L", "ARM_R", "CUFF_L", "CUFF_R"):
-        sgn = 1.0 if placement in ("ARM_L", "CUFF_L") else -1.0
-        side_key = "l" if sgn > 0 else "r"
-        r_arm = max(0.074, rx_t * 0.34) + rad_off * 0.8
-        arm_y = float(getattr(body_frame, "arm_y_" + side_key, cy))
-        ang = max(-0.35, min(1.25, float(getattr(body_frame, "arm_angle_" + side_key, 0.69))))
-        sh_x = cx + sgn * (rx_sh * 0.96)
-        sh_z = float(getattr(body_frame, "z_shoulder", z0 + 0.788 * h)) - 0.010 * h
-        arm_dir = np.array([sgn * math.cos(ang), 0.0, -math.sin(ang)], dtype=np.float64)
-        arm_paths = getattr(body_frame, "arm_paths", None) or {}
-        if side_key in arm_paths and len(arm_paths[side_key]) >= 2:
-            sh_pt = np.asarray(arm_paths[side_key][0], dtype=np.float64)
-            end_pt = np.asarray(arm_paths[side_key][-1], dtype=np.float64)
-            dv = end_pt - sh_pt
-            dn = float(np.linalg.norm(dv))
-            if dn > 0.05 * h:
-                sh_x, arm_y, sh_z = float(sh_pt[0]), float(sh_pt[1]), float(sh_pt[2])
-                arm_dir = dv / dn
-        else:
-            arm_dir /= max(float(np.linalg.norm(arm_dir)), 1e-8)
-        t_along = (v_max - v) / v_span
-        s_start, s_len = (0.224 * h, min(0.052 * h, v_span)) if placement in ("CUFF_L", "CUFF_R") else (0.004, min(0.220 * h, v_span * 0.88))
-        if placement in ("CUFF_L", "CUFF_R"):
-            r_arm *= 0.92
-        bins = np.linspace(v_min, v_max, 9)
-        u_lo = np.array([float(u[np.abs(v - bv) <= v_span * 0.14].min()) if np.any(np.abs(v - bv) <= v_span * 0.14) else u_min for bv in bins])
-        u_hi = np.array([float(u[np.abs(v - bv) <= v_span * 0.14].max()) if np.any(np.abs(v - bv) <= v_span * 0.14) else u_max for bv in bins])
-        loc_span = np.maximum(np.interp(v, bins, u_hi - u_lo), u_span * 0.35)
-        loc_mid = np.interp(v, bins, 0.5 * (u_lo + u_hi))
-        r_loc = np.maximum(0.064, r_arm * (loc_span / u_span))
-        fwd_ref = np.array([0.0, -1.0, 0.0], dtype=np.float64)
-        ortho_up = np.cross(fwd_ref, arm_dir) * sgn
-        if float(np.linalg.norm(ortho_up)) < 1e-5:
-            ortho_up = np.array([0.0, 0.0, 1.0], dtype=np.float64)
-        else:
-            ortho_up /= float(np.linalg.norm(ortho_up))
-        ortho_front = np.cross(arm_dir, ortho_up) * sgn
-        ortho_front /= max(float(np.linalg.norm(ortho_front)), 1e-8)
-        phi = np.clip((u - loc_mid) / loc_span, -0.5, 0.5) * math.tau * 0.94
-        base_pt = np.array([sh_x, arm_y, sh_z])[None, :] + (s_start + t_along * s_len)[:, None] * arm_dir[None, :]
-        out = base_pt + r_loc[:, None] * (np.cos(phi)[:, None] * ortho_up[None, :] + np.sin(phi)[:, None] * ortho_front[None, :])
+        out = _place_arm_panel(u, v, u_min, u_max, v_min, v_max, u_span, v_span, placement, rad_off, body_frame, cx, cy, z0, h, rx_sh)
     elif placement in ("LEG_L", "LEG_R", "POCKET_LEG_L", "POCKET_LEG_R"):
         sgn = 1.0 if placement in ("LEG_L", "POCKET_LEG_L") else -1.0
-        lcx = cx + sgn * (rx_sh * 0.46)
-        r_leg = max(0.072, rx_t * 0.44) + rad_off
+        r_leg = max(0.068, rx_t * 0.42) + rad_off
+        lcx = cx + sgn * max(rx_sh * 0.58, r_leg * 1.04)
         if placement in ("POCKET_LEG_L", "POCKET_LEG_R"):
             z_base = z0 + float(panel.get("height_frac") or 0.31) * h
             r_p = r_leg + 0.018
@@ -296,12 +434,22 @@ def place_panel_3d(pts_2d_m, panel, body_frame=None, *, panel_index=0):
             th = ang_c + sgn * (u_rel / u_span) * ang_span
             out[:, 0], out[:, 1], out[:, 2] = lcx + r_p * np.cos(th), cy + r_p * np.sin(th), z_base + v_rel
         else:
-            z_base = z0 + 0.08 * h
+            z_base = (z0 + float(panel["height_frac"]) * h) if panel.get("height_frac") is not None else max(z0 + 0.025 * h, z_waist - v_span)
+            z_v = z_base + v_rel
+            loc_span, loc_mid = _local_u_profile(u, v, u_min, u_max, v_min, v_max, u_span, v_span)
+            vf = np.clip(v_rel / v_span, 0.0, 1.0)
+            r_min_z = r_leg * (0.68 + 0.34 * vf)
+            r_loc = np.maximum(r_min_z, loc_span / (math.tau * 0.94))
+            hip_t = np.clip((z_v - z_crotch) / max(z_waist - z_crotch, 0.04), 0.0, 1.0)
+            rcx = lcx * (1.0 - 0.16 * hip_t) + cx * (0.16 * hip_t)
             ang_out = 0.0 if sgn > 0 else math.pi
-            phi = (u_rel / u_span) * math.tau * 0.94
-            out[:, 0] = lcx + r_leg * np.cos(ang_out + sgn * phi)
-            out[:, 1] = cy + r_leg * np.sin(ang_out + sgn * phi)
-            out[:, 2] = z_base + v_rel
+            phi = np.clip((u - loc_mid) / loc_span, -0.5, 0.5) * math.tau * 0.94
+            px = rcx + r_loc * np.cos(ang_out + sgn * phi)
+            # Keep leg inseams strictly on their own side of the midline so body pushout never splits them!
+            px = np.maximum(cx + 0.004 * (1.0 - hip_t), px) if sgn > 0 else np.minimum(cx - 0.004 * (1.0 - hip_t), px)
+            out[:, 0] = px
+            out[:, 1] = cy + r_loc * 0.94 * np.sin(ang_out + sgn * phi)
+            out[:, 2] = z_v
     else:
         ang0 = math.radians(float(panel.get("around_deg") or 0.0)) - 0.5 * math.pi
         z_base = z0 + float(panel.get("height_frac") or 0.55) * h

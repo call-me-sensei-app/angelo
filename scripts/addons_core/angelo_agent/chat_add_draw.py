@@ -17,6 +17,7 @@ from itertools import islice
 from . import canvas_rtl, chat_add_layout as layout, chat_add_menu as menu, chat_add_nav as nav
 from . import scissor_rect
 from . import chat_band_overflow, chat_destinations, plus_glyphs, rtl_layout, rtl_text, ui_tokens
+from .ui_shell.navigation import organize_group_page_rows
 from .ui_text import iface_, join, n_, plural_
 
 CHOOSING = ("popup_add_pick", "popup_add_choose", "popup_add_fit")   # Rows that choose a tool Angelo adds at Send.
@@ -301,6 +302,7 @@ def _rows(popup, current, chosen, fit_target, worker, folded=(), overflow=()):
     """The rows of the open page, or the search results (a note when nothing matches)."""
     if current == "page":
         rows = chat_destinations.group_rows(popup["page"], chosen, fit_target, worker, folded)
+        rows = organize_group_page_rows(popup["page"], rows)
     else:
         key = (popup["query"], fit_target, worker, repr(chosen), overflow)   # Searched once per change.
         if popup.get("results_for") != key:

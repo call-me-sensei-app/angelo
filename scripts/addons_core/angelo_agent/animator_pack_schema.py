@@ -8,6 +8,7 @@ from .animator_leg_antipop_math import (
     DEFAULT_MAX_DROP_RATIO,
     DEFAULT_MAX_RATIO,
     DEFAULT_SOFT_RATIO,
+    KEY_MODES as ANTIPOP_KEY_MODES,
     LEG_SCOPES,
     MAX_ANTIPOP_FRAMES,
     MAX_DROP_CAP,
@@ -16,7 +17,16 @@ from .animator_leg_antipop_math import (
     MIN_MAX_RATIO,
     MIN_SOFT_RATIO,
     OPERATIONS as ANTIPOP_OPERATIONS,
+    OUTPUT_MODES as ANTIPOP_OUTPUT_MODES,
     SOLVE_MODES,
+)
+from .animator_pivot_math import (
+    BASE_MOTION_MODES as PIVOT_BASE_MOTION_MODES,
+    MAX_MULTI_PIVOTS,
+    MAX_PIVOT_KEYS,
+    OUTPUT_MODES as PIVOT_OUTPUT_MODES,
+    PIVOT_EASES,
+    PIVOT_SPACES,
 )
 from .animator_path_timing_math import (
     EASE_CHANNEL_SCOPES,
@@ -45,6 +55,8 @@ GHOST_MODES = ("WIREFRAME", "SILHOUETTE", "FACES", "POINTS", "BOTH")
 HANDLE_SIDES = ("LEFT", "RIGHT")
 MOTION_TOOL_OPERATIONS = (
     "TEMP_PIVOT",
+    "MULTI_PIVOT_APPLY",
+    "MULTI_PIVOT_INSPECT",
     "XFORM_HOLD",
     "XFORM_TRANSFER",
     "GLOBAL_OFFSET",
@@ -105,6 +117,9 @@ ANIM_LEG_ANTIPOP_SCHEMA = obj({
     "max_pelvis_drop_ratio": number(0.0, MAX_DROP_CAP, DEFAULT_MAX_DROP_RATIO),
     "solve_mode": enum(SOLVE_MODES, "AUTO"),
     "contact_mode": enum(CONTACT_MODES, "AUTO"),
+    "output_mode": enum(ANTIPOP_OUTPUT_MODES, "BASE"),
+    "key_mode": enum(ANTIPOP_KEY_MODES, "DENSE"),
+    "layer_name": nullable(text(63)),
     "pin_boundaries": nullable({"type": "boolean"}),
     "pelvis_bone": nullable(text(63)),
     "left_foot_bone": nullable(text(63)),
@@ -177,6 +192,21 @@ ANIM_MOTION_TOOLS_SCHEMA = obj({
     "set_name": nullable(text(48)),
     "select_mode": enum(SELECT_SET_MODES, "REPLACE"),
     "set_color": enum(SELECT_SET_COLORS, "BLUE"),
+    "pivots": array(obj({
+        "name": nullable(text(32)),
+        "at": array(number(-10000.0, 10000.0), 3, 3),
+        "space": enum(PIVOT_SPACES, "WORLD"),
+        "axes_deg": nullable(array(number(-3600.0, 3600.0), 3, 3)),
+        "ease": enum(PIVOT_EASES, "SMOOTH"),
+        "keys": array(obj({
+            "frame": integer(-10000, 100000),
+            "rotation_deg": array(number(-3600.0, 3600.0), 3, 3),
+            "slide": nullable(array(number(-10000.0, 10000.0), 3, 3)),
+        }, ["frame", "rotation_deg"]), 2, MAX_PIVOT_KEYS),
+    }, ["at", "keys"]), 0, MAX_MULTI_PIVOTS, []),
+    "base_motion": enum(PIVOT_BASE_MOTION_MODES, "HOLD"),
+    "output_mode": enum(PIVOT_OUTPUT_MODES, "BASE"),
+    "layer_name": nullable(text(63)),
 }, ["operation"])
 
 ANIMATOR_PACK_SCHEMAS = {
@@ -213,7 +243,9 @@ ANIMATOR_PACK_NOTES = {
     ),
     "anim_leg_antipop": (
         "anim_leg_antipop: inspect (operation='INSPECT', read-only) or fix ('APPLY') straight-leg knee popping and "
-        "hyperextension on Angelo IK, external IK (Rigify/MMD), or FK armatures via C1 Soft-IK pelvis/effector easing."
+        "hyperextension on Angelo IK, external IK (Rigify/MMD), or FK armatures via C1 Soft-IK pelvis/effector easing. "
+        "Supports output_mode BASE|OFFSET_LAYER (non-destructive Blender 5.3 OFFSET Action Layer, default layer_name='Leg Anti-Pop') "
+        "and key_mode DENSE|KEYFRAMES_ONLY|CURRENT_FRAME."
     ),
     "anim_sliders": (
         "anim_sliders: applies any of 17 Animbot/Animo-grade keyframe sliders (TWEEN, BLEND_NEIGHBOR, BLEND_DEFAULT, "
@@ -231,8 +263,10 @@ ANIMATOR_PACK_NOTES = {
         "FACE_TRAVEL (auto-orient forward_axis/up_axis along travel tangent, upright or full_3d, signed inward "
         "bank_strength [-2,2], smoothing, Action-bound backup), FACE_TRAVEL_RESTORE (exact curve + static rotation restore), "
         "KNOT_NUDGE & HANDLE_NUDGE (direct 3D knot/Bezier handle edits), SPEED_GHOSTS (standalone Speed Ghosts on any "
-        "MESH or ARMATURE skin with ghost_mode/ghost_step/ghost_use_range/color_by_speed). Also TEMP_PIVOT, XFORM_HOLD, "
-        "XFORM_TRANSFER, GLOBAL_OFFSET, REPATH_EXTRACT, REPATH_APPLY, MIRROR_ANIMATION, SELECTION_SET_*."
+        "MESH or ARMATURE skin with ghost_mode/ghost_step/ghost_use_range/color_by_speed). Also TEMP_PIVOT, "
+        "MULTI_PIVOT_APPLY (ordered chain of clamped rigid contact pivots on one controller with BASE|OFFSET_LAYER output "
+        "& whole/half-frame verification), MULTI_PIVOT_INSPECT (read-only open sessions + suggested heel/toe/edge pivots), "
+        "XFORM_HOLD, XFORM_TRANSFER, GLOBAL_OFFSET, REPATH_EXTRACT, REPATH_APPLY, MIRROR_ANIMATION, SELECTION_SET_*."
     ),
 }
 
@@ -243,7 +277,7 @@ _ARMATURE_DATA_OPS = frozenset({
     "SELECTION_SET_RESET",
     "SELECTION_SET_AUTO_HUMANOID",
 })
-_READ_ONLY_TARGET_OPS = frozenset({"PATH_INSPECT", "SELECTION_SET_INSPECT", "SPEED_GHOSTS"})
+_READ_ONLY_TARGET_OPS = frozenset({"PATH_INSPECT", "SELECTION_SET_INSPECT", "SPEED_GHOSTS", "MULTI_PIVOT_INSPECT"})
 _TIMING_RANGE_OPS = frozenset({"APPLY_EASE_PRESET", "EVEN_SPEED", "FACE_TRAVEL", "PATH_INSPECT"})
 
 
@@ -316,6 +350,26 @@ def canonical_anim_motion_tools(result, _raw):
             raise ValueError(f"anim_motion_tools {op} requires frame")
         if params.get("delta_location") is None:
             raise ValueError(f"anim_motion_tools {op} requires delta_location [dx, dy, dz]")
+    if op == "MULTI_PIVOT_APPLY":
+        pivs = params.get("pivots") or ()
+        if not pivs:
+            raise ValueError("anim_motion_tools MULTI_PIVOT_APPLY requires at least one entry in pivots")
+        all_k_frames = []
+        for p_idx, pv in enumerate(pivs):
+            k_frames = [int(k["frame"]) for k in pv.get("keys", ())]
+            if len(set(k_frames)) < 2:
+                raise ValueError(f"anim_motion_tools MULTI_PIVOT_APPLY pivots[{p_idx}] requires >= 2 distinct key frames")
+            all_k_frames.extend(k_frames)
+        rel = max(0, int(params.get("falloff_frames") or 0))
+        eff_fs = min(all_k_frames) if fs is None else min(int(fs), min(all_k_frames))
+        eff_fe_default = max(all_k_frames) + rel
+        eff_fe = eff_fe_default if fe is None else max(int(fe), eff_fe_default)
+        if eff_fe < eff_fs:
+            raise ValueError("anim_motion_tools frame_end must be >= frame_start")
+        if (eff_fe - eff_fs + 1) > MAX_SPACE_SWITCH_FRAMES:
+            raise ValueError(
+                f"FRAME_BUDGET_EXCEEDED: MULTI_PIVOT_APPLY effective frame range ({eff_fe - eff_fs + 1}) exceeds {MAX_SPACE_SWITCH_FRAMES} frames"
+            )
     if op == "XFORM_TRANSFER" and not params.get("source"):
         raise ValueError("anim_motion_tools XFORM_TRANSFER requires source pointer")
     if op == "REPATH_APPLY" and not params.get("curve"):
@@ -352,7 +406,7 @@ def animator_pack_work_counts(kind, params, base_counts):
         return base_counts
     if kind in ("anim_leg_antipop", "anim_space_switch", "anim_sliders", "anim_motion_tools"):
         op = str(params.get("operation") or "").upper() if kind == "anim_motion_tools" else ""
-        if op in ("PATH_INSPECT", "SELECTION_SET_INSPECT"):
+        if op in ("PATH_INSPECT", "SELECTION_SET_INSPECT", "MULTI_PIVOT_INSPECT"):
             return dict(base_counts)
         fs = params.get("frame_start")
         fe = params.get("frame_end")

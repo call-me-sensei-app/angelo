@@ -14,6 +14,9 @@ LIFT_LOW, LIFT_HIGH = 0.25, 2.5     # Lift relative to the decal's own: under th
 #                                     host at a distance, over the high one it visibly floats.
 NORMAL_TOLERANCE_DEG = 2.0          # Shading normals that differ by more show a seam of light at the decal's edge.
 FULL_COVERAGE = 0.9                 # Under this share of its footprint on the surface, a decal hangs off an edge.
+PLANAR_STRETCH_WARN = 1.20          # Advisory threshold: hint CONFORM wrap in receipt/UI when PLANAR exceeds this.
+PLANAR_STRETCH_LIMIT = 1.50         # Hard low_stretch check limit for PLANAR projection (>48 deg curvature).
+CONFORM_STRETCH_LIMIT = 1.55        # P95 stretch check limit for CONFORM on doubly-curved spheres/saddles.
 
 _VECTOR2 = {"type": "array", "minItems": 2, "maxItems": 2}
 _VECTOR3 = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
@@ -59,6 +62,20 @@ PARAMETERS = {
         "density": {"type": "number", "minimum": 0.0, "maximum": 1e7, "default": 0.0,
                     "description": "Pictures: pixels a metre, one for the whole set; 0: a 1024-pixel side is a "
                                    "tenth of the host's diagonal"},
+        "projection": {"enum": list(decal_spec.PROJECTIONS), "default": "PLANAR",
+                       "description": "PLANAR box projection (<=89.9 deg) or CONFORM isometric surface unfold "
+                                      "(wraps pipes, bottles, corrugated walls & limbs up to 180 deg)"},
+        "angle": {"type": "number", "minimum": 0.0, "maximum": 180.0, "default": 0.0,
+                  "description": "Wrap angle limit in degrees (0 = auto: 80 deg in PLANAR, 175 deg in CONFORM; max 89.9 PLANAR, 180 CONFORM)"},
+        "crease": {"type": "number", "minimum": 0.0, "maximum": 180.0, "default": 75.0,
+                   "description": "CONFORM only: stop wrapping across edges sharper than this angle (degrees)"},
+        "fade": {"type": "number", "minimum": 0.0, "maximum": 180.0, "default": 0.0,
+                 "description": "Facing-angle fade band in degrees (0 = crisp edge; must be <= active angle limit)"},
+        "roughness": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": decal_spec.DEFAULT_ROUGHNESS,
+                      "description": "Image decals with finish='OWN' only: surface roughness override (0..1)"},
+        "normal_strength": {"type": "number", "minimum": 0.0, "maximum": 10.0,
+                            "default": decal_spec.DEFAULT_NORMAL_STRENGTH,
+                            "description": "Relief/normal decals only: normal-map intensity (0..10)"},
     },
 }
 
@@ -66,12 +83,26 @@ PARAMETERS = {
 def to_spec(parameters):
     """The operator's properties as ``decal_spec`` reads them (zero sizes and AUTO mean the defaults)."""
     p = dict(PARAMETERS_DEFAULTS, **parameters)
+    projection = str(p.get("projection", "PLANAR")).upper()
+    raw_angle = p.get("angle")
+    if raw_angle is None or raw_angle == 0.0:
+        angle = 175.0 if projection == "CONFORM" else 80.0
+    else:
+        angle = raw_angle
+    # Forward roughness/normal_strength only when non-default (None resolves to the same default for applicable
+    # kinds in decal_spec.validate, while explicit non-default values on wrong kinds raise self-healing Refused).
+    rough_in = parameters.get("roughness")
+    nstr_in = parameters.get("normal_strength")
+    rough_val = None if (rough_in is not None and abs(float(rough_in) - decal_spec.DEFAULT_ROUGHNESS) <= 1e-4) else rough_in
+    nstr_val = None if (nstr_in is not None and abs(float(nstr_in) - decal_spec.DEFAULT_NORMAL_STRENGTH) <= 1e-4) else nstr_in
     return {"decal": p["decal"], "towards": list(p["towards"]), "at": list(p["at"]) if p["use_at"] else None,
             "offset": list(p["offset"]), "rotation": p["rotation"],
             "size": list(p["size"]) if min(p["size"]) > 0 else None, "depth": p["depth"] or None,
             "opacity": p["opacity"], "finish": None if p["finish"] == "AUTO" else p["finish"],
             "material": p["material"], "columns": p["columns"], "rows": p["rows"], "spacing": list(p["spacing"]),
-            "images": list(p["images"]), "use": p["use"], "mask": p["mask"], "density": p["density"]}
+            "images": list(p["images"]), "use": p["use"], "mask": p["mask"], "density": p["density"],
+            "projection": projection, "angle": angle, "crease": p.get("crease", 75.0),
+            "fade": p.get("fade", 0.0), "roughness": rough_val, "normal_strength": nstr_val}
 
 
 PARAMETERS_DEFAULTS = {name: schema["default"] for name, schema in PARAMETERS["properties"].items()}
@@ -94,6 +125,19 @@ def decal_checks(facts):
     checks.append({"name": "no_decal_fighting", "passed": not facts["same_layer_overlaps"],
                    "detail": ("overlaps %s on the same layer" % ", ".join(facts["same_layer_overlaps"]))
                    if facts["same_layer_overlaps"] else "no overlapping decal shares its layer"})
+    if "stretch" in facts and facts["stretch"] is not None:
+        proj = str(facts.get("projection", "PLANAR")).upper()
+        stretch = float(facts["stretch"])
+        stretch_p95 = float(facts.get("stretch_p95", stretch))
+        if proj == "CONFORM":
+            passed = stretch_p95 <= CONFORM_STRETCH_LIMIT
+            detail = "conform stretch p95 %.2fx (max %.2fx)" % (stretch_p95, stretch)
+        else:
+            passed = stretch_p95 <= PLANAR_STRETCH_LIMIT
+            detail = ("stretch %.2fx (p95 %.2fx) under PLANAR; projection='CONFORM' unfolds curved surfaces "
+                      "without distortion" % (stretch, stretch_p95)) if not passed else (
+                "stretch %.2fx (p95 %.2fx)" % (stretch, stretch_p95))
+        checks.append({"name": "low_stretch", "passed": passed, "detail": detail})
     return checks
 
 
@@ -113,8 +157,19 @@ def placement_checks(parameters, before, after):
 
 
 def placement_receipt(after):
-    return {"decals": [{key: facts[key] for key in ("name", "item", "layer", "faces", "coverage")}
-                       for facts in after["decals"]]}
+    out = []
+    for facts in after["decals"]:
+        entry = {key: facts[key] for key in ("name", "item", "layer", "faces", "coverage")}
+        for key in ("projection", "angle", "crease", "fade", "stretch", "stretch_p95",
+                    "roughness", "normal_strength", "unfold_report"):
+            if key in facts and facts[key] is not None:
+                entry[key] = facts[key]
+        if str(facts.get("projection", "PLANAR")).upper() == "PLANAR" \
+                and float(facts.get("stretch") or 1.0) > PLANAR_STRETCH_WARN:
+            entry["hint"] = ("Surface stretches %.2fx under PLANAR projection; consider projection='CONFORM' "
+                             "to unfold without distortion" % float(facts["stretch"]))
+        out.append(entry)
+    return {"decals": out}
 
 
 # The input bound (break-it S6). A call's time is a cost per copy (its mesh, material and checks) plus one that grows

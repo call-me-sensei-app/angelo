@@ -39,9 +39,11 @@ set(SRC
   bpy_angelo_meshopt.cc
   bpy_angelo_metadata.cc
   bpy_angelo_digest.cc
+  bpy_angelo_decal_unfold.cc
   bpy_angelo_driver_scan.cc
   bpy_angelo_fingerprint.cc
   bpy_angelo_gltf.cc
+  bpy_angelo_gltf_export.cc
   bpy_angelo_listen.cc
   bpy_angelo_listen_install.cc
   bpy_angelo_guard_authority_core.cc
@@ -51,6 +53,7 @@ set(SRC
   bpy_angelo_guard_authority_pointer.cc
   bpy_angelo_guard_authority_tickets.cc
   bpy_angelo_saved.cc
+  bpy_angelo_movie.cc
   bpy_angelo_picture.cc
   bpy_angelo_read.cc
   bpy_angelo_read_geometry_const.cc
@@ -168,6 +171,7 @@ set(SRC
   bpy_angelo_guard_confine_pipeline_ocio.cc
   bpy_angelo_guard_confine_pipeline_ocio_originals.cc
   bpy_angelo_guard_confine_pipeline_oiio.cc
+  bpy_angelo_guard_confine_pipeline_oiio_io.cc
   bpy_angelo_guard_confine_pipeline_sealed.cc
   bpy_angelo_guard_confine_pipeline_slots.cc
   bpy_angelo_guard_confine_pipeline_special.cc
@@ -270,6 +274,7 @@ set(SRC
   bpy_angelo_meshopt.hh
   bpy_angelo_metadata.hh
   bpy_angelo_digest.hh
+  bpy_angelo_decal_unfold.hh
   bpy_angelo_driver_scan.hh
   bpy_angelo_fingerprint.hh
   bpy_angelo_listen.hh
@@ -277,6 +282,7 @@ set(SRC
   bpy_angelo_guard_authority_types.hh
   bpy_angelo_guard_authority_py.hh
   bpy_angelo_saved.hh
+  bpy_angelo_movie.hh
   bpy_angelo_picture.hh
   bpy_angelo_read.hh
   bpy_angelo_read_geometry_const.hh

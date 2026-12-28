@@ -37,7 +37,8 @@ calls MULTIPLE_SCATTERING the more accurate one, and with the sun at or above th
 SINGLE_SCATTERING's in every direction (blue/red 1.3 to 2.1 times as high); aerosol_density replaces dust_density;
 sun_elevation and sun_rotation are radians, and sun_rotation is the sun's bearing seen from above, clockwise from +Y
 (0 toward +Y, pi/2 toward +X). render.engine is BLENDER_EEVEE,
-BLENDER_WORKBENCH or CYCLES (no BLENDER_EEVEE_NEXT). An Action has no fcurves: its F-curves are in channelbags,
+BLENDER_WORKBENCH, CYCLES or ANGELO_UNREAL (Angelo's built-in Unreal 5.9 RenderEngine bridge driving a local UE 5.9
+AgentEditor/UnrealEditor out-of-process over Metal/D3D12/Vulkan; no Epic binaries bundled; no BLENDER_EEVEE_NEXT). An Action has no fcurves: its F-curves are in channelbags,
 bpy_extras.anim_utils.action_get_channelbag_for_slot(action, animation_data.action_slot).fcurves. The Bump node's
 invert is a property, not a socket.""" % RELEASE
 

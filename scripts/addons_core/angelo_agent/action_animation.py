@@ -99,16 +99,21 @@ def add_shape_key(context, obj, operation):
     if len(mesh.vertices) * ((len(key.key_blocks) if key else 0) + 2) > MAX_INDEX_SELECTION * 1024:
         raise RefusalError('Shape keys on this mesh exceed the bounded native capability', code='LIMIT_EXCEEDED')
     if key is None:
-        obj.shape_key_add(name='Basis', from_mix=False)
+        obj.shape_key_add(name='Basis', from_mix=False).value = 0.0
         context.track_id(mesh.shape_keys)
     block = obj.shape_key_add(name=params['name'], from_mix=False)
     if block.name != params['name']:
         raise RefusalError('shape_key_add NAME_TAKEN: the shape key name was suffixed', code='VALIDATION')
-    block.slider_min, block.slider_max = params['slider_min'], params['slider_max']
-    if not block.slider_min <= params['value'] <= block.slider_max:
+    lo, hi = float(params['slider_min']), float(params['slider_max'])
+    if lo >= block.slider_max - 1e-3:
+        block.slider_max, block.slider_min = hi, lo
+    else:
+        block.slider_min, block.slider_max = lo, hi
+    val = float(params['value'])
+    if not (block.slider_min - 1e-6 <= val <= block.slider_max + 1e-6):
         raise RefusalError('The shape key value lies outside its slider range', code='VALIDATION')
-    block.value = params['value']
-    if abs(block.value - params['value']) > 1e-6:
+    block.value = max(float(block.slider_min), min(float(block.slider_max), val))
+    if abs(block.value - val) > 1e-5:
         raise RefusalError('The shape key value lies outside its slider range', code='INTERNAL_ERROR')
     return _readback(obj, operation, shape_keys=[item.name for item in mesh.shape_keys.key_blocks])
 
@@ -122,10 +127,11 @@ def set_shape_key(context, obj, operation):
     animation = key.animation_data
     if animation is not None and len(animation.drivers):
         raise RefusalError('Driven shape keys need reviewed Python', code='UNSUPPORTED')
-    if not block.slider_min <= params['value'] <= block.slider_max:
+    val = float(params['value'])
+    if not (block.slider_min - 1e-6 <= val <= block.slider_max + 1e-6):
         raise RefusalError('The shape key value lies outside its slider range', code='VALIDATION')
-    block.value = params['value']
-    if abs(block.value - params['value']) > 1e-6:
+    block.value = max(float(block.slider_min), min(float(block.slider_max), val))
+    if abs(block.value - val) > 1e-5:
         raise RefusalError('The shape key value lies outside its slider range', code='INTERNAL_ERROR')
     if params['frame'] is not None:
         if animation is not None and animation.action is not None:

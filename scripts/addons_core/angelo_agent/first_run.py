@@ -86,8 +86,16 @@ GENERATION_EXAMPLES = (
 )
 
 
-def suggestions():
-    """Every example the empty chat offers, in order: the scene examples, then the generation ones."""
+def suggestions(profile_id=None):
+    """Every example the empty chat offers, in order: the scene examples (tailored to active Workspace Focus),
+    then the generation ones."""
+    from . import workspace_focus
+
+    pid = profile_id if profile_id is not None else workspace_focus.active_profile_id()
+    if pid != workspace_focus.DEFAULT_PROFILE_ID:
+        prof = workspace_focus.get_profile(pid)
+        if prof.chat_examples:
+            return prof.chat_examples + GENERATION_EXAMPLES
     return EXAMPLES + GENERATION_EXAMPLES
 
 # One quiet tip under the examples, a link to the website's docs section that

@@ -142,6 +142,10 @@ class RegistryTests(unittest.TestCase):
         cd.register(cd.Feature("pixel_art", "Pixel Art", glyph="pixel_art", order=48, operator="angelo.pixel_art"))
         cd.register(cd.Feature("stylized_hair", "Stylized Hair", glyph="stylized_hair", order=49,
                                operator="angelo.stylized_hair_card"))
+        cd.register(cd.Feature("hair_card_studio", "Hair Card Studio", glyph="stylized_hair", order=64,
+                               operator="angelo.hair_card_studio_card"))
+        cd.register(cd.Feature("ref_sandbox", "Reference Studio", glyph="base_mesh", order=57,
+                               operator="angelo.ref_sandbox_card"))
         cd.register(cd.Feature("garment_studio", "Garment Studio", glyph="cloth_refit", order=58,
                                operator="angelo.garment_studio_card"))
         cd.register(cd.Feature("char_conform", "Character Conform", glyph="char_conform", order=58,
@@ -186,7 +190,9 @@ class RegistryTests(unittest.TestCase):
                 ("rig_flesh", "angelo.flesh", 56),
                 ("face_expressions", "angelo.face_card", 50), ("face_controls", "angelo.face_controls", 51),
                 ("face_capture", "angelo.face_capture", 52), ("face_live", "angelo.face_card", 53),
-                ("hand_grab", "angelo.hand_grab_card", 54), ("shape_keys", "angelo.shape_key_card", 55),
+                ("face_eye_motion", "angelo.face_eye_card", 68),
+                ("hand_grab", "angelo.hand_grab_card", 54), ("hand_motion_library", "angelo.hand_motion_card", 66),
+                ("shape_keys", "angelo.shape_key_card", 55),
                 ("rig_transfer", "angelo.rig_transfer_card", 56), ("cloth_refit", "angelo.cloth_refit_card", 57)):
             cd.register(cd.Feature(feature_id, feature_id, glyph="skeleton", order=order, operator=operator))
         cd.register(cd.Feature("ai_motion", "Motion from Words…", glyph="motion", order=46,   # motion_card (2.2.0).

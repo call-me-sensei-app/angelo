@@ -92,6 +92,7 @@ struct MeshletKnnState {
   std::vector<int32_t> ee_knn_next;     /* [num_edges * 4] double-buffer */
   std::vector<float> pos_snapshot;      /* [num_verts * 3] */
   int32_t cfl_age = 0;
+  float last_broad_r = -1.0f;
   bool cfl_dirty = true;
 };
 
@@ -111,6 +112,9 @@ struct CoreState {
   std::vector<float> mass;
   std::vector<uint8_t> pinned;
   std::vector<float> pin_targets;
+  std::vector<float> anchor_weights;
+  std::vector<float> anchor_targets;
+  int32_t has_anchor_weights = 0;
   std::vector<float> stiff_scale;
   std::vector<float> bend_scale;
 
@@ -176,6 +180,48 @@ struct CoreState {
   std::vector<float> body_disp;
   std::vector<uint8_t> body_valid;
 
+  /* Persistent CPU strain-limit scratch, projection flags & ping-pong active-set wake masks. */
+  std::vector<float> pre_proj;
+  std::vector<uint8_t> proj_flag;
+  std::vector<float> sl_dx;
+  std::vector<uint32_t> sl_deg;
+  std::vector<uint8_t> sl_wake_a;
+  std::vector<uint8_t> sl_wake_b;
+
+  /* Opt-in byte-exact deterministic local sleep certificate. */
+  struct LocalSleepState {
+    int32_t delay = 0;
+    int32_t quiet = 0;
+    int32_t guard = 0;
+    bool sleeping = false;
+    bool has_key = false;
+    uint32_t params_key[40] = {};
+    std::vector<float> snap_pos;
+    std::vector<float> snap_vel;
+    std::vector<float> snap_prev_vel;
+    float snap_log_scale[3] = {};
+    AngeloDefStepResult cached_stats = {};
+
+    void wake() {
+      quiet = 0;
+      guard = 3;
+      sleeping = false;
+    }
+    void configure(int32_t quiet_steps) {
+      delay = quiet_steps;
+      wake();
+      has_key = false;
+      if (delay <= 0) {
+        snap_pos.clear();
+        snap_pos.shrink_to_fit();
+        snap_vel.clear();
+        snap_vel.shrink_to_fit();
+        snap_prev_vel.clear();
+        snap_prev_vel.shrink_to_fit();
+      }
+    }
+  } sleep;
+
   /* Detected cloth self-collision candidate pairs for current substep. */
   std::vector<int32_t> vt_pairs; /* [count * 2]: (v, tri_idx) */
   std::vector<int32_t> ee_pairs; /* [count * 2]: (edge_a, edge_b) */
@@ -185,6 +231,33 @@ struct CoreState {
   MetalContext *metal = nullptr;
   CudaContext *cuda = nullptr;
 };
+
+/* Read-only zero-copy view of an AngeloDefBvh for internal spatial traversal (prism witness). */
+struct BvhRawView {
+  const float *verts = nullptr;
+  const int32_t *tris = nullptr;
+  const int32_t *tri_order = nullptr;
+  const BvhNode *nodes = nullptr;
+  const float *face_nrm = nullptr;
+  int32_t num_verts = 0;
+  int32_t num_tris = 0;
+  int32_t num_nodes = 0;
+};
+
+bool bvh_get_raw_view(const AngeloDefBvh *bvh, BvhRawView &out);
+bool bvh_needs_rebuild(const AngeloDefBvh *bvh);
+void parallel_for_dispatch(
+    int32_t count, int32_t min_chunk, void (*fn)(void *, int32_t, int32_t), void *ctx);
+
+template<typename Fn>
+inline void parallel_for_range(int32_t count, int32_t min_chunk, Fn &&fn) {
+  auto *p = &fn;
+  parallel_for_dispatch(
+      count,
+      min_chunk,
+      [](void *ctx, int32_t beg, int32_t end) { (*static_cast<decltype(p)>(ctx))(beg, end); },
+      const_cast<void *>(static_cast<const void *>(p)));
+}
 
 /* Meshlet-kNN & BVH broadphase helpers. */
 void build_collider_bvh(CoreState &st);
@@ -214,6 +287,7 @@ MetalContext *metal_create(CoreState &st);
 void metal_destroy(MetalContext *ctx);
 bool metal_sync_colliders(MetalContext *ctx, const CoreState &st);
 void metal_sync_pins(MetalContext *ctx, const CoreState &st);
+void metal_sync_anchors(MetalContext *ctx, const CoreState &st);
 void metal_sync_positions(MetalContext *ctx, const CoreState &st);
 int32_t metal_detect_pairs_debug(
     MetalContext *ctx, const CoreState &st, float radius,
@@ -222,6 +296,7 @@ void metal_sync_rest_state(MetalContext *ctx, const CoreState &st);
 void metal_sync_cloth_aniso(MetalContext *ctx, const CoreState &st);
 void metal_sync_mass(MetalContext *ctx, const CoreState &st);
 void metal_sync_grab(MetalContext *ctx, const CoreState &st);
+void metal_advance_sleep_cfl_age(MetalContext *ctx, int32_t substeps);
 int32_t metal_step_frame(
     MetalContext *ctx, CoreState &st, const AngeloDefParams &p,
     float *out_pos, AngeloDefStepResult *stats);
@@ -233,16 +308,28 @@ int32_t metal_neural_forward_eval(
 #endif
 
 #if defined(ANGELO_DEF_HAS_CUDA)
+struct CudaMlContext;
 bool cuda_query_info(AngeloDefBackendInfo *info);
+CudaMlContext *cuda_ml_create(
+    int32_t num_verts, const float *inv_mass,
+    int32_t num_edges, const int32_t *edges, const float *edge_rest, const float *edge_alpha,
+    int32_t num_bends, const int32_t *bends, const float *bend_rest, const float *bend_alpha,
+    int32_t num_seams, const int32_t *seams, const float *seam_rest, const float *seam_alpha);
+void cuda_ml_destroy(CudaMlContext *ctx);
+bool cuda_ml_xpbd_project(
+    CudaMlContext *ctx, float *pos,
+    int32_t iters, float stretch_boost, float bend_boost, float seam_boost);
 CudaContext *cuda_create(CoreState &st);
 void cuda_destroy(CudaContext *ctx);
-void cuda_sync_colliders(CudaContext *ctx, const CoreState &st);
+bool cuda_sync_colliders(CudaContext *ctx, const CoreState &st);
 void cuda_sync_pins(CudaContext *ctx, const CoreState &st);
+void cuda_sync_anchors(CudaContext *ctx, const CoreState &st);
 void cuda_sync_positions(CudaContext *ctx, const CoreState &st);
 void cuda_sync_rest_state(CudaContext *ctx, const CoreState &st);
 void cuda_sync_cloth_aniso(CudaContext *ctx, const CoreState &st);
 void cuda_sync_mass(CudaContext *ctx, const CoreState &st);
 void cuda_sync_grab(CudaContext *ctx, const CoreState &st);
+void cuda_advance_sleep_cfl_age(CudaContext *ctx, int32_t substeps);
 int32_t cuda_detect_pairs_debug(
     CudaContext *ctx, const CoreState &st, float radius,
     int32_t *out_vt, int32_t max_vt, int32_t *out_ee, int32_t max_ee, int32_t *out_counts);

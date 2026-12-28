@@ -118,6 +118,23 @@ Using the CLI
 3. To work with the scene, connect the agent in Angelo (Preferences > AI Providers > External AI apps) and use its
    MCP tools (``external_mcp.rst``).
 
+Direct headless Python CLI (``-b``)
+-----------------------------------
+
+To run custom Python scripts directly against the Angelo binary without a GUI while keeping Angelo operators
+(``bpy.ops.angelo.*``) and Cycles available under ``--factory-startup``, pass ``--addons angelo_agent,cycles``::
+
+   # macOS
+   /Applications/Angelo.app/Contents/MacOS/Angelo -b --factory-startup --addons angelo_agent,cycles --python script.py
+
+   # Windows
+   "%LOCALAPPDATA%\Programs\Angelo\angelo.exe" -b --factory-startup --addons angelo_agent,cycles --python script.py
+
+   # Linux
+   ./Angelo-<version>-linux-x64/angelo -b --factory-startup --addons angelo_agent,cycles --python script.py
+
+Without ``--addons angelo_agent,cycles``, ``--factory-startup`` skips enabling the built-in ``angelo_agent`` add-on.
+
 The client finds ``<state>/cli/endpoint.json`` through ``--state-dir``, then ``ANGELO_STATE_DIR``,
 ``BLENDER_USER_CONFIG``/``angelo-agent``, ``BLENDER_USER_RESOURCES``/``config/angelo-agent``, then Angelo's
 default user-config directory (``app_identity.rst``). The label is ``--client``, else ``ANGELO_CLIENT``, else

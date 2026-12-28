@@ -49,7 +49,8 @@ class FakeMoGraphSource:
 
 class MoGraphFieldsHostTests(unittest.TestCase):
     def test_all_five_mograph_schemas_and_rules(self):
-        self.assertEqual(len(FIELD_TYPES), 10)
+        self.assertEqual(len(FIELD_TYPES), 11)
+        self.assertIn("OBJECT", FIELD_TYPES)
         op_f = validate_operation({
             "kind": "mograph_field_stack",
             "target": MESH,

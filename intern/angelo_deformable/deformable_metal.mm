@@ -38,6 +38,9 @@ struct StepUniformsHost {
   int32_t grab_count;
   float grab_tx, grab_ty, grab_tz;
   float grab_k, grab_max_f;
+  int32_t has_anchor_weights;
+  float settle_damping;
+  float vel_sleep_eps;
 };
 
 struct MeshletUniformsHost {
@@ -46,6 +49,10 @@ struct MeshletUniformsHost {
   int32_t max_vt_pairs, max_ee_pairs, force_rebuild;
   float radius, broad_r, cfl_thresh2;
   int32_t pad0, pad1, pad2;
+};
+
+struct StrainPassInfoHost {
+  int32_t num_verts, pass, cur_off, next_off;
 };
 
 struct SharedDeviceState {
@@ -272,10 +279,11 @@ struct MetalContext {
 
   /* Dynamic vertex state buffers (MTLResourceStorageModeShared -> zero copy on Apple Silicon) */
   id<MTLBuffer> b_pos = nil, b_prev_sub = nil, b_prev_iter = nil, b_inert = nil, b_cand = nil;
-  id<MTLBuffer> b_sl_dx = nil, b_sl_cnt = nil;
+  id<MTLBuffer> b_sl_dx = nil, b_sl_cnt = nil, b_sl_wake = nil, b_proj_flag = nil;
   id<MTLBuffer> b_grab_verts = nil, b_grab_weights = nil, b_grab_offsets = nil;
   id<MTLBuffer> b_vel = nil, b_prev_vel = nil;
   id<MTLBuffer> b_mass = nil, b_pinned = nil, b_pin_targets = nil;
+  id<MTLBuffer> b_anchor_weights = nil, b_anchor_targets = nil;
   id<MTLBuffer> b_stiff_sc = nil, b_bend_sc = nil;
   id<MTLBuffer> b_grad = nil, b_diag_h = nil;
   id<MTLBuffer> b_hist_grad = nil, b_hist_dx = nil, b_dx_tmp = nil;
@@ -310,6 +318,7 @@ struct MetalContext {
   id<MTLBuffer> b_edge_dead = nil;
   int32_t num_meshlets = 0, num_superboxes = 0, num_edge_meshlets = 0, num_edge_superboxes = 0;
   int32_t max_vt_pairs = 0, max_ee_pairs = 0;
+  float last_broad_r = -1.0f;
   bool cfl_dirty = true;
 
   /* Neural weights & activation buffers */
@@ -537,6 +546,7 @@ static void encode_neural_pass(
     [enc setBuffer:ctx->b_cand offset:0 atIndex:9];
     [enc setBuffer:ctx->b_grad offset:0 atIndex:10];
     [enc setBuffer:ctx->b_diag_h offset:0 atIndex:11];
+    [enc setBuffer:ctx->b_proj_flag offset:0 atIndex:12];
     dispatch_1d(enc, g_shared.p_dir_finish, V);
     [enc endEncoding];
   }
@@ -583,6 +593,8 @@ MetalContext *metal_create(CoreState &st) {
     ctx->b_cand = req_buf(nullptr, static_cast<size_t>(V) * 3 * sizeof(float));
     ctx->b_sl_dx = req_buf(nullptr, static_cast<size_t>(V) * 3 * sizeof(uint32_t));
     ctx->b_sl_cnt = req_buf(nullptr, static_cast<size_t>(V) * sizeof(uint32_t));
+    ctx->b_sl_wake = req_buf(nullptr, static_cast<size_t>(V) * 2 * sizeof(uint32_t));
+    ctx->b_proj_flag = req_buf(nullptr, static_cast<size_t>(V));
     ctx->b_grab_verts = req_buf(st.grab_verts.data(), st.grab_verts.size() * sizeof(int32_t));
     ctx->b_grab_weights = req_buf(st.grab_weights.data(), st.grab_weights.size() * sizeof(float));
     ctx->b_grab_offsets = req_buf(st.grab_offsets.data(), st.grab_offsets.size() * sizeof(float));
@@ -591,6 +603,8 @@ MetalContext *metal_create(CoreState &st) {
     ctx->b_mass = req_buf(st.mass.data(), st.mass.size() * sizeof(float));
     ctx->b_pinned = req_buf(st.pinned.data(), st.pinned.size());
     ctx->b_pin_targets = req_buf(st.pin_targets.data(), st.pin_targets.size() * sizeof(float));
+    ctx->b_anchor_weights = req_buf(st.anchor_weights.data(), st.anchor_weights.size() * sizeof(float));
+    ctx->b_anchor_targets = req_buf(st.anchor_targets.data(), st.anchor_targets.size() * sizeof(float));
     ctx->b_stiff_sc = req_buf(st.stiff_scale.data(), st.stiff_scale.size() * sizeof(float));
     ctx->b_bend_sc = req_buf(st.bend_scale.data(), st.bend_scale.size() * sizeof(float));
     ctx->b_grad = req_buf(nullptr, static_cast<size_t>(V) * 3 * sizeof(float));
@@ -833,6 +847,12 @@ void metal_sync_pins(MetalContext *ctx, const CoreState &st) {
   std::memcpy(ctx->b_pin_targets.contents, st.pin_targets.data(), st.pin_targets.size() * sizeof(float));
 }
 
+void metal_sync_anchors(MetalContext *ctx, const CoreState &st) {
+  if (!ctx) return;
+  std::memcpy(ctx->b_anchor_weights.contents, st.anchor_weights.data(), st.anchor_weights.size() * sizeof(float));
+  std::memcpy(ctx->b_anchor_targets.contents, st.anchor_targets.data(), st.anchor_targets.size() * sizeof(float));
+}
+
 void metal_sync_positions(MetalContext *ctx, const CoreState &st) {
   if (!ctx) return;
   std::memcpy(ctx->b_pos.contents, st.pos.data(), st.pos.size() * sizeof(float));
@@ -855,6 +875,10 @@ static void encode_meshlet_broadphase(
   mu.force_rebuild = force_rebuild ? 1 : 0;
   mu.radius = radius;
   mu.broad_r = std::max(radius * 1.95f, 0.014f);
+  if (std::fabs(mu.broad_r - ctx->last_broad_r) > 1e-6f) {
+    mu.force_rebuild = 1;
+    ctx->last_broad_r = mu.broad_r;
+  }
   const float cfl_t = 0.38f * std::max(radius, mu.broad_r - radius);
   mu.cfl_thresh2 = cfl_t * cfl_t;
 
@@ -1066,6 +1090,18 @@ void metal_sync_grab(MetalContext *ctx, const CoreState &st) {
   }
 }
 
+void metal_advance_sleep_cfl_age(MetalContext *ctx, int32_t substeps) {
+  if (!ctx || !ctx->b_cfl_state || !ctx->b_cfl_state.contents) return;
+  uint32_t *cfl = static_cast<uint32_t *>(ctx->b_cfl_state.contents);
+  uint32_t age = cfl[3];
+  if (age > 0u) {
+    for (int32_t s = 0; s < substeps; ++s) {
+      age = (age >= 6u) ? 1u : (age + 1u);
+    }
+    cfl[3] = age;
+  }
+}
+
 int32_t metal_neural_forward_eval(
     MetalContext *ctx, CoreState & /*st*/,
     const float *grad_cur, const float *grad_prev, const float *prev_dx,
@@ -1074,6 +1110,14 @@ int32_t metal_neural_forward_eval(
   if (!ctx || !ctx->has_weights) return -1;
   @autoreleasepool {
     const size_t v3_bytes = static_cast<size_t>(ctx->V) * 3 * sizeof(float);
+    /* Preserve live GPU optimizer history so diagnostic eval never clobbers session state. */
+    std::vector<float> saved_hg(static_cast<size_t>(ctx->V) * 3);
+    std::vector<float> saved_hd(static_cast<size_t>(ctx->V) * 3);
+    float saved_ls[3];
+    std::memcpy(saved_hg.data(), ctx->b_hist_grad.contents, v3_bytes);
+    std::memcpy(saved_hd.data(), ctx->b_hist_dx.contents, v3_bytes);
+    std::memcpy(saved_ls, ctx->b_log_scale.contents, sizeof(saved_ls));
+
     std::memcpy(ctx->b_grad.contents, grad_cur, v3_bytes);
     std::memcpy(ctx->b_hist_grad.contents, grad_prev, v3_bytes);
     std::memcpy(ctx->b_hist_dx.contents, prev_dx, v3_bytes);
@@ -1085,17 +1129,24 @@ int32_t metal_neural_forward_eval(
     u.max_log_scale = max_log_scale;
 
     id<MTLCommandBuffer> cb = [g_shared.queue commandBuffer];
-    if (!cb) return -1;
+    if (!cb) {
+      std::memcpy(ctx->b_hist_grad.contents, saved_hg.data(), v3_bytes);
+      std::memcpy(ctx->b_hist_dx.contents, saved_hd.data(), v3_bytes);
+      std::memcpy(ctx->b_log_scale.contents, saved_ls, sizeof(saved_ls));
+      return -1;
+    }
     encode_neural_pass(cb, ctx, u, ctx->b_grad, ctx->b_hist_grad, ctx->b_hist_dx, 0);
     [cb commit];
     [cb waitUntilCompleted];
-    if (cb.status != MTLCommandBufferStatusCompleted) {
-      return -1;
+    const bool ok = (cb.status == MTLCommandBufferStatusCompleted);
+    if (ok) {
+      std::memcpy(out_dx, ctx->b_dx_tmp.contents, v3_bytes);
+      std::memcpy(out_log_scale, ctx->b_log_scale.contents, 3 * sizeof(float));
     }
-
-    std::memcpy(out_dx, ctx->b_dx_tmp.contents, v3_bytes);
-    std::memcpy(out_log_scale, ctx->b_log_scale.contents, 3 * sizeof(float));
-    return 0;
+    std::memcpy(ctx->b_hist_grad.contents, saved_hg.data(), v3_bytes);
+    std::memcpy(ctx->b_hist_dx.contents, saved_hd.data(), v3_bytes);
+    std::memcpy(ctx->b_log_scale.contents, saved_ls, sizeof(saved_ls));
+    return ok ? 0 : -1;
   }
 }
 
@@ -1134,9 +1185,10 @@ int32_t metal_step_frame(
     u.joint_body_dat = p.joint_body_dat;
     u.has_prev_col = ctx->has_prev_col ? 1 : 0;
 
+    const float settle_d = std::max(0.0f, std::min(1.0f, p.settle_damping));
     u.sub_dt = sub_dt;
     u.inv_dt2 = 1.0f / std::max(sub_dt * sub_dt, 1e-10f);
-    u.damp = std::exp(-std::max(0.0f, p.air_damping) * sub_dt * 8.0f);
+    u.damp = std::exp(-(std::max(0.0f, p.air_damping) * 8.0f + settle_d * 24.0f) * sub_dt);
     u.tri_ke = p.tri_ke; u.tri_ka = p.tri_ka; u.bend_k = p.bend_k;
     u.tet_mu = p.tet_mu; u.tet_lam = p.tet_lam;
     u.stitch_k = p.stitch_k; u.attach_k = p.attach_k;
@@ -1158,6 +1210,9 @@ int32_t metal_step_frame(
     u.grab_tz = st.grab_target[2];
     u.grab_k = st.grab_stiffness;
     u.grab_max_f = st.grab_max_force;
+    u.has_anchor_weights = st.has_anchor_weights;
+    u.settle_damping = settle_d;
+    u.vel_sleep_eps = std::max(0.0f, p.vel_sleep_eps);
     u.inv_substeps = 1.0f / static_cast<float>(substeps);
     const float cheb_rho = (!use_nn && p.chebyshev_rho > 0.0f) ? std::min(0.992f, p.chebyshev_rho) : 0.0f;
 
@@ -1224,6 +1279,7 @@ int32_t metal_step_frame(
           [enc setBuffer:ctx->b_frac offset:0 atIndex:7];
           [enc setBuffer:ctx->b_trunc_cnt offset:0 atIndex:8];
           [enc setBuffer:ctx->b_body_disp offset:0 atIndex:9];
+          [enc setBuffer:ctx->b_proj_flag offset:0 atIndex:10];
           dispatch_1d(enc, g_shared.p_dat_init, V);
           [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
           if (p.self_collision) {
@@ -1290,6 +1346,8 @@ int32_t metal_step_frame(
           [enc setBuffer:ctx->b_body_valid offset:0 atIndex:10];
           [enc setBuffer:ctx->b_grad offset:0 atIndex:11];
           [enc setBuffer:ctx->b_diag_h offset:0 atIndex:12];
+          [enc setBuffer:ctx->b_anchor_weights offset:0 atIndex:13];
+          [enc setBuffer:ctx->b_anchor_targets offset:0 atIndex:14];
           dispatch_1d(enc, g_shared.p_vgrad, V);
           [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
 
@@ -1395,17 +1453,20 @@ int32_t metal_step_frame(
           [enc setBuffer:ctx->b_pinned offset:0 atIndex:4];
           [enc setBuffer:ctx->b_cand offset:0 atIndex:5];
           [enc setBuffer:ctx->b_prev_iter offset:0 atIndex:6];
+          [enc setBuffer:ctx->b_proj_flag offset:0 atIndex:7];
           dispatch_1d(enc, g_shared.p_analytical, V);
           [enc endEncoding];
         }
 
-        /* B2. Optional pre-DAT unilateral tensile edge strain limiter on GPU */
+        /* B2. Optional pre-DAT unilateral tensile edge strain limiter on GPU (active-set wake mask) */
         if (u.strain_limit > 1.0f && st.num_edges > 0 && st.num_tets == 0) {
           id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
           for (int32_t pass = 0; pass < 4; ++pass) {
-            [enc setBytes:&V length:sizeof(V) atIndex:0];
+            StrainPassInfoHost sp{V, pass, (pass & 1) ? 0 : V, (pass & 1) ? V : 0};
+            [enc setBytes:&sp length:sizeof(sp) atIndex:0];
             [enc setBuffer:ctx->b_sl_dx offset:0 atIndex:1];
             [enc setBuffer:ctx->b_sl_cnt offset:0 atIndex:2];
+            [enc setBuffer:ctx->b_sl_wake offset:0 atIndex:3];
             dispatch_1d(enc, g_shared.p_strain_zero, V);
             [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
 
@@ -1418,13 +1479,19 @@ int32_t metal_step_frame(
             [enc setBuffer:ctx->b_edge_dead offset:0 atIndex:6];
             [enc setBuffer:ctx->b_sl_dx offset:0 atIndex:7];
             [enc setBuffer:ctx->b_sl_cnt offset:0 atIndex:8];
+            [enc setBytes:&sp length:sizeof(sp) atIndex:9];
+            [enc setBuffer:ctx->b_sl_wake offset:0 atIndex:10];
             dispatch_1d(enc, g_shared.p_strain_accum, st.num_edges);
             [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
 
-            [enc setBytes:&V length:sizeof(V) atIndex:0];
+            [enc setBytes:&sp length:sizeof(sp) atIndex:0];
             [enc setBuffer:ctx->b_cand offset:0 atIndex:1];
             [enc setBuffer:ctx->b_sl_dx offset:0 atIndex:2];
             [enc setBuffer:ctx->b_sl_cnt offset:0 atIndex:3];
+            [enc setBuffer:ctx->b_sl_wake offset:0 atIndex:4];
+            [enc setBytes:&u length:sizeof(u) atIndex:5];
+            [enc setBuffer:ctx->b_pinned offset:0 atIndex:6];
+            [enc setBuffer:ctx->b_proj_flag offset:0 atIndex:7];
             dispatch_1d(enc, g_shared.p_strain_apply, V);
             [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
           }
@@ -1444,6 +1511,7 @@ int32_t metal_step_frame(
           [enc setBuffer:ctx->b_frac offset:0 atIndex:7];
           [enc setBuffer:ctx->b_trunc_cnt offset:0 atIndex:8];
           [enc setBuffer:ctx->b_body_disp offset:0 atIndex:9];
+          [enc setBuffer:ctx->b_proj_flag offset:0 atIndex:10];
           dispatch_1d(enc, g_shared.p_dat_init, V);
           [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
 
@@ -1485,6 +1553,8 @@ int32_t metal_step_frame(
           [enc setBuffer:ctx->b_hist_dx offset:0 atIndex:6];
           [enc setBuffer:ctx->b_trunc_cnt offset:0 atIndex:7];
           [enc setBuffer:ctx->b_prev_iter offset:0 atIndex:8];
+          [enc setBuffer:ctx->b_pinned offset:0 atIndex:9];
+          [enc setBuffer:ctx->b_proj_flag offset:0 atIndex:10];
           dispatch_1d(enc, g_shared.p_dat_apply, V);
           [enc endEncoding];
         }
@@ -1499,6 +1569,7 @@ int32_t metal_step_frame(
         [enc setBuffer:ctx->b_pinned offset:0 atIndex:3];
         [enc setBuffer:ctx->b_vel offset:0 atIndex:4];
         [enc setBuffer:ctx->b_prev_vel offset:0 atIndex:5];
+        [enc setBuffer:ctx->b_proj_flag offset:0 atIndex:6];
         dispatch_1d(enc, g_shared.p_update_vel, V);
         [enc endEncoding];
       }
@@ -1515,6 +1586,11 @@ int32_t metal_step_frame(
     const float *gpu_pos = static_cast<const float *>(ctx->b_pos.contents);
     std::memcpy(st.pos.data(), gpu_pos, static_cast<size_t>(V) * 3 * sizeof(float));
     std::memcpy(st.vel.data(), ctx->b_vel.contents, static_cast<size_t>(V) * 3 * sizeof(float));
+    std::memcpy(st.prev_vel.data(), ctx->b_prev_vel.contents, static_cast<size_t>(V) * 3 * sizeof(float));
+    if (use_nn) {
+      std::memcpy(st.hist_grad.data(), ctx->b_hist_grad.contents, static_cast<size_t>(V) * 3 * sizeof(float));
+      std::memcpy(st.hist_dx.data(), ctx->b_hist_dx.contents, static_cast<size_t>(V) * 3 * sizeof(float));
+    }
     std::memcpy(st.log_scale, ctx->b_log_scale.contents, 3 * sizeof(float));
     if (!st.col_verts.empty()) {
       st.col_prev_verts = st.col_verts;
@@ -1676,7 +1752,7 @@ bool metal_ml_xpbd_project(
     };
 
     for (int32_t it = 0; it < iters; ++it) {
-      encode_group(ctx->b_seams, ctx->b_seam_rest, ctx->b_seam_alpha, ctx->b_seam_lam, ctx->S, seam_boost, 0.0f, 1.02f);
+      encode_group(ctx->b_seams, ctx->b_seam_rest, ctx->b_seam_alpha, ctx->b_seam_lam, ctx->S, seam_boost, 0.0f, 0.0f);
       encode_group(ctx->b_edges, ctx->b_edge_rest, ctx->b_edge_alpha, ctx->b_edge_lam, ctx->E, stretch_boost, 0.0f, 0.0f);
       encode_group(ctx->b_bends, ctx->b_bend_rest, ctx->b_bend_alpha, ctx->b_bend_lam, ctx->B, bend_boost, 0.82f, 1.18f);
     }

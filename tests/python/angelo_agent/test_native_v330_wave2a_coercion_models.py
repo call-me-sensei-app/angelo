@@ -125,13 +125,13 @@ class ModelRegistryAndFamilyFallbackTests(unittest.TestCase):
 
 
 class NeonXhighUnlockAndErrorsTests(unittest.TestCase):
-    def test_provider_specs_unlocks_xhigh_on_subscription_neon_only(self):
+    def test_provider_specs_unlocks_xhigh_on_neon_across_subscription_and_api(self):
         sub = {m["id"]: m for m in provider_specs.BASE_SPECS["gemini_subscription"]["models"]}
         self.assertEqual((sub["gemini-4-neon"]["efforts"], sub["gemini-4-carbon"]["efforts"]),
                          (["low", "medium", "high", "xhigh"], ["low", "medium", "high"]))
         api = {m["id"]: m for m in provider_specs.BASE_SPECS["gemini_api"]["models"]}
         self.assertEqual((api["gemini-4-neon"]["efforts"], api["gemini-4-carbon"]["efforts"]),
-                         (["low", "medium", "high"], ["low", "medium", "high"]))
+                         (["low", "medium", "high", "xhigh"], ["low", "medium", "high"]))
 
     def test_antigravity_session_configures_and_verifies_neon_xhigh(self):
         opts = _acp_config_options(models=[("gemini-4-carbon", "Gemini 4 Carbon"), ("gemini-4-neon", "Gemini 4 Neon")],

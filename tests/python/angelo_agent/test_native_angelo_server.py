@@ -18,7 +18,14 @@ sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 sys.path.insert(0, str(ROOT / "scripts/angelo"))
 
 import angelo_server  # noqa: E402
-from angelo_agent import server_pool, server_worker, server_worker_session  # noqa: E402
+import angelo_server_mcp  # noqa: E402
+from angelo_agent import (  # noqa: E402
+    server_pool,
+    server_session,
+    server_worker,
+    server_worker_ops,
+    server_worker_session,
+)
 
 
 class FakeWorker:
@@ -112,6 +119,112 @@ class AngeloServerHostTests(unittest.TestCase):
             result = {"post": {"preview": {"attached": True, "path": view["path"], "views": [view]}}}
             server_worker_session._collect_confined_images(result, store, [job_dir])
             self.assertEqual(result["images_b64"], ["iVBORw0KGgo="])
+
+    def test_downscaled_post_preview_attaches_only_small_view(self):
+        import base64
+        with tempfile.TemporaryDirectory() as td:
+            job_dir = Path(td).resolve() / "job-small"
+            host = server_worker.ServerWorkerHost(None, None, job_dir.parent, (), stateful=True)
+            store = host.observation_store(str(job_dir))
+            full_path = job_dir / "full_preview.png"
+            full_path.write_bytes(b"\x89PNG\r\n\x1a\nFULL")
+            small = store.new_observation("small", data=b"\x89PNG\r\n\x1a\nSM")
+            result = {"post": {"preview": {"attached": True, "path": str(full_path), "views": [small]}}}
+            server_worker_session._collect_confined_images(result, store, [job_dir])
+            expected_small = base64.b64encode(b"\x89PNG\r\n\x1a\nSM").decode("ascii")
+            self.assertEqual(result["images_b64"], [expected_small])
+            self.assertTrue(full_path.is_file())
+
+            # Fallback to post.preview.path when no observation views were carried.
+            fallback = {"post": {"preview": {"attached": True, "path": str(full_path)}}}
+            server_worker_session._collect_confined_images(fallback, store, [job_dir])
+            expected_full = base64.b64encode(b"\x89PNG\r\n\x1a\nFULL").decode("ascii")
+            self.assertEqual(fallback["images_b64"], [expected_full])
+
+    def test_stateless_scene_program_post_preview_uses_uuid_store_and_collects_images(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from angelo_agent import native_programs, post_review, program_context, program_run
+
+        class _FakeJob:
+            id = "job-1"
+            ready_to_commit = True
+            closed = False
+            result = None
+
+            def poll(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as td:
+            job_dir = Path(td).resolve() / "job-stateless"
+            job_dir.mkdir()
+            fake_bpy = SimpleNamespace(context=SimpleNamespace(scene=SimpleNamespace(objects=[])))
+
+            def _fake_run_post(post_spec, *, window=None, workspace_root=None, references=None, alias_map=None):
+                view = references.new_observation("iso", data=b"\x89PNG\r\n\x1a\n")
+                return {
+                    "ok": True,
+                    "completed": ["preview"],
+                    "preview": {"attached": True, "path": view["path"], "views": [view]},
+                }
+
+            payload = {
+                "program": {
+                    "operations": [{"kind": "create_primitive", "target": None, "parameters": {"primitive": "CUBE"}}],
+                    "post": {"preview": {"views": ["ISO"], "attach": "small", "shading": "RENDERED"}},
+                },
+            }
+            with patch.object(native_programs, "begin", return_value=_FakeJob()), \
+                 patch.object(program_context, "settle"), \
+                 patch.object(native_programs, "commit_job", return_value={"status": "committed", "success": True}), \
+                 patch.object(program_run, "extract_created_aliases", return_value={}), \
+                 patch.object(post_review, "run_post", side_effect=_fake_run_post):
+                out = server_worker_ops.op_scene_program(fake_bpy, None, payload, job_dir, ())
+
+            self.assertEqual(out["images_b64"], ["iVBORw0KGgo="])
+            self.assertEqual(out["png_b64"], "iVBORw0KGgo=")
+            self.assertEqual(out["post"]["preview"]["views"][0]["png_b64"], "iVBORw0KGgo=")
+
+    def test_mcp_and_codex_extract_nested_images_without_duplicates(self):
+        envelope = {
+            "ok": True,
+            "op": "session_tool",
+            "result": {
+                "views": [{"id": "v1", "png_b64": "AAA"}, {"id": "v2", "png_b64": "BBB"}],
+                "png_b64": "AAA",
+                "images_b64": ["AAA", "BBB"],
+            },
+        }
+        cleaned, mcp_imgs = angelo_server_mcp._extract_images(envelope)
+        self.assertEqual(mcp_imgs, ["AAA", "BBB"])
+        self.assertNotIn("png_b64", json.dumps(cleaned))
+        self.assertNotIn("images_b64", json.dumps(cleaned))
+
+        codex = server_session.tool_result_to_codex_content(envelope)
+        self.assertTrue(codex["success"])
+        items = codex["contentItems"]
+        self.assertEqual(items[0]["type"], "inputText")
+        self.assertNotIn("png_b64", items[0]["text"])
+        self.assertNotIn("images_b64", items[0]["text"])
+        self.assertEqual(
+            [it["imageUrl"] for it in items[1:]],
+            ["data:image/png;base64,AAA", "data:image/png;base64,BBB"],
+        )
+
+    def test_detect_render_engines_uses_gpu_backend_preference_when_build_options_lack_flags(self):
+        from types import SimpleNamespace
+        fake_gpu_bpy = SimpleNamespace(
+            app=SimpleNamespace(build_options=SimpleNamespace()),
+            context=SimpleNamespace(preferences=SimpleNamespace(system=SimpleNamespace(gpu_backend="METAL"))),
+        )
+        self.assertIn("BLENDER_EEVEE", server_worker._detect_render_engines(fake_gpu_bpy, environ={}))
+        self.assertEqual(server_worker._detect_render_engines(fake_gpu_bpy, environ={"ANGELO_CPU_ONLY": "1"}), ["CYCLES"])
+
+        fake_cpu_bpy = SimpleNamespace(
+            app=SimpleNamespace(build_options=SimpleNamespace()),
+            context=SimpleNamespace(preferences=SimpleNamespace(system=SimpleNamespace(gpu_backend=""))),
+        )
+        self.assertEqual(server_worker._detect_render_engines(fake_cpu_bpy, environ={}), ["CYCLES"])
 
     def test_warm_pool_recycle_and_http_routes(self):
         with tempfile.TemporaryDirectory() as td:

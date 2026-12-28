@@ -62,6 +62,8 @@ static void init_data(ModifierData *md)
 {
   BooleanModifierData *bmd = reinterpret_cast<BooleanModifierData *>(md);
   INIT_DEFAULT_STRUCT_AFTER(bmd, modifier);
+  /* Angelo: default new Boolean modifiers to the watertight Manifold solver across all OSes. */
+  bmd->solver = eBooleanModifierSolver_Manifold;
 }
 
 static bool is_disabled(const Scene * /*scene*/, ModifierData *md, bool /*use_render_params*/)

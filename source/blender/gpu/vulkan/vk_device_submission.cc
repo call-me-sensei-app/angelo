@@ -115,6 +115,9 @@ bool VKDevice::wait_for_timeline(TimelineValue timeline)
 
 void VKDevice::wait_queue_idle()
 {
+  if (!is_initialized_ || vk_queue_ == VK_NULL_HANDLE || queue_mutex_ == nullptr) {
+    return;
+  }
   std::scoped_lock lock(*queue_mutex_);
   functions.vkQueueWaitIdle(vk_queue_);
 }
@@ -243,9 +246,15 @@ void VKDevice::submission_runner(VKDevice *device)
       num_nodes = 0;
 
       {
-        std::scoped_lock lock_queue(*device->queue_mutex_);
-        device->functions.vkQueueSubmit(
-            device->vk_queue_, 1, &vk_submit_info, submit_task->signal_fence);
+        if (device->queue_mutex_ != nullptr) {
+          std::scoped_lock lock_queue(*device->queue_mutex_);
+          device->functions.vkQueueSubmit(
+              device->vk_queue_, 1, &vk_submit_info, submit_task->signal_fence);
+        }
+        else {
+          device->functions.vkQueueSubmit(
+              device->vk_queue_, 1, &vk_submit_info, submit_task->signal_fence);
+        }
       }
       command_buffers_in_use.append_timeline(submit_task->timeline, vk_command_buffer);
       vk_command_buffer = VK_NULL_HANDLE;
@@ -282,8 +291,13 @@ void VKDevice::submission_runner(VKDevice *device)
 
   /* Clear command buffers and pool */
   {
-    std::scoped_lock lock(*device->queue_mutex_);
-    device->functions.vkDeviceWaitIdle(device->vk_device_);
+    if (device->queue_mutex_ != nullptr) {
+      std::scoped_lock lock(*device->queue_mutex_);
+      device->functions.vkDeviceWaitIdle(device->vk_device_);
+    }
+    else {
+      device->functions.vkDeviceWaitIdle(device->vk_device_);
+    }
   }
   command_buffers_in_use.remove_old(UINT64_MAX, [&](VkCommandBuffer vk_command_buffer) {
     command_buffers_unused.append(vk_command_buffer);

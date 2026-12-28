@@ -129,9 +129,14 @@ DRWData **GPU_viewport_data_get(GPUViewport *viewport)
   return &viewport->draw_data;
 }
 
-static void gpu_viewport_textures_create(GPUViewport *viewport)
+static void gpu_viewport_textures_free(GPUViewport *viewport);
+
+static void gpu_viewport_textures_create(GPUViewport *viewport, const bool borrowed_depth = false)
 {
   int *size = viewport->size;
+  if (size[0] <= 0 || size[1] <= 0) {
+    return;
+  }
   float const empty_pixel[4] = {0.0f, 0.0f, 0.0f, 0.0f};
   eGPUTextureUsage usage = GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_ATTACHMENT;
 
@@ -148,8 +153,12 @@ static void gpu_viewport_textures_create(GPUViewport *viewport)
     viewport->color_overlay_tx[0] = GPU_texture_create_2d(
         "dtxl_color_overlay", UNPACK2(size), 1, gpu::TextureFormat::SRGBA_8_8_8_8, usage, nullptr);
 
-    GPU_texture_clear(viewport->color_render_tx[0], GPU_DATA_FLOAT, empty_pixel);
-    GPU_texture_clear(viewport->color_overlay_tx[0], GPU_DATA_FLOAT, empty_pixel);
+    if (viewport->color_render_tx[0] != nullptr) {
+      GPU_texture_clear(viewport->color_render_tx[0], GPU_DATA_FLOAT, empty_pixel);
+    }
+    if (viewport->color_overlay_tx[0] != nullptr) {
+      GPU_texture_clear(viewport->color_overlay_tx[0], GPU_DATA_FLOAT, empty_pixel);
+    }
   }
 
   if ((viewport->flag & GPU_VIEWPORT_STEREO) != 0 && viewport->color_render_tx[1] == nullptr) {
@@ -166,8 +175,12 @@ static void gpu_viewport_textures_create(GPUViewport *viewport)
                                                           usage,
                                                           nullptr);
 
-    GPU_texture_clear(viewport->color_render_tx[1], GPU_DATA_FLOAT, empty_pixel);
-    GPU_texture_clear(viewport->color_overlay_tx[1], GPU_DATA_FLOAT, empty_pixel);
+    if (viewport->color_render_tx[1] != nullptr) {
+      GPU_texture_clear(viewport->color_render_tx[1], GPU_DATA_FLOAT, empty_pixel);
+    }
+    if (viewport->color_overlay_tx[1] != nullptr) {
+      GPU_texture_clear(viewport->color_overlay_tx[1], GPU_DATA_FLOAT, empty_pixel);
+    }
   }
 
   /* Can be shared with #GPUOffscreen. */
@@ -182,11 +195,20 @@ static void gpu_viewport_textures_create(GPUViewport *viewport)
                                                    GPU_TEXTURE_USAGE_FORMAT_VIEW,
                                                nullptr);
     const float depth_clear = 0.0f;
-    GPU_texture_clear(viewport->depth_tx, GPU_DATA_FLOAT, &depth_clear);
+    if (viewport->depth_tx != nullptr) {
+      GPU_texture_clear(viewport->depth_tx, GPU_DATA_FLOAT, &depth_clear);
+    }
   }
 
   if (!viewport->depth_tx || !viewport->color_render_tx[0] || !viewport->color_overlay_tx[0]) {
-    GPU_viewport_free(viewport);
+    /* Never free `viewport` itself here: callers retain ownership and check
+     * `GPU_viewport_color_texture(viewport, 0)` after binding. Free only the
+     * viewport-owned textures and leave `size` invalid so the next bind retries. */
+    if (borrowed_depth) {
+      viewport->depth_tx = nullptr;
+    }
+    gpu_viewport_textures_free(viewport);
+    viewport->size[0] = viewport->size[1] = -1;
   }
 }
 
@@ -242,7 +264,7 @@ void GPU_viewport_bind_from_offscreen(GPUViewport *viewport, GPUOffScreen *ofs, 
   /* This is the only texture we can share. */
   viewport->depth_tx = depth;
 
-  gpu_viewport_textures_create(viewport);
+  gpu_viewport_textures_create(viewport, /*borrowed_depth=*/depth != nullptr);
 }
 
 void GPU_viewport_colorspace_set(GPUViewport *viewport,

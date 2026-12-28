@@ -241,6 +241,10 @@ def export(window, path, request, params=None):
                 report = vrm_export.export_vrm(
                     window, path, spec_version=spec, selection_only=bool(request.get("selection_only", False)),
                     readback_hook=witness_readback,
+                    device_profile=request.get("device_profile"),
+                    budget_overrides=request.get("budget_overrides"),
+                    project_dir=request.get("project_dir"),
+                    config_dir=request.get("config_dir"),
                 )
                 if report.get("verified") is not True:
                     raise ExportFailure("report")
@@ -263,20 +267,40 @@ def export(window, path, request, params=None):
             phase = "report"
             artifact_sha256 = None
             decoded_budget = None
+            budget_eval = None
             with witness_readback(path, size):
                 import hashlib
                 with open(path, "rb") as fh:
                     raw_written = fh.read()
                 artifact_sha256 = hashlib.sha256(raw_written).hexdigest()
-                if fmt == "GLB":
-                    try:
-                        from . import device_budget
+                try:
+                    from . import device_budget, device_budget_eval
+                    project_dir = request.get("project_dir") or (
+                        os.path.dirname(bpy.data.filepath) if bpy.data.filepath else None
+                    )
+                    config_dir = request.get("config_dir")
+                    req_profile = request.get("device_profile")
+                    req_overrides = request.get("budget_overrides")
+                    if fmt == "GLB":
                         decoded_budget = device_budget.measure_bytes(raw_written)
-                    except Exception:  # noqa: BLE001
-                        decoded_budget = None
+                    elif fmt == "FBX":
+                        decoded_budget = device_budget_eval.measure_scene_objects(
+                            objects, file_bytes=size, depsgraph=context.evaluated_depsgraph_get(),
+                        )
+                    if decoded_budget is not None:
+                        budget_eval = device_budget_eval.evaluate_measured(
+                            decoded_budget, profile_id=req_profile, budget_overrides=req_overrides,
+                            project_dir=project_dir, config_dir=config_dir,
+                        )
+                except Exception:  # noqa: BLE001
+                    decoded_budget = decoded_budget if isinstance(decoded_budget, dict) else None
+                    budget_eval = None
                 checked = checked or readback(window, path, fmt, target, objects, context.scene, source=source,
                                               _animation_protected=True)
                 checked["findings"].extend(skipped_tracks)
+                if budget_eval is not None:
+                    from . import device_budget_eval
+                    checked["findings"].extend(device_budget_eval.warning_findings(budget_eval))
                 if target == "ROBLOX":
                     from . import engine_roblox_rules
                     oversize = engine_roblox_rules.file_size_finding(size)
@@ -301,6 +325,8 @@ def export(window, path, request, params=None):
         out["artifact_sha256"] = artifact_sha256
     if decoded_budget is not None:
         out["decoded_budget"] = decoded_budget
+    if budget_eval is not None:
+        out["device_budget"] = budget_eval
     return out
 
 

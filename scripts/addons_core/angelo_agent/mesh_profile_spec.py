@@ -112,6 +112,7 @@ MESH_PROFILE_SCHEMA = obj({
     "scale_along": nullable(array(number(0.001, 100.0), 1, 64)),
     "sections": nullable(array(_LOFT_SECTION_SCHEMA, 2, 64)),
     "closed": boolean(False),
+    "subd_caps": boolean(False),
     "uv": enum(PROFILE_UV_MODES, "PARAMETRIC"),
     "shade": enum(PROFILE_SHADES, "AUTO_SMOOTH"),
     "smooth_angle_deg": number(0.0, 180.0, 35.0),

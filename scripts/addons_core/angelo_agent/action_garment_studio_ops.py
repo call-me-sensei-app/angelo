@@ -64,6 +64,7 @@ def apply_garment_pattern_create(context, _obj, operation):
             pleat_count=params["pleat_count"],
             quad_density_cm=params["quad_density_cm"],
             open_front=params["open_front"],
+            size_preset=params.get("size_preset", "AVATAR_FIT"),
             collection=None,
             link_to_collection=False,
             track_id=context.track_id,

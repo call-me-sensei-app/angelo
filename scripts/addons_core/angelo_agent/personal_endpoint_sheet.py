@@ -77,6 +77,12 @@ class PersonalEndpointSheet(BaseCard):
     def _endpoint(self):
         return endpoint_connections.find_personal(self.endpoint_id) if self.endpoint_id else None
 
+    def _model_images_map(self, endpoint):
+        format_id = endpoint.formats[0][0]
+        mode = endpoint_connections.mode_for(endpoint.id, format_id, personal=True)
+        spec_entry = endpoint_connections.spec(mode) or {}
+        return {m["id"]: bool(m.get("images", True)) for m in spec_entry.get("models", ())}
+
     def _draft_route(self):
         if self.endpoint_id:
             endpoint = self._endpoint()
@@ -219,6 +225,11 @@ class PersonalEndpointSheet(BaseCard):
         b.paragraph(iface_("Address: {url}", url=endpoint.base_url), 13, tk.TEXT)
         b.paragraph(iface_("Agent runtime: {runtime}", runtime=iface_(dict(RUNTIMES)[format_id])), 12.5, tk.MUTED)
         b.paragraph(iface_("Models: {models}", models=", ".join(m.id for m in endpoint.models)), 12.5, tk.MUTED)
+        vision_map = self._model_images_map(endpoint)
+        for model in endpoint.models[:MAX_SHOWN]:
+            b.gap(3)
+            b.toggle("toggle_vision", model.id, iface_("Vision (image input): {model}", model=model.id),
+                     vision_map.get(model.id, True))
         b.paragraph(iface_("Requests go only to {host}, straight from this computer.", host=endpoint.host), 12, tk.MUTED)
         keyed = endpoint.credential == "member_key"
         if keyed:
@@ -343,6 +354,17 @@ class PersonalEndpointSheet(BaseCard):
             self._test(host)
         elif action == "findings":
             self.findings_open = not self.findings_open
+        elif action == "toggle_vision":
+            endpoint = self._endpoint()
+            if endpoint is not None:
+                current = self._model_images_map(endpoint).get(value, True)
+                try:
+                    personal.set_model_images(self.endpoint_id, value, not current)
+                except (ValueError, OSError) as error:
+                    reason = error.strerror if isinstance(error, OSError) and error.strerror else (
+                        error.args[0] if error.args else "")
+                    self.status = ("error", iface_("Could not update model vision setting"),
+                                   shown(reason) if reason else "")
         elif action == "remove":
             self.confirm_remove = True
         elif action == "keep":

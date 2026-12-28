@@ -160,9 +160,28 @@ def shape_keys():
           and channelbag(key).fcurves.find('key_blocks["Smile"].value') is not None)
     job, result = run(program([op("shape_key_add", cube(), name="Smile")], cube()))
     check("duplicate_shape_key_refused", result.get("status") == "failed" and "NAME_TAKEN" in result["error"])
+    # Round-3/4 P1-1 & P3 regression: raised slider_min (>=1.0) & float32 boundary (0.1 / 0.7) read back accurately
+    queries.invalidate()
+    job_r, _ = run(program([
+        op("shape_key_add", cube(), name="RaisedHigh", slider_min=1.5, slider_max=2.0),
+        op("shape_key_add", cube(), name="RaisedOne", slider_min=1.0, slider_max=2.0),
+        op("shape_key_add", cube(), name="RaisedTenth", slider_min=0.1, slider_max=1.0),
+        op("shape_key_add", cube(), name="MaxEdge", value=0.7, slider_min=0.0, slider_max=0.7),
+    ], cube()))
+    check("shape_key_raised_min_commits", commit(job_r) and passed(job_r))
+    blks = cube().data.shape_keys.key_blocks
+    check("shape_key_raised_high_range", abs(blks["RaisedHigh"].slider_min - 1.5) < 1e-5
+          and abs(blks["RaisedHigh"].slider_max - 2.0) < 1e-5 and abs(blks["RaisedHigh"].value - 1.5) < 1e-5)
+    check("shape_key_raised_one_range", abs(blks["RaisedOne"].slider_min - 1.0) < 1e-5
+          and abs(blks["RaisedOne"].slider_max - 2.0) < 1e-5 and abs(blks["RaisedOne"].value - 1.0) < 1e-5)
+    check("shape_key_raised_tenth_range", abs(blks["RaisedTenth"].slider_min - 0.1) < 1e-5
+          and abs(blks["RaisedTenth"].value - 0.1) < 1e-5)
+    check("shape_key_max_edge_value", abs(blks["MaxEdge"].slider_max - 0.7) < 1e-5
+          and abs(blks["MaxEdge"].value - 0.7) < 1e-5)
     undo()
     undo()
-    check("shape_keys_two_undos", cube().data.shape_keys is None and no_stages())
+    undo()
+    check("shape_keys_three_undos", cube().data.shape_keys is None and no_stages())
 
 
 def push_down():

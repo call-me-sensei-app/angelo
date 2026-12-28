@@ -4,7 +4,9 @@
 
 import json
 import os
+import re
 import secrets
+import subprocess
 from pathlib import Path
 
 from . import cli_runtime, opencode_session, owned_paths, policy_deny_read, policy_gate, runtime_environment
@@ -50,6 +52,32 @@ def environment(program, server, agent):
                OPENCODE_DISABLE_CLAUDE_CODE="true", OPENCODE_DISABLE_EXTERNAL_SKILLS="true",
                OPENCODE_DISABLE_DEFAULT_PLUGINS="true")
     return cli_runtime.with_runtime_path(env, program)
+
+
+def _cli_version(program, env):
+    """OpenCode version from ``--version`` (v1: ``1.19.6``; v2: ``opencode v2.6.7``), or None when unreadable."""
+    try:
+        probe = cli_runtime.run_cli([program, "--version"], env=env, capture_output=True, text=True, timeout=10)
+    except PermissionError as error:
+        raise RpcError(str(error)) from error
+    except (OSError, RpcError, subprocess.TimeoutExpired):
+        return None
+    if probe.returncode != 0:
+        return None
+    match = re.search(r"(?:^|[\sv/])(\d+)\.(\d+)\.(\d+)(?=[-+\s]|$)", (probe.stdout or "").strip())
+    return tuple(map(int, match.groups())) if match else None
+
+
+def launch_command(program, env):
+    """ACP launch argv for ``program``: OpenCode 2.x removed ``--pure``; 1.x keeps ``--pure``."""
+    version = _cli_version(program, env)
+    if version is not None:
+        if version < cli_runtime.RUNTIMES["opencode"]["floor"]:
+            raise RpcError(cli_runtime.too_old_message("opencode", version))
+        cli_runtime.note_newer("opencode", version)
+        if version < (2, 0, 0):
+            return [program, "acp", "--pure"]
+    return [program, "acp"]
 
 
 def _request(method, _params):
@@ -105,7 +133,8 @@ class OpenCodeProvider(AcpProvider, Turns):
         workspace = Path(context.workspace).resolve() / "opencode"
         owned_paths.require_writable(workspace).mkdir(mode=0o700, parents=True, exist_ok=True)
         name = "ang" + secrets.token_hex(4)
-        process = cli_runtime.launch([program, "acp", "--pure"], env=environment(program, name, agent),
+        env = environment(program, name, agent)
+        process = cli_runtime.launch(launch_command(program, env), env=env,
                                      cwd=str(workspace), **launch_options())
         connection = AcpConnection(process, on_request=_request, process_group=True,
                                    on_notification=lambda method, params: self._notification(method, params, connection))

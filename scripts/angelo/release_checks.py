@@ -441,6 +441,42 @@ def agent_runtime_problems(folder, platform, runner=None, exclusive=False):
     return problems
 
 
+_REQUIRED_PY_STDLIB_MODULES = ("lzma", "bz2", "sqlite3", "ssl", "ctypes", "zlib")
+
+
+def bundled_python_executable(install, platform):
+    """Locate the bundled Python interpreter inside an installed Angelo tree on macOS, Windows, or Linux."""
+    import re
+
+    root = Path(install)
+    _py_re = re.compile(r"^python3(?:\.\d+)?$")
+    if platform == "macos":
+        cands = sorted((root / "Contents/Resources").glob("*/python/bin/python3*"))
+        if not cands:
+            cands = sorted(root.glob("*.app/Contents/Resources/*/python/bin/python3*"))
+        return next((p for p in cands if _py_re.match(p.name) and p.is_file() and os.access(p, os.X_OK)), None)
+    if platform == "windows":
+        cands = sorted(root.glob("*/python/bin/python.exe"))
+        return next((p for p in cands if p.is_file()), None)
+    cands = sorted(root.glob("*/python/bin/python3*"))
+    return next((p for p in cands if _py_re.match(p.name) and p.is_file() and os.access(p, os.X_OK)), None)
+
+
+def python_stdlib_problems(install, platform, runner=None):
+    """Verify the installed bundle's Python runtime imports required stdlib modules (including _lzma)."""
+    py = bundled_python_executable(install, platform)
+    if py is None:
+        return ["%s lacks a bundled Python executable for %s" % (install, platform)]
+    run = runner or _run
+    code = "import " + ", ".join(_REQUIRED_PY_STDLIB_MODULES)
+    proc = run([str(py), "-I", "-c", code], check=False, timeout=30)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        tail = detail[-1] if detail else ("exit %d" % proc.returncode)
+        return ["bundled Python %s failed stdlib check (%s): %s" % (py, ", ".join(_REQUIRED_PY_STDLIB_MODULES), tail)]
+    return []
+
+
 def release_marker_problems(install, platform):
     """A release build's installed app must carry the pin's ``release_marker`` (``ANGELO_REQUIRE_AGENT_RUNTIME``):
     without it the app would accept another Codex in ``ANGELO_AGENT_RUNTIME``."""
@@ -466,6 +502,11 @@ def main(argv=None):
     runtime.add_argument("--no-run", action="store_true", help="do not run the binaries (another host's build)")
     pointers = commands.add_parser("lfs-pointers", help="refuse an installed bundle that ships Git LFS pointers")
     pointers.add_argument("install")
+    pystdlib = commands.add_parser("python-stdlib", help="verify bundled Python imports required stdlib modules (_lzma, etc.)")
+    pystdlib.add_argument("install")
+    pystdlib.add_argument("--platform", choices=("macos", "windows", "linux"),
+                          default="windows" if sys.platform == "win32" else "linux" if sys.platform.startswith("linux")
+                          else "macos")
     clean = commands.add_parser("source-clean", help="refuse a source tree that is not exactly its commit")
     clean.add_argument("source")
     clean.add_argument("--commit", default=None, help="the commit the tree must be (the one sent to a build machine)")
@@ -581,6 +622,13 @@ def main(argv=None):
         if not problems:
             print("release notes: %s is dated in CHANGELOG.md and the bundled release_notes.json"
                   % release_dated.version_label(arguments.source))
+        return 1 if problems else 0
+    if arguments.command == "python-stdlib":
+        problems = python_stdlib_problems(arguments.install, arguments.platform)
+        for problem in problems:
+            print("python stdlib: %s" % problem, file=sys.stderr)
+        if not problems:
+            print("python stdlib: %s imports %s" % (arguments.install, ", ".join(_REQUIRED_PY_STDLIB_MODULES)))
         return 1 if problems else 0
     if arguments.command == "lfs-pointers":
         found = lfs_pointer_files(arguments.install)

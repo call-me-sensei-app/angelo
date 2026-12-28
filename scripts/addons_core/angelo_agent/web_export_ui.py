@@ -63,9 +63,10 @@ class ANGELO_OT_web_export(bpy.types.Operator, ExportHelper):
         self._pending = web_export.pending_export(context.window, context.scene, context.view_layer, self.filepath,
                                                   request)
         self._timer = self._workspace = None
-        if context.window is None:   # Background: no window to keep responsive, so the export waits here.
+        if bpy.app.background or context.window is None:   # Background: no modal loop, so the export waits here.
             while (outcome := self._step(context)) == {'RUNNING_MODAL'}:
-                self._pending.job.done.wait(STEP_SECONDS)
+                if self._pending.job is not None:
+                    self._pending.job.done.wait(STEP_SECONDS)
             self._end()
             return outcome
         outcome = self._step(context)
@@ -119,11 +120,12 @@ class ANGELO_OT_web_export(bpy.types.Operator, ExportHelper):
             self.report({'ERROR'}, rpt_(FAILED, reason=(str(error) or type(error).__name__)[:200]))
             return {'CANCELLED'}
         if report is None:
-            if getattr(self, "_workspace", None) is None:
-                self._workspace = context.workspace
-            if self._workspace is not None:
-                waited = round(self._pending.clock() - self._pending.started)
-                self._workspace.status_text_set(iface_(WAITING, seconds=waited))
+            if not bpy.app.background:
+                if getattr(self, "_workspace", None) is None:
+                    self._workspace = context.workspace
+                if self._workspace is not None:
+                    waited = round(self._pending.clock() - self._pending.started)
+                    self._workspace.status_text_set(iface_(WAITING, seconds=waited))
             return {'RUNNING_MODAL'}
         budget = report["budget"]
         self.report({'INFO'}, rpt_(EXPORTED, size=_size(budget["bytes"]), triangles=budget["triangles"],

@@ -245,13 +245,27 @@ def _mesh_area(mesh, matrix):
     """The area of ``mesh``'s faces after ``matrix`` (4x4), exactly, by its triangles."""
     if mesh is None or not len(mesh.polygons):
         return 0.0
-    co = np.zeros(len(mesh.vertices) * 3)
+    linear = np.asarray(matrix[:3, :3], dtype=np.float64)
+    gram = linear.T @ linear
+    s2 = float(np.trace(gram)) / 3.0
+    # Rigid + uniform scale (99% of terrains): reuse Blender's C++ polygon areas directly (avoids computing
+    # millions of loop_triangles and allocating float64 cross-product temporaries).
+    if s2 >= 0.0 and float(np.max(np.abs(gram - s2 * np.identity(3)))) <= 1e-5 * max(1.0, s2):
+        areas = np.empty(len(mesh.polygons), dtype=np.float32)
+        mesh.polygons.foreach_get("area", areas)
+        return float(areas.sum(dtype=np.float64) * s2)
+    co = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
     mesh_buffers.read_positions(mesh, co)
-    co = co.reshape(-1, 3) @ matrix[:3, :3].T
-    tri = np.zeros(len(mesh.loop_triangles) * 3, dtype=np.int32)
+    co = co.reshape(-1, 3) @ linear.astype(np.float32).T
+    tri = np.empty(len(mesh.loop_triangles) * 3, dtype=np.int32)
     mesh.loop_triangles.foreach_get("vertices", tri)
-    a, b, c = (co[tri.reshape(-1, 3)[:, k]] for k in range(3))
-    return float(np.linalg.norm(np.cross(b - a, c - a), axis=1).sum() * 0.5)
+    idx = tri.reshape(-1, 3)
+    total = 0.0
+    for start in range(0, len(idx), BATCH):
+        chunk = idx[start:start + BATCH]
+        a = co[chunk[:, 0]]
+        total += float(np.linalg.norm(np.cross(co[chunk[:, 1]] - a, co[chunk[:, 2]] - a), axis=1).sum(dtype=np.float64))
+    return total * 0.5
 
 
 def _stretch_area(matrices):

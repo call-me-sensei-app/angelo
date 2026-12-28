@@ -286,6 +286,27 @@ def default_store():
         "order": [],
         "material_touched": [],
         "material_added_slots": [],
+        "last_review": None,
+    }
+
+
+def _normalize_last_review(raw):
+    if not isinstance(raw, dict):
+        return None
+    html_path = str(raw.get("html") or "").strip()[:1024]
+    json_path = str(raw.get("json") or "").strip()[:1024]
+    out_dir = str(raw.get("output_dir") or "").strip()[:1024]
+    if not html_path:
+        return None
+    try:
+        take_count = max(0, int(raw.get("take_count") or 0))
+    except (TypeError, ValueError):
+        take_count = 0
+    return {
+        "html": html_path,
+        "json": json_path,
+        "output_dir": out_dir,
+        "take_count": take_count,
     }
 
 
@@ -321,6 +342,7 @@ def parse_store(raw):
         "order": order,
         "material_touched": mat_touched,
         "material_added_slots": mat_added,
+        "last_review": _normalize_last_review(data.get("last_review")),
     }
 
 

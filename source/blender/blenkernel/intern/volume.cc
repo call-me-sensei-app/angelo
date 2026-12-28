@@ -498,6 +498,7 @@ bool BKE_volume_set_velocity_grid_by_name(Volume *volume, const StringRef ref_ba
 bool BKE_volume_load(const Volume *volume, const Main *bmain)
 {
 #ifdef WITH_OPENVDB
+  BKE_volumes_init();
   const VolumeGridVector &const_grids = *volume->runtime->grids;
 
   if (volume->runtime->frame == VOLUME_FRAME_NONE) {
@@ -586,6 +587,7 @@ bool BKE_volume_save(const Volume *volume,
                      const char *filepath)
 {
 #ifdef WITH_OPENVDB
+  BKE_volumes_init();
   if (!BKE_volume_load(volume, bmain)) {
     BKE_reportf(reports, RPT_ERROR, "Could not load volume for writing");
     return false;
@@ -991,6 +993,7 @@ Volume *BKE_volume_copy_for_eval(const Volume *volume_src)
 struct CreateGridOp {
   template<typename GridType> typename openvdb::GridBase::Ptr operator()()
   {
+    BKE_volumes_init();
     if constexpr (std::is_same_v<GridType, openvdb::points::PointDataGrid>) {
       return {};
     }
@@ -1006,6 +1009,7 @@ bke::VolumeGridData *BKE_volume_grid_add_vdb(Volume &volume,
                                              const StringRef name,
                                              openvdb::GridBase::Ptr vdb_grid)
 {
+  BKE_volumes_init();
   VolumeGridVector &grids = *volume.runtime->grids;
   BLI_assert(BKE_volume_grid_find(&volume, name) == nullptr);
   BLI_assert(bke::volume_grid::get_type(*vdb_grid) != VOLUME_GRID_UNKNOWN);

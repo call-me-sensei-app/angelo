@@ -12,7 +12,7 @@ import math
 import re
 
 from .handles_v2 import DEFAULT_SIG_FIGS, MAX_SIG_FIGS, MIN_SIG_FIGS, normalize_precision
-from . import read_only
+from . import headless_read_helpers as _read_helpers, read_only
 from .scene_spec import HANDLE, HANDLE_PATTERN, MAX_OBJECT_BATCH
 
 MAX_MEASUREMENTS = 16
@@ -197,9 +197,7 @@ def _validate_frame_range(value, label):
 
 
 def _handle(value, label):
-    if type(value) is not str or re.fullmatch(HANDLE_PATTERN, value) is None:
-        raise ValueError("%s requires an exact observed scene object handle" % label)
-    return value
+    return _read_helpers.validate_read_target(value, label)
 
 
 def _validate_item(item, index):
@@ -209,9 +207,7 @@ def _validate_item(item, index):
     unknown = set(item) - _ITEM_FIELDS
     if unknown:
         raise ValueError("%s has unexpected fields: %s" % (prefix, ", ".join(sorted(unknown))))
-    kind = item.get("kind")
-    if type(kind) is not str or kind not in MEASURE_KINDS:
-        raise ValueError("%s.kind must be one of: %s" % (prefix, ", ".join(MEASURE_KINDS)))
+    kind = _read_helpers.normalize_measure_kind(item.get("kind"), MEASURE_KINDS, prefix)
 
     out = {"kind": kind}
     if "id" in item:

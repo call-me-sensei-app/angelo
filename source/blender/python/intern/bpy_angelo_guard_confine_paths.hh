@@ -149,6 +149,28 @@ FILE *open_ungated(const std::string &path, const char *mode);
 /** Atomically puts `from` at `to`, replacing it. */
 bool replace_ungated(const std::string &from, const std::string &to);
 
+/** Cross-process exclusive byte lock on a sibling `.lock` file (fail-closed after `timeout_ms`).
+ * Uses Win32 `CreateFileW` + `LockFileEx` on Windows (UTF-8 path safe, byte 0, non-inheritable)
+ * and `open(O_CLOEXEC)` + `flock(LOCK_EX | LOCK_NB)` on macOS and Linux. */
+class RecordFileLock {
+ public:
+  RecordFileLock() = default;
+  ~RecordFileLock();
+  RecordFileLock(const RecordFileLock &) = delete;
+  RecordFileLock &operator=(const RecordFileLock &) = delete;
+
+  bool acquire(const std::string &lock_path, int timeout_ms = 2000);
+  void release();
+
+ private:
+#ifdef _WIN32
+  void *handle_ = nullptr;
+  bool locked_ = false;
+#else
+  int fd_ = -1;
+#endif
+};
+
 /** A set of permanent folders and held staging folders. Thread-safe. */
 class StartupRegistration;
 

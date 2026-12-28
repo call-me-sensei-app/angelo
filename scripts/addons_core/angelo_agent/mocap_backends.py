@@ -35,15 +35,22 @@ ROKOKO_PORT = 14043
 VMC_PORT = 39539
 IFACIALMOCAP_PORT = 49983
 LIVELINK_PORT = 11111
+XSENS_MVN_PORT = 9763
+NATNET_DATA_PORT = 1511
+MOCOPI_PORT = 12351
+VRC_OSC_TRACKERS_PORT = 9000
 
-WEBCAM_BACKEND_IDS = ("auto", "mediapipe_tasks", "mediapipe_mesh", "openseeface", "apple_vision")
+ALL_PLATFORMS = ("darwin", "win32", "linux")
+
+WEBCAM_BACKEND_IDS = ("auto", "browser_companion", "mediapipe_tasks", "mediapipe_mesh", "openseeface", "apple_vision")
 
 WEBCAM_BACKENDS_META = {
-    "auto": {"label": "Auto (Best available local tracker)"},
-    "mediapipe_tasks": {"label": "MediaPipe Face Landmarker (Native ARKit 52)"},
-    "mediapipe_mesh": {"label": "MediaPipe FaceMesh + OpenCV (468-pt)"},
-    "openseeface": {"label": "OpenSeeFace (CPU ONNX tracker)"},
-    "apple_vision": {"label": "Apple Vision (macOS built-in)"},
+    "auto": {"label": "Auto (Best available local tracker)", "platforms": ALL_PLATFORMS},
+    "browser_companion": {"label": "Local Browser Companion (127.0.0.1 — Zero Setup)", "platforms": ALL_PLATFORMS},
+    "mediapipe_tasks": {"label": "MediaPipe Face Landmarker (Native ARKit 52)", "platforms": ALL_PLATFORMS},
+    "mediapipe_mesh": {"label": "MediaPipe FaceMesh + OpenCV (468-pt)", "platforms": ALL_PLATFORMS},
+    "openseeface": {"label": "OpenSeeFace (CPU ONNX tracker)", "platforms": ALL_PLATFORMS},
+    "apple_vision": {"label": "Apple Vision (macOS optional accelerator)", "platforms": ("darwin",)},
 }
 
 STREAM_PRESETS = (
@@ -51,7 +58,11 @@ STREAM_PRESETS = (
     (IFACIALMOCAP_PORT, "iFacialMocap / MeowFace", "iOS iFacialMocap & Android MeowFace ARKit"),
     (VMC_PORT, "VMC / OSC", "XR Animator, VSeeFace, Warudo, Waidayo & SlimeVR (face + full body)"),
     (OPENSEEFACE_PORT, "OpenSeeFace", "Open-source CPU webcam tracker (UDP binary)"),
-    (ROKOKO_PORT, "Rokoko Studio Live", "Rokoko Vision webcam AI MoCap, Smartsuit & Smartgloves (JSON v2/v3)"),
+    (ROKOKO_PORT, "Rokoko Studio Live", "Rokoko Vision webcam AI MoCap, Smartsuit & Smartgloves (JSON v2/v3 + built-in LZ4)"),
+    (XSENS_MVN_PORT, "Xsens / Movella MVN", "Pro inertial suit UDP stream (MXTP02 quaternion + position)"),
+    (NATNET_DATA_PORT, "OptiTrack NatNet", "Optical skeletons, rigid-body props & labeled markers"),
+    (MOCOPI_PORT, "Sony Mocopi", "6-sensor mobile inertial suit (MMF/UDP)"),
+    (VRC_OSC_TRACKERS_PORT, "SlimeVR / VRChat OSC Trackers", "Raw 6-DoF body trackers solved with Angelo full-body IK"),
 )
 
 # OpenSeeFace binary UDP record layout (verified against emilianavt/OpenSeeFace facetracker.py):
@@ -311,14 +322,8 @@ def _extract_rokoko_actor_and_face(found):
     return None, None, None
 
 
-def parse_rokoko_json(found, units=None):
-    """Parse a Rokoko Studio Live v2/v3 JSON object into ``(shapes, pose)`` with sticky unit tracking."""
-    if not isinstance(found, dict):
-        return None, {}
-    actor, face, body = _extract_rokoko_actor_and_face(found)
-    if actor is None and face is None:
-        return None, {}
-
+def _parse_single_rokoko_actor(actor, face, body, *, units=None):
+    """Parse one Rokoko actor's ``(face, body)`` dicts into ``(shapes, pose)``."""
     shapes = {}
     if isinstance(face, dict):
         raw_vals = {}
@@ -372,6 +377,53 @@ def parse_rokoko_json(found, units=None):
     return (shapes or None), pose
 
 
+def parse_rokoko_json_actors(found, units=None):
+    """Parse ALL actors in a Rokoko Studio Live v2/v3 JSON packet -> ``[(actor_id, shapes, pose), ...]``."""
+    if not isinstance(found, dict):
+        return []
+    entries = []
+    scene = found.get("scene")
+    raw_actors = None
+    if isinstance(scene, dict) and isinstance(scene.get("actors"), list):
+        raw_actors = [a for a in scene["actors"] if isinstance(a, dict)]
+    elif isinstance(found.get("actors"), list):
+        raw_actors = [a for a in found["actors"] if isinstance(a, dict)]
+    raw_faces = found.get("faces") if isinstance(found.get("faces"), list) else []
+
+    if raw_actors:
+        for idx, actor in enumerate(raw_actors):
+            aid = str(actor.get("name") or actor.get("id") or f"rokoko_{idx}")
+            face = actor.get("face") if isinstance(actor.get("face"), dict) else None
+            if face is None and idx < len(raw_faces) and isinstance(raw_faces[idx], dict):
+                face = raw_faces[idx].get("blendshapes") or raw_faces[idx].get("face") or raw_faces[idx]
+            body = actor.get("body") if isinstance(actor.get("body"), dict) else None
+            shapes, pose = _parse_single_rokoko_actor(actor, face, body, units=units)
+            if shapes or pose:
+                entries.append((aid, shapes, pose))
+        return entries
+
+    if raw_faces:
+        for idx, fobj in enumerate(raw_faces):
+            if not isinstance(fobj, dict):
+                continue
+            aid = str(fobj.get("name") or fobj.get("id") or f"rokoko_face_{idx}")
+            face = fobj.get("blendshapes") or fobj.get("face") or fobj
+            shapes, pose = _parse_single_rokoko_actor(None, face, None, units=units)
+            if shapes or pose:
+                entries.append((aid, shapes, pose))
+    return entries
+
+
+def parse_rokoko_json(found, units=None):
+    """Parse a Rokoko Studio Live v2/v3 JSON object into ``(shapes, pose)`` with sticky unit tracking."""
+    if not isinstance(found, dict):
+        return None, {}
+    actor, face, body = _extract_rokoko_actor_and_face(found)
+    if actor is None and face is None:
+        return None, {}
+    return _parse_single_rokoko_actor(actor, face, body, units=units)
+
+
 def probe_mocap_backends(*, has_vision=False, vision_helper="", has_cv2=False, has_mp=False,
                          has_mp_solutions=None, platform=None, environ=None):
     """Build accurate cross-platform availability catalog of webcam and stream MoCap backends."""
@@ -385,8 +437,16 @@ def probe_mocap_backends(*, has_vision=False, vision_helper="", has_cv2=False, h
 
     webcam = [
         {
+            "id": "browser_companion",
+            "label": WEBCAM_BACKENDS_META["browser_companion"]["label"],
+            "platforms": ALL_PLATFORMS,
+            "available": True,
+            "detail": "Ready (127.0.0.1 secure browser context on macOS, Windows & Linux)",
+        },
+        {
             "id": "mediapipe_tasks",
             "label": WEBCAM_BACKENDS_META["mediapipe_tasks"]["label"],
+            "platforms": ALL_PLATFORMS,
             "available": has_mp_tasks,
             "detail": (f"Ready ({Path(mp_model).name})" if has_mp_tasks
                        else "Needs opencv-python, mediapipe, and a face_landmarker.task model"),
@@ -394,6 +454,7 @@ def probe_mocap_backends(*, has_vision=False, vision_helper="", has_cv2=False, h
         {
             "id": "mediapipe_mesh",
             "label": WEBCAM_BACKENDS_META["mediapipe_mesh"]["label"],
+            "platforms": ALL_PLATFORMS,
             "available": has_mp_mesh,
             "detail": ("Ready (OpenCV + MediaPipe FaceMesh)" if has_mp_mesh
                        else "Needs opencv-python + mediapipe with mp.solutions.face_mesh"),
@@ -401,6 +462,7 @@ def probe_mocap_backends(*, has_vision=False, vision_helper="", has_cv2=False, h
         {
             "id": "openseeface",
             "label": WEBCAM_BACKENDS_META["openseeface"]["label"],
+            "platforms": ALL_PLATFORMS,
             "available": has_osf,
             "detail": (f"Ready ({Path(osf_cli).name})" if has_osf
                        else f"Install OpenSeeFace facetracker or stream UDP to port {OPENSEEFACE_PORT}"),
@@ -410,16 +472,18 @@ def probe_mocap_backends(*, has_vision=False, vision_helper="", has_cv2=False, h
         webcam.append({
             "id": "apple_vision",
             "label": WEBCAM_BACKENDS_META["apple_vision"]["label"],
+            "platforms": ("darwin",),
             "available": bool(has_vision),
-            "detail": "Ready (macOS built-in)" if has_vision else "Unavailable",
+            "detail": "Ready (macOS optional accelerator)" if has_vision else "Unavailable",
         })
 
     streams = [
-        {"port": port, "name": name, "description": desc, "available": True}
+        {"port": port, "name": name, "description": desc, "platforms": ALL_PLATFORMS, "available": True}
         for port, name, desc in STREAM_PRESETS
     ]
     return {
         "platform": plat,
+        "browser_companion": True,
         "mediapipe_tasks": has_mp_tasks,
         "mediapipe_mesh": has_mp_mesh,
         "mediapipe_model": mp_model or "",
@@ -434,6 +498,8 @@ def select_webcam_backend(choice, info):
     """Resolve webcam backend strictly: only ``auto`` falls back across backends."""
     c = str(choice or "auto").strip().lower()
     mesh_ok = bool(info.get("mediapipe_mesh") if "mediapipe_mesh" in info else (info.get("opencv") and info.get("mediapipe")))
+    if c == "browser_companion":
+        return "browser_companion" if info.get("browser_companion", True) else ""
     if c == "apple_vision":
         return "apple_vision" if info.get("apple_vision") else ""
     if c == "mediapipe_tasks":
@@ -449,6 +515,7 @@ def select_webcam_backend(choice, info):
         ("apple_vision", info.get("apple_vision")),
         ("mediapipe_mesh", mesh_ok),
         ("openseeface", info.get("openseeface")),
+        ("browser_companion", info.get("browser_companion", False)),
     ):
         if ok:
             return name

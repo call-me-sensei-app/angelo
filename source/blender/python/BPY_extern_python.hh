@@ -23,6 +23,8 @@ struct bContext;
 /** AllowAddOnServers' native layer: every `listen()` in the process judged (bpy_angelo_listen.hh). From `main` before
  * any library an add-on could bring is loaded; nothing is refused until Python's guard says so. */
 void BPY_angelo_listen_install();
+/** Close all open `_bpy._angelo_movie` readers before `MOV_exit()` tears down FFmpeg swscale cache. */
+void BPY_angelo_movie_close_all();
 void BPY_python_start(bContext *C, int argc, const char **argv);
 void BPY_python_end(bool do_python_exit);
 void BPY_python_reset(bContext *C);

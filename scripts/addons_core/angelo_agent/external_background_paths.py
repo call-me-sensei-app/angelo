@@ -423,7 +423,7 @@ def prepare_target_plan(source_raw, *, output_raw=None, in_place=False, read_onl
         raise ValueError("Specify either output or in_place, not both")
     if read_only and output_raw:
         raise ValueError("output cannot be used with read-only calls")
-    source_must_exist = read_only or (not output_raw and not in_place)
+    source_must_exist = read_only
     source = _check_blend_path(
         source_raw, must_exist=source_must_exist, require_absolute=require_absolute,
         label="file", state_directory=state_directory, environ=environ,
@@ -451,10 +451,11 @@ def prepare_target_plan(source_raw, *, output_raw=None, in_place=False, read_onl
                 raise ValueError(f"output file already exists ({target.name}); choose a new path") from None
             return {"source": source, "target": target, "created": True, "stage_blank": False,
                     "created_identity": identity}
-        # Blank new scene: leave ``target`` absent and mark ``stage_blank=True`` explicitly so open() stages
-        # into a short private temp file and publishes exclusively (never claiming a foreign file at target).
         return {"source": source, "target": target, "created": True, "stage_blank": True, "created_identity": None}
-    # Safe default: atomically claimed working copy next to source (source is never overwritten).
+    if not os.path.lexists(source):
+        # Lazy create-if-missing: stage privately and publish exclusively to source (never clobbers a concurrent file).
+        return {"source": source, "target": source, "created": True, "stage_blank": True, "created_identity": None}
+    # Safe default for existing files: atomically claimed working copy next to source (source is never overwritten).
     target, identity = _claim_working_copy(source, state_directory=state_directory, environ=environ)
     return {"source": source, "target": target, "created": True, "stage_blank": False, "created_identity": identity}
 

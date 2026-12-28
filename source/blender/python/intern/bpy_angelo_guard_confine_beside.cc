@@ -276,9 +276,10 @@ void BPY_angelo_guard_connections_ready()
 
 void BPY_angelo_guard_document_settled()
 {
-  const char *document = BKE_main_blendfile_path_from_global();
-  const std::string key = (document == nullptr || document[0] == '\0') ? std::string() :
-                                                                          parent_key(write_key(document, false));
+  const std::string document_storage = global_blendfile_path();
+  const char *document = document_storage.c_str();
+  const std::string key = document_storage.empty() ? std::string() :
+                                                     parent_key(write_key(document, false));
   /* The thread's confinement or an agent-opened modal: the window manager calls this with no GIL
    * held (startup's own load). */
   const bool scripts = confined_now() || WM_angelo_in_agent_modal();

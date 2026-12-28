@@ -11,7 +11,7 @@
 
 import numpy as np
 
-from . import rig_auto_transitions, mesh_buffers
+from . import rig_auto_transitions, rig_auto_twist_ramp, mesh_buffers
 from .rig_auto_foot import blend_forefoot
 
 
@@ -228,9 +228,10 @@ def _blend_hinges(pts, into, bones, groups, vw, dirty):
                     dirty.add(i)
 
 
-def clean_weights(obj, rig, height):
+def clean_weights(obj, rig, height, max_influences=4, smooth_twist_chains=True):
     """Post-skinning hygiene on deform groups only: stop finger palm-leakage & cross-finger bleed, smooth sharp
-    single-edge crease cuts, and normalize to max 4 influences per vertex without touching user vertex groups."""
+    single-edge crease cuts, smooth limb twist seams, and normalize to max ``max_influences`` per vertex without
+    touching user vertex groups."""
     mesh = obj.data
     n = len(mesh.vertices)
     if not n:
@@ -255,7 +256,7 @@ def clean_weights(obj, rig, height):
             if alen > 1e-6:
                 knuckles[(side, base)] = (k, axis / alen, max(0.004 * height, 0.14 * alen))
     vw = [{dg[g.group]: g.weight for g in v.groups if g.group in dg and g.weight > 0.0} for v in mesh.vertices]
-    dirty = {i for i, d in enumerate(vw) if d and (len(d) > 4 or abs(sum(d.values()) - 1.0) > 1e-6)}
+    dirty = {i for i, d in enumerate(vw) if d and (len(d) > max_influences or abs(sum(d.values()) - 1.0) > 1e-6)}
     # 1. Remove finger-to-palm leakage (>1.5 finger radii behind knuckle) and cross-finger bleed.
     for vi, d in enumerate(vw):
         if not d:
@@ -322,16 +323,20 @@ def clean_weights(obj, rig, height):
     rig_auto_transitions.blend(pts, edges, into, rig.data.bones, name_to_g, vw, dirty, _spatial_average)
     blend_forefoot(pts, into, rig.data.bones, name_to_g, vw, dirty)
     _blend_hinges(pts, into, rig.data.bones, name_to_g, vw, dirty)
+    twist_report = []
+    twist_chains = (
+        rig_auto_twist_ramp.apply(pts, edges, into, rig.data.bones, name_to_g, vw, dirty, report=twist_report)
+        if smooth_twist_chains else []
+    )
     for vi in dirty:
         d = vw[vi]
-        items = sorted(d.items(), key=lambda kv: -kv[1])[:4]
-        tot = sum(w for _, w in items)
-        if tot <= 0.0:
+        keep = rig_auto_twist_ramp.cap_vertex_weights(d, twist_chains, max_influences=max_influences)
+        if not keep:
             continue
-        keep = {b: w / tot for b, w in items}
         for gid in [g.group for g in mesh.vertices[vi].groups]:
             bname = dg.get(gid)
             if bname is not None and bname not in keep:
                 name_to_g[bname].remove([vi])
         for bname, w in keep.items():
             name_to_g[bname].add([vi], float(w), 'REPLACE')
+    return twist_report

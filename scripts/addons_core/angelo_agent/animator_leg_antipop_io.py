@@ -4,7 +4,16 @@
 
 import bpy
 
-from . import anim_actions, anim_channels, animator_leg_antipop_math as leg_math, ik_controls, motion_seam, rig_pose_write
+from . import (
+    anim_actions,
+    anim_channels,
+    anim_offset_layer as aol,
+    animator_leg_antipop_math as leg_math,
+    animator_pivot_session as psess,
+    ik_controls,
+    motion_seam,
+    rig_pose_write,
+)
 from .animator_leg_antipop_rig import _location_blocker_reason
 from .motion_layers import nla_suppresses_action
 from .refusal_codes import RefusalError
@@ -12,9 +21,12 @@ from .refusal_codes import RefusalError
 MAX_ANTIPOP_FRAMES = leg_math.MAX_ANTIPOP_FRAMES
 
 
-def _resolve_frame_bounds(scene, armature, frame_start, frame_end):
-    """Resolve nullable frame bounds to Action keyframe range -> Scene range."""
-    a0, a1 = ik_controls._action_bounds(armature)
+def _resolve_frame_bounds(scene, armature, frame_start, frame_end, *, exclude_layers=()):
+    """Resolve nullable frame bounds to Action keyframe range (excluding owned anti-pop layers) -> Scene range."""
+    if exclude_layers:
+        a0, a1 = aol.action_bounds_excluding_layers(armature, exclude_names=exclude_layers)
+    else:
+        a0, a1 = ik_controls._action_bounds(armature)
     s0, s1 = int(scene.frame_start), int(scene.frame_end)
     if s1 < s0:
         s0, s1 = s1, s0
@@ -121,10 +133,35 @@ def _writable_paths_for_solve(armature, rig_info, mode):
     return paths
 
 
-def _preflight_write(scene, armature, rig_info, mode, *, staged_context=None, target_ref=None):
+def _all_antipop_writable_paths(armature, rig_info, *, selected_only=False):
+    """Return RNA data_paths Soft Leg Anti-Pop can write on this rig (scoped to selected legs when requested)."""
+    paths = set()
+    pctrl = rig_info.get("pelvis_ctrl")
+    if pctrl and pctrl in armature.pose.bones:
+        paths.add(armature.pose.bones[pctrl].path_from_id("location"))
+    leg_list = (rig_info.get("selected_legs") if selected_only else rig_info.get("legs")) or ()
+    for leg in leg_list:
+        eff = leg.get("effector")
+        if eff and eff in armature.pose.bones:
+            paths.add(armature.pose.bones[eff].path_from_id("location"))
+        for bn in (leg.get("upper"), leg.get("lower"), leg.get("end")):
+            if bn and bn in armature.pose.bones:
+                pb = armature.pose.bones[bn]
+                rpath = rig_pose_write.ROTATION_PATH.get(pb.rotation_mode, "rotation_euler")
+                paths.add(pb.path_from_id(rpath))
+                if not pb.bone.use_connect:
+                    paths.add(pb.path_from_id("location"))
+    return paths
+
+
+def _preflight_write(
+    scene, armature, rig_info, mode, *,
+    staged_context=None, target_ref=None, output_mode="BASE", layer_name="", owner_tag=leg_math.ANTIPOP_OWNER_TAG,
+):
     """Refuse unsafe animation stacks, linked/shared Actions, drivers, and modifiers BEFORE sampling."""
     if armature.mode == "EDIT":
         raise RefusalError("Exit Edit Mode before running Soft Leg Anti-Pop", code="VALIDATION")
+    psess.assert_no_active_pivot_session(scene, target_obj=armature)
     if armature.library is not None or (armature.data is not None and armature.data.library is not None):
         raise RefusalError(f"Armature {armature.name!r} is linked from a library and cannot be edited", code="UNSUPPORTED")
     render = scene.render
@@ -160,7 +197,7 @@ def _preflight_write(scene, armature, rig_info, mode, *, staged_context=None, ta
 
     anim = armature.animation_data
     if anim is None:
-        return
+        return []
     if anim.use_tweak_mode:
         raise RefusalError("Exit NLA tweak mode before running Soft Leg Anti-Pop", code="VALIDATION")
     if nla_suppresses_action(anim) or (
@@ -168,7 +205,8 @@ def _preflight_write(scene, armature, rig_info, mode, *, staged_context=None, ta
         and any(not getattr(t, "mute", False) and len(getattr(t, "strips", ())) for t in getattr(anim, "nla_tracks", ()))
     ):
         raise RefusalError(
-            "Active NLA tracks play with or suppress the Action; mute NLA tracks or bake to a plain Action first",
+            "Active NLA tracks play with or suppress the Action (including MoCap Studio NLA Offset Tracks); "
+            "bake/flatten NLA tracks via MoCap Studio 'Bake Offset' or mute NLA tracks before running Soft Leg Anti-Pop",
             code="UNSUPPORTED",
         )
 
@@ -181,7 +219,7 @@ def _preflight_write(scene, armature, rig_info, mode, *, staged_context=None, ta
         )
 
     if anim.action is None:
-        return
+        return []
 
     live_name = _live_name(armature, staged_context, target_ref)
     cand_slot = _safe_target_slot(armature, live_name, staged_context=staged_context)
@@ -198,16 +236,41 @@ def _preflight_write(scene, armature, rig_info, mode, *, staged_context=None, ta
                 f"Action {anim.action.name!r} is linked or overridden and cannot be edited; make it local first",
                 code="UNSUPPORTED",
             )
-        cur_slot = getattr(anim, "action_slot", None)
+        eff_slot = getattr(anim, "action_slot", None) or cand_slot
         for other in bpy.data.objects:
             if other == armature:
                 continue
             o_anim = getattr(other, "animation_data", None)
             if o_anim is not None and o_anim.action == anim.action:
                 o_slot = getattr(o_anim, "action_slot", None)
-                if cur_slot is not None and o_slot == cur_slot:
+                if eff_slot is not None and o_slot == eff_slot:
                     raise RefusalError(
                         f"Armature Action slot is shared with {other.name!r}; make the Action single-user first",
+                        code="VALIDATION",
+                    )
+
+    omode = str(output_mode or "BASE").upper()
+    if omode == "OFFSET_LAYER":
+        target_layer = str(layer_name or "").strip() or leg_math.DEFAULT_ANTIPOP_LAYER
+        check_paths = wanted_paths | _all_antipop_writable_paths(armature, rig_info, selected_only=True)
+        return aol.preflight_offset_layer(anim.action, cand_slot, armature, target_layer, owner_tag, check_paths)
+
+    layers = list(getattr(anim.action, "layers", ()))
+    if anim_channels.solo_set(layers):
+        raise RefusalError(
+            "An Animation Layer is soloed on this Action; un-solo layers before writing Anti-Pop onto Base",
+            code="VALIDATION",
+        )
+    for lyr in layers[1:]:
+        if not anim_channels.layer_plays(lyr, False):
+            continue
+        lbag = anim_channels.layer_bag(lyr, cand_slot) if cand_slot is not None else None
+        if lbag is not None:
+            for c in lbag.fcurves:
+                if c.data_path in wanted_paths and anim_channels.curve_plays(c, armature):
+                    raise RefusalError(
+                        f"Playing Action Layer {lyr.name!r} above Base animates {c.data_path!r}; "
+                        "use output_mode='OFFSET_LAYER' or mute upper layers first",
                         code="VALIDATION",
                     )
 
@@ -217,7 +280,7 @@ def _preflight_write(scene, armature, rig_info, mode, *, staged_context=None, ta
         raise RefusalError(str(err), code=err.refusal_code) from None
 
     if bag is None:
-        return
+        return []
     for curve in bag.fcurves:
         if curve.data_path not in wanted_paths:
             continue
@@ -237,16 +300,23 @@ def _preflight_write(scene, armature, rig_info, mode, *, staged_context=None, ta
                 "convert Samples to Keys first",
                 code="UNSUPPORTED",
             )
+    return []
 
 
-def _detect_exterior_pins(armature, wanted_paths, f0, f1, scene, live_name, staged_context=None):
-    """Detect whether exterior animation exists before ``f0`` or after ``f1``."""
+def _detect_exterior_pins(armature, wanted_paths, f0, f1, scene, live_name, staged_context=None, *, exclude_layers=()):
+    """Detect whether exterior animation exists before ``f0`` or after ``f1`` across all playing layers."""
     anim = getattr(armature, "animation_data", None)
     pin_start = pin_end = any_slot_keys = False
+    excluded = {str(n) for n in (exclude_layers or ()) if n}
     if anim is not None and anim.action is not None:
         slot = _safe_target_slot(armature, live_name, staged_context=staged_context)
-        bag = anim_channels.bottom_channelbag(armature, ensure=False, slot=slot)
-        if bag is not None:
+        soloed = anim_channels.solo_set(anim.action.layers)
+        for layer in anim.action.layers:
+            if layer.name in excluded or not anim_channels.layer_plays(layer, soloed):
+                continue
+            bag = anim_channels.layer_bag(layer, slot) if slot is not None else None
+            if bag is None:
+                continue
             for curve in bag.fcurves:
                 if not len(curve.keyframe_points):
                     continue
@@ -297,6 +367,7 @@ def _snapshot_curve(curve):
             (float(kp.handle_left.x), float(kp.handle_left.y)),
             (float(kp.handle_right.x), float(kp.handle_right.y)),
             kp.handle_left_type, kp.handle_right_type, kp.interpolation,
+            kp.type, kp.easing, float(kp.back), float(kp.amplitude), float(kp.period),
         )
         for kp in curve.keyframe_points
     ]
@@ -307,9 +378,14 @@ def _restore_curve(curve, snap):
     pts = curve.keyframe_points
     pts.clear()
     curve.extrapolation = snap["extrapolation"]
-    for fx, fy, hl, hr, hlt, hrt, interp in snap["keys"]:
+    for fx, fy, hl, hr, hlt, hrt, interp, ktype, easing, back, amp, per in snap["keys"]:
         kp = pts.insert(fx, fy, options={"FAST"})
         kp.interpolation = interp
+        kp.type = ktype
+        kp.easing = easing
+        kp.back = back
+        kp.amplitude = amp
+        kp.period = per
         kp.handle_left_type = hlt
         kp.handle_right_type = hrt
         kp.handle_left = hl
@@ -358,12 +434,12 @@ def _write_channel_spans(
             _, xs_cur, _ = motion_seam._curve_times(curve)
             has_before = bool(len(xs_cur) and float(xs_cur[0]) < sf0 - 1e-4)
             has_after = bool(len(xs_cur) and float(xs_cur[-1]) > sf1 + 1e-4)
-            if has_before and abs(vals[0] - float(curve.evaluate(sf0))) > 1e-5:
+            if (has_before or preserve_exterior_constant) and abs(vals[0] - float(curve.evaluate(sf0))) > 1e-5:
                 guard_f = sf0 - 1.0
                 frs.insert(0, guard_f)
                 vals.insert(0, float(curve.evaluate(guard_f)))
                 sf0 = guard_f
-            if has_after and abs(vals[-1] - float(curve.evaluate(sf1))) > 1e-5:
+            if (has_after or preserve_exterior_constant) and abs(vals[-1] - float(curve.evaluate(sf1))) > 1e-5:
                 guard_f = sf1 + 1.0
                 frs.append(guard_f)
                 vals.append(float(curve.evaluate(guard_f)))

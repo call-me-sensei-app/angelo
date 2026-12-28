@@ -499,6 +499,8 @@ class ANGELO_Preferences(fab_preferences.FabPreferences, job_desktop_prefs.JobDe
     minimax_code_path: StringProperty(name="MiniMax Code executable", subtype="FILE_PATH", update=grant_guard.setting("minimax_code_path"))
     kimi_code_path: StringProperty(name="Kimi Code executable", subtype="FILE_PATH", update=grant_guard.setting("kimi_code_path"))
     claude_path: StringProperty(name="Claude Code executable", subtype="FILE_PATH", update=grant_guard.setting("claude_path"))
+    unreal_executable_path: StringProperty(name="Unreal Engine 5.9 executable", subtype="FILE_PATH", default="", update=grant_guard.setting("unreal_executable_path"))
+    unreal_project_path: StringProperty(name="Unreal project (.uproject)", subtype="FILE_PATH", default="", update=grant_guard.setting("unreal_project_path"))
     default_project_folder: StringProperty(name="Default project folder", subtype="DIR_PATH", default="", update=grant_guard.setting("default_project_folder"), description="Default folder where Angelo saves renders, exports and files for new unsaved scenes")
     reuse_codex_login: BoolProperty(name="Use existing native Codex sign-in", default=True, update=grant_guard.setting("reuse_codex_login"), description="Use your CLI's existing login; configuration overrides are process-local. API-key mode always uses its own profile")
     allow_local_cli: BoolProperty(name="Allow apps on this computer to reach Angelo", default=False, update=grant_guard.setting("allow_local_cli"), description="Let AI apps and coding agents on this computer, running as you, use Angelo through its MCP server and `angelo` CLI; edits wait for your approval. Off by default")

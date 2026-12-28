@@ -8,6 +8,8 @@ from . import (
     animator_pack_card as card_mod,
     animator_pack_ops as ap_ops,
     animator_path_timing as pt,
+    animator_pivot_ops as pops_piv,
+    animator_pivot_session as psess,
     animator_pivot_xform as px,
     animator_repath_offset as ro,
     animator_selection_sets as ssets,
@@ -262,6 +264,31 @@ def apply_tool_action(action, value, opts, window, scene, vl, arm, mesh, invoke_
             return True, card_mod.SUCCESS_KIND, iface_(ap_ops._MSG_PICKED, bone=value), ""
         return False, card_mod.ERROR_KIND, str(value), ""
 
+    if action in {"smooth_3d_arc", "even_3d_arc"}:
+        tgt = motion_tgt
+        if tgt is None:
+            return False, card_mod.ERROR_KIND, iface_(ap_ops._MSG_NEED_RIG), ""
+        from types import SimpleNamespace
+        from .studios.motion_paths.ops import apply_motion_path_ops
+        bname = arm.data.bones.active.name if (arm is not None and tgt == arm and arm.data.bones.active is not None) else ""
+        fs, fe = ap_ops._resolve_frame_range(scene, range_mode, half_span=24, obj=tgt)
+        op_nm = "SMOOTH_ARC" if action == "smooth_3d_arc" else "EVEN_SPACING"
+        live_ctx = SimpleNamespace(scene=scene, view_layer=vl, active_object=tgt, is_live_card=True)
+        rec = apply_motion_path_ops(live_ctx, {
+            "kind": "motion_path_ops", "target": None,
+            "parameters": {"operation": op_nm, "target": tgt.name, "bone": bname or None, "frame_start": fs, "frame_end": fe},
+        })
+        if not rec.get("ok"):
+            return False, card_mod.ERROR_KIND, str(rec.get("message") or action), ""
+        tg.refresh_active_overlays(scene, vl)
+        bpy.ops.ed.undo_push(message=f"3D Motion Path {op_nm}")  # i18n: Blender undo step label
+        msg_ok = (
+            iface_("Smoothed 3D motion arc on {name}.", name=tgt.name)
+            if action == "smooth_3d_arc"
+            else iface_("Equalized 3D arc spacing on {name}.", name=tgt.name)
+        )
+        return True, card_mod.SUCCESS_KIND, msg_ok, ""
+
     if action == "edit_trail_knots":
         tgt = motion_tgt
         if tgt is None:
@@ -362,6 +389,73 @@ def apply_tool_action(action, value, opts, window, scene, vl, arm, mesh, invoke_
         return True, card_mod.SUCCESS_KIND, iface_(px._MSG_PIVOT_BAKED).format(
             target=res["bone_name"] or res["target_object"], count=res["frames_baked"], err=res["max_err_mm"],
         ), ""
+
+    if action in (
+        "pivot_session_start", "pivot_session_add", "pivot_session_relocate",
+        "pivot_session_bake", "pivot_session_cancel",
+    ):
+        try:
+            piv_src = str(opts.get("pivot_source", "CURSOR")).upper()
+            piv_base = str(opts.get("pivot_base_motion", "HOLD")).upper()
+            piv_out = str(opts.get("pivot_output", "BASE")).upper()
+            if action == "pivot_session_start":
+                tgt = motion_tgt
+                if tgt is None:
+                    return False, card_mod.ERROR_KIND, iface_(ap_ops._MSG_NEED_RIG), ""
+                bname = arm.data.bones.active.name if (arm is not None and tgt == arm and arm.data.bones.active is not None) else ""
+                fs, fe = ap_ops._resolve_frame_range(scene, range_mode, half_span=24, obj=tgt)
+                res = psess.create_pivot_session(
+                    scene, tgt, bone_name=bname, pivot_source=piv_src, base_motion=piv_base,
+                    frame_start=fs, frame_end=fe, view_layer=vl,
+                )
+                bpy.ops.ed.undo_push(message="Start Live Multi-Pivot Session")  # i18n: Blender undo step label
+                return True, card_mod.SUCCESS_KIND, iface_(pops_piv._MSG_SESSION_START).format(
+                    target=bname or tgt.name, pivot=res["pivot_object"],
+                ), ""
+            sess = psess.find_active_pivot_session(scene, active_obj=getattr(vl.objects, "active", None))
+            if sess is None:
+                if action == "pivot_session_cancel":
+                    tgt = motion_tgt
+                    bname = arm.data.bones.active.name if (arm is not None and tgt == arm and arm.data.bones.active is not None) else ""
+                    if tgt is not None and psess.cleanup_orphaned_pivot_constraints(tgt, bone_name=bname, scene=scene) > 0:
+                        bpy.ops.ed.undo_push(message="Clean Orphaned Multi-Pivot Constraints")  # i18n: Blender undo step label
+                        return True, card_mod.INFO_KIND, iface_(pops_piv._MSG_SESSION_CANCEL), ""
+                return False, card_mod.ERROR_KIND, iface_(pops_piv._MSG_NO_SESSION), ""
+            if action == "pivot_session_add":
+                res = psess.add_pivot_to_session(scene, sess, pivot_source=piv_src, view_layer=vl)
+                bpy.ops.ed.undo_push(message="Add Live Multi-Pivot")  # i18n: Blender undo step label
+                return True, card_mod.SUCCESS_KIND, iface_(pops_piv._MSG_PIVOT_ADDED).format(
+                    count=res["pivot_count"], pivot=res["pivot_object"],
+                ), ""
+            if action == "pivot_session_relocate":
+                act_obj = getattr(vl.objects, "active", None)
+                pivs = psess._session_pivots(sess)
+                piv_obj = act_obj if (act_obj in pivs) else (pivs[-1] if pivs else None)
+                if piv_obj is None:
+                    return False, card_mod.ERROR_KIND, iface_(pops_piv._MSG_NO_SESSION), ""
+                res = psess.relocate_pivot(scene, piv_obj, pivot_source=piv_src, view_layer=vl)
+                bpy.ops.ed.undo_push(message="Relocate Live Multi-Pivot")  # i18n: Blender undo step label
+                return True, card_mod.SUCCESS_KIND, iface_(pops_piv._MSG_PIVOT_MOVED).format(
+                    pivot=res["pivot_object"],
+                ), ""
+            if action == "pivot_session_cancel":
+                psess.cancel_pivot_session(scene, sess, view_layer=vl)
+                bpy.ops.ed.undo_push(message="Cancel Live Multi-Pivot Session")  # i18n: Blender undo step label
+                return True, card_mod.INFO_KIND, iface_(pops_piv._MSG_SESSION_CANCEL), ""
+            res = psess.bake_pivot_session(scene, sess, output_mode=piv_out, cleanup=True, view_layer=vl)
+            bpy.ops.ed.undo_push(message="Bake Live Multi-Pivot Session")  # i18n: Blender undo step label
+            title = iface_(pops_piv._MSG_SESSION_BAKED).format(
+                count=res["pivot_count"], target=res["bone_name"] or res["target_object"],
+                frames=res["frames_baked"], err=res["max_err_mm"],
+            )
+            if res.get("output_mode") == "OFFSET_LAYER" and res.get("layer_name"):
+                title = f"{title} [{res['layer_name']}]"
+            warns = list(res.get("warnings") or ())
+            warn_body = ", ".join(warns) if warns else ""
+            kind = card_mod.WARN_KIND if (res.get("verdict") != "SOLVED" or warns) else card_mod.SUCCESS_KIND
+            return True, kind, title, warn_body
+        except Exception as exc:
+            return False, card_mod.ERROR_KIND, str(exc), ""
 
     if action in ("xform_copy", "xform_paste", "xform_hold"):
         tgt = arm or mesh
@@ -494,6 +588,360 @@ def apply_tool_action(action, value, opts, window, scene, vl, arm, mesh, invoke_
                 count=res["reset_count"], name=res["set_name"],
             ), ""
         except ValueError as exc:
+            return False, card_mod.ERROR_KIND, str(exc), ""
+
+    if action.startswith("mocap_"):
+        from types import SimpleNamespace
+        from .studios.mocap_studio.blender.ops import apply_mocap_studio_ops
+        from .studios.mocap_studio.capture.gate import default_gate
+        from .studios.mocap_studio.blender.stage import PROTOCOL_DEFAULTS
+
+        if action in ("mocap_grant_approve", "mocap_grant_dismiss"):
+            req_id = str(value or "").strip()
+            try:
+                grant = default_gate().resolve_pending_request(req_id, approve=(action == "mocap_grant_approve"))
+            except Exception as exc:
+                return False, card_mod.ERROR_KIND, str(exc), ""
+            if action == "mocap_grant_approve" and grant is not None:
+                return True, card_mod.SUCCESS_KIND, iface_("Approved MoCap {gc} grant.", gc=grant.grant_class), ""
+            return True, card_mod.INFO_KIND, iface_("Dismissed MoCap grant request."), ""
+
+        if action == "mocap_vid_download":
+            if not opts.get("mocap_vid_accept_licence"):
+                return False, card_mod.ERROR_KIND, iface_("Accept the Apache-2.0 licence before downloading."), ""
+            from . import motion_install, motion_setup
+            grant = None
+            try:
+                grant = default_gate().mint_user_grant("model_download", ttl_s=60.0)
+                base = motion_install.root()
+                if base is None:
+                    return False, card_mod.ERROR_KIND, iface_("Angelo user folder is unavailable."), ""
+                motion_setup.begin(base, "video_capture", "video_capture", {"apache-2.0": True})
+            except Exception as exc:
+                return False, card_mod.ERROR_KIND, str(exc), ""
+            finally:
+                if grant is not None:
+                    default_gate().revoke(grant.grant_id)
+            return True, card_mod.INFO_KIND, iface_("Started Video Capture pack download…"), ""
+
+        if action == "mocap_vid_capture":
+            return invoke_modal(
+                window, scene, vl, bpy.ops.angelo.mocap_video_pick, iface_("Choose a video or keypoints file…"),
+                armature_name=arm.name if arm is not None else "",
+                include_hands=bool(opts.get("mocap_vid_hands", True)),
+                include_face=bool(opts.get("mocap_vid_face", True)),
+                gnm_preview=bool(opts.get("mocap_vid_preview", True)),
+                bake_springs=bool(opts.get("mocap_vid_springs", True)),
+            )
+
+        if action == "mocap_vid_cancel":
+            live_ctx = SimpleNamespace(scene=scene, view_layer=vl, active_object=arm, is_live_card=True)
+            rec = apply_mocap_studio_ops(live_ctx, {
+                "kind": "mocap_studio_ops", "target": None,
+                "parameters": {"operation": "JOB", "target": None, "args": {"action": "CANCEL", "job_id": str(value or "")}},
+            })
+            if not rec.get("ok"):
+                return False, card_mod.ERROR_KIND, str(rec.get("message") or action), ""
+            return True, card_mod.INFO_KIND, iface_("Cancelled Video MoCap job."), ""
+
+        if arm is None and action != "mocap_live_stop":
+            return False, card_mod.ERROR_KIND, iface_(ap_ops._MSG_NEED_RIG), ""
+        live_ctx = SimpleNamespace(scene=scene, view_layer=vl, active_object=arm, is_live_card=True)
+        proto = str(opts.get("mocap_protocol") or "VMC").upper()
+        op_map = {
+            "mocap_calibrate": ("CALIBRATE", {"pose_type": "T_POSE"}),
+            "mocap_live_stop": ("LIVE", {"action": "STOP"}),
+            "mocap_rec_start": ("LIVE", {"action": "RECORD_START", "preroll_s": 3.0}),
+            "mocap_rec_stop": ("LIVE", {"action": "RECORD_STOP"}),
+            "mocap_check": ("CLEAN", {"mode": "CHECK"}),
+            "mocap_clean_fix": ("CLEAN", {"mode": "FIX"}),
+            "mocap_pin_contacts": ("CONTACTS", {"mode": "PIN"}),
+            "mocap_balance": ("BALANCE", {"strength": 0.5}),
+            "mocap_make_loop": ("LOOP", {"straighten_heading": True}),
+            "mocap_mirror_take": ("MIRROR", {"axis": "X"}),
+            "mocap_offset_layer": ("LAYER", {"mode": "CREATE_OFFSET"}),
+            "mocap_bake_offset": ("LAYER", {"mode": "BAKE_OFFSET"}),
+        }
+        if action == "mocap_live_start":
+            # Direct user click in Angelo card mints the required session-bound grant safely.
+            from . import face_rig_stream
+            port = PROTOCOL_DEFAULTS.get(proto, 39539)
+            lan_ips = None
+            if proto == "COMPANION_WEB":
+                ips = face_rig_stream.addresses() or ["127.0.0.1"]
+                bind_host = "0.0.0.0" if ips[0] != "127.0.0.1" else "127.0.0.1"
+                gclass = "camera" if bind_host == "127.0.0.1" else "lan_server"
+                lan_ips = ips
+            else:
+                # Hardware suits/phones/OptiTrack send UDP over LAN or localhost -> bind 0.0.0.0
+                bind_host = "0.0.0.0"
+                gclass = "udp_listen"
+            try:
+                default_gate().mint_user_grant(gclass, interface=bind_host, port=port)
+            except Exception as exc:
+                return False, card_mod.ERROR_KIND, str(exc), ""
+            selected_arms = [
+                obj.name for obj in (getattr(vl, "objects", None) or ())
+                if getattr(obj, "type", "") == "ARMATURE" and obj.select_get()
+            ]
+            if arm is not None and arm.name not in selected_arms:
+                selected_arms.insert(0, arm.name)
+            op_name, extra = "LIVE", {
+                "action": "START",
+                "protocol": proto,
+                "host": bind_host,
+                "port": port,
+                "targets": selected_arms,
+                **({"lan_ips": lan_ips} if lan_ips else {}),
+            }
+        elif action in op_map:
+            op_name, extra = op_map[action]
+        else:
+            return None
+        rec = apply_mocap_studio_ops(live_ctx, {
+            "kind": "mocap_studio_ops",
+            "target": arm.name if arm is not None else None,
+            "parameters": {"operation": op_name, "target": arm.name if arm is not None else None, "args": extra},
+        })
+        if not rec.get("ok"):
+            return False, card_mod.ERROR_KIND, str(rec.get("message") or action), ""
+        if action not in ("mocap_check", "mocap_live_start", "mocap_live_stop", "mocap_rec_start"):
+            bpy.ops.ed.undo_push(message=f"MoCap Studio {op_name}")  # i18n: Blender undo step label
+        data = rec.get("data") or {}
+        comp_url = str((data.get("companion") or {}).get("url") or "")
+        detail = comp_url or str(data.get("hint") or data.get("action") or "")
+        return True, card_mod.SUCCESS_KIND, iface_("MoCap Studio: {op} complete.", op=op_name), detail
+
+    if action in ("mech_detect", "mech_rig_vehicle", "mech_gear_train", "mech_piston", "mech_cable"):
+        from types import SimpleNamespace
+        from .studios.vehicle_mech_rig.ops import apply_vehicle_mech_rig_ops
+
+        sel_objs = [o for o in (getattr(vl, "objects", None) or ()) if o.select_get()]
+        act_obj = getattr(vl, "objects", None).active if getattr(vl, "objects", None) else None
+        if act_obj is not None and act_obj not in sel_objs:
+            sel_objs.append(act_obj)
+        live_ctx = SimpleNamespace(scene=scene, view_layer=vl, active_object=act_obj, selected_objects=sel_objs, is_live_card=True)
+        if action in ("mech_gear_train", "mech_piston"):
+            if len(sel_objs) < 2:
+                return False, card_mod.WARN_KIND, iface_("Select 2 objects first (source, then driven)."), ""
+            src_obj = next((o for o in sel_objs if o != act_obj), sel_objs[0])
+            drv_obj = act_obj if (act_obj is not None and act_obj != src_obj) else sel_objs[1]
+            if action == "mech_gear_train":
+                req = {"operation": "ADD_MECHANISM", "mechanism_type": "GEAR", "source_object": src_obj.name, "driven_object": drv_obj.name, "teeth_source": 16, "teeth_driven": 32}
+            else:
+                req = {"operation": "ADD_MECHANISM", "mechanism_type": "PISTON", "source_object": src_obj.name, "driven_object": drv_obj.name}
+        elif action == "mech_cable":
+            req = {"operation": "ADD_MECHANISM", "mechanism_type": "CABLE"}
+            if len(sel_objs) >= 2:
+                src_obj = next((o for o in sel_objs if o != act_obj), sel_objs[0])
+                drv_obj = act_obj if (act_obj is not None and act_obj != src_obj) else sel_objs[1]
+                req["source_object"] = src_obj.name
+                req["driven_object"] = drv_obj.name
+        elif action == "mech_detect":
+            req = {"operation": "INSPECT", **({"part_objects": [o.name for o in sel_objs]} if sel_objs else {})}
+        else:
+            req = {"operation": "AUTO_RIG", **({"part_objects": [o.name for o in sel_objs]} if sel_objs else {})}
+        rec = apply_vehicle_mech_rig_ops(live_ctx, {"kind": "vehicle_mech_rig_ops", "target": None, "parameters": req})
+        if not rec.get("ok"):
+            return False, card_mod.ERROR_KIND, str(rec.get("message") or rec.get("error") or action), ""
+        if rec.get("scene_changed"):
+            bpy.ops.ed.undo_push(message=f"Vehicle Mech {req['operation']}")  # i18n: Blender undo step label
+        m = rec.get("measured") or {}
+        warns = rec.get("warnings") or []
+        warn_body = str(warns[0].get("message") or warns[0].get("code") or "") if (warns and isinstance(warns[0], dict)) else (str(warns[0]) if warns else "")
+        kind = card_mod.WARN_KIND if warn_body else card_mod.SUCCESS_KIND
+        if action in ("mech_detect", "mech_rig_vehicle"):
+            title = iface_("Vehicle Rig: {op} ({w} wheels, chassis '{ch}').", op=req["operation"], w=int(m.get("wheel_count", 0)), ch=str(m.get("chassis") or "none"))
+        elif action == "mech_gear_train":
+            title = iface_("Wired gear driver ({src} -> {drv}, ratio {r:.2f}).", src=req["source_object"], drv=req["driven_object"], r=float(m.get("gear_ratio", 0.5)))
+        elif action == "mech_piston":
+            title = iface_("Wired tracked piston ({src} <-> {drv}).", src=req["source_object"], drv=req["driven_object"])
+        else:
+            title = iface_("Created catenary cable '{name}'.", name=str(m.get("cable_object") or "Angelo_Mech_Cable"))
+        return True, kind, title, warn_body
+
+    if action in (
+        "ref_deck_toggle", "ref_deck_add", "ref_deck_sheet", "ref_deck_grid",
+        "ref_deck_board_select", "ref_deck_board_add", "ref_deck_opacity",
+        "ref_deck_sync_here", "ref_deck_speed_toggle", "ref_deck_flip_v", "ref_deck_clear_draw", "ref_deck_remove",
+    ):
+        from types import SimpleNamespace
+        from .studios.motion_ref_deck import deck_doc as mref_dd, ops as mref_ops, overlay as mref_ov
+
+        if action == "ref_deck_add":
+            try:
+                areas = live_windows.areas(window if window is not None else getattr(bpy.context, "window", None))
+                v3d = next((a for a in areas if a.type == "VIEW_3D"), None)
+                override = {"scene": scene, "view_layer": vl}
+                if window is not None:
+                    override["window"] = window
+                if v3d is not None:
+                    override["area"] = v3d
+                with bpy.context.temp_override(**override):
+                    bpy.ops.angelo.motion_ref_deck_add_file("INVOKE_DEFAULT")
+                return True, card_mod.INFO_KIND, iface_("Choose a reference video or image to add."), ""
+            except Exception as exc:
+                return False, card_mod.ERROR_KIND, str(exc), ""
+        live_ctx = SimpleNamespace(scene=scene, view_layer=vl, is_live_card=True)
+        if action == "ref_deck_toggle":
+            rec = mref_ops.apply_motion_ref_deck_ops(live_ctx, {
+                "kind": "motion_ref_deck_ops",
+                "parameters": {"operation": "PLAYBACK_SET", "overlay_action": "TOGGLE"},
+            })
+            if not rec.get("ok"):
+                return False, card_mod.ERROR_KIND, str(rec.get("message") or action), ""
+            state_lbl = iface_("opened") if mref_ov.is_open() else iface_("closed")
+            return True, card_mod.INFO_KIND, iface_("Motion Reference Deck {state}.", state=state_lbl), ""
+        if action == "ref_deck_board_select":
+            rec = mref_ops.apply_motion_ref_deck_ops(live_ctx, {
+                "kind": "motion_ref_deck_ops",
+                "parameters": {"operation": "BOARD_EDIT", "board_action": "SELECT", "board_id": str(value or "")},
+            })
+            if not rec.get("ok"):
+                return False, card_mod.ERROR_KIND, str(rec.get("message") or action), ""
+            bpy.ops.ed.undo_push(message="Ref Deck Switch Board")  # i18n: Blender undo step label
+            return True, card_mod.INFO_KIND, str(rec.get("message") or ""), ""
+        if action == "ref_deck_board_add":
+            doc = mref_dd.load_deck_doc(scene.get(mref_dd.SCENE_PROP))
+            bname = f"Board {len(doc['boards']) + 1}"
+            rec = mref_ops.apply_motion_ref_deck_ops(live_ctx, {
+                "kind": "motion_ref_deck_ops",
+                "parameters": {"operation": "BOARD_EDIT", "board_action": "CREATE", "board_name": bname},
+            })
+            if not rec.get("ok"):
+                return False, card_mod.ERROR_KIND, str(rec.get("message") or action), ""
+            bpy.ops.ed.undo_push(message=f"Ref Deck Create {bname}")  # i18n: Blender undo step label
+            return True, card_mod.SUCCESS_KIND, str(rec.get("message") or ""), ""
+        if action == "ref_deck_grid":
+            grid = str(value or opts.get("ref_deck_grid") or "2X2").upper()
+            rec = mref_ops.apply_motion_ref_deck_ops(live_ctx, {
+                "kind": "motion_ref_deck_ops",
+                "parameters": {"operation": "BOARD_EDIT", "board_action": "SET_LAYOUT", "grid_mode": grid},
+            })
+            if not rec.get("ok"):
+                return False, card_mod.ERROR_KIND, str(rec.get("message") or action), ""
+            bpy.ops.ed.undo_push(message=f"Ref Deck Grid {grid}")  # i18n: Blender undo step label
+            return True, card_mod.SUCCESS_KIND, iface_("Ref Deck grid set to {grid}.", grid=grid), ""
+        if action == "ref_deck_opacity":
+            op_val = float(value or 0.92)
+            rec = mref_ops.apply_motion_ref_deck_ops(live_ctx, {
+                "kind": "motion_ref_deck_ops",
+                "parameters": {"operation": "BOARD_EDIT", "board_action": "SET_LAYOUT", "opacity": op_val},
+            })
+            if not rec.get("ok"):
+                return False, card_mod.ERROR_KIND, str(rec.get("message") or action), ""
+            bpy.ops.ed.undo_push(message="Ref Deck Opacity")  # i18n: Blender undo step label
+            return True, card_mod.INFO_KIND, iface_("Ref Deck opacity set to {pct}%.", pct=int(round(op_val * 100))), ""
+
+        doc = mref_dd.load_deck_doc(scene.get(mref_dd.SCENE_PROP))
+        brd = mref_dd.get_board(doc)
+        vis_clips = mref_dd.filter_clips_by_tag(brd)
+        sel_clip = vis_clips[max(0, min(int(mref_ov._STATE.selected_cell), len(vis_clips) - 1))] if vis_clips else None
+        if action in ("ref_deck_sync_here", "ref_deck_speed_toggle", "ref_deck_flip_v", "ref_deck_clear_draw", "ref_deck_remove"):
+            if sel_clip is None:
+                return False, card_mod.WARN_KIND, iface_("Add a reference clip first."), ""
+            cid = sel_clip["id"]
+            if action == "ref_deck_sync_here":
+                req = {"operation": "CLIP_SET", "clip_id": cid, "sync_frame": int(scene.frame_current), "sync_mode": "TIMELINE"}
+            elif action == "ref_deck_speed_toggle":
+                nxt_spd = 1.0 if abs(float(sel_clip.get("speed", 1.0)) - 0.5) < 0.1 else 0.5
+                req = {"operation": "CLIP_SET", "clip_id": cid, "speed": nxt_spd}
+            elif action == "ref_deck_flip_v":
+                req = {"operation": "CLIP_SET", "clip_id": cid, "flip_v": not bool(sel_clip.get("flip_v", False))}
+            elif action == "ref_deck_clear_draw":
+                req = {"operation": "ANNOTATE", "clip_id": cid, "annot_action": "CLEAR_CLIP"}
+            else:
+                req = {"operation": "CLIP_REMOVE", "clip_id": cid}
+            rec = mref_ops.apply_motion_ref_deck_ops(live_ctx, {"kind": "motion_ref_deck_ops", "parameters": req})
+            if not rec.get("ok"):
+                return False, card_mod.ERROR_KIND, str(rec.get("message") or action), ""
+            bpy.ops.ed.undo_push(message=f"Ref Deck {req['operation']}")  # i18n: Blender undo step label
+            return True, card_mod.SUCCESS_KIND, str(rec.get("message") or ""), ""
+
+        sheet_params = {"operation": "CONTACT_SHEET"}
+        if sel_clip is not None:
+            sheet_params["clip_id"] = sel_clip["id"]
+        rec = mref_ops.apply_motion_ref_deck_ops(live_ctx, {"kind": "motion_ref_deck_ops", "parameters": sheet_params})
+        if not rec.get("ok"):
+            return False, card_mod.ERROR_KIND, str(rec.get("message") or action), ""
+        m = rec.get("measured") or {}
+        img_ref = str(m.get("angelo_view_image") or f"IMAGE:{m.get('image_name') or 'Angelo_RefDeck_Sheet'}")
+        return True, card_mod.SUCCESS_KIND, iface_("Built contact sheet '{name}'.", name=img_ref), ""
+
+    if action in ("jiggle_setup", "jiggle_update", "jiggle_test_bounce", "jiggle_adjust_regions", "jiggle_remove", "jiggle_export"):
+        if arm is None:
+            return False, card_mod.ERROR_KIND, iface_(ap_ops._MSG_NEED_RIG), ""
+        from .studios.body_jiggle import ops as bj_ops
+        if action == "jiggle_adjust_regions":
+            return invoke_modal(
+                window, scene, vl, bpy.ops.angelo.body_jiggle_regions_modal,
+                iface_("Adjusting Body Jiggle regions — drag to move/resize, E to toggle, Enter to apply."),
+                armature_name=arm.name,
+            )
+        if action == "jiggle_test_bounce":
+            ok, msg = bj_ops.start_test_bounce_preview(scene, arm)
+            return ok, (card_mod.INFO_KIND if ok else card_mod.WARN_KIND), msg, ""
+        if action == "jiggle_remove":
+            try:
+                res = bj_ops.remove_body_jiggle(scene, {"armature": arm.name})
+                if not res.get("removed"):
+                    return True, card_mod.INFO_KIND, iface_("Nothing to remove — Body Jiggle is not set up on this rig."), ""
+                bpy.ops.ed.undo_push(message="Remove Body Jiggle")  # i18n: Blender undo step label
+                warns = res.get("warnings") or []
+                return True, (card_mod.WARN_KIND if warns else card_mod.SUCCESS_KIND), iface_("Removed Body Jiggle ({n} vertices restored).", n=int(res.get("restored_vertices", 0))), (warns[0] if warns else "")
+            except Exception as exc:
+                return False, card_mod.ERROR_KIND, str(exc), ""
+        if action == "jiggle_export":
+            target = str(value or "VRM").upper()
+            try:
+                from pathlib import Path
+                from .studio_command_palette import resolve_project_output_dir
+                from .studios.body_jiggle import export as bj_export
+                from .v300_path_guard import safe_filename
+                base_dir = Path(resolve_project_output_dir("Exports/BodyJiggle"))
+                char_slug = safe_filename(arm.name) or "Character"
+                out_dir = base_dir / char_slug
+                # Non-destructive versioned export folder if files already exist so prior exports aren't silently clobbered
+                if out_dir.exists() and any(out_dir.iterdir()):
+                    ver = 2
+                    while (base_dir / f"{char_slug}_v{ver}").exists():
+                        ver += 1
+                    out_dir = base_dir / f"{char_slug}_v{ver}"
+                res = bj_export.export_body_jiggle_physics(
+                    scene, arm, export_target=target, export_mode="RUNTIME", output_dir=str(out_dir), overwrite=False,
+                )
+                if res.get("scene_changed"):
+                    bpy.ops.ed.undo_push(message=f"Body Jiggle Export {target}")  # i18n: Blender undo step label
+                warns = res.get("warnings") or []
+                return True, (card_mod.WARN_KIND if warns else card_mod.SUCCESS_KIND), iface_("Exported {t} jiggle physics ({n} chains).", t=target, n=int(res.get("chains", 0))), (warns[0] if warns else str(out_dir))
+            except Exception as exc:
+                return False, card_mod.ERROR_KIND, str(exc), ""
+        # SETUP or UPDATE
+        f0, f1 = ap_ops._resolve_frame_range(scene, range_mode, half_span=24, obj=arm)
+        is_upd = (action == "jiggle_update")
+        params = {
+            "armature": arm.name,
+            "target_object": None,  # Resolve saved body / choose_body_mesh so selecting a shirt never replaces body
+            "mode": str(opts.get("jiggle_mode") or "MESH").upper(),
+            "preset": str(opts.get("jiggle_preset") or "NATURAL").upper(),
+            "support": str(opts.get("jiggle_support") or "NONE").upper(),
+            "amount": float(opts.get("jiggle_amount", 1.0)),
+            "loop": bool(opts.get("jiggle_loop", False)),
+            "asymmetry": bool(opts.get("jiggle_asym", True)),
+            "frame_start": f0,
+            "frame_end": f1,
+        }
+        # Only override per-region enabled flags on SETUP or when artist explicitly toggled them on the card
+        if not is_upd or bool(opts.get("jiggle_regions_dirty", False)):
+            params["enable_breast"] = bool(opts.get("jiggle_breast", True))
+            params["enable_glute"] = bool(opts.get("jiggle_glute", True))
+        try:
+            res = bj_ops.setup_or_update_body_jiggle(scene, params, is_update=is_upd)
+            bpy.ops.ed.undo_push(message="Body Jiggle Setup" if not is_upd else "Body Jiggle Update")  # i18n: Blender undo step label
+            warns = res.get("warnings") or []
+            en_list = ", ".join(res.get("enabled_regions") or ()) or iface_(card_mod.JIGGLE_NONE_LABEL)
+            return True, (card_mod.WARN_KIND if warns else card_mod.SUCCESS_KIND), iface_("Body Jiggle ({m}): {regs}", m=res["mode"], regs=en_list), (warns[0] if warns else "")
+        except Exception as exc:
             return False, card_mod.ERROR_KIND, str(exc), ""
 
     return None

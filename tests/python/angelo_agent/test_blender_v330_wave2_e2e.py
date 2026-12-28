@@ -479,6 +479,45 @@ def test_6_live_gn_voxel_array_loopcut_shapekey():
 
     _reset()
     bpy.ops.mesh.primitive_cube_add(size=1.0)
+    sk_obj = bpy.context.active_object
+    sk_obj.name = "ExprHead"
+    bpy.context.view_layer.update()
+    rest_v0 = tuple(sk_obj.data.vertices[0].co)
+    r_sk = _run_program({
+        "mode": "APPLY", "read_set": [], "write_set": [_bind_obj(sk_obj)],
+        "operations": [
+            {"kind": "shape_key_edit", "target": scene_queries.object_handle(sk_obj),
+             "parameters": {"operation": "ADD", "name": "Smile"}},
+            {"kind": "shape_key_edit", "target": scene_queries.object_handle(sk_obj),
+             "parameters": {"operation": "SET_DELTAS", "name": "Smile", "mode": "SET", "deltas": [[0, 0.25, 0.0, 0.15]]}},
+            {"kind": "shape_key_edit", "target": scene_queries.object_handle(sk_obj),
+             "parameters": {"operation": "ADD", "name": "Blink"}},
+            {"kind": "shape_key_edit", "target": scene_queries.object_handle(sk_obj),
+             "parameters": {"operation": "SET_DELTAS", "name": "Blink", "mode": "SET", "deltas": [[0, -0.25, 0.0, -0.15]]}},
+            {"kind": "shape_key_edit", "target": scene_queries.object_handle(sk_obj),
+             "parameters": {"operation": "ADD", "name": "Half", "value": 0.4}},
+        ],
+    }, force_hydrate=True)
+    assert r_sk["success"]
+    kbs = sk_obj.data.shape_keys.key_blocks
+    assert abs(kbs["Basis"].value) < 1e-6, f"Basis value should be 0.0, got {kbs['Basis'].value}"
+    assert abs(kbs["Smile"].value) < 1e-6, f"Smile should start at 0.0, got {kbs['Smile'].value}"
+    assert abs(kbs["Blink"].value) < 1e-6, f"Blink should start at 0.0, got {kbs['Blink'].value}"
+    assert abs(kbs["Half"].value - 0.4) < 1e-6, f"Explicit value should stay 0.4, got {kbs['Half'].value}"
+    deps = bpy.context.evaluated_depsgraph_get()
+    eval_v0 = tuple(sk_obj.evaluated_get(deps).data.vertices[0].co)
+    assert all(abs(a - b) < 1e-5 for a, b in zip(eval_v0, rest_v0)), f"Unkeyed expressions deformed rest mesh: {eval_v0} vs {rest_v0}"
+
+    # Also verify raw Python Object.shape_key_add() and UI operator bpy.ops.object.shape_key_add() start at 0.0.
+    raw_sk = sk_obj.shape_key_add(name="RawScriptExpr", from_mix=False)
+    assert abs(raw_sk.value) < 1e-6, f"Raw shape_key_add should start at 0.0, got {raw_sk.value}"
+    bpy.context.view_layer.objects.active = sk_obj
+    bpy.ops.object.shape_key_add(from_mix=False)
+    ui_sk = sk_obj.data.shape_keys.key_blocks[-1]
+    assert abs(ui_sk.value) < 1e-6, f"UI object.shape_key_add should start at 0.0, got {ui_sk.value}"
+
+    _reset()
+    bpy.ops.mesh.primitive_cube_add(size=1.0)
     gn_obj = bpy.context.active_object
     gn_obj.name = "SpoofGN"
     ng = bpy.data.node_groups.new("SpoofTree", "GeometryNodeTree")

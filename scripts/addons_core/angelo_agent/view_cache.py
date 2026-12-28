@@ -17,6 +17,61 @@ import copy
 MAX_IMAGES = 6
 MAX_IMAGE_BYTES = 24 * 1024 * 1024
 MAX_CAMERAS = 32
+MAX_LAST_LOOKS = 4
+MAX_LAST_LOOK_BYTES = 16 * 1024 * 1024
+
+
+class LastLookStore:
+    """One decoded RGB8 baseline per conversation for ``view_render`` change diffs (bounded LRU)."""
+
+    def __init__(self, limit=MAX_LAST_LOOKS, byte_limit=MAX_LAST_LOOK_BYTES):
+        self.limit, self.byte_limit = limit, byte_limit
+        self._entries = OrderedDict()
+        self._bytes = 0
+
+    def __len__(self):
+        return len(self._entries)
+
+    def get(self, session):
+        entry = self._entries.get(session)
+        if entry is None:
+            return None
+        self._entries.move_to_end(session)
+        return entry
+
+    def drop(self, session):
+        entry = self._entries.pop(session, None)
+        if entry is not None:
+            self._bytes -= entry["bytes"]
+
+    def put(self, session, *, key, view_id, rgb, width, height):
+        size = int(getattr(rgb, "nbytes", len(rgb)))
+        self.drop(session)
+        if size <= 0 or size > self.byte_limit:
+            return False
+        self._entries[session] = {"key": key, "view_id": view_id, "rgb": rgb,
+                                  "width": int(width), "height": int(height), "bytes": size}
+        self._bytes += size
+        while self._entries and (len(self._entries) > self.limit or self._bytes > self.byte_limit):
+            _old_key, evicted = self._entries.popitem(last=False)
+            self._bytes -= evicted["bytes"]
+        return True
+
+    def clear(self):
+        self._entries.clear()
+        self._bytes = 0
+
+
+_clear_hooks = {}
+
+
+def register_clear_hook(name, callback):
+    """Register a named clear callback invoked by ``view_cache.clear()`` (load, Undo/Redo, unregister)."""
+    _clear_hooks[name] = callback
+
+
+def unregister_clear_hook(name):
+    _clear_hooks.pop(name, None)
 
 
 def image_key(*, scene_uid, epoch, view_layer, frame, viewport, targets, revisions,
@@ -131,9 +186,11 @@ cameras = ViewCameraStore()
 
 
 def clear():
-    """Document load, Undo/Redo and unregister: release every image and camera."""
+    """Document load, Undo/Redo and unregister: release every image, camera and last-look baseline."""
     images.clear()
     cameras.clear()
+    for callback in list(_clear_hooks.values()):
+        callback()
 
 
 def note_scene_change(scene_uid):

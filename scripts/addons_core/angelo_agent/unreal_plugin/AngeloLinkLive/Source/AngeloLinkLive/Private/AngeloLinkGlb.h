@@ -23,12 +23,20 @@ namespace AngeloLink
 		TArray<uint8> EmissiveImage;
 	};
 
+	/** One mesh node's triangle range inside FPreviewMesh::Mesh so single-object cage streams preserve sibling meshes. */
+	struct FPreviewNodePart
+	{
+		FString Name;
+		TArray<int32> Triangles;
+	};
+
 	/** A .glb read for a preview: mesh with normals & UV0 in Unreal space, plus per-slot PBR data. */
 	struct FPreviewMesh
 	{
 		UE::Geometry::FDynamicMesh3 Mesh;
 		TArray<FLinearColor> SlotColors;
 		TArray<FPreviewSlotMaterial> Slots;
+		TArray<FPreviewNodePart> Parts;
 	};
 
 	/** Read GlbPath into Out (glTF's axes and metres converted to Unreal's as Interchange does). False with Error. */

@@ -348,6 +348,15 @@ def publish(stage, originals, live_scene, view_layer, disk_journal, field_journa
     if ex.get("v330_hair_card_renders"):
         from .hair_card_build import publish_v330_hair_card_renders
         publish_v330_hair_card_renders(stage, live_scene, _resolve_live, disk_journal)
+    if ex.get("v400_hair_turnaround_renders"):
+        from .hair_multiview_program import publish_turnaround_compares
+        publish_turnaround_compares(stage, live_scene, view_layer, _resolve_live, disk_journal)
+    if live_scene is not None and getattr(live_scene, "camera", None) is None:
+        from . import stage_new_objects
+        new_cam = next((o for o in stage_new_objects.new_objects(stage) if getattr(o, "type", None) == "CAMERA"), None)
+        if new_cam is not None:
+            live_scene.camera = new_cam
+            stage.extras["_v330_scene_camera_auto_activated"] = True
 
 
 def rollback_disk(disk_journal):

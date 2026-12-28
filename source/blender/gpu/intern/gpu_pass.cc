@@ -348,6 +348,9 @@ static GPUPassCache *g_cache = nullptr;
 
 void GPU_pass_ensure_its_ready(GPUPass *pass)
 {
+  if (pass == nullptr || g_cache == nullptr) {
+    return;
+  }
   if (pass->status == GPU_PASS_QUEUED) {
     std::lock_guard lock(g_cache->get_mutex());
     if (pass->status == GPU_PASS_QUEUED) {
@@ -364,7 +367,9 @@ void GPU_pass_cache_init()
 
 void GPU_pass_cache_update()
 {
-  g_cache->update();
+  if (g_cache != nullptr) {
+    g_cache->update();
+  }
 }
 
 bool GPU_pass_cache_has_pending()
@@ -375,7 +380,9 @@ bool GPU_pass_cache_has_pending()
 void GPU_pass_cache_wait_for_all()
 {
   GPU_shader_compiler_wait_for_all();
-  g_cache->update();
+  if (g_cache != nullptr) {
+    g_cache->update();
+  }
 }
 
 void GPU_pass_cache_free()

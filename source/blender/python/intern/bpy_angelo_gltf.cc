@@ -2266,6 +2266,10 @@ static PyMethodDef angelo_gltf_methods[] = {
      reinterpret_cast<PyCFunction>(py_try_import),
      METH_VARARGS | METH_KEYWORDS,
      "Native fast-path glTF/GLB importer. Returns True if imported, False to fall back."},
+    {"try_export",
+     reinterpret_cast<PyCFunction>(BPY_angelo_gltf_try_export),
+     METH_VARARGS | METH_KEYWORDS,
+     "Native fast-path GLB 2.0 exporter for static PBR meshes. Returns True if exported, False to fall back."},
     {nullptr, nullptr, 0, nullptr},
 };
 

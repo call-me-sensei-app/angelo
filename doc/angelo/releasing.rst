@@ -1360,6 +1360,30 @@ Angelo 3.2.1 carries:
   (by Maulik Shakya / ``@maulikshakya``, fixes #7; landed cleanly on top of
   ``v3.2.0`` ahead of ``v3.2.1``).
 
+Angelo 4.0.0 carries:
+
+* PR #9 (``075ff0f6c1fc`` on ``call-me-sensei-app/angelo``):
+  Snapshot ``submitted_options`` in ``RuntimeContext.begin`` for OpenCode (and
+  extended across ACP harnesses) so unpinned turns validate reasoning effort
+  cleanly (by ``ClinicalSuppression`` / ``@ClinicalSuppression``; PR #9 was
+  auto-closed by the 2026-12-25 base-branch force-push to ``89df2ebeb2``, so
+  publish on top of the ``Angelo 3.3.2`` snapshot first as a standalone
+  primary-author commit with
+  ``Author: ClinicalSuppression <1096269+ClinicalSuppression@users.noreply.github.com>``,
+  ``AuthorDate: 2026-12-22T08:44:00Z``, and ``Closes #9`` before running
+  ``make_oss_snapshot.sh`` for ``Angelo 4.0.0``).
+* PR #12 (``74a71396626f`` on ``call-me-sensei-app/angelo``):
+  Server session ``ReferenceStore`` fixed UUID (``OBSERVATION_SESSION_ID``) and
+  removal of duplicate ``post.preview`` image carry in ``_collect_confined_images``
+  so ``angelo_view`` and ``post.preview`` return pictures cleanly (by
+  ``0007heiniger-coder`` / ``@0007heiniger-coder``; PR #12 was auto-closed by
+  the 2026-12-25 base-branch force-push to ``89df2ebeb2`` and has
+  ``maintainerCanModify=false``, so publish on top of the ``Angelo 3.3.2``
+  snapshot first as a standalone primary-author commit with
+  ``Author: 0007heiniger-coder <250137967+0007heiniger-coder@users.noreply.github.com>``,
+  ``AuthorDate: 2026-12-24T19:45:00Z``, and ``Closes #12`` before running
+  ``make_oss_snapshot.sh`` for ``Angelo 4.0.0``).
+
 Upstream Blender fixes
 ======================
 
@@ -1528,7 +1552,7 @@ lacks a pinned setting. The runtime keeps
 upstream's version string, so a live eval's plan names the runtime file it ran
 and its SHA-256 (``plan.agent_runtime``, ``runtime_identity.py``).
 ``scripts/addons_core/angelo_agent/agent_runtime.json``
-pins it: the Codex version (``0.177.3``), the fork's branch and
+pins it: the Codex version (``0.180.0``), the fork's branch and
 commit, the feature and, per platform, the folder in the installed app and its
 files. Upstream names are kept, because Codex finds its code-mode host next to
 its own executable:
@@ -1571,6 +1595,18 @@ and ``codex-windows-sandbox-setup``; pass ``-NoSlim`` for a standard ThinLTO
 build); keep the ``.pdb`` files apart (``-DebugDir``), never bundled. Only
 ``codex-command-runner.exe`` remains OpenAI's unchanged signed release asset of
 the pinned tag, checked against its published SHA-256 and valid signature.
+
+4.0.0 pins fork commit ``191289a849e5c0e46d812c1b9b0659b229a4b5dc``
+on ``angelo/rust-v0.180.0-4.0.0`` (rebased onto ``rust-v0.180.0``, carrying all Angelo
+fork patches and Wave 1–4C performance/slim optimizations from
+``274797d5b3477f087e9d002d4e70c0d02738ff3d``). It adds Gemini 4 Neon / Hydrogen
+``xhigh`` thinking-level mapping in ``codex-api`` (clamping to ``high`` on Carbon),
+adapts the single-pass rollout decoder to 0.180.0's rollout image envelopes, preserves
+upstream ``EventMsg`` variant indices, and keeps Rust 1.99.1, V8 152.2.0,
+``webpki-roots`` 1.0.12, and ``rustls-webpki`` 0.103.16. 0.180.0 adds seven
+under-development off-by-default ``[features]`` keys and removes
+``incremental_tools_legacy_gcp`` (109 top-level and 263 feature keys; ``AUTH_INPUTS``
+unchanged).
 
 3.0.0 pins fork commit ``4f6ee63cdf6edbea43ad05ac64d47a48614ccf58``
 on ``angelo/rust-v0.177.3-3.0.0-perf`` (on top of ``d54276f512e2de462cf9e740e169334606255ff9``).
@@ -1766,8 +1802,8 @@ chat says so once (``agent_runtime.OWN_CODEX``). **Known limit (until the fork
 has a thread-store folder):** Angelo's threads (rollouts) are still written to
 ``CODEX_HOME/sessions``, beside the person's own Codex sessions, when they share
 the ChatGPT-plan sign-in. Every top-level and ``[features]`` key of the pinned
-fork's ``config.schema.json`` (109 and 257 at 0.177.3: 30 pinned, 5 passed on, 74
-the fork's default; 24, 1 and 232) is classified in
+fork's ``config.schema.json`` (109 and 263 at 0.180.0: 30 pinned, 5 passed on, 74
+the fork's default; 24, 1 and 238) is classified in
 ``tests/python/angelo_agent/codex_config_keys.py``;
 ``test_native_codex_config_keys`` checks both ways (each pinned key is set, each
 key a launch sets is pinned or passed on) and fails when the pin's fork moves

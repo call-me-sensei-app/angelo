@@ -241,6 +241,10 @@ def read_catalog_geometry(modifier, metadata, work):
     from .v330_live_gn_registry import read_verified_live_gn_metadata
     if (live_gn := read_verified_live_gn_metadata(modifier, metadata, work, TREE_FIELDS)) is not None:
         return live_gn
+    if tree.get("angelo_hair_dynamics_v1") == 1 or tree.get("angelo_mesh_hair_children_v1") == 1:
+        from .studios.hair_dynamics.graph import read_verified_hair_dynamics_metadata
+        if (hdyn := read_verified_hair_dynamics_metadata(modifier, metadata, work, TREE_FIELDS)) is not None:
+            return hdyn
     if len(tree.nodes) > 16 or len(tree.links) > 32 or tree.animation_data is not None:
         _unsupported("size_or_animation")
     if tree.is_tool or tree.node_tool_idname:

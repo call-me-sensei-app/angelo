@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Angelo v4.0.0 Dynamic Ground-Contact Foot Deformation Studio (NO_NUMPY_OK)."""
+
+from .spec import (
+    CHAR_FOOT_CONTACT_SCHEMA,
+    FOOT_CONTACT_GEOMETRY_KEEPS,
+    FOOT_CONTACT_MUTATIONS,
+    FOOT_CONTACT_NOTES,
+    FOOT_CONTACT_PROP,
+    FOOT_CONTACT_SCENE_KINDS,
+    FOOT_CONTACT_SCHEMAS,
+)
+
+__all__ = (
+    "CHAR_FOOT_CONTACT_SCHEMA",
+    "FOOT_CONTACT_GEOMETRY_KEEPS",
+    "FOOT_CONTACT_MUTATIONS",
+    "FOOT_CONTACT_NOTES",
+    "FOOT_CONTACT_PROP",
+    "FOOT_CONTACT_SCENE_KINDS",
+    "FOOT_CONTACT_SCHEMAS",
+)

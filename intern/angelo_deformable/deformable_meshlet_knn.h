@@ -40,7 +40,27 @@ inline uint32_t morton3d(float x, float y, float z) {
 }
 
 inline Vec3 ml_closest_point_tri(Vec3 a, Vec3 b, Vec3 c, Vec3 p) {
-  Vec3 ab = b - a, ac = c - a, ap = p - a;
+  Vec3 ab = b - a, ac = c - a, bc = c - b;
+  float len_ab2 = len_sq3(ab), len_ac2 = len_sq3(ac), len_bc2 = len_sq3(bc);
+  float scale2 = std::max({len_ab2, len_ac2, len_bc2});
+  if (scale2 <= 1e-24f) return a;
+  Vec3 cross_n = cross3(ab, ac);
+  if (len_sq3(cross_n) <= 1e-12f * scale2 * scale2) {
+    /* Degenerate/collinear triangle: project onto each live segment and pick nearest. */
+    auto proj_seg = [&](Vec3 s0, Vec3 s1, float l2) -> Vec3 {
+      if (l2 <= 1e-24f) return s0;
+      float t = std::max(0.0f, std::min(1.0f, dot3(p - s0, s1 - s0) / l2));
+      return s0 + (s1 - s0) * t;
+    };
+    Vec3 q0 = proj_seg(a, b, len_ab2);
+    Vec3 q1 = proj_seg(a, c, len_ac2);
+    Vec3 q2 = proj_seg(b, c, len_bc2);
+    float d0 = len_sq3(p - q0), d1s = len_sq3(p - q1), d2s = len_sq3(p - q2);
+    if (d1s < d0) { q0 = q1; d0 = d1s; }
+    if (d2s < d0) { q0 = q2; }
+    return q0;
+  }
+  Vec3 ap = p - a;
   float d1 = dot3(ab, ap), d2 = dot3(ac, ap);
   if (d1 <= 0.0f && d2 <= 0.0f) return a;
   Vec3 bp = p - b;
@@ -48,21 +68,21 @@ inline Vec3 ml_closest_point_tri(Vec3 a, Vec3 b, Vec3 c, Vec3 p) {
   if (d3 >= 0.0f && d4 <= d3) return b;
   float vc = d1 * d4 - d3 * d2;
   if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
-    return a + ab * (d1 / std::max(d1 - d3, 1e-12f));
+    return a + ab * (d1 / std::max(d1 - d3, 1e-30f));
   }
   Vec3 cp = p - c;
   float d5 = dot3(ab, cp), d6 = dot3(ac, cp);
   if (d6 >= 0.0f && d5 <= d6) return c;
   float vb = d5 * d2 - d1 * d6;
   if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
-    return a + ac * (d2 / std::max(d2 - d6, 1e-12f));
+    return a + ac * (d2 / std::max(d2 - d6, 1e-30f));
   }
   float va = d3 * d6 - d5 * d4;
   if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
-    float w = (d4 - d3) / std::max((d4 - d3) + (d5 - d6), 1e-12f);
-    return b + (c - b) * w;
+    float w = (d4 - d3) / std::max((d4 - d3) + (d5 - d6), 1e-30f);
+    return b + bc * w;
   }
-  float denom = 1.0f / std::max(va + vb + vc, 1e-12f);
+  float denom = 1.0f / std::max(va + vb + vc, 1e-30f);
   float v = vb * denom, w = vc * denom;
   return a + ab * v + ac * w;
 }
@@ -71,18 +91,18 @@ inline float ml_closest_ee_dist2(Vec3 p1, Vec3 q1, Vec3 p2, Vec3 q2) {
   Vec3 d1 = q1 - p1, d2 = q2 - p2, r = p1 - p2;
   float a = dot3(d1, d1), e = dot3(d2, d2), f = dot3(d2, r);
   float s = 0.0f, t = 0.0f;
-  if (a <= 1e-12f && e <= 1e-12f) {
+  if (a <= 1e-18f && e <= 1e-18f) {
     return len_sq3(r);
-  } else if (a <= 1e-12f) {
+  } else if (a <= 1e-18f) {
     t = std::max(0.0f, std::min(1.0f, f / e));
   } else {
     float c = dot3(d1, r);
-    if (e <= 1e-12f) {
+    if (e <= 1e-18f) {
       s = std::max(0.0f, std::min(1.0f, -c / a));
     } else {
       float b = dot3(d1, d2);
       float denom = a * e - b * b;
-      s = (denom > 1e-12f) ? std::max(0.0f, std::min(1.0f, (b * f - c * e) / denom)) : 0.0f;
+      s = (denom > 1e-7f * a * e) ? std::max(0.0f, std::min(1.0f, (b * f - c * e) / denom)) : 0.0f;
       t = (b * s + f) / e;
       if (t < 0.0f) {
         t = 0.0f;
@@ -272,10 +292,19 @@ inline void build_meshlet_knn_state(CoreState &st) {
     }
   }
   const float kCreaseR2 = crease_r * crease_r;
+  /* Build symmetric stitch adjacency so closing seams never fight VT/EE self-collision or DAT. */
+  std::vector<std::vector<int32_t>> stitch_nbrs(V);
+  for (int32_t si = 0; si < st.num_stitches; ++si) {
+    int32_t sa = st.stitches[si * 2 + 0], sb = st.stitches[si * 2 + 1];
+    if (sa >= 0 && sa < V && sb >= 0 && sb < V && sa != sb) {
+      stitch_nbrs[sa].push_back(sb);
+      stitch_nbrs[sb].push_back(sa);
+    }
+  }
   ml.vert_excl_off.assign(V + 1, 0);
   if (F > 0 && static_cast<int32_t>(st.pos.size()) >= V * 3) {
     std::vector<int32_t> scratch;
-    scratch.reserve(32);
+    scratch.reserve(48);
     for (int32_t v = 0; v < V; ++v) {
       ml.vert_excl_off[v] = static_cast<int32_t>(ml.vert_excl_tris.size());
       scratch.clear();
@@ -294,6 +323,25 @@ inline void build_meshlet_knn_state(CoreState &st) {
           }
         }
       }
+      /* Unconditionally exclude triangles across active stitches (partners start far apart before sewing). */
+      if (!stitch_nbrs[v].empty()) {
+        for (int32_t sn : stitch_nbrs[v]) {
+          for (int32_t fi : v2f[sn]) {
+            int32_t t0 = st.tris[fi * 3 + 0], t1 = st.tris[fi * 3 + 1], t2 = st.tris[fi * 3 + 2];
+            if (v != t0 && v != t1 && v != t2) scratch.push_back(fi);
+          }
+        }
+        for (int32_t s = 0; s < 8; ++s) {
+          int32_t nb = ml.vert_graph8[static_cast<size_t>(v) * 8 + s];
+          if (nb < 0) break;
+          for (int32_t nb_s : stitch_nbrs[nb]) {
+            for (int32_t fi : v2f[nb_s]) {
+              int32_t t0 = st.tris[fi * 3 + 0], t1 = st.tris[fi * 3 + 1], t2 = st.tris[fi * 3 + 2];
+              if (v != t0 && v != t1 && v != t2) scratch.push_back(fi);
+            }
+          }
+        }
+      }
       if (!scratch.empty()) {
         std::sort(scratch.begin(), scratch.end());
         scratch.erase(std::unique(scratch.begin(), scratch.end()), scratch.end());
@@ -307,7 +355,7 @@ inline void build_meshlet_knn_state(CoreState &st) {
       static_cast<int32_t>(st.csr_row_ptr.size()) == V + 1) {
     const float kEdgeCreaseR2 = kCreaseR2;
     std::vector<int32_t> es;
-    es.reserve(24);
+    es.reserve(32);
     std::vector<std::vector<int32_t>> v2e_full(V);
     for (int32_t e = 0; e < E; ++e) {
       int32_t a = st.edges[e * 2 + 0], b = st.edges[e * 2 + 1];
@@ -331,6 +379,15 @@ inline void build_meshlet_knn_state(CoreState &st) {
             if (ml_closest_ee_dist2(pa, pb, ml_load3(st.pos.data(), b0), ml_load3(st.pos.data(), b1)) < kEdgeCreaseR2) {
               es.push_back(ej);
             }
+          }
+        }
+        /* Unconditionally exclude edges incident to stitched partner vertices across seams. */
+        for (int32_t sn : stitch_nbrs[ev0]) {
+          for (int32_t ej : v2e_full[sn]) {
+            if (ej <= e) continue;
+            int32_t b0 = st.edges[ej * 2 + 0], b1 = st.edges[ej * 2 + 1];
+            if (a0 == b0 || a0 == b1 || a1 == b0 || a1 == b1) continue;
+            es.push_back(ej);
           }
         }
       }
@@ -458,7 +515,8 @@ inline void cpu_meshlet_detect_pairs(CoreState &st, const float *pos, float radi
   const int32_t kMaxVtPairs = std::min(524288, std::max(65536, V * 4));
   const int32_t kMaxEePairs = std::min(524288, std::max(65536, std::max(1, E) * 4));
 
-  bool need_rebuild = ml.cfl_dirty || ml.cfl_age <= 0 || ml.cfl_age >= 6;
+  bool need_rebuild = ml.cfl_dirty || ml.cfl_age <= 0 || ml.cfl_age >= 6 ||
+                      std::fabs(broad_r - ml.last_broad_r) > 1e-6f;
   if (!need_rebuild) {
     float max_d2 = 0.0f;
     for (int32_t v = 0; v < V; ++v) {
@@ -531,6 +589,7 @@ inline void cpu_meshlet_detect_pairs(CoreState &st, const float *pos, float radi
 
     std::memcpy(ml.pos_snapshot.data(), pos, static_cast<size_t>(V) * 3 * sizeof(float));
     ml.cfl_age = 1;
+    ml.last_broad_r = broad_r;
     ml.cfl_dirty = false;
   } else {
     ++ml.cfl_age;

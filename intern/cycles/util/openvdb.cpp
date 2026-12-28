@@ -6,14 +6,31 @@
 
 #  include "util/openvdb.h"
 
+#  include <atomic>
+#  include <mutex>
+
 #  include <openvdb/tools/Activate.h>
 #  include <openvdb/tools/Dense.h>
 
 CCL_NAMESPACE_BEGIN
 
+void openvdb_ensure_initialized()
+{
+  static std::atomic<bool> initialized{false};
+  if (initialized.load(std::memory_order_acquire)) {
+    return;
+  }
+  static std::once_flag init_once;
+  std::call_once(init_once, []() {
+    openvdb::initialize();
+    initialized.store(true, std::memory_order_release);
+  });
+}
+
 /* Convert to the few data types we native can render. */
 openvdb::GridBase::ConstPtr openvdb_convert_to_known_type(const openvdb::GridBase::ConstPtr &grid)
 {
+  openvdb_ensure_initialized();
   if (grid->isType<openvdb::FloatGrid>()) {
     return grid;
   }

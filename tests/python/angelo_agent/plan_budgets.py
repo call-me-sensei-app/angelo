@@ -158,9 +158,17 @@ entry that states the measured size (doc/angelo/agent_integration.rst).
 # v3.3.0 Coding-Agent Optimization (toolset 71: +22 action kinds -> 233 total; +3 tools angelo_query,
 # angelo_measure, angelo_action_catalog_search deferred in legacy plan and Tier-0 core in Direct/MCP compact):
 # measured 61,960 B legacy OFF / 62,030 B ON; lean 2,748 B OFF / 2,818 B ON; lean instructions 40,983 B ON.
-PLAN_BUDGET_BYTES = 62100
+# v4.0.0 Wave 1 + Wave 2 (+17 studio action kinds -> 284 total) + Agent Discovery (toolset 73: Unreal 5.9 ANGELO_UNREAL +
+# BUILTIN_STUDIO_SUMMARY + scope=FEATURE/FEATURES): legacy plan measured 63,327 B; lean 2,748 B OFF / 2,818 B ON;
+# lean instructions measured 41,252 B ON.
+# v4.0.0 toolset 87 (+34 deferred action kinds -> 318 total: Wave 3, Puppet 2.5D, 3DGS Rig, Decals/Weathering,
+# Motion Ref Deck, Cornea Eye, Painterly Foliage, Body Jiggle, GNM Body/Video MoCap, Compact .blend/.angelo,
+# Twist/Foot/Hair Multiview, TreeGen 2,137sp, CAD/BIM Remodel, Low-LoD SubD, Unified Headless MCP, Photo Peel,
+# VFX Shot, Procedural Crowds & 3D Painterly Brushstrokes): legacy plan measured 63,972 B OFF / 64,042 B ON;
+# lean plan unchanged at 2,748 B OFF / 2,818 B ON; lean instructions measured 41,304 B + 525 B lead = 41,829 B ON.
+PLAN_BUDGET_BYTES = 64200
 LEAN_PLAN_BUDGET_BYTES = 2850
-CLAUDE_LEAN_INSTRUCTION_BUDGET_BYTES = 41100
+CLAUDE_LEAN_INSTRUCTION_BUDGET_BYTES = 42000
 # Claude's instructions with the plan.
 # Raised 10,680 -> 10,720: the background-job sentence took the instructions 10,617 -> 10,714 B
 # (+97, measured; long_jobs.rst, "Model-visible bytes").
@@ -199,7 +207,8 @@ CLAUDE_LEAN_INSTRUCTION_BUDGET_BYTES = 41100
 # v2.4.0 opt-r2 lossless instruction prose tightening (measured 12,903 B + parallel ON <= 13,550 B).
 # v3.0.0 integrated (measured 13,175 B OFF / 13,700 B ON incl. 525 B lead announcement; still -2,436 B below v2.2.0's 16,136 B).
 # v3.3.0 native-first guidance + angelo.run() shim (measured 13,378 B OFF / 13,903 B ON incl. 525 B lead announcement; still -2,233 B below v2.2.0's 16,136 B).
-CLAUDE_INSTRUCTION_BUDGET_BYTES = 13950
+# v4.0.0 Agent Discovery (Unreal 5.9 ANGELO_UNREAL + BUILTIN_STUDIO_SUMMARY + FEATURES): measured 14,618 B OFF / 15,143 B ON (still -993 B below v2.2.0's 16,136 B).
+CLAUDE_INSTRUCTION_BUDGET_BYTES = 15250
 # Every tool declared in full, as voice and external Codex threads declare them.
 # Raised 100,000 -> 101,200 with toolset 37: angelo_view's description states what each picture
 # shows, costs and leaves out (+1,632 B) and its schema gains region, image and frame (+256 B):
@@ -339,4 +348,6 @@ CLAUDE_INSTRUCTION_BUDGET_BYTES = 13950
 # measured 95,543 B (+110 B; still -19,314 B / -16.8% below v2.3.0's 114,857 B; lean plan unchanged).
 # v3.3.0 (toolset 71: +angelo_query, +angelo_measure, +angelo_action_catalog_search in dynamic_tools):
 # measured 102,280 B (still -12,577 B below v2.3.0's 114,857 B; compact MCP mode is <= 15 KB).
-DECLARED_TOOLS_BUDGET_BYTES = 102500
+# v4.0.0 Wave 1+2 (+17 studio actions -> 284 total) + Agent Discovery (scope='FEATURE'): measured 104,965 B (still -9,892 B below v2.3.0).
+# v4.0.0 toolset 87 (318 total actions across all v4.0.0 studios): measured 105,821 B (still -9,036 B below v2.3.0's 114,857 B).
+DECLARED_TOOLS_BUDGET_BYTES = 106000

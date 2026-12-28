@@ -18,5 +18,6 @@ struct _object;
 namespace blender {
 
 _object *BPY_angelo_gltf_module();
+_object *BPY_angelo_gltf_try_export(_object *self, _object *args, _object *kwds);
 
 }  // namespace blender

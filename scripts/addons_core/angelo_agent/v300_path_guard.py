@@ -3,6 +3,7 @@
 """Shared path confinement and safe filename sanitization for v2.6-v3.0 I/O ops (NO_NUMPY_OK)."""
 
 import contextlib
+import hashlib
 import os
 from pathlib import Path
 import sys
@@ -12,6 +13,11 @@ from . import owned_paths
 from .refusal_codes import RefusalError
 
 _STATE = threading.local()
+_WIN_RESERVED_STEMS = frozenset({
+    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+    *(f"COM{n}" for n in range(10)),
+    *(f"LPT{n}" for n in range(10)),
+})
 
 
 def _is_within(path, root):
@@ -23,12 +29,27 @@ def _is_within(path, root):
 
 
 def safe_filename(name, fallback="asset", max_len=48):
-    """Return a strictly ASCII single-segment filename stem safe against path traversal."""
+    """Return a cross-platform ASCII single-segment filename stem safe against path traversal,
+    Windows reserved device names (CON/PRN/AUX/NUL/COM0-9/LPT0-9), and CJK/Unicode collisions."""
     raw = str(name or "")
     cleaned = "".join(ch if (ch.isascii() and (ch.isalnum() or ch in "_-")) else "_" for ch in raw).strip("._-")
+    changed = cleaned != raw
     if not cleaned:
-        cleaned = fallback
-    return cleaned[:max_len]
+        cleaned = str(fallback or "asset")
+        changed = True
+    max_len = max(12, int(max_len))
+    if len(cleaned) > max_len:
+        changed = True
+    if changed and raw:
+        digest = hashlib.sha256(raw.encode("utf-8", errors="surrogatepass")).hexdigest()[:8]
+        prefix = cleaned[: max(1, max_len - 9)].rstrip("._-") or str(fallback or "asset")
+        cleaned = f"{prefix}_{digest}"
+    else:
+        cleaned = cleaned[:max_len]
+    if cleaned.split(".", 1)[0].rstrip(" ").upper() in _WIN_RESERVED_STEMS:
+        digest = hashlib.sha256(raw.encode("utf-8", errors="surrogatepass")).hexdigest()[:8]
+        cleaned = f"f_{cleaned}_{digest}"[:max_len]
+    return cleaned
 
 
 @contextlib.contextmanager

@@ -15,7 +15,7 @@ import tempfile
 import unreal
 
 MIN_VERSION = (0, 1)   # The oldest native module this Python drives.
-_state = {"folder": None}
+_state = {"folder": None, "cage_slot": 0}
 
 
 def library():
@@ -32,6 +32,59 @@ def library():
 
 def available():
     return library() is not None
+
+
+def supports_cage_stream():
+    native = library()
+    return native is not None and hasattr(native, "update_preview_cage")
+
+
+def _write_atomic_pingpong(stem, ext, payload):
+    if _state["folder"] is None or not os.path.isdir(_state["folder"]):
+        _state["folder"] = tempfile.mkdtemp(prefix="angelo-link-live-")
+        _on_exit()
+    # Ping-pong slot filenames prevent Windows AV/indexer file-lock contention during rapid 60fps streaming.
+    slot = _state["cage_slot"] & 1
+    _state["cage_slot"] = slot ^ 1
+    path = os.path.join(_state["folder"], f"{stem}_{slot}.{ext}")
+    part = path + ".part"
+    try:
+        with open(part, "wb") as handle:
+            handle.write(payload)
+        os.replace(part, path)
+    finally:
+        if os.path.exists(part):
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+    return path
+
+
+def set_cage_topology(payload, object_name=""):
+    """Register an AGCT v1 base-cage topology handshake for exact vertex/UV correspondence."""
+    native = library()
+    if native is None or not hasattr(native, "set_preview_cage_topology"):
+        return False, "This editor live layer does not support cage topology handshake."
+    if not payload or len(payload) < 24:
+        return False, "Empty or truncated AGCT topology payload."
+    path = _write_atomic_pingpong("live_cage_topo", "agct", payload)
+    # C++ returns int32 (0 ok, -1 error) + FString& Error so Unreal Python reliably unpacks (rc, error).
+    rc, error = native.set_preview_cage_topology(path, str(object_name or ""))
+    return int(rc) >= 0, str(error or "")
+
+
+def update_cage(payload, subdiv_level=1):
+    """Apply an AGCD v1 binary base-cage delta frame in place with optional Unreal-side subdivision (0..3)."""
+    native = library()
+    if native is None or not hasattr(native, "update_preview_cage"):
+        return -1, "This editor live layer does not support cage streaming."
+    if not payload or len(payload) < 24:
+        return -1, "Empty or truncated AGCD cage payload."
+    path = _write_atomic_pingpong("live_cage", "agcd", payload)
+    subdiv = max(0, min(3, int(subdiv_level)))
+    count, error = native.update_preview_cage(path, subdiv)
+    return int(count), str(error or "")
 
 
 def show(package, payload):

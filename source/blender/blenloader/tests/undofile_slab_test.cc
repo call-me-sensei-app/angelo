@@ -257,4 +257,37 @@ TEST(UndofileSlabTest, cold_float32_delta_shuffle_compression_roundtrip)
   BLO_memfile_free(&mf);
 }
 
+TEST(undofile_slab, AsyncColdCompressionMatchesSyncBitForBit)
+{
+  constexpr size_t kVerts = 4096;
+  std::vector<float> shape_co(kVerts * 3);
+  for (size_t i = 0; i < kVerts; i++) {
+    shape_co[i * 3 + 0] = float(i) * 0.01f;
+    shape_co[i * 3 + 1] = std::sin(float(i) * 0.05f);
+    shape_co[i * 3 + 2] = std::cos(float(i) * 0.05f);
+  }
+  std::string expected(reinterpret_cast<const char *>(shape_co.data()),
+                       shape_co.size() * sizeof(float));
+
+  MemFile mf{};
+  WriteData wd{};
+  MemFileWriteData mw{};
+  BLO_memfile_write_init(&wd, &mw, &mf, nullptr);
+  BLO_memfile_chunk_add(
+      &mw, reinterpret_cast<const char *>(shape_co.data()), shape_co.size() * sizeof(float));
+  BLO_memfile_write_finalize(&wd, &mw);
+  BLO_memfile_clear_future(&mf);
+
+  const size_t raw_size = mf.size;
+  BLO_memfile_compress_cold_async(&mf);
+  const size_t saved = BLO_memfile_wait_compression(&mf);
+  EXPECT_EQ(mf.async_compress, nullptr);
+  EXPECT_TRUE(mf.has_compressed_chunks);
+  EXPECT_GT(saved, raw_size / 2);
+  EXPECT_EQ(mf.size + saved, raw_size);
+  EXPECT_EQ(read_all_memfile(&mf, STEP_UNDO, nullptr), expected);
+
+  BLO_memfile_free(&mf);
+}
+
 }  // namespace blender::tests

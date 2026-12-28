@@ -7552,6 +7552,9 @@ const char *WM_window_cursor_keymap_status_get(const wmWindow *win,
 
 ScrArea *WM_window_status_area_find(wmWindow *win, bScreen *screen)
 {
+  if (win == nullptr || screen == nullptr) {
+    return nullptr;
+  }
   if (screen->state == SCREENFULL) {
     return nullptr;
   }
@@ -7567,6 +7570,9 @@ ScrArea *WM_window_status_area_find(wmWindow *win, bScreen *screen)
 
 void WM_window_status_area_tag_redraw(wmWindow *win)
 {
+  if (win == nullptr) {
+    return;
+  }
   bScreen *screen = WM_window_get_active_screen(win);
   ScrArea *area = WM_window_status_area_find(win, screen);
   if (area != nullptr) {

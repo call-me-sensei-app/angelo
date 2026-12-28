@@ -66,7 +66,8 @@ class Setup:
 
             def progress(phase, done=0, total=0, file_done=0, file_total=0):
                 self.state.update(phase=phase, done=done, total=total, file_done=file_done, file_total=file_total)
-            motion_runtime.install(self.base, self.engine, progress=progress, cancel=self.cancel)
+            if self.engine:
+                motion_runtime.install(self.base, self.engine, progress=progress, cancel=self.cancel)
             self.state.update(phase="done", error="")
         except Exception as error:   # noqa: BLE001 - said on the card; the models stay installed.
             code = getattr(error, "code", "io")
@@ -82,9 +83,18 @@ def current(pack):
         return setup if setup is not None and setup.running() else None
 
 
+def latest(pack):
+    """The most recent setup of ``pack`` in this process (running or finished), or None."""
+    with _guard:
+        return _setups.get(pack)
+
+
 def begin(base, pack, engine, accepted):
     """The running setup of ``pack`` (adopted), else a new one started; raises ``Busy`` when another Angelo process
     holds the folder's lock, ``motion_install.InstallError`` when the download can't start."""
+    from . import component_packs_spec, motion_install
+    if component_packs_spec.offline_mode():
+        raise motion_install.InstallError("offline", "Offline mode is active; downloads are disabled.")
     with _guard:
         setup = _setups.get(pack)
         if setup is not None and setup.running():

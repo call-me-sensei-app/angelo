@@ -123,6 +123,8 @@ class BlenderProgramBackend(ProgramObjectsMixin, ProgramVerificationMixin, Progr
         vertices = 0
         scene_binding, modes = None, admitted_modes(program)  # One mode policy at bind and verify.
         current_scene = self._scene_handle()
+        from .action_budget import OBJECT_ONLY_MESH_EXEMPT_KINDS as _OBJ_ONLY
+        geom_h = {op.get("target") for op in program.get("operations", ()) if op.get("kind") not in _OBJ_ONLY}
         for handle, expected in entries.items():
             if handle == current_scene:
                 # The bound scene's allow-listed settings, not an object.
@@ -135,7 +137,8 @@ class BlenderProgramBackend(ProgramObjectsMixin, ProgramVerificationMixin, Progr
             obj = self._resolve(handle)
             if obj is None or obj not in list(self.scene.objects):
                 raise ProgramError("A declared input is no longer in the bound scene", code="STALE_REVISION", details={"handles": [handle]})
-            vertices += admit_input(obj, (MAX_VERTICES, MAX_EDGES, MAX_FACES), handle=handle, modes=modes)
+            vertices += admit_input(obj, (MAX_VERTICES, MAX_EDGES, MAX_FACES), handle=handle, modes=modes,
+                                    check_mesh_limits=(handle in geom_h))
             originals[handle] = obj
         detached = program_flesh.initial_detachments(originals, program["operations"])
         contact_free = program_flesh.contact_free_detachments(self.scene, originals, program)
@@ -171,7 +174,7 @@ class BlenderProgramBackend(ProgramObjectsMixin, ProgramVerificationMixin, Progr
             contact_free = program_flesh.rebind_contact_free(
                 self, self.scene, originals, entries, program, detached, revisions, detach_revisions)
         colliders = program_flesh.bind(self.scene, originals, program, fingerprint_budget, detached, contact_free)
-        assert_existing_evaluation_budget(originals, colliders)
+        assert_existing_evaluation_budget({h: o for h, o in originals.items() if h in geom_h or h in inferred}, colliders)
         objects = tuple(handle for handle in entries if handle in originals) + tuple(inferred)
         binding = {"handles": objects, "revisions": revisions, "fingerprints": fingerprints, "scene": scene_binding,
                 "originals": originals, "colliders": colliders, "detach_revisions": detach_revisions,

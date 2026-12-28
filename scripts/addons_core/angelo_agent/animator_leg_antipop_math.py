@@ -5,10 +5,13 @@
 import math
 
 from .animator_leg_antipop_detect import (
+    ANTIPOP_OWNER_TAG,
     CONTACT_MODES,
+    DEFAULT_ANTIPOP_LAYER,
     DEFAULT_MAX_DROP_RATIO,
     DEFAULT_MAX_RATIO,
     DEFAULT_SOFT_RATIO,
+    KEY_MODES,
     LEG_SCOPES,
     MAX_ANTIPOP_FRAMES,
     MAX_DIAGNOSTIC_FRAMES,
@@ -18,6 +21,7 @@ from .animator_leg_antipop_detect import (
     MIN_MAX_RATIO,
     MIN_SOFT_RATIO,
     OPERATIONS,
+    OUTPUT_MODES,
     PIN_RAMP_SECONDS,
     RAMP_SECONDS,
     SOLVE_MODES,

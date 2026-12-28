@@ -18,6 +18,7 @@ class DrapeConstraints {
   struct Edge {
     int a, b;
     float rest, k;
+    bool isotropic;
     Vec3 axis;
   };
 
@@ -85,7 +86,8 @@ class DrapeConstraints {
     }
   }
 
-  void build_layer(const AngeloDefMultilayerDesc &desc, const AngeloDefLayerDesc &ld, float dt2)
+  void build_layer(const AngeloDefMultilayerDesc &desc, const AngeloDefLayerDesc &ld, float dt2,
+                   const float *bend_alpha)
   {
     const float *x = desc.init_pos;
     std::vector<float> area(ld.vert_count, 0.0f);
@@ -119,6 +121,7 @@ class DrapeConstraints {
         inertia[i] = scale / weight[i];
       }
     }
+    float max_edge_k = 1000.0f;
     for (int i = ld.edge_offset; i < ld.edge_offset + ld.edge_count; ++i) {
       const int a = desc.edges[2 * i], b = desc.edges[2 * i + 1];
       const float rest = desc.edge_rest_len[i];
@@ -128,15 +131,44 @@ class DrapeConstraints {
       }
       /* Bridge stores 0.012 / (directional tensile stiffness * dt²). */
       const float k = 0.012f / std::max(1e-6f, desc.edge_alpha[i] * dt2);
-      edges.push_back({a, b, rest, k, {}});
+      max_edge_k = std::max(max_edge_k, k);
+      edges.push_back({a, b, rest, k, false, {}});
       limit[a] = std::min(limit[a], rest * 0.4f);
       limit[b] = std::min(limit[b], rest * 0.4f);
+    }
+    /* Include pattern seams in PCG stretch & long-range tethers so panels pull closed globally.
+     * Zero-rest-length seams use exact isotropic k*I_3 energy so coincident seams never lose
+     * transverse resistance or split apart during stretch projection. */
+    if (ld.seam_count > 0 && desc.seams && desc.seam_rest_len) {
+      const float raw_k = 0.012f / std::max(1e-6f, ld.seam_alpha * dt2);
+      const float k_seam = std::min(30000.0f, std::max(std::max(6000.0f, max_edge_k * 4.0f), raw_k));
+      for (int i = ld.seam_offset; i < ld.seam_offset + ld.seam_count; ++i) {
+        const int a = desc.seams[2 * i], b = desc.seams[2 * i + 1];
+        if (!desc.cloth_mask[a] || !desc.cloth_mask[b] || (!weight[a] && !weight[b])) {
+          continue;
+        }
+        const float rest = std::max(0.0f, desc.seam_rest_len[i]);
+        edges.push_back({a, b, rest, k_seam, rest <= 1e-6f, {}});
+        limit[a] = std::max(limit[a], 0.018f);
+        limit[b] = std::max(limit[b], 0.018f);
+      }
     }
     if (ld.bend_count == 0 || ld.bend_alpha <= 0) {
       return;
     }
-    /* Bridge bend_alpha = 0.003 * 4 / (rigidity in µN m * dt²). */
+    /* Bridge bend_alpha = 0.003 * 4 / (rigidity in µN m * dt²); honor per-bend alpha when provided. */
     const float compliance = scale * ld.bend_alpha * dt2 / 1.2e-8f;
+    std::vector<float> vert_bend_ratio;
+    if (bend_alpha && ld.bend_alpha > 1e-12f) {
+      vert_bend_ratio.assign(ld.vert_count, 1.0f);
+      for (int i = ld.bend_offset; i < ld.bend_offset + ld.bend_count; ++i) {
+        const float ratio = std::max(0.01f, std::min(4.0f, bend_alpha[i] / ld.bend_alpha));
+        const int ba = desc.bends[2 * i] - ld.vert_offset;
+        const int bb = desc.bends[2 * i + 1] - ld.vert_offset;
+        if (ba >= 0 && ba < ld.vert_count) vert_bend_ratio[ba] = std::min(vert_bend_ratio[ba], ratio);
+        if (bb >= 0 && bb < ld.vert_count) vert_bend_ratio[bb] = std::min(vert_bend_ratio[bb], ratio);
+      }
+    }
     std::unordered_map<uint64_t, int> opposite;
     for (int i = 0; i < ld.tri_count; ++i) {
       const int *tri = desc.tris + (ld.tri_offset + i) * 3;
@@ -145,7 +177,14 @@ class DrapeConstraints {
         const uint64_t key = (uint64_t(std::min(a, b)) << 32) | uint32_t(std::max(a, b));
         auto p = opposite.emplace(key, c);
         if (!p.second && p.first->second >= 0) {
-          add_hinge(x, a, b, c, p.first->second, compliance);
+          float local_comp = compliance;
+          if (!vert_bend_ratio.empty()) {
+            const int la = a - ld.vert_offset, lb = b - ld.vert_offset;
+            const float ra = (la >= 0 && la < ld.vert_count) ? vert_bend_ratio[la] : 1.0f;
+            const float rb = (lb >= 0 && lb < ld.vert_count) ? vert_bend_ratio[lb] : 1.0f;
+            local_comp *= 0.5f * (ra + rb);
+          }
+          add_hinge(x, a, b, c, p.first->second, local_comp);
           p.first->second = -1;
         }
       }
@@ -223,9 +262,14 @@ class DrapeConstraints {
     precond = inertia;
     for (Edge &e : edges) {
       const Vec3 d = read(x, e.b) - read(x, e.a);
-      const float len = len3(d);
-      e.axis = d * (1.0f / std::max(1e-7f, len));
-      const Vec3 f = e.axis * (e.k * (len - e.rest));
+      Vec3 f;
+      if (e.isotropic) {
+        f = d * e.k;
+      } else {
+        const float len = len3(d);
+        e.axis = d * (1.0f / std::max(1e-7f, len));
+        f = e.axis * (e.k * (len - e.rest));
+      }
       residual[e.a] = residual[e.a] + f;
       residual[e.b] = residual[e.b] - f;
       precond[e.a] += e.k;
@@ -245,11 +289,19 @@ class DrapeConstraints {
         denom += dot3(direction[i], product[i]);
       }
       for (const Edge &e : edges) {
-        const float length = dot3(e.axis, direction[e.b] - direction[e.a]);
-        const Vec3 df = e.axis * (e.k * length);
-        product[e.a] = product[e.a] - df;
-        product[e.b] = product[e.b] + df;
-        denom += e.k * length * length;
+        if (e.isotropic) {
+          const Vec3 dd = direction[e.b] - direction[e.a];
+          const Vec3 df = dd * e.k;
+          product[e.a] = product[e.a] - df;
+          product[e.b] = product[e.b] + df;
+          denom += e.k * len_sq3(dd);
+        } else {
+          const float length = dot3(e.axis, direction[e.b] - direction[e.a]);
+          const Vec3 df = e.axis * (e.k * length);
+          product[e.a] = product[e.a] - df;
+          product[e.b] = product[e.b] + df;
+          denom += e.k * length * length;
+        }
       }
       if (!(denom > 0)) {
         break;
@@ -275,7 +327,7 @@ class DrapeConstraints {
   }
 
  public:
-  DrapeConstraints(const AngeloDefMultilayerDesc &desc, float dt2)
+  DrapeConstraints(const AngeloDefMultilayerDesc &desc, float dt2, const float *bend_alpha = nullptr)
   {
     const int n = desc.total_verts;
     weight.resize(n);
@@ -287,7 +339,7 @@ class DrapeConstraints {
     direction.resize(n);
     product.resize(n);
     for (int i = 0; i < desc.num_layers; ++i) {
-      build_layer(desc, desc.layers[i], dt2);
+      build_layer(desc, desc.layers[i], dt2, bend_alpha);
     }
     build_tethers(desc);
   }

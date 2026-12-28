@@ -462,6 +462,62 @@ class WidenedModifiersCatalogTests(unittest.TestCase):
             merge_selector_expect({"range": {"axis": "Z", "min": 0.0}, "expect": {"min": 1}}, 4)
         _ = (fake_bpy, fake_obj, fake_ctx, mock)
 
+    def test_shape_key_edit_add_defaults_to_zero_under_blender53_shape_key_add(self):
+        """Matsuri regression: shape_key_edit(ADD) must initialize new expressions to 0.0, not Blender 5.3's 1.0."""
+        pipe_src = (ADDON / "v330_mesh_pipeline_ops.py").read_text(encoding="utf-8")
+        fns = {n.name: n for n in ast.parse(pipe_src).body if isinstance(n, ast.FunctionDef)}
+        ns = {
+            "MAX_INDEX_SELECTION": 100000,
+            "RefusalError": RefusalError,
+            "_mesh": lambda _ctx, o: o.data,
+            "_readback": lambda _o, _op, **kw: dict(kw),
+        }
+        for fname in ("_require_key_block", "_set_key_range", "apply_shape_key_edit"):
+            exec(compile(ast.Module(body=[fns[fname]], type_ignores=[]), f"<{fname}>", "exec"), ns)
+
+        class _KB(list):
+            def get(self, name):
+                return next((b for b in self if b.name == name), None)
+
+        mesh = NS(vertices=[NS(co=(0.0, 0.0, 0.0))], shape_keys=None)
+
+        def _blender53_shape_key_add(name="Key", from_mix=False):
+            # Reproduce Blender 5.3 rna_Object_shape_key_add(): newly created keys default to value=1.0.
+            blk = NS(name=name, value=1.0, slider_min=0.0, slider_max=1.0, data=[])
+            if mesh.shape_keys is None:
+                mesh.shape_keys = NS(reference_key=blk, key_blocks=_KB([blk]))
+            else:
+                mesh.shape_keys.key_blocks.append(blk)
+            return blk
+
+        obj = NS(name="Face", type="MESH", data=mesh, shape_key_add=_blender53_shape_key_add)
+        ctx = NS(require_private=lambda _k: None, track_id=lambda k: k)
+
+        # 1. First non-Basis ADD with omitted value: both Basis and Smile start at 0.0.
+        r1 = ns["apply_shape_key_edit"](ctx, obj, {"parameters": {"operation": "ADD", "name": "Smile", "from_mix": False}})
+        self.assertEqual(r1["value"], 0.0)
+        self.assertEqual(mesh.shape_keys.key_blocks.get("Basis").value, 0.0)
+        self.assertEqual(mesh.shape_keys.key_blocks.get("Smile").value, 0.0)
+
+        # 2. Subsequent ADD onto existing ShapeKeys with omitted value also starts at 0.0 (even with from_mix=True).
+        r2 = ns["apply_shape_key_edit"](ctx, obj, {"parameters": {"operation": "ADD", "name": "Blink", "from_mix": True}})
+        self.assertEqual(r2["value"], 0.0)
+        self.assertEqual(mesh.shape_keys.key_blocks.get("Blink").value, 0.0)
+
+        # 3. Explicit value is respected when inside slider range.
+        r3 = ns["apply_shape_key_edit"](ctx, obj, {"parameters": {"operation": "ADD", "name": "Half", "from_mix": False, "value": 0.4}})
+        self.assertAlmostEqual(r3["value"], 0.4, places=6)
+        self.assertAlmostEqual(mesh.shape_keys.key_blocks.get("Half").value, 0.4, places=6)
+
+        # 4. Omitted value with positive-only slider range clamps cleanly to slider_min.
+        r4 = ns["apply_shape_key_edit"](ctx, obj, {"parameters": {"operation": "ADD", "name": "PosOnly", "from_mix": False, "slider_min": 0.25, "slider_max": 1.0}})
+        self.assertAlmostEqual(r4["value"], 0.25, places=6)
+
+        # 5. Explicit out-of-range value is still refused.
+        with self.assertRaises(RefusalError) as err:
+            ns["apply_shape_key_edit"](ctx, obj, {"parameters": {"operation": "ADD", "name": "TooHigh", "from_mix": False, "value": 1.5}})
+        self.assertEqual(err.exception.code, "VALIDATION")
+
 
 if __name__ == "__main__":
     unittest.main()

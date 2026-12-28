@@ -186,8 +186,10 @@ class ProgramVerificationMixin:
         from .program_sync_commit import native_check_stage, stage_original_uids
         from .stage_routes import admitted_uids
         originals, admitted = stage_original_uids(stage), admitted_uids(stage)
-        if native_check_stage(stage, owned_uids, originals, admitted) is not True:
-            _check_stage_python(stage, owned_uids, originals, admitted)
+        from .action_budget import _mesh_limit_exempt
+        exempt = {int(o.session_uid) for o in stage.scene.objects if _mesh_limit_exempt(stage.context, o)}
+        if exempt or native_check_stage(stage, owned_uids, originals, admitted) is not True:
+            _check_stage_python(stage, owned_uids, originals, admitted, exempt_mesh_limits=exempt)
         from .program_fields import layer_parent_swaps
         layer_parent_swaps(stage, DATA_SWAP_RESOURCES)  # A parented layer's inverse cannot be carried live.
         from .operator_state import reindexed_dependents
@@ -340,7 +342,7 @@ class ProgramVerificationMixin:
         return data
 
 
-def _check_stage_python(stage, owned_uids, originals=frozenset(), admitted=frozenset()):
+def _check_stage_python(stage, owned_uids, originals=frozenset(), admitted=frozenset(), exempt_mesh_limits=frozenset()):
     from .action_catalog import MAX_VERTICES, MAX_EDGES, MAX_FACES
     from .program_sync_commit import stage_dependency_links
     bpy = _bpy()
@@ -355,9 +357,10 @@ def _check_stage_python(stage, owned_uids, originals=frozenset(), admitted=froze
         if private_data and _uid(data) in originals:
             raise ProgramError("A staged object shares mutable data with the artist scene", code='INTERNAL_ERROR')
         if obj.type == "MESH" and data is not None:
-            if len(data.vertices) > MAX_VERTICES or len(data.edges) > MAX_EDGES or len(data.polygons) > MAX_FACES:
-                raise ProgramError("The staged result exceeds native topology limits", code='LIMIT_EXCEEDED')
-            vertices += len(data.vertices)
+            if uid not in exempt_mesh_limits:
+                if len(data.vertices) > MAX_VERTICES or len(data.edges) > MAX_EDGES or len(data.polygons) > MAX_FACES:
+                    raise ProgramError("The staged result exceeds native topology limits", code='LIMIT_EXCEEDED')
+                vertices += len(data.vertices)
             if private_data:
                 coordinates = array("f", [0]) * (len(data.vertices) * 3)
                 mesh_buffers.read_positions(data, coordinates)

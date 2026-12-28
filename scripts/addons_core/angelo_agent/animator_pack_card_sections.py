@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Section layout builders for the Animator Pack corner card (no ``bpy`` or ``numpy``)."""
 
-from . import animator_pack_card_text as T, card_kit as kit
+from . import animator_pack_card_pivots as pivots_ui, animator_pack_card_text as T, card_kit as kit
+from .studios.mocap_studio import card_section as mocap_vid_ui
+from .studios.motion_ref_deck import card_section as ref_deck_ui
 from .ui_text import iface_
 
 
@@ -64,28 +66,28 @@ def build_antipop_section(card, b, state):
     b.disclosure("toggle_antipop", iface_(T.ANTIPOP_SECTION), card.antipop_open, size=12.5)
     if not card.antipop_open:
         return
-    b.gap(3)
-    b.paragraph(iface_(T.ANTIPOP_THRESHOLD_LABEL), 11.5, kit.MUTED, x=b.pad, leading=1.15)
     b.gap(2)
+    b.paragraph(iface_(T.ANTIPOP_THRESHOLD_LABEL), 10.5, kit.MUTED, x=b.pad, leading=1.05)
+    b.gap(1)
     b.buttons([
         ("antipop_threshold", "0.94", iface_(T.ANTIPOP_PRESET_SOFT), "selected" if card.antipop_threshold == "0.94" else "secondary", True),
         ("antipop_threshold", "0.955", iface_(T.ANTIPOP_PRESET_BALANCED), "selected" if card.antipop_threshold == "0.955" else "secondary", True),
         ("antipop_threshold", "0.97", iface_(T.ANTIPOP_PRESET_CRISP), "selected" if card.antipop_threshold == "0.97" else "secondary", True),
-    ], align="left", height=23)
-    b.gap(3)
-    b.paragraph(iface_(T.ANTIPOP_LEGS_LABEL), 11.5, kit.MUTED, x=b.pad, leading=1.15)
+    ], align="left", height=21)
     b.gap(2)
+    b.paragraph(iface_(T.ANTIPOP_LEGS_LABEL), 10.5, kit.MUTED, x=b.pad, leading=1.05)
+    b.gap(1)
     b.buttons([
         ("antipop_legs", "BOTH", iface_(T.ANTIPOP_LEG_BOTH), "selected" if card.antipop_legs == "BOTH" else "secondary", True),
         ("antipop_legs", "LEFT", iface_(T.ANTIPOP_LEG_LEFT), "selected" if card.antipop_legs == "LEFT" else "secondary", True),
         ("antipop_legs", "RIGHT", iface_(T.ANTIPOP_LEG_RIGHT), "selected" if card.antipop_legs == "RIGHT" else "secondary", True),
-    ], align="left", height=23)
-    b.gap(3)
-    b.paragraph(iface_(T.ANTIPOP_MODE_LABEL), 11.5, kit.MUTED, x=b.pad, leading=1.15)
+    ], align="left", height=21)
     b.gap(2)
+    b.paragraph(iface_(T.ANTIPOP_MODE_LABEL), 10.5, kit.MUTED, x=b.pad, leading=1.05)
+    b.gap(1)
     card._choice(b, "antipop_mode", T.ANTIPOP_MODE_CHOICES, card.antipop_mode)
-    b.gap(3)
-    b.disclosure("toggle_antipop_more", iface_(T.ANTIPOP_MORE_SECTION), card.antipop_more_open, size=11.5)
+    b.gap(2)
+    b.disclosure("toggle_antipop_more", iface_(T.ANTIPOP_MORE_SECTION), card.antipop_more_open, size=11.0)
     if card.antipop_more_open:
         b.gap(2)
         b.paragraph(iface_(T.ANTIPOP_CONTACT_LABEL), 11.0, kit.MUTED, x=b.pad, leading=1.15)
@@ -99,11 +101,12 @@ def build_antipop_section(card, b, state):
             ("antipop_pin", "PIN", iface_(T.ANTIPOP_PIN_LOCK), "selected" if card.antipop_pin == "PIN" else "secondary", True),
             ("antipop_pin", "FREE", iface_(T.ANTIPOP_PIN_FREE), "selected" if card.antipop_pin == "FREE" else "secondary", True),
         ], align="left", height=22)
-    b.gap(4)
+    pivots_ui.build_antipop_layer_controls(card, b)
+    b.gap(2)
     b.buttons([
         ("check_knee_pop", None, iface_(T.ANTIPOP_CHECK_BTN), "secondary", state.has_rig),
         ("soften_knee_pop", None, iface_(T.ANTIPOP_BTN), "primary", state.has_rig),
-    ], align="left", height=27)
+    ], align="left", height=24)
     if card.antipop_diag is not None and card.antipop_diag[0] == card._antipop_cache_key(state.armature_name):
         _ckey, worst_f, incidents, d_kind, d_summary = card.antipop_diag
         if d_summary:
@@ -212,8 +215,13 @@ def build_trail_section(card, b, state):
         ("trail_tab", "TRAIL", iface_(T.TRAIL_TAB_TRAIL), "selected" if card.trail_tab == "TRAIL" else "secondary", True),
         ("trail_tab", "GHOSTS", iface_(T.TRAIL_TAB_GHOSTS), "selected" if card.trail_tab == "GHOSTS" else "secondary", True),
         ("trail_tab", "TIMING", iface_(T.TRAIL_TAB_TIMING), "selected" if card.trail_tab == "TIMING" else "secondary", True),
+        ("trail_tab", "REF_DECK", iface_(ref_deck_ui.REF_DECK_TAB), "selected" if card.trail_tab == "REF_DECK" else "secondary", True),
     ], align="left", height=23)
     b.gap(4)
+
+    if card.trail_tab == "REF_DECK":
+        ref_deck_ui.build_ref_deck_tab(card, b, state)
+        return
 
     if card.trail_tab == "TRAIL":
         b.paragraph(iface_(T.TRAIL_SPACE_LABEL), 11.5, kit.MUTED, x=b.pad, leading=1.15)
@@ -228,6 +236,11 @@ def build_trail_section(card, b, state):
             ("show_trail", None, iface_(T.TRAIL_BTN), "secondary", has_any),
             ("edit_trail_knots", None, iface_(T.EDIT_TRAIL_BTN), "primary", has_any),
         ], align="left", height=27)
+        b.gap(3)
+        b.buttons([
+            ("smooth_3d_arc", None, iface_("Smooth 3D Arc"), "secondary", has_any),
+            ("even_3d_arc", None, iface_("Even Arc Spacing"), "secondary", has_any),
+        ], align="left", height=25)
         if state.overlay_active:
             b.gap(3)
             b.buttons([("clear_overlay", None, iface_(T.CLEAR_OVERLAY_BTN), "secondary", True)], align="left", height=24)
@@ -299,19 +312,16 @@ def build_pro_tools_section(card, b, state):
         ("scrub_slider", None, iface_(T.SCRUB_SLIDER_BTN), "primary", has_any),
         ("toggle_sliders_bar", None, iface_(T.TOGGLE_BAR_BTN), "secondary", True),
     ], align="left", height=26)
-    b.gap(5)
+    b.gap(4)
     b.paragraph(iface_(T.PIVOT_XFORM_LABEL), 12.0, kit.MUTED, x=b.pad, leading=1.2)
-    b.gap(3)
-    b.buttons([
-        ("temp_pivot_create", None, iface_(T.PIVOT_CREATE_BTN), "secondary", has_any),
-        ("temp_pivot_bake", None, iface_(T.PIVOT_BAKE_BTN), "secondary", state.has_temp_pivot),
-    ], align="left", height=25)
-    b.gap(3)
+    b.gap(2)
+    pivots_ui.build_multipivot_controls(card, b, state, has_any)
+    b.gap(2)
     b.buttons([
         ("xform_copy", None, iface_(T.XFORM_COPY_BTN), "secondary", has_any),
         ("xform_paste", None, iface_(T.XFORM_PASTE_BTN), "secondary", has_any and state.has_xform_clip),
         ("xform_hold", None, iface_(T.XFORM_HOLD_BTN), "secondary", has_any),
-    ], align="left", height=25)
+    ], align="left", height=24)
     b.gap(5)
     b.paragraph(iface_(T.OFFSET_REPATH_LABEL), 12.0, kit.MUTED, x=b.pad, leading=1.2)
     b.gap(2)
@@ -327,6 +337,164 @@ def build_pro_tools_section(card, b, state):
         ("mirror_anim", None, iface_(T.MIRROR_CLIP_BTN), "secondary", state.has_rig),
         ("mirror_anim_half", None, iface_(T.MIRROR_CYCLE_BTN), "secondary", state.has_rig),
     ], align="left", height=25)
+
+
+def build_pose_lib_section(card, b, state):
+    b.disclosure("toggle_pose_lib", iface_(T.POSE_LIB_SECTION), card.pose_lib_open, size=12.5)
+    if not card.pose_lib_open:
+        return
+    b.gap(3)
+    b.segmented(
+        "pose_lib_tab",
+        [(k, iface_(lbl)) for k, lbl in T.POSE_LIB_TAB_CHOICES],
+        getattr(card, "pose_lib_tab", "POSE"),
+        width=b.inner,
+    )
+    if getattr(card, "pose_lib_tab", "POSE") == "JIGGLE":
+        from .studios.body_jiggle import card_section as jiggle_section
+        jiggle_section.build_body_jiggle_section(card, b, state, embed=True)
+        return
+    b.gap(4)
+    if getattr(card, "pose_lib_tab", "POSE") == "RIG_SCULPT":
+        stale_txt = "!" if state.cache_stale else ""
+        b.paragraph(
+            iface_(
+                T.RIG_STATUS_FMT,
+                rl=state.ref_layer_count,
+                sk=state.skin_layer_count,
+                sc=state.shot_sculpt_count + state.sticky_pin_count,
+                cf=state.cache_frame_count,
+                stale=stale_txt,
+                sh=state.sequence_shot_count,
+            ),
+            11.0, kit.MUTED, x=b.pad, leading=1.15,
+        )
+        b.gap(2)
+        card._choice(b, "rig_preset", T.RIG_STUDIO_PRESET_CHOICES, card.rig_preset)
+        b.gap(3)
+        b.buttons([
+            ("rig_blueprint_build", None, iface_(T.RIG_BUILD_BTN), "primary", True),
+            ("rig_ref_layer_add", None, iface_(T.RIG_REF_LAYER_BTN), "secondary", state.has_rig),
+            ("rig_blueprint_rebuild", None, iface_(T.RIG_REBUILD_BTN), "secondary", state.has_rig_blueprint),
+        ], align="left", height=24)
+        b.gap(3)
+        has_mesh = bool(state.mesh_name)
+        b.buttons([
+            ("shot_sculpt_quick", None, iface_(T.SHOT_SCULPT_BTN), "secondary", has_mesh),
+            ("sticky_pin_quick", None, iface_(T.STICKY_PIN_BTN), "secondary", has_mesh),
+            ("delta_mush_apply", None, iface_(T.DELTA_MUSH_BTN), "secondary", has_mesh),
+        ], align="left", height=24)
+        b.gap(3)
+        b.buttons([
+            ("skin_layers_compile", None, iface_(T.SKIN_COMPILE_BTN), "secondary", has_mesh),
+            ("zm_cache_build", None, iface_(T.ZM_CACHE_BUILD_BTN), "secondary", has_mesh or state.has_rig),
+            ("zm_cache_clear", None, iface_(T.ZM_CACHE_CLEAR_BTN), "secondary", state.cache_frame_count > 0),
+        ], align="left", height=24)
+        b.gap(3)
+        stream_lbl = iface_(T.CAGE_STREAM_ON_BTN if state.cage_stream_on else T.CAGE_STREAM_OFF_BTN)
+        stream_style = "selected" if state.cage_stream_on else "secondary"
+        b.buttons([
+            ("cage_stream_toggle", None, stream_lbl, stream_style, has_mesh or state.cage_stream_on),
+            ("seq_shot_add", None, iface_(T.SEQ_ADD_SHOT_BTN), "secondary", True),
+            ("seq_sync_vse", None, iface_(T.SEQ_SYNC_VSE_BTN), "secondary", state.sequence_shot_count > 0),
+        ], align="left", height=24)
+        return
+    if state.pose_entries:
+        b.paragraph(iface_(T.POSE_ENTRY_LABEL), 11.5, kit.MUTED, x=b.pad, leading=1.15)
+        b.gap(2)
+        entry_choices = [(nm, f"{nm} ({kd})") for nm, kd in state.pose_entries]
+        cur_e = card.pose_entry if any(nm == card.pose_entry for nm, _ in state.pose_entries) else state.pose_entries[0][0]
+        b.choice(
+            "pose_entry", entry_choices, cur_e, "choice_open",
+            open=lambda: not card.fold.folded and card.open_choice == "pose_entry",
+            close_action="choice_close",
+        )
+        b.gap(3)
+    else:
+        b.paragraph(iface_(T.POSE_NONE_LABEL), 11.5, kit.MUTED, x=b.pad, leading=1.15)
+        b.gap(3)
+    b.paragraph(iface_(T.POSE_BLEND_LABEL), 11.5, kit.MUTED, x=b.pad, leading=1.15)
+    b.gap(2)
+    card._choice(b, "pose_blend", T.POSE_BLEND_CHOICES, card.pose_blend)
+    b.gap(4)
+    has_entry = bool(state.pose_entries)
+    b.buttons([
+        ("pose_save", None, iface_(T.POSE_SAVE_BTN), "primary", state.has_rig),
+        ("clip_save", None, iface_(T.CLIP_SAVE_BTN), "secondary", state.has_rig),
+    ], align="left", height=26)
+    b.gap(3)
+    b.buttons([
+        ("pose_blend_apply", None, iface_(T.POSE_BLEND_BTN), "secondary", state.has_rig and has_entry),
+        ("pose_mirror_blend", None, iface_(T.POSE_MIRROR_BTN), "secondary", state.has_rig and has_entry),
+    ], align="left", height=26)
+    b.gap(3)
+    b.buttons([
+        ("com_hud", None, iface_(T.COM_HUD_BTN), "secondary", state.has_rig),
+        ("secondary_overlap", None, iface_(T.OVERLAP_BTN), "secondary", state.has_rig),
+    ], align="left", height=26)
+
+
+def build_mocap_section(card, b, state):
+    b.disclosure("toggle_mocap", iface_(T.MOCAP_SECTION), card.mocap_open, size=12.5)
+    if not card.mocap_open:
+        return
+    b.gap(3)
+    b.segmented(
+        "mocap_tab",
+        [(k, iface_(lbl)) for k, lbl in T.MOCAP_TAB_CHOICES],
+        card.mocap_tab,
+        width=b.inner,
+    )
+    b.gap(4)
+    mocap_vid_ui.build_pending_grants(b, state)
+    if card.mocap_tab == "PERFORM":
+        b.paragraph(iface_(T.MOCAP_PROTO_LABEL), 11.5, kit.MUTED, x=b.pad, leading=1.15)
+        b.gap(2)
+        card._choice(b, "mocap_protocol", T.MOCAP_PROTO_CHOICES, card.mocap_protocol)
+        b.gap(4)
+        b.buttons([
+            ("mocap_live_start", None, iface_(T.MOCAP_LIVE_START_BTN), "primary", state.has_rig),
+            ("mocap_live_stop", None, iface_(T.MOCAP_LIVE_STOP_BTN), "secondary", True),
+        ], align="left", height=26)
+        b.gap(3)
+        b.buttons([
+            ("mocap_calibrate", None, iface_(T.MOCAP_CALIBRATE_BTN), "secondary", state.has_rig),
+            ("mocap_rec_start", None, iface_(T.MOCAP_REC_START_BTN), "secondary", state.has_rig),
+            ("mocap_rec_stop", None, iface_(T.MOCAP_REC_STOP_BTN), "secondary", state.has_rig),
+        ], align="left", height=24)
+    elif card.mocap_tab == "VIDEO":
+        mocap_vid_ui.build_video_tab(card, b, state)
+    elif card.mocap_tab == "CLEAN":
+        b.buttons([
+            ("mocap_check", None, iface_(T.MOCAP_CHECK_BTN), "secondary", state.has_rig),
+            ("mocap_clean_fix", None, iface_(T.MOCAP_FIX_BTN), "primary", state.has_rig),
+        ], align="left", height=26)
+        b.gap(3)
+        b.buttons([
+            ("mocap_pin_contacts", None, iface_(T.MOCAP_CONTACTS_BTN), "secondary", state.has_rig),
+            ("mocap_balance", None, iface_(T.MOCAP_BALANCE_BTN), "secondary", state.has_rig),
+        ], align="left", height=25)
+    elif card.mocap_tab == "MECH":
+        b.buttons([
+            ("mech_detect", None, iface_("Detect Parts"), "secondary", True),
+            ("mech_rig_vehicle", None, iface_("Rig Vehicle"), "primary", True),
+        ], align="left", height=26)
+        b.gap(3)
+        b.buttons([
+            ("mech_gear_train", None, iface_("Gear Train"), "secondary", True),
+            ("mech_piston", None, iface_("Piston"), "secondary", True),
+            ("mech_cable", None, iface_("Cable"), "secondary", True),
+        ], align="left", height=25)
+    else:
+        b.buttons([
+            ("mocap_make_loop", None, iface_(T.MOCAP_LOOP_BTN), "primary", state.has_rig),
+            ("mocap_mirror_take", None, iface_(T.MOCAP_MIRROR_BTN), "secondary", state.has_rig),
+        ], align="left", height=26)
+        b.gap(3)
+        b.buttons([
+            ("mocap_offset_layer", None, iface_(T.MOCAP_OFFSET_BTN), "secondary", state.has_rig),
+            ("mocap_bake_offset", None, iface_(T.MOCAP_BAKE_OFFSET_BTN), "secondary", state.has_rig),
+        ], align="left", height=25)
 
 
 def build_picker_section(card, b, state):

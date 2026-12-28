@@ -206,6 +206,43 @@ class SetupTests(unittest.TestCase):
         # Explicit environ stays isolated without ambient fallback.
         self.assertIsNone(external_setup.find_cli("claude", environ={"PATH": "/nonexistent"}, platform="darwin"))
 
+    def test_side_by_side_builds_coexist_with_distinct_server_names_and_state_dirs(self):
+        python_v4 = "/Applications/Angelo-v4.app/Contents/Resources/5.3/python/bin/python3.13"
+        state_v4 = self.home / "state-v4"
+        # Codex: both [mcp_servers.angelo] and [mcp_servers.angelo-v4] coexist cleanly.
+        self.connect("codex")
+        external_setup.connect("codex", python_v4, state_v4, server_name="angelo-v4",
+                               home=self.home, environ=self.environ, platform="darwin")
+        data = tomllib.loads((self.home / ".codex" / "config.toml").read_text())
+        self.assertEqual(data["mcp_servers"]["angelo"]["command"], PYTHON)
+        self.assertEqual(data["mcp_servers"]["angelo-v4"]["command"], python_v4)
+        self.assertIn(str(self.state), data["mcp_servers"]["angelo"]["args"])
+        self.assertIn(str(state_v4), data["mcp_servers"]["angelo-v4"]["args"])
+        self.assertEqual(external_setup.elsewhere("codex", PYTHON, self.state, home=self.home,
+                                                  environ=self.environ, platform="darwin"), "")
+        self.assertEqual(external_setup.elsewhere("codex", python_v4, state_v4, server_name="angelo-v4",
+                                                  home=self.home, environ=self.environ, platform="darwin"), "")
+        # Removing v4 leaves default angelo intact.
+        self.assertTrue(external_setup.disconnect("codex", server_name="angelo-v4", home=self.home,
+                                                  environ=self.environ, platform="darwin"))
+        after = tomllib.loads((self.home / ".codex" / "config.toml").read_text())
+        self.assertIn("angelo", after["mcp_servers"])
+        self.assertNotIn("angelo-v4", after["mcp_servers"])
+
+    def test_profile_server_name_state_directory_matches_state_paths_override(self):
+        from angelo_agent import state_paths
+        env = {"ANGELO_PROFILE": "beta", "XDG_CONFIG_HOME": str(self.home / ".config")}
+        app_override, var = state_paths.state_override(env, platform="linux", home=self.home)
+        setup_dir = external_setup.resolve_state_directory(None, environ=env, platform="linux", home=self.home)
+        slug_dir = external_setup.resolve_state_directory(
+            None, server_name="angelo-beta", environ={"XDG_CONFIG_HOME": str(self.home / ".config")},
+            platform="linux", home=self.home,
+        )
+        self.assertEqual(var, "ANGELO_PROFILE")
+        self.assertEqual(app_override, setup_dir)
+        self.assertEqual(app_override, slug_dir)
+        self.assertEqual(app_override.name, "angelo-agent-angelo-beta")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,8 +14,9 @@ from .cloth_st_knn import SpatioTemporalKnnDetector
 from .deformable_solver_colliders import _extract_evaluated_colliders, _make_evaluated_collider_query
 from .deformable_solver_core import DeformableSimSession
 from .garment_live_drape_controls import (
-    apply_live_wind_drag, apply_unbutton_lapel_bias, get_or_init_cloth_rest_pos, load_fold_shape_key,
-    redrape_session, refresh_live_colliders, save_fold_shape_key, set_live_macro_fabric, set_live_unbutton_count, set_live_wind,
+    apply_live_wind_drag, apply_unbutton_lapel_bias, format_live_engine_label, get_or_init_cloth_rest_pos,
+    load_fold_shape_key, redrape_session, refresh_live_colliders, save_fold_shape_key, set_live_macro_fabric,
+    set_live_unbutton_count, set_live_wind, update_live_idle_state, wake_live_idle, xpbd_project as _xpbd_project,
 )
 from .garment_pattern_tools import read_piece_physics
 
@@ -94,23 +95,6 @@ def _extract_cloth_topology(mesh_obj):
     return pos, edges, rest_lens, bends, bend_rest, [sorted(s) for s in adj]
 
 
-def _xpbd_project(pos, pairs, rest, pin_mask, factor):
-    if not len(pairs):
-        return
-    a, b = pairs[:, 0], pairs[:, 1]
-    diff = pos[b] - pos[a]
-    cur_len = np.linalg.norm(diff, axis=1)
-    if not np.any(valid := cur_len > 1e-7):
-        return
-    va, vb = a[valid], b[valid]
-    corr = diff[valid] * (((cur_len[valid] - rest[valid]) / cur_len[valid]) * factor)[:, None]
-    wa, wb = (~pin_mask[va]).astype(np.float64)[:, None], (~pin_mask[vb]).astype(np.float64)[:, None]
-    wsum = np.maximum(wa + wb, 1.0)
-    da, db, nv = corr * (2.0 * wa / wsum), -corr * (2.0 * wb / wsum), len(pos)
-    for c in range(3):
-        pos[:, c] += np.bincount(va, weights=da[:, c], minlength=nv) + np.bincount(vb, weights=db[:, c], minlength=nv)
-
-
 class LiveDrapeSession:
     """Stateful real-time XPBD cloth solver supporting interactive Grab, Smooth brush, and Pins."""
 
@@ -166,12 +150,15 @@ class LiveDrapeSession:
         surfaces = ([body_obj] if body_obj is not None else []) + list(obstacles)
         check_readable_meshes(surfaces)
         cv, ct = _extract_evaluated_colliders(surfaces, depsgraph)
+        self._last_col_verts = cv.copy() if (cv is not None and len(cv)) else None
+        self._last_col_tris = ct.copy() if (ct is not None and len(ct)) else None
         self.body_query, self.mw_inv = _make_evaluated_collider_query(cv, ct), garment_obj.matrix_world.inverted()
         self._mw_inv_np = np.asarray(self.mw_inv, dtype=np.float64)
         tris = [(p.vertices[0], p.vertices[k], p.vertices[k + 1]) for p in garment_obj.data.polygons for k in range(1, len(p.vertices) - 1)]
         self.tris = np.asarray(tris, dtype=np.int32).reshape(-1, 3) if tris else np.zeros((0, 3), dtype=np.int32)
         self._st_knn, self._st_knn_ready, self._last_synced_pins = None, False, None
         self.pass_through, self._gpu_sim, self.engine_label = False, None, "NumPy"
+        self._idle_quiet_frames, self.is_settled_idle = 0, False
         self._native_dirty, self._applied_shrink, self._created_basis, self._recorded_sk_names = False, 1.0, False, []
         sks_init = garment_obj.data.shape_keys
         self._initial_active_sk_index = int(getattr(garment_obj, "active_shape_key_index", 0))
@@ -198,8 +185,15 @@ class LiveDrapeSession:
                     sim.apply_rest_scale(self.elastic_shrink); self._applied_shrink = self.elastic_shrink
                 sim.pos[:], sim.vel[:] = self.pos, self.vel
                 sim.native.set_positions(self.pos, self.vel); sim._last_native_pos = self.pos.copy()
+                sim.set_local_sleep(8)
                 self._gpu_sim = sim
-                self.engine_label = f"{sim.active_backend} · {sim.device_name}" if (sim.active_backend in ("METAL", "CUDA", "HIP", "ONEAPI") and sim.device_name) else sim.active_backend
+                self.engine_label = format_live_engine_label(sim)
+
+    @property
+    def is_sleeping(self):
+        return bool(self.is_settled_idle or (self._gpu_sim is not None and self._gpu_sim.is_sleeping))
+
+    wake_idle = wake_live_idle
 
     @property
     def st_knn(self):
@@ -226,6 +220,7 @@ class LiveDrapeSession:
         return save_fold_shape_key(self.garment, name=name, world_pos=self.pos)
 
     def load_fold_snapshot(self, name):
+        self.wake_idle()
         self.pos[:] = load_fold_shape_key(self.garment, name)
         self.vel[:] = 0.0; self._native_dirty = True
 
@@ -245,6 +240,7 @@ class LiveDrapeSession:
         idx = int(vert_index)
         if not (0 <= idx < len(self.pos)):
             return False
+        self.wake_idle()
         if idx in self.pinned:
             self.pinned.remove(idx); return False
         self.pinned.add(idx); self.vel[idx] = 0.0; return True
@@ -272,39 +268,30 @@ class LiveDrapeSession:
         gp = np.sum(self.pos[self._grab_verts] * self._grab_weights[:, None], axis=0)
         self.grab_point = (float(gp[0]), float(gp[1]), float(gp[2]))
         self.grab_active = True
-        self.grab_force_n = 0.0
-        self.grab_saturated = False
+        self.grab_force_n, self.grab_saturated = 0.0, False
+        self.wake_idle()
         if self._gpu_sim is not None:
-            self._gpu_sim.set_grab(
-                self._grab_verts, tgt, weights=self._grab_weights, offsets=self._grab_offsets,
-                stiffness=self.grab_stiffness, max_force=self.grab_max_force_n,
-            )
+            self._gpu_sim.set_grab(self._grab_verts, tgt, weights=self._grab_weights, offsets=self._grab_offsets, stiffness=self.grab_stiffness, max_force=self.grab_max_force_n)
         return True
 
     def update_grab_target(self, world_pt, *, max_force_n=None):
         """Move the active force-limited grab cursor target while holding the cloth handle."""
         if not self.grab_active or len(self._grab_verts) == 0:
             return
+        self.wake_idle()
         if max_force_n is not None:
             self.grab_max_force_n = max(0.0, float(max_force_n))
         tgt = np.asarray(world_pt, dtype=np.float64).reshape(3)
         self.grab_target = (float(tgt[0]), float(tgt[1]), float(tgt[2]))
         if self._gpu_sim is not None:
-            self._gpu_sim.set_grab(
-                self._grab_verts, tgt, weights=self._grab_weights, offsets=self._grab_offsets,
-                stiffness=self.grab_stiffness, max_force=self.grab_max_force_n,
-            )
+            self._gpu_sim.set_grab(self._grab_verts, tgt, weights=self._grab_weights, offsets=self._grab_offsets, stiffness=self.grab_stiffness, max_force=self.grab_max_force_n)
 
     def end_grab(self):
         """Release the active cloth grab so the garment settles naturally under gravity and friction."""
-        self.grab_active = False
-        self._grab_verts = np.zeros(0, dtype=np.int32)
-        self._grab_weights = np.zeros(0, dtype=np.float64)
-        self._grab_offsets = np.zeros((0, 3), dtype=np.float64)
-        self.grab_target = None
-        self.grab_point = None
-        self.grab_force_n = 0.0
-        self.grab_saturated = False
+        self.wake_idle()
+        self.grab_active, self.grab_target, self.grab_point = False, None, None
+        self._grab_verts, self._grab_weights, self._grab_offsets = np.zeros(0, dtype=np.int32), np.zeros(0, dtype=np.float64), np.zeros((0, 3), dtype=np.float64)
+        self.grab_force_n, self.grab_saturated = 0.0, False
         if self._gpu_sim is not None:
             self._gpu_sim.clear_grab()
 
@@ -385,16 +372,22 @@ class LiveDrapeSession:
         apply_live_wind_drag(self, free_mask, dt)
         apply_unbutton_lapel_bias(self, free_mask, dt)
         if self._gpu_sim is not None and not self.pass_through:
+            prev_step_pos = self.pos.copy()
             brush_hit = self._apply_brushes(free_mask, grab_center, grab_delta, grab_radius_m, smooth_center, smooth_radius_m, smooth_strength)
+            if brush_hit:
+                self.wake_idle()
             if abs(self.elastic_shrink - self._applied_shrink) > 1e-6:
+                self.wake_idle()
                 self._gpu_sim.apply_rest_scale(self.elastic_shrink); self._applied_shrink = self.elastic_shrink
             cur_pins = frozenset(self.pinned)
             if cur_pins != self._last_synced_pins or (cur_pins and (brush_hit or self._native_dirty)):
+                self.wake_idle()
                 self._gpu_sim.native.set_pins(pin_mask, self.pos); self._last_synced_pins = cur_pins
             if brush_hit or self._native_dirty:
+                self.wake_idle()
                 self._gpu_sim.pos[:], self._gpu_sim.vel[:] = self.pos, self.vel
                 self._gpu_sim.native.set_positions(self.pos, self.vel)
-                self._gpu_sim._last_native_pos, self._native_dirty = self.pos.copy(), False
+                self._gpu_sim._last_native_pos, self._gpu_sim._last_native_vel, self._native_dirty = self.pos.copy(), self.vel.copy(), False
             self._gpu_sim.gravity = np.array([0.0, 0.0, -9.81 if self.gravity_on else 0.0])
             self._gpu_sim.wind_vec = self.wind_vec.copy()
             self._gpu_sim.cloth_k = 120.0 * float(self.phys["stiffness"]) * self.macro_stretch_mult * str_mult
@@ -405,16 +398,19 @@ class LiveDrapeSession:
                 init_mode="GRAVITY", has_floor=self.floor_on, floor_z=0.002,
             )
             self.pos[:], self.vel[:] = self._gpu_sim.pos, self._gpu_sim.vel
+            self.engine_label = format_live_engine_label(self._gpu_sim)
             self.p95_stretch_ratio = float(stats.get("p95_stretch_ratio", 1.0))
             if self.grab_active:
                 self.grab_force_n = float(stats.get("grab_force_n", 0.0))
-                gp = stats.get("grab_point")
-                if gp is not None:
+                if (gp := stats.get("grab_point")) is not None:
                     self.grab_point = (float(gp[0]), float(gp[1]), float(gp[2]))
                 self.grab_saturated = bool(stats.get("grab_saturated", False))
             if int(stats.get("crossing_edges", -1)) >= 0:
                 self.crossing_edges = int(stats["crossing_edges"])
+            update_live_idle_state(self, prev_step_pos, brush_hit=brush_hit)
             return
+        prev_step_pos = self.pos.copy()
+        brush_any = False
         for _ in range(max(1, int(substeps))):
             self.prev_pos[:] = self.pos
             if self.gravity_on:
@@ -422,7 +418,8 @@ class LiveDrapeSession:
             self.vel *= (1.0 - damping * 0.25)
             self.pos[free_mask] += self.vel[free_mask] * sub_dt
             self._apply_force_grab_xpbd(free_mask, sub_dt)
-            self._apply_brushes(free_mask, grab_center, grab_delta, grab_radius_m, smooth_center, smooth_radius_m, smooth_strength, div=substeps)
+            if self._apply_brushes(free_mask, grab_center, grab_delta, grab_radius_m, smooth_center, smooth_radius_m, smooth_strength, div=substeps):
+                brush_any = True
             _xpbd_project(self.pos, self.edges, eff_rest, pin_mask, 0.5 * stretch_k)
             _xpbd_project(self.pos, self.bends, self.bend_rest, pin_mask, 0.35 * bend_k)
             # Button-to-hole fastener pull springs (when fastener row is authored on placket).
@@ -454,6 +451,7 @@ class LiveDrapeSession:
                 self.vel[too_fast] *= (3.5 / speeds[too_fast])[:, None]
         self._update_stretch_telemetry()
         self._native_dirty = True
+        update_live_idle_state(self, prev_step_pos, brush_hit=brush_any)
 
     def write_to_mesh(self):
         mesh = self.garment.data
@@ -481,7 +479,7 @@ class LiveDrapeSession:
         if self._gpu_sim is not None and self._gpu_sim.native is not None:
             self._gpu_sim.pos[:], self._gpu_sim.vel[:] = self.initial_pos, 0.0
             self._gpu_sim.native.set_positions(self.pos, self.vel)
-            self._gpu_sim._last_native_pos = self.pos.copy()
+            self._gpu_sim._last_native_pos, self._gpu_sim._last_native_vel = self.pos.copy(), self.vel.copy()
         self.write_to_mesh()
         sks_after = self.garment.data.shape_keys
         if sks_after is not None and len(sks_after.key_blocks) > 0:

@@ -181,7 +181,8 @@ class QueryToolTests(unittest.TestCase):
         for bad in ({"queries": []}, {"queries": [{"kind": "SETTINGS"}] * 17}, {"queries": [{"kind": "SETTINGS"}], "precision": 1},
                     {"queries": [{"kind": "SETTINGS"}], "precision": "FULL", "precision_mode": "COMPACT"},
                     {"queries": [{"id": "a", "kind": "SETTINGS"}, {"id": "a", "kind": "SUMMARY"}]},
-                    {"queries": [{"kind": "OBJECT", "target": "Cube"}]}, {"queries": [{"kind": "DATA_PATH"}]},
+                    {"queries": [{"kind": "OBJECT", "target": "../Cube"}]}, {"queries": [{"kind": "OBJECT", "target": "scn:bad"}]},
+                    {"queries": [{"kind": "OBJECT", "target": "$unresolved"}]}, {"queries": [{"kind": "DATA_PATH"}]},
                     {"queries": [{"kind": "SETTINGS", "target": H1}]}):
             with self.subTest(bad=bad), self.assertRaises(ValueError): query_tool_spec.validate_query("angelo_query", bad)
 
@@ -312,7 +313,8 @@ class MeasureToolTests(unittest.TestCase):
         for bad in ({"measurements": []}, {"measurements": [{"kind": "BOUNDS", "target": H1, "assert_op": "=="}]},
                     {"measurements": [{"kind": "GAP_OVERLAP", "target": H1, "target_b": H1}]},
                     {"measurements": [{"kind": "RAY_CAST", "origin": [0, 0, 0], "direction": [0, 0, 0]}]},
-                    {"measurements": [{"kind": "VOLUME", "target": "Cube"}]},
+                    {"measurements": [{"kind": "VOLUME", "target": "../Cube"}]},
+                    {"measurements": [{"kind": "VOLUME", "target": "scn:bad"}]},
                     {"measurements": [{"kind": "DISTANCE", "target": H1, "target_b": H2, "space": "LOCAL"}]},
                     {"measurements": [{"kind": "GAP_OVERLAP", "target": H1, "target_b": H2, "space": "LOCAL"}]},
                     {"measurements": [{"kind": "CLEARANCE", "target": H1, "target_b": H2, "space": "LOCAL"}]},

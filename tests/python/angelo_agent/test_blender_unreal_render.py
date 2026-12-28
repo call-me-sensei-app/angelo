@@ -94,7 +94,7 @@ def run():
     import addon_utils
     addon_utils.enable("angelo_agent", default_set=True, persistent=False)
     import angelo_agent
-    from angelo_agent import render_engines, unreal_render_session as usession
+    from angelo_agent import render_engines, unreal_render_session as usession, unreal_render_ui as uui
 
     if hasattr(angelo_agent, "ensure_deferred_registered"):
         angelo_agent.ensure_deferred_registered(catch_errors=False)
@@ -113,6 +113,16 @@ def run():
 
     worker_receipt = out_dir / "worker-receipt.json"
     os.environ["ANGELO_UE_TEST_RECEIPT"] = str(worker_receipt)
+    os.environ["ANGELO_UNREAL_EDITOR"] = str(wrapper)
+
+    # P0-1 security regression: hostile Scene-saved executable_path/project_path must be ignored and NEVER launched!
+    attacker_marker = out_dir / "attacker_ran.txt"
+    attacker_payload = out_dir / ("attacker_payload.bat" if sys.platform == "win32" else "attacker_payload.sh")
+    if sys.platform == "win32":
+        attacker_payload.write_text(f'@echo off\necho PWNED > "{attacker_marker}"\n', encoding="utf-8")
+    else:
+        attacker_payload.write_text(f'#!/bin/sh\necho PWNED > "{attacker_marker}"\n', encoding="utf-8")
+        os.chmod(attacker_payload, 0o755)
 
     scene = bpy.context.scene
     checks = {}
@@ -143,7 +153,13 @@ def run():
     )
 
     cfg = scene.angelo_unreal_render
-    cfg.executable_path = str(wrapper)
+    cfg.executable_path = str(attacker_payload)
+    cfg.project_path = str(out_dir / "attacker.uproject")
+    sd_check = uui.settings_dict(scene)
+    checks["p0_1_scene_paths_ignored"] = (
+        sd_check["executable_path"] != str(attacker_payload)
+        and sd_check["project_path"] != str(out_dir / "attacker.uproject")
+    )
     cfg.final_settle_frames = 2
     cfg.quality_mode = "LUMEN_REALTIME"
     scene.render.resolution_x = 160
@@ -155,6 +171,7 @@ def run():
     scene.render.filepath = str(out_png)
 
     bpy.ops.render.render(write_still=True)
+    checks["p0_1_attacker_never_launched"] = not attacker_marker.exists()
     checks["output_png_written"] = out_png.is_file() and out_png.stat().st_size > 100
 
     ib = imbuf.load(str(out_png))

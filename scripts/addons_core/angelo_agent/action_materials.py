@@ -86,6 +86,64 @@ def _named(context, target, obj, name):
                  and _lookup_name(context, target, slot.material) == name), None)
 
 
+def _clone_scene_groups(context, tree, stack):
+    from .node_edit_spec import SOURCE
+    from . import stage_names
+    for node in getattr(tree, "nodes", ()):
+        grp = getattr(node, "node_tree", None)
+        if grp is None or grp in context.owned_ids or getattr(grp, "library", None) or getattr(grp, "override_library", None): continue
+        uid = int(grp.session_uid)
+        if uid in stack: raise RefusalError("Recursive node groups cannot be isolated by bounded native programs", code="UNSUPPORTED")
+        cloned = context.track_id(grp.copy())
+        if not getattr(grp, "is_embedded_data", False):
+            if stage_names.STAGE in context.extras: stage_names.hide(context.extras, cloned, grp.name)
+            cloned[SOURCE] = uid
+        node.node_tree = cloned; _clone_scene_groups(context, cloned, stack | {uid})
+
+def collect_headless_scene_materials(operations, facts, blocks):
+    """In headless background mode (ANGELO_P1_ZERO_LIFECYCLE), record local scene materials for source-less material_assign."""
+    from . import material_rules, perf_flags
+    if not (getattr(bpy.app, "background", False) and perf_flags.p1_zero_lifecycle()):
+        return
+    names = {op["parameters"]["material"] for op in operations
+             if op.get("kind") == "material_assign" and op["parameters"].get("source") is None
+             and isinstance(op["parameters"].get("material"), str)}
+    if not names:
+        return
+    sm = facts.setdefault("scene_materials", {})
+    for name in sorted(names):
+        if name.startswith("__angelo_"):
+            continue
+        live = bpy.data.materials.get(name)
+        if live is None or live.library is not None or live.override_library is not None:
+            continue
+        if material_rules.animated(live, getattr(live, "node_tree", None)):
+            continue
+        tok = f"live:{int(live.session_uid)}"
+        sm[name] = tok
+        blocks.setdefault(tok, live)
+        facts["resources"].setdefault(tok, {"uid": int(live.session_uid), "name": live.name, "principled": None,
+                                            "groups": {}, "sharing": {}, "animated": False})
+
+
+def _find_scene_material(context, name):
+    from . import perf_flags, stage_names
+    from .material_rules import animated
+    from .node_edit_spec import SOURCE
+    if not perf_flags.p1_zero_lifecycle() or not (getattr(context, "allow_scene_material_lookup", False) or getattr(getattr(bpy, "app", None), "background", False)): return None
+    getter = getattr(getattr(getattr(bpy, "data", None), "materials", None), "get", None)
+    if not callable(getter): return None
+    cache = context.extras.setdefault("_scene_material_clones", {})
+    if (cid := cache.get(name)) and (cached := getter(cid)) is not None and cached in context.owned_ids: return cached
+    live = getter(name)
+    if live is None or live in context.owned_ids or str(getattr(live, "name", "")).startswith("__angelo_") or getattr(live, "library", None) or getattr(live, "override_library", None) or animated(live, getattr(live, "node_tree", None)): return None
+    private = context.track_id(live.copy())
+    if stage_names.STAGE in context.extras: stage_names.hide(context.extras, private, live.name)
+    private[SOURCE] = int(live.session_uid)
+    if getattr(private, "node_tree", None) is not None: context.owned_ids.add(private.node_tree); _clone_scene_groups(context, private.node_tree, set())
+    cache[name] = private.name; return private
+
+
 def _find(context, obj, params, target=None):
     name = params["material"]
     if params["source"] is not None:
@@ -106,6 +164,8 @@ def _find(context, obj, params, target=None):
         staged = list(context.objects.items()) + list(context.aliases.items())
         material = next((found for found in (_named(context, reference, other, name) for reference, other in staged)
                          if found is not None), None)
+    if material is None:
+        material = _find_scene_material(context, name)
     if material is None:
         raise not_in_program(name)
     return material

@@ -13,6 +13,8 @@ from . import action_edit_context, material_display_sync, rig_edit
 from .action_object_management import MASTER_COLLECTION
 from .anime_char_shaders import srgb_to_linear_rgba
 from .garment_clean_polish import add_structured_collar, weld_pattern_seams
+from .garment_darts import filter_weldable_seam_pairs
+from .garment_studio_helpers import read_fastener_pairs, remap_garment_meta_after_weld
 from .garment_studio_pipeline import create_pattern_garment_obj, sew_and_drape_garment
 from .garment_studio_spec import PATTERN_META_PROP
 from .program_names import name_created
@@ -381,21 +383,18 @@ def _ensure_sandbox_pin_anchors(garment_obj, subject, *, extra_collar_from=None)
 def _weld_closed_sandbox_seams(garment_obj):
     """Weld closed structural pattern seams into one continuous cloth sheet while preserving open plackets."""
     raw = garment_obj.data.get(PATTERN_META_PROP)
-    if not raw:
-        return 0
-    try:
-        meta = json.loads(str(raw))
-    except (ValueError, TypeError):
-        return 0
-    seam_pairs = meta.get("seam_pairs") or ()
-    if not seam_pairs:
-        return 0
-    welded = weld_pattern_seams(garment_obj, seam_pairs, merge_dist_m=0.040)
-    if welded > 0:
-        meta["seams_welded"] = True
-        meta["seam_pairs"] = []
-        garment_obj.data[PATTERN_META_PROP] = json.dumps(meta)
-    return welded
+    if not raw: return 0
+    try: meta = json.loads(str(raw))
+    except (ValueError, TypeError): return 0
+    seam_pairs, seam_ids = filter_weldable_seam_pairs(meta, extra_fasteners=read_fastener_pairs(garment_obj))
+    if not seam_pairs: return 0
+    res = weld_pattern_seams(garment_obj, seam_pairs, merge_dist_m=0.014, seam_ids=seam_ids or None, return_details=True)
+    meta["seam_pairs"] = seam_pairs
+    if meta.get("seam_pair_ids") is not None: meta["seam_pair_ids"] = seam_ids
+    meta["seams_welded"] = (int(res["skipped_pairs"]) == 0)
+    remap_garment_meta_after_weld(garment_obj, meta, res["old_to_new"])
+    garment_obj.data[PATTERN_META_PROP] = json.dumps(meta)
+    return int(res["welded_verts"])
 
 
 def draft_and_drape_sandbox_garment(

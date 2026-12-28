@@ -8,6 +8,7 @@
 
 #ifdef WITH_OPENVDB
 
+#  include "BKE_volume.hh"
 #  include "BKE_volume_grid.hh"
 
 #  include "GEO_volume_grid_resample.hh"
@@ -22,6 +23,7 @@ openvdb::FloatGrid &resample_sdf_grid_if_necessary(bke::VolumeGrid<float> &volum
                                                    const openvdb::math::Transform &transform,
                                                    std::shared_ptr<openvdb::FloatGrid> &storage)
 {
+  BKE_volumes_init();
   const openvdb::FloatGrid &grid = volume_grid.grid(tree_token);
   if (grid.transform() == transform) {
     return volume_grid.grid_for_write(tree_token);

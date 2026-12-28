@@ -29,6 +29,10 @@ def compact_v320_fields(receipt, result, receipt_rows_fn):
                 if pviews:
                     prev_keep["views"] = pviews
             post_keep["preview"] = prev_keep
+        if isinstance(post.get("measure"), dict):
+            post_keep["measure"] = post["measure"]
+        if isinstance(post.get("render"), dict):
+            post_keep["render"] = post["render"]
         if isinstance(post.get("log"), dict):
             post_keep["log"] = post["log"]
         if post.get("error"):

@@ -279,21 +279,27 @@ void VKTexture::read_sub(
   Array<VKBuffer> staging_buffers(transfer_regions.size());
   VKContext &context = *VKContext::get();
   context.rendering_end();
+  bool staging_ok = true;
   for (int index : transfer_regions.index_range()) {
     const TransferRegion &transfer_region = transfer_regions[index];
     VKBuffer &staging_buffer = staging_buffers[index];
     size_t sample_len = transfer_region.sample_count();
     size_t device_memory_size = sample_len * to_bytesize(device_format_);
-    staging_buffer.create(device_memory_size,
-                          VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                          VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
-                          /* Although we are only reading, we need to set the host access random
-                           * bit to improve the performance on AMD GPUs. */
-                          VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT |
-                              VMA_ALLOCATION_CREATE_MAPPED_BIT,
-                          0.2f,
-                          false,
-                          "VKTexture::read_sub");
+    if (!staging_buffer.create(device_memory_size,
+                               VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                               VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                               /* Although we are only reading, we need to set the host access random
+                                * bit to improve the performance on AMD GPUs. */
+                               VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT |
+                                   VMA_ALLOCATION_CREATE_MAPPED_BIT,
+                               0.2f,
+                               false,
+                               "VKTexture::read_sub") ||
+        staging_buffer.mapped_memory_get() == nullptr)
+    {
+      staging_ok = false;
+      break;
+    }
 
     render_graph::VKCopyImageToBufferNode::CreateInfo copy_image_to_buffer = {};
     render_graph::VKCopyImageToBufferNode::Data &node_data = copy_image_to_buffer.node_data;
@@ -322,10 +328,23 @@ void VKTexture::read_sub(
                              RenderGraphFlushFlags::RENEW_RENDER_GRAPH |
                              RenderGraphFlushFlags::WAIT_FOR_COMPLETION);
 
+  if (!staging_ok) {
+    if (r_data != nullptr && xyzl_bytesize > 0) {
+      const size_t host_bytesize = size_t(full_transfer_region.sample_count()) *
+                                   size_t(host_sample_bytesize);
+      memset(r_data, 0, host_bytesize);
+    }
+    return;
+  }
+
   /* Convert the data to r_data. */
   for (int index : transfer_regions.index_range()) {
     const TransferRegion &transfer_region = transfer_regions[index];
     VKBuffer &staging_buffer = staging_buffers[index];
+    void *mapped = staging_buffer.mapped_memory_get();
+    if (mapped == nullptr || r_data == nullptr) {
+      continue;
+    }
     size_t sample_len = transfer_region.sample_count();
 
     size_t data_offset = full_transfer_region.result_offset(transfer_region.offset,
@@ -333,7 +352,7 @@ void VKTexture::read_sub(
                          host_sample_bytesize;
     staging_buffer.invalidate_mapped_memory();
     convert_device_to_host(static_cast<void *>(static_cast<uint8_t *>(r_data) + data_offset),
-                           staging_buffer.mapped_memory_get(),
+                           mapped,
                            sample_len,
                            format,
                            format_,
@@ -477,14 +496,18 @@ void VKTexture::update_sub(int mip,
   VKBuffer staging_buffer;
   VKResourceWithHandle<VkBuffer> buffer = {};
   if (data) {
-    staging_buffer.create(device_memory_size,
-                          VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                          VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
-                          VMA_ALLOCATION_CREATE_MAPPED_BIT |
-                              VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT,
-                          0.4f,
-                          false,
-                          "VKTexture::update_sub");
+    if (!staging_buffer.create(device_memory_size,
+                               VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                               VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                               VMA_ALLOCATION_CREATE_MAPPED_BIT |
+                                   VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT,
+                               0.4f,
+                               false,
+                               "VKTexture::update_sub") ||
+        staging_buffer.mapped_memory_get() == nullptr)
+    {
+      return;
+    }
     buffer = staging_buffer.resource();
     /* Rows are sequentially stored, when unpack row length is 0, or equal to the extent width. In
      * other cases we unpack the rows to reduce the size of the staging buffer and data transfer.

@@ -14,7 +14,7 @@ from . import cas_chunk_sync, video_conform, video_conform_ffmpeg as vff
 
 _ALLOWED_UPLOAD_EXTS = frozenset({
     ".blend", ".fbx", ".glb", ".gltf", ".usd", ".usdc", ".usda", ".usdz",
-    ".obj", ".abc", ".stl", ".ply", ".step", ".stp", ".iges", ".igs", ".dxf", ".3dm",
+    ".obj", ".abc", ".stl", ".ply", ".step", ".stp", ".iges", ".igs", ".dxf", ".dwg", ".3dm", ".ifc",
 })
 _FRAME_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".exr", ".tif", ".tiff"})
 _VIDEO_EXTS = frozenset({".mp4", ".mov", ".mkv", ".webm"})

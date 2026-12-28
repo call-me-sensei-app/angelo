@@ -302,7 +302,7 @@ def _parse_dxf(text, scale):
     return verts, faces, edges
 
 
-def _detect_and_parse_cad(filepath, cad_text, fmt, scale, segs=32):
+def _detect_and_parse_cad(filepath, cad_text, fmt, scale, segs=32, *, fallback_scale=0.001):
     raw_bytes = None
     fp = None
     if cad_text:
@@ -334,29 +334,33 @@ def _detect_and_parse_cad(filepath, cad_text, fmt, scale, segs=32):
         else:
             resolved = "DXF"
 
-    if resolved in {"STEP", "IGES"} and fp is not None:
-        from . import cad_occt_backend as _occt
-        oc_res = _occt.occt_read_step_or_iges(fp, chord_tol=max(0.01, 0.25 / max(1, segs // 8)))
-        if oc_res is not None and oc_res[0]:
-            return resolved, [(x * scale, y * scale, z * scale) for x, y, z in oc_res[0]], oc_res[1], []
-    if resolved == "STEP":
-        return resolved, *_parse_step_brep(text, scale, segs=segs)
-    if resolved == "IGES":
-        return resolved, *_parse_iges(text, scale, segs=segs)
+    if resolved in {"STEP", "IGES"}:
+        step_scale = float(fallback_scale) if scale is None else float(scale)
+        if fp is not None:
+            from . import cad_occt_backend as _occt
+            oc_res = _occt.occt_read_step_or_iges(fp, chord_tol=max(0.01, 0.25 / max(1, segs // 8)))
+            if oc_res is not None and oc_res[0]:
+                return resolved, [(x * step_scale, y * step_scale, z * step_scale) for x, y, z in oc_res[0]], oc_res[1], []
+        if resolved == "STEP":
+            return resolved, *_parse_step_brep(text, step_scale, segs=segs)
+        return resolved, *_parse_iges(text, step_scale, segs=segs)
     if resolved in {"DXF", "DWG"}:
+        from .cad_assembly_parse import detect_dxf_unit_scale_m
         if resolved == "DWG" and raw_bytes:
             dwg_info = inspect_dwg_header(raw_bytes)
             # 1. Native ASCII-DXF-wrapped fallback (e.g. DXF payload inside .dwg container)
             dxf_fallback = extract_dwg_dxf_fallback(raw_bytes)
             if dxf_fallback:
-                dv, df, de = _parse_dxf(dxf_fallback, scale)
+                eff_s = (detect_dxf_unit_scale_m(dxf_fallback) or float(fallback_scale)) if scale is None else float(scale)
+                dv, df, de = _parse_dxf(dxf_fallback, eff_s)
                 if dv:
                     return resolved, dv, df, de
             # 2. Binary DWG: try installed external converters (dwg2dxf, ODAFileConverter, dwgread)
             if dwg_info is not None or (raw_bytes[:2] == b"AC" and "ENTITIES" not in text):
                 conv = convert_binary_dwg_to_dxf_text(fp) if fp is not None else None
                 if conv:
-                    cv, cf, ce = _parse_dxf(conv, scale)
+                    eff_s = (detect_dxf_unit_scale_m(conv) or float(fallback_scale)) if scale is None else float(scale)
+                    cv, cf, ce = _parse_dxf(conv, eff_s)
                     if cv:
                         return resolved, cv, cf, ce
                 ver_code = dwg_info["version_code"] if dwg_info else raw_bytes[:6].decode("ascii", errors="ignore")
@@ -379,10 +383,12 @@ def _detect_and_parse_cad(filepath, cad_text, fmt, scale, segs=32):
                         "supported_converters": ["dwg2dxf", "ODAFileConverter", "dwgread"],
                     },
                 )
-        return resolved, *_parse_dxf(text, scale)
+        eff_s = (detect_dxf_unit_scale_m(text) or float(fallback_scale)) if scale is None else float(scale)
+        return resolved, *_parse_dxf(text, eff_s)
     if resolved == "3DM":
+        eff_3dm_s = float(fallback_scale) if scale is None else float(scale)
         if raw_bytes and (b"3D Geometry File Format" in raw_bytes[:64] or b"ON_MESH_ASCII:" in raw_bytes or b"ONMS" in raw_bytes):
-            v_list, f_list, e_list = parse_3dm_binary(raw_bytes, scale, segs=segs)
+            v_list, f_list, e_list = parse_3dm_binary(raw_bytes, eff_3dm_s, segs=segs)
             if v_list:
                 return resolved, v_list, f_list, e_list
             info = inspect_3dm_header(raw_bytes)
@@ -393,7 +399,7 @@ def _detect_and_parse_cad(filepath, cad_text, fmt, scale, segs=32):
                 code="UNSUPPORTED",
                 details={"header": hdr, "version": info["version"] if info else 0},
             )
-        return resolved, *_parse_dxf(text, scale)
+        return resolved, *_parse_dxf(text, eff_3dm_s)
     raise RefusalError(f"Unsupported CAD format: {resolved}", code="VALIDATION")
 
 
@@ -421,7 +427,17 @@ def materialize_cad_object(scene, name, verts, faces, edges, dims_meta, create_d
     else:
         mesh.from_pydata(verts, edges, [])
         mesh.update()
+    import uuid
     obj = bpy.data.objects.new(name, mesh)
+    obj["angelo_cad_imported"] = True
+    obj["angelo_import_batch_id"] = uuid.uuid4().hex[:12]
+    if dims_meta.get("source_path"):
+        obj["angelo_import_source_path"] = str(dims_meta["source_path"])
+    if dims_meta.get("format"):
+        obj["angelo_cad_format"] = str(dims_meta["format"]).upper()
+    if dims_meta.get("unit_scale_m") is not None:
+        obj["angelo_cad_unit_scale_m"] = float(dims_meta["unit_scale_m"])
+    obj["angelo_cad_auto_units"] = bool(dims_meta.get("auto_detect_units", False))
     obj[CAD_DIM_PROP] = json.dumps(dims_meta)
     scene.collection.objects.link(obj)
 
@@ -433,8 +449,7 @@ def materialize_cad_object(scene, name, verts, faces, edges, dims_meta, create_d
             if 0 <= a < len(verts) and 0 <= b_idx < len(verts):
                 sp = cu_c.splines.new("POLY")
                 sp.points.add(1)
-                sp.points[0].co = (*verts[a], 1.0)
-                sp.points[1].co = (*verts[b_idx], 1.0)
+                sp.points[0].co, sp.points[1].co = (*verts[a], 1.0), (*verts[b_idx], 1.0)
         if cu_c.splines:
             crv_obj = bpy.data.objects.new(f"{name}_Curves", cu_c)
             crv_obj.parent = obj
@@ -448,7 +463,6 @@ def materialize_cad_object(scene, name, verts, faces, edges, dims_meta, create_d
         pad = max(0.0008, 0.08 * span)
         cu.bevel_depth = max(0.00015, 0.004 * span)
         mn, mx = dims_meta["min_m"], dims_meta["max_m"]
-        # Three orthogonal CAD caliper bars along X, Y, Z scaled proportionally to model size (mm-safe)
         bars = (
             ((mn[0], mn[1] - pad, mn[2]), (mx[0], mn[1] - pad, mn[2])),
             ((mx[0] + pad, mn[1], mn[2]), (mx[0] + pad, mx[1], mn[2])),
@@ -457,8 +471,7 @@ def materialize_cad_object(scene, name, verts, faces, edges, dims_meta, create_d
         for p0, p1 in bars:
             sp = cu.splines.new("POLY")
             sp.points.add(1)
-            sp.points[0].co = (*p0, 1.0)
-            sp.points[1].co = (*p1, 1.0)
+            sp.points[0].co, sp.points[1].co = (*p0, 1.0), (*p1, 1.0)
         dim_obj = bpy.data.objects.new(f"{name}_Dimensions", cu)
         dim_obj.parent = obj
         dim_obj[CAD_DIM_PROP] = json.dumps(dims_meta)
@@ -467,34 +480,76 @@ def materialize_cad_object(scene, name, verts, faces, edges, dims_meta, create_d
 
 
 def apply_cad_import_ops(context, operation):
-    """Import STEP, IGES, DXF, DWG, or 3DM CAD geometry with live dimension metadata & callouts."""
+    """Import STEP, IGES, DXF, DWG, or 3DM CAD geometry with live dimension metadata & optional assembly preservation."""
     p = operation["parameters"]
     segs = int(p.get("tessellation_segments", 32))
-    fmt, verts, faces, edges = _detect_and_parse_cad(p.get("filepath"), p.get("cad_text"), p["format"], float(p["unit_scale_m"]), segs=segs)
+    auto_units = bool(p.get("auto_detect_units", False)) or (p.get("unit_scale_m") is None)
+    scale = None if auto_units else float(p["unit_scale_m"])
+    create_dims = bool(p.get("create_live_dimensions", True))
+    is_staged = hasattr(context, "track_id") and hasattr(context, "extras")
+    if bool(p.get("preserve_assembly", False)):
+        from .cad_assembly_parse import materialize_cad_assembly, try_parse_cad_assembly
+        is_3dm = str(p.get("format", "AUTO")).upper() in {"AUTO", "3DM"} and str(p.get("filepath", "")).lower().endswith(".3dm")
+        asm_scale = None if (scale is None or (is_3dm and abs(scale - 0.001) < 1e-12)) else scale
+        asm = try_parse_cad_assembly(p, asm_scale, segs)
+        if asm is not None:
+            fmt, asm_parts, dims_meta, n_v, n_f, n_e = asm
+            missing_blks = list(dims_meta.get("missing_blocks") or ())
+            if not missing_blks and asm_parts and asm_parts[0].get("missing_blocks"):
+                missing_blks = list(asm_parts[0]["missing_blocks"])
+            batch_id = ""
+            if is_staged:
+                context.extras.setdefault("v300_cad_imports", []).append({
+                    "name": p["object_name"], "assembly_parts": asm_parts, "dims_meta": dims_meta, "create_dims": create_dims,
+                })
+                _update_stage(context)
+            else:
+                created_asm = materialize_cad_assembly(context.scene, p["object_name"], asm_parts, dims_meta, create_dims=create_dims)
+                if created_asm:
+                    batch_id = str(created_asm[0].get("angelo_import_batch_id") or "")
+                if getattr(context, "view_layer", None) is not None:
+                    context.view_layer.update()
+            return {
+                "imported": True, "format": fmt, "object_name": p["object_name"], "collection": p["object_name"],
+                "preserve_assembly": True, "part_count": len(asm_parts), "vertices": n_v, "faces": n_f, "edges": n_e,
+                "dimensions": dims_meta, "missing_blocks": missing_blks, "import_batch_id": batch_id,
+            }
+    fallback_scale = float(p.get("unit_scale_m") or 0.001)
+    fmt, verts, faces, edges = _detect_and_parse_cad(
+        p.get("filepath"), p.get("cad_text"), p["format"], scale, segs=segs, fallback_scale=fallback_scale,
+    )
     if not verts:
         raise RefusalError(f"cad_import_ops ({fmt}): no geometry entities found", code="VALIDATION")
+    eff_scale_used = float(scale) if scale is not None else fallback_scale
+    auto_used = bool(scale is None) and abs(fallback_scale - 0.001) < 1e-12
+    if scale is None and fmt in {"DXF", "DWG"}:
+        from .cad_assembly_parse import detect_dxf_unit_scale_m
+        _raw_t = p.get("cad_text") or ""
+        if not _raw_t and p.get("filepath"):
+            try:
+                _raw_t = Path(p["filepath"]).read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                _raw_t = ""
+        det_s = detect_dxf_unit_scale_m(_raw_t)
+        if det_s is not None:
+            eff_scale_used = det_s
+            auto_used = True
+        else:
+            eff_scale_used = fallback_scale
+            auto_used = abs(fallback_scale - 0.001) < 1e-12
     xs, ys, zs = [v[0] for v in verts], [v[1] for v in verts], [v[2] for v in verts]
-    mn = [min(xs), min(ys), min(zs)]
-    mx = [max(xs), max(ys), max(zs)]
+    mn, mx = [min(xs), min(ys), min(zs)], [max(xs), max(ys), max(zs)]
     sz_m = [mx[i] - mn[i] for i in range(3)]
-    dims_meta = {
-        "format": fmt,
-        "min_m": [round(v, 5) for v in mn],
-        "max_m": [round(v, 5) for v in mx],
-        "size_m": [round(v, 5) for v in sz_m],
-        "size_mm": [round(v * 1000.0, 2) for v in sz_m],
-    }
-    if hasattr(context, "track_id") and hasattr(context, "extras"):
-        context.extras.setdefault("v300_cad_imports", []).append({
-            "name": p["object_name"], "verts": verts, "faces": faces, "edges": edges,
-            "dims_meta": dims_meta, "create_dims": bool(p.get("create_live_dimensions", True)),
-        })
+    dims_meta = {"format": fmt, "unit_scale_m": eff_scale_used, "auto_detect_units": auto_used, "min_m": [round(v, 5) for v in mn], "max_m": [round(v, 5) for v in mx], "size_m": [round(v, 5) for v in sz_m], "size_mm": [round(v * 1000.0, 2) for v in sz_m]}
+    if p.get("filepath"):
+        dims_meta["source_path"] = str(Path(p["filepath"]).resolve())
+    batch_id = ""
+    if is_staged:
+        context.extras.setdefault("v300_cad_imports", []).append({"name": p["object_name"], "verts": verts, "faces": faces, "edges": edges, "dims_meta": dims_meta, "create_dims": create_dims})
         _update_stage(context)
     else:
-        materialize_cad_object(context.scene, p["object_name"], verts, faces, edges, dims_meta, bool(p.get("create_live_dimensions", True)))
+        mat_o, _dim_o = materialize_cad_object(context.scene, p["object_name"], verts, faces, edges, dims_meta, create_dims)
+        batch_id = str(mat_o.get("angelo_import_batch_id") or "")
         if getattr(context, "view_layer", None) is not None:
             context.view_layer.update()
-    return {
-        "imported": True, "format": fmt, "object_name": p["object_name"],
-        "vertices": len(verts), "faces": len(faces), "edges": len(edges), "dimensions": dims_meta,
-    }
+    return {"imported": True, "format": fmt, "object_name": p["object_name"], "vertices": len(verts), "faces": len(faces), "edges": len(edges), "dimensions": dims_meta, "import_batch_id": batch_id}

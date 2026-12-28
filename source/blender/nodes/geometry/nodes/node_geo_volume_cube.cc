@@ -153,6 +153,7 @@ static void node_geo_exec(GeoNodeExecParams params)
   evaluator.evaluate();
 
   /* Store resulting values in openvdb grid. */
+  BKE_volumes_init();
   const float background = params.extract_input<float>("Background"_ustr);
   openvdb::FloatGrid::Ptr grid = openvdb::FloatGrid::create(background);
   grid->setGridClass(openvdb::GRID_FOG_VOLUME);

@@ -130,7 +130,8 @@ def vector(default=None, limit=100000):
 
 
 def nullable(schema, default=None):
-    return {'oneOf': [schema, {'type': 'null'}], 'default': default}
+    inner = {k: v for k, v in schema.items() if k != 'default'} if isinstance(schema, dict) and 'default' in schema else schema
+    return {'oneOf': [inner, {'type': 'null'}], 'default': default}
 
 
 def obj(properties, required=(), default=None, description=None):
@@ -308,20 +309,24 @@ def _validate(value, schema, path):
         return None
     if kind == 'object':
         extra = schema.get('additionalProperties')
-        if type(value) is not dict or (set(value) - set(schema['properties']) and not isinstance(extra, dict)):
+        props = schema.get('properties') or {}
+        if type(value) is not dict:
             raise ValueError(f'{path} must contain only documented fields')
+        if set(value) - set(props) and not isinstance(extra, dict):
+            bad = ", ".join(sorted(str(k) for k in set(value) - set(props))[:6])
+            raise ValueError(f'{path} must contain only documented fields (unknown: {bad}; {allowed(sorted(props))})')
         if set(schema.get('required', ())) - set(value):  # Named: a model told only "fields" re-sent four times.
             raise ValueError(f'{path} is missing required fields: {", ".join(sorted(set(schema["required"]) - set(value)))}')
         if not schema.get('minProperties', 0) <= len(value) <= schema.get('maxProperties', len(value)):
             raise ValueError(f"{path} takes {bounds(schema.get('minProperties'), schema.get('maxProperties'), 'fields', len(value))}")
         result = {}
         names = schema.get('propertyNames', {}).get('pattern')
-        for key in [key for key in value if key not in schema['properties']]:
+        for key in [key for key in value if key not in props]:
             # An open map (settings by RNA path): names by pattern, values by one schema.
             if type(key) is not str or (names and not re.fullmatch(names, key)):
                 raise ValueError(f'{path} has an unsupported field name')
             result[key] = _validate(value[key], extra, path + '.' + key)
-        for key, spec in schema['properties'].items():
+        for key, spec in props.items():
             if key in value:
                 result[key] = _validate(value[key], spec, path + '.' + key)
             elif 'default' in spec:

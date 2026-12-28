@@ -239,6 +239,7 @@ void VDBImageLoader::grid_from_dense_voxels(const size_t width,
                                             Transform transform_3d)
 {
 #ifdef WITH_OPENVDB
+  openvdb_ensure_initialized();
   /* TODO: Create NanoVDB grid directly? */
   if (channels == 1) {
     grid = create_grid<openvdb::FloatGrid>(voxels, width, height, depth, transform_3d, clipping);

@@ -142,7 +142,8 @@ class HairCard(kit.BaseCard):
         "hair_silhouette_split", "hair_texture_studio_bake", "hair_colorway_cycle",
         "hair_hm_generate_all", "hair_hm_normals", "hair_hm_light_gizmo",
         "hair_physics_rig", "hair_sway_test", "hair_refit_avatar", "hair_custom_shapekeys",
-        "hair_vrchat_export",
+        "hair_vrchat_export", "hair_tag_trace_view", "hair_multiview_trace",
+        "hair_turnaround_split", "hair_turnaround_next", "hair_turnaround_export",
     })
 
     def __init__(self, source):

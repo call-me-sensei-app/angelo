@@ -4,7 +4,7 @@
 
 from pathlib import Path
 
-from . import semantic_asset_index as sidx
+from . import gltf_morph, semantic_asset_index as sidx
 from .refusal_codes import RefusalError
 from .v300_path_guard import require_read_path
 
@@ -40,7 +40,7 @@ def pull_asset_into_scene(record, *, scene=None, location=None):
                 sc.collection.objects.link(o)
         created_mats = [m.name for m in (data_to.materials or ()) if m is not None]
     elif ext in {".glb", ".gltf"}:
-        bpy.ops.import_scene.gltf(filepath=str(fp))
+        bpy.ops.import_scene.gltf(filepath=str(fp), **gltf_morph.import_options(fp))
     elif ext in {".usd", ".usda", ".usdc", ".usdz"}:
         bpy.ops.wm.usd_import(filepath=str(fp))
     elif ext == ".obj":

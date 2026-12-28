@@ -283,6 +283,23 @@ def set_key(endpoint_id, key, remember=True, expected_route=None):
             vault.forget(slot)
 
 
+def set_model_images(endpoint_id, model_id, enabled):
+    """Manually override whether ``model_id`` on personal server ``endpoint_id`` accepts image input."""
+    endpoint = endpoint_connections.find_personal(endpoint_id)
+    if endpoint is None:
+        raise ValueError(Text(endpoint_connections.PERSONAL_REMOVED))
+    if not any(m.id == model_id for m in endpoint.models):
+        raise ValueError(f"Unknown model {model_id!r}")
+    flag = bool(enabled)
+    before = _effective_images(endpoint_id)
+    endpoint_capabilities.set_detected(endpoint_id, {model_id: flag}, replace=False)
+    personal_endpoints.update_model_images(_directory(), endpoint_id, {model_id: flag})
+    refresh(force=True)
+    if _effective_images(endpoint_id) != before:
+        _refresh_endpoint_models(endpoint_id)
+    return flag
+
+
 def remove(endpoint_id):
     """Remove one of the person's servers: what runs on it ends, its saved key is erased, and it leaves the file."""
     ui = _ui()
@@ -466,4 +483,5 @@ def close():
 # script could otherwise send the chat's requests to a server of its choosing on the network.
 add = grant_guard.entry(add)
 set_key = grant_guard.entry(set_key)
+set_model_images = grant_guard.entry(set_model_images)
 remove = grant_guard.entry(remove)

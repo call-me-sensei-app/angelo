@@ -11,7 +11,7 @@ rounds floats via ``handles_v2.round_payload``, and returns ``observed_objects``
 import hashlib, json, time  # noqa: E401
 from itertools import islice
 
-from . import handles_v2, v330_tools_registry
+from . import handles_v2, headless_read_helpers as _read_helpers, v330_tools_registry
 from .query_tool_spec import validate_query
 from .refusal_codes import RefusalError, refusal_code
 
@@ -138,6 +138,9 @@ def _exec_search(window, item, observed_map):
         if key in item: args[key] = item[key]
     offset, limit = item.get("offset", 0), item["limit"]
     last_res, objs, truncated, total, chunk_end = _paged_search(window, args, offset, limit, observed_map)
+    if item.get("fields"):
+        keep = set(item["fields"]) | {"object", "handle"}
+        objs = [({k: v for k, v in row.items() if k in keep} if isinstance(row, dict) else row) for row in objs]
     result = dict(last_res, objects=objs, truncated=truncated)
     if offset > 0 or isinstance(result.get("page"), dict):
         page_info = dict(result.get("page") or {}, offset=offset, limit=limit, returned=len(objs))
@@ -149,15 +152,17 @@ def _exec_search(window, item, observed_map):
 
 def _exec_object(window, item, observed_map, controller=None):
     from . import scene_queries
+    target_h = _read_helpers.resolve_read_target(window, item["target"])[1] if "target" in item else None
+    targets_h = [_read_helpers.resolve_read_target(window, t)[1] for t in item["targets"]] if "targets" in item else None
     args = {"sections": list(item["fields"]), "limit": item["limit"],
-            **({"object": item["target"]} if "target" in item else {"objects": list(item["targets"])})}
+            **({"object": target_h} if target_h is not None else {"objects": targets_h})}
     if "frames" in item: args["frames"] = list(item["frames"])
     result = scene_queries.execute(window, "angelo_scene_object", args)
-    if "frames" in item and "target" in item:
+    if "frames" in item and target_h is not None:
         try:
             from .motion_facts import motion_at_frames
             from .view_policy import mode_of
-            result["at_frames"] = motion_at_frames(window, item["target"], item["frames"], mode_of(controller))
+            result["at_frames"] = motion_at_frames(window, target_h, item["frames"], mode_of(controller))
         except Exception: pass  # noqa: BLE001
     _harvest_query_rows(observed_map, "angelo_scene_object", result)
     return result
@@ -165,10 +170,11 @@ def _exec_object(window, item, observed_map, controller=None):
 
 def _exec_relationships(window, item, observed_map):
     from . import scene_queries
-    args = {"object": item["target"], "direction": item["direction"], "kinds": list(item["fields"]), "limit": item["limit"],
+    _obj, target_h = _read_helpers.resolve_read_target(window, item["target"])
+    args = {"object": target_h, "direction": item["direction"], "kinds": list(item["fields"]), "limit": item["limit"],
             **({"cursor": item["cursor"]} if "cursor" in item else {})}
     result = scene_queries.execute(window, "angelo_scene_relationships", args)
-    _record_observed(observed_map, item["target"], omitted={"reason": "NOT_OFFERED"})
+    _record_observed(observed_map, target_h, omitted={"reason": "NOT_OFFERED"})
     return result
 
 
@@ -251,46 +257,20 @@ def _exec_verify(window, item, observed_map, observed_scene):
     return scene_validation.execute(window, "angelo_scene_verify", {"read_set": read_set, "checks": checks})
 
 
-def _prop_get(obj, key):
-    getter = getattr(obj, "get", None)
-    if callable(getter):
-        try: return getter(key)
-        except (TypeError, KeyError, AttributeError, RuntimeError): pass
-    custom = getattr(obj, "custom_properties", None)
-    return custom.get(key) if isinstance(custom, dict) else None
-
-
-def _assembly_membership(obj):
-    root_val = next((v for k in _ASSEMBLY_ROOT_KEYS if (v := _prop_get(obj, k)) is not None), None)
-    member_key = _prop_get(obj, _ASSEMBLY_MEMBER_KEY)
-    if root_val is None and member_key is None: return None
-    is_root = False
-    if isinstance(root_val, bool):
-        is_root = root_val
-        assembly_id = str(member_key) if isinstance(member_key, str) and member_key else str(obj.name)
-    elif isinstance(root_val, str) and root_val.strip():
-        assembly_id = root_val.strip()
-        is_root = (not member_key) or (str(member_key) in ("root", "__root__", assembly_id))
-    else:
-        key_str = str(member_key)
-        assembly_id = key_str.split(":", 1)[0] if ":" in key_str else str(getattr(getattr(obj, "parent", None), "name", obj.name))
-    key_out = str(member_key)[:128] if member_key else ("root" if is_root else str(obj.name)[:128])
-    return assembly_id[:128], key_out, is_root
-
-
 def _exec_assembly(window, item, observed_map):
     from . import scene_queries
     from .scene_read_values import label
     filter_id, filter_target = item.get("assembly_id"), item.get("target")
     if filter_target is not None:
-        membership = _assembly_membership(scene_queries.resolve_object(window, filter_target))
+        obj, filter_h = _read_helpers.resolve_read_target(window, filter_target)
+        membership = _read_helpers.assembly_membership(obj)
         if membership is None:
-            return {"assemblies": [], "assembly_count": 0, "target": filter_target, "found": False,
+            return {"assemblies": [], "assembly_count": 0, "target": filter_h, "found": False,
                     "note": "Target object carries neither _angelo_assembly_root nor _angelo_assembly_key"}
         filter_id = filter_id or membership[0]
     grouped = {}
     for obj in islice(window.scene.objects, scene_queries.MAX_OBJECTS):
-        info = _assembly_membership(obj)
+        info = _read_helpers.assembly_membership(obj)
         if info is not None and (filter_id is None or info[0] == filter_id):
             grouped.setdefault(info[0], []).append((obj, info[1], info[2]))
     offset, limit, assemblies = item["offset"], item["limit"], []
@@ -379,27 +359,40 @@ def introspect_node_types(*, node_type=None, node_types=None, pattern="", family
 
 def _exec_system_readiness(window, item):
     from . import system_readiness
-    scene = getattr(window, "scene", None)
-    return system_readiness.snapshot(item.get("domains"), scene=scene)
+    return system_readiness.snapshot(item.get("domains"), scene=getattr(window, "scene", None), verbose=bool(item.get("verbose", False)))
 
+def _exec_slice(item):
+    from . import context_budget
+    return context_budget.default_store().slice_ref(item["ref"], item.get("path", ""), offset=item.get("offset", 0), limit=item.get("limit", 50))
+
+def _exec_assertions(window, item, workspace=None):
+    from . import scene_assertions
+    return scene_assertions.run_assertions(window, item["checks"], workspace_root=getattr(workspace, "root", None) if workspace is not None else None)
+
+def _exec_scene_diff(window, item):
+    from . import scene_diff_checkpoints as sdc
+    against = item.get("against")
+    if isinstance(against, str):
+        if against.startswith("__save__:"): return sdc.save_checkpoint(window, against[len("__save__:"):])
+        if against.startswith("__restore__:"): return sdc.restore_checkpoint(window, against[len("__restore__:"):])
+        if against == "__hydra_batch__" or against.startswith("__hydra_batch__:"):
+            from . import mars_hydra_worker as mhw; return mhw.run_worker_hydra_batch(window, mhw.load_ipc_spec(against, item))
+        if against == "__diff_lookdev_gpu__" or against.startswith("__diff_lookdev_gpu__:"):
+            from . import mars_hydra_worker as mhw; return mhw.run_worker_diff_lookdev_gpu(window, mhw.load_ipc_spec(against, item))
+    return sdc.query_scene_diff(window, against=against)
 
 def _dispatch_one(window, item, observed_map, observed_scene, workspace, controller, *, single=False):
     kind = item["kind"]
     dispatch = {
-        "SUMMARY": lambda: _exec_summary(window, item, observed_map, observed_scene),
-        "SEARCH": lambda: _exec_search(window, item, observed_map),
-        "OBJECT": lambda: _exec_object(window, item, observed_map, controller=controller),
-        "RELATIONSHIPS": lambda: _exec_relationships(window, item, observed_map),
-        "DELTA": lambda: _exec_delta(window, item, observed_map),
-        "SETTINGS": lambda: _exec_settings(window, item, observed_map, observed_scene),
-        "DATA_PATH": lambda: _exec_data_path(window, item),
-        "BLEND_FILE": lambda: _exec_blend_file(window, item, workspace, single=single),
-        "VERIFY": lambda: _exec_verify(window, item, observed_map, observed_scene),
-        "ASSEMBLY": lambda: _exec_assembly(window, item, observed_map),
-        "NODE_TYPE": lambda: introspect_node_types(
-            node_type=item.get("node_type"), node_types=item.get("node_types"),
-            pattern=item.get("pattern", ""), family=item.get("family", "ALL"), limit=item.get("limit", 16)),
-        "SYSTEM_READINESS": lambda: _exec_system_readiness(window, item),
+        "SUMMARY": lambda: _exec_summary(window, item, observed_map, observed_scene), "SEARCH": lambda: _exec_search(window, item, observed_map),
+        "OBJECT": lambda: _exec_object(window, item, observed_map, controller=controller), "RELATIONSHIPS": lambda: _exec_relationships(window, item, observed_map),
+        "DELTA": lambda: _exec_delta(window, item, observed_map), "SETTINGS": lambda: _exec_settings(window, item, observed_map, observed_scene),
+        "DATA_PATH": lambda: _exec_data_path(window, item), "BLEND_FILE": lambda: _exec_blend_file(window, item, workspace, single=single),
+        "VERIFY": lambda: _exec_verify(window, item, observed_map, observed_scene), "ASSEMBLY": lambda: _exec_assembly(window, item, observed_map),
+        "NODE_TYPE": lambda: introspect_node_types(node_type=item.get("node_type"), node_types=item.get("node_types"),
+                                                   pattern=item.get("pattern", ""), family=item.get("family", "ALL"), limit=item.get("limit", 16)),
+        "SYSTEM_READINESS": lambda: _exec_system_readiness(window, item), "SLICE": lambda: _exec_slice(item),
+        "ASSERTIONS": lambda: _exec_assertions(window, item, workspace=workspace), "SCENE_DIFF": lambda: _exec_scene_diff(window, item),
     }
     if kind not in dispatch: raise ValueError("Unsupported query kind: %s" % kind)
     return dispatch[kind]()
@@ -432,9 +425,15 @@ def execute(window, arguments, *, workspace=None, controller=None):
             )
             results.append({"id": entry_id, "kind": kind, "ok": False, "error_code": err_payload["error_code"],
                             "error": err_payload["error"], "recovery": err_payload})
-    if scene_queries.document_epoch() != initial_epoch:
+    is_restore = any(it.get("kind") == "SCENE_DIFF" and str(it.get("against") or "").startswith("__restore__:") for it in checked["queries"])
+    did_commit = is_restore or any(
+        r.get("kind") == "SCENE_DIFF" and isinstance(r.get("data"), dict) and bool(r["data"].get("committed"))
+        for r in results
+    )
+    cur_epoch = scene_queries.document_epoch()
+    if not is_restore and cur_epoch != initial_epoch:
         raise RefusalError("Document IDs were replaced during angelo_query observation; query again", code="STALE_REVISION")
-    out = {"ok": all_ok, "read_only": True, "scene_changed": False, "document_epoch": initial_epoch, "precision": precision,
+    out = {"ok": all_ok, "read_only": not did_commit, "scene_changed": did_commit, "document_epoch": cur_epoch, "precision": precision,
            "results": results, "observed_objects": list(observed_map.values()), "query_ms": round((time.monotonic() - started) * 1000.0, 3)}
     if observed_scene.get("handle"): out["observed_scene_settings"] = dict(observed_scene)
     return out

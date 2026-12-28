@@ -61,6 +61,10 @@ LICENCES = {
                    "monthly users need Meta's own licence).")),
     "mit": Licence("mit", "MIT License", "https://opensource.org/license/mit",
                    summary=n_("Free to use, including commercially.")),
+    "apache-2.0": Licence(
+        "apache-2.0", "Apache License 2.0", "https://www.apache.org/licenses/LICENSE-2.0",
+        notice="Licensed under the Apache License, Version 2.0.",
+        summary=n_("Free to use, including commercially, with attribution.")),
 }
 
 
@@ -163,6 +167,37 @@ MODELS = {m.id: m for m in (
               _f("LICENSE", 7907, "ee448d1b437b5e6c25bdc57cb7772a35c512903ee72b670813ff136408be4b1d"),
               _f("NOTICE", 288, "77681bb50a736f59bb000456362512a5ca329c374d367e29291a217b264230f2"),
           ), kind="github", purpose="inbetween", root="motionbricks/assets/onnx"),
+    Model("gnm-v4-openxr-head", "Google GNM v4.0 OpenXR Head", "google/gnm-v4",
+          "8d61589a34a9d2edbaf29a36bf280421f3aab632", "apache-2.0", (
+              _f("v4_0/gnm_openxr_head.npz", 33613623,
+                 "92b12b276fa9612c529ff58ff68847691ba31ec3551f498f8f7e32a5dc544229"),
+              # Full Apache-2.0 text from mirror folder (Apache-2.0 section 4(a): recipients get a copy).
+              _f("LICENSE", 11357, "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"),
+          ), purpose="head"),
+    Model("gnm-v4-body", "Google GNM v4.0 Full Body", "google/gnm-v4",
+          "8d61589a34a9d2edbaf29a36bf280421f3aab632", "apache-2.0", (
+              _f("v4_0/gnm_body.npz", 78725750,
+                 "262c7a3ff1a3b28926b3b251324a58c465eace7a8d1950c9da28f41db3556353"),
+              _f("LICENSE", 11357, "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"),
+          ), purpose="body"),
+    Model("glr-v4-small", "Google GLR v4.0 Head Small (729-pt Face + Tongue)", "google/glr-v4",
+          "e7139c988ea7c1c6f0fc481fc0a5d7198f0f217a", "apache-2.0", (
+              _f("v4_0/tflite/glr_head_small/model.tflite", 33359088,
+                 "3bc19356b095dd4973e9781c771eb0838787f7dc5c3e1544b56c7670d01cb174"),
+              _f("v4_0/tflite/glr_head_small/metadata.json", 74506,
+                 "6e3426d4e9d84eeef0fc6fd29b00ed01ce7ea57d7da85e729a00c16bf41102b2"),
+              _f("LICENSE", 11357, "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"),
+          ), purpose="face_capture"),
+    Model("mediapipe-tasks-vision", "Google MediaPipe Tasks Vision (Pose, Hand, Face)", "mediapipe-models",
+          "4b8f19c4d2e8a7f0139b56c2e4d8a10f9c73e2b1", "apache-2.0", (
+              _f("pose_landmarker/pose_landmarker_heavy/float16/latest/pose_landmarker_heavy.task", 30664242,
+                 "64437af838a65d18e5ba7a0d39b465540069bc8aae8308de3e318aad31fcbc7b"),
+              _f("hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task", 7819105,
+                 "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1"),
+              _f("face_landmarker/face_landmarker/float16/latest/face_landmarker.task", 3758596,
+                 "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff"),
+              _f("LICENSE", 11357, "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"),
+          ), kind="gcs", purpose="video_capture"),
 )}
 
 
@@ -182,6 +217,9 @@ PACKS = {
     "motionbricks": Pack("motionbricks", ("motionbricks-soma-rp-v1",),
                          {"motionbricks-soma-rp-v1": ("soma/mmm_v6_soma_fp32.onnx", "soma/soma_n1.json",
                                                       "LICENSE.md", "LICENSE", "NOTICE")}),
+    "gnm_head": Pack("gnm_head", ("gnm-v4-openxr-head",)),
+    "gnm_body": Pack("gnm_body", ("gnm-v4-body", "gnm-v4-openxr-head")),
+    "video_capture": Pack("video_capture", ("mediapipe-tasks-vision", "glr-v4-small", "gnm-v4-openxr-head")),
 }
 
 
@@ -223,6 +261,8 @@ def hf_cache_path(root, model, file):
         raise ValueError("bad path in the catalogue: %r" % file.path)
     if model.kind == "github":
         return root.joinpath("github", *model.repo.split("/"), model.revision, *rel.parts)
+    if model.kind == "gcs":
+        return root.joinpath("gcs", *model.repo.split("/"), model.revision, *rel.parts)
     folder = "models--" + model.repo.replace("/", "--")
     return root.joinpath(folder, "snapshots", model.revision, *rel.parts)
 

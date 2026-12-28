@@ -57,9 +57,14 @@ SOURCES = {"kimodo": (
      "f224469b4168294902bb1efa80a8bf7855f24c99aef99cbefc1bcd3cce77881b", "antlr4-python3-runtime-4.9.3/src/antlr4/"),
 )}
 INDEXES = {"kimodo": ("https://pypi.org/simple", "https://download.pytorch.org/whl/cu126"),
-           "motionbricks": ("https://pypi.org/simple",)}
+           "motionbricks": ("https://pypi.org/simple",),
+           "video_capture": ("https://pypi.org/simple",)}
 PIP_SOCKET_TIMEOUT_S = 60   # Per connection: a stalled one is retried (5 times), never the whole install timed out.
-VERIFY = {"kimodo": ("torch", "kimodo", "transformers"), "motionbricks": ("onnxruntime", "numpy")}
+VERIFY = {
+    "kimodo": ("torch", "kimodo", "transformers"),
+    "motionbricks": ("onnxruntime", "numpy"),
+    "video_capture": ("mediapipe", "mediapipe.tasks.python.vision", "ai_edge_litert.interpreter", "cv2"),
+}
 _engines = {}
 
 
@@ -325,6 +330,31 @@ def environment(base, engine, encoder_on="cpu", gpu_index=-1, environ=None):
         env.update(ANGELO_MOTIONBRICKS_ONNX=str(motion_models.hf_cache_path(motion_install.models_dir(base), model,
                                                                            graph)),
                    ANGELO_MOTIONBRICKS_DEVICE="cpu")
+    if engine == "video_capture":
+        from . import motion_models
+        mdir = motion_install.models_dir(base)
+        for mod, mf in motion_models.pack_files("video_capture"):
+            p = str(motion_models.hf_cache_path(mdir, mod, mf))
+            sha = str(mf.sha256 or "")
+            if mf.path.endswith("pose_landmarker_heavy.task"):
+                env["ANGELO_VIDEO_POSE_MODEL"] = p
+                env["ANGELO_VIDEO_POSE_SHA256"] = sha
+            elif mf.path.endswith("hand_landmarker.task"):
+                env["ANGELO_VIDEO_HAND_MODEL"] = p
+                env["ANGELO_VIDEO_HAND_SHA256"] = sha
+            elif mf.path.endswith("face_landmarker.task"):
+                env["ANGELO_VIDEO_FACE_MODEL"] = p
+                env["ANGELO_VIDEO_FACE_SHA256"] = sha
+            elif mf.path.endswith("glr_head_small/model.tflite"):
+                env["ANGELO_VIDEO_GLR_MODEL"] = p
+                env["ANGELO_VIDEO_GLR_MODEL_SHA256"] = sha
+            elif mf.path.endswith("glr_head_small/metadata.json"):
+                env["ANGELO_VIDEO_GLR_META"] = p
+                env["ANGELO_VIDEO_GLR_META_SHA256"] = sha
+            elif mf.path.endswith("gnm_openxr_head.npz"):
+                env["ANGELO_VIDEO_GNM_HEAD"] = p
+                env["ANGELO_VIDEO_GNM_HEAD_SHA256"] = sha
+        env["ANGELO_ADDONS_ROOT"] = str(Path(__file__).resolve().parent.parent)
     return env
 
 

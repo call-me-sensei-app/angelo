@@ -247,6 +247,8 @@ if [[ "${ANGELO_SLIM_OPTIONAL_PACKS:-0}" == "1" ]]; then
 fi
 # A file Git LFS never checked out would ship as a text stub: refuse the bundle (release_checks.lfs_pointer_files).
 python3 "$SOURCE/scripts/angelo/release_checks.py" lfs-pointers "$BUILD/bin/Angelo.app"
+# Bundled Python must import all required stdlib C extensions (notably _lzma/lzma) so angelo_agent loads cleanly.
+python3 "$SOURCE/scripts/angelo/release_checks.py" python-stdlib "$BUILD/bin/Angelo.app" --platform macos
 # The app's per-version folder ("5.3"), from the source's BKE_blender_version.h (as source_release.py reads it).
 SERIES="$(awk '$1 == "#define" && $2 == "BLENDER_VERSION" { printf "%d.%d", $3 / 100, $3 % 100 }' \
   "$SOURCE/source/blender/blenkernel/BKE_blender_version.h")"

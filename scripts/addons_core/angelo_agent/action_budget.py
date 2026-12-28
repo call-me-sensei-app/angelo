@@ -56,6 +56,21 @@ MAX_FLESH_CONTACT_CHECKS = flesh_contact_checks(MAX_EVALUATED_VERTICES, 1)
 FLESH_BOUNDED_PREFIX = (DEFORM_MODIFIERS - {'DECIMATE', 'WELD', 'MASK', 'BUILD', 'PARTICLE_SYSTEM'}
                         | {'SUBSURF', 'CURVE', 'SHRINKWRAP', 'MIRROR', 'MULTIRES', 'BEVEL', 'ARRAY', 'SOLIDIFY',
                            'TRIANGULATE'})
+OBJECT_ONLY_MESH_EXEMPT_KINDS = frozenset({
+    'transform', 'object_delete', 'object_rename', 'visibility_set', 'parent_set', 'collection_link', 'collection_manage',
+    'object_shade', 'object_align', 'property_set', 'treegen_studio', 'material_assign', 'material_principled',
+    'shader_nodes', 'material_pbr_preset', 'multi_object_property_edit', 'object_duplicate'})
+
+def _mesh_limit_exempt(context, obj):
+    if obj.type != 'MESH' or getattr(obj, 'modifiers', None) or not getattr(context, 'operations', None):
+        return False
+    refs = {r for m in ('objects', 'aliases') for r, s in (getattr(context, m, None) or {}).items() if s == obj}
+    def _hits(op):
+        p = op.get('parameters') if isinstance(op.get('parameters'), dict) else {}
+        a = p.get('alias')
+        return op.get('target') in refs or p.get('source') in refs or (isinstance(a, str) and f"${a.lstrip('$')}" in refs)
+    matched = [op for op in context.operations if isinstance(op, dict) and _hits(op)]
+    return bool(matched) and all(op.get('kind') in OBJECT_ONLY_MESH_EXEMPT_KINDS for op in matched)
 
 
 def _modifier_bound(context, obj, extra=None, replacing=None, visiting=None, shape_override=None, render=None,
@@ -218,7 +233,6 @@ def _subdivision_factor(levels, rendered):
 def _mesh_work(mesh):
     return max(len(mesh.vertices), 2 * len(mesh.edges), 4 * len(mesh.polygons), len(mesh.loops))
 
-
 def flesh_collider_work(objects, depsgraph=None):
     """Total BVH input in staged mesh loop-scale units, and the number of mesh colliders.
 
@@ -316,13 +330,11 @@ def _hold_render_bound(context, obj, value, existing):
                            'subdivision with low render levels' % (value, max(MAX_RENDER_VERTICES, baseline)),
                            code='LIMIT_EXCEEDED')
 
-
 def render_factor(obj):
     """How many times ``obj``'s own Subdivision modifiers grow its staged bound at render time."""
     factor = 1
     for modifier in obj.modifiers:
-        if modifier.type == 'SUBSURF':
-            factor *= 4 ** max(0, modifier.render_levels - modifier.levels)
+        if modifier.type == 'SUBSURF': factor *= 4 ** max(0, modifier.render_levels - modifier.levels)
     return factor
 
 def bevel_factor(segments, mitered=False):
@@ -330,10 +342,8 @@ def bevel_factor(segments, mitered=False):
     add up to ``2·b_v + 1`` boundary vertices and ``s`` loops per rebuilt corner (bmesh_bevel): the derived ceiling
     is ``3(s + 1)² + 4`` (Fable collider review Q2), above the measured ``(2s + 1)(s + 1)`` and ``7s²/3 + 3s`` (Opus)
     at every segment count; ``2(s + 1)² + 4`` undercharged from 6 segments."""
-    if not mitered:
-        return (segments + 1) ** 2 + 4
+    if not mitered: return (segments + 1) ** 2 + 4
     return 3 * (segments + 1) ** 2 + 4
-
 
 def assert_evaluated(depsgraph, objects):
     """After an update: check Boolean results and the evaluated mesh inputs to Flesh's BVHs."""
@@ -374,6 +384,9 @@ def assert_evaluation_budget(context, obj, drivers=True, *, contact_checks=None)
     if drivers:
         assert_staged_drivers(context)
     if obj.type == 'MESH':
+        if _mesh_limit_exempt(context, obj):
+            getattr(context, 'require_owned', context.require_private)(obj.data)
+            return 0
         return _modifier_bound(context, obj, contact_checks=contact_checks)
     if obj.type == 'ARMATURE' and len(obj.data.bones) > MAX_EVALUATED_BONES:
         raise RefusalError('Existing armature exceeds the bounded evaluation budget', code='LIMIT_EXCEEDED')
@@ -406,9 +419,8 @@ def assert_evaluation_budget(context, obj, drivers=True, *, contact_checks=None)
         raise RefusalError('Existing Grease Pencil or hair-curve modifiers are outside the bounded native capability',
                            code='UNSUPPORTED')
     if obj.type == 'CURVES' and len(obj.modifiers):
-        # Hair-curve modifiers (arrays, node groups) have no native evaluation bound.
-        raise RefusalError('Existing Grease Pencil or hair-curve modifiers are outside the bounded native capability',
-                           code='UNSUPPORTED')
+        from .studios.hair_dynamics.bake import verified_curves_modifier_budget
+        return verified_curves_modifier_budget(obj, MAX_EVALUATED_VERTICES)
     return 0
 
 def assert_staged_drivers(context):

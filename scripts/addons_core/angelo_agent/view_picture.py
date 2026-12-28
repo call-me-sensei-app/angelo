@@ -155,6 +155,101 @@ def stored_bytes(values):
     return rows, round(float(outside.mean()), 4)
 
 
+FLAT_LUMA_RANGE = 8
+
+
+def _source_pixel_stats(rows, *, raw=False):
+    """Objective per-frame luma/flatness/transparency facts computed on source pixels before checkerboard/scaling."""
+    import numpy
+    if raw:
+        rgb_u8, _clipped = stored_bytes(rows)
+        alpha = rgb_u8[..., 3]
+        rgb = rgb_u8[..., :3]
+    else:
+        rgb = rows[..., :3]
+        alpha = rows[..., 3]
+    transparent = round(float((alpha < 255).mean()), 4)
+    fully_transparent = bool(int(alpha.max()) == 0 or (alpha < 255).mean() >= 0.999 and int(alpha.max()) <= 1)
+    opaque = alpha > 0
+    luma = (
+        rgb[..., 0].astype(numpy.uint16) * 54
+        + rgb[..., 1].astype(numpy.uint16) * 183
+        + rgb[..., 2].astype(numpy.uint16) * 19
+    ) >> 8
+    sample = luma[opaque] if bool(opaque.any()) else luma.reshape(-1)
+    if sample.size == 0:
+        mean_luma, luma_range = 0.0, 0
+    else:
+        mean_luma = round(float(sample.mean()), 2)
+        luma_range = int(sample.max()) - int(sample.min())
+    flat = (luma_range < FLAT_LUMA_RANGE) and not fully_transparent
+    # Top-row-first RGB8 copy for exact decoded-pixel adjacency comparisons (independent of PNG headers/metadata).
+    src_rgb = numpy.ascontiguousarray(rgb[::-1]).copy()
+    return {
+        "mean_luma": mean_luma,
+        "luma_range": luma_range,
+        "flat": flat,
+        "fully_transparent": fully_transparent,
+        "transparent_source": transparent,
+    }, src_rgb
+
+
+def decoded_rgba(path, region=None, long_side=None, *, stored=False, target_size=None, measure_source=False):
+    """Decode ``path`` to ``(rgba_top_first, facts, source_rgb_or_None)``.
+
+    Crops ``region`` first, optionally computes source-resolution luminance/flatness stats before
+    resizing or compositing over the checkerboard, scales to ``target_size`` (exact) or
+    ``long_side`` (aspect-preserving, never enlarging), flattens alpha over the grey checkerboard,
+    and returns top-row-first opaque uint8 RGBA rows.
+    """
+    import imbuf
+    import numpy
+    buffer = imbuf.load(str(path))
+    source_rgb = None
+    try:
+        source = tuple(buffer.size)
+        facts = {"source_size": list(source)}
+        if region is not None:
+            left, top, right, bottom = pixel_box(region, *source)
+            if min(right - left, bottom - top) < MIN_REGION_PIXELS:
+                raise coded(RuntimeError("That region is only %dx%d pixels of the %dx%d picture; choose a larger one"
+                                   % ((right - left, bottom - top) + source)), "VALIDATION")
+            # Rows are stored bottom first; ``crop`` takes inclusive corners.
+            buffer.crop((left, source[1] - bottom), (right - 1, source[1] - top - 1))
+            facts["region_pixels"] = [right - left, bottom - top]
+        raw = stored and buffer.buffer_type != "BYTE"
+        if measure_source:
+            if buffer.buffer_type != "BYTE" and not raw:
+                buffer.convert_buffer_type("BYTE")
+            with buffer.with_buffer() as view:
+                src_rows = numpy.asarray(view)
+                src_stats, source_rgb = _source_pixel_stats(src_rows, raw=raw)
+                facts.update(src_stats)
+                del src_rows
+        width, height = buffer.size
+        if target_size is not None:
+            tw, th = max(1, int(target_size[0])), max(1, int(target_size[1]))
+            if (width, height) != (tw, th):
+                buffer.resize((tw, th), method="BILINEAR")
+                width, height = tw, th
+        elif long_side is not None and max(width, height) > long_side:
+            width, height = output_size(long_side, width / height)
+            buffer.resize((width, height), method="BILINEAR")  # A box filter when scaling down.
+        if buffer.buffer_type != "BYTE" and not raw:
+            buffer.convert_buffer_type("BYTE")
+        with buffer.with_buffer() as view:
+            rows = numpy.asarray(view)  # (height, width, 4) bytes, bottom row first, straight alpha.
+            if raw:  # Float values of data: no display conversion, which would bend them.
+                rows, facts["clipped"] = stored_bytes(rows)
+            pixels, transparent = flatten(rows)
+            rgba_top = numpy.ascontiguousarray(pixels[::-1]).copy()
+            del rows, pixels  # Nothing may still export the buffer when it is freed.
+    finally:
+        buffer.free()
+    facts.update(size=[width, height], transparent=transparent)
+    return rgba_top, facts, source_rgb
+
+
 def scaled(path, region=None, long_side=None, *, stored=False):
     """The picture file at ``path`` as the PNG a model gets: ``(png bytes, facts)``.
 
@@ -167,37 +262,9 @@ def scaled(path, region=None, long_side=None, *, stored=False):
     source) and with ``stored`` float values ``clipped`` (the fraction of
     delivered pixels outside 0 to 1).
     """
-    import imbuf
-    import numpy
-    buffer = imbuf.load(str(path))
-    try:
-        source = tuple(buffer.size)
-        facts = {"source_size": list(source)}
-        if region is not None:
-            left, top, right, bottom = pixel_box(region, *source)
-            if min(right - left, bottom - top) < MIN_REGION_PIXELS:
-                raise coded(RuntimeError("That region is only %dx%d pixels of the %dx%d picture; choose a larger one"
-                                   % ((right - left, bottom - top) + source)), "VALIDATION")
-            # Rows are stored bottom first; ``crop`` takes inclusive corners.
-            buffer.crop((left, source[1] - bottom), (right - 1, source[1] - top - 1))
-            facts["region_pixels"] = [right - left, bottom - top]
-        width, height = buffer.size
-        if long_side is not None and max(width, height) > long_side:
-            width, height = output_size(long_side, width / height)
-            buffer.resize((width, height), method="BILINEAR")  # A box filter when scaling down.
-        raw = stored and buffer.buffer_type != "BYTE"
-        if buffer.buffer_type != "BYTE" and not raw:
-            buffer.convert_buffer_type("BYTE")
-        with buffer.with_buffer() as view:
-            rows = numpy.asarray(view)  # (height, width, 4) bytes, bottom row first, straight alpha.
-            if raw:  # Float values of data: no display conversion, which would bend them.
-                rows, facts["clipped"] = stored_bytes(rows)
-            pixels, transparent = flatten(rows)
-            png = encode_png(pixels.tobytes(), width, height)
-            del rows, pixels  # Nothing may still export the buffer when it is freed.
-    finally:
-        buffer.free()
-    facts.update(size=[width, height], transparent=transparent)
+    rgba_top, facts, _src_rgb = decoded_rgba(path, region, long_side, stored=stored)
+    width, height = facts["size"]
+    png = encode_png(rgba_top.tobytes(), width, height, bottom_up=False)
     return png, facts
 
 

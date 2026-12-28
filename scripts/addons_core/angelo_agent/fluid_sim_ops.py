@@ -170,7 +170,7 @@ def _run_smoke_fire_solver(p, fps=24.0, is_staged=False):
             vdb_info = export_sparse_smoke_vdb(dens, temp, dom, str(out_vdb))
     return {
         "pts": pts.tolist(), "density": d_vals.tolist(), "temperature": t_vals.tolist(),
-        "voxel_size": cell, "domain_size_m": dom, "active_voxels": int(active.sum()),
+        "voxel_size": cell, "grid_res": n, "domain_size_m": dom, "active_voxels": int(active.sum()),
         "sparse_ratio": round(float(active.mean()), 4), "vdb": vdb_info, "_vdb_deferred": vdb_deferred,
         "max_temp": round(float(temp.max()), 3), "max_div": round(max_div, 5),
         "sim_ms": round((time.perf_counter() - t0) * 1000.0, 2), "backend": backend_name,
@@ -223,8 +223,9 @@ def materialize_smoke_volume(scene, name, res, blackbody=True):
     nt.links.new(pvol.outputs["Volume"], mout.inputs["Volume"])
     if mat.name not in [m.name for m in obj.data.materials if m is not None]:
         obj.data.materials.append(mat)
+    vol_res = max(48, min(256, int(res.get("grid_res", 48))))
     mod = obj.modifiers.new("Angelo_SmokeVolume", "NODES")
-    mod.node_group = _build_vol_gn(f"{name}_VolGN", mat, 48, float(res["voxel_size"]) * 1.25, 2.2)
+    mod.node_group = _build_vol_gn(f"{name}_VolGN", mat, vol_res, float(res["voxel_size"]) * 1.25, 2.2)
 
     if blackbody and res["pts"]:
         hot_pts = [pt for pt, t in zip(res["pts"], res["temperature"]) if t > 0.85]
@@ -253,7 +254,7 @@ def materialize_smoke_volume(scene, name, res, blackbody=True):
             fnt.links.new(fp.outputs["Volume"], fo.inputs["Volume"])
             fobj.data.materials.append(fmat)
             fmod = fobj.modifiers.new("Angelo_FlameVolume", "NODES")
-            fmod.node_group = _build_vol_gn(f"{name}_FlameGN", fmat, 48, float(res["voxel_size"]) * 1.05, 2.0)
+            fmod.node_group = _build_vol_gn(f"{name}_FlameGN", fmat, vol_res, float(res["voxel_size"]) * 1.05, 2.0)
     return obj
 
 
@@ -416,7 +417,12 @@ def materialize_liquid_surface(scene, name, res, build_mesh=True):
     mesh = bpy.data.meshes.new(f"{name}_Particles")
     mesh.from_pydata(res["pts"], [], [])
     mesh.update()
+    if res.get("pts") and res.get("vel") and len(res["vel"]) == len(res["pts"]):
+        av = mesh.attributes.new("velocity", "FLOAT_VECTOR", "POINT")
+        av.data.foreach_set("vector", np.array(res["vel"], dtype=np.float32).ravel())
     obj = bpy.data.objects.new(name, mesh)
+    obj["angelo_sim_domain"] = "LIQUID"
+    obj["angelo_liquid_h"] = float(res.get("smoothing_radius", 0.24))
     scene.collection.objects.link(obj)
     if build_mesh:
         ng = bpy.data.node_groups.new(f"{name}_SurfGN", "GeometryNodeTree")
@@ -424,7 +430,8 @@ def materialize_liquid_surface(scene, name, res, build_mesh=True):
         ng.interface.new_socket(name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
         ni, no = ng.nodes.new("NodeGroupInput"), ng.nodes.new("NodeGroupOutput")
         p2v = ng.nodes.new("GeometryNodePointsToVolume")
-        p2v.inputs["Voxel Amount"].default_value = 48
+        liq_res = max(48, min(192, int(round(32.0 + (max(1, len(res["pts"])) ** (1.0 / 3.0)) * 4.0))))
+        p2v.inputs["Voxel Amount"].default_value = liq_res
         p2v.inputs["Radius"].default_value = float(res["smoothing_radius"]) * 0.85
         v2m = ng.nodes.new("GeometryNodeVolumeToMesh")
         v2m.inputs["Threshold"].default_value = 0.22

@@ -284,6 +284,7 @@ class USERPREF_PT_angelo_optional_components(Panel):
     """Central Preferences → System panel for inspecting, installing, and removing optional packs."""
 
     bl_label = "Optional Components"
+    bl_description = ""
     bl_space_type = 'PREFERENCES'
     bl_region_type = 'WINDOW'
     bl_context = "system"

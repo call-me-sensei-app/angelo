@@ -27,7 +27,7 @@ POT = LOCALE_DIR / "angelo.pot"
 UI_MODULES = frozenset("""
 headless_busy_card headless_window_busy headless_window_lock headless_window_relay
 learn_card_draw learn_cards learn_chip learn_guide_presets learn_resolver learn_routes learn_routes_angelo_text learn_routes_v300 learn_rows learn_ui
-takes_card takes_ui light_mixer_card light_mixer_ui animator_pack_card animator_pack_card_sections animator_pack_card_text animator_pack_ops animator_pack_ui animator_pack_ui_actions animator_pack_ui_tools volume_array_card volume_array_ui shelves_migrator_card shelves_migrator_ui
+takes_card takes_ui light_mixer_card light_mixer_ui animator_pack_card animator_pack_card_sections animator_pack_card_text animator_pack_ops animator_pack_ui animator_pack_ui_actions animator_pack_ui_tools body_jiggle_region_modal volume_array_card volume_array_ui shelves_migrator_card shelves_migrator_ui
 animator_trails_draw animator_trails_ghost animator_sliders animator_pivot_xform animator_repath_offset animator_path_timing animator_selection_sets char_conform_card char_conform_ops char_conform_overlay char_conform_pin_modal char_conform_ui char_precision_card char_precision_extra_ops char_precision_ui cloth_fabric_ops cloth_multilayer_ops deformable_solver_ops rig_transfer_card rig_transfer_joints_draw rig_transfer_joints_modal rig_transfer_live rig_transfer_ops rig_transfer_refit rig_transfer_ui
 garment_draw_panel garment_flat_retopo_ops garment_fold_draw garment_live_drape garment_pattern_ops garment_procedural_ops
 garment_pattern_editor_draw garment_pattern_editor_input garment_pattern_editor_layout garment_pattern_editor_modal garment_pattern_graph_ops
@@ -82,7 +82,7 @@ bake_maps_card bake_maps_card_corner bake_maps_card_pack bake_maps_card_light ba
 bake_maps_text
 render_region render_region_card render_region_draw render_region_pills shape_cut_tool
 bevel_edit_tool bevel_edit_card bevel_edit_logic bevel_edit_live bevel_edit_view detail_insert detail_insert_tool
-decal_card decal_panel decal_picture_ops decal_spec decal_tool decal_ui
+decal_card decal_edit_ops decal_panel decal_picture_ops decal_spec decal_tool decal_ui
 tension_map tension_map_card tension_map_logic retopology_ui anim_layers_ui
 flesh flesh_card flesh_logic
 scatter_ui scatter_card scatter_card_system scatter_text scatter_spec scatter_system scatter_rebuild
@@ -107,7 +107,8 @@ checkpoint_store_text refused_saves moved_state_notice restored_document viewpor
 diagnostics_panel_ui extra_exports_ui jewelry_card jewelry_card_spec jewelry_ui jewelry_ui_actions
 realtime_fur_ui surface_effects_ui vrm_panels vrm_sandbox_ops vrm_ui
 server_offload_ui server_offload_panel providers_page_compute rna_guard_prefs scene_qa_ui chat_rows_v320
-agent_macro_card agent_macro_ui component_packs_ui
+agent_macro_card agent_macro_ui component_packs_ui blend_compact_ui
+animator_pack_card_pivots animator_pivot_ops external_pairing_ui hair_turnaround_ops image_to_pbr_card_tabs
 """.split())
 
 # Modules whose text a model reads (tool specs, schemas, guidance, observations, prompts). They never translate:
@@ -159,6 +160,12 @@ NON_UI_MODULES = {
                        "was drawn; it draws nothing and has no text of its own",
     "providers_menu_input": "the AI Providers page's open menu as an input owner: routes events, draws nothing, no text",
     "decal_collection": "which collection a new decal goes into (no drawing, no text)",
+    "decal_cache": "runtime surface/chart caches and mesh attribute/deform helpers for decals (no drawing, no text)",
+    "decal_material_controls": "shader node builders for per-decal facing fade, roughness and normal strength (no drawing, no text)",
+    "decal_tool_draw": "GPU viewport hover preview mesh and outline renderer for decal_tool (no UI text)",
+    "decal_unfold": "pure-NumPy isometric surface unfolding kernel for Conform decals (no drawing, no text)",
+    "decal_unfold_adj": "oriented manifold half-edge adjacency and local subset builder for Conform decals (no drawing, no text)",
+    "decal_unfold_relax": "vectorized 2D Procrustes chart relaxation and reframing for Conform decals (no drawing, no text)",
     "look_nodes_2_1": "Angelo 2.1.0's frozen Camera Look node builder, for recognising a look 2.1.0 saved (no drawing, "
                       "no text): bl_label is a node property name its comparison skips",
     "light_owner": "whether Light Rig may replace a role's light (no drawing): its refusals are n_ constants "
@@ -409,6 +416,8 @@ NON_UI_MODULES = {
                          "rows are notice() templates",
     "job_render_video": "an MP4 render's encode phase: model-facing English reasons; its one card reason is an n_ "
                         "constant job_chat translates",
+    "job_mocap_video": "isolated video-to-character mocap background runner and scene apply helpers (no drawing): "
+                       "job progress labels are n_ constants translated where job_chat or animator_pack_card shows them",
     "flow_spec": "model-facing flow tool schema and node templates",
     "voice_dictate": "cross-platform offline voice dictation helper discovery and IPC (no drawing): status/label constants are n_ strings translated where voice_ui shows them",
     "gsplat_edit_ops": "3DGS cropping, relighting, compositing and mesh-to-3DGS backend with lightweight Blender operator wrappers (no drawing): operator reports use rpt_",
@@ -809,6 +818,16 @@ NON_UI_MODULES = {
     "garment_pattern_sim": "unified GPU/CPU pattern cloth simulation builder and drape quality verdict; no drawing, no interface text",
     "garment_pattern_templates": "declarative 2D garment starter templates and graph connectivity checks; no drawing, no interface text",
     "vrm_validate": "pre-export VRM 1.0/0.x model validator (no drawing): validation findings are English diagnostics; its 8 morph-target titles/fixes are n_ constants translated where VRM panels show them",
+    "cloth_to_bones": "cloth simulation to lightweight phone bone chains backend + operator wrapper (no drawing): operator label/props are Blender RNA class text and report uses rpt_",
+    "cloth_visibility_audit": "full-ROM multi-camera clothing visibility & poke-through audit engine + operator wrapper (no drawing): operator labels/reports use Blender RNA class text and n_/rpt_",
+    "garment_darts": "geometric fabric-removing dart cutouts, size grading and kimono pattern-graph block (no drawing): marks only block/size labels with n_",
+    "hair_multiview_program": "staged scene-program kernels and Blender operators for Multi-View Hair Trace (no drawing): operator labels/reports use Blender RNA class text and n_/rpt_",
+    "headless_session_batch": "headless MCP session alias persistence and multi-program batching (no drawing): model-facing English errors only",
+    "headless_worker_helpers": "headless MCP worker lifecycle and post-preview helpers (no drawing): model-facing English notes only",
+    "jupiter_geom_jit": "sandboxed Python-AST to Fused-SSA geometry compiler (no drawing, no interface text)",
+    "phone_model_pipeline": "Full Model to Phone Model pipeline + operator wrapper (no drawing): operator label/props are Blender RNA class text and report uses rpt_",
+    "ref_camera_solve": "landmark 6-DoF camera solver and reference camera check operator (no drawing): operator label/props are Blender RNA class text and technical diagnostics",
+    "workspace_focus": "adaptive artist discipline profile definitions and JSON persistence (no drawing): marks all user-facing labels, summaries, chat examples and shelf labels with n_",
 }
 
 # C/C++ files that differ from Blender 5.2.2 and carry interface text (repo-relative, as the extractor records them).

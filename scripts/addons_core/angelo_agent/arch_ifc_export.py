@@ -5,6 +5,8 @@
 from datetime import datetime, timezone
 import hashlib
 
+from . import app_version
+
 try:
     import bmesh
 except ImportError:
@@ -24,7 +26,25 @@ def _ifc_guid(seed_text):
 
 
 def _esc_ifc(s):
-    return str(s).replace("\\", "\\\\").replace("'", "''").replace("\r", " ").replace("\n", " ").replace("\0", "")
+    """Encode a Python string into valid ISO 10303-21 STEP-SPF string literal content (\\X2\\ / \\X4\\ for Unicode)."""
+    out = []
+    for ch in str(s):
+        code = ord(ch)
+        if ch == "\0":
+            continue
+        if ch in ("\r", "\n"):
+            out.append(" ")
+        elif ch == "\\":
+            out.append("\\\\")
+        elif ch == "'":
+            out.append("''")
+        elif 32 <= code <= 126:
+            out.append(ch)
+        elif code <= 0xFFFF:
+            out.append(f"\\X2\\{code:04X}\\X0\\")
+        else:
+            out.append(f"\\X4\\{code:08X}\\X0\\")
+    return "".join(out)
 
 
 def _infer_ifc_class(obj):
@@ -64,11 +84,13 @@ def build_ifc43_text(scene, objs, project_name="Angelo_BIM_Project",
         return nid[0]
 
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    ver = app_version.current()
+    unit_scale = float(getattr(getattr(scene, "unit_settings", None), "scale_length", 1.0) or 1.0)
     header = [
         "ISO-10303-21;",
         "HEADER;",
         "FILE_DESCRIPTION(('ViewDefinition [ReferenceView_V1.2]'),'2;1');",
-        f"FILE_NAME('{_esc_ifc(project_name)}.ifc','{now}',('Angelo Architect'),('Hyperbond Studio'),'Angelo v3.0.0','Angelo OpenBIM','');",
+        f"FILE_NAME('{_esc_ifc(project_name)}.ifc','{now}',('Angelo Architect'),('Hyperbond Studio'),'Angelo v{_esc_ifc(ver)}','Angelo OpenBIM','');",
         "FILE_SCHEMA(('IFC4X3_ADD2'));",
         "ENDSEC;",
         "DATA;",
@@ -77,7 +99,7 @@ def build_ifc43_text(scene, objs, project_name="Angelo_BIM_Project",
     p_org = emit("IFCORGANIZATION($,'Hyperbond Studio',$,$,$)")
     p_per = emit("IFCPERSON($,'Architect',$,$,$,$,$,$)")
     p_po = emit(f"IFCPERSONANDORGANIZATION(#{p_per},#{p_org},$)")
-    p_app = emit(f"IFCAPPLICATION(#{p_org},'3.0.0','Angelo Studio','ANGELO')")
+    p_app = emit(f"IFCAPPLICATION(#{p_org},'{_esc_ifc(ver)}','Angelo Studio','ANGELO')")
     p_own = emit(f"IFCOWNERHISTORY(#{p_po},#{p_app},$,.ADDED.,$,$,$,0)")
 
     p_orig = emit("IFCCARTESIANPOINT((0.,0.,0.))")
@@ -101,10 +123,10 @@ def build_ifc43_text(scene, objs, project_name="Angelo_BIM_Project",
     p_site = emit(f"IFCSITE('{_ifc_guid('site:' + project_name)}',#{p_own},'Site',$,$,#{p_loc_site},$,$,.ELEMENT.,$,$,{elev_m:.3f},$,$)")
     p_loc_bldg = emit(f"IFCLOCALPLACEMENT(#{p_loc_site},#{p_ax3})")
     p_bldg = emit(f"IFCBUILDING('{_ifc_guid('bldg:' + project_name)}',#{p_own},'Building',$,$,#{p_loc_bldg},$,$,.ELEMENT.,$,$,$)")
-    emit(f"IFCRELAGGREGATES('{_ifc_guid('agg:ps')}',#{p_own},$,$,#{p_proj},(#{p_site}))")
-    emit(f"IFCRELAGGREGATES('{_ifc_guid('agg:sb')}',#{p_own},$,$,#{p_site},(#{p_bldg}))")
+    emit(f"IFCRELAGGREGATES('{_ifc_guid('agg:ps:' + project_name)}',#{p_own},$,$,#{p_proj},(#{p_site}))")
+    emit(f"IFCRELAGGREGATES('{_ifc_guid('agg:sb:' + project_name)}',#{p_own},$,$,#{p_site},(#{p_bldg}))")
 
-    # Pre-compute storey elevations from member objects for hierarchical IFCLOCALPLACEMENT
+    # Pre-compute storey elevations (scaled to SI meters) from member objects for hierarchical IFCLOCALPLACEMENT
     mesh_objs = [o for o in objs if o.type == "MESH" and o.data is not None and len(o.data.vertices) >= 3 and len(o.data.polygons) >= 1]
     storey_elev = {}
     for o in mesh_objs:
@@ -112,7 +134,7 @@ def build_ifc43_text(scene, objs, project_name="Angelo_BIM_Project",
         if "angelo_bim_storey_elev_m" in o:
             storey_elev[st_name] = float(o["angelo_bim_storey_elev_m"])
         else:
-            oz = float(o.matrix_world.translation.z)
+            oz = float(o.matrix_world.translation.z) * unit_scale
             storey_elev[st_name] = min(storey_elev.get(st_name, oz), oz)
     for st_name, ez in list(storey_elev.items()):
         if abs(ez) < 1e-4:
@@ -120,7 +142,21 @@ def build_ifc43_text(scene, objs, project_name="Angelo_BIM_Project",
 
     storeys = {}
     storey_members = {}
+    obj_el_ids = {}
+    obj_locs = {}
+    used_guids = set()
     exported_count = 0
+
+    def _unique_guid(candidate, fallback_seed):
+        g = candidate if (isinstance(candidate, str) and len(candidate) == 22 and candidate not in used_guids) else ""
+        if not g:
+            g = _ifc_guid(fallback_seed)
+            salt = 1
+            while g in used_guids:
+                g = _ifc_guid(f"{fallback_seed}:{salt}")
+                salt += 1
+        used_guids.add(g)
+        return g
 
     for o in mesh_objs:
         st_name = str(o.get("angelo_bim_storey", "Level_01"))
@@ -132,12 +168,15 @@ def build_ifc43_text(scene, objs, project_name="Angelo_BIM_Project",
             else:
                 p_st_ax = p_ax3
             p_loc_st = emit(f"IFCLOCALPLACEMENT(#{p_loc_bldg},#{p_st_ax})")
-            st_id = emit(f"IFCBUILDINGSTOREY('{_ifc_guid('storey:' + st_name)}',#{p_own},'{_esc_ifc(st_name)}',$,$,#{p_loc_st},$,$,.ELEMENT.,{st_z:.5f})")
+            st_guid = _unique_guid("", f"storey:{project_name}:{st_name}")
+            st_id = emit(f"IFCBUILDINGSTOREY('{st_guid}',#{p_own},'{_esc_ifc(st_name)}',$,$,#{p_loc_st},$,$,.ELEMENT.,{st_z:.5f})")
             storeys[st_name] = (st_id, p_loc_st, st_z)
             storey_members[st_name] = []
 
         st_id, st_loc, st_z = storeys[st_name]
-        ox, oy, oz = (float(o.matrix_world.translation.x), float(o.matrix_world.translation.y), float(o.matrix_world.translation.z))
+        ox = float(o.matrix_world.translation.x) * unit_scale
+        oy = float(o.matrix_world.translation.y) * unit_scale
+        oz = float(o.matrix_world.translation.z) * unit_scale
         rel_x, rel_y, rel_z = ox, oy, oz - st_z
 
         bm_api = bmesh_mod if bmesh_mod is not None else bmesh
@@ -146,8 +185,11 @@ def build_ifc43_text(scene, objs, project_name="Angelo_BIM_Project",
         bm_api.ops.transform(bm, matrix=o.matrix_world, verts=bm.verts)
         bm_api.ops.triangulate(bm, faces=list(bm.faces))
         bm.verts.index_update()
-        # Express Tessellation coordinates relative to element placement (ox, oy, oz) for exact nested round-trip
-        pts_str = ",".join(f"({v.co.x - ox:.5f},{v.co.y - oy:.5f},{v.co.z - oz:.5f})" for v in bm.verts)
+        # Express Tessellation coordinates in SI meters relative to element placement (ox, oy, oz)
+        pts_str = ",".join(
+            f"({v.co.x * unit_scale - ox:.5f},{v.co.y * unit_scale - oy:.5f},{v.co.z * unit_scale - oz:.5f})"
+            for v in bm.verts
+        )
         idx_str = ",".join(f"({f.verts[0].index + 1},{f.verts[1].index + 1},{f.verts[2].index + 1})" for f in bm.faces if len(f.verts) == 3)
         bm.free()
 
@@ -163,15 +205,20 @@ def build_ifc43_text(scene, objs, project_name="Angelo_BIM_Project",
         p_el_loc = emit(f"IFCLOCALPLACEMENT(#{st_loc},#{p_el_ax})")
 
         ifc_cls = _infer_ifc_class(o)
-        guid = _ifc_guid(f"el:{o.name}")
+        saved_guid = str(o.get("angelo_ifc_guid", "")).strip()
+        guid = _unique_guid(saved_guid, f"el:{project_name}:{o.name}:{exported_count}")
         if ifc_cls in {"IFCDOOR", "IFCWINDOW"}:
-            h_m = float(o.dimensions.z) if o.dimensions.z > 0 else 2.1
-            w_m = max(float(o.dimensions.x), float(o.dimensions.y), 0.9)
+            h_m = float(o.dimensions.z) * unit_scale if o.dimensions.z > 0 else 2.1
+            w_m = max(float(o.dimensions.x) * unit_scale, float(o.dimensions.y) * unit_scale, 0.9)
             el_id = emit(f"{ifc_cls}('{guid}',#{p_own},'{_esc_ifc(o.name)}',$,$,#{p_el_loc},#{p_pds},$,{h_m:.3f},{w_m:.3f},$,$,$)")
-        elif ifc_cls in {"IFCWALL", "IFCSLAB", "IFCROOF", "IFCCOLUMN", "IFCBEAM", "IFCSTAIR"}:
+        elif ifc_cls in {"IFCWALL", "IFCSLAB", "IFCROOF", "IFCCOLUMN", "IFCBEAM", "IFCSTAIR", "IFCCOVERING", "IFCCURTAINWALL", "IFCRAILING"}:
             el_id = emit(f"{ifc_cls}('{guid}',#{p_own},'{_esc_ifc(o.name)}',$,$,#{p_el_loc},#{p_pds},$,$)")
+        elif ifc_cls in {"IFCFURNITURE", "IFCFURNISHINGELEMENT"}:
+            el_id = emit(f"IFCFURNITURE('{guid}',#{p_own},'{_esc_ifc(o.name)}',$,$,#{p_el_loc},#{p_pds},$,$)")
         else:
             el_id = emit(f"IFCBUILDINGELEMENTPROXY('{guid}',#{p_own},'{_esc_ifc(o.name)}',$,$,#{p_el_loc},#{p_pds},$,.USERDEFINED.)")
+        obj_el_ids[o.name] = (el_id, ifc_cls, o, p_el_loc, p_pds, (ox, oy, oz))
+        obj_locs[o.name] = p_el_loc
 
         # Attach IfcPropertySet with Thermal U-value & Fire Rating
         props = []
@@ -179,20 +226,46 @@ def build_ifc43_text(scene, objs, project_name="Angelo_BIM_Project",
         props.append(emit(f"IFCPROPERTYSINGLEVALUE('ThermalTransmittance',$,IFCTHERMALTRANSMITTANCEMEASURE({u_val:.3f}),$)"))
         fr = str(o.get("angelo_bim_fire_rating", "REI_60"))
         props.append(emit(f"IFCPROPERTYSINGLEVALUE('FireRating',$,IFCLABEL('{_esc_ifc(fr)}'),$)"))
-        pset_id = emit(f"IFCPROPERTYSET('{_ifc_guid('pset:' + o.name)}',#{p_own},'Pset_AngeloBIMCommon',$,({','.join(f'#{x}' for x in props)}))")
-        emit(f"IFCRELDEFINESBYPROPERTIES('{_ifc_guid('relp:' + o.name)}',#{p_own},$,$,(#{el_id}),#{pset_id})")
+        pset_guid = _unique_guid("", f"pset:{project_name}:{o.name}:{exported_count}")
+        relp_guid = _unique_guid("", f"relp:{project_name}:{o.name}:{exported_count}")
+        pset_id = emit(f"IFCPROPERTYSET('{pset_guid}',#{p_own},'Pset_AngeloBIMCommon',$,({','.join(f'#{x}' for x in props)}))")
+        emit(f"IFCRELDEFINESBYPROPERTIES('{relp_guid}',#{p_own},$,$,(#{el_id}),#{pset_id})")
 
         storey_members[st_name].append(el_id)
         exported_count += 1
 
+    # Emit IFCOPENINGELEMENT (placed relative to host wall!) + IFCRELVOIDSELEMENT + IFCRELFILLSELEMENT
+    voids_emitted = 0
+    for oname, (el_id, ifc_cls, o, p_el_loc, p_pds, (ox, oy, oz)) in obj_el_ids.items():
+        if ifc_cls not in {"IFCDOOR", "IFCWINDOW"}:
+            continue
+        host_name = str(o.get("angelo_bim_host_wall") or (o.parent.name if o.parent is not None else "")).strip()
+        if not host_name or host_name not in obj_el_ids:
+            continue
+        host_el_id, _, _, host_loc_id, _, (hx, hy, hz) = obj_el_ids[host_name]
+        op_dx, op_dy, op_dz = (ox - hx), (oy - hy), (oz - hz)
+        if abs(op_dx) > 1e-5 or abs(op_dy) > 1e-5 or abs(op_dz) > 1e-5:
+            p_op_pt = emit(f"IFCCARTESIANPOINT(({op_dx:.5f},{op_dy:.5f},{op_dz:.5f}))")
+            p_op_ax = emit(f"IFCAXIS2PLACEMENT3D(#{p_op_pt},#{p_z},#{p_x})")
+        else:
+            p_op_ax = p_ax3
+        p_op_loc = emit(f"IFCLOCALPLACEMENT(#{host_loc_id},#{p_op_ax})")
+        op_guid = _unique_guid(str(o.get("angelo_ifc_opening_guid", "")).strip(), f"opening:{project_name}:{host_name}:{oname}")
+        void_guid = _unique_guid("", f"void:{project_name}:{host_name}:{oname}")
+        fill_guid = _unique_guid("", f"fill:{project_name}:{host_name}:{oname}")
+        op_id = emit(f"IFCOPENINGELEMENT('{op_guid}',#{p_own},'{_esc_ifc(oname)}_Opening',$,$,#{p_op_loc},#{p_pds},$,.OPENING.)")
+        emit(f"IFCRELVOIDSELEMENT('{void_guid}',#{p_own},$,$,#{host_el_id},#{op_id})")
+        emit(f"IFCRELFILLSELEMENT('{fill_guid}',#{p_own},$,$,#{op_id},#{el_id})")
+        voids_emitted += 1
+
     if storeys:
         st_refs = ",".join(f"#{v[0]}" for v in storeys.values())
-        emit(f"IFCRELAGGREGATES('{_ifc_guid('agg:bst')}',#{p_own},$,$,#{p_bldg},({st_refs}))")
+        emit(f"IFCRELAGGREGATES('{_unique_guid('', 'agg:bst:' + project_name)}',#{p_own},$,$,#{p_bldg},({st_refs}))")
         for st_name, members in storey_members.items():
             if members:
                 st_id = storeys[st_name][0]
                 m_refs = ",".join(f"#{m}" for m in members)
-                emit(f"IFCRELCONTAINEDINSPATIALSTRUCTURE('{_ifc_guid('cont:' + st_name)}',#{p_own},$,$,({m_refs}),#{st_id})")
+                emit(f"IFCRELCONTAINEDINSPATIALSTRUCTURE('{_unique_guid('', 'cont:' + project_name + ':' + st_name)}',#{p_own},$,$,({m_refs}),#{st_id})")
 
     text = "\n".join(header + lines + ["ENDSEC;", "END-ISO-10303-21;", ""])
-    return text, {"exported_elements": exported_count, "storeys": list(storeys.keys()), "entity_count": nid[0]}
+    return text, {"exported_elements": exported_count, "storeys": list(storeys.keys()), "entity_count": nid[0], "voids_emitted": voids_emitted}

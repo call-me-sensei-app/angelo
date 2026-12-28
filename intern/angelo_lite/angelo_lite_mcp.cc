@@ -21,6 +21,7 @@
 #endif
 
 #include "angelo_gltf_core.hh"
+#include "angelo_lite_cad.hh"
 #include "angelo_lite_check.hh"
 #include "angelo_lite_render.hh"
 #include "angelo_lite_write.hh"
@@ -245,6 +246,15 @@ static Json build_tools_list()
           {"return_image", {{"type", "boolean"}}},
       },
       {"layout_path"}));
+
+  tools.push_back(make_tool_schema(
+      "angelo_lite_cad",
+      "Build watertight parametric/CSG solids (box, cylinder, sphere, cone, torus, extrude, revolve, union/difference/intersect/hull) via native C++ Manifold and write a binary .glb in milliseconds (zero Blender/Python/GPU).",
+      {
+          {"spec", {{"type", "object"}, {"description", "Parametric CSG tree or multi-part spec"}}},
+          {"spec_path", {{"type", "string"}, {"description", "Optional path to JSON CAD spec file"}}},
+          {"out_path", {{"type", "string"}, {"description", "Output .glb path"}}},
+      }));
 
   tools.push_back(make_tool_schema(
       "angelo_lite_diff",
@@ -586,6 +596,18 @@ try {
   else if (name == "angelo_lite_scene") {
     out = run_scene_check(arg_str(args, "layout_path"), arg_str(args, "models_dir"));
   }
+  else if (name == "angelo_lite_cad") {
+    std::string out_p = arg_str(args, "out_path");
+    if (args.contains("spec") && args["spec"].is_object()) {
+      out = run_cad_json(args["spec"], out_p);
+    }
+    else if (args.contains("spec_path") && args["spec_path"].is_string()) {
+      out = run_cad_file(args["spec_path"].get<std::string>(), out_p);
+    }
+    else {
+      out = run_cad_json(args, out_p);
+    }
+  }
   else {
     return {
         {"content", Json::array({{{"type", "text"}, {"text", "Unknown tool: " + name}}})},
@@ -762,7 +784,7 @@ int run_mcp_stdio()
           resp["result"] = {
               {"protocolVersion", pver},
               {"capabilities", {{"tools", {{"listChanged", false}}}}},
-              {"serverInfo", {{"name", "angelo-lite"}, {"version", "3.3.2"}}},
+              {"serverInfo", {{"name", "angelo-lite"}, {"version", "4.0.0"}}},
               {"instructions",
                "Standalone C++20 glTF/GLB validator, optimizer, software renderer, and scene checker "
                "(zero Blender/Python/GPU required). Call tools/list to discover available angelo_lite_* tools."},

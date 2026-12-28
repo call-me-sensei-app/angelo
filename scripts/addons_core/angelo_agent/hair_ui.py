@@ -16,6 +16,7 @@ from . import (
     card_keep_clear as keep,
     hair_card as card_mod,
     hair_hm_ops as hm_ops,
+    hair_multiview_program as mv_ops,
     hair_pose_lock as pose_lock,
     hair_profile_editor as prof_ed,
     hair_refit_ops as refit_ops,
@@ -30,6 +31,7 @@ from . import (
     hair_strip_uv_ops as strip_uv_ops,
     hair_texture_ui as texture,
     hair_texture_v2_ops as tex_v2_ops,
+    hair_turnaround_ops as turnaround_ops,
     hair_vrchat_ops as vrchat_ops,
     live_windows,
 )
@@ -199,9 +201,9 @@ class Live:
                 result = _invoke_op(action, options)
             except (ReferenceError, RuntimeError) as error:
                 return False, operator_reason(error)
-        if not (result & {"FINISHED"}):
+        if not (result & {"FINISHED", "RUNNING_MODAL"}):
             return False, iface_(FAILED)
-        return True, _feedback(action, ops.last_result())
+        return True, _feedback(action, ops.last_result(), result)
 
 
 def _invoke_op(action, options):
@@ -298,6 +300,8 @@ def _invoke_op(action, options):
         return bpy.ops.angelo.hair_custom_shapekeys("EXEC_DEFAULT", True)
     if action == "hair_vrchat_export":
         return bpy.ops.angelo.hair_vrchat_export("INVOKE_DEFAULT", True)
+    if action in turnaround_ops.CARD_ACTIONS:
+        return turnaround_ops.invoke_card_action(action, options)
     color = HAIR_COLOR_PALETTE.get(options.get("hair_color", "MIDNIGHT"), HAIR_COLOR_PALETTE["MIDNIGHT"])
     return bpy.ops.angelo.stylized_hair_highlight(
         "EXEC_DEFAULT", True, preset=options["highlight_preset"], hair_color=color,
@@ -305,7 +309,7 @@ def _invoke_op(action, options):
     )
 
 
-def _feedback(action, receipt):
+def _feedback(action, receipt, result_flags=None):
     if action == "add_panel":
         tpl = ADDED_STANDALONE_PANEL if receipt.get("standalone") else ADDED_PANEL
         return iface_(tpl, name=receipt.get("object", "HairPanel"))
@@ -399,6 +403,8 @@ def _feedback(action, receipt):
         return iface_(n_("Generated {count} customization shape keys"), count=int(r.get("generated_count", 0)))
     if action == "hair_vrchat_export":
         return iface_(n_("Exported VRChat hair bundle"))
+    if action in turnaround_ops.CARD_ACTIONS:
+        return turnaround_ops.feedback_card_action(action, result_flags)
     objs = plural_(int(receipt.get("count", 1)), "{count} mesh", "{count} meshes")
     return iface_(APPLIED_HIGHLIGHT, objects=objs)
 
@@ -434,7 +440,7 @@ CLASSES = (
     *ops.CLASSES, *artist_ops.CLASSES, *mesh_brush.CLASSES,
     *prof_ed.CLASSES, *inspect_mod.CLASSES, *cam_trace.CLASSES, *tool.CLASSES, *texture.CLASSES,
     *strip_uv_ops.CLASSES, *tex_v2_ops.CLASSES, *rig_ops.CLASSES, *refit_ops.CLASSES, *vrchat_ops.CLASSES,
-    ANGELO_OT_stylized_hair_card,
+    *mv_ops.CLASSES, *turnaround_ops.CLASSES, ANGELO_OT_stylized_hair_card,
 )
 
 
@@ -449,6 +455,8 @@ def register():
         bpy.app.handlers.load_pre.append(strip_uv_ops._on_load_pre)
     if rig_ops._on_load_pre not in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.append(rig_ops._on_load_pre)
+    if turnaround_ops._on_load_pre not in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.append(turnaround_ops._on_load_pre)
     bpy.types.WindowManager.angelo_hair_brush = bpy.props.PointerProperty(type=texture.ANGELO_PG_hair_brush)
     chat_destinations.register(chat_destinations.Feature(
         "stylized_hair", TITLE, WHY, glyph=GLYPH, order=48, section=n_("Model"),
@@ -463,11 +471,14 @@ def unregister():
     hm_ops.unregister()
     strip_uv_ops.clear_flow_checker()
     strip_uv_ops.clear_silhouette_split()
+    turnaround_ops.clear_turnaround_side_by_side()
     rig_ops.restore_sway_pose()
     if strip_uv_ops._on_load_pre in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.remove(strip_uv_ops._on_load_pre)
     if rig_ops._on_load_pre in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.remove(rig_ops._on_load_pre)
+    if turnaround_ops._on_load_pre in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.remove(turnaround_ops._on_load_pre)
     prof_ed.clear_profile_editor_handlers()
     tool.clear_draw_handlers()
     chat_destinations.unregister("stylized_hair")

@@ -116,6 +116,10 @@ def apply_anim_motion_tools(context, obj, operation):
     fs = params.get("frame_start")
     fe = params.get("frame_end")
 
+    if op in ("TEMP_PIVOT", "MULTI_PIVOT_APPLY", "MULTI_PIVOT_INSPECT"):
+        from .action_pivot_ops import apply_pivot_motion_op
+        return apply_pivot_motion_op(context, obj, operation)
+
     if op == "SELECTION_SET_INSPECT":
         if obj.type != "ARMATURE":
             raise RefusalError("anim_motion_tools SELECTION_SET_INSPECT requires an ARMATURE target", code="VALIDATION")
@@ -225,23 +229,7 @@ def apply_anim_motion_tools(context, obj, operation):
         _guard_private_action(context, obj, operation["target"])
 
     try:
-        if op == "TEMP_PIVOT":
-            res = px.apply_temp_pivot_transform(
-                context.scene,
-                obj,
-                bone_name=bname,
-                pivot_xyz=params.get("pivot_xyz") or (0.0, 0.0, 0.0),
-                delta_location=params.get("delta_location") or (0.0, 0.0, 0.0),
-                delta_rotation_euler_deg=params.get("delta_rotation_deg") or (0.0, 0.0, 0.0),
-                frame_start=context.scene.frame_start if fs is None else fs,
-                frame_end=context.scene.frame_end if fe is None else fe,
-                frame_step=params["frame_step"],
-                falloff_frames=params["falloff_frames"],
-                key_location=params["key_location"],
-                key_rotation=params["key_rotation"],
-                view_layer=context.view_layer,
-            )
-        elif op == "XFORM_HOLD":
+        if op == "XFORM_HOLD":
             res = px.xform_hold_world(
                 context.scene,
                 obj,

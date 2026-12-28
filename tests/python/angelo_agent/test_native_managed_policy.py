@@ -357,7 +357,8 @@ class SourceTests(PolicyCase):
         NIT 1): an unusable one turns the dependent key off and reports it."""
         unusable = {"url": "ftp://nope", "feed": "ftp://nope", "organization": "not-a-uuid", "domains": ["bad domain"],
                     "file": "/no/such/roots.pem", "text": "", "allow": "maybe", "require": "maybe", "disable": "maybe",
-                    "endpoints": [{"id": "x"}], "apps": 7, "denied_folders": ["relative/not/abs"]}
+                    "endpoints": [{"id": "x"}], "apps": 7, "preapproved_apps": 7,
+                    "denied_folders": ["relative/not/abs"]}
         valid = UserSourceTests.WIDENING
         for key, needed in managed_policy.REQUIRES.items():
             field, kind = managed_policy.KEYS[key]
@@ -400,6 +401,7 @@ class UserSourceTests(unittest.TestCase):
                 "domains": ["example.test"], "file": "<roots>", "text": "help@example.test",
                 "apps": ["claude_code", "codex", "deepseek_harness", "qwen_code", "minimax_code", "kimi_code",
                          "claude_desktop", "cursor", "vscode", "other"],
+                "preapproved_apps": ["claude_code", "codex"],
                 "denied_folders": ["/srv/confidential"],
                 "endpoints": [{"id": "a1" * 16, "name": "X", "baseUrl": "https://llm.example.test",
                                "formats": {"openai-responses": {"path": "/v1"}},

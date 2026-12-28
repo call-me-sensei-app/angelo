@@ -24,11 +24,19 @@ How a decal sits on a surface
 =============================
 
 ``decal_geometry.project`` takes the host's **evaluated** triangles (its modifiers applied) and keeps the part inside
-the box: each triangle is clipped by the box's six planes (Sutherland-Hodgman, exact because clipping is affine) and
-carries, at every corner, its source triangle and barycentric weights. Triangles turned more than the **wrap angle**
-(80 degrees by default) away from the decal's facing are left out, so a decal on a thin panel never wraps onto its
-back. A corner a box plane passes exactly through is kept once (Sutherland-Hodgman would repeat it), so every face is a
-valid mesh face.
+the box: in ``PLANAR`` mode (default), each triangle is clipped by the box's six planes (Sutherland-Hodgman, exact
+because clipping is affine) and carries, at every corner, its source triangle and barycentric weights. Triangles turned
+more than the **wrap angle** (80 degrees by default, up to 89.9 degrees in Planar) away from the decal's facing are
+left out, so a decal on a thin panel never wraps onto its back.
+
+In ``CONFORM`` mode (added in Angelo 4.0.0; toggled in the Decals card, Object > Decal panel, ``C`` key while placing,
+or ``decal_place(projection="CONFORM")``), ``decal_unfold`` (accelerated cross-platform by ``_bpy._angelo_decal_unfold``)
+unfolds connected host triangles isometrically edge-by-edge from the seed point into a flat 2D chart, clipping in chart
+UV space up to **180 degrees** of wrap and stopping across sharp edges steeper than **Crease Stop** (75 degrees by
+default). Developable curved surfaces (pipes, cylinders, bottles, cones, corrugated sheets, and crate folds) flatten
+with zero stretch, per-corner chart UVs keep 180°-360° cut-locus seams clean, and host ``angelo_w_*`` weathering
+attributes are interpolated onto the decal so host-finish decals age seamlessly with their host. A corner a box plane
+passes exactly through is kept once (Sutherland-Hodgman would repeat it), so every face is a valid mesh face.
 
 The patch is **lifted** off the surface along its own vertex normals (angle-weighted face normals), lengthened at
 creases so every face sits exactly the lift off its triangle and the decal stays watertight where it folds over an edge.
@@ -460,26 +468,54 @@ The card
 ========
 
 ``angelo.decals`` (chat bar :menuselection:`+ --> Model --> Decals`, F3 > **Decals**) opens a card in Angelo's design
-system: the library as a grid of drawn thumbnails in three groups (Relief, Signs, Wear), the chosen item's name, **Place
-on a Surface** (closes the card and starts the hand tool) and, when the active mesh carries decals, **Bake into
-Textures** at 1K, 2K or 4K or **Show Decals Again**. The card keeps the active mesh in view ("Cards that act on objects"
-in ``ui_kit.rst``, ``card_fold``): it opens in the corner that hides least of the mesh and moves when the view does.
-Where open it would hide more than a quarter of the mesh in every corner (a 1024 x 700 window with the mesh in the
-middle), it opens folded to its title bar, which says what it holds ("Decals · Panel Line · Crate"); a click on that row
-or its chevron opens it, and open over the mesh it is see-through while the pointer is elsewhere. The person's own fold
-or open stands for the rest of the session.
+system: the library as a grid of drawn thumbnails in three groups (Relief, Signs, Wear) plus **Your Pictures**, a
+**Planar** / **Conform Wrap** projection toggle (with Wrap Angle, Crease Stop and Facing Fade sliders in Conform mode,
+remembered for the session and honoured by **Place on a Surface**, **Place All** and photo drops), the chosen item's
+name, and, when the active mesh carries decals, **Bake into Textures** at 1K, 2K or 4K or **Show Decals Again**. The
+card keeps the active mesh in view ("Cards that act on objects" in ``ui_kit.rst``, ``card_fold``): it opens in the
+corner that hides least of the mesh and moves when the view does. Where open it would hide more than a quarter of the
+mesh in every corner (a 1024 x 700 window with the mesh in the middle), it opens folded to its title bar, which says
+what it holds ("Decals · Panel Line · Crate"); a click on that row or its chevron opens it, and open over the mesh it is
+see-through while the pointer is elsewhere. The person's own fold or open stands for the rest of the session.
 
 The hand tool
 =============
 
-``angelo.decal_place`` invoked in a 3D viewport: the chosen item follows the pointer over any mesh, outlined on the
-surface; click places it (one Undo step each) and stays for the next; the wheel scales it, Ctrl and the wheel turn it; Esc
-or right click ends. The view still orbits and pans. Decals under the pointer are stepped through to the surface beneath.
+``angelo.decal_place`` invoked in a 3D viewport: the chosen item follows the pointer over any mesh — drawn as a live
+conforming preview mesh with an amber outline in **Conform Wrap** mode (using the host's smooth shading normal so the
+placed decal never jumps on click) or as a teal tangent frame in **Planar** mode; click places it (one Undo step each)
+and stays for the next; the wheel scales it, Ctrl and the wheel turn it, **C** or **W** toggles Planar/Conform,
+``[``/``]`` steps the angle limit, Shift+``[``/``]`` steps Crease Stop, Alt+``[``/``]`` steps Facing Fade, and Esc or
+right click ends. The view still orbits and pans. Decals under the pointer are stepped through to the surface beneath.
 Only the view's own region is the tool's: over a header, toolbar or sidebar drawn on it, or another editor (the chat,
 the Outliner, Properties), the outline goes and clicks reach that editor; Esc ends the tool wherever the pointer is. A
-Solid or Wireframe view switches to Material Preview so the decals show as they render, says so, and stays there after
-the tool ends so the decals just placed stay visible. When Blender ends the tool itself (a file load, its area closing)
-it removes its outline and status text the same way.
+Solid or Wireframe view switches to Material Preview so the decals show as they render, says so, and restores the prior
+shading mode when the tool ends. When Blender ends the tool itself (a file load, its area closing) it removes its
+outline and status text and restores shading the same way.
+
+Conform Wrap, Facing Fade & Look Controls
+=========================================
+
+* **Conform Wrap** (``projection='CONFORM'``, default angle 175°, crease stop 75°): unfolds connected host triangles
+  isometrically (C++20 ``_bpy._angelo_decal_unfold`` + pure-NumPy fallback) with oriented half-edge adjacency (supporting
+  both single-sided and double-sided curved shells past 90° up to 360°), O(footprint) local adjacency on dense (>50k tri)
+  sculpts, sharp >120° crease vertex splitting for z-fight-free lift, smooth shading-normal seating, and vectorized 2D
+  Procrustes chart relaxation on doubly-curved surfaces (spheres, domes, saddles) while remaining an exact fixed point
+  on developables (planes, cylinders, cones, corrugated sheets, box folds).
+* **Facing Fade** (``fade``, 0–180°, default 0°): softly fades decal opacity across the last N degrees before the active
+  angle limit via a per-corner mesh attribute (``Angelo Decal Fade``, ``0 = visible``, ``1 = faded``). Because fade is
+  stored on the decal mesh rather than computed from live world normals, animated characters under ``Surface Deform``
+  keep steady faded edges across poses and Cycles bakes attenuate cleanly.
+* **Per-Decal Look Controls** (``roughness`` 0–1 for ``OWN`` finish stickers; ``normal_strength`` 0–10 for ``NORMAL``
+  relief decals): default decals preserve legacy material keys and sharing untouched; non-default or animated/driven
+  decals automatically switch synchronously (detaching shared ``Alt+D`` meshes inside a transaction) to the shared
+  ``|controls`` shader variant reading object attributes.
+* **Properties, Stretch Diagnostics & Typed Edit/Inspect**: Properties > Object > Decal splits **Projection** (mode,
+  Max Facing Angle / Wrap Angle, Crease Stop, Facing Fade with effective fade band, Lift, Follow, live stretch readout
+  and one-click **Switch to Conform Wrap** when Planar stretch exceeds 1.20×) and **Look** (Finish, Roughness, Normal
+  Strength, Opacity). Coding agents and scripts can place with ``bpy.ops.angelo.decal_place``, edit synchronously with
+  ``bpy.ops.angelo.decal_edit``, inspect fresh measured facts/stretch/checks with ``bpy.ops.angelo.decal_inspect``, and
+  bake with ``bpy.ops.angelo.decal_bake`` (which automatically flushes pending decal refits before baking).
 
 Validation
 ==========

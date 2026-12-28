@@ -1424,10 +1424,22 @@ void ED_view3d_distance_set(RegionView3D *rv3d, const float dist)
 #if 0
   mul_mat3_m4_v3(rv3d->viewinv, tvec);
 #else
-  /* Rotate the distance delta by the same rotation the view matrix is built from. */
-  float mat[3][3];
+  /* Transform the view-space distance delta back into world space using the inverse of the
+   * exact 3x3 matrix #view3d_viewmatrix_set builds from `rv3d->viewquat` (`quat_to_mat4`),
+   * keeping the rendered eye position fixed even when `rv3d->viewquat` is slightly un-normalized
+   * (fixes regression from #166235 where `mat` was applied instead of its inverse). */
+  float mat[3][3], mat_inv[3][3];
   quat_to_mat3(mat, rv3d->viewquat);
-  mul_m3_v3(mat, tvec);
+  if (fabsf(determinant_m3_array(mat)) > 1e-6f && invert_m3_m3(mat_inv, mat)) {
+    mul_m3_v3(mat_inv, tvec);
+  }
+  else {
+    float viewinv[4];
+    if (normalize_qt_qt(viewinv, rv3d->viewquat) > 0.0f) {
+      invert_qt_normalized(viewinv);
+      mul_qt_v3(viewinv, tvec);
+    }
+  }
 #endif
   sub_v3_v3(rv3d->ofs, tvec);
 

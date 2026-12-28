@@ -20,7 +20,16 @@ def draw_slider(view, rect, scale, ui, *, label, value, lo, hi, unit="", action=
     frac = _clamp01((float(value) - float(lo)) / max(1e-6, float(hi) - float(lo)))
     lbl_sz = 11.5 * s
     fval = float(value)
-    dec = abs(float(hi) - float(lo)) <= 10.0 or unit.strip() in ("mm", "ct", "cm", "m") or abs(fval - round(fval)) > 1e-4
+    is_int_slider = (
+        isinstance(value, int) and not isinstance(value, bool)
+        and isinstance(lo, int) and not isinstance(lo, bool)
+        and isinstance(hi, int) and not isinstance(hi, bool)
+    )
+    dec = (not is_int_slider) and (
+        abs(float(hi) - float(lo)) <= 10.0
+        or unit.strip() in ("mm", "ct", "cm", "m")
+        or abs(fval - round(fval)) > 1e-4
+    )
     val_txt = f"{fval:.2f}{unit}" if dec else f"{fval:.0f}{unit}"
 
     # Top row: label left, numeric readout right

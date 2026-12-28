@@ -6,13 +6,14 @@ Standard library only; no ``bpy``."""
 import json, os, re, shutil, subprocess, sys, tomllib, uuid
 from pathlib import Path
 
-from . import cli_windows, external_setup_harnesses as _harnesses, nofollow, owned_paths, shared_replace
+from . import cli_windows, external_setup_harnesses as _harnesses, nofollow, owned_paths, shared_replace, state_paths
 from . import external_setup_text as said
 from .display_text import DETAILS, Text, console_detail, os_reason
 from .external_clients import APP_NAMES, DEFAULT_CLIENT
 from . import grant_guard as _grant_guard  # noqa: E402  (the entry behind a grant: grant_guard.entry)
 
-SERVER = "angelo"
+SERVER = state_paths.DEFAULT_SERVER
+SERVER_NAME_RE = state_paths.SERVER_NAME_RE
 CODEX_TOOL_TIMEOUT = 900   # external_mcp.CALL_DEADLINE: a call may wait that long for the person.
 CLI_TIMEOUT = 30.0
 
@@ -26,9 +27,15 @@ def launcher_path():
     return Path(__file__).resolve().parents[2] / "angelo" / "angelo_mcp.py"
 
 
-def server_command(app, python, state_directory, name=None, *, mode=None):
+resolve_server_name = state_paths.resolve_server_name
+resolve_state_directory = state_paths.resolve_state_directory
+
+
+def server_command(app, python, state_directory, name=None, *, mode=None, server_name=None, environ=None):
     """(command, args) an app runs: bundled Python, isolated, launcher, app name, state, and optional --mode."""
-    args = ["-I", str(launcher_path()), "--client", name or DEFAULT_CLIENT[app], "--state-dir", str(state_directory)]
+    resolve_server_name(server_name, environ)
+    state = resolve_state_directory(state_directory, server_name=server_name, environ=environ)
+    args = ["-I", str(launcher_path()), "--client", name or DEFAULT_CLIENT[app], "--state-dir", str(state)]
     if mode is not None:
         clean = str(mode).strip().lower()
         if clean not in ("full", "deferred"):
@@ -37,42 +44,34 @@ def server_command(app, python, state_directory, name=None, *, mode=None):
     return str(python), args
 
 
-def snippet(app, python, state_directory, name=None, *, mode=None):
+def snippet(app, python, state_directory, name=None, *, mode=None, server_name=None, environ=None):
     """What to paste into the app's MCP settings (Codex TOML, VS Code stdio, DeepSeek YAML, or mcpServers JSON)."""
-    command, args = server_command(app, python, state_directory, name, mode=mode)
-    if (custom := _harnesses.snippet(app, command, args, server=SERVER)) is not None:
+    server = resolve_server_name(server_name, environ)
+    command, args = server_command(app, python, state_directory, name, mode=mode, server_name=server, environ=environ)
+    if (custom := _harnesses.snippet(app, command, args, server=server)) is not None:
         return custom
     if app == "codex":
-        return _codex_with("", command, args)
+        return _codex_with("", command, args, server=server)
     if app == "vscode":
-        return json.dumps({"servers": {SERVER: {"type": "stdio", "command": command, "args": args}}}, indent=2)
-    return json.dumps({"mcpServers": {SERVER: {"command": command, "args": args}}}, indent=2)
+        return json.dumps({"servers": {server: {"type": "stdio", "command": command, "args": args}}}, indent=2)
+    return json.dumps({"mcpServers": {server: {"command": command, "args": args}}}, indent=2)
 
 
-def _home(home):
-    return Path(home) if home is not None else Path.home()
-
-
-def _local_app_data(home, environ):
-    return Path(environ.get("LOCALAPPDATA") or _home(home) / "AppData" / "Local")
+def _home(home): return Path(home) if home is not None else Path.home()
+def _local_app_data(home, environ): return Path(environ.get("LOCALAPPDATA") or _home(home) / "AppData" / "Local")
 
 
 def _claude_desktop_package(home, environ):
     """Claude Desktop's MSIX package folder (``Claude_<publisher id>``) when that build is installed, else None."""
-    packages = _local_app_data(home, environ) / "Packages"
-    try:
-        found = sorted(entry for entry in packages.glob("Claude_*") if entry.is_dir())
-    except OSError:
-        return None
+    try: found = sorted(e for e in (_local_app_data(home, environ) / "Packages").glob("Claude_*") if e.is_dir())
+    except OSError: return None
     return found[0] if found else None
 
 
 def _app_support(home, platform, environ):
     """The folder apps keep their settings in, from the environment given (Angelo's own, or a test's)."""
-    if platform == "darwin":
-        return _home(home) / "Library" / "Application Support"
-    if platform == "win32":
-        return Path(environ.get("APPDATA") or _home(home) / "AppData" / "Roaming")
+    if platform == "darwin": return _home(home) / "Library" / "Application Support"
+    if platform == "win32": return Path(environ.get("APPDATA") or _home(home) / "AppData" / "Roaming")
     return Path(environ.get("XDG_CONFIG_HOME") or _home(home) / ".config")
 
 
@@ -155,43 +154,38 @@ def installed(app, home=None, environ=None, platform=None, which=None):
             or (app == "codex" and bool(find_cli("codex", which, environ, platform))))
 
 
-def _entry(app, home=None, environ=None, platform=None):
-    """The app's ``angelo`` server entry as its settings hold it (read-only: never writes), or None."""
+def _entry(app, home=None, environ=None, platform=None, *, server_name=None):
+    """The app's server entry (``server_name`` or ``angelo``) as its settings hold it (read-only), or None."""
+    server = resolve_server_name(server_name, environ)
     if app == "claude_code":
         environ = os.environ if environ is None else environ   # An explicit (empty) environment is the one meant.
         path = Path(environ.get("CLAUDE_CONFIG_DIR") or _home(home)) / ".claude.json"
         data = _read_json(path, missing={})
         servers = data.get("mcpServers") if isinstance(data, dict) else None
-        return servers.get(SERVER) if isinstance(servers, dict) and SERVER in servers else None
+        return servers.get(server) if isinstance(servers, dict) and server in servers else None
     path = settings_file(app, home, environ, platform)
-    if path is None:
-        return None
+    if path is None: return None
     if app == "codex":
-        try:
-            servers = tomllib.loads(shared_replace.read_text(path)).get("mcp_servers") or {}
-        except (OSError, UnicodeError, tomllib.TOMLDecodeError):
-            return None
-        return servers.get(SERVER) if isinstance(servers, dict) and SERVER in servers else None
+        try: servers = tomllib.loads(shared_replace.read_text(path)).get("mcp_servers") or {}
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError): return None
+        return servers.get(server) if isinstance(servers, dict) and server in servers else None
     if app == "deepseek_harness":
         return None   # Cordis YAML patch: user-managed via Copy Setup, never rewritten automatically.
     data = _read_json(path, missing={})
     key = "servers" if app == "vscode" else "mcpServers"
     servers = data.get(key) if isinstance(data, dict) else None
-    return servers.get(SERVER) if isinstance(servers, dict) and SERVER in servers else None
+    return servers.get(server) if isinstance(servers, dict) and server in servers else None
 
 
-def has_entry(app, home=None, environ=None, platform=None):
-    """Whether the app's settings already name an ``angelo`` server (read-only), whichever Angelo it starts."""
-    return _entry(app, home, environ, platform) is not None
+def has_entry(app, home=None, environ=None, platform=None, *, server_name=None):
+    """Whether the app's settings already name ``server_name``/``angelo`` (read-only), whichever Angelo it starts."""
+    return _entry(app, home, environ, platform, server_name=server_name) is not None
 
 
 def _same_file(left, right):
-    if str(left) == str(right):
-        return True
-    try:
-        return os.path.samefile(left, right)
-    except (OSError, ValueError, TypeError):
-        return False
+    if str(left) == str(right): return True
+    try: return os.path.samefile(left, right)
+    except (OSError, ValueError, TypeError): return False
 
 
 def _base_args(args):
@@ -199,26 +193,24 @@ def _base_args(args):
     out, i = [], 0
     while i < len(args):
         if args[i] == "--mode" and i + 1 < len(args) and args[i + 1] in ("full", "deferred"):
-            i += 2
-            continue
-        out.append(args[i])
-        i += 1
+            i += 2; continue
+        out.append(args[i]); i += 1
     return out
 
 
-def elsewhere(app, python, state_directory, name=None, home=None, environ=None, platform=None):
-    """Where the app's ``angelo`` entry starts its server when that is not this Angelo's, else "" (read-only)."""
-    entry = _entry(app, home, environ, platform)
-    if entry is None:
-        return ""
+def elsewhere(app, python, state_directory, name=None, home=None, environ=None, platform=None, *, server_name=None):
+    """Where the app's server entry starts its server when that is not this Angelo's, else "" (read-only)."""
+    server = resolve_server_name(server_name, environ)
+    entry = _entry(app, home, environ, platform, server_name=server)
+    if entry is None: return ""
     entry = entry if isinstance(entry, dict) else {}
-    command, args = server_command(app, python, state_directory, name)
+    command, args = server_command(app, python, state_directory, name, server_name=server, environ=environ)
     theirs = [str(arg) for arg in entry["args"]] if isinstance(entry.get("args"), list) else []
     base = _base_args(theirs)
     if (_same_file(str(entry.get("command", "")), command) and len(base) == len(args)
             and _same_file(base[1], args[1]) and base[2:] == args[2:]):
         return ""
-    launcher = next((arg for arg in theirs if arg.endswith(".py")), "") or str(entry.get("command", "") or SERVER)
+    launcher = next((arg for arg in theirs if arg.endswith(".py")), "") or str(entry.get("command", "") or server)
     bundle = next((parent for parent in Path(launcher).parents if parent.suffix == ".app"), None)
     return str(bundle) if bundle is not None else launcher
 
@@ -236,10 +228,11 @@ def failure_line(app, error, not_changed):
 
 # Writing --------------------------------------------------------------------------------------------
 
-def connect(app, python, state_directory, *, name=None, mode=None, home=None, environ=None, platform=None,
-            run=subprocess.run, which=None):
-    """Add (or replace) the ``angelo`` entry in the app's settings; returns a short English result line."""
-    command, args = server_command(app, python, state_directory, name, mode=mode)
+def connect(app, python, state_directory, *, name=None, mode=None, server_name=None, home=None, environ=None,
+            platform=None, run=subprocess.run, which=None):
+    """Add (or replace) the ``server_name``/``angelo`` entry in the app's settings; returns a short English line."""
+    server = resolve_server_name(server_name, environ)
+    command, args = server_command(app, python, state_directory, name, mode=mode, server_name=server, environ=environ)
     if app == "claude_code":
         skipped, changed = [], []
         claude = find_cli("claude", which, environ, platform, skipped, changed)
@@ -248,14 +241,14 @@ def connect(app, python, state_directory, *, name=None, mode=None, home=None, en
         if not claude:
             raise SetupError(cli_windows.skipped_text("Claude Code", skipped[0]) if skipped
                              else Text(said.CLI_MISSING))
-        _run(run, [claude, "mcp", "remove", "--scope", "user", SERVER], check=False, environ=environ, platform=platform)
-        _run(run, [claude, "mcp", "add", "--scope", "user", SERVER, "--", command, *args], environ=environ,
+        _run(run, [claude, "mcp", "remove", "--scope", "user", server], check=False, environ=environ, platform=platform)
+        _run(run, [claude, "mcp", "add", "--scope", "user", server, "--", command, *args], environ=environ,
              platform=platform)
         return "Added Angelo to Claude Code (user scope). Start a new Claude Code session to use it."
     path = settings_file(app, home, environ, platform)
     if app == "codex":
         text = _read_text(path)
-        _write(path, _checked_toml(_codex_with(text, command, args), command, text))
+        _write(path, _checked_toml(_codex_with(text, command, args, server=server), command, text, server=server))
         return "Added Angelo to Codex (%s). Start a new Codex session to use it." % path.name
     if app == "deepseek_harness":
         raise SetupError(Text(said.SETTINGS_FORM, app=APP_NAMES[app]))
@@ -267,7 +260,7 @@ def connect(app, python, state_directory, *, name=None, mode=None, home=None, en
     if not isinstance(data, dict) or (key in data and not isinstance(data[key], dict)):
         raise SetupError(Text(said.SETTINGS_FORM, app=APP_NAMES[app]))
     data = dict(data)
-    data[key] = dict(data.get(key) or {}, **{SERVER: entry})
+    data[key] = dict(data.get(key) or {}, **{server: entry})
     _write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
     return "Added Angelo to %s. Restart %s to load it." % (APP_NAMES[app], APP_NAMES[app])
 
@@ -275,31 +268,28 @@ def connect(app, python, state_directory, *, name=None, mode=None, home=None, en
 connect = _grant_guard.entry(connect)
 
 
-def disconnect(app, *, home=None, environ=None, platform=None, run=subprocess.run, which=None):
-    """Remove only the ``angelo`` entry; True when one was removed."""
+def disconnect(app, *, server_name=None, home=None, environ=None, platform=None, run=subprocess.run, which=None):
+    """Remove only the ``server_name``/``angelo`` entry; True when one was removed."""
+    server = resolve_server_name(server_name, environ)
     if app == "claude_code":
         claude = find_cli("claude", which, environ, platform)
-        if not claude:
-            return False
-        return _run(run, [claude, "mcp", "remove", "--scope", "user", SERVER], check=False, environ=environ,
+        if not claude: return False
+        return _run(run, [claude, "mcp", "remove", "--scope", "user", server], check=False, environ=environ,
                     platform=platform) == 0
     path = settings_file(app, home, environ, platform)
-    if path is None or not path.exists():
-        return False
+    if path is None or not path.exists(): return False
     if app == "codex":
         text = _read_text(path)
-        if _codex_table(text) is None:
-            return False
-        _write(path, _checked_toml(_codex_without(text), None, text))
+        if _codex_table(text, server=server) is None: return False
+        _write(path, _checked_toml(_codex_without(text, server=server), None, text, server=server))
         return True
-    if app == "deepseek_harness":
-        return False   # Cordis YAML patch is user-managed; Disconnect revokes Angelo's key cleanly.
+    if app == "deepseek_harness": return False   # Cordis YAML patch is user-managed; Disconnect revokes Angelo's key.
     key = "servers" if app == "vscode" else "mcpServers"
     data = _read_json(path, missing={})
-    if not isinstance(data, dict) or not isinstance(data.get(key), dict) or SERVER not in data[key]:
+    if not isinstance(data, dict) or not isinstance(data.get(key), dict) or server not in data[key]:
         return False
     data = dict(data)
-    data[key] = {name: value for name, value in data[key].items() if name != SERVER}
+    data[key] = {name: value for name, value in data[key].items() if name != server}
     _write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
     return True
 
@@ -364,30 +354,24 @@ def _read_text(path):
 
 def _unique(pairs):
     keys = [key for key, _ in pairs]
-    if len(keys) != len(set(keys)):
-        raise ValueError("duplicate key")
+    if len(keys) != len(set(keys)): raise ValueError("duplicate key")
     return dict(pairs)
 
 
 def _finite(text):
     value = float(text)
-    if value in (float("inf"), float("-inf")):
-        raise ValueError("number out of range")
+    if value in (float("inf"), float("-inf")): raise ValueError("number out of range")
     return value
 
 
-def _not_a_number(name):
-    raise ValueError(name)
+def _not_a_number(name): raise ValueError(name)
 
 
 def _read_json(path, missing):
     text = _read_text(path) if path is not None else ""
-    if not text.strip():
-        return missing
-    try:
-        return json.loads(text, object_pairs_hook=_unique, parse_float=_finite, parse_constant=_not_a_number)
-    except ValueError:
-        return None   # Comments, duplicate keys, out-of-range numbers or another format: never rewritten.
+    if not text.strip(): return missing
+    try: return json.loads(text, object_pairs_hook=_unique, parse_float=_finite, parse_constant=_not_a_number)
+    except ValueError: return None   # Comments, duplicate keys, out-of-range numbers or another format: never rewritten.
 
 
 def _write(path, text):
@@ -424,71 +408,61 @@ def _write(path, text):
         raise
 
 
-# Codex's TOML: only the [mcp_servers.angelo] table (and its sub-tables) is ever touched -------------
+# Codex's TOML: only the [mcp_servers.<server>] table (and its sub-tables) is ever touched -----------
 
 _TABLE = re.compile(r"^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(#.*)?$")
 
 
-def _codex_table(text):
-    """(start, end) line indexes of ``[mcp_servers.angelo]`` and its sub-tables, or None."""
-    lines = text.splitlines()
-    start = end = None
+def _codex_table(text, server=SERVER):
+    """(start, end) line indexes of ``[mcp_servers.<server>]`` and its sub-tables, or None."""
+    lines, start, end = text.splitlines(), None, None
     for index, line in enumerate(lines):
         match = _TABLE.match(line)
-        if not match:
-            continue
+        if not match: continue
         name = match.group(1).replace('"', "").replace("'", "")
-        ours = name == "mcp_servers." + SERVER or name.startswith("mcp_servers." + SERVER + ".")
-        if ours and start is None:
-            start = index
+        ours = name == "mcp_servers." + server or name.startswith("mcp_servers." + server + ".")
+        if ours and start is None: start = index
         elif start is not None and end is None and not ours:
             end = index
-            while end - 1 > start and lines[end - 1].lstrip().startswith("#"):
-                end -= 1   # Comments just above the next table belong to it.
-    if start is None:
-        return None
-    return start, len(lines) if end is None else end
+            while end - 1 > start and lines[end - 1].lstrip().startswith("#"): end -= 1
+    return None if start is None else (start, len(lines) if end is None else end)
 
 
-def _toml_string(value):
-    return json.dumps(str(value), ensure_ascii=False)   # A JSON string is a valid TOML basic string.
+def _toml_string(value): return json.dumps(str(value), ensure_ascii=False)
 
 
-def _codex_without(text):
-    span = _codex_table(text)
-    if span is None:
-        return text
+def _codex_without(text, server=SERVER):
+    span = _codex_table(text, server=server)
+    if span is None: return text
     lines = text.splitlines()
     kept = lines[:span[0]] + lines[span[1]:]
-    while kept and not kept[-1].strip():
-        kept.pop()
+    while kept and not kept[-1].strip(): kept.pop()
     return "\n".join(kept) + ("\n" if kept else "")
 
 
-def _without_ours(data):
+def _without_ours(data, server=SERVER):
     servers = dict(data.get("mcp_servers") or {})
-    servers.pop(SERVER, None)
+    servers.pop(server, None)
     return dict(data, mcp_servers=servers)
 
 
-def _checked_toml(text, command, before):
+def _checked_toml(text, command, before, server=SERVER):
     """The new config.toml, refused unless it parses, holds exactly our entry (or, removing, none) and differs from
     the old file in nothing else, as parsed (so a look-alike line inside a string or table is never edited)."""
-    try:
-        data, old = tomllib.loads(text), tomllib.loads(before)
+    try: data, old = tomllib.loads(text), tomllib.loads(before)
     except tomllib.TOMLDecodeError as error:
         console_detail(error)
         raise SetupError(Text(said.SETTINGS_FORM, app=APP_NAMES["codex"])) from error
-    entry = (data.get("mcp_servers") or {}).get(SERVER)
+    entry = (data.get("mcp_servers") or {}).get(server)
     if ((command is None) != (entry is None) or (command is not None and entry.get("command") != command)
-            or _without_ours(data) != _without_ours(old)):
+            or _without_ours(data, server=server) != _without_ours(old, server=server)):
         raise SetupError(Text(said.SETTINGS_FORM, app=APP_NAMES["codex"]))
     return text
 
 
-def _codex_with(text, command, args):
-    block = ["[mcp_servers.%s]" % SERVER, "command = " + _toml_string(command),
+def _codex_with(text, command, args, server=SERVER):
+    block = ["[mcp_servers.%s]" % server, "command = " + _toml_string(command),
              "args = [" + ", ".join(_toml_string(arg) for arg in args) + "]",
              "startup_timeout_sec = 30", "tool_timeout_sec = %d" % CODEX_TOOL_TIMEOUT]
-    base = _codex_without(text)
+    base = _codex_without(text, server=server)
     return base + ("\n" if base else "") + "\n".join(block) + "\n"

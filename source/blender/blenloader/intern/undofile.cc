@@ -6,15 +6,32 @@
  * \ingroup blenloader
  */
 
+#include <atomic>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fcntl.h>
+#include <mutex>
+#include <thread>
 #include <zstd.h>
+
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#  include <arm_neon.h>
+#  define ANGELO_UNDO_NEON 1
+#endif
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#  include <emmintrin.h>
+#  define ANGELO_UNDO_SSE2 1
+#endif
 
 /* open/close */
 #ifndef _WIN32
 #  include <unistd.h>
+#  if defined(__linux__) && defined(__GLIBC__)
+#    include <malloc.h>
+#  endif
 #else
 #  include <io.h>
 #endif
@@ -23,8 +40,10 @@
 
 #include "DNA_listBase.h"
 
+#include "BLI_enumerable_thread_specific.hh"
 #include "BLI_implicit_sharing.hh"
 #include "BLI_listbase.hh"
+#include "BLI_task.hh"
 #include "BLI_vector.hh"
 
 #include "BLO_readfile.hh"
@@ -75,6 +94,7 @@ struct MemFileChunkPool {
 
 void BLO_memfile_free(MemFile *memfile)
 {
+  BLO_memfile_wait_compression(memfile);
   if (memfile->chunk_pool != nullptr) {
     for (MemFileChunk &chunk : memfile->chunks) {
       if (chunk.is_identical == false) {
@@ -110,7 +130,38 @@ void shuffle4_encode(const char *src, char *dst, const size_t size)
   uint8_t *p2 = p1 + n;
   uint8_t *p3 = p2 + n;
   const auto *in = reinterpret_cast<const uint8_t *>(src);
-  for (size_t i = 0; i < n; i++) {
+  size_t i = 0;
+#ifdef ANGELO_UNDO_NEON
+  for (; i + 16 <= n; i += 16) {
+    const uint8x16x4_t v = vld4q_u8(in + i * 4);
+    vst1q_u8(p0 + i, v.val[0]);
+    vst1q_u8(p1 + i, v.val[1]);
+    vst1q_u8(p2 + i, v.val[2]);
+    vst1q_u8(p3 + i, v.val[3]);
+  }
+#elif defined(ANGELO_UNDO_SSE2)
+  const __m128i mask_lo = _mm_set1_epi16(0x00FF);
+  for (; i + 16 <= n; i += 16) {
+    const __m128i v0 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(in + i * 4 + 0));
+    const __m128i v1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(in + i * 4 + 16));
+    const __m128i v2 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(in + i * 4 + 32));
+    const __m128i v3 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(in + i * 4 + 48));
+    /* Separate even/odd bytes in each 16-byte block: [b0,b2,b4,b6,...] and [b1,b3,b5,b7,...]. */
+    const __m128i e01 = _mm_packus_epi16(_mm_and_si128(v0, mask_lo), _mm_and_si128(v1, mask_lo));
+    const __m128i o01 = _mm_packus_epi16(_mm_srli_epi16(v0, 8), _mm_srli_epi16(v1, 8));
+    const __m128i e23 = _mm_packus_epi16(_mm_and_si128(v2, mask_lo), _mm_and_si128(v3, mask_lo));
+    const __m128i o23 = _mm_packus_epi16(_mm_srli_epi16(v2, 8), _mm_srli_epi16(v3, 8));
+    const __m128i b0 = _mm_packus_epi16(_mm_and_si128(e01, mask_lo), _mm_and_si128(e23, mask_lo));
+    const __m128i b2 = _mm_packus_epi16(_mm_srli_epi16(e01, 8), _mm_srli_epi16(e23, 8));
+    const __m128i b1 = _mm_packus_epi16(_mm_and_si128(o01, mask_lo), _mm_and_si128(o23, mask_lo));
+    const __m128i b3 = _mm_packus_epi16(_mm_srli_epi16(o01, 8), _mm_srli_epi16(o23, 8));
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(p0 + i), b0);
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(p1 + i), b1);
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(p2 + i), b2);
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(p3 + i), b3);
+  }
+#endif
+  for (; i < n; i++) {
     p0[i] = in[i * 4 + 0];
     p1[i] = in[i * 4 + 1];
     p2[i] = in[i * 4 + 2];
@@ -126,7 +177,33 @@ void shuffle4_decode(const char *src, char *dst, const size_t size)
   const uint8_t *p2 = p1 + n;
   const uint8_t *p3 = p2 + n;
   auto *out = reinterpret_cast<uint8_t *>(dst);
-  for (size_t i = 0; i < n; i++) {
+  size_t i = 0;
+#ifdef ANGELO_UNDO_NEON
+  for (; i + 16 <= n; i += 16) {
+    uint8x16x4_t v;
+    v.val[0] = vld1q_u8(p0 + i);
+    v.val[1] = vld1q_u8(p1 + i);
+    v.val[2] = vld1q_u8(p2 + i);
+    v.val[3] = vld1q_u8(p3 + i);
+    vst4q_u8(out + i * 4, v);
+  }
+#elif defined(ANGELO_UNDO_SSE2)
+  for (; i + 16 <= n; i += 16) {
+    const __m128i b0 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p0 + i));
+    const __m128i b1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p1 + i));
+    const __m128i b2 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p2 + i));
+    const __m128i b3 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p3 + i));
+    const __m128i lo01 = _mm_unpacklo_epi8(b0, b1);
+    const __m128i hi01 = _mm_unpackhi_epi8(b0, b1);
+    const __m128i lo23 = _mm_unpacklo_epi8(b2, b3);
+    const __m128i hi23 = _mm_unpackhi_epi8(b2, b3);
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(out + i * 4 + 0), _mm_unpacklo_epi16(lo01, lo23));
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(out + i * 4 + 16), _mm_unpackhi_epi16(lo01, lo23));
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(out + i * 4 + 32), _mm_unpacklo_epi16(hi01, hi23));
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(out + i * 4 + 48), _mm_unpackhi_epi16(hi01, hi23));
+  }
+#endif
+  for (; i < n; i++) {
     out[i * 4 + 0] = p0[i];
     out[i * 4 + 1] = p1[i];
     out[i * 4 + 2] = p2[i];
@@ -134,7 +211,7 @@ void shuffle4_decode(const char *src, char *dst, const size_t size)
   }
 }
 
-/* Bit-exact 3-lane wrapping uint32 delta + 4-byte transpose.
+/* Bit-exact 3-lane wrapping uint32 delta + 4-byte transpose (branchless 3-word unrolled).
  * Lossless for all 2^32 bit patterns (including NaN, -0.0f, denormals, and non-float structs)
  * while achieving 2x-4x Zstd-1 compression on float3 mesh/shape-key/normal undo chunks. */
 void delta3_shuffle4_encode(const char *src, char *dst, const size_t size)
@@ -144,9 +221,23 @@ void delta3_shuffle4_encode(const char *src, char *dst, const size_t size)
   uint8_t *p1 = p0 + n;
   uint8_t *p2 = p1 + n;
   uint8_t *p3 = p2 + n;
-  uint32_t prev[3] = {0, 0, 0};
+  uint32_t prev0 = 0, prev1 = 0, prev2 = 0;
+  size_t idx = 0;
+  for (; idx + 3 <= n; idx += 3) {
+    uint32_t c0, c1, c2;
+    memcpy(&c0, src + idx * 4, 4);
+    memcpy(&c1, src + (idx + 1) * 4, 4);
+    memcpy(&c2, src + (idx + 2) * 4, 4);
+    const uint32_t d0 = c0 - prev0; prev0 = c0;
+    const uint32_t d1 = c1 - prev1; prev1 = c1;
+    const uint32_t d2 = c2 - prev2; prev2 = c2;
+    p0[idx] = uint8_t(d0); p1[idx] = uint8_t(d0 >> 8); p2[idx] = uint8_t(d0 >> 16); p3[idx] = uint8_t(d0 >> 24);
+    p0[idx + 1] = uint8_t(d1); p1[idx + 1] = uint8_t(d1 >> 8); p2[idx + 1] = uint8_t(d1 >> 16); p3[idx + 1] = uint8_t(d1 >> 24);
+    p0[idx + 2] = uint8_t(d2); p1[idx + 2] = uint8_t(d2 >> 8); p2[idx + 2] = uint8_t(d2 >> 16); p3[idx + 2] = uint8_t(d2 >> 24);
+  }
+  uint32_t prev[3] = {prev0, prev1, prev2};
   size_t lane = 0;
-  for (size_t idx = 0; idx < n; idx++) {
+  for (; idx < n; idx++, lane++) {
     uint32_t cur = 0;
     memcpy(&cur, src + idx * 4, 4);
     const uint32_t diff = cur - prev[lane];
@@ -155,7 +246,6 @@ void delta3_shuffle4_encode(const char *src, char *dst, const size_t size)
     p1[idx] = uint8_t((diff >> 8) & 0xFFu);
     p2[idx] = uint8_t((diff >> 16) & 0xFFu);
     p3[idx] = uint8_t((diff >> 24) & 0xFFu);
-    lane = (lane == 2) ? 0 : (lane + 1);
   }
 }
 
@@ -166,14 +256,23 @@ void delta3_shuffle4_decode(const char *src, char *dst, const size_t size)
   const uint8_t *p1 = p0 + n;
   const uint8_t *p2 = p1 + n;
   const uint8_t *p3 = p2 + n;
-  uint32_t acc[3] = {0, 0, 0};
+  uint32_t a0 = 0, a1 = 0, a2 = 0;
+  size_t idx = 0;
+  for (; idx + 3 <= n; idx += 3) {
+    a0 += uint32_t(p0[idx]) | (uint32_t(p1[idx]) << 8) | (uint32_t(p2[idx]) << 16) | (uint32_t(p3[idx]) << 24);
+    a1 += uint32_t(p0[idx + 1]) | (uint32_t(p1[idx + 1]) << 8) | (uint32_t(p2[idx + 1]) << 16) | (uint32_t(p3[idx + 1]) << 24);
+    a2 += uint32_t(p0[idx + 2]) | (uint32_t(p1[idx + 2]) << 8) | (uint32_t(p2[idx + 2]) << 16) | (uint32_t(p3[idx + 2]) << 24);
+    memcpy(dst + idx * 4, &a0, 4);
+    memcpy(dst + (idx + 1) * 4, &a1, 4);
+    memcpy(dst + (idx + 2) * 4, &a2, 4);
+  }
+  uint32_t acc[3] = {a0, a1, a2};
   size_t lane = 0;
-  for (size_t idx = 0; idx < n; idx++) {
+  for (; idx < n; idx++, lane++) {
     const uint32_t diff = uint32_t(p0[idx]) | (uint32_t(p1[idx]) << 8) |
                           (uint32_t(p2[idx]) << 16) | (uint32_t(p3[idx]) << 24);
     acc[lane] += diff;
     memcpy(dst + idx * 4, &acc[lane], 4);
-    lane = (lane == 2) ? 0 : (lane + 1);
   }
 }
 
@@ -208,95 +307,287 @@ bool memfile_chunk_decompress_into(const MemFileChunk &chunk,
   return false;
 }
 
-}  // namespace
-
-size_t BLO_memfile_compress_cold(MemFile *memfile)
-{
-  if (memfile == nullptr || memfile->has_compressed_chunks) {
-    return 0;
-  }
-  constexpr size_t kMinCompressBytes = 4096;
-  size_t total_saved = 0;
-  bool any_compressed = false;
+struct CompressTLS {
+  ZSTD_CCtx *cctx = nullptr;
   char *scratch_best = nullptr;
   char *scratch_alt = nullptr;
   char *filter_buf = nullptr;
   size_t scratch_cap = 0;
   size_t filter_cap = 0;
 
+  ~CompressTLS()
+  {
+    if (cctx != nullptr) {
+      ZSTD_freeCCtx(cctx);
+    }
+    MEM_SAFE_DELETE(scratch_best);
+    MEM_SAFE_DELETE(scratch_alt);
+    MEM_SAFE_DELETE(filter_buf);
+  }
+};
+
+/* Compress eligible owned non-shared chunks in parallel using reusable per-thread ZSTD_CCtx
+ * and SIMD-vectorized delta3/shuffle4 preconditioning. Does NOT mutate `memfile->size` or
+ * `memfile->has_compressed_chunks` so it can run safely on a background worker thread. */
+size_t compress_chunks_parallel(MemFile *memfile, bool *r_any_compressed)
+{
+  constexpr size_t kMinCompressBytes = 4096;
+  Vector<MemFileChunk *> eligible;
   for (MemFileChunk &chunk : memfile->chunks) {
-    /* Only compress chunks exclusively owned by this step and NOT aliased by any future step.
-     * `!is_identical` guarantees this step owns `buf`; `!is_identical_future` guarantees the next
-     * step did not reuse `buf`, so replacing `buf` cannot dangle any pointer in another step. */
-    if (chunk.is_identical || chunk.is_identical_future || chunk.compressed_size != 0 ||
-        chunk.size < kMinCompressBytes || chunk.buf == nullptr)
+    if (!chunk.is_identical && !chunk.is_identical_future && chunk.compressed_size == 0 &&
+        chunk.size >= kMinCompressBytes && chunk.buf != nullptr)
     {
-      continue;
+      eligible.append(&chunk);
     }
-    const size_t bound = ZSTD_compressBound(chunk.size);
-    if (bound > scratch_cap) {
-      MEM_SAFE_DELETE(scratch_best);
-      MEM_SAFE_DELETE(scratch_alt);
-      scratch_best = MEM_new_array_uninitialized<char>(bound, "MemFileZstdScratch");
-      scratch_alt = MEM_new_array_uninitialized<char>(bound, "MemFileZstdScratchAlt");
-      scratch_cap = bound;
-    }
-
-    size_t best_csize = ZSTD_compress(scratch_best, bound, chunk.buf, chunk.size, 1);
-    uint8_t best_codec = MEMFILE_COMPRESS_ZSTD;
-    if (ZSTD_isError(best_csize)) {
-      best_csize = chunk.size;
-    }
-
-    /* When raw Zstd does not already achieve >= 4x compression (typical for dense float32 mesh,
-     * shape-key, normal, UV, and weight arrays), try bit-exact byte-shuffle / 3-lane delta
-     * preconditioning and keep whichever produces the smaller payload. */
-    if (best_csize * 4 > chunk.size && (chunk.size % 4) == 0) {
-      if (chunk.size > filter_cap) {
-        MEM_SAFE_DELETE(filter_buf);
-        filter_buf = MEM_new_array_uninitialized<char>(chunk.size, "MemFileFilterScratch");
-        filter_cap = chunk.size;
-      }
-      /* Blender's writefile.cc splits large float3 arrays into MEM_CHUNK_SIZE (~32 KiB) pieces
-       * whose byte length is divisible by 4 (not necessarily 12), so run 3-lane delta whenever
-       * chunk.size % 4 == 0 (rotated 3-float chunks still stay 3-lane correlated). */
-      delta3_shuffle4_encode(chunk.buf, filter_buf, chunk.size);
-      const size_t d3_csize = ZSTD_compress(scratch_alt, bound, filter_buf, chunk.size, 3);
-      if (!ZSTD_isError(d3_csize) && d3_csize > 0 && d3_csize < best_csize) {
-        std::swap(scratch_best, scratch_alt);
-        best_csize = d3_csize;
-        best_codec = MEMFILE_COMPRESS_DELTA3_SHUFFLE4_ZSTD;
-      }
-      if (best_codec == MEMFILE_COMPRESS_ZSTD || best_csize * 2 > chunk.size) {
-        shuffle4_encode(chunk.buf, filter_buf, chunk.size);
-        const size_t alt_csize = ZSTD_compress(scratch_alt, bound, filter_buf, chunk.size, 3);
-        if (!ZSTD_isError(alt_csize) && alt_csize > 0 && alt_csize < best_csize) {
-          std::swap(scratch_best, scratch_alt);
-          best_csize = alt_csize;
-          best_codec = MEMFILE_COMPRESS_SHUFFLE4_ZSTD;
-        }
-      }
-    }
-
-    if (best_csize == 0 || best_csize + 64 >= (chunk.size * 7) / 8) {
-      continue;
-    }
-    char *packed = MEM_new_array_uninitialized<char>(best_csize, "MemFileChunkZstd");
-    memcpy(packed, scratch_best, best_csize);
-    MEM_delete(chunk.buf);
-    chunk.buf = packed;
-    chunk.compressed_size = best_csize;
-    chunk.compress_codec = best_codec;
-    const size_t saved = chunk.size - best_csize;
-    memfile->size = (memfile->size >= saved) ? (memfile->size - saved) : 0;
-    total_saved += saved;
-    any_compressed = true;
+  }
+  if (eligible.is_empty()) {
+    *r_any_compressed = false;
+    return 0;
   }
 
-  MEM_SAFE_DELETE(scratch_best);
-  MEM_SAFE_DELETE(scratch_alt);
-  MEM_SAFE_DELETE(filter_buf);
+  std::atomic<size_t> total_saved{0};
+  std::atomic<bool> any_compressed{false};
+  {
+    threading::EnumerableThreadSpecific<CompressTLS> tls;
+    auto compress_range = [&](const IndexRange range) {
+      CompressTLS &s = tls.local();
+      if (s.cctx == nullptr) {
+        s.cctx = ZSTD_createCCtx();
+      }
+      size_t local_saved = 0;
+      bool local_any = false;
+      for (const int64_t idx : range) {
+        MemFileChunk &chunk = *eligible[idx];
+        const size_t bound = ZSTD_compressBound(chunk.size);
+        if (bound > s.scratch_cap) {
+          MEM_SAFE_DELETE(s.scratch_best);
+          MEM_SAFE_DELETE(s.scratch_alt);
+          s.scratch_best = MEM_new_array_uninitialized<char>(bound, "MemFileZstdScratch");
+          s.scratch_alt = MEM_new_array_uninitialized<char>(bound, "MemFileZstdScratchAlt");
+          s.scratch_cap = bound;
+        }
+
+        size_t best_csize = (s.cctx != nullptr) ?
+                                ZSTD_compressCCtx(s.cctx, s.scratch_best, bound, chunk.buf, chunk.size, 1) :
+                                ZSTD_compress(s.scratch_best, bound, chunk.buf, chunk.size, 1);
+        uint8_t best_codec = MEMFILE_COMPRESS_ZSTD;
+        if (ZSTD_isError(best_csize)) {
+          best_csize = chunk.size;
+        }
+
+        if (best_csize * 4 > chunk.size && (chunk.size % 4) == 0) {
+          if (chunk.size > s.filter_cap) {
+            MEM_SAFE_DELETE(s.filter_buf);
+            s.filter_buf = MEM_new_array_uninitialized<char>(chunk.size, "MemFileFilterScratch");
+            s.filter_cap = chunk.size;
+          }
+          delta3_shuffle4_encode(chunk.buf, s.filter_buf, chunk.size);
+          const size_t d3_csize = (s.cctx != nullptr) ?
+                                      ZSTD_compressCCtx(s.cctx, s.scratch_alt, bound, s.filter_buf, chunk.size, 1) :
+                                      ZSTD_compress(s.scratch_alt, bound, s.filter_buf, chunk.size, 1);
+          if (!ZSTD_isError(d3_csize) && d3_csize > 0 && d3_csize < best_csize) {
+            std::swap(s.scratch_best, s.scratch_alt);
+            best_csize = d3_csize;
+            best_codec = MEMFILE_COMPRESS_DELTA3_SHUFFLE4_ZSTD;
+          }
+          /* Skip redundant 3rd Zstd trial if delta3 already achieved strong compression. */
+          if (best_codec == MEMFILE_COMPRESS_ZSTD || best_csize * 3 > chunk.size * 2) {
+            shuffle4_encode(chunk.buf, s.filter_buf, chunk.size);
+            const size_t alt_csize = (s.cctx != nullptr) ?
+                                         ZSTD_compressCCtx(s.cctx, s.scratch_alt, bound, s.filter_buf, chunk.size, 1) :
+                                         ZSTD_compress(s.scratch_alt, bound, s.filter_buf, chunk.size, 1);
+            if (!ZSTD_isError(alt_csize) && alt_csize > 0 && alt_csize < best_csize) {
+              std::swap(s.scratch_best, s.scratch_alt);
+              best_csize = alt_csize;
+              best_codec = MEMFILE_COMPRESS_SHUFFLE4_ZSTD;
+            }
+          }
+        }
+
+        if (best_csize == 0 || best_csize + 64 >= (chunk.size * 7) / 8) {
+          continue;
+        }
+        char *packed = MEM_new_array_uninitialized<char>(best_csize, "MemFileChunkZstd");
+        memcpy(packed, s.scratch_best, best_csize);
+        MEM_delete(chunk.buf);
+        chunk.buf = packed;
+        chunk.compressed_size = best_csize;
+        chunk.compress_codec = best_codec;
+        local_saved += (chunk.size - best_csize);
+        local_any = true;
+      }
+      if (local_any) {
+        total_saved.fetch_add(local_saved, std::memory_order_relaxed);
+        any_compressed.store(true, std::memory_order_relaxed);
+      }
+    };
+    if (eligible.size() <= 2) {
+      compress_range(eligible.index_range());
+    }
+    else {
+      threading::parallel_for(eligible.index_range(), 4, compress_range);
+    }
+  }
+
+  const size_t saved_bytes = total_saved.load(std::memory_order_relaxed);
+  const bool compressed = any_compressed.load(std::memory_order_relaxed);
+#if defined(__linux__) && defined(__GLIBC__)
+  if (compressed && saved_bytes >= (size_t(1) << 20)) {
+    malloc_trim(0);
+  }
+#endif
+  *r_any_compressed = compressed;
+  return saved_bytes;
+}
+
+}  // namespace
+
+struct MemFileAsyncCompress {
+  MemFile *memfile = nullptr;
+  std::mutex mutex;
+  std::condition_variable cv;
+  std::atomic<bool> done{false};
+  size_t saved_bytes = 0;
+  bool any_compressed = false;
+};
+
+namespace {
+
+class MemFileCompressExecutor {
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  std::deque<MemFileAsyncCompress *> queue_;
+  bool stopping_ = false;
+  std::thread worker_;
+
+  void worker_loop()
+  {
+    while (true) {
+      MemFileAsyncCompress *job = nullptr;
+      {
+        std::unique_lock<std::mutex> lock(mutex_);
+        cv_.wait(lock, [&]() { return stopping_ || !queue_.empty(); });
+        if (queue_.empty() && stopping_) {
+          break;
+        }
+        job = queue_.front();
+        queue_.pop_front();
+      }
+      bool any = false;
+      const size_t saved = compress_chunks_parallel(job->memfile, &any);
+      {
+        std::lock_guard<std::mutex> jlock(job->mutex);
+        job->saved_bytes = saved;
+        job->any_compressed = any;
+        job->done.store(true, std::memory_order_release);
+      }
+      job->cv.notify_all();
+    }
+  }
+
+ public:
+  MemFileCompressExecutor() : worker_(&MemFileCompressExecutor::worker_loop, this) {}
+
+  ~MemFileCompressExecutor()
+  {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      stopping_ = true;
+    }
+    cv_.notify_all();
+    if (worker_.joinable()) {
+      worker_.join();
+    }
+  }
+
+  void enqueue(MemFileAsyncCompress *job)
+  {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (stopping_) {
+        bool any = false;
+        job->saved_bytes = compress_chunks_parallel(job->memfile, &any);
+        job->any_compressed = any;
+        job->done.store(true, std::memory_order_release);
+        return;
+      }
+      queue_.push_back(job);
+    }
+    cv_.notify_one();
+  }
+};
+
+MemFileCompressExecutor &compress_executor()
+{
+  static MemFileCompressExecutor instance;
+  return instance;
+}
+
+size_t finish_async_job(MemFile *memfile, MemFileAsyncCompress *job)
+{
+  const size_t saved = job->saved_bytes;
+  if (job->any_compressed) {
+    memfile->size = (memfile->size >= saved) ? (memfile->size - saved) : 0;
+    memfile->has_compressed_chunks = true;
+  }
+  memfile->async_compress = nullptr;
+  MEM_delete(job);
+  return saved;
+}
+
+}  // namespace
+
+void BLO_memfile_compress_cold_async(MemFile *memfile)
+{
+  if (memfile == nullptr || memfile->has_compressed_chunks || memfile->async_compress != nullptr) {
+    return;
+  }
+  MemFileAsyncCompress *job = MEM_new<MemFileAsyncCompress>(__func__);
+  job->memfile = memfile;
+  memfile->async_compress = job;
+  compress_executor().enqueue(job);
+}
+
+size_t BLO_memfile_wait_compression(MemFile *memfile)
+{
+  if (memfile == nullptr || memfile->async_compress == nullptr) {
+    return 0;
+  }
+  MemFileAsyncCompress *job = memfile->async_compress;
+  if (!job->done.load(std::memory_order_acquire)) {
+    std::unique_lock<std::mutex> lock(job->mutex);
+    job->cv.wait(lock, [&]() { return job->done.load(std::memory_order_acquire); });
+  }
+  return finish_async_job(memfile, job);
+}
+
+size_t BLO_memfile_poll_compression_saved(MemFile *memfile)
+{
+  if (memfile == nullptr || memfile->async_compress == nullptr) {
+    return 0;
+  }
+  MemFileAsyncCompress *job = memfile->async_compress;
+  if (!job->done.load(std::memory_order_acquire)) {
+    return 0;
+  }
+  return finish_async_job(memfile, job);
+}
+
+size_t BLO_memfile_compress_cold(MemFile *memfile)
+{
+  if (memfile == nullptr) {
+    return 0;
+  }
+  if (memfile->async_compress != nullptr) {
+    return BLO_memfile_wait_compression(memfile);
+  }
+  if (memfile->has_compressed_chunks) {
+    return 0;
+  }
+  bool any_compressed = false;
+  const size_t total_saved = compress_chunks_parallel(memfile, &any_compressed);
   if (any_compressed) {
+    memfile->size = (memfile->size >= total_saved) ? (memfile->size - total_saved) : 0;
     memfile->has_compressed_chunks = true;
   }
   return total_saved;
@@ -304,6 +595,7 @@ size_t BLO_memfile_compress_cold(MemFile *memfile)
 
 void BLO_memfile_decompress(MemFile *memfile)
 {
+  BLO_memfile_wait_compression(memfile);
   if (memfile == nullptr || !memfile->has_compressed_chunks) {
     return;
   }
@@ -353,6 +645,8 @@ MemFileSharedStorage::~MemFileSharedStorage()
 
 void BLO_memfile_merge(MemFile *first, MemFile *second)
 {
+  BLO_memfile_wait_compression(first);
+  BLO_memfile_wait_compression(second);
   /* We use this mapping to store the memory buffers from second memfile chunks which are not owned
    * by it (i.e. shared with some previous memory steps). */
   Map<const char *, MemFileChunk *> buffer_to_second_memchunk;
@@ -386,6 +680,7 @@ void BLO_memfile_merge(MemFile *first, MemFile *second)
 
 void BLO_memfile_clear_future(MemFile *memfile)
 {
+  BLO_memfile_wait_compression(memfile);
   for (MemFileChunk &chunk : memfile->chunks) {
     chunk.is_identical_future = false;
   }
@@ -398,8 +693,11 @@ void BLO_memfile_write_init(WriteData *wd,
 {
   wd->use_memfile = true;
 
-  if (reference_memfile != nullptr && reference_memfile->has_compressed_chunks) {
-    BLO_memfile_decompress(reference_memfile);
+  if (reference_memfile != nullptr) {
+    BLO_memfile_wait_compression(reference_memfile);
+    if (reference_memfile->has_compressed_chunks) {
+      BLO_memfile_decompress(reference_memfile);
+    }
   }
 
   mem_data->written_memfile = written_memfile;
@@ -630,6 +928,7 @@ static void undo_close(FileReader *reader)
 
 FileReader *BLO_memfile_new_filereader(MemFile *memfile, int undo_direction)
 {
+  BLO_memfile_wait_compression(memfile);
   UndoReader *undo = MEM_new_zeroed<UndoReader>(__func__);
 
   undo->memfile = memfile;

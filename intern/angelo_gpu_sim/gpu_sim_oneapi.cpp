@@ -1034,11 +1034,346 @@ static int32_t oneapi_crowd_rvo(const AngeloCrowdRvoDesc *d, float *inout_pos, f
   }
 }
 
+static int32_t oneapi_whitewater(const AngeloWhitewaterDesc *d,
+                                 const float *liq_pos,
+                                 const float *liq_vel,
+                                 float *out_ww_pos,
+                                 float *out_ww_vel,
+                                 int32_t *out_ww_type,
+                                 float *out_ww_life,
+                                 int32_t *out_ww_count)
+{
+  OneApiState &st = get_oneapi();
+  if (!st.ready || !st.q) return -30;
+  std::lock_guard<std::mutex> lk(st.mtx);
+  try {
+    const int32_t np = d->num_liquid;
+    const float h = std::max(0.02f, d->h);
+    const float inv_h = 1.0f / h;
+    const float h2 = h * h;
+    constexpr uint32_t kHS = 16384u;
+    std::vector<int32_t> head(kHS, -1), next_p(static_cast<size_t>(np), -1);
+    auto safe_cell = [](float v, float ih) -> int32_t {
+      if (!std::isfinite(v) || !std::isfinite(ih)) return 0;
+      float s = v * ih;
+      if (!std::isfinite(s)) return 0;
+      return static_cast<int32_t>(std::max(-100000.0f, std::min(100000.0f, std::floor(s))));
+    };
+    for (int32_t i = 0; i < np; ++i) {
+      int32_t cx = safe_cell(liq_pos[i * 3 + 0], inv_h);
+      int32_t cy = safe_cell(liq_pos[i * 3 + 1], inv_h);
+      int32_t cz = safe_cell(liq_pos[i * 3 + 2], inv_h);
+      uint32_t b = (uint32_t(cx) * 73856093u ^ uint32_t(cy) * 19349663u ^ uint32_t(cz) * 83492791u) & (kHS - 1u);
+      next_p[i] = head[b];
+      head[b] = i;
+    }
+    const size_t p3b = static_cast<size_t>(np) * 3 * sizeof(float);
+    const size_t f1b = static_cast<size_t>(np) * sizeof(float);
+    const size_t i1b = static_cast<size_t>(np) * sizeof(int32_t);
+    const size_t hb = kHS * sizeof(int32_t);
+    ScopedUsm<float> dpos(st, static_cast<size_t>(np) * 3), dvel(st, static_cast<size_t>(np) * 3), dscore(st, static_cast<size_t>(np)), dnrm(st, static_cast<size_t>(np) * 3);
+    ScopedUsm<int32_t> dhead(st, kHS), dnext(st, static_cast<size_t>(np)), dkind(st, static_cast<size_t>(np));
+    if (!dpos.ptr || !dvel.ptr || !dhead.ptr || !dnext.ptr || !dscore.ptr || !dkind.ptr || !dnrm.ptr) return -31;
+    st.q->memcpy(dpos.ptr, liq_pos, p3b);
+    st.q->memcpy(dvel.ptr, liq_vel, p3b);
+    st.q->memcpy(dhead.ptr, head.data(), hb);
+    st.q->memcpy(dnext.ptr, next_p.data(), i1b);
+    st.q->wait();
+    const float ta_lo = std::max(0.05f, d->trapped_air_thresh), ta_hi = ta_lo * 2.6f;
+    const float wc_lo = std::max(0.05f, d->wave_crest_thresh), wc_hi = wc_lo * 2.5f;
+    const float ke_lo = std::max(0.05f, d->kinetic_thresh), ke_hi = ke_lo * 3.0f;
+    const float *p_d = static_cast<const float *>(dpos.ptr);
+    const float *v_d = static_cast<const float *>(dvel.ptr);
+    const int32_t *h_d = static_cast<const int32_t *>(dhead.ptr);
+    const int32_t *n_d = static_cast<const int32_t *>(dnext.ptr);
+    float *sc_d = static_cast<float *>(dscore.ptr);
+    int32_t *kd_d = static_cast<int32_t *>(dkind.ptr);
+    float *nr_d = static_cast<float *>(dnrm.ptr);
+    st.q->parallel_for(sycl::range<1>(static_cast<size_t>(np)), [=](sycl::id<1> id) {
+      int32_t i = static_cast<int32_t>(id[0]);
+      float px = p_d[i * 3 + 0], py = p_d[i * 3 + 1], pz = p_d[i * 3 + 2];
+      float vx = v_d[i * 3 + 0], vy = v_d[i * 3 + 1], vz = v_d[i * 3 + 2];
+      float speed2 = vx * vx + vy * vy + vz * vz;
+      auto ramp = [](float val, float lo, float hi) {
+        return sycl::clamp((val - lo) / sycl::max(1e-5f, hi - lo), 0.0f, 1.0f);
+      };
+      float ke_pot = ramp(speed2, ke_lo, ke_hi);
+      int32_t cx0 = static_cast<int32_t>(sycl::clamp(sycl::floor(px * inv_h), -100000.0f, 100000.0f));
+      int32_t cy0 = static_cast<int32_t>(sycl::clamp(sycl::floor(py * inv_h), -100000.0f, 100000.0f));
+      int32_t cz0 = static_cast<int32_t>(sycl::clamp(sycl::floor(pz * inv_h), -100000.0f, 100000.0f));
+      float vdiff_sum = 0.0f, nx = 0.0f, ny = 0.0f, nz = 0.0f, curv_sum = 0.0f;
+      int32_t nbr_count = 0;
+      for (int32_t dz = -1; dz <= 1; ++dz) {
+        for (int32_t dy = -1; dy <= 1; ++dy) {
+          for (int32_t dx = -1; dx <= 1; ++dx) {
+            uint32_t b = (uint32_t(cx0 + dx) * 73856093u ^ uint32_t(cy0 + dy) * 19349663u ^ uint32_t(cz0 + dz) * 83492791u) & (kHS - 1u);
+            int32_t j = h_d[b];
+            for (int32_t g = 0; j >= 0 && g < 48; ++g, j = n_d[j]) {
+              if (j == i) continue;
+              float rx = px - p_d[j * 3 + 0], ry = py - p_d[j * 3 + 1], rz = pz - p_d[j * 3 + 2];
+              float r2 = rx * rx + ry * ry + rz * rz;
+              if (r2 > 1e-10f && r2 < h2) {
+                float r = sycl::sqrt(r2), w = 1.0f - r * inv_h, inv_r = 1.0f / r;
+                float dvx = vx - v_d[j * 3 + 0], dvy = vy - v_d[j * 3 + 1], dvz = vz - v_d[j * 3 + 2];
+                float dvm = sycl::sqrt(dvx * dvx + dvy * dvy + dvz * dvz);
+                float align = (dvm > 1e-5f) ? ((dvx * rx + dvy * ry + dvz * rz) / (dvm * r)) : 0.0f;
+                vdiff_sum += dvm * (1.0f - align) * w;
+                nx += rx * inv_r * w; ny += ry * inv_r * w; nz += rz * inv_r * w;
+                curv_sum += w;
+                ++nbr_count;
+              }
+            }
+          }
+        }
+      }
+      float nlen = sycl::sqrt(nx * nx + ny * ny + nz * nz);
+      if (nlen > 1e-5f) { nx /= nlen; ny /= nlen; nz /= nlen; } else { nx = 0.0f; ny = 0.0f; nz = 1.0f; }
+      nr_d[i * 3 + 0] = nx; nr_d[i * 3 + 1] = ny; nr_d[i * 3 + 2] = nz;
+      float ta_pot = ramp(vdiff_sum, ta_lo, ta_hi);
+      float vlen = sycl::sqrt(speed2);
+      float crest = (vlen > 1e-5f && ((vx * nx + vy * ny + vz * nz) / vlen) > 0.15f) ? sycl::max(0.0f, 1.0f - curv_sum * 0.12f) : 0.0f;
+      float wc_pot = ramp(crest, wc_lo, wc_hi);
+      sc_d[i] = ke_pot * (ta_pot + wc_pot);
+      kd_d[i] = (nbr_count <= 5 && (vz > 0.25f || speed2 > ke_hi)) ? 1 : (nbr_count >= 16 ? 2 : 0);
+    });
+    std::vector<float> scores(static_cast<size_t>(np)), nrms(static_cast<size_t>(np) * 3);
+    std::vector<int32_t> kinds(static_cast<size_t>(np));
+    st.q->memcpy(scores.data(), dscore.ptr, f1b);
+    st.q->memcpy(kinds.data(), dkind.ptr, i1b);
+    st.q->memcpy(nrms.data(), dnrm.ptr, p3b);
+    st.q->wait();
+    int32_t count = 0;
+    const int32_t max_ww = d->max_whitewater;
+    const float dt = std::max(1e-4f, d->dt);
+    const int32_t steps = std::max(1, std::min(16, d->advect_steps));
+    const float drag = std::max(0.0f, std::min(1.0f, d->drag));
+    const float buoy = std::max(0.0f, d->foam_buoyancy);
+    for (int32_t i = 0; i < np && count < max_ww; ++i) {
+      float sc = scores[i];
+      if (sc < 0.08f) continue;
+      int32_t n_emit = std::min(max_ww - count, std::max(1, static_cast<int32_t>(std::round(sc * 3.0f))));
+      for (int32_t k = 0; k < n_emit; ++k) {
+        uint32_t hs = uint32_t(i * 2654435761u) ^ uint32_t((k + 1) * 2246822519u);
+        float px = liq_pos[i * 3 + 0] + ((float(hs & 1023u) / 1023.0f) - 0.5f) * h * 0.45f + nrms[i * 3 + 0] * (h * 0.12f);
+        float py = liq_pos[i * 3 + 1] + ((float((hs >> 10) & 1023u) / 1023.0f) - 0.5f) * h * 0.45f + nrms[i * 3 + 1] * (h * 0.12f);
+        float pz = liq_pos[i * 3 + 2] + ((float((hs >> 20) & 1023u) / 1023.0f) - 0.5f) * h * 0.35f + nrms[i * 3 + 2] * (h * 0.12f);
+        float vx = liq_vel[i * 3 + 0] + nrms[i * 3 + 0] * (0.25f * sc);
+        float vy = liq_vel[i * 3 + 1] + nrms[i * 3 + 1] * (0.25f * sc);
+        float vz = liq_vel[i * 3 + 2] + nrms[i * 3 + 2] * (0.35f * sc);
+        int32_t kind = kinds[i];
+        for (int32_t s = 0; s < steps; ++s) {
+          if (kind == 1) { vz -= 9.81f * dt; vx *= (1.0f - drag * 0.15f); vy *= (1.0f - drag * 0.15f); }
+          else if (kind == 2) { vz += buoy * 4.5f * dt; vx *= (1.0f - drag * 0.45f); vy *= (1.0f - drag * 0.45f); }
+          else { vx *= (1.0f - drag * 0.35f); vy *= (1.0f - drag * 0.35f); vz *= (1.0f - drag * 0.65f); }
+          px = std::max(d->domain_min[0], std::min(d->domain_max[0], px + vx * dt));
+          py = std::max(d->domain_min[1], std::min(d->domain_max[1], py + vy * dt));
+          pz = std::max(d->domain_min[2], std::min(d->domain_max[2], pz + vz * dt));
+        }
+        out_ww_pos[count * 3 + 0] = px; out_ww_pos[count * 3 + 1] = py; out_ww_pos[count * 3 + 2] = pz;
+        out_ww_vel[count * 3 + 0] = vx; out_ww_vel[count * 3 + 1] = vy; out_ww_vel[count * 3 + 2] = vz;
+        out_ww_type[count] = kind;
+        out_ww_life[count] = std::max(0.0f, std::min(1.0f, 0.35f + 0.65f * sc));
+        ++count;
+      }
+    }
+    *out_ww_count = count;
+    return ANGELO_GPUSIM_BACKEND_ONEAPI;
+  }
+  catch (...) {
+    return -32;
+  }
+}
+
+static int32_t oneapi_pbr_dirty_tiles(const AngeloPbrDirtyTilesDesc *d,
+                                      const int32_t *dirty_tiles,
+                                      const AngeloPbrLayerDesc *layers,
+                                      const float *curv_map,
+                                      const float *ao_map,
+                                      const float *thick_map,
+                                      const float *world_up_map,
+                                      const float *paint_rgba_stack,
+                                      const float *paint_rmh_stack,
+                                      float *inout_color_rgb,
+                                      float *inout_rough,
+                                      float *inout_metal,
+                                      float *inout_height,
+                                      float *inout_normal_rgb)
+{
+  OneApiState &st = get_oneapi();
+  if (!st.ready || !st.q) return -30;
+  std::lock_guard<std::mutex> lk(st.mtx);
+  try {
+    const int32_t res = d->resolution;
+    const int32_t ts = std::max(16, d->tile_size);
+    const int32_t tiles_per_side = (res + ts - 1) / ts;
+    std::vector<uint8_t> d_seen(static_cast<size_t>(tiles_per_side) * tiles_per_side, 0);
+    std::vector<uint8_t> n_seen(static_cast<size_t>(tiles_per_side) * tiles_per_side, 0);
+    std::vector<int32_t> valid_dt, norm_dt;
+    for (int32_t i = 0; i < d->num_dirty_tiles; ++i) {
+      int32_t tx = dirty_tiles[i * 2 + 0], ty = dirty_tiles[i * 2 + 1];
+      if (tx < 0 || ty < 0 || tx >= tiles_per_side || ty >= tiles_per_side) continue;
+      size_t k = static_cast<size_t>(ty) * tiles_per_side + tx;
+      if (!d_seen[k]) {
+        d_seen[k] = 1;
+        valid_dt.push_back(tx); valid_dt.push_back(ty);
+        for (int32_t oy = -1; oy <= 1; ++oy) {
+          for (int32_t ox = -1; ox <= 1; ++ox) {
+            int32_t nx = tx + ox, ny = ty + oy;
+            if (nx < 0 || ny < 0 || nx >= tiles_per_side || ny >= tiles_per_side) continue;
+            size_t nk = static_cast<size_t>(ny) * tiles_per_side + nx;
+            if (!n_seen[nk]) { n_seen[nk] = 1; norm_dt.push_back(nx); norm_dt.push_back(ny); }
+          }
+        }
+      }
+    }
+    const int32_t n_tiles = static_cast<int32_t>(valid_dt.size() / 2);
+    const int32_t n_norm = static_cast<int32_t>(norm_dt.size() / 2);
+    if (n_tiles < 1) return ANGELO_GPUSIM_BACKEND_ONEAPI;
+    const size_t n_px = static_cast<size_t>(res) * res;
+    const size_t sb = n_px * sizeof(float), rb = n_px * 3 * sizeof(float);
+    const size_t dtb = static_cast<size_t>(n_tiles) * 2 * sizeof(int32_t);
+    const size_t ntb = static_cast<size_t>(std::max(1, n_norm)) * 2 * sizeof(int32_t);
+    const size_t lb = static_cast<size_t>(d->num_layers) * sizeof(AngeloPbrLayerDesc);
+    const size_t p_cnt = (d->num_paint_slots > 0) ? (static_cast<size_t>(d->num_paint_slots) * n_px * 4) : 0;
+    const size_t pb = p_cnt * sizeof(float);
+
+    ScopedUsm<int32_t> b_dt(st, static_cast<size_t>(n_tiles) * 2), b_nt(st, static_cast<size_t>(std::max(1, n_norm)) * 2);
+    ScopedUsm<AngeloPbrLayerDesc> b_lay(st, static_cast<size_t>(std::max(1, d->num_layers)));
+    ScopedUsm<float> b_col(st, n_px * 3), b_rgh(st, n_px), b_mtl(st, n_px), b_hgt(st, n_px);
+    ScopedUsm<float> b_nrm(st, inout_normal_rgb ? n_px * 3 : 4);
+    ScopedUsm<float> b_c(st, curv_map ? n_px : 4), b_ao(st, ao_map ? n_px : 4), b_th(st, thick_map ? n_px : 4), b_wu(st, world_up_map ? n_px : 4);
+    ScopedUsm<float> b_pr(st, (paint_rgba_stack && p_cnt) ? p_cnt : 4), b_pm(st, (paint_rmh_stack && p_cnt) ? p_cnt : 4);
+    if (!b_dt.ptr || !b_nt.ptr || !b_lay.ptr || !b_col.ptr || !b_rgh.ptr || !b_mtl.ptr || !b_hgt.ptr ||
+        (inout_normal_rgb && !b_nrm.ptr) || (curv_map && !b_c.ptr) || (ao_map && !b_ao.ptr) ||
+        (thick_map && !b_th.ptr) || (world_up_map && !b_wu.ptr) ||
+        (paint_rgba_stack && pb && !b_pr.ptr) || (paint_rmh_stack && pb && !b_pm.ptr))
+    {
+      return -31;
+    }
+    st.q->memcpy(b_dt.ptr, valid_dt.data(), dtb);
+    if (inout_normal_rgb && n_norm > 0) st.q->memcpy(b_nt.ptr, norm_dt.data(), static_cast<size_t>(n_norm) * 2 * sizeof(int32_t));
+    st.q->memcpy(b_lay.ptr, layers, lb);
+    st.q->memcpy(b_col.ptr, inout_color_rgb, rb);
+    st.q->memcpy(b_rgh.ptr, inout_rough, sb);
+    st.q->memcpy(b_mtl.ptr, inout_metal, sb);
+    st.q->memcpy(b_hgt.ptr, inout_height, sb);
+    if (inout_normal_rgb) st.q->memcpy(b_nrm.ptr, inout_normal_rgb, rb);
+    if (curv_map) st.q->memcpy(b_c.ptr, curv_map, sb);
+    if (ao_map) st.q->memcpy(b_ao.ptr, ao_map, sb);
+    if (thick_map) st.q->memcpy(b_th.ptr, thick_map, sb);
+    if (world_up_map) st.q->memcpy(b_wu.ptr, world_up_map, sb);
+    if (paint_rgba_stack && pb) st.q->memcpy(b_pr.ptr, paint_rgba_stack, pb);
+    if (paint_rmh_stack && pb) st.q->memcpy(b_pm.ptr, paint_rmh_stack, pb);
+    st.q->wait();
+
+    const int32_t *dt_d = static_cast<const int32_t *>(b_dt.ptr);
+    const AngeloPbrLayerDesc *lay_d = static_cast<const AngeloPbrLayerDesc *>(b_lay.ptr);
+    const float *c_d = curv_map ? static_cast<const float *>(b_c.ptr) : nullptr;
+    const float *ao_d = ao_map ? static_cast<const float *>(b_ao.ptr) : nullptr;
+    const float *th_d = thick_map ? static_cast<const float *>(b_th.ptr) : nullptr;
+    const float *wu_d = world_up_map ? static_cast<const float *>(b_wu.ptr) : nullptr;
+    const float *pr_d = (paint_rgba_stack && pb) ? static_cast<const float *>(b_pr.ptr) : nullptr;
+    const float *pm_d = (paint_rmh_stack && pb) ? static_cast<const float *>(b_pm.ptr) : nullptr;
+    float *col_d = static_cast<float *>(b_col.ptr);
+    float *rgh_d = static_cast<float *>(b_rgh.ptr);
+    float *mtl_d = static_cast<float *>(b_mtl.ptr);
+    float *hgt_d = static_cast<float *>(b_hgt.ptr);
+    const int32_t n_lay = d->num_layers, n_slots = d->num_paint_slots;
+    const float br = d->base_rgb[0], bg = d->base_rgb[1], bb = d->base_rgb[2];
+    const float brgh = d->base_rough, bmtl = d->base_metal, bhgt = d->base_height;
+
+    st.q->parallel_for(sycl::range<3>(static_cast<size_t>(n_tiles), static_cast<size_t>(ts), static_cast<size_t>(ts)), [=](sycl::id<3> id) {
+      int32_t ti = static_cast<int32_t>(id[0]), ly = static_cast<int32_t>(id[1]), lx = static_cast<int32_t>(id[2]);
+      int32_t x = dt_d[ti * 2 + 0] * ts + lx, y = dt_d[ti * 2 + 1] * ts + ly;
+      if (x < 0 || y < 0 || x >= res || y >= res) return;
+      size_t idx = static_cast<size_t>(y) * res + x;
+      float v_norm = float(y) / float(sycl::max(1, res - 1));
+      float cr = br, cg = bg, cb = bb, rgh = brgh, mtl = bmtl, hgt = bhgt;
+      auto blend = [](float dst, float src, int32_t mode) {
+        if (mode == 1) return dst * src;
+        if (mode == 2) return sycl::clamp(dst + src, 0.0f, 1.0f);
+        if (mode == 3) return 1.0f - (1.0f - dst) * (1.0f - src);
+        if (mode == 4) return (dst < 0.5f) ? (2.0f * dst * src) : (1.0f - 2.0f * (1.0f - dst) * (1.0f - src));
+        return src;
+      };
+      for (int32_t li = 0; li < n_lay; ++li) {
+        AngeloPbrLayerDesc L = lay_d[li];
+        float mask = 1.0f, thr = sycl::clamp(L.mask_threshold, 0.0f, 1.0f), ctr = sycl::max(0.05f, L.mask_contrast);
+        if (L.mask_kind == 1 && c_d) mask = sycl::clamp(((c_d[idx] - thr) / sycl::max(0.05f, 1.0f - thr)) * ctr, 0.0f, 1.0f);
+        else if (L.mask_kind == 2 && ao_d) mask = sycl::clamp(((thr - ao_d[idx]) / sycl::max(0.05f, thr)) * ctr, 0.0f, 1.0f);
+        else if (L.mask_kind == 3 && th_d) mask = sycl::clamp(th_d[idx] * ctr, 0.0f, 1.0f);
+        else if (L.mask_kind == 4 && wu_d) mask = sycl::clamp(((wu_d[idx] - thr) / sycl::max(0.05f, 1.0f - thr)) * ctr, 0.0f, 1.0f);
+        else if (L.mask_kind == 5 && c_d) {
+          float streak = 0.5f + 0.5f * sycl::sin(float(x) * 0.23f + float(li) * 1.7f);
+          mask = sycl::clamp(((c_d[idx] - thr * 0.85f) * (1.0f - 0.35f * v_norm) * (0.65f + 0.35f * streak)) * ctr, 0.0f, 1.0f);
+        }
+        if (L.mask_invert) mask = 1.0f - mask;
+        float sr = L.base_rgb[0], sg = L.base_rgb[1], sb_v = L.base_rgb[2], s_rgh = L.roughness, s_mtl = L.metallic, s_hgt = L.height_val;
+        if (L.has_paint_rgba && pr_d && L.paint_slot >= 0 && L.paint_slot < n_slots) {
+          size_t base = (static_cast<size_t>(L.paint_slot) * n_px + idx) * 4u;
+          sr = pr_d[base + 0]; sg = pr_d[base + 1]; sb_v = pr_d[base + 2]; mask *= sycl::clamp(pr_d[base + 3], 0.0f, 1.0f);
+        }
+        if (L.has_paint_rmh && pm_d && L.paint_slot >= 0 && L.paint_slot < n_slots) {
+          size_t base = (static_cast<size_t>(L.paint_slot) * n_px + idx) * 4u;
+          s_rgh = pm_d[base + 0]; s_mtl = pm_d[base + 1]; s_hgt = pm_d[base + 2];
+        }
+        float alpha = sycl::clamp(mask * L.opacity, 0.0f, 1.0f);
+        if (L.blend_mode == 5) {
+          float band = sycl::max(0.01f, L.height_blend_contrast), hs = s_hgt + alpha, hd = hgt + (1.0f - alpha);
+          float mh = sycl::max(hs, hd) - band, ws = sycl::max(0.0f, hs - mh), wd = sycl::max(0.0f, hd - mh);
+          alpha = (ws + wd > 1e-6f) ? (ws / (ws + wd)) : alpha;
+        }
+        if (alpha <= 1e-6f) continue;
+        float inv_a = 1.0f - alpha;
+        cr = sycl::clamp(cr * inv_a + blend(cr, sr, L.blend_mode) * alpha, 0.0f, 1.0f);
+        cg = sycl::clamp(cg * inv_a + blend(cg, sg, L.blend_mode) * alpha, 0.0f, 1.0f);
+        cb = sycl::clamp(cb * inv_a + blend(cb, sb_v, L.blend_mode) * alpha, 0.0f, 1.0f);
+        rgh = sycl::clamp(rgh * inv_a + blend(rgh, s_rgh, L.blend_mode) * alpha, 0.0f, 1.0f);
+        mtl = sycl::clamp(mtl * inv_a + blend(mtl, s_mtl, L.blend_mode) * alpha, 0.0f, 1.0f);
+        hgt = sycl::clamp(hgt * inv_a + blend(hgt, s_hgt, L.blend_mode) * alpha, 0.0f, 1.0f);
+      }
+      col_d[idx * 3 + 0] = cr; col_d[idx * 3 + 1] = cg; col_d[idx * 3 + 2] = cb;
+      rgh_d[idx] = rgh; mtl_d[idx] = mtl; hgt_d[idx] = hgt;
+    });
+    if (inout_normal_rgb && n_norm > 0) {
+      const int32_t *nt_d = static_cast<const int32_t *>(b_nt.ptr);
+      float *nrm_d = static_cast<float *>(b_nrm.ptr);
+      const float nstr = (d->normal_strength > 0.0f) ? d->normal_strength : 2.4f;
+      st.q->parallel_for(sycl::range<3>(static_cast<size_t>(n_norm), static_cast<size_t>(ts), static_cast<size_t>(ts)), [=](sycl::id<3> id) {
+        int32_t ti = static_cast<int32_t>(id[0]), ly = static_cast<int32_t>(id[1]), lx = static_cast<int32_t>(id[2]);
+        int32_t x = nt_d[ti * 2 + 0] * ts + lx, y = nt_d[ti * 2 + 1] * ts + ly;
+        if (x < 0 || y < 0 || x >= res || y >= res) return;
+        int32_t xm = sycl::max(0, x - 1), xp = sycl::min(res - 1, x + 1);
+        int32_t ym = sycl::max(0, y - 1), yp = sycl::min(res - 1, y + 1);
+        float dhx = (hgt_d[static_cast<size_t>(y) * res + xp] - hgt_d[static_cast<size_t>(y) * res + xm]) * nstr;
+        float dhy = (hgt_d[static_cast<size_t>(yp) * res + x] - hgt_d[static_cast<size_t>(ym) * res + x]) * nstr;
+        float inv_l = sycl::rsqrt(dhx * dhx + dhy * dhy + 1.0f);
+        size_t idx = static_cast<size_t>(y) * res + x;
+        nrm_d[idx * 3 + 0] = sycl::clamp(0.5f * (-dhx * inv_l) + 0.5f, 0.0f, 1.0f);
+        nrm_d[idx * 3 + 1] = sycl::clamp(0.5f * (-dhy * inv_l) + 0.5f, 0.0f, 1.0f);
+        nrm_d[idx * 3 + 2] = sycl::clamp(0.5f * inv_l + 0.5f, 0.0f, 1.0f);
+      });
+    }
+    st.q->memcpy(inout_color_rgb, b_col.ptr, rb);
+    st.q->memcpy(inout_rough, b_rgh.ptr, sb);
+    st.q->memcpy(inout_metal, b_mtl.ptr, sb);
+    st.q->memcpy(inout_height, b_hgt.ptr, sb);
+    if (inout_normal_rgb) st.q->memcpy(inout_normal_rgb, b_nrm.ptr, rb);
+    st.q->wait();
+    return ANGELO_GPUSIM_BACKEND_ONEAPI;
+  }
+  catch (...) {
+    return -32;
+  }
+}
+
 }  // namespace
 
 extern "C" {
 
 static const AngeloGpuSimBackendVTable kOneApiVTable = {
+    ANGELO_GPUSIM_VTABLE_ABI_VERSION,
+    static_cast<uint32_t>(sizeof(AngeloGpuSimBackendVTable)),
     oneapi_available,
     oneapi_purge_pool,
     oneapi_pool_stats,
@@ -1053,9 +1388,11 @@ static const AngeloGpuSimBackendVTable kOneApiVTable = {
     oneapi_retopo_smooth,
     nullptr, /* uv_pack falls back to parallel 64-bit bitmask CPU */
     oneapi_proc_dag,
+    oneapi_whitewater,
+    oneapi_pbr_dirty_tiles,
 };
 
-ANGELO_GPUSIM_API const AngeloGpuSimBackendVTable *angelo_gpu_sim_oneapi_get_vtable(void)
+ANGELO_GPUSIM_API const AngeloGpuSimBackendVTable *angelo_gpu_sim_oneapi_get_vtable_v2(void)
 {
   return &kOneApiVTable;
 }

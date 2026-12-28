@@ -74,12 +74,93 @@ def export_sparse_smoke_vdb(dens_3d, temp_3d, domain_size_m, out_path):
     }
 
 
-def materialize_smoke_vdb_volume(scene, name, vdb_path, domain_size_m, blackbody=True):
-    """Create a native Blender Volume object streaming a sparse OpenVDB .vdb file with Principled Volume."""
+def export_sparse_smoke_vdb_sequence(
+    frame_grids,
+    domain_size_m,
+    out_dir,
+    *,
+    prefix="smoke",
+    frame_start=1,
+    fps=24.0,
+    params=None,
+    backend="CPU",
+):
+    """Write an animated per-frame sparse OpenVDB sequence (``<prefix>_0001.vdb ..``) + cache manifest."""
+    try:
+        import openvdb
+    except ImportError:
+        return None
+    from .studios.sim_cache.store import SimCacheStore
+    from .v300_path_guard import safe_filename
+
+    root_dir = require_write_path(out_dir)
+    safe_prefix = safe_filename(prefix, fallback="smoke")
+    store = SimCacheStore(root_dir)
+    seq_dir = store.domain_dir("SMOKE", safe_prefix)
+    require_write_path(seq_dir)
+    seq_dir.mkdir(parents=True, exist_ok=True)
+    # Remove any stale trailing frames from a prior longer bake with the same prefix.
+    for old_vdb in seq_dir.glob(f"{safe_prefix}_*.vdb"):
+        if old_vdb.is_file():
+            try:
+                old_vdb.unlink()
+            except OSError:
+                pass
+    written = []
+    total_active = 0
+    for idx, (dens_3d, temp_3d) in enumerate(frame_grids):
+        fnum = int(frame_start) + idx
+        fpath = seq_dir / f"{safe_prefix}_{fnum:04d}.vdb"
+        info = export_sparse_smoke_vdb(dens_3d, temp_3d, domain_size_m, str(fpath))
+        if info is not None:
+            written.append(fpath)
+            total_active += int(info.get("active_voxels", 0))
+    manifest = store.write_manifest(
+        "SMOKE",
+        safe_prefix,
+        params=params or {"domain_size_m": domain_size_m, "frames": len(written)},
+        frame_files=written,
+        frame_start=frame_start,
+        fps=fps,
+        backend=backend,
+        extra={"is_sequence": True, "total_active_voxels": total_active},
+    )
+    return {
+        "vdb_dir": str(seq_dir),
+        "first_vdb_path": str(written[0]) if written else "",
+        "frame_count": len(written),
+        "frame_start": int(frame_start),
+        "total_bytes": int(manifest["total_bytes"]),
+        "total_active_voxels": total_active,
+        "manifest": manifest,
+    }
+
+
+def materialize_smoke_vdb_volume(
+    scene,
+    name,
+    vdb_path,
+    domain_size_m,
+    blackbody=True,
+    *,
+    is_sequence=False,
+    frame_duration=1,
+    frame_start=1,
+):
+    """Create a native Blender Volume object streaming a single or animated OpenVDB .vdb sequence."""
     vol = bpy.data.volumes.new(f"{name}_VDB")
     vol.filepath = str(vdb_path)
-    vol.is_sequence = False
+    vol.is_sequence = bool(is_sequence)
+    if is_sequence:
+        vol.frame_duration = max(1, int(frame_duration))
+        vol.frame_start = int(frame_start)
+        vol.frame_offset = 0
+        if hasattr(vol, "sequence_mode"):
+            vol.sequence_mode = "CLIP"
     obj = bpy.data.objects.new(name, vol)
+    obj["angelo_sim_domain"] = "SMOKE"
+    obj["angelo_sim_cache_path"] = str(vdb_path)
+    obj["angelo_sim_is_sequence"] = bool(is_sequence)
     half = 0.5 * float(domain_size_m)
     obj.location = (-half, -half, 0.0)
     scene.collection.objects.link(obj)

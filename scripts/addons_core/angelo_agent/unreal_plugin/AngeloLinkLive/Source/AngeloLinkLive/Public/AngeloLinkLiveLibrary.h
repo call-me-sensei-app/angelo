@@ -65,4 +65,12 @@ public:
 	/** Enable or disable live ComplexAsSimple collision updates on preview dynamic meshes for PIE walkthroughs. */
 	UFUNCTION(BlueprintCallable, Category = "Angelo Link")
 	static void SetPlaySyncCollision(bool bEnabled);
+
+	/** Register an AGCT v1 binary base-cage topology handshake for exact Blender-to-Unreal cage correspondence. Returns 0 on success or -1 with Error. */
+	UFUNCTION(BlueprintCallable, Category = "Angelo Link")
+	static int32 SetPreviewCageTopology(const FString& TopoBinPath, const FString& ObjectName, FString& Error);
+
+	/** Update active preview meshes in place from an AGCD v1 binary base-cage delta file with optional Unreal subdivision. */
+	UFUNCTION(BlueprintCallable, Category = "Angelo Link")
+	static int32 UpdatePreviewCage(const FString& CageBinPath, int32 SubdivLevel, FString& Error);
 };

@@ -15,6 +15,7 @@ import numpy as np
 from . import cloth_refit_pipeline as refit
 from . import garment_pattern_io as pat_io
 from . import garment_studio_pipeline as gpipe
+from . import gltf_morph
 from . import policy_deny_read
 from . import ref_sandbox_build as build
 from .cloth_refit_weights import find_body_armature
@@ -190,7 +191,7 @@ def _import_3d_file(scene, path):
     before = set(scene.objects)
     with bpy.context.temp_override(scene=scene):
         if ext in (".glb", ".gltf"):
-            bpy.ops.import_scene.gltf(filepath=str(path))
+            bpy.ops.import_scene.gltf(filepath=str(path), **gltf_morph.import_options(path))
         elif ext == ".obj":
             bpy.ops.wm.obj_import(filepath=str(path))
         elif ext == ".fbx":

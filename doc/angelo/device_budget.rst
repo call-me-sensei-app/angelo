@@ -65,3 +65,40 @@ The verdict
 Every set budget gives a row with ``value``, ``budget``, ``ratio`` and ``passed``. The check passes only when at
 least one budget is set (or ``max_texture_size``) and nothing fails; with none set, ``passed`` is ``null``, never a
 pass. Results name files and images, never local paths.
+
+Automatic export evaluation
+===========================
+
+``scripts/addons_core/angelo_agent/device_budget_eval.py`` runs the device budget check automatically across GLB,
+VRM, and FBX exports (``engine_export``, ``vrm_export``, and ``v330_asset_io_commit`` / ``asset_export``) without
+modifying the shipped profiles.
+
+Profile discovery and precedence
+--------------------------------
+
+Profiles are discovered across three folders from lowest to highest precedence (a later folder replaces a profile
+with the same ``id``), consistently across macOS, Windows, and Linux:
+
+1. **Shipped device classes**: ``angelo_agent/device_profiles/``.
+2. **User configuration**: ``<config>/device_profiles/`` (macOS ``~/Library/Application Support/Angelo/<series>/config/device_profiles``,
+   Windows ``%APPDATA%\Angelo\<series>\config\device_profiles``, Linux ``$XDG_CONFIG_HOME/angelo/<series>/config/device_profiles``).
+3. **Project folder**: ``<project>/device_profiles/`` beside the open ``.blend`` or explicit ``project_dir``.
+
+Selection order: an explicit ``device_profile`` argument or ``ANGELO_DEVICE_PROFILE`` environment variable wins;
+otherwise Angelo picks the highest-precedence user/project profile that defines at least one budget limit, falling
+back to the shipped ``phone-ios-60fps`` class. Because shipped classes leave every budget ``null``, an unconfigured
+project reports ``status: "no_budget_set"``, ``passed: null``, and a non-warning ``device_budget_unset`` info finding
+instead of pretending a pass.
+
+GLB/VRM and FBX/scene measurement
+---------------------------------
+
+* **GLB and VRM exports** (``evaluate_glb_export``) measure the written binary directly via ``device_budget.measure_bytes``.
+* **FBX and non-GLB scene exports** (``measure_scene_objects`` / ``evaluate_scene_export``) measure exported Blender
+  objects directly: triangles, vertices, material draw calls, shader-graph texture roles (``base_color``, ``normal``,
+  ``metallic_roughness``, ``emissive``, ``occlusion``, ``other``), armature bone counts, per-vertex skin influences,
+  shape-key morph targets, and decoded animation clip memory.
+
+Any exceeded metric or texture exceeding ``max_texture_size`` produces ``code: "device_budget_exceeded"`` warning
+findings naming the profile, measured value, limit, ratio, and top texture contributors, surfaced in the export
+report's ``device_budget`` block and ``warnings`` / ``readback.findings``.

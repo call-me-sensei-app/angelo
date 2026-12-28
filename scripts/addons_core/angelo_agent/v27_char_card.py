@@ -11,6 +11,7 @@ from . import (
     studio_card_controls as ctrl,
     studio_command_palette as pal,
 )
+from .studios.hair_dynamics import card_section as hd_sec
 from .ui_kit_field import FieldState
 from .ui_text import iface_, is_rtl, join, language, n_
 
@@ -31,7 +32,7 @@ OUT_LABEL = n_("Neural Export Folder")
 OUT_PH = n_("Project Exports/Neural folder")
 TIME_OP_LABEL = n_("Time Editor Operation")
 CLIP_A_LABEL = n_("Body / Clip A Action")
-CLIP_A_PH = n_("Primary Blender Action name")
+CLIP_A_PH = n_("Primary Action name")
 CLIP_B_LABEL = n_("Clip B Action (Stitch / Crossfade)")
 CLIP_B_PH = n_("Second Action to align or crossfade")
 FACE_ACT_LABEL = n_("Face / Lip Action (Layer Clips)")
@@ -56,41 +57,28 @@ FLESH_BTN = n_("Flesh Inertia Sim")
 TIME_BTN = n_("Apply Time Editor")
 DONE = n_("Done")
 
-TABS = (("CHAR", TAB_CHAR), ("TIME_EDITOR", TAB_TIME))
+TABS = (("CHAR", TAB_CHAR), ("HAIR_DYNAMICS", hd_sec.TAB_HAIR_DYN), ("TIME_EDITOR", TAB_TIME))
 CREATURE_CHOICES = (
-    ("QUADRUPED", n_("Quadruped (4 Legs)")),
-    ("ARACHNID", n_("Arachnid (8 Legs)")),
-    ("HEXAPOD", n_("Hexapod (6 Legs)")),
-    ("WINGED_CREATURE", n_("Winged Creature")),
+    ("QUADRUPED", n_("Quadruped (4 Legs)")), ("ARACHNID", n_("Arachnid (8 Legs)")),
+    ("HEXAPOD", n_("Hexapod (6 Legs)")), ("WINGED_CREATURE", n_("Winged Creature")),
     ("SERPENTINE", n_("Serpentine Spine")),
 )
-GROOM_CHOICES = (
-    ("REALISTIC_HAIR", n_("Hair")),
-    ("FUR_COAT", n_("Fur Coat")),
-    ("PROCEDURAL_FEATHERS", n_("Feathers")),
-)
+GROOM_CHOICES = (("REALISTIC_HAIR", n_("Hair")), ("FUR_COAT", n_("Fur Coat")), ("PROCEDURAL_FEATHERS", n_("Feathers")))
 TISSUE_CHOICES = (
-    ("MUSCLE_FIRM", n_("Firm Muscle")),
-    ("ADIPOSE_SOFT", n_("Soft Tissue")),
-    ("CHEEK_JIGGLE", n_("Cheek Jiggle")),
-    ("CUSTOM", n_("Custom")),
+    ("MUSCLE_FIRM", n_("Firm Muscle")), ("ADIPOSE_SOFT", n_("Soft Tissue")),
+    ("CHEEK_JIGGLE", n_("Cheek Jiggle")), ("CUSTOM", n_("Custom")),
 )
 TIME_OP_CHOICES = (
-    ("STITCH_ROOT_MOTION", n_("Stitch Root Motion")),
-    ("CROSSFADE", n_("Crossfade Clips")),
-    ("LAYER_CLIPS", n_("Layer Body + Face + Camera")),
-    ("TIME_WARP", n_("Time Warp")),
+    ("STITCH_ROOT_MOTION", n_("Stitch Root Motion")), ("CROSSFADE", n_("Crossfade Clips")),
+    ("LAYER_CLIPS", n_("Layer Body + Face + Camera")), ("TIME_WARP", n_("Time Warp")),
     ("BAKE_TIMELINE", n_("Bake Timeline")),
 )
 SLIDER_SPECS = {
-    "strand_count": ("strand_count", 16, 512, 16),
-    "child_mult": ("child_mult", 1, 32, 2),
-    "hair_length": ("hair_length", 0.05, 1.5, 0.05),
-    "inertia_scale": ("inertia_scale", 0.1, 3.0, 0.1),
-    "blend_frames": ("blend_frames", 0, 30, 1),
-    "face_offset": ("face_offset", -120, 120, 1),
-    "camera_offset": ("camera_offset", -120, 120, 1),
-    "speed_scale": ("speed_scale", 0.25, 3.0, 0.05),
+    "strand_count": ("strand_count", 16, 512, 16), "child_mult": ("child_mult", 1, 32, 2),
+    "hair_length": ("hair_length", 0.05, 1.5, 0.05), "inertia_scale": ("inertia_scale", 0.1, 3.0, 0.1),
+    "blend_frames": ("blend_frames", 0, 30, 1), "face_offset": ("face_offset", -120, 120, 1),
+    "camera_offset": ("camera_offset", -120, 120, 1), "speed_scale": ("speed_scale", 0.25, 3.0, 0.05),
+    **hd_sec.HAIR_DYN_SLIDERS,
 }
 CHIP_DONE, CHIP_WARN, ERROR_KIND = "done", "needs_you", "error"  # i18n: status kinds
 SESSION = {"collapsed": None, "anchor": None}
@@ -120,12 +108,23 @@ class Snapshot:
     default_camera_action: str = ""
     default_face_mesh: str = ""
     default_camera_obj: str = ""
+    groom_name: str = ""
+    groom_guides: int = 0
+    hair_dyn_configured: bool = False
+    hair_dyn_surface: str = ""
+    hair_dyn_colliders: int = 0
+    hair_dyn_substeps: int = 0
+    hair_dyn_baked_frames: int = 0
+    hair_dyn_stale: bool = False
+    hair_dyn_has_extra_sel: bool = False
 
 
 class V27CharCard(kit.BaseCard):
     kind, modal, priority, cancel_action, outside_dismisses = KIND, False, 30, "done", False
     drag_action = "move"
-    scene_actions = frozenset({"creature_rig", "groom_hair", "mesh_to_hair", "export_groom_abc", "neural_train", "flesh_sim", "time_editor"})
+    scene_actions = frozenset({
+        "creature_rig", "groom_hair", "mesh_to_hair", "export_groom_abc", "neural_train", "flesh_sim", "time_editor",
+    }) | hd_sec.HAIR_DYN_ACTIONS
 
     def __init__(self, source):
         self.source = source
@@ -148,6 +147,7 @@ class V27CharCard(kit.BaseCard):
         self.export_onnx = True
         self.hair_cards_mode = False
         self.facial_hair_mode = False
+        hd_sec.init_hair_dyn_state(self)
         self.output_field = FieldState()
         self.clip_a_field = FieldState()
         self.clip_b_field = FieldState()
@@ -213,6 +213,7 @@ class V27CharCard(kit.BaseCard):
             self.sync_layer_speeds, self.face_mesh, self.camera_obj, self.hair_cards_mode, self.facial_hair_mode, self.export_onnx,
             tuple((fs.text, fs.editing) for fs in self._fields.values()),
             self.open_choice, self.status, self.error, self.fold.folded, SESSION["anchor"], self._version, language(),
+            hd_sec.hair_dyn_version_key(self, snap),
         )
 
     def layout(self, view, region_w, region_h, scale, ui):
@@ -248,8 +249,10 @@ class V27CharCard(kit.BaseCard):
         b.title_handle(self.drag_action, b.header_bottom, click=None)
         b.y = b.header_bottom + 4 * b.s
         has_mesh = bool(snap.mesh_name)
-        chips = [(CHIP_DONE if has_mesh else CHIP_WARN,
-                  iface_(CHIP_SEL, name=snap.mesh_name) if has_mesh else iface_(CHIP_NONE))]
+        target_label = snap.groom_name if (self.tab == "HAIR_DYNAMICS" and snap.groom_name) else (snap.mesh_name or snap.groom_name)
+        has_any = bool(target_label)
+        chips = [(CHIP_DONE if has_any else CHIP_WARN,
+                  iface_(CHIP_SEL, name=target_label) if has_any else iface_(CHIP_NONE))]
         if snap.armature_name:
             chips.append((CHIP_DONE, iface_(CHIP_ARM, name=snap.armature_name)))
         b.chips(chips)
@@ -267,6 +270,8 @@ class V27CharCard(kit.BaseCard):
             b.gap(5)
         if self.tab == "CHAR":
             self._build_char(b, has_mesh)
+        elif self.tab == "HAIR_DYNAMICS":
+            hd_sec.build_hair_dynamics_section(self, b, snap)
         else:
             self._build_time_editor(b, snap)
         b.collapse_button("collapse", False)
@@ -456,37 +461,30 @@ class V27CharCard(kit.BaseCard):
             self.hair_cards_mode = not self.hair_cards_mode
         elif action == "toggle_facial_hair":
             self.facial_hair_mode = not self.facial_hair_mode
+        elif hd_sec.handle_hair_dyn_ui_action(self, action, value):
+            pass
         elif ctrl.step_slider(self, action, value, SLIDER_SPECS):
             pass
         elif action in self.scene_actions:
             self.open_choice = None
             spd = float(self.speed_scale)
             params = {
-                "strand_count": int(self.strand_count),
-                "child_mult": int(self.child_mult),
-                "hair_length": float(self.hair_length),
-                "groom_type": self.groom_type,
-                "tissue_preset": self.tissue_preset,
-                "inertia_scale": float(self.inertia_scale),
-                "export_onnx": self.export_onnx,
-                "hair_cards_mode": self.hair_cards_mode,
-                "facial_hair_mode": self.facial_hair_mode,
-                "output_dir": self.output_field.text.strip(),
-                "time_op": self.time_op,
-                "clip_a": self.clip_a_field.text.strip(),
-                "clip_b": self.clip_b_field.text.strip(),
-                "face_action": self.face_action_field.text.strip(),
-                "face_mesh": self.face_mesh.strip(),
-                "face_offset": int(self.face_offset),
+                "strand_count": int(self.strand_count), "child_mult": int(self.child_mult),
+                "hair_length": float(self.hair_length), "groom_type": self.groom_type,
+                "tissue_preset": self.tissue_preset, "inertia_scale": float(self.inertia_scale),
+                "export_onnx": self.export_onnx, "hair_cards_mode": self.hair_cards_mode,
+                "facial_hair_mode": self.facial_hair_mode, "output_dir": self.output_field.text.strip(),
+                "time_op": self.time_op, "clip_a": self.clip_a_field.text.strip(),
+                "clip_b": self.clip_b_field.text.strip(), "face_action": self.face_action_field.text.strip(),
+                "face_mesh": self.face_mesh.strip(), "face_offset": int(self.face_offset),
                 "face_speed_scale": spd if self.sync_layer_speeds else 1.0,
-                "camera_action": self.camera_action_field.text.strip(),
-                "camera_object": self.camera_obj.strip(),
+                "camera_action": self.camera_action_field.text.strip(), "camera_object": self.camera_obj.strip(),
                 "camera_offset": int(self.camera_offset),
                 "camera_speed_scale": spd if self.sync_layer_speeds else 1.0,
                 "root_bone": self.root_bone_field.text.strip() or "Root",
                 "output_action": self.out_action_field.text.strip() or "Angelo_StitchedAction",
-                "blend_frames": int(self.blend_frames),
-                "speed_scale": spd,
+                "blend_frames": int(self.blend_frames), "speed_scale": spd,
+                **hd_sec.hair_dyn_params(self),
             }
             ok, kind, title, body = self.source.apply(action, self.creature_type, host, params=params)
             if ok:

@@ -363,8 +363,8 @@ def numpy_stitch_grad(x, stitches, stitch_k, stitch_rest, stitch_scale, grad, di
     gs = d * factor[:, None]
     np.add.at(grad, a, -gs)
     np.add.at(grad, b, gs)
-    np.add.at(diag_h, a, keff)
-    np.add.at(diag_h, b, keff)
+    np.add.at(diag_h, a, 2.0 * keff)
+    np.add.at(diag_h, b, 2.0 * keff)
 
 
 def configure_session_aniso(

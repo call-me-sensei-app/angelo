@@ -732,6 +732,7 @@ openvdb::GridBase::Ptr create_grid_with_topology(const openvdb::MaskTree &topolo
                                                  const openvdb::math::Transform &transform,
                                                  const VolumeGridType grid_type)
 {
+  BKE_volumes_init();
   openvdb::GridBase::Ptr grid;
   BKE_volume_grid_type_to_static_type(
       grid_type, [&]<std::derived_from<openvdb::GridBase> GridT>() {

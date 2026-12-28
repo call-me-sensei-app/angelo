@@ -9,8 +9,13 @@
 extern "C" {
 #endif
 
+/* Versioned ABI header for dynamically loaded HIP/oneAPI companion plugins. */
+#define ANGELO_GPUSIM_VTABLE_ABI_VERSION 2u
+
 /* Internal cross-backend vtable implemented by Metal, CUDA, HIP, and dynamically loaded oneAPI DSOs. */
 typedef struct AngeloGpuSimBackendVTable {
+  uint32_t abi_version;
+  uint32_t struct_size;
   int32_t (*available)(char *name_out, int32_t name_cap, int32_t *max_tpg_out);
   void (*purge_pool)(void);
   void (*pool_stats)(int64_t *bytes_cached, int32_t *buffers_cached);
@@ -40,6 +45,16 @@ typedef struct AngeloGpuSimBackendVTable {
                      float *out_transforms, float *out_efficiency);
   int32_t (*proc_dag)(const AngeloProcDagOpDesc *desc, const float *in_a, const float *in_b,
                       float *out_buf);
+  int32_t (*whitewater)(const AngeloWhitewaterDesc *desc, const float *liq_pos, const float *liq_vel,
+                        float *out_ww_pos, float *out_ww_vel, int32_t *out_ww_type,
+                        float *out_ww_life, int32_t *out_ww_count);
+  int32_t (*pbr_dirty_tiles)(const AngeloPbrDirtyTilesDesc *desc, const int32_t *dirty_tiles,
+                             const AngeloPbrLayerDesc *layers, const float *curv_map,
+                             const float *ao_map, const float *thick_map,
+                             const float *world_up_map, const float *paint_rgba_stack,
+                             const float *paint_rmh_stack, float *inout_color_rgb,
+                             float *inout_rough, float *inout_metal, float *inout_height,
+                             float *inout_normal_rgb);
 } AngeloGpuSimBackendVTable;
 
 /* Runtime dynamic plugin accessors (return NULL if backend not built or driver absent). */
@@ -74,6 +89,28 @@ int32_t angelo_gpu_sim_metal_proc_dag(const AngeloProcDagOpDesc *desc,
                                       const float *in_a,
                                       const float *in_b,
                                       float *out_buf);
+int32_t angelo_gpu_sim_metal_whitewater(const AngeloWhitewaterDesc *desc,
+                                        const float *liq_pos,
+                                        const float *liq_vel,
+                                        float *out_ww_pos,
+                                        float *out_ww_vel,
+                                        int32_t *out_ww_type,
+                                        float *out_ww_life,
+                                        int32_t *out_ww_count);
+int32_t angelo_gpu_sim_metal_pbr_dirty_tiles(const AngeloPbrDirtyTilesDesc *desc,
+                                             const int32_t *dirty_tiles,
+                                             const AngeloPbrLayerDesc *layers,
+                                             const float *curv_map,
+                                             const float *ao_map,
+                                             const float *thick_map,
+                                             const float *world_up_map,
+                                             const float *paint_rgba_stack,
+                                             const float *paint_rmh_stack,
+                                             float *inout_color_rgb,
+                                             float *inout_rough,
+                                             float *inout_metal,
+                                             float *inout_height,
+                                             float *inout_normal_rgb);
 #endif
 
 #ifdef ANGELO_GPUSIM_HAS_CUDA
@@ -104,6 +141,28 @@ int32_t angelo_gpu_sim_cuda_proc_dag(const AngeloProcDagOpDesc *desc,
                                      const float *in_a,
                                      const float *in_b,
                                      float *out_buf);
+int32_t angelo_gpu_sim_cuda_whitewater(const AngeloWhitewaterDesc *desc,
+                                       const float *liq_pos,
+                                       const float *liq_vel,
+                                       float *out_ww_pos,
+                                       float *out_ww_vel,
+                                       int32_t *out_ww_type,
+                                       float *out_ww_life,
+                                       int32_t *out_ww_count);
+int32_t angelo_gpu_sim_cuda_pbr_dirty_tiles(const AngeloPbrDirtyTilesDesc *desc,
+                                            const int32_t *dirty_tiles,
+                                            const AngeloPbrLayerDesc *layers,
+                                            const float *curv_map,
+                                            const float *ao_map,
+                                            const float *thick_map,
+                                            const float *world_up_map,
+                                            const float *paint_rgba_stack,
+                                            const float *paint_rmh_stack,
+                                            float *inout_color_rgb,
+                                            float *inout_rough,
+                                            float *inout_metal,
+                                            float *inout_height,
+                                            float *inout_normal_rgb);
 #endif
 
 #ifdef __cplusplus

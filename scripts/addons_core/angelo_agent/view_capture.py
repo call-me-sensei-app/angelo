@@ -2,23 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Main-thread native capture for the read-only ``angelo_view`` tool.
 
-Pixels come from ``GPUOffScreen.draw_view3d`` and a direct GPU texture read.
-``view_png`` encodes them on worker threads that never touch ``bpy`` while the
-main thread draws the next view. No Blender Image, temporary file, Undo step or
-Main ID is created; only the chat's private reference PNG is written, because
-that file is the existing provider image delivery path.
-
-``draw_view3d`` takes its shading from a SpaceView3D, so one artist viewport's
-display settings are normalized for the duration of this call only (``view_viewport``). Nothing
-processes events or redraws between that change and its restoration in
-``finally``; the add-on Python those writes run afterwards follows the
-approval mode (``view_policy``). MATERIAL is drawn as a viewport image render, in which EEVEE
-compiles material shaders synchronously instead of drawing placeholders; the agent's views wait
-for them to compile in the background first (``view_warm``).
-RENDERED is the one shading that does not draw the viewport: ``view_render``
-renders the scene camera with the scene's engine as a background job. WEIGHT
-does not either: ``view_weights`` draws the targets' weights at the same
-cameras (doc/angelo/view_sources.rst).
+Pixels come from ``GPUOffScreen.draw_view3d`` and a direct GPU texture read; ``view_png`` encodes
+them off the main thread. No Blender Image, Undo step, or Main ID is created. MATERIAL/LIT draw
+EEVEE; RENDERED delegates to ``view_render``; WEIGHT/DEPTH draw isolated targets; optional
+``annotate``/``crop`` apply agent-native HUD overlays via ``view_diagnostics``.
 """
 
 import datetime
@@ -218,7 +205,7 @@ def _plan_views(window, primary, checked, objects, targets, epoch, viewport, ref
             size=(width, height), camera=camera)
         plans.append(dict(facts, item=item, camera=camera, width=width, height=height, key=key,
                           cached=view_cache.images.get(key)))
-    view_compare.prepare(plans, window, objects)  # Each pair's image (and OUTLINE's silhouettes) before drawing.
+    view_compare.prepare(plans, window, objects, references=references)  # Each pair's image (and OUTLINE's silhouettes) before drawing.
     return plans, truncated
 
 
@@ -311,13 +298,18 @@ def _shaders_pending(window, area):
     return bool(bpy.app.is_job_running("SHADER_COMPILATION"))
 
 
-def _write_views(references, plans, encoded, shading, provenance=None):
-    """Write each PNG to a new private chat reference (with optional iTXt provenance); discard all on failure."""
+def _write_views(references, plans, encoded, shading, provenance=None, *, window=None, objects=None, annotate=None, crop=None):
+    """Write each PNG to a new private chat reference (with optional diagnostic overlays & iTXt provenance)."""
     from . import review_provenance
     views, written = [], []
     try:
         for index, plan in enumerate(plans):
             png = plan["cached"]["png"] if plan["cached"] else encoded[index]
+            if (annotate or crop) and png:
+                from . import view_diagnostics
+                png = view_diagnostics.apply_annotations_to_png(
+                    png, plan["camera"], annotate or (), window=window, objects=objects, crop=crop,
+                )
             if provenance is not None and png:
                 try:
                     view_prov = dict(provenance, extra={**(provenance.get("extra") or {}), "view_camera": _public_camera(plan["camera"])})
@@ -427,7 +419,8 @@ def execute(window, args, references, controller=None, wait_shaders=False):
         )
     except Exception as exc:  # noqa: BLE001 - capture never fails due to optional provenance metadata.
         provenance_error = f"{type(exc).__name__}: {exc}"
-    views = _write_views(references, plans, capture["encoded"], checked["shading"], provenance=provenance)
+    views = _write_views(references, plans, capture["encoded"], checked["shading"], provenance=provenance,
+                         window=window, objects=objects, annotate=checked.get("annotate"), crop=checked.get("crop"))
     prov_summary = (
         {
             "input_digest": provenance["input_digest"], "frame": provenance["inputs"].get("frame"),

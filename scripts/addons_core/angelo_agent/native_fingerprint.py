@@ -359,3 +359,32 @@ def mesh_polygon_sizes_read(mesh, values):
         return bool(read(mesh, values))
     except (TypeError, RuntimeError):
         return False
+
+
+def invalidate_mesh_cache(uid=None):
+    """Invalidate the C++ O(1) mesh digest cache globally (``None``) or for specific UID(s)/ID(s)."""
+    invalidate_fn = getattr(bridge(), "invalidate_mesh_cache", None)
+    if invalidate_fn is None:
+        return False
+    try:
+        if uid is None:
+            invalidate_fn()
+        else:
+            invalidate_fn(uid)
+        return True
+    except (TypeError, RuntimeError):
+        return False
+
+
+def mesh_cache_stats():
+    """Return C++ O(1) mesh digest cache stats, or disabled zeroed stats when unavailable."""
+    stats_fn = getattr(bridge(), "mesh_cache_stats", None)
+    if stats_fn is None:
+        return {"hits": 0, "misses": 0, "entries": 0, "enabled": False}
+    try:
+        stats = stats_fn()
+    except (TypeError, RuntimeError):
+        return {"hits": 0, "misses": 0, "entries": 0, "enabled": False}
+    if not isinstance(stats, dict):
+        return {"hits": 0, "misses": 0, "entries": 0, "enabled": False}
+    return stats

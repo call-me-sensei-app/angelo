@@ -211,9 +211,15 @@ def auto_map_humanoid_bones(bone_names, parent_map, geometric_roles=None, existi
     if geometric_roles:
         for role, bname in geometric_roles.items():
             vrm_bone = ROLE_TO_VRM1_BONE.get(role)
-            if vrm_bone and vrm_bone not in result and bname in valid_bones and bname not in used:
-                result[vrm_bone] = bname
-                used.add(bname)
+            if not (vrm_bone and vrm_bone not in result and bname in valid_bones and bname not in used):
+                continue
+            if _match_spring_preset(bname) is not None:
+                continue
+            named = _match_bone_by_name(bname)
+            if named and named != vrm_bone:
+                continue
+            result[vrm_bone] = bname
+            used.add(bname)
 
     # 4. Name matching for any remaining bones (especially fingers, eyes, jaw, upperChest).
     # For MMD skeletons where '腰' or 'センター' parents both '上半身' and '下半身', prefer the true common ancestor.
@@ -335,9 +341,13 @@ _SPRING_KEYWORDS = (
     ("twintail", 1.0, 0.35, 0.25, 0.025), ("ahoge", 1.8, 0.4, 0.05, 0.012), ("skirt", 1.1, 0.45, 0.2, 0.03),
     ("ribbon", 0.9, 0.35, 0.15, 0.015), ("tie", 1.2, 0.4, 0.2, 0.015), ("scarf", 0.9, 0.4, 0.2, 0.02),
     ("cape", 0.8, 0.45, 0.25, 0.03), ("tail", 1.0, 0.4, 0.15, 0.025), ("ear", 1.4, 0.4, 0.05, 0.02),
-    ("bust", 1.8, 0.5, 0.1, 0.03), ("spring", 1.0, 0.4, 0.1, 0.02), ("sec_", 1.0, 0.4, 0.1, 0.02),
+    ("bust", 1.8, 0.5, 0.0, 0.035), ("breast", 1.8, 0.5, 0.0, 0.035), ("boob", 1.8, 0.5, 0.0, 0.035),
+    ("glute", 2.2, 0.55, 0.0, 0.045), ("butt", 2.2, 0.55, 0.0, 0.045), ("jiggle", 1.8, 0.5, 0.0, 0.035),
+    ("spring", 1.0, 0.4, 0.1, 0.02), ("sec_", 1.0, 0.4, 0.1, 0.02),
     ("j_sec_", 1.0, 0.4, 0.1, 0.02),
 )
+
+_SOFT_TISSUE_SPRING_KEYWORDS = frozenset({"bust", "breast", "boob", "glute", "butt", "jiggle"})
 
 
 _SPRING_EXCLUDED_TOKENS = frozenset({"twist", "helper", "corrective", "mch", "org", "ctrl", "ik", "pole", "target", "roll"})
@@ -345,6 +355,8 @@ _SPRING_EXCLUDED_TOKENS = frozenset({"twist", "helper", "corrective", "mch", "or
 
 def _spring_tokens(name):
     spaced = re.sub(r"([a-z])([A-Z])", r"\1_\2", str(name or ""))
+    spaced = re.sub(r"([a-zA-Z])(\d)", r"\1_\2", spaced)
+    spaced = re.sub(r"(\d)([a-zA-Z])", r"\1_\2", spaced)
     return [tok for tok in re.split(r"[^a-z0-9]+", spaced.lower()) if tok]
 
 
@@ -353,13 +365,15 @@ def _match_spring_preset(bname):
     tset = set(tokens)
     if tset & _SPRING_EXCLUDED_TOKENS:
         return None
-    low = (bname or "").lower()
-    if low.startswith(("j_sec_", "sec_")) or "sec" in tset:
-        return ("sec", 1.0, 0.4, 0.1, 0.02)
+    # Match specific anatomy/hair/skirt keywords BEFORE generic VRoid 'J_Sec_' prefix
+    # so J_Sec_L_Bust1 matches 'bust' (zero gravity, no Torso collider) instead of generic 'sec'.
     for item in _SPRING_KEYWORDS:
         kw = item[0].rstrip("_")
         if kw in tset or any(t.startswith(kw) and (len(t) == len(kw) or t[len(kw):].isdigit() or t[len(kw):] == "s") for t in tokens):
             return item
+    low = (bname or "").lower()
+    if low.startswith(("j_sec_", "sec_")) or "sec" in tset:
+        return ("sec", 1.0, 0.4, 0.1, 0.02)
     return None
 
 
@@ -431,10 +445,13 @@ def auto_detect_spring_bones(bone_names, parent_map, humanoid_map, *, bone_heads
             if preset is None and len(chain) < 2:
                 continue
             visited.update(chain)
-            _, stiff, drag, grav, radius = preset or ("secondary", 1.0, 0.4, 0.1, 0.02)
+            kw_tag, stiff, drag, grav, radius = preset or ("secondary", 1.0, 0.4, 0.1, 0.02)
             anc = _nearest_humanoid_ancestor(chain[0])
             groups = []
-            if anc == humanoid_map.get("head"):
+            if kw_tag in _SOFT_TISSUE_SPRING_KEYWORDS:
+                # Soft-tissue breast/glute bones start inside the torso/pelvis volume; skip Torso/Legs colliders.
+                groups = []
+            elif anc == humanoid_map.get("head"):
                 groups = [g for g in ("Head", "Torso", "Arms") if g in available_groups]
             elif anc in (humanoid_map.get("hips"), humanoid_map.get("spine")):
                 groups = [g for g in ("Legs", "Torso") if g in available_groups]

@@ -10,29 +10,15 @@ and restores settings via ``job_settings.Overrides``.
 """
 
 from pathlib import Path
-import errno
-import os
-import re
-import shutil
-import time
-import uuid
+import errno, os, re, shutil, time, uuid  # noqa: E401
 
-from . import external_background_paths as bg_paths
-from . import external_cli_protocol as protocol
-from . import external_requests
-from . import job_spec
-from . import shared_replace
-from . import worker_export
+from . import (external_background_paths as bg_paths, external_cli_protocol as protocol,
+               external_requests, job_spec, shared_replace, worker_export)
 from .routing import TOOLSET_VERSION
 
-DEFAULT_STILL_MINUTES = 10.0  # Well below BackgroundSession's 30-min IDLE_SECONDS.
-MAX_STILL_MINUTES = 30.0
+DEFAULT_STILL_MINUTES, MAX_STILL_MINUTES = 10.0, 30.0
 MAX_STILL_TIMEOUT_SECONDS = MAX_STILL_MINUTES * 60.0
-_FORMAT_EXTS = {
-    "PNG": (".png",),
-    "JPEG": (".jpg", ".jpeg"),
-    "OPEN_EXR": (".exr",),
-}
+_FORMAT_EXTS = {"PNG": (".png",), "JPEG": (".jpg", ".jpeg"), "OPEN_EXR": (".exr",)}
 _BLEND_BACKUP_RE = re.compile(r"\.blend\d*$", re.IGNORECASE)
 _ALLOWED_SCENE_EXTS = frozenset(job_spec.IMAGE_EXTENSIONS)
 
@@ -82,7 +68,8 @@ def _validate_relative_render_output(output, fmt):
 def prepare_background_render_output(workspace_dir, output, fmt="PNG", *,
                                      state_directory=None, environ=None):
     """Lexically validate and confine a background ``RENDER_STILL`` relative output path inside ``workspace_dir``."""
-    rel_clean, norm_fmt = _validate_relative_render_output(output, fmt)
+    from .headless_worker_helpers import normalize_confined_output
+    rel_clean, norm_fmt = _validate_relative_render_output(normalize_confined_output(workspace_dir, output), fmt)
     raw_base = Path(workspace_dir)
     bg_paths.check_no_link_ancestors(raw_base, include_leaf=True, label="render folder")
     base = raw_base.resolve()
@@ -99,13 +86,11 @@ def prepare_background_render_output(workspace_dir, output, fmt="PNG", *,
 
 
 def _next_free_path(path):
-    if not os.path.lexists(path):
-        return path
+    if not os.path.lexists(path): return path
     stem, suffix, parent = path.stem, path.suffix, path.parent
     for idx in range(1, 10000):
         candidate = parent / f"{stem}_{idx}{suffix}"
-        if not os.path.lexists(candidate):
-            return candidate
+        if not os.path.lexists(candidate): return candidate
     raise ValueError(f"Could not find a free render output filename next to {path.name!r}")
 
 
@@ -130,8 +115,13 @@ def background_session_job_start(session, arguments):
     if not isinstance(arguments, dict):
         return protocol.envelope("invalid", "angelo_job_start arguments must be an object",
                                  toolset_version=TOOLSET_VERSION)
+    req_args = dict(arguments)
+    attach_thumb = bool(req_args.pop("attach_thumbnail", False))
+    overwrite_req = req_args.pop("overwrite", None)
+    if overwrite_req is not None and not isinstance(overwrite_req, bool):
+        return protocol.envelope("invalid", "overwrite must be a boolean", toolset_version=TOOLSET_VERSION)
     try:
-        validated = job_spec.validate_job("angelo_job_start", dict(arguments))
+        validated = job_spec.validate_job("angelo_job_start", req_args)
     except job_spec.JobRequestError as error:
         msg = eb._project_text(str(error), roots)
         return protocol.envelope("invalid", msg, toolset_version=TOOLSET_VERSION,
@@ -166,15 +156,14 @@ def background_session_job_start(session, arguments):
 
     budget_seconds = max(5.0, req_minutes * 60.0)
     timeout = budget_seconds + 45.0
+    with session._lock:
+        rendered_outputs = session.__dict__.setdefault("_rendered_outputs", set())
+        allow_overwrite = (rel_out in rendered_outputs) if overwrite_req is None else bool(overwrite_req)
     try:
         report = session.client.render_still(
-            rel_out,
-            resolution=validated.get("resolution"),
-            samples=validated.get("samples"),
-            fmt=fmt,
-            frame_start=validated.get("frame_start"),
-            budget_seconds=budget_seconds,
-            timeout=timeout,
+            rel_out, resolution=validated.get("resolution"), samples=validated.get("samples"),
+            fmt=fmt, frame_start=validated.get("frame_start"),
+            budget_seconds=budget_seconds, timeout=timeout, overwrite=allow_overwrite, attach_thumbnail=attach_thumb,
         )
     except worker_process.WorkerUnavailable as error:
         timed_out = bool(getattr(error, "timed_out", False))
@@ -208,8 +197,12 @@ def background_session_job_start(session, arguments):
         try:
             rel = Path(report["output_path"]).resolve().relative_to(session.target.parent.resolve()).as_posix()
             report = dict(report, relative_path=rel)
+            with session._lock:
+                session.__dict__.setdefault("_rendered_outputs", set()).add(rel)
         except (OSError, ValueError):
             pass
+    from . import headless_session_batch
+    report = headless_session_batch.register_background_job(session, report, attach_thumbnail=attach_thumb)
     projected = external_requests.project(report, roots) if report is not None else None
     shown_out = (projected or {}).get("relative_path") or (projected or {}).get("output_path") or rel_out
     return protocol.envelope("ok", eb._project_text(f"Rendered {fmt} still to {shown_out}", roots),
@@ -248,8 +241,7 @@ def _ensure_confined_dirs(base, rel_parent):
     """Create parent subdirectories step-by-step while rejecting any symlink/junction component (no TOCTOU)."""
     cur = base
     for part in Path(rel_parent).parts:
-        if part in ("", "."):
-            continue
+        if part in ("", "."): continue
         cur = cur / part
         if os.path.lexists(cur):
             if worker_export._is_link(cur) or not cur.is_dir():
@@ -261,43 +253,42 @@ def _ensure_confined_dirs(base, rel_parent):
     return cur
 
 
-def _publish_staged_still(staged_path, out_path):
-    """Atomically publish ``staged_path`` (in worker private staging) to ``out_path`` without clobbering.
-
-    Falls back cleanly across mount boundaries via an exclusive short-lived sibling inside ``out_path.parent``
-    so a killed render NEVER leaves dotfiles in the user's workspace.
-    """
+def _publish_staged_still(staged_path, out_path, *, overwrite=False):
+    """Atomically publish ``staged_path`` to ``out_path`` (exclusive by default; atomic replace when ``overwrite``)."""
     from . import owned_paths
-    vouched = []
-    sibling = None
+    if worker_export._is_link(out_path) or (out_path.exists() and out_path.is_dir()):
+        raise ValueError(f"Render output must be a regular file path: {out_path.name}")
+    pub = shared_replace.replace if overwrite else shared_replace.publish_new
+    vouched, sibling = [], None
     try:
         owned_paths.vouch(out_path, persist=False)
         vouched.append(out_path)
         try:
-            shared_replace.publish_new(staged_path, out_path, told=False)
+            pub(staged_path, out_path, told=False)
             return
         except OSError as exc:
             if exc.errno != errno.EXDEV:
                 raise
         sibling = out_path.parent / f".angelo_pub_{uuid.uuid4().hex[:12]}{out_path.suffix}"
         fd = os.open(sibling, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        os.close(fd)
-        owned_paths.vouch(sibling, persist=False)
-        vouched.append(sibling)
-        shutil.copyfile(staged_path, sibling)
-        shared_replace.publish_new(sibling, out_path, told=False)
+        try:
+            owned_paths.vouch(sibling, persist=False)
+            vouched.append(sibling)
+            with shared_replace.open_file(staged_path, nofollow=True) as src, os.fdopen(fd, "wb") as dst:
+                fd = -1
+                shutil.copyfileobj(src, dst)
+        finally:
+            if fd >= 0:
+                os.close(fd)
+        pub(sibling, out_path, told=False)
         sibling = None
     finally:
         if sibling is not None and (sibling.exists() or worker_export._is_link(sibling)):
-            try:
-                sibling.unlink()
-            except OSError:
-                pass
+            try: sibling.unlink()
+            except OSError: pass
         for vp in vouched:
-            try:
-                owned_paths.unvouch(vp, transient_only=True)
-            except Exception:  # noqa: BLE001
-                pass
+            try: owned_paths.unvouch(vp, transient_only=True)
+            except Exception: pass  # noqa: BLE001
 
 
 def render_still_in_worker(host, request):
@@ -308,7 +299,7 @@ def render_still_in_worker(host, request):
     if scene.camera is None:
         raise job_spec.JobRequestError("The scene has no active camera to render from", code="VALIDATION")
 
-    from . import job_render_samples, job_render_scene, owned_paths, render_device, render_extensions, render_reach
+    from . import job_render_samples, job_render_scene, owned_paths, render_device, render_device_session, render_extensions, render_reach
     from .job_runners import SAMPLES as SAMPLE_PATHS
     from .job_settings import DisplayNone, Overrides
     from .view_render_restore import ResultSlot, written_keys
@@ -397,6 +388,15 @@ def render_still_in_worker(host, request):
     values.update(_format_settings(scene, fmt))
     if fmt != "SCENE" and hasattr(scene.render.image_settings, "use_preview"):
         values["render.image_settings.use_preview"] = False
+    for attr in ("use_render_cache", "use_auto_generate_texture_cache"):
+        if hasattr(scene.render, attr):
+            values["render." + attr] = False
+    comp_tree = getattr(scene, "compositing_node_group", None) or (getattr(scene, "node_tree", None) if getattr(scene, "use_nodes", False) else None)
+    if getattr(scene.render, "use_compositing", False) and (comp_tree is None or not len(getattr(comp_tree, "nodes", ()))):
+        values["render.use_compositing"] = False
+    seq_ed = getattr(scene, "sequence_editor", None)
+    if getattr(scene.render, "use_sequencer", False) and (seq_ed is None or not len(getattr(seq_ed, "strips_all", ()))):
+        values["render.use_sequencer"] = False
 
     written = written_keys(scene, values) | OTHER_WRITES
     try:
@@ -405,15 +405,11 @@ def render_still_in_worker(host, request):
         raise job_spec.JobRequestError(_decircularize_refusal(exc), code=exc.code) from None
 
     facts = {"engine": engine}
-    if engine == "CYCLES":
-        render_device.describe(scene, facts)
+    cycles_mark = render_device_session.count() if engine == "CYCLES" else None
 
-    prev_frame = scene.frame_current
-    overrides = Overrides(scene, f"bg-still-{uuid.uuid4().hex[:8]}")
-    slot = ResultSlot()
-    started = time.monotonic()
-    unrestored = []
-    vouched_tmp = False
+    from . import view_render_runner as _vrr
+    prev_frame, overrides, slot = scene.frame_current, Overrides(scene, f"bg-still-{uuid.uuid4().hex[:8]}"), ResultSlot()
+    started, unrestored, vouched_tmp, h_armed, p_armed, render_ok = time.monotonic(), [], False, False, False, False
     try:
         owned_paths.vouch(tmp_path, persist=False)
         vouched_tmp = True
@@ -421,6 +417,11 @@ def render_still_in_worker(host, request):
         slot.enter()
         if frame_start is not None and int(frame_start) != prev_frame:
             scene.frame_set(int(frame_start))
+        if engine == "CYCLES":
+            if not request.get("_skip_prewarm"):
+                from . import cycles_batch_render as _cbr
+                _cbr.prewarm_cycles_gpu(bpy)
+            h_armed, p_armed = _vrr.arm_cycles_fast_session(scene)
         with DisplayNone(), owned_paths.angelo_writes(str(stage_root)), \
                 bpy.context.temp_override(window=window):
             result = bpy.ops.render.render("EXEC_DEFAULT", write_still=True, use_viewport=False)
@@ -428,6 +429,7 @@ def render_still_in_worker(host, request):
             raise RuntimeError("Blender did not finish the still render")
         if not tmp_path.is_file() or tmp_path.stat().st_size == 0:
             raise RuntimeError("Blender finished rendering without writing an output image")
+        render_ok = True
         # Create confined destination folders and choose free sibling ONLY after render succeeded!
         parent_dir = _ensure_confined_dirs(part_dir, target_rel.parent)
         bg_paths.check_no_link_ancestors(parent_dir, include_leaf=True, label="render folder")
@@ -438,56 +440,60 @@ def render_still_in_worker(host, request):
             raise ValueError("Render output path escapes the worker's document folder")
         if worker_export._same_file_or_path(raw_out, part_path):
             raise ValueError("Render output path must not target the open working .blend file")
-        out_path = _next_free_path(raw_out)
-        _publish_staged_still(tmp_path, out_path)
+        out_path = raw_out if request.get("overwrite") else _next_free_path(raw_out)
+        _publish_staged_still(tmp_path, out_path, overwrite=bool(request.get("overwrite")))
+        if engine == "CYCLES":
+            used = render_device_session.used_since(cycles_mark, getattr(scene, "session_uid", None))
+            if used and isinstance(used[0], dict) and used[0].get("device"):
+                facts["device"] = used[0]["device"]
+            else:
+                render_device.describe(scene, facts)
     finally:
         if frame_start is not None and scene.frame_current != prev_frame:
-            try:
-                scene.frame_set(prev_frame)
-            except Exception:  # noqa: BLE001
-                pass
+            try: scene.frame_set(prev_frame)
+            except Exception: pass  # noqa: BLE001
         try:
             unrestored = overrides.restore() or []
         finally:
             slot.leave()
+            if h_armed or p_armed:
+                _vrr.disarm_cycles_fast_session(scene, h_armed, p_armed, succeeded=render_ok)
             if tmp_path.exists() or worker_export._is_link(tmp_path):
-                try:
-                    tmp_path.unlink()
-                except OSError:
-                    pass
+                try: tmp_path.unlink()
+                except OSError: pass
             if vouched_tmp:
-                try:
-                    owned_paths.unvouch(tmp_path, transient_only=True)
-                except Exception:  # noqa: BLE001
-                    pass
+                try: owned_paths.unvouch(tmp_path, transient_only=True)
+                except Exception: pass  # noqa: BLE001
 
     elapsed = round(time.monotonic() - started, 3)
-    width, height = eff_w, eff_h
     png_w, png_h = _image_dimensions(out_path)
-    if png_w and png_h:
-        width, height = png_w, png_h
+    width, height = (png_w, png_h) if (png_w and png_h) else (eff_w, eff_h)
     report = {
         "ok": True, "status": "done", "kind": "RENDER_STILL", "output_path": str(out_path), "format": fmt,
         "width": int(width), "height": int(height), "bytes": int(out_path.stat().st_size), "engine": engine,
         "frame": int(frame_start) if frame_start is not None else int(prev_frame),
         "seconds": elapsed, "scene_changed": bool(unrestored),
     }
-    if engine in SAMPLE_PATHS:
-        report["samples"] = eff_samples
-    if engine == "CYCLES" and elapsed >= budget_seconds * 0.98:
-        report["time_limited"] = True
-    if facts.get("device"):
-        report["device"] = facts["device"]
-    if unrestored:
-        report["unrestored"] = unrestored[:8]
+    if engine in SAMPLE_PATHS: report["samples"] = eff_samples
+    if engine == "CYCLES" and elapsed >= budget_seconds * 0.98: report["time_limited"] = True
+    if facts.get("device"): report["device"] = facts["device"]
+    if unrestored: report["unrestored"] = unrestored[:8]
+    if request.get("attach_thumbnail") and out_path.suffix.lower() in (".png", ".jpg", ".jpeg"):
+        import base64
+        from . import worker_pictures
+        jpg_bytes, tw, th = worker_pictures.encode_jpeg_bytes(out_path, max_side=512, quality=85)
+        if jpg_bytes is not None:
+            report.update(thumbnail_jpeg_b64=base64.b64encode(jpg_bytes).decode("ascii"), thumbnail_size=[int(tw), int(th)])
     return report
 
-
 def handle_worker_render_still(host, request):
-    """WorkerHost wrapper for ``op == 'render_still'`` that propagates any cached GPU probe verdict."""
-    report = render_still_in_worker(host, request)
-    out = {"render": report}
-    verdict = getattr(host, "gpu_verdict", None)
-    if verdict is not None:
-        out["gpu_verdict"] = list(verdict)
+    """WorkerHost wrapper for ``op == 'render_still'`` propagating GPU verdict and post-render scene revision."""
+    out = {"render": render_still_in_worker(host, request)}
+    if (verdict := getattr(host, "gpu_verdict", None)) is not None: out["gpu_verdict"] = list(verdict)
+    try:
+        from . import scene_settings
+        if (win := host.ui.main_window()) and getattr(win, "scene", None) is not None:
+            out["scene_revision"] = scene_settings.settings_revision(win.scene)
+    except Exception:  # noqa: BLE001
+        pass
     return out

@@ -427,6 +427,10 @@ def context_entry(record, *, position=None):
                     "unexpected", "unrestored", "video", "video_error", "note", "facts"):   # facts: per target, what a texture set's PNGs can't hold.
             if receipt.get(key) and not (key == "images" and outputs):  # Each output names its image itself.
                 entry[key] = receipt[key]
+        if record.get("kind") == "MOCAP_VIDEO":
+            for mkey in ("face_backend", "fps", "frames", "truncated", "gnm_preview_kept", "warnings", "actors"):
+                if receipt.get(mkey) not in (None, "", []):
+                    entry[mkey] = receipt[mkey]
         if receipt.get("materials"):   # The baked materials, made but never assigned (bake_maps_material).
             # A failure's error may name a file's absolute path; a skip's is a fixed sentence (nothing to bake into one).
             entry["materials"] = [made if isinstance(made, str) else {

@@ -728,13 +728,14 @@ handed to a script.
     * bounded: at most 16,384 path records (past it the deepest folder above the new path that can be recorded
       whole is; when none can, the change is refused) and the 8,192 newest content records.
 
-    Processes sharing a config folder take an exclusive byte lock on ``angelo_agent_changed.txt.lock`` while
-    reading and updating the record. The lock stays on this sibling because replacing the record changes its
-    file identity. Each process closes the handle to release the lock. The empty lock file can remain between
-    runs. A busy process waits up to two seconds, then refuses the operation if it still needs the record.
-    If the lock is busy after a script writes, the process keeps those paths until it can record their
-    contents under the lock. Until then it refuses further changes. Cached reads of an unchanged record
-    need no lock when no writes are pending.
+    Processes sharing a config folder take an exclusive cross-process lock on ``angelo_agent_changed.txt.lock``
+    (``flock`` with ``O_CLOEXEC`` on macOS and Linux; ``CreateFileW`` + ``LockFileEx`` on byte 0 on Windows) while
+    reading, pruning and updating the record. The lock stays on this sibling because replacing the record changes its
+    file identity. Each process closes the handle to release the lock; the empty lock file can remain between runs.
+    A busy process waits up to two seconds, then fails closed and refuses the operation if it still needs the record.
+    If the lock is busy after a script writes, the process keeps those paths until it can record their contents under
+    the lock and refuses further changes until then. Cached reads of an unchanged record need no lock when no writes
+    are pending.
 
     A load is judged on the real path (links followed, the file system's own case). The record fails closed: a
     change that can't be added to it is refused (saying so), and while it can't be read, or what a region wrote

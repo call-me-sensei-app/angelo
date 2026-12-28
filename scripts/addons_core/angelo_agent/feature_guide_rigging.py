@@ -135,7 +135,7 @@ RIGGING_GUIDES = (
                       "if not result:\n    with bpy.context.temp_override(**ctx):\n"
                       "        bpy.ops.angelo.face_expressions()\n"
                       "    result = json.loads(head.data.shape_keys['angelo_face_checks'])['checks']\n"}},),
-          menu=("face_expressions", "face_controls", "face_capture", "face_live"), doc="face_expressions",
+          menu=("face_expressions", "face_controls", "face_capture", "face_live", "face_eye_motion"), doc="face_expressions",
           heading="Face expressions and capture",
           requires=("angelo.face_expressions",),
           suggest="A character's face will be animated, lip-synced, driven by a phone's face tracking or exported "

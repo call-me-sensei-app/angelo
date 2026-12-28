@@ -23,6 +23,7 @@ FRAC_BTN = n_("Material Fracture")
 EROSION_BTN = n_("Terrain Erosion")
 SCULPT_BTN = n_("Stamp Sculpt Layer")
 MPM_BTN = n_("MLS-MPM Sim")
+CROWD_BTN = n_("Crowd RVO2 Studio")
 DONE = n_("Done")
 
 MAT_CHOICES = (
@@ -78,7 +79,7 @@ class Snapshot:
 class V27PhysicsCard(kit.BaseCard):
     kind, modal, priority, cancel_action, outside_dismisses = KIND, False, 30, "done", False
     drag_action = "move"
-    scene_actions = frozenset({"multiphysics", "fracture", "erosion", "sculpt", "mpm_sim"})
+    scene_actions = frozenset({"multiphysics", "fracture", "erosion", "sculpt", "mpm_sim", "open_crowd_rvo"})
 
     def __init__(self, source):
         self.source = source
@@ -204,8 +205,10 @@ class V27PhysicsCard(kit.BaseCard):
         b.buttons([
             ("erosion", None, iface_(EROSION_BTN), "secondary", has_mesh),
             ("sculpt", None, iface_(SCULPT_BTN), "secondary", has_mesh),
-            ("done", None, iface_(DONE), "secondary", True),
+            ("open_crowd_rvo", None, iface_(CROWD_BTN), "secondary", True),
         ], align="left", height=28)
+        b.gap(4)
+        b.buttons([("done", None, iface_(DONE), "secondary", True)], align="left", height=26)
         b.collapse_button("collapse", False)
         b.close_button("done")
         return b

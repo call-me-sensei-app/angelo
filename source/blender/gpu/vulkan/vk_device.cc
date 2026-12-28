@@ -142,6 +142,7 @@ void VKDevice::deinit()
   vk_device_ = VK_NULL_HANDLE;
   vk_queue_family_ = 0;
   vk_queue_ = VK_NULL_HANDLE;
+  queue_mutex_ = nullptr;
   vk_physical_device_properties_ = {};
   glsl_vert_patch_.clear();
   glsl_frag_patch_.clear();

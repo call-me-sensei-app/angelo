@@ -13,6 +13,8 @@ import time
 
 import numpy as np
 
+from .visual_3d_diff_match import match_materials, match_objects, normalize_version_name, strip_blender_suffix  # noqa: F401
+
 try:
     import bpy
 except ImportError:
@@ -79,14 +81,38 @@ def _snapshot_fcurves(obj):
     return out
 
 
-def capture_visual_snapshot(scene):
-    """Capture vertices, transforms, shader parameters, and animation keyframes for visual 3D diffing."""
-    from . import mesh_buffers
-    objects = {}
-    materials = {}
-    for obj in scene.objects:
+def _resolve_snapshot_objects(scene, *, objects=None, collection=None, name_prefix=None, version_label=None):
+    if objects is not None:
+        pool = list(objects)
+    elif collection is not None:
+        col = collection
+        if isinstance(col, str):
+            col = bpy.data.collections.get(col) if bpy is not None else None
+        pool = list(getattr(col, "all_objects", getattr(col, "objects", ())) or ()) if col is not None else []
+    else:
+        pool = list(getattr(scene, "objects", ()) or ())
+    out = []
+    for obj in pool:
         if obj.name.startswith("__Angelo_"):
             continue
+        if name_prefix and not obj.name.startswith(str(name_prefix)):
+            continue
+        if version_label is not None:
+            vl = obj.get("angelo_version_label") if hasattr(obj, "get") else None
+            if vl != version_label:
+                continue
+        out.append(obj)
+    return out
+
+
+def capture_visual_snapshot(scene, *, objects=None, collection=None, name_prefix=None, version_label=None):
+    """Capture vertices, transforms, shader parameters, version tags, and keyframes for visual 3D diffing."""
+    from . import mesh_buffers
+    out_objects = {}
+    materials = {}
+    for obj in _resolve_snapshot_objects(
+        scene, objects=objects, collection=collection, name_prefix=name_prefix, version_label=version_label,
+    ):
         entry = {
             "name": obj.name,
             "type": obj.type,
@@ -96,6 +122,13 @@ def capture_visual_snapshot(scene):
             "materials": [],
             "keyframes": _snapshot_fcurves(obj),
         }
+        if hasattr(obj, "get"):
+            src_id = obj.get("angelo_source_id")
+            if isinstance(src_id, str) and src_id.strip():
+                entry["angelo_source_id"] = src_id.strip()
+            ver_lbl = obj.get("angelo_version_label")
+            if isinstance(ver_lbl, str) and ver_lbl.strip():
+                entry["angelo_version_label"] = ver_lbl.strip()
         if obj.type == "MESH" and obj.data is not None:
             nv = len(obj.data.vertices)
             co = np.empty(nv * 3, dtype=np.float32)
@@ -114,16 +147,16 @@ def capture_visual_snapshot(scene):
                     entry["materials"].append(mat.name)
                     if mat.name not in materials:
                         materials[mat.name] = _snapshot_material(mat)
-        objects[obj.name] = entry
-    return {"ts": time.time(), "frame": int(scene.frame_current), "objects": objects, "materials": materials}
+        out_objects[obj.name] = entry
+    return {"ts": time.time(), "frame": int(scene.frame_current), "objects": out_objects, "materials": materials}
 
 
 def _diff_materials(mats_a, mats_b, tol=1e-4):
-    """Compute added, removed, and socket/texture-modified shader diffs."""
-    ka, kb = set(mats_a), set(mats_b)
+    """Compute added, removed, and socket/texture-modified shader diffs (matching ``.001`` copies cleanly)."""
+    pairs, rem_a, rem_b = match_materials(mats_a, mats_b)
     modified = []
-    for name in sorted(ka & kb):
-        a, b = mats_a[name], mats_b[name]
+    for name_a, name_b in pairs:
+        a, b = mats_a[name_a], mats_b[name_b]
         sock_diffs = {}
         sa, sb = a.get("sockets") or {}, b.get("sockets") or {}
         for sk in sorted(set(sa) | set(sb)):
@@ -142,8 +175,11 @@ def _diff_materials(mats_a, mats_b, tol=1e-4):
             if la.get(sk) != lb.get(sk):
                 link_diffs[sk] = {"before": la.get(sk), "after": lb.get(sk)}
         if sock_diffs or link_diffs:
-            modified.append({"material": name, "sockets": sock_diffs, "links": link_diffs})
-    return {"added": sorted(kb - ka), "removed": sorted(ka - kb), "modified": modified}
+            row = {"material": name_b, "sockets": sock_diffs, "links": link_diffs}
+            if name_a != name_b:
+                row["reference_material"] = name_a
+            modified.append(row)
+    return {"added": rem_b, "removed": rem_a, "modified": modified}
 
 
 def _diff_keyframes(kf_a, kf_b, tol=1e-4):
@@ -169,31 +205,37 @@ def _diff_keyframes(kf_a, kf_b, tol=1e-4):
     return channels
 
 
-def compute_visual_3d_diff(snap_a, snap_b, *, disp_tol=1e-4, shader_tol=1e-4, key_tol=1e-4, max_sample_verts=512):
+def compute_visual_3d_diff(
+    snap_a, snap_b, *, disp_tol=1e-4, shader_tol=1e-4, key_tol=1e-4, max_sample_verts=512, ignore_translation=False,
+):
     """Compute a complete 3D diff across vertices, transforms, shaders, and animation keyframes.
 
-    Returns a JSON-serializable summary dict plus ``vertex_displacements`` (``{obj_name: ndarray}``)
-    for direct Blender viewport heatmap painting.
+    Matches objects first by ``angelo_source_id``, then exact name, then stripped version prefix /
+    ``.001`` suffix, then shared non-anatomical prefix. Returns a JSON-serializable summary dict
+    plus ``vertex_displacements`` (``{target_obj_name: ndarray}``) for viewport heatmap painting.
     """
     oa, ob = snap_a.get("objects") or {}, snap_b.get("objects") or {}
-    ka, kb = set(oa), set(ob)
+    pairs, unmatched_a, unmatched_b = match_objects(oa, ob)
     geometry_diffs = []
     keyframe_diffs = []
     vertex_displacements = {}
 
-    for nm in sorted(ka & kb):
-        a, b = oa[nm], ob[nm]
-        entry = {"object": nm, "type": b.get("type", "MESH")}
-        # Transform deltas
+    for na, nb, match_by in pairs:
+        a, b = oa[na], ob[nb]
+        entry = {"object": nb, "type": b.get("type", "MESH")}
+        base_fields = 2
+        if na != nb:
+            entry["reference_object"] = na
+            entry["match_by"] = match_by
+            base_fields = 4
         t_diff = {}
-        for fld in ("location", "rotation_euler", "scale"):
+        for fld in (("rotation_euler", "scale") if ignore_translation else ("location", "rotation_euler", "scale")):
             va, vb = a.get(fld), b.get(fld)
             if va and vb and any(abs(float(va[i]) - float(vb[i])) > disp_tol for i in range(3)):
                 t_diff[fld] = {"before": list(va), "after": list(vb)}
         if t_diff:
             entry["transform"] = t_diff
 
-        # Vertex displacement diff
         ca, cb = a.get("verts_co"), b.get("verts_co")
         if ca is not None and cb is not None:
             pa = np.asarray(ca, dtype=np.float32).reshape(-1, 3)
@@ -204,12 +246,16 @@ def compute_visual_3d_diff(snap_a, snap_b, *, disp_tol=1e-4, shader_tol=1e-4, ke
                     "polys_before": a.get("poly_count", 0), "polys_after": b.get("poly_count", 0),
                 }
             elif len(pa) > 0:
-                delta = pb - pa
+                if ignore_translation and a.get("location") and b.get("location"):
+                    shift = np.asarray(b["location"], dtype=np.float32) - np.asarray(a["location"], dtype=np.float32)
+                    delta = (pb - shift) - pa
+                else:
+                    delta = pb - pa
                 mags = np.linalg.norm(delta, axis=1)
                 moved_mask = mags > disp_tol
                 moved_cnt = int(moved_mask.sum())
                 if moved_cnt > 0:
-                    vertex_displacements[nm] = mags
+                    vertex_displacements[nb] = mags
                     moved_idx = np.flatnonzero(moved_mask)
                     stride = max(1, len(moved_idx) // max(1, int(max_sample_verts)))
                     samp_idx = moved_idx[::stride][:max_sample_verts]
@@ -225,23 +271,26 @@ def compute_visual_3d_diff(snap_a, snap_b, *, disp_tol=1e-4, shader_tol=1e-4, ke
                         ],
                     }
 
-        if len(entry) > 2:
+        if len(entry) > base_fields:
             geometry_diffs.append(entry)
 
-        # Keyframe diffs
         ch_diffs = _diff_keyframes(a.get("keyframes"), b.get("keyframes"), tol=key_tol)
         if ch_diffs:
-            keyframe_diffs.append({"object": nm, "channels": ch_diffs})
+            kf_row = {"object": nb, "channels": ch_diffs}
+            if na != nb:
+                kf_row["reference_object"] = na
+            keyframe_diffs.append(kf_row)
 
     shader_diffs = _diff_materials(snap_a.get("materials") or {}, snap_b.get("materials") or {}, tol=shader_tol)
     has_changes = bool(
-        (kb - ka) or (ka - kb) or geometry_diffs or keyframe_diffs
+        unmatched_b or unmatched_a or geometry_diffs or keyframe_diffs
         or shader_diffs["added"] or shader_diffs["removed"] or shader_diffs["modified"]
     )
     summary = {
         "has_changes": has_changes,
-        "added_objects": sorted(kb - ka),
-        "removed_objects": sorted(ka - kb),
+        "added_objects": unmatched_b,
+        "removed_objects": unmatched_a,
+        "matched_objects": [{"before": na, "after": nb, "match_by": mb} for na, nb, mb in pairs],
         "geometry": geometry_diffs,
         "shaders": shader_diffs,
         "keyframes": keyframe_diffs,
@@ -249,6 +298,16 @@ def compute_visual_3d_diff(snap_a, snap_b, *, disp_tol=1e-4, shader_tol=1e-4, ke
         "frame_after": snap_b.get("frame", 1),
     }
     return summary, vertex_displacements
+
+
+def diff_scene_versions(
+    scene, *, ref_collection=None, target_collection=None, ref_prefix=None, target_prefix=None,
+    ref_label=None, target_label=None, align_translation=False, **kwargs,
+):
+    """Compare two side-by-side model versions living in the same scene (by collection, prefix, or label)."""
+    snap_a = capture_visual_snapshot(scene, collection=ref_collection, name_prefix=ref_prefix, version_label=ref_label)
+    snap_b = capture_visual_snapshot(scene, collection=target_collection, name_prefix=target_prefix, version_label=target_label)
+    return compute_visual_3d_diff(snap_a, snap_b, ignore_translation=align_translation, **kwargs)
 
 
 def _heatmap_rgba(norm_vals):

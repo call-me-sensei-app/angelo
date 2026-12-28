@@ -57,6 +57,7 @@ static void node_declare(NodeDeclarationBuilder &b)
 static void node_geo_exec(GeoNodeExecParams params)
 {
 #ifdef WITH_OPENVDB
+  BKE_volumes_init();
   using type_traits = typename bke::VolumeGridTraits<bool>;
   using TreeType = typename type_traits::TreeType;
   using GridType = openvdb::Grid<TreeType>;

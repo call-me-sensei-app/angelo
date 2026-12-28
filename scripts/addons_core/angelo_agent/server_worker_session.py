@@ -12,6 +12,7 @@ import struct
 from . import owned_paths
 
 _MAX_COMPOSITOR_DEPTH = 32
+OBSERVATION_SESSION_ID = "00000000-0000-0000-0000-000000000000"
 
 _AGENT_BLOCKED_LOAD_KEYS = frozenset({
     "input_blend", "blend_b64", "input_glb", "glb_b64", "input_file", "scalp_glb", "scalp_glb_b64",
@@ -404,7 +405,10 @@ def _collect_confined_images(res, store, allowed_roots):
                 pass
     post_prev = (res.get("post") or {}).get("preview") if isinstance(res.get("post"), dict) else None
     if isinstance(post_prev, dict) and post_prev.get("attached"):
-        pp = post_prev.get("path")
+        post_carried = any(
+            isinstance(v, dict) and v.get("png_b64") for v in (post_prev.get("views") or ())
+        )
+        pp = None if post_carried else post_prev.get("path")
         if pp and isinstance(pp, str):
             p = Path(pp).resolve()
             if any(is_within(p, r) for r in allowed_roots) and p.is_file() and p.stat().st_size <= 4 * 1024 * 1024:

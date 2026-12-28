@@ -384,7 +384,7 @@ def compute_dihedral_hinges(rest_pos, tris, preserve_rest_shape=True):
         if len(adj) != 2:
             continue
         x0, x1 = adj[0][2], adj[1][2]
-        x2, x3 = u, v
+        x3, x2 = adj[0][0], adj[0][1]  # positive angle = outer faces fold toward each other (outward lapel/collar fold)
         a, b = p[x2] - p[x0], p[x3] - p[x0]
         c, d = p[x3] - p[x1], p[x2] - p[x1]
         n1, n2 = np.cross(a, b), np.cross(c, d)

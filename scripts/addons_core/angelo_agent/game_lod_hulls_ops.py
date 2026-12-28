@@ -28,14 +28,97 @@ def _octa_decode_hemi(u, v):
     return vec.normalized() if vec.length > 1e-6 else Vector((0.0, 0.0, 1.0))
 
 
+def _extract_material_samplers(obj):
+    """Return per-material-slot (fallback_rgb, optional (H,W,4) float32 texture, alpha_cutout_bool)."""
+    samplers = []
+    mats = list(obj.data.materials) if (obj.data and obj.data.materials) else [None]
+    for mat in mats:
+        fallback = (0.72, 0.74, 0.78)
+        tex_arr = None
+        has_cutout = False
+        if mat is not None and mat.use_nodes and mat.node_tree:
+            nt = mat.node_tree
+            bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+            if bsdf and "Base Color" in bsdf.inputs:
+                c = bsdf.inputs["Base Color"].default_value
+                fallback = (float(c[0]), float(c[1]), float(c[2]))
+            # Prefer a Color image node (largest or Base Color/Alpha-linked image).
+            tex_nodes = [n for n in nt.nodes if n.type == "TEX_IMAGE" and n.image is not None and n.image.size[0] > 0]
+            chosen_img = None
+            for tn in tex_nodes:
+                nm = (tn.image.name or "").lower()
+                if "color" in nm or "albedo" in nm or "base" in nm:
+                    chosen_img = tn.image
+                    break
+            if chosen_img is None and tex_nodes:
+                chosen_img = tex_nodes[0].image
+            if chosen_img is not None:
+                w, h = int(chosen_img.size[0]), int(chosen_img.size[1])
+                if w > 0 and h > 0 and w * h <= 2048 * 2048:
+                    buf = np.empty(w * h * 4, dtype=np.float32)
+                    chosen_img.pixels.foreach_get(buf)
+                    tex_arr = buf.reshape((h, w, 4))
+                    has_cutout = float(tex_arr[:, :, 3].min()) < 0.95
+        samplers.append((fallback, tex_arr, has_cutout))
+    return samplers
+
+
+def _bary_uv_sample(tri_verts, tri_uvs, hit_pt, tex_arr, tri_cols=None):
+    """Interpolate UV (and optional vertex color tint) on a hit triangle and sample (H, W, 4) texture."""
+    a, b, c = tri_verts
+    v0, v1, v2 = b - a, c - a, hit_pt - a
+    d00 = v0.dot(v0)
+    d01 = v0.dot(v1)
+    d11 = v1.dot(v1)
+    d20 = v2.dot(v0)
+    d21 = v2.dot(v1)
+    denom = d00 * d11 - d01 * d01
+    if abs(denom) < 1e-12:
+        bu, bv, bw = 1.0, 0.0, 0.0
+    else:
+        bv = (d11 * d20 - d01 * d21) / denom
+        bw = (d00 * d21 - d01 * d20) / denom
+        bu = 1.0 - bv - bw
+    u = bu * tri_uvs[0][0] + bv * tri_uvs[1][0] + bw * tri_uvs[2][0]
+    v = bu * tri_uvs[0][1] + bv * tri_uvs[1][1] + bw * tri_uvs[2][1]
+    h, w = tex_arr.shape[0], tex_arr.shape[1]
+    ix = int((u % 1.0) * w) % w
+    iy = int((v % 1.0) * h) % h
+    px = tex_arr[iy, ix]
+    r_c, g_c, b_c, a_c = float(px[0]), float(px[1]), float(px[2]), float(px[3])
+    if tri_cols is not None:
+        cr = max(0.0, bu * tri_cols[0][0] + bv * tri_cols[1][0] + bw * tri_cols[2][0])
+        cg = max(0.0, bu * tri_cols[0][1] + bv * tri_cols[1][1] + bw * tri_cols[2][1])
+        cb = max(0.0, bu * tri_cols[0][2] + bv * tri_cols[1][2] + bw * tri_cols[2][2])
+        r_c = min(1.0, r_c * cr)
+        g_c = min(1.0, g_c * cg)
+        b_c = min(1.0, b_c * cb)
+    return r_c, g_c, b_c, a_c
+
+
 def _bake_octahedral_impostor(obj, grid_n=6, res=256, out_dir=None, context=None):
-    """Raycast orthographic octahedral-hemisphere Albedo, Normal & Depth impostor atlases + 2-tri quad."""
+    """Raycast orthographic octahedral-hemisphere Albedo (texture + alpha-cutout aware), Normal & Depth atlases."""
     bm = bmesh.new()
     bm.from_mesh(obj.data)
     bmesh.ops.transform(bm, matrix=obj.matrix_world, verts=bm.verts)
+    bmesh.ops.triangulate(bm, faces=list(bm.faces))
     bm.normal_update()
+    bm.faces.ensure_lookup_table()
+    uv_lay = bm.loops.layers.uv.active
+    col_lay = bm.verts.layers.float_color.get("Col") or bm.loops.layers.float_color.get("Col")
+    col_on_verts = bm.verts.layers.float_color.get("Col") is not None
+    tri_verts = [tuple(l.vert.co.copy() for l in f.loops[:3]) for f in bm.faces]
+    tri_uvs = [tuple((float(l[uv_lay].uv.x), float(l[uv_lay].uv.y)) for l in f.loops[:3]) for f in bm.faces] if uv_lay else None
+    if col_lay is not None:
+        if col_on_verts:
+            tri_cols = [tuple((float(l.vert[col_lay][0]), float(l.vert[col_lay][1]), float(l.vert[col_lay][2])) for l in f.loops[:3]) for f in bm.faces]
+        else:
+            tri_cols = [tuple((float(l[col_lay][0]), float(l[col_lay][1]), float(l[col_lay][2])) for l in f.loops[:3]) for f in bm.faces]
+    else:
+        tri_cols = None
+    tri_mats = [int(f.material_index) for f in bm.faces]
     bvh = BVHTree.FromBMesh(bm)
-    corners = [v.co for v in bm.verts]
+    corners = [v.co.copy() for v in bm.verts]
     bm.free()
     if not corners:
         return None
@@ -51,12 +134,9 @@ def _bake_octahedral_impostor(obj, grid_n=6, res=256, out_dir=None, context=None
     nrm = np.full((atlas_s, atlas_s, 4), (0.5, 0.5, 1.0, 0.0), dtype=np.float32)
     dep = np.zeros((atlas_s, atlas_s, 4), dtype=np.float32)
 
-    base_col = (0.72, 0.74, 0.78)
-    if obj.active_material and obj.active_material.node_tree:
-        bsdf = next((n for n in obj.active_material.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
-        if bsdf and "Base Color" in bsdf.inputs:
-            c = bsdf.inputs["Base Color"].default_value
-            base_col = (float(c[0]), float(c[1]), float(c[2]))
+    samplers = _extract_material_samplers(obj)
+    ray_span = rad * 4.5
+    eps_step = max(1e-4, rad * 1e-3)
 
     hits = 0
     for gy in range(g):
@@ -65,21 +145,45 @@ def _bake_octahedral_impostor(obj, grid_n=6, res=256, out_dir=None, context=None
             up_ref = Vector((0.0, 0.0, 1.0)) if abs(view_d.z) < 0.95 else Vector((0.0, 1.0, 0.0))
             right = up_ref.cross(view_d).normalized()
             up = view_d.cross(right).normalized()
+            ray_dir = -view_d
             for ty in range(tile):
                 sv = ((ty + 0.5) / float(tile) * 2.0 - 1.0) * rad
                 for tx in range(tile):
                     su = ((tx + 0.5) / float(tile) * 2.0 - 1.0) * rad
                     orig = ctr + view_d * (rad * 2.2) + right * su + up * sv
-                    loc, hn, _fi, dist = bvh.ray_cast(orig, -view_d, rad * 4.5)
-                    if loc is not None:
+                    cur_orig = orig
+                    rem_dist = ray_span
+                    acc_dist = 0.0
+                    for _pass in range(6):
+                        loc, hn, fi, dist = bvh.ray_cast(cur_orig, ray_dir, rem_dist)
+                        if loc is None:
+                            break
+                        acc_dist += dist
+                        mat_i = tri_mats[fi] if 0 <= fi < len(tri_mats) else 0
+                        fb_col, tex_arr, has_cutout = samplers[mat_i] if 0 <= mat_i < len(samplers) else samplers[0]
+                        if tex_arr is not None and tri_uvs is not None and 0 <= fi < len(tri_uvs):
+                            tc = tri_cols[fi] if tri_cols is not None else None
+                            r_c, g_c, b_c, a_c = _bary_uv_sample(tri_verts[fi], tri_uvs[fi], loc, tex_arr, tc)
+                            if has_cutout and a_c < 0.5:
+                                cur_orig = loc + ray_dir * eps_step
+                                rem_dist -= (dist + eps_step)
+                                if rem_dist <= 0.0:
+                                    break
+                                continue
+                            col_rgb = (r_c, g_c, b_c)
+                        else:
+                            col_rgb = fb_col
                         hits += 1
                         px, py = gx * tile + tx, gy * tile + ty
                         nh = hn.normalized()
-                        ndotl = max(0.22, nh.dot(view_d))
-                        alb[py, px] = (base_col[0] * ndotl, base_col[1] * ndotl, base_col[2] * ndotl, 1.0)
+                        if nh.dot(view_d) < 0.0:
+                            nh = -nh
+                        ndotl = max(0.32, nh.dot(view_d))
+                        alb[py, px] = (col_rgb[0] * ndotl, col_rgb[1] * ndotl, col_rgb[2] * ndotl, 1.0)
                         nrm[py, px] = (0.5 * nh.x + 0.5, 0.5 * nh.y + 0.5, 0.5 * nh.z + 0.5, 1.0)
-                        dv = max(0.0, min(1.0, 1.0 - dist / (rad * 4.4)))
+                        dv = max(0.0, min(1.0, 1.0 - acc_dist / (rad * 4.4)))
                         dep[py, px] = (dv, dv, dv, 1.0)
+                        break
 
     from .scene_checkpoint_ops import _canonical_obj_name
     base_nm = safe_filename(_canonical_obj_name(obj.name), fallback="impostor", max_len=32)

@@ -22,18 +22,32 @@ import zlib
 
 MCP_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 MCP_PROTOCOL_VERSION = MCP_PROTOCOL_VERSIONS[0]
-SERVER_INFO_VERSION = "3.3.2"
+SERVER_INFO_VERSION = "4.0.0"
+_SERVER_MCP_MODES = frozenset({"legacy", "unified"})
+_DEFAULT_BRIDGE = None
+
+
+def _get_unified_bridge():
+    global _DEFAULT_BRIDGE
+    if _DEFAULT_BRIDGE is None:
+        script_dir = str(Path(__file__).resolve().parent)
+        if script_dir not in sys.path:
+            sys.path.insert(0, script_dir)
+        from angelo_server_mcp_unified import UnifiedServerBridge
+        _DEFAULT_BRIDGE = UnifiedServerBridge(handle_tool_call)
+    return _DEFAULT_BRIDGE
 CAS_CHUNK_BYTES = 2 * 1024 * 1024
 MAX_UPLOAD_BYTES = 256 * 1024 * 1024
 MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _ALLOWED_UPLOAD_EXTS = frozenset({
-    ".blend", ".fbx", ".glb", ".gltf", ".usd", ".usdc", ".usda", ".usdz",
-    ".obj", ".abc", ".stl", ".ply", ".step", ".stp", ".iges", ".igs", ".dxf", ".3dm",
+    ".blend", ".angelo", ".fbx", ".glb", ".gltf", ".usd", ".usdc", ".usda", ".usdz",
+    ".obj", ".abc", ".stl", ".ply", ".step", ".stp", ".iges", ".igs", ".dxf", ".dwg", ".3dm", ".ifc",
+    ".las", ".laz", ".e57", ".xyz", ".pts", ".spz",
 })
 _ALL_EXPORT_FORMATS = [
     "GLB", "GLTF", "FBX", "USD", "USDC", "USDA", "USDZ", "OBJ", "ABC",
-    "STL", "PLY", "3MF", "DAE", "DXF", "X3D", "PMX", "STEP", "IGES", "3DM", "BLEND",
+    "STL", "PLY", "3MF", "DAE", "DXF", "X3D", "PMX", "STEP", "IGES", "3DM", "BLEND", "ANGELO",
 ]
 _RETRY_STATUSES = frozenset({502, 503, 504})
 _RETRY_BACKOFFS = (1.0, 2.5, 5.0)
@@ -54,18 +68,22 @@ TOOLS = [
     },
     {
         "name": "angelo_server_catalog",
-        "description": "Search Angelo's 200+ scene-program actions by keyword and receive compact JSON schemas + minimal copy-pasteable examples.",
+        "description": "Search Angelo's 285+ native studio actions, tools, node types, or built-in studios (scope='ACTION'|'TOOL'|'NODE_TYPE'|'FEATURE', or family_index=true).",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Keyword query (e.g. 'cage bake normal', 'ifc wall', 'cloth drape', 'openvdb smoke')."},
+                "query": {"type": "string", "description": "Keyword query (e.g. 'vroid hair', 'unreal', 'cage bake normal', 'cloth drape')."},
+                "scope": {"type": "string", "enum": ["ACTION", "TOOL", "NODE_TYPE", "FEATURE"], "default": "ACTION"},
+                "family_index": {"type": "boolean", "default": False},
+                "category": {"type": "string"},
+                "include_schema": {"type": "boolean", "default": False},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 6},
             },
         },
     },
     {
         "name": "angelo_server_upload",
-        "description": "Upload a local .blend, .fbx, .glb, .gltf, .usd/.usdc/.usda/.usdz, .obj, .abc, .stl, .ply, .step, .iges, .dxf, or .3dm scene file to angelo-server using 2 MiB SHA-256 CAS chunks and return a staged upload_id.",
+        "description": "Upload a local .blend, .angelo, .fbx, .glb, .gltf, .usd/.usdc/.usda/.usdz, .obj, .abc, .stl, .ply, .step, .iges, .dxf, .dwg, .3dm, .ifc, .las/.laz/.e57/.xyz/.pts, or .spz file to angelo-server using 2 MiB SHA-256 CAS chunks and return a staged upload_id.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -300,17 +318,22 @@ def _absolutize_urls(obj, origin):
 def _extract_images(obj):
     """Strip ``png_b64`` / ``images_b64`` from JSON text and return ``(cleaned_obj, [b64_pngs])``."""
     images = []
+    seen = set()
+
+    def _add(b64):
+        if isinstance(b64, str) and b64 and b64 not in seen:
+            seen.add(b64)
+            images.append(b64)
 
     def _walk(node):
         if isinstance(node, dict):
             out = {}
             for k, v in node.items():
                 if k == "png_b64" and isinstance(v, str) and v:
-                    images.append(v)
+                    _add(v)
                 elif k == "images_b64" and isinstance(v, list):
                     for item in v:
-                        if isinstance(item, str) and item:
-                            images.append(item)
+                        _add(item)
                 else:
                     out[k] = _walk(v)
             return out
@@ -477,7 +500,7 @@ def _cas_upload_file(base_url, file_path, token="", *, allow_insecure_http=None)
     return asm
 
 
-def _download_artifact(base_url, download_url, output_path, token="", *, allow_insecure_http=None):
+def _download_artifact(base_url, download_url, output_path, token="", *, allow_insecure_http=None, overwrite=True):
     origin, url_err = _validate_base_url(base_url, allow_insecure_http=allow_insecure_http)
     if url_err:
         return {"ok": False, "error": url_err, "error_code": "INVALID_URL"}
@@ -500,10 +523,28 @@ def _download_artifact(base_url, download_url, output_path, token="", *, allow_i
     if len(raw) > MAX_DOWNLOAD_BYTES:
         return {"ok": False, "error": f"Artifact exceeds {MAX_DOWNLOAD_BYTES} bytes limit"}
     dest = Path(str(output_path or "")).expanduser()
+    if dest.is_symlink():
+        return {"ok": False, "error": f"Refusing to write through symlink: {dest}", "error_code": "READ_ONLY"}
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(f".{dest.name}.tmp")
-    tmp.write_bytes(raw)
-    os.replace(tmp, dest)
+    if not overwrite:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        try:
+            fd = os.open(str(dest), flags, 0o600)
+        except FileExistsError:
+            return {"ok": False, "error": f"Output file already exists (pass overwrite=true): {dest}", "error_code": "FILE_EXISTS"}
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(raw)
+        except Exception:
+            try:
+                dest.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+    else:
+        tmp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
+        tmp.write_bytes(raw)
+        os.replace(tmp, dest)
     return {"ok": True, "output_path": str(dest.resolve()), "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
 
 
@@ -520,12 +561,24 @@ def handle_tool_call(name, args, base_url, token="", *, agent_token="", allow_in
             lim = max(1, min(20, int(args.get("limit", 6))))
         except (TypeError, ValueError):
             return {"ok": False, "error": "limit must be an integer"}
-        q = urllib.parse.urlencode({"q": str(args.get("query", "")), "limit": lim})
+        params = {"q": str(args.get("query", "")), "limit": lim}
+        if args.get("scope"):
+            params["scope"] = str(args["scope"]).strip().upper()
+        if args.get("family_index"):
+            params["family_index"] = "1"
+        if args.get("category"):
+            params["category"] = str(args["category"])
+        if args.get("include_schema"):
+            params["include_schema"] = "1"
+        q = urllib.parse.urlencode(params)
         return _http_json(base_url, f"/v1/catalog?{q}", "GET", token=token, timeout=60.0, retry_transient=True, allow_insecure_http=allow_insecure_http)
     if name == "angelo_server_upload":
         return _cas_upload_file(base_url, args.get("file_path"), token=token, allow_insecure_http=allow_insecure_http)
     if name == "angelo_server_download":
-        return _download_artifact(base_url, args.get("download_url"), args.get("output_path"), token=token, allow_insecure_http=allow_insecure_http)
+        return _download_artifact(
+            base_url, args.get("download_url"), args.get("output_path"), token=token,
+            allow_insecure_http=allow_insecure_http, overwrite=bool(args.get("overwrite", True)),
+        )
     if name == "angelo_server_run":
         ops = args.get("operations")
         if not isinstance(ops, list):
@@ -646,42 +699,103 @@ def handle_tool_call(name, args, base_url, token="", *, agent_token="", allow_in
     return {"ok": False, "error": f"Unknown tool: {name}"}
 
 
-def dispatch_rpc(msg, base_url, token="", *, agent_token="", allow_insecure_http=None):
+def _discovery_guides():
+    addons = str(Path(__file__).resolve().parents[1] / "addons_core")
+    if addons not in sys.path:
+        sys.path.insert(0, addons)
+    try:
+        from angelo_agent import agent_discovery_guides
+        return agent_discovery_guides
+    except Exception:  # noqa: BLE001 - standalone bridge without add-on tree still initializes cleanly.
+        return None
+
+
+_FALLBACK_SERVER_INSTRUCTIONS = (
+    "Angelo (Hyperbond Studio) headless server: Anime/Stylized, 4-track Hair Studio (stylized_hair_*, v3.3 hair_* "
+    "VRoid upgrade, create_hair_cards, UE5/realistic groom), Characters/VRoid/VRM/Garments, Unreal 5.9 RenderEngine "
+    "(ANGELO_UNREAL out-of-process bridge) + engine links, OpenPBR/Paint, Animator Pack, CAD/BIM/Jewelry/Fluids. "
+    "Call angelo_server_catalog (scope=ACTION|TOOL|NODE_TYPE|FEATURE, family_index=true) to discover all 310+ native studio actions and tools."
+)
+
+
+def dispatch_rpc(msg, base_url, token="", *, agent_token="", allow_insecure_http=None, mode="legacy", bridge=None):
     if not isinstance(msg, dict):
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
     is_notif = "id" not in msg
     rid = msg.get("id")
     method = msg.get("method")
+    resolved_mode = str(mode or "legacy").strip().lower()
+    if resolved_mode not in _SERVER_MCP_MODES:
+        resolved_mode = "legacy"
+    active_bridge = bridge if bridge is not None else (_get_unified_bridge() if resolved_mode == "unified" else None)
     if method == "initialize":
         params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
         asked = params.get("protocolVersion")
         version = asked if asked in MCP_PROTOCOL_VERSIONS else MCP_PROTOCOL_VERSION
+        guides = _discovery_guides()
+        caps = {
+            "tools": {},
+            "experimental": {"angelo": {"mode": resolved_mode, "supportedModes": ["unified", "legacy"]}},
+        }
+        if guides is not None:
+            caps["resources"] = {"listChanged": False}
+        if resolved_mode == "unified" and active_bridge is not None:
+            instr = active_bridge.instructions()
+        else:
+            instr = guides.SERVER_MCP_INSTRUCTIONS if guides is not None else _FALLBACK_SERVER_INSTRUCTIONS
         return {"jsonrpc": "2.0", "id": rid, "result": {
             "protocolVersion": version,
-            "capabilities": {"tools": {}},
+            "capabilities": caps,
             "serverInfo": {"name": "angelo-server-mcp", "version": SERVER_INFO_VERSION},
+            "instructions": instr,
         }}
     if method == "ping":
         return {"jsonrpc": "2.0", "id": rid, "result": {}}
     if is_notif or method == "notifications/initialized":
         return None
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": rid, "result": {"tools": TOOLS}}
+        tools = active_bridge.tools() if (resolved_mode == "unified" and active_bridge is not None) else TOOLS
+        return {"jsonrpc": "2.0", "id": rid, "result": {"tools": tools}}
+    if method == "resources/list":
+        guides = _discovery_guides()
+        return {"jsonrpc": "2.0", "id": rid, "result": {"resources": guides.list_resources() if guides else []}}
+    if method == "resources/read":
+        guides = _discovery_guides()
+        p = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+        uri = str(p.get("uri") or "").strip()
+        if guides is None:
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"Unknown resource URI: {uri!r}"}}
+        try:
+            return {"jsonrpc": "2.0", "id": rid, "result": guides.read_resource(uri)}
+        except KeyError:
+            return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"Unknown resource URI: {uri!r}"}}
+    if method in {"prompts/list", "resources/templates/list"}:
+        return {"jsonrpc": "2.0", "id": rid, "result": {"prompts" if method == "prompts/list" else "resourceTemplates": []}}
     if method == "tools/call":
         p = msg.get("params")
         if not isinstance(p, dict):
             return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Invalid params"}}
-        res = handle_tool_call(
-            p.get("name"), p.get("arguments") or {}, base_url, token=token,
-            agent_token=agent_token, allow_insecure_http=allow_insecure_http,
-        )
+        tname, targs = p.get("name"), p.get("arguments") or {}
+        if active_bridge is not None and active_bridge.handles(tname):
+            res = active_bridge.call(
+                tname, targs, base_url, token=token,
+                agent_token=agent_token, allow_insecure_http=allow_insecure_http,
+            )
+        else:
+            res = handle_tool_call(
+                tname, targs, base_url, token=token,
+                agent_token=agent_token, allow_insecure_http=allow_insecure_http,
+            )
         cleaned, images = _extract_images(res)
-        content = [{"type": "text", "text": json.dumps(cleaned, indent=2)}]
+        content = [{"type": "text", "text": json.dumps(cleaned, separators=(",", ":"))}]
         for b64 in images:
             content.append({"type": "image", "data": b64, "mimeType": "image/png"})
         failed_job = isinstance(cleaned, dict) and cleaned.get("status") == "failed" and bool(cleaned.get("job_id"))
         is_err = (not bool(cleaned.get("ok", True))) or failed_job
-        return {"jsonrpc": "2.0", "id": rid, "result": {"content": content, "isError": is_err}}
+        res_payload = {"content": content, "isError": is_err}
+        if resolved_mode == "unified":
+            res_payload["structuredContent"] = cleaned
+        return {"jsonrpc": "2.0", "id": rid, "result": res_payload}
     return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"Method not found: {method}"}}
 
 
@@ -690,6 +804,9 @@ def main(argv=None):
     ap.add_argument("--url", default=os.environ.get("ANGELO_SERVER_URL", "http://127.0.0.1:8420"))
     ap.add_argument("--token", default=os.environ.get("ANGELO_SERVER_AUTH_TOKEN", ""))
     ap.add_argument("--agent-token", default=os.environ.get("ANGELO_AGENT_TOKEN", ""))
+    ap.add_argument("--mode", choices=("unified", "legacy"),
+                    default=os.environ.get("ANGELO_SERVER_MCP_MODE", "legacy"),
+                    help="MCP tool contract: legacy (17 angelo_server_* tools, default) or unified (canonical 11 angelo_* tools).")
     ap.add_argument("--allow-insecure-http", action="store_true",
                     default=os.environ.get("ANGELO_SERVER_ALLOW_INSECURE_HTTP", "") == "1")
     args = ap.parse_args(argv)
@@ -708,6 +825,7 @@ def main(argv=None):
             resp = dispatch_rpc(
                 msg, args.url, token=args.token,
                 agent_token=args.agent_token, allow_insecure_http=args.allow_insecure_http,
+                mode=args.mode,
             )
         except Exception as exc:
             rid = msg.get("id") if isinstance(msg, dict) else None

@@ -93,6 +93,14 @@ BUILT_FILES = {
             "bf_intern_angelo_gpu_sim.dll",
         )
     },
+    **{
+        "addons_core/angelo_agent/" + name: "Angelo's native cross-platform TreeGen procedural vegetation & PBR bridge library, built by CMake"
+        for name in (
+            "libbf_intern_angelo_treegen.dylib",
+            "libbf_intern_angelo_treegen.so",
+            "bf_intern_angelo_treegen.dll",
+        )
+    },
 }
 
 

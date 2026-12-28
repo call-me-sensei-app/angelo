@@ -69,6 +69,28 @@ class ProgramCommitReportMixin:
         except Exception:  # noqa: BLE001  Optional evidence: a commit never fails for it.
             return None
 
+    def _mesh_summary_after(self, stage, new_objects):
+        """Compact per-object mesh telemetry (name, handle, verts, tris, bbox, watertight, volume) for created/written meshes."""
+        from . import headless_read_helpers as _read_helpers
+        try:
+            identities = self.store
+            if not hasattr(identities, "object_handle"):
+                from . import scene_queries as identities
+            deleted = set(getattr(stage, "extras", {}).get("deleted", ()))
+            targets = [(stage.originals[h], h) for h in stage.binding["writes"] if h not in deleted and h in stage.originals]
+            targets += [(obj, identities.object_handle(obj)) for obj in new_objects]
+            aliases = {}
+            for alias, obj in getattr(stage.context, "aliases", {}).items():
+                try:
+                    aliases[identities.object_handle(obj)] = "$" + str(alias).lstrip("$")
+                except Exception:  # noqa: BLE001
+                    continue
+            depsgraph = getattr(self.view_layer, "depsgraph", None)
+            rows = _read_helpers.collect_mesh_summary(targets, depsgraph, aliases=aliases)
+        except Exception:  # noqa: BLE001 - optional telemetry never fails a commit.
+            rows = []
+        return {"mesh_summary": rows} if rows else {}
+
     def _motion_after(self, stage, new_objects):
         """``{"motion": ...}`` for the written and created objects that move in time (``motion_facts.after_edit``),
         read after the live writes; optional evidence that never fails the commit."""
@@ -204,7 +226,7 @@ class ProgramCommitReportMixin:
                     entry["revision_omitted"] = commit.revision_omission(error, closed_codes=False)
             entries.append(entry)
         scene = stage.binding.get("scene")
-        if scene is not None and scene["write"]:
+        if (scene is not None and scene["write"]) or stage.extras.get("_v330_scene_camera_auto_activated"):
             # The scene's new settings revision binds a follow-up settings edit.
             from .scene_settings import scene_handle, settings_revision
             entries.append({"handle": scene_handle(self.scene), "name": commit.label(self.scene.name), "type": "SCENE",

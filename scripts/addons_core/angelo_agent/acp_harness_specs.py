@@ -13,31 +13,36 @@ from pathlib import Path
 
 from . import cli_runtime, owned_paths, runtime_environment
 
-# Built-in tool plugin IDs in @deepseek-ai/dsh-base (0.3.0-rc.4) disabled for Angelo ACP sessions.
+# Built-in tool plugin IDs in @deepseek-ai/dsh-base (0.3.0-rc.5) disabled for Angelo ACP sessions.
 DSH_DISABLED_PLUGINS = (
     "hmr", "session-title-llm", "tool-plugin-manager", "tool-bash", "tool-pwsh", "tool-jobs",
     "tool-fs", "tool-fs-search", "tool-str-replace-editor", "tool-skill", "tool-subagent",
-    "tool-subagent-fork", "tool-subagent-control", "tool-workflow", "tool-web", "tool-todo",
-    "tool-goal", "tool-ask-user", "tool-schedule", "tool-present", "tool-cordis",
-    "tool-workspace-dependencies", "skill", "skill-filesystem",
+    "tool-subagent-fork", "tool-subagent-control", "tool-agent-team", "tool-workflow", "tool-web",
+    "tool-todo", "tool-goal", "tool-ask-user", "tool-schedule", "tool-present", "tool-cordis",
+    "tool-workspace-dependencies", "skill", "skill-filesystem", "upstream-skills",
 )
 
-# Built-in CORE_TOOLS + plan/ask tools in @qwen-code/qwen-code (0.31.0) excluded in Angelo ACP sessions.
+# Built-in tools in @qwen-code/qwen-code (0.31.1) excluded in Angelo ACP sessions.
 QWEN_EXCLUDED_TOOLS = (
-    "read_file", "zoom_image", "write_file", "edit", "notebook_edit", "glob", "grep_search",
+    "exec", "read_file", "zoom_image", "write_file", "edit", "notebook_edit", "glob", "grep_search",
     "run_shell_command", "list_directory", "read_mcp_resource", "web_fetch", "web_search",
-    "todo_write", "save_memory", "manage_memory", "search_memory", "lsp", "cron_create",
-    "cron_list", "cron_delete", "loop_wakeup", "create_sub_session", "list_sub_sessions",
-    "wait_sub_sessions", "monitor", "autofix_pr", "enter_plan_mode", "exit_plan_mode",
-    "ask_user_question",
+    "image_gen", "video_gen", "display_image", "todo_write", "save_memory", "manage_memory",
+    "search_memory", "lsp", "cron_create", "cron_list", "cron_delete", "loop_wakeup",
+    "create_sub_session", "list_sub_sessions", "wait_sub_sessions", "agent", "list_agents",
+    "task_stop", "task_create", "task_update", "task_list", "team_create", "team_delete",
+    "team_plan_approval", "request_shutdown", "send_message", "skill", "monitor", "autofix_pr",
+    "enter_plan_mode", "exit_plan_mode", "ask_user_question", "ask_user_question_async",
+    "wait_for_user_input", "mcp_events", "subscribe_mcp_event", "advisor", "enter_worktree",
+    "exit_worktree", "workflow", "artifact", "record_artifact", "record_source", "report_findings",
+    "get_goal", "update_goal", "propose_goal",
 )
 
-# Built-in tools in MoonshotAI/kimi-code disabled via KIMI_CODE_TOOLS_DISABLED (never written to config.toml).
+# Built-in tools in MoonshotAI/kimi-code (2.11.0) disabled via KIMI_CODE_TOOLS_DISABLED (never written to config.toml).
 KIMI_DISABLED_TOOLS = (
     "Bash", "Read", "Write", "Edit", "Glob", "Grep", "ReadMediaFile", "WebSearch", "FetchURL",
     "Agent", "AgentSwarm", "Skill", "AskUserQuestion", "NotifyUser", "SetTodoList", "TodoList",
-    "TaskList", "TaskOutput", "WaitFor", "CronList", "ExitPlanMode", "CreateGoal", "GetGoal",
-    "SetGoalBudget", "UpdateGoal",
+    "TaskList", "TaskOutput", "TaskStop", "WaitFor", "CronCreate", "CronList", "CronDelete",
+    "ExitPlanMode", "CreateGoal", "GetGoal", "SetGoalBudget", "UpdateGoal",
 )
 
 HARNESS_MODES = ("deepseek_harness", "qwen_code", "minimax_code", "kimi_code")

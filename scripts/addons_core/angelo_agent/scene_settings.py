@@ -229,7 +229,7 @@ def observe(window):
             "values": values, "unavailable_in_build": [path for path in SCENE_PATHS if path not in values],
             "world": summary(world, image), "world_users": world.users if world is not None else 0,
             "world_graph": world_graph_names(world), "world_shows": _world_shows(scene),
-            "images": images(), **_markers(scene), **_installed_engines(), **_v250(scene),
+            "images": images(), **_markers(scene), **_available_engines(scene), **_installed_engines(), **_v250(scene),
             "note": ("Bind scene edits with this handle and revision in an angelo_scene_program write_set; "
                      "property_set and world_configure take the scene handle as target. An environment or a TEX_IMAGE node uses an image "
                      "ID listed here. Values are the bound scene's current settings, not a render.")}
@@ -242,6 +242,34 @@ def _world_shows(scene):
         return world_surface.shows(scene.world, getattr(scene.render, "engine", None), scene)
     except (ReferenceError, RuntimeError, AttributeError, TypeError, ValueError, KeyError):
         return None  # Optional evidence: the settings read stands without it.
+
+
+def _available_engines(scene):
+    """Built-in engines including Angelo's shipped Unreal 5.9 RenderEngine bridge (``ANGELO_UNREAL``)."""
+    from . import system_readiness
+    try:
+        ur = system_readiness.unreal_render_readiness(scene=scene)
+    except (AttributeError, RuntimeError, TypeError, OSError):
+        ur = {"engine_id": "ANGELO_UNREAL", "ready": False, "source": "unknown", "default_rhi": "AUTO"}
+    return {
+        "available_engines": [
+            {"id": "BLENDER_EEVEE", "name": "EEVEE", "shipped": True, "ready": True},
+            {"id": "CYCLES", "name": "Cycles", "shipped": True, "ready": True},
+            {"id": "BLENDER_WORKBENCH", "name": "Workbench", "shipped": True, "ready": True},
+            {
+                "id": "ANGELO_UNREAL",
+                "name": "Unreal 5.9",
+                "shipped": True,
+                "ready": bool(ur.get("ready")),
+                "source": ur.get("source", "missing"),
+                "default_rhi": ur.get("default_rhi", "AUTO"),
+                "note": (
+                    "Angelo's built-in Unreal 5.9 RenderEngine (Lumen/Path Tracer via out-of-process local UE 5.9 "
+                    "AgentEditor/UnrealEditor; zero Epic binaries bundled)."
+                ),
+            },
+        ]
+    }
 
 
 def _installed_engines():

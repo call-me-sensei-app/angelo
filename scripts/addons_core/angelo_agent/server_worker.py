@@ -23,6 +23,7 @@ from .server_worker_ops import (
     op_scene_program as _op_scene_program,
 )
 from .server_worker_session import (
+    OBSERVATION_SESSION_ID,
     confine_input_path,
     confine_output_path,
     first_live_window,
@@ -36,8 +37,6 @@ from .server_worker_session import (
     vet_glb_file,
     vet_opened_blend,
 )
-
-OBSERVATION_SESSION_ID = "00000000-0000-0000-0000-000000000000"
 
 
 def parse_args(argv):
@@ -145,6 +144,10 @@ def _detect_render_engines(bpy, *, environ=None):
             or getattr(build_opt, "metal_backend", False)
             or getattr(build_opt, "vulkan_backend", False)
         )
+        if not has_gpu:
+            sys_prefs = getattr(getattr(getattr(bpy, "context", None), "preferences", None), "system", None)
+            backend = str(getattr(sys_prefs, "gpu_backend", "") or "").upper()
+            has_gpu = backend in {"OPENGL", "METAL", "VULKAN"}
         if has_gpu:
             engines = ["BLENDER_WORKBENCH", "BLENDER_EEVEE", "CYCLES"]
     except Exception:  # noqa: BLE001
@@ -208,9 +211,11 @@ class ServerWorkerHost:
         self.unhealthy_reason = ""
 
     def ensure_gpu(self):
-        if _is_cpu_only(self.environ):
+        from . import headless_gpu_probe
+        cpu_reason = headless_gpu_probe.cpu_only_override(self.environ)
+        if _is_cpu_only(self.environ) or cpu_reason:
             raise RuntimeError(
-                "Offscreen GPU viewport capture is disabled on CPU-only authoring workers (ANGELO_CPU_ONLY=1); "
+                f"Offscreen GPU viewport capture is disabled on CPU-only authoring workers ({cpu_reason or 'ANGELO_CPU_ONLY=1'}); "
                 "route GPU renders through the isolated GPU render pool"
             )
         if self._gpu_ready:
@@ -299,6 +304,11 @@ class ServerWorkerHost:
             with v300_path_guard.server_confinement(job_dir, self.allowed_roots):
                 window = first_live_window(self.bpy)
                 if op == "scene_program":
+                    prog_spec = payload.get("program") if isinstance(payload.get("program"), dict) else None
+                    post_spec = prog_spec.get("post") if prog_spec and not prog_spec.get("rollback") else None
+                    if isinstance(post_spec, dict) and isinstance(post_spec.get("preview"), dict):
+                        if str(post_spec["preview"].get("shading") or "SOLID").upper() != "RENDERED":
+                            self.ensure_gpu()
                     res = _op_scene_program(self.bpy, window, payload, job_dir, self.allowed_roots)
                 elif op == "blockout_render":
                     res = _op_blockout_render(self.bpy, payload, job_dir, self.allowed_roots)

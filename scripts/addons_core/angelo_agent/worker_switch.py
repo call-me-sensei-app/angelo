@@ -41,6 +41,11 @@ def switch_part(host, part):
     host.tables.clear()
     host.turns.clear()
     view_cache.clear()
+    try:
+        from . import view_render_runner
+        view_render_runner.release_look_persistent(None)
+    except Exception:  # noqa: BLE001
+        pass
     result = host.bpy.ops.wm.read_homefile(use_factory_startup=True, load_ui=False)
     if "FINISHED" not in result:
         raise RuntimeError("The worker could not clear its earlier part")
@@ -64,6 +69,11 @@ def reset_idle(host):
     host.tables.clear()
     host.turns.clear()
     view_cache.clear()
+    try:
+        from . import view_render_runner
+        view_render_runner.release_look_persistent(None)
+    except Exception:  # noqa: BLE001
+        pass
     result = host.bpy.ops.wm.read_homefile(use_factory_startup=True, load_ui=False)
     if "FINISHED" not in result:
         raise RuntimeError("The worker could not reset to an empty idle scene")

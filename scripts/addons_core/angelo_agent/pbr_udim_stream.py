@@ -184,13 +184,13 @@ class UdimTileStreamCache:
                 pass
             self.dirty_tiles.discard(k)
 
-    def get(self, key, factory=None, res=None):
+    def get(self, key, factory=None, res=None, *, uid=None):
         """Fetch tile array from LRU RAM cache, disk spill, or create via ``factory()``.
 
-        Accepts either ``get(key, factory=None)`` or ``get(name, tile, res)`` convenience form.
+        Accepts either ``get(key, factory=None)`` or ``get(name, tile, res, uid=...)`` convenience form.
         """
         if res is not None and not callable(factory):
-            key = (str(key), int(factory), int(res))
+            key = (str(key), int(factory), int(res), int(uid)) if uid is not None else (str(key), int(factory), int(res))
             factory = None
         hit = self._ram.get(key)
         if hit is not None:
@@ -218,10 +218,10 @@ class UdimTileStreamCache:
         self._ram_bytes += int(arr.nbytes)
         return arr
 
-    def put(self, name, tile, arr, *, dirty=True):
+    def put(self, name, tile, arr, *, dirty=True, uid=None):
         """Store or update a UDIM tile array in the LRU RAM cache (evicting cold tiles to disk if needed)."""
         buf = np.ascontiguousarray(arr)
-        key = (str(name), int(tile), int(buf.shape[0]))
+        key = (str(name), int(tile), int(buf.shape[0]), int(uid)) if uid is not None else (str(name), int(tile), int(buf.shape[0]))
         prev = self._ram.pop(key, None)
         if prev is not None:
             self._ram_bytes -= int(prev[0].nbytes)
@@ -318,10 +318,10 @@ class StrokeProjectionCache:
         inv_mw = self._inv_mw
         out = []
         for pt in world_points:
-            v_w = Vector((float(pt[0]), float(pt[1]), float(pt[2])))
-            queries = [v_w, Vector((-v_w.x, v_w.y, v_w.z))] if mirror_x else [v_w]
-            for qw in queries:
-                loc, _nrm, fi, _d = self._bvh.find_nearest(inv_mw @ qw)
+            v_loc = inv_mw @ Vector((float(pt[0]), float(pt[1]), float(pt[2])))
+            queries = [v_loc, Vector((-v_loc.x, v_loc.y, v_loc.z))] if mirror_x else [v_loc]
+            for ql in queries:
+                loc, _nrm, fi, _d = self._bvh.find_nearest(ql)
                 if loc is None or fi is None or fi >= len(self._tris_v):
                     continue
                 v0, v1, v2 = self._tris_v[fi]
@@ -336,38 +336,48 @@ class StrokeProjectionCache:
 
 
 def dab_elliptical_tile(buf_rgba, u_local, v_local, color_rgba, *,
-                        radius=0.05, hardness=0.55, flow=0.85, aspect=1.0, angle_rad=0.0):
-    """Stamp an elliptical tilt-aligned dab into ``buf_rgba`` (H, W, 4), modifying only its dirty bbox.
+                        radius=0.05, hardness=0.55, flow=0.85, aspect=1.0, angle_rad=0.0, stencil="ROUND_SOFT"):
+    """Stamp an elliptical tilt-aligned dab (optionally alpha-stenciled) into ``buf_rgba`` (H, W, 4).
 
-    Returns ``(x0, y0, x1, y1)`` dirty pixel rectangle or ``None`` if empty.
+    Uses Blender's exact ``(i + 0.5)`` texel-center convention and unclipped brush-local coordinates so
+    stencils never squash or distort near image edges. Returns ``(x0, y0, x1, y1)`` dirty rect or ``None``.
     """
     h, w = buf_rgba.shape[:2]
-    cx = float(u_local) * float(w - 1)
-    cy = float(v_local) * float(h - 1)
+    cx = float(u_local) * float(w)
+    cy = float(v_local) * float(h)
     r_px = max(1.0, float(radius) * float(max(w, h)))
     asp = max(1.0, min(4.0, float(aspect)))
     r_major = r_px * asp
     x0 = max(0, int(math.floor(cx - r_major)))
-    x1 = min(w - 1, int(math.ceil(cx + r_major)))
+    x1 = min(w - 1, int(math.ceil(cx + r_major)) - 1)
     y0 = max(0, int(math.floor(cy - r_major)))
-    y1 = min(h - 1, int(math.ceil(cy + r_major)))
+    y1 = min(h - 1, int(math.ceil(cy + r_major)) - 1)
     if x1 < x0 or y1 < y0:
         return None
-    xs = np.arange(x0, x1 + 1, dtype=np.float32) - cx
-    ys = np.arange(y0, y1 + 1, dtype=np.float32) - cy
+    xs = (np.arange(x0, x1 + 1, dtype=np.float32) + np.float32(0.5)) - np.float32(cx)
+    ys = (np.arange(y0, y1 + 1, dtype=np.float32) + np.float32(0.5)) - np.float32(cy)
     yy, xx = np.meshgrid(ys, xs, indexing="ij")
     ca, sa = math.cos(float(angle_rad)), math.sin(float(angle_rad))
-    rx = (xx * ca + yy * sa) / asp
-    ry = -xx * sa + yy * ca
-    dist = np.sqrt(rx * rx + ry * ry) / r_px
-    inner = max(0.0, min(0.99, float(hardness)))
-    fall = np.clip((1.0 - dist) / max(1e-4, 1.0 - inner), 0.0, 1.0)
-    alpha = (fall * fall * (3.0 - 2.0 * fall)) * max(0.01, min(1.0, float(flow)))
+    rx = (xx * np.float32(ca) + yy * np.float32(sa)) / np.float32(r_px * asp)
+    ry = (-xx * np.float32(sa) + yy * np.float32(ca)) / np.float32(r_px)
+    st_name = str(stencil or "ROUND_SOFT").upper()
+    if st_name != "ROUND_SOFT":
+        from .studios.pbr_paint_v2.brush_dynamics import build_tip_mips_u16
+        from .studios.pbr_paint_v2.brush_numpy_fallback import _sample_tip_np
+        tip = build_tip_mips_u16(st_name)
+        valid = (rx >= -1.0) & (rx <= 1.0) & (ry >= -1.0) & (ry <= 1.0)
+        st_mask = np.where(valid, _sample_tip_np(tip, 0, rx, ry, hardness), np.float32(0.0))
+        alpha = st_mask * np.float32(max(0.01, min(1.0, float(flow))))
+    else:
+        dist = np.sqrt(rx * rx + ry * ry)
+        inner = max(0.0, min(0.99, float(hardness)))
+        fall = np.clip((np.float32(1.0) - dist) / np.float32(max(1e-4, 1.0 - inner)), np.float32(0.0), np.float32(1.0))
+        alpha = (fall * fall * (np.float32(3.0) - np.float32(2.0) * fall)) * np.float32(max(0.01, min(1.0, float(flow))))
     roi = buf_rgba[y0 : y1 + 1, x0 : x1 + 1]
     a3 = alpha[..., None]
     col = np.asarray(color_rgba, dtype=np.float32)
-    roi[..., :3] = roi[..., :3] * (1.0 - a3) + col[:3] * a3
-    roi[..., 3] = np.clip(roi[..., 3] + alpha * (1.0 - roi[..., 3]), 0.0, 1.0)
+    roi[..., :3] = roi[..., :3] * (np.float32(1.0) - a3) + col[:3] * a3
+    roi[..., 3] = np.clip(roi[..., 3] + alpha * (np.float32(1.0) - roi[..., 3]), np.float32(0.0), np.float32(1.0))
     return (x0, y0, x1 + 1, y1 + 1)
 
 
@@ -375,6 +385,33 @@ _GLOBAL_UDIM_CACHE = UdimTileStreamCache()
 _GLOBAL_STROKE_PROJ = StrokeProjectionCache()
 
 
-def clear_pbr_stream_caches():
+def clear_pbr_stream_caches(*_args, keep_geometry=False):
+    """Invalidate PBR layer/UDIM/dirty-tile caches (optionally preserving surface geometry cache across Undo)."""
     _GLOBAL_UDIM_CACHE.clear()
-    _GLOBAL_STROKE_PROJ.clear()
+    try:
+        from .studios.pbr_paint_v2.engine import _GLOBAL_DIRTY_TRACKER
+        _GLOBAL_DIRTY_TRACKER.invalidate()
+    except Exception:
+        pass
+    if not keep_geometry:
+        _GLOBAL_STROKE_PROJ.clear()
+        try:
+            from .studios.pbr_paint_v2.stroke_session import clear_stroke_geometry_cache
+            clear_stroke_geometry_cache()
+        except Exception:
+            pass
+        try:
+            from .studios.pbr_paint_v2.brush_dynamics import clear_tip_mip_cache
+            clear_tip_mip_cache()
+        except Exception:
+            pass
+        try:
+            from .studios.pbr_paint_v2.brush_library import clear_imported_tip_cache
+            clear_imported_tip_cache()
+        except Exception:
+            pass
+        try:
+            from . import pbr_bake_maps
+            pbr_bake_maps._TRIPLANAR_CACHE.clear()
+        except Exception:
+            pass

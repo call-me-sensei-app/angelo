@@ -219,6 +219,8 @@ def apply_rig_and_space_action(source, action, _value, opts, scene, vl, arm, tar
         contact_mode = str(opts.get("antipop_contact", "AUTO")).upper()
         pin_choice = str(opts.get("antipop_pin", "AUTO")).upper()
         pin_arg = None if pin_choice == "AUTO" else (pin_choice == "PIN")
+        output_mode = str(opts.get("antipop_output", "BASE")).upper()
+        key_mode = str(opts.get("antipop_key_mode", "DENSE")).upper()
         try:
             res = leg_antipop.soften_leg_knee_pop(
                 scene, arm,
@@ -228,16 +230,35 @@ def apply_rig_and_space_action(source, action, _value, opts, scene, vl, arm, tar
                 max_ratio=max_ratio,
                 solve_mode=solve_mode,
                 contact_mode=contact_mode,
+                output_mode=output_mode,
+                key_mode=key_mode,
                 pin_boundaries=pin_arg,
                 view_layer=vl,
             )
         except (ValueError, RefusalError) as exc:
             return False, card_mod.ERROR_KIND, str(exc), ""
+        warns = set(res.get("warnings") or ())
+        sugg = list(res.get("suggested_key_frames") or ())[:5]
+        if "NO_KEYS_IN_POP_SPANS" in warns:
+            hint_txt = iface_(
+                "No existing keys inside popping spans. Switch to Dense or add keys near f{frames}.",
+                frames=", ".join(str(f) for f in sugg) or str(fs),
+            )
+        elif "SPARSE_RESIDUAL_POPS" in warns:
+            hint_txt = iface_(
+                "Some in-between frames still pop between sparse keys. Switch to Dense or add keys near f{frames}.",
+                frames=", ".join(str(f) for f in sugg) or str(fs),
+            )
+        elif "ONE_FRAME_SPIKE" in warns:
+            hint_txt = iface_("Single-frame knee spike detected; try Dense mode across the full range to ease neighbors.")
+        else:
+            hint_txt = iface_(ap_ops._MSG_ANTIPOP_PARTIAL_HINT)
+
         if res["frames_adjusted"] <= 0:
             if source.card is not None:
                 source.card.clear_antipop_diag()
             kind = card_mod.WARN_KIND if res["verdict"] == "UNCHANGED" else card_mod.INFO_KIND
-            body = iface_(ap_ops._MSG_ANTIPOP_PARTIAL_HINT) if res["verdict"] == "UNCHANGED" else ""
+            body = hint_txt if res["verdict"] == "UNCHANGED" else ""
             return True, kind, iface_(
                 ap_ops._MSG_ANTIPOP_CLEAN, ext_after=res["max_extension_after"] * 100.0,
             ), body
@@ -257,21 +278,37 @@ def apply_rig_and_space_action(source, action, _value, opts, scene, vl, arm, tar
                     res["worst_extension_frame_after"],
                     rem,
                     card_mod.WARN_KIND,
-                    iface_(ap_ops._MSG_ANTIPOP_PARTIAL_HINT),
+                    hint_txt,
                 )
             else:
                 source.card.clear_antipop_diag()
         kind = card_mod.WARN_KIND if verdict == "PARTIAL" else card_mod.SUCCESS_KIND
-        body = iface_(ap_ops._MSG_ANTIPOP_PARTIAL_HINT) if verdict == "PARTIAL" else ""
-        return True, kind, plural_(
-            res["frames_adjusted"],
-            "Softened knee pop across {count} frame (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, drop {drop:.1f} mm).",
-            "Softened knee pop across {count} frames (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, drop {drop:.1f} mm).",
-            ext_before=res["max_extension_before"] * 100.0,
-            ext_after=res["max_extension_after"] * 100.0,
-            snap_before=res["max_knee_snap_deg_before"],
-            snap_after=res["max_knee_snap_deg_after"],
-            drop=res["max_pelvis_drop_mm"],
-        ), body
+        body = hint_txt if verdict == "PARTIAL" else ""
+        layer_tag = f" [{res['layer_name']}]" if (res.get("output_mode") == "OFFSET_LAYER" and res.get("layer_name")) else ""
+        if res.get("solve_mode_used") == "SOFT_IK_EFFECTOR":
+            title = plural_(
+                res["frames_adjusted"],
+                "Softened knee pop across {count} frame (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, shift {shift:.1f} mm){layer}.",
+                "Softened knee pop across {count} frames (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, shift {shift:.1f} mm){layer}.",
+                ext_before=res["max_extension_before"] * 100.0,
+                ext_after=res["max_extension_after"] * 100.0,
+                snap_before=res["max_knee_snap_deg_before"],
+                snap_after=res["max_knee_snap_deg_after"],
+                shift=res.get("max_effector_shift_mm", 0.0),
+                layer=layer_tag,
+            )
+        else:
+            title = plural_(
+                res["frames_adjusted"],
+                "Softened knee pop across {count} frame (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, drop {drop:.1f} mm){layer}.",
+                "Softened knee pop across {count} frames (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, drop {drop:.1f} mm){layer}.",
+                ext_before=res["max_extension_before"] * 100.0,
+                ext_after=res["max_extension_after"] * 100.0,
+                snap_before=res["max_knee_snap_deg_before"],
+                snap_after=res["max_knee_snap_deg_after"],
+                drop=res["max_pelvis_drop_mm"],
+                layer=layer_tag,
+            )
+        return True, kind, title, body
 
     return None

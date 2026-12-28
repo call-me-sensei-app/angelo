@@ -159,6 +159,15 @@ INSTALL="$BUILD/install"   # its own folder: $BUILD/bin also holds build tools (
 # Debug symbols go to $BUILD/debug-symbols (kept with the release kit for crash reports, never shipped); the shipped
 # files keep only a debuglink naming the symbol file.
 "$PY" "$SOURCE/scripts/angelo/linux_build_record.py" strip "$BUILD" ${RUNTIME_FOLDER:+--runtime-folder "$RUNTIME_FOLDER"}
+# Bundle minimal VTK-free native OpenCASCADE library when OCCT dev headers are installed.
+OCCT_PREFIX="${ANGELO_OCCT_PREFIX:-/usr}"
+if [[ ! -d "$OCCT_PREFIX/include/opencascade" && -d "/usr/local/include/opencascade" ]]; then
+  OCCT_PREFIX="/usr/local"
+fi
+if [[ "${ANGELO_BUNDLE_NATIVE_OCCT:-1}" == "1" && -f "$SOURCE/scripts/angelo/build_occt_helper_linux.sh" ]] && \
+   [[ -d "$OCCT_PREFIX/include/opencascade" ]]; then
+  ANGELO_OCCT_PREFIX="$OCCT_PREFIX" "$SOURCE/scripts/angelo/build_occt_helper_linux.sh" "$INSTALL/lib/occt"
+fi
 # Blender's precompiled Python extensions search only the package's lib folder, so one that needs a library beside it
 # (MaterialX's renderers) loaded only after another import had loaded that one: give them $ORIGIN here, where
 # Blender's Rocky Linux 8 environment has patchelf (stage repeats it, and the package check imports each alone).
@@ -173,6 +182,7 @@ fi
 "$PY" "$SOURCE/scripts/angelo/prune_app_bundle.py" "$INSTALL" --apply --skip-strip
 "$PY" "$SOURCE/scripts/angelo/linux_build_record.py" built "$BUILD" --seconds $(( $(date +%s) - START ))
 "$PY" "$SOURCE/scripts/angelo/release_checks.py" lfs-pointers "$INSTALL"
+"$PY" "$SOURCE/scripts/angelo/release_checks.py" python-stdlib "$INSTALL" --platform linux
 SERIES="$(awk '$1 == "#define" && $2 == "BLENDER_VERSION" { printf "%d.%d", $3 / 100, $3 % 100 }' \
   "$SOURCE/source/blender/blenkernel/BKE_blender_version.h")"
 "$PY" "$SOURCE/scripts/angelo/release_checks.py" tracked-scripts "$INSTALL/$SERIES/scripts" \

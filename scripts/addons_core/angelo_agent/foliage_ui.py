@@ -21,7 +21,9 @@ from . import (
     scatter_system,
     scatter_wind,
 )
-from .ui_text import iface_, n_
+from .studios.treegen import ops as _treegen_ops
+from .studios.treegen import ui as _treegen_ui
+from .ui_text import iface_, n_, rpt_
 
 TAB_CATEGORY = n_("Foliage")
 TITLE = n_("Foliage Studio")
@@ -352,7 +354,7 @@ def _draw_generate_tab(layout, settings):
                           icon="BRUSH_DATA", translate=False)
 
 
-def _draw_biomes_tab(layout, system, settings):
+def _draw_biomes_tab(layout, system, settings, context):
     box = layout.box()
     box.label(text=iface_("Fill Surface or Terrain Mask"), icon="WORLD_DATA", translate=False)
     col = box.column(align=True)
@@ -385,6 +387,17 @@ def _draw_biomes_tab(layout, system, settings):
         op_b.value = settings.biome_preset
     pbox.operator("angelo.scatter", text=iface_("Open Biome Scatter Card…"), icon="OUTLINER_OB_POINTCLOUD",
                   translate=False)
+    gbox = layout.box()
+    gbox.label(text=iface_("Botanical Vines, Ivy & Pivot Painter 2.0"), icon="CURVES_DATA", translate=False)
+    grow = gbox.row(align=True)
+    op_v = grow.operator("angelo.botanical_growth_quick", text=iface_("Grow Vines"), translate=False)
+    op_v.action = "GROW_VINES"
+    op_t = grow.operator("angelo.botanical_growth_quick", text=iface_("Custom Tree"), translate=False)
+    op_t.action = "GROW_TREE"
+    op_w = grow.operator("angelo.botanical_growth_quick", text=iface_("PP2 Wind"), translate=False)
+    op_w.action = "ENCODE_WIND_PP2"
+    from .studios.painterly_foliage import ui_ops as pf_ui_ops
+    pf_ui_ops.draw_foliage_studio_box(layout, context)
 
 
 class ANGELO_PT_foliage_studio(bpy.types.Panel):
@@ -422,13 +435,74 @@ class ANGELO_PT_foliage_studio(bpy.types.Panel):
             _draw_brush_controls(layout, system, settings)
             _draw_placement_drawer(layout, system, palette, settings)
             _draw_wind_footer(layout, system, settings)
+        elif settings.tab == "BOTANY":
+            _treegen_ui.draw_botany_tab(layout, context, settings)
         elif settings.tab == "GENERATE":
             _draw_generate_tab(layout, settings)
         else:
-            _draw_biomes_tab(layout, system, settings)
+            _draw_biomes_tab(layout, system, settings, context)
 
 
-CLASSES = (*foliage_ops.CLASSES, ANGELO_PT_foliage_studio)
+class ANGELO_OT_botanical_growth_quick(bpy.types.Operator):
+    """Run Botanical Vines, Custom Trees, or Pivot Painter 2.0 Wind"""
+
+    bl_idname = "angelo.botanical_growth_quick"
+    bl_label = "Botanical Growth Quick Action"
+    bl_description = "Run Botanical Vines, Custom Trees, or Pivot Painter 2.0 Wind"
+    bl_options = {"REGISTER", "UNDO"}
+
+    action: bpy.props.EnumProperty(
+        name="Action",
+        items=(
+            ("GROW_VINES", "Grow Vines", "Grow surface-climbing vines/ivy"),
+            ("GROW_TREE", "Custom Tree", "Grow parametric tree structure"),
+            ("ENCODE_WIND_PP2", "PP2 Wind", "Bake Pivot Painter 2.0 wind maps"),
+        ),
+        default="GROW_VINES",
+        options={"SKIP_SAVE"},
+    )
+
+    def execute(self, context):
+        from types import SimpleNamespace
+        from .studios.botanical_growth.ops import apply_botanical_growth_ops
+
+        obj = context.active_object
+        act = str(self.action or "GROW_VINES").upper()
+        if act == "GROW_VINES":
+            req = {
+                "operation": "GROW", "mode": "VINE", "growth_name": "Angelo_Botanical_Vine",
+                **({"host_object": obj.name} if obj and obj.type == "MESH" else {}),
+            }
+        elif act == "GROW_TREE":
+            req = {"operation": "GROW", "mode": "TREE", "growth_name": "Angelo_Botanical_Tree"}
+        else:
+            req = {"operation": "BAKE_WIND", **({"target_object": obj.name} if obj and obj.type == "MESH" else {})}
+        live_ctx = SimpleNamespace(scene=context.scene, view_layer=context.view_layer, active_object=obj, is_live_card=True)
+        rec = apply_botanical_growth_ops(live_ctx, {"kind": "botanical_growth_ops", "target": None, "parameters": req})
+        if not rec.get("ok"):
+            self.report({"WARNING"}, rpt_(str(rec.get("message") or rec.get("error") or act)))
+            return {"CANCELLED"}
+        m = rec.get("measured") or {}
+        if act in ("GROW_VINES", "GROW_TREE"):
+            created_name = m.get("object") or req.get("growth_name")
+            created_ob = context.scene.objects.get(created_name) if created_name else None
+            if created_ob is not None and context.view_layer is not None:
+                for ob in context.view_layer.objects:
+                    try:
+                        ob.select_set(ob == created_ob)
+                    except Exception:
+                        pass
+                context.view_layer.objects.active = created_ob
+        warns = rec.get("warnings") or []
+        if warns:
+            w0 = warns[0].get("message") or warns[0].get("code") if isinstance(warns[0], dict) else str(warns[0])
+            self.report({"WARNING"}, rpt_("Botanical Growth ({act}): {warn}", act=act, warn=str(w0)))
+        else:
+            self.report({"INFO"}, rpt_("Botanical Growth: {act} complete ({n} nodes).", act=act, n=int(m.get("node_count", m.get("element_count", 0)))))
+        return {"FINISHED"}
+
+
+CLASSES = (*foliage_ops.CLASSES, *_treegen_ops.CLASSES, ANGELO_OT_botanical_growth_quick, ANGELO_PT_foliage_studio)
 
 
 def _register_chat_destination():

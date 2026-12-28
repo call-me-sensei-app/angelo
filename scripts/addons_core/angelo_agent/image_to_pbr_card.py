@@ -5,11 +5,8 @@
 from dataclasses import dataclass
 
 from . import (
-    card_fold,
-    card_keep_clear as keep,
-    card_kit as kit,
-    studio_card_controls as ctrl,
-    studio_command_palette as pal,
+    card_fold, card_keep_clear as keep, card_kit as kit, image_to_pbr_card_tabs as peel_tabs,
+    studio_card_controls as ctrl, studio_command_palette as pal,
 )
 from .image_to_pbr_spec import SURFACE_PRESET_SPECS
 from .ui_kit_field import FieldState
@@ -58,68 +55,21 @@ RETUNE_BTN = n_("Retune")
 EXPORT_BTN = n_("Export Maps")
 DONE = n_("Done")
 
-SURFACE_SWATCHES = (
-    ("AUTO", n_("Auto"), (0.34, 0.72, 0.78, 1.0)),
-    ("CERAMIC_TILE", n_("Tile"), (0.12, 0.48, 0.46, 1.0)),
-    ("BRICK_STONE", n_("Brick"), (0.62, 0.30, 0.22, 1.0)),
-    ("WOOD", n_("Wood"), (0.48, 0.30, 0.16, 1.0)),
-    ("METAL", n_("Metal"), (0.62, 0.66, 0.70, 1.0)),
-)
-
-SURFACE_CHOICES = (
-    ("AUTO", n_("Auto Detect")),
-    ("CERAMIC_TILE", n_("Ceramic Tile & Glaze")),
-    ("BRICK_STONE", n_("Brick, Masonry & Stone")),
-    ("WOOD", n_("Wood & Planks")),
-    ("FABRIC", n_("Fabric & Weave")),
-    ("CONCRETE_PLASTER", n_("Concrete & Plaster")),
-    ("METAL", n_("Metal & Patina")),
-    ("LEATHER", n_("Leather & Hide")),
-    ("ORGANIC", n_("Bark, Soil & Organic")),
-)
-SURFACE_LABELS = dict(SURFACE_CHOICES)
-
-RES_CHOICES = (
-    ("512", n_("512 px")),
-    ("1024", n_("1K (1024 px)")),
-    ("2048", n_("2K (2048 px)")),
-    ("4096", n_("4K (4096 px)")),
-    ("0", n_("Native Source")),
-)
-
-DISP_CHOICES = (
-    ("DISPLACEMENT", n_("Disp")),
-    ("POM", n_("POM")),
-    ("BUMP_ONLY", n_("Normal")),
-)
-
-NORM_FMT_CHOICES = (
-    ("OPENGL", n_("OpenGL (+Y)")),
-    ("DIRECTX", n_("DirectX (-Y)")),
-)
-
+SURFACE_SWATCHES, SURFACE_CHOICES, SURFACE_LABELS = peel_tabs.SURFACE_SWATCHES, peel_tabs.SURFACE_CHOICES, peel_tabs.SURFACE_LABELS
+RES_CHOICES, DISP_CHOICES, NORM_FMT_CHOICES = peel_tabs.RES_CHOICES, peel_tabs.DISP_CHOICES, peel_tabs.NORM_FMT_CHOICES
 PREVIEW_ITEMS = (
-    ("FINAL", n_("Final")),
-    ("BASE_COLOR", n_("Albedo")),
-    ("ROUGHNESS", n_("Rough")),
-    ("NORMAL", n_("Normal")),
-    ("HEIGHT", n_("Height")),
-    ("AO", n_("AO")),
+    ("FINAL", n_("Final")), ("BASE_COLOR", n_("Albedo")), ("ROUGHNESS", n_("Rough")),
+    ("NORMAL", n_("Normal")), ("HEIGHT", n_("Height")), ("AO", n_("AO")),
 )
 PREVIEW_METAL_ITEM = ("METALLIC", n_("Metal"))
 
 SLIDER_SPECS = {
-    "delight_strength": ("delight_strength", 0.0, 1.0, 0.05),
-    "shadow_removal": ("shadow_removal", 0.0, 1.0, 0.05),
-    "specular_removal": ("specular_removal", 0.0, 1.0, 0.05),
-    "normal_strength": ("normal_strength", 0.0, 3.5, 0.1),
-    "displacement_scale": ("displacement_scale", 0.0, 0.12, 0.005),
-    "height_contrast": ("height_contrast", 0.2, 2.5, 0.1),
-    "crevice_depth": ("crevice_depth", 0.0, 1.0, 0.05),
-    "roughness_base": ("roughness_base", 0.05, 0.95, 0.05),
-    "roughness_contrast": ("roughness_contrast", 0.2, 2.5, 0.1),
-    "ao_strength": ("ao_strength", 0.0, 2.0, 0.1),
-    "uv_scale": ("uv_scale", 0.25, 16.0, 0.25),
+    "delight_strength": ("delight_strength", 0.0, 1.0, 0.05), "shadow_removal": ("shadow_removal", 0.0, 1.0, 0.05),
+    "specular_removal": ("specular_removal", 0.0, 1.0, 0.05), "normal_strength": ("normal_strength", 0.0, 3.5, 0.1),
+    "displacement_scale": ("displacement_scale", 0.0, 0.12, 0.005), "height_contrast": ("height_contrast", 0.2, 2.5, 0.1),
+    "crevice_depth": ("crevice_depth", 0.0, 1.0, 0.05), "roughness_base": ("roughness_base", 0.05, 0.95, 0.05),
+    "roughness_contrast": ("roughness_contrast", 0.2, 2.5, 0.1), "ao_strength": ("ao_strength", 0.0, 2.0, 0.1),
+    "uv_scale": ("uv_scale", 0.25, 16.0, 0.25), **peel_tabs.PEEL_SLIDERS,
 }
 LIVE_SHADER_SLIDERS = frozenset({"displacement_scale", "uv_scale"})
 
@@ -154,14 +104,22 @@ class Snapshot:
     is_solid_shading: bool = False
     keep_clear: tuple = keep.NOTHING
     default_output_dir: str = ""
+    peel_swatches: tuple = ()
+    active_swatch: str = ""
+    ai_image_gen_ready: bool = False
+    ai_image_gen_label: str = ""
 
 
 class ImageToPbrCard(kit.BaseCard):
     kind, modal, priority, cancel_action, outside_dismisses = KIND, False, 30, "done", False
     drag_action = "move"
-    scene_actions = frozenset({"generate", "retune", "export_maps", "preview_channel", "material_preview"})
+    scene_actions = frozenset({
+        "generate", "retune", "export_maps", "preview_channel", "material_preview",
+        "extract_swatch", "delete_swatch", "select_swatch", "start_paint_model",
+        "clear_surface", "build_atlas", "ai_clean_swatch", "ai_clean_confirm",
+    })
 
-    def __init__(self, source, initial_filepath=""):
+    def __init__(self, source, initial_filepath="", target_tab="PBR"):
         self.source = source
         self.surface_type, self.resolution = "AUTO", "1024"
         self.displacement_mode, self.normal_format = "DISPLACEMENT", "OPENGL"
@@ -172,12 +130,31 @@ class ImageToPbrCard(kit.BaseCard):
         self.ao_strength, self.uv_scale = 1.0, 1.0
         self.make_seamless = self.invert_height = self.generate_metallic = False
         self.finetune_open = self.export_open = False
-        self.photo_field, self.output_field = FieldState(text=str(initial_filepath or "")), FieldState()
-        self._fields = {"photo": self.photo_field, "output": self.output_field}
+        self.photo_field = FieldState(text=str(initial_filepath or ""))
+        self.output_field, self.swatch_field, self.atlas_output_field = FieldState(), FieldState(), FieldState()
+        self._fields = {
+            "photo": self.photo_field, "output": self.output_field,
+            "swatch": self.swatch_field, "atlas_output": self.atlas_output_field,
+        }
         self._seeded_output, self._hydrated_sig = False, ""
         self._photo_dirty, self._roughness_base_touched = bool(initial_filepath), False
         self.open_choice, self.status, self.error, self._version = None, None, "", 0
         self.fold, self.screen, self.region_h = card_fold.Fold(SESSION["collapsed"]), keep.NOTHING, 0
+        peel_tabs.init_peel_state(self)
+        if target_tab:
+            self.select_target_tab(target_tab)
+
+    def select_target_tab(self, target_tab):
+        tok = str(target_tab or "PBR").strip().upper()
+        if tok in ("PBR", "PEEL", "PAINT", "ATLAS"):
+            self.active_tab = tok
+        self.open_choice = None
+        self._version += 1
+
+    def set_peel_quad(self, corners, edge_bends=None):
+        self.peel_quad = [list(c) for c in corners] if corners else None
+        self.peel_edge_bends = edge_bends
+        self._version += 1
 
     def editor_fields(self):
         return tuple(self._fields.values())
@@ -271,6 +248,7 @@ class ImageToPbrCard(kit.BaseCard):
             self.finetune_open, self.export_open, self.photo_field.text, self.photo_field.editing,
             self.output_field.text, self.output_field.editing, self.open_choice,
             self.status, self.error, self.fold.folded, SESSION["anchor"], self._version, language(),
+            peel_tabs.peel_version_tuple(self, snap),
         )
 
     def layout(self, view, region_w, region_h, scale, ui):
@@ -318,26 +296,39 @@ class ImageToPbrCard(kit.BaseCard):
         else:
             chips = [(CHIP_DONE, snap.object_name), (CHIP_WARN, iface_(CHIP_NO_MAT))]
         b.chips(chips)
-        b.gap(3)
-        b.paragraph(iface_(SUBTITLE), 11.5, kit.MUTED, leading=1.2)
-        b.gap(4)
+        b.gap(2)
+        b.buttons([
+            ("tab_select", k, iface_(l), "primary" if self.active_tab == k else "secondary", True)
+            for k, l in peel_tabs.TAB_CHOICES
+        ], align="left", height=22)
+        b.gap(2)
 
         if self.error:
             b.notice(ERROR_KIND, self.error)
-            b.gap(4)
+            b.gap(3)
         elif self.status:
             kind, title, body = self.status
             b.notice(kind, title, body)
-            b.gap(4)
-        elif snap.has_recipe and snap.is_solid_shading:
+            b.gap(3)
+        elif snap.has_recipe and snap.is_solid_shading and self.active_tab == "PBR":
             b.notice(INFO_KIND, iface_(SOLID_TITLE), iface_(SOLID_BODY),
-                     actions=[("material_preview", None, iface_(SWITCH_PREVIEW_BTN))])
-            b.gap(4)
+                     actions=[("material_preview", None, iface_(SWITCH_PREVIEW_BTN), "secondary")])
+            b.gap(3)
+
+        if self.active_tab in ("PEEL", "PAINT", "ATLAS"):
+            {"PEEL": peel_tabs.build_peel_tab, "PAINT": peel_tabs.build_paint_tab, "ATLAS": peel_tabs.build_atlas_tab}[self.active_tab](self, b, snap, kit)
+            b.collapse_button("collapse", False)
+            b.close_button("done")
+            return b
 
         b.text_field("field", "photo", self.photo_field, placeholder=iface_(PHOTO_PH), label=iface_(PHOTO_LABEL))
+        b.gap(2)
+        b.buttons([
+            ("pick_photo", None, iface_(PICK_BTN), "secondary", True),
+            ("pick_quad", None, iface_(peel_tabs.PICK_QUAD_BTN), "secondary", bool(self.photo_field.text.strip())),
+            *([] if not self.peel_quad else [("reset_quad", None, iface_(peel_tabs.RESET_QUAD_BTN), "secondary", True)]),
+        ], align="left", height=24)
         b.gap(3)
-        b.buttons([("pick_photo", None, iface_(PICK_BTN), "secondary", True)], align="left", height=26)
-        b.gap(4)
 
         if snap.has_recipe:
             b.paragraph(iface_(PREVIEW_LABEL), 11.5, kit.MUTED, leading=1.2)
@@ -479,9 +470,16 @@ class ImageToPbrCard(kit.BaseCard):
             ok, kind, title, body = self.source.apply(action, host, params={"channel": value})
             if not ok:
                 self.error = title
+        elif peel_tabs.handle_peel_action(self, action, value, host):
+            pass
         elif action in ("generate", "retune", "export_maps"):
             self.open_choice = None
-            ok, kind, title, body = self.source.apply(action, host, params=self._params(for_retune=(action == "retune")))
+            p_run = self._params(for_retune=(action == "retune"))
+            if self.make_seamless and self.seamless_mode != "OFF":
+                p_run["seamless_mode"] = self.seamless_mode
+            if self.peel_quad and action == "generate":
+                p_run["quad_corners"], p_run["edge_bends"], p_run["aspect_mode"] = self.peel_quad, self.peel_edge_bends, self.peel_aspect
+            ok, kind, title, body = self.source.apply(action, host, params=p_run)
             if ok and action in ("generate", "retune"):
                 self._photo_dirty = False
             self.error = "" if ok else title

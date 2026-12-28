@@ -103,8 +103,8 @@ def extension_refusal(scene, mode="ASK", written=()):
             "scripts (%s), and a strip runs without the "
             "person's approval, so no frame was changed. Render the frames as a job they approve: angelo_job_start "
             "RENDER_ANIMATION over those frames (a small resolution and few samples keep it quick; its approval "
-            "names this Python), then angelo_view with shading RENDERED, image set to its job ID and frame for each "
-            "frame to see.%s" % (report.summary(), render_extensions.read_only_note(mode))), report
+            "names this Python), then angelo_view with shading RENDERED, image set to its job ID and frame or frames "
+            "to inspect them.%s" % (report.summary(), render_extensions.read_only_note(mode))), report
 
 
 def _refusal(window, mode, written):

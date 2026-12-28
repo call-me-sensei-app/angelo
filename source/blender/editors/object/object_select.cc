@@ -140,9 +140,19 @@ bool base_deselect_all_ex(const Main &bmain,
                           int action,
                           bool *r_any_visible)
 {
+  if (scene == nullptr || view_layer == nullptr) {
+    if (r_any_visible) {
+      *r_any_visible = false;
+    }
+    return false;
+  }
+
   if (action == SEL_TOGGLE) {
     action = SEL_SELECT;
     FOREACH_VISIBLE_BASE_BEGIN (&bmain, scene, view_layer, v3d, base) {
+      if (base->object == nullptr) {
+        continue;
+      }
       if (v3d && ((v3d->object_type_exclude_select & (1 << base->object->type)) != 0)) {
         continue;
       }
@@ -157,6 +167,9 @@ bool base_deselect_all_ex(const Main &bmain,
   bool any_visible = false;
   bool changed = false;
   FOREACH_VISIBLE_BASE_BEGIN (&bmain, scene, view_layer, v3d, base) {
+    if (base->object == nullptr) {
+      continue;
+    }
     if (v3d && ((v3d->object_type_exclude_select & (1 << base->object->type)) != 0)) {
       continue;
     }
@@ -362,6 +375,12 @@ bool jump_to_bone(bContext *C, Object *ob, const char *bone_name, const bool rev
 
 static bool objects_selectable_poll(bContext *C)
 {
+  if (CTX_data_main(C) == nullptr || CTX_data_scene(C) == nullptr ||
+      CTX_data_view_layer(C) == nullptr)
+  {
+    return false;
+  }
+
   /* we don't check for linked scenes here, selection is
    * still allowed then for inspection of scene */
   Object *obact = CTX_data_active_object(C);
@@ -1126,6 +1145,9 @@ static wmOperatorStatus object_select_all_exec(bContext *C, wmOperator *op)
   const Main *bmain = CTX_data_main(C);
   Scene *scene = CTX_data_scene(C);
   ViewLayer *view_layer = CTX_data_view_layer(C);
+  if (bmain == nullptr || scene == nullptr || view_layer == nullptr) {
+    return OPERATOR_CANCELLED;
+  }
   View3D *v3d = CTX_wm_view3d(C);
   int action = RNA_enum_get(op->ptr, "action");
   bool any_visible = false;

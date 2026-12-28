@@ -302,7 +302,7 @@ class SelfHealingErrorTests(unittest.TestCase):
             srv2 = external_mcp.Server(name, root / "state", stdout=io.StringIO())
             bad_mode = srv2.hidden_tool("angelo_open_file", {"file": "/tmp/a.blend", "mode": "invalid_mode"})
             self.assertTrue(bad_mode["isError"])
-            self.assertEqual(bad_mode["structuredContent"]["recovery_hint"]["allowed"], ["hidden", "background"])
+            self.assertEqual(bad_mode["structuredContent"]["recovery_hint"]["allowed"], ["background", "hidden", "auto"])
 
 
 class ReadOnlyInstantExecutionTests(unittest.TestCase):
@@ -545,15 +545,15 @@ class ExternalMcpContextEfficiencyTests(unittest.TestCase):
 
         product_queries = (
             ("Roblox", {"game_preflight_export", "game_lod_impostor", "game_collision_hulls"}),
-            ("vrm", {"game_preflight_export", "anime_character_check", "shape_key_batch"}),
-            ("vtuber", {"game_preflight_export", "anime_character_check", "shape_key_batch"}),
+            ("vrm", {"avatar_optimize_ops", "game_preflight_export", "anime_character_check", "shape_key_batch"}),
+            ("vtuber", {"avatar_optimize_ops", "game_preflight_export", "anime_character_check", "shape_key_batch"}),
             ("vrma", {"game_preflight_export", "time_editor_clips", "rig_retarget"}),
             ("Pose Connector", {"motion_prompt_timeline", "time_editor_clips", "nla_push_down", "anim_motion_tools"}),
             ("Jewelry", {"jewelry_ring_build", "jewelry_gem_build", "jewelry_setting_build", "jewelry_preflight"}),
             ("ring", {"jewelry_ring_build", "jewelry_gem_build", "jewelry_setting_build"}),
             ("gemstone", {"jewelry_gem_build", "jewelry_setting_build"}),
-            ("Foliage", {"foliage_studio", "foliage_generate", "frustum_scatter"}),
-            ("plant", {"foliage_studio", "foliage_generate", "frustum_scatter"}),
+            ("Foliage", {"foliage_studio", "foliage_generate", "frustum_scatter", "treegen_studio", "painterly_foliage_ops"}),
+            ("plant", {"treegen_studio", "foliage_studio", "foliage_generate", "frustum_scatter"}),
             ("scatter", {"frustum_scatter", "foliage_studio", "foliage_generate"}),
             ("Animator Pack", {"anim_sliders", "anim_motion_tools", "anim_leg_antipop", "anim_space_switch", "anim_rig_picker_build"}),
             ("sliders", {"anim_sliders"}),
@@ -612,7 +612,7 @@ class ExternalMcpContextEfficiencyTests(unittest.TestCase):
             exp = init["capabilities"]["experimental"]
             self.assertTrue(all(isinstance(v, dict) for v in exp.values()), exp)
             self.assertEqual(exp["angelo"]["mode"], "deferred")
-            self.assertEqual(exp["angelo"]["supportedModes"], ["compact", "deferred", "full"])
+            self.assertEqual(exp["angelo"]["supportedModes"], ["headless", "compact", "deferred", "full"])
             self.assertIn("deferred compact MCP mode", init["instructions"])
             tools = srv.answer("tools/list", {})["tools"]
             self.assertIn(external_mcp_tools.CATALOG_TOOL_NAME, {t["name"] for t in tools})

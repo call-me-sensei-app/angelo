@@ -68,6 +68,17 @@ without compromising human usability or making AI a maintenance requirement.
 
 - Keep module ownership, interfaces, subsystem documentation, examples, and
   targeted tests current. Use one shared policy, not divergent per-model rules.
+- **Mandatory feature exposure parity:** whenever adding or modifying a
+  user-facing feature, studio, backend, or native action, expose it across all
+  human and agent discovery paths in the same change — `feature_guide`
+  (`FEATURES` / `scope="FEATURE"`), `doc/angelo/features.rst`,
+  `doc/angelo/native_coverage.rst`, `agent_discovery_guides.py`,
+  `action_signature_card.py`, `agent_catalog_data*.py` aliases/hints,
+  `system_readiness.py` / `scene_settings.py` (for backends/engines), built-in
+  runtime prompts, External MCP (`compact`/`deferred`/`full`/`headless`),
+  Headless Server MCP (`legacy`/`unified` + `/v1/catalog`), `angelo://guides/*`
+  MCP resources, and `prompt_registry.json` — verified by discovery and prompt
+  audit tests within existing byte budgets across macOS, Windows, and Linux.
 - Extend the existing tool/controller and native execution owners. Do not add
   a parallel provider session engine, screenshot-driven execution layer, model
   router, or tool server merely to make a feature agent-accessible. The only

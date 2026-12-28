@@ -30,10 +30,10 @@ IMPORT_EXT_TO_FORMAT = {
     ".fbx": "FBX", ".glb": "GLTF", ".gltf": "GLTF",
     ".usd": "USD", ".usdc": "USD", ".usda": "USD", ".usdz": "USD",
     ".obj": "OBJ", ".abc": "ABC", ".stl": "STL", ".ply": "PLY",
-    ".step": "STEP", ".stp": "STEP", ".iges": "IGES", ".igs": "IGES", ".dxf": "DXF", ".3dm": "3DM",
+    ".step": "STEP", ".stp": "STEP", ".iges": "IGES", ".igs": "IGES", ".dxf": "DXF", ".dwg": "DWG", ".3dm": "3DM", ".ifc": "IFC",
 }
 _SCANNED_FORMATS = frozenset({"FBX", "GLTF", "OBJ", "STL"})
-_CAD_IMPORT_FORMATS = frozenset({"STEP", "IGES", "DXF", "3DM"})
+_CAD_IMPORT_FORMATS = frozenset({"STEP", "IGES", "DXF", "DWG", "3DM"})
 _FORMAT_ALIASES = {"GLB": "GLTF", "USDC": "USD", "USDA": "USD", "USDZ": "USD", "STP": "STEP", "IGS": "IGES"}
 
 
@@ -226,9 +226,16 @@ def import_into_scene(bpy, window, resolved, *, asset_format=None, scale=1.0,
                 root.location = tuple(c * scale for c in root.location)
     stripped_drivers = aio._strip_unsafe_drivers(all_new)
     view_layer.update()
+    from . import scene_queries
     summary = []
     for o in new_objects:
         row = {"name": o.name, "type": o.type}
+        try:
+            row["handle"] = scene_queries.object_handle(o)
+            if window is not None:
+                row["object_revision"] = scene_queries.object_revision(window, o)
+        except Exception:  # noqa: BLE001 - best-effort handle/revision on freshly imported objects.
+            pass
         if o.type == "MESH" and o.data is not None:
             row["vertices"] = len(o.data.vertices)
             row["faces"] = len(o.data.polygons)
@@ -292,6 +299,10 @@ def _invoke_headless_importer(bpy, scene, fmt, resolved):
         return aio._call_op(bpy.ops.wm.alembic_import, filepath=p)
     if fmt == "PLY":
         return aio._call_op(bpy.ops.wm.ply_import, filepath=p)
+    if fmt == "IFC":
+        from . import arch_ifc_ops
+        arch_ifc_ops.apply_arch_ifc_io(bpy.context, {"parameters": {"operation": "IMPORT_IFC", "filepath": p}})
+        return {"FINISHED"}
     if fmt in _CAD_IMPORT_FORMATS:
         from . import cad_import_ops
         _parsed_fmt, verts, faces, edges = cad_import_ops._detect_and_parse_cad(p, None, fmt, 1.0)

@@ -14,14 +14,16 @@ Quick Setup did.
 Layout is pure (host-testable with a fake view); ``act`` changes Blender preferences through ``Effects``.
 """
 
-from . import card_kit as kit, firstlaunch_controls as fc, settings_import as si, ui_tokens as tokens
+from . import card_kit as kit, firstlaunch_controls as fc, settings_import as si, ui_tokens as tokens, workspace_focus as wf
 from .ui_text import iface_, n_
 from .rna_fields import property_declarations
 
 WIDTH = 540
 TITLE = n_("Set up Angelo")
-SUBTITLE = n_("Choose a language and a look. You can change both later in Preferences.")
+SUBTITLE = n_("Choose a language, look and workspace focus. You can change any of them later.")
 LANGUAGE, LOOK = n_("Language"), n_("Look", "Angelo")  # Blender's "Look" is a verb in some catalogues.
+FOCUS = n_("Focus", "Angelo")
+FOCUS_NOTE = n_("Prioritizes matching studios and starter shortcuts; every tool stays searchable.")
 DARK, LIGHT = n_("Angelo Dark"), n_("Angelo Light")
 # Under the Look row while Light is chosen: Angelo Light themes Blender's editors only, so the dark chat, cards and
 # top bar must not read as a choice that failed (1.0.5 review of first-run-0-setup-light-ar.png).
@@ -141,6 +143,19 @@ class Effects:
         from . import settings_import_apply
         return settings_import_apply.find_source()
 
+    def workspace_focus(self):
+        return wf.active_profile_id()
+
+    def set_workspace_focus(self, profile_id):
+        wf.set_active_profile(profile_id)
+        try:
+            from . import custom_shelves_store
+            path = custom_shelves_store.shelves_config_path()
+            if profile_id != wf.DEFAULT_PROFILE_ID and not path.is_file():
+                custom_shelves_store.save_shelves(wf.starter_shelves_config_for(profile_id))
+        except Exception:
+            pass
+
 
 class SetupCard(kit.BaseCard):
     kind, modal, priority = "setup", True, 90
@@ -150,7 +165,8 @@ class SetupCard(kit.BaseCard):
 
     def __init__(self, effects, finished, *, show_places_hint=False):
         self.effects, self.finished = effects, finished
-        self.menu_open = self.options_open = self.use_blender = False
+        self.menu_open = self.focus_open = self.options_open = self.use_blender = False
+        self.focus = wf.get_profile(getattr(effects, "workspace_focus", lambda: wf.DEFAULT_PROFILE_ID)()).id
         self.source, self.source_reason = effects.import_source()
         self.offer_menu = self.add_menu = bool(getattr(effects, "apps_menu_offer", lambda: False)())
         self.show_places_hint = bool(show_places_hint)
@@ -160,7 +176,8 @@ class SetupCard(kit.BaseCard):
 
     def version(self):
         e = self.effects
-        return (self.settled, self.menu_open, self.options_open, self.use_blender, self.add_menu, e.language(), e.look(),
+        return (self.settled, self.menu_open, self.focus_open, self.focus, self.options_open, self.use_blender,
+                self.add_menu, e.language(), e.look(),
                 e.get("select_mouse", "LEFT"), e.get("spacebar_action", "PLAY"))
 
     def layout(self, view, region_w, region_h, scale, ui):
@@ -215,7 +232,16 @@ class SetupCard(kit.BaseCard):
         if note or self.effects.look() == "light":   # Wrapped in full in the control column, never elided.
             b.y = top + h + 8 * s
             b.paragraph(iface_(LIGHT_NOTE), tokens.TYPE_SMALL, kit.MUTED, x=x, width=w, leading=1.45)
-            b.gap(12)
+            b.gap(10)
+        fh = tokens.FIELD_HEIGHT * s
+        fx, ftop, fw = row(iface_(FOCUS, "Angelo"), fh)
+        focus_rect = (fx, ftop, fw, fh)
+        b.custom(fx, ftop, fw, fh, fc.dropdown_field, iface_(wf.get_profile(self.focus).short_label),
+                 self.focus_open, hit=("focus_menu", None))
+        focus_key, _focus_open = b.register_picker("focus_menu", None, "focus", open=self._focus_open,
+                                                   close_action="focus_close")
+        b.tip("focus_menu", None, FOCUS_NOTE)
+        b.y = ftop + fh + 12 * s
         self._import_row(b)
         if self.offer_menu:
             b.gap(8)
@@ -235,14 +261,26 @@ class SetupCard(kit.BaseCard):
         if self.show_places_hint:
             b.gap(10)
             b.paragraph(iface_(NEXT_PLACES), tokens.TYPE_SMALL, kit.MUTED, leading=1.45)
-        b.gap(24)
+        b.gap(20)
         b.buttons([("continue", None, iface_(CONTINUE), "primary", True)], size=15, height=42)
         if self.menu_open:
             self._menu(b, menu_anchor, lang_rect, lang_key, region_h)
+        elif self.focus_open:
+            self._focus_menu(b, focus_rect, focus_key)
         return b
 
     def _language_open(self):
         return self.menu_open
+
+    def _focus_open(self):
+        return self.focus_open
+
+    def _focus_menu(self, b, focus_rect, focus_key):
+        choices = [(p.id, iface_(p.label)) for p in wf.FOCUS_PROFILES]
+        b.custom(0, 0, b.width, b.height(), fc._nothing, hit=("focus_close", None), focus=False,
+                 overlay=True, select_key=focus_key)
+        fx, ftop, fw, fh = focus_rect
+        b.select_popover(focus_key, fx, ftop, fw, fh, choices, self.focus)
 
     @staticmethod
     def _segments(b, x, top, w, action, choices, current):
@@ -310,9 +348,18 @@ class SetupCard(kit.BaseCard):
     def act(self, action, value, host):
         e = self.effects
         if action == "language_menu":
+            self.focus_open = False
             self.menu_open = not self.menu_open
         elif action == "menu_close":
             self.menu_open = False
+        elif action == "focus_menu":
+            self.menu_open = False
+            self.focus_open = not self.focus_open
+        elif action == "focus_close":
+            self.focus_open = False
+        elif action == "focus":
+            self.focus_open = False
+            self.focus = wf.get_profile(value).id
         elif action == "language":
             self.menu_open = False
             if value != e.language():
@@ -337,12 +384,17 @@ class SetupCard(kit.BaseCard):
         elif action == "escape":
             if self.menu_open:
                 self.menu_open = False
+            elif self.focus_open:
+                self.focus_open = False
             else:
                 self.outcome = "skip"
                 host.close("skip")
         elif action == "continue":
             if self.add_menu:
                 e.add_to_apps_menu()   # In the background: Continue never waits for xdg-mime (linux_apps_menu).
+            set_focus = getattr(e, "set_workspace_focus", None)
+            if callable(set_focus):
+                set_focus(self.focus)
             self.outcome = "import" if self.use_blender else "save"
             host.close("done")
         host.redraw()

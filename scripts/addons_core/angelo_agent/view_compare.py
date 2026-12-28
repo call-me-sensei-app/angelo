@@ -35,9 +35,11 @@ each ``resolution`` pixels on its longer side, a dark gap between them
   ratio (``view_outline.compare``), worked out on the worker thread.
 """
 
+import math
 import struct
 
 from .refusal_codes import RefusalError
+from .view_framing import view_matrix as _view_matrix
 from .view_png import encode_png
 from .view_spec import OUTLINE, OVERLAY, PAIR
 
@@ -188,6 +190,31 @@ def tile(pair, size):
     return shown, share, (rows[..., 3].copy() if share else None)
 
 
+def apply_roll(camera, roll_deg):
+    """Apply camera roll (degrees around local +Z optical axis) in-place to ``camera`` matrices and details."""
+    deg = float(roll_deg or 0.0)
+    if abs(deg) < 1e-9 or not isinstance(camera, dict) or "matrix_world" not in camera:
+        return camera
+    details = camera.setdefault("details", {})
+    if abs(float(details.get("roll_deg", 0.0)) - deg) < 1e-9:
+        return camera
+    rad = math.radians(deg)
+    c, s = math.cos(rad), math.sin(rad)
+    mw = camera["matrix_world"]
+    rolled = [
+        [c * float(mw[r][0]) + s * float(mw[r][1]),
+         -s * float(mw[r][0]) + c * float(mw[r][1]),
+         float(mw[r][2]), float(mw[r][3])]
+        for r in range(3)
+    ] + [[0.0, 0.0, 0.0, 1.0]]
+    camera["matrix_world"] = rolled
+    camera["view_matrix"] = _view_matrix(rolled)
+    details["roll_deg"] = deg
+    if isinstance(camera.get("free"), dict):
+        camera["free"]["roll_deg"] = deg
+    return camera
+
+
 def encoder(rows, compare=PAIR, alpha=None, target=None, facts=None, depth=None, camera=None):
     """The PNG maker of one pair: ``encode(rgba, width, height)`` of the drawn view (bottom row first).
 
@@ -204,7 +231,13 @@ def encoder(rows, compare=PAIR, alpha=None, target=None, facts=None, depth=None,
             except Exception:  # noqa: BLE001 - reference guide is advisory telemetry; never fails capture.
                 pass
         if compare != OUTLINE and target is not None:   # With targets, a pair or overlay states OUTLINE's measures.
-            measure(rows, alpha, target, facts, depth, camera)
+            measure(rows, alpha, target, facts, depth, camera, view=view)
+        elif target is None and facts is not None:
+            try:
+                from . import ref_camera_solve
+                facts["inner_line_score"] = ref_camera_solve.score_inner_lines(view, rows)
+            except Exception:  # noqa: BLE001 - inner-line telemetry never fails capture.
+                pass
         if compare == OVERLAY:
             sheet = ((view.astype(numpy.uint16) + rows) // 2).astype(numpy.uint8)
             sheet[..., 3] = 255
@@ -224,7 +257,7 @@ def outlined(view, rows, alpha, target, facts, depth=None, camera=None):
     """The view with the image's subject and the targets outlined and their difference tinted; fills ``facts``."""
     import numpy
     from . import view_outline
-    subject, target = measure(rows, alpha, target, facts, depth, camera)
+    subject, target = measure(rows, alpha, target, facts, depth, camera, view=view)
     sheet = view.astype(numpy.float32)
     for only, colour in ((subject & ~target, REFERENCE_RGB), (target & ~subject, TARGET_RGB)):
         sheet[only, :3] = sheet[only, :3] * (1.0 - TINT) + numpy.array(colour, numpy.float32) * TINT
@@ -234,7 +267,7 @@ def outlined(view, rows, alpha, target, facts, depth=None, camera=None):
     return view_outline.draw_edges(sheet, target, TARGET_RGB, width=2)
 
 
-def measure(rows, alpha, target, facts, depth=None, camera=None):
+def measure(rows, alpha, target, facts, depth=None, camera=None, *, view=None):
     """The image's subject and the targets' outline, made alike, and their comparison in ``facts``."""
     from . import view_outline
     if alpha is not None:   # A cut-out: its own transparency says what the subject is, holes included.
@@ -255,6 +288,12 @@ def measure(rows, alpha, target, facts, depth=None, camera=None):
                  closed_px=view_outline.close_radius(target.shape))
     if facts["compared"] and depth is not None:
         facts["gaps"] = view_outline.gaps(subject, target, depth, camera)
+    if facts["compared"] and view is not None:
+        try:
+            from . import ref_camera_solve
+            facts["inner_line_score"] = ref_camera_solve.score_inner_lines(view, rows, mask=(subject | target))
+        except Exception:  # noqa: BLE001 - inner-line telemetry never fails outline measure.
+            pass
     return subject, target
 
 
@@ -273,22 +312,31 @@ def picture_size(width, height, compare=PAIR):
     return (width * 2 + GAP if compare == PAIR else width), height
 
 
-def prepare(plans, window=None, objects=()):
+def prepare(plans, window=None, objects=(), references=None):
     """Give every pair's plan its image's pixels and its PNG maker (``encode``). Main thread, before drawing.
 
-    An image several pairs of one call share is decoded once for each size it is shown at; OUTLINE plans
-    also get the targets' silhouette at their camera (``view_silhouette``), the targets read once.
+    Also applies optional ``roll_deg`` to custom camera plans and resolves ``SCENE_CAMERA`` reference pairs
+    when ``references`` is supplied.
     """
     decoded, shapes, offscreens = {}, None, {}
     try:
-        for plan in plans:
+        for index, plan in enumerate(plans):
+            item = plan.get("item")
+            if type(item) is dict:
+                if item.get("roll_deg") and plan.get("camera") is not None:
+                    apply_roll(plan["camera"], item["roll_deg"])
+                    plan["cached"], plan["key"] = None, None
+                if plan.get("pair") is None and "reference" in item and references is not None:
+                    plan["pair"] = reference(references, item["reference"], "views[%d].reference" % index)
+                    plan["width"], plan["height"] = fitted(plan["width"], plan["height"], item)
+                    plan["cached"], plan["key"] = None, None
             pair = plan.get("pair")
             if pair is not None:
                 key = (pair["id"], plan["width"], plan["height"])
                 if key not in decoded:
                     decoded[key] = tile(pair, (plan["width"], plan["height"]))
                 rows, pair["transparent"], alpha = decoded[key]
-                compare = plan["item"].get("compare", PAIR) if type(plan.get("item")) is dict else PAIR
+                compare = item.get("compare", PAIR) if type(item) is dict else PAIR
                 if compare != OUTLINE and not objects:
                     plan["reference_guide_holder"] = {}
                     plan["encode"] = encoder(rows, compare, facts=plan["reference_guide_holder"])
@@ -318,10 +366,13 @@ def with_pair(plan, view):
         view.update(pair_record(plan["pair"], plan["width"], plan["height"], _compare(plan)))
         if "outline" in plan:
             view["outline"] = plan["outline"]
-            if "reference_guide" in plan["outline"]:
-                view["reference_guide"] = plan["outline"]["reference_guide"]
-        elif isinstance(plan.get("reference_guide_holder"), dict) and "reference_guide" in plan["reference_guide_holder"]:
-            view["reference_guide"] = plan["reference_guide_holder"]["reference_guide"]
+            for key in ("reference_guide", "inner_line_score"):
+                if key in plan["outline"]:
+                    view[key] = plan["outline"][key]
+        elif isinstance(plan.get("reference_guide_holder"), dict):
+            for key in ("reference_guide", "inner_line_score"):
+                if key in plan["reference_guide_holder"]:
+                    view[key] = plan["reference_guide_holder"][key]
     return view
 
 

@@ -6,6 +6,8 @@ import base64
 from pathlib import Path
 
 from .server_worker_session import (
+    OBSERVATION_SESSION_ID,
+    _collect_confined_images,
     confine_input_path,
     confine_output_path,
     first_live_window,
@@ -148,9 +150,10 @@ def create_mesh_object(bpy, scene, spec, default_name):
 
 
 def import_glb_meshes(bpy, glb_path):
+    from . import gltf_morph
     vet_glb_file(glb_path)
     before = set(bpy.data.objects)
-    res = bpy.ops.import_scene.gltf(filepath=str(glb_path))
+    res = bpy.ops.import_scene.gltf(filepath=str(glb_path), **gltf_morph.import_options(glb_path))
     if "FINISHED" not in res:
         raise RuntimeError(f"Failed to import glTF/GLB: {glb_path}")
     return [o for o in bpy.data.objects if o not in before and o.type == "MESH"]
@@ -203,9 +206,9 @@ def op_scene_program(bpy, window, payload, job_dir, allowed_roots):
             and isinstance(result, dict) and result.get("status") == "committed"):
         from . import post_review, program_run
         from .references import ReferenceStore
-        obs_dir = Path(job_dir) / "_obs"
+        obs_dir = Path(job_dir).resolve() / "_obs"
         obs_dir.mkdir(parents=True, exist_ok=True)
-        store = ReferenceStore(obs_dir)
+        store = ReferenceStore(str(obs_dir), OBSERVATION_SESSION_ID)
         out["post"] = post_review.run_post(
             prog["post"],
             window=window,
@@ -213,6 +216,8 @@ def op_scene_program(bpy, window, payload, job_dir, allowed_roots):
             references=store,
             alias_map=program_run.extract_created_aliases(result),
         )
+        obs_roots = [Path(job_dir).resolve(), Path(store.directory).resolve()]
+        out = _collect_confined_images(out, store, obs_roots)
     return out
 
 

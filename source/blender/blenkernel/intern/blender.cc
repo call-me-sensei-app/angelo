@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 #include "DNA_windowmanager_types.h"
 
@@ -217,15 +218,35 @@ void BKE_blender_globals_init()
   G.log.level = CLG_LEVEL_WARN;
 }
 
+namespace {
+/* Immortal heap-allocated mutex so detached threads calling
+ * BKE_main_blendfile_path_from_global_copy() during C++ static teardown never lock a destroyed
+ * std::mutex. */
+std::mutex &main_path_mutex()
+{
+  static auto *mutex = new std::mutex();
+  return *mutex;
+}
+bool g_main_clearing = false;
+}  // namespace
+
 void BKE_blender_globals_clear()
 {
-  if (G_MAIN == nullptr) {
-    return;
+  {
+    std::scoped_lock lock(main_path_mutex());
+    if (G_MAIN == nullptr) {
+      return;
+    }
+    BLI_assert(G_MAIN->is_global_main);
+    g_main_clearing = true;
   }
-  BLI_assert(G_MAIN->is_global_main);
   BKE_main_free(G_MAIN); /* free all lib data */
 
-  G_MAIN = nullptr;
+  {
+    std::scoped_lock lock(main_path_mutex());
+    G_MAIN = nullptr;
+    g_main_clearing = false;
+  }
 }
 
 void BKE_blender_globals_main_replace(Main *bmain)
@@ -234,12 +255,16 @@ void BKE_blender_globals_main_replace(Main *bmain)
   /* Angelo: every replacement asked the gate first (BKE_angelo_document_replacement.hh). */
   BLI_assert(blender::bke::document_replacement_refusal() == nullptr);
   BKE_blender_globals_clear();
-  bmain->is_global_main = true;
-  G_MAIN = bmain;
+  {
+    std::scoped_lock lock(main_path_mutex());
+    bmain->is_global_main = true;
+    G_MAIN = bmain;
+  }
 }
 
 Main *BKE_blender_globals_main_swap(Main *new_gmain)
 {
+  std::scoped_lock lock(main_path_mutex());
   Main *old_gmain = G_MAIN;
   BLI_assert(old_gmain->is_global_main);
   BLI_assert(!new_gmain->is_global_main);
@@ -247,6 +272,37 @@ Main *BKE_blender_globals_main_swap(Main *new_gmain)
   G_MAIN = new_gmain;
   old_gmain->is_global_main = false;
   return old_gmain;
+}
+
+void BKE_main_blendfile_path_set(Main *bmain, const char *filepath)
+{
+  std::scoped_lock lock(main_path_mutex());
+  if (filepath == nullptr || filepath[0] == '\0') {
+    bmain->filepath[0] = '\0';
+  }
+  else {
+    STRNCPY(bmain->filepath, filepath);
+  }
+}
+
+bool BKE_main_blendfile_path_from_global_copy(char *dst, const size_t dst_max)
+{
+  if (dst == nullptr || dst_max == 0) {
+    return false;
+  }
+  dst[0] = '\0';
+  std::scoped_lock lock(main_path_mutex());
+  if (g_main_clearing || G_MAIN == nullptr) {
+    return false;
+  }
+  const size_t n = strnlen(G_MAIN->filepath, sizeof(G_MAIN->filepath));
+  if (n == 0) {
+    return false;
+  }
+  const size_t copy_len = (n < dst_max) ? n : (dst_max - 1);
+  memcpy(dst, G_MAIN->filepath, copy_len);
+  dst[copy_len] = '\0';
+  return true;
 }
 
 void BKE_blender_globals_crash_path_get(char filepath[FILE_MAX])

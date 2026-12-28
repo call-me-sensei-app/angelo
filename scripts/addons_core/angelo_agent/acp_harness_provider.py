@@ -192,7 +192,7 @@ class LocalAcpHarnessProvider(AcpProvider, Turns):
                 choice["model"] = choice.get("model") or context.settings.get("model")
                 self._options, model = harness_session.configure(
                     self.harness_mode, self._connection, self._session, self._options, choice,
-                    pinned=pinned_effort(context.state.get("options")))
+                    pinned=pinned_effort(getattr(context, "submitted_options", context.state.get("options"))))
                 models = harness_session.catalog(self.harness_mode, self._options, self._images)
                 self._model_images = next((m["images"] for m in models if m["id"] == model), self._images)
                 self._model = model

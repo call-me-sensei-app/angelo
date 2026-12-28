@@ -19,7 +19,10 @@ Writing uses exclusive creation without following links, inside a folder only An
 Standard library only; no bpy. Blocking worker code.
 """
 
-import lzma
+try:
+    import lzma
+except ImportError:
+    lzma = None
 import os
 from pathlib import Path, PurePosixPath
 import shutil
@@ -41,8 +44,15 @@ CHUNK = 1024 * 1024
 _DEVICES = frozenset({'con', 'prn', 'aux', 'nul', 'conin$', 'conout$',
                       *('com%d' % n for n in range(10)), *('lpt%d' % n for n in range(10))})
 # What a damaged member raises while it is read (a bad CRC is BadZipFile). Cancellation and disk errors propagate.
-_DAMAGED = (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, zlib.error, lzma.LZMAError, NotImplementedError)
-_METHODS = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA})
+_DAMAGED = (
+    (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, zlib.error, lzma.LZMAError, NotImplementedError)
+    if lzma is not None
+    else (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, zlib.error, NotImplementedError)
+)
+_METHODS = frozenset(
+    {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2}
+    | ({zipfile.ZIP_LZMA} if lzma is not None else set())
+)
 
 
 class ArchiveRefused(ValueError):

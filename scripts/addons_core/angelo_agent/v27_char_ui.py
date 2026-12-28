@@ -28,7 +28,7 @@ WHY = n_("Neural pose deformers, hair/feather grooming, creature locomotion, sof
 GLYPH = "v27_char"
 _MSG_NO_SEL = n_("Select a mesh object first.")
 _MSG_NO_RIG = n_("Select an armature or animated object for the Time Editor.")
-_MSG_NO_CLIP = n_("Enter an existing Blender Action name for Clip A first.")
+_MSG_NO_CLIP = n_("Enter an existing Action name for Clip A first.")
 _MSG_NO_SCENE = n_("No active scene available for this card.")
 _MSG_OK = n_("Updated creature rig / groom / flesh simulation.")
 _MSG_TIME_OK = n_("Built Time Editor clip '{action}' ({frames} frames).")
@@ -112,6 +112,8 @@ class _V27CharSource:
         body_acts, face_acts, cam_acts, def_a, def_b, def_face, def_cam = _classify_actions(scene, arm, bound_face)
         kc = card_keep_clear.view_screen([o for o in (mesh, arm) if o is not None])
         out_dir = pal.resolve_project_output_dir("Exports/Neural")
+        from .studios.hair_dynamics import card_bridge as hd_bridge
+        hd_snap = hd_bridge.snapshot_hair_dynamics(self.scope, scene)
         return card_mod.Snapshot(
             mesh.name if mesh else "", kc, arm.name if arm else "",
             out_dir, def_a, def_b,
@@ -124,6 +126,7 @@ class _V27CharSource:
             default_camera_action=def_cam,
             default_face_mesh=bound_face.name if (bound_face and bound_face.name in face_meshes) else "",
             default_camera_obj=scene.camera.name if (scene and scene.camera) else (cameras[0] if cameras else ""),
+            **hd_snap,
         )
 
     def apply(self, action, creature_type, host=None, params=None):
@@ -141,6 +144,9 @@ class _V27CharSource:
         cards_mode = bool(p.get("hair_cards_mode", False))
         facial_mode = bool(p.get("facial_hair_mode", False))
         try:
+            from .studios.hair_dynamics import card_bridge as hd_bridge, card_section as hd_sec
+            if action in hd_sec.HAIR_DYN_ACTIONS:
+                return hd_bridge.apply_hair_dynamics_card_action(action, ctx, self.scope, p, card_ctx.push_undo)
             if action == "export_groom_abc":
                 sel = card_ctx.scope_selected(self.scope)
                 active = self.scope.active() if self.scope else bpy.context.active_object
@@ -304,8 +310,10 @@ CLASSES = (ANGELO_OT_v27_char_card,)
 
 
 def register():
+    from .studios.hair_dynamics import ui as hd_ui
     for cls in CLASSES:
         bpy.utils.register_class(cls)
+    hd_ui.register()
     chat_destinations.register(chat_destinations.Feature(
         "v27_char", TITLE, WHY, glyph=GLYPH, order=65,
         operator="angelo.v27_char_card", owner="v27_char_ui", opens="card",
@@ -313,9 +321,11 @@ def register():
 
 
 def unregister():
+    from .studios.hair_dynamics import ui as hd_ui
     chat_destinations.unregister("v27_char")
     if card_host.is_active(card_mod.KIND):
         card_host.close("done")
     card_host.withdraw(card_mod.KIND)
+    hd_ui.unregister()
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)

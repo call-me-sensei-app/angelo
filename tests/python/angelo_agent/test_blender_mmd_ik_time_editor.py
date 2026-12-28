@@ -226,6 +226,7 @@ def _run_suite():
         and arm is not None and arm.type == "ARMATURE"
         and mesh is not None and mesh.data.shape_keys is not None
         and "あ" in mesh.data.shape_keys.key_blocks
+        and all(abs(kb.value) < 1e-6 for kb in mesh.data.shape_keys.key_blocks)
         and abs(float(arm.get("pmx_scale", 0.0)) - 0.08) < 1e-6
         and bool(knee_pb.use_ik_limit_x) and bool(knee_pb.lock_ik_y) and bool(knee_pb.lock_ik_z)
         and any(c.type == "COPY_ROTATION" and c.subtarget == "左足" for c in d_bone_pb.constraints)

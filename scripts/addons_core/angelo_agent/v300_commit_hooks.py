@@ -338,9 +338,18 @@ def apply(stage, live_scene, _source_map=None, undo_journal=None, commit_receipt
 
     # 7. Native CAD imports + live 3-axis caliper dimension bars (also tracks sibling _Curves objects)
     if ex.get("v300_cad_imports"):
+        from .cad_assembly_parse import materialize_cad_assembly
         from .cad_import_ops import materialize_cad_object
         for item in ex["v300_cad_imports"]:
             before_objs = set(bpy.data.objects)
+            if item.get("assembly_parts"):
+                asm_objs = materialize_cad_assembly(
+                    live_scene, item["name"], item["assembly_parts"], item["dims_meta"],
+                    create_dims=bool(item.get("create_dims", True)),
+                )
+                _record_remove_objects(undo_journal, asm_objs)
+                _record_receipt(receipts, "v300_cad_imports", {"assembly": item["name"], "objects": [o.name for o in asm_objs]})
+                continue
             main_o, dim_obj = materialize_cad_object(
                 live_scene, item["name"], item["verts"], item["faces"], item["edges"],
                 item["dims_meta"], create_dims=item["create_dims"],

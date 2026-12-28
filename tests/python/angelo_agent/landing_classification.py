@@ -116,7 +116,8 @@ TIMERS_NONE = {
     "decals: opens the file browser, then the card again on Your Pictures, the person asked for (their own clicks)": {
         ('decal_picture_ops.py', 'live_windows.deferred(lambda: bpy.contex')},
     'overlay redraw': {('library_actions.py', 'tick'),
-                       ('library_overlay_ghost.py', 'edit_tool_hold.guarded(lambda: library_o')},
+                       ('library_overlay_ghost.py', 'edit_tool_hold.guarded(lambda: library_o'),
+                       ('overlay.py', '_tick')},
     'redraws the chat when a timed cover lapses': {('chat_covers.py', 'timer')},
     'popover redraw': {('conversations_popover.py', '_tick')},
     "retries saving a deferred chat rename once another window or worker releases the chat file; no scene change": {

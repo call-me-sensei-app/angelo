@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Angelo v4.0.0 Real-Time Cornea & Eye Studio (clean-room optics, EEVEE/Cycles dual output & engine shaders)."""
+
+from .spec import (
+    CORNEA_EYE_GEOMETRY_KEEPS,
+    CORNEA_EYE_MUTATIONS,
+    CORNEA_EYE_NOTES,
+    CORNEA_EYE_OPS,
+    CORNEA_EYE_SCENE_KINDS,
+    CORNEA_EYE_SCHEMA,
+    CORNEA_EYE_SCHEMAS,
+    EYE_FRAME_MODES,
+    EYE_PRESETS,
+    EYE_PRESET_SPECS,
+    EYE_PUPIL_SHAPES,
+    EYE_RUNTIME_TARGETS,
+    EYE_RUNTIME_TIERS,
+    EYE_TOPOLOGY_MODES,
+)
+
+__all__ = (
+    "CORNEA_EYE_GEOMETRY_KEEPS",
+    "CORNEA_EYE_MUTATIONS",
+    "CORNEA_EYE_NOTES",
+    "CORNEA_EYE_OPS",
+    "CORNEA_EYE_SCENE_KINDS",
+    "CORNEA_EYE_SCHEMA",
+    "CORNEA_EYE_SCHEMAS",
+    "EYE_FRAME_MODES",
+    "EYE_PRESETS",
+    "EYE_PRESET_SPECS",
+    "EYE_PUPIL_SHAPES",
+    "EYE_RUNTIME_TARGETS",
+    "EYE_RUNTIME_TIERS",
+    "EYE_TOPOLOGY_MODES",
+)

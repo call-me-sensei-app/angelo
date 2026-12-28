@@ -27,7 +27,7 @@ from .v330_selector_handles_spec import (
     normalize_expect_count, validate_out_spec,
 )
 
-REMESH_MODES = ("VOXEL", "QUADRIFLOW")
+REMESH_MODES = ("VOXEL", "QUADRIFLOW", "RETOPOLOGY")
 SHAPE_KEY_OPS = ("ADD", "REMOVE", "RENAME", "SET_VALUE", "SET_RANGE", "SET_DELTAS", "MIRROR", "MIX_FROM_SHAPE")
 SHAPE_DELTA_MODES = ("ADD", "SET")
 FCURVE_OPS = ("SET_INTERPOLATION", "SET_HANDLES", "SET_EXTRAPOLATION", "ADD_FMODIFIER", "REMOVE_FMODIFIER", "CLEAN")
@@ -73,6 +73,11 @@ MESH_REMESH_SCHEMA = obj({
     "use_mesh_symmetry": boolean(True),
     "preserve_sharp": boolean(False),
     "preserve_boundary": boolean(False),
+    "sharp_angle_deg": number(0.0, 180.0, 32.0),
+    "use_marked_edges": boolean(True),
+    "curvature_weight": number(0.0, 1.0, 0.35),
+    "pure_quads": boolean(True),
+    "preserve_attributes": boolean(True),
     "seed": integer(0, 10000, 0),
 }, required=("mode",))
 
@@ -160,8 +165,8 @@ def _canon_mesh_remesh(result, _raw):
     p = result["parameters"]
     if p["mode"] == "VOXEL" and p["voxel_size"] <= 0.0:
         raise ValueError("mesh_remesh VOXEL requires positive voxel_size")
-    if p["mode"] == "QUADRIFLOW" and not 16 <= p["target_faces"] <= 50000:
-        raise ValueError("mesh_remesh QUADRIFLOW target_faces must be 16..50000")
+    if p["mode"] in {"QUADRIFLOW", "RETOPOLOGY"} and not 16 <= p["target_faces"] <= 50000:
+        raise ValueError(f"mesh_remesh {p['mode']} target_faces must be 16..50000")
 
 
 def _canon_shape_key_edit(result, raw):
@@ -258,7 +263,7 @@ def v330_mesh_pipeline_work_counts(kind, params, base_counts):
         ring_est = max(len(params.get("edge_indices") or ()), min(e, 64))
         return min(MAX_VERTICES, v + ring_est * cuts), min(MAX_FACES, e + ring_est * (3 * cuts + 1)), min(MAX_FACES, f + ring_est * (cuts + 1))
     if kind == "mesh_remesh":
-        if params.get("mode") == "QUADRIFLOW":
+        if params.get("mode") in {"QUADRIFLOW", "RETOPOLOGY"}:
             tf = int(params.get("target_faces", 2000))
             return min(MAX_VERTICES, tf + 2), min(MAX_FACES, tf * 2), min(MAX_FACES, tf)
         return v, e, f

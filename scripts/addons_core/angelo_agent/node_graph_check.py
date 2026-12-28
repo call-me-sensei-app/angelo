@@ -81,6 +81,21 @@ def _tree_state(tree, work, unsupported, depth, seen):
         if ok:
             work.take(items=2)
             return ["ANGELO_FRACTURE_DAMAGE_V1", digest, len(tree.nodes), len(tree.links)]
+    if getattr(tree, "bl_idname", None) == "GeometryNodeTree" and hasattr(tree, "get") and tree.get("_angelo_gn_manifest"):
+        from .v330_live_gn_registry import verify_tree_manifest
+        ok, manifest, fp = verify_tree_manifest(tree)
+        if ok and manifest and manifest.get("source") == "gsplat_rig":
+            work.take(items=2)
+            return ["ANGELO_GSPLAT_RIG_V1", fp, len(tree.nodes), len(tree.links)]
+        if ok and manifest and manifest.get("source") == "painterly_foliage":
+            work.take(items=2)
+            return ["ANGELO_PAINTERLY_FOLIAGE_V1", fp, len(tree.nodes), len(tree.links)]
+        if ok and manifest and manifest.get("source") == "body_jiggle":
+            work.take(items=2)
+            return ["ANGELO_BODY_JIGGLE_V1", fp, len(tree.nodes), len(tree.links)]
+        if ok and manifest and manifest.get("source") == "crowd_studio":
+            work.take(items=2)
+            return ["ANGELO_CROWD_STUDIO_V1", fp, len(tree.nodes), len(tree.links)]
     uid = original_uid(tree)
     if uid in seen or depth > MAX_DEPTH:
         unsupported.append("node_group_cycle_or_depth")

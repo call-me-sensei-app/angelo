@@ -63,7 +63,7 @@ def _lean_deferred_stub(tool, allowed, *, max_optional=2):
         if len(keep) < len(props):
             out_schema["additionalProperties"] = True
     raw_desc = described(tool.get("description", ""), allowed)
-    lead = _one_line_desc(raw_desc, limit=38) if raw_desc else tool["name"]
+    lead = _one_line_desc(raw_desc, limit=34) if raw_desc else tool["name"]
     if allowed is None or "angelo_agent_capabilities" in allowed:
         desc = "%s (angelo_agent_capabilities)" % lead.rstrip(".")
     else:
@@ -78,7 +78,7 @@ def _build_tools(allowed):
         if name in DIRECT_DEFERRED_TOOLS:
             tools.append(_lean_deferred_stub(tool, allowed))
             continue
-        desc = _one_line_desc(described(tool.get("description", ""), allowed), limit=92) or name
+        desc = _one_line_desc(described(tool.get("description", ""), allowed), limit=84) or name
         if name == "angelo_scene_program":
             schema = schema_dialects.slim_program_envelope(tool["inputSchema"])
             tools.append({"name": name, "description": desc, "inputSchema": object_root(schema)})

@@ -76,6 +76,7 @@ class _ParamsC(ctypes.Structure):
         ("self_friction", ctypes.c_float), ("attach_max_force", ctypes.c_float),
         ("chebyshev_rho", ctypes.c_float), ("strain_limit", ctypes.c_float),
         ("enable_crossing_repair", ctypes.c_int32), ("report_crossings", ctypes.c_int32),
+        ("settle_damping", ctypes.c_float), ("vel_sleep_eps", ctypes.c_float),
     ]
 
 
@@ -203,6 +204,10 @@ _OPTIONAL_SIGS = (
     ("angelo_def_set_grab", [ctypes.c_void_p, ctypes.c_int32, _c_i32_p, _c_f32_p, _c_f32_p, _c_f32_p, ctypes.c_float, ctypes.c_float], ctypes.c_int32),
     ("angelo_def_count_crossings", [ctypes.c_void_p, _c_i32_p, _c_i32_p, ctypes.c_int32], ctypes.c_int32),
     ("angelo_def_repair_crossings", [ctypes.c_void_p, ctypes.c_int32, ctypes.c_float, _c_f32_p, _c_i32_p], ctypes.c_int32),
+    ("angelo_def_set_local_sleep", [ctypes.c_void_p, ctypes.c_int32], ctypes.c_int32),
+    ("angelo_def_is_sleeping", [ctypes.c_void_p], ctypes.c_int32),
+    ("angelo_def_set_anchor_weights", [ctypes.c_void_p, _c_f32_p, _c_f32_p], ctypes.c_int32),
+    ("angelo_def_last_fallback_reason", [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int32], ctypes.c_int32),
 )
 
 

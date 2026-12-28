@@ -22,6 +22,7 @@ from .garment_pattern_editor_sim import (
 )
 from .garment_pattern_graph_mesh import (
     PATTERN_GRAPH_PROP,
+    _body_frame_for,
     build_garment_mesh_from_graph,
     manage_pattern_snapshots,
 )
@@ -147,7 +148,8 @@ class ANGELO_OT_garment_pattern_editor(bpy.types.Operator):
         t_u = self.template.strip().upper()
         if t_u not in PATTERN_TEMPLATES:
             t_u = "PULLOVER_HOODIE"
-        self._state = PatternEditorState(graph=graph, panel_fabrics=fabrics, template=t_u)
+        b_frame = _body_frame_for(body) if (graph is None and body is not None) else None
+        self._state = PatternEditorState(graph=graph, panel_fabrics=fabrics, template=t_u, body_frame=b_frame)
         self._sess = self._sim_ctx = None
         obj = self._rebuild_garment(context)
         sim_rec = None
@@ -197,9 +199,10 @@ class ANGELO_OT_garment_pattern_editor(bpy.types.Operator):
             except Exception:
                 existing_snaps = ()
         t_u = self.template.strip().upper() if self.template.strip().upper() in PATTERN_TEMPLATES else "PULLOVER_HOODIE"
+        b_frame = _body_frame_for(body) if body is not None else None
         self._state = PatternEditorState(
             graph=graph, panel_fabrics=fabrics, template=t_u,
-            silhouette_mm=body_silhouette_mm(body), snapshots=existing_snaps,
+            silhouette_mm=body_silhouette_mm(body), snapshots=existing_snaps, body_frame=b_frame,
         )
         try:
             from .deformable_native_bridge import native_backend_info

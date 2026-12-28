@@ -268,5 +268,82 @@ class TexturePathTests(unittest.TestCase):
             pmx.read_bytes(bytes(data))
 
 
+class PmxWeldTests(unittest.TestCase):
+    """Pure-NumPy PMX vertex welding: welds UV/normal seams safely without breaking weights, morphs, or hard edges."""
+
+    @staticmethod
+    def _v(pos, nrm=(0.0, 0.0, 1.0), uv=(0.0, 0.0), weights=((0, 1.0),), deform="BDEF1"):
+        return {
+            "position": tuple(pos), "normal": tuple(nrm), "uv": tuple(uv),
+            "extra_uvs": [], "deform": deform, "weights": list(weights), "edge_scale": 1.0,
+        }
+
+    def test_welds_uv_and_normal_seams_preserving_loop_data_and_single_morph_delta(self):
+        from angelo_agent import pmx_weld
+        # Seam at x=0: v1 & v4 share position/weights/morph delta, differ in UV and normal;
+        # v4 is offset by 2e-7 m (across a 1e-6 quantization boundary) to verify boundary-safe welding!
+        data = {
+            "vertices": [
+                self._v((-1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0), [(0, 1.0)]),
+                self._v((0.000006, 0.0, 0.0), (0.0, 1.0, 0.0), (0.5, 0.0), [(0, 0.6), (1, 0.4)], "BDEF2"),
+                self._v((0.0, 1.0, 0.0), (0.0, 1.0, 0.0), (0.5, 1.0), [(0, 1.0)]),
+                self._v((1.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 0.0), [(0, 1.0)]),
+                # Duplicate of v1 with different UV, hard normal, reordered BDEF4 weights summing to (0:0.6, 1:0.4)
+                self._v((0.0000065, 0.0, 0.0), (1.0, 0.0, 0.0), (0.9, 0.1), [(1, 0.4), (0, 0.35), (0, 0.25)], "BDEF4"),
+            ],
+            "faces": [(0, 1, 2), (4, 3, 2)],
+            "bones": [{"name": "B0"}, {"name": "B1"}],
+            "morphs": [
+                {"name": "smile", "kind": "vertex", "offsets": [
+                    {"vertex": 1, "offset": (0.0, 0.5, 0.0)},
+                    {"vertex": 4, "offset": (0.0, 0.5, 0.0)},
+                ]},
+            ],
+        }
+        prep = pmx_weld.prepare_pmx_mesh(data, scale=0.08, weld_vertices_flag=True)
+        self.assertEqual(prep["raw_vertex_count"], 5)
+        self.assertEqual(prep["vertex_count"], 4)
+        self.assertEqual(prep["welded_removed"], 1)
+        self.assertEqual(int(prep["remap"][1]), int(prep["remap"][4]))
+        welded_seam = int(prep["remap"][1])
+        # Faces remapped cleanly: (0,1,2)->(0,2,1) and (4,3,2)->(4,2,3) in Blender winding
+        self.assertEqual(prep["welded_corners"][2], welded_seam)
+        self.assertEqual(prep["welded_corners"][3], welded_seam)
+        # Per-loop normals and per-loop UVs remain distinct across the welded vertex!
+        self.assertEqual(prep["loop_normals"][2], (0.0, 0.0, 1.0))
+        self.assertEqual(prep["loop_normals"][3], (1.0, 0.0, 0.0))
+        uvs = prep["loop_uvs"].reshape(-1, 2)
+        self.assertAlmostEqual(float(uvs[2, 0]), 0.5, places=5)
+        self.assertAlmostEqual(float(uvs[3, 0]), 0.9, places=5)
+        # Vertex morph must NOT double-count delta when v1 and v4 weld together!
+        v_ids, deltas = prep["vertex_morph_arrays"][0]
+        self.assertEqual(v_ids.tolist(), [welded_seam])
+        self.assertAlmostEqual(float(deltas[0, 2]), 0.5 * 0.08, places=5)
+        # Skinning weights must NOT double-count either!
+        seam_weights = {b: w for (b, w), vs in prep["weight_batches"].items() if welded_seam in vs}
+        self.assertAlmostEqual(seam_weights[0], 0.6, places=5)
+        self.assertAlmostEqual(seam_weights[1], 0.4, places=5)
+
+    def test_does_not_weld_different_weights_or_different_morph_deltas(self):
+        from angelo_agent import pmx_weld
+        data = {
+            "vertices": [
+                self._v((0.0, 0.0, 0.0), weights=[(0, 1.0)]),
+                self._v((0.0, 0.0, 0.0), weights=[(0, 0.8), (1, 0.2)]),  # Different weights -> stay separate
+                self._v((0.0, 0.0, 0.0), weights=[(0, 1.0)]),            # Different morph delta -> stay separate
+            ],
+            "faces": [(0, 1, 2)],
+            "bones": [{"name": "B0"}, {"name": "B1"}],
+            "morphs": [
+                {"name": "wink", "kind": "vertex", "offsets": [{"vertex": 2, "offset": (0.0, 0.2, 0.0)}]},
+            ],
+        }
+        prep = pmx_weld.prepare_pmx_mesh(data, scale=0.08, weld_vertices_flag=True)
+        self.assertEqual(prep["vertex_count"], 3)
+        self.assertEqual(prep["welded_removed"], 0)
+        unwelded = pmx_weld.prepare_pmx_mesh(data, scale=0.08, weld_vertices_flag=False)
+        self.assertEqual(unwelded["vertex_count"], 3)
+
+
 if __name__ == "__main__":
     unittest.main()

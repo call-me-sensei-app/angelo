@@ -50,34 +50,73 @@ static std::string def_module_dir()
 #endif
 }
 
-static const AngeloDefGpuVTable *load_def_companion(const char *stem, const char *sym)
+struct LoadedCompanion {
+  const AngeloDefGpuVTable *vtable = nullptr;
+  AngeloDefMlXpbdSolveV2Fn ml_xpbd_solve_v2 = nullptr;
+};
+
+static LoadedCompanion load_def_companion(const char *stem, const char *sym, const char *v2_sym)
 {
+  LoadedCompanion out{};
   const std::string dir = def_module_dir();
-  if (dir.empty()) return nullptr;
+  if (dir.empty()) return out;
 #if defined(_WIN32)
   const std::string full = dir + stem + ".dll";
   HMODULE h = LoadLibraryExA(full.c_str(), nullptr,
                              LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-  if (!h) return nullptr;
+  if (!h) return out;
   auto fn = reinterpret_cast<GetVTableFn>(GetProcAddress(h, sym));
-  if (!fn) { FreeLibrary(h); return nullptr; }
+  if (!fn) { FreeLibrary(h); return out; }
   const AngeloDefGpuVTable *vt = fn();
-  if (!vt || !vt->query_info) { FreeLibrary(h); return nullptr; }
-  return vt;
+  if (!vt || !vt->query_info) { FreeLibrary(h); return out; }
+  out.vtable = vt;
+  if (v2_sym) {
+    out.ml_xpbd_solve_v2 = reinterpret_cast<AngeloDefMlXpbdSolveV2Fn>(GetProcAddress(h, v2_sym));
+  }
+  return out;
 #elif defined(__APPLE__)
   (void)stem;
   (void)sym;
-  return nullptr;
+  (void)v2_sym;
+  return out;
 #else
   const std::string full = dir + "lib" + stem + ".so";
   void *h = dlopen(full.c_str(), RTLD_LAZY | RTLD_LOCAL);
-  if (!h) return nullptr;
+  if (!h) return out;
   auto fn = reinterpret_cast<GetVTableFn>(dlsym(h, sym));
-  if (!fn) { dlclose(h); return nullptr; }
+  if (!fn) { dlclose(h); return out; }
   const AngeloDefGpuVTable *vt = fn();
-  if (!vt || !vt->query_info) { dlclose(h); return nullptr; }
-  return vt;
+  if (!vt || !vt->query_info) { dlclose(h); return out; }
+  out.vtable = vt;
+  if (v2_sym) {
+    out.ml_xpbd_solve_v2 = reinterpret_cast<AngeloDefMlXpbdSolveV2Fn>(dlsym(h, v2_sym));
+  }
+  return out;
 #endif
+}
+
+static const LoadedCompanion &hip_companion()
+{
+  static LoadedCompanion cached{};
+  static std::once_flag once;
+  std::call_once(once, []() {
+    cached = load_def_companion("bf_intern_angelo_deformable_hip",
+                                "angelo_def_hip_get_vtable",
+                                "angelo_def_hip_ml_xpbd_solve_v2_entry");
+  });
+  return cached;
+}
+
+static const LoadedCompanion &oneapi_companion()
+{
+  static LoadedCompanion cached{};
+  static std::once_flag once;
+  std::call_once(once, []() {
+    cached = load_def_companion("bf_intern_angelo_deformable_oneapi",
+                                "angelo_def_oneapi_get_vtable",
+                                "angelo_def_oneapi_ml_xpbd_solve_v2_entry");
+  });
+  return cached;
 }
 
 }  // namespace
@@ -86,24 +125,22 @@ extern "C" {
 
 const AngeloDefGpuVTable *angelo_def_hip_vtable(void)
 {
-  static const AngeloDefGpuVTable *cached = nullptr;
-  static std::once_flag once;
-  std::call_once(once, []() {
-    cached = load_def_companion("bf_intern_angelo_deformable_hip",
-                                "angelo_def_hip_get_vtable");
-  });
-  return cached;
+  return hip_companion().vtable;
 }
 
 const AngeloDefGpuVTable *angelo_def_oneapi_vtable(void)
 {
-  static const AngeloDefGpuVTable *cached = nullptr;
-  static std::once_flag once;
-  std::call_once(once, []() {
-    cached = load_def_companion("bf_intern_angelo_deformable_oneapi",
-                                "angelo_def_oneapi_get_vtable");
-  });
-  return cached;
+  return oneapi_companion().vtable;
+}
+
+AngeloDefMlXpbdSolveV2Fn angelo_def_hip_ml_xpbd_solve_v2(void)
+{
+  return hip_companion().ml_xpbd_solve_v2;
+}
+
+AngeloDefMlXpbdSolveV2Fn angelo_def_oneapi_ml_xpbd_solve_v2(void)
+{
+  return oneapi_companion().ml_xpbd_solve_v2;
 }
 
 }  // extern "C"

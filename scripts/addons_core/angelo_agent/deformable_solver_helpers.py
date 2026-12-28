@@ -14,9 +14,11 @@ from . import mesh_buffers
 
 
 def apply_dat_truncation(pos_prev, pos_cand, free_mask, *, body_query=None, body_thickness=0.003,
-                         vt_pairs=(), ee_pairs=(), faces=None, edges=None, self_thickness=0.0025, gamma=0.85):
+                         vt_pairs=(), ee_pairs=(), faces=None, edges=None, self_thickness=0.0025, gamma=0.85,
+                         body_friction=0.0, return_touched=False):
     """Divide-and-Truncate (DAT) separating-plane contact truncation preventing tunneling & clipping."""
     out, trunc_count, g = pos_cand.copy(), 0, max(0.5, min(0.98, float(gamma)))
+    touched = np.zeros(len(out), dtype=bool)
 
     if body_query is not None:
         near_p, near_n, _d = body_query(out)
@@ -24,14 +26,17 @@ def apply_dat_truncation(pos_prev, pos_cand, free_mask, *, body_query=None, body
         hit = (sd_cand < body_thickness) & free_mask
         if np.any(hit):
             near_p0, near_n0, _d0 = body_query(pos_prev[hit])
-            sd_prev = np.einsum("ij,ij->i", pos_prev[hit] - near_p0, near_n0)
-            denom = np.maximum(sd_prev - sd_cand[hit], 1e-6)
-            alpha = np.clip(g * np.maximum(0.0, sd_prev - body_thickness) / denom, 0.0, 1.0)
-            cand_trunc = pos_prev[hit] + alpha[:, None] * (out[hit] - pos_prev[hit])
-            sd_t = np.einsum("ij,ij->i", cand_trunc - near_p[hit], near_n[hit])
-            need_push = sd_t < body_thickness
-            cand_trunc[need_push] += near_n[hit][need_push] * (body_thickness - sd_t[need_push] + 0.0002)[:, None]
-            out[hit] = cand_trunc
+            gap_cur = np.einsum("ij,ij->i", pos_prev[hit] - near_p0, near_n0) - body_thickness
+            gap_target = np.where(gap_cur > 1e-4, (1.0 - g) * np.minimum(gap_cur, body_thickness * 0.25), 0.0)
+            dn = body_thickness + gap_target - sd_cand[hit]
+            xc_proj = out[hit] + near_n[hit] * dn[:, None]
+            if float(body_friction) > 0.0:
+                rel_t = xc_proj - pos_prev[hit]
+                rel_t = rel_t - near_n[hit] * np.einsum("ij,ij->i", rel_t, near_n[hit])[:, None]
+                t_len = np.linalg.norm(rel_t, axis=1)
+                sc = np.where(t_len > 1e-8, np.minimum(1.0, (float(body_friction) * np.maximum(dn, 0.0)) / np.maximum(t_len, 1e-8)), 0.0)
+                xc_proj = xc_proj - rel_t * sc[:, None]
+            out[hit], touched[hit] = xc_proj, True
             trunc_count += int(np.sum(hit))
 
     if vt_pairs and faces is not None:
@@ -39,14 +44,13 @@ def apply_dat_truncation(pos_prev, pos_cand, free_mask, *, body_query=None, body
             diff = out[vi] - q_pt
             dist = float(np.linalg.norm(diff))
             if 1e-7 < dist < self_thickness:
-                nrm = diff / dist
-                push = (self_thickness - dist) * g
+                nrm, push = diff / dist, (self_thickness - dist) * g
                 if free_mask[vi]:
-                    out[vi] += nrm * (0.5 * push)
+                    out[vi] += nrm * (0.5 * push); touched[vi] = True
                 fa, fb, fc = int(faces[fi, 0]), int(faces[fi, 1]), int(faces[fi, 2])
                 for fv, bw in ((fa, bary[0]), (fb, bary[1]), (fc, bary[2])):
                     if free_mask[fv]:
-                        out[fv] -= nrm * (0.5 * push * bw)
+                        out[fv] -= nrm * (0.5 * push * bw); touched[fv] = True
                 trunc_count += 1
 
     if ee_pairs and edges is not None:
@@ -54,18 +58,16 @@ def apply_dat_truncation(pos_prev, pos_cand, free_mask, *, body_query=None, body
             diff = c1 - c2
             dist = float(np.linalg.norm(diff))
             if 1e-7 < dist < self_thickness:
-                nrm = diff / dist
-                push = 0.5 * (self_thickness - dist) * g
-                a0, b0 = int(edges[e0, 0]), int(edges[e0, 1])
-                a1, b1 = int(edges[e1, 0]), int(edges[e1, 1])
+                nrm, push = diff / dist, 0.5 * (self_thickness - dist) * g
+                a0, b0, a1, b1 = int(edges[e0, 0]), int(edges[e0, 1]), int(edges[e1, 0]), int(edges[e1, 1])
                 for v, w in ((a0, 1.0 - s), (b0, s)):
                     if free_mask[v]:
-                        out[v] += nrm * (push * w)
+                        out[v] += nrm * (push * w); touched[v] = True
                 for v, w in ((a1, 1.0 - t), (b1, t)):
                     if free_mask[v]:
-                        out[v] -= nrm * (push * w)
+                        out[v] -= nrm * (push * w); touched[v] = True
                 trunc_count += 1
-    return out, trunc_count
+    return (out, trunc_count, touched) if return_touched else (out, trunc_count)
 
 
 def build_edge_and_bend_tri_maps(tris, edges, bends):

@@ -182,6 +182,34 @@ class ArchiveTests(unittest.TestCase):
         self.assertIn(('a.mtl', 'mtl'), result['members'])
         self.assertGreater(len(small), 200 * len(zlib.compress(small)))
 
+    def test_import_and_deflate_extract_work_when_lzma_is_missing(self):
+        import builtins
+        import importlib
+        import sys
+
+        real_import = builtins.__import__
+
+        def block_lzma(name, *args, **kwargs):
+            if name == 'lzma' or name.startswith('lzma.'):
+                raise ModuleNotFoundError("No module named '_lzma'", name='lzma')
+            return real_import(name, *args, **kwargs)
+
+        saved_lzma = sys.modules.pop('lzma', None)
+        saved_mod = sys.modules.pop('angelo_agent.fab_archive', None)
+        try:
+            with patch.object(builtins, '__import__', side_effect=block_lzma):
+                reloaded = importlib.import_module('angelo_agent.fab_archive')
+                self.assertIsNone(reloaded.lzma)
+                self.assertNotIn(zipfile.ZIP_LZMA, reloaded._METHODS)
+                path = self.make([('a.obj', OBJ), ('a.mtl', MTL)], name='no_lzma.zip')
+                result = reloaded.extract(path, self.target, formats.BY_CODE['obj'])
+                self.assertIn(('a.obj', 'obj'), result['members'])
+        finally:
+            if saved_lzma is not None:
+                sys.modules['lzma'] = saved_lzma
+            if saved_mod is not None:
+                sys.modules['angelo_agent.fab_archive'] = saved_mod
+
 
 if __name__ == '__main__':
     unittest.main()

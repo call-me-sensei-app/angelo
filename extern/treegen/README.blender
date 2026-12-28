@@ -1,0 +1,11 @@
+Project: treegen-native - Native C++ procedural vegetation, rock, turf, soil & ocean PBR library (native port of ProcThreeTree / TreeGen Studio)
+URL: https://github.com/SamG-Coder/treegen-native
+License: SPDX:MIT
+Copyright: "Copyright (c) 2026 SamG-Coder and contributors"
+Upstream version: v0.1.0 / ProcThreeTree v2.25.0 catalog (6c5558c, 2026-12-25)
+Local modifications:
+* Angelo: `src/bands.hpp` uses a lightweight persistent cross-platform worker thread pool (with re-entrancy guard)
+  instead of spawning fresh `std::async` OS threads on every image band pass, improving slider latency on Windows,
+  macOS and Linux while preserving bit-exact outputs.
+* Angelo: `CMakeLists.txt` integrates `extern_treegen` and `extern_treegen_pbr` as static libraries with isolated
+  C++23 target features for linkage into `intern/angelo_treegen` (`bf_intern_angelo_treegen`).

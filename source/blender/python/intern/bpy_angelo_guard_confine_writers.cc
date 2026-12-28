@@ -263,7 +263,8 @@ DerivedStatus derived_output_status(const char *path,
   }
   std::memcpy(anchor, derived.anchor.data(), derived.anchor.size());
   anchor[derived.anchor.size()] = '\0';
-  BLI_path_abs(anchor, BKE_main_blendfile_path_from_global());
+  const std::string document_storage = global_blendfile_path();
+  BLI_path_abs(anchor, document_storage.c_str());
   BLI_path_abs_from_cwd(anchor, sizeof(anchor));
   if (!derived.directory && !BLI_path_slash_is_native_compat(derived.anchor.back())) {
     BLI_path_parent_dir(anchor);
@@ -303,10 +304,10 @@ DerivedStatus derived_output_status(const char *path,
   if (derived.confirmed_by_operator && !python_on_stack()) {
     return DerivedStatus::Confirmed;
   }
-  const char *document = BKE_main_blendfile_path_from_global();
+  const std::string document = global_blendfile_path();
   char setting[FILE_MAX];
   STRNCPY(setting, derived.setting);
-  BLI_path_abs(setting, document);
+  BLI_path_abs(setting, document.c_str());
   BLI_path_abs_from_cwd(setting, sizeof(setting));
   const bool folder_setting = tag.property != angelo_writers::Property::RenderSettings_filepath &&
                               tag.property != angelo_writers::Property::BakeSettings_filepath;
@@ -321,7 +322,7 @@ DerivedStatus derived_output_status(const char *path,
       vouches::matches_typed_value(write_key(spelling, folder_setting),
                                    typed_tag(original_of(tag.owner), tag.data, tag.prop),
                                    spelling,
-                                   spelling.find('{') == std::string::npos ? "" : document,
+                                   spelling.find('{') == std::string::npos ? std::string() : document,
                                    require_change))
   {
     return DerivedStatus::Confirmed;
@@ -349,7 +350,8 @@ bool legacy_setting_can_cover(const char *path, const angelo_writers::Input &tag
   }
   char setting[FILE_MAX];
   STRNCPY(setting, value.c_str());
-  BLI_path_abs(setting, BKE_main_blendfile_path_from_global());
+  const std::string document = global_blendfile_path();
+  BLI_path_abs(setting, document.c_str());
   BLI_path_abs_from_cwd(setting, sizeof(setting));
   const bool directory = subtype == PROP_DIRPATH;
   const std::string spelling = write_plain(setting);

@@ -7,7 +7,7 @@ Imports NO ``bpy`` and NO ``numpy`` (host-tested in LTR & RTL).
 
 from dataclasses import dataclass
 
-from . import card_fold, card_keep_clear as keep, card_kit as kit, ui_kit_field as field
+from . import card_fold, card_keep_clear as keep, card_kit as kit, ui_kit_field as field, workspace_focus as wf
 from .shelves_migrator_spec import is_safe_shelf_operator, search_migrator_entries
 from .ui_text import iface_, is_rtl, join, language, n_
 
@@ -17,6 +17,8 @@ SHELF_PAGE_SIZE = 6
 MIGRATOR_PAGE_SIZE = 3
 
 TITLE = n_("Custom Shelves & Workflow Guide")
+FOCUS_LABEL = n_("Workspace Focus (Prioritizes UI)")
+LOAD_FOCUS_STARTER_BTN = n_("Load Focus Starter Shelf & Pie")
 SHELF_LABEL = n_("Active Shelf")
 CHIP_ITEMS = n_("{count} Tools")
 CHIP_PIE = n_("{count} Pie Slots (Shift+Alt+A)")
@@ -59,8 +61,8 @@ PIE_SLOT_CHOICES = (
     ("7", n_("Slot 7 (SW)")), ("8", n_("Slot 8 (SE)")),
 )
 MIGRATOR_FILTER_CHIPS = (
-    ("", n_("All")), ("retopo", n_("Retopo")), ("uv", n_("UV")), ("light", n_("Light")),
-    ("snap", n_("Snap")), ("takes", n_("Takes")), ("rig", n_("Rig")),
+    ("", n_("All")), ("vfx", n_("VFX")), ("retopo", n_("Retopo")), ("uv", n_("UV")),
+    ("light", n_("Light")), ("snap", n_("Snap")), ("takes", n_("Takes")), ("rig", n_("Rig")),
 )
 CATEGORY_CHOICES = (
     ("ALL", n_("All Disciplines")), ("BOX_SUBD_MODELING", n_("Box & SubD Modeling")),
@@ -79,7 +81,9 @@ ADD_TOOL_CHOICES = (
     ("angelo.volume_array_card", n_("Volume, Array & Metric UV")), ("angelo.volume_sdf_build", n_("Volume Builder SDF")),
     ("angelo.parametric_array_build", n_("Parametric Array")), ("angelo.uv_real_world_scale", n_("Real-World UV")),
     ("angelo.snap_25d", n_("2.5D Surface Snap")), ("angelo.takes_card", n_("Takes & Overrides")),
-    ("angelo.light_mixer_card", n_("Light Mixer & Gobos")), ("angelo.animator_pack_card", n_("Animator Pack")),
+    ("angelo.light_mixer_card", n_("Light Mixer & Camera / VFX")), ("angelo.animator_pack_card", n_("Animator Pack & MoCap")),
+    ("angelo.v30_pipeline_card", n_("Pipeline, USD & VFX Color")), ("angelo.v30_fluids_card", n_("Fluids & VDB Cache")),
+    ("angelo.fracture_damage_card", n_("Fracture & Edge Damage")), ("angelo.openpbr_card", n_("OpenPBR & MaterialX")),
     ("angelo.puppet_pose_modal", n_("Puppet Body Pose")), ("angelo.tactile_hand_feel", n_("Tactile Hand Feel")),
     ("angelo.stylized_hair_card", n_("Stylized Hair")), ("angelo.mirror_across", n_("Mirror Across")),
     ("object.transform_apply", n_("Apply All Transforms")), ("mesh.bevel", n_("Bevel Edges")),
@@ -105,6 +109,7 @@ class Snapshot:
     pie_count: int = 8
     pie_items: tuple = ()  # tuple of (label, operator) for slots 1..8
     keep_clear: tuple = keep.NOTHING
+    focus_profile: str = wf.DEFAULT_PROFILE_ID
 
 
 class ShelvesMigratorCard(kit.BaseCard):
@@ -114,6 +119,7 @@ class ShelvesMigratorCard(kit.BaseCard):
         "run_item", "open_pie", "reset_shelves", "select_shelf", "create_shelf",
         "rename_shelf", "delete_shelf", "add_shelf_tool", "pin_pie_tool",
         "move_item_up", "move_item_down", "remove_selected_item", "remove_last_item",
+        "set_focus", "load_focus_starter",
     })
 
     def __init__(self, source):
@@ -150,6 +156,7 @@ class ShelvesMigratorCard(kit.BaseCard):
         self.screen = state.keep_clear
         return (
             state.active_shelf, state.shelf_names, state.items, state.pie_count, state.pie_items, state.keep_clear,
+            state.focus_profile,
             self.category, self.filter_query, self.add_tool, self.pie_slot, self.edit_index,
             self.edit_open, self.migrator_open, self.confirm_reset, self.confirm_delete_shelf,
             self.rename_field.text, self.rename_field.caret(), self.rename_field.editing,
@@ -215,6 +222,15 @@ class ShelvesMigratorCard(kit.BaseCard):
             (CHIP_DONE, iface_(CHIP_ITEMS, count=len(state.items))),
             (CHIP_PREVIEW, iface_(CHIP_PIE, count=state.pie_count)),
         ])
+        b.gap(5)
+        b.paragraph(iface_(FOCUS_LABEL), 12.0, kit.MUTED, x=b.pad, leading=1.2)
+        b.gap(2)
+        focus_choices = [(p.id, iface_(p.label)) for p in wf.FOCUS_PROFILES]
+        self._choice(b, "set_focus", focus_choices, state.focus_profile)
+        b.gap(3)
+        b.buttons([
+            ("load_focus_starter", state.focus_profile, iface_(LOAD_FOCUS_STARTER_BTN), "secondary", True),
+        ], align="left", height=24)
         b.gap(5)
         b.paragraph(iface_(SHELF_LABEL), 12.0, kit.MUTED, x=b.pad, leading=1.2)
         b.gap(2)
@@ -480,6 +496,10 @@ class ShelvesMigratorCard(kit.BaseCard):
                 elif action == "rename_shelf":
                     self.rename_field.text = ""
                 elif action in ("delete_shelf", "reset_shelves"):
+                    self.shelf_page, self.edit_index = 0, 0
+                elif action == "set_focus":
+                    self.migrator_page = 0
+                elif action == "load_focus_starter":
                     self.shelf_page, self.edit_index = 0, 0
                 self.status = (kind, title, body) if title else None
                 self.error = ""

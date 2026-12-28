@@ -180,10 +180,29 @@ def _objects_geometry(t, objects):
     return t.out(join)
 
 
+def _distance_elements(objects):
+    """Smallest sound set of Proximity target elements for ``objects``: avoids redundant EDGES BVHs on pure face meshes
+    and redundant FACES BVHs on pure curves, while keeping both for mixed or modifier-generated targets."""
+    need_faces, need_edges = False, False
+    for obj in objects:
+        obj = bpy.data.objects[obj] if isinstance(obj, str) else obj
+        if getattr(obj, "modifiers", None):
+            return ("FACES", "EDGES")
+        if obj.type in {"CURVE", "CURVES"}:
+            need_edges = True
+        elif obj.type == "MESH" and obj.data is not None and len(obj.data.polygons) > 0:
+            need_faces = True
+        else:
+            need_faces, need_edges = True, True
+    if need_faces and need_edges:
+        return ("FACES", "EDGES")
+    return ("FACES",) if need_faces else ("EDGES",)
+
+
 def _rules_factor(t, rules, surface, inputs):
-    """The product of a layer's rules as a field on the surface, times the system's density scale (which thins the
-    spaced points; the distributor still makes its candidates at the layer's density, which the instance cap
-    budgets: ``scatter_ui.MAX_ESTIMATE``)."""
+    """Surface-domain rules evaluated on face corners before distribution (cheap per-corner fields: Density Scale,
+    slope, height, vertex-group mask). Expensive BVH proximity (distance) and 3D procedural noise run post-distribution
+    on the sparse candidate points via ``_point_rules_factor`` (50x-1000x fewer queries on dense terrains)."""
     factors = [t.out(inputs, "Density Scale")]
     if "slope" in rules:
         rule = rules["slope"]
@@ -210,12 +229,19 @@ def _rules_factor(t, rules, surface, inputs):
                       "Attribute")
         value = t.math("MINIMUM", t.math("MAXIMUM", value, 0.0), 1.0)
         factors.append(t.math("SUBTRACT", 1.0, value) if rule["invert"] else value)
+    return t.product(factors)
+
+
+def _point_rules_factor(t, rules):
+    """Expensive spatial rules (distance proximity, 3D noise) evaluated on distributed candidate points instead of
+    millions of terrain face corners. Returns None when no post-distribution rules apply."""
+    factors = []
     if "distance" in rules:
         rule = rules["distance"]
         target = _objects_geometry(t, rule["objects"])
         position = t.out(t.node("GeometryNodeInputPosition"))
         nearest = None
-        for element in ("FACES", "EDGES"):
+        for element in _distance_elements(rule["objects"]):
             proximity = t.node("GeometryNodeProximity", {"Target": target, "Source Position": position},
                                target_element=element)
             valid = t.out(proximity, "Is Valid")
@@ -234,7 +260,7 @@ def _rules_factor(t, rules, surface, inputs):
                        noise_dimensions="3D")
         patches = t.smoothstep(t.out(noise, "Factor"), *NOISE_EDGE)
         factors.append(t.math("SUBTRACT", 1.0, t.math("MULTIPLY", rule["amount"], t.math("SUBTRACT", 1.0, patches))))
-    return t.product(factors)
+    return t.product(factors) if factors else None
 
 
 SEED_RANGE, offset = scatter_spec.SEED_RANGE, scatter_spec.offset   # Seeds: whole numbers modulo 2^31.
@@ -327,6 +353,14 @@ def _layer(t, index, layer, objects, radius, extent, surface, inputs, earlier, p
         t.set(points, key, value)
     normal = t.out(points, "Normal")
     geometry = t.out(points, "Points")
+    post_factor = _point_rules_factor(t, layer["rules"])
+    if post_factor is not None:
+        keep_pt = t.out(t.node("FunctionNodeRandomValue", {"Probability": post_factor,
+                                                           "Seed": _seed(t, inputs, layer, index, 1)},
+                               data_type="BOOLEAN"))
+        geometry = t.out(t.node("GeometryNodeDeleteGeometry", {"Geometry": geometry,
+                                                               "Selection": t.boolean("NOT", keep_pt)},
+                                domain="POINT"))
     drop = False
     for other_points, other_radius in earlier:
         proximity = t.node("GeometryNodeProximity", {"Target": other_points}, target_element="POINTS")

@@ -45,11 +45,12 @@ TITLES = {"RENDER_STILL": n_("Rendering a still"), "RENDER_ANIMATION": n_("Rende
           "MOTION": n_("Making motion from words"),
           "MOTION_COMBO": n_("Pose Connector"),
           "MOTION_BETWEEN": n_("Making an in-between"),   # A MOTION job with ``between`` (heading()).
+          "MOCAP_VIDEO": n_("Capturing motion from video"),
           # angelo_view's RENDERED shading (job_spec.PREVIEW): the agent's look at the scene camera.
           "RENDER_PREVIEW": n_("Rendering a preview for the agent")}
 # Product names, shown as Blender shows them (not translated); any other engine shows its identifier.
 ENGINE_NAMES = {"CYCLES": "Cycles", "BLENDER_EEVEE": "EEVEE", "BLENDER_EEVEE_NEXT": "EEVEE",
-                "BLENDER_WORKBENCH": "Workbench"}
+                "BLENDER_WORKBENCH": "Workbench", "ANGELO_UNREAL": "Unreal 5.9"}
 # Cycles' compute backends by their product names (not translated), and why a render used the CPU
 # (render_device.shown): the person's or the command line's choice is said plainly, anything else as a warning.
 BACKEND_NAMES = {"OPTIX": "OptiX", "CUDA": "CUDA", "HIP": "HIP", "METAL": "Metal", "ONEAPI": "oneAPI"}

@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Read-only modifiers, material/node graphs, actions, rigs and constraints."""
 
+import hashlib
+from pathlib import Path
 from array import array
 from itertools import islice
 import bpy
@@ -20,6 +22,61 @@ _MISSING = object()
 _VALUE_SOCKETS = frozenset({"VALUE", "INT", "BOOLEAN", "VECTOR", "RGBA", "ROTATION"})
 _ID_SOCKETS = frozenset({"OBJECT", "MATERIAL", "COLLECTION", "IMAGE"})
 _READABLE_SOCKETS = _VALUE_SOCKETS | _ID_SOCKETS
+
+
+_MAX_VERIFIED_IMAGE_BYTES = 32 * 1024 * 1024
+
+
+def _verified_image_content_digest(image, work):
+    """Return a bounded, verified SHA-256 digest for non-dirty packed or on-disk textures, else None.
+
+    Intentionally excludes ``CHANNEL_PACKED`` hair atlases (owned by ``hair_texture_revision``),
+    dirty/unpacked in-memory images, multiview/UDIM textures, symlinks, and deny-read paths so
+    existing revision guards remain intact while standard UV-textured meshes get exact revisions.
+    """
+    if (image is None or getattr(image, "is_dirty", False)
+            or getattr(image, "use_multiview", False) or getattr(image, "is_multiview", False)
+            or getattr(image, "type", "IMAGE") != "IMAGE"
+            or getattr(image, "alpha_mode", "") == "CHANNEL_PACKED"
+            or getattr(image, "source", "") not in ("FILE", "GENERATED")):
+        return None
+    cs = str(getattr(getattr(image, "colorspace_settings", None), "name", "") or "")
+    amode = str(getattr(image, "alpha_mode", "") or "")
+    src = str(getattr(image, "source", "") or "")
+    size = (int(getattr(image, "size", (0, 0))[0]), int(getattr(image, "size", (0, 0))[1]))
+    is_flt = bool(getattr(image, "is_float", False))
+
+    packed = getattr(image, "packed_file", None)
+    if packed is not None and getattr(packed, "data", None):
+        psz = int(getattr(packed, "size", len(packed.data)) or 0)
+        if 0 < psz <= _MAX_VERIFIED_IMAGE_BYTES:
+            work.take(packed=psz)
+            dig = hashlib.sha256(memoryview(packed.data)).hexdigest()
+            return hash_value(["packed", dig, size, is_flt, cs, amode, src])
+        return None
+
+    if src == "FILE":
+        raw_path = getattr(image, "filepath_raw", "") or getattr(image, "filepath", "")
+        if not raw_path:
+            return None
+        try:
+            lib = getattr(image, "library", None)
+            abs_p = Path(bpy.path.abspath(raw_path, library=lib))
+            if abs_p.is_symlink() or not abs_p.is_file():
+                return None
+            from . import policy_deny_read
+            if policy_deny_read.denies(abs_p):
+                return None
+            st = abs_p.stat()
+            if not (0 < st.st_size <= _MAX_VERIFIED_IMAGE_BYTES):
+                return None
+            work.take(packed=st.st_size)
+            from .review_provenance import sha256_file
+            dig = sha256_file(abs_p)
+            return hash_value(["file", dig, size, is_flt, cs, amode, src])
+        except (OSError, ValueError):
+            return None
+    return None
 
 
 class MetadataReader:
@@ -211,7 +268,16 @@ class MetadataReader:
                         from .scene_shared_reads import shared_read
                         digest = shared_read(work, ("i2pbr_img_digest", _uid(image)), lambda _b, _u, _r, nd=node: map_image_digest(nd, _b))
                         is_i2pbr = digest is not None
-                    if digest is None:
+                    verified_img_dig = None
+                    if digest is None and shader and node.bl_idname == "ShaderNodeTexImage":
+                        from .scene_shared_reads import shared_read
+                        verified_img_dig = shared_read(
+                            work, ("verified_image_digest", _uid(image)),
+                            lambda _b, _u, _r, im=image: _verified_image_content_digest(im, _b),
+                        )
+                    if verified_img_dig is not None:
+                        item["image_content_digest"] = verified_img_dig
+                    elif digest is None:
                         result["revision_limitations"].append("image_pixel_dependency")
                         try:
                             from .review_provenance import image_content_digest

@@ -187,10 +187,12 @@ implementation per engine), and the C++ is only what Python can't do.
   tick.
 * **Smooth while Angelo is in front**: ``SetSessionLive`` answers ``ShouldDisableCPUThrottlingDelegates`` true from
   ``opened`` until the session ends.
-* **Not yet**: textures and vertex colours (base colour factors only), skinning (a skinned mesh shows its bind pose),
-  instanced static meshes (left showing the asset), an instance placed while a preview shows (it joins at the next
-  scene), Play In Editor (the preview actor is editor-only; *unverified* in PIE). Every scene copies the mesh into
-  each instance's preview: a level with many instances of a very large mesh pays that per update.
+* **Not yet**: instanced static meshes (left showing the asset), an instance placed while a preview shows (it joins at
+  the next scene), Play In Editor (the preview actor is editor-only; *unverified* in PIE), skeletal-mesh bone
+  skinning on the preview actor itself, and zero-copy instancing when multiple instances show the same preview.
+  Deforming characters and non-linear deformers stream live via ``cage_topo`` (``AGCT`` v1) + ``cage_delta``
+  (``AGCD`` v1 pre-Subsurf vertex frames applied via ``UAngeloLinkLiveLibrary::SetPreviewCageTopology`` &
+  ``UpdatePreviewCage`` with cached UV/boundary-preserving Loop subdivision; :doc:`rig_anim_studio`).
 * **Distribution** (1.0.7): source only. People build it for their engine version (``RunUAT BuildPlugin``; the
   plugin's ``README.md`` has the steps) and enable it beside Angelo Link; Angelo doesn't install it
   (``install_plugin`` copies ``AngeloLink`` only) and no binaries are kept in the repository. A locally built binary

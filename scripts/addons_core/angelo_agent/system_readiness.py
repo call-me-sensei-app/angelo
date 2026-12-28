@@ -18,11 +18,12 @@ from . import (
     component_packs_spec as packs_spec,
     mocap_backends,
     platform_features,
+    unreal_render_math,
     update_feed,
     voice_backends,
 )
 
-READINESS_DOMAINS = ("components", "render_backends", "voice", "dictation", "mocap")
+READINESS_DOMAINS = ("components", "render_backends", "voice", "dictation", "mocap", "workspace_focus")
 
 
 def _disk_bytes(folder, kind, pack_id):
@@ -43,6 +44,124 @@ def _disk_bytes(folder, kind, pack_id):
             except OSError:
                 pass
     return total
+
+
+def _lidar_laz_available():
+    try:
+        from .studios.lidar_scan.solver import has_laz_backend
+        return bool(has_laz_backend())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _cad_bim_backends():
+    occt_ok = False
+    try:
+        from . import cad_occt_backend
+        occt_ok = bool(cad_occt_backend.available())
+    except Exception:  # noqa: BLE001
+        occt_ok = False
+    dwg_convs = []
+    try:
+        from . import cad_nurbs_binary
+        dwg_convs = [name for name, _ in cad_nurbs_binary.detect_dwg_converters()]
+    except Exception:  # noqa: BLE001
+        dwg_convs = []
+    try:
+        import importlib.util
+        has_ifcopenshell = importlib.util.find_spec("ifcopenshell") is not None
+        has_rhino3dm = importlib.util.find_spec("rhino3dm") is not None
+    except Exception:  # noqa: BLE001
+        has_ifcopenshell, has_rhino3dm = False, False
+    return {
+        "occt_step_iges": {
+            "available": occt_ok,
+            "detail": "Optional OpenCASCADE (angelo_occt) native STEP/IGES B-Rep tessellator (pure-Python STEP/IGES works built-in).",
+        },
+        "ifc_bim": {
+            "available": True,
+            "ifcopenshell_installed": has_ifcopenshell,
+            "detail": "Built-in IFC2x3/IFC4/IFC4.3 parser (up to 512 MiB, welded shells, opening cuts, Revit Family/Type instancing).",
+        },
+        "dwg_converters": {
+            "available": bool(dwg_convs),
+            "installed": dwg_convs,
+            "detail": "Optional external binary DWG converters (dwg2dxf, ODAFileConverter, dwgread); ASCII DXF assembly import works built-in.",
+        },
+        "rhino_3dm": {
+            "available": True,
+            "rhino3dm_installed": has_rhino3dm,
+            "detail": "Built-in OpenNURBS .3dm v2-v8 decoder (+ optional rhino3dm per-object/layer assembly fastpath).",
+        },
+    }
+
+
+def _memory_pressure_summary():
+    try:
+        from . import gui_memory_guard
+        return gui_memory_guard.memory_pressure_snapshot()
+    except Exception:  # noqa: BLE001
+        return {"pressure": "UNKNOWN"}
+
+
+def _treegen_native_info():
+    try:
+        from .studios.treegen.native import native_status
+        st = native_status() or {}
+        return {
+            "available": bool(st.get("available")),
+            "species_count": int(st.get("species_count", 0)),
+            "detail": (
+                f"Native C++23 TreeGen botany library (ProcThreeTree v2.25.0, {int(st.get('species_count', 0))} species + turf/soil/ocean PBR)."
+                if st.get("available")
+                else str(st.get("error") or "bf_intern_angelo_treegen shared library not loaded")
+            ),
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "species_count": 0, "detail": str(exc)}
+
+
+def _crowd_rvo_native_info():
+    try:
+        from .gpu_sim_native_bridge import gpu_sim_backend_info
+        info = gpu_sim_backend_info() or {}
+        avail = bool(info.get("available"))
+        backend = str(info.get("recommended_backend") or ("CPU" if avail else "NUMPY"))
+        return avail, backend
+    except Exception:  # noqa: BLE001
+        return False, "NUMPY"
+
+
+def _mars_acceleration_readiness(environ=None):
+    """Read-only Mars-Shot (MARS-01..MARS-15) flags & native backend availability (NO_NUMPY_OK)."""
+    import importlib
+    def _probe(mod_name, attr, call_fn, default=False):
+        try: return call_fn(getattr(importlib.import_module(f"{__package__}.{mod_name}"), attr))
+        except Exception: return default  # noqa: BLE001
+    flags = _probe("perf_flags", "snapshot", lambda fn: {k: v for k, v in fn(environ=environ).items() if k.startswith("ANGELO_MARS_")}, {})
+    bvh_xpbd = bool(_probe("deformable_bvh_bridge", "_load_bvh_lib", lambda fn: fn() is not None, False))
+    occt_ok = bool(_probe("cad_occt_backend", "available", lambda fn: bool(fn()), False))
+    gpu_ok, gpu_be = _crowd_rvo_native_info()
+    ms = _probe("mars_silicon_bridge", "silicon_capabilities", lambda fn: fn() or {}, {})
+    dp = _probe("mars_speculative_draft", "detect_draft_backends", lambda fn: fn(environ=environ, timeout_ms=25, probe_defaults=False), {}) or {}
+    return {
+        "enabled_count": sum(1 for v in flags.values() if v), "total_flags": len(flags), "flags": flags,
+        "native_bvh_xpbd": bvh_xpbd, "occt_brep": occt_ok, "gpu_sim": {"available": gpu_ok, "backend": gpu_be},
+        "mars_silicon": {k: ms.get(k) for k in ("available", "forge_ready", "spatial_ready", "gpu_heap_ready", "backend_name", "unified_memory")},
+        "speculative_draft": {"enabled": bool(dp.get("enabled", flags.get("ANGELO_MARS_SPECULATIVE_3D"))), "ready": bool(dp.get("ready")),
+                              "active": (dp.get("active_backend") or {}).get("name"), "recommended_engines": list(dp.get("recommended_engines") or ())},
+    }
+
+
+def _jupiter_acceleration_readiness(environ=None):
+    from . import perf_flags
+    flags = {k: v for k, v in perf_flags.snapshot(environ=environ).items() if k.startswith("ANGELO_JUPITER_")}
+    try:
+        from . import jupiter_silicon_bridge
+        return jupiter_silicon_bridge.jupiter_readiness(environ=environ)
+    except Exception as exc:  # noqa: BLE001
+        return {"enabled_count": sum(1 for v in flags.values() if v), "total_flags": len(flags), "flags": flags,
+                "jupiter_silicon": {"available": False, "backend_name": "UNAVAILABLE"}, "probe_error": str(exc)}
 
 
 def components_readiness(*, environ=None, base=None, platform=None, platform_key=None):
@@ -106,8 +225,53 @@ def components_readiness(*, environ=None, base=None, platform=None, platform_key
         "locales_installed": [x["id"] for x in installed_locales],
         "locales_missing_sample": [x["id"] for x in missing_locales[:12]],
         "gpu_packs": gpu_packs,
+        "optional_backends": {
+            "lidar_laz": {
+                "available": _lidar_laz_available(),
+                "detail": "Optional laspy + lazrs/laszip backend for compressed .LAZ point clouds (.LAS 1.2-1.4, .XYZ, .PTS and .E57 inspect work built-in).",
+            },
+            **_cad_bim_backends(),
+            "treegen_native": _treegen_native_info(),
+            "crowd_rvo_native": (lambda _r: {
+                "available": _r[0],
+                "backend": _r[1],
+                "detail": "Native Metal/CUDA/HIP/oneAPI/C++17 RVO2 crowd collision solver (bf_intern_angelo_gpu_sim); deterministic NumPy avoidance fallback always built-in.",
+            })(_crowd_rvo_native_info()),
+        },
+        "memory_pressure": _memory_pressure_summary(),
+        "mars": _mars_acceleration_readiness(environ=environ),
+        "jupiter": _jupiter_acceleration_readiness(environ=environ),
         "ui_location": "Preferences > System > Optional Components",
         "cli_command": "angelo --background --python-expr \"import json; from angelo_agent import system_readiness; print(json.dumps(system_readiness.components_readiness()))\"",
+    }
+
+
+def unreal_render_readiness(*, scene=None, environ=None, platform=None, home=None):
+    """Read-only availability report for Angelo's built-in Unreal 5.9 RenderEngine (``ANGELO_UNREAL``)."""
+    plat = unreal_render_math.platform_key(platform)
+    override = ""
+    cfg = getattr(scene, "angelo_unreal_render", None) if scene is not None else None
+    if cfg is not None:
+        override = str(getattr(cfg, "executable_path", "") or "")
+    exe, source, error = unreal_render_math.resolve_executable(
+        override=override, platform=plat, environ=environ, home=home,
+    )
+    default_rhi = {"darwin": "METAL", "win32": "D3D12"}.get(plat, "VULKAN")
+    return {
+        "engine_id": "ANGELO_UNREAL",
+        "engine_label": "Unreal 5.9",
+        "shipped_in_angelo": True,
+        "bundles_epic_binaries": False,
+        "ready": bool(exe),
+        "source": source,
+        "executable_detected": bool(exe),
+        "executable_name": Path(exe).name if exe else "",
+        "default_rhi": default_rhi,
+        "reason_code": "READY" if exe else "UNREAL_BINARY_MISSING",
+        "requires_user_action": not bool(exe),
+        "detail": "" if exe else error,
+        "env_vars": ["ANGELO_UNREAL_RENDER_BIN", "ANGELO_UNREAL_ROOT"],
+        "ui_location": "Render > Render Engine > Unreal 5.9 (Properties > Render > Unreal 5.9)",
     }
 
 
@@ -160,6 +324,7 @@ def render_backends_readiness(*, scene=None, preferences=None, environ=None, pla
         "platform": plat,
         "offline": offline,
         "backends": backends,
+        "unreal_render": unreal_render_readiness(scene=scene, environ=environ, platform=plat),
         "scene_render_device": scene_facts,
         "ui_location": "Preferences > System > Cycles Render Devices",
     }
@@ -207,7 +372,7 @@ def dictation_readiness(*, platform=None, environ=None):
     }
 
 
-def mocap_readiness(*, platform=None, environ=None):
+def mocap_readiness(*, platform=None, environ=None, fast=False):
     """Read-only facial & body MoCap backend + active stream/sandbox status (never opens a camera)."""
     try:
         from . import face_webcam_mocap
@@ -221,10 +386,29 @@ def mocap_readiness(*, platform=None, environ=None):
     except Exception:  # noqa: BLE001
         pass
     webcam_ready = any(b.get("available") for b in (probe.get("webcam_backends") or ()))
+    vid_probe = {}
+    try:
+        from .studios.mocap_studio.capture.worker.video_worker import probe_video_backends
+        vid_probe = probe_video_backends(environ=environ, fast=fast)
+    except Exception:  # noqa: BLE001
+        vid_probe = {}
     return {
         "platform": str(sys.platform if platform is None else platform).lower(),
         "webcam_ready": webcam_ready,
         "stream_protocols_ready": True,
+        "multi_person_ready": True,
+        "multicam_tto_ready": True,
+        "c3d_import_ready": True,
+        "vcam_ready": True,
+        "video_capture_pack_ready": bool(vid_probe.get("video_capture_pack_installed")),
+        "video_capture_runtime_ready": bool(vid_probe.get("video_capture_runtime_installed")),
+        "video_capture_ready": bool(vid_probe.get("video_capture_ready")),
+        "gnm_body_ready": bool(vid_probe.get("gnm_body_ready")),
+        "glr_small_ready": bool(vid_probe.get("glr_small_ready")),
+        "protocols_ready": [
+            "vmc", "rokoko_lz4", "xsens_mvn", "optitrack_natnet",
+            "mocopi", "slimevr", "livelink", "openseeface", "companion_web",
+        ],
         "reason_code": "READY" if webcam_ready else "STREAMS_ONLY_NO_WEBCAM_BACKEND",
         "webcam_backends": [
             {"id": b["id"], "label": b["label"], "available": bool(b["available"]), "detail": b["detail"]}
@@ -235,12 +419,18 @@ def mocap_readiness(*, platform=None, environ=None):
             for p in (probe.get("stream_presets") or ())
         ],
         "active_sandbox": sandbox,
-        "ui_location": "3D Viewport > VRM Sidebar > Live VTuber & MoCap",
+        "ui_location": "Animator Pack > MoCap, Light Mixer > VCam, and VRM Sidebar > Live VTuber & MoCap",
     }
 
 
-def snapshot(domains=None, *, scene=None, preferences=None, environ=None, platform=None, platform_key=None):
-    """Return bounded, side-effect-free readiness snapshot across requested domains."""
+def workspace_focus_readiness(*, base_dir=None):
+    """Read-only report of the user's active Workspace Focus discipline profile."""
+    from . import workspace_focus
+    return workspace_focus.focus_readiness_summary(base_dir=base_dir)
+
+
+def snapshot(domains=None, *, scene=None, preferences=None, environ=None, platform=None, platform_key=None, verbose=True):
+    """Return bounded, side-effect-free readiness snapshot across requested domains (concise when ``verbose=False``)."""
     wanted = list(READINESS_DOMAINS) if not domains else [d for d in domains if d in READINESS_DOMAINS]
     out = {"read_only": True, "domains": wanted}
     if "components" in wanted:
@@ -255,7 +445,21 @@ def snapshot(domains=None, *, scene=None, preferences=None, environ=None, platfo
         out["dictation"] = dictation_readiness(platform=platform, environ=environ)
     if "mocap" in wanted:
         out["mocap"] = mocap_readiness(platform=platform, environ=environ)
+    if "workspace_focus" in wanted:
+        out["workspace_focus"] = workspace_focus_readiness()
+    if not verbose:
+        from .headless_fast_path import compact_readiness_snapshot
+        return compact_readiness_snapshot(out)
     return out
+
+
+def _blend_compact_codec_ready():
+    """Read-only availability probe for Angelo's .blend/.angelo codec dependencies (zstandard + numpy)."""
+    import importlib.util
+
+    has_zstd = importlib.util.find_spec("zstandard") is not None
+    has_numpy = importlib.util.find_spec("numpy") is not None
+    return bool(has_zstd and has_numpy)
 
 
 def compact_capabilities_summary():
@@ -263,6 +467,9 @@ def compact_capabilities_summary():
     comp = components_readiness()
     v = voice_readiness()
     d = dictation_readiness()
+    ur = unreal_render_readiness()
+    mc = mocap_readiness(fast=True)
+    wf = workspace_focus_readiness()
     missing_gpu = [g["id"] for g in comp["gpu_packs"] if g["requires_user_action"]]
     return {
         "optional_components": {
@@ -271,9 +478,32 @@ def compact_capabilities_summary():
             "locales_installed": comp["locales_installed_count"],
             "locales_available": comp["locales_available_count"],
         },
+        "unreal_render_engine": {
+            "engine_id": ur["engine_id"],
+            "shipped_in_angelo": True,
+            "ready": ur["ready"],
+            "source": ur["source"],
+            "default_rhi": ur["default_rhi"],
+        },
         "voice_ready": v["ready"],
         "voice_backend": v["active_backend"],
         "dictation_preferred": d["preferred_engine"],
-        "mocap_streams": ["livelink", "ifacialmocap", "vmc", "openseeface", "rokoko"],
+        "mocap_streams": [
+            "livelink", "ifacialmocap", "vmc", "openseeface", "rokoko",
+            "xsens_mvn", "optitrack_natnet", "mocopi", "slimevr", "companion_web",
+        ],
+        "mocap_multicam_tto": True,
+        "mocap_video_capture_ready": bool(mc.get("video_capture_ready")),
+        "gnm_body_ready": bool(mc.get("gnm_body_ready")),
+        "lidar_laz_ready": _lidar_laz_available(),
+        "treegen_native_ready": bool((comp.get("optional_backends") or {}).get("treegen_native", {}).get("available")),
+        "treegen_species_count": int((comp.get("optional_backends") or {}).get("treegen_native", {}).get("species_count", 0)),
+        "blend_compact_ready": _blend_compact_codec_ready(),
+        "cad_bim_occt_ready": _cad_bim_backends()["occt_step_iges"]["available"],
+        "mars_enabled_count": int((comp.get("mars") or {}).get("enabled_count", 0)),
+        "mars_silicon_backend": str(((comp.get("mars") or {}).get("mars_silicon") or {}).get("backend_name") or "UNAVAILABLE"),
+        "jupiter_silicon_backend": str(((comp.get("jupiter") or {}).get("jupiter_silicon") or {}).get("backend_name") or "UNAVAILABLE"),
+        "memory_pressure": _memory_pressure_summary().get("pressure", "UNKNOWN"),
+        "workspace_focus": {"primary": wf["primary"], "secondary": wf["secondary"], "configured": wf["configured"]},
         "inspect_with": "angelo_query(kind='SYSTEM_READINESS')",
     }

@@ -4,6 +4,7 @@
 
 import ctypes
 import os
+import threading
 
 from .deformable_native_ctypes import (  # noqa: F401
     BACKEND_CODES,
@@ -98,18 +99,18 @@ def _checked_arr(arr, shape, dtype, label):
 
 
 _WEIGHT_FIELD_MAP = (
-    ("enc0_w", "input_encoder.0.weight"), ("enc0_b", "input_encoder.0.bias"),
-    ("enc2_w", "input_encoder.2.weight"), ("enc2_b", "input_encoder.2.bias"),
-    ("norm1_w", "blocks.0.norm1.weight"), ("norm1_b", "blocks.0.norm1.bias"),
-    ("proj_w", "blocks.0.projection.weight"), ("proj_b", "blocks.0.projection.bias"),
-    ("norm2_w", "blocks.0.norm2.weight"), ("norm2_b", "blocks.0.norm2.bias"),
-    ("mlp0_w", "blocks.0.mlp.0.weight"), ("mlp0_b", "blocks.0.mlp.0.bias"),
-    ("mlp2_w", "blocks.0.mlp.2.weight"), ("mlp2_b", "blocks.0.mlp.2.bias"),
-    ("out_norm_w", "output_norm.weight"), ("out_norm_b", "output_norm.bias"),
-    ("dir0_w", "direction_head.0.weight"), ("dir0_b", "direction_head.0.bias"),
-    ("dir2_w", "direction_head.2.weight"), ("dir2_b", "direction_head.2.bias"),
-    ("scale0_w", "scale_head.0.weight"), ("scale0_b", "scale_head.0.bias"),
-    ("scale2_w", "scale_head.2.weight"), ("scale2_b", "scale_head.2.bias"),
+    ("enc0_w", "input_encoder.0.weight", (96, 9)), ("enc0_b", "input_encoder.0.bias", (96,)),
+    ("enc2_w", "input_encoder.2.weight", (96, 96)), ("enc2_b", "input_encoder.2.bias", (96,)),
+    ("norm1_w", "blocks.0.norm1.weight", (96,)), ("norm1_b", "blocks.0.norm1.bias", (96,)),
+    ("proj_w", "blocks.0.projection.weight", (96, 96)), ("proj_b", "blocks.0.projection.bias", (96,)),
+    ("norm2_w", "blocks.0.norm2.weight", (96,)), ("norm2_b", "blocks.0.norm2.bias", (96,)),
+    ("mlp0_w", "blocks.0.mlp.0.weight", (384, 96)), ("mlp0_b", "blocks.0.mlp.0.bias", (384,)),
+    ("mlp2_w", "blocks.0.mlp.2.weight", (96, 384)), ("mlp2_b", "blocks.0.mlp.2.bias", (96,)),
+    ("out_norm_w", "output_norm.weight", (96,)), ("out_norm_b", "output_norm.bias", (96,)),
+    ("dir0_w", "direction_head.0.weight", (96, 96)), ("dir0_b", "direction_head.0.bias", (96,)),
+    ("dir2_w", "direction_head.2.weight", (3, 96)), ("dir2_b", "direction_head.2.bias", (3,)),
+    ("scale0_w", "scale_head.0.weight", (96, 96)), ("scale0_b", "scale_head.0.bias", (96,)),
+    ("scale2_w", "scale_head.2.weight", (3, 96)), ("scale2_b", "scale_head.2.bias", (3,)),
 )
 
 
@@ -129,6 +130,7 @@ class NativeDeformableSession:
             raise RuntimeError("Native deformable library not available")
         self._lib = lib
         self._handle = None
+        self._lock = threading.RLock()
         self.num_verts = int(len(pos))
 
         p_arr = _checked_arr(pos, (self.num_verts, 3), np.float32, "pos")
@@ -137,20 +139,41 @@ class NativeDeformableSession:
         pt_arr = _checked_arr(pin_targets, (self.num_verts, 3), np.float32, "pin_targets")
         ss_arr = _checked_arr(stiff_scale, (self.num_verts,), np.float32, "stiff_scale")
         bs_arr = _checked_arr(bend_scale, (self.num_verts,), np.float32, "bend_scale")
-        t_arr = np.ascontiguousarray(tris, dtype=np.int32).reshape(-1, 3)
-        tdm_arr = np.ascontiguousarray(tri_dm_inv, dtype=np.float32).reshape(-1, 4)
-        ta_arr = np.ascontiguousarray(tri_area, dtype=np.float32).reshape(-1)
-        h_arr = np.ascontiguousarray(hinges, dtype=np.int32).reshape(-1, 4)
-        hr_arr = np.ascontiguousarray(hinge_rest, dtype=np.float32).reshape(-1)
-        hw_arr = np.ascontiguousarray(hinge_weight, dtype=np.float32).reshape(-1)
-        e_arr = np.ascontiguousarray(edges, dtype=np.int32).reshape(-1, 2)
-        el_arr = np.ascontiguousarray(edge_rest_len, dtype=np.float32).reshape(-1)
-        st_arr = np.ascontiguousarray(stitches, dtype=np.int32).reshape(-1, 2)
-        tet_arr = np.ascontiguousarray(tets, dtype=np.int32).reshape(-1, 4)
-        tet_dm_arr = np.ascontiguousarray(tet_dm_inv, dtype=np.float32).reshape(-1, 9)
-        tet_v_arr = np.ascontiguousarray(tet_vol, dtype=np.float32).reshape(-1)
-        row_arr = np.ascontiguousarray(csr_row_ptr, dtype=np.int32).reshape(-1)
-        nbr_arr = np.ascontiguousarray(csr_nbrs, dtype=np.int32).reshape(-1)
+        def _idx_2d(val, cols, name):
+            raw = np.asarray(val)
+            if raw.size == 0:
+                return np.zeros((0, cols), dtype=np.int32)
+            if raw.ndim != 2 or raw.shape[1] != cols or not np.issubdtype(raw.dtype, np.integer) or raw.dtype == np.bool_:
+                raise ValueError(f"{name} must be integer (N, {cols}), got {raw.shape} {raw.dtype}")
+            if int(raw.min()) < 0 or int(raw.max()) >= self.num_verts:
+                raise ValueError(f"{name} vertex indices out of range [0, {self.num_verts})")
+            return np.ascontiguousarray(raw, dtype=np.int32)
+
+        t_arr = _idx_2d(tris, 3, "tris")
+        tdm_arr = _checked_arr(tri_dm_inv, (len(t_arr), 4), np.float32, "tri_dm_inv") if len(t_arr) else np.zeros((0, 4), dtype=np.float32)
+        ta_arr = _checked_arr(tri_area, (len(t_arr),), np.float32, "tri_area") if len(t_arr) else np.zeros(0, dtype=np.float32)
+        h_arr = _idx_2d(hinges, 4, "hinges")
+        hr_arr = _checked_arr(hinge_rest, (len(h_arr),), np.float32, "hinge_rest") if len(h_arr) else np.zeros(0, dtype=np.float32)
+        hw_arr = _checked_arr(hinge_weight, (len(h_arr),), np.float32, "hinge_weight") if len(h_arr) else np.zeros(0, dtype=np.float32)
+        e_arr = _idx_2d(edges, 2, "edges")
+        el_arr = _checked_arr(edge_rest_len, (len(e_arr),), np.float32, "edge_rest_len") if len(e_arr) else np.zeros(0, dtype=np.float32)
+        st_arr = _idx_2d(stitches, 2, "stitches")
+        tet_arr = _idx_2d(tets, 4, "tets")
+        tet_dm_arr = _checked_arr(tet_dm_inv, (len(tet_arr), 9), np.float32, "tet_dm_inv") if len(tet_arr) else np.zeros((0, 9), dtype=np.float32)
+        tet_v_arr = _checked_arr(tet_vol, (len(tet_arr),), np.float32, "tet_vol") if len(tet_arr) else np.zeros(0, dtype=np.float32)
+        row_raw = np.asarray(csr_row_ptr)
+        if row_raw.shape != (self.num_verts + 1,) or not np.issubdtype(row_raw.dtype, np.integer) or row_raw.dtype == np.bool_:
+            raise ValueError(f"csr_row_ptr must be integer ({self.num_verts + 1},), got {row_raw.shape}")
+        if int(row_raw[0]) != 0 or int(row_raw[-1]) > 0x7FFFFFFF or bool(np.any(row_raw[1:] < row_raw[:-1])):
+            raise ValueError("csr_row_ptr must start at 0, be non-decreasing, and fit int32")
+        nnz = int(row_raw[-1])
+        row_arr = np.ascontiguousarray(row_raw, dtype=np.int32)
+        nbr_raw = np.asarray(csr_nbrs)
+        if nbr_raw.shape != (nnz,) or (nnz > 0 and (not np.issubdtype(nbr_raw.dtype, np.integer) or nbr_raw.dtype == np.bool_)):
+            raise ValueError(f"csr_nbrs must be integer ({nnz},), got {nbr_raw.shape}")
+        if nnz > 0 and (int(nbr_raw.min()) < 0 or int(nbr_raw.max()) >= self.num_verts):
+            raise ValueError(f"csr_nbrs out of range [0, {self.num_verts})")
+        nbr_arr = np.ascontiguousarray(nbr_raw, dtype=np.int32)
         self.num_tris, self.num_hinges, self.num_edges, self.num_stitches = len(t_arr), len(h_arr), len(e_arr), len(st_arr)
 
         desc = _MeshDescC(
@@ -167,10 +190,19 @@ class NativeDeformableSession:
 
         w_ptr = None
         w_keep = []
-        if weights is not None and weights.get("_schema") == "full_24" and int(weights.get("_width", 0)) == 96:
+        if weights is not None:
+            if not isinstance(weights, dict) or weights.get("_schema") != "full_24" or int(weights.get("_width", 0)) != 96:
+                raise ValueError("weights must be a full_24 width=96 dict")
             wc = _WeightsC(width=96)
-            for field, key in _WEIGHT_FIELD_MAP:
-                arr = np.ascontiguousarray(weights[key], dtype=np.float32)
+            for field, key, exp_shape in _WEIGHT_FIELD_MAP:
+                if key not in weights:
+                    raise ValueError(f"Missing neural weight tensor {key!r}")
+                raw = np.asarray(weights[key])
+                if raw.shape != exp_shape:
+                    raise ValueError(f"Weight {key!r} must have shape {exp_shape}, got {raw.shape}")
+                arr = np.ascontiguousarray(raw, dtype=np.float32)
+                if not np.all(np.isfinite(arr)):
+                    raise ValueError(f"Weight {key!r} contains non-finite values")
                 w_keep.append(arr)
                 setattr(wc, field, _f32_ptr(arr))
             w_ptr = ctypes.byref(wc)
@@ -181,11 +213,22 @@ class NativeDeformableSession:
             raise RuntimeError("Failed to create native deformable physics session")
         self._handle = handle
         self._out_buf = np.empty((self.num_verts, 3), dtype=np.float32)
+        self._fallback_reason = ""
+
+    def _require_handle(self):
+        if self._handle is None:
+            raise RuntimeError("NativeDeformableSession handle has been closed")
+        return self._handle
 
     def close(self):
-        if self._handle is not None and self._lib is not None:
-            self._lib.angelo_def_destroy(self._handle)
-            self._handle = None
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            return
+        with lock:
+            h, self._handle = self._handle, None
+            lib = getattr(self, "_lib", None)
+            if h is not None and lib is not None:
+                lib.angelo_def_destroy(h)
 
     def __del__(self):
         self.close()
@@ -193,28 +236,59 @@ class NativeDeformableSession:
     def set_colliders(self, verts, tris):
         import numpy as np
         if verts is None or tris is None or len(verts) == 0 or len(tris) == 0:
-            _check_rc(self._lib.angelo_def_set_colliders(self._handle, _c_f32_p(), 0, _c_i32_p(), 0), "set_colliders")
+            with self._lock:
+                _check_rc(self._lib.angelo_def_set_colliders(self._require_handle(), _c_f32_p(), 0, _c_i32_p(), 0), "set_colliders")
             return
-        v_arr = np.ascontiguousarray(verts, dtype=np.float32).reshape(-1, 3)
-        t_arr = np.ascontiguousarray(tris, dtype=np.int32).reshape(-1, 3)
-        _check_rc(self._lib.angelo_def_set_colliders(self._handle, _f32_ptr(v_arr), len(v_arr), _i32_ptr(t_arr), len(t_arr)), "set_colliders")
+        v_raw = np.asarray(verts, dtype=np.float64)
+        if v_raw.ndim != 2 or v_raw.shape[1] != 3 or not np.all(np.isfinite(v_raw)):
+            raise ValueError(f"collider verts must be finite (N, 3), got {v_raw.shape}")
+        t_raw = np.asarray(tris)
+        if t_raw.ndim != 2 or t_raw.shape[1] != 3 or not np.issubdtype(t_raw.dtype, np.integer) or t_raw.dtype == np.bool_:
+            raise ValueError(f"collider tris must be integer (M, 3), got {t_raw.shape} {t_raw.dtype}")
+        if int(t_raw.min()) < 0 or int(t_raw.max()) >= len(v_raw):
+            raise ValueError(f"collider tris out of range [0, {len(v_raw)})")
+        v_arr = np.ascontiguousarray(v_raw, dtype=np.float32)
+        t_arr = np.ascontiguousarray(t_raw, dtype=np.int32)
+        with self._lock:
+            _check_rc(self._lib.angelo_def_set_colliders(self._require_handle(), _f32_ptr(v_arr), len(v_arr), _i32_ptr(t_arr), len(t_arr)), "set_colliders")
 
     def set_pins(self, pinned, pin_targets):
         import numpy as np
         pin_arr = _checked_arr(pinned, (self.num_verts,), np.uint8, "pinned")
         pt_arr = _checked_arr(pin_targets, (self.num_verts, 3), np.float32, "pin_targets")
-        _check_rc(self._lib.angelo_def_set_pins(self._handle, _u8_ptr(pin_arr), _f32_ptr(pt_arr)), "set_pins")
+        with self._lock:
+            _check_rc(self._lib.angelo_def_set_pins(self._require_handle(), _u8_ptr(pin_arr), _f32_ptr(pt_arr)), "set_pins")
+
+    def set_anchor_weights(self, anchor_weights=None, anchor_targets=None):
+        fn = getattr(self._lib, "angelo_def_set_anchor_weights", None)
+        if fn is None:
+            self._fallback_reason = "missing_symbol:angelo_def_set_anchor_weights"
+            return False
+        import numpy as np
+        if anchor_weights is None:
+            with self._lock:
+                _check_rc(fn(self._require_handle(), _c_f32_p(), _c_f32_p()), "set_anchor_weights")
+            return True
+        aw_arr = _checked_arr(anchor_weights, (self.num_verts,), np.float32, "anchor_weights")
+        if bool(np.any(aw_arr < 0.0)):
+            raise ValueError("anchor_weights must be non-negative")
+        at_arr = _checked_arr(anchor_targets, (self.num_verts, 3), np.float32, "anchor_targets") if anchor_targets is not None else None
+        with self._lock:
+            _check_rc(fn(self._require_handle(), _f32_ptr(aw_arr), _f32_ptr(at_arr)), "set_anchor_weights")
+        return True
 
     def set_positions(self, pos, vel=None):
         import numpy as np
         p_arr = _checked_arr(pos, (self.num_verts, 3), np.float32, "pos")
         v_arr = _checked_arr(vel, (self.num_verts, 3), np.float32, "vel") if vel is not None else None
-        _check_rc(self._lib.angelo_def_set_positions(self._handle, _f32_ptr(p_arr), _f32_ptr(v_arr)), "set_positions")
+        with self._lock:
+            _check_rc(self._lib.angelo_def_set_positions(self._require_handle(), _f32_ptr(p_arr), _f32_ptr(v_arr)), "set_positions")
 
     def get_velocities(self):
         import numpy as np
         v_buf = np.empty((self.num_verts, 3), dtype=np.float32)
-        _check_rc(self._lib.angelo_def_get_velocities(self._handle, _f32_ptr(v_buf)), "get_velocities")
+        with self._lock:
+            _check_rc(self._lib.angelo_def_get_velocities(self._require_handle(), _f32_ptr(v_buf)), "get_velocities")
         return v_buf.astype(np.float64, copy=True)
 
     def update_rest_state(self, *, tri_dm_inv=None, tri_area=None, hinge_rest=None, hinge_weight=None, edge_rest_len=None, torn_faces=None):
@@ -225,19 +299,22 @@ class NativeDeformableSession:
         hw_a = _checked_arr(hinge_weight, (self.num_hinges,), np.float32, "hinge_weight") if hinge_weight is not None else None
         el_a = _checked_arr(edge_rest_len, (self.num_edges,), np.float32, "edge_rest_len") if edge_rest_len is not None else None
         tf_a = _checked_arr(torn_faces, (self.num_tris,), np.uint8, "torn_faces") if torn_faces is not None else None
-        _check_rc(self._lib.angelo_def_update_rest_state(
-            self._handle, _f32_ptr(dm_a), _f32_ptr(ta_a), _f32_ptr(hr_a), _f32_ptr(hw_a), _f32_ptr(el_a), _u8_ptr(tf_a),
-        ), "update_rest_state")
+        with self._lock:
+            _check_rc(self._lib.angelo_def_update_rest_state(
+                self._require_handle(), _f32_ptr(dm_a), _f32_ptr(ta_a), _f32_ptr(hr_a), _f32_ptr(hw_a), _f32_ptr(el_a), _u8_ptr(tf_a),
+            ), "update_rest_state")
 
     def set_cloth_aniso(self, *, tri_ortho=None, stitch_rest=None, stitch_scale=None, bend_nonlinear=0.0):
         fn = getattr(self._lib, "angelo_def_set_cloth_aniso", None)
         if fn is None:
+            self._fallback_reason = "missing_symbol:angelo_def_set_cloth_aniso"
             return False
         import numpy as np
         to_a = _checked_arr(tri_ortho, (self.num_tris, 4), np.float32, "tri_ortho") if tri_ortho is not None else None
         sr_a = _checked_arr(stitch_rest, (self.num_stitches,), np.float32, "stitch_rest") if stitch_rest is not None else None
         ss_a = _checked_arr(stitch_scale, (self.num_stitches,), np.float32, "stitch_scale") if stitch_scale is not None else None
-        _check_rc(fn(self._handle, _f32_ptr(to_a), _f32_ptr(sr_a), _f32_ptr(ss_a), float(bend_nonlinear)), "set_cloth_aniso")
+        with self._lock:
+            _check_rc(fn(self._require_handle(), _f32_ptr(to_a), _f32_ptr(sr_a), _f32_ptr(ss_a), float(bend_nonlinear)), "set_cloth_aniso")
         return True
 
     def set_vertex_mass(self, mass):
@@ -246,7 +323,8 @@ class NativeDeformableSession:
             return False
         import numpy as np
         m_a = _checked_arr(mass, (self.num_verts,), np.float32, "mass")
-        _check_rc(fn(self._handle, _f32_ptr(m_a)), "set_vertex_mass")
+        with self._lock:
+            _check_rc(fn(self._require_handle(), _f32_ptr(m_a)), "set_vertex_mass")
         return True
 
     def set_grab(self, vert_ids=None, target=None, *, weights=None, offsets=None, stiffness=1200.0, max_force=2.0):
@@ -255,7 +333,8 @@ class NativeDeformableSession:
             return
         import numpy as np
         if vert_ids is None or target is None or len(vert_ids) == 0:
-            _check_rc(fn(self._handle, 0, _c_i32_p(), _c_f32_p(), _c_f32_p(), _c_f32_p(), float(stiffness), float(max_force)), "set_grab")
+            with self._lock:
+                _check_rc(fn(self._require_handle(), 0, _c_i32_p(), _c_f32_p(), _c_f32_p(), _c_f32_p(), float(stiffness), float(max_force)), "set_grab")
             return
         v_arr = np.ascontiguousarray(vert_ids, dtype=np.int32).reshape(-1)
         count = min(int(len(v_arr)), 256)
@@ -263,7 +342,8 @@ class NativeDeformableSession:
         w_arr = np.ascontiguousarray(weights[:count], dtype=np.float32).reshape(count) if weights is not None else None
         o_arr = np.ascontiguousarray(offsets[:count], dtype=np.float32).reshape(count, 3) if offsets is not None else None
         t_arr = np.ascontiguousarray(target, dtype=np.float32).reshape(3)
-        _check_rc(fn(self._handle, count, _i32_ptr(v_arr), _f32_ptr(w_arr), _f32_ptr(o_arr), _f32_ptr(t_arr), float(stiffness), float(max_force)), "set_grab")
+        with self._lock:
+            _check_rc(fn(self._require_handle(), count, _i32_ptr(v_arr), _f32_ptr(w_arr), _f32_ptr(o_arr), _f32_ptr(t_arr), float(stiffness), float(max_force)), "set_grab")
 
     def count_crossings(self, *, max_pairs=0):
         fn = getattr(self._lib, "angelo_def_count_crossings", None)
@@ -272,17 +352,52 @@ class NativeDeformableSession:
             return (-1, np.zeros((0, 2), dtype=np.int32)) if max_pairs > 0 else -1
         cnt = ctypes.c_int32(0)
         pairs = np.empty((max_pairs, 2), dtype=np.int32) if max_pairs > 0 else None
-        _check_rc(fn(self._handle, ctypes.byref(cnt), _i32_ptr(pairs), int(max_pairs)), "count_crossings")
+        with self._lock:
+            _check_rc(fn(self._require_handle(), ctypes.byref(cnt), _i32_ptr(pairs), int(max_pairs)), "count_crossings")
         n = int(cnt.value)
         return (n, pairs[:min(n, max_pairs)].copy()) if pairs is not None else n
 
     def repair_crossings(self, *, max_passes=4, body_thickness=0.003):
         fn = getattr(self._lib, "angelo_def_repair_crossings", None)
         if fn is None:
-            return self._out_buf.astype("float64", copy=True), -1
+            with self._lock:
+                return self._out_buf.astype("float64", copy=True), -1
         rem = ctypes.c_int32(0)
-        _check_rc(fn(self._handle, int(max_passes), float(body_thickness), _f32_ptr(self._out_buf), ctypes.byref(rem)), "repair_crossings")
-        return self._out_buf.astype("float64", copy=True), int(rem.value)
+        with self._lock:
+            _check_rc(fn(self._require_handle(), int(max_passes), float(body_thickness), _f32_ptr(self._out_buf), ctypes.byref(rem)), "repair_crossings")
+            return self._out_buf.astype("float64", copy=True), int(rem.value)
+
+    def set_local_sleep(self, quiet_steps):
+        if isinstance(quiet_steps, bool) or not isinstance(quiet_steps, int):
+            raise ValueError(f"quiet_steps must be an integer (0 or 2..36000), got {quiet_steps!r}")
+        if quiet_steps < 0 or quiet_steps == 1 or quiet_steps > 36000:
+            raise ValueError(f"quiet_steps ({quiet_steps}) must be 0 (disable) or in [2, 36000]")
+        fn = getattr(self._lib, "angelo_def_set_local_sleep", None)
+        if fn is None:
+            return False
+        with self._lock:
+            _check_rc(fn(self._require_handle(), quiet_steps), "set_local_sleep")
+        return True
+
+    @property
+    def is_sleeping(self):
+        fn = getattr(self._lib, "angelo_def_is_sleeping", None)
+        if fn is None:
+            return False
+        with self._lock:
+            return bool(self._handle is not None and fn(self._handle) == 1)
+
+    def last_fallback_reason(self):
+        fn = getattr(self._lib, "angelo_def_last_fallback_reason", None)
+        if fn is None:
+            return getattr(self, "_fallback_reason", "")
+        buf = ctypes.create_string_buffer(256)
+        with self._lock:
+            if self._handle is None:
+                return getattr(self, "_fallback_reason", "")
+            n = int(fn(self._handle, buf, 256))
+        native_r = buf.value.decode("utf-8", errors="replace") if n > 0 else ""
+        return native_r or getattr(self, "_fallback_reason", "")
 
     def step_frame(
         self, *, dt=1.0 / 24.0, substeps=4, iterations=5, init_mode="ADAPTIVE",
@@ -293,6 +408,7 @@ class NativeDeformableSession:
         self_thickness=0.0025, self_stiffness=1.0e4, dat_gamma=0.85, floor_z=0.0, max_log_scale=-5.5,
         self_friction=0.0, attach_max_force=0.0, chebyshev_rho=0.0, strain_limit=0.0,
         enable_crossing_repair=False, report_crossings=False,
+        settle_damping=0.0, vel_sleep_eps=0.0,
     ):
         import numpy as np
         pc = _ParamsC(
@@ -312,12 +428,16 @@ class NativeDeformableSession:
             self_friction=float(self_friction), attach_max_force=float(attach_max_force),
             chebyshev_rho=float(chebyshev_rho), strain_limit=float(strain_limit),
             enable_crossing_repair=int(bool(enable_crossing_repair)), report_crossings=int(bool(report_crossings)),
+            settle_damping=float(settle_damping), vel_sleep_eps=float(vel_sleep_eps),
         )
         res = _StepResultC()
-        _check_rc(self._lib.angelo_def_step_frame(self._handle, ctypes.byref(pc), _f32_ptr(self._out_buf), ctypes.byref(res)), "step_frame")
-        if not np.all(np.isfinite(self._out_buf)):
-            raise ValueError("Native deformable step produced non-finite coordinates")
-        return self._out_buf.astype(np.float64, copy=True), {
+        with self._lock:
+            _check_rc(self._lib.angelo_def_step_frame(self._require_handle(), ctypes.byref(pc), _f32_ptr(self._out_buf), ctypes.byref(res)), "step_frame")
+            if not np.all(np.isfinite(self._out_buf)):
+                raise ValueError("Native deformable step produced non-finite coordinates")
+            out_pos = self._out_buf.astype(np.float64, copy=True)
+            sleeping = self.is_sleeping
+        return out_pos, {
             "backend": BACKEND_NAMES.get(int(res.backend_used), "CPU"),
             "step_ms": round(float(res.step_ms), 3), "physics_ms": round(float(res.physics_ms), 3),
             "nn_ms": round(float(res.nn_ms), 3), "dat_truncations": int(res.dat_truncations),
@@ -328,6 +448,7 @@ class NativeDeformableSession:
             "grab_point": [float(res.grab_point[0]), float(res.grab_point[1]), float(res.grab_point[2])],
             "grab_saturated": bool(res.grab_saturated), "crossing_edges": int(res.crossing_edges),
             "log_scale": [float(res.log_scale[0]), float(res.log_scale[1]), float(res.log_scale[2])],
+            "is_sleeping": sleeping,
         }
 
     def neural_forward_eval(self, grad_cur, grad_prev, prev_dx, log_scale, max_log_scale=-5.5, backend="METAL"):
@@ -338,10 +459,11 @@ class NativeDeformableSession:
         ls = _checked_arr(log_scale, (3,), np.float32, "log_scale")
         out_dx, out_ls = np.empty((self.num_verts, 3), dtype=np.float32), np.empty(3, dtype=np.float32)
         code = BACKEND_CODES.get(str(backend).upper(), 1)
-        _check_rc(self._lib.angelo_def_neural_forward_eval(
-            self._handle, _f32_ptr(gc), _f32_ptr(gp), _f32_ptr(pd), _f32_ptr(ls),
-            float(max_log_scale), code, _f32_ptr(out_dx), _f32_ptr(out_ls),
-        ), "neural_forward_eval")
+        with self._lock:
+            _check_rc(self._lib.angelo_def_neural_forward_eval(
+                self._require_handle(), _f32_ptr(gc), _f32_ptr(gp), _f32_ptr(pd), _f32_ptr(ls),
+                float(max_log_scale), code, _f32_ptr(out_dx), _f32_ptr(out_ls),
+            ), "neural_forward_eval")
         return out_dx.astype(np.float64), out_ls.astype(np.float64)
 
     def detect_pairs_debug(self, query_radius=0.015, backend="METAL", max_pairs=65536):
@@ -350,7 +472,8 @@ class NativeDeformableSession:
         ee_buf = np.empty((max_pairs, 2), dtype=np.int32)
         counts = np.zeros(2, dtype=np.int32)
         code = BACKEND_CODES.get(str(backend).upper(), 1)
-        _check_rc(self._lib.angelo_def_detect_pairs_debug(
-            self._handle, float(query_radius), code, _i32_ptr(vt_buf), max_pairs, _i32_ptr(ee_buf), max_pairs, _i32_ptr(counts),
-        ), "detect_pairs_debug")
+        with self._lock:
+            _check_rc(self._lib.angelo_def_detect_pairs_debug(
+                self._require_handle(), float(query_radius), code, _i32_ptr(vt_buf), max_pairs, _i32_ptr(ee_buf), max_pairs, _i32_ptr(counts),
+            ), "detect_pairs_debug")
         return vt_buf[:min(int(counts[0]), max_pairs)].copy(), ee_buf[:min(int(counts[1]), max_pairs)].copy()

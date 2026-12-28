@@ -44,6 +44,14 @@ def _dihedral_angle(p0, p1, p2, p3):
     return math.atan2(sin_a, cos_a)
 
 
+def _f32_bits_equal(a, b):
+    if b is None or a.shape != b.shape:
+        return False
+    a32 = np.ascontiguousarray(a, dtype=np.float32).view(np.uint32)
+    b32 = np.ascontiguousarray(b, dtype=np.float32).view(np.uint32)
+    return bool(np.array_equal(a32, b32))
+
+
 class DeformableSimSession:
     """Unified incremental-potential Cloth & Volumetric Soft-Body solver with DAT, plasticity & tearing."""
 
@@ -63,6 +71,7 @@ class DeformableSimSession:
         uv_coords=None, grain_angles_deg=None, tri_panel_ids=None,
         self_friction=0.0, attach_max_force=0.0, chebyshev_rho=0.0, strain_limit=0.0,
         enable_crossing_repair=False, report_crossings=False,
+        anchor_weights=None, anchor_targets=None, settle_damping=0.0, vel_sleep_eps=0.0,
     ):
         self.role = str(role or "CLOTH").upper()
         self.surface_rest = np.asarray(verts, dtype=np.float64).copy()
@@ -90,8 +99,9 @@ class DeformableSimSession:
         self.attach_max_force = max(0.0, float(attach_max_force))
         self.chebyshev_rho = max(0.0, min(0.992, float(chebyshev_rho)))
         self.strain_limit = float(strain_limit) if float(strain_limit) > 1.0 else 0.0
-        self.enable_crossing_repair = bool(enable_crossing_repair)
-        self.report_crossings = bool(report_crossings)
+        self.enable_crossing_repair, self.report_crossings = bool(enable_crossing_repair), bool(report_crossings)
+        self.settle_damping, self.vel_sleep_eps = max(0.0, min(1.0, float(settle_damping))), max(0.0, float(vel_sleep_eps))
+        self.anchor_weights = self.anchor_targets = None
         self._grab_verts = np.zeros(0, dtype=np.int32)
         self._grab_weights = np.zeros(0, dtype=np.float64)
         self._grab_offsets = np.zeros((0, 3), dtype=np.float64)
@@ -215,6 +225,8 @@ class DeformableSimSession:
         self._last_synced_torn = self.torn_faces.copy()
         self._last_native_pos = self._last_native_vel = None
         self._init_native_session()
+        if anchor_weights is not None:
+            self.set_anchor_weights(anchor_weights, anchor_targets)
         if tri_ortho is not None or stitch_rest is not None or stitch_scale is not None or self.bend_nonlinear > 0.0:
             configure_session_aniso(self, tri_ortho=tri_ortho, stitch_rest=stitch_rest, stitch_scale=stitch_scale, bend_nonlinear=self.bend_nonlinear)
 
@@ -273,93 +285,89 @@ class DeformableSimSession:
         z0i2, z0i3, z0i4 = np.zeros((0, 2), np.int32), np.zeros((0, 3), np.int32), np.zeros((0, 4), np.int32)
         z0f, z0f4, z0f9 = np.zeros(0, np.float32), np.zeros((0, 4), np.float32), np.zeros((0, 9), np.float32)
         if self.tet_cage is not None:
-            te = {(min(int(u), int(v)), max(int(u), int(v))) for t0, t1, t2, t3 in self.tets
-                  for u, v in ((t0, t1), (t0, t2), (t0, t3), (t1, t2), (t1, t3), (t2, t3))}
+            te = {(min(int(u), int(v)), max(int(u), int(v))) for t0, t1, t2, t3 in self.tets for u, v in ((t0, t1), (t0, t2), (t0, t3), (t1, t2), (t1, t3), (t2, t3))}
             row_ptr, nbrs = build_csr_graph(len(self.pos), sorted(te))
             args = (z0i3, z0f4, z0f, z0i4, z0f, z0f, z0i2, z0f, self.stitches, self.tets, self.dm_inv.reshape(-1, 9), self.tet_vols)
         else:
             row_ptr, nbrs = build_csr_graph(len(self.pos), self.edges)
-            args = (
-                self.tris, self._tri_dm_inv if self._tri_dm_inv is not None else z0f4,
-                self._tri_area if self._tri_area is not None else z0f,
-                self._native_hinges if self._native_hinges is not None else z0i4,
-                self._native_hinge_rest if self._native_hinge_rest is not None else z0f,
-                self._native_hinge_weight if self._native_hinge_weight is not None else z0f,
-                self.edges, self.rest_lens, self.stitches, z0i4, z0f9, z0f,
-            )
+            args = (self.tris, self._tri_dm_inv if self._tri_dm_inv is not None else z0f4, self._tri_area if self._tri_area is not None else z0f,
+                    self._native_hinges if self._native_hinges is not None else z0i4, self._native_hinge_rest if self._native_hinge_rest is not None else z0f,
+                    self._native_hinge_weight if self._native_hinge_weight is not None else z0f, self.edges, self.rest_lens, self.stitches, z0i4, z0f9, z0f)
         try:
             w24 = self.weights if (self.weights and self.weights.get("_schema") == "full_24") else None
-            self.native = NativeDeformableSession(
-                self.pos, self.mass, self.pin_mask, self.pin_targets, self.stiff_scale, self.bend_scale,
-                *args, row_ptr, nbrs, weights=w24, backend=self.compute_backend,
-            )
+            self.native = NativeDeformableSession(self.pos, self.mass, self.pin_mask, self.pin_targets, self.stiff_scale, self.bend_scale, *args, row_ptr, nbrs, weights=w24, backend=self.compute_backend)
             self._last_native_pos, self._last_native_vel = self.pos.copy(), self.vel.copy()
-            self.active_backend = info.get("recommended_backend", "CPU") if self.compute_backend == "AUTO" else self.compute_backend
+            if (reason := self.native.last_fallback_reason()): self.fallback_reason = reason
+            _avail = {"METAL": info.get("has_metal"), "CUDA": info.get("has_cuda"), "ACCELERATE": info.get("has_accelerate"), "CPU": True}
+            req_b = info.get("recommended_backend", "CPU") if self.compute_backend == "AUTO" else self.compute_backend
+            self.active_backend = req_b if (not reason and _avail.get(req_b, False)) else ("ACCELERATE" if info.get("has_accelerate") else "CPU")
             self.device_name = info.get("device_name", self.active_backend)
         except RuntimeError as err:
-            self.native = None
-            self.fallback_reason = "native_init_failed: %s" % err
+            self.native, self.fallback_reason = None, "native_init_failed: %s" % err
 
     def set_cloth_aniso(self, *, tri_ortho=None, stitch_rest=None, stitch_scale=None, bend_nonlinear=None, clear_ortho=False):
-        configure_session_aniso(
-            self, tri_ortho=tri_ortho, stitch_rest=stitch_rest, stitch_scale=stitch_scale,
-            bend_nonlinear=bend_nonlinear, clear_ortho=clear_ortho,
-        )
+        configure_session_aniso(self, tri_ortho=tri_ortho, stitch_rest=stitch_rest, stitch_scale=stitch_scale, bend_nonlinear=bend_nonlinear, clear_ortho=clear_ortho)
+
+    def set_anchor_weights(self, anchor_weights=None, anchor_targets=None):
+        """Set per-vertex continuous soft shape-retention anchor weights (scaled by attach_k)."""
+        if anchor_weights is None:
+            self.anchor_weights = self.anchor_targets = None
+            if self.native is not None and not self.native.set_anchor_weights(None, None):
+                self.fallback_reason = self.native.last_fallback_reason() or "missing_symbol:angelo_def_set_anchor_weights"
+            return
+        aw = np.maximum(0.0, np.asarray(anchor_weights, dtype=np.float64).reshape(-1))
+        if len(aw) != len(self.pos): raise ValueError("anchor_weights length mismatch")
+        self.anchor_weights = aw
+        self.anchor_targets = self.pin_targets.copy() if anchor_targets is None else np.asarray(anchor_targets, dtype=np.float64).reshape(len(self.pos), 3).copy()
+        if self.native is not None and not self.native.set_anchor_weights(self.anchor_weights, self.anchor_targets):
+            self.fallback_reason = self.native.last_fallback_reason() or "missing_symbol:angelo_def_set_anchor_weights"
+
+    def settle_until_rest(self, **kwargs):
+        from .garment_interlining import step_session_until_settled
+        return step_session_until_settled(self, **kwargs)
+
+    def clear_grab(self): self.set_grab()
+    def apply_rest_scale(self, scale_factor): scale_rest_state(self, scale_factor)
+    def set_collider_mesh(self, verts, tris):
+        if self.native is not None: self.native.set_colliders(verts, tris)
+    def set_local_sleep(self, quiet_steps): return bool(self.native is not None and self.native.set_local_sleep(quiet_steps))
+    @property
+    def is_sleeping(self): return bool(self.native is not None and self.native.is_sleeping)
 
     def set_grab(self, vert_ids=None, target=None, *, weights=None, offsets=None, stiffness=1200.0, max_force=2.0):
         if vert_ids is None or target is None or len(vert_ids) == 0:
             self._grab_verts, self._grab_weights, self._grab_offsets = np.zeros(0, np.int32), np.zeros(0), np.zeros((0, 3))
-            if self.native is not None:
-                self.native.set_grab()
+            if self.native is not None: self.native.set_grab()
             return
         nv = len(self.pos)
         v_raw = np.asarray(vert_ids, dtype=np.int32).reshape(-1)[:256]
         w_raw = np.ones(len(v_raw), dtype=np.float64) if weights is None else np.asarray(weights, dtype=np.float64).reshape(-1)[:len(v_raw)]
         o_raw = np.zeros((len(v_raw), 3), dtype=np.float64) if offsets is None else np.asarray(offsets, dtype=np.float64).reshape(-1, 3)[:len(v_raw)]
         valid = (v_raw >= 0) & (v_raw < nv) & np.isfinite(w_raw) & (w_raw > 0.0)
-        if not np.any(valid):
-            self.set_grab()
-            return
+        if not np.any(valid): self.set_grab(); return
         v_ok, w_ok, o_ok = v_raw[valid], w_raw[valid], o_raw[valid]
-        w_ok = w_ok / float(np.sum(w_ok))
-        self._grab_verts, self._grab_weights, self._grab_offsets = v_ok, w_ok, o_ok
+        self._grab_verts, self._grab_weights, self._grab_offsets = v_ok, w_ok / float(np.sum(w_ok)), o_ok
         self._grab_target = np.asarray(target, dtype=np.float64).reshape(3).copy()
         self._grab_k, self._grab_max_f = max(0.0, float(stiffness)), max(0.0, float(max_force))
-        if self.native is not None:
-            self.native.set_grab(v_ok, self._grab_target, weights=w_ok, offsets=o_ok, stiffness=self._grab_k, max_force=self._grab_max_f)
-
-    def clear_grab(self):
-        self.set_grab()
+        if self.native is not None: self.native.set_grab(v_ok, self._grab_target, weights=self._grab_weights, offsets=o_ok, stiffness=self._grab_k, max_force=self._grab_max_f)
 
     def count_crossings(self, *, max_pairs=0):
         if self.native is not None:
-            if self._last_native_pos is None or not np.array_equal(self.pos, self._last_native_pos):
-                self.native.set_positions(self.pos, self.vel)
-                self._last_native_pos = self.pos.copy()
+            if not _f32_bits_equal(self.pos, self._last_native_pos) or not _f32_bits_equal(self.vel, self._last_native_vel):
+                self.native.set_positions(self.pos, self.vel); self._last_native_pos, self._last_native_vel = self.pos.copy(), self.vel.copy()
             return self.native.count_crossings(max_pairs=max_pairs)
         return (-1, np.zeros((0, 2), dtype=np.int32)) if max_pairs > 0 else -1
 
     def repair_crossings(self, *, max_passes=4):
         if self.native is not None:
-            if self._last_native_pos is None or not np.array_equal(self.pos, self._last_native_pos):
-                self.native.set_positions(self.pos, self.vel)
+            if not _f32_bits_equal(self.pos, self._last_native_pos) or not _f32_bits_equal(self.vel, self._last_native_vel):
+                self.native.set_positions(self.pos, self.vel); self._last_native_vel = self.vel.copy()
             pos_rep, rem = self.native.repair_crossings(max_passes=max_passes, body_thickness=self.body_thickness)
-            self.pos[:] = pos_rep
-            self._last_native_pos = self.pos.copy()
-            return rem
+            self.pos[:], self._last_native_pos = pos_rep, self.pos.copy(); return rem
         return -1
 
-    def apply_rest_scale(self, scale_factor):
-        scale_rest_state(self, scale_factor)
-
-    def set_collider_mesh(self, verts, tris):
-        if self.native is not None:
-            self.native.set_colliders(verts, tris)
-
     def close(self):
-        if self.native is not None:
-            self.native.close()
-            self.native = None
+        if self.native is not None: self.native.close(); self.native = None
 
     def capture_checkpoint(self, path, frame, *, prefix_hash, pose_digest="", constraints_digest="",
                            attachment_state=None, solver_revision="v3.0.0", settings_digest=""):
@@ -382,34 +390,23 @@ class DeformableSimSession:
         from .sim_checkpoint import load_sim_checkpoint, verify_prefix_match
 
         ckpt = load_sim_checkpoint(path)
-        check = verify_prefix_match(
-            ckpt, expected_prefix_hash=expected_prefix_hash, expected_frame=expected_frame,
-            expected_solver_revision=expected_solver_revision,
-            expected_settings_digest=expected_settings_digest,
-            expected_constraints_digest=expected_constraints_digest,
-        )
+        check = verify_prefix_match(ckpt, expected_prefix_hash=expected_prefix_hash, expected_frame=expected_frame, expected_solver_revision=expected_solver_revision, expected_settings_digest=expected_settings_digest, expected_constraints_digest=expected_constraints_digest)
         if not check["ok"]:
             raise ValueError(f"Simulation checkpoint prefix mismatch: {check['first_changed_input']}")
         if ckpt["pos"].shape != self.pos.shape:
             raise ValueError("Simulation checkpoint vertex count does not match session")
-        self.pos = ckpt["pos"].copy()
-        self.vel = ckpt["vel"].copy()
-        if ckpt["pin_targets"] is not None:
-            self.pin_targets = ckpt["pin_targets"].copy()
+        self.pos, self.vel = ckpt["pos"].copy(), ckpt["vel"].copy()
+        if ckpt["pin_targets"] is not None: self.pin_targets = ckpt["pin_targets"].copy()
         if self.native is not None:
             self.native.set_positions(self.pos, self.vel)
-            if ckpt["pin_targets"] is not None:
-                self.native.set_pins(self.pin_mask, self.pin_targets)
+            if ckpt["pin_targets"] is not None: self.native.set_pins(self.pin_mask, self.pin_targets)
             self._last_native_pos, self._last_native_vel = self.pos.copy(), self.vel.copy()
         return ckpt
 
     def current_surface_positions(self):
-        if self.tet_cage is not None:
-            return eval_tet_skinning(self.pos, self.tets, self.tet_cage["skin_tet"], self.tet_cage["skin_bary"])
-        return self.pos.copy()
+        return eval_tet_skinning(self.pos, self.tets, self.tet_cage["skin_tet"], self.tet_cage["skin_bary"]) if self.tet_cage is not None else self.pos.copy()
 
-    def _compute_gradient(self, x, x_tilde, dt):
-        return compute_numpy_gradient(self, x, x_tilde, dt)
+    def _compute_gradient(self, x, x_tilde, dt): return compute_numpy_gradient(self, x, x_tilde, dt)
 
     def step_frame(self, dt=1.0 / 24.0, *, substeps=4, iterations=6, body_query=None,
                    init_mode="ADAPTIVE", has_floor=True, floor_z=0.0):
@@ -427,8 +424,8 @@ class DeformableSimSession:
             self._last_synced_torn = self.torn_faces.copy()
 
         if use_native:
-            if (self._last_native_pos is None or not np.array_equal(self.pos, self._last_native_pos)
-                    or self._last_native_vel is None or not np.array_equal(self.vel, self._last_native_vel)):
+            if (not _f32_bits_equal(self.pos, self._last_native_pos)
+                    or not _f32_bits_equal(self.vel, self._last_native_vel)):
                 self.native.set_positions(self.pos, self.vel)
             use_nn = bool(self.weights is not None and self.weights.get("_schema") == "full_24" and self.optimizer_mode != "ANALYTICAL")
             tri_ke = float(getattr(self, "cloth_k", 120.0))
@@ -446,13 +443,18 @@ class DeformableSimSession:
                 floor_z=float(floor_z), max_log_scale=max_ls, self_friction=self.self_friction,
                 attach_max_force=self.attach_max_force, chebyshev_rho=self.chebyshev_rho,
                 strain_limit=self.strain_limit, enable_crossing_repair=self.enable_crossing_repair,
-                report_crossings=self.report_crossings,
+                report_crossings=self.report_crossings, settle_damping=self.settle_damping, vel_sleep_eps=self.vel_sleep_eps,
             )
             self.vel = self.native.get_velocities()
             self._last_native_pos, self._last_native_vel = self.pos.copy(), self.vel.copy()
             total_dat, step_ms, used_backend = nst["dat_truncations"], nst["step_ms"], nst["backend"]
             self.active_backend = used_backend
             self.log_scale = np.asarray(nst["log_scale"], dtype=np.float64)
+            native_fb = self.native.last_fallback_reason()
+            if native_fb:
+                self.fallback_reason = native_fb
+            elif self.requested_backend not in ("AUTO", "NUMPY") and used_backend != self.requested_backend:
+                self.fallback_reason = self.fallback_reason or f"{self.requested_backend.lower()}_fallback_to_{used_backend.lower()}"
         else:
             total_dat = step_numpy_frame(
                 self, sub_dt, substeps=substeps, iterations=iterations, free_mask=free_mask,
@@ -484,12 +486,12 @@ class DeformableSimSession:
                     grab_sat = bool(self._grab_max_f > 0.0 and f_sum >= self._grab_max_f * 0.985)
                     grab_force_n = min(f_sum, self._grab_max_f) if grab_sat else f_sum
         return {
-            "dat_truncations": int(total_dat), "torn_faces": int(np.sum(self.torn_faces)),
-            "new_tears": int(new_tears), "max_stretch_ratio": round(max_stretch, 4),
-            "p95_stretch_ratio": round(p95_stretch, 4), "grab_force_n": round(grab_force_n, 4),
-            "grab_point": grab_point, "grab_saturated": grab_sat, "crossing_edges": crossing_edges,
-            "crossings_available": bool(crossing_edges >= 0),
-            "tet_count": int(len(self.tets)) if self.tet_cage is not None else 0,
-            "compute_backend": used_backend, "device_name": self.device_name if used_backend != "NUMPY" else "NumPy CPU",
-            "step_ms": round(float(step_ms), 3), "degraded_fallback": not use_native,
+            "dat_truncations": int(total_dat), "torn_faces": int(np.sum(self.torn_faces)), "new_tears": int(new_tears),
+            "max_stretch_ratio": round(max_stretch, 4), "p95_stretch_ratio": round(p95_stretch, 4),
+            "grab_force_n": round(grab_force_n, 4), "grab_point": grab_point, "grab_saturated": grab_sat,
+            "crossing_edges": crossing_edges, "crossings_available": bool(crossing_edges >= 0),
+            "tet_count": int(len(self.tets)) if self.tet_cage is not None else 0, "compute_backend": used_backend,
+            "device_name": self.device_name if used_backend != "NUMPY" else "NumPy CPU", "step_ms": round(float(step_ms), 3),
+            "degraded_fallback": (not use_native) or bool(self.fallback_reason), "fallback_reason": self.fallback_reason,
+            "is_sleeping": bool(nst.get("is_sleeping", False)),
         }

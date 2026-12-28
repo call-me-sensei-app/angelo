@@ -149,13 +149,19 @@ class _ImageToPbrSource:
         self.card = None
 
     def snapshot(self):
-        card_scene.scene_and_layer(self.card, self.scope)
+        _w, scene, _l = card_scene.scene_and_layer(self.card, self.scope)
         obj = card_ctx.scope_active_mesh(self.scope)
         out_dir = pal.resolve_project_output_dir("Exports/PBR")
         space = _find_view3d_space(self.scope)
         is_solid = bool(space is not None and getattr(space.shading, "type", "") == "SOLID")
+        from .studios.photo_peel.card_bridge import snapshot_peel_state
+        peel_sw, act_sw, ai_ready, ai_lbl = snapshot_peel_state(scene)
         if obj is None:
-            return card_mod.Snapshot(is_solid_shading=is_solid, default_output_dir=out_dir)
+            return card_mod.Snapshot(
+                is_solid_shading=is_solid, default_output_dir=out_dir,
+                peel_swatches=peel_sw, active_swatch=act_sw,
+                ai_image_gen_ready=ai_ready, ai_image_gen_label=ai_lbl,
+            )
         mat = obj.active_material
         rec = eng.load_recipe(mat)
         sig, items = _recipe_snapshot_items(rec)
@@ -172,10 +178,18 @@ class _ImageToPbrSource:
             is_solid_shading=is_solid,
             keep_clear=card_keep_clear.view_screen([obj]),
             default_output_dir=out_dir,
+            peel_swatches=peel_sw,
+            active_swatch=act_sw,
+            ai_image_gen_ready=ai_ready,
+            ai_image_gen_label=ai_lbl,
         )
 
     def apply(self, action, host=None, params=None):
         p = dict(params or {})
+        from .studios.photo_peel.card_bridge import handle_peel_card_action
+        handled = handle_peel_card_action(action, p, self.scope)
+        if handled is not None:
+            return handled
         if action == "pick_photo":
             if hasattr(bpy.ops, "angelo") and hasattr(bpy.ops.angelo, "image_to_pbr_pick"):
                 bpy.ops.angelo.image_to_pbr_pick("INVOKE_DEFAULT")
@@ -238,12 +252,16 @@ class ANGELO_OT_image_to_pbr_card(bpy.types.Operator):
     bl_options = {"REGISTER"}
 
     filepath: StringProperty(subtype="FILE_PATH", default="", options={"SKIP_SAVE"})
+    target_tab: StringProperty(default="", options={"SKIP_SAVE"})
 
     def execute(self, context):
         if card_host.is_active(card_mod.KIND):
             card = _active_i2pbr_card()
-            if self.filepath and card is not None:
-                card.set_photo_path(self.filepath)
+            if card is not None:
+                if self.filepath:
+                    card.set_photo_path(self.filepath)
+                if self.target_tab:
+                    card.select_target_tab(self.target_tab)
                 card_host.refresh(card_mod.KIND)
             return {"FINISHED"}
         try:
@@ -252,7 +270,7 @@ class ANGELO_OT_image_to_pbr_card(bpy.types.Operator):
             self.report({"ERROR"}, str(why))
             return {"CANCELLED"}
         src = _ImageToPbrSource(scope)
-        card = card_mod.ImageToPbrCard(src, initial_filepath=self.filepath)
+        card = card_mod.ImageToPbrCard(src, initial_filepath=self.filepath, target_tab=self.target_tab or "PBR")
         src.card = card
         card_host.request(card, scope=scope)
         card_host.pump(lambda: True)
@@ -411,6 +429,7 @@ class ANGELO_PT_image_to_pbr(bpy.types.Panel):
     """Material Properties quick access panel for Image to PBR Studio"""
 
     bl_label = "Image to PBR"
+    bl_description = ""
     bl_space_type = "PROPERTIES"
     bl_region_type = "WINDOW"
     bl_context = "material"
@@ -451,19 +470,21 @@ CLASSES = (
 
 
 def register():
-    for cls in CLASSES:
+    from .studios.photo_peel.interactive_ops import INTERACTIVE_CLASSES
+    for cls in (*CLASSES, *INTERACTIVE_CLASSES):
         bpy.utils.register_class(cls)
     chat_destinations.register(chat_destinations.Feature(
         "image_to_pbr", TITLE, WHY, glyph=GLYPH, order=65,
         operator="angelo.image_to_pbr_card", owner="image_to_pbr_ui", opens="card",
-        keywords=("pbr", "photo", "albedo", "delight", "roughness", "normal", "height", "displacement", "ao", "material"),
+        keywords=("pbr", "photo", "peel", "perspective", "quad", "stitch", "stamp", "seamless", "paint model", "atlas", "albedo", "delight", "roughness", "normal", "height", "displacement", "ao", "material"),  # i18n: search keywords
     ))
 
 
 def unregister():
+    from .studios.photo_peel.interactive_ops import INTERACTIVE_CLASSES
     chat_destinations.unregister("image_to_pbr")
     if card_host.is_active(card_mod.KIND):
         card_host.close("done")
     card_host.withdraw(card_mod.KIND)
-    for cls in reversed(CLASSES):
+    for cls in reversed((*CLASSES, *INTERACTIVE_CLASSES)):
         bpy.utils.unregister_class(cls)

@@ -41,7 +41,7 @@ def _analyze_export_modifiers_and_shape_keys(bpy, fmt, *, selection_only=False):
     for obj in getattr(scene, "objects", None) or ():
         if getattr(obj, "type", None) != "MESH" or (selection_only and hasattr(obj, "select_get") and not obj.select_get()):
             continue
-        mods = list(getattr(obj, "modifiers", None) or ())
+        mods = [m for m in (getattr(obj, "modifiers", None) or ()) if getattr(m, "show_render", True)]
         non_arm = [m.name for m in mods if getattr(m, "type", "") != "ARMATURE"]
         if non_arm:
             all_non_arm_mods.append({"object": obj.name, "modifiers": non_arm})
@@ -167,7 +167,8 @@ def prepare_background_output(target_dir, *, target=None, export_format="AUTO", 
         raise ValueError("Export folder cannot be inside Angelo's private state directories")
 
     default_stem = (norm_target.lower() if norm_target else "export") + ext
-    cleaned = _validate_relative_output(output, default_stem, ext)
+    from .headless_worker_helpers import normalize_confined_output
+    cleaned = _validate_relative_output(normalize_confined_output(base, output), default_stem, ext)
     candidate = _check_lexical_no_links(base, cleaned)
     if not _within(candidate, base):
         raise ValueError("output path escapes the working .blend folder")
@@ -281,25 +282,44 @@ def _verify_raw_export(out_p, fmt, *, expected_shape_keys=0):
         if len(json_bytes) != chunk_len:
             return "structural", "errors", False, {"error": "Truncated GLB JSON chunk"}
         doc = json.loads(json_bytes.decode("utf-8"))
-        meshes = doc.get("meshes") or []
-        primitives = sum(len(m.get("primitives") or ()) for m in meshes if isinstance(m, dict))
-        morph_targets = sum(
-            len(p.get("targets") or ())
-            for m in meshes if isinstance(m, dict)
-            for p in (m.get("primitives") or ()) if isinstance(p, dict)
-        )
-        nodes = len(doc.get("nodes") or ())
-        skins = len(doc.get("skins") or ())
-        animations = len(doc.get("animations") or ())
+        meshes, accessors = doc.get("meshes") or [], doc.get("accessors") or []
+        primitives, morph_targets, verts, tris = 0, 0, 0, 0
+        bmin, bmax = [float("inf")] * 3, [float("-inf")] * 3
+        for m in meshes:
+            if not isinstance(m, dict): continue
+            for p in (m.get("primitives") or ()):
+                if not isinstance(p, dict): continue
+                primitives += 1
+                morph_targets += len(p.get("targets") or ())
+                pi = (p.get("attributes") or {}).get("POSITION")
+                if isinstance(pi, int) and 0 <= pi < len(accessors) and isinstance(accessors[pi], dict):
+                    acc = accessors[pi]
+                    vc = int(acc.get("count") or 0)
+                    verts += vc
+                    amin, amax = acc.get("min"), acc.get("max")
+                    if isinstance(amin, list) and len(amin) == 3 and isinstance(amax, list) and len(amax) == 3:
+                        for i in range(3):
+                            bmin[i], bmax[i] = min(bmin[i], float(amin[i])), max(bmax[i], float(amax[i]))
+                else:
+                    vc = 0
+                ii = p.get("indices")
+                if isinstance(ii, int) and 0 <= ii < len(accessors) and isinstance(accessors[ii], dict):
+                    tris += int(accessors[ii].get("count") or 0) // 3
+                elif p.get("mode", 4) == 4:
+                    tris += vc // 3
+        nodes, skins, animations = len(doc.get("nodes") or ()), len(doc.get("skins") or ()), len(doc.get("animations") or ())
+        mats = doc.get("materials") or ()
         readback = {
-            "meshes": len(meshes),
-            "primitives": primitives,
-            "morph_targets": morph_targets,
-            "nodes": nodes,
-            "materials": len(doc.get("materials") or ()),
-            "skins": skins,
-            "animations": animations,
+            "meshes": len(meshes), "primitives": primitives, "vertices": verts, "triangles": tris,
+            "morph_targets": morph_targets, "nodes": nodes, "materials": len(mats), "skins": skins, "animations": animations,
         }
+        mat_names = [str(m.get("name")) for m in mats[:16] if isinstance(m, dict) and m.get("name")]
+        if mat_names:
+            readback["material_names"] = mat_names
+        if bmin[0] <= bmax[0]:
+            readback["bounds_min"] = [round(x, 4) for x in bmin]
+            readback["bounds_max"] = [round(x, 4) for x in bmax]
+            readback["dimensions"] = [round(bmax[i] - bmin[i], 4) for i in range(3)]
         if primitives <= 0:
             if nodes > 0 or skins > 0 or animations > 0:
                 readback["warning"] = "Exported GLB contains no mesh primitives (nodes/rig/animations only)"
@@ -418,21 +438,11 @@ def export_headless(bpy, window, out_path, *, target=None, export_format="AUTO",
 
 
 def _run_extra_export(window, fmt, staged_path, *, selection_only=False):
-    if fmt == "3MF":
-        from . import extra_exports_3mf
-        return extra_exports_3mf.export_3mf(window, str(staged_path), selection_only=selection_only)
-    if fmt == "DAE":
-        from . import extra_exports_dae
-        return extra_exports_dae.export_dae(window, str(staged_path), selection_only=selection_only)
-    if fmt == "DXF":
-        from . import extra_exports_dxf
-        return extra_exports_dxf.export_dxf(window, str(staged_path), selection_only=selection_only)
-    if fmt == "X3D":
-        from . import extra_exports_x3d
-        return extra_exports_x3d.export_x3d(window, str(staged_path), selection_only=selection_only)
-    if fmt == "PMX":
-        from . import extra_exports_pmx
-        return extra_exports_pmx.export_pmx(window, str(staged_path), selection_only=selection_only)
+    if fmt == "3MF": from . import extra_exports_3mf; return extra_exports_3mf.export_3mf(window, str(staged_path), selection_only=selection_only)
+    if fmt == "DAE": from . import extra_exports_dae; return extra_exports_dae.export_dae(window, str(staged_path), selection_only=selection_only)
+    if fmt == "DXF": from . import extra_exports_dxf; return extra_exports_dxf.export_dxf(window, str(staged_path), selection_only=selection_only)
+    if fmt == "X3D": from . import extra_exports_x3d; return extra_exports_x3d.export_x3d(window, str(staged_path), selection_only=selection_only)
+    if fmt == "PMX": from . import extra_exports_pmx; return extra_exports_pmx.export_pmx(window, str(staged_path), selection_only=selection_only)
     raise ValueError(f"Unsupported extra export format: {fmt}")
 
 
@@ -441,11 +451,9 @@ def _run_cad_export(bpy, window, fmt, staged_path, *, selection_only=False):
     scene = window.scene if window is not None else bpy.context.scene
     layer = window.view_layer if window is not None else bpy.context.view_layer
     meshes = [o for o in scene.objects if o.type == "MESH" and not o.hide_viewport]
-    if selection_only:
-        meshes = [o for o in meshes if o.select_get(view_layer=layer)]
+    if selection_only: meshes = [o for o in meshes if o.select_get(view_layer=layer)]
     target_obj = (layer.objects.active if (layer and layer.objects.active in meshes) else None) or (meshes[0] if meshes else None)
-    if target_obj is None:
-        raise ValueError(f"No visible mesh object to export as {fmt}")
+    if target_obj is None: raise ValueError(f"No visible mesh object to export as {fmt}")
     return cad_step_iges_writer.export_object_cad(target_obj, str(staged_path), fmt=fmt, scene=scene)
 
 

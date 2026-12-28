@@ -24,6 +24,7 @@ namespace blender {
 
 struct ID;
 struct Main;
+struct MemFileAsyncCompress;
 struct MemFileChunkPool;
 struct Scene;
 struct WriteData;
@@ -167,6 +168,8 @@ struct MemFile {
   MemFileStoredIDs *stored_ids;
   /** Slab pool owning #MemFileChunk structs for this memfile (null for budgeted writes). */
   MemFileChunkPool *chunk_pool;
+  /** Optional in-flight background cold compression job (null when idle or completed). */
+  MemFileAsyncCompress *async_compress;
   /** True when one or more owned, non-shared chunks in this memfile are Zstd-compressed. */
   bool has_compressed_chunks;
 };
@@ -253,6 +256,15 @@ size_t BLO_memfile_undo_size(const MemFile *memfile);
 
 /** Compress owned, non-shared-with-future cold chunks with Zstd level 1; returns bytes saved. */
 size_t BLO_memfile_compress_cold(MemFile *memfile);
+
+/** Dispatch cold chunk compression asynchronously on a background worker (non-blocking). */
+void BLO_memfile_compress_cold_async(MemFile *memfile);
+
+/** Wait for any in-flight async cold compression on `memfile` to finish and return bytes saved. */
+size_t BLO_memfile_wait_compression(MemFile *memfile);
+
+/** Non-blocking poll: if async cold compression on `memfile` finished, apply and return bytes saved. */
+size_t BLO_memfile_poll_compression_saved(MemFile *memfile);
 
 /** Decompress any Zstd-compressed chunks in `memfile` back to raw buffers in place. */
 void BLO_memfile_decompress(MemFile *memfile);

@@ -84,7 +84,7 @@ static bool name(const std::string &spelled,
                       tag,
                       typed ? path : std::string(),
                       typed && path.find('{') != std::string::npos ?
-                          BKE_main_blendfile_path_from_global() : "",
+                          global_blendfile_path() : std::string(),
                       changed,
                       previous_key,
                       previous_setting,
@@ -390,7 +390,8 @@ void BPY_angelo_guard_note_typed(const char *path,
     angelo_guard::vouches::forget_tag(tag);
     return;
   }
-  const char *blendfile = BKE_main_blendfile_path_from_global();
+  const std::string blendfile_storage = angelo_guard::global_blendfile_path();
+  const char *blendfile = blendfile_storage.c_str();
   char absolute[FILE_MAX];
   STRNCPY(absolute, path);
   BLI_path_abs(absolute, blendfile);

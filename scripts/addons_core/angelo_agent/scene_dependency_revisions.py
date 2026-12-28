@@ -93,7 +93,84 @@ def _direct_reads(item, work):
     return reads
 
 
-def _target_state(reader, target, work, unsupported, mirror_only, collider, closure=False, scene=None):
+_BENIGN_RIGGED_MODS = frozenset({
+    "MASK", "SUBSURF", "SOLIDIFY", "SMOOTH", "CORRECTIVE_SMOOTH", "WEIGHTED_NORMAL",
+    "BEVEL", "TRIANGULATE", "EDGE_SPLIT", "WELD",
+})
+
+
+def _rigged_body_armatures(target, scene_ids, *, _depth=0):
+    """When ``target`` is a non-physics MESH with benign self-contained/ARMATURE modifiers and optional clean
+    in-scene ARMATURE parent (or 1-hop parent to another clean rigged MESH, e.g. garment -> body -> rig),
+    return ``(extra_deps, body_mesh_ids)`` so every parent mesh & armature is fingerprinted cleanly; else None."""
+    if getattr(target, "type", None) != "MESH" or getattr(target, "constraints", None):
+        return None
+    if getattr(target, "rigid_body", None) or getattr(target, "rigid_body_constraint", None):
+        return None
+    mods = list(getattr(target, "modifiers", ()) or ())
+    parent = getattr(target, "parent", None)
+    if not mods and parent is None:
+        return None
+    extra_deps, seen_ids, body_ids = [], set(), set()
+    if parent is not None:
+        ptype = getattr(parent, "type", None)
+        pid = session_uid(parent)
+        if scene_ids is not None and pid not in scene_ids:
+            return None
+        if ptype == "ARMATURE":
+            if getattr(parent, "parent", None) is not None or getattr(parent, "modifiers", None) or getattr(parent, "constraints", None):
+                return None
+            seen_ids.add(pid)
+            extra_deps.append(parent)
+        elif ptype == "MESH" and _depth == 0:
+            sub = _rigged_body_armatures(parent, scene_ids, _depth=1)
+            if sub is None:
+                return None
+            sub_deps, sub_bodies = sub
+            seen_ids.add(pid)
+            extra_deps.append(parent)
+            body_ids.add(pid)
+            body_ids.update(sub_bodies)
+            for dep in sub_deps:
+                did = session_uid(dep)
+                if did not in seen_ids:
+                    seen_ids.add(did)
+                    extra_deps.append(dep)
+        else:
+            return None
+    has_rig_or_benign = bool(extra_deps)
+    for mod in mods:
+        mtype = getattr(mod, "type", None)
+        if mtype in _BENIGN_RIGGED_MODS:
+            has_rig_or_benign = True
+            continue
+        if mtype == "MIRROR" and getattr(mod, "mirror_object", None) is None:
+            has_rig_or_benign = True
+            continue
+        if mtype == "ARMATURE":
+            arm = getattr(mod, "object", None)
+            if arm is None:
+                has_rig_or_benign = True
+                continue
+            if (getattr(arm, "type", None) != "ARMATURE" or getattr(arm, "parent", None) is not None
+                    or getattr(arm, "modifiers", None) or getattr(arm, "constraints", None)):
+                return None
+            aid = session_uid(arm)
+            if scene_ids is not None and aid not in scene_ids:
+                return None
+            if aid not in seen_ids:
+                seen_ids.add(aid)
+                extra_deps.append(arm)
+            has_rig_or_benign = True
+            continue
+        return None
+    if not (extra_deps or (has_rig_or_benign and _depth == 0 and any(getattr(m, "type", None) == "ARMATURE" for m in mods))):
+        return None
+    return extra_deps, body_ids
+
+
+def _target_state(reader, target, work, unsupported, mirror_only, collider, closure=False, scene=None,
+                  rigged_body_ids=frozenset()):
     mesh = reader.geometry.mesh(target, work)
     metadata = reader.metadata
     row = {"object": reader.object_handle(target), "matrix_world": [vector(axis) for axis in target.matrix_world],
@@ -115,10 +192,20 @@ def _target_state(reader, target, work, unsupported, mirror_only, collider, clos
         row["camera_light"] = metadata.camera_light(target, work)
     elif target.type == "ARMATURE":
         # Every writable bone and pose-bone setting, B-Bone curves and segments included, and the armature's own
-        # (Rest Position): what the rig deforms with beyond the pose channels (review tk-flesh8 MUST 4). The same
-        # bounded reader as an armature's own revision (scene_fingerprints).
-        from .bone_state import armature_state
-        row["bones"] = hash_value(armature_state(target, work, lambda value: label(value.name)))
+        # (Rest Position): what the rig deforms with beyond the pose channels (review tk-flesh8 MUST 4). Cached in
+        # work.shared so several garments sharing one rig hash the rig once per pass instead of hitting work budgets.
+        shared = getattr(work, "shared", None)
+        arm_key = ("dep_armature_bones_hash", session_uid(target))
+        if shared is not None and arm_key in shared:
+            row["bones"] = shared[arm_key]
+        else:
+            from .bone_state import armature_state
+            bhash = hash_value(armature_state(target, work, lambda value: label(value.name)))
+            if shared is not None:
+                shared[arm_key] = bhash
+            row["bones"] = bhash
+    elif target.type == "POINTCLOUD":
+        row["pointcloud_data"] = reader.pointcloud_data(target, work, unsupported)
     elif target.type not in {"MESH", "EMPTY", "ARMATURE"}:
         unsupported.append("unfingerprinted_dependency_data:" + target.type)
     # Only the modifier-stack refusal is role-specific. Parents, constraints, drivers and live Sculpt keep
@@ -130,7 +217,16 @@ def _target_state(reader, target, work, unsupported, mirror_only, collider, clos
     # and constraints are rows too, so neither blocks an exact revision.
     bounded_stack = (closure and (target.type == "MESH" or not collider)
                      and not any(map(collider_modifier_problem, target.modifiers)))
-    if target.modifiers and bounded_stack:
+    # Self-contained MASK modifiers (e.g. garment body-hiding masks) carry zero external pointers and cannot move the
+    # dependency's transform; fingerprinting them keeps parented garments editable/deletable by typed programs.
+    self_mask_only = (bool(target.modifiers) and all(getattr(m, "type", None) == "MASK" for m in target.modifiers)
+                      and not (getattr(target, "rigid_body", None) or getattr(target, "rigid_body_constraint", None)))
+    # A rigged character body (MESH with MASK/ARMATURE modifiers and optional ARMATURE parent whose armature is also
+    # fingerprinted as a dependency row) keeps parented garments/accessories editable with exact revision tracking.
+    rigged_body_only = (session_uid(target) in rigged_body_ids)
+    if rigged_body_only and target.parent is not None:
+        row["parent"] = reader.object_handle(target.parent)
+    if target.modifiers and (bounded_stack or self_mask_only or rigged_body_only):
         row["modifiers"], limits = metadata.modifiers(target, work, textures=scene)
         unsupported.extend(limits)
     # An armature whose pose-bone constraints are strictly self-contained (e.g. COR helper Copy Rotation / Damped Track
@@ -138,27 +234,43 @@ def _target_state(reader, target, work, unsupported, mirror_only, collider, clos
     # introduces no external nested object dependency; fingerprinting its bone_constraints keeps revision tracking exact.
     self_armature_constraints = False
     if target.type == "ARMATURE" and not target.constraints and target.parent is None and target.pose is not None:
-        has_con, all_self = False, True
-        for bone in target.pose.bones:
-            for entry in bone.constraints:
-                has_con = True
-                work.take(items=1)
-                if entry.type not in KNOWN_CONSTRAINTS or foreign_ids(entry):
-                    all_self = False
+        shared = getattr(work, "shared", None)
+        sc_key = ("dep_armature_self_con", session_uid(target))
+        if shared is not None and sc_key in shared:
+            self_armature_constraints = shared[sc_key]
+        else:
+            has_con, all_self = False, True
+            for bone in target.pose.bones:
+                for entry in bone.constraints:
+                    has_con = True
+                    work.take(items=1)
+                    if entry.type not in KNOWN_CONSTRAINTS or foreign_ids(entry):
+                        all_self = False
+                        break
+                    if not all(ptr == target for ptr in rna_object_pointers(entry)):
+                        all_self = False
+                        break
+                if not all_self:
                     break
-                if not all(ptr == target for ptr in rna_object_pointers(entry)):
-                    all_self = False
-                    break
-            if not all_self:
-                break
-        self_armature_constraints = has_con and all_self
+            self_armature_constraints = has_con and all_self
+            if shared is not None:
+                shared[sc_key] = self_armature_constraints
     if (closure or self_armature_constraints) and (target.constraints or (target.pose and any(b.constraints for b in target.pose.bones))):
-        row["constraints"] = [metadata.constraint(entry, work) for entry in target.constraints]
-        row["bone_constraints"] = [[bone.name, [metadata.constraint(entry, work) for entry in bone.constraints]]
-                                   for bone in (target.pose.bones if target.pose else ()) if bone.constraints]
-    if ((target.modifiers and not (mirror_transform or bounded_stack)) or (not closure and (
-            target.constraints or target.parent
-            or (not self_armature_constraints and target.pose and any(b.constraints for b in target.pose.bones))))):
+        shared = getattr(work, "shared", None)
+        bc_key = ("dep_armature_con_rows", session_uid(target))
+        if shared is not None and bc_key in shared:
+            row["constraints"], row["bone_constraints"] = shared[bc_key]
+        else:
+            cons = [metadata.constraint(entry, work) for entry in target.constraints]
+            bcons = [[bone.name, [metadata.constraint(entry, work) for entry in bone.constraints]]
+                     for bone in (target.pose.bones if target.pose else ()) if bone.constraints]
+            if shared is not None:
+                shared[bc_key] = (cons, bcons)
+            row["constraints"], row["bone_constraints"] = cons, bcons
+    if ((target.modifiers and not (mirror_transform or bounded_stack or self_mask_only or rigged_body_only))
+            or (not closure and (
+                target.constraints or (target.parent and not rigged_body_only)
+                or (not self_armature_constraints and target.pose and any(b.constraints for b in target.pose.bones))))):
         unsupported.append("nested_dependency_configuration")
     if target.mode == "SCULPT":
         unsupported.append("live_sculpt_dependency_requires_exact_sculpt_observation")
@@ -174,6 +286,25 @@ def capture_dependencies(reader, scene, obj, work, targets, fields, captured, un
     unread, dependencies, dependency_encodings, reaches, failed = set(), [], {}, {}, {}
     try:
         collections, geometry_only, closure, reaches = _collection_targets(scene, obj, assignments, targets, work)
+        # Include clean in-scene ARMATUREs driving a rigged MESH dependency (e.g. garment -> body -> rig) so every
+        # bone/pose change invalidates the revision cleanly instead of tripping nested_dependency_configuration.
+        rigged_body_ids = set()
+        scene_ids = None
+        for identity, (target, mirror_only) in list(targets.items()):
+            if mirror_only or identity in closure or getattr(target, "type", None) != "MESH":
+                continue
+            if getattr(target, "modifiers", None) or getattr(target, "parent", None) is not None:
+                if scene_ids is None and scene is not None:
+                    scene_ids = scene_member_ids(scene, work)
+                res = _rigged_body_armatures(target, scene_ids)
+                if res is not None:
+                    extra_deps, sub_bodies = res
+                    rigged_body_ids.add(identity)
+                    rigged_body_ids.update(sub_bodies)
+                    for dep in extra_deps:
+                        dep_id = session_uid(dep)
+                        if dep_id != session_uid(obj):
+                            targets.setdefault(dep_id, (dep, False))
         # Only colliders read these: a failed read of any of them is cleared by detaching each assignment reaching it.
         detachable = geometry_only.union(*reaches.values())
         if offer_detach:
@@ -187,7 +318,8 @@ def capture_dependencies(reader, scene, obj, work, targets, fields, captured, un
             limit_count = len(unsupported)
             try:
                 row, mesh_encoding = _target_state(reader, target, work, unsupported, mirror_only, collider,
-                                                   closure=identity in closure, scene=scene)
+                                                   closure=identity in closure, scene=scene,
+                                                   rigged_body_ids=rigged_body_ids)
             except SceneQueryError as error:
                 if identity not in detachable or refusal_code(error) != "UNSUPPORTED":
                     raise

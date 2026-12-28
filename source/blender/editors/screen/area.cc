@@ -1023,8 +1023,8 @@ static void ed_workspace_status_item(WorkSpace *workspace,
                                      const float space_factor = 0.0f,
                                      const bool inverted = false)
 {
-  /* Can be nullptr when running operators in background mode. */
-  if (workspace == nullptr) {
+  /* Can be nullptr when running operators in background mode or during teardown. */
+  if (workspace == nullptr || workspace->runtime == nullptr) {
     return;
   }
 
@@ -1048,7 +1048,9 @@ WorkspaceStatus::WorkspaceStatus(bContext *C)
   if (workspace_) {
     BKE_workspace_status_clear(workspace_);
   }
-  ED_area_tag_redraw(WM_window_status_area_find(CTX_wm_window(C), CTX_wm_screen(C)));
+  if (ScrArea *area = WM_window_status_area_find(CTX_wm_window(C), CTX_wm_screen(C))) {
+    ED_area_tag_redraw(area);
+  }
 }
 
 static constexpr float STATUS_BEFORE_TEXT = 0.17f;

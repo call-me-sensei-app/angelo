@@ -185,6 +185,7 @@ bool nanovdb_grid_type_operation(const nanovdb::GridHandle<> &handle, OpType &&o
 
 openvdb::MaskGrid::Ptr nanovdb_to_openvdb_mask(const nanovdb::GridHandle<> &handle)
 {
+  openvdb_ensure_initialized();
   NanoToOpenVDBMaskOp op;
   nanovdb_grid_type_operation(handle, op);
   return op.mask_grid;

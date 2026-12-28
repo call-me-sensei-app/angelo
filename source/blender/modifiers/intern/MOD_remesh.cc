@@ -15,11 +15,14 @@
 #include "BLT_translation.hh"
 
 #include "DNA_modifier_types.h"
+#include "DNA_object_types.h"
 #include "DNA_screen_types.h"
 
 #include "BKE_mesh.hh"
 #include "BKE_mesh_remesh_voxel.hh"
 #include "BKE_mesh_runtime.hh"
+#include "BKE_modifier.hh"
+#include "BKE_modifier_memory_guard.hh"
 
 #include "UI_interface_layout.hh"
 #include "UI_resources.hh"
@@ -32,6 +35,8 @@
 
 #include "GEO_randomize.hh"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
@@ -156,6 +161,20 @@ static Mesh *modify_mesh(ModifierData *md, const ModifierEvalContext *ctx, Mesh 
       return mesh;
     }
     if (empty) {
+      return mesh;
+    }
+    /* Octree DualCon shrinks the object by scale inside the octree grid (~6 * (2^depth * scale)^2). */
+    const int depth = std::clamp(int(rmd->depth), 1, 16);
+    const double s = std::clamp(double(rmd->scale), 0.05, 1.0);
+    const double est_verts = 6.0 * std::pow(2.0, double(depth) * 2.0) * s * s;
+    const bke::ModifierMemoryGuardResult guard = bke::modifier_memory_guard_check(
+        "Remesh (Octree)", est_verts, est_verts * 4.0, 320.0, 48.0);
+    if (!guard.fits) {
+      BKE_modifier_set_error(ctx->object, md, "%s", guard.error_message.c_str());
+      if ((ctx->flag & MOD_APPLY_RENDER) != 0) {
+        bke::modifier_memory_guard_log_render_skip(
+            ctx->object ? (ctx->object->id.name + 2) : "", md->name, guard.error_message);
+      }
       return mesh;
     }
 

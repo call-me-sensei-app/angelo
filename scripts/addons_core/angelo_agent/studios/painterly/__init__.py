@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Angelo v4.0.0 3D Painterly Brushstroke Studio (Rest-Bound Stroke Shell, dual EEVEE/Cycles & Paper Compositor)."""
+
+from .spec import (
+    PAINTERLY_OPS,
+    PAINTERLY_PASSES,
+    PAINTERLY_STUDIO_GEOMETRY_KEEPS,
+    PAINTERLY_STUDIO_MUTATIONS,
+    PAINTERLY_STUDIO_NOTES,
+    PAINTERLY_STUDIO_SCENE_KINDS,
+    PAINTERLY_STUDIO_SCHEMAS,
+    PAINTERLY_STYLES,
+    STYLE_PRESETS,
+)
+
+__all__ = (
+    "PAINTERLY_OPS",
+    "PAINTERLY_PASSES",
+    "PAINTERLY_STUDIO_GEOMETRY_KEEPS",
+    "PAINTERLY_STUDIO_MUTATIONS",
+    "PAINTERLY_STUDIO_NOTES",
+    "PAINTERLY_STUDIO_SCENE_KINDS",
+    "PAINTERLY_STUDIO_SCHEMAS",
+    "PAINTERLY_STYLES",
+    "STYLE_PRESETS",
+)

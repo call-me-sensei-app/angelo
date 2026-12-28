@@ -72,7 +72,12 @@ class OptiXOptimizationTests(unittest.TestCase):
         self.assertIn("bvh_build_mutex_", build)
         self.assertIn("CUstream stream = bvh_build_stream_;", build)
         self.assertIn("cuMemcpyDtoHAsync(", build)
-        self.assertNotIn("cuStreamSynchronize(nullptr)", build)
+        before_build, from_build = build.split("optixAccelBuild(", 1)
+        # Wait for pageable cuMemcpyHtoD uploads on the legacy default stream before building on
+        # the non-blocking BVH stream (prevents stale reads / Xid 13 & 31).
+        self.assertIn("cuStreamSynchronize(nullptr)", before_build)
+        # Keep the build, compaction readback, and compaction itself off the default stream.
+        self.assertNotIn("cuStreamSynchronize(nullptr)", from_build)
 
     def test_optix_bvh_uses_inline_traverse_without_optix_trace(self):
         bvh_h = strip_comments(read("kernel/device/optix/bvh.h"))

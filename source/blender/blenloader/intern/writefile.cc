@@ -3065,7 +3065,7 @@ static bool BLO_write_file_impl(Main *mainvar,
        * happen. See #98201. */
       char mainvar_filepath_orig[FILE_MAX];
       STRNCPY(mainvar_filepath_orig, mainvar->filepath);
-      STRNCPY(mainvar->filepath, filepath);
+      BKE_main_blendfile_path_set(mainvar, filepath);
 
       /* Check if we need to backup and restore paths. */
       if (use_save_as_copy) [[unlikely]] {
@@ -3096,7 +3096,7 @@ static bool BLO_write_file_impl(Main *mainvar,
           break;
       }
 
-      STRNCPY(mainvar->filepath, mainvar_filepath_orig);
+      BKE_main_blendfile_path_set(mainvar, mainvar_filepath_orig);
     }
   }
 

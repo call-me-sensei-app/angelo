@@ -149,6 +149,10 @@ Module                          Responsibility
 ``external_ui.py``              Connect, Disconnect, Copy Setup, the status-bar
                                 notice of an app's conversation waiting for the
                                 person
+``external_pairing.py``         Expiring single-use pairing codes (``--pair``)
+                                and admin-preapproved connect (``--auto-connect``)
+``external_pairing_ui.py``      Guarded operator (``angelo.external_app_pair_code``)
+                                that mints a pairing code and copies ``--pair``
 ``providers_page_external.py``  The Preferences card, as data
 =============================== ==================================================
 
@@ -594,6 +598,62 @@ cannot:
   every app ``external_setup`` writes) is never shown as Connected: the card names where it starts the server and
   offers **Connect**, the chat bar's menu treats it as not connected, and Connect replaces it and says so: *Updated
   Angelo in Codex: it started the MCP server in <bundle>.* Nothing changes an app's settings without that click.
+
+Side-by-side builds and profiles
+--------------------------------
+
+To run two Angelo builds at once without sharing one MCP entry or state folder (for example a stable build as
+``angelo`` and a preview build as ``angelo-v4``), opt in with ``--server-name <slug>``, ``ANGELO_MCP_SERVER_NAME``,
+or ``ANGELO_PROFILE`` (normalized to ``angelo-<profile>`` unless it already starts with ``angelo-`` / ``angelo_`` or
+equals ``angelo``; validated against ``^[a-z0-9][a-z0-9_-]{0,31}$``).
+
+State folder resolution is unified in ``state_paths.py`` across macOS, Windows, and Linux:
+
+* When ``ANGELO_STATE_DIR`` (or ``--state-dir``) is set explicitly, that folder always wins.
+* Otherwise, when ``ANGELO_MCP_SERVER_NAME`` or ``ANGELO_PROFILE`` resolves to a non-default slug (anything other than
+  ``angelo``), **both** the running Angelo app (``state_paths.state_override`` / ``ui.state_directory``), the ``angelo``
+  CLI (``cli_client.default_state_directory``), external setup (``external_setup.resolve_state_directory``), and the
+  MCP/pairing launcher (``scripts/angelo/angelo_mcp.py``) resolve the exact same isolated sibling folder:
+  ``<default_config>/angelo-agent-<slug>``.
+* Side-by-side profiles are treated as isolated state folders, so version carry-over and legacy migration never move
+  the default profile's chats or snapshots into them.
+* Each MCP client keeps its entries keyed by ``<slug>`` (``[mcp_servers.<slug>]`` in Codex, ``mcpServers.<slug>`` /
+  ``servers.<slug>`` in JSON clients, ``claude mcp add --scope user <slug>``, and ``serverName: <slug>`` in DeepSeek
+  Harness), so connecting or disconnecting ``angelo-v4`` leaves ``angelo`` untouched.
+
+Pairing codes and unattended connect
+------------------------------------
+
+``external_pairing.py`` and ``external_pairing_ui.py`` support two CLI-driven registration paths via
+``angelo_mcp.py`` on macOS, Windows, and Linux without weakening ``grant_guard`` (``--yes`` and ``-y`` are strictly
+refused):
+
+* **Expiring single-use pairing code (``--pair <code> --app <app>``)**: inside Angelo, the person triggers the
+  ``grant_guard``-guarded operator ``angelo.external_app_pair_code`` (backed by the ``grant_guard.entry`` function
+  ``external_pairing.create_pairing_code``), which mints a short-lived single-use code (default 300 s, max 900 s) and
+  copies the ``--pair <code> --app <app>`` command to the clipboard. Plaintext codes are never written to disk: each
+  code is HMAC-SHA256-hashed with a random per-code salt keyed by a separate owner-only 32-byte server secret file
+  (``<state>/mcp/pairing_secret.key``, mode ``0600`` on POSIX / user-only protected DACL on Windows), verified in
+  constant time, and consumed atomically on first use.
+* **Admin-preapproved unattended connect (``--auto-connect --app <app>``)**: authorized **only** when machine-wide OS
+  administrator policy lists ``<app>`` in ``PreapprovedExternalApps`` (macOS device-level MDM plist, Windows ``HKLM``,
+  or Linux ``/etc/angelo/policy.json``; per-user plists, ``HKCU``, and ``ANGELO_POLICY_FILE`` are never accepted).
+* **Trust floor, label ownership, and concurrency**: both paths are strictly capped at ``ASK`` or ``READ_ONLY`` (never
+  ``AUTO_BOUNDED``), honor ``RequireAskForEdits`` and ``AllowExternalAppSteering``, refuse to overwrite or hijack a
+  client label already registered for a different app kind, keep the stricter approval floor on reconnect (never
+  weakening ``READ_ONLY`` to ``ASK``), and preserve ``goal_ended``. Every mutation of ``clients.json`` holds the
+  cross-platform file lock ``<state>/mcp/clients.lock`` (``team_lock.held``) across load-modify-save so concurrent CLI
+  connects and Disconnects cannot overwrite each other.
+* **Listener status**: both ``--pair`` and ``--auto-connect`` inspect ``<state>/cli/endpoint.json``, live listener PID
+  liveness, ``ANGELO_DISABLE_LOCAL_CLI``, and ``AllowLocalCLIAccess``, returning ``"listening": true|false`` and
+  ``"listening_reason"`` whenever no live Angelo listener is active.
+* **Audit log**: every code creation, redemption, auto-connect, and refusal is recorded to
+  ``<state>/mcp/pairing_audit.jsonl`` (owner-only, size-capped at 512 KiB / newest 1,000 lines atomically).
+* **Threat model**: local file-backed pairing (``--pair``) shares the local CLI's same-user local threat model — any
+  process running as the same OS user can read files under ``<state>/mcp``. Separate server-secret HMAC binding stops
+  casual tampering of ``pairing_codes.json`` alone, and pairing provides explicit opt-in UX, short-lived single-use
+  codes, attribution, and auditing, while **approvals inside Angelo remain the security boundary**. Machine-wide
+  ``PreapprovedExternalApps`` is the machine-root-only authorization boundary for unattended ``--auto-connect``.
 
 Authentication
 --------------

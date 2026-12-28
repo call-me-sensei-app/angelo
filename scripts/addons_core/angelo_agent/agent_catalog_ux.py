@@ -229,7 +229,7 @@ def action_family_index():
 
 
 def search_action_catalog(query="", category=None, limit=6, *, compact=None, include_schema=False, scope="ACTION", family_index=False):
-    """Search Angelo's catalog across ACTION (default), TOOL, or NODE_TYPE scopes, or return ``family_index``."""
+    """Search Angelo's catalog across ACTION (default), TOOL, NODE_TYPE, or FEATURE scopes, or return ``family_index``."""
     if family_index:
         return action_family_index()
     sc = str(scope or "ACTION").strip().upper()
@@ -239,6 +239,9 @@ def search_action_catalog(query="", category=None, limit=6, *, compact=None, inc
     if sc == "NODE_TYPE":
         from . import v330_tools_registry
         return v330_tools_registry.search_node_type_catalog(query=query, family=category or "ALL", limit=limit)
+    if sc == "FEATURE":
+        from . import agent_discovery_guides
+        return agent_discovery_guides.search_feature_catalog(query=query, category=category or "", limit=limit, include_schema=include_schema)
     schemas, _notes, scene_kinds, index = _search_index()
     create_kinds = _create_kinds()
     q_raw = str(query or "").strip().lower()
@@ -425,7 +428,7 @@ def format_self_healing_error(kind, error_message, params=None):
     return out
 
 
-def build_recovery_hint(tool_name, arguments, error_message):
+def build_recovery_hint(tool_name, arguments, error_message, failed_operation=None):
     """Build a compact self-healing ``recovery_hint`` for desktop or MCP validation errors."""
     msg = str(error_message or "")
     args = arguments if isinstance(arguments, dict) else {}
@@ -433,14 +436,17 @@ def build_recovery_hint(tool_name, arguments, error_message):
         ops = args.get("operations")
         if isinstance(ops, list) and ops:
             idx = None
-            m = _OP_INDEX_RE.search(msg)
+            if isinstance(failed_operation, dict) and isinstance(failed_operation.get("index"), int) and 0 <= failed_operation["index"] < len(ops):
+                idx = failed_operation["index"]
+            m = _OP_INDEX_RE.search(msg) if idx is None else None
             if m and 0 <= int(m.group(1)) < len(ops):
                 idx = int(m.group(1))
             if idx is None:
                 schemas, _notes, _sk = _collect_all_actions()
                 idx = next((i for i, op in enumerate(ops) if isinstance(op, dict) and op.get("kind") not in schemas), 0)
             op = ops[idx] if isinstance(ops[idx], dict) else {}
-            hint = format_self_healing_error(op.get("kind", ""), msg, op.get("parameters"))
+            kind = (failed_operation.get("kind") if isinstance(failed_operation, dict) else None) or op.get("kind", "")
+            hint = format_self_healing_error(kind, msg, op.get("parameters"))
             hint["operation_index"] = idx
             return hint
         return None

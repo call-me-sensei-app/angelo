@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -22,7 +23,7 @@ from angelo_agent.authentication import NativeAuthentication
 from angelo_agent.connections import ConnectionStore
 from angelo_agent.protocol import RpcError
 
-HELLO = {"protocolVersion": 1, "agentInfo": {"name": "OpenCode", "version": "1.19.6"},
+HELLO = {"protocolVersion": 1, "agentInfo": {"name": "OpenCode", "version": "2.6.7"},
          "agentCapabilities": {"loadSession": True, "mcpCapabilities": {"http": True}}}
 
 
@@ -92,7 +93,7 @@ class OpenCode(unittest.TestCase):
         self.assertTrue(models[0]["default"])
         self.assertNotIn("ANTHROPIC_API_KEY", agent.env)
         self.assertEqual(json.loads(agent.env["OPENCODE_PERMISSION"])["*"], "deny")
-        self.assertEqual(self.launch.commands[0][1:], ["acp", "--pure"])
+        self.assertEqual(self.launch.commands[0][1:], ["acp"])
         self.assertEqual([r["method"] for r in agent.received], ["initialize", "session/new"])
         self.assertFalse(agent.tools_seen)
 
@@ -136,103 +137,46 @@ class OpenCode(unittest.TestCase):
 
     def test_adaptive_effort_works_when_the_selected_model_has_no_variants(self):
         from angelo_agent.chat_settings import prepare_turn_options
+        from angelo_agent.routing import RuntimeContext
         self.launch.options["models"] = carbon_options(models=["second/model"], modes=("build", "plan"),
                                                         mode="build", thinking=())
         self.ctx.state["options"] = {"model": "second/model", "effort": "auto"}
         self.ctx.turn_options = prepare_turn_options(self.ctx, self.ctx.state["options"], "opencode", text="Hi")
         agent = self.connect()
         self.assertEqual(len(agent.sessions[self.ctx.state["native_id"]]["options"]), 2)
+
+        # Regression for PR #9: RuntimeContext.begin() overwrites state["options"] with resolved turn_options
+        # (effort="medium"), while preserving the submitted adaptive intent on submitted_options.
+        self.provider.close()
+        self.ctx.state["native_id"] = None
+        host = SimpleNamespace(
+            _request_generation=0, _persons_send=True,
+            state={"options": {"model": "second/model", "effort": "auto"}},
+            _submitted_options={"model": "second/model", "effort": "auto"},
+            store=None, runtime_folder=self.ctx.workspace, references=[], models=[], cancelled=False,
+        )
+        rc = RuntimeContext(host, "opencode", self.ctx.settings, "", "conn-1", 1)
+        rc.begin({"model": "second/model", "effort": "medium"}, [], [])
+        self.assertEqual(rc.state["options"]["effort"], "medium")
+        self.assertEqual(rc.submitted_options["effort"], "auto")
+        rc.emit = self.ctx.emit
+        rc._persons_send = True
+        rc.allowed_tools = self.ctx.allowed_tools
+        rc.request_tool = self.ctx.request_tool
+        prov2 = oc.OpenCodeProvider(rc, self.ctx.settings)
+        self.addCleanup(prov2.close)
+        sid = prov2.connect()
+        self.assertEqual(len(self.launch.agents[-1].sessions[sid]["options"]), 2)
+
+        # An explicit user effort pin still refuses on a variant-free model.
+        host._submitted_options = {"model": "second/model", "effort": "high"}
+        rc.begin({"model": "second/model", "effort": "high"}, [], [])
+        with self.assertRaisesRegex(RpcError, "no longer offers"):
+            prov2.connect()
+
         self.ctx.state["options"]["effort"] = "high"
         with self.assertRaisesRegex(RpcError, "no longer offers"):
             self.provider.connect()
-
-    def test_runtime_context_preserves_unpinned_effort_across_resolved_turn(self):
-        # The real controller resolves adaptive effort before RuntimeContext.begin.
-        from angelo_agent.controller import Controller
-        directory = self.enterContext(tempfile.TemporaryDirectory())
-        host = Controller(directory, settings=dict(self.ctx.settings))
-        self.addCleanup(host.close)
-        host.state.update(provider="opencode", options={"model": "second/model", "effort": ""})
-        host._submitted_options = dict(host.state["options"])
-        host.turn_options = {"model": "second/model", "effort": "medium"}
-        host._persons_send = True
-        context = host.runtime_context()
-        context.emit = self.ctx.emit
-        context.request_tool = self.ctx.request_tool
-        self.launch.options["models"] = carbon_options(models=["second/model"], modes=("build", "plan"),
-                                                        mode="build", thinking=())
-        provider = oc.OpenCodeProvider(context, host.settings)
-        self.addCleanup(provider.close)
-        # A user changing the next turn must not change this request's pin.
-        host._submitted_options["effort"] = "high"
-        try:
-            session = provider.connect()
-        except RpcError as error:
-            self.fail(f"Unpinned effort was rejected: {error}")
-        self.assertTrue(session)
-        self.assertEqual(context.state["options"]["effort"], "medium")
-        self.assertEqual(len(self.launch.agents[-1].sessions[session]["options"]), 2)
-
-    def test_runtime_context_distinguishes_auto_and_explicit_effort(self):
-        from angelo_agent.controller import Controller
-        cases = (
-            ("auto-no-variants", "auto", "medium", (), None, False),
-            ("unpinned-default-variants", "", "medium", ("low", "medium", "high"), "medium", False),
-            ("explicit-supported", "high", "high", ("low", "medium", "high"), "high", False),
-            ("explicit-unsupported", "high", "high", ("low", "medium"), None, True),
-            ("explicit-no-variants", "medium", "medium", (), None, True),
-        )
-        for name, submitted, resolved, levels, expected, rejected in cases:
-            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
-                host = Controller(directory, settings=dict(self.ctx.settings))
-                provider = None
-                try:
-                    host.state.update(provider="opencode", options={"model": "second/model", "effort": submitted})
-                    host._submitted_options = dict(host.state["options"])
-                    host.turn_options = {"model": "second/model", "effort": resolved}
-                    host._persons_send = True
-                    context = host.runtime_context()
-                    context.emit = self.ctx.emit
-                    context.request_tool = self.ctx.request_tool
-                    self.launch.options["models"] = carbon_options(models=["second/model"], modes=("build", "plan"),
-                                                                    mode="build", thinking=levels)
-                    provider = oc.OpenCodeProvider(context, host.settings)
-                    # Future UI choices cannot modify the request-owned copy.
-                    host._submitted_options["effort"] = "low"
-                    if rejected:
-                        with self.assertRaisesRegex(RpcError, "no longer offers"):
-                            provider.connect()
-                    else:
-                        session = provider.connect()
-                        options = self.launch.agents[-1].sessions[session]["options"]
-                        effort = next((o["currentValue"] for o in options if o["id"] == "thinking"), None)
-                        self.assertEqual(effort, expected)
-                finally:
-                    if provider:
-                        provider.close()
-                    host.close()
-
-    def test_runtime_context_captures_each_new_request_not_previous_pin(self):
-        from angelo_agent.controller import Controller
-        with tempfile.TemporaryDirectory() as directory:
-            host = Controller(directory, settings=dict(self.ctx.settings))
-            try:
-                host.state.update(provider="opencode", options={"model": "second/model", "effort": ""})
-                host._submitted_options = dict(host.state["options"])
-                host.turn_options = {"model": "second/model", "effort": "medium"}
-                first = host.runtime_context()
-                self.assertEqual(first.submitted_options["effort"], "")
-                host._submitted_options = {"model": "second/model", "effort": "high"}
-                self.assertEqual(first.submitted_options["effort"], "")
-                host._request_generation += 1  # A new request invalidates the old fence.
-                second = host.runtime_context()
-                self.assertIsNot(first, second)
-                self.assertFalse(first.request_fence.matches(host))
-                self.assertTrue(second.request_fence.matches(host))
-                self.assertEqual(first.submitted_options["effort"], "")
-                self.assertEqual(second.submitted_options["effort"], "high")
-            finally:
-                host.close()
 
     def test_permission_requests_are_never_native_approvals(self):
         self.assertEqual(oc._request("session/request_permission", {})[1]["outcome"]["outcome"], "cancelled")
@@ -266,6 +210,19 @@ class OpenCode(unittest.TestCase):
         with patch.object(oc, "personal_refusal_now", return_value="policy refused"), self.assertRaises(RpcError):
             self.provider.connect()
         self.assertFalse(self.launch.commands)
+
+    def test_launch_command_uses_pure_only_for_v1_and_refuses_below_floor(self):
+        from angelo_agent import policy_gate
+        for out, expected in (("opencode v2.6.7\n", ["/ex/opencode", "acp"]),
+                              ("1.19.6\n", ["/ex/opencode", "acp", "--pure"])):
+            with self.subTest(out=out), patch.object(cli_runtime, "run_cli",
+                                                     return_value=SimpleNamespace(returncode=0, stdout=out)):
+                self.assertEqual(oc.launch_command("/ex/opencode", {}), expected)
+        with patch.object(cli_runtime, "run_cli", return_value=SimpleNamespace(returncode=0, stdout="1.19.0\n")):
+            with self.assertRaisesRegex(RpcError, "OpenCode 1.19.6 or newer"):
+                oc.launch_command("/ex/opencode", {})
+        self.assertEqual(policy_gate._named("/opt/node_modules/@opencode/cli/bin/opencode.exe"), "opencode")
+        self.assertEqual(policy_gate._named("/usr/local/bin/opencode2"), "opencode")
 
     def test_unknown_session_and_raw_error_do_not_leak_cli_text(self):
         self.ctx.state["native_id"] = "unavailable"

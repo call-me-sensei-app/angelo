@@ -67,7 +67,11 @@ def previous_ignore(root):
         relative = os.path.relpath(os.path.normpath(folder), root)
         part = ROOT if relative == os.curdir else relative.replace(os.sep, "/")
         return {name for name in names if (part, name) in PREVIOUS_LEFT_OUT
-                or (part == "config" and name.startswith(state_paths.CARRY_OVER_RECORD))}   # Its temporary files too.
+                or (part == "config" and (
+                    name.startswith(state_paths.CARRY_OVER_RECORD)
+                    or name.startswith(state_paths.STATE_FOLDER + "-")
+                    or name.startswith(state_paths.LEGACY_STATE_FOLDER + "-")
+                ))}   # Its temporary files and side-by-side profile state folders too.
     return ignore
 
 

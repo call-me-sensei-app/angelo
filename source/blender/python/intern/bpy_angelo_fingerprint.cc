@@ -29,15 +29,19 @@
 #include <Python.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <limits>
+#include <list>
 #include <memory>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -71,6 +75,7 @@
 #include "BKE_main.hh"
 #include "BKE_material.hh"
 #include "BKE_mesh.hh"
+#include "BKE_mesh_types.hh"
 #include "BKE_node_runtime.hh"
 
 #include "DEG_depsgraph_query.hh"
@@ -812,6 +817,443 @@ static bool is_builtin_defaultable_mesh_attr(const StringRef name)
          name == "material_index" || name == "sharp_face";
 }
 
+static bool cpp_cached_digest_enabled()
+{
+  const char *val = std::getenv("ANGELO_P1_CACHED_DIGEST");
+  if (val == nullptr || val[0] == '\0') {
+    return true;
+  }
+  std::string lowered(val);
+  for (char &ch : lowered) {
+    ch = char(std::tolower(static_cast<unsigned char>(ch)));
+  }
+  if (lowered == "0" || lowered == "false" || lowered == "no" || lowered == "off") {
+    return false;
+  }
+  return true;
+}
+
+static size_t attr_type_fixed_bytes(const bke::AttrType data_type)
+{
+  switch (data_type) {
+    case bke::AttrType::Bool:
+    case bke::AttrType::Int8:
+      return 1;
+    case bke::AttrType::Int16_2D:
+    case bke::AttrType::Float:
+    case bke::AttrType::Int32:
+    case bke::AttrType::ColorByte:
+      return 4;
+    case bke::AttrType::Float2:
+    case bke::AttrType::Int32_2D:
+      return 8;
+    case bke::AttrType::Float3:
+      return 12;
+    case bke::AttrType::ColorFloat:
+    case bke::AttrType::Quaternion:
+      return 16;
+    case bke::AttrType::Float4x4:
+      return 64;
+    default:
+      return 0;
+  }
+}
+
+static void format_xxh128_hex(const XXH128_hash_t &hash, char out_hex[32])
+{
+  XXH128_canonical_t canonical;
+  XXH128_canonicalFromHash(&canonical, hash);
+  static constexpr char kHex[] = "0123456789abcdef";
+  for (int i = 0; i < 16; i++) {
+    const uint8_t byte = canonical.digest[i];
+    out_hex[i * 2] = kHex[byte >> 4];
+    out_hex[i * 2 + 1] = kHex[byte & 0x0f];
+  }
+}
+
+struct MeshDigestCacheKey {
+  uint64_t epoch = 0;
+  uintptr_t mesh_ptr = 0;
+  uint32_t session_uid = 0;
+  int32_t verts_num = 0;
+  int32_t edges_num = 0;
+  int32_t faces_num = 0;
+  int32_t corners_num = 0;
+  int16_t shapenr = 0;
+  int16_t shapeflag = 0;
+  uint64_t sig_lo = 0;
+  uint64_t sig_hi = 0;
+
+  bool operator==(const MeshDigestCacheKey &o) const
+  {
+    return epoch == o.epoch && mesh_ptr == o.mesh_ptr && session_uid == o.session_uid &&
+           verts_num == o.verts_num && edges_num == o.edges_num && faces_num == o.faces_num &&
+           corners_num == o.corners_num && shapenr == o.shapenr && shapeflag == o.shapeflag &&
+           sig_lo == o.sig_lo && sig_hi == o.sig_hi;
+  }
+};
+
+struct MeshDigestCacheKeyHash {
+  size_t operator()(const MeshDigestCacheKey &k) const
+  {
+    uint64_t h = k.sig_lo ^ (k.sig_hi * 0x9e3779b97f4a7c15ULL);
+    h ^= k.epoch * 0xbf58476d1ce4e5b9ULL;
+    h ^= uint64_t(k.mesh_ptr) ^ (uint64_t(k.session_uid) << 32);
+    h ^= uint64_t(uint32_t(k.verts_num)) ^ (uint64_t(uint32_t(k.faces_num)) << 32);
+    h ^= (uint64_t(uint16_t(k.shapenr)) << 16) ^ uint64_t(uint16_t(k.shapeflag));
+    return size_t(h);
+  }
+};
+
+struct MeshDigestCacheEntry {
+  MeshDigestCacheKey key;
+  uint32_t mesh_uid = 0;
+  uint32_t object_uid = 0;
+  char digest_hex[32] = {};
+  int64_t total_bytes = 0;
+  int32_t verts_num = 0;
+  int32_t edges_num = 0;
+  int32_t faces_num = 0;
+  int32_t corners_num = 0;
+  int32_t shape_key_count = 0;
+};
+
+struct MeshDigestCache {
+  static constexpr size_t kCapacity = 512;
+
+  uint64_t epoch = 1;
+  uint64_t hits = 0;
+  uint64_t misses = 0;
+  std::list<MeshDigestCacheEntry> lru;
+  std::unordered_map<MeshDigestCacheKey,
+                     std::list<MeshDigestCacheEntry>::iterator,
+                     MeshDigestCacheKeyHash>
+      index;
+
+  const MeshDigestCacheEntry *lookup(const MeshDigestCacheKey &key)
+  {
+    auto it = index.find(key);
+    if (it == index.end()) {
+      return nullptr;
+    }
+    lru.splice(lru.begin(), lru, it->second);
+    hits++;
+    return &(*it->second);
+  }
+
+  void insert(const MeshDigestCacheEntry &entry)
+  {
+    auto it = index.find(entry.key);
+    if (it != index.end()) {
+      *it->second = entry;
+      lru.splice(lru.begin(), lru, it->second);
+      return;
+    }
+    if (lru.size() >= kCapacity) {
+      const MeshDigestCacheKey &oldest_key = lru.back().key;
+      index.erase(oldest_key);
+      lru.pop_back();
+    }
+    lru.push_front(entry);
+    index.emplace(entry.key, lru.begin());
+  }
+
+  void clear_all()
+  {
+    epoch++;
+    index.clear();
+    lru.clear();
+  }
+
+  void evict_uids(const std::unordered_set<uint32_t> &uids)
+  {
+    if (uids.empty() || lru.empty()) {
+      return;
+    }
+    for (auto it = lru.begin(); it != lru.end();) {
+      if (uids.count(it->mesh_uid) != 0 || uids.count(it->object_uid) != 0) {
+        index.erase(it->key);
+        it = lru.erase(it);
+      }
+      else {
+        ++it;
+      }
+    }
+  }
+};
+
+static MeshDigestCache g_mesh_digest_cache;
+
+/* O(attr_count + shape_key_count) structural storage signature — never scans vertices/corners.
+ * Combined with monotonic `g_mesh_digest_cache.epoch` and explicit UID eviction on depsgraph
+ * updates / Undo / file loads so single-user in-place mutations can never yield stale digests. */
+static bool compute_mesh_digest_cache_key(const Object &ob,
+                                          const Mesh &mesh,
+                                          MeshDigestCacheKey &r_key)
+{
+  ExactHasher sig;
+  if (!sig.ok()) {
+    return false;
+  }
+
+  const Span<float3> positions = mesh.vert_positions();
+  const Span<int2> edges = mesh.edges();
+  const Span<int> face_offsets = mesh.face_offsets();
+  const Span<int> corner_verts = mesh.corner_verts();
+  const Span<int> corner_edges = mesh.corner_edges();
+  const Span<MDeformVert> dverts = mesh.deform_verts();
+
+  const uintptr_t ptrs[6] = {
+      reinterpret_cast<uintptr_t>(positions.data()),
+      reinterpret_cast<uintptr_t>(edges.data()),
+      reinterpret_cast<uintptr_t>(face_offsets.data()),
+      reinterpret_cast<uintptr_t>(corner_verts.data()),
+      reinterpret_cast<uintptr_t>(corner_edges.data()),
+      reinterpret_cast<uintptr_t>(dverts.data()),
+  };
+  sig.update_pod(ptrs);
+  sig.update_pod(int64_t(dverts.size()));
+  sig.update_pod(mesh.id.recalc);
+
+  sig.update_str(mesh.active_uv_map_name());
+  sig.update_str(mesh.default_uv_map_name());
+
+  if (mesh.runtime != nullptr) {
+    sig.update_pod(int32_t(mesh.runtime->wrapper_type));
+    sig.update_pod(reinterpret_cast<uintptr_t>(mesh.runtime->face_offsets_sharing_info));
+    sig.update_pod(uint8_t(mesh.runtime->topology_seal.is_set ? 1 : 0));
+    sig.update_pod(mesh.runtime->topology_seal.positions_version);
+    const bool has_bounds = mesh.runtime->bounds_cache.is_cached();
+    sig.update_pod(uint8_t(has_bounds ? 1 : 0));
+    if (has_bounds) {
+      const Bounds<float3> &b = mesh.runtime->bounds_cache.data();
+      uint32_t bbits[6];
+      std::memcpy(&bbits[0], &b.min.x, sizeof(float));
+      std::memcpy(&bbits[1], &b.min.y, sizeof(float));
+      std::memcpy(&bbits[2], &b.min.z, sizeof(float));
+      std::memcpy(&bbits[3], &b.max.x, sizeof(float));
+      std::memcpy(&bbits[4], &b.max.y, sizeof(float));
+      std::memcpy(&bbits[5], &b.max.z, sizeof(float));
+      sig.update_pod(bbits);
+    }
+  }
+  else {
+    sig.update_pod(uint8_t(0));
+  }
+
+  /* O(attr_count) attribute storage metadata & ImplicitSharingInfo pointers. */
+  const bke::AttributeStorage &storage = mesh.attribute_storage.wrap();
+  const int attr_count = storage.count();
+  sig.update_pod(attr_count);
+  for (int i = 0; i < attr_count; ++i) {
+    const bke::Attribute &attr = storage.at_index(i);
+    sig.update_str(attr.name());
+    sig.update_pod(int8_t(attr.domain()));
+    sig.update_pod(int16_t(attr.data_type()));
+    sig.update_pod(int8_t(attr.storage_type()));
+    if (const auto *arr = std::get_if<bke::Attribute::ArrayData>(&attr.data())) {
+      sig.update_pod(uint8_t(1));
+      sig.update_pod(reinterpret_cast<uintptr_t>(arr->data));
+      sig.update_pod(arr->size);
+      sig.update_pod(reinterpret_cast<uintptr_t>(arr->sharing_info.get()));
+    }
+    else if (const auto *single = std::get_if<bke::Attribute::SingleData>(&attr.data())) {
+      sig.update_pod(uint8_t(2));
+      sig.update_pod(reinterpret_cast<uintptr_t>(single->value));
+      sig.update_pod(reinterpret_cast<uintptr_t>(single->sharing_info.get()));
+      const size_t val_bytes = attr_type_fixed_bytes(attr.data_type());
+      if (single->value != nullptr && val_bytes > 0) {
+        sig.update(single->value, val_bytes);
+      }
+    }
+  }
+
+  /* O(shape_key_count) Key & KeyBlock pointers and scalar metadata. */
+  sig.update_pod(reinterpret_cast<uintptr_t>(mesh.key));
+  if (const Key *key = mesh.key) {
+    sig.update_pod(key->totkey);
+    sig.update_pod(int32_t(key->type));
+    sig.update_pod(key->elemsize);
+    uint32_t ctime_bits = 0;
+    std::memcpy(&ctime_bits, &key->ctime, sizeof(float));
+    sig.update_pod(ctime_bits);
+    for (const KeyBlock &kb : key->block) {
+      sig.update_str(kb.name);
+      sig.update_str(kb.vgroup);
+      sig.update_pod(int32_t(kb.type));
+      sig.update_pod(kb.relative);
+      sig.update_pod(int32_t(kb.flag));
+      sig.update_pod(kb.totelem);
+      sig.update_pod(reinterpret_cast<uintptr_t>(kb.data));
+      uint32_t fbits[4];
+      std::memcpy(&fbits[0], &kb.pos, sizeof(float));
+      std::memcpy(&fbits[1], &kb.curval, sizeof(float));
+      std::memcpy(&fbits[2], &kb.slidermin, sizeof(float));
+      std::memcpy(&fbits[3], &kb.slidermax, sizeof(float));
+      sig.update_pod(fbits);
+    }
+  }
+
+  const XXH128_hash_t h = sig.digest();
+  r_key.epoch = g_mesh_digest_cache.epoch;
+  r_key.mesh_ptr = reinterpret_cast<uintptr_t>(&mesh);
+  r_key.session_uid = mesh.id.session_uid;
+  r_key.verts_num = mesh.verts_num;
+  r_key.edges_num = mesh.edges_num;
+  r_key.faces_num = mesh.faces_num;
+  r_key.corners_num = mesh.corners_num;
+  r_key.shapenr = ob.shapenr;
+  r_key.shapeflag = ob.shapeflag;
+  r_key.sig_lo = h.low64;
+  r_key.sig_hi = h.high64;
+  return true;
+}
+
+static bool collect_evict_uid_from_pyobj(PyObject *item,
+                                         std::unordered_set<uint32_t> &r_uids,
+                                         bool &r_force_clear_all)
+{
+  if (PyLong_Check(item)) {
+    int overflow = 0;
+    const long long val = PyLong_AsLongLongAndOverflow(item, &overflow);
+    if (overflow == 0 && val >= 0 && val <= static_cast<long long>(UINT32_MAX)) {
+      r_uids.insert(uint32_t(val));
+      return true;
+    }
+    if (val == -1 && PyErr_Occurred()) {
+      PyErr_Clear();
+    }
+    if (overflow != 0) {
+      const unsigned long long uval = PyLong_AsUnsignedLongLong(item);
+      if (PyErr_Occurred()) {
+        PyErr_Clear();
+      }
+      else if (uval <= UINT32_MAX) {
+        r_uids.insert(uint32_t(uval));
+      }
+    }
+    return true;
+  }
+  if (BPy_StructRNA_Check(item)) {
+    auto *pyrna = reinterpret_cast<BPy_StructRNA *>(item);
+    if (pyrna_struct_validity_check(pyrna) == -1) {
+      /* Freed ID wrapper: conservatively clear all so nothing stale can survive. */
+      PyErr_Clear();
+      r_force_clear_all = true;
+      return true;
+    }
+    if (!pyrna->ptr.has_value() || pyrna->ptr->type == nullptr || pyrna->ptr->data == nullptr) {
+      return false;
+    }
+    const PointerRNA &ptr = *pyrna->ptr;
+    if (RNA_struct_is_ID(ptr.type)) {
+      const ID *id = fingerprint_original_id(static_cast<const ID *>(ptr.data));
+      if (id != nullptr) {
+        r_uids.insert(id->session_uid);
+        if (GS(id->name) == ID_OB) {
+          const auto *ob = reinterpret_cast<const Object *>(id);
+          if (ob->type == OB_MESH && ob->data != nullptr) {
+            const ID *data_id = fingerprint_original_id(reinterpret_cast<const ID *>(ob->data));
+            if (data_id != nullptr) {
+              r_uids.insert(data_id->session_uid);
+            }
+          }
+        }
+      }
+      return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+static PyObject *fingerprint_invalidate_mesh_cache(PyObject * /*self*/, PyObject *args)
+{
+  if (!fingerprint_require_main_thread()) {
+    return nullptr;
+  }
+  PyObject *target = Py_None;
+  if (!PyArg_ParseTuple(args, "|O:invalidate_mesh_cache", &target)) {
+    return nullptr;
+  }
+  if (target == Py_None) {
+    g_mesh_digest_cache.clear_all();
+    Py_RETURN_NONE;
+  }
+
+  std::unordered_set<uint32_t> evict_uids;
+  bool force_clear_all = false;
+  if (PyLong_Check(target) || BPy_StructRNA_Check(target)) {
+    if (!collect_evict_uid_from_pyobj(target, evict_uids, force_clear_all)) {
+      PyErr_SetString(PyExc_TypeError,
+                      "invalidate_mesh_cache expects None, an int session_uid, a Blender ID, or an iterable of them");
+      return nullptr;
+    }
+  }
+  else {
+    PyObject *iter = PyObject_GetIter(target);
+    if (iter == nullptr) {
+      PyErr_SetString(PyExc_TypeError,
+                      "invalidate_mesh_cache expects None, an int session_uid, a Blender ID, or an iterable of them");
+      return nullptr;
+    }
+    while (PyObject *item = PyIter_Next(iter)) {
+      const bool ok = collect_evict_uid_from_pyobj(item, evict_uids, force_clear_all);
+      Py_DECREF(item);
+      if (!ok) {
+        Py_DECREF(iter);
+        PyErr_SetString(PyExc_TypeError,
+                        "invalidate_mesh_cache iterable elements must be int session_uids or Blender IDs");
+        return nullptr;
+      }
+    }
+    Py_DECREF(iter);
+    if (PyErr_Occurred()) {
+      return nullptr;
+    }
+  }
+
+  if (force_clear_all) {
+    g_mesh_digest_cache.clear_all();
+  }
+  else {
+    g_mesh_digest_cache.evict_uids(evict_uids);
+  }
+  Py_RETURN_NONE;
+}
+
+static PyObject *fingerprint_mesh_cache_stats(PyObject * /*self*/, PyObject * /*args*/)
+{
+  if (!fingerprint_require_main_thread()) {
+    return nullptr;
+  }
+  PyObject *dict = PyDict_New();
+  if (dict == nullptr) {
+    return nullptr;
+  }
+  auto set_u64 = [&](const char *key, uint64_t val) -> bool {
+    PyObject *o = PyLong_FromUnsignedLongLong(static_cast<unsigned long long>(val));
+    if (o == nullptr) {
+      return false;
+    }
+    const int rc = PyDict_SetItemString(dict, key, o);
+    Py_DECREF(o);
+    return rc == 0;
+  };
+  const bool enabled = cpp_cached_digest_enabled();
+  if (!set_u64("hits", g_mesh_digest_cache.hits) ||
+      !set_u64("misses", g_mesh_digest_cache.misses) ||
+      !set_u64("entries", uint64_t(g_mesh_digest_cache.lru.size())) ||
+      !set_u64("epoch", g_mesh_digest_cache.epoch) ||
+      !set_u64("capacity", uint64_t(MeshDigestCache::kCapacity)) ||
+      PyDict_SetItemString(dict, "enabled", enabled ? Py_True : Py_False) != 0)
+  {
+    Py_DECREF(dict);
+    return nullptr;
+  }
+  return dict;
+}
+
 static PyObject *fingerprint_mesh_digest(PyObject * /*self*/, PyObject *args)
 {
   if (!fingerprint_require_main_thread()) {
@@ -841,6 +1283,33 @@ static PyObject *fingerprint_mesh_digest(PyObject * /*self*/, PyObject *args)
   budget.set_timeout(timeout_s);
   if (!budget.charge_elements(int64_t(mesh.faces_num) + int64_t(mesh.corners_num))) {
     return nullptr;
+  }
+
+  const bool use_cache = cpp_cached_digest_enabled();
+  MeshDigestCacheKey cache_key;
+  bool cache_key_ok = false;
+  if (use_cache) {
+    cache_key_ok = compute_mesh_digest_cache_key(*ob, mesh, cache_key);
+    if (cache_key_ok) {
+      if (const MeshDigestCacheEntry *hit = g_mesh_digest_cache.lookup(cache_key)) {
+        if (!budget.charge_bytes(hit->total_bytes)) {
+          return nullptr;
+        }
+        PyObject *py_digest = PyUnicode_FromStringAndSize(hit->digest_hex, 32);
+        if (py_digest == nullptr) {
+          return nullptr;
+        }
+        return Py_BuildValue("(NLiiiii)",
+                             py_digest,
+                             static_cast<long long>(hit->total_bytes),
+                             hit->verts_num,
+                             hit->edges_num,
+                             hit->faces_num,
+                             hit->corners_num,
+                             hit->shape_key_count);
+      }
+      g_mesh_digest_cache.misses++;
+    }
   }
 
   ExactHasher hasher;
@@ -1110,7 +1579,25 @@ static PyObject *fingerprint_mesh_digest(PyObject * /*self*/, PyObject *args)
     hasher.update_pod(int8_t(0));
   }
 
-  PyObject *digest = hasher.hexdigest_py();
+  char digest_hex[32];
+  format_xxh128_hex(hasher.digest(), digest_hex);
+
+  if (use_cache && cache_key_ok) {
+    MeshDigestCacheEntry entry;
+    entry.key = cache_key;
+    entry.mesh_uid = mesh.id.session_uid;
+    entry.object_uid = ob->id.session_uid;
+    std::memcpy(entry.digest_hex, digest_hex, sizeof(digest_hex));
+    entry.total_bytes = total_bytes;
+    entry.verts_num = mesh.verts_num;
+    entry.edges_num = mesh.edges_num;
+    entry.faces_num = mesh.faces_num;
+    entry.corners_num = mesh.corners_num;
+    entry.shape_key_count = shape_key_count;
+    g_mesh_digest_cache.insert(entry);
+  }
+
+  PyObject *digest = PyUnicode_FromStringAndSize(digest_hex, 32);
   if (digest == nullptr) {
     return nullptr;
   }
@@ -1819,7 +2306,7 @@ static bool is_element_view_prop(const StructRNA *srna, const StringRef ident)
     return ident == "keyframe_points" || ident == "sampled_points";
   }
   if (srna_name == "ShapeKey") {
-    return ident == "data";
+    return ident == "data" || ident == "points";
   }
   if (ident == "data" && struct_inherits_named(srna, "Attribute")) {
     return true;
@@ -3544,6 +4031,9 @@ static bool hash_block_rna_graph(ExactHasher &hasher,
         if (!runtime && is_color_layer && ident == "data") {
           continue;
         }
+        if (!runtime && is_shape_key && ident == "points") {
+          continue;
+        }
         if (!runtime && is_shape_key && ident == "data") {
           const KeyBlock *kb = static_cast<const KeyBlock *>(cur.data);
           const Key *owner_key = (cur.owner_id != nullptr && GS(cur.owner_id->name) == ID_KE) ?
@@ -4592,6 +5082,16 @@ static PyMethodDef methods[] = {
      METH_VARARGS,
      "mesh_digest(obj, max_bytes=-1, max_elements=-1, timeout_s=-1.0) -> tuple | None\n"
      "Exact XXH3-128 digest over Mesh geometry, weights, UV pins, attributes, and shape keys."},
+    {"invalidate_mesh_cache",
+     fingerprint_invalidate_mesh_cache,
+     METH_VARARGS,
+     "invalidate_mesh_cache(obj_or_uid=None) -> None\n"
+     "Evict one/many session_uids or IDs, or bump epoch & clear the O(1) mesh digest cache."},
+    {"mesh_cache_stats",
+     fingerprint_mesh_cache_stats,
+     METH_NOARGS,
+     "mesh_cache_stats() -> dict\n"
+     "Return O(1) mesh digest cache telemetry ({hits, misses, entries, enabled, epoch, capacity})."},
     {"material_nodes_digest",
      fingerprint_material_nodes_digest,
      METH_VARARGS,

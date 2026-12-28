@@ -458,16 +458,11 @@ class ANGELO_OT_cloth_refit_multilayer(bpy.types.Operator):
                 if p and p != "AUTO" and p not in FABRIC_PRESETS:
                     raise ValueError(Text(n_("Unknown fabric preset '{preset}'"), preset=p))
             res = run_multilayer_refit(
-                garments, body,
-                layer_orders=orders, fabric_presets=presets,
-                align_mode=amode, match_rest_pose=self.match_rest_pose,
-                layer_gap_mm=self.layer_gap_mm, sim_steps=self.sim_steps,
-                variant_seed=self.variant_seed, self_collision=self.self_collision,
-                transfer_weights=self.transfer_weights,
-                weight_transfer_mode=wmode,
-                weight_smooth_iters=self.weight_smooth_iters,
-                preserve_rigid_islands=self.preserve_rigid_islands,
-                max_bone_influences=self.max_bone_influences,
+                garments, body, layer_orders=orders, fabric_presets=presets, align_mode=amode,
+                match_rest_pose=self.match_rest_pose, layer_gap_mm=self.layer_gap_mm, sim_steps=self.sim_steps,
+                variant_seed=self.variant_seed, self_collision=self.self_collision, transfer_weights=self.transfer_weights,
+                weight_transfer_mode=wmode, weight_smooth_iters=self.weight_smooth_iters,
+                preserve_rigid_islands=self.preserve_rigid_islands, max_bone_influences=self.max_bone_influences,
                 tag_spring_chains=self.tag_spring_chains,
             )
         except (ValueError, OverflowError, card_scene.Refused, RefusalError) as err:
@@ -477,11 +472,15 @@ class ANGELO_OT_cloth_refit_multilayer(bpy.types.Operator):
         _LAST_MULTI_RECEIPT.update(res)
         if layer is not None:
             layer.update()
-        self.report({"INFO"}, rpt_(
-            "Fitted {count} layered garments onto '{body}': {b_clip} body clips, {l_clip} inter-layer clips",
-            count=len(garments), body=body.name,
-            b_clip=res["post_body_clipped_verts"], l_clip=res["post_inter_layer_clipped_verts"],
-        ))
+        prism = res.get("prism") or {}
+        prem, pfail = int(prism.get("remaining_intersections", 0)), int(prism.get("failed_layers", 0))
+        unverified = (res.get("clearance_verified") is False) or prism.get("status") in ("FAILED", "UNAVAILABLE")
+        fb = str(res.get("native_fallback_reason") or "")
+        warn = bool(res["post_body_clipped_verts"] > 0 or res["post_inter_layer_clipped_verts"] > 0 or prem > 0 or pfail > 0 or unverified or fb)
+        notes = ([rpt_("{count} prism residual", count=prem)] if prem > 0 else []) + ([rpt_("Clearance unverified (failed_layers={count})", count=pfail)] if (unverified or pfail > 0) else []) + ([rpt_("fallback={reason}", reason=fb)] if fb else [])
+        msg = rpt_("Fitted {count} layered garments onto '{body}': {b_clip} body clips, {l_clip} inter-layer clips",
+                   count=len(garments), body=body.name, b_clip=res["post_body_clipped_verts"], l_clip=res["post_inter_layer_clipped_verts"])
+        self.report({"WARNING"} if warn else {"INFO"}, rpt_("{summary} · {details}", summary=msg, details="; ".join(notes)) if notes else msg)
         return {"FINISHED"}
 
 

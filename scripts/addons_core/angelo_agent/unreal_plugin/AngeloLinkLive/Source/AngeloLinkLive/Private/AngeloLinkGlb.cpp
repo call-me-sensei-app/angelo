@@ -80,7 +80,7 @@ namespace AngeloLink
 				return NewSlot;
 			}
 
-			void AddPrimitive(const GLTF::FPrimitive& Primitive, const FMatrix& Global, const TArray<float>& Weights)
+			void AddPrimitive(const GLTF::FPrimitive& Primitive, const FMatrix& Global, const TArray<float>& Weights, TArray<int32>* OutPartTris)
 			{
 				using namespace UE::Geometry;
 				if (!Primitive.IsValid() || !Primitive.HasPositions())
@@ -194,6 +194,10 @@ namespace AngeloLink
 						UVOverlay->SetTriangle(Added, UVElems);
 					}
 					Materials->SetValue(Added, MaterialSlot);
+					if (OutPartTris)
+					{
+						OutPartTris->Add(Added);
+					}
 				}
 			}
 
@@ -212,9 +216,11 @@ namespace AngeloLink
 					const TArray<float>& Weights = Node.MorphTargetWeights.Num() ? Node.MorphTargetWeights
 																				 : Mesh.MorphTargetWeights;
 					const FMatrix& Placed = Node.Type == GLTF::FNode::EType::MeshSkinned ? FMatrix::Identity : Global;
+					FPreviewNodePart& Part = Out.Parts.AddDefaulted_GetRef();
+					Part.Name = Node.Name.IsEmpty() ? Mesh.Name : Node.Name;
 					for (const GLTF::FPrimitive& Primitive : Mesh.Primitives)
 					{
-						AddPrimitive(Primitive, Placed, Weights);
+						AddPrimitive(Primitive, Placed, Weights, &Part.Triangles);
 					}
 				}
 				for (const int32 Child : Node.Children)

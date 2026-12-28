@@ -167,6 +167,70 @@ def _idle_persistent_release():
     return LOOK_PERSISTENT_RETRY_SECONDS if status == 2 else None
 
 
+def arm_cycles_fast_session(scene):
+    """Arm native C++ headless + persistent Cycles session for fast consecutive renders; returns (headless, persistent)."""
+    engine = getattr(getattr(scene, "render", None), "engine", "")
+    headless_armed = persistent_armed = False
+    if engine == "CYCLES":
+        headless_arm = getattr(native(), "look_headless_arm", None)
+        if headless_arm is not None:
+            headless_arm(scene, True)
+            headless_armed = True
+    wants_persistent = _look_persistent_enabled() and (
+        engine == "CYCLES"
+        or (engine in _GPU_PERSISTENT_ENGINES and _gpu_look_persistent_enabled() and _scene_allows_gpu_persistent(scene))
+    )
+    if wants_persistent:
+        now = time.monotonic()
+        aged_out = (
+            _persistent_started_at is not None
+            and (now - _persistent_started_at >= LOOK_PERSISTENT_MAX_AGE_SECONDS
+                 or _persistent_reuse_count >= LOOK_PERSISTENT_MAX_REUSES)
+        )
+        if not _memory_allows_persistent():
+            release_look_persistent(None)
+        else:
+            if aged_out:
+                release_look_persistent(None)
+            _cancel_persistent_timer()
+            arm = getattr(native(), "look_persistent_arm", None)
+            if arm is not None:
+                arm(scene, True)
+                persistent_armed = True
+    return headless_armed, persistent_armed
+
+
+def disarm_cycles_fast_session(scene, headless_armed, persistent_armed, *, succeeded=True):
+    """Disarm per-call flags while retaining the live Cycles session across consecutive renders when healthy."""
+    global _persistent_started_at, _persistent_reuse_count
+    if headless_armed:
+        try:
+            fn = getattr(native(), "look_headless_arm", None)
+            if fn is not None:
+                fn(scene, False)
+        except Exception:
+            pass
+    if persistent_armed:
+        try:
+            fn = getattr(native(), "look_persistent_arm", None)
+            if fn is not None:
+                fn(scene, False)
+        except Exception:
+            pass
+        if succeeded and _memory_allows_persistent():
+            now = time.monotonic()
+            if _persistent_started_at is None:
+                _persistent_started_at = now
+            _persistent_reuse_count += 1
+            if (_persistent_reuse_count >= LOOK_PERSISTENT_MAX_REUSES
+                    or now - _persistent_started_at >= LOOK_PERSISTENT_MAX_AGE_SECONDS):
+                release_look_persistent(scene)
+            else:
+                _schedule_persistent_release()
+        else:
+            release_look_persistent(scene)
+
+
 def _schedule_persistent_release(delay=None):
     global _persistent_expires_at
     wait = LOOK_PERSISTENT_TTL_SECONDS if delay is None else float(delay)
@@ -218,6 +282,8 @@ class LookRunner(RenderRunner):
         if "samples" in request:  # With every rendered layer's count: held for the render (job_render_samples).
             values[SAMPLE_PATHS[render.engine]] = request["samples"]
             values.update(job_render_samples.settings(self.window, request["samples"], look=True))
+            if render.engine == "CYCLES" and (request.get("aether_preview") or (os.environ.get("ANGELO_MARS_AETHER_PREVIEW", "").strip() == "1" and "ANGELO_CPU_DRAFT" not in os.environ and "ANGELO_CPU_FAST_GI" not in os.environ)):
+                values.update(job_render_samples.aether_look_settings(scene, purpose="VIEW", preserve_samples=True))
         picture, self.exact_colour = picture_values(scene)
         values.update(picture)
         return values
@@ -305,11 +371,7 @@ class LookRunner(RenderRunner):
                 if sink_arm is not None:
                     sink_arm(self.scene, True)
                     self._sink_armed = True
-            if self.scene.render.engine == "CYCLES":
-                headless_arm = getattr(native(), "look_headless_arm", None)
-                if headless_arm is not None:
-                    headless_arm(self.scene, True)
-                    self._headless_armed = True
+            self._headless_armed, self._persistent_armed = arm_cycles_fast_session(self.scene)
             with DisplayNone(), owned_paths.angelo_writes(str(self.path.parent)), \
                     bpy.context.temp_override(window=self.window):
                 result = bpy.ops.render.render("EXEC_DEFAULT", write_still=True, use_viewport=False)
@@ -319,7 +381,10 @@ class LookRunner(RenderRunner):
             render_error = " ".join(str(error).split()).removeprefix("Error: ")[:300] or type(error).__name__
         finally:
             own = list(self.overrides.originals) if self.overrides is not None else []
-            self._restore(release=True)
+            was_h, was_p = self._headless_armed, self._persistent_armed
+            self._headless_armed = self._persistent_armed = False
+            self._restore(release=False)
+            disarm_cycles_fast_session(self.scene, was_h, was_p, succeeded=(render_error is None))
             if self.check is not None:
                 self.scene_check = self.check.finish(own)
             self.seconds = time.monotonic() - self.began

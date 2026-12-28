@@ -24,7 +24,10 @@ from .action_schema_types import (
 )
 from .cloth_fabric_library import FABRIC_PRESETS, LAYER_ORDER_MAX, LAYER_ORDER_MIN
 from .cloth_refit_spec import MAX_SIM_SUBSTEPS
+from .garment_darts import SIZE_GRADING_PRESETS, SIZE_GRADING_TABLE  # noqa: F401
 from .ui_text import n_
+
+DEFAULT_STUDIO_SIM_STEPS = 96
 
 RGBA = lambda default: array(number(0.0, 1.0), 4, 4, default)  # noqa: E731
 
@@ -37,7 +40,7 @@ ATTR_FOLD_MASK = "angelo_fold_mask"
 OUTLINE_WEIGHT_GROUP = "angelo_outline_w"
 
 PHONE_TRI_BUDGET = 4500
-MAX_PATTERN_QUADS = 12000
+MAX_PATTERN_QUADS = 28000
 
 HARDWARE_MODES = ("NONE", "BUTTONS", "ZIPPER", "BUCKLES")
 PANEL_BOUNDARY_GROUPS = ("angelo_hem", "angelo_cuff", "angelo_collar", "angelo_seam", "angelo_pleat")
@@ -80,7 +83,7 @@ _RAW_BLOCKS = (
     ),
     GarmentBlockSpec(
         "COLLARED_SHIRT", n_("Collared Shirt"), "UPPER", "COTTON_POPLIN", 1, 10.0,
-        True, True, True, 0, 0.54, 0.82,
+        True, False, True, 0, 0.54, 0.82,
     ),
     GarmentBlockSpec(
         "HOODIE", n_("Structured Hoodie"), "UPPER", "COTTON_FLEECE", 2, 24.0,
@@ -89,6 +92,10 @@ _RAW_BLOCKS = (
     GarmentBlockSpec(
         "TAILORED_BLAZER", n_("Tailored Open Blazer"), "UPPER", "WOOL_GABARDINE", 3, 18.0,
         True, True, True, 0, 0.48, 0.82,
+    ),
+    GarmentBlockSpec(
+        "KIMONO_JACKET", n_("Kimono Jacket"), "UPPER", "SILK_SATIN_88", 2, 36.0,
+        True, True, True, 0, 0.44, 0.82,
     ),
     GarmentBlockSpec(
         "PLEATED_SKIRT", n_("Pleated Skirt"), "LOWER", "PLEATED_POLY_TWILL", 2, 14.0,
@@ -148,8 +155,9 @@ GARMENT_PATTERN_CREATE_SCHEMA = obj({
     "ease_mm": nullable(number(0.0, 60.0)),
     "hem_offset_mm": number(-200.0, 200.0, 0.0),
     "pleat_count": nullable(integer(0, 32)),
-    "quad_density_cm": number(1.2, 6.0, 2.8),
+    "quad_density_cm": number(0.5, 6.0, 2.8),
     "open_front": nullable({"type": "boolean"}),
+    "size_preset": enum(SIZE_GRADING_PRESETS, "AVATAR_FIT"),
 }, ["alias", "body_object"])
 
 GARMENT_SEW_DRAPE_SCHEMA = obj({
@@ -159,7 +167,7 @@ GARMENT_SEW_DRAPE_SCHEMA = obj({
     "fabric_preset": nullable(enum(FABRIC_PRESETS)),
     "layer_order": nullable(integer(LAYER_ORDER_MIN, LAYER_ORDER_MAX)),
     "layer_gap_mm": number(0.3, 12.0, 2.0),
-    "sim_steps": integer(0, MAX_SIM_SUBSTEPS, 26),
+    "sim_steps": integer(0, MAX_SIM_SUBSTEPS, DEFAULT_STUDIO_SIM_STEPS),
     "seam_stiffness": number(0.5, 1.0, 0.96),
     "variant_seed": integer(0, 999999, 0),
     "self_collision": boolean(True),
@@ -239,9 +247,10 @@ GARMENT_STUDIO_MUTATIONS = {
 
 GARMENT_STUDIO_NOTES = {
     "garment_pattern_create": (
-        "garment_pattern_create: drafts a clean all-quad parametric 2D tailored pattern (13 blocks: tees, shirt, "
-        "hoodie with 2-piece hood, open blazer, pleated/A-line skirts, tailored/cargo trousers, dress, shoulder cape, "
-        "scarf, harness straps) wrapped around body_object with 1:1 metric pattern UVs, seam pairs, and boundary groups. "
+        "garment_pattern_create: drafts a clean all-quad parametric 2D tailored pattern (14 blocks: tees, shirt, "
+        "hoodie with 2-piece hood, tailored open blazer with lapels & collar, kimono jacket with open underarm vent, "
+        "pleated/A-line skirts, tailored/cargo trousers, dress, shoulder cape, scarf, harness straps) wrapped around "
+        "body_object with 1:1 metric pattern UVs, seam pairs, S/M/L size_preset grading, and boundary groups. "
         "Choose block for cut and fabric_preset for drape. A TAILORED_BLAZER can use JACKET_LEATHER or WOOL_GABARDINE."
     ),
     "garment_sew_drape": (
@@ -326,11 +335,11 @@ def garment_studio_work_counts(kind, params, base_counts):
     if kind not in GARMENT_STUDIO_KINDS:
         return v, e, f
     if kind == "garment_pattern_create":
-        dens = max(1.2, float(params.get("quad_density_cm", 2.8)))
+        dens = max(0.5, float(params.get("quad_density_cm", 2.8)))
         est_f = int(min(MAX_PATTERN_QUADS, max(400, round(2400.0 * (2.8 / dens) ** 2))))
         return est_f + 200, est_f * 2 + 200, est_f
     if kind == "garment_sew_drape":
-        steps = max(1, int(params.get("sim_steps", 26)))
+        steps = max(1, int(params.get("sim_steps", DEFAULT_STUDIO_SIM_STEPS)))
         layers_n = 1 + len(params.get("garments") or ())
         mult = max(1, (1 + steps // 6) * layers_n)
         return v * mult, e * mult, f * mult

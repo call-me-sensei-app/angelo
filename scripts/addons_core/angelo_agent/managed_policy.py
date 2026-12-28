@@ -68,6 +68,7 @@ KEYS = {
     "AllowLocalCLIAccess": ("allow_local_cli_access", "allow"),
     "AllowExternalApps": ("allow_external_apps", "allow"),
     "ExternalApps": ("external_app_kinds", "apps"),
+    "PreapprovedExternalApps": ("preapproved_external_apps", "preapproved_apps"),
     "AllowExternalAppSteering": ("allow_external_app_steering", "allow"),
     "AllowAddOnServers": ("allow_add_on_servers", "allow"),
     "AllowVoice": ("allow_voice", "allow"),
@@ -84,6 +85,8 @@ KEYS = {
 }
 # A key that applies only beside another: an organization's own model servers run on that organization's seats only.
 REQUIRES = {"CustomEndpoints": ("Organization",)}
+# Keys accepted ONLY from machine-wide OS admin policy (macOS device plist, Windows HKLM, Linux /etc/angelo/policy.json).
+MACHINE_ONLY = frozenset({"PreapprovedExternalApps"})
 INVALID = "invalid"  # console_url / gateway_url / organization when the managed value can't be used.
 
 
@@ -101,6 +104,7 @@ class Policy:
     allow_local_cli_access: bool = True
     allow_external_apps: bool = True      # False: no app connected over Angelo's MCP may use it (app_policy).
     external_app_kinds: tuple | None = None    # The app kinds that may (app_policy.APPS); None: any.
+    preapproved_external_apps: tuple = ()  # Machine-wide admin policy only: apps allowed unattended connect.
     allow_external_app_steering: bool = True   # False: apps may only look and stop.
     allow_add_on_servers: bool = True     # False: add-ons Angelo doesn't ship can't accept connections (addon_servers).
     allow_voice: bool = True
@@ -185,6 +189,11 @@ def parse(entries):
             parsed, unusable = parse_apps(value)
             if unusable:   # An unknown id is left out (the others apply), never read as "any app".
                 problems.append(key)
+        elif kind == "preapproved_apps":
+            from .app_policy import parse_preapproved_apps
+            parsed, unusable = parse_preapproved_apps(value)
+            if unusable:   # Fail closed: any unusable value admits NO pre-approved apps and is reported.
+                parsed, problems = (), problems + [key]
         elif kind == "denied_folders":
             parsed, unusable = _denied_folders(value)
             if unusable:   # Every valid folder still applies; the problem is reported and fails closed at chat start.
@@ -212,13 +221,28 @@ def _stricter(kind, first, second):
     return (first and second) if kind == "allow" else (first or second)
 
 
+def _user_scoped_source(label):
+    """Whether ``label`` names a per-user policy source (Windows HKCU or macOS per-user Managed Preferences)."""
+    if not isinstance(label, str):
+        return False
+    if label.startswith("HKEY_CURRENT_USER\\"):
+        return True
+    prefix = MAC_DIRECTORY.rstrip("/\\") + os.sep
+    if label.startswith(prefix):
+        rest = label[len(prefix):]
+        return os.sep in rest or "/" in rest
+    return False
+
+
 def combine(sources):
     """The effective policy from ``[(label, {key: value}), …]``, highest precedence first: a key an earlier source
     sets wins, except a switch or the app list, where a later source can still narrow (the stricter value wins,
     break-it review 1ba66edb0e0, N5)."""
     fields, keys, labels, problems = {}, set(), [], []
     for label, entries in sources:
-        entries = {k: v for k, v in entries.items() if k in KEYS and (k not in keys or KEYS[k][1] in NARROWS)}
+        entries = {k: v for k, v in entries.items()
+                   if k in KEYS and (k not in keys or KEYS[k][1] in NARROWS)
+                   and not (k in MACHINE_ONLY and _user_scoped_source(label))}
         if not entries:
             continue
         parsed, invalid = parse(entries)

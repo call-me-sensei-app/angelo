@@ -25,7 +25,7 @@ import bpy
 from mathutils import Matrix
 import numpy as np
 
-from . import material_display_sync, pmx_format
+from . import material_display_sync, pmx_format, pmx_weld
 
 DEFAULT_SCALE = 0.08
 MAX_GROUP_DEPTH = 8
@@ -74,7 +74,7 @@ def _image_may_have_alpha(image):
         ".png", ".tga", ".tif", ".tiff", ".webp", ".dds", ".exr")
 
 
-def _material(entry, name, textures, folder, missing, created_images):
+def _material(entry, name, textures, folder, missing, created_images, *, max_parent_levels=1, forbid_symlinks=False):
     material = bpy.data.materials.new(name)
     material.use_backface_culling = not entry["double_sided"]
     tree = material.node_tree
@@ -91,12 +91,12 @@ def _material(entry, name, textures, folder, missing, created_images):
         principled.inputs["Roughness"].default_value = 0.6
     if 0 <= entry["texture"] < len(textures) and principled is not None:
         relative = textures[entry["texture"]]
-        path = pmx_format.texture_path(folder, relative)   # Windows separators, case, and containment.
+        path = pmx_format.texture_path(folder, relative, max_parent_levels=max_parent_levels)
         if path is not None:
             try:
                 from .v300_path_guard import current_server_scope, require_read_path
-                if current_server_scope() is not None:
-                    require_read_path(path)
+                if current_server_scope() is not None or forbid_symlinks:
+                    require_read_path(path, forbid_symlinks=forbid_symlinks)
             except Exception:
                 path = None
         if path is not None:
@@ -245,9 +245,11 @@ def _apply_pmx_inherit(arm_obj, pose_bone, bone_names, inherit, self_index):
     return applied, over_one
 
 
-def build(context, data, name, folder, scale=DEFAULT_SCALE, english=False, _owned=None):
+def build(context, data, name, folder, scale=DEFAULT_SCALE, english=False, _owned=None,
+          weld_vertices=True, max_parent_levels=1, forbid_symlinks=False):
     """Make the model's objects from ``data`` (``pmx_format.read_bytes``) in the active collection; the result."""
-    collection = context.collection or context.scene.collection
+    alc = getattr(getattr(context, "view_layer", None), "active_layer_collection", None)
+    collection = getattr(alc, "collection", None) or context.collection or context.scene.collection
     label = "name_en" if english else "name"
     missing, not_carried = [], {}
     created_images = _owned["images"] if _owned is not None else []
@@ -256,28 +258,20 @@ def build(context, data, name, folder, scale=DEFAULT_SCALE, english=False, _owne
         if value:
             not_carried[key] = not_carried.get(key, 0) + value
 
-    vertices, faces = data["vertices"], data["faces"]
+    prep = pmx_weld.prepare_pmx_mesh(data, scale=scale, weld_vertices_flag=bool(weld_vertices))
+    faces = data["faces"]
+    n_verts = prep["vertex_count"]
     mesh = bpy.data.meshes.new(name)
     if _owned is not None:
         _owned["meshes"].append(mesh)
-    mesh.vertices.add(len(vertices))
-    if vertices:
-        pos_flat = np.fromiter(
-            (c for v in vertices for c in _axes(v["position"], scale)),
-            dtype=np.float32,
-            count=len(vertices) * 3,
-        )
-        mesh.vertices.foreach_set("co", pos_flat)
-    mesh.loops.add(len(faces) * 3)
-    mesh.polygons.add(len(faces))
-    corners = [i for a, b, c in faces for i in (a, c, b)]
-    if corners:
-        mesh.loops.foreach_set("vertex_index", corners)
-        mesh.polygons.foreach_set("loop_start", list(range(0, len(faces) * 3, 3)))
+    mesh.vertices.add(n_verts)
+    if n_verts:
+        mesh.vertices.foreach_set("co", prep["positions"])
     material_index, start = [0] * len(faces), 0
     material_names = _unique([m[label] or m["name"] for m in data["materials"]])
     for index, (entry, material_name) in enumerate(zip(data["materials"], material_names)):
-        mat = _material(entry, material_name, data["textures"], folder, missing, created_images)
+        mat = _material(entry, material_name, data["textures"], folder, missing, created_images,
+                        max_parent_levels=max_parent_levels, forbid_symlinks=forbid_symlinks)
         if _owned is not None:
             _owned["materials"].append(mat)
         mesh.materials.append(mat)
@@ -285,23 +279,31 @@ def build(context, data, name, folder, scale=DEFAULT_SCALE, english=False, _owne
         for face in range(start, end_f):
             material_index[face] = index
         start += entry["face_count"]
-    if faces:
-        mesh.polygons.foreach_set("material_index", material_index)
+    n_valid, v_corners, v_normals, v_uvs, v_mats, normal_map, _ = pmx_weld.filter_valid_faces(
+        prep["welded_corners"], prep["loop_normals"], prep["loop_uvs"], material_index, n_verts,
+    )
+    if n_valid:
+        mesh.loops.add(n_valid * 3)
+        mesh.polygons.add(n_valid)
+        mesh.loops.foreach_set("vertex_index", v_corners)
+        mesh.polygons.foreach_set("loop_start", list(range(0, n_valid * 3, 3)))
+        mesh.polygons.foreach_set("material_index", v_mats)
     uv = mesh.uv_layers.new(name="UVMap")
-    if corners:
-        uv_flat = np.fromiter(
-            (value for i in corners for value in (vertices[i]["uv"][0], 1.0 - vertices[i]["uv"][1])),
-            dtype=np.float32,
-            count=len(corners) * 2,
-        )
-        uv.data.foreach_set("uv", uv_flat)
-    mesh.update()
-    mesh.validate(clean_customdata=False)
+    if n_valid:
+        uv.data.foreach_set("uv", v_uvs)
+    mesh.update(calc_edges=True)
+    changed = mesh.validate(clean_customdata=False)
+    if v_normals and len(mesh.loops):
+        if changed or len(mesh.polygons) != n_valid or len(mesh.loops) != len(v_normals):
+            poly_verts = [tuple(mesh.loops[p.loop_start + k].vertex_index for k in range(p.loop_total))
+                          for p in mesh.polygons]
+            post_normals = pmx_weld.align_post_validate_normals(poly_verts, normal_map)
+        else:
+            post_normals = v_normals
+        mesh.normals_split_custom_set(post_normals)
     removed_faces = max(0, len(faces) - len(mesh.polygons))
     if removed_faces:
         count("invalid_faces_cleaned", removed_faces)
-    if vertices:
-        mesh.normals_split_custom_set_from_vertices([_axes(v["normal"], 1.0) for v in vertices])
     if data["header"]["extra_uvs"]:
         count("extra_uvs", data["header"]["extra_uvs"])
     mesh_obj = bpy.data.objects.new(name, mesh)
@@ -310,17 +312,9 @@ def build(context, data, name, folder, scale=DEFAULT_SCALE, english=False, _owne
     collection.objects.link(mesh_obj)
 
     bones = data["bones"]
-    # Precompute weighted bones so unweighted IK/helper bones don't pollute deform/skeleton heuristics.
-    weighted_bones = set()
-    weight_batches = {}
-    for v_idx, vertex in enumerate(vertices):
-        if vertex["deform"] in ("SDEF", "QDEF"):
-            count("sdef_qdef_vertices")
-        for b_idx, w in vertex["weights"]:
-            if 0 <= b_idx < len(bones) and w > 0.0:
-                weighted_bones.add(b_idx)
-                key = (b_idx, round(float(w), 6))
-                weight_batches.setdefault(key, []).append(v_idx)
+    count("sdef_qdef_vertices", prep["sdef_qdef_count"])
+    weighted_bones = prep["weighted_bones"]
+    weight_batches = prep["weight_batches"]
 
     armature = bpy.data.armatures.new(name + " Armature")
     if _owned is not None:
@@ -335,39 +329,45 @@ def build(context, data, name, folder, scale=DEFAULT_SCALE, english=False, _owne
         view_layer = context.view_layer
         prev_active = view_layer.objects.active
         prev_mode = prev_active.mode if prev_active is not None else 'OBJECT'
-        prev_selected = [o for o in view_layer.objects if o.select_get()]
+        prev_selected = [o for o in view_layer.objects if o.select_get(view_layer=view_layer)]
         view_layer.objects.active = arm_obj
-        bpy.ops.object.mode_set(mode='EDIT')
-        try:
-            edit = []
-            for bone, bone_name in zip(bones, bone_names):
-                item = armature.edit_bones.new(bone_name)
-                head = bone["position"]
-                if "tail_bone" in bone and 0 <= bone["tail_bone"] < len(bones):
-                    tail = bones[bone["tail_bone"]]["position"]
-                else:
-                    offset = bone.get("tail", (0.0, 0.0, 0.0))
-                    tail = tuple(h + o for h, o in zip(head, offset))
-                if sum((t - h) ** 2 for t, h in zip(tail, head)) < min_mmd_len ** 2:
-                    tail = (head[0], head[1] + max(min_mmd_len * 2.0, MIN_BONE_LENGTH * 10.0), head[2])
-                item.head, item.tail = _axes(head, scale), _axes(tail, scale)
-                edit.append(item)
-            for item, bone in zip(edit, bones):
-                if 0 <= bone["parent"] < len(bones):
-                    item.parent = edit[bone["parent"]]
-        finally:
-            bpy.ops.object.mode_set(mode='OBJECT')
-            view_layer.objects.active = prev_active
-            for o in view_layer.objects:
-                try:
-                    o.select_set(o in prev_selected)
-                except RuntimeError:
-                    pass
-            if prev_active is not None and prev_mode != 'OBJECT' and bpy.ops.object.mode_set.poll():
-                try:
-                    bpy.ops.object.mode_set(mode=prev_mode)
-                except RuntimeError:
-                    pass
+        edit_ov = {"scene": context.scene, "view_layer": view_layer, "active_object": arm_obj,
+                   "object": arm_obj, "selected_objects": [arm_obj], "selected_editable_objects": [arm_obj]}
+        with bpy.context.temp_override(**edit_ov):
+            bpy.ops.object.mode_set(mode='EDIT')
+            try:
+                edit = []
+                for bone, bone_name in zip(bones, bone_names):
+                    item = armature.edit_bones.new(bone_name)
+                    head = bone["position"]
+                    if "tail_bone" in bone and 0 <= bone["tail_bone"] < len(bones):
+                        tail = bones[bone["tail_bone"]]["position"]
+                    else:
+                        offset = bone.get("tail", (0.0, 0.0, 0.0))
+                        tail = tuple(h + o for h, o in zip(head, offset))
+                    if sum((t - h) ** 2 for t, h in zip(tail, head)) < min_mmd_len ** 2:
+                        tail = (head[0], head[1] + max(min_mmd_len * 2.0, MIN_BONE_LENGTH * 10.0), head[2])
+                    item.head, item.tail = _axes(head, scale), _axes(tail, scale)
+                    edit.append(item)
+                for item, bone in zip(edit, bones):
+                    if 0 <= bone["parent"] < len(bones):
+                        item.parent = edit[bone["parent"]]
+            finally:
+                bpy.ops.object.mode_set(mode='OBJECT')
+        view_layer.objects.active = prev_active
+        for o in view_layer.objects:
+            try:
+                o.select_set(o in prev_selected, view_layer=view_layer)
+            except RuntimeError:
+                pass
+        if prev_active is not None and prev_mode != 'OBJECT':
+            with bpy.context.temp_override(scene=context.scene, view_layer=view_layer,
+                                           active_object=prev_active, object=prev_active):
+                if bpy.ops.object.mode_set.poll():
+                    try:
+                        bpy.ops.object.mode_set(mode=prev_mode)
+                    except RuntimeError:
+                        pass
 
         for b_idx, (bone, bone_name) in enumerate(zip(bones, bone_names)):
             pose = arm_obj.pose.bones[bone_name]
@@ -417,29 +417,19 @@ def build(context, data, name, folder, scale=DEFAULT_SCALE, english=False, _owne
     shape_morphs = [i for i, m in enumerate(morphs) if m["kind"] in ("vertex", "group")]
     morph_lookup = {}
     shape_keys_created = 0
-    if shape_morphs and vertices:
-        basis = mesh_obj.shape_key_add(name="Basis", from_mix=False)
-        n_verts = len(vertices)
+    if shape_morphs and n_verts:
+        basis = mesh_obj.shape_key_add(name="Basis", from_mix=False); basis.value = 0.0
         base_np = np.empty(n_verts * 3, dtype=np.float32)
         basis.data.foreach_get("co", base_np)
         base_np = base_np.reshape((n_verts, 3))
         group_memo = {}
-        # Pre-extract vertex morph arrays once so group morphs reuse them without rescanning dicts.
-        vertex_morph_arrays = {}
-        for idx, m in enumerate(morphs):
-            if m["kind"] == "vertex" and m["offsets"]:
-                pairs = [(off["vertex"], _axes(off["offset"], scale)) for off in m["offsets"] if 0 <= off["vertex"] < n_verts]
-                if pairs:
-                    vertex_morph_arrays[idx] = (
-                        np.asarray([p[0] for p in pairs], dtype=np.int32),
-                        np.asarray([p[1] for p in pairs], dtype=np.float32),
-                    )
+        vertex_morph_arrays = prep["vertex_morph_arrays"]
         for index in shape_morphs:
             parts = {index: 1.0} if morphs[index]["kind"] == "vertex" else _expand_group(morphs, index, _memo=group_memo)
             if not parts:
                 count("empty_group_morphs")
                 continue
-            key = mesh_obj.shape_key_add(name=morph_names[index], from_mix=False)
+            key = mesh_obj.shape_key_add(name=morph_names[index], from_mix=False); key.value = 0.0
             shape_keys_created += 1
             for alias in (morphs[index].get("name"), morphs[index].get("name_en")):
                 if alias:
@@ -463,12 +453,14 @@ def build(context, data, name, folder, scale=DEFAULT_SCALE, english=False, _owne
         obj["pmx_scale"] = float(scale)
     if morph_lookup:
         mesh_obj["pmx_morph_map"] = json.dumps(morph_lookup, ensure_ascii=False)
-    return {"mesh": mesh_obj.name, "armature": arm_obj.name, "vertices": len(vertices), "faces": len(mesh.polygons),
+    return {"mesh": mesh_obj.name, "armature": arm_obj.name, "vertices": n_verts, "faces": len(mesh.polygons),
             "materials": material_names, "bones": len(bones), "shape_keys": shape_keys_created,
-            "missing_textures": missing, "not_carried": not_carried, "scale": scale}
+            "missing_textures": missing, "not_carried": not_carried, "scale": scale,
+            "welded_vertices_removed": prep["welded_removed"]}
 
 
-def import_file(context, path, scale=DEFAULT_SCALE, english=False):
+def import_file(context, path, scale=DEFAULT_SCALE, english=False, weld_vertices=True,
+                max_parent_levels=1, forbid_symlinks=False):
     """Read and build ``path``; PmxImportError (nothing added) when the file can't be read."""
     try:
         data = pmx_format.read(path)
@@ -478,7 +470,9 @@ def import_file(context, path, scale=DEFAULT_SCALE, english=False):
     owned = {"objects": [], "meshes": [], "armatures": [], "materials": [], "images": []}
     try:
         materials = material_display_sync.known()
-        result = build(context, data, name, os.path.dirname(path), scale=scale, english=english, _owned=owned)
+        result = build(context, data, name, os.path.dirname(path), scale=scale, english=english, _owned=owned,
+                       weld_vertices=weld_vertices, max_parent_levels=max_parent_levels,
+                       forbid_symlinks=forbid_symlinks)
         material_display_sync.sync_added(materials)   # Solid view shows what each new material's graph shows.
         return result
     except Exception as error:
@@ -493,3 +487,6 @@ def import_file(context, path, scale=DEFAULT_SCALE, english=False):
                     pass
         raise PmxImportError("The PMX file couldn't be built: %s" % (str(error)[:200] or type(error).__name__)) \
             from error
+
+
+import_pmx = import_file

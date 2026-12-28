@@ -1070,6 +1070,9 @@ const char *BKE_main_blendfile_path(const Main *bmain)
 
 const char *BKE_main_blendfile_path_from_global()
 {
+  if (G_MAIN == nullptr) {
+    return "";
+  }
   return BKE_main_blendfile_path(G_MAIN);
 }
 

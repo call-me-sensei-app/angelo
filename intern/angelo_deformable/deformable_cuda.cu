@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 
 namespace angelo_def {
 
@@ -38,7 +39,7 @@ struct CudaMeshletParams {
 struct CudaStepParams {
   int32_t num_verts, num_tris, num_hinges, num_edges, num_stitches, num_tets;
   int32_t col_num_tris, col_bvh_nodes, max_vt_pairs, max_ee_pairs;
-  int32_t init_mode, soft_attach, self_collision, enable_dat, has_floor, has_prev_col;
+  int32_t init_mode, soft_attach, self_collision, enable_dat, has_floor, joint_body_dat, has_prev_col;
   float sub_dt, inv_dt2, damp;
   float tri_ke, tri_ka, bend_k, tet_mu, tet_lam, stitch_k, attach_k;
   float gx, gy, gz, wx, wy, wz;
@@ -53,6 +54,9 @@ struct CudaStepParams {
   int32_t grab_count;
   float grab_tx, grab_ty, grab_tz;
   float grab_k, grab_max_f;
+  int32_t has_anchor_weights;
+  float settle_damping;
+  float vel_sleep_eps;
 };
 
 template<typename T>
@@ -113,7 +117,27 @@ __device__ inline float silu_f(float x) { return x / (1.0f + expf(-clampf(x, -40
 __device__ inline float gelu_f(float x) { return 0.5f * x * (1.0f + erff(x * 0.7071067811865475f)); }
 
 __device__ inline float3 closest_point_trid(float3 a, float3 b, float3 c, float3 p, float3 &bary) {
-  float3 ab = sub3d(b, a), ac = sub3d(c, a), ap = sub3d(p, a);
+  float3 ab = sub3d(b, a), ac = sub3d(c, a), bc = sub3d(c, b);
+  float l_ab = dot3d(ab, ab), l_ac = dot3d(ac, ac), l_bc = dot3d(bc, bc);
+  float max_e2 = fmaxf(l_ab, fmaxf(l_ac, l_bc));
+  if (max_e2 <= 1e-24f) { bary = make_float3(1.0f, 0.0f, 0.0f); return a; }
+  float3 cr = cross3d(ab, ac);
+  if (dot3d(cr, cr) <= 1e-12f * max_e2 * max_e2) {
+    if (l_ab >= l_ac && l_ab >= l_bc) {
+      float t = clampf(dot3d(sub3d(p, a), ab) / l_ab, 0.0f, 1.0f);
+      bary = make_float3(1.0f - t, t, 0.0f);
+      return add3d(a, mul3d(ab, t));
+    }
+    if (l_ac >= l_bc) {
+      float t = clampf(dot3d(sub3d(p, a), ac) / l_ac, 0.0f, 1.0f);
+      bary = make_float3(1.0f - t, 0.0f, t);
+      return add3d(a, mul3d(ac, t));
+    }
+    float t = clampf(dot3d(sub3d(p, b), bc) / l_bc, 0.0f, 1.0f);
+    bary = make_float3(0.0f, 1.0f - t, t);
+    return add3d(b, mul3d(bc, t));
+  }
+  float3 ap = sub3d(p, a);
   float d1 = dot3d(ab, ap), d2 = dot3d(ac, ap);
   if (d1 <= 0.0f && d2 <= 0.0f) { bary = make_float3(1.0f, 0.0f, 0.0f); return a; }
   float3 bp = sub3d(p, b);
@@ -121,7 +145,7 @@ __device__ inline float3 closest_point_trid(float3 a, float3 b, float3 c, float3
   if (d3 >= 0.0f && d4 <= d3) { bary = make_float3(0.0f, 1.0f, 0.0f); return b; }
   float vc = d1 * d4 - d3 * d2;
   if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
-    float v = d1 / fmaxf(d1 - d3, 1e-12f);
+    float v = d1 / fmaxf(d1 - d3, 1e-30f);
     bary = make_float3(1.0f - v, v, 0.0f);
     return add3d(a, mul3d(ab, v));
   }
@@ -130,17 +154,17 @@ __device__ inline float3 closest_point_trid(float3 a, float3 b, float3 c, float3
   if (d6 >= 0.0f && d5 <= d6) { bary = make_float3(0.0f, 0.0f, 1.0f); return c; }
   float vb = d5 * d2 - d1 * d6;
   if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
-    float w = d2 / fmaxf(d2 - d6, 1e-12f);
+    float w = d2 / fmaxf(d2 - d6, 1e-30f);
     bary = make_float3(1.0f - w, 0.0f, w);
     return add3d(a, mul3d(ac, w));
   }
   float va = d3 * d6 - d5 * d4;
   if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
-    float w = (d4 - d3) / fmaxf((d4 - d3) + (d5 - d6), 1e-12f);
+    float w = (d4 - d3) / fmaxf((d4 - d3) + (d5 - d6), 1e-30f);
     bary = make_float3(0.0f, 1.0f - w, w);
-    return add3d(b, mul3d(sub3d(c, b), w));
+    return add3d(b, mul3d(bc, w));
   }
-  float denom = 1.0f / fmaxf(va + vb + vc, 1e-12f);
+  float denom = 1.0f / fmaxf(va + vb + vc, 1e-30f);
   float v = vb * denom, w = vc * denom;
   bary = make_float3(1.0f - v - w, v, w);
   return add3d(add3d(a, mul3d(ab, v)), mul3d(ac, w));
@@ -149,13 +173,13 @@ __device__ inline float3 closest_point_trid(float3 a, float3 b, float3 c, float3
 __device__ inline void closest_ee_d(float3 a, float3 b, float3 c, float3 d, float &s, float &t) {
   float3 d1 = sub3d(b, a), d2 = sub3d(d, c), r = sub3d(a, c);
   float e1 = dot3d(d1, d1), e2 = dot3d(d2, d2), f = dot3d(d2, r);
-  if (e1 <= 1e-12f && e2 <= 1e-12f) { s = 0.0f; t = 0.0f; return; }
-  if (e1 <= 1e-12f) { s = 0.0f; t = clampf(f / e2, 0.0f, 1.0f); return; }
+  if (e1 <= 1e-18f && e2 <= 1e-18f) { s = 0.0f; t = 0.0f; return; }
+  if (e1 <= 1e-18f) { s = 0.0f; t = clampf(f / e2, 0.0f, 1.0f); return; }
   float cv = dot3d(d1, r);
-  if (e2 <= 1e-12f) { t = 0.0f; s = clampf(-cv / e1, 0.0f, 1.0f); return; }
+  if (e2 <= 1e-18f) { t = 0.0f; s = clampf(-cv / e1, 0.0f, 1.0f); return; }
   float bv = dot3d(d1, d2);
   float denom = e1 * e2 - bv * bv;
-  s = (denom > 1e-12f) ? clampf((bv * f - cv * e2) / denom, 0.0f, 1.0f) : 0.0f;
+  s = (denom > 1e-7f * e1 * e2) ? clampf((bv * f - cv * e2) / denom, 0.0f, 1.0f) : 0.0f;
   t = (bv * s + f) / e2;
   if (t < 0.0f) { t = 0.0f; s = clampf(-cv / e1, 0.0f, 1.0f); }
   else if (t > 1.0f) { t = 1.0f; s = clampf((bv - cv) / e1, 0.0f, 1.0f); }
@@ -261,15 +285,17 @@ __global__ void cu_predict_step(
   float3 target = inert;
   if (u.init_mode == 2) {
     target = add3d(inert, mul3d(make_float3(u.gx, u.gy, u.gz), u.sub_dt * u.sub_dt));
-  } else if (u.init_mode == 1) {
+  } else if (u.init_mode == 1 || u.init_mode == 3) {
     float gstep = fabsf(u.gz) * u.sub_dt * u.sub_dt;
     float dz = clampf((pv.z - vi.z) * u.sub_dt, 0.0f, gstep);
-    target.z = inert.z - dz;
+    target.z = (u.init_mode == 3) ? (inert.z + 0.5f * (u.gz * u.sub_dt * u.sub_dt - dz)) : (inert.z - dz);
   }
   if (u.soft_attach == 0 && pinned[i] != 0) {
     float3 pt = ld3(pin_targets, i);
     inert = pt;
     target = pt;
+  } else if (u.has_floor != 0 && target.z < u.floor_z) {
+    target.z = u.floor_z;
   }
   st3(x_inert, i, inert);
   st3(x_cand, i, target);
@@ -291,7 +317,7 @@ __global__ void cu_body_bvh_query(
   float3 best_pt = make_float3(0.0f, 0.0f, 0.0f);
   float3 best_bary = make_float3(1.0f, 0.0f, 0.0f);
 
-  int stack[48];
+  int stack[128];
   int sp = 0;
   stack[sp++] = 0;
   while (sp > 0) {
@@ -320,11 +346,11 @@ __global__ void cu_body_bvh_query(
       float dl = box_dist_sq_cu(nodes[nd.left], p);
       float dr = box_dist_sq_cu(nodes[nd.right], p);
       if (dl < dr) {
-        if (dr < best_d2 && sp < 47) stack[sp++] = nd.right;
-        if (dl < best_d2 && sp < 47) stack[sp++] = nd.left;
+        if (dr < best_d2 && sp < 127) stack[sp++] = nd.right;
+        if (dl < best_d2 && sp < 127) stack[sp++] = nd.left;
       } else {
-        if (dl < best_d2 && sp < 47) stack[sp++] = nd.left;
-        if (dr < best_d2 && sp < 47) stack[sp++] = nd.right;
+        if (dl < best_d2 && sp < 127) stack[sp++] = nd.left;
+        if (dr < best_d2 && sp < 127) stack[sp++] = nd.right;
       }
     }
   }
@@ -347,7 +373,8 @@ __global__ void cu_body_bvh_query(
       float3 pb = ld3(col_prev_verts, i1);
       float3 pc = ld3(col_prev_verts, i2);
       float3 prev_pt = add3d(add3d(mul3d(pa, best_bary.x), mul3d(pb, best_bary.y)), mul3d(pc, best_bary.z));
-      disp = sub3d(best_pt, prev_pt);
+      /* Scale to per-substep displacement at contact generation (parity with CPU & Metal). */
+      disp = mul3d(sub3d(best_pt, prev_pt), u.inv_substeps);
     }
     st3(body_pts, vi, best_pt);
     st3(body_nrm, vi, nrm);
@@ -586,6 +613,7 @@ __global__ void cu_ml_finalize(CudaMeshletParams m, uint32_t *cfl_state) {
 __global__ void cu_vertex_grad_init(
     CudaStepParams u, const float *x, const float *x_inert, const float *x_prev_sub,
     const float *mass, const uint8_t *pinned, const float *pin_targets,
+    const float *anchor_weights, const float *anchor_targets,
     const float *body_pts, const float *body_nrm, const float *body_disp, const uint8_t *body_valid,
     float *grad, float *diag_h) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -607,6 +635,20 @@ __global__ void cu_vertex_grad_init(
     }
     g = add3d(g, mul3d(diff, k_eff));
     dh += k_eff;
+  } else if (u.has_anchor_weights != 0 && pinned[i] == 0) {
+    float aw = anchor_weights[i];
+    if (aw > 0.0f && u.attach_k > 0.0f) {
+      float3 diff = sub3d(xi, ld3(anchor_targets, i));
+      float k_anc = u.attach_k * aw;
+      if (u.attach_max_force > 0.0f) {
+        float dist = len3d(diff);
+        if (dist * k_anc > u.attach_max_force && dist > 1e-8f) {
+          k_anc = u.attach_max_force / dist;
+        }
+      }
+      g = add3d(g, mul3d(diff, k_anc));
+      dh += k_anc;
+    }
   }
   if (body_valid[i] != 0) {
     float3 bp = ld3(body_pts, i);
@@ -618,8 +660,13 @@ __global__ void cu_vertex_grad_init(
       dh += u.body_stiffness;
       if (u.body_friction > 0.0f) {
         float3 xp = ld3(x_prev_sub, i);
-        float3 bd = mul3d(ld3(body_disp, i), u.inv_substeps);
-        g = add3d(g, friction_grad_cu(sub3d(sub3d(xi, xp), bd), bn, u.body_friction * load, 1e-3f));
+        float3 bd = ld3(body_disp, i);
+        float3 rel = sub3d(sub3d(xi, xp), bd);
+        float mu_load = u.body_friction * load;
+        g = add3d(g, friction_grad_cu(rel, bn, mu_load, 1e-3f));
+        float3 tang = sub3d(rel, mul3d(bn, dot3d(rel, bn)));
+        float t_len = len3d(tang);
+        dh += (t_len < 1e-3f) ? (2.0f * mu_load / 1e-3f) : (mu_load / t_len);
       }
     }
   }
@@ -762,9 +809,15 @@ __global__ void cu_cloth_bend_grad(
   atomic_add_v3d(grad, i1, neg3d(add3d(gc, gd)));
   atomic_add_v3d(grad, i2, sub3d(add3d(ga, gd), ge));
   atomic_add_v3d(grad, i3, add3d(add3d(gb, gc), ge));
-  float kh = (b_base * nl_h) / fmaxf(al + bl, 1e-5f);
-  atomicAdd(&diag_h[i0], kh); atomicAdd(&diag_h[i1], kh);
-  atomicAdd(&diag_h[i2], kh); atomicAdd(&diag_h[i3], kh);
+  float h1 = fminf(el / al, 1e4f);
+  float h2 = fminf(el / bl, 1e4f);
+  float s_inv = 2.0f * (h1 + h2);
+  float b_h = b_base * nl_h;
+  float kh0 = b_h * s_inv * h1;
+  float kh1 = b_h * s_inv * h2;
+  float kh23 = b_h * s_inv * 0.5f * (h1 + h2);
+  atomicAdd(&diag_h[i0], kh0); atomicAdd(&diag_h[i1], kh1);
+  atomicAdd(&diag_h[i2], kh23); atomicAdd(&diag_h[i3], kh23);
 }
 
 __global__ void cu_tet_grad(
@@ -822,8 +875,8 @@ __global__ void cu_stitch_grad(
   }
   atomic_add_v3d(grad, a, neg3d(gs));
   atomic_add_v3d(grad, b, gs);
-  atomicAdd(&diag_h[a], keff);
-  atomicAdd(&diag_h[b], keff);
+  atomicAdd(&diag_h[a], 2.0f * keff);
+  atomicAdd(&diag_h[b], 2.0f * keff);
 }
 
 __global__ void cu_grab_grad(
@@ -875,22 +928,29 @@ __global__ void cu_self_vt_grad(
     if (load > 0.0f && dist > 1e-8f) {
       float3 n = mul3d(sep, 1.0f / dist);
       float3 gn = mul3d(n, -load);
+      float fh = 0.0f;
       if (u.self_friction > 0.0f) {
         float3 dv = sub3d(pv, ld3(x_prev_sub, vi));
         float3 dt0 = sub3d(a, ld3(x_prev_sub, t0));
         float3 dt1 = sub3d(b, ld3(x_prev_sub, t1));
         float3 dt2 = sub3d(c, ld3(x_prev_sub, t2));
         float3 dtri = add3d(add3d(mul3d(dt0, bary.x), mul3d(dt1, bary.y)), mul3d(dt2, bary.z));
-        gn = add3d(gn, friction_grad_cu(sub3d(dv, dtri), n, u.self_friction * load, 1e-3f));
+        float3 rel = sub3d(dv, dtri);
+        float mu_load = u.self_friction * load;
+        gn = add3d(gn, friction_grad_cu(rel, n, mu_load, 1e-3f));
+        float3 tang = sub3d(rel, mul3d(n, dot3d(rel, n)));
+        float t_len = len3d(tang);
+        fh = (t_len < 1e-3f) ? (2.0f * mu_load / 1e-3f) : (mu_load / t_len);
       }
       atomic_add_v3d(grad, vi, gn);
       atomic_add_v3d(grad, t0, mul3d(gn, -bary.x));
       atomic_add_v3d(grad, t1, mul3d(gn, -bary.y));
       atomic_add_v3d(grad, t2, mul3d(gn, -bary.z));
-      atomicAdd(&diag_h[vi], u.self_stiffness);
-      atomicAdd(&diag_h[t0], u.self_stiffness * (bary.x * bary.x));
-      atomicAdd(&diag_h[t1], u.self_stiffness * (bary.y * bary.y));
-      atomicAdd(&diag_h[t2], u.self_stiffness * (bary.z * bary.z));
+      float k_vt = 2.0f * (u.self_stiffness + fh);
+      atomicAdd(&diag_h[vi], k_vt);
+      atomicAdd(&diag_h[t0], k_vt * bary.x);
+      atomicAdd(&diag_h[t1], k_vt * bary.y);
+      atomicAdd(&diag_h[t2], k_vt * bary.z);
     }
   }
 }
@@ -917,10 +977,11 @@ __global__ void cu_self_ee_grad(
       atomic_add_v3d(grad, a1, mul3d(gn, s));
       atomic_add_v3d(grad, b0, mul3d(gn, t - 1.0f));
       atomic_add_v3d(grad, b1, mul3d(gn, -t));
-      atomicAdd(&diag_h[a0], u.self_stiffness * ((1.0f - s) * (1.0f - s)));
-      atomicAdd(&diag_h[a1], u.self_stiffness * (s * s));
-      atomicAdd(&diag_h[b0], u.self_stiffness * ((1.0f - t) * (1.0f - t)));
-      atomicAdd(&diag_h[b1], u.self_stiffness * (t * t));
+      float k_ee = 2.0f * u.self_stiffness;
+      atomicAdd(&diag_h[a0], k_ee * (1.0f - s));
+      atomicAdd(&diag_h[a1], k_ee * s);
+      atomicAdd(&diag_h[b0], k_ee * (1.0f - t));
+      atomicAdd(&diag_h[b1], k_ee * t);
     }
   }
 }
@@ -1143,9 +1204,11 @@ __global__ void cu_scale_head_apply(
 
 __global__ void cu_dir_head_finish(
     CudaStepParams u, int32_t write_cand, const float *dh, const float *dir2_w, const float *dir2_b,
-    const float *exp_scale, const uint8_t *pinned, const float *x, float *out_dx, float *x_cand) {
+    const float *exp_scale, const uint8_t *pinned, const float *x, float *out_dx, float *x_cand,
+    const float *grad, const float *diag_h, uint8_t *proj_flag) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= u.num_verts) return;
+  if (write_cand != 0) proj_flag[i] = 0;
   if (pinned[i] != 0 && u.soft_attach == 0) {
     st3(out_dx, i, make_float3(0.0f, 0.0f, 0.0f));
     if (write_cand != 0) st3(x_cand, i, ld3(x, i));
@@ -1163,8 +1226,17 @@ __global__ void cu_dir_head_finish(
   float3 dz = from_yup(dy);
   st3(out_dx, i, dz);
   if (write_cand != 0) {
+    if (u.num_tets == 0) {
+      float3 step = mul3d(ld3(grad, i), -0.65f / fmaxf(diag_h[i], 1e-4f));
+      step = mul3d(step, fminf(1.0f, 0.04f / fmaxf(len3d(step), 1e-12f)));
+      float3 err = sub3d(dz, step);
+      dz = add3d(step, mul3d(err, fminf(1.0f, 0.5f * len3d(step) / fmaxf(len3d(err), 1e-12f))));
+    }
     float3 xc = add3d(ld3(x, i), dz);
-    if (u.has_floor != 0 && xc.z < u.floor_z && (u.soft_attach != 0 || pinned[i] == 0)) xc.z = u.floor_z;
+    if (u.has_floor != 0 && xc.z < u.floor_z && (u.soft_attach != 0 || pinned[i] == 0)) {
+      xc.z = u.floor_z;
+      proj_flag[i] = 1;
+    }
     st3(x_cand, i, xc);
   }
 }
@@ -1173,9 +1245,10 @@ __global__ void cu_dir_head_finish(
 
 __global__ void cu_analytical_step(
     CudaStepParams u, const float *x, const float *grad, const float *diag_h,
-    const uint8_t *pinned, float *x_cand, const float *x_prev_iter) {
+    const uint8_t *pinned, float *x_cand, const float *x_prev_iter, uint8_t *proj_flag) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= u.num_verts) return;
+  proj_flag[i] = 0;
   float3 xi = ld3(x, i);
   if (u.soft_attach == 0 && pinned[i] != 0) { st3(x_cand, i, xi); return; }
   float inv_h = -0.65f / fmaxf(diag_h[i], 1e-4f);
@@ -1192,19 +1265,23 @@ __global__ void cu_analytical_step(
     if (sl > 0.04f) x_cheb = add3d(xi, mul3d(sc, 0.04f / sl));
     xc = x_cheb;
   }
-  if (u.has_floor != 0 && xc.z < u.floor_z) xc.z = u.floor_z;
+  if (u.has_floor != 0 && xc.z < u.floor_z) {
+    xc.z = u.floor_z;
+    proj_flag[i] = 1;
+  }
   st3(x_cand, i, xc);
 }
 
 __global__ void cu_strain_accum(
     CudaStepParams u, const float *x_cand, const float *mass, const uint8_t *pinned,
     const int32_t *edges, const float *edge_rest, const uint8_t *edge_dead,
-    float *dx_acc, uint32_t *deg_acc) {
+    int32_t pass, const uint32_t *wake_cur, float *dx_acc, uint32_t *deg_acc) {
   int ei = blockIdx.x * blockDim.x + threadIdx.x;
   if (ei >= u.num_edges || (edge_dead && edge_dead[ei] != 0)) return;
   float rl = edge_rest[ei];
   if (rl <= 1e-6f) return;
   int a = edges[ei * 2 + 0], b = edges[ei * 2 + 1];
+  if (pass > 0 && wake_cur[a] == 0u && wake_cur[b] == 0u) return;
   float wa = (u.soft_attach == 0 && pinned[a] != 0) ? 0.0f : (1.0f / fmaxf(mass[a], 1e-7f));
   float wb = (u.soft_attach == 0 && pinned[b] != 0) ? 0.0f : (1.0f / fmaxf(mass[b], 1e-7f));
   float wsum = wa + wb;
@@ -1225,35 +1302,62 @@ __global__ void cu_strain_accum(
   }
 }
 
-__global__ void cu_strain_apply(int32_t num_verts, float *x_cand, const float *dx_acc, const uint32_t *deg_acc) {
+__global__ void cu_strain_apply(
+    CudaStepParams u, float *x_cand, const float *dx_acc, const uint32_t *deg_acc,
+    uint32_t *wake_next, const uint8_t *pinned, uint8_t *proj_flag) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i >= num_verts) return;
+  if (i >= u.num_verts) return;
   uint32_t deg = deg_acc[i];
   if (deg == 0u) return;
   float s = fminf(1.0f, 1.45f / static_cast<float>(deg));
-  st3(x_cand, i, add3d(ld3(x_cand, i), mul3d(ld3(dx_acc, i), s)));
+  float3 xn = add3d(ld3(x_cand, i), mul3d(ld3(dx_acc, i), s));
+  if (u.has_floor != 0 && xn.z < u.floor_z && (u.soft_attach != 0 || pinned[i] == 0)) {
+    xn.z = u.floor_z;
+  }
+  st3(x_cand, i, xn);
+  wake_next[i] = 1u;
+  proj_flag[i] = 1;
 }
 
 __global__ void cu_dat_init_body(
     CudaStepParams u, const float *x, float *x_cand, const uint8_t *pinned,
     const float *body_pts, const float *body_nrm, const uint8_t *body_valid,
-    uint32_t *frac, uint32_t *trunc_count) {
+    const float *body_disp, uint32_t *frac, uint32_t *trunc_count, uint8_t *proj_flag) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= u.num_verts) return;
   float f = 1.0f;
   if (u.enable_dat != 0 && body_valid[i] != 0 && (u.soft_attach != 0 || pinned[i] == 0)) {
     float3 xi = ld3(x, i), xc = ld3(x_cand, i);
     float3 bp = ld3(body_pts, i), bn = ld3(body_nrm, i);
+    float3 bd = (u.joint_body_dat != 0) ? ld3(body_disp, i) : make_float3(0.0f, 0.0f, 0.0f);
     float3 plane_pt = add3d(bp, mul3d(bn, u.body_thickness));
     float gap_cur = dot3d(sub3d(xi, plane_pt), bn);
     float gap_cand = dot3d(sub3d(xc, plane_pt), bn);
     if (gap_cand < 0.0f) {
-      if (gap_cur > 1e-7f) {
-        f = plane_truncation_cu(xi, sub3d(xc, xi), bn, plane_pt, u.dat_gamma, 1e-6f);
-      } else {
-        st3(x_cand, i, add3d(xc, mul3d(bn, -gap_cand)));
-        atomicAdd(trunc_count, 1u);
+      float gap_target = (gap_cur > 1e-4f)
+          ? ((1.0f - u.dat_gamma) * fminf(gap_cur, u.body_thickness * 0.25f))
+          : 0.0f;
+      float dn = gap_target - gap_cand;
+      float3 xc_proj = add3d(xc, mul3d(bn, dn));
+      if (u.joint_body_dat != 0 && dot3d(bd, bn) > 0.0f) {
+        float gap_m = dot3d(sub3d(xc_proj, add3d(plane_pt, bd)), bn);
+        if (gap_m < 0.0f) {
+          dn += -gap_m;
+          xc_proj = add3d(xc_proj, mul3d(bn, -gap_m));
+        }
       }
+      if (u.body_friction > 0.0f && dn > 0.0f) {
+        float3 rel_t = sub3d(sub3d(xc_proj, xi), bd);
+        rel_t = sub3d(rel_t, mul3d(bn, dot3d(rel_t, bn)));
+        float t_len = len3d(rel_t);
+        if (t_len > 1e-8f) {
+          float scale = fminf(1.0f, (u.body_friction * dn) / t_len);
+          xc_proj = sub3d(xc_proj, mul3d(rel_t, scale));
+        }
+      }
+      st3(x_cand, i, xc_proj);
+      proj_flag[i] = 1;
+      atomicAdd(trunc_count, 1u);
     }
   }
   frac[i] = __float_as_uint(f);
@@ -1318,7 +1422,8 @@ __global__ void cu_dat_ee_clip(
 
 __global__ void cu_dat_apply_history(
     CudaStepParams u, float *x, const float *x_cand, const float *grad,
-    const uint32_t *frac, float *hist_grad, float *hist_dx, uint32_t *trunc_count, float *x_prev_iter) {
+    const uint32_t *frac, float *hist_grad, float *hist_dx, uint32_t *trunc_count, float *x_prev_iter,
+    const uint8_t *pinned, const uint8_t *proj_flag) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= u.num_verts) return;
   float3 xo = ld3(x, i);
@@ -1327,7 +1432,13 @@ __global__ void cu_dat_apply_history(
   bool clipped = (f < 0.9999f);
   float3 xn = clipped ? add3d(xo, mul3d(sub3d(xc, xo), f)) : xc;
   if (clipped) atomicAdd(trunc_count, 1u);
-  st3(x_prev_iter, i, clipped ? xn : xo);
+  bool floor_hit = false;
+  if (u.has_floor != 0 && xn.z < u.floor_z && (u.soft_attach != 0 || pinned[i] == 0)) {
+    xn.z = u.floor_z;
+    floor_hit = true;
+  }
+  bool projected = clipped || floor_hit || (proj_flag[i] != 0);
+  st3(x_prev_iter, i, projected ? xn : xo);
   st3(hist_dx, i, sub3d(xn, xo));
   st3(hist_grad, i, ld3(grad, i));
   st3(x, i, xn);
@@ -1349,7 +1460,7 @@ __global__ void cu_dat_predict_apply(
 
 __global__ void cu_update_vel(
     CudaStepParams u, const float *x, const float *x_prev_sub,
-    const uint8_t *pinned, float *vel, float *prev_vel) {
+    const uint8_t *pinned, const uint8_t *proj_flag, float *vel, float *prev_vel) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= u.num_verts) return;
   st3(prev_vel, i, ld3(vel, i));
@@ -1358,7 +1469,14 @@ __global__ void cu_update_vel(
     return;
   }
   float3 v = mul3d(sub3d(ld3(x, i), ld3(x_prev_sub, i)), 1.0f / fmaxf(u.sub_dt, 1e-6f));
+  if (u.settle_damping > 0.0f && proj_flag[i] != 0) {
+    v = mul3d(v, 1.0f - 0.85f * u.settle_damping);
+  }
   float spd = len3d(v);
+  if (u.vel_sleep_eps > 0.0f && spd < u.vel_sleep_eps) {
+    v = mul3d(v, spd / u.vel_sleep_eps);
+    spd = len3d(v);
+  }
   if (spd > 6.0f) v = mul3d(v, 6.0f / spd);
   st3(vel, i, v);
 }
@@ -1377,11 +1495,13 @@ struct CudaContext {
   /* Dynamic vertex state */
   float *d_pos = nullptr, *d_prev_sub = nullptr, *d_prev_iter = nullptr, *d_inert = nullptr, *d_cand = nullptr;
   float *d_sl_dx = nullptr;
-  uint32_t *d_sl_cnt = nullptr;
+  uint32_t *d_sl_cnt = nullptr, *d_sl_wake = nullptr;
+  uint8_t *d_proj_flag = nullptr;
   int32_t *d_grab_verts = nullptr;
   float *d_grab_weights = nullptr, *d_grab_offsets = nullptr;
   float *d_vel = nullptr, *d_prev_vel = nullptr;
   float *d_mass = nullptr, *d_pin_targets = nullptr, *d_stiff_sc = nullptr, *d_bend_sc = nullptr;
+  float *d_anchor_weights = nullptr, *d_anchor_targets = nullptr;
   float *d_grad = nullptr, *d_diag_h = nullptr;
   float *d_hist_grad = nullptr, *d_hist_dx = nullptr, *d_dx_tmp = nullptr;
   float *d_rms = nullptr, *d_log_scale = nullptr, *d_exp_scale = nullptr, *d_pooled = nullptr;
@@ -1419,6 +1539,9 @@ struct CudaContext {
   float *d_pos_snap = nullptr;
   uint32_t *d_cfl_state = nullptr;
   int32_t max_vt_pairs = 0, max_ee_pairs = 0;
+  float last_broad_r = -1.0f;
+  uint32_t host_cfl_age = 0u;
+  bool cfl_age_sync_pending = false;
 
   /* 113K Learned Optimizer weights & activations */
   bool use_fp16_tc = false;
@@ -1521,7 +1644,7 @@ static void launch_neural_pass(
   cu_add_bias_silu<<<div_up(V * 96, 256), 256, 0, s>>>(V, 96, ctx->a_h1, ctx->w_dir0_b);
   cu_dir_head_finish<<<div_up(V, 128), 128, 0, s>>>(
       u, write_cand, ctx->a_h1, ctx->w_dir2_w, ctx->w_dir2_b, ctx->d_exp_scale,
-      ctx->d_pinned, ctx->d_pos, ctx->d_dx_tmp, ctx->d_cand);
+      ctx->d_pinned, ctx->d_pos, ctx->d_dx_tmp, ctx->d_cand, ctx->d_grad, ctx->d_diag_h, ctx->d_proj_flag);
 }
 
 static void launch_meshlet_broadphase(
@@ -1529,6 +1652,14 @@ static void launch_meshlet_broadphase(
   const auto &ml = st.meshlet;
   cudaStream_t s = ctx->stream;
   const float broad_r = std::max(radius * 1.95f, 0.014f);
+  if (std::fabs(broad_r - ctx->last_broad_r) > 1e-6f) {
+    force_rebuild = true;
+    ctx->last_broad_r = broad_r;
+  }
+  if (ctx->cfl_age_sync_pending) {
+    cudaMemcpyAsync(ctx->d_cfl_state + 3, &ctx->host_cfl_age, sizeof(uint32_t), cudaMemcpyHostToDevice, s);
+    ctx->cfl_age_sync_pending = false;
+  }
   const float cfl_t = 0.38f * std::max(radius, broad_r - radius);
   CudaMeshletParams m{
       ctx->V, st.num_tris, st.num_edges,
@@ -1601,6 +1732,8 @@ CudaContext *cuda_create(CoreState &st) {
   ctx->d_cand = cu_alloc<float>(static_cast<size_t>(V) * 3);
   ctx->d_sl_dx = cu_alloc<float>(static_cast<size_t>(V) * 3);
   ctx->d_sl_cnt = cu_alloc<uint32_t>(V);
+  ctx->d_sl_wake = cu_alloc<uint32_t>(static_cast<size_t>(V) * 2);
+  ctx->d_proj_flag = cu_alloc<uint8_t>(V);
   ctx->d_grab_verts = cu_alloc<int32_t>(st.grab_verts.size(), st.grab_verts.data());
   ctx->d_grab_weights = cu_alloc<float>(st.grab_weights.size(), st.grab_weights.data());
   ctx->d_grab_offsets = cu_alloc<float>(st.grab_offsets.size(), st.grab_offsets.data());
@@ -1609,6 +1742,8 @@ CudaContext *cuda_create(CoreState &st) {
   ctx->d_mass = cu_alloc<float>(st.mass.size(), st.mass.data());
   ctx->d_pinned = cu_alloc<uint8_t>(st.pinned.size(), st.pinned.data());
   ctx->d_pin_targets = cu_alloc<float>(st.pin_targets.size(), st.pin_targets.data());
+  ctx->d_anchor_weights = cu_alloc<float>(st.anchor_weights.size(), st.anchor_weights.data());
+  ctx->d_anchor_targets = cu_alloc<float>(st.anchor_targets.size(), st.anchor_targets.data());
   ctx->d_stiff_sc = cu_alloc<float>(st.stiff_scale.size(), st.stiff_scale.data());
   ctx->d_bend_sc = cu_alloc<float>(st.bend_scale.size(), st.bend_scale.data());
   ctx->d_grad = cu_alloc<float>(static_cast<size_t>(V) * 3);
@@ -1747,14 +1882,43 @@ CudaContext *cuda_create(CoreState &st) {
     }
   }
 
-  if (!ctx->d_pos || !ctx->d_grad || !ctx->d_mass || !ctx->d_diag_h ||
-      !ctx->d_sl_dx || !ctx->d_sl_cnt || !ctx->d_grab_verts || !ctx->d_grab_weights || !ctx->d_grab_offsets ||
+  const bool weights_ok = !ctx->has_weights || (
+      ctx->w_enc0_w && ctx->w_enc0_b && ctx->w_enc2_w && ctx->w_enc2_b &&
+      ctx->w_norm1_w && ctx->w_norm1_b && ctx->w_proj_w && ctx->w_proj_b &&
+      ctx->w_norm2_w && ctx->w_norm2_b && ctx->w_mlp0_w && ctx->w_mlp0_b &&
+      ctx->w_mlp2_w && ctx->w_mlp2_b && ctx->w_out_w && ctx->w_out_b &&
+      ctx->w_dir0_w && ctx->w_dir0_b && ctx->w_dir2_w && ctx->w_dir2_b &&
+      ctx->w_scale0_w && ctx->w_scale0_b && ctx->w_scale2_w && ctx->w_scale2_b &&
+      ctx->a_h1 && ctx->a_h && ctx->a_n1 && ctx->a_m && ctx->a_mlp);
+  const bool ml_ok =
+      (ml.ml_tri_off.empty() || ctx->d_ml_off) && (ml.ml_tri_cnt.empty() || ctx->d_ml_cnt) &&
+      (ml.ml_tris.empty() || ctx->d_ml_tris) && (ml.ml_edge_off.empty() || ctx->d_ml_e_off) &&
+      (ml.ml_edge_cnt.empty() || ctx->d_ml_e_cnt) && (ml.ml_edges.empty() || ctx->d_ml_edges) &&
+      (ml.vert_graph8.empty() || ctx->d_vg8) && (ml.face_adj4.empty() || ctx->d_fa4) &&
+      (ml.edge_adj8.empty() || ctx->d_ea8) && (ml.vert_excl_off.empty() || ctx->d_excl_off) &&
+      (ml.vert_excl_tris.empty() || ctx->d_excl_tris) && (ml.edge_excl_off.empty() || ctx->d_e_excl_off) &&
+      (ml.edge_excl_edges.empty() || ctx->d_e_excl_edges) &&
+      ctx->d_ml_boxes && ctx->d_sb_boxes && ctx->d_ml_e_boxes && ctx->d_sb_e_boxes && ctx->d_pos_snap;
+  if (!ctx->d_pos || !ctx->d_prev_sub || !ctx->d_prev_iter || !ctx->d_inert || !ctx->d_cand ||
+      !ctx->d_vel || !ctx->d_prev_vel || !ctx->d_pinned || !ctx->d_pin_targets ||
+      !ctx->d_anchor_weights || !ctx->d_anchor_targets ||
+      !ctx->d_stiff_sc || !ctx->d_bend_sc ||
+      !ctx->d_hist_grad || !ctx->d_hist_dx || !ctx->d_dx_tmp || !ctx->d_frac || !ctx->d_trunc_cnt ||
+      !ctx->d_rms || !ctx->d_log_scale || !ctx->d_exp_scale || !ctx->d_pooled ||
+      !ctx->d_grad || !ctx->d_mass || !ctx->d_diag_h ||
+      !ctx->d_sl_dx || !ctx->d_sl_cnt || !ctx->d_sl_wake || !ctx->d_proj_flag ||
+      !ctx->d_grab_verts || !ctx->d_grab_weights || !ctx->d_grab_offsets ||
+      !ctx->d_body_pts || !ctx->d_body_nrm || !ctx->d_body_disp || !ctx->d_body_valid ||
+      !ctx->d_col_nodes || !ctx->d_col_order || !ctx->d_col_tris || !ctx->d_col_verts || !ctx->d_col_prev_verts ||
+      (!st.csr_row_ptr.empty() && !ctx->d_csr_row) || (!st.csr_nbrs.empty() && !ctx->d_csr_nbr) ||
       (st.num_tris > 0 && (!ctx->d_tris || !ctx->d_tri_dm || !ctx->d_tri_area || !ctx->d_tri_ortho || !ctx->d_torn_faces)) ||
+      (st.num_hinges > 0 && (!ctx->d_hinges || !ctx->d_hinge_rest || !ctx->d_hinge_wt)) ||
       (st.num_edges > 0 && (!ctx->d_edges || !ctx->d_edge_rest || !ctx->d_edge_dead)) ||
       (st.num_stitches > 0 && (!ctx->d_stitches || !ctx->d_stitch_rest || !ctx->d_stitch_scale)) ||
+      (st.num_tets > 0 && (!ctx->d_tets || !ctx->d_tet_dm || !ctx->d_tet_vol)) ||
       !ctx->d_vt_knn || !ctx->d_vt_knn_next ||
       !ctx->d_ee_knn || !ctx->d_ee_knn_next || !ctx->d_vt_pairs || !ctx->d_ee_pairs ||
-      !ctx->d_cfl_state || (ctx->has_weights && (!ctx->a_h1 || !ctx->a_mlp))) {
+      !ctx->d_cfl_state || !ml_ok || !weights_ok) {
     cuda_destroy(ctx);
     return nullptr;
   }
@@ -1765,10 +1929,11 @@ void cuda_destroy(CudaContext *ctx) {
   if (!ctx) return;
   if (ctx->stream) cudaStreamSynchronize(ctx->stream);
   cudaFree(ctx->d_pos); cudaFree(ctx->d_prev_sub); cudaFree(ctx->d_prev_iter); cudaFree(ctx->d_inert); cudaFree(ctx->d_cand);
-  cudaFree(ctx->d_sl_dx); cudaFree(ctx->d_sl_cnt);
+  cudaFree(ctx->d_sl_dx); cudaFree(ctx->d_sl_cnt); cudaFree(ctx->d_sl_wake); cudaFree(ctx->d_proj_flag);
   cudaFree(ctx->d_grab_verts); cudaFree(ctx->d_grab_weights); cudaFree(ctx->d_grab_offsets);
   cudaFree(ctx->d_vel); cudaFree(ctx->d_prev_vel);
   cudaFree(ctx->d_mass); cudaFree(ctx->d_pinned); cudaFree(ctx->d_pin_targets);
+  cudaFree(ctx->d_anchor_weights); cudaFree(ctx->d_anchor_targets);
   cudaFree(ctx->d_stiff_sc); cudaFree(ctx->d_bend_sc);
   cudaFree(ctx->d_grad); cudaFree(ctx->d_diag_h);
   cudaFree(ctx->d_hist_grad); cudaFree(ctx->d_hist_dx); cudaFree(ctx->d_dx_tmp);
@@ -1806,13 +1971,13 @@ void cuda_destroy(CudaContext *ctx) {
   delete ctx;
 }
 
-void cuda_sync_colliders(CudaContext *ctx, const CoreState &st) {
-  if (!ctx) return;
-  cudaStreamSynchronize(ctx->stream);
-  ctx->col_bvh_nodes = static_cast<int32_t>(st.col_bvh.size());
-  ctx->col_num_tris = st.col_num_tris;
-  ctx->has_prev_col = (st.col_prev_verts.size() == st.col_verts.size() && !st.col_verts.empty());
-  if (ctx->col_bvh_nodes > 0) {
+bool cuda_sync_colliders(CudaContext *ctx, const CoreState &st) {
+  if (!ctx) return false;
+  if (cudaStreamSynchronize(ctx->stream) != cudaSuccess) return false;
+  const int32_t new_nodes = static_cast<int32_t>(st.col_bvh.size());
+  const int32_t new_tris = st.col_num_tris;
+  const bool new_prev = (st.col_prev_verts.size() == st.col_verts.size() && !st.col_verts.empty());
+  if (new_nodes > 0) {
     BvhNode *n_nodes = cu_alloc<BvhNode>(st.col_bvh.size(), st.col_bvh.data());
     int32_t *n_order = cu_alloc<int32_t>(st.col_tri_order.size(), st.col_tri_order.data());
     int32_t *n_tris = cu_alloc<int32_t>(st.col_tris.size(), st.col_tris.data());
@@ -1820,10 +1985,7 @@ void cuda_sync_colliders(CudaContext *ctx, const CoreState &st) {
     float *n_prev = st.col_prev_verts.empty() ? nullptr : cu_alloc<float>(st.col_prev_verts.size(), st.col_prev_verts.data());
     if (!n_nodes || !n_order || !n_tris || !n_verts || (!st.col_prev_verts.empty() && !n_prev)) {
       cudaFree(n_nodes); cudaFree(n_order); cudaFree(n_tris); cudaFree(n_verts); cudaFree(n_prev);
-      ctx->col_bvh_nodes = 0;
-      ctx->col_num_tris = 0;
-      ctx->has_prev_col = false;
-      return;
+      return false;
     }
     cudaFree(ctx->d_col_nodes); cudaFree(ctx->d_col_order); cudaFree(ctx->d_col_tris);
     cudaFree(ctx->d_col_verts); cudaFree(ctx->d_col_prev_verts);
@@ -1833,6 +1995,10 @@ void cuda_sync_colliders(CudaContext *ctx, const CoreState &st) {
     ctx->d_col_verts = n_verts;
     ctx->d_col_prev_verts = n_prev;
   }
+  ctx->col_bvh_nodes = new_nodes;
+  ctx->col_num_tris = new_tris;
+  ctx->has_prev_col = new_prev;
+  return true;
 }
 
 inline bool cu_check(CudaContext *ctx, cudaError_t err) {
@@ -1847,6 +2013,14 @@ void cuda_sync_pins(CudaContext *ctx, const CoreState &st) {
   if (!ctx) return;
   cu_check(ctx, cudaMemcpyAsync(ctx->d_pinned, st.pinned.data(), st.pinned.size(), cudaMemcpyHostToDevice, ctx->stream));
   cu_check(ctx, cudaMemcpyAsync(ctx->d_pin_targets, st.pin_targets.data(), st.pin_targets.size() * sizeof(float),
+                                cudaMemcpyHostToDevice, ctx->stream));
+}
+
+void cuda_sync_anchors(CudaContext *ctx, const CoreState &st) {
+  if (!ctx) return;
+  cu_check(ctx, cudaMemcpyAsync(ctx->d_anchor_weights, st.anchor_weights.data(), st.anchor_weights.size() * sizeof(float),
+                                cudaMemcpyHostToDevice, ctx->stream));
+  cu_check(ctx, cudaMemcpyAsync(ctx->d_anchor_targets, st.anchor_targets.data(), st.anchor_targets.size() * sizeof(float),
                                 cudaMemcpyHostToDevice, ctx->stream));
 }
 
@@ -1930,6 +2104,16 @@ void cuda_sync_grab(CudaContext *ctx, const CoreState &st) {
   }
 }
 
+void cuda_advance_sleep_cfl_age(CudaContext *ctx, int32_t substeps) {
+  if (!ctx || ctx->host_cfl_age == 0u) return;
+  uint32_t age = ctx->host_cfl_age;
+  for (int32_t s = 0; s < substeps; ++s) {
+    age = (age >= 6u) ? 1u : (age + 1u);
+  }
+  ctx->host_cfl_age = age;
+  ctx->cfl_age_sync_pending = true;
+}
+
 int32_t cuda_detect_pairs_debug(
     CudaContext *ctx, const CoreState &st, float radius,
     int32_t *out_vt, int32_t max_vt, int32_t *out_ee, int32_t max_ee, int32_t *out_counts) {
@@ -1963,11 +2147,30 @@ int32_t cuda_neural_forward_eval(
     const float *log_scale_in, float max_log_scale,
     float *out_dx, float *out_log_scale) {
   if (!ctx || !ctx->has_weights || ctx->sticky_err != cudaSuccess) return -1;
-  const size_t v3_bytes = static_cast<size_t>(ctx->V) * 3 * sizeof(float);
+  const size_t nv3 = static_cast<size_t>(ctx->V) * 3;
+  const size_t v3_bytes = nv3 * sizeof(float);
+  /* Save & restore live GPU optimizer history so diagnostic eval never clobbers session state. */
+  std::vector<float> saved_hg(nv3);
+  std::vector<float> saved_hd(nv3);
+  float saved_ls[3]{};
+  if (!cu_check(ctx, cudaMemcpyAsync(saved_hg.data(), ctx->d_hist_grad, v3_bytes, cudaMemcpyDeviceToHost, ctx->stream)) ||
+      !cu_check(ctx, cudaMemcpyAsync(saved_hd.data(), ctx->d_hist_dx, v3_bytes, cudaMemcpyDeviceToHost, ctx->stream)) ||
+      !cu_check(ctx, cudaMemcpyAsync(saved_ls, ctx->d_log_scale, sizeof(saved_ls), cudaMemcpyDeviceToHost, ctx->stream)) ||
+      !cu_check(ctx, cudaStreamSynchronize(ctx->stream))) {
+    return -1;
+  }
+  auto restore_hist = [&]() -> bool {
+    if (ctx->sticky_err != cudaSuccess) return false;
+    return cu_check(ctx, cudaMemcpyAsync(ctx->d_hist_grad, saved_hg.data(), v3_bytes, cudaMemcpyHostToDevice, ctx->stream)) &&
+           cu_check(ctx, cudaMemcpyAsync(ctx->d_hist_dx, saved_hd.data(), v3_bytes, cudaMemcpyHostToDevice, ctx->stream)) &&
+           cu_check(ctx, cudaMemcpyAsync(ctx->d_log_scale, saved_ls, sizeof(saved_ls), cudaMemcpyHostToDevice, ctx->stream)) &&
+           cu_check(ctx, cudaStreamSynchronize(ctx->stream));
+  };
   if (!cu_check(ctx, cudaMemcpyAsync(ctx->d_grad, grad_cur, v3_bytes, cudaMemcpyHostToDevice, ctx->stream)) ||
       !cu_check(ctx, cudaMemcpyAsync(ctx->d_hist_grad, grad_prev, v3_bytes, cudaMemcpyHostToDevice, ctx->stream)) ||
       !cu_check(ctx, cudaMemcpyAsync(ctx->d_hist_dx, prev_dx, v3_bytes, cudaMemcpyHostToDevice, ctx->stream)) ||
       !cu_check(ctx, cudaMemcpyAsync(ctx->d_log_scale, log_scale_in, 3 * sizeof(float), cudaMemcpyHostToDevice, ctx->stream))) {
+    (void)restore_hist();
     return -1;
   }
   CudaStepParams u{};
@@ -1975,13 +2178,13 @@ int32_t cuda_neural_forward_eval(
   u.soft_attach = 0;
   u.max_log_scale = max_log_scale;
   launch_neural_pass(ctx, u, ctx->d_grad, ctx->d_hist_grad, ctx->d_hist_dx, 0);
-  if (!cu_check(ctx, cudaGetLastError()) ||
-      !cu_check(ctx, cudaMemcpyAsync(out_dx, ctx->d_dx_tmp, v3_bytes, cudaMemcpyDeviceToHost, ctx->stream)) ||
-      !cu_check(ctx, cudaMemcpyAsync(out_log_scale, ctx->d_log_scale, 3 * sizeof(float), cudaMemcpyDeviceToHost, ctx->stream)) ||
-      !cu_check(ctx, cudaStreamSynchronize(ctx->stream))) {
-    return -1;
-  }
-  return 0;
+  const bool ok =
+      cu_check(ctx, cudaGetLastError()) &&
+      cu_check(ctx, cudaMemcpyAsync(out_dx, ctx->d_dx_tmp, v3_bytes, cudaMemcpyDeviceToHost, ctx->stream)) &&
+      cu_check(ctx, cudaMemcpyAsync(out_log_scale, ctx->d_log_scale, 3 * sizeof(float), cudaMemcpyDeviceToHost, ctx->stream)) &&
+      cu_check(ctx, cudaStreamSynchronize(ctx->stream));
+  const bool restored = restore_hist();
+  return (ok && restored) ? 0 : -1;
 }
 
 int32_t cuda_step_frame(
@@ -2013,15 +2216,17 @@ int32_t cuda_step_frame(
   u.col_bvh_nodes = ctx->col_bvh_nodes;
   u.max_vt_pairs = ctx->max_vt_pairs;
   u.max_ee_pairs = ctx->max_ee_pairs;
-  u.init_mode = p.init_mode;
+  u.init_mode = (use_nn && st.num_tets == 0 && p.init_mode == 1) ? 3 : p.init_mode;
   u.soft_attach = p.soft_attach;
   u.self_collision = p.self_collision;
   u.enable_dat = p.enable_dat;
   u.has_floor = p.has_floor;
+  u.joint_body_dat = p.joint_body_dat;
   u.has_prev_col = ctx->has_prev_col ? 1 : 0;
+  const float settle_d = std::max(0.0f, std::min(1.0f, p.settle_damping));
   u.sub_dt = sub_dt;
   u.inv_dt2 = 1.0f / std::max(sub_dt * sub_dt, 1e-10f);
-  u.damp = std::exp(-std::max(0.0f, p.air_damping) * sub_dt * 8.0f);
+  u.damp = std::exp(-(std::max(0.0f, p.air_damping) * 8.0f + settle_d * 24.0f) * sub_dt);
   u.tri_ke = p.tri_ke; u.tri_ka = p.tri_ka; u.bend_k = p.bend_k;
   u.tet_mu = p.tet_mu; u.tet_lam = p.tet_lam;
   u.stitch_k = p.stitch_k; u.attach_k = p.attach_k;
@@ -2044,6 +2249,9 @@ int32_t cuda_step_frame(
   u.grab_tz = st.grab_target[2];
   u.grab_k = st.grab_stiffness;
   u.grab_max_f = st.grab_max_force;
+  u.has_anchor_weights = st.has_anchor_weights;
+  u.settle_damping = settle_d;
+  u.vel_sleep_eps = std::max(0.0f, p.vel_sleep_eps);
   const float cheb_rho = (!use_nn && p.chebyshev_rho > 0.0f) ? std::min(0.992f, p.chebyshev_rho) : 0.0f;
 
   const float self_radius = std::max(p.self_thickness * 2.5f, 0.007f);
@@ -2070,7 +2278,7 @@ int32_t cuda_step_frame(
     if (use_pred_dat) {
       cu_dat_init_body<<<v_blk, 128, 0, s>>>(
           u, ctx->d_pos, ctx->d_cand, ctx->d_pinned, ctx->d_body_pts, ctx->d_body_nrm, ctx->d_body_valid,
-          ctx->d_frac, ctx->d_trunc_cnt);
+          ctx->d_body_disp, ctx->d_frac, ctx->d_trunc_cnt, ctx->d_proj_flag);
       if (p.self_collision) {
         cu_dat_vt_clip<<<vt_blk, 128, 0, s>>>(
             u, ctx->d_pos, ctx->d_cand, ctx->d_tris, ctx->d_vt_pairs, ctx->d_cfl_state, ctx->d_frac);
@@ -2094,6 +2302,7 @@ int32_t cuda_step_frame(
       u.chebyshev_omega = omega;
       cu_vertex_grad_init<<<v_blk, 128, 0, s>>>(
           u, ctx->d_pos, ctx->d_inert, ctx->d_prev_sub, ctx->d_mass, ctx->d_pinned, ctx->d_pin_targets,
+          ctx->d_anchor_weights, ctx->d_anchor_targets,
           ctx->d_body_pts, ctx->d_body_nrm, ctx->d_body_disp, ctx->d_body_valid, ctx->d_grad, ctx->d_diag_h);
       if (u.grab_count > 0 && u.grab_k > 0.0f) {
         cu_grab_grad<<<1, 256, 0, s>>>(
@@ -2132,25 +2341,29 @@ int32_t cuda_step_frame(
         launch_neural_pass(ctx, u, ctx->d_grad, ctx->d_hist_grad, ctx->d_hist_dx, 1);
       } else {
         cu_analytical_step<<<v_blk, 128, 0, s>>>(
-            u, ctx->d_pos, ctx->d_grad, ctx->d_diag_h, ctx->d_pinned, ctx->d_cand, ctx->d_prev_iter);
+            u, ctx->d_pos, ctx->d_grad, ctx->d_diag_h, ctx->d_pinned, ctx->d_cand, ctx->d_prev_iter, ctx->d_proj_flag);
       }
 
       if (u.strain_limit > 1.0f && st.num_edges > 0 && st.num_tets == 0) {
         for (int32_t pass = 0; pass < 4; ++pass) {
+          const uint32_t *wake_cur = ctx->d_sl_wake + ((pass & 1) ? 0 : V);
+          uint32_t *wake_next = ctx->d_sl_wake + ((pass & 1) ? V : 0);
           if (!cu_check(ctx, cudaMemsetAsync(ctx->d_sl_dx, 0, static_cast<size_t>(V) * 3 * sizeof(float), s)) ||
-              !cu_check(ctx, cudaMemsetAsync(ctx->d_sl_cnt, 0, static_cast<size_t>(V) * sizeof(uint32_t), s))) {
+              !cu_check(ctx, cudaMemsetAsync(ctx->d_sl_cnt, 0, static_cast<size_t>(V) * sizeof(uint32_t), s)) ||
+              !cu_check(ctx, cudaMemsetAsync(wake_next, 0, static_cast<size_t>(V) * sizeof(uint32_t), s))) {
             return -1;
           }
           cu_strain_accum<<<div_up(st.num_edges, 128), 128, 0, s>>>(
               u, ctx->d_cand, ctx->d_mass, ctx->d_pinned, ctx->d_edges, ctx->d_edge_rest, ctx->d_edge_dead,
-              ctx->d_sl_dx, ctx->d_sl_cnt);
-          cu_strain_apply<<<v_blk, 128, 0, s>>>(V, ctx->d_cand, ctx->d_sl_dx, ctx->d_sl_cnt);
+              pass, wake_cur, ctx->d_sl_dx, ctx->d_sl_cnt);
+          cu_strain_apply<<<v_blk, 128, 0, s>>>(
+              u, ctx->d_cand, ctx->d_sl_dx, ctx->d_sl_cnt, wake_next, ctx->d_pinned, ctx->d_proj_flag);
         }
       }
 
       cu_dat_init_body<<<v_blk, 128, 0, s>>>(
           u, ctx->d_pos, ctx->d_cand, ctx->d_pinned, ctx->d_body_pts, ctx->d_body_nrm, ctx->d_body_valid,
-          ctx->d_frac, ctx->d_trunc_cnt);
+          ctx->d_body_disp, ctx->d_frac, ctx->d_trunc_cnt, ctx->d_proj_flag);
       if (p.enable_dat && p.self_collision) {
         cu_dat_vt_clip<<<vt_blk, 128, 0, s>>>(
             u, ctx->d_pos, ctx->d_cand, ctx->d_tris, ctx->d_vt_pairs, ctx->d_cfl_state, ctx->d_frac);
@@ -2161,11 +2374,11 @@ int32_t cuda_step_frame(
       }
       cu_dat_apply_history<<<v_blk, 128, 0, s>>>(
           u, ctx->d_pos, ctx->d_cand, ctx->d_grad, ctx->d_frac, ctx->d_hist_grad, ctx->d_hist_dx,
-          ctx->d_trunc_cnt, ctx->d_prev_iter);
+          ctx->d_trunc_cnt, ctx->d_prev_iter, ctx->d_pinned, ctx->d_proj_flag);
     }
 
     cu_update_vel<<<v_blk, 128, 0, s>>>(
-        u, ctx->d_pos, ctx->d_prev_sub, ctx->d_pinned, ctx->d_vel, ctx->d_prev_vel);
+        u, ctx->d_pos, ctx->d_prev_sub, ctx->d_pinned, ctx->d_proj_flag, ctx->d_vel, ctx->d_prev_vel);
   }
 
   if (ctx->has_prev_col && ctx->d_col_verts && ctx->d_col_prev_verts && !st.col_verts.empty()) {
@@ -2173,20 +2386,42 @@ int32_t cuda_step_frame(
                                        cudaMemcpyDeviceToDevice, s))) {
       return -1;
     }
-    st.col_prev_verts = st.col_verts;
   }
   ctx->cfl_dirty = false;
   uint32_t cfl_read[4]{};
   uint32_t trunc_read = 0u;
-  const size_t v3_bytes = static_cast<size_t>(V) * 3 * sizeof(float);
+  const size_t nv3 = static_cast<size_t>(V) * 3;
+  const size_t v3_bytes = nv3 * sizeof(float);
+  /* Stage host readback into temporaries so a failed GPU sync never corrupts CoreState for CPU fallback. */
+  std::vector<float> tmp_pos(nv3);
+  std::vector<float> tmp_vel(nv3);
+  std::vector<float> tmp_prev_vel(nv3);
+  std::vector<float> tmp_hist_grad(use_nn ? nv3 : 0);
+  std::vector<float> tmp_hist_dx(use_nn ? nv3 : 0);
+  float tmp_log_scale[3]{};
   if (!cu_check(ctx, cudaGetLastError()) ||
-      !cu_check(ctx, cudaMemcpyAsync(st.pos.data(), ctx->d_pos, v3_bytes, cudaMemcpyDeviceToHost, s)) ||
-      !cu_check(ctx, cudaMemcpyAsync(st.vel.data(), ctx->d_vel, v3_bytes, cudaMemcpyDeviceToHost, s)) ||
-      !cu_check(ctx, cudaMemcpyAsync(st.log_scale, ctx->d_log_scale, 3 * sizeof(float), cudaMemcpyDeviceToHost, s)) ||
+      !cu_check(ctx, cudaMemcpyAsync(tmp_pos.data(), ctx->d_pos, v3_bytes, cudaMemcpyDeviceToHost, s)) ||
+      !cu_check(ctx, cudaMemcpyAsync(tmp_vel.data(), ctx->d_vel, v3_bytes, cudaMemcpyDeviceToHost, s)) ||
+      !cu_check(ctx, cudaMemcpyAsync(tmp_prev_vel.data(), ctx->d_prev_vel, v3_bytes, cudaMemcpyDeviceToHost, s)) ||
+      (use_nn && !cu_check(ctx, cudaMemcpyAsync(tmp_hist_grad.data(), ctx->d_hist_grad, v3_bytes, cudaMemcpyDeviceToHost, s))) ||
+      (use_nn && !cu_check(ctx, cudaMemcpyAsync(tmp_hist_dx.data(), ctx->d_hist_dx, v3_bytes, cudaMemcpyDeviceToHost, s))) ||
+      !cu_check(ctx, cudaMemcpyAsync(tmp_log_scale, ctx->d_log_scale, 3 * sizeof(float), cudaMemcpyDeviceToHost, s)) ||
       !cu_check(ctx, cudaMemcpyAsync(cfl_read, ctx->d_cfl_state, sizeof(cfl_read), cudaMemcpyDeviceToHost, s)) ||
       !cu_check(ctx, cudaMemcpyAsync(&trunc_read, ctx->d_trunc_cnt, sizeof(uint32_t), cudaMemcpyDeviceToHost, s)) ||
       !cu_check(ctx, cudaStreamSynchronize(s))) {
     return -1;
+  }
+  st.pos.swap(tmp_pos);
+  st.vel.swap(tmp_vel);
+  st.prev_vel.swap(tmp_prev_vel);
+  if (use_nn) {
+    st.hist_grad.swap(tmp_hist_grad);
+    st.hist_dx.swap(tmp_hist_dx);
+  }
+  std::memcpy(st.log_scale, tmp_log_scale, sizeof(tmp_log_scale));
+  ctx->host_cfl_age = cfl_read[3];
+  if (ctx->has_prev_col && !st.col_verts.empty()) {
+    st.col_prev_verts = st.col_verts;
   }
 
   if (out_pos) std::memcpy(out_pos, st.pos.data(), v3_bytes);
@@ -2216,6 +2451,178 @@ int32_t cuda_step_frame(
     stats->log_scale[2] = st.log_scale[2];
   }
   return 0;
+}
+
+/* ============================================================================
+ * Multi-Layer Coupled XPBD CUDA GPU Context (exact parity with Metal/HIP/oneAPI/CPU)
+ * ============================================================================ */
+__global__ void cu_ml_distance_jacobi(
+    const float *pos, const float *inv_mass, const int32_t *pairs,
+    const float *rest_len, const float *alpha, int32_t count,
+    float *lam, float *dx_acc, uint32_t *deg_acc, float lo_ratio, float hi_ratio) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= count) return;
+  int a = pairs[i * 2 + 0], b = pairs[i * 2 + 1];
+  float wa = inv_mass[a], wb = inv_mass[b];
+  float wsum = wa + wb;
+  if (wsum <= 1e-12f) return;
+  float dx = pos[b * 3 + 0] - pos[a * 3 + 0];
+  float dy = pos[b * 3 + 1] - pos[a * 3 + 1];
+  float dz = pos[b * 3 + 2] - pos[a * 3 + 2];
+  float len = sqrtf(dx * dx + dy * dy + dz * dz);
+  if (len <= 1e-8f) return;
+  float r = rest_len[i];
+  float target = r;
+  if (lo_ratio > 0.0f && hi_ratio > 0.0f && r > 1e-8f) {
+    float ratio = len / r;
+    if (ratio >= lo_ratio && ratio <= hi_ratio) return;
+    target = (ratio < lo_ratio) ? (r * lo_ratio) : (r * hi_ratio);
+  }
+  float a_i = alpha[i];
+  float dlam = -((len - target) + a_i * lam[i]) / (wsum + a_i);
+  lam[i] += dlam;
+  float s = dlam / len;
+  if (wa > 0.0f) {
+    atomicAdd(&dx_acc[a * 3 + 0], -wa * s * dx);
+    atomicAdd(&dx_acc[a * 3 + 1], -wa * s * dy);
+    atomicAdd(&dx_acc[a * 3 + 2], -wa * s * dz);
+    atomicAdd(&deg_acc[a], 1u);
+  }
+  if (wb > 0.0f) {
+    atomicAdd(&dx_acc[b * 3 + 0], wb * s * dx);
+    atomicAdd(&dx_acc[b * 3 + 1], wb * s * dy);
+    atomicAdd(&dx_acc[b * 3 + 2], wb * s * dz);
+    atomicAdd(&deg_acc[b], 1u);
+  }
+}
+
+__global__ void cu_ml_apply_jacobi(
+    float *pos, const float *dx_acc, const uint32_t *deg_acc, int32_t V, float boost) {
+  int v = blockIdx.x * blockDim.x + threadIdx.x;
+  if (v >= V) return;
+  uint32_t d = deg_acc[v];
+  if (d == 0u) return;
+  float sc = boost / static_cast<float>(d);
+  pos[v * 3 + 0] += dx_acc[v * 3 + 0] * sc;
+  pos[v * 3 + 1] += dx_acc[v * 3 + 1] * sc;
+  pos[v * 3 + 2] += dx_acc[v * 3 + 2] * sc;
+}
+
+struct CudaMlContext {
+  cudaStream_t stream = nullptr;
+  int32_t V = 0, E = 0, B = 0, S = 0;
+  float *d_pos = nullptr, *d_im = nullptr, *d_dx = nullptr;
+  uint32_t *d_deg = nullptr;
+  int32_t *d_e = nullptr, *d_b = nullptr, *d_s = nullptr;
+  float *d_er = nullptr, *d_ea = nullptr, *d_le = nullptr;
+  float *d_br = nullptr, *d_ba = nullptr, *d_lb = nullptr;
+  float *d_sr = nullptr, *d_sa = nullptr, *d_ls = nullptr;
+};
+
+void cuda_ml_destroy(CudaMlContext *ctx) {
+  if (!ctx) return;
+  if (ctx->stream) cudaStreamSynchronize(ctx->stream);
+  cudaFree(ctx->d_pos); cudaFree(ctx->d_im); cudaFree(ctx->d_dx); cudaFree(ctx->d_deg);
+  cudaFree(ctx->d_e); cudaFree(ctx->d_er); cudaFree(ctx->d_ea); cudaFree(ctx->d_le);
+  cudaFree(ctx->d_b); cudaFree(ctx->d_br); cudaFree(ctx->d_ba); cudaFree(ctx->d_lb);
+  cudaFree(ctx->d_s); cudaFree(ctx->d_sr); cudaFree(ctx->d_sa); cudaFree(ctx->d_ls);
+  if (ctx->stream) cudaStreamDestroy(ctx->stream);
+  delete ctx;
+}
+
+template<typename T>
+static void cu_ml_alloc_up(T *&dst, size_t n, const T *src, bool &ok) {
+  if (n == 0 || !ok) return;
+  if (cudaMalloc(&dst, n * sizeof(T)) != cudaSuccess) { ok = false; return; }
+  if (src && cudaMemcpy(dst, src, n * sizeof(T), cudaMemcpyHostToDevice) != cudaSuccess) { ok = false; }
+}
+
+CudaMlContext *cuda_ml_create(
+    int32_t num_verts, const float *inv_mass,
+    int32_t num_edges, const int32_t *edges, const float *edge_rest, const float *edge_alpha,
+    int32_t num_bends, const int32_t *bends, const float *bend_rest, const float *bend_alpha,
+    int32_t num_seams, const int32_t *seams, const float *seam_rest, const float *seam_alpha) {
+  if (num_verts <= 0 || !inv_mass) return nullptr;
+  int dev_cnt = 0;
+  if (cudaGetDeviceCount(&dev_cnt) != cudaSuccess || dev_cnt <= 0) return nullptr;
+  auto *ctx = new (std::nothrow) CudaMlContext();
+  if (!ctx) return nullptr;
+  if (cudaStreamCreate(&ctx->stream) != cudaSuccess) {
+    delete ctx;
+    return nullptr;
+  }
+  ctx->V = num_verts;
+  ctx->E = std::max<int32_t>(0, num_edges);
+  ctx->B = std::max<int32_t>(0, num_bends);
+  ctx->S = std::max<int32_t>(0, num_seams);
+  bool ok = true;
+  cu_ml_alloc_up(ctx->d_pos, static_cast<size_t>(ctx->V) * 3, static_cast<const float *>(nullptr), ok);
+  cu_ml_alloc_up(ctx->d_im, static_cast<size_t>(ctx->V), inv_mass, ok);
+  cu_ml_alloc_up(ctx->d_dx, static_cast<size_t>(ctx->V) * 3, static_cast<const float *>(nullptr), ok);
+  cu_ml_alloc_up(ctx->d_deg, static_cast<size_t>(ctx->V), static_cast<const uint32_t *>(nullptr), ok);
+  if (ctx->E > 0 && edges && edge_rest && edge_alpha) {
+    cu_ml_alloc_up(ctx->d_e, static_cast<size_t>(ctx->E) * 2, edges, ok);
+    cu_ml_alloc_up(ctx->d_er, static_cast<size_t>(ctx->E), edge_rest, ok);
+    cu_ml_alloc_up(ctx->d_ea, static_cast<size_t>(ctx->E), edge_alpha, ok);
+    cu_ml_alloc_up(ctx->d_le, static_cast<size_t>(ctx->E), static_cast<const float *>(nullptr), ok);
+  }
+  if (ctx->B > 0 && bends && bend_rest && bend_alpha) {
+    cu_ml_alloc_up(ctx->d_b, static_cast<size_t>(ctx->B) * 2, bends, ok);
+    cu_ml_alloc_up(ctx->d_br, static_cast<size_t>(ctx->B), bend_rest, ok);
+    cu_ml_alloc_up(ctx->d_ba, static_cast<size_t>(ctx->B), bend_alpha, ok);
+    cu_ml_alloc_up(ctx->d_lb, static_cast<size_t>(ctx->B), static_cast<const float *>(nullptr), ok);
+  }
+  if (ctx->S > 0 && seams && seam_rest && seam_alpha) {
+    cu_ml_alloc_up(ctx->d_s, static_cast<size_t>(ctx->S) * 2, seams, ok);
+    cu_ml_alloc_up(ctx->d_sr, static_cast<size_t>(ctx->S), seam_rest, ok);
+    cu_ml_alloc_up(ctx->d_sa, static_cast<size_t>(ctx->S), seam_alpha, ok);
+    cu_ml_alloc_up(ctx->d_ls, static_cast<size_t>(ctx->S), static_cast<const float *>(nullptr), ok);
+  }
+  if (!ok) {
+    cuda_ml_destroy(ctx);
+    return nullptr;
+  }
+  return ctx;
+}
+
+bool cuda_ml_xpbd_project(
+    CudaMlContext *ctx, float *pos,
+    int32_t iters, float stretch_boost, float bend_boost, float seam_boost) {
+  if (!ctx || !pos || ctx->V <= 0 || iters <= 0) return false;
+  cudaStream_t s = ctx->stream;
+  const size_t p_bytes = static_cast<size_t>(ctx->V) * 3 * sizeof(float);
+  if (cudaMemcpyAsync(ctx->d_pos, pos, p_bytes, cudaMemcpyHostToDevice, s) != cudaSuccess) return false;
+  if (ctx->E > 0 && cudaMemsetAsync(ctx->d_le, 0, static_cast<size_t>(ctx->E) * sizeof(float), s) != cudaSuccess) return false;
+  if (ctx->B > 0 && cudaMemsetAsync(ctx->d_lb, 0, static_cast<size_t>(ctx->B) * sizeof(float), s) != cudaSuccess) return false;
+  if (ctx->S > 0 && cudaMemsetAsync(ctx->d_ls, 0, static_cast<size_t>(ctx->S) * sizeof(float), s) != cudaSuccess) return false;
+  const int v_blk = div_up(ctx->V, 256);
+  auto run_group = [&](const int32_t *pairs, const float *rest, const float *alpha, float *lam,
+                       int32_t cnt, float boost, float c_lo, float c_hi) -> bool {
+    if (cnt <= 0 || !pairs) return true;
+    const float eff_b = std::min(1.15f, std::max(0.5f, boost));
+    if (cudaMemsetAsync(ctx->d_dx, 0, p_bytes, s) != cudaSuccess ||
+        cudaMemsetAsync(ctx->d_deg, 0, static_cast<size_t>(ctx->V) * sizeof(uint32_t), s) != cudaSuccess) {
+      return false;
+    }
+    cu_ml_distance_jacobi<<<div_up(cnt, 256), 256, 0, s>>>(
+        ctx->d_pos, ctx->d_im, pairs, rest, alpha, cnt, lam, ctx->d_dx, ctx->d_deg, c_lo, c_hi);
+    cu_ml_apply_jacobi<<<v_blk, 256, 0, s>>>(ctx->d_pos, ctx->d_dx, ctx->d_deg, ctx->V, eff_b);
+    return (cudaGetLastError() == cudaSuccess);
+  };
+  for (int32_t it = 0; it < iters; ++it) {
+    if (!run_group(ctx->d_s, ctx->d_sr, ctx->d_sa, ctx->d_ls, ctx->S, seam_boost, 0.0f, 0.0f) ||
+        !run_group(ctx->d_e, ctx->d_er, ctx->d_ea, ctx->d_le, ctx->E, stretch_boost, 0.0f, 0.0f) ||
+        !run_group(ctx->d_b, ctx->d_br, ctx->d_ba, ctx->d_lb, ctx->B, bend_boost, 0.82f, 1.18f)) {
+      return false;
+    }
+  }
+  std::vector<float> tmp_pos(static_cast<size_t>(ctx->V) * 3);
+  if (cudaMemcpyAsync(tmp_pos.data(), ctx->d_pos, p_bytes, cudaMemcpyDeviceToHost, s) != cudaSuccess ||
+      cudaStreamSynchronize(s) != cudaSuccess) {
+    return false;
+  }
+  std::memcpy(pos, tmp_pos.data(), p_bytes);
+  return true;
 }
 
 } /* namespace angelo_def */

@@ -24,7 +24,7 @@ the fork's at ``SCHEMA_FORK_COMMIT``: test_native_codex_config_keys fails when t
 are regenerated (``scripts/angelo/codex_config_inputs.py --fork <checkout>``) and every addition classified. Data only.
 """
 
-SCHEMA_FORK_COMMIT = "274797d5b3477f087e9d002d4e70c0d02738ff3d"
+SCHEMA_FORK_COMMIT = "191289a849e5c0e46d812c1b9b0659b229a4b5dc"
 PINNED, PASSED_ON, DEFAULT = "pinned", "passed_on", "default"
 OFF_FEATURE = 'a feature Angelo turns off (features.*), so the setting has nothing to act on'
 TUI = "a setting of Codex's terminal UI, which Angelo's app-server never shows"
@@ -197,6 +197,7 @@ FEATURES = {
     "browser_use_external": (DEFAULT, FEATURE_DEFAULT),
     "browser_use_full_cdp_access": (DEFAULT, FEATURE_DEFAULT),
     "catalog_apps_instructions": (DEFAULT, FEATURE_DEFAULT),
+    "chatgpt_account_switching": (DEFAULT, FEATURE_DEFAULT),
     "chronicle": (DEFAULT, FEATURE_DEFAULT),
     "cli_daybreak": (DEFAULT, FEATURE_DEFAULT),
     "cli_resume_account_check": (DEFAULT, FEATURE_DEFAULT),
@@ -284,6 +285,7 @@ FEATURES = {
     "guardianv3": (DEFAULT, FEATURE_DEFAULT),
     "hide_model_catalog_in_context": (DEFAULT, FEATURE_DEFAULT),
     "hooks": (PINNED, "set by Angelo at every launch (runtime_launch.codex_command)"),
+    "host_skills_read": (DEFAULT, FEATURE_DEFAULT),
     "image_detail_original": (DEFAULT, FEATURE_DEFAULT),
     "image_generation": (PINNED, "set by Angelo at every launch (runtime_launch.codex_command)"),
     "image_generation_animation": (DEFAULT, FEATURE_DEFAULT),
@@ -298,7 +300,6 @@ FEATURES = {
     "incremental_exec_tools": (DEFAULT, FEATURE_DEFAULT),
     "incremental_tools": (DEFAULT, FEATURE_DEFAULT),
     "incremental_tools_legacy": (DEFAULT, FEATURE_DEFAULT),
-    "incremental_tools_legacy_gcp": (DEFAULT, FEATURE_DEFAULT),
     "instant_interrupt": (PINNED, "set by Angelo at every launch (runtime_launch.codex_command)"),
     "interrupt_on_cancel": (DEFAULT, FEATURE_DEFAULT),
     "item_ids": (DEFAULT, FEATURE_DEFAULT),
@@ -309,6 +310,7 @@ FEATURES = {
     "login_shell_package_path": (DEFAULT, FEATURE_DEFAULT),
     "mcp_2026_07_28": (DEFAULT, FEATURE_DEFAULT),
     "mcp_connection_sharing": (DEFAULT, FEATURE_DEFAULT),
+    "mcp_direct_call_mixed_output": (DEFAULT, FEATURE_DEFAULT),
     "mcp_lazy_stdio_startup": (DEFAULT, FEATURE_DEFAULT),
     "mcp_oauth_refresh_coordination": (DEFAULT, FEATURE_DEFAULT),
     "mcp_refresh_reason_telemetry": (DEFAULT, FEATURE_DEFAULT),
@@ -332,6 +334,7 @@ FEATURES = {
     "omit_skill_descriptions": (DEFAULT, FEATURE_DEFAULT),
     "omit_tool_namespace_descriptions": (DEFAULT, FEATURE_DEFAULT),
     "output_token_replay": (DEFAULT, FEATURE_DEFAULT),
+    "pathless_host_skills": (DEFAULT, FEATURE_DEFAULT),
     "per_environment_context": (DEFAULT, FEATURE_DEFAULT),
     "personality": (DEFAULT, FEATURE_DEFAULT),
     "pets": (DEFAULT, FEATURE_DEFAULT),
@@ -343,6 +346,7 @@ FEATURES = {
     "powershell_shell_version": (DEFAULT, FEATURE_DEFAULT),
     "prediction_preserve_parent_tools": (DEFAULT, FEATURE_DEFAULT),
     "prefer_mxc": (DEFAULT, FEATURE_DEFAULT),
+    "prefer_search_mcp": (DEFAULT, FEATURE_DEFAULT),
     "prevent_idle_sleep": (DEFAULT, FEATURE_DEFAULT),
     "psp": (DEFAULT, "not passed on (NOT_PASSED_ON): the fork default, or an admin layer's"),
     "realtime_conversation": (DEFAULT, FEATURE_DEFAULT),
@@ -363,7 +367,9 @@ FEATURES = {
     "restored_history_prewarm": (DEFAULT, FEATURE_DEFAULT),
     "retain_client_developer_messages": (DEFAULT, FEATURE_DEFAULT),
     "retain_client_tool_outputs": (DEFAULT, FEATURE_DEFAULT),
+    "reuse_executor_config_for_mcp": (DEFAULT, FEATURE_DEFAULT),
     "rollout_budget": (DEFAULT, FEATURE_DEFAULT),
+    "rollout_image_blobs": (DEFAULT, FEATURE_DEFAULT),
     "runtime_agent_instances": (DEFAULT, FEATURE_DEFAULT),
     "runtime_metrics": (DEFAULT, FEATURE_DEFAULT),
     "safe_image_decoder": (DEFAULT, FEATURE_DEFAULT),

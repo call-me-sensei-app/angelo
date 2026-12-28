@@ -70,6 +70,7 @@ class ANGELO_OT_face_eye_card(bpy.types.Operator):
 
     bl_idname = "angelo.face_eye_card"
     bl_label = "Live Eye Motion & Auto-Blink"
+    bl_description = "Open the Live Eye Motion & Auto-Blink Studio card"
     bl_options = {"REGISTER"}
 
     def execute(self, context):
@@ -93,6 +94,7 @@ class ANGELO_OT_face_eye_motion(bpy.types.Operator):
 
     bl_idname = "angelo.face_eye_motion"
     bl_label = "Apply Live Eye Motion & Auto-Blink"
+    bl_description = "Apply world-target per-eye gaze tracking, micro-saccades and auto-blinks"
     bl_options = {"REGISTER", "UNDO"}
 
     operation: EnumProperty(

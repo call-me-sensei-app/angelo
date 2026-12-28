@@ -237,6 +237,9 @@ class StorageCommon : public DataBuffer<T, len, false>, NonMovable, NonCopyable 
   void push_update()
   {
     BLI_assert(device_only == false);
+    if (ssbo_ == nullptr) {
+      return;
+    }
     GPU_storagebuf_usage_size_set(ssbo_, sizeof(T) * this->len_);
     GPU_storagebuf_update(ssbo_, this->data_);
   }
@@ -244,6 +247,9 @@ class StorageCommon : public DataBuffer<T, len, false>, NonMovable, NonCopyable 
   void push_update_used(size_t used_len)
   {
     BLI_assert(device_only == false);
+    if (ssbo_ == nullptr) {
+      return;
+    }
     const size_t clamped = std::min(size_t(this->len_), std::max<size_t>(1, used_len));
     GPU_storagebuf_usage_size_set(ssbo_, sizeof(T) * clamped);
     GPU_storagebuf_update(ssbo_, this->data_);
@@ -252,7 +258,7 @@ class StorageCommon : public DataBuffer<T, len, false>, NonMovable, NonCopyable 
   void push_update_sub(size_t start_index, size_t count)
   {
     BLI_assert(device_only == false);
-    if (count == 0 || start_index >= size_t(this->len_)) {
+    if (ssbo_ == nullptr || count == 0 || start_index >= size_t(this->len_)) {
       return;
     }
     const size_t clamped_count = std::min(count, size_t(this->len_) - start_index);
@@ -262,16 +268,25 @@ class StorageCommon : public DataBuffer<T, len, false>, NonMovable, NonCopyable 
 
   void clear_to_zero()
   {
+    if (ssbo_ == nullptr) {
+      return;
+    }
     GPU_storagebuf_clear_to_zero(ssbo_);
   }
 
   void async_flush_to_host()
   {
+    if (ssbo_ == nullptr) {
+      return;
+    }
     GPU_storagebuf_sync_to_host(ssbo_);
   }
 
   void read()
   {
+    if (ssbo_ == nullptr) {
+      return;
+    }
     GPU_storagebuf_read(ssbo_, this->data_);
   }
 
@@ -932,6 +947,9 @@ class Texture : NonCopyable {
    */
   void clear(float4 values)
   {
+    if (tx_ == nullptr) {
+      return;
+    }
     GPU_texture_clear(tx_, GPU_DATA_FLOAT, &values[0]);
   }
 
@@ -940,6 +958,9 @@ class Texture : NonCopyable {
    */
   void clear(uint4 values)
   {
+    if (tx_ == nullptr) {
+      return;
+    }
     GPU_texture_clear(tx_, GPU_DATA_UINT, &values[0]);
   }
 
@@ -948,6 +969,9 @@ class Texture : NonCopyable {
    */
   void clear(int4 values)
   {
+    if (tx_ == nullptr) {
+      return;
+    }
     GPU_texture_clear(tx_, GPU_DATA_INT, &values[0]);
   }
 
@@ -1051,7 +1075,10 @@ class Texture : NonCopyable {
     }
     if (tx_ == nullptr) {
       tx_ = create(w, h, d, mip_len, format, usage, data, layered, cubemap);
-      if (is_valid() && data == nullptr && (G.debug & G_DEBUG_GPU)) {
+      if (tx_ == nullptr) {
+        return false;
+      }
+      if (data == nullptr && (G.debug & G_DEBUG_GPU)) {
         debug_clear();
       }
       return true;
@@ -1206,6 +1233,9 @@ class TextureFromPool : public Texture, NonMovable {
   /* Allow for the texture to survive into the next cycle. */
   void retain()
   {
+    if (tx_ == nullptr || pool_ == nullptr) {
+      return;
+    }
     pool_->offset_users_count(tx_, -1);
   }
 
@@ -1284,6 +1314,11 @@ class TextureFromPool : public Texture, NonMovable {
     }
     else {
       tx_ = pool_->acquire_texture_3d({w, h, d}, mip_len, format, usage, name_);
+    }
+
+    if (tx_ == nullptr) {
+      pool_ = nullptr;
+      return false;
     }
 
     if (G.debug & G_DEBUG_GPU) {

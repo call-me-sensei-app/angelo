@@ -10,7 +10,7 @@ _IFC_ENTITY_RE = re.compile(r"^#(\d+)\s*=\s*([A-Z0-9_]+)\s*\((.*)\)\s*;\s*$", re
 _IFC_REF_RE = re.compile(r"#(\d+)")
 _IFC_STR_RE = re.compile(r"'((?:[^']|'')*)'")
 _FLOAT_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eEdD][-+]?\d+)?")
-MAX_IFC_BYTES = 50 * 1024 * 1024
+MAX_IFC_BYTES = 512 * 1024 * 1024
 
 _SI_PREFIX_SCALE = {
     "EXA": 1e18,
@@ -42,7 +42,13 @@ _BIM_ELEMENT_CLASSES = frozenset({
     "IFCRAILING", "IFCCURTAINWALL",
     "IFCPLATE", "IFCMEMBER", "IFCFOOTING", "IFCPILE", "IFCCOVERING",
     "IFCFURNISHINGELEMENT", "IFCFURNITURE",
-    "IFCBUILDINGELEMENTPROXY",
+    "IFCBUILDINGELEMENTPROXY", "IFCSPACE",
+    "IFCFLOWSEGMENT", "IFCFLOWTERMINAL", "IFCFLOWFITTING",
+    "IFCFLOWCONTROLLER", "IFCFLOWMOVINGDEVICE", "IFCDISTRIBUTIONELEMENT",
+    "IFCDISTRIBUTIONFLOWELEMENT", "IFCDISTRIBUTIONCONTROLELEMENT",
+    "IFCDUCTSEGMENT", "IFCDUCTFITTING", "IFCPIPESEGMENT", "IFCPIPEFITTING",
+    "IFCCABLECARRIERSEGMENT", "IFCCABLECARRIERFITTING", "IFCAIRTERMINAL",
+    "IFCSANITARYTERMINAL", "IFCLIGHTFIXTURE", "IFCVALVE", "IFCPUMP", "IFCDAMPER",
 })
 
 
@@ -295,13 +301,47 @@ def _parse_float_list(tok):
     return out
 
 
+_IFC_X2_RE = re.compile(r"\\X2\\([0-9A-Fa-f]+)\\X0\\")
+_IFC_X4_RE = re.compile(r"\\X4\\([0-9A-Fa-f]+)\\X0\\")
+_IFC_X1_RE = re.compile(r"\\X\\([0-9A-Fa-f]{2})")
+
+
+def _decode_step_str(raw):
+    s = raw.replace("''", "'")
+
+    def _dec_x2(m):
+        hx = m.group(1)
+        try:
+            return bytes.fromhex(hx).decode("utf-16-be", errors="replace")
+        except Exception:
+            return m.group(0)
+
+    def _dec_x4(m):
+        hx = m.group(1)
+        try:
+            return bytes.fromhex(hx).decode("utf-32-be", errors="replace")
+        except Exception:
+            return m.group(0)
+
+    def _dec_x1(m):
+        try:
+            return bytes.fromhex(m.group(1)).decode("latin-1")
+        except Exception:
+            return m.group(0)
+
+    s = _IFC_X2_RE.sub(_dec_x2, s)
+    s = _IFC_X4_RE.sub(_dec_x4, s)
+    s = _IFC_X1_RE.sub(_dec_x1, s)
+    return s.replace("\\\\", "\\")
+
+
 def _parse_str(tok, default=None):
     if not tok:
         return default
     m = _IFC_STR_RE.search(tok)
     if not m:
         return default
-    return m.group(1).replace("''", "'")
+    return _decode_step_str(m.group(1))
 
 
 def _parse_enum(tok, default=""):

@@ -643,3 +643,25 @@ Nodes group:
 * **Verification**: ``test_native_foliage.py`` (host math, cutout, flood-fill, botanicals, schema) and
   ``test_blender_foliage.py`` (real Angelo background verification of all 6 modes, strokes, library, LODs, cutout
   materials, typed actions, and Undo/Redo).
+
+TreeGen Native Botany (v4.0.0)
+------------------------------
+
+Foliage Studio's **Botany** tab (``studios/treegen/`` backed by the vendored MIT ``extern/treegen`` C++ core and
+``intern/angelo_treegen`` fused shared library ``bf_intern_angelo_treegen``) grows 2,137 procedural species
+(trees, shrubs, flowers, ferns, crops, grasses, fungi, water plants and rocks — matching ProcThreeTree v2.25.0),
+9 ground turf & soil presets, and tiling Phillips/Tessendorf ocean water PBR directly inside Angelo with zero external assets:
+
+* **Fused C++ Blender adapter**: compacts unused ``closeup`` vertices, swizzles ``+Y`` up to ``+Z`` up, preserves
+  OpenGL ``+Y`` tangent normals and bottom-up UV/image rows, preserves HDR linear vertex tints in ``FLOAT_COLOR`` ``Col``,
+  synthesizes ``wind_mask`` and 4-channel hierarchical ``wind_rgba`` attributes, maps 3-part broken/pollarded cut-wood
+  rings to dedicated material slots, and finishes Level-0 PBR maps (delighted albedo, unit normals, glTF-ordered ORM +
+  height, and leaf/soil/water ``scatter``) in one multi-threaded pass.
+* **Fast geometry-only texture reuse**: non-destructive ``EDIT_PLANT`` operations hash material-affecting recipe keys
+  and skip texture repainting (``resolution=0``) when only tree geometry changes.
+* **Parametric LODs & textured impostors**: generates parametric ``LOD1``/``LOD2`` sharing ``LOD0`` materials plus
+  texture- and alpha-cutout-aware octahedral impostor baking (``game_lod_hulls_ops``), 1-click Palette/Library handoff,
+  ``.treegen`` recipe import, and native species in ``terrain_biome_scatter``.
+* **Typed action & tests**: ``treegen_studio`` (``CATALOG``, ``GROW_PLANT``, ``EDIT_PLANT``, ``BAKE_LODS``,
+  ``GROW_GROUND``, ``GENERATE_WATER``, ``IMPORT_TREEGEN``), verified by ``test_native_v400_treegen.py`` and
+  ``test_blender_v400_treegen.py``.

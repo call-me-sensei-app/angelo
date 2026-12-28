@@ -63,7 +63,8 @@ MAX_COORDINATE = 1e6
 LENS_MM = (1.0, 5000.0)          # action_camera_light_spec.CAMERA_FIELDS' bounds for a camera's lens and scale.
 ORTHO_SCALE = (0.001, 100000.0)
 DEFAULT_LENS_MM = 50.0           # Blender's new camera.
-_CAMERA_FIELDS = frozenset({"location", "look_at", "lens", "ortho_scale", "reference", "compare"})
+ROLL_DEG = (-180.0, 180.0)
+_CAMERA_FIELDS = frozenset({"camera", "location", "look_at", "lens", "ortho_scale", "roll_deg", "reference", "compare"})
 # How a reference is shown with its view (view_compare): beside it, over it, or as outlines with distances.
 PAIR, OVERLAY, OUTLINE = "PAIR", "OVERLAY", "OUTLINE"
 COMPARES = (PAIR, OVERLAY, OUTLINE)
@@ -71,15 +72,16 @@ COMPARES = (PAIR, OVERLAY, OUTLINE)
 # whose one-line refusals cost a model less than a plan schema's (plan_schema.without_lengths).
 _VECTOR = {"type": "array", "items": {"type": "number"}}
 CAMERA_ITEM = {"type": "object", "properties": {
+    "camera": {"enum": [SCENE_CAMERA]},
     "location": _VECTOR, "look_at": _VECTOR, "lens": {"type": "number"}, "ortho_scale": {"type": "number"},
-    "reference": {"type": "string"}, "compare": {"type": "string", "enum": list(COMPARES)}},
-    "required": ["location", "look_at"]}
+    "roll_deg": {"type": "number"},
+    "reference": {"type": "string"}, "compare": {"type": "string", "enum": list(COMPARES)}}}
 # Read by every runtime: Claude's plan carries schemas without tool descriptions, and Codex shows a field's
 # description where it shows no item's.
-VIEWS_NOTE = ("1-3, or up to %d free cameras with reference. Free camera: world location & look_at, Z up, no roll "
-              "(straight down: as TOP); lens mm on 36 mm sensor (default %d) or ortho_scale; render aspect. "
-              "reference: attached reference_id (one picture: image left at its aspect; OVERLAY: image half over the "
-              "view; OUTLINE (targets): both outlines and their distances)." % (MAX_PAIRS, DEFAULT_LENS_MM))
+VIEWS_NOTE = ("1-3, or up to %d with reference: free (location, look_at, Z up, roll_deg, straight down: as TOP; "
+              "lens/36 mm sensor default %d or ortho_scale; render aspect) or camera=SCENE_CAMERA. "
+              "reference: reference_id (left; OVERLAY: half over the view; OUTLINE (targets): outlines and their distances)."
+              % (MAX_PAIRS, DEFAULT_LENS_MM))
 # What a RENDERED look may cost, stated in the description below and enforced by view_render: the samples
 # of one look, its wall-clock budget, and the rendering a single request may spend on looks in all.
 RENDER_SAMPLES = 32
@@ -129,17 +131,15 @@ VIEW_TOOLS = [{
         "(fractions of the frame from its top-left corner) renders that part at up to the scene's full resolution. "
         "With image, RENDERED shows an existing picture (downscaled/region up to full size): a job ID or LAST_JOB "
         "(the latest render), waiting for render jobs still running (RENDER_STILL file, one frame of a "
-        "RENDER_ANIMATION chosen with frame, or with file one of the job's outputs as it names them: stereo, File "
+        "RENDER_ANIMATION chosen with frame (or 2-8 with frames), or with file one of the job's outputs as it names them: stereo, File "
         "Output, a UDIM tile, a baked map) or RENDER_RESULT (Blender's current Render Result). Without file only the "
         "combined image is shown: no separate passes, layers, stereo views or video (multilayer pass: <source>:<pass> "
         "e.g. Depth, Normal, CryptoObject00 or <layer>.<pass>). OpenEXR is shown as an 8-bit preview in the scene's "
         "view transform (a non-colour map as its stored values, with none), transparent pixels over a grey checkerboard. "
-        "image IMAGE:<name>=in-memory datablock; UV (1 mesh target)=active UV over texture/UV:<name>; ATTRIBUTE=active "
-        "colour attribute; UV_CHECKER a color grid on each mesh's active UVs (none: magenta stripes; mirrored: pink hatch); DEPTH (targets required, isolated)=white-near "
-        "to dark-far; WEIGHT (targets required, isolated)=group weights (default: active group; blue 0, green 0.5, red 1, black unassigned); EDITOR/EDITOR:<type>=current/"
-        "largest editor (text/console/Info/Prefs/file/status greyed). frames (2-8 ints, 1 view, SOLID/WIREFRAME/"
-        "MATERIAL/ATTRIBUTE/LIT)=labelled strip (frame restored; frame-change scripts refused). Returns revisions, "
-        "cameras, epoch, uncertainty; view_ids expire on load/Undo/Redo/restart. Capture at checkpoints."
+        "image IMAGE:<name>=in-memory datablock; UV (1 mesh)=active UV/texture; ATTRIBUTE=colour attr; UV_CHECKER=UV color grid; "
+        "DEPTH (targets, isolated)=near-white/far-dark; WEIGHT (targets, isolated)=group weights (blue/green/red, black=unassigned); "
+        "EDITOR/EDITOR:<type>=active/largest editor. frames (2-8 ints, 1 view)=strip. annotate/crop add HUD overlays or zoom cells. "
+        "Returns revisions, cameras, epoch, uncertainty; view_ids expire on load/Undo/Redo/restart."
         % (RENDER_SAMPLES, RENDER_SECONDS, RENDER_REQUEST_SECONDS)),
     "inputSchema": {
         "type": "object",
@@ -160,6 +160,8 @@ VIEW_TOOLS = [{
             "frame": {"type": "integer", "minimum": -MAX_FRAME, "maximum": MAX_FRAME},
             # Frame numbers and the least count are checked by the host (_check_frames): the schema stays compact.
             "frames": {"type": "array", "items": {"type": "integer"}, "maxItems": MAX_FRAMES},
+            "annotate": {"type": "array", "items": {"type": "string"}},
+            "crop": {"anyOf": [{"type": "string"}, {"type": "object", "properties": {"grid": {"type": "string"}, "target": {"type": "string"}, "region": {"type": "array", "items": {"type": "number"}}}, "additionalProperties": False}]},
         },
         "required": ["views"],
         "additionalProperties": False,
@@ -173,7 +175,7 @@ _PROPERTIES = frozenset(VIEW_TOOLS[0]["inputSchema"]["properties"])
 def framing_kind(view):
     """AXIS, FIT, SCENE_CAMERA, CAMERA (a free camera) or REUSE for one validated views item."""
     if type(view) is dict:
-        return CAMERA
+        return SCENE_CAMERA if view.get("camera") == SCENE_CAMERA else CAMERA
     if view in AXES:
         return "AXIS"
     if view in (FIT, SCENE_CAMERA):
@@ -194,37 +196,46 @@ def _number(value, low, high, what):
 
 
 def _camera_item(value, index, where=None, fields=_CAMERA_FIELDS):
-    """A validated free camera with its defaults filled (ValueError naming the field otherwise). ``where`` names it
-    in errors (``views[index]`` by default); ``fields`` limits what it may hold (``goal_spec``: no reference)."""
+    """A validated free camera or SCENE_CAMERA reference object with defaults filled (ValueError naming the field)."""
     where = where or "views[%d]" % index
     unknown = sorted(set(value) - fields, key=str)
     if unknown:
-        raise ValueError("%s has unknown field %s: a free camera takes location, look_at, lens or ortho_scale, and "
-                         "reference" % (where, str(unknown[0])[:40]))
+        raise ValueError("%s has unknown field %s: a free camera takes location, look_at, lens or ortho_scale, "
+                         "roll_deg, and reference (or camera SCENE_CAMERA with reference)"
+                         % (where, str(unknown[0])[:40]))
     item = {}
-    for field in ("location", "look_at"):
-        point = value.get(field)
-        if type(point) is not list or len(point) != 3 or not all(
-                _bounded(v, -MAX_COORDINATE, MAX_COORDINATE) for v in point):
-            raise ValueError("%s.%s is [x, y, z]: three finite world coordinates of at most %g"
-                             % (where, field, MAX_COORDINATE))
-        item[field] = [float(v) + 0.0 for v in point]   # -0.0 is 0.0: the same camera, a repeated view.
-    if math.dist(item["location"], item["look_at"]) < 1e-4:
-        raise ValueError("%s.look_at must be at least 0.0001 from location: the camera looks from location toward it"
-                         % where)
-    if "lens" in value and "ortho_scale" in value:
-        raise ValueError("%s has lens and ortho_scale: give lens (perspective, mm) or ortho_scale (orthographic), "
-                         "not both" % where)
-    if "ortho_scale" in value:
-        item["ortho_scale"] = _number(value["ortho_scale"], *ORTHO_SCALE, where + ".ortho_scale (world units)")
+    if "camera" in value:
+        if value["camera"] != SCENE_CAMERA:
+            raise ValueError("%s.camera must be %s" % (where, SCENE_CAMERA))
+        extra = sorted(set(value) - ({"camera", "reference", "compare"} & fields), key=str)
+        if extra:
+            raise ValueError("%s with camera %s has unexpected field %s" % (where, SCENE_CAMERA, str(extra[0])[:40]))
+        item["camera"] = SCENE_CAMERA
     else:
-        item["lens"] = _number(value.get("lens", DEFAULT_LENS_MM), *LENS_MM, where + ".lens (mm)")
+        for field in ("location", "look_at"):
+            point = value.get(field)
+            if type(point) is not list or len(point) != 3 or not all(_bounded(v, -MAX_COORDINATE, MAX_COORDINATE) for v in point):
+                raise ValueError("%s.%s is [x, y, z]: three finite world coordinates of at most %g" % (where, field, MAX_COORDINATE))
+            item[field] = [float(v) + 0.0 for v in point]   # -0.0 is 0.0: the same camera, a repeated view.
+        if math.dist(item["location"], item["look_at"]) < 1e-4:
+            raise ValueError("%s.look_at must be at least 0.0001 from location: the camera looks from location toward it" % where)
+        if "lens" in value and "ortho_scale" in value:
+            raise ValueError("%s has lens and ortho_scale: give lens (perspective, mm) or ortho_scale (orthographic), not both" % where)
+        if "ortho_scale" in value:
+            item["ortho_scale"] = _number(value["ortho_scale"], *ORTHO_SCALE, where + ".ortho_scale (world units)")
+        else:
+            item["lens"] = _number(value.get("lens", DEFAULT_LENS_MM), *LENS_MM, where + ".lens (mm)")
+        if "roll_deg" in value:
+            roll = _number(value["roll_deg"], *ROLL_DEG, where + ".roll_deg (degrees)") + 0.0
+            if roll != 0.0:
+                item["roll_deg"] = roll
     if "reference" in value:
         try:
             item["reference"] = str(uuid.UUID(value["reference"]))
         except (ValueError, AttributeError, TypeError):
-            raise ValueError("%s.reference is the reference_id of an image attached to this conversation"
-                             % where) from None
+            raise ValueError("%s.reference is the reference_id of an image attached to this conversation" % where) from None
+    elif item.get("camera") == SCENE_CAMERA and "compare" not in value:
+        raise ValueError("%s with camera %s requires reference (pass \"%s\" directly without a reference)" % (where, SCENE_CAMERA, SCENE_CAMERA))
     if "compare" in value:
         if type(value["compare"]) is not str or value["compare"] not in COMPARES:
             raise ValueError("%s.compare is PAIR (beside), OVERLAY (over) or OUTLINE (outlines and distances)" % where)
@@ -241,6 +252,8 @@ def _view_item(value, index):
     if type(value) is not str:
         raise ValueError("Each view is an axis name, FIT, SCENE_CAMERA, an earlier view_id or a free camera "
                          "object")
+    if value == CAMERA:
+        return SCENE_CAMERA
     if value in FRAMINGS:
         return value
     try:
@@ -311,11 +324,19 @@ def _check_frames(frames, checked):
         raise ValueError("frames is a list of 2 to 8 frame numbers")
     if len(set(frames)) != len(frames):
         raise ValueError("Repeated frame in frames")
-    if checked["shading"] not in STRIP_SHADINGS:
-        raise ValueError("frames draws one viewport look over frames: use SOLID, WIREFRAME, MATERIAL, ATTRIBUTE or LIT "
-                         "(a RENDER_ANIMATION job's frames are shown with image and frame)")
     if len(checked["views"]) != 1:
         raise ValueError("frames makes one strip from one views item")
+    if "image" in checked:
+        source, suffix = split_image(checked["image"])
+        if not is_job_source(source):
+            raise ValueError("frames with image shows a strip from a RENDER_ANIMATION job: pass that job's ID or "
+                             "LAST_JOB as image")
+        if suffix is not None:
+            raise ValueError("frames shows the combined output of a render job; leave the :<pass> suffix out")
+        return list(frames)
+    if checked["shading"] not in STRIP_SHADINGS:
+        raise ValueError("frames draws one viewport look over frames: use SOLID, WIREFRAME, MATERIAL, ATTRIBUTE or LIT "
+                         "(a RENDER_ANIMATION job's frames are shown with image and frame or frames)")
     return list(frames)
 
 
@@ -384,6 +405,8 @@ def validate_view(name, args, *, adaptive=None):
                              "is framed by its targets instead)")
         checked["region"] = check_region(args["region"])
     if "frame" in args:
+        if "frames" in checked:
+            raise ValueError("Pass frame for one frame or frames for a strip of 2 to 8 frames, not both")
         frame = args["frame"]
         if type(frame) is not int or not -MAX_FRAME <= frame <= MAX_FRAME:
             raise ValueError("frame is the number of one frame of a finished animation job")
@@ -391,6 +414,12 @@ def validate_view(name, args, *, adaptive=None):
             raise ValueError("frame chooses one frame of a RENDER_ANIMATION job: pass that job's ID or LAST_JOB as "
                              "image (a look renders the current frame)")
         checked["frame"] = frame
+    if "annotate" in args:
+        from . import view_diagnostics
+        checked["annotate"] = view_diagnostics.validate_annotate(args["annotate"])
+    if "crop" in args:
+        from . import view_diagnostics
+        checked["crop"] = view_diagnostics.validate_crop(args["crop"])
     return checked
 
 

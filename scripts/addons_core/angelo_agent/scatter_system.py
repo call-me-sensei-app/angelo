@@ -44,9 +44,9 @@ def footprint(obj):
 
 def _surface_normals(surface, system):
     """The surface as evaluated now, in ``system``'s own space (the world when None: instances are placed and aligned
-    there): ``(vertex slopes, corner slopes, corner faces, face vertices mask helper)``, slopes in degrees from
-    horizontal; None when it has instances or no faces (anything may stand on those), or custom normals under a
-    mirroring transform (not measured: see below)."""
+    there): ``(None, corner_cos_z, poly_sizes, None)``, cosines of the slope angle in [-1, 1] (strictly decreasing in
+    slope, so range tests and max-slope avoid millions of ``arccos`` calls); None when it has instances or no faces
+    (anything may stand on those), or custom normals under a mirroring transform (not measured: see below)."""
     import bpy
     evaluated = surface.evaluated_get(bpy.context.evaluated_depsgraph_get())
     try:
@@ -61,23 +61,20 @@ def _surface_normals(surface, system):
     except RuntimeError:
         return None
     try:
-        if not len(mesh.polygons):
+        poly_count = len(mesh.polygons)
+        if not poly_count:
             return None
-        vertex = np.zeros(len(mesh.vertices) * 3)
-        mesh.vertices.foreach_get("normal", vertex)
-        corner = np.zeros(len(mesh.loops) * 3)
+        corner = np.empty(len(mesh.loops) * 3, dtype=np.float32)
         mesh.corner_normals.foreach_get("vector", corner)   # Custom normals included: what placement samples.
-        corner_vert = np.zeros(len(mesh.loops), dtype=np.int64)
-        mesh.loops.foreach_get("vertex_index", corner_vert)
-        sizes = np.zeros(len(mesh.polygons), dtype=np.int64)
+        sizes = np.empty(poly_count, dtype=np.int32)
         mesh.polygons.foreach_get("loop_total", sizes)
         custom = "custom_normal" in mesh.attributes
     finally:
         evaluated.to_mesh_clear()
-    turn = np.array(surface.matrix_world.to_3x3().inverted_safe().transposed())   # Normals through the transform.
+    turn = np.array(surface.matrix_world.to_3x3().inverted_safe().transposed(), dtype=np.float64)   # Normals through transform.
     flip = surface.matrix_world.to_3x3().determinant() < 0.0
     if system is not None:   # Into the system's space: a point goes by its inverse, so a normal by its transpose.
-        turn = np.array(system.matrix_world.to_3x3()).T @ turn
+        turn = np.array(system.matrix_world.to_3x3(), dtype=np.float64).T @ turn
         flip ^= system.matrix_world.to_3x3().determinant() < 0.0
     if flip and custom:
         # Blender's own normals follow the faces' winding, which a mirror reverses, but stored custom normals (free
@@ -87,12 +84,18 @@ def _surface_normals(surface, system):
     if flip:   # A mirroring transform reverses the faces' winding, and Blender's normals follow the winding.
         turn = -turn
 
-    def slopes(values):
-        world = values.reshape(-1, 3) @ turn.T
-        length = np.maximum(np.linalg.norm(world, axis=1), 1e-12)
-        return np.degrees(np.arccos(np.clip(world[:, 2] / length, -1.0, 1.0)))
-    face_of_corner = np.repeat(np.arange(len(sizes)), sizes)
-    return slopes(vertex), slopes(corner), face_of_corner, corner_vert
+    vecs = corner.reshape(-1, 3)
+    gram = turn.T @ turn
+    s2 = float(np.trace(gram)) / 3.0
+    if s2 > 1e-12 and float(np.max(np.abs(gram - s2 * np.identity(3)))) <= 1e-5 * max(1.0, s2):
+        # Orthogonal * uniform scale: |v @ turn.T| = sqrt(s2) * |v|; corner normals are unit vectors (check tiny zero).
+        z_dir = (turn[2] / math.sqrt(s2)).astype(np.float32)
+        cos_z = np.clip(vecs @ z_dir, -1.0, 1.0)
+    else:
+        world = vecs @ turn.astype(np.float32).T
+        length = np.maximum(np.linalg.norm(world, axis=1), np.float32(1e-12))
+        cos_z = np.clip(world[:, 2] / length, -1.0, 1.0)
+    return None, cos_z, sizes, None
 
 
 def steepest_slope(surface, system=None, rule=None, normals=None):
@@ -106,22 +109,41 @@ def steepest_slope(surface, system=None, rule=None, normals=None):
     normals = _surface_normals(surface, system) if normals is None else normals
     if normals is None:
         return 180.0
-    _vertex, corner, face_of_corner, _corner_vert = normals
-    faces = int(face_of_corner.max(initial=-1)) + 1
-    if rule is None:
-        open_corner = np.ones(len(corner), dtype=bool)
-    else:
-        passes = (corner >= rule["min"] - rule.get("soft", 0.0)) & (corner <= rule["max"] + rule.get("soft", 0.0))
-        open_faces = np.zeros(faces, dtype=bool)
-        np.logical_or.at(open_faces, face_of_corner, passes)
-        open_corner = open_faces[face_of_corner]
-    if not open_corner.any():
+    _vertex, cos_z, sizes, _corner_vert = normals
+    faces = len(sizes)
+    if not faces or not len(cos_z):
         return 0.0
-    down = np.zeros(faces, dtype=bool)
-    np.logical_or.at(down, face_of_corner, corner > 90.0)
-    if down[face_of_corner[open_corner]].any():
+    uniform_k = int(sizes[0]) if int(sizes.min()) == int(sizes.max()) else 0
+    if rule is None:
+        if float(cos_z.min()) < -1e-6:
+            return 180.0
+        return math.degrees(math.acos(float(np.clip(cos_z.min(), -1.0, 1.0))))
+    soft = float(rule.get("soft", 0.0))
+    lo_deg = max(0.0, min(180.0, float(rule["min"]) - soft))
+    hi_deg = max(0.0, min(180.0, float(rule["max"]) + soft))
+    cos_hi = math.cos(math.radians(lo_deg)) + 1e-6
+    cos_lo = math.cos(math.radians(hi_deg)) - 1e-6
+    passes = (cos_z >= cos_lo) & (cos_z <= cos_hi)
+    if uniform_k > 0:
+        c2 = cos_z.reshape(faces, uniform_k)
+        open_faces = passes.reshape(faces, uniform_k).any(axis=1)
+        if not open_faces.any():
+            return 0.0
+        selected = c2[open_faces]
+        min_cos = float(selected.min())
+        if min_cos < -1e-6:
+            return 180.0
+        return math.degrees(math.acos(float(np.clip(min_cos, -1.0, 1.0))))
+    face_of_corner = np.repeat(np.arange(faces, dtype=np.int32), sizes)
+    open_faces = np.zeros(faces, dtype=bool)
+    np.logical_or.at(open_faces, face_of_corner, passes)
+    if not open_faces.any():
+        return 0.0
+    open_corner = open_faces[face_of_corner]
+    min_cos = float(cos_z[open_corner].min())
+    if min_cos < -1e-6:
         return 180.0
-    return float(corner[open_corner].max())
+    return math.degrees(math.acos(float(np.clip(min_cos, -1.0, 1.0))))
 
 
 def layer_slopes(surface, layers, system=None):

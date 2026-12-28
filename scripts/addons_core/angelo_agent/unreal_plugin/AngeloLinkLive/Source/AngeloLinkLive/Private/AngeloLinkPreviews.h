@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "AngeloLinkCage.h"
 #include "Containers/Ticker.h"
 #include "CoreMinimal.h"
 #include "UObject/WeakObjectPtrTemplates.h"
@@ -33,6 +34,8 @@ namespace AngeloLink
 		void Shutdown();
 
 		int32 Show(const FString& GlbPath, const FString& AssetPackage, FString& Error);
+		int32 SetCageTopology(const FString& TopoBinPath, const FString& ObjectName, FString& Error);
+		int32 UpdateCage(const FString& CageBinPath, int32 SubdivLevel, FString& Error);
 		int32 Clear();
 		int32 Count() const;
 		FBox Bounds() const;
@@ -59,6 +62,7 @@ namespace AngeloLink
 
 		TArray<FShown> Shown;
 		TSharedPtr<FPreviewMesh> Current;   // The newest mesh, re-applied when another level opens.
+		FCageCache CageCache;
 		FString Package;
 		bool bLive = false;
 		bool bPlaySyncCollision = true;

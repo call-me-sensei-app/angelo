@@ -22,6 +22,18 @@ OBJECT_SETTING_PATHS = tuple(path for path, spec in PROPERTY_PATHS.items() if sp
 # Curve and text data are covered by their complete exact RNA (splines, points,
 # body and formatting), bounded by this many recursive items.
 MAX_CURVE_DATA_ITEMS = 200000
+MAX_POINTCLOUD_POINTS = 2_000_000
+MAX_POINTCLOUD_BYTES = 64 * 1024 * 1024
+_PC_ATTR_SPECS = {
+    "FLOAT": ("value", 1, "float32", 4),
+    "INT": ("value", 1, "int32", 4),
+    "BOOLEAN": ("value", 1, "bool", 1),
+    "FLOAT2": ("vector", 2, "float32", 8),
+    "FLOAT_VECTOR": ("vector", 3, "float32", 12),
+    "FLOAT_COLOR": ("color", 4, "float32", 16),
+    "BYTE_COLOR": ("color", 4, "float32", 16),
+    "QUATERNION": ("value", 4, "float32", 16),
+}
 
 # The detach scope of each scoped revision an observation offered (``flesh_detach``), by that revision: binding
 # rehashes exactly the scope the agent observed (``program_flesh.bind_revision``), whatever is readable by then. A
@@ -181,6 +193,53 @@ class ObjectFingerprinter:
         work.take(items=MAX_CURVE_DATA_ITEMS - budget[0])
         return hash_value([value, self.shape_keys(obj, work)])
 
+    def pointcloud_data(self, obj, work, unsupported):
+        """Exact bounded digest of a Blender 5.3 PointCloud (including 3DGS splat clouds and binding attributes)."""
+        import hashlib
+        data = obj.data
+        if data is None:
+            unsupported.append("missing_pointcloud_data")
+            return hash_value(None)
+        n_pts = int(len(getattr(data, "points", ()) or ()))
+        if n_pts > MAX_POINTCLOUD_POINTS:
+            unsupported.append("pointcloud_data_budget")
+            return hash_value(None)
+        pc_type = str(read_optional(data, "type", "POINTCLOUD") or "POINTCLOUD")
+        work.take(items=1)
+        try:
+            import numpy as np
+        except ImportError:
+            np = None
+        rows = []
+        total_bytes = 0
+        for attr in sorted(getattr(data, "attributes", ()) or (), key=lambda a: a.name):
+            dom = str(getattr(attr, "domain", "") or "")
+            if dom != "POINT":
+                continue
+            dt = str(getattr(attr, "data_type", "") or "")
+            spec = _PC_ATTR_SPECS.get(dt)
+            if spec is None:
+                unsupported.append("unfingerprinted_pointcloud_attr:" + dt)
+                continue
+            field, width, np_dt, stride = spec
+            n_bytes = n_pts * stride
+            total_bytes += n_bytes
+            if total_bytes > MAX_POINTCLOUD_BYTES:
+                unsupported.append("pointcloud_data_budget")
+                return hash_value(None)
+            work.take(items=1, packed=n_bytes)
+            if n_pts == 0:
+                dig = "empty"
+            elif np is not None:
+                buf = np.empty(n_pts * width, dtype=getattr(np, np_dt))
+                attr.data.foreach_get(field, buf)
+                dig = hashlib.sha256(memoryview(buf).cast("B")).hexdigest()
+            else:
+                unsupported.append("pointcloud_numpy_unavailable")
+                continue
+            rows.append([label(attr.name), dt, dom, dig])
+        return hash_value([pc_type, n_pts, rows])
+
     def shape_keys(self, obj, work):
         """A lattice's or curve's shape keys and its shape-key display settings (``shape_key_state``); None with
         no keys. The data's own RNA names its Key only by identity, so without this a key's value, mute or pin
@@ -280,6 +339,8 @@ class ObjectFingerprinter:
                 fields["grease_pencil_data"] = self.curve_data(obj, work, unsupported)
             if obj.type == "CURVES":  # Hair curves: points, curves and attributes, its complete exact RNA.
                 fields["curves_data"] = self.curve_data(obj, work, unsupported)
+            if obj.type == "POINTCLOUD":  # Native PointCloud / 3DGS splat clouds: bounded exact attribute SHA-256.
+                fields["pointcloud_data"] = self.pointcloud_data(obj, work, unsupported)
             camera_light = self.metadata.camera_light(obj, work)
             if camera_light is not None:
                 # Only camera/light revisions gain this field; others are unchanged.
@@ -339,7 +400,7 @@ class ObjectFingerprinter:
             from .operator_state import revision_state  # What operator_run can change beyond the fields above.
             fields["operator_state"] = hash_value(revision_state(obj, work))
             if obj.type not in {"MESH", "EMPTY", "ARMATURE", "CAMERA", "LIGHT", "CURVE", "FONT", "LATTICE", "GREASEPENCIL",
-                                "CURVES"}:
+                                "CURVES", "POINTCLOUD"}:
                 # Descriptive queries remain available. Do not use incomplete data
                 # coverage to authorize arbitrary native edits to another ID type.
                 unsupported.append("unfingerprinted_data:" + obj.type)

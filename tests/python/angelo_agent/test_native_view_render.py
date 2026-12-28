@@ -102,7 +102,7 @@ class ContractTests(unittest.TestCase):
         self.assertIn("region [left, top, right, bottom] (fractions of the frame from its top-left corner) gets that "
                       "part at full detail", plan)
         self.assertIn("image (RENDER_RESULT, or a render job's ID or LAST_JOB, waited for while it renders; frame "
-                      "picks one frame of an animation) shows that picture instead of rendering", plan)
+                      "picks one frame of an animation, frames a 2-8 strip) shows that picture instead of rendering", plan)
         self.assertIn("ask again only for a view the result lists in stale_views", plan)   # The Claude wording (claude_text).
         self.assertIn("at most twelve (angelo_view and sculpt views together, sculpt at most six", plan)
 

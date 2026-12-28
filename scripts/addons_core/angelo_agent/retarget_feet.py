@@ -218,7 +218,7 @@ def _smooth_drops(raw_drop, frame_list, max_drop, ramp):
 
 
 def plant_steps(foot_at, s_roles, s_height, s_floor, frame_list, feet, controls, effector_at, removed, target,
-                t_roles=None, clip_contacts=None, fps=None, s_joint=None, hip_at=None, hips_drop=None):
+                t_roles=None, clip_contacts=None, fps=None, s_joint=None, hip_at=None, hips_drop=None, surface=None):
     """Hold each foot effector at one world-floor place (XY and vertical clearance) per source contact stretch with
     smoothstep boundary ramping, then hold toe-only stretches anchored to hand-offs; optionally populates ``hips_drop``
     ({frame: meters}) when hips sit above reachable leg length for planted feet. Returns stretches planted (steps)."""
@@ -252,10 +252,19 @@ def plant_steps(foot_at, s_roles, s_height, s_floor, frame_list, feet, controls,
         for run in ankle_runs:
             at_w = {f: t_world @ at[f].translation + removed[f] for f in run}
             held_w = sum(at_w.values(), Vector()) / len(run)
+            surf_z = None
+            if surface is not None:
+                try:
+                    hit = surface((held_w.x, held_w.y, held_w.z), (0.0, 0.0, 1.0), 0.35 * max(0.3, s_height * 0.5))
+                    if hit is not None:
+                        surf_z = float(hit[0][2])
+                except Exception:
+                    surf_z = None
             for f in run:
-                if has_model_contacts:
+                if has_model_contacts or surf_z is not None:
                     z_ankle = (t_world @ at[f].translation).z
-                    dz = ankle_rest_z - z_ankle
+                    target_z = (surf_z + (ankle_rest_z - s_floor)) if surf_z is not None else ankle_rest_z
+                    dz = target_z - z_ankle
                     if has_toes:
                         z_toe = (t_world @ (at[f] @ offset)).z
                         dz = max(dz, toe_rest_z - z_toe)

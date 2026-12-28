@@ -124,8 +124,11 @@ Texture *TexturePoolImpl::acquire_texture_impl(int3 extent,
       BLI_assert_unreachable();
       break;
   }
-  UNUSED_VARS_NDEBUG(init_result);
-  BLI_assert(init_result);
+  if (!init_result) {
+    BLI_assert_msg(false, "TexturePoolImpl failed to initialize pooled texture.");
+    delete handle.texture;
+    return nullptr;
+  }
 
   acquired_.add(handle);
   return handle.texture;
@@ -133,6 +136,9 @@ Texture *TexturePoolImpl::acquire_texture_impl(int3 extent,
 
 void TexturePoolImpl::release_texture(Texture *tex)
 {
+  if (tex == nullptr) {
+    return;
+  }
   BLI_assert_msg(acquired_.contains({tex}),
                  "Unacquired texture passed to TexturePool::release_texture()");
   acquired_.remove({tex});
@@ -141,6 +147,9 @@ void TexturePoolImpl::release_texture(Texture *tex)
 
 void TexturePoolImpl::offset_users_count(Texture *tex, int offset)
 {
+  if (tex == nullptr) {
+    return;
+  }
   BLI_assert_msg(acquired_.contains({tex}),
                  "Unacquired texture passed to TexturePool::offset_users_count()");
   int users_count = acquired_.lookup_key({tex}).users_count;

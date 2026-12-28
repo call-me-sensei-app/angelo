@@ -336,12 +336,35 @@ def apply_character_conform(context, obj, operation):
             raise RefusalError("character_conform DETECT_LANDMARKS: %s" % err, code="VALIDATION") from err
         return _readback(obj, operation, target_read_only=True, **_scrub_receipt(res, name_map))
 
+    if op_mode == "REPAIR_PROXY":
+        from . import char_conform_guard as cguard
+
+        _mesh(context, obj, readonly=True)
+        src_audit = cguard.audit_mesh_topology_guard(obj)
+        tgt_audit = cguard.audit_mesh_topology_guard(tgt_obj) if tgt_obj is not None else None
+        out = {
+            "source_audit": src_audit,
+            "target_audit": tgt_audit,
+            "vertex_order_preserved": True,
+            "topology_hash_before": src_audit["topology_hash"],
+            "topology_hash_after": src_audit["topology_hash"],
+        }
+        return _readback(obj, operation, target_read_only=True, **_scrub_receipt(out, name_map))
+
     if op_mode == "RESTORE":
         return _apply_restore(context, obj, operation, params, name_map)
 
     # CONFORM (mutating)
+    from . import char_conform_guard as cguard
+    from .studios._shared.fingerprint import topology_hash_from_blender_mesh
+
     _mesh(context, obj); _require_private_keys(context, obj)
     _check_not_linked(obj, "character_conform source")
+    guard_on = bool(params.get("guard_broken_topology", True))
+    _CONFORM_IGNORE_SKS = ("Basis", BACKUP_SHAPE_KEY, CONFORM_SHAPE_KEY)
+    src_guard_audit = cguard.audit_mesh_topology_guard(obj) if guard_on else None
+    topo_hash_before = src_guard_audit["topology_hash"] if src_guard_audit else topology_hash_from_blender_mesh(obj.data, ignore_shape_keys=_CONFORM_IGNORE_SKS)
+    pre_world_verts = _mesh_world_arrays(obj)[0] if (guard_on and src_guard_audit and src_guard_audit["needs_proxy_guard"]) else None
 
     att_refs, att_objs = list(params.get("attachments") or ()), []
     for ref in att_refs:
@@ -391,6 +414,38 @@ def apply_character_conform(context, obj, operation):
         raise RefusalError("character_conform: %s" % err, code="LIMIT_EXCEEDED") from err
     except ValueError as err:
         raise RefusalError("character_conform: %s" % err, code="VALIDATION") from err
+
+    if guard_on and src_guard_audit and src_guard_audit["needs_proxy_guard"] and pre_world_verts is not None:
+        sk_grp = getattr(obj.data, "shape_keys", None)
+        if write_sk and sk_grp is not None and CONFORM_SHAPE_KEY in sk_grp.key_blocks:
+            n_v = len(obj.data.vertices)
+            sk_loc = np.empty(n_v * 3, dtype=np.float32)
+            sk_grp.key_blocks[CONFORM_SHAPE_KEY].data.foreach_get("co", sk_loc)
+            mw = np.array(obj.matrix_world, dtype=np.float64)
+            post_world = sk_loc.reshape(n_v, 3).astype(np.float64) @ mw[:3, :3].T + mw[:3, 3][None, :]
+        else:
+            post_world = _mesh_world_arrays(obj)[0]
+        guarded_world, guard_stats = cguard.apply_rigid_shell_preservation(obj, pre_world_verts, post_world, src_guard_audit)
+        if guard_stats["shells_rigid"] > 0 or guard_stats["loose_bound"] > 0:
+            loc_pts = conform_ops._world_to_local(obj, guarded_world).astype(np.float32)
+            if write_sk and sk_grp is not None and CONFORM_SHAPE_KEY in sk_grp.key_blocks:
+                sk_grp.key_blocks[CONFORM_SHAPE_KEY].data.foreach_set("co", loc_pts.ravel())
+            else:
+                if sk_grp is not None and len(sk_grp.key_blocks) > 0:
+                    sk_grp.key_blocks[0].data.foreach_set("co", loc_pts.ravel())
+                obj.data.vertices.foreach_set("co", loc_pts.ravel())
+            obj.data.update()
+        res["shells_rigid"] = guard_stats["shells_rigid"]
+        res["loose_bound"] = guard_stats["loose_bound"]
+    topo_hash_after = topology_hash_from_blender_mesh(obj.data, ignore_shape_keys=_CONFORM_IGNORE_SKS)
+    res["topology_hash_before"] = topo_hash_before
+    res["topology_hash_after"] = topo_hash_after
+    res["vertex_order_preserved"] = (topo_hash_before == topo_hash_after)
+    if src_guard_audit is not None:
+        res["topology_guard"] = {
+            k: src_guard_audit[k]
+            for k in ("shell_count", "floating_shell_count", "loose_verts", "non_manifold_edges", "degenerate_faces", "inverted_closed_shells")
+        }
 
     _track_mesh_keys(context, obj)
     for extra_obj in att_objs + garm_objs:

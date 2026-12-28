@@ -29,12 +29,18 @@ Features
   Objects, and Mesh Shape Keys while strictly scoping writes to each datablock's
   active Blender 5.3 Action Layer and Action Slot, with automatic quaternion
   normalization and sign continuity.
-* **Temporary Pivot Tools** (``anim_motion_tools`` ``TEMP_PIVOT`` /
-  ``angelo.anim_temp_pivot_create`` / ``angelo.anim_temp_pivot_bake``): spawn a
-  temporary world pivot at the 3D Cursor, floor projection, or active control,
-  rotate/translate around it across frames (with optional smooth boundary
-  falloff), bake exact local basis keyframes back (``< 0.1 mm`` residual), and
-  remove the temporary locator with zero rig modifications.
+* **Temporary & Live Multi-Pivot Controllers** (``anim_motion_tools`` ``TEMP_PIVOT``,
+  ``MULTI_PIVOT_APPLY`` & ``MULTI_PIVOT_INSPECT`` / ``angelo.anim_temp_pivot_create`` /
+  ``angelo.anim_temp_pivot_bake`` / ``angelo.anim_pivot_session_start`` /
+  ``angelo.anim_pivot_add`` / ``angelo.anim_pivot_relocate`` /
+  ``angelo.anim_pivot_roll_key`` / ``angelo.anim_pivot_session_bake`` /
+  ``angelo.anim_pivot_session_cancel``): spawn either a single temporary world pivot
+  (with pivot-centered boundary falloff and exact continuous rotation unwrapping) or a
+  cycle-free live multi-pivot chain (e.g., heel -> outer edge -> ball -> toe contact
+  rolls, rolling objects, or weapon spins) with live viewport feedback, ``HOLD`` /
+  ``PLAY`` modes, smoothstep release falloff, whole + half-frame contact-slip
+  verification (``< 0.1 mm``), and baking to either ``BASE`` or a non-destructive
+  Blender 5.3 ``OFFSET_LAYER`` with zero helper datablocks left behind.
 * **World-Space Xform** (``anim_motion_tools`` ``XFORM_HOLD`` & ``XFORM_TRANSFER`` /
   ``angelo.anim_xform``): copy/paste exact world-space transforms on single frames
   or ranges, pin/hold a bone or object in world space with smooth entry/exit blend
@@ -77,9 +83,24 @@ Features
   ``SOFT_IK_EFFECTOR`` when keeping the pelvis fixed. Automatically detects Angelo IK,
   external/control IK (Rigify ``torso``/``foot_ik``, MMD ``グルーブ``/``センター``), and
   pure FK rigs (preserving twist bones, airborne swings, and sparse exterior keyframes via
-  ``motion_seam.Exterior``). The Animator Pack card includes a dedicated **Knee Anti-Pop
-  (Soft IK)** section with non-destructive **Check Knees** diagnostics and frame-jump
+  ``motion_seam.Exterior``). Supports both direct ``BASE`` writes and non-destructive
+  Blender 5.3 ``OFFSET_LAYER`` output (``output_mode="OFFSET_LAYER"``, customizable
+  ``layer_name="Leg Anti-Pop"``, idempotent re-run island expansion, and ownership
+  guards) plus ``DENSE``, ``KEYFRAMES_ONLY`` (sparse keyframe editing with in-between
+  residual pop diagnostics), and ``CURRENT_FRAME`` (single-frame guard-keyed) modes.
+  The Animator Pack card includes a dedicated **Knee Anti-Pop (Soft IK)** section with
+  non-destructive **Check Knees** diagnostics, Output/Keys selectors, and frame-jump
   navigation.
+* **Motion Video Reference Deck** (``motion_ref_deck_ops`` /
+  ``angelo.motion_ref_deck_overlay`` / ``angelo.motion_ref_deck_add_file``):
+  cross-platform (macOS, Windows, Linux) MoveSpirit-grade multi-clip video and image
+  reference deck hosted in Animator Pack's **Ref Deck** tab. Supports tabbed
+  ``1X1``/``2X1``/``2X2``/``3X3`` boards, tag filtering, ``TIMELINE`` or ``INDEPENDENT``
+  playback, ``REAL_TIME`` / ``FRAME_FOR_FRAME`` frame mapping, speed scaling, in/out
+  loop/pingpong/once trimming, H/V flip, zoom/pan, frame-bound & onion-skinned draw-over
+  annotations (``FREEHAND``, ``LINE``, ``ARROW``, ``ARC``, ``TRAJECTORY``), passive 2D
+  GPU viewport overlay (never blocks posing), and headless ``CONTACT_SHEET`` (in-memory
+  Image inspectable via ``angelo_view``) & ``EXPORT_FRAMES``.
 * **Action Layer Per-Bone / Collection Masks** (``angelo.anim_bone_mask``):
   non-destructively mutes/unmutes layered Action F-Curves on Blender 5.3 Action
   Layers (preserving the Base layer) by semantic body preset

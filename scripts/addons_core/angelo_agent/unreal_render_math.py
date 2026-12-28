@@ -315,7 +315,7 @@ def detect_installs(platform=None, environ=None, home=None, extra_paths=()):
 
     for raw in extra_paths:
         _add(raw)
-    for var in ("ANGELO_UNREAL_RENDER_BIN", "ANGELO_UNREAL_ROOT"):
+    for var in ("ANGELO_UNREAL_EDITOR", "ANGELO_UNREAL_RENDER_BIN", "ANGELO_UNREAL_ROOT"):
         val = env.get(var, "")
         if val:
             _add(val)
@@ -334,7 +334,7 @@ def resolve_executable(override="", platform=None, environ=None, home=None):
         if resolved:
             return resolved, "preference", ""
         return None, "preference", f"Configured Unreal 5.9 path was not found: {override.strip()}"
-    for var in ("ANGELO_UNREAL_RENDER_BIN", "ANGELO_UNREAL_ROOT"):
+    for var in ("ANGELO_UNREAL_EDITOR", "ANGELO_UNREAL_RENDER_BIN", "ANGELO_UNREAL_ROOT"):
         val = env.get(var, "").strip()
         if val:
             resolved = _resolve_candidate(val, plat)
@@ -346,8 +346,16 @@ def resolve_executable(override="", platform=None, environ=None, home=None):
         return installs[0], "auto", ""
     return None, "missing", (
         "No Unreal Engine 5.9 (AgentEditor or UnrealEditor) binary was found. "
-        f"Build or install {FORK_URL}, set ANGELO_UNREAL_RENDER_BIN, or pick it in Properties > Render."
+        f"Build or install {FORK_URL}, set ANGELO_UNREAL_EDITOR, or configure it in Preferences > Add-ons > Angelo."
     )
+
+
+def resolve_project_path(override="", environ=None):
+    """Return trusted ``.uproject`` override from Preferences or ``ANGELO_UNREAL_PROJECT``, else empty string."""
+    if isinstance(override, str) and override.strip():
+        return override.strip()
+    env = os.environ if environ is None else environ
+    return str(env.get("ANGELO_UNREAL_PROJECT", "") or "").strip()
 
 
 def rhi_flags(rhi_mode="AUTO", platform=None):

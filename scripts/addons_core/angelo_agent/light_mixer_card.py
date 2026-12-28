@@ -7,15 +7,76 @@ Imports NO ``bpy`` and NO ``numpy`` (host-tested in LTR & RTL).
 
 from dataclasses import dataclass
 
-from . import card_fold, card_keep_clear as keep, card_kit as kit
+from . import card_fold, card_keep_clear as keep, card_kit as kit, studio_command_palette as pal
 from .light_mixer_spec import TINT_PRESET_RGB
+from .ui_kit_field import FieldState
 from .ui_text import iface_, is_rtl, join, language, n_
 
 KIND = "light_mixer"
 WIDTH = 440
 PAGE_SIZE = 3
 
-TITLE = n_("Light Mixer & Gobos")
+TITLE = n_("Light Mixer & Camera")
+TAB_MIXER = n_("Mixer")
+TAB_CAMERA = n_("Camera")
+TAB_VCAM = n_("VCam")
+TAB_TRACK = n_("Track")
+TAB_LOOK = n_("Lookdev")
+TAB_VFX = n_("VFX")
+TRACK_HINT = n_("Auto camera tracking (GRIC Free/Tripod), gauge-fixed GNC BA, lens overscan & CGI-to-plate compositor rig.")
+LOOK_HINT = n_("Scene-linear additive halation/bloom, Kodak/Fuji/ACES looks, calibrated Macbeth 24 + chrome/grey balls & 360° turntable.")
+VFX_HINT = n_("Shadow Catcher Pro, sampled plate grain, optical light wrap, native overscan, 32-bit STMaps & LookDev rig.")
+VFX_STATUS_FMT = n_("Overscan: {ov}% · Shadow Catchers: {sc} · Rig: {rig}")
+VFX_STATUS_ON = n_("Active")
+VFX_STATUS_OFF = n_("None")
+VFX_PLATE_LABEL = n_("Plate / HDRI Image Path")
+VFX_PLATE_PH = n_("Path to .exr, .png or .hdr plate / HDRI")
+VFX_OVERSCAN_LABEL = n_("Camera Overscan")
+VFX_LENS_LABEL = n_("Lens Radial Distortion (K1)")
+VFX_INGEST_BTN = n_("Ingest Plate")
+VFX_SHADOW_BTN = n_("Shadow Catcher Pro")
+VFX_GRAIN_BTN = n_("Match Plate Grain")
+VFX_WRAP_BTN = n_("Optical Light Wrap")
+VFX_OVERSCAN_BTN = n_("Apply Overscan")
+VFX_CLEAR_OV_BTN = n_("Clear Overscan")
+VFX_STMAP_BTN = n_("Generate STMaps")
+VFX_VERIFY_STMAP_BTN = n_("Verify STMap")
+VFX_LOOKDEV_BTN = n_("Spawn LookDev Rig")
+VFX_REM_LOOKDEV_BTN = n_("Remove Rig")
+VFX_WEDGE_BTN = n_("Turntable Wedge")
+VFX_UNCLIP_BTN = n_("Unclip HDRI Sun")
+VFX_OVERSCAN_CHOICES = (("5.0", "5%"), ("10.0", "10%"), ("15.0", "15%"), ("20.0", "20%"))
+VFX_K1_CHOICES = (("0.0", n_("Flat (0.0)")), ("-0.06", n_("Mild Barrel (-0.06)")), ("-0.10", n_("Wide Barrel (-0.10)")), ("0.06", n_("Pincushion (+0.06)")))
+VCAM_HINT = n_("Pair Android WebXR 6-DoF AR or iOS gyro + touch stick over local HTTPS, then bake smooth One-Euro camera motion.")
+VCAM_START_BTN = n_("Start Phone VCam")
+VCAM_STOP_BTN = n_("Stop VCam")
+VCAM_BAKE_BTN = n_("Bake VCam")
+VCAM_REMOVE_BTN = n_("Remove VCam Rig")
+CAM_RIG_LABEL = n_("Motion Camera Rig")
+CAM_EV_BTN = n_("Apply Physical EV")
+CAM_LEVEL_BTN = n_("Level Verticals")
+CAM_RIG_ADD_BTN = n_("Add Camera Rig")
+CAM_RIG_BAKE_BTN = n_("Bake Rig")
+CAM_RIG_REM_BTN = n_("Remove Rig")
+CAM_RELIGHT_BTN = n_("Backplate Relight")
+CAM_MATCH_BTN = n_("Match Camera")
+CAM_BACKPLATE_LABEL = n_("Backplate Image (For Match / Relight)")
+CAM_BACKPLATE_PH = n_("Path to .png, .jpg, or .exr backplate")
+CAM_FSTOP_LABEL = n_("Aperture (f-Stop)")
+CAM_SHUTTER_LABEL = n_("Shutter Speed")
+CAM_ISO_LABEL = n_("ISO Sensitivity")
+CAM_KELVIN_LABEL = n_("White Balance (K)")
+CAM_TAB_CHOICES = (("MIXER", TAB_MIXER), ("CAMERA", TAB_CAMERA), ("VCAM", TAB_VCAM), ("TRACK", TAB_TRACK), ("LOOK", TAB_LOOK), ("VFX", TAB_VFX))
+CAM_RIG_CHOICES = (
+    ("LAZY_FOLLOW", n_("Lazy Follow (Select Target)")),
+    ("HANDHELD", n_("Handheld Shake")),
+    ("TARGET_SWITCH", n_("Target Switch (Select Targets)")),
+    ("TURNTABLE", n_("Product Turntable")),
+)
+CAM_FSTOP_CHOICES = (("1.4", "f/1.4"), ("2.8", "f/2.8"), ("5.6", "f/5.6"), ("11.0", "f/11"))
+CAM_SHUTTER_CHOICES = (("0.033333", "1/30 s"), ("0.016667", "1/60 s"), ("0.008", "1/125 s"), ("0.002", "1/500 s"))
+CAM_ISO_CHOICES = (("100", "ISO 100"), ("400", "ISO 400"), ("800", "ISO 800"), ("1600", "ISO 1600"))
+CAM_KELVIN_CHOICES = (("3200", "3200K"), ("5600", "5600K"), ("6500", "6500K"), ("7500", "7500K"))
 CHIP_GROUPS = n_("{count} Groups")
 CHIP_NO_GROUPS = n_("No Light Groups")
 CHIP_SOLO = n_("Solo: {group}")
@@ -131,6 +192,10 @@ class Snapshot:
     active_gobo: str = "NONE"
     render_engine: str = "CYCLES"
     keep_clear: tuple = keep.NOTHING
+    vfx_overscan_pct: float = 0.0
+    vfx_shadow_catchers: int = 0
+    vfx_has_lookdev_rig: bool = False
+    vfx_plate_name: str = ""
 
 
 class LightMixerCard(kit.BaseCard):
@@ -139,10 +204,27 @@ class LightMixerCard(kit.BaseCard):
     scene_actions = frozenset({
         "setup_groups", "ev_down", "ev_up", "ev_step", "cycle_tint", "set_tint", "toggle_solo",
         "toggle_mute", "push_scene", "reset_mixer", "apply_gobo", "clear_gobo",
+        "cam_set_exposure", "cam_level_verticals", "cam_rig_add", "cam_rig_bake", "cam_rig_remove",
+        "cam_relight", "cam_match_apply",
+        "vcam_start", "vcam_stop", "vcam_bake", "vcam_remove",
+        "mm_inspect", "mm_solve", "mm_orient", "mm_comp_rig",
+        "look_film_apply", "look_film_remove", "look_add_kit", "look_turntable", "look_probe",
+        "vfx_ingest_plate", "vfx_shadow_pro", "vfx_match_grain", "vfx_light_wrap", "vfx_set_overscan", "vfx_clear_overscan",
+        "vfx_gen_stmaps", "vfx_verify_stmap", "vfx_spawn_lookdev", "vfx_remove_lookdev", "vfx_build_wedge", "vfx_unclip_hdri",
     })
 
     def __init__(self, source):
         self.source = source
+        self.active_tab = "MIXER"
+        self.cam_fstop = "2.8"
+        self.cam_shutter = "0.008"
+        self.cam_iso = "100"
+        self.cam_kelvin = "5600"
+        self.cam_rig_type = "TURNTABLE"
+        self.vfx_overscan = "10.0"
+        self.vfx_k1 = "-0.06"
+        self.backplate_field = FieldState()
+        self._fields = {"backplate": self.backplate_field}
         self.gobo_pattern = "WINDOW_BLINDS"
         self.gobo_scale = "2.0"
         self.gobo_softness = "0.25"
@@ -158,6 +240,26 @@ class LightMixerCard(kit.BaseCard):
         self.screen = keep.NOTHING
         self.region_h = 0
 
+    def editor_fields(self):
+        return tuple(self._fields.values())
+
+    def select_target_tab(self, target_tab):
+        tok = str(target_tab or "").strip().upper()
+        if tok in ("CAMERA", "MATCH", "CAMERA_STUDIO"):
+            self.active_tab = "CAMERA"
+        elif tok in ("VCAM", "PHONE_VCAM", "VIRTUAL_CAMERA"):
+            self.active_tab = "VCAM"
+        elif tok in ("TRACK", "MATCHMOVE", "VFX_MATCHMOVE"):
+            self.active_tab = "TRACK"
+        elif tok in ("LOOK", "LOOKDEV", "LOOKDEV_TURNTABLE", "FILM_LOOK"):
+            self.active_tab = "LOOK"
+        elif tok in ("VFX", "VFX_PLATE", "VFX_LENS", "PLATE", "STMAP"):
+            self.active_tab = "VFX"
+        elif tok in ("MIXER", "LIGHTS"):
+            self.active_tab = "MIXER"
+        self.open_choice = None
+        self._version += 1
+
     def drag(self, x, top):
         SESSION["anchor"] = (x, self.region_h - top)
 
@@ -169,6 +271,10 @@ class LightMixerCard(kit.BaseCard):
         self.screen = state.keep_clear
         return (
             state.channels, state.active_light, state.active_gobo, state.render_engine, state.keep_clear,
+            state.vfx_overscan_pct, state.vfx_shadow_catchers, state.vfx_has_lookdev_rig, state.vfx_plate_name,
+            self.active_tab, self.cam_fstop, self.cam_shutter, self.cam_iso, self.cam_kelvin, self.cam_rig_type,
+            self.vfx_overscan, self.vfx_k1,
+            self.backplate_field.text, self.backplate_field.editing,
             self.gobo_pattern, self.gobo_scale, self.gobo_softness, self.gobo_rotation, self.gobo_contrast,
             self.gobo_open, self.page, self.open_choice, self.status, self.error, self.fold.folded,
             SESSION["anchor"], self._version, language(),
@@ -279,7 +385,158 @@ class LightMixerCard(kit.BaseCard):
             b.gap(5)
 
         self._build_chips(b, state)
+        b.gap(4)
+        b.segmented("tab_select", [(k, iface_(lbl)) for k, lbl in CAM_TAB_CHOICES], self.active_tab, width=b.inner)
         b.gap(5)
+        if self.active_tab == "TRACK":
+            b.notice(INFO_KIND, iface_(TRACK_HINT))
+            b.gap(4)
+            b.buttons([
+                ("mm_inspect", None, iface_("Inspect Tracks"), "secondary", True),
+                ("mm_solve", None, iface_("Solve Camera"), "primary", True),
+            ], align="left", height=28)
+            b.gap(3)
+            b.buttons([
+                ("mm_orient", None, iface_("Orient Ground"), "secondary", True),
+                ("mm_comp_rig", None, iface_("Build Plate Comp Rig"), "secondary", True),
+                ("done", None, iface_(DONE), "secondary", True),
+            ], align="left", height=28)
+            b.collapse_button("collapse", False)
+            b.close_button("done")
+            return b
+        if self.active_tab == "LOOK":
+            b.notice(INFO_KIND, iface_(LOOK_HINT))
+            b.gap(4)
+            b.buttons([
+                ("look_film_apply", None, iface_("Apply Kodak 2383 Look"), "primary", True),
+                ("look_film_remove", None, iface_("Remove Look"), "secondary", True),
+            ], align="left", height=28)
+            b.gap(3)
+            b.buttons([
+                ("look_add_kit", None, iface_("Add Macbeth & Spheres"), "secondary", True),
+                ("look_turntable", None, iface_("Build 360° Turntable"), "secondary", True),
+            ], align="left", height=28)
+            b.gap(3)
+            b.buttons([
+                ("look_probe", None, iface_("Probe Luminance"), "secondary", True),
+                ("done", None, iface_(DONE), "secondary", True),
+            ], align="left", height=28)
+            b.collapse_button("collapse", False)
+            b.close_button("done")
+            return b
+        if self.active_tab == "VFX":
+            has_bp = bool(self.backplate_field.text.strip())
+            b.paragraph(iface_(VFX_HINT), 11.5, kit.MUTED, leading=1.25)
+            b.gap(3)
+            b.paragraph(
+                iface_(
+                    VFX_STATUS_FMT,
+                    ov=f"{state.vfx_overscan_pct:.0f}",
+                    sc=state.vfx_shadow_catchers,
+                    rig=iface_(VFX_STATUS_ON if state.vfx_has_lookdev_rig else VFX_STATUS_OFF),
+                ),
+                11.5, kit.TEXT, leading=1.2,
+            )
+            b.gap(4)
+            b.text_field("field", "backplate", self.backplate_field, placeholder=iface_(VFX_PLATE_PH), label=iface_(VFX_PLATE_LABEL))
+            b.gap(4)
+            b.paragraph(iface_(VFX_OVERSCAN_LABEL), 12.0, kit.MUTED, x=b.pad, leading=1.2)
+            b.gap(2)
+            self._choice(b, "vfx_overscan", VFX_OVERSCAN_CHOICES, self.vfx_overscan)
+            b.gap(3)
+            b.paragraph(iface_(VFX_LENS_LABEL), 12.0, kit.MUTED, x=b.pad, leading=1.2)
+            b.gap(2)
+            self._choice(b, "vfx_k1", VFX_K1_CHOICES, self.vfx_k1)
+            b.gap(4)
+            b.buttons([
+                ("vfx_shadow_pro", None, iface_(VFX_SHADOW_BTN), "primary", True),
+                ("vfx_ingest_plate", None, iface_(VFX_INGEST_BTN), "secondary", has_bp),
+            ], align="left", height=28)
+            b.gap(3)
+            b.buttons([
+                ("vfx_match_grain", None, iface_(VFX_GRAIN_BTN), "secondary", True),
+                ("vfx_light_wrap", None, iface_(VFX_WRAP_BTN), "secondary", True),
+            ], align="left", height=28)
+            b.gap(3)
+            b.buttons([
+                ("vfx_set_overscan", None, iface_(VFX_OVERSCAN_BTN), "secondary", True),
+                ("vfx_clear_overscan", None, iface_(VFX_CLEAR_OV_BTN), "secondary", state.vfx_overscan_pct > 0.0),
+                ("vfx_gen_stmaps", None, iface_(VFX_STMAP_BTN), "secondary", True),
+            ], align="left", height=28)
+            b.gap(3)
+            b.buttons([
+                ("vfx_verify_stmap", None, iface_(VFX_VERIFY_STMAP_BTN), "secondary", True),
+                ("vfx_spawn_lookdev", None, iface_(VFX_LOOKDEV_BTN), "secondary", True),
+                ("vfx_remove_lookdev", None, iface_(VFX_REM_LOOKDEV_BTN), "secondary", state.vfx_has_lookdev_rig),
+            ], align="left", height=28)
+            b.gap(3)
+            b.buttons([
+                ("vfx_build_wedge", None, iface_(VFX_WEDGE_BTN), "secondary", True),
+                ("vfx_unclip_hdri", None, iface_(VFX_UNCLIP_BTN), "secondary", True),
+                ("done", None, iface_(DONE), "secondary", True),
+            ], align="left", height=28)
+            b.collapse_button("collapse", False)
+            b.close_button("done")
+            return b
+        if self.active_tab == "VCAM":
+            b.notice(INFO_KIND, iface_(VCAM_HINT))
+            b.gap(4)
+            b.buttons([
+                ("vcam_start", None, iface_(VCAM_START_BTN), "primary", True),
+                ("vcam_stop", None, iface_(VCAM_STOP_BTN), "secondary", True),
+            ], align="left", height=28)
+            b.gap(3)
+            b.buttons([
+                ("vcam_bake", None, iface_(VCAM_BAKE_BTN), "secondary", True),
+                ("vcam_remove", None, iface_(VCAM_REMOVE_BTN), "secondary", True),
+                ("done", None, iface_(DONE), "secondary", True),
+            ], align="left", height=28)
+            b.collapse_button("collapse", False)
+            b.close_button("done")
+            return b
+        if self.active_tab == "CAMERA":
+            has_bp = bool(self.backplate_field.text.strip())
+            b.paragraph(iface_(CAM_FSTOP_LABEL), 12.0, kit.MUTED, x=b.pad, leading=1.2)
+            b.gap(2)
+            self._choice(b, "cam_fstop", CAM_FSTOP_CHOICES, self.cam_fstop)
+            b.gap(3)
+            b.paragraph(iface_(CAM_SHUTTER_LABEL), 12.0, kit.MUTED, x=b.pad, leading=1.2)
+            b.gap(2)
+            self._choice(b, "cam_shutter", CAM_SHUTTER_CHOICES, self.cam_shutter)
+            b.gap(3)
+            b.paragraph(iface_(CAM_ISO_LABEL), 12.0, kit.MUTED, x=b.pad, leading=1.2)
+            b.gap(2)
+            self._choice(b, "cam_iso", CAM_ISO_CHOICES, self.cam_iso)
+            b.gap(3)
+            b.paragraph(iface_(CAM_KELVIN_LABEL), 12.0, kit.MUTED, x=b.pad, leading=1.2)
+            b.gap(2)
+            self._choice(b, "cam_kelvin", CAM_KELVIN_CHOICES, self.cam_kelvin)
+            b.gap(4)
+            b.text_field("field", "backplate", self.backplate_field, placeholder=iface_(CAM_BACKPLATE_PH), label=iface_(CAM_BACKPLATE_LABEL))
+            b.gap(4)
+            b.buttons([
+                ("cam_set_exposure", None, iface_(CAM_EV_BTN), "primary", True),
+                ("cam_level_verticals", None, iface_(CAM_LEVEL_BTN), "secondary", True),
+            ], align="left", height=28)
+            b.gap(3)
+            b.buttons([
+                ("cam_match_apply", None, iface_(CAM_MATCH_BTN), "secondary", has_bp),
+                ("cam_relight", None, iface_(CAM_RELIGHT_BTN), "secondary", has_bp),
+            ], align="left", height=28)
+            b.gap(4)
+            b.paragraph(iface_(CAM_RIG_LABEL), 12.0, kit.MUTED, x=b.pad, leading=1.2)
+            b.gap(2)
+            self._choice(b, "cam_rig_type", CAM_RIG_CHOICES, self.cam_rig_type)
+            b.gap(4)
+            b.buttons([
+                ("cam_rig_add", None, iface_(CAM_RIG_ADD_BTN), "secondary", True),
+                ("cam_rig_bake", None, iface_(CAM_RIG_BAKE_BTN), "secondary", True),
+                ("cam_rig_remove", None, iface_(CAM_RIG_REM_BTN), "secondary", True),
+                ("done", None, iface_(DONE), "secondary", True),
+            ], align="left", height=28)
+            b.collapse_button("collapse", False)
+            b.close_button("done")
+            return b
         b.buttons([
             ("setup_groups", None, iface_(SETUP_BTN), "primary", True),
             ("push_scene", None, iface_(PUSH_BTN), "secondary", bool(state.channels)),
@@ -350,7 +607,20 @@ class LightMixerCard(kit.BaseCard):
         b.close_button("done")
         return b
 
+    def key_event(self, event, host):
+        if pal.card_field_key(self._fields, event):
+            self._version += 1
+            host.redraw()
+            return True
+        return False
+
     def act(self, action, value, host):
+        if pal.card_field_act(self._fields, action, value):
+            self.open_choice = None
+            self._version += 1
+            host.redraw()
+            return
+        pal.card_field_blur(self._fields)
         if action in ("collapse", "expand"):
             self.open_choice = None
             self.fold.toggle()
@@ -379,6 +649,23 @@ class LightMixerCard(kit.BaseCard):
             self.gobo_softness, self.open_choice = value, None
         elif action == "gobo_rotation":
             self.gobo_rotation, self.open_choice = value, None
+        elif action == "tab_select":
+            self.active_tab = value if value in ("MIXER", "CAMERA", "VCAM", "TRACK", "LOOK", "VFX") else "MIXER"
+            self.open_choice = None
+        elif action == "vfx_overscan":
+            self.vfx_overscan, self.open_choice = value, None
+        elif action == "vfx_k1":
+            self.vfx_k1, self.open_choice = value, None
+        elif action == "cam_fstop":
+            self.cam_fstop, self.open_choice = value, None
+        elif action == "cam_shutter":
+            self.cam_shutter, self.open_choice = value, None
+        elif action == "cam_iso":
+            self.cam_iso, self.open_choice = value, None
+        elif action == "cam_kelvin":
+            self.cam_kelvin, self.open_choice = value, None
+        elif action == "cam_rig_type":
+            self.cam_rig_type, self.open_choice = value, None
         elif action == "gobo_contrast":
             self.gobo_contrast, self.open_choice = value, None
         elif action in self.scene_actions:
@@ -392,6 +679,14 @@ class LightMixerCard(kit.BaseCard):
                     "gobo_softness": float(self.gobo_softness),
                     "gobo_rotation": float(self.gobo_rotation),
                     "gobo_contrast": float(self.gobo_contrast),
+                    "cam_fstop": float(self.cam_fstop),
+                    "cam_shutter": float(self.cam_shutter),
+                    "cam_iso": float(self.cam_iso),
+                    "cam_kelvin": float(self.cam_kelvin),
+                    "cam_rig_type": self.cam_rig_type,
+                    "vfx_overscan": float(self.vfx_overscan),
+                    "vfx_k1": float(self.vfx_k1),
+                    "backplate_path": self.backplate_field.text.strip(),
                 },
                 host,
             )

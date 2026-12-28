@@ -20,7 +20,7 @@ Thumbnails are drawn once per card from ``decal_art`` at tile size, never from f
 imported inside the functions that need it, so the card's state and layout are host-tested.
 """
 
-from . import card_fold, card_keep_clear, card_kit as kit
+from . import card_fold, card_keep_clear, card_kit as kit, studio_card_controls as ctrl
 from . import decal_spec
 from .ui_text import iface_, is_rtl, n_, plural_
 
@@ -44,7 +44,17 @@ MASK_LABELS = (("AUTO", n_("Automatic")), ("ALPHA", n_("Transparency")), ("LUMIN
                ("DARK", n_("Dark Parts")), ("NONE", n_("Whole Picture")))
 RELIEF_MASKS = ("AUTO", "ALPHA", "NONE")
 PLACE, CLOSE, CANCEL = n_("Place on a Surface"), n_("Close"), n_("Cancel")
-PLACE_HINT = n_("Click surfaces to place it. Wheel: size. Ctrl and wheel: rotate. Esc: done.")
+PLACE_HINT = n_("Click surfaces to place it. Wheel: size. Ctrl+wheel: rotate. C/W: Planar/Conform. [/]: Angle. Alt+[/]: Fade. Esc: done.")
+PROJECTION_LABELS = (("PLANAR", n_("Planar")), ("CONFORM", n_("Conform Wrap")))
+PROJECTION_HINT = n_("Conform Wrap unfolds across curved pipes, bottles and corrugated walls without stretching.")
+WRAP_ANGLE_LABEL = n_("Wrap Angle")
+CREASE_STOP_LABEL = n_("Crease Stop")
+FACING_FADE_LABEL = n_("Facing Fade")
+SLIDER_SPECS = {
+    "angle": ("angle", 1.0, 180.0, 5.0),
+    "crease": ("crease", 0.0, 180.0, 5.0),
+    "fade": ("fade", 0.0, 60.0, 5.0),
+}
 NO_SURFACE = n_("Add a mesh first: decals sit on a mesh's surface.")
 NO_SURFACE_TITLE = n_("Nothing to place on")
 BAKE, UNBAKE = n_("Bake into Textures"), n_("Show Decals Again")
@@ -52,7 +62,7 @@ BAKING = n_("Baking {done} of {total}…")
 COULD_NOT = n_("That didn't work")
 SIZES = (1024, 2048, 4096)
 ERROR, SUCCESS, WARN = "error", "success", "warn"   # i18n: notice kinds (ui_kit_status), never shown
-SESSION = {"folded": None}   # The person's own fold choice, kept for the session (None: the fold rule decides).
+SESSION = {"folded": None, "projection": "PLANAR", "angle": 80.0, "crease": 75.0, "fade": 0.0}   # Kept for the session.
 ARROWS = {"LEFT_ARROW": -1, "RIGHT_ARROW": 1, "UP_ARROW": "row-", "DOWN_ARROW": "row+"}   # A row: the grid's columns.
 
 
@@ -84,6 +94,10 @@ class DecalCard(kit.BaseCard):
         self._placed_all = None   # (host, pictures) a Place All placed in part: never placed twice.
         self._start = start   # The item to show first (a picture just added), once its pictures are read.
         self.group, self.item = "NORMAL", "panel_line"
+        self.projection = SESSION.get("projection", "PLANAR")
+        self.angle = float(SESSION.get("angle", 175.0 if self.projection == "CONFORM" else 80.0))
+        self.crease = float(SESSION.get("crease", 75.0))
+        self.fade = float(SESSION.get("fade", 0.0))
         self.size, self.error, self.done = 2048, "", ""
         self.phase, self.step = "pick", (0, 1)
         self.painters, self._version = {}, 0
@@ -146,7 +160,8 @@ class DecalCard(kit.BaseCard):
         held = self._host() if self._host is not None else None
         target = (self._host_name or None) if self._host is None else held
         self._screen = card_keep_clear.view_screen((target,) if target is not None else ())
-        return (self._version, self.group, self.item, self.size, self.error, self.done, self._is_baked(held), self.phase,
+        return (self._version, self.group, self.item, self.projection, self.angle, self.crease, self.fade, self.size,
+                self.error, self.done, self._is_baked(held), self.phase,
                 self.step, len(self.painters), self._screen, self.fold.folded, self.select_open, self.warning)
 
     def items(self):
@@ -212,6 +227,18 @@ class DecalCard(kit.BaseCard):
                 b.paragraph(iface_(PICTURE_MISSING), 12.5, kit.MUTED, leading=1.4)
             elif chosen.image:
                 self._picture_choices(b, chosen, baking)
+        b.gap(8)
+        b.segmented("projection", [(code, iface_(label)) for code, label in PROJECTION_LABELS],
+                    self.projection, enabled=not baking)
+        if self.projection == "CONFORM":
+            b.gap(4)
+            b.paragraph(iface_(PROJECTION_HINT), 11.5, kit.MUTED, leading=1.35)
+            b.gap(4)
+            b.slider("slider", "angle", iface_(WRAP_ANGLE_LABEL), self.angle, 1.0, 180.0, unit="°")
+            b.gap(2)
+            b.slider("slider", "crease", iface_(CREASE_STOP_LABEL), self.crease, 0.0, 180.0, unit="°")
+            b.gap(2)
+            b.slider("slider", "fade", iface_(FACING_FADE_LABEL), self.fade, 0.0, 60.0, unit="°")
         if self.group == "OWN":
             b.gap(10)
             own_buttons = [("add_pictures", None, iface_(ADD_PICTURES), "secondary", not baking)]
@@ -330,6 +357,17 @@ class DecalCard(kit.BaseCard):
             self.item = items[0].id if items else ""
         elif action == "pick":
             self.item, self.select_open = value, False
+        elif action == "projection":
+            self.projection = value if value in ("PLANAR", "CONFORM") else "PLANAR"
+            if self.projection == "CONFORM" and abs(self.angle - 80.0) < 1e-3:
+                self.angle = 175.0
+            elif self.projection == "PLANAR" and self.angle > 89.9:
+                self.angle = 80.0
+            self.fade = min(self.fade, self.angle)
+            SESSION["projection"], SESSION["angle"], SESSION["fade"] = self.projection, self.angle, self.fade
+        elif ctrl.step_slider(self, action, value, SLIDER_SPECS):
+            self.fade = min(self.fade, self.angle)
+            SESSION["angle"], SESSION["crease"], SESSION["fade"] = self.angle, self.crease, self.fade
         elif action == "use":
             self.select_open = False
             self._choose(use=value)
@@ -360,7 +398,15 @@ class DecalCard(kit.BaseCard):
                 return
             self.error, self.done, self.warning = "", "", ""
             target = self._target()
-            status, text = self._pictures.place_all(target) if target is not None else ("refused", self.error)
+            if target is not None:
+                try:
+                    status, text = self._pictures.place_all(
+                        target, projection=self.projection, angle=self.angle, crease=self.crease, fade=self.fade,
+                    )
+                except TypeError:
+                    status, text = self._pictures.place_all(target)
+            else:
+                status, text = ("refused", self.error)
             if status == "refused":
                 self.error = text
             elif status == "partly":

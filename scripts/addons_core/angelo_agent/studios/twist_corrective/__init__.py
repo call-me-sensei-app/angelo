@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Angelo v4.0.0 Limb Twist Ramp & Game-Ready Corrective Bones Studio."""
+
+from . import spec  # noqa: F401
+from .spec import (  # noqa: F401
+    TWIST_CORRECTIVE_GEOMETRY_KEEPS,
+    TWIST_CORRECTIVE_MUTATIONS,
+    TWIST_CORRECTIVE_NOTES,
+    TWIST_CORRECTIVE_OPS,
+    TWIST_CORRECTIVE_SCENE_KINDS,
+    TWIST_CORRECTIVE_SCHEMA,
+    TWIST_CORRECTIVE_SCHEMAS,
+)
+
+__all__ = (
+    "spec",
+    "TWIST_CORRECTIVE_GEOMETRY_KEEPS",
+    "TWIST_CORRECTIVE_MUTATIONS",
+    "TWIST_CORRECTIVE_NOTES",
+    "TWIST_CORRECTIVE_OPS",
+    "TWIST_CORRECTIVE_SCENE_KINDS",
+    "TWIST_CORRECTIVE_SCHEMA",
+    "TWIST_CORRECTIVE_SCHEMAS",
+)

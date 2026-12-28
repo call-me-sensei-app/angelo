@@ -56,11 +56,12 @@ MAX_BONES_DATA = 500
 MAX_KEYFRAME_ROWS = 2048
 
 # Exact function allowlist accepted by Blender's C simple-expression driver evaluator
-# (source/blender/blenlib/intern/expr_pylike_eval.cc) so Python auto-run stays permanently OFF.
+# (source/blender/blenlib/intern/expr_pylike_eval.cc:414-442 + parser min/max) so Python auto-run stays OFF.
 SIMPLE_DRIVER_FUNCS = frozenset({
-    "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",
-    "sqrt", "abs", "floor", "ceil", "round", "min", "max", "clamp", "lerp", "smoothstep",
-    "pow", "exp", "log", "radians", "degrees",
+    "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
+    "sqrt", "abs", "fabs", "floor", "ceil", "trunc", "round", "int",
+    "min", "max", "clamp", "lerp", "smoothstep",
+    "pow", "exp", "log", "fmod", "radians", "degrees",
 })
 _VAR_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]{0,31}$")
 _SETTING_SCALAR = {"oneOf": [{"type": "boolean"}, {"type": "number", "minimum": -1e9, "maximum": 1e9}, {"type": "string", "minLength": 0, "maxLength": 512}]}

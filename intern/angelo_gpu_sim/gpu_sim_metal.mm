@@ -121,6 +121,9 @@ struct MetalSimState {
   id<MTLComputePipelineState> pso_retopo_pos = nil;
   id<MTLComputePipelineState> pso_uv_scan = nil;
   id<MTLComputePipelineState> pso_proc_dag = nil;
+  id<MTLComputePipelineState> pso_whitewater = nil;
+  id<MTLComputePipelineState> pso_pbr_tiles = nil;
+  id<MTLComputePipelineState> pso_pbr_normals = nil;
   bool ready = false;
   std::mutex mtx;
 
@@ -210,6 +213,9 @@ static MetalSimState &get_state()
       st.pso_retopo_pos = mk("k_retopo_smooth_pos");
       st.pso_uv_scan = mk("k_uv_pack_scan");
       st.pso_proc_dag = mk("k_proc_dag_op");
+      st.pso_whitewater = mk("k_whitewater_eval");
+      st.pso_pbr_tiles = mk("k_pbr_dirty_tiles");
+      st.pso_pbr_normals = mk("k_pbr_dirty_normals");
 
       st.ready = (st.pso_smoke_inject && st.pso_smoke_curl && st.pso_smoke_vort &&
                   st.pso_smoke_div && st.pso_smoke_jacobi && st.pso_smoke_grad &&
@@ -219,7 +225,8 @@ static MetalSimState &get_state()
                   st.pso_ero_thermal && st.pso_ero_cliff && st.pso_ptex_pat && st.pso_ptex_nrm &&
                   st.pso_mpm_clear && st.pso_mpm_p2g && st.pso_mpm_grid && st.pso_mpm_g2p &&
                   st.pso_xpbd_strand && st.pso_crowd_rvo && st.pso_geo_relax &&
-                  st.pso_retopo_orient && st.pso_retopo_pos && st.pso_uv_scan && st.pso_proc_dag);
+                  st.pso_retopo_orient && st.pso_retopo_pos && st.pso_uv_scan && st.pso_proc_dag &&
+                  st.pso_whitewater && st.pso_pbr_tiles && st.pso_pbr_normals);
     }
   });
   return st;
@@ -1705,6 +1712,295 @@ int32_t angelo_gpu_sim_metal_proc_dag(const AngeloProcDagOpDesc *d,
     if ([cmd status] != MTLCommandBufferStatusCompleted) return -14;
 
     std::memcpy(out_buf, [b_out.buf contents], out_bytes);
+    return ANGELO_GPUSIM_BACKEND_METAL;
+  }
+}
+
+int32_t angelo_gpu_sim_metal_whitewater(const AngeloWhitewaterDesc *d,
+                                        const float *liq_pos,
+                                        const float *liq_vel,
+                                        float *out_ww_pos,
+                                        float *out_ww_vel,
+                                        int32_t *out_ww_type,
+                                        float *out_ww_life,
+                                        int32_t *out_ww_count)
+{
+  MetalSimState &st = get_state();
+  if (!st.ready || !st.pso_whitewater) return -10;
+  std::lock_guard<std::mutex> lk(st.mtx);
+  @autoreleasepool {
+    const int32_t np = d->num_liquid;
+    const float h = std::max(0.02f, d->h);
+    const float inv_h = 1.0f / h;
+    std::vector<int32_t> head(kHashSize, -1);
+    std::vector<int32_t> next_p(size_t(np), -1);
+    auto safe_cell = [](float v, float ih) -> int32_t {
+      if (!std::isfinite(v) || !std::isfinite(ih)) return 0;
+      float s = v * ih;
+      if (!std::isfinite(s)) return 0;
+      return static_cast<int32_t>(std::max(-100000.0f, std::min(100000.0f, std::floor(s))));
+    };
+    for (int32_t i = 0; i < np; ++i) {
+      int32_t cx = safe_cell(liq_pos[i * 3 + 0], inv_h);
+      int32_t cy = safe_cell(liq_pos[i * 3 + 1], inv_h);
+      int32_t cz = safe_cell(liq_pos[i * 3 + 2], inv_h);
+      uint32_t b = (uint32_t(cx) * 73856093u ^ uint32_t(cy) * 19349663u ^ uint32_t(cz) * 83492791u) & (kHashSize - 1u);
+      next_p[i] = head[b];
+      head[b] = i;
+    }
+    ScopedPoolBuf b_pos(st, size_t(np) * 3 * sizeof(float), false);
+    ScopedPoolBuf b_vel(st, size_t(np) * 3 * sizeof(float), false);
+    ScopedPoolBuf b_head(st, kHashSize * sizeof(int32_t), false);
+    ScopedPoolBuf b_next(st, size_t(np) * sizeof(int32_t), false);
+    ScopedPoolBuf b_score(st, size_t(np) * sizeof(float), false);
+    ScopedPoolBuf b_kind(st, size_t(np) * sizeof(int32_t), false);
+    ScopedPoolBuf b_nrm(st, size_t(np) * 3 * sizeof(float), false);
+    if (!b_pos.buf || !b_vel.buf || !b_head.buf || !b_next.buf || !b_score.buf || !b_kind.buf || !b_nrm.buf) {
+      return -12;
+    }
+    std::memcpy([b_pos.buf contents], liq_pos, size_t(np) * 3 * sizeof(float));
+    std::memcpy([b_vel.buf contents], liq_vel, size_t(np) * 3 * sizeof(float));
+    std::memcpy([b_head.buf contents], head.data(), kHashSize * sizeof(int32_t));
+    std::memcpy([b_next.buf contents], next_p.data(), size_t(np) * sizeof(int32_t));
+
+    struct WwP {
+      int32_t np;
+      float h, inv_h, h2, ta_lo, ta_hi, wc_lo, wc_hi, ke_lo, ke_hi;
+    } P{np, h, inv_h, h * h,
+        std::max(0.05f, d->trapped_air_thresh), std::max(0.05f, d->trapped_air_thresh) * 2.6f,
+        std::max(0.05f, d->wave_crest_thresh), std::max(0.05f, d->wave_crest_thresh) * 2.5f,
+        std::max(0.05f, d->kinetic_thresh), std::max(0.05f, d->kinetic_thresh) * 3.0f};
+
+    id<MTLCommandBuffer> cmd = [st.queue commandBuffer];
+    id<MTLComputeCommandEncoder> enc = cmd ? [cmd computeCommandEncoder] : nil;
+    if (!enc) return -13;
+    [enc setBuffer:b_pos.buf offset:0 atIndex:0];
+    [enc setBuffer:b_vel.buf offset:0 atIndex:1];
+    [enc setBuffer:b_head.buf offset:0 atIndex:2];
+    [enc setBuffer:b_next.buf offset:0 atIndex:3];
+    [enc setBuffer:b_score.buf offset:0 atIndex:4];
+    [enc setBuffer:b_kind.buf offset:0 atIndex:5];
+    [enc setBuffer:b_nrm.buf offset:0 atIndex:6];
+    [enc setBytes:&P length:sizeof(P) atIndex:7];
+    dispatch_1d(enc, st.pso_whitewater, uint32_t(np));
+    [enc endEncoding];
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    if ([cmd status] != MTLCommandBufferStatusCompleted) return -14;
+
+    const float *scores = static_cast<const float *>([b_score.buf contents]);
+    const int32_t *kinds = static_cast<const int32_t *>([b_kind.buf contents]);
+    const float *nrms = static_cast<const float *>([b_nrm.buf contents]);
+    int32_t count = 0;
+    const int32_t max_ww = d->max_whitewater;
+    const float dt = std::max(1e-4f, d->dt);
+    const int32_t steps = std::max(1, std::min(16, d->advect_steps));
+    const float drag = std::max(0.0f, std::min(1.0f, d->drag));
+    const float buoy = std::max(0.0f, d->foam_buoyancy);
+    for (int32_t i = 0; i < np && count < max_ww; ++i) {
+      float sc = scores[i];
+      if (sc < 0.08f) continue;
+      int32_t n_emit = std::min(max_ww - count, std::max(1, int32_t(std::round(sc * 3.0f))));
+      for (int32_t k = 0; k < n_emit; ++k) {
+        uint32_t hs = uint32_t(i * 2654435761u) ^ uint32_t((k + 1) * 2246822519u);
+        float px = liq_pos[i * 3 + 0] + ((float(hs & 1023u) / 1023.0f) - 0.5f) * h * 0.45f + nrms[i * 3 + 0] * (h * 0.12f);
+        float py = liq_pos[i * 3 + 1] + ((float((hs >> 10) & 1023u) / 1023.0f) - 0.5f) * h * 0.45f + nrms[i * 3 + 1] * (h * 0.12f);
+        float pz = liq_pos[i * 3 + 2] + ((float((hs >> 20) & 1023u) / 1023.0f) - 0.5f) * h * 0.35f + nrms[i * 3 + 2] * (h * 0.12f);
+        float vx = liq_vel[i * 3 + 0] + nrms[i * 3 + 0] * (0.25f * sc);
+        float vy = liq_vel[i * 3 + 1] + nrms[i * 3 + 1] * (0.25f * sc);
+        float vz = liq_vel[i * 3 + 2] + nrms[i * 3 + 2] * (0.35f * sc);
+        int32_t kind = kinds[i];
+        for (int32_t s = 0; s < steps; ++s) {
+          if (kind == 1) { vz -= 9.81f * dt; vx *= (1.0f - drag * 0.15f); vy *= (1.0f - drag * 0.15f); }
+          else if (kind == 2) { vz += buoy * 4.5f * dt; vx *= (1.0f - drag * 0.45f); vy *= (1.0f - drag * 0.45f); }
+          else { vx *= (1.0f - drag * 0.35f); vy *= (1.0f - drag * 0.35f); vz *= (1.0f - drag * 0.65f); }
+          px = std::max(d->domain_min[0], std::min(d->domain_max[0], px + vx * dt));
+          py = std::max(d->domain_min[1], std::min(d->domain_max[1], py + vy * dt));
+          pz = std::max(d->domain_min[2], std::min(d->domain_max[2], pz + vz * dt));
+        }
+        out_ww_pos[count * 3 + 0] = px; out_ww_pos[count * 3 + 1] = py; out_ww_pos[count * 3 + 2] = pz;
+        out_ww_vel[count * 3 + 0] = vx; out_ww_vel[count * 3 + 1] = vy; out_ww_vel[count * 3 + 2] = vz;
+        out_ww_type[count] = kind;
+        out_ww_life[count] = std::max(0.0f, std::min(1.0f, 0.35f + 0.65f * sc));
+        ++count;
+      }
+    }
+    *out_ww_count = count;
+    return ANGELO_GPUSIM_BACKEND_METAL;
+  }
+}
+
+int32_t angelo_gpu_sim_metal_pbr_dirty_tiles(const AngeloPbrDirtyTilesDesc *d,
+                                             const int32_t *dirty_tiles,
+                                             const AngeloPbrLayerDesc *layers,
+                                             const float *curv_map,
+                                             const float *ao_map,
+                                             const float *thick_map,
+                                             const float *world_up_map,
+                                             const float *paint_rgba_stack,
+                                             const float *paint_rmh_stack,
+                                             float *inout_color_rgb,
+                                             float *inout_rough,
+                                             float *inout_metal,
+                                             float *inout_height,
+                                             float *inout_normal_rgb)
+{
+  MetalSimState &st = get_state();
+  if (!st.ready || !st.pso_pbr_tiles || !st.pso_pbr_normals) return -10;
+  std::lock_guard<std::mutex> lk(st.mtx);
+  @autoreleasepool {
+    const int32_t res = d->resolution;
+    const int32_t ts = std::max(16, d->tile_size);
+    const int32_t tiles_per_side = (res + ts - 1) / ts;
+    std::vector<uint8_t> dirty_seen(size_t(tiles_per_side) * size_t(tiles_per_side), 0);
+    std::vector<uint8_t> norm_seen(size_t(tiles_per_side) * size_t(tiles_per_side), 0);
+    std::vector<int32_t> valid_dt, norm_dt;
+    valid_dt.reserve(size_t(d->num_dirty_tiles) * 2);
+    for (int32_t i = 0; i < d->num_dirty_tiles; ++i) {
+      int32_t tx = dirty_tiles[i * 2 + 0], ty = dirty_tiles[i * 2 + 1];
+      if (tx < 0 || ty < 0 || tx >= tiles_per_side || ty >= tiles_per_side) continue;
+      size_t k = size_t(ty) * size_t(tiles_per_side) + size_t(tx);
+      if (!dirty_seen[k]) {
+        dirty_seen[k] = 1;
+        valid_dt.push_back(tx);
+        valid_dt.push_back(ty);
+        for (int32_t oy = -1; oy <= 1; ++oy) {
+          for (int32_t ox = -1; ox <= 1; ++ox) {
+            int32_t nx = tx + ox, ny = ty + oy;
+            if (nx < 0 || ny < 0 || nx >= tiles_per_side || ny >= tiles_per_side) continue;
+            size_t nk = size_t(ny) * size_t(tiles_per_side) + size_t(nx);
+            if (!norm_seen[nk]) {
+              norm_seen[nk] = 1;
+              norm_dt.push_back(nx);
+              norm_dt.push_back(ny);
+            }
+          }
+        }
+      }
+    }
+    const int32_t n_tiles = static_cast<int32_t>(valid_dt.size() / 2);
+    const int32_t n_norm_tiles = static_cast<int32_t>(norm_dt.size() / 2);
+    if (n_tiles < 1) return ANGELO_GPUSIM_BACKEND_METAL;
+    const size_t n_px = size_t(res) * size_t(res);
+    const size_t s_bytes = n_px * sizeof(float);
+    const size_t rgb_bytes = n_px * 3 * sizeof(float);
+    const size_t paint_bytes = (d->num_paint_slots > 0) ? (size_t(d->num_paint_slots) * n_px * 4 * sizeof(float)) : 16;
+
+    ScopedPoolBuf b_dt(st, size_t(n_tiles) * 2 * sizeof(int32_t), false);
+    ScopedPoolBuf b_nt(st, (inout_normal_rgb && n_norm_tiles > 0) ? (size_t(n_norm_tiles) * 2 * sizeof(int32_t)) : 16, false);
+    ScopedPoolBuf b_lay(st, size_t(d->num_layers) * sizeof(AngeloPbrLayerDesc), false);
+    ScopedPoolBuf b_curv(st, curv_map ? s_bytes : 16, false);
+    ScopedPoolBuf b_ao(st, ao_map ? s_bytes : 16, false);
+    ScopedPoolBuf b_thk(st, thick_map ? s_bytes : 16, false);
+    ScopedPoolBuf b_wup(st, world_up_map ? s_bytes : 16, false);
+    ScopedPoolBuf b_prgba(st, (paint_rgba_stack && d->num_paint_slots > 0) ? paint_bytes : 16, false);
+    ScopedPoolBuf b_prmh(st, (paint_rmh_stack && d->num_paint_slots > 0) ? paint_bytes : 16, false);
+    ScopedPoolBuf b_col(st, rgb_bytes, false);
+    ScopedPoolBuf b_rgh(st, s_bytes, false);
+    ScopedPoolBuf b_mtl(st, s_bytes, false);
+    ScopedPoolBuf b_hgt(st, s_bytes, false);
+    ScopedPoolBuf b_nrm(st, inout_normal_rgb ? rgb_bytes : 16, false);
+    if (!b_dt.buf || !b_nt.buf || !b_lay.buf || !b_curv.buf || !b_ao.buf || !b_thk.buf || !b_wup.buf ||
+        !b_prgba.buf || !b_prmh.buf || !b_col.buf || !b_rgh.buf || !b_mtl.buf || !b_hgt.buf || !b_nrm.buf) {
+      return -12;
+    }
+    std::memcpy([b_dt.buf contents], valid_dt.data(), size_t(n_tiles) * 2 * sizeof(int32_t));
+    if (inout_normal_rgb && n_norm_tiles > 0) {
+      std::memcpy([b_nt.buf contents], norm_dt.data(), size_t(n_norm_tiles) * 2 * sizeof(int32_t));
+    }
+    std::memcpy([b_lay.buf contents], layers, size_t(d->num_layers) * sizeof(AngeloPbrLayerDesc));
+    if (curv_map) std::memcpy([b_curv.buf contents], curv_map, s_bytes);
+    if (ao_map) std::memcpy([b_ao.buf contents], ao_map, s_bytes);
+    if (thick_map) std::memcpy([b_thk.buf contents], thick_map, s_bytes);
+    if (world_up_map) std::memcpy([b_wup.buf contents], world_up_map, s_bytes);
+    if (paint_rgba_stack && d->num_paint_slots > 0) std::memcpy([b_prgba.buf contents], paint_rgba_stack, paint_bytes);
+    if (paint_rmh_stack && d->num_paint_slots > 0) std::memcpy([b_prmh.buf contents], paint_rmh_stack, paint_bytes);
+    std::memcpy([b_col.buf contents], inout_color_rgb, rgb_bytes);
+    std::memcpy([b_rgh.buf contents], inout_rough, s_bytes);
+    std::memcpy([b_mtl.buf contents], inout_metal, s_bytes);
+    std::memcpy([b_hgt.buf contents], inout_height, s_bytes);
+    if (inout_normal_rgb) std::memcpy([b_nrm.buf contents], inout_normal_rgb, rgb_bytes);
+
+    struct PbrTP {
+      int32_t res, tile_size, num_dirty_tiles, num_layers, num_paint_slots;
+      uint32_t map_flags;
+      float base_r, base_g, base_b, base_rough, base_metal, base_height, normal_strength;
+    } P{res, ts, n_tiles, d->num_layers, d->num_paint_slots,
+        (curv_map ? 1u : 0u) | (ao_map ? 2u : 0u) | (thick_map ? 4u : 0u) | (world_up_map ? 8u : 0u) |
+        ((paint_rgba_stack && d->num_paint_slots > 0) ? 16u : 0u) |
+        ((paint_rmh_stack && d->num_paint_slots > 0) ? 32u : 0u),
+        d->base_rgb[0], d->base_rgb[1], d->base_rgb[2],
+        d->base_rough, d->base_metal, d->base_height, d->normal_strength};
+
+    id<MTLCommandBuffer> cmd = [st.queue commandBuffer];
+    id<MTLComputeCommandEncoder> enc = cmd ? [cmd computeCommandEncoder] : nil;
+    if (!enc) return -13;
+    [enc setComputePipelineState:st.pso_pbr_tiles];
+    [enc setBuffer:b_dt.buf offset:0 atIndex:0];
+    [enc setBuffer:b_lay.buf offset:0 atIndex:1];
+    [enc setBuffer:b_curv.buf offset:0 atIndex:2];
+    [enc setBuffer:b_ao.buf offset:0 atIndex:3];
+    [enc setBuffer:b_thk.buf offset:0 atIndex:4];
+    [enc setBuffer:b_wup.buf offset:0 atIndex:5];
+    [enc setBuffer:b_prgba.buf offset:0 atIndex:6];
+    [enc setBuffer:b_prmh.buf offset:0 atIndex:7];
+    [enc setBuffer:b_col.buf offset:0 atIndex:8];
+    [enc setBuffer:b_rgh.buf offset:0 atIndex:9];
+    [enc setBuffer:b_mtl.buf offset:0 atIndex:10];
+    [enc setBuffer:b_hgt.buf offset:0 atIndex:11];
+    [enc setBytes:&P length:sizeof(P) atIndex:12];
+    [enc dispatchThreads:MTLSizeMake(uint32_t(ts), uint32_t(ts), uint32_t(n_tiles))
+        threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+    if (inout_normal_rgb && n_norm_tiles > 0) {
+      PbrTP PN = P;
+      PN.num_dirty_tiles = n_norm_tiles;
+      [enc setComputePipelineState:st.pso_pbr_normals];
+      [enc setBuffer:b_nt.buf offset:0 atIndex:0];
+      [enc setBuffer:b_hgt.buf offset:0 atIndex:1];
+      [enc setBuffer:b_nrm.buf offset:0 atIndex:2];
+      [enc setBytes:&PN length:sizeof(PN) atIndex:3];
+      [enc dispatchThreads:MTLSizeMake(uint32_t(ts), uint32_t(ts), uint32_t(n_norm_tiles))
+          threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+    }
+    [enc endEncoding];
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    if ([cmd status] != MTLCommandBufferStatusCompleted) return -14;
+
+    /* Copy back ONLY validated dirty tile spans and disjoint normal tiles. */
+    const float *rc = static_cast<const float *>([b_col.buf contents]);
+    const float *rr = static_cast<const float *>([b_rgh.buf contents]);
+    const float *rm = static_cast<const float *>([b_mtl.buf contents]);
+    const float *rh = static_cast<const float *>([b_hgt.buf contents]);
+    const float *rn = inout_normal_rgb ? static_cast<const float *>([b_nrm.buf contents]) : nullptr;
+    for (int32_t ti = 0; ti < n_tiles; ++ti) {
+      int32_t x0 = std::max(0, valid_dt[ti * 2 + 0] * ts);
+      int32_t y0 = std::max(0, valid_dt[ti * 2 + 1] * ts);
+      int32_t x1 = std::min(res, x0 + ts);
+      int32_t y1 = std::min(res, y0 + ts);
+      if (x0 >= x1 || y0 >= y1) continue;
+      for (int32_t y = y0; y < y1; ++y) {
+        size_t off = size_t(y) * size_t(res) + size_t(x0);
+        size_t w = size_t(x1 - x0);
+        std::memcpy(inout_color_rgb + off * 3, rc + off * 3, w * 3 * sizeof(float));
+        std::memcpy(inout_rough + off, rr + off, w * sizeof(float));
+        std::memcpy(inout_metal + off, rm + off, w * sizeof(float));
+        std::memcpy(inout_height + off, rh + off, w * sizeof(float));
+      }
+    }
+    if (rn) {
+      for (int32_t ti = 0; ti < n_norm_tiles; ++ti) {
+        int32_t nx0 = std::max(0, norm_dt[ti * 2 + 0] * ts);
+        int32_t ny0 = std::max(0, norm_dt[ti * 2 + 1] * ts);
+        int32_t nx1 = std::min(res, nx0 + ts);
+        int32_t ny1 = std::min(res, ny0 + ts);
+        if (nx0 >= nx1 || ny0 >= ny1) continue;
+        for (int32_t y = ny0; y < ny1; ++y) {
+          size_t off = size_t(y) * size_t(res) + size_t(nx0);
+          std::memcpy(inout_normal_rgb + off * 3, rn + off * 3, size_t(nx1 - nx0) * 3 * sizeof(float));
+        }
+      }
+    }
     return ANGELO_GPUSIM_BACKEND_METAL;
   }
 }

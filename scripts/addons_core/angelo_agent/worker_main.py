@@ -94,6 +94,11 @@ def _serve(options):
         bpy.context.preferences.filepaths.save_version = 0
         _register(bpy, ui)
         open_part(bpy, options.file)
+        try:
+            from . import cycles_batch_render as _cbr
+            _cbr.prewarm_cycles_gpu(bpy)
+        except Exception:  # noqa: BLE001 - prewarm is best-effort; never blocks worker boot.
+            pass
         if live_windows.first(bpy.context.window_manager) is None:
             raise RuntimeError("No background window to work in")
         from .program_undo import keep_background_document

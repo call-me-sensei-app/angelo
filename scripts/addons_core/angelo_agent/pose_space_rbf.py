@@ -388,10 +388,29 @@ def apply_mesh_rbf_runtime(mesh_obj, scene=None, *, arm_override=None):
     for bname, grp in _group_by_bone(table).items():
         if not bname or not _group_needs_runtime(grp):
             continue
-        arm_obj = arm_override or (scene.objects.get(grp[0].get("armature", "")) if scene is not None else None)
+        arm_obj = arm_override
         if arm_obj is None:
-            from .cloth_refit_weights import find_body_armature
-            arm_obj = find_body_armature(mesh_obj)
+            # Collect every armature actively bound to this mesh (supports multi-rig setups like BodyRig + FaceRig
+            # as well as duplicated rig+mesh copies whose stored armature name still points to the original rig!)
+            bound_arms = []
+            for mod in getattr(mesh_obj, "modifiers", ()):
+                if mod.type == "ARMATURE" and getattr(mod, "object", None) is not None and mod.object.type == "ARMATURE":
+                    if mod.object not in bound_arms:
+                        bound_arms.append(mod.object)
+            par = getattr(mesh_obj, "parent", None)
+            if par is not None and par.type == "ARMATURE" and par not in bound_arms:
+                bound_arms.append(par)
+            stored_arm_name = str(grp[0].get("armature") or "")
+            if bound_arms:
+                # 1. If the recorded armature is actually bound to THIS mesh, honor it (preserves bound 2nd FaceRig!)
+                if stored_arm_name:
+                    arm_obj = next((a for a in bound_arms if a.name == stored_arm_name), None)
+                # 2. Otherwise (e.g. duplicated CharB + RigB), pick a bound armature that actually contains bname!
+                if arm_obj is None:
+                    arm_obj = next((a for a in bound_arms if bname in a.pose.bones), None)
+            # 3. Fallback to recorded scene armature (supports unbound 2nd facial control rigs driving blendshapes!)
+            if arm_obj is None and scene is not None and stored_arm_name:
+                arm_obj = scene.objects.get(stored_arm_name)
         if arm_obj is None or arm_obj.type != "ARMATURE" or bname not in arm_obj.pose.bones:
             continue
         for sk_name, w in evaluate_mesh_rbf_weights(mesh_obj, arm_obj, bname).items():
@@ -415,10 +434,38 @@ def _rbf_autofocus_refusal(scene):
     return (RBF_BAKE_REFUSAL, {"objects": ", ".join(sorted(active_meshes))}) if active_meshes else None
 
 
+_RBF_TRACKED_UIDS = None  # {session_uid: last_name} for meshes carrying runtime RBF entries
+_RBF_TRACKED_SCENE_UID = None
+_RBF_TRACKED_OBJ_COUNT = -1
+
+
+def _refresh_rbf_index(scene=None):
+    global _RBF_TRACKED_UIDS, _RBF_TRACKED_SCENE_UID, _RBF_TRACKED_OBJ_COUNT
+    objs = getattr(scene, "objects", ()) if scene is not None else ()
+    _RBF_TRACKED_UIDS = {obj.session_uid: obj.name for obj in objs if _has_rbf_data(obj)}
+    _RBF_TRACKED_SCENE_UID = getattr(scene, "session_uid", id(scene)) if scene is not None else None
+    _RBF_TRACKED_OBJ_COUNT = len(objs)
+
+
+def _on_rbf_undo_redo(*_args):
+    global _RBF_TRACKED_UIDS, _RBF_TRACKED_SCENE_UID, _RBF_TRACKED_OBJ_COUNT
+    _RBF_TABLE_CACHE.clear()
+    _RBF_TRACKED_UIDS = None
+    _RBF_TRACKED_SCENE_UID = None
+    _RBF_TRACKED_OBJ_COUNT = -1
+
+
+_on_rbf_undo_redo._bpy_persistent = True
+
+
 def arm_rbf_handlers_for_scene():
     """Scan ``bpy.data.objects`` and arm RBF runtime handlers if any mesh carries runtime RBF entries."""
+    global _RBF_TRACKED_UIDS, _RBF_TRACKED_SCENE_UID
     import bpy
-    if any(_mesh_has_runtime_rbf(obj) for obj in bpy.data.objects):
+    found = {obj.session_uid: obj.name for obj in bpy.data.objects if _mesh_has_runtime_rbf(obj)}
+    _RBF_TRACKED_UIDS = None
+    _RBF_TRACKED_SCENE_UID = None
+    if found:
         ensure_rbf_runtime_handler()
         return True
     return False
@@ -426,7 +473,7 @@ def arm_rbf_handlers_for_scene():
 
 @frame_change_contract(check=_rbf_autofocus_refusal)
 def _on_rbf_runtime_update(scene, depsgraph=None):
-    global _RBF_UPDATING
+    global _RBF_UPDATING, _RBF_TRACKED_UIDS, _RBF_TRACKED_SCENE_UID
     if _RBF_UPDATING or scene is None:
         return
     if depsgraph is not None:
@@ -437,11 +484,41 @@ def _on_rbf_runtime_update(scene, depsgraph=None):
             for u in updates
         ):
             return
+    cur_sc_uid = getattr(scene, "session_uid", id(scene))
+    cur_obj_cnt = len(getattr(scene, "objects", ()))
+    if _RBF_TRACKED_UIDS is None or _RBF_TRACKED_SCENE_UID != cur_sc_uid or cur_obj_cnt != _RBF_TRACKED_OBJ_COUNT:
+        _refresh_rbf_index(scene)
+    elif depsgraph is not None:
+        # Also detect newly duplicated or appended RBF meshes when object count happens to match
+        for u in getattr(depsgraph, "updates", ()) or ():
+            uid_obj = getattr(u, "id", None)
+            orig = getattr(uid_obj, "original", uid_obj)
+            if getattr(orig, "type", None) == "MESH" and getattr(orig, "session_uid", None) not in _RBF_TRACKED_UIDS and _has_rbf_data(orig):
+                _RBF_TRACKED_UIDS[orig.session_uid] = orig.name
+    if not _RBF_TRACKED_UIDS:
+        return
     _RBF_UPDATING = True
     try:
-        for obj in scene.objects:
-            if _has_rbf_data(obj):
-                apply_mesh_rbf_runtime(obj, scene)
+        resolved = []
+        needs_rescan = False
+        for ouid, oname in tuple(_RBF_TRACKED_UIDS.items()):
+            obj = scene.objects.get(oname)
+            if obj is None or obj.session_uid != ouid:
+                needs_rescan = True
+                break
+            resolved.append(obj)
+        if needs_rescan:
+            _refresh_rbf_index(scene)
+            resolved = [scene.objects.get(nm) for nm in _RBF_TRACKED_UIDS.values()]
+        stale = []
+        for obj in resolved:
+            if obj is None or not _has_rbf_data(obj):
+                if obj is not None:
+                    stale.append(obj.session_uid)
+                continue
+            apply_mesh_rbf_runtime(obj, scene)
+        for ouid in stale:
+            _RBF_TRACKED_UIDS.pop(ouid, None)
     finally:
         _RBF_UPDATING = False
 
@@ -450,7 +527,10 @@ _on_rbf_runtime_update._bpy_persistent = True
 
 
 def _on_rbf_load_pre(*_args):
+    global _RBF_TRACKED_UIDS, _RBF_TRACKED_SCENE_UID
     _RBF_TABLE_CACHE.clear()
+    _RBF_TRACKED_UIDS = None
+    _RBF_TRACKED_SCENE_UID = None
     unregister_rbf_runtime_handler(keep_load_pre=True)
 
 
@@ -459,11 +539,16 @@ _on_rbf_load_pre._bpy_persistent = True
 
 def ensure_rbf_runtime_handler():
     """Register non-scripted ``frame_change_pre``, ``frame_change_post``, and ``depsgraph_update_post`` RBF evaluators."""
+    global _RBF_TRACKED_UIDS, _RBF_TRACKED_SCENE_UID
+    _RBF_TRACKED_UIDS = None
+    _RBF_TRACKED_SCENE_UID = None
     import bpy
     from . import app_hooks
     app_hooks.add_handler(bpy.app.handlers.frame_change_pre, _on_rbf_runtime_update)
     app_hooks.add_handler(bpy.app.handlers.frame_change_post, _on_rbf_runtime_update)
     app_hooks.add_handler(bpy.app.handlers.depsgraph_update_post, _on_rbf_runtime_update)
+    app_hooks.add_handler(bpy.app.handlers.undo_post, _on_rbf_undo_redo)
+    app_hooks.add_handler(bpy.app.handlers.redo_post, _on_rbf_undo_redo)
     app_hooks.add_handler(bpy.app.handlers.load_pre, _on_rbf_load_pre)
 
 
@@ -476,5 +561,7 @@ def unregister_rbf_runtime_handler(*, keep_load_pre=False):
         return
     for name in ("frame_change_pre", "frame_change_post", "depsgraph_update_post"):
         app_hooks.remove_handler(getattr(bpy.app.handlers, name), _on_rbf_runtime_update)
+    for name in ("undo_post", "redo_post"):
+        app_hooks.remove_handler(getattr(bpy.app.handlers, name), _on_rbf_undo_redo)
     if not keep_load_pre:
         app_hooks.remove_handler(bpy.app.handlers.load_pre, _on_rbf_load_pre)

@@ -350,7 +350,7 @@ def apply_variable_thickness_to_rings(rings, thicknesses_m, base_thickness_m):
 
 def build_spline3d_lock_object(
     lid, lk, lay, cams, scene, img_w, img_h, guide_bvh, parting_guide, scalp_bvh,
-    anatomy_bvh, ref_center, common_kw,
+    anatomy_bvh, ref_center, common_kw, *, base_dir=None,
 ):
     """Build a true 3D spline lock with optional dual-view triangulation and joint root-tangent solve."""
     from mathutils import Vector
@@ -369,8 +369,8 @@ def build_spline3d_lock_object(
     primary_view = lk.get('view') or next(iter(cams))
     cam_a = cams[primary_view]
 
-    # 1. Resolve 3D spline centerline: explicit points_xyz, exact 2D reference edge rails (left_px/right_px), OR dual-view triangulation!
-    eff_center_px, rail_widths_px = lk.get('center_px'), None
+    # 1. Resolve 3D spline centerline: explicit points_xyz, N-view reference_traces, 2D rails, OR dual-view triangulation!
+    eff_center_px, rail_widths_px, mv_widths_m = lk.get('center_px'), None, None
     if not lk.get('points_xyz') and lk.get('left_px') and lk.get('right_px'):
         eff_center_px, rail_widths_px, _, _ = smap.rails_px_to_center_widths(
             lk['left_px'], lk['right_px'], samples_v, tip_bias=tip_bias, curvature_adapt=curv_adapt, centripetal=smooth_curve,
@@ -380,6 +380,15 @@ def build_spline3d_lock_object(
         if smooth_max_turn > 0.0:
             raw_xyz = ssmooth.fair_polyline_3d(raw_xyz, max_turn_deg=smooth_max_turn * 1.15)
         spine_3d = catmull_rom_3d(raw_xyz, samples=samples_v, tip_bias=tip_bias, curvature_adapt=curv_adapt, centripetal=smooth_curve)
+    elif lk.get('reference_traces') and len(lk['reference_traces']) >= 2:
+        from . import hair_multiview_trace as mvtrace
+        mv_sol = mvtrace.triangulate_spline3d_reference_traces(
+            lk['reference_traces'], cams, scene, img_w, img_h, samples_v,
+            correspondence=lk.get('correspondence', 'AUTO'), tip_bias=tip_bias,
+            curvature_adapt=curv_adapt, smooth_curve=smooth_curve,
+            explicit_widths_mm=lk.get('widths_mm'), base_dir=base_dir,
+        )
+        spine_3d, mv_widths_m = mv_sol['spine_3d'], mv_sol['widths_m']
     elif eff_center_px and lk.get('side_view') in cams and lk.get('side_profile_px'):
         cam_b = cams[lk['side_view']]
         pts_a = eff_center_px if rail_widths_px is not None else runner.catmull_rom_2d(eff_center_px, samples_v, tip_bias=tip_bias, curvature_adapt=curv_adapt, centripetal=smooth_curve)
@@ -419,10 +428,12 @@ def build_spline3d_lock_object(
     if smooth_curve and (fair_passes > 0 or smooth_max_turn > 0.0):
         arc_us = ssmooth.arc_fractions_nd(spine_3d)
 
-    # 2. Resolve per-ring width profile in meters (supports widths_mm, widths_px, or traced left_px/right_px!)
+    # 2. Resolve per-ring width profile in meters (supports widths_mm, multi-view widths, widths_px, or left/right rails)
     px_to_m = float(getattr(cam_a.data, 'ortho_scale', 0.33)) / float(max(img_w, 1))
     if lk.get('widths_mm') is not None:
         widths_m = [w * 0.001 for w in sample_scalar_profile(lk['widths_mm'], samples_v, tip_bias=tip_bias, tip_zero=True, sample_us=arc_us, smooth_pchip=smooth_curve)]
+    elif mv_widths_m is not None and lk.get('widths_px') is None:
+        widths_m = list(mv_widths_m)
     elif rail_widths_px is not None and lk.get('widths_px') is None:
         widths_m = [w * px_to_m for w in rail_widths_px]
     else:
@@ -467,10 +478,8 @@ def build_spline3d_lock_object(
         th_samples_m = None
 
     wall_kw = dict(common_kw)
-    wall_kw.pop('offset_m', None)
-    wall_kw.pop('seat_bvh', None)
-    wall_kw.pop('seat_shell_offset_m', None)
-    wall_kw.pop('seat_max_pull_m', None)
+    for k in ('offset_m', 'seat_bvh', 'seat_shell_offset_m', 'seat_max_pull_m'):
+        wall_kw.pop(k, None)
     wall_kw['extrude_thickness'] = base_th_m
     obj, info = core.build_wall_object(
         lid, rails_3d, auto_order=False, weld_radius=0.0,
@@ -480,12 +489,9 @@ def build_spline3d_lock_object(
         parsed = spart._read_lock_rings(obj)
         if parsed is not None:
             rings, nu, nv, _tip = parsed
-            scaled = apply_variable_thickness_to_rings(rings, th_samples_m, base_th_m)
-            spart._write_lock_rings(obj, scaled, nu, nv)
+            spart._write_lock_rings(obj, apply_variable_thickness_to_rings(rings, th_samples_m, base_th_m), nu, nv)
 
-    traced_l = [dfit.world_to_camera_px(cam_a, scene, Vector(p), img_w, img_h) for p in rails_3d[0]]
-    traced_r = [dfit.world_to_camera_px(cam_a, scene, Vector(p), img_w, img_h) for p in rails_3d[-1]]
-    info['traced_left_px'] = traced_l
-    info['traced_right_px'] = traced_r
+    info['traced_left_px'] = [dfit.world_to_camera_px(cam_a, scene, Vector(p), img_w, img_h) for p in rails_3d[0]]
+    info['traced_right_px'] = [dfit.world_to_camera_px(cam_a, scene, Vector(p), img_w, img_h) for p in rails_3d[-1]]
     info['joint_root_solved'] = anchor_mode != 'none'
     return obj, info

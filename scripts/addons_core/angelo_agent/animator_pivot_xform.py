@@ -20,6 +20,7 @@ from .animator_pivot_core import (
     bake_temp_pivot,
     create_temp_pivot,
 )
+from .animator_pivot_ops import PIVOT_SESSION_CLASSES
 from .ui_text import n_, rpt_
 
 # Session-only world-space Xform clipboard (cleared on load_pre & unregister).
@@ -363,6 +364,7 @@ CLASSES = (
     ANGELO_OT_anim_temp_pivot_create,
     ANGELO_OT_anim_temp_pivot_bake,
     ANGELO_OT_anim_xform,
+    *PIVOT_SESSION_CLASSES,
 )
 
 

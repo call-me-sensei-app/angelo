@@ -426,6 +426,30 @@ class ProviderAndLiveRefreshTests(unittest.TestCase):
             with self.assertRaisesRegex(RpcError, "does not accept images"):
                 provider._turn("s1", "hi", references=({"id": "r1"},), owner=owner)
 
+    def test_manual_per_model_vision_override_persists_and_refreshes(self):
+        """angelo-requests#6: manual per-model Vision toggle overrides auto-detection and persists."""
+        from angelo_agent import grant_guard
+        entry = personal_endpoints.describe("Local", "http://127.0.0.1:8080", "openai-responses",
+                                            [QWEN_STRATA], False, model_images={QWEN_STRATA: False})
+        personal_endpoints.add(self.folder, entry)
+        mode = mode_for(entry["id"], "openai-responses", personal=True)
+        fake_ui = SimpleNamespace(_memory_keys={}, _controllers={}, _catalogs=None,
+                                  connection_directory=lambda: self.folder)
+        self.addCleanup(personal_endpoint_ui.close)
+        with patch.object(personal_endpoint_ui, "_ui", lambda: fake_ui), \
+                patch.object(personal_endpoint_ui, "_policy_allows", lambda: True), \
+                patch.object(personal_endpoint_ui, "_vault", lambda: None):
+            personal_endpoint_ui.refresh(fake_ui, force=True)
+            self.assertFalse(spec_for(mode)["models"][0]["images"])
+            self.assertTrue(personal_endpoint_ui.set_model_images(entry["id"], QWEN_STRATA, True))
+            self.assertTrue(spec_for(mode)["models"][0]["images"])
+            # Survives restart (cleared in-memory detection cache).
+            endpoint_capabilities.clear_detected()
+            personal_endpoint_ui.refresh(fake_ui, force=True)
+            self.assertTrue(spec_for(mode)["models"][0]["images"])
+            self.assertFalse(personal_endpoint_ui.set_model_images(entry["id"], QWEN_STRATA, False))
+            self.assertFalse(spec_for(mode)["models"][0]["images"])
+
 
 if __name__ == "__main__":
     unittest.main()

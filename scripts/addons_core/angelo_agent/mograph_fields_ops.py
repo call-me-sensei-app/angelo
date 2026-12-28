@@ -101,6 +101,11 @@ def _eval_single_field(pts_n3, field, frame=1, context=None, scene=None, upstrea
         d = np.linalg.norm(pts_n3 - ctr, axis=1)
         gate = 1.0 if int(frame) >= frz else float(max(0, int(frame))) / max(1.0, float(frz))
         w = (1.0 - np.clip((d - r_in) / (r_out - r_in), 0.0, 1.0)) * gate
+    elif ftype == "OBJECT" and field.get("target_object"):
+        tgt = _resolve_obj(context, scene, field["target_object"]) if scene else None
+        ref_ctr = np.array(tgt.matrix_world.translation, dtype=np.float32) if tgt is not None else ctr
+        d = np.linalg.norm(pts_n3 - ref_ctr, axis=1)
+        w = 1.0 - np.clip((d - r_in) / (r_out - r_in), 0.0, 1.0)
     elif ftype in {"SPLINE", "SURFACE"} and field.get("target_object"):
         tgt = _resolve_obj(context, scene, field["target_object"]) if scene else None
         if tgt is not None and tgt.type == "MESH":
@@ -249,10 +254,14 @@ def apply_mograph_field_stack(context, obj, operation):
 
 def build_cloner_geonodes(obj, p, context=None, scene=None):
     """Build or update a live procedural Geometry Nodes Cloner & Effector modifier on ``obj``."""
-    mode = p["mode"]
-    cx, cy, cz = int(p["count_x"]), int(p["count_y"]), int(p["count_z"])
-    sx, sy, sz = (float(v) for v in p["spacing"])
-    total_target = cx * cy * cz if mode in {"GRID", "HONEYCOMB"} else cx
+    mode = p.get("mode", "GRID")
+    cx, cy, cz = int(p.get("count_x", 3)), int(p.get("count_y", 3)), int(p.get("count_z", 1))
+    sx, sy, sz = (float(v) for v in p.get("spacing", (1.5, 1.5, 1.5)))
+    req_total = int(p.get("total_clones") or 0)
+    if req_total > 0 and mode in {"LINEAR", "RADIAL", "SPLINE", "SPLINE_BEAD", "SURFACE", "PARTITION"}:
+        total_target = min(100000, req_total)
+    else:
+        total_target = min(100000, cx * cy * cz if mode in {"GRID", "HONEYCOMB", "PARTITION"} else cx)
     active_scene = scene or bpy.context.scene
 
     ng_name = f"Angelo_Cloner_{obj.name[:16]}"
@@ -271,12 +280,13 @@ def build_cloner_geonodes(obj, p, context=None, scene=None):
 
     spl_obj = _resolve_obj(context, active_scene, p.get("spline_object"))
     if mode == "RADIAL":
+        rad_n = max(3, total_target)
         circ = ng.nodes.new("GeometryNodeCurvePrimitiveCircle")
-        circ.inputs["Resolution"].default_value = max(3, cx)
-        circ.inputs["Radius"].default_value = float(p["radius"])
+        circ.inputs["Resolution"].default_value = rad_n
+        circ.inputs["Radius"].default_value = float(p.get("radius", 2.0))
         pts_node = ng.nodes.new("GeometryNodeCurveToPoints")
         pts_node.mode = "COUNT"
-        pts_node.inputs["Count"].default_value = max(2, cx)
+        pts_node.inputs["Count"].default_value = max(2, total_target)
         ng.links.new(circ.outputs["Curve"], pts_node.inputs["Curve"])
         pts_out = pts_node.outputs["Points"]
     elif mode == "SPLINE" and spl_obj is not None:
@@ -284,9 +294,62 @@ def build_cloner_geonodes(obj, p, context=None, scene=None):
         s_info.inputs["Object"].default_value = spl_obj
         pts_node = ng.nodes.new("GeometryNodeCurveToPoints")
         pts_node.mode = "COUNT"
-        pts_node.inputs["Count"].default_value = max(2, cx)
+        pts_node.inputs["Count"].default_value = max(2, total_target)
         ng.links.new(s_info.outputs["Geometry"], pts_node.inputs["Curve"])
         pts_out = pts_node.outputs["Points"]
+    elif mode == "SPLINE_BEAD":
+        if spl_obj is not None:
+            s_info = ng.nodes.new("GeometryNodeObjectInfo")
+            s_info.inputs["Object"].default_value = spl_obj
+            curve_out = s_info.outputs["Geometry"]
+        else:
+            circ = ng.nodes.new("GeometryNodeCurvePrimitiveCircle")
+            circ.inputs["Resolution"].default_value = max(16, min(256, total_target))
+            circ.inputs["Radius"].default_value = float(p.get("radius", 2.0))
+            curve_out = circ.outputs["Curve"]
+        pts_node = ng.nodes.new("GeometryNodeCurveToPoints")
+        pts_node.mode = "LENGTH"
+        pts_node.inputs["Length"].default_value = max(0.01, float(p.get("bead_length", 0.35)))
+        ng.links.new(curve_out, pts_node.inputs["Curve"])
+        pts_out = pts_node.outputs["Points"]
+    elif mode == "SURFACE":
+        surf_src = spl_obj or src_obj
+        if surf_src is not None and surf_src != obj:
+            s_info = ng.nodes.new("GeometryNodeObjectInfo")
+            s_info.inputs["Object"].default_value = surf_src
+            surf_geo = s_info.outputs["Geometry"]
+        else:
+            surf_grid = ng.nodes.new("GeometryNodeMeshGrid")
+            surf_grid.inputs["Size X"].default_value = max(2.0, float(p["radius"]) * 2.0)
+            surf_grid.inputs["Size Y"].default_value = max(2.0, float(p["radius"]) * 2.0)
+            surf_grid.inputs["Vertices X"].default_value = 32
+            surf_grid.inputs["Vertices Y"].default_value = 32
+            surf_geo = surf_grid.outputs["Mesh"]
+        dist_p = ng.nodes.new("GeometryNodeDistributePointsOnFaces")
+        dist_p.distribute_method = "RANDOM"
+        area_est = max(1.0, (float(p["radius"]) * 2.0) ** 2)
+        dens = max(0.1, float(total_target) / area_est) if req_total > 0 else float(p.get("surface_density", 12.0))
+        dist_p.inputs["Density"].default_value = min(5000.0, dens)
+        dist_p.inputs["Seed"].default_value = int(p.get("seed", 42))
+        ng.links.new(surf_geo, dist_p.inputs["Mesh"])
+        pts_out = dist_p.outputs["Points"]
+    elif mode == "PARTITION":
+        grid = ng.nodes.new("GeometryNodeMeshGrid")
+        px_n = max(2, min(512, cx))
+        py_n = max(2, min(512, cy if cy > 1 else px_n))
+        grid.inputs["Size X"].default_value = sx * max(1, px_n - 1)
+        grid.inputs["Size Y"].default_value = sy * max(1, py_n - 1)
+        grid.inputs["Vertices X"].default_value = px_n
+        grid.inputs["Vertices Y"].default_value = py_n
+        rnd_j = ng.nodes.new("FunctionNodeRandomValue")
+        rnd_j.data_type = "FLOAT_VECTOR"
+        rnd_j.inputs["Min"].default_value = (-sx * 0.35, -sy * 0.35, 0.0)
+        rnd_j.inputs["Max"].default_value = (sx * 0.35, sy * 0.35, 0.0)
+        rnd_j.inputs["Seed"].default_value = int(p.get("seed", 42))
+        setp = ng.nodes.new("GeometryNodeSetPosition")
+        ng.links.new(grid.outputs["Mesh"], setp.inputs["Geometry"])
+        ng.links.new(rnd_j.outputs["Value"], setp.inputs["Offset"])
+        pts_out = setp.outputs["Geometry"]
     elif mode in {"STACK", "PACKING"}:
         # Build exact non-overlapping STACK or PACKING point cloud mesh fed cleanly into Geometry Nodes
         pts_list = compute_stack_or_pack_points(
@@ -309,7 +372,7 @@ def build_cloner_geonodes(obj, p, context=None, scene=None):
         pts_out = p_inf.outputs["Geometry"]
     elif mode == "LINEAR":
         line = ng.nodes.new("GeometryNodeMeshLine")
-        line.inputs["Count"].default_value = max(2, cx)
+        line.inputs["Count"].default_value = max(2, total_target)
         line.inputs["Offset"].default_value = (sx, 0.0, 0.0)
         pts_out = line.outputs["Mesh"]
     else:
@@ -364,30 +427,34 @@ def build_cloner_geonodes(obj, p, context=None, scene=None):
     v_dist = ng.nodes.new("ShaderNodeVectorMath")
     v_dist.operation = "DISTANCE"
     ng.links.new(n_pos.outputs["Position"], v_dist.inputs[0])
-    v_dist.inputs[1].default_value = tuple(float(v) for v in p["field_center"])
+    field_ctr = tuple(float(v) for v in p.get("field_center", (0.0, 0.0, 0.0)))
+    v_dist.inputs[1].default_value = field_ctr
     m_map = ng.nodes.new("ShaderNodeMapRange")
     m_map.clamp = True
     ng.links.new(v_dist.outputs["Value"], m_map.inputs["Value"])
     m_map.inputs["From Min"].default_value = 0.0
-    m_map.inputs["From Max"].default_value = float(p["field_radius"])
+    m_map.inputs["From Max"].default_value = float(p.get("field_radius", 5.0))
     m_map.inputs["To Min"].default_value = 1.0
     m_map.inputs["To Max"].default_value = 0.0
     weight_out = m_map.outputs["Result"]
 
     # Build stackable multi-effector chain (uses `effectors` list when provided, else single effector fields)
+    seed_val = int(p.get("seed", 42))
     eff_list = list(p.get("effectors") or [])
     if not eff_list:
         eff_list = [{
-            "effector": p["effector"],
+            "effector": p.get("effector", "PLAIN"),
             "strength": 1.0,
-            "offset": p["effector_offset"],
-            "rotation_deg": p["effector_rotation_deg"],
-            "scale": p["effector_scale"],
-            "seed": p["seed"],
+            "offset": p.get("effector_offset", (0.0, 0.0, 0.0)),
+            "rotation_deg": p.get("effector_rotation_deg", (0.0, 0.0, 0.0)),
+            "scale": p.get("effector_scale", (1.0, 1.0, 1.0)),
+            "push_apart_radius": float(p.get("push_apart_radius", 0.5)),
+            "formula_freq": float(p.get("formula_freq", 1.5)),
+            "seed": seed_val,
         }]
     final_geo = apply_effector_chain(
         ng, inst.outputs["Instances"], weight_out, eff_list,
-        total_target, spl_obj, p["field_center"], int(p["seed"]),
+        total_target, spl_obj, field_ctr, seed_val,
     )
     if p.get("realize_instances"):
         rz = ng.nodes.new("GeometryNodeRealizeInstances")
@@ -404,20 +471,24 @@ def apply_mograph_cloner_effector(context, obj, operation):
     """Validate and queue (or apply directly) a Geometry Nodes Cloner & Effector modifier on ``obj``."""
     _mesh(context, obj)
     p = operation["parameters"]
-    mode = p["mode"]
-    cx, cy, cz = int(p["count_x"]), int(p["count_y"]), int(p["count_z"])
-    total_target = cx * cy * cz if mode in {"GRID", "HONEYCOMB"} else cx
+    mode = p.get("mode", "GRID")
+    cx, cy, cz = int(p.get("count_x", 3)), int(p.get("count_y", 3)), int(p.get("count_z", 1))
+    req_total = int(p.get("total_clones") or 0)
+    if req_total > 0 and mode in {"LINEAR", "RADIAL", "SPLINE", "SPLINE_BEAD", "SURFACE", "PARTITION"}:
+        total_target = min(100000, req_total)
+    else:
+        total_target = min(100000, cx * cy * cz if mode in {"GRID", "HONEYCOMB", "PARTITION"} else cx)
     if hasattr(context, "track_id") and hasattr(context, "extras"):
         context.extras.setdefault("v260_geonodes_ops", []).append({
             "kind": "CLONER", "target": operation["target"], "params": dict(p),
         })
         mod_name = CLONER_MOD
     else:
-        mod, _ng, _cnt = build_cloner_geonodes(obj, p, context=context, scene=context.scene)
+        mod, _ng, total_target = build_cloner_geonodes(obj, p, context=context, scene=context.scene)
         mod_name = mod.name
     _update_stage(context)
     return _readback(obj, operation, cloner={
-        "modifier": mod_name, "mode": mode, "effector": p["effector"],
+        "modifier": mod_name, "mode": mode, "effector": p.get("effector", "PLAIN"),
         "effector_count": max(1, len(p.get("effectors") or [])),
         "estimated_clones": total_target, "realized": bool(p.get("realize_instances")),
     })

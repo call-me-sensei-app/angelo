@@ -5,17 +5,19 @@
 import hashlib, json, math  # noqa: E401
 
 from .action_schema_types import MAX_EVALUATED_VERTICES
-from . import node_generic
+from . import node_generic, v400_crowd_gn_policy as _crowd_gn
 from .refusal_codes import RefusalError
+from .studios.painterly_foliage import gn_policy as _pf_gn_policy
 
 MANIFEST_KEY, MANIFEST_VERSION = "_angelo_gn_manifest", 1
 KIT_GENERATORS = frozenset({"STAIRS", "FENCE", "PIPE", "GEAR", "ROCK", "SCATTER"})
-VALID_SOURCES = frozenset({"generate_kit", "node_graph_patch"})
+VALID_SOURCES = frozenset({"generate_kit", "node_graph_patch", "gsplat_rig", "painterly_foliage", "body_jiggle", "crowd_studio", "painterly_studio", "weathering_studio"})
 _MODE_PROPS = ("mode", "count_mode", "distribute_method", "transform_space", "data_type", "input_type", "operation",
                "noise_dimensions", "component", "domain", "use_clamp", "clamp_result", "mute", "blend_type",
                "fill_type", "offset_type", "curve_type", "length_mode", "resolution_mode",
                "clamp_type", "solver", "integer", "boolean", "string")
 _SCATTER_OBJ_SOCKETS = frozenset({"Surface", "Instance"})
+_JIGGLE_OBJ_SOCKETS = frozenset({f"{p} {r}" for p in ("Anchor", "Jiggle") for r in ("Breast L", "Breast R", "Glute L", "Glute R")})
 _TRANSFORM_DEPENDENT = frozenset({"GeometryNodeSelfObject", "GeometryNodeInputActiveCamera", "GeometryNodeCameraInfo",
                                   "GeometryNodeViewportTransform", "GeometryNodeCollectionInfo"})
 _SCALAR_MATH_OPS = frozenset({"ADD", "SUBTRACT", "MULTIPLY", "DIVIDE", "MINIMUM", "MAXIMUM",
@@ -24,17 +26,16 @@ _ID_SOCKS = frozenset({"OBJECT", "COLLECTION", "MATERIAL", "IMAGE", "TEXTURE"})
 _SCALAR_SOCKS = frozenset({"VALUE", "INT", "BOOLEAN", "STRING", "MENU"})
 _VEC_SOCKS = frozenset({"VECTOR", "RGBA", "ROTATION", "MATRIX"})
 
-def _short_hash(payload):
-    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()[:24]
-
+def _short_hash(payload): return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()[:24]
 def _canon_num(val):
     if val is None or isinstance(val, (bool, int, str)): return val
     if isinstance(val, float): return "nonfinite" if not math.isfinite(val) else ("0" if abs(val) < 1e-12 else f"{val:.5g}")
     return None
 
-def _canon_default(sock):
+def _canon_default(sock, *, ignore_obj_ref=False):
     st, dv = str(getattr(sock, "type", "") or ""), getattr(sock, "default_value", None)
     if st in {"CUSTOM", "GEOMETRY", "SHADER"}: return None
+    if st == "OBJECT" and ignore_obj_ref: return "ID_OBJ"
     if st in _ID_SOCKS: return ("ID_SET", getattr(dv, "name", "id")) if dv is not None else None
     if st in _SCALAR_SOCKS: return _canon_num(dv)
     if st in _VEC_SOCKS and dv is not None:
@@ -42,22 +43,18 @@ def _canon_default(sock):
         except TypeError: return _canon_num(dv)
     return None
 
-def _ptr(obj):
-    return obj.as_pointer() if hasattr(obj, "as_pointer") else id(obj)
-
+def _ptr(obj): return obj.as_pointer() if hasattr(obj, "as_pointer") else id(obj)
 def _sock_id(sock): return str(getattr(sock, "identifier", None) or getattr(sock, "name", "") or "")
-
 def _iface_sockets(tree):
     items = getattr(getattr(tree, "interface", None), "items_tree", None)
     return [it for it in items if getattr(it, "item_type", "SOCKET") == "SOCKET"] if items is not None else []
-
 def _canon_any(val):
     if val is None or isinstance(val, (bool, int, str, float)): return _canon_num(val)
     if hasattr(val, "name") and hasattr(val, "users"): return ("ID_SET", str(getattr(val, "name", "id")))
     try: return [_canon_num(float(x)) for x in val]
     except (TypeError, ValueError): return None
 
-def _node_base_sig(node, linked_inputs=()):
+def _node_base_sig(node, linked_inputs=(), *, ignore_obj_ref=False):
     kind = str(getattr(node, "bl_idname", "") or "")
     props = [(p, _canon_num(getattr(node, p, None))) for p in _MODE_PROPS
              if hasattr(node, p) and isinstance(getattr(node, p, None), (str, int, float, bool))]
@@ -74,11 +71,11 @@ def _node_base_sig(node, linked_inputs=()):
         curves = [[(_canon_num(float(pt.location[0])), _canon_num(float(pt.location[1])), str(getattr(pt, "handle_type", "")))
                    for pt in (getattr(c, "points", None) or ())] for c in cm.curves]
         props.append(("__curve_mapping__", curves))
-    if getattr(node, "node_tree", None) is not None:
-        props.append(("__node_tree__", str(getattr(node.node_tree, "name", ""))))
+    if getattr(node, "node_tree", None) is not None: props.append(("__node_tree__", str(getattr(node.node_tree, "name", ""))))
+    obj_ign = bool(ignore_obj_ref and kind == "GeometryNodeObjectInfo")
     defaults = [(_sock_id(s), c) for s in (getattr(node, "inputs", ()) or ())
                 if not (getattr(s, "is_linked", False) or _ptr(s) in linked_inputs or not getattr(s, "enabled", True))
-                and (c := _canon_default(s)) is not None]
+                and (c := _canon_default(s, ignore_obj_ref=obj_ign)) is not None]
     return (kind, props, defaults)
 
 def compute_tree_fingerprint(tree):
@@ -87,7 +84,9 @@ def compute_tree_fingerprint(tree):
     links = [lk for lk in (getattr(tree, "links", ()) or ())
              if getattr(lk, "from_node", None) is not None and getattr(lk, "to_node", None) is not None]
     linked_in = {_ptr(getattr(lk, "to_socket", None)) for lk in links}
-    base = {_ptr(n): _node_base_sig(n, linked_in) for n in nodes}
+    # Weathering mask trees reference staged/live contact objects via ObjectInfo; keep structural hash rename-invariant.
+    ignore_obj_ref = bool(hasattr(tree, "get") and tree.get("angelo_weathering_masks_v1"))
+    base = {_ptr(n): _node_base_sig(n, linked_in, ignore_obj_ref=ignore_obj_ref) for n in nodes}
     sig = {nid: _short_hash(bsig) for nid, bsig in base.items()}
     in_l, out_l = {_ptr(n): [] for n in nodes}, {_ptr(n): [] for n in nodes}
     for lk in links:
@@ -142,11 +141,19 @@ def _is_denied_node(node, manifest, tree):
     kind = str(getattr(node, "bl_idname", "") or "")
     if getattr(node, "node_tree", None) is not None or kind.startswith(node_generic.DENIED_PREFIXES): return True
     if kind not in node_generic.DENIED_NODES: return False
-    if kind == "GeometryNodeObjectInfo" and manifest and manifest.get("source") == "generate_kit" and manifest.get("generator") == "SCATTER":
+    if manifest and manifest.get("source") == "weathering_studio" and kind in ("GeometryNodeObjectInfo", "GeometryNodeSelfObject"):
+        return False
+    if kind == "GeometryNodeObjectInfo" and manifest:
+        src = manifest.get("source")
         obj_sock = node_generic.find_socket(getattr(node, "inputs", ()), "Object")
         lks = _socket_links(obj_sock, tree) if obj_sock is not None else []
-        return not (len(lks) == 1 and getattr(lks[0].from_node, "bl_idname", "") == "NodeGroupInput"
-                    and getattr(lks[0].from_socket, "name", "") in _SCATTER_OBJ_SOCKETS)
+        ok_gi = (len(lks) == 1 and getattr(lks[0].from_node, "bl_idname", "") == "NodeGroupInput")
+        sock_name = getattr(lks[0].from_socket, "name", "") if ok_gi else ""
+        if src == "generate_kit" and manifest.get("generator") == "SCATTER": return not (ok_gi and sock_name in _SCATTER_OBJ_SOCKETS)
+        if src == "gsplat_rig": return False if not lks else not (ok_gi and sock_name == "Source Mesh")
+        if src == "body_jiggle": return not (ok_gi and sock_name in _JIGGLE_OBJ_SOCKETS)
+        if src == "painterly_foliage":
+            return _pf_gn_policy.is_denied_painterly_object_info(node, tree, ok_gi, sock_name, _ptr)
     return True
 
 def verify_tree_manifest(tree):
@@ -158,12 +165,17 @@ def verify_tree_manifest(tree):
     if manifest is None: return False, None, "missing_manifest"
     actual_fp = compute_tree_fingerprint(tree)
     if actual_fp != manifest["fingerprint"]: return False, manifest, "fingerprint_mismatch"
+    if manifest.get("source") == "crowd_studio":
+        c_ok, c_det = _crowd_gn.verify_crowd_tree_policy(tree, manifest)
+        return (True, manifest, actual_fp) if c_ok else (False, manifest, c_det)
     obj_info_count = 0
     for node in getattr(tree, "nodes", ()) or ():
         kind = str(getattr(node, "bl_idname", "") or "")
         obj_info_count += int(kind == "GeometryNodeObjectInfo")
         if _is_denied_node(node, manifest, tree): return False, manifest, f"denied_node:{kind}"
-    return (False, manifest, "denied_node:GeometryNodeObjectInfo") if obj_info_count > 2 else (True, manifest, actual_fp)
+    src = manifest.get("source") if manifest else ""
+    max_oi = 66 if src == "weathering_studio" else (8 if src == "body_jiggle" else (1 if src == "painterly_foliage" else 2))
+    return (False, manifest, "denied_node:GeometryNodeObjectInfo") if obj_info_count > max_oi else (True, manifest, actual_fp)
 
 def _mod_input_entry(modifier, sid):
     inputs = getattr(getattr(modifier, "properties", None), "inputs", None)
@@ -297,13 +309,9 @@ def _world_area_scale(obj):
     mw = getattr(obj, "matrix_world", None)
     if mw is not None:
         try:
-            c0 = (float(mw[0][0]), float(mw[1][0]), float(mw[2][0]))
-            c1 = (float(mw[0][1]), float(mw[1][1]), float(mw[2][1]))
-            c2 = (float(mw[0][2]), float(mw[1][2]), float(mw[2][2]))
-            def _cnorm(a, b):
-                cx, cy, cz = a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]
-                return math.sqrt(cx*cx + cy*cy + cz*cz)
-            fac = max(_cnorm(c0, c1), _cnorm(c1, c2), _cnorm(c2, c0))
+            cols = [(float(mw[0][j]), float(mw[1][j]), float(mw[2][j])) for j in range(3)]
+            cn = lambda a, b: math.hypot(a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0])
+            fac = max(cn(cols[0], cols[1]), cn(cols[1], cols[2]), cn(cols[2], cols[0]))
             return fac if math.isfinite(fac) else 1.0
         except (TypeError, IndexError, ValueError):
             pass
@@ -425,34 +433,45 @@ def verify_and_bound_live_gn(context, obj, modifier, input_count, input_area=Non
         return bound
     ok, _, detail = verify_tree_manifest(tree)
     if not ok: raise RefusalError(f"LIVE_GN_VERIFICATION_FAILED ({detail}): Geometry Nodes tree failed structural verification", code="UNSUPPORTED")
+    if manifest["source"] in ("gsplat_rig", "body_jiggle"): return int(input_count)
+    if manifest["source"] == "painterly_foliage":
+        _pf_gn_policy.verify_painterly_camera_socket(tree, modifier, _iface_sockets, _sock_id, is_modifier_input_attribute_driven, read_modifier_input_value)
+        card_b = max(int(input_count), int(node_generic.tree_bound(tree, input_count, input_area, modifier=modifier, scatter_object_bounds={"View Camera": (0, 0.0)})))
+        if card_b > MAX_EVALUATED_VERTICES: raise RefusalError(f"Live GN painterly_foliage bound ({card_b}) exceeds {MAX_EVALUATED_VERTICES}", code="LIMIT_EXCEEDED")
+        return int(card_b)
+    if manifest["source"] == "crowd_studio":
+        bound = int(_crowd_gn.bound_crowd_live_gn(obj, modifier, input_count))
+        if bound > MAX_EVALUATED_VERTICES: raise RefusalError(f"Live GN crowd bound ({bound}) exceeds {MAX_EVALUATED_VERTICES}", code="LIMIT_EXCEEDED")
+        return bound
+    if manifest["source"] == "painterly_studio":
+        role = str(tree.get("angelo_live_gn_role", "")) if hasattr(tree, "get") else ""
+        return int(input_count) if role == "skin" else int(node_generic.tree_bound(tree, input_count, input_area, modifier=modifier))
+    if manifest["source"] == "weathering_studio":
+        sub = max(0, min(3, int(tree.get("angelo_weathering_subdiv", 0)))) if hasattr(tree, "get") else 0
+        bound = int(input_count) * (4 ** sub)
+        if bound > MAX_EVALUATED_VERTICES: raise RefusalError(f"Live GN weathering bound ({bound}) exceeds {MAX_EVALUATED_VERTICES}", code="LIMIT_EXCEEDED")
+        return bound
     if manifest["source"] == "generate_kit":
         gen = manifest.get("generator")
         if tree.get("angelo_generate_kit") != gen: raise RefusalError("LIVE_GN_VERIFICATION_FAILED: generator property disagrees with manifest", code="UNSUPPORTED")
         kit_bound, scatter_bounds = _bound_kit_tree(context, tree, modifier, gen, input_count, input_area, obj=obj)
-        gen_bound = int(node_generic.tree_bound(tree, input_count, input_area, modifier=modifier, scatter_object_bounds=scatter_bounds))
-        bound = max(kit_bound, gen_bound)
+        bound = max(kit_bound, int(node_generic.tree_bound(tree, input_count, input_area, modifier=modifier, scatter_object_bounds=scatter_bounds)))
         if bound > MAX_EVALUATED_VERTICES: raise RefusalError(f"Live GN {gen} bound ({bound}) exceeds {MAX_EVALUATED_VERTICES}", code="LIMIT_EXCEEDED")
         return int(bound)
     bound = node_generic.tree_bound(tree, input_count, input_area, modifier=modifier)
     if bound > MAX_EVALUATED_VERTICES: raise RefusalError(f"Live GN tree bound ({bound}) exceeds {MAX_EVALUATED_VERTICES}", code="LIMIT_EXCEEDED")
     return int(bound)
-
 def _mod_attr_name(modifier, sid, group="inputs"):
     coll = getattr(getattr(modifier, "properties", None), group, None)
-    if coll is not None:
-        ent = getattr(coll, sid, None)
-        if ent is None:
-            try: ent = coll[sid] if sid in coll else None
-            except Exception: ent = None
-        if ent is not None:
-            an = ent.get("attribute_name", "") if isinstance(ent, dict) else getattr(ent, "attribute_name", "")
-            if isinstance(an, str): return an
-    try:
-        val = modifier.get(sid + "_attribute_name", "")
-        return val if isinstance(val, str) else ""
-    except Exception:
-        return ""
-
+    ent = getattr(coll, sid, None) if coll is not None else None
+    if ent is None and coll is not None:
+        try: ent = coll[sid] if sid in coll else None
+        except Exception: ent = None
+    if ent is not None:
+        an = ent.get("attribute_name", "") if isinstance(ent, dict) else getattr(ent, "attribute_name", "")
+        if isinstance(an, str): return an
+    try: return val if isinstance(val := modifier.get(sid + "_attribute_name", ""), str) else ""
+    except Exception: return ""
 def read_verified_live_gn_metadata(modifier, metadata, work, tree_fields):
     """Exact read-only revision metadata for a verified live GN modifier (returns None to fail closed)."""
     tree = getattr(modifier, "node_group", None)
@@ -465,20 +484,15 @@ def read_verified_live_gn_metadata(modifier, metadata, work, tree_fields):
     work.take(items=len(in_socks) + len(out_socks) + len(bakes) + 4)
     sock_vals = {}
     for it in in_socks:
-        sid = _sock_id(it)
-        val = read_modifier_input_value(modifier, sid, getattr(it, "default_value", None))
-        use_attr = is_modifier_input_attribute_driven(modifier, sid)
-        sock_vals[sid] = {"name": str(getattr(it, "name", "")),
-                          "value": metadata.safe_value(list(val.to_list()) if hasattr(val, "to_list") else val),
+        sid, val, use_attr = _sock_id(it), read_modifier_input_value(modifier, _sock_id(it), getattr(it, "default_value", None)), is_modifier_input_attribute_driven(modifier, _sock_id(it))
+        sock_vals[sid] = {"name": str(getattr(it, "name", "")), "value": metadata.safe_value(list(val.to_list()) if hasattr(val, "to_list") else val),
                           "use_attribute": use_attr, "attribute_name": _mod_attr_name(modifier, sid, "inputs") if use_attr else ""}
-    out_attrs = {sid: {"name": str(getattr(it, "name", "")), "attribute_name": _mod_attr_name(modifier, sid, "outputs")}
-                 for it in out_socks for sid in (_sock_id(it),)}
+    out_attrs = {sid: {"name": str(getattr(it, "name", "")), "attribute_name": _mod_attr_name(modifier, sid, "outputs")} for it in out_socks for sid in (_sock_id(it),)}
     bake_rows = [{"bake_id": int(getattr(b, "bake_id", i)), "bake_mode": str(getattr(b, "bake_mode", "")),
                   "frame_start": int(getattr(b, "frame_start", 0)), "frame_end": int(getattr(b, "frame_end", 0)),
                   "use_custom_simulation_frame_range": bool(getattr(b, "use_custom_simulation_frame_range", False)),
                   "use_custom_path": bool(getattr(b, "use_custom_path", False)),
-                  "directory_hash": _short_hash(str(getattr(b, "directory", ""))) if getattr(b, "directory", "") else ""}
-                 for i, b in enumerate(bakes)]
+                  "directory_hash": _short_hash(str(getattr(b, "directory", ""))) if getattr(b, "directory", "") else ""} for i, b in enumerate(bakes)]
     return {"resource": metadata.resource(tree), "settings": metadata.settings(tree, tree_fields), "fingerprint": fp,
             "source": manifest["source"], "generator": manifest.get("generator"), "socket_values": sock_vals,
             "output_attributes": out_attrs, "bakes": bake_rows, "node_count": len(tree.nodes),

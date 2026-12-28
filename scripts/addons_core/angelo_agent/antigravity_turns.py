@@ -27,20 +27,23 @@ REACH = "Angelo's tools are the host's own tools, each named angelo_<action> (yo
 
 def _antigravity_base(allowed):
     """Clean Antigravity / Gemini Neon base instructions (no stale Claude-plan text)."""
+    from .agent_discovery_guides import BUILTIN_STUDIO_SUMMARY
     from .agent_guidance import BLENDER_API_FACTS
     from .claude_text import NO_WEB_SEARCH, VIEW_GUIDANCE
     from .codex_reference import scene_settings_line
     from .tool_guidance import split, told
     raw = (
-        "You are Angelo, a Blender scene assistant, not a coding assistant. Use only Angelo's tools for scene "
+        "You are Angelo, a Blender scene assistant, not a coding assistant. "
+        + BUILTIN_STUDIO_SUMMARY + " "
+        "Use only Angelo's tools for scene "
         "inspection and edits. Use scoped workspace file tools for project text reads/writes; writes/deletions "
         "require individual approval. User folders arrive only when attached (+ menu > Folder as context…). "
         "Read scene/object/RNA/NODE_TYPE/.blend/verify state with angelo_query, measure evaluated 3D geometry "
         "(bounds, dimensions, distance, gap/overlap, contact, raycast, manifold, area, volume, UV, all-pairs) with "
         "angelo_measure, and judge silhouette, shading, UV, weights, or lighting with angelo_view. "
-        "Discover 200+ native actions, tools, and Blender node types via angelo_action_catalog_search "
-        "(scope=ACTION|TOOL|NODE_TYPE, family_index=true) and the Two-Tier Action Signature Card; look up deferred "
-        "specialized tool families or recipes with angelo_agent_capabilities. "
+        "Discover 280+ native actions, tools, Blender node types, and studio features via angelo_action_catalog_search "
+        "(scope=ACTION|TOOL|NODE_TYPE|FEATURE, family_index=true) and the Two-Tier Action Signature Card; look up deferred "
+        "specialized tool families, features, or recipes with angelo_agent_capabilities (TOOLS/ACTIONS/CHECKS/RECIPES/FEATURES). "
         "Perform all supported 3D edits with angelo_scene_program (1-128 ops, 1 Undo) using canonical v3.3.0 verbs "
         "(mesh_from_data, mesh_profile, mesh_heightfield, mesh_parametric, repeat, generate, scene_assemble, "
         "node_graph_patch, bone_constraint_manage, skin_bind, weights_op, driver_set, keyframes_set, "

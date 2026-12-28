@@ -1462,6 +1462,15 @@ bool OptiXDevice::build_optix_bvh(BVHOptiX *bvh,
    * Make sure this pointer is 8-byte aligned. */
   compacted_size_prop.result = align_up(temp_mem.device_pointer + sizes.tempSizeInBytes, 8);
 
+  /* Wait for the build inputs to reach the device. They are uploaded with #cuMemcpyHtoD, which
+   * uses the legacy default stream and, for pageable host memory, may return before the DMA to
+   * device memory has completed. The build stream is non-blocking, so unlike the default stream
+   * it does not implicitly wait for those copies. */
+  cuda_assert(cuStreamSynchronize(nullptr));
+  if (have_error()) {
+    return false;
+  }
+
   OptixTraversableHandle out_handle = 0;
   optix_assert(optixAccelBuild(context,
                                stream,
@@ -1495,6 +1504,9 @@ bool OptiXDevice::build_optix_bvh(BVHOptiX *bvh,
 
     /* Temporary memory is no longer needed, so free it now to make space. */
     temp_mem.free();
+    if (have_error()) {
+      return false;
+    }
 
     /* There is no point compacting if the size does not change. */
     if (compacted_size < sizes.outputSizeInBytes) {

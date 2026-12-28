@@ -194,13 +194,16 @@ SCENE_GUIDES = (
                       "    bpy.ops.angelo.camera_autofocus_bake()\n"}},)),
     Guide("splat_mesh", "Splats to meshes",
           "Turns imported Gaussian splats into a closed collision mesh within a triangle budget (with convex hulls) "
-          "or a mesh coloured from the splats, leaving floaters out, and writes splats back to PLY.",
-          "Chat bar §1; F3 > Splats to Mesh or Export Splats (.ply).",
-          "No typed operation yet: tell the person where it is and which kind to choose (Collision for physics and "
-          "game engines, Visual for a coloured mesh).",
+          "or a mesh coloured from the splats, leaving floaters out, and writes splats back to PLY. For animated "
+          "Mesh-to-3DGS, triangle-bound splat rigging, density heatmaps, optimization, and 4DGS SPZ/PLY sequences, "
+          "use gsplat_rig_ops (feature gsplat_rig).",
+          "Chat bar §1; F3 > Splats to Mesh, Mesh to Animated 3DGS Splats, or Export Splats (.ply).",
+          "For splats-to-mesh collision/visual extraction tell the person where Splats to Mesh is; for animated "
+          "Mesh-to-3DGS, rigging captured 3DGS clouds onto meshes, optimizing splats, or baking 4DGS sequences, call "
+          "angelo_scene_program with kind='gsplat_rig_ops'.",
           paths=(('Model', 'Splats to mesh'),),
           menu=("splat_mesh",), doc="features", heading="Splats to meshes", requires=("angelo.splat_to_mesh",),
-          suggest="When the scene holds an imported splat capture and the person needs geometry or collision from it."),
+          suggest="When the scene holds an imported splat capture and the person needs geometry, collision, rigging, or animated 3DGS."),
     Guide("collision_hulls", "Collision hulls for game engines",
           "Fits convex collision hulls to a mesh as Game Physics colliders, several for a concave mesh so hollows and "
           "openings stay open; each engine's export writes them in its own form (Unreal UCX_, Unity MeshCollider, "
@@ -342,32 +345,26 @@ SCENE_GUIDES = (
                       "with bpy.context.temp_override(active_object=lid, object=lid, selected_objects=[lid]):\n"
                       "    status = bpy.ops.angelo.insert_detail(detail='Grille')\n"
                       "result = lid['_angelo_insert_detail'].to_dict() if 'FINISHED' in status else {'status': 'CANCELLED'}\n"}},)),
-    Guide("decals", "Decals (stickers, panel lines, bolts, wear; no UVs)",
-          "Places decals that conform to any surface, sit just off it (no z-fighting) and shade like it (its normals, "
-          "UV maps and material carried), without changing the surface or its UVs. Library: relief (panel_line, "
-          "panel_corner, panel_inset, hatch, bolt_hex, screw_slot, screw_cross, rivet, vent, grip), signs "
-          "(hazard_stripes, warning_sign, voltage_sign, arrow, chevrons, no_entry, target, marker), wear (scuffs, "
-          "rust_patch, paint_chips, grime_streaks, stain), and the person's own PNG, JPEG or OpenEXR pictures. "
-          "Moving a decal re-fits it; a bake writes decals into the host's own textures for export.",
-          "Chat bar §1 (its Your Pictures group: Add Pictures…); F3 > Decals; drop pictures on a mesh in the 3D view "
-          "> Use as decals.",
-          "angelo_execute_python running bpy.ops.angelo.decal_place on the active mesh in Object Mode: decal (an id "
-          "above or a few words), towards (the surface seen from that direction) or at with use_at, offset along "
-          "the surface in metres (level, then up), size [w, h] in metres, rotation, columns/rows/spacing for rows of "
-          "bolts or vents, finish HOST (painted on) or OWN (sticker), material for wear decals. Each decal keeps its "
-          "measured checks as JSON in its decal settings' facts (as the example reads them); read them. Pictures: "
-          "bpy.ops.angelo.decal_add_images(directory=folder, files=[{'name': 'logo.png'}, ...]) adds files (leaf "
-          "names in files) to bpy.data.images; find each image by its file (bpy.path.abspath(image.filepath)), as "
-          "Blender may add a suffix to a taken name, skipping the images Angelo derives from a picture (named "
-          "'Angelo Decal Relief ...' or 'Angelo Decal Normals ...', with a derived mark in their custom properties), "
-          "which keep its path; then decal_place(images=[{'name': image.name}], ...) places one "
-          "(copies with columns/rows) or, with several, a set laid out in reading order in exactly rows rows, at one "
-          "pixel density (density px/m; 0 sizes from the host and fits the set on it). A refusal changes nothing. "
-          "use: AUTO, COLOR (sign), RELIEF (brightness is height), "
-          "NORMAL_MAP, MASK (material through its shape, with material); mask: AUTO, ALPHA, LUMINANCE (light parts "
-          "show), DARK (dark parts show, ink on paper), NONE (whole picture). "
-          "bpy.ops.angelo.decal_bake(size='2048') "
-          "bakes the active mesh's decals into its maps (it needs UVs).",
+    Guide("decals", "Decals (Conform Wrap curved stickers, tattoos, labels, panel lines, bolts, wear; no UVs)",
+          "Places Planar or curvature-preserving Conform Wrap decals (pipes, bottles, corrugated walls, double-sided "
+          "shells, limbs, spheres) with Facing Fade, per-decal Roughness & Normal Strength, without changing the host "
+          "or its UVs. Library: relief (panel_line, panel_corner, panel_inset, hatch, bolt_hex, screw_slot, "
+          "screw_cross, rivet, vent, grip), signs (hazard_stripes, warning_sign, voltage_sign, arrow, chevrons, "
+          "no_entry, target, marker), wear (scuffs, rust_patch, paint_chips, grime_streaks, stain), and your own PNG, "
+          "JPEG or OpenEXR pictures. Moving a decal re-fits it; Bake writes decals into host textures for export.",
+          "Chat bar §1 (Planar / Conform Wrap, Wrap Angle, Crease Stop, Facing Fade, Your Pictures); F3 > Decals; "
+          "drop pictures on a mesh in the 3D view > Use as decals.",
+          "angelo_execute_python running bpy.ops.angelo.decal_place (place), bpy.ops.angelo.decal_edit (synchronous "
+          "edit + refit), bpy.ops.angelo.decal_inspect (fresh facts + stretch) or bpy.ops.angelo.decal_bake: "
+          "projection='CONFORM' (isometric unwrap + Procrustes relaxation up to 180 deg, crease default 75 deg, "
+          "fade facing-angle band in deg), finish='OWN' + roughness (0..1), normal_strength (0..10 on relief), "
+          "decal (id or words), towards or at+use_at, offset, size [w, h], rotation, columns/rows/spacing, material. "
+          "Each decal stores measured checks, stretch, stretch_p95 and unfold_report as JSON in its decal settings' "
+          "facts; read them. Pictures: bpy.ops.angelo.decal_add_images(directory=folder, files=[{'name': 'logo.png'}]) "
+          "adds files to bpy.data.images; find each by bpy.path.abspath(image.filepath), skipping derived relief/normal "
+          "copies; then decal_place(images=[{'name': image.name}], use='AUTO'|'COLOR'|'RELIEF'|'NORMAL_MAP'|'MASK', "
+          "mask='AUTO'|'ALPHA'|'LUMINANCE'|'DARK'|'NONE', density=0). bpy.ops.angelo.decal_bake(size='2048') flushes "
+          "pending edits and bakes decals into host maps (needs UVs).",
           paths=(('Model', 'Decals'),),
           menu=("decals",), doc="decals", heading="Decals", requires=("angelo.decal_place",),
           suggest="Hard-surface or prop detail without modelling or UVs: labels, warnings, panel lines, fasteners, "
@@ -382,7 +379,17 @@ SCENE_GUIDES = (
                       " offset=(0.0, 0.3), columns=4, spacing=(0.12, 0.0))\n"
                       "failed = [c for d in obj.children if d.angelo_decal.is_decal"
                       " for c in json.loads(d.angelo_decal.facts).get('checks', []) if not c['passed']]\n"
-                      "result = {'decals': sum(d.angelo_decal.is_decal for d in obj.children), 'failed': failed}\n"}},)),
+                      "result = {'decals': sum(d.angelo_decal.is_decal for d in obj.children), 'failed': failed}\n"}},
+                    {"tool": "angelo_execute_python", "arguments": {
+              "description": "Wrap hazard stripes around a curved pipe with Conform projection, fade and roughness",
+              "code": "import bpy, json\npipe = bpy.data.objects['Pipe']\n"
+                      "with bpy.context.temp_override(active_object=pipe, object=pipe, selected_objects=[pipe]):\n"
+                      "    bpy.ops.angelo.decal_place(decal='hazard_stripes', towards=(0.0, -1.0, 0.0), "
+                      "size=(0.8, 0.25), projection='CONFORM', angle=175.0, crease=75.0, fade=20.0, "
+                      "finish='OWN', roughness=0.18)\n"
+                      "dec = next(d for d in pipe.children if d.angelo_decal.is_decal)\n"
+                      "f = json.loads(dec.angelo_decal.facts)['facts']\n"
+                      "result = {'stretch': f['stretch'], 'unfold_report': f.get('unfold_report')}\n"}},)),
     Guide("uv_layout", "UV Layout (unwrap and pack)",
           "Unwraps (optional) and packs meshes for one texture set: a texel density in pixels per metre or an even "
           "fill, padding that survives the mip levels asked for, identical parts stacked, a UDIM tile per material "
@@ -456,10 +463,17 @@ SCENE_GUIDES = (
           "Photo-to-Foliage asset pipeline (border-flood cutout, PBR + translucent backlit shader, wind_mask, LODs, "
           "and confined reusable Foliage Library) built directly on Angelo Scatter.",
           "Chat bar §1; 3D Viewport sidebar (N) > Foliage tab; View3D Angelo menu > Foliage Studio; F3 > Foliage Studio.",
-          "Typed native actions `foliage_studio` (DESCRIBE, CREATE_SYSTEM, ADD_SPECIES, REMOVE_SPECIES, SET_SPECIES, "
+          "Typed native actions `treegen_studio` (2,137 native C++ ProcThreeTree v2.25.0 trees/plants/rocks, "
+          "9 turf/soil presets & ocean wave PBR; feature `treegen_botany`), `foliage_studio` (DESCRIBE, CREATE_SYSTEM, "
+          "ADD_SPECIES, REMOVE_SPECIES, SET_SPECIES, "
           "PAINT_STROKE, ERASE_STROKE, STAMP_SINGLE, FILL_SURFACE, REAPPLY_STROKE, SET_WIND, APPLY_BIOME, "
-          "LIST_LIBRARY, IMPORT_LIBRARY, SAVE_LIBRARY) and `foliage_generate` (local photo-to-foliage); or "
-          "`bpy.ops.angelo.foliage_stroke`, `foliage_species_op`, `foliage_edit_op`, `foliage_generate`.",
+          "LIST_LIBRARY, IMPORT_LIBRARY, SAVE_LIBRARY), `foliage_generate` (local photo-to-foliage), and "
+          "`botanical_growth_ops` (anti-tunneling BVH surface-climbing vines/ivy/roots, custom branch trees, "
+          "mask-before-delete pruning, seasonal shifts & UE5 Pivot Painter 2.0 wind encoding), and "
+          "`painterly_foliage_ops` (stylized anime/painterly trees, smooth canopy normal transfer, brush cutout cards & "
+          "game-ready LODs; feature `painterly_foliage`); or "
+          "`bpy.ops.angelo.foliage_stroke`, `foliage_species_op`, `foliage_edit_op`, `foliage_generate`, "
+          "`botanical_growth_quick`, `painterly_foliage_create_tree`.",
           paths=(('Model', 'Foliage Studio'),),
           menu=("foliage_studio",), doc="features", heading="Foliage Studio",
           requires=("angelo.foliage_studio", "angelo.foliage_stroke"),

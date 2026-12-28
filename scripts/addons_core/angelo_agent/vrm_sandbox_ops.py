@@ -7,12 +7,12 @@ try:
     from bpy_extras.io_utils import ImportHelper
 except ImportError:  # pragma: no cover - host unit-test mode without bpy
     bpy = None
-    ImportHelper = object
+    ImportHelper = type("_ImportHelper", (), {})
 
 from . import face_audio_lipsync as lipsync, grant_guard
 from .ui_text import iface_, n_, rpt_
 
-_Operator = bpy.types.Operator if bpy is not None else object
+_Operator = bpy.types.Operator if bpy is not None else type("_Op", (), {})
 _Props = bpy.props if bpy is not None else type("_P", (), {
     "StringProperty": staticmethod(lambda **_k: ""),
     "BoolProperty": staticmethod(lambda **_k: False),

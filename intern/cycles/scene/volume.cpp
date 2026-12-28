@@ -21,6 +21,9 @@
 #include "util/hash.h"
 #include "util/log.h"
 #include "util/nanovdb.h"
+#ifdef WITH_OPENVDB
+#  include "util/openvdb.h"
+#endif
 #include "util/path.h"
 #include "util/progress.h"
 #include "util/types.h"
@@ -566,6 +569,7 @@ class MergeScalarGrids {
 
 static void merge_scalar_grids_for_velocity(const Scene *scene, Volume *volume)
 {
+  openvdb_ensure_initialized();
   if (volume->attributes.find(ATTR_STD_VOLUME_VELOCITY)) {
     /* A vector grid for velocity is already available. */
     return;
@@ -904,6 +908,7 @@ openvdb::BoolGrid::ConstPtr VolumeManager::mesh_to_sdf_grid(const Mesh *mesh,
                                                             const Shader *shader,
                                                             const float half_width)
 {
+  openvdb_ensure_initialized();
   const int num_verts = mesh->num_verts();
   std::vector<openvdb::Vec3f> points(num_verts);
   parallel_for(0, num_verts, [&](int i) {
@@ -947,6 +952,7 @@ openvdb::BoolGrid::ConstPtr VolumeManager::mesh_to_sdf_grid(const Mesh *mesh,
 openvdb::BoolGrid::ConstPtr VolumeManager::get_vdb(const Geometry *geom,
                                                    const Shader *shader) const
 {
+  openvdb_ensure_initialized();
   if (geom->is_mesh()) {
     if (auto it = vdb_map_.find({geom, shader}); it != vdb_map_.end()) {
       return it->second;

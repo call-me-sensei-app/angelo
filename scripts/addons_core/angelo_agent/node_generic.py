@@ -93,10 +93,10 @@ GEOMETRY_BOUNDS = {
         "GeometryNodeSeparateComponents", "GeometryNodeSortElements", "GeometryNodeSetInstanceTransform",
         "GeometryNodeRealizeInstances", "GeometryNodeScaleElements", "GeometryNodeSetCurveNormal",
         "GeometryNodeTrimCurve", "GeometryNodeReverseCurve", "GeometryNodeSetFaceSet", "GeometryNodeSetGeometryName", "GeometryNodeSplitToInstances",
-        "GeometryNodeInstancesToPoints", "GeometryNodeSetMeshNormal")},
+        "GeometryNodeInstancesToPoints", "GeometryNodeSetMeshNormal",
+        "GeometryNodeSwitch", "GeometryNodeIndexSwitch", "GeometryNodeMenuSwitch")},
     **{name: (lambda node, parents: sum(parents)) for name in (
-        "GeometryNodeJoinGeometry", "GeometryNodeSwitch", "GeometryNodeIndexSwitch", "GeometryNodeMenuSwitch",
-        "GeometryNodeGeometryToInstance")},
+        "GeometryNodeJoinGeometry", "GeometryNodeGeometryToInstance")},
     "GeometryNodeBoundBox": lambda node, parents: 8,
     "GeometryNodeMeshGrid": lambda node, parents: _literal(node, "Vertices X") * _literal(node, "Vertices Y"),
     "GeometryNodeMeshCube": lambda node, parents: 2 * sum(_literal(node, "Vertices " + a) * _literal(node, "Vertices " + b)

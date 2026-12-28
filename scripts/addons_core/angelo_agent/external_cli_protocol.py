@@ -27,7 +27,7 @@ from . import file_owner, nofollow, shared_replace, windows_private   # Standard
 # Protocol 2 (2026-10-07) changed only the HMAC domain separators below to the
 # Angelo name; a protocol 1 peer gets ``incompatible`` instead of a failed proof.
 CLI_PROTOCOL = 2
-MAX_REQUEST_BYTES = 1024 * 1024
+MAX_REQUEST_BYTES = 8 * 1024 * 1024
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 FRAME_TIMEOUT = 10.0
 NONCE_HEX = 64  # 32 random bytes, hex encoded.

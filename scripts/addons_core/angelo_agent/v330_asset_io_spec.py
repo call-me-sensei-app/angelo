@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Managed Asset I/O (``asset_import``, ``asset_export``) schemas and referenced-URI sandbox entry (NO_NUMPY_OK)."""
 
+import os
 from pathlib import Path
 
-from .action_schema_types import ALIAS, HANDLE, array, boolean, enum, integer, nullable, number, obj, text
+from . import pmx_format
+from .action_schema_types import ALIAS, HANDLE, array, boolean, enum, integer, nullable, number, obj, text, vector
 from .refusal_codes import RefusalError
 from .v300_path_guard import require_read_path
 from .v330_asset_io_scan import (  # noqa: F401
@@ -13,23 +15,31 @@ from .v330_asset_io_scan import (  # noqa: F401
     scan_asset_file,
 )
 
-ASSET_IO_FORMATS = ("GLTF", "FBX", "OBJ", "STL")
-EXT_TO_FORMAT = {".gltf": "GLTF", ".glb": "GLTF", ".fbx": "FBX", ".obj": "OBJ", ".stl": "STL"}
+ASSET_EXPORT_FORMATS = ("GLTF", "FBX", "OBJ", "STL")
+ASSET_IMPORT_FORMATS = ("GLTF", "FBX", "OBJ", "STL", "PMX")
+ASSET_IO_FORMATS = ASSET_IMPORT_FORMATS
+EXT_TO_FORMAT = {
+    ".gltf": "GLTF", ".glb": "GLTF", ".fbx": "FBX", ".obj": "OBJ", ".stl": "STL", ".pmx": "PMX",
+}
 GLTF_EXPORT_MATERIALS = ("EXPORT", "PLACEHOLDER", "VIEWPORT", "NONE")
 
 MAX_SCAN_BYTES = 64 * 1024 * 1024
 MAX_BINARY_BYTES = 128 * 1024 * 1024
 MAX_DATA_URI_BYTES = 32 * 1024 * 1024
 MAX_REFERENCED_URIS = 512
-DEFAULT_MAX_OBJECTS, MAX_IMPORT_OBJECTS = 64, 128
-DEFAULT_MAX_VERTICES, MAX_IMPORT_VERTICES = 250_000, 2_000_000
+DEFAULT_MAX_OBJECTS, MAX_IMPORT_OBJECTS = 64, 16384
+DEFAULT_MAX_VERTICES, MAX_IMPORT_VERTICES = 250_000, 20_000_000
+ASSET_IMPORT_PROFILES = ("STANDARD", "ARCH_ASSEMBLY")
 
 ASSET_IMPORT_SCHEMA = obj({
     "path": text(1024),
-    "format": nullable(enum(ASSET_IO_FORMATS)),
+    "format": nullable(enum(ASSET_IMPORT_FORMATS)),
+    "profile": enum(ASSET_IMPORT_PROFILES, "STANDARD"),
     "collection": nullable(text(64)),
     "alias": ALIAS,
     "scale": number(1e-5, 10000.0, 1.0),
+    "offset": vector([0.0, 0.0, 0.0]),
+    "name_prefix": nullable(text(32)),
     "merge_objects": boolean(False),
     "max_objects": integer(1, MAX_IMPORT_OBJECTS, DEFAULT_MAX_OBJECTS),
     "max_vertices": integer(1, MAX_IMPORT_VERTICES, DEFAULT_MAX_VERTICES),
@@ -37,7 +47,7 @@ ASSET_IMPORT_SCHEMA = obj({
 
 ASSET_EXPORT_SCHEMA = obj({
     "path": text(1024),
-    "format": nullable(enum(ASSET_IO_FORMATS)),
+    "format": nullable(enum(ASSET_EXPORT_FORMATS)),
     "targets": nullable(array(HANDLE, 0, 128)),
     "collection": nullable(text(64)),
     "selection_only": boolean(True),
@@ -58,8 +68,8 @@ V330_ASSET_IO_MUTATIONS = {
 V330_ASSET_IO_GEOMETRY_KEEPS = frozenset({"asset_import", "asset_export"})
 V330_ASSET_IO_NOTES = {
     "asset_import": (
-        "Workspace-sandboxed GLTF/GLB/FBX/OBJ/STL import with referenced-URI confinement, symlink rejection, "
-        "object/vertex caps, canonical collection membership, and non-simple scripted driver stripping."
+        "Workspace-sandboxed GLTF/GLB/FBX/OBJ/STL/PMX import with referenced-URI confinement, symlink rejection, "
+        "object/vertex caps, optional name_prefix/offset version placement, canonical collection membership, and driver stripping."
     ),
     "asset_export": (
         "Workspace-sandboxed GLTF/GLB/FBX/OBJ/STL export deferred cleanly to post-verify commit publication "
@@ -68,22 +78,24 @@ V330_ASSET_IO_NOTES = {
 }
 
 
-def infer_asset_format(path, explicit_format=None):
-    """Return canonical format in ``ASSET_IO_FORMATS`` and require the file extension to match."""
+def infer_asset_format(path, explicit_format=None, *, allowed_formats=None):
+    """Return canonical format in ``allowed_formats`` (default ``ASSET_IO_FORMATS``) matching extension."""
+    allowed = tuple(allowed_formats) if allowed_formats is not None else ASSET_IO_FORMATS
     suffix = Path(str(path or "")).suffix.lower()
     ext_fmt = EXT_TO_FORMAT.get(suffix)
     if explicit_format is not None:
         fmt = str(explicit_format).strip().upper()
-        if fmt not in ASSET_IO_FORMATS:
-            raise RefusalError(f"Unsupported asset format {explicit_format!r}; expected {ASSET_IO_FORMATS}", code="VALIDATION")
-        if ext_fmt is None:
-            allowed = sorted(k for k, v in EXT_TO_FORMAT.items() if v == fmt)
-            raise RefusalError(f"Asset path extension {suffix!r} is unsupported for format {fmt}; expected {allowed}", code="VALIDATION")
+        if fmt not in allowed:
+            raise RefusalError(f"Unsupported asset format {explicit_format!r}; expected {allowed}", code="VALIDATION")
+        if ext_fmt is None or ext_fmt not in allowed:
+            allowed_exts = sorted(k for k, v in EXT_TO_FORMAT.items() if v == fmt)
+            raise RefusalError(f"Asset path extension {suffix!r} is unsupported for format {fmt}; expected {allowed_exts}", code="VALIDATION")
         if ext_fmt != fmt:
             raise RefusalError(f"Asset path extension {suffix!r} ({ext_fmt}) does not match format {fmt}", code="VALIDATION")
         return fmt
-    if ext_fmt is None:
-        raise RefusalError(f"Cannot infer asset format from extension {suffix!r}; expected {sorted(EXT_TO_FORMAT)}", code="VALIDATION")
+    if ext_fmt is None or ext_fmt not in allowed:
+        allowed_exts = sorted(k for k, v in EXT_TO_FORMAT.items() if v in allowed)
+        raise RefusalError(f"Cannot infer asset format from extension {suffix!r}; expected {allowed_exts}", code="VALIDATION")
     return ext_fmt
 
 
@@ -98,6 +110,89 @@ def _screen_top_level_path(raw_path, field_name="path"):
     if ".." in Path(stripped.replace("\\", "/")).parts:
         raise RefusalError(f"{field_name} cannot contain '..' path traversal", code="READ_ONLY")
     return stripped
+
+
+def _check_pmx_case_symlink(base_dir, norm_rel, raw_tex):
+    """Refuse case-insensitively matched symlinks/junctions across macOS, Windows, and Linux."""
+    cur = base_dir
+    for part in Path(norm_rel).parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            cur = cur.parent
+            try:
+                cur.relative_to(base_dir)
+            except ValueError as exc:
+                raise RefusalError(f"Referenced path in PMX texture escapes asset directory: {raw_tex!r}", code="READ_ONLY") from exc
+            continue
+        try:
+            names = os.listdir(cur)
+        except OSError:
+            return
+        matched = [part] if part in names else sorted(n for n in names if n.lower() == part.lower())
+        if not matched:
+            return
+        nxt = cur / matched[0]
+        if nxt.is_symlink() or getattr(nxt, "is_junction", lambda: False)():
+            raise RefusalError(f"Referenced PMX texture traverses or targets a symlink: {raw_tex!r}", code="READ_ONLY")
+        cur = nxt
+
+
+def _scan_pmx(resolved, file_size, limits):
+    """Validate PMX structure, vertex budget, and every texture path under strict asset-dir confinement."""
+    max_pmx = min(int(limits.get("binary", MAX_BINARY_BYTES)), pmx_format.MAX_BYTES)
+    try:
+        actual_size = int(resolved.stat().st_size)
+    except OSError as exc:
+        raise RefusalError(f"Invalid PMX asset file: {exc}", code="VALIDATION") from exc
+    if actual_size > max_pmx or int(file_size) > max_pmx:
+        raise RefusalError(
+            f"PMX asset file exceeds {max_pmx} byte limit ({max(actual_size, int(file_size))} bytes)",
+            code="LIMIT_EXCEEDED",
+        )
+    try:
+        with open(resolved, "rb") as fh:
+            raw = fh.read(max_pmx + 1)
+    except OSError as exc:
+        raise RefusalError(f"Invalid PMX asset file: {exc}", code="VALIDATION") from exc
+    if len(raw) > max_pmx:
+        raise RefusalError(f"PMX asset file exceeds {max_pmx} byte limit", code="LIMIT_EXCEEDED")
+    try:
+        parsed = pmx_format.read_bytes(raw)
+    except pmx_format.PmxError as exc:
+        raise RefusalError(f"Invalid PMX asset file: {exc}", code="VALIDATION") from exc
+    v_count = len(parsed.get("vertices") or ())
+    if v_count > limits["max_vertices"]:
+        raise RefusalError(f"PMX declared vertices ({v_count}) exceed max_vertices ({limits['max_vertices']})", code="LIMIT_EXCEEDED")
+    textures = parsed.get("textures") or ()
+    if len(textures) > limits["uris"]:
+        raise RefusalError(f"PMX exceeds {limits['uris']} referenced textures", code="LIMIT_EXCEEDED")
+    base_dir, refs, sized, total_bytes = resolved.parent, [], {resolved}, max(int(file_size), len(raw))
+    for raw_tex in textures:
+        if not isinstance(raw_tex, str):
+            raise RefusalError("Invalid non-string texture path in PMX", code="VALIDATION")
+        if not raw_tex.strip():
+            continue
+        ref_path, _ = _validate_ref_uri(
+            raw_tex, base_dir, base_dir, allow_data_uri=False, kind="PMX texture", max_data_uri_bytes=limits["data_uri"],
+        )
+        _check_pmx_case_symlink(base_dir, raw_tex.strip().replace("\\", "/"), raw_tex)
+        disk_match = pmx_format.texture_path(str(base_dir), raw_tex, max_parent_levels=0)
+        if disk_match is not None:
+            actual = require_read_path(disk_match, forbid_symlinks=True)
+            try:
+                actual.relative_to(base_dir)
+            except ValueError as exc:
+                raise RefusalError(f"Resolved PMX texture escapes asset directory: {raw_tex!r}", code="READ_ONLY") from exc
+            ref_path = actual
+        if ref_path is not None:
+            if ref_path not in sized and ref_path.is_file():
+                sized.add(ref_path)
+                total_bytes += int(ref_path.stat().st_size)
+                if total_bytes > limits["binary"]:
+                    raise RefusalError(f"Referenced asset files exceed {limits['binary']} byte total limit", code="LIMIT_EXCEEDED")
+            refs.append(ref_path)
+    return refs, 0
 
 
 def scan_referenced_uris(resolved_path, fmt=None, *, max_vertices=None):
@@ -116,23 +211,40 @@ def scan_referenced_uris(resolved_path, fmt=None, *, max_vertices=None):
         "uris": MAX_REFERENCED_URIS,
         "max_vertices": int(max_vertices) if max_vertices is not None else MAX_IMPORT_VERTICES,
     }
-    refs, data_uris = scan_asset_file(resolved, canon_fmt, file_size, limits)
+    if canon_fmt == "PMX":
+        refs, data_uris = _scan_pmx(resolved, file_size, limits)
+    else:
+        refs, data_uris = scan_asset_file(resolved, canon_fmt, file_size, limits)
     return {
         "path": str(resolved), "format": canon_fmt, "file_bytes": file_size,
         "referenced_files": [str(r) for r in refs], "embedded_data_uris": data_uris,
     }
 
 
-def _canon_asset_import(result, _raw):
+def _canon_asset_import(result, raw):
     p = result["parameters"]
     p["path"] = _screen_top_level_path(p["path"], "path")
-    p["format"] = infer_asset_format(p["path"], p.get("format"))
+    p["format"] = infer_asset_format(p["path"], p.get("format"), allowed_formats=ASSET_IMPORT_FORMATS)
+    prefix = p.get("name_prefix")
+    if isinstance(prefix, str) and prefix.lower().startswith("__angelo_"):
+        raise RefusalError("asset_import 'name_prefix' cannot use reserved internal '__angelo_' prefix", code="VALIDATION")
+    raw_p = (raw.get("parameters") or {}) if isinstance(raw, dict) else {}
+    if p.get("profile") == "ARCH_ASSEMBLY":
+        if "max_objects" not in raw_p:
+            p["max_objects"] = 8192
+        if "max_vertices" not in raw_p:
+            p["max_vertices"] = 10_000_000
+    else:
+        if p.get("max_objects", DEFAULT_MAX_OBJECTS) > 128:
+            raise ValueError("asset_import STANDARD profile caps max_objects at 128; use profile='ARCH_ASSEMBLY' for CAD/BIM assemblies")
+        if p.get("max_vertices", DEFAULT_MAX_VERTICES) > 2_000_000:
+            raise ValueError("asset_import STANDARD profile caps max_vertices at 2,000,000; use profile='ARCH_ASSEMBLY' for CAD/BIM assemblies")
 
 
 def _canon_asset_export(result, _raw):
     p = result["parameters"]
     p["path"] = _screen_top_level_path(p["path"], "path")
-    p["format"] = infer_asset_format(p["path"], p.get("format"))
+    p["format"] = infer_asset_format(p["path"], p.get("format"), allowed_formats=ASSET_EXPORT_FORMATS)
     targets = p.get("targets")
     collection = p.get("collection")
     if targets is not None and len(targets) == 0:

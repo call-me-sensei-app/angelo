@@ -15,7 +15,7 @@ PICKER_HEADER, PICKER_INSET, SEARCH_SLOT = 36, 3, 38
 APPROVAL_ROW = 34
 CONTROL_SLOT = 34
 EFFORT_NAMES = {"none": n_("None"), "minimal": n_("Minimal"), "low": n_("Low"), "medium": n_("Medium"), "high": n_("High"),
-                "xhigh": n_("Extra high"), "max": n_("Max"), "ultra": n_("Ultra")}
+                "xhigh": n_("Extra high"), "max": n_("Max"), "ultra": n_("Ultra"), "persistent": n_("Persistent")}
 
 
 def effort_name(value):

@@ -56,8 +56,10 @@ class GarmentStudioSpecAndSchemaTests(unittest.TestCase):
     def test_bare_import_without_numpy(self):
         code = (
             "import sys; sys.path.insert(0, %r); sys.modules['numpy'] = None; "
-            "from angelo_agent import garment_studio_spec, garment_studio_card; "
-            "assert len(garment_studio_spec.GARMENT_BLOCKS) == 13; "
+            "from angelo_agent import garment_studio_spec, garment_studio_card, garment_darts; "
+            "assert len(garment_studio_spec.GARMENT_BLOCKS) == 14; "
+            "assert garment_studio_spec.DEFAULT_STUDIO_SIM_STEPS >= 90; "
+            "assert 'AVATAR_FIT' in garment_darts.SIZE_GRADING_PRESETS; "
             "assert len(garment_studio_spec.GARMENT_STUDIO_SCHEMAS) == 5; "
             "assert garment_studio_card.KIND == 'garment_studio'"
         ) % str(ROOT / "scripts/addons_core")
@@ -174,7 +176,7 @@ class GarmentPatternAndTransferAlgorithmTests(unittest.TestCase):
     def test_all_thirteen_garment_blocks_draft_clean_quads_and_metric_uvs(self):
         from angelo_agent.garment_patterns_2d import draft_parametric_garment
 
-        self.assertEqual(len(spec.GARMENT_BLOCKS), 13)
+        self.assertEqual(len(spec.GARMENT_BLOCKS), 14)
         for block in spec.GARMENT_BLOCKS:
             draft = draft_parametric_garment(self.frame, block)
             with self.subTest(block=block):

@@ -4,17 +4,20 @@
 
 import fnmatch
 import os
+import time
 
 try:
     import bpy
 except ImportError:
     bpy = None
 
+from .takes_review import write_review_sheet
 from .takes_spec import (
     CLAY_MATERIAL_TITLE, CLAY_MATERIAL_TOKEN, COLOR_PRESET_TARGETS, TAKES_PROP,
     build_take_record, confine_batch_output_dir, default_batch_output_root as _spec_default_batch_root,
     default_store, diff_scene_snapshots, format_unknown_take, normalize_override_rules, parse_store,
     plan_batch_render, sanitize_output_suffix, sanitize_take_name, serialize_store,
+    summarize_take_overrides,
 )
 
 
@@ -448,8 +451,37 @@ def set_take_marked(scene, name, marked):
     return {"take": name, "marked": bool(marked)}
 
 
-def batch_render_marked(scene, output_dir="", animation=False, dry_run=False):
-    """Render every marked take in order, verifying unique outputs & completion, and always restore active take."""
+def _resolve_rendered_files(scene, out_path, *, animation=False):
+    """Collect the exact rendered image file(s) written by Blender for the active take."""
+    render = getattr(scene, "render", None)
+    frame_path = getattr(render, "frame_path", None)
+    candidates = []
+    if animation:
+        if callable(frame_path):
+            f_start = int(getattr(scene, "frame_start", 1))
+            f_end = int(getattr(scene, "frame_end", f_start))
+            for f in range(f_start, max(f_start, f_end) + 1):
+                candidates.append(frame_path(frame=f))
+    else:
+        ext = str(getattr(render, "file_extension", "") or "")
+        if getattr(render, "use_file_extension", True) and ext and not out_path.lower().endswith(ext.lower()):
+            candidates.append(out_path + ext)
+        candidates.append(out_path)
+        if callable(frame_path):
+            candidates.append(frame_path(frame=int(getattr(scene, "frame_current", 1))))
+    existing = []
+    seen = set()
+    for cand in candidates:
+        resolved = bpy.path.abspath(cand) if (bpy is not None and hasattr(bpy, "path")) else cand
+        key = os.path.normcase(os.path.normpath(resolved))
+        if key not in seen and os.path.isfile(resolved):
+            seen.add(key)
+            existing.append(resolved)
+    return existing
+
+
+def batch_render_marked(scene, output_dir="", animation=False, dry_run=False, write_review=True):
+    """Render every marked take in order, build an offline A/B review sheet, and restore the active take."""
     store = ensure_base_captured(scene, load_store(scene))
     prev_active, orig_filepath = store.get("active_take"), scene.render.filepath
     blend_fp = getattr(bpy.data, "filepath", "") if bpy is not None else ""
@@ -458,7 +490,7 @@ def batch_render_marked(scene, output_dir="", animation=False, dry_run=False):
     plan, rendered = plan_batch_render(store, base_stem=base_stem), []
     if dry_run or not plan:
         return {"plan": plan, "rendered": rendered, "output_dir": base_dir, "restored_take": prev_active,
-                "dry_run": True, "cancelled": False}
+                "dry_run": True, "cancelled": False, "review_html": None, "review_json": None}
     # Preflight: ensure unique normalized output paths and a valid camera per take before mutating/rendering.
     seen_paths, out_paths = set(), []
     for item in plan:
@@ -480,15 +512,61 @@ def batch_render_marked(scene, output_dir="", animation=False, dry_run=False):
         for item, out_path in zip(plan, out_paths):
             apply_take(scene, item["take"])
             scene.render.filepath = out_path
+            t0 = time.perf_counter()
             if not (status := bpy.ops.render.render(animation=bool(animation), write_still=not bool(animation))) or "FINISHED" not in status:
                 cancelled, cancelled_take = True, item["take"]
                 break
-            rendered.append({"take": item["take"], "filepath": out_path})
+            elapsed = round(time.perf_counter() - t0, 3)
+            files = _resolve_rendered_files(scene, out_path, animation=bool(animation))
+            take_rec = load_store(scene)["takes"].get(item["take"]) or {}
+            rendered.append({
+                "take": item["take"],
+                "filepath": files[0] if files else out_path,
+                "files": files,
+                "render_s": elapsed,
+                "camera": item.get("camera"),
+                "render_engine": item.get("render_engine"),
+                "samples": item.get("samples"),
+                "summary": summarize_take_overrides(take_rec),
+            })
     finally:
         scene.render.filepath = orig_filepath
         apply_take(scene, prev_active) if (prev_active and prev_active in load_store(scene)["takes"]) else restore_base_state(scene)
-    return {"plan": plan, "rendered": rendered, "output_dir": base_dir, "restored_take": prev_active,
-            "dry_run": False, "cancelled": cancelled, "cancelled_take": cancelled_take}
+
+    review_html = None
+    review_json = None
+    review_manifest = None
+    if write_review and rendered:
+        cur_store = load_store(scene)
+        review = write_review_sheet(
+            base_dir,
+            rendered,
+            scene_name=getattr(scene, "name", "Scene"),
+            store=cur_store,
+            animation=bool(animation),
+        )
+        review_html = review["review_html"]
+        review_json = review["review_json"]
+        review_manifest = review["manifest"]
+        cur_store["last_review"] = {
+            "html": review_html,
+            "json": review_json,
+            "output_dir": base_dir,
+            "take_count": len(rendered),
+        }
+        save_store(scene, cur_store)
+    return {
+        "plan": plan,
+        "rendered": rendered,
+        "output_dir": base_dir,
+        "restored_take": prev_active,
+        "dry_run": False,
+        "cancelled": cancelled,
+        "cancelled_take": cancelled_take,
+        "review_html": review_html,
+        "review_json": review_json,
+        "review_warnings": list(review_manifest.get("warnings") or ()) if review_manifest else [],
+    }
 
 
 capture_scene_take, activate_take, restore_base_take = capture_current_as_take, apply_take, restore_base_state

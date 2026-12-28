@@ -12,6 +12,7 @@ COULD_NOT_OPEN = n_("Could not open {tool}: {reason}")
 
 WORKSPACE_DOCKS = (
     ("ALL", n_("All Studios")),
+    ("VFX", n_("VFX & Compositing")),
     ("LOOKDEV", n_("Lookdev & Paint")),
     ("MOTION", n_("Motion Graphics & Fields")),
     ("PHYSICS", n_("Physics & Fluids")),
@@ -19,104 +20,9 @@ WORKSPACE_DOCKS = (
     ("PIPELINE", n_("Game, Arch & Pipeline")),
 )
 
-STUDIO_COMMANDS = (
-    {"id": "foliage_studio", "dock": "LOOKDEV", "label": n_("Foliage Studio & Photo-to-Foliage"),
-     "keywords": "foliage brush paint scatter photo plant flower grass bush biome wind unreal brushwood",  # i18n: internal search keywords
-     "card_kind": "foliage_studio", "operator": "angelo.foliage_studio", "catalog_query": "foliage"},
-    {"id": "pbr_paint", "dock": "LOOKDEV", "label": n_("3D PBR Layer Painter"),
-     "keywords": "pbr paint texture brush smart material curvature ao",  # i18n: internal search keywords
-     "card_kind": "pbr_paint", "operator": "angelo.pbr_paint_card"},
-    {"id": "image_to_pbr", "dock": "LOOKDEV", "label": n_("Image to PBR"),
-     "keywords": "image photo to pbr albedo delight roughness normal height displacement ao seamless material",  # i18n: internal search keywords
-     "card_kind": "image_to_pbr", "operator": "angelo.image_to_pbr_card", "catalog_query": "image_to_pbr"},
-    {"id": "openpbr", "dock": "LOOKDEV", "label": n_("OpenPBR, MaterialX & POM"),
-     "keywords": "openpbr materialx mtlx parallax pom shader preview swatch",  # i18n: internal search keywords
-     "card_kind": "openpbr_fx", "operator": "angelo.openpbr_card"},
-    {"id": "light_mixer", "dock": "LOOKDEV", "label": n_("Interactive Light Mixer & Gobos"),
-     "keywords": "light mixer gobo ies exposure tint studio",  # i18n: internal search keywords
-     "card_kind": "light_mixer", "operator": "angelo.light_mixer_card"},
-    {"id": "takes", "dock": "LOOKDEV", "label": n_("Takes & Render Overrides"),
-     "keywords": "takes overrides batch render camera",  # i18n: internal search keywords
-     "card_kind": "takes", "operator": "angelo.takes_card"},
-    {"id": "blockout_video", "dock": "LOOKDEV", "label": n_("Blockout Video Guides"),
-     "keywords": "blockout video guide clay color id depth normal edge mp4",  # i18n: internal search keywords
-     "card_kind": "blockout_video", "operator": "angelo.blockout_video_card"},
-    {"id": "mograph_fields", "dock": "MOTION", "label": n_("Universal Fields & Motion Graphics"),
-     "keywords": "fields cloner effector stack packing voronoi tracer text motion graphics",  # i18n: internal search keywords
-     "card_kind": "mograph_fields", "operator": "angelo.mograph_fields_card"},
-    {"id": "pro_scene", "dock": "MOTION", "label": n_("Groups, Live Primitives & Pro Splines"),
-     "keywords": "group collection modifier primitive sweep loft boolean spline",  # i18n: internal search keywords
-     "card_kind": "pro_scene", "operator": "angelo.pro_scene_card"},
-    {"id": "v27_physics", "dock": "PHYSICS", "label": n_("Unified GPU Multi-Physics & Fracture"),
-     "keywords": "cloth tearing strand rope rigid destruction fracture wood glass concrete",  # i18n: internal search keywords
-     "card_kind": "v27_physics", "operator": "angelo.v27_physics_card"},
-    {"id": "fracture_damage", "dock": "PHYSICS", "label": n_("Fracture & Edge Damage (Live Geometry Nodes & 3D Cut Gizmo)"),
-     "keywords": "fracture edge damage chip chipping wear weathering crack hairline shatter rubble stone concrete gizmo manual cut bake shards",  # i18n: internal search keywords
-     "card_kind": "fracture_damage", "operator": "angelo.fracture_damage_card", "catalog_query": "fracture_edge_damage"},
-    {"id": "v30_fluids", "dock": "PHYSICS", "label": n_("GPU Smoke, Fire, OpenVDB & Liquids"),
-     "keywords": "smoke fire vdb openvdb liquid water buoyancy particles mpm snow sand",  # i18n: internal search keywords
-     "card_kind": "v30_fluids", "operator": "angelo.v30_fluids_card"},
-    {"id": "garment_studio", "dock": "PHYSICS", "label": n_("Garment Studio & 2D Pattern CAD"),
-     "keywords": "garment cloth sewing pattern cad 2d drape dxf svg kes nonlinear hoodie seam pucker",  # i18n: internal search keywords
-     "card_kind": "garment_studio", "operator": "angelo.garment_studio_card"},
-    {"id": "pattern_cad", "dock": "PHYSICS", "label": n_("2D Pattern CAD Editor (Live GPU Drape)"),
-     "keywords": "pattern cad 2d editor sew seam fabric kes nonlinear warp weft shear hoodie garment",  # i18n: internal search keywords
-     "card_kind": "garment_studio", "operator": "angelo.garment_pattern_editor", "catalog_query": "garment_pattern_graph"},
-    {"id": "char_studio", "dock": "CHARACTER", "label": n_("Character Studio (Anatomy, Proportions, 4-Bone Skin & Textile PBR)"),
-     "keywords": "character anthropometric measure tape proportion pinning foot plantar nail skin reduce 4-bone weave knit lace hosiery sheer textile pbr fit map",  # i18n: internal search keywords
-     "card_kind": "char_studio", "operator": "angelo.char_studio_card", "catalog_query": "char_measure"},
-    {"id": "motion_combo", "dock": "CHARACTER", "label": n_("Pose Connector"),
-     "keywords": "pose connector animation timing keyframes rig transition hold",  # i18n: internal search keywords
-     "card_kind": "motion_combo", "operator": "angelo.motion_combo"},
-    {"id": "skin_voxel", "dock": "CHARACTER", "label": n_("Geodesic Voxel Skin & Cached Playback"),
-     "keywords": "skin bind voxel geodesic weights layers cache playback timeline",  # i18n: internal search keywords
-     "card_kind": "skin_voxel", "operator": "angelo.skin_voxel_card"},
-    {"id": "animator_pack", "dock": "CHARACTER", "label": n_("Animator Pack (Knee Anti-Pop, IK/FK Bake, Space Switch & 2D Picker)"),
-     "keywords": "animator pack knee pop anti-pop soft ik hyperextension ik fk arm ik bake range puppet pose space switch bone mask trail ghost 2d picker mmd",  # i18n: internal search keywords
-     "card_kind": "animator_pack", "operator": "angelo.animator_pack_card", "catalog_query": "anim_space_switch"},
-    {"id": "leg_antipop", "dock": "CHARACTER", "label": n_("Soften Leg Knee Pop (Soft IK Anti-Pop)"),
-     "keywords": "knee pop anti-pop soft ik hyperextension straight leg leg pop pelvis drop mmd rigify fk ik",  # i18n: internal search keywords
-     "card_kind": "animator_pack", "operator": "angelo.anim_leg_antipop", "catalog_query": "anim_leg_antipop"},
-    {"id": "v27_char", "dock": "CHARACTER", "label": n_("Neural Deformer, Groom, Creature Rig & Time Editor"),
-     "keywords": "neural deformer onnx hlsl hair fur feather groom mesh to hair tripo strands cards macro-locks creature quadruped gallop time editor layer clips vmd lip sync mmd",  # i18n: internal search keywords
-     "card_kind": "v27_char", "operator": "angelo.v27_char_card", "catalog_query": "time_editor_clips"},
-    {"id": "hair_card_studio", "dock": "CHARACTER", "label": n_("Hair Card Studio (Real-Time Game Hair Cards & Atlas)"),
-     "keywords": "hair card studio game hair cards ponytail curly fade layered bob strand atlas dome normals gltf threejs triptych",  # i18n: internal search keywords
-     "card_kind": "hair_card_studio", "operator": "angelo.hair_card_studio_card", "catalog_query": "create_hair_cards"},
-    {"id": "ref_sandbox", "dock": "CHARACTER", "label": n_("Reference Studio (Hands, Live Clothing Folds, Notan & Line Art)"),
-     "keywords": "reference studio handref hand pose folds clothing mannequin drape wind unbutton notan line art bjd planar",  # i18n: internal search keywords
-     "card_kind": "ref_sandbox", "operator": "angelo.ref_sandbox_card", "catalog_query": "ref_sandbox_stage"},
-    {"id": "mmd_import_pmx", "dock": "CHARACTER", "label": n_("Import MikuMikuDance Model (.pmx)"),
-     "keywords": "mmd pmx import model mikumikudance anime avatar rig morph shape keys",  # i18n: internal search keywords
-     "card_kind": "mmd_io", "operator": "angelo.import_pmx", "catalog_query": "time_editor_clips"},
-    {"id": "mmd_import_vmd", "dock": "CHARACTER", "label": n_("Import MikuMikuDance Motion (.vmd, .vpd)"),
-     "keywords": "mmd vmd vpd import motion dance pose lip sync facial morph camera time editor",  # i18n: internal search keywords
-     "card_kind": "mmd_io", "operator": "angelo.import_vmd", "catalog_query": "time_editor_clips"},
-    {"id": "mmd_export_vmd", "dock": "CHARACTER", "label": n_("Export MikuMikuDance Motion (.vmd)"),
-     "keywords": "mmd vmd export bake animation motion dance pose morph ik",  # i18n: internal search keywords
-     "card_kind": "mmd_io", "operator": "angelo.export_vmd", "catalog_query": "time_editor_clips"},
-    {"id": "vrm_export", "dock": "CHARACTER", "label": n_("VRM Avatar Export & Extended 3D Formats"),
-     "keywords": "vrm vrma vtuber vroid mtoon springbone avatar export 3mf collada dae dxf x3d pmx mmd",  # i18n: internal search keywords
-     "card_kind": "vrm_export", "operator": "angelo.vrm_panel"},
-    {"id": "v30_pipeline", "dock": "PIPELINE", "label": n_("OpenUSD Stage, Batch Flows & Deep EXR"),
-     "keywords": "usd stage sublayer variant payload batch pipeline unity unreal godot link deep exr flesh",  # i18n: internal search keywords
-     "card_kind": "v30_pipeline", "operator": "angelo.v30_pipeline_card"},
-    {"id": "game_dev_kit", "dock": "PIPELINE", "label": n_("Game Dev Studio (Cage Bake, UV, LOD, Hulls & Live Link)"),
-     "keywords": "game cage bake normal lod impostor collision hull ucx lightmap uv2 texel trim orm retarget unity unreal godot live link",  # i18n: internal search keywords
-     "card_kind": "game_dev", "operator": "angelo.game_dev_card", "catalog_query": "game"},
-    {"id": "arch_bim_kit", "dock": "PIPELINE", "label": n_("CAD & Architecture Studio (STEP/DXF, BIM, IFC, Sun & Plans)"),
-     "keywords": "arch architect cad step iges dxf dwg 3dm bim ifc wall window stair roof sun daylight lux section plan svg bom gis attribute inspector",  # i18n: internal search keywords
-     "card_kind": "arch_cad", "operator": "angelo.arch_cad_card", "catalog_query": "arch"},
-    {"id": "pro_dcc_kit", "dock": "PIPELINE", "label": n_("Pro Studio Kit (Poly Stack, Rail Sweep, Frustum Scatter, MPM)"),
-     "keywords": "mpm snow sand wedge dag dependency graph asset poly stack chamfer weighted normals rail sweep frustum scatter gimbal arc",  # i18n: internal search keywords
-     "card_kind": "pro_scene", "operator": "angelo.pro_scene_card", "catalog_query": "edit_poly"},
-    {"id": "places", "dock": "PIPELINE", "label": n_("Project Folder Controls / Places"),
-     "keywords": "places project folder workspace exports outputs paths working directory context",  # i18n: internal search keywords
-     "card_kind": "places", "operator": "angelo.places_card"},
-    {"id": "jewelry_studio", "dock": "PIPELINE", "label": n_("Jewelry Studio (Rings, Gems, Settings, Casting)"),
-     "keywords": "jewelry ring size shank gem diamond cut carat cutter prong bezel pave engrave casting weight 3dm stl 3mf",  # i18n: internal search keywords
-     "card_kind": "jewelry_studio", "operator": "angelo.jewelry_studio_card", "catalog_query": "jewelry"},
-)
+from .ui_shell.projections import project_studio_commands
+
+STUDIO_COMMANDS = project_studio_commands()
 
 
 def resolve_project_output_dir(subdir="Exports", custom_path="", filename=""):
@@ -190,26 +96,41 @@ def resolve_project_output_dir(subdir="Exports", custom_path="", filename=""):
     return str(target / filename) if filename else str(target)
 
 
-def search_studio_commands(query="", dock="ALL"):
-    """Fuzzy filter studio commands by keyword query and Workspace Dock."""
+def search_studio_commands(query="", dock="ALL", profile_id=None):
+    """Fuzzy filter studio commands by keyword query and Workspace Dock, ranked by active Workspace Focus."""
+    from . import workspace_focus
+
     q = str(query or "").strip().lower()
     dk = str(dock or "ALL").upper()
+    pid = profile_id if profile_id is not None else workspace_focus.active_profile_id()
+    sec = () if profile_id is not None else workspace_focus.active_profile_ids()[1:]
     out = []
     for item in STUDIO_COMMANDS:
         if dk != "ALL" and item["dock"] != dk:
-            continue
+            if not (dk == "VFX" and "VFX_FILM" in (item.get("profiles") or ())):
+                continue
         lbl = str(iface_(item["label"])).lower()
         hay = f"{item['id']} {lbl} {item['keywords']}".lower()
         if not q or all(tok in hay for tok in q.split()):
             out.append(item)
-    return out
+    return workspace_focus.rank_studio_commands(out, profile_id=pid, secondary=sec)
 
 
-def open_studio_command(command_id):
+def focused_studio_commands(profile_id=None, limit=6):
+    """Return top pinned/recommended studio commands for ``profile_id`` (never hides other studios)."""
+    return search_studio_commands("", dock="ALL", profile_id=profile_id)[:max(1, int(limit))]
+
+
+def open_studio_command(command_id, target_tab=""):
     """Invoke the corresponding studio card operator in Blender (or return action catalog matches headless)."""
+    from . import workspace_focus
+
     for item in STUDIO_COMMANDS:
         if item["id"] == command_id:
             op_id = item.get("operator", "")
+            tab_arg = str(
+                target_tab or item.get("target_tab") or workspace_focus.preferred_tab_for(item.get("card_kind")) or ""
+            ).strip()
             invoked = False
             error = ""
             cancelled = False
@@ -229,7 +150,13 @@ def open_studio_command(command_id):
                         elif not op_fn.poll():
                             error = f"Operator {op_id} cannot run in the current context"  # i18n: technical fallback detail
                         else:
-                            op_res = op_fn("INVOKE_DEFAULT")
+                            if tab_arg:
+                                try:
+                                    op_res = op_fn("INVOKE_DEFAULT", target_tab=tab_arg)
+                                except TypeError:
+                                    op_res = op_fn("INVOKE_DEFAULT")
+                            else:
+                                op_res = op_fn("INVOKE_DEFAULT")
                             if isinstance(op_res, set) and (op_res & {"RUNNING_MODAL", "FINISHED"}):
                                 invoked = True
                             else:
@@ -240,6 +167,8 @@ def open_studio_command(command_id):
                     error = f"{type(exc).__name__}: {exc}"
             res = {"opened": item["id"], "card_kind": item["card_kind"], "operator": op_id,
                    "dock": item["dock"], "invoked": invoked}
+            if tab_arg:
+                res["target_tab"] = tab_arg
             if error:
                 res["error"] = error
             if cancelled:
@@ -255,12 +184,17 @@ _PALETTE_ITEMS_CACHE = {}
 
 
 def _palette_items(_self, _context):
-    # Cache per active UI language so Blender's EnumProperty C string pointers never dangle.
+    # Cache per (active UI language, active Workspace Focus) so Blender's EnumProperty C string pointers never dangle.
+    from . import workspace_focus
+
     lang_key = str(iface_(STUDIO_COMMANDS[0]["label"])) if STUDIO_COMMANDS else ""
-    cached = _PALETTE_ITEMS_CACHE.get(lang_key)
+    pid = workspace_focus.active_profile_id()
+    cache_key = (lang_key, pid)
+    cached = _PALETTE_ITEMS_CACHE.get(cache_key)
     if cached is None:
-        cached = [(it["id"], str(iface_(it["label"])), it["keywords"][:80].strip()) for it in STUDIO_COMMANDS]
-        _PALETTE_ITEMS_CACHE[lang_key] = cached
+        ordered = search_studio_commands("", dock="ALL", profile_id=pid)
+        cached = [(it["id"], str(iface_(it["label"])), it["keywords"][:240].strip()) for it in ordered]
+        _PALETTE_ITEMS_CACHE[cache_key] = cached
     return cached
 
 

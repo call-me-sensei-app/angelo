@@ -11,6 +11,7 @@ from .image_to_pbr_delight import classify_surface_type, delight_albedo  # noqa:
 from .image_to_pbr_filters import (
     bleed_alpha_rgb,
     downsample_to_max,
+    fast_log_unit,
     fast_percentile,
     fft_gaussian_2d,
     linear_to_srgb,
@@ -28,15 +29,22 @@ from .image_to_pbr_filters import (
 from .image_to_pbr_spec import resolved_pbr_params
 
 
-def _frankot_chellappa_sfs(rgb_lin, albedo_lin, spec_ev, periodic=False):
-    """Directional shape-from-shading height cue via compact FFT Frankot-Chellappa integration."""
-    h, w = albedo_lin.shape[:2]
-    l_raw = luminance(rgb_lin)
-    l_alb = luminance(albedo_lin)
-    shade = np.log(np.maximum(l_raw, 0.015)) - np.log(np.maximum(l_alb, 0.015))
-    shade = shade - fft_gaussian_2d(shade, max(6.0, min(h, w) * 0.06), periodic=periodic)
+def _frankot_chellappa_sfs(rgb_lin, l_alb_s, spec_ev, out_shape, periodic=False):
+    """Directional shape-from-shading height cue via compact <=256 FFT Frankot-Chellappa integration."""
+    h, w = out_shape
+    sh, sw = l_alb_s.shape
+    step_y, step_x = max(1, h // max(sh, 1)), max(1, w // max(sw, 1))
+    rgb_sub = rgb_lin[::step_y, ::step_x]
+    l_raw = luminance(rgb_sub)
+    if l_raw.shape != (sh, sw):
+        l_raw = upsample_2d(l_raw, sh, sw)
+    shade = np.log(np.maximum(l_raw, np.float32(0.015))) - np.log(np.maximum(l_alb_s, np.float32(0.015)))
+    shade = shade - fft_gaussian_2d(shade, max(3.0, min(sh, sw) * 0.06), periodic=periodic)
     if spec_ev is not None:
-        shade = shade * np.clip(1.0 - spec_ev * 1.4, 0.0, 1.0)
+        spec_sub = spec_ev[::step_y, ::step_x]
+        if spec_sub.shape != (sh, sw):
+            spec_sub = upsample_2d(spec_sub, sh, sw)
+        shade = shade * np.clip(np.float32(1.0) - spec_sub * np.float32(1.4), np.float32(0.0), np.float32(1.0))
     if float(np.std(shade)) < 0.025:
         return None
     s_small = downsample_to_max(shade, 128)
@@ -45,10 +53,8 @@ def _frankot_chellappa_sfs(rgb_lin, albedo_lin, spec_ev, periodic=False):
     proj = gx * math.cos(ang) + gy * math.sin(ang)
     if float(np.abs(np.mean(proj)) / (float(np.mean(np.hypot(gx, gy))) + 1e-5)) < 0.12:
         return None
-    s_work = downsample_to_max(shade, 256)
-    sh, sw = s_work.shape
-    P = np.fft.rfft2(s_work * math.cos(ang))
-    Q = np.fft.rfft2(s_work * math.sin(ang))
+    P = np.fft.rfft2(shade * math.cos(ang))
+    Q = np.fft.rfft2(shade * math.sin(ang))
     wy = (2.0 * math.pi * np.fft.fftfreq(sh)).astype(np.float32)[:, None]
     wx = (2.0 * math.pi * np.fft.rfftfreq(sw)).astype(np.float32)[None, :]
     H_hat = (-1j * wx * P - 1j * wy * Q) / (wx * wx + wy * wy + 1e-4)
@@ -57,7 +63,7 @@ def _frankot_chellappa_sfs(rgb_lin, albedo_lin, spec_ev, periodic=False):
     h_std = float(np.std(h_sfs))
     if h_std < 1e-5:
         return None
-    h_sfs = np.clip(0.5 + 0.18 * (h_sfs / h_std), 0.0, 1.0)
+    h_sfs = np.clip(0.5 + 0.18 * (h_sfs / h_std), 0.0, 1.0).astype(np.float32)
     return upsample_2d(h_sfs, h, w) if (sh, sw) != (h, w) else h_sfs
 
 
@@ -71,26 +77,28 @@ def _detect_grout_and_height(rgb_lin, albedo_lin, cfg, periodic, spec_ev=None):
         if spec_ev is not None else np.ones((h, w), dtype=np.float32)
     )
 
-    l_fine = fft_gaussian_2d(luma_alb, max(1.2, dim * 0.004), periodic=periodic)
-    l_mid = fft_gaussian_2d(luma_alb, max(4.0, dim * 0.022), periodic=periodic)
-    l_broad = fft_gaussian_2d(luma_alb, max(12.0, dim * 0.085), periodic=periodic)
+    if max(h, w) > 512:
+        l_512 = downsample_to_max(luma_alb, 512)
+        s_scale = float(min(l_512.shape)) / max(dim, 1.0)
+        l_fine = upsample_2d(fft_gaussian_2d(l_512, max(0.8, max(1.2, dim * 0.004) * s_scale), periodic=periodic), h, w)
+        l_mid = upsample_2d(fft_gaussian_2d(l_512, max(1.2, max(4.0, dim * 0.022) * s_scale), periodic=periodic), h, w)
+        l_broad = upsample_2d(fft_gaussian_2d(l_512, max(3.0, max(12.0, dim * 0.085) * s_scale), periodic=periodic), h, w)
+        l_p = downsample_to_max(l_512, 256)
+    else:
+        l_fine = fft_gaussian_2d(luma_alb, max(1.2, dim * 0.004), periodic=periodic)
+        l_mid = fft_gaussian_2d(luma_alb, max(4.0, dim * 0.022), periodic=periodic)
+        l_broad = fft_gaussian_2d(luma_alb, max(12.0, dim * 0.085), periodic=periodic)
+        l_p = downsample_to_max(luma_alb, 256)
     hp_micro, bp_mid, bp_macro = luma_alb - l_fine, l_fine - l_mid, l_mid - l_broad
 
     dark_valley = np.clip((l_mid - l_fine) / np.maximum(l_mid + 0.08, 0.12), 0.0, 1.0)
     bright_ridge = np.clip((l_fine - l_mid) / np.maximum(1.0 - l_mid + 0.08, 0.12), 0.0, 1.0)
-
-    gx_r, gy_r = scharr_grad(albedo_lin[..., 0], periodic=periodic)
-    gx_g, gy_g = scharr_grad(albedo_lin[..., 1], periodic=periodic)
-    gx_b, gy_b = scharr_grad(albedo_lin[..., 2], periodic=periodic)
-    cgrad = np.sqrt(gx_r * gx_r + gy_r * gy_r + gx_g * gx_g + gy_g * gy_g + gx_b * gx_b + gy_b * gy_b)
-    grad_norm = np.clip(cgrad / max(0.03, fast_percentile(cgrad, 96)), 0.0, 1.0)
 
     bright_grout = False
     polarity = cfg["height_polarity"]
     if polarity == "BRIGHT_LOW":
         bright_grout = True
     elif polarity == "AUTO_GROUT":
-        l_p = downsample_to_max(luma_alb, 256)
         ng_p = downsample_to_max(no_glare, 256)
         r_top = max(3, int(round(min(l_p.shape) * 0.032)))
         w_th = np.maximum(0.0, l_p - morph_open_2d(l_p, r_top, periodic=periodic)) * ng_p
@@ -102,8 +110,8 @@ def _detect_grout_and_height(rgb_lin, albedo_lin, cfg, periodic, spec_ev=None):
         if 0.02 <= w_frac <= 0.38 and w_net > max(0.008, b_net * 1.25):
             bright_grout = True
 
+    grad_norm = None
     if bright_grout:
-        l_p = downsample_to_max(luma_alb, 256)
         r_top = max(3, int(round(min(l_p.shape) * 0.032)))
         w_th_p = np.clip((l_p - morph_open_2d(l_p, r_top, periodic=periodic)) * 3.2, 0.0, 1.0)
         w_th_full = upsample_2d(w_th_p, h, w) if w_th_p.shape != (h, w) else w_th_p
@@ -112,6 +120,11 @@ def _detect_grout_and_height(rgb_lin, albedo_lin, cfg, periodic, spec_ev=None):
         base_macro = 0.78 * (1.0 - crevice) + 0.22 * (0.5 - bp_macro * 0.9) * no_glare
         detail_sig = (0.35 * (-bp_mid) + 0.65 * (-hp_micro)) * no_glare
     else:
+        gx_r, gy_r = scharr_grad(albedo_lin[..., 0], periodic=periodic)
+        gx_g, gy_g = scharr_grad(albedo_lin[..., 1], periodic=periodic)
+        gx_b, gy_b = scharr_grad(albedo_lin[..., 2], periodic=periodic)
+        cgrad = np.sqrt(gx_r * gx_r + gy_r * gy_r + gx_g * gx_g + gy_g * gy_g + gx_b * gx_b + gy_b * gy_b)
+        grad_norm = np.clip(cgrad / max(0.03, fast_percentile(cgrad, 96)), 0.0, 1.0).astype(np.float32)
         l_med = fast_percentile(luma_alb, 50)
         crevice = np.clip(
             (dark_valley * 2.4 + 0.28 * np.clip((l_med - luma_alb) * 2.2, 0.0, 1.0) * grad_norm) * no_glare,
@@ -125,7 +138,7 @@ def _detect_grout_and_height(rgb_lin, albedo_lin, cfg, periodic, spec_ev=None):
         base_macro = (0.48 * luma_alb * (0.55 + 0.45 * chroma_edge) + 0.27 * (0.5 + bp_macro * 1.4) + 0.25 * (1.0 - crevice)) * no_glare
         detail_sig = (0.48 * bp_mid + 0.65 * hp_micro) * no_glare
 
-    sfs_h = _frankot_chellappa_sfs(rgb_lin, albedo_lin, spec_ev, periodic=periodic)
+    sfs_h = _frankot_chellappa_sfs(rgb_lin, l_p, spec_ev, (h, w), periodic=periodic)
     if sfs_h is not None:
         base_macro = 0.80 * base_macro + 0.20 * sfs_h
 
@@ -147,7 +160,7 @@ def _detect_grout_and_height(rgb_lin, albedo_lin, cfg, periodic, spec_ev=None):
         height = np.clip(0.5 + (height - 0.5) * contrast, 0.0, 1.0).astype(np.float32)
     if cfg["invert_height"]:
         height = (1.0 - height).astype(np.float32)
-    return height, crevice.astype(np.float32), grad_norm.astype(np.float32), bright_grout
+    return height, crevice.astype(np.float32), grad_norm, bright_grout
 
 
 def compute_normal_map(height_hw, *, strength=1.25, normal_format="OPENGL", periodic=False, bottom_up=True):
@@ -155,17 +168,23 @@ def compute_normal_map(height_hw, *, strength=1.25, normal_format="OPENGL", peri
     h_arr = np.asarray(height_hw, dtype=np.float32)
     h, w = h_arr.shape
     dim = float(min(h, w))
-    h_oct1 = fft_gaussian_2d(h_arr, max(0.8, dim * 0.0015), periodic=periodic) if dim > 512 else h_arr
-    h_oct2 = fft_gaussian_2d(h_arr, max(1.5, dim * 0.0045), periodic=periodic)
-    h_oct3 = fft_gaussian_2d(h_arr, max(3.5, dim * 0.0110), periodic=periodic)
-    gx1, gy1 = scharr_grad(h_oct1, periodic=periodic)
-    gx2, gy2 = scharr_grad(h_oct2, periodic=periodic)
-    gx3, gy3 = scharr_grad(h_oct3, periodic=periodic)
+    if dim > 512:
+        h_half = downsample_to_max(h_arr, max(h, w) // 2)
+        s_scale = float(min(h_half.shape)) / max(dim, 1.0)
+        h_oct1 = fft_gaussian_2d(h_arr, max(0.8, dim * 0.0015), periodic=periodic)
+        h_lo_half = (
+            np.float32(0.35) * fft_gaussian_2d(h_half, max(0.8, max(1.5, dim * 0.0045) * s_scale), periodic=periodic)
+            + np.float32(0.15) * fft_gaussian_2d(h_half, max(1.8, max(3.5, dim * 0.0110) * s_scale), periodic=periodic)
+        )
+        h_mix = np.float32(0.50) * h_oct1 + upsample_2d(h_lo_half, h, w)
+    else:
+        h_oct2 = fft_gaussian_2d(h_arr, max(1.5, dim * 0.0045), periodic=periodic)
+        h_oct3 = fft_gaussian_2d(h_arr, max(3.5, dim * 0.0110), periodic=periodic)
+        h_mix = np.float32(0.50) * h_arr + np.float32(0.35) * h_oct2 + np.float32(0.15) * h_oct3
+    gx, gy = scharr_grad(h_mix, periodic=periodic)
 
     sx = float(strength) * 4.5 * (float(w) / 512.0)
     sy = float(strength) * 4.5 * (float(h) / 512.0)
-    gx = 0.50 * gx1 + 0.35 * gx2 + 0.15 * gx3
-    gy = 0.50 * gy1 + 0.35 * gy2 + 0.15 * gy3
 
     nx = -gx * sx
     is_opengl = str(normal_format).upper() != "DIRECTX"
@@ -234,7 +253,7 @@ def estimate_roughness_and_metallic(
     h, w = height_hw.shape
     dim = float(min(h, w))
 
-    log_l = np.log(np.maximum(luminance(albedo_lin), 0.02))
+    log_l = fast_log_unit(np.maximum(luminance(albedo_lin), np.float32(0.02)))
     l_smooth = fft_gaussian_2d(log_l, max(1.5, dim * 0.008), periodic=periodic)
     h_smooth = fft_gaussian_2d(height_hw, max(1.5, dim * 0.008), periodic=periodic)
     micro_var = np.sqrt(np.maximum(
@@ -244,7 +263,7 @@ def estimate_roughness_and_metallic(
 
     recess = np.clip(0.58 * crevice_hw + 0.42 * (1.0 - height_hw), 0.0, 1.0)
     cavity = np.clip(1.0 - ao_hw, 0.0, 1.0)
-    curv = np.clip((height_hw - fft_gaussian_2d(height_hw, max(1.5, dim * 0.007), periodic=periodic)) * 4.0, 0.0, 1.0)
+    curv = np.clip((height_hw - h_smooth) * np.float32(4.0), 0.0, 1.0)
     wear_term = float(cfg.get("edge_wear_sign", 0.0)) * 0.14 * curv
 
     raised_mask = np.clip(1.0 - crevice_hw * 1.4, 0.0, 1.0)
@@ -289,17 +308,46 @@ def generate_pbr_maps(rgba_srgb_f32, params=None, *, is_linear=False, bottom_up=
     rgba, src_is_linear = sanitize_rgba(rgba_srgb_f32, is_linear=is_linear)
     p = dict(params or {})
     res = int(p.get("resolution", 1024))
-    h, w = int(rgba.shape[0]), int(rgba.shape[1])
-    if res > 0 and max(h, w) != res:
-        scale = float(res) / float(max(h, w))
-        rgba = resize_rgba_bilinear(rgba, max(4, int(round(h * scale))), max(4, int(round(w * scale))))
-    elif res == 0 and max(h, w) > 4096:
-        scale = 4096.0 / float(max(h, w))
-        rgba = resize_rgba_bilinear(rgba, max(4, int(round(h * scale))), max(4, int(round(w * scale))))
-
-    rgb_lin = rgba[..., :3].copy() if src_is_linear else srgb_to_linear(rgba[..., :3])
-    alpha = rgba[..., 3].copy()
-    del rgba
+    warp_meta = None
+    if p.get("quad_corners") is not None:
+        from .studios.photo_peel.geometry import warp_perspective_quad
+        rgba, warp_meta = warp_perspective_quad(
+            rgba,
+            p["quad_corners"],
+            edge_bends=p.get("edge_bends"),
+            resolution=res,
+            aspect_mode=p.get("aspect_mode", "AUTO"),
+            manual_aspect=p.get("output_aspect", 1.0),
+            is_linear=src_is_linear,
+            bottom_up=bottom_up,
+            preserve_rotation=bool(p.get("preserve_quad_rotation", False)),
+        )
+        rgb_lin = rgba[..., :3].copy() if src_is_linear else srgb_to_linear(rgba[..., :3])
+        alpha = rgba[..., 3].copy()
+        del rgba
+    else:
+        h, w = int(rgba.shape[0]), int(rgba.shape[1])
+        target_hw = None
+        if res > 0 and max(h, w) != res:
+            scale = float(res) / float(max(h, w))
+            target_hw = (max(4, int(round(h * scale))), max(4, int(round(w * scale))))
+        elif res == 0 and max(h, w) > 4096:
+            scale = 4096.0 / float(max(h, w))
+            target_hw = (max(4, int(round(h * scale))), max(4, int(round(w * scale))))
+        opaque = float(np.min(rgba[..., 3])) > 0.999
+        if target_hw is not None and max(target_hw) > max(h, w):
+            # Decode sRGB -> linear BEFORE upsampling (linear-light filtering + fewer LUT ops!).
+            rgb_src = rgba[..., :3].copy() if src_is_linear else srgb_to_linear(rgba[..., :3])
+            alpha_src = None if opaque else rgba[..., 3].copy()
+            del rgba
+            rgb_lin = upsample_2d(rgb_src, target_hw[0], target_hw[1])
+            alpha = np.ones(target_hw, dtype=np.float32) if opaque else upsample_2d(alpha_src, target_hw[0], target_hw[1])
+        else:
+            if target_hw is not None:
+                rgba = resize_rgba_bilinear(rgba, target_hw[0], target_hw[1])
+            rgb_lin = rgba[..., :3].copy() if src_is_linear else srgb_to_linear(rgba[..., :3])
+            alpha = rgba[..., 3].copy()
+            del rgba
     if float(np.min(alpha)) < 0.99:
         rgb_lin = bleed_alpha_rgb(rgb_lin, alpha)
 
@@ -312,13 +360,41 @@ def generate_pbr_maps(rgba_srgb_f32, params=None, *, is_linear=False, bottom_up=
         periodic=False, is_metal=(req_surface == "METAL"),
     )
 
-    periodic = bool(p.get("make_seamless", False))
+    seamless_mode = pre_cfg["seamless_mode"]
+    periodic = seamless_mode != "OFF"
+    seamless_meta = {}
     var_before = float(np.var(luminance(albedo_lin)))
-    if periodic:
-        albedo_lin, [rgb_lin, spec_ev, shadow_mask, alpha] = make_seamless_linear(
-            albedo_lin, extras=(rgb_lin, spec_ev, shadow_mask, alpha),
-            blend_width=float(p.get("seamless_blend", 0.20)),
+    if seamless_mode == "STAMP":
+        from .studios.photo_peel.seamless import stamp_seamless_linear
+        albedo_lin, [rgb_lin, spec_ev, shadow_mask, alpha], seamless_meta = stamp_seamless_linear(
+            albedo_lin,
+            extras=(rgb_lin, spec_ev, shadow_mask, alpha),
+            density=pre_cfg["stamp_density"],
+            hardness=pre_cfg["stamp_hardness"],
+            scatter=pre_cfg["stamp_scatter"],
+            ragged_edge=pre_cfg["stamp_ragged"],
+            rotate=pre_cfg["stamp_rotate"],
+            match_sides=pre_cfg["seamless_match_sides"],
+            seed=pre_cfg["seamless_seed"],
         )
+    elif seamless_mode == "STITCH":
+        if any(k in p for k in ("seamless_mode", "seamless_align", "seamless_match_sides", "seamless_softness", "seamless_follow_detail", "seamless_seed")):
+            from .studios.photo_peel.seamless import stitch_seamless_linear
+            albedo_lin, [rgb_lin, spec_ev, shadow_mask, alpha], seamless_meta = stitch_seamless_linear(
+                albedo_lin,
+                extras=(rgb_lin, spec_ev, shadow_mask, alpha),
+                overlap=pre_cfg["seamless_blend"],
+                softness=pre_cfg["seamless_softness"],
+                follow_detail=pre_cfg["seamless_follow_detail"],
+                align_pattern=pre_cfg["seamless_align"],
+                match_sides=pre_cfg["seamless_match_sides"],
+                seed=pre_cfg["seamless_seed"],
+            )
+        else:
+            albedo_lin, [rgb_lin, spec_ev, shadow_mask, alpha] = make_seamless_linear(
+                albedo_lin, extras=(rgb_lin, spec_ev, shadow_mask, alpha),
+                blend_width=pre_cfg["seamless_blend"],
+            )
     var_ratio = (float(np.var(luminance(albedo_lin))) / var_before) if var_before > 1e-6 else 1.0
 
     inferred = classify_surface_type(albedo_lin, spec_ev=spec_ev) if req_surface == "AUTO" else req_surface
@@ -353,6 +429,14 @@ def generate_pbr_maps(rgba_srgb_f32, params=None, *, is_linear=False, bottom_up=
         "detected_surface": inferred,
         "bright_grout_detected": bool(bright_grout),
         "seamless": periodic,
+        "seamless_mode": seamless_mode,
+        "perspective_rectified": warp_meta is not None,
+        "inferred_aspect": warp_meta["inferred_aspect"] if warp_meta is not None else round(float(base_srgb.shape[1]) / float(max(base_srgb.shape[0], 1)), 4),
+        "used_aspect": warp_meta["used_aspect"] if warp_meta is not None else round(float(base_srgb.shape[1]) / float(max(base_srgb.shape[0], 1)), 4),
+        "projective": bool(warp_meta["projective"]) if warp_meta is not None else False,
+        "anisotropic_taps": int(warp_meta["anisotropic_taps"]) if warp_meta is not None else 1,
+        "has_edge_bends": bool(warp_meta["has_edge_bends"]) if warp_meta is not None else False,
+        "pattern_aligned": bool(seamless_meta.get("pattern_aligned", False)),
         "seam_error": round(seam_err, 5),
         "seamless_variance_ratio": round(var_ratio, 4),
         "roughness_mean": round(float(np.mean(roughness)), 4),

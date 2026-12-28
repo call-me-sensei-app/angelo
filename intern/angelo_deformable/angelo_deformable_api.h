@@ -150,10 +150,16 @@ typedef struct AngeloDefParams {
   /* v3.0.0 extensions (zero-initialized defaults preserve legacy behavior). */
   float self_friction;        /* Cloth-to-cloth Coulomb friction coefficient (0.0 = off) */
   float attach_max_force;     /* Per-vertex force cap (N) for soft_attach pins (<= 0 = uncapped) */
-  float chebyshev_rho;        /* Chebyshev semi-iterative spectral radius [0..0.94] (0.0 = off) */
+  float chebyshev_rho;        /* Chebyshev semi-iterative spectral radius [0..0.992] (0.0 = off) */
   float strain_limit;         /* Optional unilateral tensile stretch cap (> 1.0, e.g. 1.06; <= 0 = off) */
   int32_t enable_crossing_repair; /* 0 = off, 1 = untangle residual non-incident edge-tri crossings */
   int32_t report_crossings;   /* 0 = skip crossing count in step_frame, 1 = report exact crossing_edges */
+
+  /* v4.0.0 settling extensions (zero-initialized defaults preserve legacy dynamic behavior).
+   * ABI note: do not append further fields to AngeloDefParams without introducing a versioned
+   * angelo_def_step_frame_v2 entry point or explicit struct_size header. */
+  float settle_damping;       /* Quasi-static velocity & contact-rebound damping [0..1] (0.0 = off) */
+  float vel_sleep_eps;        /* Smooth rest-velocity deadband in m/s (<= 0.0 = off) */
 } AngeloDefParams;
 
 typedef struct AngeloDefStepResult {
@@ -200,6 +206,15 @@ ANGELO_DEF_API int32_t angelo_def_set_pins(
     AngeloDefSession *sess,
     const uint8_t *pinned,
     const float *pin_targets);
+
+/* Per-vertex continuous soft shape-retention anchor weights (>= 0; scaled by attach_k) and
+ * optional anchor_targets (nullable: defaults to pin_targets). Works alongside hard pins so
+ * tailored collars/shoulders/chest canvas can hold form while hems and sleeves drape freely.
+ * Pass anchor_weights == NULL to clear per-vertex soft anchors. */
+ANGELO_DEF_API int32_t angelo_def_set_anchor_weights(
+    AngeloDefSession *sess,
+    const float *anchor_weights, /* nullable [num_verts] */
+    const float *anchor_targets  /* nullable [num_verts * 3] */);
 
 ANGELO_DEF_API int32_t angelo_def_set_positions(
     AngeloDefSession *sess,
@@ -289,6 +304,21 @@ ANGELO_DEF_API int32_t angelo_def_step_frame(
     float *out_pos, /* [num_verts * 3] */
     AngeloDefStepResult *out_stats);
 
+/* Opt-in deterministic local sleep for settled non-neural sessions (use_neural == 0).
+ * quiet_steps == 0 disables (default) and frees snapshots; 2..36000 requires consecutive
+ * byte-identical zero-velocity/zero-prev-velocity frames (after a 3-frame guard, and at least
+ * one full 6-substep stationary broadphase cycle when self_collision is enabled) with unchanged
+ * params, pins, static colliders, use_neural == 0, and no active grab before skipping solves.
+ * Returns 0 on success, -1 on invalid arguments or allocation failure. */
+ANGELO_DEF_API int32_t angelo_def_set_local_sleep(
+    AngeloDefSession *sess,
+    int32_t quiet_steps);
+
+/* Returns 1 if the most recent angelo_def_step_frame skipped solving via exact local sleep,
+ * 0 if awake (or sleep disabled), or -1 if sess is NULL. */
+ANGELO_DEF_API int32_t angelo_def_is_sleeping(
+    const AngeloDefSession *sess);
+
 /* Direct single-step neural forward parity test (Metal GPU vs Accelerate/CPU vs NumPy). */
 ANGELO_DEF_API int32_t angelo_def_neural_forward_eval(
     AngeloDefSession *sess,
@@ -330,6 +360,14 @@ ANGELO_DEF_API AngeloDefBvh *angelo_def_bvh_create_geom_only(
     int32_t num_tris);
 
 ANGELO_DEF_API void angelo_def_bvh_destroy(AngeloDefBvh *bvh);
+
+/* In-place O(N) bottom-up BVH refit after vertex deformation (fixed topology & leaf order).
+ * Geom-only BVHs perform a zero-allocation AABB refit; full BVHs also refresh Baerentzen-Aanaes
+ * angle-weighted pseudo-normals. Returns 0 on success, -1 on invalid/non-finite input. */
+ANGELO_DEF_API int32_t angelo_def_bvh_refit(
+    AngeloDefBvh *bvh,
+    const float *verts,
+    int32_t num_verts);
 
 /* Query closest triangle & exact Baerentzen-Aanaes pseudo-normal signed distance for num_points.
  * max_radius <= 0.0f performs an unbounded global query; > 0.0f limits search to max_radius.
@@ -531,6 +569,103 @@ ANGELO_DEF_API int32_t angelo_def_uv_quality_batch(
     int32_t num_tris,
     const float *loop_uvs, /* [num_tris * 6] (u0,v0,u1,v1,u2,v2 per triangle) */
     AngeloDefUvQualityResult *out);
+
+/* ==================== v4.0.0 PRISM WITNESS INTER-LAYER POLISH ==================== */
+
+typedef struct AngeloDefPrismStats {
+  int32_t passes_run;
+  int32_t point_witnesses;
+  int32_t edge_witnesses;
+  int32_t moved_verts;
+  int32_t blocked_verts;
+  int32_t limited_verts;
+  int32_t degenerate_faces;
+  int32_t unsupported_faces;
+  int32_t remaining_intersections;
+  int32_t failed_layers;
+  int32_t ran;
+  float max_push_m;
+  float max_demand_m;
+  float max_residual_m;
+} AngeloDefPrismStats;
+
+/* Stateful multi-layer solve with optional v4.0.0 aggregated prism polish & residual stats
+ * (preserves exact AngeloDefMultilayerDesc & AngeloDefMultilayerResult v2 ABI for existing callers). */
+ANGELO_DEF_API int32_t angelo_def_multilayer_solve_stateful_v2(
+    const AngeloDefMultilayerDesc *desc,
+    const float *init_vel,              /* [total_verts * 3] nullable */
+    float *out_pos,
+    float *out_vel,                     /* [total_verts * 3] nullable */
+    AngeloDefMultilayerResult *out_res,
+    AngeloDefPrismStats *out_prism_stats /* nullable */);
+
+/* v4.0.0 stateful multi-layer solve with optional per-bend compliance array (preserves v2 desc ABI). */
+ANGELO_DEF_API int32_t angelo_def_multilayer_solve_stateful_v3(
+    const AngeloDefMultilayerDesc *desc,
+    const float *init_vel,              /* [total_verts * 3] nullable */
+    const float *bend_alpha,            /* nullable [desc->total_bends] per-bend XPBD alpha/dt^2 */
+    float *out_pos,
+    float *out_vel,                     /* [total_verts * 3] nullable */
+    AngeloDefMultilayerResult *out_res,
+    AngeloDefPrismStats *out_prism_stats /* nullable */);
+
+/* Exact directional tri-vs-tri prism witness projection with barycentric bounded clearance,
+ * group-locked seam welds, and monotone Lipschitz slope-limited feathering.
+ * escape_dirs: [num_outer_verts * 3] finite nonzero outward direction per outer vertex (m).
+ * inner_dirs:  nullable [inner_num_verts * 3] finite nonzero outward direction per inner vertex;
+ *              when non-NULL, inner faces with dot(outer_dir, inner_face_dir) < 0.35 are rejected
+ *              to prevent opposite-limb / far-side hollow-tube pushes.
+ * remaining_intersections counts both unresolved directional clearance deficits (m) and
+ * unconditional geometric triangle-triangle crossings; max_residual_m is the maximum clearance
+ * deficit in meters across the final geometry.
+ * out_verts may alias outer_verts. Returns 0 on success, negative on invalid arguments. */
+ANGELO_DEF_API int32_t angelo_def_layer_prism_project_v2(
+    const AngeloDefBvh *inner_bvh,
+    const float *inner_dirs,        /* nullable [inner_num_verts * 3] */
+    const float *outer_verts,       /* [num_outer_verts * 3] */
+    int32_t num_outer_verts,
+    const int32_t *outer_tris,      /* [num_outer_tris * 3] */
+    int32_t num_outer_tris,
+    const float *escape_dirs,       /* [num_outer_verts * 3] */
+    const float *movable_weights,   /* nullable [num_outer_verts] in [0, 1] */
+    const int32_t *weld_rep,        /* nullable [num_outer_verts] representative idx */
+    float gap_m,
+    float search_m,
+    float slope,
+    int32_t max_passes,
+    int32_t smooth_iters,
+    float *out_verts,               /* [num_outer_verts * 3] */
+    AngeloDefPrismStats *out_stats  /* nullable */);
+
+ANGELO_DEF_API int32_t angelo_def_layer_prism_project(
+    const AngeloDefBvh *inner_bvh,
+    const float *outer_verts,       /* [num_outer_verts * 3] */
+    int32_t num_outer_verts,
+    const int32_t *outer_tris,      /* [num_outer_tris * 3] */
+    int32_t num_outer_tris,
+    const float *escape_dirs,       /* [num_outer_verts * 3] */
+    const float *movable_weights,   /* nullable [num_outer_verts] in [0, 1] */
+    const int32_t *weld_rep,        /* nullable [num_outer_verts] representative idx */
+    float gap_m,
+    float search_m,
+    float slope,
+    int32_t max_passes,
+    int32_t smooth_iters,
+    float *out_verts,               /* [num_outer_verts * 3] */
+    AngeloDefPrismStats *out_stats  /* nullable */);
+
+/* Read-only order-independent unsigned triangle-to-triangle clearance & crossing scan
+ * (used for equal-order sibling garments where neither surface is ordered above the other).
+ * Evaluates exact minimum triangle-triangle distance (vertex-tri and edge-edge) against gap_m.
+ * Returns 0 on success, negative on invalid arguments. */
+ANGELO_DEF_API int32_t angelo_def_layer_unsigned_clearance_scan(
+    const AngeloDefBvh *inner_bvh,
+    const float *outer_verts,       /* [num_outer_verts * 3] */
+    int32_t num_outer_verts,
+    const int32_t *outer_tris,      /* [num_outer_tris * 3] */
+    int32_t num_outer_tris,
+    float gap_m,
+    AngeloDefPrismStats *out_stats);
 
 #ifdef __cplusplus
 }

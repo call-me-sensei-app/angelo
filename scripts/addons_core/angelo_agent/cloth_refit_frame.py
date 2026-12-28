@@ -269,7 +269,7 @@ def _arm_vertex_mask_from_bones(verts, bones, bone_roles, center_x, height):
         if b.get("parent") in children:
             children[b["parent"]].append(b["name"])
     arm_names = set()
-    for role in ("upper_arm_l", "upper_arm_r"):
+    for role in ("upper_arm_l", "upper_arm_r", "forearm_l", "forearm_r", "hand_l", "hand_r"):
         q = [bone_roles[role]] if bone_roles.get(role) in by_name else []
         while q:
             cur = q.pop(0)
@@ -279,20 +279,21 @@ def _arm_vertex_mask_from_bones(verts, bones, bone_roles, center_x, height):
     if not arm_names:
         return np.zeros(n, dtype=bool)
 
-    arm_segs = []
+    arm_segs, upper_arm_set = [], {bone_roles.get("upper_arm_l"), bone_roles.get("upper_arm_r")}
     for name in arm_names:
         h, t = np.asarray(by_name[name]["head"], dtype=np.float64), np.asarray(by_name[name]["tail"], dtype=np.float64)
+        if name in upper_arm_set: h = h + 0.12 * (t - h)
         if not any(c in arm_names for c in children.get(name, ())):
-            d = t - h
-            dl = float(np.linalg.norm(d))
-            if dl > 1e-5:
-                t = t + (d / dl) * (0.09 * height)
+            d, dl = t - h, float(np.linalg.norm(t - h))
+            if dl > 1e-5: t = t + (d / dl) * (0.09 * height)
         arm_segs.append((h, t))
     clav = {bone_roles.get("clavicle_l"), bone_roles.get("clavicle_r")}
-    core_segs = [
-        (np.asarray(b["head"], dtype=np.float64), np.asarray(b["tail"], dtype=np.float64))
-        for b in bones if b["name"] not in arm_names and b["name"] not in clav and b.get("deform", True)
-    ]
+    core_segs = [(np.asarray(b["head"], dtype=np.float64), np.asarray(b["tail"], dtype=np.float64))
+                 for b in bones if b["name"] not in arm_names and b["name"] not in clav and b.get("deform", True)]
+    for cname in clav:
+        if cname in by_name:
+            ch, ct = np.asarray(by_name[cname]["head"], dtype=np.float64), np.asarray(by_name[cname]["tail"], dtype=np.float64)
+            core_segs.append((ch, ch + 0.78 * (ct - ch)))
     if not core_segs:
         return np.zeros(n, dtype=bool)
 
@@ -366,28 +367,28 @@ def infer_body_frame(body_verts, bones=None):
 
     edges_z = np.linspace(z_min, z_max, N_SLICES + 1)
     slice_z = 0.5 * (edges_z[:-1] + edges_z[1:])
-    slice_cx = np.full(N_SLICES, center_x, dtype=np.float64)
-    slice_cy = np.full(N_SLICES, center_y, dtype=np.float64)
-    slice_rx = np.full(N_SLICES, 0.11 * height, dtype=np.float64)
-    slice_ry = np.full(N_SLICES, 0.08 * height, dtype=np.float64)
+    slice_cx, slice_cy = np.full(N_SLICES, center_x, dtype=np.float64), np.full(N_SLICES, center_y, dtype=np.float64)
+    slice_rx, slice_ry = np.full(N_SLICES, 0.11 * height, dtype=np.float64), np.full(N_SLICES, 0.08 * height, dtype=np.float64)
     slice_full_rx = np.full(N_SLICES, 0.11 * height, dtype=np.float64)
-    valid = np.zeros(N_SLICES, dtype=bool)
-    bifurcated = np.zeros(N_SLICES, dtype=bool)
-
+    valid, bifurcated = np.zeros(N_SLICES, dtype=bool), np.zeros(N_SLICES, dtype=bool)
+    has_l, has_r = bool(np.any(arm_vert_mask & (verts[:, 0] > center_x))), bool(np.any(arm_vert_mask & (verts[:, 0] < center_x)))
     for s in range(N_SLICES):
         lo, hi = edges_z[s], edges_z[s + 1]
         in_s = (z >= lo) & (z <= hi if s == N_SLICES - 1 else z < hi)
         pts = verts[in_s]
         if len(pts) < 3:
             continue
-        valid[s] = True
         t_s = (slice_z[s] - z_min) / height
         slice_full_rx[s] = float(np.percentile(np.abs(pts[:, 0] - center_x), 97))
-        no_arm_pts = verts[in_s & (~arm_vert_mask)]
-        cand_pts = no_arm_pts if len(no_arm_pts) >= 3 else pts
-        trunk_pts = _extract_trunk_pts(cand_pts, center_x, height, t_s)
-        slice_cx[s] = float(np.median(trunk_pts[:, 0]))
-        slice_cy[s] = float(np.median(trunk_pts[:, 1]))
+        if has_l and has_r:
+            trunk_pts = verts[in_s & (~arm_vert_mask)]
+            if len(trunk_pts) < 3:
+                continue
+        else:
+            cand_pts = verts[in_s & (~arm_vert_mask)] if (has_l or has_r) else pts
+            trunk_pts = _extract_trunk_pts(cand_pts if len(cand_pts) >= 3 else pts, center_x, height, t_s)
+        valid[s] = True
+        slice_cx[s], slice_cy[s] = float(np.median(trunk_pts[:, 0])), float(np.median(trunk_pts[:, 1]))
         slice_rx[s] = max(float(np.percentile(np.abs(trunk_pts[:, 0] - slice_cx[s]), 95)), 0.015 * height)
         slice_ry[s] = max(float(np.percentile(np.abs(trunk_pts[:, 1] - slice_cy[s]), 95)), 0.015 * height)
         if 0.12 <= t_s <= 0.54:
@@ -415,8 +416,7 @@ def infer_body_frame(body_verts, bones=None):
             pts = verts[in_s & (~arm_vert_mask)] if np.any(in_s & (~arm_vert_mask)) else verts[in_s]
             capped = pts[np.abs(pts[:, 0] - center_x) <= sh_cap_rx]
             if len(capped) >= 3:
-                slice_cx[s] = float(np.median(capped[:, 0]))
-                slice_cy[s] = float(np.median(capped[:, 1]))
+                slice_cx[s], slice_cy[s] = float(np.median(capped[:, 0])), float(np.median(capped[:, 1]))
                 slice_rx[s] = max(float(np.percentile(np.abs(capped[:, 0] - slice_cx[s]), 95)), 0.015 * height)
                 slice_ry[s] = max(float(np.percentile(np.abs(capped[:, 1] - slice_cy[s]), 95)), 0.015 * height)
 
@@ -445,7 +445,7 @@ def infer_body_frame(body_verts, bones=None):
     geom_z_shoulder, geom_sh_hx = float(slice_z[sh_s]), min(max(float(slice_rx[sh_s]), chest_rx * 1.08), 0.165 * height)
     if sh_l is not None and sh_r is not None:
         bone_z_sh, bone_sh_hx = 0.5 * (float(sh_l[2]) + float(sh_r[2])), max(0.5 * abs(float(sh_l[0]) - float(sh_r[0])), 0.055 * height)
-        if (not is_partial) and (bone_z_sh < geom_z_shoulder - 0.045 * height or bone_z_sh > geom_z_neck):
+        if (not is_partial) and (bone_z_sh < geom_z_shoulder - 0.045 * height or (neck_rx < 0.85 * chest_rx and bone_z_sh > geom_z_neck)):
             z_shoulder, shoulder_half_x = geom_z_shoulder, min(bone_sh_hx, geom_sh_hx)
         else:
             z_shoulder, shoulder_half_x = bone_z_sh, min(bone_sh_hx, 0.17 * height)

@@ -55,3 +55,15 @@ void UAngeloLinkLiveLibrary::SetPlaySyncCollision(bool bEnabled)
 {
 	AngeloLink::FPreviews::Get().SetPlaySyncCollision(bEnabled);
 }
+
+int32 UAngeloLinkLiveLibrary::SetPreviewCageTopology(const FString& TopoBinPath, const FString& ObjectName, FString& Error)
+{
+	Error.Reset();
+	return AngeloLink::FPreviews::Get().SetCageTopology(TopoBinPath, ObjectName, Error);
+}
+
+int32 UAngeloLinkLiveLibrary::UpdatePreviewCage(const FString& CageBinPath, int32 SubdivLevel, FString& Error)
+{
+	Error.Reset();
+	return AngeloLink::FPreviews::Get().UpdateCage(CageBinPath, SubdivLevel, Error);
+}

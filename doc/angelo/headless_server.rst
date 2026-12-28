@@ -26,6 +26,11 @@ See also :doc:`headless_guard` for ``-b`` / ``--memory-limit`` memory watchdogs 
 ``build_files/docker/angelo-server/README.md`` for Docker, Compose, GCP Cloud Run, Alibaba Cloud
 Function Compute 3.0 / ROS 1-Click, and RunPod manifests.
 
+For one-off headless Python scripts directly against the desktop Angelo binary (without running ``angelo-server``),
+always enable Angelo and Cycles explicitly when passing ``--factory-startup``::
+
+  angelo -b --factory-startup --addons angelo_agent,cycles --python script.py
+
 Launching the Server
 ====================
 

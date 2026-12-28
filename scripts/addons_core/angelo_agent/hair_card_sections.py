@@ -45,6 +45,11 @@ FLOW_CHECKER = n_("Flow Check")
 OPT_STRANDS = n_("Opt Strands")
 RHYTHM_LMS = n_("L/M/S Rhythm")
 SILHOUETTE_SPLIT = n_("2-Pane Silh")
+MULTIVIEW_TRACE = n_("Multi-View Trace")
+TAG_TRACE_VIEW = n_("Tag View")
+TURNAROUND_SPLIT = n_("Turnaround 2-Pane")
+TURNAROUND_NEXT = n_("Next Angle")
+TURNAROUND_EXPORT = n_("Export Sheet…")
 BAKE_TEX_V2 = n_("Bake Tex v2")
 COLORWAY_NEXT = n_("Colorway")
 HM_GEN_ALL = n_("HM Generate")
@@ -210,6 +215,17 @@ def build_pipeline_v330_disclosure(card, b, state):
         ("hair_colorway_cycle", None, iface_(COLORWAY_NEXT), "secondary", has_mesh),
         ("hair_physics_rig", None, iface_(AUTO_RIG_HAIR), "secondary", has_mesh),
         ("hair_sway_test", None, iface_(SWAY_TEST), "secondary", True),
+    ], align="left", height=30)
+    b.gap(3)
+    b.buttons([
+        ("hair_tag_trace_view", None, iface_(TAG_TRACE_VIEW), "secondary", state.curve_count > 0),
+        ("hair_multiview_trace", None, iface_(MULTIVIEW_TRACE), "secondary", state.has_curves),
+        ("hair_turnaround_export", None, iface_(TURNAROUND_EXPORT), "secondary", has_mesh),
+    ], align="left", height=30)
+    b.gap(3)
+    b.buttons([
+        ("hair_turnaround_split", None, iface_(TURNAROUND_SPLIT), "secondary", True),
+        ("hair_turnaround_next", None, iface_(TURNAROUND_NEXT), "secondary", True),
     ], align="left", height=30)
     b.gap(3)
     b.buttons([

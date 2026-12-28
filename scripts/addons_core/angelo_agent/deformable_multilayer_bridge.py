@@ -9,6 +9,14 @@ self-collision with Divide-and-Truncate (DAT). Lazy-imports ``numpy`` for bare-P
 
 import ctypes
 
+from .deformable_prism_bridge import (  # noqa: F401
+    _CPrismStats,
+    prism_project_available,
+    prism_stats_to_dict,
+    project_layer_prism_native,
+    reset_prism_cache,
+)
+
 _c_f32_p = ctypes.POINTER(ctypes.c_float)
 _c_i32_p = ctypes.POINTER(ctypes.c_int32)
 _c_u8_p = ctypes.POINTER(ctypes.c_uint8)
@@ -117,13 +125,13 @@ def _load_ml_lib():
     global _ML_LIB_TRIED, _ML_LIB_CACHE
     if _ML_LIB_TRIED:
         return _ML_LIB_CACHE
-    _ML_LIB_TRIED = True
     try:
         from . import deformable_native_bridge as dnb
         lib = dnb._load_library()
-    except Exception:
+    except (ImportError, OSError, RuntimeError):
         return None
     if lib is None or not hasattr(lib, "angelo_def_multilayer_solve"):
+        _ML_LIB_TRIED = True
         return None
     lib.angelo_def_multilayer_solve.argtypes = [
         ctypes.POINTER(_CMultilayerDesc),
@@ -131,6 +139,27 @@ def _load_ml_lib():
         ctypes.POINTER(_CMultilayerResult),
     ]
     lib.angelo_def_multilayer_solve.restype = ctypes.c_int32
+    if hasattr(lib, "angelo_def_multilayer_solve_stateful_v3"):
+        lib.angelo_def_multilayer_solve_stateful_v3.argtypes = [
+            ctypes.POINTER(_CMultilayerDesc),
+            _c_f32_p,
+            _c_f32_p,
+            _c_f32_p,
+            _c_f32_p,
+            ctypes.POINTER(_CMultilayerResult),
+            ctypes.POINTER(_CPrismStats),
+        ]
+        lib.angelo_def_multilayer_solve_stateful_v3.restype = ctypes.c_int32
+    if hasattr(lib, "angelo_def_multilayer_solve_stateful_v2"):
+        lib.angelo_def_multilayer_solve_stateful_v2.argtypes = [
+            ctypes.POINTER(_CMultilayerDesc),
+            _c_f32_p,
+            _c_f32_p,
+            _c_f32_p,
+            ctypes.POINTER(_CMultilayerResult),
+            ctypes.POINTER(_CPrismStats),
+        ]
+        lib.angelo_def_multilayer_solve_stateful_v2.restype = ctypes.c_int32
     if hasattr(lib, "angelo_def_multilayer_solve_stateful"):
         lib.angelo_def_multilayer_solve_stateful.argtypes = [
             ctypes.POINTER(_CMultilayerDesc),
@@ -140,6 +169,7 @@ def _load_ml_lib():
             ctypes.POINTER(_CMultilayerResult),
         ]
         lib.angelo_def_multilayer_solve_stateful.restype = ctypes.c_int32
+    _ML_LIB_TRIED = True
     _ML_LIB_CACHE = lib
     return lib
 
@@ -152,7 +182,11 @@ def multilayer_native_available():
 def multilayer_stateful_available():
     """Return True iff the native library exports ``angelo_def_multilayer_solve_stateful``."""
     lib = _load_ml_lib()
-    return lib is not None and hasattr(lib, "angelo_def_multilayer_solve_stateful")
+    return lib is not None and (
+        hasattr(lib, "angelo_def_multilayer_solve_stateful_v3")
+        or hasattr(lib, "angelo_def_multilayer_solve_stateful_v2")
+        or hasattr(lib, "angelo_def_multilayer_solve_stateful")
+    )
 
 
 def reset_multilayer_cache():
@@ -160,6 +194,7 @@ def reset_multilayer_cache():
     global _ML_LIB_TRIED, _ML_LIB_CACHE
     _ML_LIB_TRIED = False
     _ML_LIB_CACHE = None
+    reset_prism_cache()
 
 
 def solve_multilayer_native(
@@ -187,16 +222,29 @@ def solve_multilayer_native(
     Returns ``(positions_per_layer, stats_dict)`` or ``None`` if native solver is unavailable.
     """
     import numpy as np
+    from .deformable_bvh_bridge import NativeBvh
 
+    if body_bvh is None:
+        return None
+    if not isinstance(body_bvh, NativeBvh):
+        raise TypeError(f"body_bvh must be a NativeBvh instance, got {type(body_bvh).__name__}")
+    if not layer_states:
+        return None
     lib = _load_ml_lib()
-    bvh_handle = getattr(body_bvh, "_handle", None) if body_bvh is not None else None
-    if lib is None or not bvh_handle or not layer_states:
+    if lib is None:
+        return None
+    want_stateful = (init_velocities is not None) or bool(return_velocities)
+    has_stateful_v3 = hasattr(lib, "angelo_def_multilayer_solve_stateful_v3")
+    has_stateful_v2 = hasattr(lib, "angelo_def_multilayer_solve_stateful_v2")
+    has_stateful = has_stateful_v3 or has_stateful_v2 or hasattr(lib, "angelo_def_multilayer_solve_stateful")
+    if want_stateful and not has_stateful:
         return None
 
     c_layers = (_CLayerDesc * len(layer_states))()
     pos_parts, invm_parts, pin_parts, cmask_parts = [], [], [], []
     edge_parts, erest_parts, ealpha_parts = [], [], []
-    bend_parts, brest_parts = [], []
+    bend_parts, brest_parts, balpha_parts = [], [], []
+    has_custom_bend_alpha = False
     seam_parts, srest_parts = [], []
     tri_parts = []
     v_off = e_off = b_off = s_off = t_off = 0
@@ -209,7 +257,10 @@ def solve_multilayer_native(
         )
 
     for idx, st in enumerate(layer_states):
-        x = np.ascontiguousarray(st["x"], dtype=np.float32).reshape(-1, 3)
+        x_raw = np.asarray(st["x"], dtype=np.float64)
+        if x_raw.ndim != 2 or x_raw.shape[1] != 3 or not np.all(np.isfinite(x_raw)):
+            raise ValueError(f"layer {idx} 'x' must be finite (N, 3), got {x_raw.shape}")
+        x = np.ascontiguousarray(x_raw, dtype=np.float32)
         nv = len(x)
         invm = np.ascontiguousarray(st["inv_mass"], dtype=np.float32).reshape(nv)
         pw = np.ascontiguousarray(st["pin_w"], dtype=np.float32).reshape(nv)
@@ -219,7 +270,19 @@ def solve_multilayer_native(
         pin_parts.append(pw)
         cmask_parts.append(cm)
 
-        ce = np.asarray(st["cloth_edges"], dtype=np.int32).reshape(-1, 2)
+        def _checked_idx(arr_in, cols, label):
+            raw_i = np.asarray(arr_in)
+            if raw_i.size == 0:
+                return np.zeros((0, cols), dtype=np.int32)
+            if raw_i.ndim != 2 or raw_i.shape[1] != cols:
+                raise ValueError(f"layer {idx} {label} must have shape (K, {cols}), got {raw_i.shape}")
+            if not np.issubdtype(raw_i.dtype, np.integer) or raw_i.dtype == np.bool_:
+                raise ValueError(f"layer {idx} {label} must have integer dtype, got {raw_i.dtype}")
+            if int(raw_i.min()) < 0 or int(raw_i.max()) >= nv:
+                raise ValueError(f"layer {idx} {label} index out of range [0, {nv})")
+            return np.ascontiguousarray(raw_i, dtype=np.int32)
+
+        ce = _checked_idx(st["cloth_edges"], 2, "cloth_edges")
         ne = len(ce)
         if ne:
             edge_parts.append(ce + v_off)
@@ -231,26 +294,32 @@ def solve_multilayer_native(
                 a_s = float((st["phys"]["stretch_compliance"] * 0.012) / dt2)
                 ealpha_parts.append(np.full(ne, a_s, dtype=np.float32))
 
-        bp = np.asarray(st["bend_pairs"], dtype=np.int32).reshape(-1, 2)
+        bp = _checked_idx(st["bend_pairs"], 2, "bend_pairs")
         nb = len(bp)
+        phys = st["phys"]
+        a_b = float((phys["bend_compliance"] * 0.003) / dt2)
         if nb:
             bend_parts.append(bp + v_off)
             brest_parts.append(np.ascontiguousarray(st["bend_lens"], dtype=np.float32).reshape(nb))
+            ba = st.get("bend_alpha")
+            if ba is not None and len(ba) == nb:
+                balpha_parts.append(np.ascontiguousarray(ba, dtype=np.float32).reshape(nb))
+                has_custom_bend_alpha = True
+            else:
+                balpha_parts.append(np.full(nb, a_b, dtype=np.float32))
 
-        sp = np.asarray(st["seam_pairs"], dtype=np.int32).reshape(-1, 2)
+        sp = _checked_idx(st["seam_pairs"], 2, "seam_pairs")
         ns = len(sp)
         if ns:
             seam_parts.append(sp + v_off)
             srest_parts.append(np.ascontiguousarray(st["seam_lens"], dtype=np.float32).reshape(ns))
 
-        ct = np.asarray(st["cloth_tris"], dtype=np.int32).reshape(-1, 3)
+        ct = _checked_idx(st["cloth_tris"], 3, "cloth_tris")
         nt = len(ct)
         if nt:
             tri_parts.append(ct + v_off)
 
-        phys = st["phys"]
         s_k, b_k = float(phys["stiffness"]), float(phys["bend_stiffness"])
-        a_b = float((phys["bend_compliance"] * 0.003) / dt2)
         a_seam = float((((1.0 - float(st["layer"].seam_stiffness)) ** 2) * 0.004) / dt2)
         c_layers[idx] = _CLayerDesc(
             layer_order=int(st["layer"].layer_order),
@@ -284,10 +353,13 @@ def solve_multilayer_native(
     pin_w = np.ascontiguousarray(np.concatenate(pin_parts), dtype=np.float32)
     pin_targets_arr = None
     if use_explicit_pin_targets:
-        pt_parts = [
-            np.ascontiguousarray(st.get("pin_targets", st["x"]), dtype=np.float32).reshape(-1, 3)
-            for st in layer_states
-        ]
+        pt_parts = []
+        for idx, st in enumerate(layer_states):
+            nv_l = len(st["x"])
+            pt_raw = np.asarray(st.get("pin_targets", st["x"]), dtype=np.float64)
+            if pt_raw.shape != (nv_l, 3) or not np.all(np.isfinite(pt_raw)):
+                raise ValueError(f"layer {idx} pin_targets must be finite ({nv_l}, 3), got {pt_raw.shape}")
+            pt_parts.append(np.ascontiguousarray(pt_raw, dtype=np.float32))
         pin_targets_arr = np.ascontiguousarray(np.vstack(pt_parts), dtype=np.float32)
     cloth_mask = np.ascontiguousarray(np.concatenate(cmask_parts), dtype=np.uint8)
     edges = np.ascontiguousarray(np.vstack(edge_parts), dtype=np.int32) if edge_parts else np.zeros((0, 2), dtype=np.int32)
@@ -295,6 +367,7 @@ def solve_multilayer_native(
     edge_alpha = np.ascontiguousarray(np.concatenate(ealpha_parts), dtype=np.float32) if ealpha_parts else np.zeros(0, dtype=np.float32)
     bends = np.ascontiguousarray(np.vstack(bend_parts), dtype=np.int32) if bend_parts else np.zeros((0, 2), dtype=np.int32)
     bend_rest = np.ascontiguousarray(np.concatenate(brest_parts), dtype=np.float32) if brest_parts else np.zeros(0, dtype=np.float32)
+    bend_alpha_arr = np.ascontiguousarray(np.concatenate(balpha_parts), dtype=np.float32) if (has_custom_bend_alpha and balpha_parts) else None
     seams = np.ascontiguousarray(np.vstack(seam_parts), dtype=np.int32) if seam_parts else np.zeros((0, 2), dtype=np.int32)
     seam_rest = np.ascontiguousarray(np.concatenate(srest_parts), dtype=np.float32) if srest_parts else np.zeros(0, dtype=np.float32)
     tris = np.ascontiguousarray(np.vstack(tri_parts), dtype=np.int32) if tri_parts else np.zeros((0, 3), dtype=np.int32)
@@ -321,7 +394,7 @@ def solve_multilayer_native(
         seam_rest_len=_f32_ptr(seam_rest),
         total_tris=t_off,
         tris=_i32_ptr(tris),
-        body_bvh=bvh_handle,
+        body_bvh=ctypes.c_void_p(0),
         substeps=max(0, int(substeps)),
         xpbd_iters=max(1, int(xpbd_iters)),
         dt_sub=float(dt_clamped),
@@ -334,28 +407,58 @@ def solve_multilayer_native(
         backend_pref=int(backend_pref),
     )
     c_res = _CMultilayerResult()
-    want_stateful = (init_velocities is not None) or bool(return_velocities)
+    c_prism = _CPrismStats()
+    init_vel_arr = None
     out_vel = None
-    if want_stateful and hasattr(lib, "angelo_def_multilayer_solve_stateful"):
-        init_vel_arr = None
+    if want_stateful:
         if init_velocities is not None:
-            v_parts = [
-                np.ascontiguousarray(v, dtype=np.float32).reshape(len(st["x"]), 3)
-                if v is not None else np.zeros((len(st["x"]), 3), dtype=np.float32)
-                for st, v in zip(layer_states, init_velocities)
-            ]
+            v_parts = []
+            for idx, (st, v) in enumerate(zip(layer_states, init_velocities)):
+                nv_l = len(st["x"])
+                if v is None:
+                    v_parts.append(np.zeros((nv_l, 3), dtype=np.float32))
+                else:
+                    vr = np.asarray(v, dtype=np.float64)
+                    if vr.shape != (nv_l, 3) or not np.all(np.isfinite(vr)):
+                        raise ValueError(f"layer {idx} init_vel must be finite ({nv_l}, 3), got {vr.shape}")
+                    v_parts.append(np.ascontiguousarray(vr, dtype=np.float32))
             init_vel_arr = np.ascontiguousarray(np.vstack(v_parts), dtype=np.float32)
         if return_velocities:
             out_vel = np.empty_like(init_pos)
-        rc = lib.angelo_def_multilayer_solve_stateful(
-            ctypes.byref(c_desc),
-            _f32_ptr(init_vel_arr) if init_vel_arr is not None else _c_f32_p(),
-            _f32_ptr(out_pos),
-            _f32_ptr(out_vel) if out_vel is not None else _c_f32_p(),
-            ctypes.byref(c_res),
-        )
-    else:
-        rc = lib.angelo_def_multilayer_solve(ctypes.byref(c_desc), _f32_ptr(out_pos), ctypes.byref(c_res))
+
+    with body_bvh._lock:
+        if body_bvh._handle is None:
+            raise RuntimeError("NativeBvh handle has been closed")
+        c_desc.body_bvh = body_bvh._handle
+        if has_stateful_v3:
+            rc = lib.angelo_def_multilayer_solve_stateful_v3(
+                ctypes.byref(c_desc),
+                _f32_ptr(init_vel_arr) if init_vel_arr is not None else _c_f32_p(),
+                _f32_ptr(bend_alpha_arr) if bend_alpha_arr is not None else _c_f32_p(),
+                _f32_ptr(out_pos),
+                _f32_ptr(out_vel) if out_vel is not None else _c_f32_p(),
+                ctypes.byref(c_res),
+                ctypes.byref(c_prism),
+            )
+        elif has_stateful_v2:
+            rc = lib.angelo_def_multilayer_solve_stateful_v2(
+                ctypes.byref(c_desc),
+                _f32_ptr(init_vel_arr) if init_vel_arr is not None else _c_f32_p(),
+                _f32_ptr(out_pos),
+                _f32_ptr(out_vel) if out_vel is not None else _c_f32_p(),
+                ctypes.byref(c_res),
+                ctypes.byref(c_prism),
+            )
+        elif want_stateful:
+            rc = lib.angelo_def_multilayer_solve_stateful(
+                ctypes.byref(c_desc),
+                _f32_ptr(init_vel_arr) if init_vel_arr is not None else _c_f32_p(),
+                _f32_ptr(out_pos),
+                _f32_ptr(out_vel) if out_vel is not None else _c_f32_p(),
+                ctypes.byref(c_res),
+            )
+        else:
+            rc = lib.angelo_def_multilayer_solve(ctypes.byref(c_desc), _f32_ptr(out_pos), ctypes.byref(c_res))
     if rc != 0:
         raise RuntimeError("Native multi-layer XPBD solver returned error code %d" % int(rc))
 
@@ -369,17 +472,25 @@ def solve_multilayer_native(
             vel_slices.append(out_vel[cur : cur + nv].astype(np.float64))
         cur += nv
     _ml_bmap = {1: "METAL_GPU_XPBD", 4: "CUDA_GPU_XPBD", 5: "HIP_GPU_XPBD", 6: "ONEAPI_GPU_XPBD"}
+    _req_bmap = {0: "AUTO", 1: "METAL", 2: "ACCELERATE", 3: "CPU", 4: "CUDA", 5: "HIP", 6: "ONEAPI"}
     backend_name = _ml_bmap.get(int(c_res.backend_used), "NATIVE_CPU_XPBD")
+    req_name = _req_bmap.get(int(backend_pref), "AUTO")
+    fb_reason = ""
+    if int(backend_pref) in (1, 4, 5, 6) and int(c_res.backend_used) != int(backend_pref):
+        fb_reason = f"{req_name.lower()}_multilayer_unavailable_fallback_to_{backend_name.lower()}"
+    elif int(backend_pref) == 0 and int(c_res.backend_used) not in (1, 4, 5, 6) and v_off >= 1024:
+        fb_reason = "auto_gpu_multilayer_unavailable_fallback_to_native_cpu_xpbd"
+    if bend_alpha_arr is not None and not has_stateful_v3:
+        fb_reason = f"{fb_reason};multilayer_bend_alpha_unsupported" if fb_reason else "multilayer_bend_alpha_unsupported"
     stats = {
-        "backend": backend_name,
-        "substeps_run": int(c_res.substeps_run),
-        "converged": bool(c_res.converged),
-        "vt_pairs_resolved": int(c_res.vt_pairs_resolved),
-        "ee_pairs_resolved": int(c_res.ee_pairs_resolved),
-        "dat_truncations": int(c_res.dat_truncations),
-        "solve_ms": round(float(c_res.solve_ms), 3),
-        "stateful_velocity_handoff": bool(want_stateful and hasattr(lib, "angelo_def_multilayer_solve_stateful")),
+        "backend": backend_name, "backend_requested": req_name, "fallback_reason": fb_reason,
+        "substeps_run": int(c_res.substeps_run), "converged": bool(c_res.converged),
+        "vt_pairs_resolved": int(c_res.vt_pairs_resolved), "ee_pairs_resolved": int(c_res.ee_pairs_resolved),
+        "dat_truncations": int(c_res.dat_truncations), "solve_ms": round(float(c_res.solve_ms), 3),
+        "stateful_velocity_handoff": bool(want_stateful and has_stateful),
     }
+    if has_stateful_v3 or has_stateful_v2:
+        stats["prism"] = prism_stats_to_dict(c_prism)
     if vel_slices is not None:
         stats["velocities"] = vel_slices
     return slices, stats

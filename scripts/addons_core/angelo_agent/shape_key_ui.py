@@ -108,6 +108,18 @@ class Live:
             return False, iface_(card_mod.NO_MESH)
         if action == "preview_cleanup":
             return self._preview_cleanup(active, options)
+        if action == "apply_mods_keep_keys":
+            from . import v260_card_ctx as card_ctx
+            from .studios.dcc_parity.ops import apply_modifiers_keeping_shape_keys
+            try:
+                res = apply_modifiers_keeping_shape_keys(scene, active)
+            except (ValueError, RuntimeError) as err:
+                return False, str(err)
+            applied = len(res["applied_modifiers"])
+            kept = int(res["preserved_keys"])
+            if applied > 0:
+                card_ctx.push_undo(iface_(TITLE))
+            return True, iface_("Applied {applied} modifiers on {name} ({kept} shape keys kept)", applied=applied, name=active.name, kept=kept)
         selected = [active] + (targets if action == "sync" else [])
         outer = {"window": window} if window is not None else {}
         area = next((a for a in live_windows.areas(window) if a.type == "VIEW_3D"), None) if window else None

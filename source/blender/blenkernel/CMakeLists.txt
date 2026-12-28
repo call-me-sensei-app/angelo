@@ -220,6 +220,7 @@ set(SRC
   intern/mesh_remap.cc
   intern/mesh_remesh_voxel.cc
   intern/mesh_remesh_voxel_estimate.cc
+  intern/modifier_memory_guard.cc
   intern/mesh_runtime.cc
   intern/mesh_sample.cc
   intern/mesh_tangent.cc
@@ -508,6 +509,7 @@ set(SRC
   BKE_mesh_remap.hh
   BKE_mesh_remesh_voxel.hh
   BKE_mesh_remesh_voxel_estimate.hh
+  BKE_modifier_memory_guard.hh
   BKE_mesh_runtime.hh
   BKE_mesh_sample.hh
   BKE_mesh_tangent.hh

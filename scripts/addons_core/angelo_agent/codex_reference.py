@@ -127,7 +127,7 @@ def _scene_lines(aliases=None):
 def scene_settings_line():
     """The scene settings' property paths; Claude's text states the same line (claude_text)."""
     return ("Scene settings are property_set values with no target: " + ", ".join(SCENE_PATHS).replace(
-        "render.engine", 'render.engine ("BLENDER_EEVEE", "CYCLES")', 1)
+        "render.engine", 'render.engine ("BLENDER_EEVEE", "CYCLES", "ANGELO_UNREAL")', 1)
         + " (a camera handle or $alias); others: angelo_scene_settings.")
 
 

@@ -16,9 +16,9 @@ from .mograph_fields_spec import FIELD_ENTRY_SCHEMA
 
 SMOKE_FIRE_SCHEMA = obj({
     "sim_mode": enum(("SMOKE", "FIRE_EXPLOSION", "STEAM_PLUME"), "FIRE_EXPLOSION"),
-    "grid_res": integer(8, 48, 18),
+    "grid_res": integer(8, 128, 18),
     "domain_size_m": number(0.5, 100.0, 4.0),
-    "frames": integer(1, 120, 14),
+    "frames": integer(1, 240, 14),
     "buoyancy": number(0.0, 20.0, 3.8),
     "vorticity": number(0.0, 10.0, 1.8),
     "fuel_rate": number(0.0, 10.0, 1.6),
@@ -31,8 +31,8 @@ SMOKE_FIRE_SCHEMA = obj({
 }, required=("sim_mode",))
 
 LIQUID_SIM_SCHEMA = obj({
-    "particle_count": integer(16, 4000, 192),
-    "frames": integer(1, 120, 14),
+    "particle_count": integer(16, 131072, 192),
+    "frames": integer(1, 240, 14),
     "substeps": integer(1, 8, 2),
     "rest_density": number(100.0, 5000.0, 1000.0),
     "viscosity": number(0.0, 1.0, 0.04),
@@ -47,9 +47,9 @@ LIQUID_SIM_SCHEMA = obj({
 
 FIELD_PARTICLE_SCHEMA = obj({
     "emitter_object": nullable(text(64)),
-    "particle_count": integer(8, 5000, 160),
-    "frames": integer(1, 240, 20),
-    "lifetime_frames": integer(2, 240, 24),
+    "particle_count": integer(8, 131072, 160),
+    "frames": integer(1, 480, 20),
+    "lifetime_frames": integer(2, 480, 24),
     "initial_speed": number(0.0, 50.0, 1.4),
     "gravity_z": number(-30.0, 30.0, -9.81),
     "drag": number(0.0, 5.0, 0.08),

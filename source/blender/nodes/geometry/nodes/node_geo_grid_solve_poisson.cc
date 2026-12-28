@@ -4,6 +4,7 @@
 
 #include "BLI_math_vector.hh"
 
+#include "BKE_volume.hh"
 #include "BKE_volume_grid_process.hh"
 
 #include "UI_interface_layout.hh"
@@ -249,6 +250,7 @@ static bool all_values_finite(const openvdb::FloatTree &tree)
 static void node_geo_exec(GeoNodeExecParams params)
 {
 #ifdef WITH_OPENVDB
+  BKE_volumes_init();
   const bke::VolumeGrid<float> source_grid = params.extract_input<bke::VolumeGrid<float>>(
       "Grid"_ustr);
   if (!source_grid) {

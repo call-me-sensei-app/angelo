@@ -15,7 +15,7 @@ import math
 import bpy
 from bpy.props import StringProperty
 
-from . import decal, decal_bake, decal_images, decal_props, decal_spec
+from . import decal, decal_bake, decal_images, decal_ops, decal_props, decal_spec
 from .ui_text import iface_, join, n_, plural_
 
 NO_HOST = n_("Its host was deleted: choose another")
@@ -25,7 +25,17 @@ CHECKS_OK = n_("Placement checks passed")
 CHECKS_FAILED = n_("Check: {names}")
 CHECK_NAMES = {"decal_made": n_("no surface under it"), "sits_on_surface": n_("not on the surface"),
                "shading_matches": n_("shades unlike its surface"), "fully_on_surface": n_("hangs off an edge"),
-               "no_decal_fighting": n_("overlaps a decal on its layer")}
+               "no_decal_fighting": n_("overlaps a decal on its layer"),
+               "low_stretch": n_("stretches on curved surface")}
+SECTION_PROJECTION = n_("Projection")
+SECTION_LOOK = n_("Look")
+MAX_FACING_LABEL = n_("Max Facing Angle")
+WRAP_ANGLE_LABEL = n_("Wrap Angle")
+FADE_BAND_INFO = n_("Fades {start:.0f}°–{end:.0f}°")
+ROUGHNESS_HOST_HINT = n_("Roughness follows host (switch to Own Finish to override)")
+PAINTED_STRENGTH_HINT = n_("Painted relief keeps its own shader")
+STRETCH_WARN = n_("Surface stretches {stretch:.2f}x under Planar")
+STRETCH_OK = n_("Stretch: {stretch:.2f}x")
 
 
 class ANGELO_MT_decal_items(bpy.types.Menu):
@@ -123,6 +133,7 @@ class ANGELO_OT_decal_set_item(bpy.types.Operator):
                     decal_props._dirty_decals.discard(obj.session_uid)
             self.report({"ERROR"}, decal_spec.shown_text(error))
             return {"CANCELLED"}
+        decal_props._refresh_facts(obj)
         return {"FINISHED"}
 
 
@@ -170,19 +181,78 @@ class ANGELO_PT_decal(bpy.types.Panel):
         layout.prop(settings, "host")
         from .decal_sources import KIND_OF_USE
         kind = KIND_OF_USE.get(settings.use) if image is not None else (item.kind if item else "")
-        if kind == "IMAGE":
-            layout.prop(settings, "finish", expand=True)
-        if kind == "MATERIAL":
-            layout.prop_search(settings, "material", bpy.data, "materials")
-        layout.prop(settings, "opacity", slider=True)
-        layout.prop(settings, "offset")
-        layout.prop(settings, "angle")
-        layout.prop(settings, "follow")
-        failed = []
+
+        parsed_facts = {}
         try:
-            failed = [c["name"] for c in json.loads(settings.facts or "{}").get("checks", ()) if not c["passed"]]
+            parsed_facts = json.loads(settings.facts or "{}") if settings.facts else {}
         except ValueError:
-            failed = []
+            parsed_facts = {}
+        facts_data = parsed_facts.get("facts") or {}
+
+        # -- Projection section -----------------------------------------------------------------------------
+        proj_box = layout.box()
+        proj_box.label(text=iface_(SECTION_PROJECTION), icon='MOD_SHRINKWRAP', translate=False)
+        proj_box.prop(settings, "projection", expand=True)
+        ang_label = iface_(WRAP_ANGLE_LABEL) if settings.projection == 'CONFORM' else iface_(MAX_FACING_LABEL)
+        proj_box.prop(settings, "angle", text=ang_label, translate=False)
+        if settings.projection == 'PLANAR' and settings.angle > 89.9:
+            proj_box.label(text=iface_("Planar clamps wrap angle to 89.9° (switch to Conform for >90°)"),
+                           icon='INFO', translate=False)
+        if settings.projection == 'CONFORM':
+            proj_box.prop(settings, "crease")
+        proj_box.prop(settings, "fade")
+        if settings.fade > 1e-4:
+            limit = min(float(settings.angle), 89.9) if settings.projection == 'PLANAR' else min(float(settings.angle), 180.0)
+            band = min(float(settings.fade), limit)
+            proj_box.label(text=iface_(FADE_BAND_INFO, start=max(0.0, limit - band), end=limit),
+                           icon='SMOOTHCURVE', translate=False)
+        proj_box.prop(settings, "offset")
+        proj_box.prop(settings, "follow")
+
+        stretch = facts_data.get("stretch")
+        unfold_rep = decal.unfold_report(obj) or facts_data.get("unfold_report")
+        if settings.projection == 'CONFORM' and isinstance(unfold_rep, dict):
+            tris = int(unfold_rep.get("chart_triangles", 0))
+            st_val = float(unfold_rep.get("max_stretch", stretch if stretch is not None else 1.0))
+            dropped = int(unfold_rep.get("flipped_dropped") or 0) + int(unfold_rep.get("seam_dropped") or 0)
+            has_fold = bool(unfold_rep.get("foldover")) or dropped > 0
+            proj_box.label(
+                text=iface_("Conform chart: {tris} tris · {stretch:.2f}x stretch · {folds} foldovers",
+                            tris=tris, stretch=st_val, folds=dropped),
+                icon='ERROR' if has_fold else 'INFO',
+                translate=False,
+            )
+        elif stretch is not None and float(stretch) > decal_ops.PLANAR_STRETCH_WARN and settings.projection == 'PLANAR':
+            proj_box.label(text=iface_(STRETCH_WARN, stretch=float(stretch)), icon='ERROR', translate=False)
+            proj_box.operator("angelo.decal_switch_conform", icon='MOD_SHRINKWRAP')
+        elif stretch is not None:
+            proj_box.label(text=iface_(STRETCH_OK, stretch=float(stretch)), icon='INFO', translate=False)
+
+        # -- Look section -----------------------------------------------------------------------------------
+        look_box = layout.box()
+        look_box.label(text=iface_(SECTION_LOOK), icon='SHADING_RENDERED', translate=False)
+        if kind == "IMAGE":
+            look_box.prop(settings, "finish", expand=True)
+            if settings.finish == "OWN":
+                look_box.prop(settings, "roughness", slider=True)
+            else:
+                hint_row = look_box.row()
+                hint_row.enabled = False
+                hint_row.label(text=iface_(ROUGHNESS_HOST_HINT), translate=False)
+        if kind == "NORMAL":
+            painted = bool(image is not None and obj.material_slots
+                           and all(decal._painted(slot.material) for slot in obj.material_slots))
+            if painted:
+                hint_row = look_box.row()
+                hint_row.enabled = False
+                hint_row.label(text=iface_(PAINTED_STRENGTH_HINT), translate=False)
+            else:
+                look_box.prop(settings, "normal_strength", slider=True)
+        if kind == "MATERIAL":
+            look_box.prop_search(settings, "material", bpy.data, "materials")
+        look_box.prop(settings, "opacity", slider=True)
+
+        failed = [c["name"] for c in parsed_facts.get("checks", ()) if not c.get("passed")]
         if settings.facts:
             text = iface_(CHECKS_FAILED, names=join([iface_(CHECK_NAMES.get(n, n)) for n in failed])) \
                 if failed else iface_(CHECKS_OK)

@@ -99,6 +99,9 @@ REPEAT_SCHEMA = obj({
     "collection": nullable(text()),
     "parent": NULLABLE_POINTER,
     "alias_prefix": nullable(text(24, pattern=r"^[A-Za-z][A-Za-z0-9_]{0,23}$")),
+    "merge": boolean(False),
+    "name": nullable(text(64)),
+    "alias": nullable(text(32, pattern=r"^\$?[A-Za-z][A-Za-z0-9_]{0,31}$")),
 })
 
 REPEAT_SCHEMAS = {"repeat": REPEAT_SCHEMA}
@@ -109,8 +112,8 @@ REPEAT_CREATES = {"repeat": ["object", "data_if_full"]}
 REPEAT_GEOMETRY_KEEPS = frozenset({"repeat"})
 REPEAT_NOTES = {
     "repeat": (
-        "repeat: deterministically places up to 1024 linked/full copies of a staged source or inline primitive along "
-        "LINEAR/GRID/RADIAL/ALONG_CURVE/ON_SURFACE/VALUES with safe '=expr' let bindings, condition filters, and per-instance transforms."
+        "repeat: deterministically places up to 1024 linked/full copies (or merge=true into 1 single mesh object with name/alias) "
+        "along LINEAR/GRID/RADIAL/ALONG_CURVE/ON_SURFACE/VALUES with safe '=expr' (vars: i,j,k,n,t,x,y,z,seed; rand(idx))."
     ),
 }
 
@@ -308,22 +311,20 @@ def expand_repeat_transforms(params, *, base_name="Item", curve_points=None, sur
     for key, val in let_raw.items():
         if isinstance(val, (int, float)) and not isinstance(val, bool):
             compiled_let.append((key, False, float(val)))
-        elif is_expr_string(val):
+        elif isinstance(val, str) and val.strip():
             try:
-                expr = compile_expr(val, allowed_vars=allowed, require_prefix=True)
+                expr = compile_expr(val, allowed_vars=allowed, require_prefix=False)
             except SafeMathError as err:
                 raise ValueError(f"repeat let.{key} invalid expression: {err}") from None
             compiled_let.append((key, True, expr))
         else:
-            raise ValueError(f"repeat let.{key} must be a number or '=expr' string")
+            raise ValueError(f"repeat let.{key} must be a number or '=expr' string (e.g. '=i * 0.5')")
         allowed.add(key)
 
     cond_expr = None
     if params.get("condition") is not None:
-        try:
-            cond_expr = compile_expr(params["condition"], allowed_vars=allowed, require_prefix=False)
-        except SafeMathError as err:
-            raise ValueError(f"repeat condition invalid expression: {err}") from None
+        try: cond_expr = compile_expr(params["condition"], allowed_vars=allowed, require_prefix=False)
+        except SafeMathError as err: raise ValueError(f"repeat condition invalid expression: {err}") from None
 
     loc_c = _compile_channel(params.get("location"), allowed, "location", 100000.0)
     rot_c = _compile_channel(params.get("rotation_deg"), allowed, "rotation_deg", 3600.0)
@@ -427,9 +428,12 @@ def sample_cubic_bezier(p0, p1, p2, p3, steps=12):
 
 
 def repeat_program_aliases(operation, _state=None):
-    """Return deterministic ``$<alias_prefix>_00``.. aliases created by a canonical ``repeat`` op."""
+    """Return deterministic ``$<alias_prefix>_00``.. (or merged ``$<alias>``) aliases created by ``repeat``."""
     if not isinstance(operation, dict) or operation.get("kind") != "repeat": return []
     params = operation.get("parameters") or {}
+    if params.get("merge"):
+        raw = params.get("alias")
+        return ["$" + str(raw).lstrip("$")] if isinstance(raw, str) and raw.strip() else []
     if not params.get("alias_prefix"): return []
     return [inst["alias"] for inst in expand_repeat_transforms(params) if inst.get("alias")]
 

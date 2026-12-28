@@ -148,6 +148,9 @@ def execute_pro_dcc_live_item(scene, item, originals, aliases):
             tan_x, tan_y = max(xs_f) / fz, max(ys_f) / fz
 
     kept = []
+    min_sp = max(0.0, float(p["min_spacing_m"]))
+    grid = {} if min_sp > 1e-9 else None
+    inv_cell = (1.0 / min_sp) if min_sp > 1e-9 else 0.0
     culled_slope, culled_frustum = 0, 0
     for fi in chosen_f:
         a, b, c, nrm = tris[int(fi)]
@@ -169,8 +172,23 @@ def execute_pro_dcc_live_item(scene, item, originals, aliases):
             if abs(cp.x) > lim_x or abs(cp.y) > lim_y:
                 culled_frustum += 1
                 continue
-        if any((pt - q).length_squared < min_sp2 for q in kept):
-            continue
+        if grid is not None:
+            cx, cy, cz = int(math.floor(pt.x * inv_cell)), int(math.floor(pt.y * inv_cell)), int(math.floor(pt.z * inv_cell))
+            too_close = False
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for dz in (-1, 0, 1):
+                        bucket = grid.get((cx + dx, cy + dy, cz + dz))
+                        if bucket and any((pt - q).length_squared < min_sp2 for q in bucket):
+                            too_close = True
+                            break
+                    if too_close:
+                        break
+                if too_close:
+                    break
+            if too_close:
+                continue
+            grid.setdefault((cx, cy, cz), []).append(pt)
         kept.append(pt)
 
     me = bpy.data.meshes.new(f"{p['scatter_name']}_Mesh")

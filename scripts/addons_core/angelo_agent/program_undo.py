@@ -125,7 +125,7 @@ def finish_settings(bridge, scope, result, keep):
 def restored_settings_result(result, outcome):
     """The checked decoder installed Before and completed editor delivery."""
     result = dict(result) if isinstance(result, dict) else {}
-    for key in ("changes", "verified", "live_revisions", "cleanup_error", "cleanup_warning", "cleanup_pending",
+    for key in ("changes", "verified", "live_revisions", "mesh_summary", "cleanup_error", "cleanup_warning", "cleanup_pending",
                 "temporary_ids_remaining", "partial_changes_possible", "recovery", "request_checkpoint"):
         result.pop(key, None)
     result.update(success=False, final=True, status="failed", scene_changed=False, partial_changes_possible=False,

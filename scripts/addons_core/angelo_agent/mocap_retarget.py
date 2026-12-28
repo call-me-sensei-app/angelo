@@ -173,20 +173,15 @@ _MAX_DECOMPRESSED_PACKET = 2 * 1024 * 1024
 
 
 def unwrap_lz4_packet(raw, units=None):
-    """Decompress LZ4-framed Rokoko v3 packets if present; returns bytes or None on error."""
+    """Decompress LZ4-framed Rokoko v3 packets using built-in cross-platform LZ4 decoder (zero external deps)."""
     if not raw.startswith(_LZ4_FRAME_MAGIC):
         return raw
     try:
-        import lz4.frame
-        out = lz4.frame.decompress(raw)
-        return out if len(out) <= _MAX_DECOMPRESSED_PACKET else None
-    except ImportError:
+        from .studios.mocap_studio.protocols.lz4 import decompress_frame
+        return decompress_frame(raw, max_output=_MAX_DECOMPRESSED_PACKET, verify_checksums=True)
+    except Exception as exc:  # noqa: BLE001
         if isinstance(units, dict):
-            units["last_error"] = (
-                "Rokoko LZ4 stream received — switch Rokoko Studio Live to JSON v2/uncompressed or install lz4."
-            )
-        return None
-    except Exception:  # noqa: BLE001
+            units["last_error"] = f"Rokoko LZ4 decode failed: {exc}"
         return None
 
 

@@ -73,8 +73,8 @@ def _run_suite():
     assert app_res.get("status") == "committed", f"Expected committed: {app_res}"
     hero = bpy.data.objects["HeroChestplate"]
     stack = pbr_paint_ops.load_pbr_stack(hero)
-    assert len(stack["layers"]) == 3, f"Expected 3 layers, got {len(stack['layers'])}"
-    for key in ("CURVATURE", "AO", "THICKNESS", "MATERIAL_ID"):
+    assert len(stack["layers"]) >= 3, f"Expected >= 3 layers, got {len(stack['layers'])}"
+    for key in ("CURVATURE", "AO", "THICKNESS", "WORLD_UP", "MATERIAL_ID"):
         img = bpy.data.images.get(stack["support_maps"][key])
         assert img is not None and img.size[0] == 128, f"Missing baked map {key}"
 

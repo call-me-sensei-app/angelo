@@ -32,7 +32,7 @@ from .scene_stores import CursorStore, ObservationStore
 MAX_OBJECTS = 20000
 MAX_ELEMENTS = 2000000
 MAX_PACKED_BYTES = 256000000  # Bytes copied by single C calls per read pass.
-MAX_METADATA_ITEMS = 12000
+MAX_METADATA_ITEMS = 32000
 MAX_READ_SECONDS = 2.0
 MAX_PAYLOAD_BYTES = 128000
 MAX_DETAIL_ITEMS = 500
@@ -133,12 +133,9 @@ def _cache_delete(key):
 
 
 def invalidate(window=None, depsgraph=None):
-    """No arguments = document/Undo reset; depsgraph = dependency dirtiness.
-
-    A window-only call denotes an unknown edit. Baseline tokens survive ordinary
-    edits so they can describe a delta; document/ID replacement expires them.
-    """
+    """No arguments = document/Undo reset; depsgraph = dependency dirtiness (baselines survive ordinary edits)."""
     global _epoch, _cache_bytes, _serial
+    from . import native_fingerprint as _nf
     _main_thread()
     _serial += 1
     _counters["invalidations"] += 1
@@ -150,15 +147,17 @@ def invalidate(window=None, depsgraph=None):
         _cache_bytes = 0
         _observations.clear()
         native_scene_pass.clear_observations()
+        _nf.invalidate_mesh_cache()
         _cursors.clear()
         _counters["epoch_resets"] += 1
         return
     if depsgraph is None:
         _query_cache.clear()
         _cache_bytes = 0
+        _nf.invalidate_mesh_cache()
         return
     _counters["depsgraph_updates"] += 1
-    if not _query_cache.entries:
+    if not _query_cache.entries and not _nf.mesh_cache_stats().get("entries"):
         return
     dirty = set()
     try:
@@ -167,10 +166,11 @@ def invalidate(window=None, depsgraph=None):
             if hasattr(original, "session_uid"):
                 dirty.add(_uid(original))
     except (ReferenceError, RuntimeError, AttributeError):
-        _query_cache.clear(); _cache_bytes = 0; return
+        _query_cache.clear(); _cache_bytes = 0; _nf.invalidate_mesh_cache(); return
     if not dirty:
-        _query_cache.clear(); _cache_bytes = 0; return
+        _query_cache.clear(); _cache_bytes = 0; _nf.invalidate_mesh_cache(); return
     _query_cache.invalidate_uids(dirty)
+    _nf.invalidate_mesh_cache(dirty)
     _cache_bytes = _query_cache.bytes
 
 

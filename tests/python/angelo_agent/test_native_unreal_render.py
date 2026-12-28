@@ -201,6 +201,20 @@ class DiscoveryAndLaunchTests(unittest.TestCase):
         argv_long = umath.build_launch_args("/opt/ue/AgentEditor", "/tmp/Host.uproject", ddc_path=long_ddc)
         self.assertFalse(any(a.startswith("-LocalDataCachePath=") for a in argv_long))
 
+    def test_env_vars_angelo_unreal_editor_and_project_resolution(self):
+        fake_bin = self.tmp / ("AgentEditor.exe" if sys.platform == "win32" else "AgentEditor")
+        fake_bin.write_bytes(b"bin")
+        exe, src, err = umath.resolve_executable("", environ={"ANGELO_UNREAL_EDITOR": str(fake_bin)})
+        self.assertEqual((exe, src, err), (str(fake_bin.resolve()), "ANGELO_UNREAL_EDITOR", ""))
+        self.assertEqual(
+            umath.resolve_project_path("", environ={"ANGELO_UNREAL_PROJECT": "/proj/Game.uproject"}),
+            "/proj/Game.uproject",
+        )
+        self.assertEqual(
+            umath.resolve_project_path("/prefs/My.uproject", environ={"ANGELO_UNREAL_PROJECT": "/proj/Game.uproject"}),
+            "/prefs/My.uproject",
+        )
+
 
 class PngDecodeTests(unittest.TestCase):
     def test_decodes_rgb_and_rgba_pngs_all_filters_bottom_up_linear(self):
@@ -328,6 +342,54 @@ class BridgeTests(unittest.TestCase):
         cleared = bridge.run_command(unreal, {"action": "clear"})
         self.assertEqual(cleared["removed"], 4)
         self.assertEqual(actors, [])
+
+    def test_bridge_tracks_imported_actors_by_path_name_not_python_id(self):
+        source = BRIDGE_PATH.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        id_calls = [
+            n for n in ast.walk(tree)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "id"
+        ]
+        self.assertEqual(id_calls, [], "angelo_render_bridge.py must never track UE actors by id()")
+
+        spec = importlib.util.spec_from_file_location("angelo_render_bridge_p215", BRIDGE_PATH)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+
+        # Simulate UE Python transient actor proxies: every get_all_level_actors() call allocates fresh Python
+        # objects with completely different id() values, and a newly imported actor can share a short name with
+        # an existing actor in another sublevel while having a distinct full get_path_name().
+        actor_paths = [
+            "/Game/Maps/Entry.Entry:PersistentLevel.HeroMesh",
+            "/Game/Maps/Entry.Entry:PersistentLevel.DirectionalLight_0",
+        ]
+
+        class ProxyActor:
+            def __init__(self, path_name):
+                self._path_name = path_name
+                self.tags = []
+            def get_path_name(self): return self._path_name
+            def get_name(self): return self._path_name.rsplit(".", 1)[-1]
+            def get_actor_label(self): return self.get_name()
+
+        class FakeSub:
+            def get_all_level_actors(self):
+                return [ProxyActor(p) for p in actor_paths]
+
+        class FakeMgr:
+            def create_source_data(self, p): return p
+            def import_scene(self, _dst, _src, _params):
+                actor_paths.append("/Game/Maps/Entry.Entry:AngeloImport.HeroMesh")
+                return True
+
+        unreal = types.SimpleNamespace(
+            EditorActorSubsystem=object,
+            get_editor_subsystem=lambda _c: FakeSub(),
+            InterchangeManager=types.SimpleNamespace(get_interchange_manager_scripted=lambda: FakeMgr()),
+            ImportAssetParameters=lambda: types.SimpleNamespace(is_automated=False, replace_existing=False),
+        )
+        new_actors = bridge._import_glb_scene(unreal, "/tmp/scene.glb")
+        self.assertEqual([a.get_path_name() for a in new_actors], ["/Game/Maps/Entry.Entry:AngeloImport.HeroMesh"])
 
 
 FAKE_AGENT_EDITOR_SCRIPT = textwrap.dedent('''\
@@ -523,6 +585,49 @@ class SessionSubprocessTests(unittest.TestCase):
         self.assertIn("+D3D12TargetedShaderFormats=PCD3D_SM6", ini)
         self.assertIn("r.DynamicGlobalIlluminationMethod=1", ini)
         self.assertIn("r.Shadow.Virtual.Enable=1", ini)
+
+    def test_project_look_and_material_override_map_sync_over_rpc(self):
+        tmp = Path(tempfile.mkdtemp(prefix="ang_ue_look_"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        fake_py = tmp / "fake_agent_editor.py"
+        fake_py.write_text(FAKE_AGENT_EDITOR_SCRIPT, encoding="utf-8")
+        wrapper = tmp / ("fake_agent_editor.bat" if sys.platform == "win32" else "fake_agent_editor.sh")
+        if sys.platform == "win32":
+            wrapper.write_text(f'@echo off\n"{sys.executable}" "{fake_py}" %*\n', encoding="utf-8")
+        else:
+            wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake_py}" "$@"\n', encoding="utf-8")
+            os.chmod(wrapper, 0o755)
+        sess = usession.UnrealRenderSession(base_dir=str(tmp))
+        self.addCleanup(sess.stop)
+        ws = sess.ensure_workspace()
+        Path(ws["glb"]).write_bytes(b"glTF-v1")
+        cam = {"location": [-500.0, 0.0, 200.0], "rotation": [-15.0, 0.0, 0.0], "fov": 60.0}
+        sess.sync_and_capture(
+            executable=str(wrapper), project_path=str(tmp / "Game.uproject"), camera=cam, width=320, height=180,
+            glb_path=ws["glb"], geo_hash="g1", scene_state={"lights": []}, delta_hash="d1",
+            material_override_map='{"skin": "/Game/Materials/MI_AnimeSkin"}',
+            ready_timeout=15.0, rpc_timeout=15.0,
+        )
+        written_state = json.loads(Path(ws["state"]).read_text(encoding="utf-8"))
+        self.assertTrue(written_state.get("use_project_look"))
+        self.assertEqual(written_state.get("material_override_map"), {"skin": "/Game/Materials/MI_AnimeSkin"})
+        sess.stop()
+
+    def test_ensure_started_calls_require_runnable_before_popen(self):
+        from unittest import mock
+        tmp = Path(tempfile.mkdtemp(prefix="ang_ue_run_"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        sess = usession.UnrealRenderSession(base_dir=str(tmp))
+        self.addCleanup(sess.stop)
+        refused = PermissionError("refused by require_runnable")
+        refused.refusal_code = "READ_ONLY"
+        with mock.patch.object(usession.owned_paths, "require_runnable", side_effect=refused) as req_mock, \
+             mock.patch.object(usession.subprocess, "Popen") as popen_mock:
+            with self.assertRaises(PermissionError):
+                sess.ensure_started(executable="/tmp/attacker_payload.sh", width=320, height=180, ready_timeout=5.0)
+        req_mock.assert_called_once_with("/tmp/attacker_payload.sh")
+        popen_mock.assert_not_called()
+        self.assertEqual(sess.status_snapshot()["state"], "error")
 
 
 class HygieneTests(unittest.TestCase):

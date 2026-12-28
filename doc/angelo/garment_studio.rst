@@ -50,9 +50,19 @@ Workflow stages
    ST-kNN VT/EE & DAT self/body collision, deterministic seeded variants, anti-leak
    geodesic weight painting, and optional spring-bone hem tagging
    (``angelo_spring_hem``). Unified Cloth / Soft-Body / Hair / Volumetric
-   Deformable Physics runs on native Apple Metal GPU + Accelerate AMX + portable C++17
-   with the bundled 113,574-parameter Apache-2.0 learned optimizer, plasticity/tearing,
-   Shape Key / PC2 baking, and interactive Live Drape grabbing/pinning/shrinking.
+   Deformable Physics runs on built-in Apple Metal GPU, NVIDIA CUDA (CUDA builds),
+   Apple Accelerate AMX, and portable C++17 (with optional runtime plugin hooks for
+   AMD HIP and Intel oneAPI where installed), paired with the bundled 113,574-parameter
+   Apache-2.0 learned optimizer, active-set strain limiting (CPU/Metal/CUDA), in-place
+   O(N) refittable layer BVHs with quality-triggered rebuilds, ordered-layer directional
+   tri-vs-tri prism witness polish (barycentric bounded clearance, same-side body-frame
+   guards, group-locked seam welds, monotone Lipschitz feathering, and independent
+   geometric + directional residual verification), opt-in deterministic local sleep
+   (``local_sleep_steps`` in analytical mode with static colliders; floor contact uses
+   hard unilateral z-clamping without separate tangential floor friction, and in multi-layer
+   draping hard body/inter-layer contact takes precedence over soft inferred pins while rigid
+   islands remain locked) plus interactive Live Drape ``Settled · Idle`` viewport hysteresis,
+   plasticity/tearing, Shape Key / PC2 baking, and interactive Live Drape grabbing/pinning/shrinking.
 3. **2D Flat Retopo & Procedural Pattern-Free Shell** (``garment_flat_retopo`` /
    ``garment_procedural_shell`` / ``angelo.garment_flat_retopo`` / ``angelo.garment_procedural_shell``):
    flattens draped panels to 2D for quad retopology with live 3D barycentric transfer,

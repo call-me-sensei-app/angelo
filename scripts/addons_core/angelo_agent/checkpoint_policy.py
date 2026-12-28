@@ -123,8 +123,19 @@ def clean_policy(value=None):
     return result
 
 
-def requires_capture(policy=None, *, before_edit=False):
-    return before_edit or clean_policy(policy)["capture_mode"] == EVERY_REQUEST
+LARGE_SCENE_AUTO_DEFER_BYTES = 150 * 1024 * 1024
+
+
+def recommended_capture_mode(policy=None, *, estimated_scene_bytes=0, threshold_bytes=LARGE_SCENE_AUTO_DEFER_BYTES):
+    """Defer full-.blend snapshot to BEFORE_FIRST_EDIT when scene exceeds threshold (prevents multi-GB prompt stalls)."""
+    mode = clean_policy(policy)["capture_mode"]
+    if mode == EVERY_REQUEST and int(estimated_scene_bytes or 0) >= int(threshold_bytes):
+        return BEFORE_FIRST_EDIT
+    return mode
+
+
+def requires_capture(policy=None, *, before_edit=False, estimated_scene_bytes=0):
+    return before_edit or recommended_capture_mode(policy, estimated_scene_bytes=estimated_scene_bytes) == EVERY_REQUEST
 
 
 def capture_scope(policy=None):

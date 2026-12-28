@@ -25,7 +25,11 @@ def _region(window, area=None):
     from . import live_windows
     area = area or next((a for a in live_windows.areas(window) if a.type == 'VIEW_3D'), None)
     region = next((r for r in area.regions if r.type == 'WINDOW'), None) if area is not None else None
-    return (area, region) if region is not None and region.data is not None else None
+    if (area is None or region is None or region.data is None or
+            getattr(area, "width", 1) <= 0 or getattr(area, "height", 1) <= 0 or
+            getattr(region, "width", 1) <= 0 or getattr(region, "height", 1) <= 0):
+        return None
+    return (area, region)
 
 
 class _World:

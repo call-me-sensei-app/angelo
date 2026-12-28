@@ -16,6 +16,15 @@ from .deformable_ortho_cloth import (
 )
 from .deformable_solver_colliders import _extract_evaluated_colliders, _make_evaluated_collider_query
 from .deformable_solver_core import DeformableSimSession
+from .garment_closure import build_drape_status, smooth_pull_and_weld_seams
+from .garment_darts import filter_weldable_seam_pairs
+from .garment_interlining import (
+    apply_fold_hinge_weights,
+    extract_mesh_structure_maps,
+    step_session_until_settled,
+)
+from .garment_quality_audit import audit_mesh_damage, weld_closed_seam_pairs_detailed
+from .garment_studio_helpers import read_fastener_pairs, remap_garment_meta_after_weld
 from .garment_studio_spec import ATTR_PANEL_ID, PATTERN_META_PROP
 
 
@@ -118,7 +127,8 @@ def apply_mesh_panel_fabrics_to_session(sess, obj, *, fallback_preset="COTTON_PO
 
 def build_pattern_sim_session(
     garment_obj, body_obj, *, thicken_collision_only=False, compute_backend="AUTO",
-    view_layer=None, chebyshev_rho=0.0, air_damping=0.18, stitch_stiffness=1600.0,
+    view_layer=None, chebyshev_rho=0.85, air_damping=0.18, stitch_stiffness=1600.0,
+    settle_damping=0.0, vel_sleep_eps=0.0,
 ):
     """Single shared solver session builder for BOTH batch ``SIMULATE`` and live 2D Pattern Editor."""
     mesh = garment_obj.data
@@ -165,15 +175,52 @@ def build_pattern_sim_session(
                         c_uv = uv_shrunk[p_verts].mean(axis=0)
                         uv_shrunk[p_verts] = c_uv[None, :] + (uv_shrunk[p_verts] - c_uv[None, :]) * shr
 
-    stitches_raw = meta.get("seam_pairs") or ()
+    stitches_raw = meta.get("sim_stitches") or meta.get("seam_pairs") or ()
     stitches = np.asarray(stitches_raw, dtype=np.int32).reshape(-1, 2) if stitches_raw else np.zeros((0, 2), dtype=np.int32)
+    weld_raw, weld_ids = (([], []) if meta.get("seams_welded") else filter_weldable_seam_pairs(meta, extra_fasteners=read_fastener_pairs(garment_obj)))
+    weld_stitches = np.asarray(weld_raw, dtype=np.int32).reshape(-1, 2) if weld_raw else np.zeros((0, 2), dtype=np.int32)
     s_rest = np.asarray(meta["stitch_rest"], dtype=np.float32) if meta.get("stitch_rest") else None
     s_scale = np.asarray(meta["stitch_scale"], dtype=np.float32) if meta.get("stitch_scale") else None
+    s_ids = list(meta.get("stitch_seam_ids") or ())
+    s_kinds = list(meta.get("stitch_kinds") or ())
+    if len(stitches):
+        ok_s = (stitches[:, 0] >= 0) & (stitches[:, 0] < len(verts)) & (stitches[:, 1] >= 0) & (stitches[:, 1] < len(verts)) & (stitches[:, 0] != stitches[:, 1])
+        if not np.all(ok_s):
+            stitches = stitches[ok_s]
+            if s_rest is not None and len(s_rest) == len(ok_s): s_rest = s_rest[ok_s]
+            if s_scale is not None and len(s_scale) == len(ok_s): s_scale = s_scale[ok_s]
+            if len(s_ids) == len(ok_s): s_ids = [s for s, k in zip(s_ids, ok_s) if k]
+            if len(s_kinds) == len(ok_s): s_kinds = [s for s, k in zip(s_kinds, ok_s) if k]
     puck_map = dict(pre_buf["panel_puckering"])
     for k, v in (meta.get("vert_puckering") or {}).items():
         puck_map[int(k)] = max(puck_map.get(int(k), 0.0), float(v))
-    fold_map = {tuple(sorted((int(k.split(",")[0]), int(k.split(",")[1])))): float(v)
-                for k, v in (meta.get("fold_edge_angles") or {}).items()} if meta.get("fold_edge_angles") else None
+
+    # Extract interlining, shoulder pads, soft anchors, and fold crease lines BEFORE creating native session.
+    smap = extract_mesh_structure_maps(garment_obj, len(verts), panel_names=panel_names)
+    fold_map = dict(smap["fold_edge_angles"])
+    fold_w_map = dict(smap["fold_edge_weights"])
+    for k, v in (meta.get("fold_edge_angles") or {}).items():
+        ek = tuple(sorted((int(k.split(",")[0]), int(k.split(",")[1]))))
+        fold_map.setdefault(ek, float(v))
+        fold_w_map.setdefault(ek, 10.0)
+    for k, v in (meta.get("fold_edge_weights") or {}).items():
+        ek = tuple(sorted((int(k.split(",")[0]), int(k.split(",")[1]))))
+        fold_w_map[ek] = max(fold_w_map.get(ek, 1.0), float(v))
+    if not fold_map:
+        fold_map = None
+
+    stiff_map = smap["stiff_mult"] if bool(np.any(smap["stiff_mult"] > 1.001)) else None
+    bend_map = pre_buf["vert_bend_scale"] * smap["bend_mult"]
+    vert_mass = pre_buf["vert_mass_kg"].copy() if pre_buf["vert_mass_kg"] is not None else None
+    if vert_mass is not None and bool(np.any(smap["gsm_add"] > 1e-4)) and len(tris) > 0:
+        v_area = np.zeros(len(verts), dtype=np.float64)
+        ar = 0.5 * np.linalg.norm(np.cross(verts[tris[:, 1]] - verts[tris[:, 0]], verts[tris[:, 2]] - verts[tris[:, 0]]), axis=1) / 3.0
+        for col in range(3):
+            np.add.at(v_area, tris[:, col], ar)
+        vert_mass = vert_mass + np.maximum(v_area, 1e-6) * (smap["gsm_add"] * 0.001)
+    anc_w = smap["anchor_weights"].copy() if bool(np.any(smap["anchor_weights"] > 1e-4)) else None
+    if anc_w is not None and len(stitches):
+        anc_w[stitches.ravel()] = 0.0
 
     pin_ids = [int(i) for i in np.flatnonzero(verts[:, 2] >= float(verts[:, 2].max()) - 0.015)] if (body_obj is None and len(verts)) else []
     max_thick_mm = max([float(f.get("thickness_mm", 1.0)) for f in panel_fabrics.values()] or [1.5])
@@ -183,8 +230,10 @@ def build_pattern_sim_session(
     sess = DeformableSimSession(
         verts, tris, edges, role="CLOTH", loose_stitch_edges=stitches,
         fabric_preset=default_preset, pin_indices=pin_ids,
-        bending_map=pre_buf["vert_bend_scale"], mass_override=pre_buf["vert_mass_kg"],
-        air_damping=air_damping, preserve_rest_shape=False, body_thickness_mm=body_clr_mm,
+        stiffness_map=stiff_map, bending_map=bend_map, mass_override=vert_mass,
+        anchor_weights=anc_w, anchor_targets=(verts.copy() if anc_w is not None else None),
+        air_damping=air_damping, settle_damping=settle_damping, vel_sleep_eps=vel_sleep_eps,
+        preserve_rest_shape=False, body_thickness_mm=body_clr_mm,
         self_collision=True, self_friction=self_fric, enable_dat=True,
         stitch_stiffness=stitch_stiffness, chebyshev_rho=chebyshev_rho,
         strain_limit=float(pre_buf["strain_limit"]), compute_backend=compute_backend, optimizer_mode="ANALYTICAL",
@@ -208,6 +257,8 @@ def build_pattern_sim_session(
         )
         base_hw = sess._base_native_hinge_weight if sess._base_native_hinge_weight is not None else sess._native_hinge_weight
         new_h_wt = (base_hw * h_buf["hinge_dir_mult"]).astype(np.float32)
+        if fold_w_map:
+            new_h_wt = apply_fold_hinge_weights(sess._native_hinges, new_h_wt, fold_w_map)
         wl = float(np.mean([float(f.get("puckering_wavelength_mm", 22.0)) for f in panel_fabrics.values()] or [22.0]))
         new_h_rest = apply_seam_puckering(sess._native_hinges, sess._native_hinge_rest, puck_map, uv_coords=uvs, wavelength_mm=wl, fold_edge_angles=fold_map)
         sess._native_hinge_weight, sess._native_hinge_rest = new_h_wt, new_h_rest
@@ -227,18 +278,22 @@ def build_pattern_sim_session(
             body_q = _make_evaluated_collider_query(col_v, col_t)
     return sess, {
         "body_q": body_q, "col_v": col_v, "col_t": col_t, "stitches": stitches,
-        "s_scale": s_scale, "panel_names": panel_names, "puck_map": puck_map,
-        "fold_map": fold_map, "tris": tris, "uvs": uvs, "tri_pids": tri_pids,
-        "grain_angles": grain_angles, "meta": meta,
+        "weld_stitches": weld_stitches, "weld_ids": weld_ids, "s_kinds": s_kinds,
+        "s_rest": s_rest, "s_scale": s_scale, "s_ids": s_ids, "panel_names": panel_names,
+        "puck_map": puck_map, "fold_map": fold_map, "tris": tris, "edges": edges,
+        "rest_lens": sess.rest_lens.copy() if len(sess.edges) else np.zeros(0),
+        "uvs": uvs, "tri_pids": tri_pids, "grain_angles": grain_angles, "meta": meta,
     }
 
 
 def simulate_pattern_graph_garment(
-    garment_obj, body_obj, scene, *, frames=16, substeps=4, iterations=6,
+    garment_obj, body_obj, scene, *, frames=36, substeps=4, iterations=6,
     thicken_collision_only=False, compute_backend="AUTO", view_layer=None,
     strict_preflight=True, check_display_surface=True, checkpoint_path=None,
+    settle_tol_mm=0.5, settle_damping=0.55, vel_sleep_eps=0.012,
+    weld_seams=False, strict_seam_gate=False, max_seam_gap_mm=8.0,
 ):
-    """Simulate a multi-panel Pattern Graph garment on Metal/CUDA/CPU with pre-sim cut gates & display-mesh check."""
+    """Simulate a multi-panel Pattern Graph garment on Metal/CUDA/CPU with sew->settle convergence & damage audit."""
     from .cloth_pattern_checks import (
         check_stretch_against_kes,
         count_mesh_self_crossings,
@@ -262,18 +317,22 @@ def simulate_pattern_graph_garment(
     sess, ctx = build_pattern_sim_session(
         garment_obj, body_obj, thicken_collision_only=thicken_collision_only,
         compute_backend=compute_backend, view_layer=view_layer,
+        settle_damping=settle_damping, vel_sleep_eps=vel_sleep_eps,
     )
     fps = float(getattr(scene.render, "fps", 24)) if scene is not None else 24.0
     dt = 1.0 / max(1.0, fps)
-    total_dat, last_st = 0, {}
     n_f = max(1, min(120, int(frames)))
-    sew_f = min(8, max(3, n_f // 2)) if len(ctx["stitches"]) > 0 else 0
     native_cross = None
     try:
-        for fi in range(n_f):
-            sess.gravity_z = 0.0 if fi < sew_f else -9.81
-            last_st = sess.step_frame(dt=dt, substeps=substeps, iterations=iterations, body_query=ctx["body_q"], init_mode="ADAPTIVE")
-            total_dat += int(last_st.get("dat_truncations", 0))
+        drv = step_session_until_settled(
+            sess, max_frames=n_f, dt=dt, substeps=substeps, iterations=iterations,
+            settle_tol_mm=settle_tol_mm, consec_frames=3,
+            min_gravity_frames=min(4, max(1, n_f // 3)),
+            sew_max_frames=min(14, max(3, n_f // 2)), stitch_tol_mm=4.0,
+            body_query=ctx["body_q"], init_mode="ADAPTIVE",
+            settle_damping=settle_damping, vel_sleep_eps=vel_sleep_eps, repair_crossings=True,
+        )
+        total_dat, last_st = int(drv["dat_truncations"]), drv["last_stats"]
         final_w = sess.pos.copy()
         final_v = sess.vel.copy() if hasattr(sess, "vel") and sess.vel is not None else None
         if sess.native is not None and len(ctx["tris"]):
@@ -285,10 +344,11 @@ def simulate_pattern_graph_garment(
         if checkpoint_path:
             from .build_dependency_graph import canonical_digest
             from .sim_checkpoint import compute_prefix_hash, save_sim_checkpoint
-            s_dig = canonical_digest({"frames": n_f, "substeps": substeps, "iterations": iterations, "garment": garment_obj.name})
-            p_hash = compute_prefix_hash([{"frame": i} for i in range(n_f)], settings={"substeps": substeps, "iterations": iterations})
+            f_ran = int(drv["frames_run"])
+            s_dig = canonical_digest({"frames": f_ran, "substeps": substeps, "iterations": iterations, "garment": garment_obj.name})
+            p_hash = compute_prefix_hash([{"frame": i} for i in range(f_ran)], settings={"substeps": substeps, "iterations": iterations})
             save_sim_checkpoint(
-                checkpoint_path, frame=n_f, prefix_hash=p_hash, pos=final_w,
+                checkpoint_path, frame=f_ran, prefix_hash=p_hash, pos=final_w,
                 vel=final_v if final_v is not None else np.zeros_like(final_w),
                 settings_digest=s_dig, layer_names=list(ctx["panel_names"]),
             )
@@ -297,6 +357,24 @@ def simulate_pattern_graph_garment(
 
     if not np.all(np.isfinite(final_w)):
         raise RuntimeError("Pattern graph simulation produced non-finite coordinates")
+
+    p95 = float(last_st.get("p95_stretch_ratio", 1.0))
+    if native_cross is not None:
+        solver_cross = native_cross
+    else:
+        solver_cross = count_mesh_self_crossings(final_w, ctx["tris"], max_pairs=32) if len(ctx["tris"]) else {"crossing_count": 0, "pairs": []}
+
+    damage = audit_mesh_damage(
+        final_w, ctx["tris"], ctx["edges"], rest_lens=ctx["rest_lens"], uv_2d_m=ctx["uvs"],
+        seam_pairs=ctx["stitches"], seam_ids=ctx["s_ids"], stitch_scale=ctx["s_scale"],
+        stitch_rest=ctx["s_rest"], max_seam_gap_mm=max_seam_gap_mm,
+        crossing_count=int(solver_cross["crossing_count"]),
+    )
+    seam_audit = damage["seam_audit"]
+    max_gap_mm = float(seam_audit["max_seam_gap_mm"])
+    if strict_seam_gate and seam_audit["unclosed_seams"]:
+        bad_str = ", ".join(f"{u['id']}={u['max_gap_mm']:.1f}mm" for u in seam_audit["unclosed_seams"][:6])
+        raise RuntimeError(f"Seam closure gate failed (limit {max_seam_gap_mm:.1f} mm): {bad_str}")
 
     mw_inv = np.asarray(garment_obj.matrix_world.inverted(), dtype=np.float64)
     local_co = (final_w @ mw_inv[:3, :3].T + mw_inv[:3, 3]).astype(np.float32).ravel()
@@ -307,6 +385,7 @@ def simulate_pattern_graph_garment(
     mesh.update()
 
     clipped_v = clipped_f = 0
+    bq = None
     if ctx["col_v"] is not None and ctx["col_t"] is not None:
         bq = _make_evaluated_collider_query(ctx["col_v"], ctx["col_t"])
         _, _, sd_v = bq(final_w)
@@ -315,17 +394,22 @@ def simulate_pattern_graph_garment(
             fc = final_w[ctx["tris"]].mean(axis=1)
             _, _, sd_f = bq(fc)
             clipped_f = int(np.count_nonzero(sd_f < -0.001))
-    max_gap_mm = 0.0
-    if len(ctx["stitches"]):
-        st = ctx["stitches"]
-        act = (ctx["s_scale"][:len(st)] > 0.0) if (ctx["s_scale"] is not None and len(ctx["s_scale"]) >= len(st)) else np.ones(len(st), dtype=bool)
-        if np.any(act):
-            max_gap_mm = round(float(np.linalg.norm(final_w[st[act, 0]] - final_w[st[act, 1]], axis=1).max()) * 1000.0, 1)
-    p95 = float(last_st.get("p95_stretch_ratio", 1.0))
-    if native_cross is not None:
-        solver_cross = native_cross
-    else:
-        solver_cross = count_mesh_self_crossings(final_w, ctx["tris"], max_pairs=32) if len(ctx["tris"]) else {"crossing_count": 0, "pairs": []}
+
+    weld_res = None
+    weld_pairs = ctx.get("weld_stitches")
+    if weld_seams and weld_pairs is not None and len(weld_pairs) > 0:
+        w_ids = ctx.get("weld_ids") if len(ctx.get("weld_ids") or ()) == len(weld_pairs) else None
+        weld_res = smooth_pull_and_weld_seams(
+            garment_obj, weld_pairs, merge_dist_m=max_seam_gap_mm * 0.001, seam_ids=w_ids, body_query=bq,
+        )
+        meta_u = dict(ctx["meta"])
+        meta_u["seam_pairs"] = [[int(p[0]), int(p[1])] for p in weld_pairs]
+        if w_ids is not None:
+            meta_u["seam_pair_ids"] = list(w_ids)
+        meta_u["seams_welded"] = (int(weld_res["skipped_pairs"]) == 0)
+        remap_garment_meta_after_weld(garment_obj, meta_u, weld_res["old_to_new"])
+        mesh[PATTERN_META_PROP] = json.dumps(meta_u)
+
     display_cross = None
     if check_display_surface:
         dg = getattr(view_layer, "depsgraph", None) if view_layer is not None else None
@@ -370,26 +454,45 @@ def simulate_pattern_graph_garment(
         q_warns.append("Body penetration detected (%d verts, %d face centers)" % (clipped_v, clipped_f))
     if p95 > 1.35:
         q_warns.append("Elevated cloth p95 stretch ratio (%.2f)" % p95)
-    if max_gap_mm > 35.0:
-        q_warns.append("Open active seam gap (max %.1f mm)" % max_gap_mm)
+    for us in seam_audit["unclosed_seams"]:
+        q_warns.append("Open active seam %r (max %.1f mm)" % (us["id"], us["max_gap_mm"]))
+    if not drv["settled"] and n_f >= 12:
+        q_warns.append("Cloth did not settle to rest (max_frame_disp=%.2f mm)" % drv["max_frame_disp_mm"])
+    if damage["spikes"]["spike_count"] > 0:
+        q_warns.append("Detected %d mesh spike(s) (max %.1f mm)" % (damage["spikes"]["spike_count"], damage["spikes"]["max_spike_mm"]))
     if solver_cross["crossing_count"] > 0:
         q_warns.append("Solver cloth self-intersections detected (%d pairs)" % solver_cross["crossing_count"])
     if display_cross is not None and display_cross["crossing_count"] > 0:
         q_warns.append("Displayed/subdivided surface self-intersections detected (%d pairs)" % display_cross["crossing_count"])
     if kes_extrap > 0:
         q_warns.append("Cloth stretch extrapolated beyond measured KES test range on %d triangles" % kes_extrap)
+    st_info = build_drape_status(
+        seam_audit["unclosed_seams"], settled=bool(drv["settled"]),
+        max_seam_gap_mm=max_seam_gap_mm, crossing_count=int(solver_cross["crossing_count"]),
+        spike_count=int(damage["spikes"]["spike_count"]), extra_warnings=q_warns,
+    )
     return {
-        "name": garment_obj.name, "frames": int(frames),
+        "name": garment_obj.name, "frames": int(frames), "frames_run": int(drv["frames_run"]),
+        "ok": st_info["ok"], "status": st_info["status"], "seams_closed": st_info["seams_closed"],
+        "warnings": st_info["warnings"], "settled": bool(drv["settled"]),
+        "max_frame_disp_mm": float(drv["max_frame_disp_mm"]),
+        "rms_frame_disp_mm": float(drv["rms_frame_disp_mm"]),
         "compute_backend": last_st.get("compute_backend", "CPU"), "device_name": last_st.get("device_name", "CPU"),
         "step_ms": float(last_st.get("step_ms", 0.0)), "dat_truncations": total_dat,
         "max_stretch_ratio": float(last_st.get("max_stretch_ratio", 1.0)),
         "p95_stretch_ratio": p95, "body_clipped_verts": clipped_v, "body_clipped_faces": clipped_f,
-        "max_seam_gap_mm": max_gap_mm, "thicken_collision_only": bool(thicken_collision_only),
+        "max_seam_gap_mm": max_gap_mm, "unclosed_seams": seam_audit["unclosed_seams"],
+        "seam_audit": seam_audit, "weld_result": weld_res, "damage_report": damage,
+        "thicken_collision_only": bool(thicken_collision_only),
         "panel_count": len(ctx["panel_names"]), "stitch_pair_count": int(len(ctx["stitches"])),
         "puckered_verts": len(ctx["puck_map"]),
         "solver_crossings": int(solver_cross["crossing_count"]),
         "display_crossings": None if display_cross is None else int(display_cross["crossing_count"]),
         "grain_stretch": grain_report,
         "kes_extrapolated_faces": kes_extrap,
-        "quality": {"ok": len(q_warns) == 0, "warnings": q_warns, "max_seam_gap_mm": max_gap_mm, "p95_stretch_ratio": p95},
+        "quality": {
+            "ok": len(q_warns) == 0, "warnings": q_warns, "max_seam_gap_mm": max_gap_mm,
+            "unclosed_seams": seam_audit["unclosed_seams"], "settled": bool(drv["settled"]),
+            "p95_stretch_ratio": p95,
+        },
     }

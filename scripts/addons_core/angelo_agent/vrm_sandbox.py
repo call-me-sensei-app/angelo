@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 import time
 
-from . import face_audio_lipsync as lipsync, grant_guard, vrm_glb
+from . import face_audio_lipsync as lipsync, gltf_morph, grant_guard, vrm_glb
 from .vrm_spring_solver import SpringBoneWorld, SpringCollider, SpringJoint, _quat_from_two_vecs, _v_norm  # noqa: F401
 
 try:
@@ -94,15 +94,142 @@ def parse_vrm_metadata(glb_bytes):
                             "joints": joints, "collider_groups": list(s.get("colliderGroups") or ())})
         mtoons = {str(m.get("name") or ""): dict((m.get("extensions") or {})["VRMC_materials_mtoon"])
                   for m in materials if (m.get("extensions") or {}).get("VRMC_materials_mtoon")}
+        look_at_raw = vrm1.get("lookAt") or {}
+        look_at = {}
+        for jkey, akey in (
+            ("rangeMapHorizontalInner", "h_inner"),
+            ("rangeMapHorizontalOuter", "h_outer"),
+            ("rangeMapVerticalDown", "v_down"),
+            ("rangeMapVerticalUp", "v_up"),
+        ):
+            rm = look_at_raw.get(jkey)
+            if isinstance(rm, dict) and rm.get("outputScale") is not None:
+                look_at[akey] = float(rm["outputScale"])
         return {"spec_version": "1.0", "meta": meta, "humanoid": humanoid, "expressions": exprs,
-                "springs": springs, "colliders": colliders, "collider_groups": col_groups, "mtoon": mtoons}
+                "springs": springs, "colliders": colliders, "collider_groups": col_groups, "mtoon": mtoons,
+                "look_at": look_at}
 
     vrm0 = exts.get("VRM") or {}
     hum_list = (vrm0.get("humanoid") or {}).get("humanBones") or []
     humanoid = {str(h.get("bone")): _node_name(h.get("node")) for h in hum_list if h.get("bone")}
+
+    # Map mesh index -> first node name referencing that mesh (for VRM 0.x blendShapeMaster binds)
+    mesh_to_node = {}
+    for ni, nd in enumerate(nodes):
+        mi = nd.get("mesh")
+        if isinstance(mi, int) and mi not in mesh_to_node:
+            mesh_to_node[mi] = _node_name(ni)
+
+    _VRM0_PRESET_MAP = {
+        "a": "aa", "i": "ih", "u": "ou", "e": "ee", "o": "oh",
+        "blink": "blink", "blink_l": "blinkLeft", "blink_r": "blinkRight",
+        "joy": "happy", "angry": "angry", "sorrow": "sad", "fun": "relaxed",
+        "lookup": "lookUp", "lookdown": "lookDown", "lookleft": "lookLeft", "lookright": "lookRight",
+        "neutral": "neutral",
+    }
+    exprs0 = {}
+    for grp in (vrm0.get("blendShapeMaster") or {}).get("blendShapeGroups") or ():
+        if not isinstance(grp, dict):
+            continue
+        p_raw = str(grp.get("presetName") or "").strip().lower()
+        ename = _VRM0_PRESET_MAP.get(p_raw) or str(grp.get("name") or "").strip()
+        if not ename:
+            continue
+        binds = []
+        for b in grp.get("binds") or ():
+            if not isinstance(b, dict):
+                continue
+            mi = b.get("mesh")
+            if not isinstance(mi, int) or not (0 <= mi < len(meshes)):
+                continue
+            m_obj = meshes[mi]
+            mname = mesh_to_node.get(mi) or str(m_obj.get("name") or f"Mesh_{mi}")
+            t_names = (m_obj.get("extras") or {}).get("targetNames")
+            if not t_names:
+                prims = m_obj.get("primitives") or ()
+                if prims and isinstance(prims[0], dict):
+                    t_names = (prims[0].get("extras") or {}).get("targetNames")
+            t_names = t_names or []
+            bi = int(b.get("index", 0))
+            sk = str(t_names[bi]) if 0 <= bi < len(t_names) else f"Key_{bi}"
+            raw_w = float(b.get("weight", 100.0))
+            wt = raw_w / 100.0 if raw_w > 1.0 else raw_w
+            binds.append({"mesh": mname, "shape_key": sk, "weight": max(0.0, min(1.0, wt))})
+        if binds:
+            exprs0[ename] = {"is_binary": bool(grp.get("isBinary", False)), "binds": binds}
+
+    def _vec3_vrm0(v, default):
+        if isinstance(v, dict):
+            return [float(v.get("x", default[0])), float(v.get("y", default[1])), float(v.get("z", default[2]))]
+        if isinstance(v, (list, tuple)) and len(v) >= 3:
+            return [float(v[0]), float(v[1]), float(v[2])]
+        return list(default)
+
+    sec = vrm0.get("secondaryAnimation") or {}
+    colliders0 = []
+    col_groups0 = []
+    for gi, cg in enumerate(sec.get("colliderGroups") or ()):
+        if not isinstance(cg, dict):
+            continue
+        bname = _node_name(cg.get("node"))
+        c_idxs = []
+        for col in cg.get("colliders") or ():
+            if not isinstance(col, dict):
+                continue
+            c_idxs.append(len(colliders0))
+            colliders0.append({
+                "bone": bname,
+                "group": f"Group_{gi}",
+                "shape": "sphere",
+                "offset": _vec3_vrm0(col.get("offset"), (0.0, 0.0, 0.0)),
+                "tail": [0.0, 0.0, 0.0],
+                "radius": float(col.get("radius", 0.05)),
+            })
+        col_groups0.append({"name": f"Group_{gi}", "colliders": c_idxs})
+
+    springs0 = []
+    for bi, bg in enumerate(sec.get("boneGroups") or ()):
+        if not isinstance(bg, dict):
+            continue
+        stiff = float(bg.get("stiffiness", bg.get("stiffness", 1.0)))
+        drag = float(bg.get("dragForce", 0.4))
+        gpow = float(bg.get("gravityPower", 0.0))
+        gdir = _vec3_vrm0(bg.get("gravityDir"), (0.0, -1.0, 0.0))
+        hrad = float(bg.get("hitRadius", 0.02))
+        c_idx = bg.get("center")
+        c_bone = _node_name(c_idx) if isinstance(c_idx, int) and c_idx >= 0 else ""
+        cgrps = [int(x) for x in (bg.get("colliderGroups") or ()) if isinstance(x, int)]
+        bname_base = str(bg.get("comment") or f"Spring_{bi}")
+        for r_idx in bg.get("bones") or ():
+            rb = _node_name(r_idx)
+            if not rb:
+                continue
+            springs0.append({
+                "name": f"{bname_base}_{rb}",
+                "center_bone": c_bone,
+                "joints": [{
+                    "bone": rb, "hit_radius": hrad, "stiffness": stiff,
+                    "gravity_power": gpow, "gravity_dir": gdir, "drag_force": drag,
+                }],
+                "collider_groups": cgrps,
+            })
+
+    fp0 = vrm0.get("firstPerson") or {}
+    look_at0 = {}
+    for jkey, akey in (
+        ("lookAtHorizontalInner", "h_inner"),
+        ("lookAtHorizontalOuter", "h_outer"),
+        ("lookAtVerticalDown", "v_down"),
+        ("lookAtVerticalUp", "v_up"),
+    ):
+        rm = fp0.get(jkey)
+        if isinstance(rm, dict) and rm.get("yRange") is not None:
+            look_at0[akey] = float(rm["yRange"])
+
     return {
         "spec_version": "0.0", "meta": dict(vrm0.get("meta") or {}), "humanoid": humanoid,
-        "expressions": {}, "springs": [], "colliders": [], "collider_groups": [], "mtoon": {},
+        "expressions": exprs0, "springs": springs0, "colliders": colliders0,
+        "collider_groups": col_groups0, "mtoon": {}, "look_at": look_at0,
     }
 
 
@@ -114,7 +241,7 @@ def import_vrm_file(filepath, context=None):
     raw = p.read_bytes()
     meta = parse_vrm_metadata(raw)
     before = set(bpy.data.objects)
-    bpy.ops.import_scene.gltf(filepath=str(p))
+    bpy.ops.import_scene.gltf(filepath=str(p), **gltf_morph.import_options(p))
     created = [o for o in bpy.data.objects if o not in before]
     arm = next((o for o in created if o.type == "ARMATURE"), None)
     if arm is not None and hasattr(arm.data, "angelo_vrm"):
@@ -122,6 +249,16 @@ def import_vrm_file(filepath, context=None):
         cfg.spec_version = meta["spec_version"]
         cfg.model_name = str(meta["meta"].get("name") or meta["meta"].get("title") or p.stem)
         cfg.version = str(meta["meta"].get("version") or "1.0")
+        arm.data["angelo_vrm_configured"] = True
+        look_at_meta = meta.get("look_at") or {}
+        if "h_inner" in look_at_meta:
+            cfg.look_at_h_inner = float(look_at_meta["h_inner"])
+        if "h_outer" in look_at_meta:
+            cfg.look_at_h_outer = float(look_at_meta["h_outer"])
+        if "v_down" in look_at_meta:
+            cfg.look_at_v_down = float(look_at_meta["v_down"])
+        if "v_up" in look_at_meta:
+            cfg.look_at_v_up = float(look_at_meta["v_up"])
         for bkey, bname in meta["humanoid"].items():
             if hasattr(cfg.humanoid, bkey) and bname in arm.data.bones:
                 setattr(cfg.humanoid, bkey, bname)
@@ -135,6 +272,13 @@ def import_vrm_file(filepath, context=None):
                 bnd.mesh_name = b["mesh"]
                 bnd.shape_key = b["shape_key"]
                 bnd.weight = float(b["weight"])
+        col_group_names = [str(g.get("name") or f"Group_{i}") for i, g in enumerate(meta.get("collider_groups") or ())]
+        col_idx_to_group = {}
+        for gi, g in enumerate(meta.get("collider_groups") or ()):
+            gname = col_group_names[gi]
+            for ci in g.get("colliders") or ():
+                if isinstance(ci, int):
+                    col_idx_to_group[ci] = gname
         cfg.springs.clear()
         for sp in meta["springs"]:
             if not sp.get("joints"):
@@ -146,11 +290,18 @@ def import_vrm_file(filepath, context=None):
             s_item.stiffness = sp["joints"][0]["stiffness"]
             s_item.drag_force = sp["joints"][0]["drag_force"]
             s_item.gravity_power = sp["joints"][0]["gravity_power"]
+            if sp["joints"][0].get("gravity_dir"):
+                s_item.gravity_dir = tuple(sp["joints"][0]["gravity_dir"][:3])
             s_item.hit_radius = sp["joints"][0]["hit_radius"]
+            c_names = [
+                col_group_names[ci] if (isinstance(ci, int) and 0 <= ci < len(col_group_names)) else str(ci)
+                for ci in (sp.get("collider_groups") or ())
+            ]
+            s_item.collider_groups = ",".join(c_names)
         cfg.colliders.clear()
         for idx, c in enumerate(meta["colliders"]):
             c_item = cfg.colliders.add()
-            c_item.group = f"Group_{idx}"
+            c_item.group = str(c.get("group") or col_idx_to_group.get(idx) or f"Group_{idx}")
             c_item.shape = c["shape"]
             c_item.bone = c["bone"]
             c_item.radius = c["radius"]

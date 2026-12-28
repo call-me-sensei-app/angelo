@@ -40,12 +40,15 @@ def clamp_workers(count):
 class WarmWorkerPool:
     """Thread-safe pool of pre-booted ``worker_process.WorkerProcess`` instances."""
 
-    def __init__(self, target_warm=None, *, max_workers=None, environ=None, worker_factory=None):
+    def __init__(self, target_warm=None, *, max_workers=None, environ=None, worker_factory=None,
+                 eager_warm=True, idle_ttl_seconds=120.0):
         self.target_warm = clamp_workers(target_warm)
         self.max_workers = max(self.target_warm, min(MAX_WORKERS, int(max_workers or max(self.target_warm, 8))))
         self.environ = dict(os.environ if environ is None else environ)
         self.environ["ANGELO_WORKER_CHAT_HOST"] = "0"
         self._worker_factory = worker_factory or worker_process.WorkerProcess
+        self._eager_warm = bool(eager_warm)
+        self._idle_ttl = float(idle_ttl_seconds) if idle_ttl_seconds else 0.0
         self._scratch_root = Path(tempfile.mkdtemp(prefix="angelo-cli-pool-"))
         if sys.platform != "win32":
             try:
@@ -54,12 +57,14 @@ class WarmWorkerPool:
                 pass
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
-        self._idle = []
+        self._idle = []  # [(worker, returned_monotonic), ...]
         self._warming = 0
         self._busy = 0
         self._closed = False
         self._threads = set()
-        self._replenish_locked()
+        self._reap_timer = None
+        if self._eager_warm:
+            self._replenish_locked()
 
     def stats(self):
         with self._lock:
@@ -76,8 +81,38 @@ class WarmWorkerPool:
         env["ANGELO_WORKER_CHAT_HOST"] = "0"
         return self._worker_factory(Path(file_path), environ=env)
 
+    def _schedule_reap_locked(self):
+        if self._closed or self._idle_ttl <= 0 or not self._idle or self._reap_timer is not None:
+            return
+        timer = threading.Timer(self._idle_ttl, self._reap_expired_idle)
+        timer.daemon = True
+        self._reap_timer = timer
+        timer.start()
+
+    def _reap_expired_idle(self):
+        stale = []
+        now = time.monotonic()
+        with self._lock:
+            self._reap_timer = None
+            if self._closed:
+                return
+            keep = []
+            for w, ts in self._idle:
+                if now - ts >= self._idle_ttl:
+                    stale.append(w)
+                else:
+                    keep.append((w, ts))
+            self._idle = keep
+            if self._idle:
+                self._schedule_reap_locked()
+        for w in stale:
+            try:
+                w.stop()
+            except Exception:  # noqa: BLE001
+                pass
+
     def _replenish_locked(self):
-        if self._closed:
+        if self._closed or not self._eager_warm:
             return
         total = len(self._idle) + self._warming + self._busy
         need = min(self.target_warm - total, self.max_workers - total)
@@ -104,7 +139,8 @@ class WarmWorkerPool:
             self._warming = max(0, self._warming - 1)
             self._threads.discard(threading.current_thread())
             if worker is not None and not self._closed and worker.alive():
-                self._idle.append(worker)
+                self._idle.append((worker, time.monotonic()))
+                self._schedule_reap_locked()
             elif worker is not None:
                 try:
                     worker.stop()
@@ -114,13 +150,13 @@ class WarmWorkerPool:
 
     def acquire(self, file_path, environ=None):
         """Return ``(worker, reused)`` switched onto ``file_path`` with ``ready`` populated."""
-        target = Path(file_path).resolve()
+        target = Path(file_path)
         candidate = None
         with self._lock:
             if self._closed:
                 raise worker_process.WorkerUnavailable("Background worker daemon is shutting down", sent=False)
             while self._idle:
-                w = self._idle.pop()
+                w, _ts = self._idle.pop()
                 if w.alive():
                     candidate = w
                     break
@@ -136,7 +172,7 @@ class WarmWorkerPool:
                         break
                     self._cond.wait(timeout=rem)
                 while self._idle:
-                    w = self._idle.pop()
+                    w, _ts = self._idle.pop()
                     if w.alive():
                         candidate = w
                         break
@@ -145,6 +181,10 @@ class WarmWorkerPool:
 
         if candidate is not None:
             try:
+                if isinstance(candidate, worker_process.WorkerProcess):
+                    candidate.part = target
+                    candidate.start()
+                    return candidate, True
                 answer = candidate.request("switch_part", SWITCH_TIMEOUT, part=str(target))
                 if isinstance(answer, dict) and not answer.get("error"):
                     layout = answer.get("layout")
@@ -168,10 +208,10 @@ class WarmWorkerPool:
                 self._replenish_locked()
             raise
 
-    def release(self, worker, *, healthy=True):
-        """Reset ``worker`` to drop open file handles, then return it to the warm pool (or stop if unhealthy)."""
+    def release(self, worker, *, healthy=True, preempt=False):
+        """Reset ``worker`` to drop open file handles, then return it to the pool (or kill immediately on preempt)."""
         reusable = False
-        if healthy and worker is not None and worker.alive():
+        if (not preempt) and healthy and worker is not None and worker.alive():
             with self._lock:
                 can_keep = not self._closed and (len(self._idle) + self._warming) < self.target_warm
             if can_keep:
@@ -188,7 +228,8 @@ class WarmWorkerPool:
         with self._lock:
             self._busy = max(0, self._busy - 1)
             if reusable and not self._closed:
-                self._idle.append(worker)
+                self._idle.append((worker, time.monotonic()))
+                self._schedule_reap_locked()
             elif reusable:
                 try:
                     worker.stop()
@@ -200,7 +241,10 @@ class WarmWorkerPool:
     def close(self):
         with self._lock:
             self._closed = True
-            idle = list(self._idle)
+            if self._reap_timer is not None:
+                self._reap_timer.cancel()
+                self._reap_timer = None
+            idle = [w for w, _ts in self._idle]
             self._idle.clear()
             self._cond.notify_all()
         for w in idle:
@@ -223,8 +267,26 @@ class _PooledWorkerHandle:
         self._stopped = False
         self.ready = None
 
+    @property
+    def part(self):
+        return self._file_path
+
+    @part.setter
+    def part(self, value):
+        self._file_path = Path(value)
+
     def start(self):
         if self._worker is not None:
+            if isinstance(self._worker, worker_process.WorkerProcess):
+                self._worker.part = self._file_path
+                self._worker.start()
+                self.ready = getattr(self._worker, "ready", None)
+                return
+            ans = self._worker.request("switch_part", SWITCH_TIMEOUT, part=str(self._file_path))
+            if not isinstance(ans, dict) or ans.get("error"):
+                raise worker_process.WorkerUnavailable("Pooled worker switch_part failed", sent=True)
+            if isinstance(ans.get("layout"), dict):
+                self.ready = {"ok": True, "layout": ans["layout"]}
             return
         self._worker, _reused = self._pool.acquire(self._file_path, environ=self._environ)
         self.ready = getattr(self._worker, "ready", None)
@@ -241,11 +303,13 @@ class _PooledWorkerHandle:
             self._healthy = False
             raise
 
-    def stop(self):
+    def stop(self, *, preempt=False):
         if self._stopped:
             return
         self._stopped = True
+        if preempt:
+            self._healthy = False
         w = self._worker
         self._worker = None
         if w is not None:
-            self._pool.release(w, healthy=self._healthy)
+            self._pool.release(w, healthy=self._healthy, preempt=bool(preempt))

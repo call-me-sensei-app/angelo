@@ -37,8 +37,11 @@ class ANGELO_OT_foliage_studio(bpy.types.Operator):
     def execute(self, context):
         settings = getattr(context.window_manager, "angelo_foliage_studio", None)
         if settings is not None:
-            if self.tab in {"PAINT", "GENERATE", "BIOMES"}:
-                settings.tab = self.tab
+            tab_u = str(self.tab or "").strip().upper()
+            if tab_u in {"PAINT", "BOTANY", "GENERATE", "BIOMES"}:
+                settings.tab = tab_u
+            elif tab_u in {"GROWTH", "BOTANICAL"}:
+                settings.tab = "BIOMES"
             if self.photo_path:
                 settings.gen_photo_path = self.photo_path
                 settings.tab = "GENERATE"

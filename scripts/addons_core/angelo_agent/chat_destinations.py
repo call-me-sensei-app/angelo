@@ -57,8 +57,8 @@ PARENTS = {
     "rig_game_rig": RIG_GROUP, "rig_root_motion": RIG_GROUP, "rig_clips": RIG_GROUP,
     "rig_ik_controls": RIG_GROUP, "rig_ik_fk": RIG_GROUP, "rig_twist": RIG_GROUP,
     "ai_motion": RIG_GROUP, "ai_inbetween": RIG_GROUP, "motion_combo": RIG_GROUP,
-    "face_expressions": RIG_GROUP, "face_controls": RIG_GROUP, "face_capture": RIG_GROUP, "face_live": RIG_GROUP,
-    "hand_grab": RIG_GROUP, "shape_keys": RIG_GROUP, "cloth_refit": RIG_GROUP, "rig_transfer": RIG_GROUP, "rig_flesh": RIG_GROUP, "anim_layers": RIG_GROUP, "animator_pack": RIG_GROUP,
+    "face_expressions": RIG_GROUP, "face_controls": RIG_GROUP, "face_capture": RIG_GROUP, "face_live": RIG_GROUP, "face_eye_motion": RIG_GROUP,
+    "hand_grab": RIG_GROUP, "hand_motion_library": RIG_GROUP, "shape_keys": RIG_GROUP, "cloth_refit": RIG_GROUP, "rig_transfer": RIG_GROUP, "rig_flesh": RIG_GROUP, "anim_layers": RIG_GROUP, "animator_pack": RIG_GROUP,
     "skin_voxel": RIG_GROUP, "v27_char": RIG_GROUP,
 }
 # The most rows of grid tiles the top level shows without scrolling at a 1280 x 800 screen in every language

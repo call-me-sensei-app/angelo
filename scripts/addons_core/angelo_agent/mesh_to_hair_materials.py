@@ -267,6 +267,7 @@ def attach_hair_curves_children_geonodes(hair_obj, child_multiplier=12, spread_r
     """
     mult = max(1, min(64, int(child_multiplier)))
     ng = bpy.data.node_groups.new(f"Angelo_MeshHairChildren_{hair_obj.name[:16]}", "GeometryNodeTree")
+    ng["angelo_mesh_hair_children_v1"] = 1
     ng.interface.new_socket(name="Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
     ng.interface.new_socket(name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
     n_in, n_out = ng.nodes.new("NodeGroupInput"), ng.nodes.new("NodeGroupOutput")
@@ -312,27 +313,52 @@ def attach_hair_curves_children_geonodes(hair_obj, child_multiplier=12, spread_r
         ng.links.new(dup.outputs["Geometry"], cap.inputs["Geometry"])
         ng.links.new(rnd.outputs["Value"], cap.inputs["child_offset"])
 
-        # Project child offset onto the scalp tangent plane at the roots (radial_nrm = normalize(P - center))
-        # so child roots fan across the scalp surface filling density cleanly WITHOUT EVER sinking into the skull!
+        # Project child offset onto the evaluated scalp tangent plane: prefer curve-domain
+        # ``surface_normal`` (which follows animated/skinned heads without swimming!) and fall
+        # back to radial ``normalize(P - cranial_center)`` only when ``surface_normal`` is absent.
         pos_in = ng.nodes.new("GeometryNodeInputPosition")
         sub_c = ng.nodes.new("ShaderNodeVectorMath")
         sub_c.operation = "SUBTRACT"
         sub_c.inputs[1].default_value = tuple(float(v) for v in cranial_center[:3])
         ng.links.new(pos_in.outputs["Position"], sub_c.inputs[0])
 
-        nrm_c = ng.nodes.new("ShaderNodeVectorMath")
-        nrm_c.operation = "NORMALIZE"
-        ng.links.new(sub_c.outputs["Vector"], nrm_c.inputs[0])
+        nrm_fallback = ng.nodes.new("ShaderNodeVectorMath")
+        nrm_fallback.operation = "NORMALIZE"
+        ng.links.new(sub_c.outputs["Vector"], nrm_fallback.inputs[0])
+
+        surf_nrm_attr = ng.nodes.new("GeometryNodeInputNamedAttribute")
+        surf_nrm_attr.data_type = "FLOAT_VECTOR"
+        surf_nrm_attr.inputs["Name"].default_value = "surface_normal"
+
+        surf_nrm_len = ng.nodes.new("ShaderNodeVectorMath")
+        surf_nrm_len.operation = "LENGTH"
+        ng.links.new(surf_nrm_attr.outputs["Attribute"], surf_nrm_len.inputs[0])
+
+        has_surf_nrm = ng.nodes.new("FunctionNodeCompare")
+        has_surf_nrm.data_type = "FLOAT"
+        has_surf_nrm.operation = "GREATER_THAN"
+        has_surf_nrm.inputs["B"].default_value = 1e-4
+        ng.links.new(surf_nrm_len.outputs["Value"], has_surf_nrm.inputs["A"])
+
+        surf_nrm_unit = ng.nodes.new("ShaderNodeVectorMath")
+        surf_nrm_unit.operation = "NORMALIZE"
+        ng.links.new(surf_nrm_attr.outputs["Attribute"], surf_nrm_unit.inputs[0])
+
+        nrm_switch = ng.nodes.new("GeometryNodeSwitch")
+        nrm_switch.input_type = "VECTOR"
+        ng.links.new(has_surf_nrm.outputs["Result"], nrm_switch.inputs["Switch"])
+        ng.links.new(nrm_fallback.outputs["Vector"], nrm_switch.inputs["False"])
+        ng.links.new(surf_nrm_unit.outputs["Vector"], nrm_switch.inputs["True"])
 
         # rnd_rad = dot(rnd, nrm_c); rnd_tang = rnd - rnd_rad * nrm_c
         dot_rn = ng.nodes.new("ShaderNodeVectorMath")
         dot_rn.operation = "DOT_PRODUCT"
         ng.links.new(cap.outputs["child_offset"], dot_rn.inputs[0])
-        ng.links.new(nrm_c.outputs["Vector"], dot_rn.inputs[1])
+        ng.links.new(nrm_switch.outputs["Output"], dot_rn.inputs[1])
 
         rad_vec = ng.nodes.new("ShaderNodeVectorMath")
         rad_vec.operation = "SCALE"
-        ng.links.new(nrm_c.outputs["Vector"], rad_vec.inputs[0])
+        ng.links.new(nrm_switch.outputs["Output"], rad_vec.inputs[0])
         ng.links.new(dot_rn.outputs["Value"], rad_vec.inputs["Scale"])
 
         tang_off = ng.nodes.new("ShaderNodeVectorMath")
@@ -372,7 +398,7 @@ def attach_hair_curves_children_geonodes(hair_obj, child_multiplier=12, spread_r
 
         loft_vec = ng.nodes.new("ShaderNodeVectorMath")
         loft_vec.operation = "SCALE"
-        ng.links.new(nrm_c.outputs["Vector"], loft_vec.inputs[0])
+        ng.links.new(nrm_switch.outputs["Output"], loft_vec.inputs[0])
         ng.links.new(loft_mul.outputs["Value"], loft_vec.inputs["Scale"])
 
         tot_off = ng.nodes.new("ShaderNodeVectorMath")

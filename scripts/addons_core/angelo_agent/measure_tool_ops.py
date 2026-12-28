@@ -265,11 +265,11 @@ def _ray_mesh_hit(snap, origin, direction, max_dist):
     return found
 
 def _raycast(window, item, depsgraph):
-    from . import scene_queries
+    from . import headless_read_helpers as _rh, scene_queries
     origin, d_len = tuple(item["origin"]), _norm(item["direction"])
     direction, max_dist = tuple(c / d_len for c in item["direction"]), float(item.get("max_distance", DEFAULT_MAX_DISTANCE))
-    objs = ([(item["target"], scene_queries.resolve_object(window, item["target"]))] if "target" in item
-            else [(h, scene_queries.resolve_object(window, h)) for h in item["targets"]] if "targets" in item
+    objs = ([(h, o) for o, h in (_rh.resolve_read_target(window, item["target"]),)] if "target" in item
+            else [(h, o) for o, h in (_rh.resolve_read_target(window, ref) for ref in item["targets"])] if "targets" in item
             else [(scene_queries.object_handle(o), o) for o in islice(window.scene.objects, scene_queries.MAX_OBJECTS) if o.type == "MESH"])
     best = None
     for handle, obj in objs:
@@ -321,10 +321,9 @@ def _pairs_of(item):
 
 
 def _measure_one(window, item, depsgraph):
-    from . import scene_queries
-    kind, space, evaluated = item["kind"], item["space"], item["evaluated"]
-    tol = float(item.get("tolerance", DEFAULT_TOLERANCE))
-    snap_of = lambda h: _extract_mesh_snap(scene_queries.resolve_object(window, h), h, depsgraph, evaluated=evaluated, space=space)  # noqa: E731
+    from . import headless_read_helpers as _rh
+    kind, space, evaluated, tol = item["kind"], item["space"], item["evaluated"], float(item.get("tolerance", DEFAULT_TOLERANCE))
+    def snap_of(ref): obj, ch = _rh.resolve_read_target(window, ref); return _extract_mesh_snap(obj, ch, depsgraph, evaluated=evaluated, space=space)
 
     if kind in ("BOUNDS", "DIMENSIONS"):
         snaps = [snap_of(h) for h in ([item["target"]] if "target" in item else item["targets"])]
@@ -357,7 +356,7 @@ def _measure_one(window, item, depsgraph):
         for ha, hb in _pairs_of(item):
             sa, sb = snap_of(ha), snap_of(hb); g = _pair_gap_overlap(sa, sb, tol)
             ca, cb = _box_stats(sa.bbox_min, sa.bbox_max)[1], _box_stats(sb.bbox_min, sb.bbox_max)[1]
-            r = {"target": ha, "target_b": hb, "space": space, "evaluated": evaluated, "method": g["method"],
+            r = {"target": sa.handle, "target_b": sb.handle, "space": space, "evaluated": evaluated, "method": g["method"],
                  "distance": g["gap"], "surface_distance": g["gap"] if g["method"] in ("MESH_BVH", "MESH_BVH_APPROX") else None,
                  "bbox_distance": g["bbox_gap"], "center_distance": _norm(_sub(ca, cb)),
                  "bbox_overlaps": g["bbox_overlaps"], "mesh_intersecting": g["mesh_intersecting"]}
@@ -370,13 +369,13 @@ def _measure_one(window, item, depsgraph):
     if kind in ("GAP_OVERLAP", "CLEARANCE"):
         rows = []
         for ha, hb in _pairs_of(item):
-            row = _pair_gap_overlap(snap_of(ha), snap_of(hb), tol)
+            sa, sb = snap_of(ha), snap_of(hb)
+            if sa.handle == sb.handle: raise RefusalError("%s requires two distinct objects" % kind, code="VALIDATION")
+            row = _pair_gap_overlap(sa, sb, tol)
             if kind == "CLEARANCE":
-                row["clearance_state"] = ("INTERSECTING" if row["confirmed_intersection"]
-                                          else "UNCONFIRMED" if row["status"] == "UNCONFIRMED"
+                row["clearance_state"] = ("INTERSECTING" if row["confirmed_intersection"] else "UNCONFIRMED" if row["status"] == "UNCONFIRMED"
                                           else "BBOX_OVERLAP_UNCONFIRMED" if row["status"] == "BBOX_OVERLAP_UNCONFIRMED"
-                                          else "CONTACT" if row["gap_mm"] <= max(0.5, tol * 1000.0)
-                                          else "NEAR_GAP" if row["gap_mm"] <= 5.0 else "DISJOINT")
+                                          else "CONTACT" if row["gap_mm"] <= max(0.5, tol * 1000.0) else "NEAR_GAP" if row["gap_mm"] <= 5.0 else "DISJOINT")
             rows.append(row)
         if len(rows) == 1: return rows[0], rows[0]["gap"], "gap"
         out_g = {"space": space, "evaluated": evaluated, "pairs": rows}
@@ -390,12 +389,12 @@ def _measure_one(window, item, depsgraph):
                     "tolerance": tol, "in_contact": not pen and not flt, "penetrating": pen, "floating": flt,
                     "status": "PENETRATING" if pen else ("FLOATING" if flt else "CONTACT"),
                     "method": "MESH_BVH" if sa.is_mesh else "BBOX"}, err, "gap"
-        row = _pair_gap_overlap(sa, snap_of(item["target_b"]), tol)
-        row.update(in_contact=(row["status"] == "CONTACT"), tolerance=tol)
-        return row, row["gap"], "gap"
+        sb = snap_of(item["target_b"])
+        if sa.handle == sb.handle: raise RefusalError("CONTACT target and target_b must be distinct", code="VALIDATION")
+        row = _pair_gap_overlap(sa, sb, tol); row.update(in_contact=(row["status"] == "CONTACT"), tolerance=tol); return row, row["gap"], "gap"
     if kind == "RAY_CAST": res = _raycast(window, item, depsgraph); return res, res["distance"], "distance"
     if kind == "MANIFOLD":
-        stats = _manifold_stats(snap_of(item["target"])); stats.update(target=item["target"], evaluated=evaluated)
+        s = snap_of(item["target"]); stats = _manifold_stats(s); stats.update(target=s.handle, evaluated=evaluated)
         return stats, float(stats["boundary_edges"] + stats["nonmanifold_edges"] + stats["wire_edges"] + stats["loose_verts"] + stats["inconsistent_edges"]), "defect_count"
     if kind == "AREA":
         s = snap_of(item["target"]); area = _surface_area(s)

@@ -1,13 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Hyperbond Studio Pte. Ltd.
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Angelo v3.3.0 Wave 2C Mesh Pipeline & Animation staged Blender kernels.
-
-Implements 4 managed staged verbs:
-- ``mesh_loop_cut``: pure-BMesh quad edge-ring expansion + subdivide_edges + single-cut slide
-- ``mesh_remesh``: bounded VOXEL (OpenVDB) and QUADRIFLOW remeshing in isolated stage override
-- ``shape_key_edit``: ADD/REMOVE/RENAME/SET_VALUE/SET_RANGE/SET_DELTAS/MIRROR/MIX_FROM_SHAPE
-- ``fcurve_edit``: Blender 5.3 Action slot + channelbag F-curve polish
-"""
+"""Angelo v3.3.0 Wave 2C Mesh Pipeline & Animation staged Blender kernels (loop cut, remesh, shape keys, fcurves)."""
 
 from contextlib import contextmanager
 import math
@@ -130,6 +123,25 @@ def apply_mesh_loop_cut(context, obj, operation):
                 orig_nbs = [vkey(eb.other_vert(nv).co) for eb in nv.link_edges if eb.other_vert(nv) not in inner_v_set]
                 if len(orig_nbs) == 2 and (pair := orig_pairs.get(frozenset(orig_nbs))) is not None:
                     nv.co = pair[0].lerp(pair[1], t)
+        elif cuts == 2 and abs(offset) > 1e-6:
+            t_near = max(0.01, min(0.49, (1.0 / 3.0) * (1.0 - offset) if offset > 0.0 else (1.0 / 3.0) + (0.5 - 1.0 / 3.0) * abs(offset)))
+            moved = set()
+            for nv in inner_verts:
+                if nv in moved:
+                    continue
+                ou = [eb.other_vert(nv) for eb in nv.link_edges if eb.other_vert(nv) not in inner_v_set]
+                if len(ou) != 1:
+                    continue
+                for eb in nv.link_edges:
+                    cand = eb.other_vert(nv)
+                    if cand not in inner_v_set or cand in moved:
+                        continue
+                    ov = [e2.other_vert(cand) for e2 in cand.link_edges if e2.other_vert(cand) not in inner_v_set]
+                    if len(ov) == 1 and frozenset((vkey(ou[0].co), vkey(ov[0].co))) in orig_pairs:
+                        uc, vc = ou[0].co.copy(), ov[0].co.copy()
+                        nv.co, cand.co = uc.lerp(vc, t_near), vc.lerp(uc, t_near)
+                        moved.update((nv, cand))
+                        break
 
         _check_counts(len(bm.verts), len(bm.edges), len(bm.faces))
         if any(not math.isfinite(c) or abs(c) > 100000.0 for v in bm.verts for c in v.co):
@@ -155,10 +167,8 @@ def apply_mesh_loop_cut(context, obj, operation):
     finally:
         bm.free()
 
-    extra = {"ring_edges_cut": n_ring, "cuts": cuts, "new_edges": len(new_e_ids),
-             "new_faces": len(new_f_ids), "new_verts": len(new_v_ids), "topology_step": step}
-    if handles:
-        extra["result_handles"] = handles
+    extra = {"ring_edges_cut": n_ring, "cuts": cuts, "new_edges": len(new_e_ids), "new_faces": len(new_f_ids), "new_verts": len(new_v_ids), "topology_step": step}
+    if handles: extra["result_handles"] = handles
     return _readback(obj, operation, **extra)
 
 
@@ -194,6 +204,22 @@ def apply_mesh_remesh(context, obj, operation):
                 raise RefusalError("voxel_remesh did not complete", code="INTERNAL_ERROR")
         if params["smooth_normals"] and len(mesh.polygons):
             mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons)); mesh.update()
+    elif mode == "RETOPOLOGY":
+        if not hasattr(bpy.ops.object, "retopology"):
+            raise RefusalError("RETOPOLOGY remesh unavailable in this build", code="UNSUPPORTED")
+        with _object_op_override(context, obj):
+            if not bpy.ops.object.retopology.poll():
+                raise RefusalError("object.retopology poll failed in staged context", code="UNSUPPORTED")
+            res = bpy.ops.object.retopology(
+                target_faces=int(params["target_faces"]), use_mesh_symmetry=bool(params["use_mesh_symmetry"]),
+                sharp_angle=math.radians(float(params.get("sharp_angle_deg", 32.0))),
+                use_marked_edges=bool(params.get("use_marked_edges", True)), curvature_weight=float(params.get("curvature_weight", 0.35)),
+                pure_quads=bool(params.get("pure_quads", True)), preserve_attributes=bool(params.get("preserve_attributes", True)),
+                smooth_normals=bool(params.get("smooth_normals", False)), keep_original=False, as_background_job=False,
+            )
+            if "FINISHED" not in res:
+                raise RefusalError("object.retopology did not complete", code="INTERNAL_ERROR")
+            mesh = obj.data
     else:
         with _object_op_override(context, obj):
             if not bpy.ops.object.quadriflow_remesh.poll():
@@ -201,17 +227,13 @@ def apply_mesh_remesh(context, obj, operation):
             res = bpy.ops.object.quadriflow_remesh(
                 use_mesh_symmetry=bool(params["use_mesh_symmetry"]), use_preserve_sharp=bool(params["preserve_sharp"]),
                 use_preserve_boundary=bool(params["preserve_boundary"]), smooth_normals=bool(params.get("smooth_normals", False)),
-                mode="FACES", target_faces=int(params["target_faces"]), seed=int(params["seed"]),
-            )
+                mode="FACES", target_faces=int(params["target_faces"]), seed=int(params["seed"]))
             if "FINISHED" not in res:
                 raise RefusalError("quadriflow_remesh did not complete", code="INTERNAL_ERROR")
-
     if obj.data != mesh:
         raise RefusalError("mesh_remesh replaced the staged mesh datablock unexpectedly", code="INTERNAL_ERROR")
-    _mesh(context, obj)
-    _modifier_bound(context, obj)
-    step = context.topology_versions.get(obj, 0) + 1
-    context.topology_versions[obj] = step
+    _mesh(context, obj); _modifier_bound(context, obj)
+    step = context.topology_versions.get(obj, 0) + 1; context.topology_versions[obj] = step
     return _readback(obj, operation, mode=mode, vertices_before=v_before, faces_before=f_before,
                      vertices_after=len(mesh.vertices), faces_after=len(mesh.polygons), topology_step=step)
 
@@ -222,23 +244,19 @@ def _require_key_block(key, name, *, forbid_basis=False):
     block = key.key_blocks.get(name)
     if block is None:
         raise RefusalError(f"Shape key {name!r} not found", code="VALIDATION")
-    is_basis = (block == key.reference_key) or (len(key.key_blocks) > 0 and key.key_blocks[0] == block)
-    if forbid_basis and is_basis:
+    if forbid_basis and ((block == key.reference_key) or (len(key.key_blocks) > 0 and key.key_blocks[0] == block)):
         raise RefusalError(f"Operation cannot target Basis shape key {name!r}", code="VALIDATION")
     return block
-
 
 def _check_finite_vec(co, label):
     if any(not math.isfinite(float(c)) or abs(float(c)) > 100000.0 for c in co):
         raise RefusalError(f"{label} produced nonfinite or unbounded coordinates", code="VALIDATION")
 
-
 def _set_key_range(block, lo, hi):
-    new_lo = float(lo) if lo is not None else float(block.slider_min)
-    new_hi = float(hi) if hi is not None else float(block.slider_max)
+    new_lo, new_hi = (float(lo) if lo is not None else float(block.slider_min)), (float(hi) if hi is not None else float(block.slider_max))
     if new_lo >= new_hi:
         raise RefusalError("slider_min must be strictly less than slider_max", code="VALIDATION")
-    if new_lo > block.slider_max:
+    if new_lo >= block.slider_max - 1e-3:
         block.slider_max, block.slider_min = new_hi, new_lo
     else:
         block.slider_min, block.slider_max = new_lo, new_hi
@@ -260,6 +278,7 @@ def apply_shape_key_edit(context, obj, operation):
             raise RefusalError("Shape keys on this mesh exceed the bounded native capability", code="LIMIT_EXCEEDED")
         if key is None:
             basis = obj.shape_key_add(name="Basis", from_mix=False)
+            basis.value = 0.0
             key = context.track_id(mesh.shape_keys)
             block = basis if name == "Basis" else obj.shape_key_add(name=name, from_mix=bool(params["from_mix"]))
         else:
@@ -268,11 +287,15 @@ def apply_shape_key_edit(context, obj, operation):
             raise RefusalError(f"Shape key name {name!r} was suffixed to {block.name!r}", code="VALIDATION")
         if params.get("slider_min") is not None or params.get("slider_max") is not None:
             _set_key_range(block, params.get("slider_min"), params.get("slider_max"))
-        if params.get("value") is not None and block != key.reference_key:
-            val = float(params["value"])
-            if not block.slider_min <= val <= block.slider_max:
-                raise RefusalError("Shape key value lies outside slider range", code="VALIDATION")
-            block.value = val
+        if block != key.reference_key:
+            if params.get("value") is not None:
+                val = float(params["value"])
+                if not block.slider_min <= val <= block.slider_max:
+                    raise RefusalError("Shape key value lies outside slider range", code="VALIDATION")
+                block.value = val
+            else:
+                # Angelo 4.0 defaults shape_key_add() to 0.0 (clamped to slider range); clamp defensively here too.
+                block.value = max(float(block.slider_min), min(float(block.slider_max), 0.0))
         extra["value"] = float(block.value)
     elif op == "REMOVE":
         block = _require_key_block(key, name)
@@ -444,18 +467,11 @@ def apply_fcurve_edit(context, obj, operation):
                 if idx not in kept:
                     fc.keyframe_points.remove(fc.keyframe_points[idx]); kf_edited += 1
             fc.update()
-
     out = _readback(obj, operation, fcurves_edited=len(curves), keyframes_edited=kf_edited,
                     fmodifiers_count=sum(len(fc.modifiers) for fc in curves))
-    out["operation"] = op
-    return out
-
-
+    out["operation"] = op; return out
 _DISPATCH = {"mesh_loop_cut": apply_mesh_loop_cut, "mesh_remesh": apply_mesh_remesh,
              "shape_key_edit": apply_shape_key_edit, "fcurve_edit": apply_fcurve_edit}
-
-
 def apply_v330_mesh_pipeline_op(context, obj, operation):
-    """Dispatch Wave 2C-2 mesh pipeline and F-curve verbs."""
     fn = _DISPATCH.get(operation["kind"])
     return fn(context, obj, operation) if fn is not None else None

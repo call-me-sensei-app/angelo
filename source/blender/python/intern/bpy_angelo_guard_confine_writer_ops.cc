@@ -34,7 +34,8 @@ std::string operator_absolute_path(const char *value)
 {
   char path[FILE_MAX];
   STRNCPY(path, value);
-  BLI_path_abs(path, BKE_main_blendfile_path_from_global());
+  const std::string document = global_blendfile_path();
+  BLI_path_abs(path, document.c_str());
   return path;
 }
 
@@ -46,8 +47,8 @@ static bool angelo_may_write(const char *value)
     return true;
   }
   const std::string path = operator_absolute_path(value);
-  const char *document = BKE_main_blendfile_path_from_global();
-  if (document != nullptr && document[0] != '\0' && BLI_path_cmp(document, path.c_str()) == 0) {
+  const std::string document = global_blendfile_path();
+  if (!document.empty() && BLI_path_cmp(document.c_str(), path.c_str()) == 0) {
     return true; /* Saving the open document to its own path. */
   }
   return may_write(path);

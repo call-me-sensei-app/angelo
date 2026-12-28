@@ -25,17 +25,14 @@ No Blender here; ``capabilities_host`` passes what the build has.
 
 import copy
 
-from .feature_guide_types import H, U, Guide  # noqa: F401  (Guide, H, U: the guide modules' shared names)
+from .feature_guide_types import H, U, Guide  # noqa: F401
 from .feature_guide_scene import SCENE_GUIDES
 from .feature_guide_v230 import V230_GUIDES
+from .feature_guide_v400 import V400_GUIDES
 
 DOCUMENT = "features"   # doc/angelo/features.rst: the people's guide to every entry here.
-
-
 EXAMPLES_NOTE = ("Ids and handles in examples are placeholders: connection_id and model from angelo_studio_catalog, "
                  "attachment and asset ids from the chat and angelo_studio_list, handles from the observation.")
-
-
 # The engine link's tools, in its FEATURES entry only where this launch offers them (lookup).
 ENGINE_LINK_TOOLS_SENTENCE = (
     "Once it is on: angelo_engine_link_status (read) and angelo_engine_link (deferred): OPEN asks the person on the "
@@ -144,12 +141,13 @@ GUIDES = (
               "connection_id": U, "model": "trellis-2", "prompt": "the object in the photo",
               "references": [{"source": "ATTACHMENT", "id": U}]}},),
           suggest="The person has a photo or concept picture of an object they want in 3D."),
-    Guide("render_engine", "Render engine switcher (EEVEE, Cycles Preview / Final)",
-          "Chooses the engine F12, Render Animation and render jobs use; Cycles' Preview and Final set its samples "
-          "and denoising and use the GPU.",
+    Guide("render_engine", "Render engine switcher (EEVEE, Cycles Preview / Final, Unreal 5.9)",
+          "Chooses the engine F12, Render Animation and render jobs use: EEVEE, Cycles Preview/Final (GPU), "
+          "Workbench, or Angelo's built-in Unreal 5.9 (ANGELO_UNREAL) RenderEngine driving a local UE 5.9 worker.",
           "Director's top bar engine button; chat bar §1; Render > Render Engine.",
           "angelo_scene_program property_set on the scene handle (scene_settings.handle) with render.engine "
-          "(BLENDER_EEVEE, CYCLES); Cycles samples and device in the same values. angelo_scene_settings reads it.",
+          "(BLENDER_EEVEE, CYCLES, ANGELO_UNREAL); Cycles samples and device in the same values. "
+          "angelo_scene_settings reads it and lists available_engines (including Unreal 5.9 readiness).",
           paths=(('Create', 'Render Engine'),),
           menu=("render_engine",), doc="render_engines", heading="Render engines and AI render",
           examples=({"operation": {"kind": "property_set", "target": H, "parameters": {
@@ -224,6 +222,7 @@ GUIDES = (
           suggest="Words alone leave it unclear which part of a picture or the 3D view the person means."),
     *SCENE_GUIDES,   # Scene, modelling, UV and rigging tools (feature_guide_scene.py), in this place of the order.
     *V230_GUIDES,    # v2.3.0 Anime, Hand Grab and Shape Key Toolkit cards (feature_guide_v230.py).
+    *V400_GUIDES,    # v4.0.0 Unreal 5.9 RenderEngine guide (feature_guide_v400.py).
     Guide("openpbr_fx", "OpenPBR, MaterialX & POM (surface presets, .mtlx I/O & parallax relief)",
           "Physically-based OpenPBR Surface presets (skin, metals, gemstones, porcelain), MaterialX .mtlx import/export, and ray-marched Parallax Occlusion Mapping.",
           "Chat bar §1, View > Angelo, or F3 > OpenPBR, MaterialX & POM: corner card with preset swatches, roughness/coat/POM sliders, and .mtlx export.",
@@ -241,63 +240,63 @@ GUIDES = (
     Guide("mograph_fields", "Fields & Motion Graphics (cloners, effectors, falloff fields, Voronoi & 3D text)",
           "Stackable 3D falloff fields, Grid/Radial/Linear/Honeycomb/Packing Cloners with Effectors, Voronoi fracture, path tracers, and 3D Motion Text.",
           "Chat bar §1, View > Angelo, or F3 > Fields & Motion Graphics: corner card with cloner/effector/field pickers, count/radius sliders, and editable 3D text.",
-          "angelo_scene_program operations mograph_field_stack, mograph_cloner_effector, voronoi_fracture, mograph_tracer, and motion_text_3d; or bpy.ops.angelo.mograph_fields_card.",
+          "angelo_scene_program operations mograph_field_stack, mograph_cloner_effector, voronoi_fracture, mograph_tracer, motion_text_3d, and audio_spectrum_ops (WAV/MP3/OGG/FLAC FFT spectrum, beat/BPM & F-Curve bake); or bpy.ops.angelo.mograph_fields_card.",
           paths=(('Model', 'Fields & Motion Graphics'),), examples=({"operation": {"kind": "mograph_cloner_effector", "target": H, "parameters": {"mode": "GRID", "count_x": 3, "count_y": 3}}},),
           menu=("mograph_fields",), doc="volume_array", heading="Volume, Array & Metric UV", requires=("angelo.mograph_fields_card",),
           suggest="The person wants Cinema-style fields, cloners, effectors, motion path tracers, Voronoi splits, or 3D motion text."),
     Guide("pro_scene", "Scene Groups, Primitives & Splines (pivot groups, live primitives, poly stack & splines)",
           "Transformable pivot groups, live parametric primitives (gear, stairs, capsule), instanced modifier syncing, procedural quad chamfer/weighted normals, and 2D spline tools.",
           "Chat bar §1, View > Angelo, or F3 > Scene Groups, Primitives & Splines: corner card with primitive/poly/spline controls and group editing.",
-          "angelo_scene_program operations scene_group_object, live_primitive_update, instanced_modifier_sync, multi_object_property_edit, spline_pro_ops, edit_poly_stack, modular_rail_sweep, and frustum_scatter; or bpy.ops.angelo.pro_scene_card.",
+          "angelo_scene_program operations scene_group_object, live_primitive_update, instanced_modifier_sync, multi_object_property_edit, spline_pro_ops, edit_poly_stack, modular_rail_sweep, frustum_scatter, dcc_parity_tools (Preserve UVs, Soft Heatmap, Basepoint Snap, Live Boolean Cutters, Modifier Move/Isolate, Shader Node Preview), roads_facades_ops (RMF roads/intersections, grading & RailClone modular facades), and crowd_studio_ops (10K-agent GN crowds, 10 formations, Road Sidewalks, GPU RVO2, Teams & VAT export); or bpy.ops.angelo.pro_scene_card.",
           paths=(('Model', 'Scene Groups, Primitives & Splines'),), examples=({"operation": {"kind": "live_primitive_update", "target": H, "parameters": {"primitive_type": "GEAR", "size": 1.2}}},),
           menu=("pro_scene",), doc="native_coverage", heading="Volume, Array & Metric UV", requires=("angelo.pro_scene_card",),
           suggest="The person wants pivot groups, live parametric primitives, synced modifiers, quad chamfer/weighted normals, or spline sweeps/offsets."),
-    Guide("skin_voxel", "Geodesic Skinning & Playback (voxel heat binding, weight layers & cached playback)",
-          "Solid geodesic voxel skin binding without cross-limb bleed, non-destructive skin weight layers with X-mirror, and background timeline playback caching.",
-          "Chat bar §1, View > Angelo, or F3 > Geodesic Skinning & Playback: corner card with voxel grid, bind mode, max influences, falloff, and cache warmup.",
-          "angelo_scene_program operations skin_voxel_bind, skin_weight_layer, and playback_cache_manage; or bpy.ops.angelo.skin_voxel_card.",
+    Guide("skin_voxel", "Geodesic Skinning, Twist Ramp & Correctives (voxel binding, weight layers, limb twist & corrective bones)",
+          "Solid geodesic voxel skin binding without cross-limb bleed, non-destructive skin weight layers with X-mirror, coil-spring limb twist-bone splitting/adoption with anisotropic edge-loop weight ramps, automated game-ready corrective bones (glutes, hips/crotch, elbows, knees, shoulders, wrists), and background timeline playback caching.",
+          "Chat bar §1, View > Angelo, or F3 > Geodesic Skinning & Playback: corner card with Bind & Cache and Twist & Correctives tabs.",
+          "angelo_scene_program operations skin_voxel_bind, skin_weight_layer, playback_cache_manage, and twist_corrective_ops (INSPECT, DIAGNOSE, PLAN, BUILD_TWIST, ADOPT_TWIST, SMOOTH_RAMP, BUILD_CORRECTIVES, VALIDATE_DEFORM, BAKE, REMOVE); or bpy.ops.angelo.skin_voxel_card.",
           paths=(('Rig', 'Geodesic Skinning & Playback'),), examples=({"operation": {"kind": "skin_voxel_bind", "target": H, "parameters": {"armature": H[:-1] + "2", "voxel_resolution": 24}}},),
           menu=("skin_voxel",), doc="rigging", heading="Rigging: Rig from Markers, retarget, game rigs and IK", requires=("angelo.skin_voxel_card",),
-          suggest="The person wants clean geodesic voxel skinning, layered skin weights, or background timeline caching."),
+          suggest="The person wants clean geodesic voxel skinning, layered skin weights, forearm/limb twist weight ramping, game-ready corrective bones, or background timeline caching."),
     Guide("v27_physics", "Multi-Physics, Fracture & World (cloth/hair/rigid, MLS-MPM, fracture, erosion & sculpt layers)",
           "Coupled cloth/hair/rigid/soft-body simulation with tearing, MLS-MPM snow/sand/mud continuum physics, material-aware fracture, hydraulic terrain erosion, crowds, and sculpt layers.",
           "Chat bar §1, View > Angelo, or F3 > Multi-Physics, Fracture & World: corner card with fracture/MPM/cloth selectors, frame/substep/shard sliders, and terrain/sculpt tools.",
-          "angelo_scene_program operations multiphysics_coupled_sim, material_fracture_sim, mpm_continuum_sim, terrain_erosion_sim, crowd_navmesh_sim, and sculpt_layer_ops; or bpy.ops.angelo.v27_physics_card.",
+          "angelo_scene_program operations multiphysics_coupled_sim, material_fracture_sim, mpm_continuum_sim, terrain_erosion_sim, crowd_navmesh_sim (legacy cones; prefer crowd_studio_ops for production instanced crowds), and sculpt_layer_ops; or bpy.ops.angelo.v27_physics_card.",
           paths=(('Model', 'Multi-Physics, Fracture & World'),), examples=({"operation": {"kind": "material_fracture_sim", "target": H, "parameters": {"material_type": "CONCRETE_RUBBLE", "shard_count": 12}}},),
           menu=("v27_physics",), doc="game_physics", heading="Game physics for game engines", requires=("angelo.v27_physics_card",),
           suggest="The person wants coupled multi-physics, tearing cloth, wood/glass/concrete fracture, MLS-MPM snow/sand, terrain erosion, crowds, or sculpt layers."),
-    Guide("v27_char", "Creature Rig, Groom, Flesh & Time Editor (neural deformer, mesh-to-hair, creature rigs & clips)",
-          "Non-humanoid creature auto-rigging and locomotion, hair/fur/feather grooming, mesh-to-hair strand/card conversion, local neural deformers, dynamic flesh inertia, and clip Time Editor root-motion stitching.",
-          "Chat bar §1, View > Angelo, or F3 > Creature Rig, Groom, Flesh & Time: corner card with creature/groom/tissue controls, ONNX export, and Time Editor clip stitching.",
-          "angelo_scene_program operations creature_rig_locomotion, groom_stack_ops, mesh_to_hair_groom, neural_deformer_ops, flesh_dynamic_sim, and time_editor_clips; or bpy.ops.angelo.v27_char_card.",
+    Guide("v27_char", "Creature Rig, Groom, Hair Sim, Flesh & Time Editor (neural deformer, strand hair collision, creature rigs & clips)",
+          "Non-humanoid creature auto-rigging and locomotion, hair/fur/feather grooming, mesh-to-hair strand/card conversion, Blender 5.3 XPBD strand hair dynamics & finger/mesh collision, local neural deformers, dynamic flesh inertia, and clip Time Editor root-motion stitching.",
+          "Chat bar §1, View > Angelo, or F3 > Creature Rig, Groom, Flesh & Time: corner card with creature/groom/tissue controls, Hair Sim tab (Silk/Natural/Coarse/Styled presets, colliders, Hand-Sweep Test), ONNX export, and Time Editor clip stitching.",
+          "angelo_scene_program operations creature_rig_locomotion, groom_stack_ops, mesh_to_hair_groom, hair_dynamics_sim, neural_deformer_ops, flesh_dynamic_sim, and time_editor_clips; or bpy.ops.angelo.v27_char_card.",
           paths=(('Rig', 'Creature Rig, Groom, Flesh & Time'),), examples=({"operation": {"kind": "creature_rig_locomotion", "target": H, "parameters": {"creature_type": "QUADRUPED", "leg_count": 4}}},),
           menu=("v27_char",), doc="flesh", heading="Flesh", requires=("angelo.v27_char_card",),
-          suggest="The person wants quadruped/winged/serpentine creature rigs, mesh-to-hair groom conversion, neural deformers, dynamic tissue inertia, or root-motion clip stitching."),
+          suggest="The person wants strand hair dynamics/collision with hands or body, quadruped/winged/serpentine creature rigs, mesh-to-hair groom conversion, neural deformers, dynamic tissue inertia, or root-motion clip stitching."),
     Guide("v30_fluids", "Fluids, Particles & Expressions (smoke, fire, OpenVDB, PBF liquids, particles & math nodes)",
           "Sparse 3D smoke/fire with OpenVDB export, incompressible PBF liquid meshing with rigid/cloth coupling, field-driven particles, and inline Geometry Nodes math expressions.",
           "Chat bar §1, View > Angelo, or F3 > Fluids, Particles & Expressions: corner card with fire/smoke presets, grid/particle/frame/buoyancy sliders, editable math expression, and output folder.",
-          "angelo_scene_program operations fluid_smoke_fire_sim, fluid_liquid_sim, field_particle_sim, and geonodes_math_expr; or bpy.ops.angelo.v30_fluids_card.",
+          "angelo_scene_program operations fluid_smoke_fire_sim, fluid_liquid_sim, field_particle_sim, geonodes_math_expr, sim_cache_manage, fluid_whitewater_sim, and fluid_vdb_sequence; or bpy.ops.angelo.v30_fluids_card.",
           paths=(('Model', 'Fluids, Particles & Expressions'),), examples=({"operation": {"kind": "fluid_smoke_fire_sim", "target": H, "parameters": {"sim_mode": "FIRE_EXPLOSION", "grid_res": 18}}},),
           menu=("v30_fluids",), doc="native_coverage", heading="Volume, Array & Metric UV", requires=("angelo.v30_fluids_card",),
           suggest="The person wants 3D smoke, fire, OpenVDB volumes, PBF liquids, field-driven particles, or math expression Geometry Nodes."),
     Guide("v30_pipeline", "Pipeline, USD & Deep EXR (OpenUSD stage, batch flows, wedges, proxies & Deep EXR)",
           "Live non-destructive OpenUSD stage syncing, batch pipeline flows, parameter wedging DAGs, .angelo-asset packaging, heavy-scene proxies, sparse undo, and Deep EXR compositor exchange.",
           "Chat bar §1, View > Angelo, or F3 > Pipeline, USD & Deep EXR: corner card with proxy threshold, Deep EXR slices/range, output folder, USD sync, and sparse undo controls.",
-          "angelo_scene_program operations usd_stage_edit, batch_pipeline_flow, heavy_scene_perf, deep_exr_exchange, wedge_dependency_graph, digital_asset_package, scene_checkpoint, and scene_verify_snapshot; or bpy.ops.angelo.v30_pipeline_card.",
+          "angelo_scene_program operations usd_stage_edit, batch_pipeline_flow, heavy_scene_perf, deep_exr_exchange, wedge_dependency_graph, digital_asset_package, scene_checkpoint, scene_verify_snapshot, gsplat_studio_ops (3DGS SOR floater cleanup, camera lasso crop, AgX SH0 calibration & shadow catcher), and vfx_shot_ops (VFX_PIPE tab: OCIO/ACES audit & fix, Log plate ingest/CDL/Macbeth 24, 2.5D feathered projection, median clean-plate, 3DGS set extension); or bpy.ops.angelo.v30_pipeline_card.",
           paths=(('Render', 'Pipeline, USD & Deep EXR'),), examples=({"operation": {"kind": "heavy_scene_perf", "target": H, "parameters": {"operation": "PROXY_OPTIMIZE", "poly_threshold": 5000}}},),
           menu=("v30_pipeline",), doc="engine_export", heading="Engine export and the native FBX import", requires=("angelo.v30_pipeline_card",),
           suggest="The person wants OpenUSD stages, batch asset processing, heavy-scene proxies, sparse undo, or Deep EXR compositor exports."),
     Guide("game_dev", "Game Dev Studio (cage PBR bake, UV/trim sheets, LODs, collision hulls, preflight & live engine link)",
           "Dedicated game-asset toolkit: inflated-cage PBR map baking, lightmap UV2/texel density/trim-sheet/ORM tools, LOD chains and octahedral impostors, convex collision hulls, pre-export asset checks, and live Unity/Unreal/Godot procedural asset link.",
           "F3 > Game Dev Studio, View > Angelo, Studio Command Palette, or alongside pipeline tools at chat bar §1.",
-          "angelo_scene_program operations game_cage_bake, game_uv_kit, game_lod_impostor, game_collision_hulls, game_preflight_export, and engine_asset_link; or bpy.ops.angelo.game_dev_card.",
+          "angelo_scene_program operations game_cage_bake, game_uv_kit, game_lod_impostor, game_collision_hulls, game_preflight_export, engine_asset_link, vat_livelink_ops, game_ready_pipeline (SH albedo delighting, safe cage bake & Unreal/Unity/Godot ORM/MaskMap pack), bake_skew_cage_ops (Marmoset-grade paintable skew & offset cage), and shader_translate_ops (UE5/Unity/Godot/Three.js shader translator & fallback baking); or bpy.ops.angelo.game_dev_card.",
           paths=(('Inspect', 'Game Dev Studio'),), examples=({"operation": {"kind": "game_cage_bake", "target": H, "parameters": {"cage_offset_m": 0.05, "resolution": 256}}},),
           menu=("game_dev",), doc="engine_export", heading="Engine export and the native FBX import", requires=("angelo.game_dev_card",),
           suggest="The person prepares game assets needing cage bakes, LOD chains, impostors, collision hulls, lightmap UV2/trim sheets, preflight checks, or live engine link sync."),
     Guide("arch_cad", "CAD & Architecture Studio (STEP/IGES/DXF/3DM import, BIM, IFC 4.3, section cuts, 2D plans & NOAA sun)",
           "Dedicated CAD & OpenBIM studio: STEP/IGES/DXF/DWG/3DM import with live dimensions, Geometry Nodes attribute heatmap/vector inspection, parametric walls/slabs/roofs/openings/stairs, IFC 4.3 I/O, live 3D section cut with poche, 2D vector drawings, and NOAA solar/daylight heatmaps.",
           "F3 > CAD & Architecture Studio, View > Angelo, Studio Command Palette, or alongside scene modeling tools at chat bar §1.",
-          "angelo_scene_program operations cad_import_ops, attribute_visualizer, arch_bim_build, arch_ifc_io, arch_2d_drawing, arch_sun_study, and arch_site_context; or bpy.ops.angelo.arch_cad_card.",
+          "angelo_scene_program operations cad_import_ops, attribute_visualizer, arch_bim_build, arch_ifc_io, arch_2d_drawing, arch_sun_study, arch_site_context, arch_interior_suite, print_prep_ops, product_viz_ops, cad_sketcher_ops, and lidar_scan_ops (3MF/Maker Kit/Gridfinity, FEFCO dielines/exploded views, 2D parametric CAD sketcher & feature tree, georeferenced .LAS/.XYZ/.PTS + .E57 inspect LiDAR & Scan-to-BIM); or bpy.ops.angelo.arch_cad_card.",
           paths=(('Model', 'CAD & Architecture Studio'),), examples=({"operation": {"kind": "arch_bim_build", "target": H, "parameters": {"element_type": "WALL", "element_name": "NorthWall", "height_m": 3.0}}},),
           menu=("arch_cad",), doc="native_coverage", heading="Volume, Array & Metric UV", requires=("angelo.arch_cad_card",),
           suggest="The person imports CAD files (STEP/IGES/DXF/DWG/3DM), inspects Geometry Nodes attributes, builds BIM architecture, exchanges IFC, cuts 3D sections, exports 2D plans, or runs sun/daylight studies."),

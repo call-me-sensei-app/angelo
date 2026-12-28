@@ -240,36 +240,88 @@ def sync_compositor_light_mixer(scene, view_layer=None, neutral=False, track_id=
     }
 
 
-def setup_light_groups(scene, view_layer=None, assign_all_lights=True):
-    """Assign each light (and World) to a Cycles Light Group and record non-destructive baselines."""
+MAX_SAFE_LIGHT_GROUPS = 16
+
+
+def _bucket_label_for_light(obj, scene):
+    root_col = getattr(scene, "collection", None)
+    for col in getattr(obj, "users_collection", ()) or ():
+        if col is not None and col is not root_col and getattr(col, "name", ""):
+            return sanitize_group_label(f"Col_{col.name}")
+    return sanitize_group_label(f"Type_{str(getattr(getattr(obj, 'data', None), 'type', 'LIGHT') or 'LIGHT').title()}")
+
+
+def _record_baseline(store, key, glabel, energy, col):
+    rec = {"group": glabel, "energy": float(energy), "color": [float(col[0]), float(col[1]), float(col[2])]}
+    if key not in store["light_baselines"]:
+        store["light_baselines"][key] = rec
+    else:
+        store["light_baselines"][key]["group"] = glabel
+    if key not in store["initial_baselines"]:
+        b = store["light_baselines"][key]
+        store["initial_baselines"][key] = dict(b, color=list(b["color"]))
+    else:
+        store["initial_baselines"][key]["group"] = glabel
+
+
+def setup_light_groups(scene, view_layer=None, assign_all_lights=True, max_groups=MAX_SAFE_LIGHT_GROUPS):
+    """Assign each light (and World) to a Cycles Light Group with OOM-safe bucketing on massive scenes."""
     vl = view_layer or (scene.view_layers[0] if scene.view_layers else None)
     store = load_mixer_store(scene)
     assigned = []
+    light_objs = [o for o in scene.objects if o.type == "LIGHT" and o.data is not None]
+    cap = max(1, int(max_groups)) if max_groups is not None else MAX_SAFE_LIGHT_GROUPS
+    # Reserve 1 slot for LG_World so total lightgroups never exceed cap!
+    has_world = scene.world is not None
+    light_cap = max(1, cap - 1) if (has_world and cap > 1) else cap
+    should_bucket = len(light_objs) > light_cap
+    bucketed = False
+    hero_names = set()
+    overflow_label = "LG_Fill_Other"
+    if should_bucket:
+        # Rank SUN lights first as heroes, then highest-energy lamps (never drops low-wattage SUN!).
+        ranked = sorted(
+            light_objs,
+            key=lambda o: (
+                0 if str(getattr(o.data, "type", "")).upper() == "SUN" else 1,
+                -float(getattr(o.data, "energy", 0.0) or 0.0),
+                o.name,
+            ),
+        )
+        # Keep hero slots bounded so overflow_label always has its own dedicated slot (never merges into hero/World)
+        max_heroes = max(1, min(light_cap - 1, max(1, light_cap // 2), 6)) if light_cap > 1 else 0
+        hero_names = {o.name for o in ranked[:max_heroes]}
 
-    for obj in scene.objects:
-        if obj.type != "LIGHT" or obj.data is None:
-            continue
+    for obj in light_objs:
         cur_lg = getattr(obj, "lightgroup", "") or ""
-        glabel = cur_lg if (cur_lg and not assign_all_lights) else (cur_lg or sanitize_group_label(obj.name))
+        if cur_lg and not assign_all_lights:
+            glabel = cur_lg
+        elif should_bucket and obj.name not in hero_names:
+            glabel = _bucket_label_for_light(obj, scene)
+            bucketed = True
+        else:
+            glabel = cur_lg or sanitize_group_label(obj.name)
+
+        non_world_count = sum(1 for g in store["order"] if g != "LG_World")
+        reserve_for_overflow = 1 if (should_bucket and overflow_label not in store["channels"] and light_cap > 1) else 0
+        if glabel not in store["channels"] and non_world_count >= max(1, light_cap - reserve_for_overflow):
+            type_lbl = sanitize_group_label(f"Type_{str(getattr(obj.data, 'type', 'Other')).title()}")
+            if type_lbl in store["channels"]:
+                glabel = type_lbl
+            elif light_cap > 1:
+                glabel = overflow_label
+            elif store["order"]:
+                glabel = next((g for g in reversed(store["order"]) if g != "LG_World"), overflow_label)
+            else:
+                glabel = overflow_label
+            bucketed = True
         if vl is not None:
             _ensure_view_layer_lightgroup(vl, glabel)
         if hasattr(obj, "lightgroup"):
             obj.lightgroup = glabel
-        if obj.name not in store["light_baselines"]:
-            col = obj.data.color
-            rec = {"group": glabel, "energy": float(obj.data.energy), "color": [float(col[0]), float(col[1]), float(col[2])]}
-            store["light_baselines"][obj.name] = rec
-            if obj.name not in store["initial_baselines"]:
-                store["initial_baselines"][obj.name] = dict(rec, color=list(rec["color"]))
-        else:
-            store["light_baselines"][obj.name]["group"] = glabel
-            if obj.name not in store["initial_baselines"]:
-                b = store["light_baselines"][obj.name]
-                store["initial_baselines"][obj.name] = dict(b, color=list(b["color"]))
-            else:
-                store["initial_baselines"][obj.name]["group"] = glabel
+        col = obj.data.color
+        _record_baseline(store, obj.name, glabel, obj.data.energy, col)
         if glabel not in store["channels"]:
-            col = obj.data.color
             store["channels"][glabel] = default_channel(glabel, float(obj.data.energy), (col[0], col[1], col[2]))
             store["order"].append(glabel)
         assigned.append({"light": obj.name, "group": glabel})
@@ -283,20 +335,21 @@ def setup_light_groups(scene, view_layer=None, assign_all_lights=True):
         bg = _world_bg_node(scene.world)
         w_energy = float(bg.inputs["Strength"].default_value) if bg is not None else 1.0
         w_col = bg.inputs["Color"].default_value if bg is not None else getattr(scene.world, "color", (0.1, 0.1, 0.1))
-        if "__WORLD__" not in store["light_baselines"]:
-            w_rec = {"group": wg, "energy": w_energy, "color": [float(w_col[0]), float(w_col[1]), float(w_col[2])]}
-            store["light_baselines"]["__WORLD__"] = w_rec
-            if "__WORLD__" not in store["initial_baselines"]:
-                store["initial_baselines"]["__WORLD__"] = dict(w_rec, color=list(w_rec["color"]))
-        elif "__WORLD__" not in store["initial_baselines"]:
-            wb = store["light_baselines"]["__WORLD__"]
-            store["initial_baselines"]["__WORLD__"] = dict(wb, color=list(wb["color"]))
+        _record_baseline(store, "__WORLD__", wg, w_energy, w_col)
         if wg not in store["channels"]:
             store["channels"][wg] = default_channel(wg, w_energy, (w_col[0], w_col[1], w_col[2]), is_world=True)
             store["order"].append(wg)
 
     save_mixer_store(scene, store)
-    return {"groups": list(store["order"]), "assigned": assigned, "group_count": len(store["order"])}
+    r = getattr(scene, "render", None)
+    rx = int(getattr(r, "resolution_x", 1920) or 1920)
+    ry = int(getattr(r, "resolution_y", 1080) or 1080)
+    pct = max(1, int(getattr(r, "resolution_percentage", 100) or 100)) / 100.0
+    est_pass_mb = round(len(store["order"]) * (rx * pct) * (ry * pct) * 16.0 / (1024.0 * 1024.0), 2)
+    return {
+        "groups": list(store["order"]), "assigned": assigned, "group_count": len(store["order"]),
+        "light_count": len(light_objs), "bucketed": bucketed, "max_groups": cap, "estimated_pass_mb": est_pass_mb,
+    }
 
 
 def _resolve_channel_key(store, group_name):
@@ -329,12 +382,9 @@ def list_light_groups(scene, live_lights=None):
         ch = store["channels"][g]
         l_count = counts.get(g, 1 if ch.get("is_world") else 0)
         entries.append({
-            "name": g,
-            "light_count": int(l_count),
-            "gain_ev": round(float(ch.get("ev", 0.0)), 4),
+            "name": g, "light_count": int(l_count), "gain_ev": round(float(ch.get("ev", 0.0)), 4),
             "temp_k": int(tint_rgb_to_temp_k(ch.get("tint"))),
-            "mute": bool(ch.get("muted", False)),
-            "solo": bool(ch.get("solo", False)),
+            "mute": bool(ch.get("muted", False)), "solo": bool(ch.get("solo", False)),
         })
     return {"groups": list(store["order"]), "group_count": len(entries), "channels": entries}
 
@@ -429,10 +479,7 @@ def push_mixer_to_scene_lights(scene):
             store["light_baselines"]["__WORLD__"] = {"group": "LG_World", "energy": float(strength), "color": [float(color[0]), float(color[1]), float(color[2])]}
 
     for ch in channels.values():
-        ch["ev"] = 0.0
-        ch["tint"] = [1.0, 1.0, 1.0, 1.0]
-        ch["muted"] = False
-        ch["solo"] = False
+        ch["ev"], ch["tint"], ch["muted"], ch["solo"] = 0.0, [1.0, 1.0, 1.0, 1.0], False, False
 
     save_mixer_store(scene, store)
     if _has_managed_compositor_mixer(scene):
@@ -447,10 +494,7 @@ def reset_mixer(scene):
     if initial:
         store["light_baselines"] = {k: dict(v, color=list(v.get("color") or (1.0, 1.0, 1.0))) for k, v in initial.items()}
     for ch in store["channels"].values():
-        ch["ev"] = 0.0
-        ch["tint"] = [1.0, 1.0, 1.0, 1.0]
-        ch["muted"] = False
-        ch["solo"] = False
+        ch["ev"], ch["tint"], ch["muted"], ch["solo"] = 0.0, [1.0, 1.0, 1.0, 1.0], False, False
     save_mixer_store(scene, store)
     return push_mixer_to_scene_lights(scene)
 

@@ -330,6 +330,8 @@ def setup(obj):
     added = modifier is None
     if added:
         modifier = obj.modifiers.new(logic.MODIFIER_NAME, 'FLESH')
+        from .studios.body_jiggle.gn_builder import enforce_modifier_order
+        enforce_modifier_order(obj)
     measure(obj, size_smoothing=added)
     return modifier
 

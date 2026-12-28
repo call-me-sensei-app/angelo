@@ -13,7 +13,7 @@ from . import batch_spec, stage_copy
 from .action_batch import COPIES as _BATCH_COPIES
 from .action_budget import _update_stage, assert_evaluation_budget
 from .action_object_management import DUPLICABLE, _extras, _membership
-from .action_schema_types import MAX_EVALUATED_VERTICES, MAX_OPERATIONS
+from .action_schema_types import MAX_EDGES, MAX_EVALUATED_VERTICES, MAX_FACES, MAX_OPERATIONS, MAX_VERTICES
 from .mesh_from_data_ops import apply_inline_material, apply_inline_parent, stage_collection_link
 from .program_names import current_name, name_created, park_temporary_names, rename_new_object
 from .refusal_codes import RefusalError
@@ -227,6 +227,9 @@ def apply_repeat(context, operation):
         if eval_v * created_count > MAX_OPERATIONS * MAX_EVALUATED_VERTICES:
             raise RefusalError("repeat EVALUATED_TOO_LARGE: copies exceed staged evaluation budget", code="LIMIT_EXCEEDED")
 
+    if bool(params.get("merge")) and created_count > 0:
+        return _apply_merged_repeat(context, params, plan, source_obj, template_mesh, prim_spec, base_name)
+
     planned_names = [entry["name"] for entry in plan]
     if any(entry["alias"] and entry["alias"] in context.aliases for entry in plan):
         raise RefusalError("repeat ALIAS_TAKEN: an instance alias is already defined in this program", code="VALIDATION")
@@ -322,4 +325,73 @@ def apply_repeat(context, operation):
         "bounds": bounds,
         "aliases": created_aliases,
         "instance_of": linked,
+    }
+
+
+def _apply_merged_repeat(context, params, plan, source_obj, template_mesh, prim_spec, base_name):
+    """Combine all repeated mesh instances into one single staged mesh object (avoids N-object bloat)."""
+    if source_obj is not None:
+        if source_obj.type != "MESH" or source_obj.data is None:
+            raise RefusalError("repeat merge=true requires a MESH source or inline primitive", code="VALIDATION")
+        src_mesh = source_obj.data
+        src_basis = source_obj.matrix_basis.copy()
+    else:
+        src_mesh = template_mesh
+        src_basis = Matrix.Identity(4)
+    n = len(plan)
+    if (len(src_mesh.vertices) * n > MAX_VERTICES or len(src_mesh.edges) * n > MAX_EDGES
+            or len(src_mesh.polygons) * n > MAX_FACES):
+        raise RefusalError("repeat merge=true exceeds native single-mesh topology limits", code="LIMIT_EXCEEDED")
+    obj_name = str(params.get("name") or base_name or "RepeatMerged")[:63]
+    raw_alias = params.get("alias")
+    alias = str(raw_alias).lstrip("$").strip() if isinstance(raw_alias, str) and raw_alias.strip() else None
+    if alias and f"${alias}" in context.aliases:
+        raise RefusalError(f"repeat ALIAS_TAKEN: ${alias} is already defined in this program", code="VALIDATION")
+    merged_mesh = context.track_id(bpy.data.meshes.new(obj_name + " Mesh"))
+    if source_obj is not None and getattr(src_mesh, "materials", None):
+        for mat in src_mesh.materials:
+            merged_mesh.materials.append(mat)
+    bm = bmesh.new()
+    try:
+        low, high = [float("inf")] * 3, [float("-inf")] * 3
+        for entry in plan:
+            loc, rot_deg, scl = entry["location"], entry["rotation_deg"], entry["scale"]
+            xform = Matrix.LocRotScale(Vector(loc), Euler([math.radians(a) for a in rot_deg], "XYZ"), Vector(scl)) @ src_basis
+            bm_tmp = bmesh.new()
+            try:
+                bm_tmp.from_mesh(src_mesh)
+                bm_tmp.transform(xform)
+                vmap = [bm.verts.new(v.co) for v in bm_tmp.verts]
+                for f in bm_tmp.faces:
+                    try:
+                        nf = bm.faces.new([vmap[v.index] for v in f.verts])
+                        nf.smooth = f.smooth
+                        nf.material_index = f.material_index
+                    except ValueError:
+                        pass
+            finally:
+                bm_tmp.free()
+            eff = tuple(xform.translation)
+            low = [min(a, b) for a, b in zip(low, eff)]
+            high = [max(a, b) for a, b in zip(high, eff)]
+        bm.normal_update()
+        bm.to_mesh(merged_mesh)
+        merged_mesh.update()
+    finally:
+        bm.free()
+    obj = context.track_id(bpy.data.objects.new(obj_name, merged_mesh))
+    if prim_spec is not None:
+        apply_inline_material(context, obj, merged_mesh, prim_spec.get("material"), prim_spec.get("base_color"), default_name=obj_name)
+    if params.get("parent"):
+        apply_inline_parent(context, obj, params["parent"])
+    actual_name = name_created(context, obj, obj_name, f"${alias}" if alias else None, bpy.data.objects.get, requested=bool(params.get("name")))
+    context.add_object(obj, alias)
+    if params.get("collection"):
+        stage_collection_link(context, params["collection"], f"${alias}" if alias else None, actual_name)
+    return {
+        "kind": "repeat", "target": None, "object": actual_name, "object_type": "MESH", "merged": True,
+        "pattern": params["pattern"], "created_count": 1, "instance_count": n,
+        "vertices": len(merged_mesh.vertices), "faces": len(merged_mesh.polygons),
+        "alias": f"${alias}" if alias else None,
+        "bounds": [[round(v, 6) for v in low], [round(v, 6) for v in high]],
     }

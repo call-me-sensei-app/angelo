@@ -112,22 +112,49 @@ def _read():
         return {}
 
 
-def _write(saved):
-    if _path is None or dict(saved, version=1) == _read():
-        return   # Unchanged: background runs that only read it never write it.
+def _persistent_gpu_cache_file():
+    """Cross-platform persistent cache mirror for ``render-device.json`` (no agent-package imports)."""
+    if str(os.environ.get("ANGELO_GPU_PROBE_NO_CACHE") or "").strip() == "1":
+        return None
+    override = str(os.environ.get("ANGELO_GPU_CACHE_DIR") or "").strip()
+    if override:
+        base = override
+    elif sys.platform == "darwin":
+        base = os.path.join(os.path.expanduser("~"), "Library", "Caches", "Angelo", "headless_gpu")
+    elif sys.platform == "win32":
+        root = str(os.environ.get("LOCALAPPDATA") or "").strip() or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+        base = os.path.join(root, "Angelo", "Cache", "headless_gpu")
+    else:
+        root = str(os.environ.get("XDG_CACHE_HOME") or "").strip() or os.path.join(os.path.expanduser("~"), ".cache")
+        base = os.path.join(root, "angelo", "headless_gpu")
+    return os.path.join(base, FILE)
+
+
+def _write_atomic(target_path, payload):
     temporary = None
-    try:   # Its own temporary name: several processes (parallel background renders) may write at once.
-        os.makedirs(os.path.dirname(_path), exist_ok=True)
-        handle, temporary = tempfile.mkstemp(prefix=FILE + ".", suffix=".tmp", dir=os.path.dirname(_path))
+    try:
+        os.makedirs(os.path.dirname(target_path), exist_ok=True)
+        handle, temporary = tempfile.mkstemp(prefix=FILE + ".", suffix=".tmp", dir=os.path.dirname(target_path))
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            json.dump(dict(saved, version=1), stream)
-        os.replace(temporary, _path)
+            json.dump(payload, stream)
+        os.replace(temporary, target_path)
     except OSError:
         if temporary is not None:
             try:
                 os.remove(temporary)
             except OSError:
                 pass
+
+
+def _write(saved):
+    if _path is None or dict(saved, version=1) == _read():
+        return   # Unchanged: background runs that only read it never write it.
+    payload = dict(saved, version=1)
+    _write_atomic(_path, payload)
+    if isinstance(saved.get("listed"), dict):
+        mirror = _persistent_gpu_cache_file()
+        if mirror and os.path.abspath(mirror) != os.path.abspath(_path):
+            _write_atomic(mirror, payload)
 
 
 def _build():

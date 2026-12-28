@@ -219,6 +219,8 @@ set(SRC
   dummy/dummy_batch.hh
   dummy/dummy_context.hh
   dummy/dummy_framebuffer.hh
+  dummy/dummy_storage_buffer.hh
+  dummy/dummy_uniform_buffer.hh
   dummy/dummy_vertex_buffer.hh
 
   shaders/compat/gpu_shader_compat.hh

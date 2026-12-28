@@ -86,34 +86,13 @@ def install_diagnosis_overlay(pen_points=(), seam_lines=()):
 
 
 def read_piece_physics(obj):
-    raw = obj.data.get(PIECE_PHYSICS_PROP) if (obj is not None and obj.data is not None) else None
-    default = {"elastic_shrink": 1.0, "strengthen_factor": 1.0, "piece_state": "ACTIVE"}
-    if not raw:
-        return default
-    try:
-        data = json.loads(str(raw))
-        return {
-            "elastic_shrink": max(0.5, min(1.25, float(data.get("elastic_shrink", 1.0)))),
-            "strengthen_factor": max(1.0, min(20.0, float(data.get("strengthen_factor", 1.0)))),
-            "piece_state": str(data.get("piece_state", "ACTIVE")).upper() if str(data.get("piece_state", "")).upper() in PIECE_STATES else "ACTIVE",
-        }
-    except (ValueError, TypeError):
-        return default
+    from .garment_interlining import read_piece_physics_cfg
+    return read_piece_physics_cfg(obj, PIECE_STATES)
 
 
 def set_piece_physics(obj, *, elastic_shrink=1.0, strengthen_factor=1.0, piece_state="ACTIVE"):
-    if obj is None or obj.type != "MESH" or obj.data is None:
-        raise ValueError("Piece physics requires a MESH target")
-    st = str(piece_state or "ACTIVE").upper()
-    if st not in PIECE_STATES:
-        raise ValueError(f"Unknown piece_state {piece_state!r}")
-    cfg = {
-        "elastic_shrink": round(max(0.5, min(1.25, float(elastic_shrink))), 4),
-        "strengthen_factor": round(max(1.0, min(20.0, float(strengthen_factor))), 3),
-        "piece_state": st,
-    }
-    obj.data[PIECE_PHYSICS_PROP] = json.dumps(cfg)
-    return cfg
+    from .garment_interlining import write_piece_physics_cfg
+    return write_piece_physics_cfg(obj, PIECE_STATES, elastic_shrink=elastic_shrink, strengthen_factor=strengthen_factor, piece_state=piece_state)
 
 
 def apply_pattern_edit(

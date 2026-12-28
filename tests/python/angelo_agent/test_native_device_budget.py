@@ -254,6 +254,31 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaisesRegex(device_budget.ProfileError, "polys"):
             device_budget.validate_profile(profile(polys=5))
 
+    def test_evaluate_glb_export_reports_unset_budgets_and_exceeded_warnings(self):
+        from angelo_agent import device_budget_eval
+        with tempfile.TemporaryDirectory() as empty_cfg, tempfile.TemporaryDirectory() as empty_proj:
+            unset = device_budget_eval.evaluate_glb_export(
+                figure(), profile_id="phone-ios-60fps", project_dir=empty_proj, config_dir=empty_cfg,
+            )
+        self.assertIsNone(unset["passed"])
+        self.assertEqual(unset["status"], "no_budget_set")
+        self.assertEqual(unset["findings"][0]["code"], "device_budget_unset")
+        self.assertEqual(unset["findings"][0]["severity"], "info")
+
+        with tempfile.TemporaryDirectory() as empty_cfg, tempfile.TemporaryDirectory() as proj:
+            over = device_budget_eval.evaluate_glb_export(
+                figure(), profile_id="phone-ios-60fps",
+                budget_overrides={"triangles": 10000, "max_texture_size": 1024},
+                project_dir=proj, config_dir=empty_cfg,
+            )
+        self.assertFalse(over["passed"])
+        self.assertEqual(over["status"], "over_budget")
+        codes = {f["code"] for f in over["findings"]}
+        subjects = {f["subject"] for f in over["findings"]}
+        self.assertEqual(codes, {"device_budget_exceeded"})
+        self.assertEqual(subjects, {"triangles", "max_texture_size"})
+        self.assertTrue(all(f["severity"] == "warn" for f in over["findings"]))
+
 
 if __name__ == "__main__":
     unittest.main()

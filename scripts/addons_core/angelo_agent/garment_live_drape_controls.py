@@ -11,22 +11,105 @@ from .deformable_solver_colliders import _extract_evaluated_colliders, _make_eva
 from .ref_mannequin_math import compute_active_button_pairs, map_fabric_macros, wind_vector_for_dir
 
 
+def xpbd_project(pos, pairs, rest, pin_mask, factor):
+    if not len(pairs):
+        return
+    a, b = pairs[:, 0], pairs[:, 1]
+    diff = pos[b] - pos[a]
+    cur_len = np.linalg.norm(diff, axis=1)
+    if not np.any(valid := cur_len > 1e-7):
+        return
+    va, vb = a[valid], b[valid]
+    corr = diff[valid] * (((cur_len[valid] - rest[valid]) / cur_len[valid]) * factor)[:, None]
+    wa, wb = (~pin_mask[va]).astype(np.float64)[:, None], (~pin_mask[vb]).astype(np.float64)[:, None]
+    wsum = np.maximum(wa + wb, 1.0)
+    da, db, nv = corr * (2.0 * wa / wsum), -corr * (2.0 * wb / wsum), len(pos)
+    for c in range(3):
+        pos[:, c] += np.bincount(va, weights=da[:, c], minlength=nv) + np.bincount(vb, weights=db[:, c], minlength=nv)
+
+
+def format_live_engine_label(sim):
+    """Build a concise cross-platform HUD label showing active backend and GPU device name."""
+    backend = str(getattr(sim, "active_backend", "CPU") or "CPU")
+    dev = str(getattr(sim, "device_name", "") or "").strip()
+    if backend in ("METAL", "CUDA", "HIP", "ONEAPI") and dev and dev.upper() != backend:
+        return f"{backend} · {dev}"
+    return backend
+
+
+def wake_live_idle(session):
+    """Immediately wake Live Drape interactive preview idle state after any artist/scene input."""
+    session._idle_quiet_frames = 0
+    session.is_settled_idle = False
+
+
+def update_live_idle_state(session, prev_pos, *, brush_hit=False):
+    """Track interactive viewport preview settle hysteresis (distinct from exact native sleep).
+
+    Keeps native ``angelo_def_set_local_sleep`` strictly byte-exact while letting visually frozen
+    draped garments in the 3D viewport transition to ``Settled · Idle`` and skip 60 Hz redraws.
+    """
+    if (
+        brush_hit or session.grab_active or session.pass_through
+        or (session.recording and int(getattr(session, "recorded_frames", 0)) < 120)
+        or (session._gpu_sim is not None and session._native_dirty)
+        or bool(np.any(session.wind_vec != 0.0))
+    ):
+        wake_live_idle(session)
+        return False
+    if session._gpu_sim is not None and session._gpu_sim.is_sleeping:
+        session.is_settled_idle = True
+        return True
+    if len(session.pos) == 0 or len(prev_pos) != len(session.pos):
+        return False
+    disp = session.pos - prev_pos
+    max_disp2 = float(np.max(np.einsum("ij,ij->i", disp, disp)))
+    max_spd2 = float(np.max(np.einsum("ij,ij->i", session.vel, session.vel)))
+    if max_disp2 < (2.0e-5 ** 2) and max_spd2 < (4.0e-4 ** 2):
+        session._idle_quiet_frames = int(getattr(session, "_idle_quiet_frames", 0)) + 1
+        if session._idle_quiet_frames >= 18:
+            session.is_settled_idle = True
+            return True
+    else:
+        session._idle_quiet_frames = 0
+        session.is_settled_idle = False
+    return False
+
+
 def refresh_live_colliders(session, depsgraph=None):
     """Re-extract evaluated collider surfaces (e.g. after live armature posing) and push to GPU/CPU solver."""
     surfaces = ([session.body] if session.body is not None else []) + list(getattr(session, "obstacles", ()) or ())
-    if not surfaces:
-        return False
-    cv, ct = _extract_evaluated_colliders(surfaces, depsgraph)
+    prev_cv = getattr(session, "_last_col_verts", None)
+    prev_ct = getattr(session, "_last_col_tris", None)
+    cv, ct = _extract_evaluated_colliders(surfaces, depsgraph) if surfaces else (None, None)
     if cv is None or ct is None or not len(cv):
+        if prev_cv is None:
+            return False
+        wake_live_idle(session)
+        session.body_query = None
+        if session._gpu_sim is not None:
+            session._gpu_sim.set_collider_mesh(None, None)
+        session._last_col_verts, session._last_col_tris = None, None
+        return True
+    if (
+        prev_cv is not None and prev_ct is not None
+        and prev_cv.shape == cv.shape and prev_ct.shape == ct.shape
+        and np.array_equal(prev_cv, cv) and np.array_equal(prev_ct, ct)
+    ):
         return False
-    session.body_query = _make_evaluated_collider_query(cv, ct)
+    wake_live_idle(session)
+    new_q = _make_evaluated_collider_query(cv, ct)
     if session._gpu_sim is not None:
         session._gpu_sim.set_collider_mesh(cv, ct)
+    session.body_query = new_q
+    session._last_col_verts = cv.copy()
+    session._last_col_tris = ct.copy()
     return True
 
 
 def set_live_wind(session, wind_speed=0.0, wind_dir="FRONT"):
     """Update live wind vector on both native GPU/C++ and NumPy XPBD paths."""
+    wake_live_idle(session)
     vec = wind_vector_for_dir(wind_dir, wind_speed)
     session.wind_vec = np.asarray(vec, dtype=np.float64)
     session.wind_speed = max(0.0, min(1.0, float(wind_speed)))
@@ -38,6 +121,7 @@ def set_live_wind(session, wind_speed=0.0, wind_dir="FRONT"):
 
 def set_live_macro_fabric(session, stiffness=0.5, creases=0.5):
     """Apply plain-English Stiffness (Soft..Crisp) and Creases (Round..Sharp) sliders live."""
+    wake_live_idle(session)
     m = map_fabric_macros(stiffness, creases)
     session.macro_stiffness = max(0.0, min(1.0, float(stiffness)))
     session.macro_creases = max(0.0, min(1.0, float(creases)))
@@ -54,6 +138,7 @@ def set_live_macro_fabric(session, stiffness=0.5, creases=0.5):
 
 def set_live_unbutton_count(session, unbutton_top=0):
     """Toggle top-to-bottom placket button pairs open/closed during live cloth simulation."""
+    wake_live_idle(session)
     all_pairs = list(getattr(session, "_all_button_pairs", session.button_pairs) or ())
     session._all_button_pairs = all_pairs
     active = compute_active_button_pairs(all_pairs, unbutton_top=unbutton_top)
@@ -194,6 +279,7 @@ def sync_session_positions_and_pins(session):
 
 def redrape_session(session):
     """Reset cloth vertices to pre-drape initial positions with zero velocity for a clean redrape."""
+    wake_live_idle(session)
     session.pos[:] = session.initial_pos
     session.prev_pos[:] = session.initial_pos
     session.vel[:] = 0.0

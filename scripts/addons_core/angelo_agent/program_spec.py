@@ -49,6 +49,7 @@ def tools():
                                                     "operations imply itself: never restate it."},
                  "post_views": POST_VIEWS_SCHEMA,
                  "post": POST_SCHEMA,
+                 "on_error": {"type": "string", "enum": ["ABORT", "COMMIT_PREFIX", "SKIP"]},
                  "rollback": {"type": "boolean"}},
                  "required": ["mode", "operations"], "additionalProperties": False},
              "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}}] + [
@@ -291,13 +292,13 @@ def validate_program(name, arguments=None, *, derive_checks=False):
     def admitted(operation):
         # A $alias in an open map; a kind that is not a string (unhashable too) is validate_operation's to refuse.
         kind = operation.get("kind") if isinstance(operation, dict) else None
-        if isinstance(kind, str) and (kind in WRAPPED_KINDS or kind in VALIDATED_OPERATIONS):
+        if isinstance(kind, str) and kind != "mesh_from_data" and (kind in WRAPPED_KINDS or kind in VALIDATED_OPERATIONS):
             # A wrapped kind's open positions from its sealed declaration, never a table a script could edit.
             schema = wrapped_operation_schema(kind) if kind in WRAPPED_KINDS else thawed(VALIDATED_OPERATIONS[kind])
             operation = wrapped(operation, schema, lambda text: text if text in aliases else None)
         operation = validate_operation(operation)
         # Every dependency has to have been observed and declared before work.
-        for reference in affected_references(operation):
+        for reference in affected_references(operation, validated=True):
             if reference is None:
                 continue
             if reference.startswith("$"):
@@ -311,7 +312,7 @@ def validate_program(name, arguments=None, *, derive_checks=False):
                 raise ValueError("Every operation target/dependency must appear in the read or write set (%s is "
                                  "not declared): use an object's handle from the observation, never its name"
                                  % _shown(reference))
-        unwritten = [reference for reference in written_references(operation)
+        unwritten = [reference for reference in written_references(operation, validated=True)
                      if not reference.startswith("$") and reference not in write_handles]
         if unwritten:
             raise ValueError("Every mutated existing target (and object_join source) must appear in the write set (%s)"
@@ -358,6 +359,11 @@ def validate_program(name, arguments=None, *, derive_checks=False):
             raise ValueError("An object_name check cannot expect a private staged name (__angelo_...): expect the "
                              "name the object has after commit, as results report it")
     normalized["expected_checks"] = copy.deepcopy(checks)
+    if "on_error" in arguments:
+        oe = str(arguments["on_error"]).strip().upper()
+        if oe not in {"ABORT", "COMMIT_PREFIX", "SKIP"}:
+            raise ValueError("on_error must be ABORT, COMMIT_PREFIX, or SKIP")
+        normalized["on_error"] = oe
     if "rollback" in arguments:
         if type(arguments["rollback"]) is not bool:
             raise ValueError("rollback must be a boolean")
@@ -385,4 +391,11 @@ def validate_program(name, arguments=None, *, derive_checks=False):
             raise ValueError("Expected checks must target declared objects or existing staged aliases (%s is "
                              "neither): check an object this program creates through its $alias, an existing one "
                              "through its declared handle" % _shown(target))
+    if any(op.get("kind") == "mesh_from_data" for op in canonical):
+        out = {k: (v if k == "operations" else copy.deepcopy(v)) for k, v in normalized.items()}
+        out["operations"] = [
+            (dict(op, parameters=dict(op["parameters"])) if op.get("kind") == "mesh_from_data" else copy.deepcopy(op))
+            for op in canonical
+        ]
+        return out
     return copy.deepcopy(normalized)

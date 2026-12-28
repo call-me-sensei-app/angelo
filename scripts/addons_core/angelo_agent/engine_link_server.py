@@ -36,7 +36,7 @@ CLIENT_TYPES = frozenset({
     "open", "close", "status", "ping",
     "sync_delta", "transform_sync", "camera_sync", "material_sync", "param_update",
 })
-MAX_CAPABILITIES = 8
+MAX_CAPABILITIES = 32
 MAX_CAPTURE = 8 * 1024 * 1024   # Bytes of the one PNG a client may send in reply to a capture request.
 MAX_DELTAS = 8   # Delta scenes waiting for one editor; past it they go and the editor gets a full scene (``lagging``).
 PNG = b"\x89PNG\r\n\x1a\n"
@@ -174,6 +174,13 @@ class LinkServer:
                     client.lagging = True
                     client.wake.notify_all()
                     return False
+            elif header.get("type") == "cage_delta":
+                # Coalesce live cage streams: keep only the newest unsent delta per object so slow receivers never OOM.
+                obj_key = header.get("object")
+                client.queue = collections.deque(
+                    item for item in client.queue
+                    if not (item[0].get("type") == "cage_delta" and item[0].get("object") == obj_key)
+                )
             elif header.get("type") == "scene_delta":
                 # Bound queued bidirectional deltas so slow clients never cause unbounded memory growth.
                 queued_deltas = sum(1 for item in client.queue if item[0].get("type") == "scene_delta")

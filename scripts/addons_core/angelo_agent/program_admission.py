@@ -224,7 +224,7 @@ def mode_refusal(obj, handle=None, dependency=False, modes=OBJECT_MODE):
                         details={"handles": [handle] if handle else [], "held_by": holder.name[:64] if holder else None})
 
 
-def admit_input(obj, limits, *, dependency=False, handle=None, modes=OBJECT_MODE):
+def admit_input(obj, limits, *, dependency=False, handle=None, modes=OBJECT_MODE, check_mesh_limits=True):
     """The checks every bound input object passes before its revision is compared (BlenderProgramBackend.bind).
 
     ``limits``: (MAX_VERTICES, MAX_EDGES, MAX_FACES). ``dependency``: ``obj`` is an undeclared dependency, which the
@@ -245,7 +245,7 @@ def admit_input(obj, limits, *, dependency=False, handle=None, modes=OBJECT_MODE
         raise ProgramError("Collection instances require an explicitly reviewed preparation; they are not staged implicitly",
                            code='UNSUPPORTED')
     vertices = 0
-    if obj.type == "MESH":
+    if obj.type == "MESH" and check_mesh_limits:
         from .action_schema_types import mesh_over_limits
         over = mesh_over_limits(obj.data, limits)
         if over is not None:
@@ -337,7 +337,8 @@ def observed_binding(controller, obj, scene=None):
         why = (table.why_missing(handle) if table is not None
                else "%s has no revision in your latest observation" % handle)
         raise ProgramError("Declare every existing parent, constraint, modifier, driver and camera focus object "
-                           "dependency in the read set (%r: %s)" % (obj.name[:64], why), code='VALIDATION')
+                           "dependency in the read set (%r: %s)" % (obj.name[:64], why),
+                           code='VALIDATION', details={"handles": [handle]})
     return handle, revision
 
 

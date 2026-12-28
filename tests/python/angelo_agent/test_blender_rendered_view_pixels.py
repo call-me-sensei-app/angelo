@@ -436,6 +436,21 @@ def real_render_files():
     both("frame_three_of_it_is_blue", payloads(arguments, last), lambda rows: fx.is_blue(corner(rows)))
     check("its_frames_are_reported", last["rendered"]["frames"] == [1, 3] and last["rendered"]["frame_count"] == 3
           and last["rendered"]["frame"] == 3 and first["rendered"]["frame"] == 1)
+    arguments, strip_res = yield from view(image=job, frames=[1, 2, 3], resolution=1024)
+    strip_view = strip_res["views"][0]
+    strip_info = strip_res["rendered"].get("strip") or {}
+    check("animation_job_strip_framing_and_facts",
+          strip_view["framing"] == "FINISHED_IMAGE" and strip_res["coverage"] == "FINISHED_IMAGE"
+          and strip_view["frames"] == [1, 2, 3] and strip_view["grid"] == [3, 1]
+          and len(strip_info.get("per_frame", ())) == 3
+          and strip_info.get("missing_frames") == []
+          and strip_info.get("identical_adjacent_pairs") == []
+          and "flicker" not in strip_res["note"].lower())
+    strip_px = payloads(arguments, strip_res)
+    tw, th = strip_view["tile"]
+    # First tile corner (below label) is red; third tile corner is blue.
+    both("animation_job_strip_first_tile_red_last_tile_blue", strip_px,
+         lambda rows: fx.is_red(rows[th // 2, tw // 4]) and fx.is_blue(rows[th // 2, 2 * (tw + 2) + tw // 4]))
 
 
 def an_edit_after_a_look():
@@ -458,6 +473,61 @@ def an_edit_after_a_look():
     check("a_second_edit_after_that_look_succeeds", not again.get("error") and bpy.data.objects.get("And Again") is not None)
 
 
+def aa_change_and_target_region():
+    """A/A determinism gate under engine retention for Cycles CPU, Cycles GPU (if available) & EEVEE,
+    plus real ``target_region`` and ``rendered.change`` verification."""
+    state["phase"] = "aa_change"
+    scene = window().scene
+    cube = bpy.data.objects.get("Cube")
+    if cube is None:
+        bpy.ops.mesh.primitive_cube_add(size=2.0, location=(0.0, 0.0, 0.0))
+        cube = bpy.context.active_object
+    cube_handle = scene_queries.object_handle(cube)
+    from angelo_agent import render_device, view_spec
+    want_gpu = bool(os.environ.get("ANGELO_QA_EXPECT_CYCLES_GPU")) and bool((render_device.facts(scene) or {}).get("gpu_available"))
+    configs = [("BLENDER_EEVEE", "CPU"), ("CYCLES", "CPU")] + ([("CYCLES", "GPU")] if want_gpu else [])
+    for engine, device in configs:
+        tag = f"{engine.lower()}_{device.lower()}"
+        fx.blue_sun(scene, engine)
+        if engine == "CYCLES":
+            scene.cycles.device = device
+            scene.cycles.samples = 8
+        view_cache.clear()
+        yield
+        _a1, r1 = yield from view(targets=[cube_handle])
+        check(f"aa_{tag}_first_has_target_region_and_no_change",
+              "change" not in r1["rendered"]
+              and isinstance(r1["rendered"].get("target_region"), list)
+              and view_spec.check_region(r1["rendered"]["target_region"]) == r1["rendered"]["target_region"])
+        # Second identical look with engine retention ON must show zero real change (A/A gate; <=1 LSB on GPU).
+        _a2, r2 = yield from view(targets=[cube_handle])
+        ch2 = r2["rendered"].get("change") or {}
+        state["pixels"][f"aa_{tag}_changed_pixels"] = ch2.get("changed_pixels")
+        state["pixels"][f"aa_{tag}_max_abs_diff"] = ch2.get("max_abs_diff")
+        max_allowed = 1 if device == "GPU" else 0
+        check(f"aa_{tag}_retention_identical",
+              ch2.get("changed_pixels") == 0
+              and int(ch2.get("max_abs_diff", 99)) <= max_allowed
+              and "changed_region" not in ch2
+              and (device == "GPU" or ch2.get("identical") is True))
+        # Move Cube visibly -> third look must report change + valid changed_region.
+        orig_x = cube.location.x
+        cube.location.x = orig_x + 1.2
+        yield
+        try:
+            _a3, r3 = yield from view(targets=[cube_handle])
+            ch3 = r3["rendered"].get("change") or {}
+            state["pixels"][f"edit_{tag}_changed_pixels"] = ch3.get("changed_pixels")
+            check(f"edit_{tag}_detected_with_changed_region",
+                  ch3.get("identical") is False
+                  and int(ch3.get("changed_pixels", 0)) > 20
+                  and isinstance(ch3.get("changed_region"), list)
+                  and view_spec.check_region(ch3["changed_region"]) == ch3["changed_region"])
+        finally:
+            cube.location.x = orig_x
+            yield
+
+
 def scenario():
     state["module"] = scene_queries.__file__
     from eval_addon_source import verified_module_origin
@@ -469,6 +539,7 @@ def scenario():
     for engine in ("BLENDER_EEVEE", "CYCLES"):
         yield from planted_defects(engine)
         yield from render_window_colours(engine)
+    yield from aa_change_and_target_region()
     for engine in ("BLENDER_EEVEE", "CYCLES"):
         yield from small_defect(engine)  # Removes the Cube: after the scenes that look at it.
     yield from finished_files()

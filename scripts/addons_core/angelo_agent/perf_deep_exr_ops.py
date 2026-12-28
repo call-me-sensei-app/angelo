@@ -43,11 +43,23 @@ def _resolve_obj(context, scene, ref):
     return objs.get(ref) or aliases.get(ref) or scene.objects.get(ref)
 
 
+from .perf_deep_exr_helpers import (
+    estimate_evaluated_polys as _estimate_evaluated_polys,
+    pack_inc_undo_state as _pack_inc_undo_state,
+    unpack_inc_undo_state as _unpack_inc_undo_state,
+)
+
+
 def execute_heavy_scene_perf(scene, p, active_obj=None, target_obj=None, undo_journal=None):
-    """Switch dense background meshes to proxy BOUNDS or store/revert sparse delta vertex checkpoints."""
+    """Switch dense background meshes to proxy BOUNDS/viewport-modifier suppression or sparse binary incremental undo."""
     op = p["operation"]
     if op == "PROXY_OPTIMIZE":
         thresh = int(p["poly_threshold"])
+        suppress_mods = bool(p.get("suppress_modifiers", False))
+        vp_subdiv_cap = p.get("viewport_simplify_subdiv")
+        cam_dist_m = p.get("camera_distance_m")
+        cam = getattr(scene, "camera", None)
+        cam_loc = cam.matrix_world.translation if (cam is not None and cam_dist_m is not None) else None
         had_p, old_p = HEAVY_PROXY_PROP in scene, scene.get(HEAVY_PROXY_PROP)
         merged = {}
         if isinstance(old_p, str) and old_p.startswith("{"):
@@ -58,59 +70,116 @@ def execute_heavy_scene_perf(scene, p, active_obj=None, target_obj=None, undo_jo
             except ValueError:
                 pass
         newly_saved = {}
+        newly_suppressed_mods = {}
         proxied = 0
+        mods_hidden = 0
         for o in scene.objects:
             if o.type != "MESH" or o == active_obj:
                 continue
-            if len(o.data.polygons) >= thresh and o.display_type != "BOUNDS":
-                newly_saved[o.name] = o.display_type
-                merged.setdefault(o.name, o.display_type)
-                o.display_type = "BOUNDS"
-                proxied += 1
+            if cam_loc is not None:
+                d_cam = (o.matrix_world.translation - cam_loc).length
+                if d_cam < float(cam_dist_m):
+                    continue
+            eval_polys = _estimate_evaluated_polys(o)
+            if eval_polys >= thresh:
+                if o.display_type != "BOUNDS":
+                    newly_saved[o.name] = o.display_type
+                    merged.setdefault(o.name, o.display_type)
+                    o.display_type = "BOUNDS"
+                    proxied += 1
+                if suppress_mods:
+                    mod_state = {}
+                    for m in o.modifiers:
+                        if m.type in {"SUBSURF", "MULTIRES", "BEVEL", "SOLIDIFY", "ARRAY", "REMESH", "DISPLACE"} and m.show_viewport:
+                            mod_state[m.name] = True
+                            m.show_viewport = False
+                            mods_hidden += 1
+                    if mod_state:
+                        newly_suppressed_mods[o.name] = mod_state
+                        merged.setdefault("__mods__", {}).setdefault(o.name, {}).update(mod_state)
+        prev_simplify = None
+        if vp_subdiv_cap is not None and hasattr(scene, "render"):
+            r = scene.render
+            prev_simplify = (bool(r.use_simplify), int(r.simplify_subdivision))
+            merged.setdefault("__simplify__", {"use_simplify": bool(r.use_simplify), "simplify_subdivision": int(r.simplify_subdivision)})
+            r.use_simplify = True
+            r.simplify_subdivision = max(0, min(6, int(vp_subdiv_cap)))
         raw = json.dumps(merged)
         scene[HEAVY_PROXY_PROP] = raw
         if undo_journal is not None:
             sc_name = scene.name
-            def _rb_pr(sn=sc_name, mp=newly_saved, hp=had_p, op_v=old_p):
+            def _rb_pr(sn=sc_name, mp=newly_saved, sm=newly_suppressed_mods, ps=prev_simplify, hp=had_p, op_v=old_p):
                 sc = bpy.data.scenes.get(sn)
                 if sc is None:
                     return
                 for oname, dt in mp.items():
                     if oname in sc.objects:
                         sc.objects[oname].display_type = dt
+                for oname, mdict in sm.items():
+                    ob = sc.objects.get(oname)
+                    for mn, sv in (mdict.items() if ob is not None else ()):
+                        if mn in ob.modifiers:
+                            ob.modifiers[mn].show_viewport = sv
+                if ps is not None and hasattr(sc, "render"):
+                    sc.render.use_simplify, sc.render.simplify_subdivision = ps
                 if hp:
                     sc[HEAVY_PROXY_PROP] = op_v
                 else:
                     sc.pop(HEAVY_PROXY_PROP, None)
             undo_journal.append(_rb_pr)
-        return {"proxied_objects": proxied, "total_proxied_objects": len(merged), "threshold": thresh}
+        total_prox = sum(1 for k in merged if not k.startswith("__"))
+        return {"proxied_objects": proxied, "total_proxied_objects": total_prox, "modifiers_suppressed": mods_hidden, "threshold": thresh, "viewport_simplify_subdiv": int(vp_subdiv_cap) if vp_subdiv_cap is not None else None}
 
     if op == "RESTORE_FULL":
         raw = scene.get(HEAVY_PROXY_PROP)
-        restored = 0
-        prev_disp = {}
+        restored, restored_mods = 0, 0
+        prev_disp, prev_mods, prev_simplify = {}, {}, None
         if isinstance(raw, str) and raw.startswith("{"):
             mp = json.loads(raw)
+            mod_bk = mp.get("__mods__") if isinstance(mp.get("__mods__"), dict) else {}
+            simp_bk = mp.get("__simplify__") if isinstance(mp.get("__simplify__"), dict) else None
             for oname, dt in mp.items():
-                if oname in scene.objects:
+                if not oname.startswith("__") and isinstance(dt, str) and oname in scene.objects:
                     prev_disp[oname] = scene.objects[oname].display_type
                     scene.objects[oname].display_type = dt
                     restored += 1
+            for oname, mdict in mod_bk.items():
+                ob = scene.objects.get(oname)
+                if ob is not None and isinstance(mdict, dict):
+                    pm = {}
+                    for mn, sv in mdict.items():
+                        if mn in ob.modifiers:
+                            pm[mn] = bool(ob.modifiers[mn].show_viewport)
+                            ob.modifiers[mn].show_viewport = bool(sv)
+                            restored_mods += 1
+                    if pm:
+                        prev_mods[oname] = pm
+            if simp_bk is not None and hasattr(scene, "render"):
+                prev_simplify = (bool(scene.render.use_simplify), int(scene.render.simplify_subdivision))
+                scene.render.use_simplify = bool(simp_bk.get("use_simplify", False))
+                scene.render.simplify_subdivision = int(simp_bk.get("simplify_subdivision", 6))
         had_p = HEAVY_PROXY_PROP in scene
         scene.pop(HEAVY_PROXY_PROP, None)
         if undo_journal is not None:
             sc_name = scene.name
-            def _rb_rf(sn=sc_name, pd=prev_disp, hp=had_p, old=raw):
+            def _rb_rf(sn=sc_name, pd=prev_disp, pm=prev_mods, ps=prev_simplify, hp=had_p, old=raw):
                 sc = bpy.data.scenes.get(sn)
                 if sc is None:
                     return
                 for oname, dt in pd.items():
                     if oname in sc.objects:
                         sc.objects[oname].display_type = dt
+                for oname, mdict in pm.items():
+                    ob = sc.objects.get(oname)
+                    for mn, sv in (mdict.items() if ob is not None else ()):
+                        if mn in ob.modifiers:
+                            ob.modifiers[mn].show_viewport = sv
+                if ps is not None and hasattr(sc, "render"):
+                    sc.render.use_simplify, sc.render.simplify_subdivision = ps
                 if hp:
                     sc[HEAVY_PROXY_PROP] = old
             undo_journal.append(_rb_rf)
-        return {"restored_objects": restored}
+        return {"restored_objects": restored, "restored_modifiers": restored_mods}
 
     if op == "ISOLATE_EDIT_PATCH":
         from .deep_exr_native import isolate_heavy_edit_patch
@@ -132,21 +201,15 @@ def execute_heavy_scene_perf(scene, p, active_obj=None, target_obj=None, undo_jo
     if op == "INCREMENTAL_UNDO_SAVE":
         t0 = time.perf_counter()
         had_obj_p, old_obj_p = INC_UNDO_PROP in target_obj, target_obj.get(INC_UNDO_PROP)
-        prev_raw = old_obj_p
-        if isinstance(prev_raw, str) and prev_raw.startswith("{"):
-            st = json.loads(prev_raw)
-            base = np.array(st["base"], dtype=np.float32).reshape((-1, 3))
-            if base.shape == cur.shape:
-                diff = cur - base
-                changed = np.nonzero(np.linalg.norm(diff, axis=1) > 1e-6)[0]
-                delta_rec = [[int(i), round(float(diff[i, 0]), 6), round(float(diff[i, 1]), 6), round(float(diff[i, 2]), 6)]
-                             for i in changed]
-                st["deltas"].append(delta_rec)
-            else:
-                st = {"base": np.round(cur, 6).ravel().tolist(), "deltas": []}
+        base, deltas = _unpack_inc_undo_state(old_obj_p)
+        if base is not None and base.shape == cur.shape:
+            diff = cur - base
+            changed = np.nonzero(np.linalg.norm(diff, axis=1) > 1e-6)[0]
+            delta_rec = [[int(i), float(diff[i, 0]), float(diff[i, 1]), float(diff[i, 2])] for i in changed]
+            deltas.append(delta_rec)
         else:
-            st = {"base": np.round(cur, 6).ravel().tolist(), "deltas": []}
-        raw = json.dumps(st)
+            base, deltas = cur.copy(), []
+        raw = _pack_inc_undo_state(base, deltas)
         target_obj[INC_UNDO_PROP] = raw
         if undo_journal is not None:
             oname = target_obj.name
@@ -160,32 +223,31 @@ def execute_heavy_scene_perf(scene, p, active_obj=None, target_obj=None, undo_jo
                     o.pop(INC_UNDO_PROP, None)
             undo_journal.append(_rb_is)
         full_bytes = n_v * 3 * 4
-        delta_bytes = len(st["deltas"][-1]) * 16 if st["deltas"] else 0
+        delta_bytes = len(deltas[-1]) * 16 if deltas else 0
         return {
-            "saved_checkpoint": len(st["deltas"]),
-            "sparse_changed_verts": len(st["deltas"][-1]) if st["deltas"] else 0,
+            "saved_checkpoint": len(deltas),
+            "sparse_changed_verts": len(deltas[-1]) if deltas else 0,
             "delta_bytes": delta_bytes, "full_mesh_bytes": full_bytes,
+            "storage_bytes": len(raw),
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
         }
 
     # INCREMENTAL_UNDO_REVERT
     t0 = time.perf_counter()
     had_obj_p, old_obj_p = INC_UNDO_PROP in target_obj, target_obj.get(INC_UNDO_PROP)
-    prev_raw = old_obj_p
-    if not isinstance(prev_raw, str) or not prev_raw.startswith("{"):
+    base, deltas = _unpack_inc_undo_state(old_obj_p)
+    if base is None or base.shape != (n_v, 3):
         raise RefusalError("heavy_scene_perf: no incremental undo checkpoint saved on object", code="VALIDATION")
-    st = json.loads(prev_raw)
-    base = np.array(st["base"], dtype=np.float32).reshape((n_v, 3))
-    if st["deltas"]:
-        st["deltas"].pop()
+    if deltas:
+        deltas.pop()
     rebuilt = base.copy()
-    if st["deltas"]:
-        for idx, dx, dy, dz in st["deltas"][-1]:
+    if deltas:
+        for idx, dx, dy, dz in deltas[-1]:
             rebuilt[idx] += (dx, dy, dz)
     prev_co = cur.copy()
     mesh_buffers.write_positions(target_obj.data, rebuilt.ravel())
     target_obj.data.update()
-    raw = json.dumps(st)
+    raw = _pack_inc_undo_state(base, deltas)
     target_obj[INC_UNDO_PROP] = raw
     if undo_journal is not None:
         oname = target_obj.name
@@ -201,7 +263,7 @@ def execute_heavy_scene_perf(scene, p, active_obj=None, target_obj=None, undo_jo
             else:
                 o.pop(INC_UNDO_PROP, None)
         undo_journal.append(_rb_ir)
-    return {"reverted": True, "remaining_checkpoints": len(st["deltas"]),
+    return {"reverted": True, "remaining_checkpoints": len(deltas),
             "revert_ms": round((time.perf_counter() - t0) * 1000.0, 3)}
 
 

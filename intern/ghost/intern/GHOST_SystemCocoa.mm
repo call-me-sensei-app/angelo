@@ -733,10 +733,12 @@ GHOST_SystemCocoa::~GHOST_SystemCocoa()
    * well, so it does not point back to a freed system, forcing the delegate to be created with the
    * new GHOST system in init(). */
   @autoreleasepool {
-    CocoaAppDelegate *appDelegate = (CocoaAppDelegate *)[NSApp delegate];
-    if (appDelegate) {
-      [NSApp setDelegate:nil];
-      [appDelegate release];
+    if (!background_mode_ && NSApp != nil) {
+      CocoaAppDelegate *appDelegate = (CocoaAppDelegate *)[NSApp delegate];
+      if (appDelegate) {
+        [NSApp setDelegate:nil];
+        [appDelegate release];
+      }
     }
     if (no_focus_activity_) {
       [[NSProcessInfo processInfo] endActivity:(id)no_focus_activity_];
@@ -779,6 +781,14 @@ GHOST_TSuccess GHOST_SystemCocoa::init()
 {
   GHOST_TSuccess success = GHOST_System::init();
   if (success) {
+    if (background_mode_) {
+      /* In background/headless mode, never initialize AppKit / NSApplication: calling
+       * `[NSApplication sharedApplication]` connects to WindowServer via HIServices
+       * (`_RegisterApplication`) and aborts (SIGABRT) in headless/SSH/daemon/sandboxed
+       * macOS sessions. Offscreen Metal/Vulkan contexts (`createOffscreenContext`) do not
+       * use NSApp or WindowServer. */
+      return success;
+    }
 
 #ifdef WITH_INPUT_NDOF
     ndof_manager_ = new GHOST_NDOFManagerCocoa(*this);
@@ -907,6 +917,9 @@ uint64_t GHOST_SystemCocoa::getMilliSeconds() const
 
 uint8_t GHOST_SystemCocoa::getNumDisplays() const
 {
+  if (background_mode_ || NSApp == nil) {
+    return 0;
+  }
   @autoreleasepool {
     return [[NSScreen screens] count];
   }
@@ -914,6 +927,11 @@ uint8_t GHOST_SystemCocoa::getNumDisplays() const
 
 void GHOST_SystemCocoa::getMainDisplayDimensions(uint32_t &width, uint32_t &height) const
 {
+  if (background_mode_ || NSApp == nil) {
+    width = 0;
+    height = 0;
+    return;
+  }
   @autoreleasepool {
     /* Get visible frame, that is frame excluding dock and top menu bar. */
     const NSRect frame = [GHOST_WindowCocoa::getPrimaryScreen() visibleFrame];
@@ -946,6 +964,9 @@ GHOST_IWindow *GHOST_SystemCocoa::createWindow(const char *title,
                                                const bool is_dialog,
                                                const GHOST_IWindow *parent_window)
 {
+  if (background_mode_ || NSApp == nil) {
+    return nullptr;
+  }
   const GHOST_ContextParams context_params = GHOST_CONTEXT_PARAMS_FROM_GPU_SETTINGS(gpu_settings);
   GHOST_IWindow *window = nullptr;
   @autoreleasepool {
@@ -1045,6 +1066,9 @@ GHOST_TSuccess GHOST_SystemCocoa::disposeContext(GHOST_IContext *context)
 
 GHOST_IWindow *GHOST_SystemCocoa::getWindowUnderCursor(int32_t x, int32_t y)
 {
+  if (background_mode_ || NSApp == nil) {
+    return nullptr;
+  }
   const NSPoint scr_co = NSMakePoint(x, y);
 
   @autoreleasepool {
@@ -1065,6 +1089,11 @@ GHOST_IWindow *GHOST_SystemCocoa::getWindowUnderCursor(int32_t x, int32_t y)
  */
 GHOST_TSuccess GHOST_SystemCocoa::getCursorPosition(int32_t &x, int32_t &y) const
 {
+  if (background_mode_ || NSApp == nil) {
+    x = 0;
+    y = 0;
+    return GHOST_kFailure;
+  }
   const NSPoint mouseLoc = [NSEvent mouseLocation];
 
   /* Returns the mouse location in screen coordinates. */
@@ -1238,6 +1267,9 @@ GHOST_TCapabilityFlag GHOST_SystemCocoa::getCapabilities() const
  */
 bool GHOST_SystemCocoa::processEvents(bool /*waitForEvent*/)
 {
+  if (background_mode_ || NSApp == nil) {
+    return false;
+  }
   bool anyProcessed = false;
   NSEvent *event;
 

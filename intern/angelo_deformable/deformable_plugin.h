@@ -9,6 +9,15 @@
 extern "C" {
 #endif
 
+typedef int32_t (*AngeloDefMlXpbdSolveV2Fn)(
+    const AngeloDefMultilayerDesc *desc,
+    const float *bend_alpha,
+    float *inout_pos,
+    int32_t iters,
+    float stretch_boost,
+    float bend_boost,
+    float seam_boost);
+
 typedef struct AngeloDefGpuVTable {
   int32_t (*query_info)(char *device_name, int32_t name_cap, int32_t *max_tpg);
   void *(*create)(const AngeloDefMeshDesc *mesh, const AngeloDefWeights *weights);
@@ -21,6 +30,8 @@ typedef struct AngeloDefGpuVTable {
 
 const AngeloDefGpuVTable *angelo_def_hip_vtable(void);
 const AngeloDefGpuVTable *angelo_def_oneapi_vtable(void);
+AngeloDefMlXpbdSolveV2Fn angelo_def_hip_ml_xpbd_solve_v2(void);
+AngeloDefMlXpbdSolveV2Fn angelo_def_oneapi_ml_xpbd_solve_v2(void);
 
 #ifdef __cplusplus
 }

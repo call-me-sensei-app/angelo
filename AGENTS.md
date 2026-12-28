@@ -24,6 +24,36 @@ agent-readiness, pre-change assessment, confidence, and validation rules.
 - Consider coding-agent discoverability and testability in every change. For
   application features, also assess the actual native tool/controller path.
   Preserve human usability, explicit approvals, and safety boundaries.
+- **Feature Exposure & Discoverability Parity (mandatory for every new or
+  modified feature).** Whenever you add a new user-facing feature, studio,
+  render/export backend, or action, or materially modify an existing one, you
+  MUST expose and update it across **every** discovery surface in the same
+  change so neither humans nor external/built-in AI agents fall back to stock
+  Blender workflows:
+  1. **Typed contract & feature registry:** register/update its typed
+     scene-program action/tool/RNA contract (when applicable), its
+     `feature_guide` entry (`FEATURES` / `scope="FEATURE"`), its UI reach path
+     in `doc/angelo/features.rst`, and its status in
+     `doc/angelo/native_coverage.rst`.
+  2. **All agent & MCP discovery surfaces:** wire it into the shared
+     single-source guides (`agent_discovery_guides.py`, `agent_guidance.py`,
+     `action_signature_card.py` `TASK_VERB_CHOOSER` / `_DOMAIN_RULES`,
+     `agent_catalog_data*.py` routing hints & semantic aliases) so it surfaces
+     consistently across built-in runtimes (Claude Direct/Plan, Codex,
+     Antigravity/ACP), External MCP (`compact`, `deferred`, `full`, and
+     `headless` via `headless_mcp_contract.py`), Headless Server MCP
+     (`angelo_server_mcp.py` legacy + unified and `/v1/catalog`), MCP
+     `angelo://guides/*` resources, and the offline `angelo guide` CLI.
+  3. **Live readiness & prompt accuracy:** expose availability/capabilities in
+     `system_readiness.py` / `scene_settings.py` / `angelo_query` for any new
+     engine, backend, or optional dependency, and update stale prompt facts in
+     `BLENDER_API_FACTS`, `codex_reference.py`, and `prompt_registry.json` so
+     prompts never contradict shipped capabilities.
+  4. **Verification within budgets:** add or update contract tests
+     (`test_native_v400_agent_discovery.py`, `test_native_feature_reach_paths.py`,
+     `test_native_v400_unified_headless_mcp.py`, and `prompt_audit.py sources`)
+     proving end-to-end discoverability within prompt/MCP byte and line caps
+     across macOS, Windows, and Linux.
 - Fix the class, never the case. A fix must solve the general cause of a failure
   for any input, not the test, scene, prompt or benchmark that exposed it. Do
   not tune code, thresholds, defaults, word lists, special cases or model

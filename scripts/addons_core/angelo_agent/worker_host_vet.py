@@ -80,10 +80,16 @@ def execute_read(host, shadow, executor, request):
                 raise
             result = error_result(error, scene_changed=False)
     if not isinstance(result, dict):
-        cancel_fn = getattr(result, "cancel", None)
+        cancel_fn = getattr(result, "cancel", None) or getattr(result, "stop", None)
         if callable(cancel_fn):
             try:
                 cancel_fn()
+            except Exception:  # noqa: BLE001
+                pass
+        mgr, rec = getattr(result, "manager", None), getattr(result, "record", None)
+        if mgr is not None and isinstance(rec, dict) and rec.get("id"):
+            try:
+                mgr.store.remove(rec["id"])
             except Exception:  # noqa: BLE001
                 pass
         result = {
@@ -126,8 +132,15 @@ def execute_read(host, shadow, executor, request):
                     if callable(rel):
                         rel()
     if name == VIEW and isinstance(result, dict) and not result.get("error"):
-        _carry(result, shadow.references)
+        _carry(result, shadow.references, prefer_jpeg=(is_direct and not bool(request.get("prefer_png"))))
     answer = {"result": result, "evidence": records, "gpu_verdict": [True, ""] if name == VIEW else None}
+    if name == VIEW:
+        try:
+            from . import scene_settings
+            if (win := host.ui.main_window()) and getattr(win, "scene", None) is not None:
+                answer["scene_revision"] = scene_settings.settings_revision(win.scene)
+        except Exception:  # noqa: BLE001
+            pass
     if credit_token is not None:
         answer["recovery_credit_token"] = credit_token
     if evicted_tokens:

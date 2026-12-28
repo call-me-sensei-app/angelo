@@ -21,6 +21,9 @@ without Blender.
 """
 
 import json
+import os
+import re
+import sys
 from pathlib import Path
 
 from . import product_env
@@ -31,6 +34,8 @@ NATIVE_PROFILES = ("claude-profile", "codex-profile")
 # In a version's ``config`` folder, beside the state folder: where its state was carried over from
 # (``version_carry_over``). Never inside the state folder, so it does not travel with the state.
 CARRY_OVER_RECORD = "angelo-carry-over.json"
+DEFAULT_SERVER = "angelo"
+SERVER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}\Z")
 
 
 # This process's own state folder when it is not this version's default: a launch that found the earlier version's
@@ -39,10 +44,101 @@ CARRY_OVER_RECORD = "angelo-carry-over.json"
 session_redirect = None
 
 
-def state_override(environ=None):
-    """``(path, variable)`` for an explicit state folder, or ``(None, None)``."""
+def resolve_server_name(server_name=None, environ=None):
+    """Validated MCP server / side-by-side profile slug (default ``angelo``).
+
+    Precedence: explicit ``server_name``, then ``ANGELO_MCP_SERVER_NAME``, then ``ANGELO_PROFILE``
+    (normalized to ``angelo-<profile>`` unless it already starts with ``angelo-`` / ``angelo_`` or equals ``angelo``).
+    """
+    if server_name is not None and str(server_name).strip():
+        raw = str(server_name).strip().lower()
+    else:
+        env = os.environ if environ is None else environ
+        raw = str(env.get("ANGELO_MCP_SERVER_NAME") or "").strip().lower()
+        if not raw:
+            prof = str(env.get("ANGELO_PROFILE") or "").strip().lower()
+            if not prof:
+                return DEFAULT_SERVER
+            raw = (prof if (prof == DEFAULT_SERVER or prof.startswith((DEFAULT_SERVER + "-", DEFAULT_SERVER + "_")))
+                   else f"{DEFAULT_SERVER}-{prof}")
+    if not SERVER_NAME_RE.fullmatch(raw):
+        raise ValueError(f"Invalid MCP server name {raw!r}: use 1-32 lowercase [a-z0-9_-] starting with a letter or digit")
+    return raw
+
+
+def _profile_env_source(environ=None):
+    """``(slug, variable)`` when ``ANGELO_MCP_SERVER_NAME`` or ``ANGELO_PROFILE`` selects a non-default profile."""
+    env = os.environ if environ is None else environ
+    if str(env.get("ANGELO_MCP_SERVER_NAME") or "").strip():
+        variable = "ANGELO_MCP_SERVER_NAME"
+    elif str(env.get("ANGELO_PROFILE") or "").strip():
+        variable = "ANGELO_PROFILE"
+    else:
+        return None, None
+    slug = resolve_server_name(None, env)
+    return (slug, variable) if slug != DEFAULT_SERVER else (None, None)
+
+
+def default_config_directory(environ=None, platform=None, home=None):
+    """Cross-platform Angelo user ``config`` directory (macOS, Windows, Linux), matching Blender and ``cli_client``."""
+    env = os.environ if environ is None else environ
+    plat = sys.platform if platform is None else platform
+    user_home = Path.home() if home is None else Path(home)
+    if env.get("BLENDER_USER_CONFIG"):
+        return Path(env["BLENDER_USER_CONFIG"])
+    if env.get("BLENDER_USER_RESOURCES"):
+        return Path(env["BLENDER_USER_RESOURCES"]) / "config"
+    if environ is None and platform is None and home is None:
+        bpy_mod = sys.modules.get("bpy")
+        if bpy_mod is not None:
+            try:
+                cfg = bpy_mod.utils.user_resource("CONFIG")
+                if cfg:
+                    return Path(cfg)
+            except Exception:  # noqa: BLE001
+                pass
+    from .blender_release import RELEASE
+    identity = Path(__file__).resolve().parents[2] / "modules" / "angelo_identity.json"
+    names = json.loads(identity.read_text(encoding="utf-8"))["paths"]
+    if plat == "darwin":
+        return user_home / "Library/Application Support" / names["user_dir_name"] / RELEASE / "config"
+    if plat == "win32":
+        base = Path(env.get("APPDATA") or user_home / "AppData/Roaming")
+        return base / names["user_dir_name"] / RELEASE / "config"
+    base = Path(env.get("XDG_CONFIG_HOME") or user_home / ".config")
+    return base / names["user_dir_name_unix"] / RELEASE / "config"
+
+
+def state_override(environ=None, *, platform=None, home=None):
+    """``(path, variable)`` for an explicit ``ANGELO_STATE_DIR`` or side-by-side profile/server-name folder,
+    else ``(None, None)``."""
     value, variable = product_env.lookup("STATE_DIR", environ)
-    return (Path(value), variable) if value else (None, None)
+    if value:
+        return Path(value), variable
+    slug, profile_var = _profile_env_source(environ)
+    if slug is not None:
+        return default_config_directory(environ=environ, platform=platform, home=home) / f"{STATE_FOLDER}-{slug}", profile_var
+    return None, None
+
+
+def resolve_state_directory(state_directory=None, *, server_name=None, environ=None, platform=None, home=None):
+    """Unified state directory resolver shared by Angelo's app, CLI, MCP launcher, and external setup.
+
+    Explicit ``state_directory`` wins, then explicit ``ANGELO_STATE_DIR``, then ``<config>/angelo-agent-<slug>``
+    when ``server_name`` / ``ANGELO_MCP_SERVER_NAME`` / ``ANGELO_PROFILE`` resolves to a non-default slug,
+    else ``<config>/angelo-agent``.
+    """
+    if state_directory is not None and str(state_directory).strip():
+        return Path(state_directory)
+    env = os.environ if environ is None else environ
+    explicit, _var = product_env.lookup("STATE_DIR", env)
+    if explicit:
+        return Path(explicit)
+    server = resolve_server_name(server_name, env)
+    config = default_config_directory(environ=env, platform=platform, home=home)
+    if server != DEFAULT_SERVER:
+        return config / f"{STATE_FOLDER}-{server}"
+    return config / STATE_FOLDER
 
 
 def legacy_sibling(state_directory, environ=None):

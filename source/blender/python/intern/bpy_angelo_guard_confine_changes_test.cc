@@ -321,6 +321,86 @@ TEST_F(ConfinementChangesTest, failed_settle_retries_when_the_lock_is_available)
   EXPECT_EQ(changes_content_count(), 1u);
 }
 
+TEST_F(ConfinementChangesTest, exclusive_lock_blocks_contention_and_handoffs_cleanly)
+{
+  const std::string lock_path = record_ + ".lock";
+  RecordFileLock holder;
+  ASSERT_TRUE(holder.acquire(lock_path, 500));
+
+  /* A second handle refuses promptly after its bounded timeout (verifies non-blocking LockFileEx/flock). */
+  RecordFileLock contender;
+  const auto t0 = std::chrono::steady_clock::now();
+  EXPECT_FALSE(contender.acquire(lock_path, 120));
+  const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now() - t0)
+                              .count();
+  EXPECT_GE(elapsed_ms, 80);
+  EXPECT_LT(elapsed_ms, 1500);
+
+  /* A waiting writer proceeds cleanly as soon as the holder releases the lock. */
+  std::thread releaser([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    holder.release();
+  });
+  EXPECT_TRUE(changes_note(plain_ + "/after_release", Change::Named, {}));
+  releaser.join();
+  EXPECT_EQ(changes_made(plain_ + "/after_release", [] { return false; }), Made::Yes);
+}
+
+TEST_F(ConfinementChangesTest, same_second_same_size_external_rewrite_is_detected)
+{
+  const std::string first = plain_ + "/alpha.py";
+  const std::string second = plain_ + "/bravo.py";
+  person_writes(first, "x = 1");
+  person_writes(second, "x = 2");
+  ASSERT_TRUE(changes_note(first, Change::Named, {}));
+  EXPECT_EQ(changes_made(first, [] { return false; }), Made::Yes);
+  EXPECT_EQ(changes_made(second, [] { return false; }), Made::No);
+
+  /* Replace the record atomically with an equal-length entry for `second` within the same second. */
+  const std::string original = record_text();
+  std::string replaced = original;
+  const size_t pos = replaced.find("alpha.py");
+  ASSERT_NE(pos, std::string::npos);
+  replaced.replace(pos, 8, "bravo.py");
+  ASSERT_EQ(replaced.size(), original.size());
+  {
+    RecordFileLock lock;
+    ASSERT_TRUE(lock.acquire(record_ + ".lock", 500));
+    const std::string tmp = record_ + ".ext";
+    std::ofstream(tmp, std::ios::binary) << replaced;
+    ASSERT_TRUE(replace_ungated(tmp, record_));
+  }
+  EXPECT_EQ(changes_wrote(second), Made::No);
+  EXPECT_EQ(changes_made(second, [] { return false; }), Made::Yes);
+  EXPECT_EQ(changes_made(first, [] { return false; }), Made::No);
+}
+
+TEST_F(ConfinementChangesTest, settle_restores_in_flight_write_pruned_by_concurrent_startup)
+{
+  const std::string in_flight = plain_ + "/in_flight.py";
+  ASSERT_TRUE(changes_note(in_flight, Change::Content, {}));
+  /* Simulate a second Angelo process starting up in the window before `in_flight.py` exists on disk,
+   * pruning the not-yet-created path and rewriting the shared record cleanly without it. */
+  {
+    RecordFileLock lock;
+    ASSERT_TRUE(lock.acquire(record_ + ".lock", 500));
+    const std::string tmp = record_ + ".pruned";
+    std::ofstream(tmp, std::ios::binary) << "";
+    ASSERT_TRUE(replace_ungated(tmp, record_));
+  }
+  /* Now the confined script writes the file and settles: both path and content digest must be restored. */
+  std::ofstream(in_flight, std::ios::binary) << "in_flight = 42\n";
+  changes_settle();
+  EXPECT_FALSE(changes_unreadable());
+  EXPECT_EQ(changes_made(in_flight, [] { return false; }), Made::Yes);
+  EXPECT_EQ(changes_wrote(in_flight), Made::Yes);
+
+  changes_record_set(record_);
+  EXPECT_EQ(changes_made(in_flight, [] { return false; }), Made::Yes);
+  EXPECT_EQ(changes_wrote(in_flight), Made::Yes);
+}
+
 TEST_F(ConfinementChangesTest, fails_closed_and_recovers)
 {
   /* A folder at the record's path: unreadable and unwritable whoever runs the test (root ignores modes). */

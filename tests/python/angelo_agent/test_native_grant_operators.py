@@ -41,6 +41,7 @@ import qa_operator  # noqa: E402  (an operator's self for its own code)
 # automatic decision (an approval the chat's Auto policy or a headless session makes).
 AUDIT = {
     "angelo.external_app_connect": False, "angelo.external_app_copy_setup": False,
+    "angelo.external_app_pair_code": False,  # 4.0.0: mints a single-use expiring pairing code for an external AI app.
     "angelo.external_addon_disable": False, "angelo.external_addon_switch": False,
     "angelo.new_connection": False, "angelo.api_key": False, "angelo.endpoint_key": False,
     "angelo.connection_use": False, "angelo.use_connection": False, "angelo.connection_signin": False,
@@ -93,6 +94,7 @@ AUDIT = {
 ENTRY_FOR = {
     "angelo.external_app_connect": (["external_clients.AppRegistry.connect", "external_setup.connect"], "connect"),
     "angelo.external_app_copy_setup": (["external_copy.copy_setup"], "copy_setup"),
+    "angelo.external_app_pair_code": (["external_pairing.create_pairing_code"], "create_pairing_code"),
     "angelo.external_addon_disable": (["third_party_mcp.disable_addon"], "_queue_disable"),
     "angelo.external_addon_switch": (["third_party_mcp.disable_addon", "grant_guard.commit_setting",
                                       "external_clients.AppRegistry.connect", "external_setup.connect"], "_queue_disable"),
@@ -100,7 +102,7 @@ ENTRY_FOR = {
     "angelo.api_key": (["ui.prepare_controller"], "prepare_controller"),
     "angelo.endpoint_key": (["endpoint_sheet.EndpointSheet.submit"], "EndpointSheet"),
     "angelo.personal_endpoint": (["personal_endpoint_sheet.PersonalEndpointSheet.submit", "personal_endpoint_ui.add",
-                                  "personal_endpoint_ui.set_key"], "PersonalEndpointSheet"),
+                                  "personal_endpoint_ui.set_key", "personal_endpoint_ui.set_model_images"], "PersonalEndpointSheet"),
     "angelo.connection_use": (["ui.choose_model_connection"], "choose_model_connection"),
     "angelo.use_connection": (["ui.prepare_controller"], "prepare_controller"),
     "angelo.connection_signin": (["authentication.NativeAuthentication.start"], "_authentication.start"),

@@ -284,6 +284,57 @@ class LiveGlueTests(unittest.TestCase):
                     editor._tick(0.0)
                 self.assertEqual((native.count, native.live, editor._state["linked"]), (0, False, ""))
 
+    def test_cage_stream_capability_and_delta_updates(self):
+        class CageFakeNative(FakeNative):
+            def set_preview_cage_topology(self, path, object_name=""):
+                with open(path, "rb") as handle:
+                    self.calls.append(("cage_topo", object_name, handle.read()))
+                return 0, ""
+
+            def update_preview_cage(self, path, subdiv_level):
+                with open(path, "rb") as handle:
+                    self.calls.append(("cage", subdiv_level, handle.read()))
+                if self.shown < 0:
+                    return -1, "Bad AGCD frame"
+                return self.shown, ""
+
+        from angelo_agent import engine_link_server
+
+        native = CageFakeNative(shown=2)
+        editor = self.load(native)
+        self.assertTrue(editor.live.supports_cage_stream())
+        caps = editor.capabilities()
+        self.assertIn("cage_stream", caps)
+        # C3 regression: server client_info MUST preserve cage_stream & play_sync without truncating at 8!
+        server_info = engine_link_server.client_info({"engine": "unreal", "capabilities": caps})
+        self.assertIn("cage_stream", server_info["capabilities"])
+        self.assertIn("play_sync", server_info["capabilities"])
+
+        package = self.open(editor)
+        topo_bytes = b"AGCT" + b"\x00" * 32
+        editor._on_message({"type": "cage_topo", "asset": package, "object": "HeroBody", "topo_crc": 12345}, topo_bytes)
+        self.assertEqual(native.calls[-1], ("cage_topo", "HeroBody", topo_bytes))
+        self.assertEqual(self.client.sent[-1], {"type": "status", "asset": package, "code": "cage_topo_ready", "topo_crc": 12345})
+
+        frame_bytes = b"AGCD" + b"\x01\x00" + b"\x00" * 30
+        editor._on_message(
+            {"type": "cage_delta", "asset": package, "frame": 12, "subdiv_level": 2},
+            frame_bytes,
+        )
+        self.assertEqual(native.calls[-1], ("cage", 2, frame_bytes))
+        self.assertEqual(
+            self.client.sent[-1],
+            {"type": "status", "asset": package, "code": "cage_updated", "frame": 12, "instances": 2},
+        )
+        # Malformed or truncated cage frame reports cage_failed without clearing existing preview.
+        native.shown = -1
+        editor._on_message({"type": "cage_delta", "asset": package, "frame": 13, "subdiv_level": 1}, frame_bytes)
+        self.assertEqual(self.client.sent[-1], {"type": "status", "asset": package, "code": "cage_failed", "frame": 13})
+        self.assertNotIn(("clear",), native.calls)
+        # Failed topology handshake reports cage_topo_failed (Opus #2 regression).
+        editor._on_message({"type": "cage_topo", "asset": package, "object": "HeroBody", "topo_crc": 999}, b"BAD")
+        self.assertEqual(self.client.sent[-1], {"type": "status", "asset": package, "code": "cage_topo_failed", "topo_crc": 999})
+
 
 class LivePluginTests(unittest.TestCase):
     def test_descriptor_is_one_editor_module(self):
@@ -305,6 +356,15 @@ class LivePluginTests(unittest.TestCase):
                 self.assertNotIn("Epic Games, Inc", text)
                 self.assertIsNone(re.search(r"/Users/|C:\\\\Users|/home/", text))
                 self.assertLessEqual(len(text.splitlines()), 500)
+                # Opus #1 regression: UE 5.9 FDynamicMeshAttributeSet has NO EnablePrimaryNormals().
+                self.assertNotIn("EnablePrimaryNormals", text)
+        cage_cpp = (LIVE_PLUGIN / "Source/AngeloLinkLive/Private/AngeloLinkCage.cpp").read_text(encoding="utf-8")
+        # Gemini B3 (Unreal Y-reflection winding), B6 (no bogus FallbackBase), Opus #4 (sibling parts preserved).
+        self.assertIn("AppendSiblingPreviewParts", cage_cpp)
+        self.assertNotIn("FallbackBase", cage_cpp)
+        self.assertIn("static_cast<int32>(A), static_cast<int32>(B), static_cast<int32>(C)", cage_cpp)
+        lib_h = (LIVE_PLUGIN / "Source/AngeloLinkLive/Public/AngeloLinkLiveLibrary.h").read_text(encoding="utf-8")
+        self.assertIn("static int32 SetPreviewCageTopology", lib_h)
 
     def test_no_build_output_is_kept(self):
         for folder in ("Binaries", "Intermediate"):

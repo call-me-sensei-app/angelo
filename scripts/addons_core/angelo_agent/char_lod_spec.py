@@ -17,6 +17,11 @@ CHAR_LOD_CHAIN_SCHEMA = obj({
     "ratios": array(number(0.05, 0.95), 1, 4, [0.55, 0.28, 0.14]),
     "armature": NULLABLE_POINTER,
     "protect_morph_weight": number(0.0, 5.0, 2.0),
+    "protect_painted_lines": boolean(True),
+    "line_weight_group": nullable(text(63)),
+    "line_threshold": number(0.05, 0.95, 0.22),
+    "preserve_outlines": boolean(True),
+    "weld_expressions": boolean(True),
     "preserve_shape_keys": boolean(True),
     "preserve_drivers": boolean(True),
     "reduce_skin_weights": boolean(True),
@@ -55,3 +60,26 @@ def char_lod_spec_rules():
 def char_lod_references(operation):
     val = (operation.get("parameters") or {}).get("armature")
     return [val] if isinstance(val, str) and val else []
+
+
+def toposort_key_meta(key_meta, ref_name):
+    """Topologically sort shape-key metadata by ``relative_key`` dependency, raising ``ValueError`` on cycles."""
+    by_name, state, ordered = {m["name"]: m for m in key_meta}, {}, []
+
+    def _visit(name):
+        st = state.get(name, 0)
+        if st == 2:
+            return
+        if st == 1:
+            raise ValueError(f"char_lod_chain: cyclic shape-key relative_key dependency involving '{name}'")
+        state[name] = 1
+        rel = by_name[name]["relative_key"]
+        if rel != ref_name and rel in by_name:
+            _visit(rel)
+        state[name] = 2
+        ordered.append(by_name[name])
+
+    for m in key_meta:
+        if state.get(m["name"], 0) == 0:
+            _visit(m["name"])
+    return ordered

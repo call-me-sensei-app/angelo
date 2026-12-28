@@ -15,6 +15,7 @@ none, goes back.
 """
 
 from . import chat_add_layout, chat_destinations, composer_keys
+from .ui_shell.projections import project_feature_keywords
 from .ui_text import iface_, n_
 
 SEARCH = n_("Search Angelo")
@@ -39,6 +40,7 @@ _FEATURE_KEYWORDS = {
     "takes": "takes override clay batch render",  # i18n: search aliases
     "cloth_refit": "refit multilayer garment armor clipping",  # i18n: search aliases
 }
+_REGISTRY_KEYWORDS = project_feature_keywords()
 
 
 def mode(popup):
@@ -101,8 +103,10 @@ def search(query, chosen, fit_target, worker, shown, *, overflow=()):
         title = _folded(shown(row, "label")) + "\n" + _folded(_source(row))
         sub = _folded(shown(row, "subtitle")) + "\n" + _folded(_source_subtitle(row))
         kw = _folded(" ".join(str(k) for k in (row.get("keywords") or ())))
-        extra = _folded(_FEATURE_KEYWORDS.get(row.get("feature") or "", ""))
-        haystack = "\n".join(part for part in (title, sub, kw, extra) if part)
+        fid = row.get("feature") or ""
+        extra = _folded(_FEATURE_KEYWORDS.get(fid, ""))
+        reg_kw = _folded(_REGISTRY_KEYWORDS.get(fid, ""))
+        haystack = "\n".join(part for part in (title, sub, kw, extra, reg_kw) if part)
         place = (_folded(shown(group, "label")) + "\n" + _folded(_source(group))) \
             if group is not None and row is not group else ""
         if wanted in haystack or (place and wanted in place):

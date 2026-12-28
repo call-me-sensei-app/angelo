@@ -50,6 +50,7 @@ from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from mathutils.kdtree import KDTree
 
 from . import gsplat_edit_ops, gsplat_quad_pbr, splat_budget, mesh_buffers
+from .studios.gsplat_rig import ops as gsplat_rig_ops
 from .ui_text import n_, rpt_
 
 SH_C0 = 0.28209479177387814
@@ -201,6 +202,91 @@ SHEET = (math.sqrt(3) + 1) / 2
 last_report = {}
 
 
+def _bake_nearest_splat_colors_native(mesh, positions, colour):
+    """Transfer nearest splat RGB colours onto ``mesh`` via compiled multithreaded Geometry Nodes
+    (Sample Nearest -> Sample Index -> Store Named Attribute), replacing the O(N) Python KDTree loop."""
+    if len(positions) == 0 or len(mesh.vertices) == 0:
+        return False
+    pt_mesh = bpy.data.meshes.new(TEMP)
+    pt_obj = None
+    mesh_obj = None
+    tree = None
+    try:
+        pt_mesh.vertices.add(len(positions))
+        mesh_buffers.write_positions(pt_mesh, positions.astype(np.float32).ravel())
+        c_rgba = np.concatenate([colour, np.ones((len(colour), 1), dtype=np.float32)], axis=1).astype(np.float32)
+        src_col = pt_mesh.color_attributes.new("_angelo_splat_col", 'FLOAT_COLOR', 'POINT')
+        src_col.data.foreach_set("color", c_rgba.ravel())
+        pt_obj = bpy.data.objects.new(TEMP, pt_mesh)
+        mesh_obj = bpy.data.objects.new(TEMP, mesh)
+        bpy.context.scene.collection.objects.link(pt_obj)
+        bpy.context.scene.collection.objects.link(mesh_obj)
+
+        tree = bpy.data.node_groups.new(TEMP, 'GeometryNodeTree')
+        tree.interface.new_socket("Geometry", in_out='INPUT', socket_type='NodeSocketGeometry')
+        tree.interface.new_socket("Geometry", in_out='OUTPUT', socket_type='NodeSocketGeometry')
+        nodes, links = tree.nodes, tree.links
+        g_in, g_out = nodes.new('NodeGroupInput'), nodes.new('NodeGroupOutput')
+        obj_info = nodes.new('GeometryNodeObjectInfo')
+        obj_info.inputs["Object"].default_value = pt_obj
+        m2p = nodes.new('GeometryNodeMeshToPoints')
+        links.new(obj_info.outputs["Geometry"], m2p.inputs["Mesh"])
+
+        s_near = nodes.new('GeometryNodeSampleNearest')
+        s_near.domain = 'POINT'
+        links.new(m2p.outputs["Points"], s_near.inputs["Geometry"])
+
+        n_attr = nodes.new('GeometryNodeInputNamedAttribute')
+        n_attr.data_type = 'FLOAT_COLOR'
+        n_attr.inputs["Name"].default_value = "_angelo_splat_col"
+
+        s_idx = nodes.new('GeometryNodeSampleIndex')
+        s_idx.data_type = 'FLOAT_COLOR'
+        s_idx.domain = 'POINT'
+        links.new(m2p.outputs["Points"], s_idx.inputs["Geometry"])
+        links.new(n_attr.outputs["Attribute"], next(s for s in s_idx.inputs if s.name == "Value" and s.enabled))
+        links.new(s_near.outputs["Index"], s_idx.inputs["Index"])
+
+        store = nodes.new('GeometryNodeStoreNamedAttribute')
+        store.data_type = 'FLOAT_COLOR'
+        store.domain = 'POINT'
+        store.inputs["Name"].default_value = "Color"
+        links.new(g_in.outputs["Geometry"], store.inputs["Geometry"])
+        links.new(
+            next(s for s in s_idx.outputs if s.name == "Value" and s.enabled),
+            next(s for s in store.inputs if s.name == "Value" and s.enabled),
+        )
+        links.new(store.outputs["Geometry"], g_out.inputs["Geometry"])
+
+        mod = mesh_obj.modifiers.new(TEMP, 'NODES')
+        mod.node_group = tree
+        bpy.context.view_layer.update()
+        ev = mesh_obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        ev_mesh = bpy.data.meshes.new_from_object(ev)
+        try:
+            ev_attr = ev_mesh.color_attributes.get("Color")
+            if ev_attr is None or len(ev_attr.data) != len(mesh.vertices):
+                return False
+            buf = np.empty(len(mesh.vertices) * 4, dtype=np.float32)
+            ev_attr.data.foreach_get("color", buf)
+            dst_attr = mesh.color_attributes.new("Color", 'FLOAT_COLOR', 'POINT')
+            dst_attr.data.foreach_set("color", buf)
+            mesh.color_attributes.active_color = dst_attr
+            return True
+        finally:
+            bpy.data.meshes.remove(ev_mesh)
+    except Exception:
+        return False
+    finally:
+        if mesh_obj is not None:
+            bpy.data.objects.remove(mesh_obj)
+        if pt_obj is not None:
+            bpy.data.objects.remove(pt_obj)
+        bpy.data.meshes.remove(pt_mesh)
+        if tree is not None:
+            bpy.data.node_groups.remove(tree)
+
+
 def build(obj, kind, max_triangles, *, bake_colors=True, enforce_budget=False):
     """The new mesh object for ``obj``'s splats, and a report of what was kept and made: ``reduction`` says how the
     collision mesh met its budget ("none": as made; "collapse"; "voxel": the voxel had to grow), ``steps`` what each
@@ -225,17 +311,18 @@ def build(obj, kind, max_triangles, *, bake_colors=True, enforce_budget=False):
             lambda v: _surface(positions, np.maximum(radius, SHEET * v), v, 0.0), voxel, max_triangles, steps,
             positions[::every], radius[::every], SHEET, float(np.median(radius)))
     if kind == 'VISUAL' and bake_colors and len(mesh.vertices):
-        tree = KDTree(len(positions))
-        for index, point in enumerate(positions):
-            tree.insert(point, index)
-        tree.balance()
-        coords = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
-        mesh_buffers.read_positions(mesh, coords)
-        nearest = [tree.find(point)[1] for point in coords.reshape(-1, 3)]
-        rgba = np.concatenate([colour[nearest], np.ones((len(nearest), 1))], axis=1).astype(np.float32)
-        attribute = mesh.color_attributes.new("Color", 'FLOAT_COLOR', 'POINT')
-        attribute.data.foreach_set("color", rgba.ravel())
-        mesh.color_attributes.active_color = attribute
+        if not _bake_nearest_splat_colors_native(mesh, positions, colour):
+            tree = KDTree(len(positions))
+            for index, point in enumerate(positions):
+                tree.insert(point, index)
+            tree.balance()
+            coords = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
+            mesh_buffers.read_positions(mesh, coords)
+            nearest = [tree.find(point)[1] for point in coords.reshape(-1, 3)]
+            rgba = np.concatenate([colour[nearest], np.ones((len(nearest), 1))], axis=1).astype(np.float32)
+            attribute = mesh.color_attributes.new("Color", 'FLOAT_COLOR', 'POINT')
+            attribute.data.foreach_set("color", rgba.ravel())
+            mesh.color_attributes.active_color = attribute
     mesh.name = "%s %s" % (obj.name, "Collision" if kind == 'COLLISION' else "Mesh")
     result = bpy.data.objects.new(mesh.name, mesh)
     for collection in obj.users_collection:
@@ -366,7 +453,13 @@ class ANGELO_OT_export_splat_ply(bpy.types.Operator):
         return {'FINISHED'}
 
 
-CLASSES = (ANGELO_OT_splat_to_mesh, ANGELO_OT_export_splat_ply, *gsplat_edit_ops.GSPLAT_EDIT_CLASSES, *gsplat_quad_pbr.QUAD_PBR_CLASSES)
+CLASSES = (
+    ANGELO_OT_splat_to_mesh,
+    ANGELO_OT_export_splat_ply,
+    *gsplat_edit_ops.GSPLAT_EDIT_CLASSES,
+    *gsplat_quad_pbr.QUAD_PBR_CLASSES,
+    *gsplat_rig_ops.GSPLAT_RIG_CLASSES,
+)
 
 
 TITLE = n_("Splats to mesh")

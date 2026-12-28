@@ -145,8 +145,9 @@ static void object_shape_key_add(bContext *C, Object *ob, const bool from_mix)
   Main *bmain = CTX_data_main(C);
   KeyBlock *kb = BKE_object_shapekey_insert(bmain, ob, nullptr, from_mix);
   if (kb) {
-    /* Shapekeys created via this operator should get default value 1.0. */
-    kb->curval = 1.0f;
+    /* Start newly added shape keys at 0.0 (clamped to slider limits) so new expressions stay off
+     * until explicitly keyed or dialed in. */
+    kb->curval = clamp_f(0.0f, kb->slidermin, kb->slidermax);
 
     Key *key = BKE_key_from_object(ob);
     /* for absolute shape keys, new keys may not be added last */

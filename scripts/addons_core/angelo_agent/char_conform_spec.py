@@ -14,7 +14,7 @@ from . import action_schema_types as _st
 
 CONFORM_MODES = ("MESH_3D", "SILHOUETTE_2D", "HYBRID")
 CONFORM_REGIONS = ("AUTO", "FULL_BODY", "HEAD", "BODY")
-CONFORM_OPERATIONS = ("CONFORM", "INSPECT", "DETECT_LANDMARKS", "RESTORE")
+CONFORM_OPERATIONS = ("CONFORM", "INSPECT", "DETECT_LANDMARKS", "REPAIR_PROXY", "RESTORE")
 PROJECTION_MODES = ("SOFT", "BALANCED", "TIGHT_SCULPT")
 LOCK_REGIONS = ("FACE", "HANDS", "FEET", "EARS", "NECK_SEAM")
 LOCK_BEHAVIORS = ("PRESERVE_SHAPE", "PIN_WORLD")
@@ -80,6 +80,7 @@ CHAR_CONFORM_SCHEMAS = MappingProxyType({
         "stiffness": _st.number(0.1, 5.0, 1.0),
         "iterations": _st.integer(1, 8, 4),
         "write_as_shape_key": _st.boolean(False),
+        "guard_broken_topology": _st.boolean(True),
     }),
 })
 

@@ -78,6 +78,8 @@ class ANGELO_PT_vrm_export(bpy.types.Panel):
                     icon='CHECKMARK' if st["packets"] > 0 else 'INFO', translate=False,
                 )
         layout.operator("angelo.face_audio_lipsync", text=iface_("Audio Lip-Sync (WAV/VSE)"), icon='SPEAKER', translate=False)
+        op_jig = layout.operator("angelo.animator_pack_card", text=iface_("Body Jiggle (Breast & Butt)"), icon='PHYSICS', translate=False)
+        op_jig.target_tab = "jiggle"
 
         rep = vrm_export.last_validation(arm.name)
         if rep is not None:

@@ -6,6 +6,7 @@ Contract: doc/angelo/unreal_render.rst. Kept separate from ``unreal_render_engin
 well under Angelo's 500-line limit and UI definitions stay cohesive.
 """
 
+import os
 from pathlib import Path
 
 import bpy
@@ -24,7 +25,10 @@ STATUS_READY = n_("Ready (PID {pid})")
 STATUS_ERROR = n_("Worker error: {error}")
 STATUS_NO_BINARY = n_("Unreal 5.9 binary not found")
 BINARY_AUTO = n_("Detected ({source}): {name}")
-BINARY_MISSING = n_("Install or build call-me-sensei-app/unreal-engine, or set the binary path below.")
+BINARY_MISSING = n_("Install or build call-me-sensei-app/unreal-engine, or configure it in Preferences > Add-ons > Angelo.")
+PREFS_PATH_NOTE = n_("Binary & project paths are configured in Preferences > Add-ons > Angelo.")
+PROJECT_ACTIVE = n_("Project: {name}")
+PROJECT_SCRATCH = n_("Project: Temporary scratch host")
 WORKER_RESTARTED = n_("Unreal 5.9 worker restarted")
 WORKER_STOPPED = n_("Unreal 5.9 worker stopped")
 
@@ -109,23 +113,73 @@ class AngeloUnrealRenderSettings(PropertyGroup):
         ),
         default="AUTO",
     )
+    # Legacy .blend compatibility only — strictly ignored by settings_dict/draw/render (P0-1: trusted paths live in
+    # grant_guard-protected Add-on Preferences or ANGELO_UNREAL_EDITOR / ANGELO_UNREAL_PROJECT env vars).
     executable_path: StringProperty(
-        name="Unreal 5.9 Binary",
-        description="Path to AgentEditor / UnrealEditor binary or engine root folder (blank auto-detects)",
+        name="Unreal 5.9 Binary (Ignored)",
+        description="Ignored legacy scene property; configure Unreal executable in Preferences > Add-ons > Angelo",
         default="",
-        subtype="FILE_PATH",
+        options={"HIDDEN"},
     )
     project_path: StringProperty(
-        name="Project Override",
-        description="Optional .uproject file (leave blank to use Angelo's temporary scratch host project)",
+        name="Project Override (Ignored)",
+        description="Ignored legacy scene property; configure Unreal project in Preferences > Add-ons > Angelo",
         default="",
-        subtype="FILE_PATH",
+        options={"HIDDEN"},
     )
+    color_management_mode: EnumProperty(
+        name="Color Management",
+        description="How Unreal's already-tonemapped sRGB output is displayed in Blender",
+        items=(
+            ("UNREAL_DIRECT", "Unreal Direct", "Display Unreal's tonemapped sRGB output directly without double AgX/Filmic"),
+            ("SCENE_DISPLAY", "Scene Display", "Decode Unreal PNG to linear and apply Blender's scene view transform"),
+        ),
+        default="UNREAL_DIRECT",
+    )
+    use_project_look: BoolProperty(
+        name="Use Project Look",
+        description="Keep the loaded UE project level's sky/lighting/post-process (or neutral studio if empty) instead of forcing a generic sky dome",
+        default=True,
+    )
+    material_override_map: StringProperty(
+        name="Material Override Map",
+        description="JSON dict or path to JSON mapping material keywords (e.g. skin, hair, default) to UE MaterialInterface paths",
+        default="",
+    )
+
+
+def _addon_preferences():
+    """Return Angelo's ``grant_guard``-protected Add-on Preferences, or None outside Blender."""
+    try:
+        from . import ui
+        return ui.preferences()
+    except Exception:
+        pass
+    try:
+        addons = getattr(getattr(getattr(bpy, "context", None), "preferences", None), "addons", None)
+        addon = addons.get(__package__) if addons is not None else None
+        return getattr(addon, "preferences", None)
+    except Exception:
+        return None
+
+
+def _trusted_unreal_paths(environ=None):
+    """Read Unreal binary & project overrides strictly from Add-on Preferences or env (never Scene data)."""
+    prefs = _addon_preferences()
+    pref_exe = str(getattr(prefs, "unreal_executable_path", "") or "").strip() if prefs is not None else ""
+    pref_proj = str(getattr(prefs, "unreal_project_path", "") or "").strip() if prefs is not None else ""
+    return pref_exe, umath.resolve_project_path(pref_proj, environ=environ)
 
 
 def settings_dict(scene):
-    """Plain dict copy of ``scene.angelo_unreal_render`` safe to pass across threads."""
+    """Plain dict copy of ``scene.angelo_unreal_render`` safe to pass across threads.
+
+    Executable and ``.uproject`` paths come strictly from Add-on Preferences (or env fallback), never from
+    Scene-saved properties, so opening an untrusted ``.blend`` file cannot execute or probe attacker paths.
+    """
     cfg = getattr(scene, "angelo_unreal_render", None)
+    executable_path, project_path = _trusted_unreal_paths()
+    use_project_look = bool(getattr(cfg, "use_project_look", True)) if project_path else False
     return {
         "quality_mode": getattr(cfg, "quality_mode", "LUMEN_REALTIME"),
         "view_mode": getattr(cfg, "view_mode", "LIT"),
@@ -137,8 +191,11 @@ def settings_dict(scene):
         "low_memory": bool(getattr(cfg, "low_memory", True)),
         "texture_pool_mb": int(getattr(cfg, "texture_pool_mb", 1024)),
         "graphics_rhi": getattr(cfg, "graphics_rhi", "AUTO"),
-        "executable_path": getattr(cfg, "executable_path", ""),
-        "project_path": getattr(cfg, "project_path", ""),
+        "executable_path": executable_path,
+        "project_path": project_path,
+        "color_management_mode": getattr(cfg, "color_management_mode", "UNREAL_DIRECT"),
+        "use_project_look": use_project_look,
+        "material_override_map": str(getattr(cfg, "material_override_map", "") or ""),
     }
 
 
@@ -184,7 +241,8 @@ class ANGELO_PT_unreal_render(Panel):
         layout.use_property_split = True
         cfg = context.scene.angelo_unreal_render
         snap = usession.default_session().status_snapshot()
-        exe, source, _err = umath.resolve_executable(cfg.executable_path)
+        trusted_exe, trusted_proj = _trusted_unreal_paths()
+        exe, source, _err = umath.resolve_executable(trusted_exe)
 
         box = layout.box()
         if not exe:
@@ -200,6 +258,11 @@ class ANGELO_PT_unreal_render(Panel):
                 box.label(text=iface_(STATUS_ERROR, error=snap["last_error"][:100]), translate=False, icon="ERROR")
             else:
                 box.label(text=iface_(STATUS_STOPPED), translate=False)
+        if trusted_proj:
+            box.label(text=iface_(PROJECT_ACTIVE, name=Path(trusted_proj).name), translate=False, icon="FILE_FOLDER")
+        else:
+            box.label(text=iface_(PROJECT_SCRATCH), translate=False, icon="FILE_FOLDER")
+        box.label(text=iface_(PREFS_PATH_NOTE), translate=False, icon="PREFERENCES")
 
         layout.prop(cfg, "quality_mode")
         layout.prop(cfg, "view_mode")
@@ -215,8 +278,9 @@ class ANGELO_PT_unreal_render(Panel):
         if cfg.low_memory:
             layout.prop(cfg, "texture_pool_mb")
         layout.prop(cfg, "graphics_rhi")
-        layout.prop(cfg, "executable_path")
-        layout.prop(cfg, "project_path")
+        layout.prop(cfg, "color_management_mode")
+        layout.prop(cfg, "use_project_look")
+        layout.prop(cfg, "material_override_map")
         col = layout.column(align=True)
         col.operator("angelo.unreal_render_restart", icon="FILE_REFRESH")
         col.operator("angelo.unreal_render_stop", icon="CANCEL")

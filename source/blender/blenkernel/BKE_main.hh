@@ -829,6 +829,16 @@ const char *BKE_main_blendfile_path(const Main *bmain) ATTR_NONNULL();
  */
 const char *BKE_main_blendfile_path_from_global();
 /**
+ * Thread-safe snapshot of global main #G_MAIN's filepath into \a dst.
+ * Returns true if a non-empty path was copied; returns false if #G_MAIN is null or tearing down.
+ */
+bool BKE_main_blendfile_path_from_global_copy(char *dst, size_t dst_max);
+/**
+ * Thread-safe setter for \a bmain->filepath synchronized with
+ * #BKE_main_blendfile_path_from_global_copy (passing nullptr clears the filepath).
+ */
+void BKE_main_blendfile_path_set(Main *bmain, const char *filepath) ATTR_NONNULL(1);
+/**
  * Return the absolute file-path of a library.
  */
 const char *BKE_main_blendfile_path_from_library(const Library &library);

@@ -181,7 +181,7 @@ class CompactMcpTests(unittest.TestCase):
         self.assertIn("garment", line1.lower())
         cat = next(t for t in tools if t["name"] == "angelo_action_catalog_search")
         props = cat["inputSchema"]["properties"]
-        self.assertEqual(props["scope"]["enum"], ["ACTION", "TOOL", "NODE_TYPE"])
+        self.assertEqual(props["scope"]["enum"], ["ACTION", "TOOL", "NODE_TYPE", "FEATURE"])
         self.assertEqual(props["family_index"]["type"], "boolean")
         for tool_name in required_new:
             self.assertIn(tool_name, compact["instructions"])

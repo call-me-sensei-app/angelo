@@ -344,6 +344,23 @@ Write-Host "MSBuild projects at once: $Jobs"
 $code = Invoke-Logged $buildLog "cmake --build `"$(ConvertTo-CMakePath $BuildDir)`" --config Release --target INSTALL --parallel $Jobs -- /nologo /verbosity:minimal $($toolset.msbuild)"
 if ($code -ne 0) { Save-Manifest; throw "build failed with $code ($buildLog)" }
 $bin = Join-Path $BuildDir "bin\Release"
+# Bundle minimal VTK-free native OpenCASCADE library when OCCT dev headers are available.
+$occtHelper = Join-Path $SourceDir "scripts\angelo\build_occt_helper_windows.ps1"
+if ($env:ANGELO_BUNDLE_NATIVE_OCCT -ne "0" -and (Test-Path $occtHelper)) {
+    $occtPrefix = $env:ANGELO_OCCT_PREFIX
+    if (-not $occtPrefix) {
+        foreach ($cand in @("C:\occt", "C:\OpenCASCADE", "$env:VCPKG_ROOT\installed\x64-windows")) {
+            if ($cand -and (Test-Path (Join-Path $cand "include\opencascade"))) { $occtPrefix = $cand; break }
+        }
+    }
+    if ($occtPrefix -and (Test-Path (Join-Path $occtPrefix "include\opencascade"))) {
+        $occtOut = Join-Path $bin "lib\occt"
+        & $occtHelper -OutDir $occtOut -OcctPrefix $occtPrefix -Generator $toolset.generator -Toolset $toolset.generator_toolset
+        if (-not (Test-Path (Join-Path $occtOut "angelo_occt.dll"))) {
+            Save-Manifest; throw "OCCT build succeeded but $occtOut\angelo_occt.dll is missing"
+        }
+    }
+}
 $exe = Join-Path $bin ($identity.windows.exe_stem + ".exe")
 $installed = @($exe, (Join-Path $bin ($identity.windows.exe_stem + $identity.windows.launcher_suffix + ".exe")), (Join-Path $bin "angelo-lite.exe"), (Join-Path $bin "BlendThumb.dll"))
 if ($AgentRuntimeDir) { $installed += @($runtimeFiles.required | ForEach-Object { Join-Path $bin "$($runtimeFiles.folder)\$_" }) }
@@ -385,6 +402,9 @@ if (Test-Path $installManifest) {
 $installedOnly = if (Test-Path $scanManifest) { @("--files-from", $scanManifest) } else { @() }
 & $bundledPython.FullName -I -B $releaseChecks builder-paths $bin @builderFolders @installedOnly --report $pathsReport
 if ($LASTEXITCODE -ne 0) { Save-Manifest; throw "builder paths or credentials would ship ($pathsReport)" }
+# Bundled Python must import all required stdlib C extensions (notably _lzma/lzma) so angelo_agent loads cleanly.
+& $bundledPython.FullName -I -B $releaseChecks python-stdlib $bin --platform windows
+if ($LASTEXITCODE -ne 0) { Save-Manifest; throw "bundled Python is missing required standard library modules" }
 $manifest.built = Get-Date -Format o
 $manifest.binary = $exe
 # The hash the build reports is the commit's: what About and crash reports will name.

@@ -32,6 +32,24 @@ FIELDS_BTN = n_("Eval Field Stack")
 CLONER_BTN = n_("Build Cloner")
 FRACTURE_BTN = n_("Voronoi Fracture")
 TEXT_BTN = n_("3D Motion Text")
+AUDIO_SECTION = n_("Audio FFT Spectrum Engine")
+AUDIO_PATH_LABEL = n_("Audio File (.wav / .mp3 / .ogg / .flac)")
+AUDIO_PATH_PH = n_("Path to audio track")
+AUDIO_PICK_BTN = n_("Pick Audio...")
+AUDIO_BANDS_LABEL = n_("Frequency Bands")
+AUDIO_MODE_LABEL = n_("Bake Target Channel")
+AUDIO_ANALYZE_BTN = n_("Analyze FFT")
+AUDIO_BIND_BTN = n_("Bind Audio Field")
+AUDIO_BAKE_BTN = n_("Bake F-Curves")
+AUDIO_UNBIND_BTN = n_("Unbind Audio")
+AUDIO_BAND_CHOICES = (("8", "8"), ("16", "16"), ("32", "32"))
+AUDIO_MODE_CHOICES = (
+    ("SCALE_Z", n_("Scale Z")),
+    ("LOCATION_Z", n_("Location Z")),
+    ("LIGHT_ENERGY", n_("Light Power")),
+    ("EMISSION_STRENGTH", n_("Emission")),
+    ("CAMERA_SHAKE", n_("Camera Shake")),
+)
 DONE = n_("Done")
 
 CLONER_CHOICES = (
@@ -39,6 +57,9 @@ CLONER_CHOICES = (
     ("RADIAL", n_("Radial Ring")),
     ("LINEAR", n_("Linear Array")),
     ("HONEYCOMB", n_("Honeycomb Hex")),
+    ("SURFACE", n_("Surface Distribute")),
+    ("SPLINE_BEAD", n_("Spline Bead")),
+    ("PARTITION", n_("Partition Grid")),
     ("STACK", n_("Bounding Stack")),
     ("PACKING", n_("2D/3D Packing")),
 )
@@ -47,16 +68,27 @@ FIELD_CHOICES = (
     ("LINEAR", n_("Linear")),
     ("BOX", n_("Box")),
     ("NOISE", n_("Noise")),
+    ("AUDIO", n_("Audio Spectrum")),
+    ("SPLINE", n_("Spline Distance")),
+    ("OBJECT", n_("Object Proximity")),
+    ("DECAY", n_("Decay")),
+    ("DELAY", n_("Delay Spring")),
+    ("FREEZE", n_("Freeze")),
 )
 EFFECTOR_CHOICES = (
     ("PLAIN", n_("Plain")),
     ("RANDOM", n_("Random")),
     ("STEP", n_("Step")),
     ("DELAY_SPRING", n_("Delay Spring")),
+    ("TARGET_LOOKAT", n_("Target Look-At")),
+    ("PUSH_APART", n_("Push-Apart")),
+    ("SHADER", n_("Shader Noise")),
+    ("FORMULA", n_("Formula Wave")),
 )
+COUNT_PRESETS = ((6, "6"), (64, "64"), (1000, "1K"), (10000, "10K"))
 SLIDER_SPECS = {
-    "clone_count": ("clone_count", 2, 32, 2),
-    "field_radius": ("field_radius", 0.5, 10.0, 0.5),
+    "clone_count": ("clone_count", 2, 10000, 16),
+    "field_radius": ("field_radius", 0.5, 25.0, 0.5),
 }
 CHIP_DONE, CHIP_WARN, ERROR_KIND = "done", "needs_you", "error"  # i18n: status kinds
 SESSION = {"collapsed": None, "anchor": None}
@@ -74,12 +106,16 @@ class Snapshot:
     object_name: str = ""
     field_count: int = 0
     keep_clear: tuple = keep.NOTHING
+    active_any_name: str = ""
 
 
 class MoGraphFieldsCard(kit.BaseCard):
     kind, modal, priority, cancel_action, outside_dismisses = KIND, False, 30, "done", False
     drag_action = "move"
-    scene_actions = frozenset({"eval_fields", "build_cloner", "fracture", "motion_text"})
+    scene_actions = frozenset({
+        "eval_fields", "build_cloner", "fracture", "motion_text",
+        "audio_analyze", "audio_bind_field", "audio_bake_fcurves", "audio_unbind",
+    })
 
     def __init__(self, source):
         self.source = source
@@ -89,8 +125,12 @@ class MoGraphFieldsCard(kit.BaseCard):
         self.clone_count = 6
         self.field_radius = 3.0
         self.show_gizmos = True
+        self.audio_open = False
+        self.audio_bands = "8"
+        self.audio_mode = "SCALE_Z"
         self.text_field = FieldState(text="ANGELO")
-        self._fields = {"motion_text": self.text_field}
+        self.audio_field = FieldState(text="")
+        self._fields = {"motion_text": self.text_field, "audio_path": self.audio_field}
         self.open_choice = None
         self.status = None
         self.error = ""
@@ -102,6 +142,18 @@ class MoGraphFieldsCard(kit.BaseCard):
     def editor_fields(self):
         return tuple(self._fields.values())
 
+    def set_picked_audio(self, filepath):
+        self.audio_field.text = str(filepath or "").strip()
+        self.audio_field.editing = False
+        self._version += 1
+
+    def select_target_tab(self, target_tab):
+        tok = str(target_tab or "").strip().upper()
+        if tok in ("SOUND", "AUDIO", "AUDIO_SPECTRUM"):
+            self.audio_open = True
+        self.open_choice = None
+        self._version += 1
+
     def drag(self, x, top):
         SESSION["anchor"] = (x, self.region_h - top)
 
@@ -112,10 +164,12 @@ class MoGraphFieldsCard(kit.BaseCard):
         snap = self.source.snapshot()
         self.screen = snap.keep_clear
         return (
-            snap.object_name, snap.field_count, snap.keep_clear,
+            snap.object_name, snap.active_any_name, snap.field_count, snap.keep_clear,
             self.cloner_mode, self.field_type, self.effector_type,
-            self.clone_count, self.field_radius, self.show_gizmos,
+            self.clone_count, self.field_radius, self.show_gizmos, self.audio_open,
+            self.audio_bands, self.audio_mode,
             self.text_field.text, self.text_field.editing,
+            self.audio_field.text, self.audio_field.editing,
             self.open_choice, self.status, self.error, self.fold.folded, SESSION["anchor"], self._version, language(),
         )
 
@@ -179,9 +233,14 @@ class MoGraphFieldsCard(kit.BaseCard):
         b.choice("effector_type", [(k, iface_(l)) for k, l in EFFECTOR_CHOICES], self.effector_type, "choice_open",
                  open=lambda: not self.fold.folded and self.open_choice == "effector_type", close_action="choice_close")
         b.gap(3)
-        b.slider("slider", "clone_count", iface_(COUNT_LABEL), self.clone_count, 2, 32, unit="")
+        b.slider("slider", "clone_count", iface_(COUNT_LABEL), self.clone_count, 2, 10000, unit="")
         b.gap(2)
-        b.slider("slider", "field_radius", iface_(RADIUS_LABEL), self.field_radius, 0.5, 10.0, unit=" m")
+        b.buttons([
+            ("count_preset", n_val, lbl, "primary" if self.clone_count == n_val else "secondary", True)
+            for n_val, lbl in COUNT_PRESETS
+        ], align="left", height=22)
+        b.gap(2)
+        b.slider("slider", "field_radius", iface_(RADIUS_LABEL), self.field_radius, 0.5, 25.0, unit=" m")
         b.gap(3)
         b.text_field("field", "motion_text", self.text_field, placeholder=iface_(TEXT_FIELD_PH), label=iface_(TEXT_FIELD_LABEL))
         b.gap(2)
@@ -195,8 +254,36 @@ class MoGraphFieldsCard(kit.BaseCard):
         b.buttons([
             ("fracture", None, iface_(FRACTURE_BTN), "secondary", bool(snap.object_name)),
             ("motion_text", None, iface_(TEXT_BTN), "secondary", bool(snap.object_name)),
-            ("done", None, iface_(DONE), "secondary", True),
         ], align="left", height=28)
+        b.gap(4)
+        b.disclosure("toggle_audio", iface_(AUDIO_SECTION), self.audio_open)
+        if self.audio_open:
+            b.gap(3)
+            b.text_field("field", "audio_path", self.audio_field, placeholder=iface_(AUDIO_PATH_PH), label=iface_(AUDIO_PATH_LABEL))
+            b.gap(3)
+            b.paragraph(iface_(AUDIO_BANDS_LABEL), 11.5, kit.MUTED, leading=1.2)
+            b.gap(2)
+            b.segmented("audio_bands", [(k, l) for k, l in AUDIO_BAND_CHOICES], self.audio_bands, width=b.inner)
+            b.gap(3)
+            b.paragraph(iface_(AUDIO_MODE_LABEL), 11.5, kit.MUTED, leading=1.2)
+            b.gap(2)
+            b.choice("audio_mode", [(k, iface_(l)) for k, l in AUDIO_MODE_CHOICES], self.audio_mode, "choice_open",
+                     open=lambda: not self.fold.folded and self.open_choice == "audio_mode", close_action="choice_close")
+            b.gap(4)
+            has_aud = bool(self.audio_field.text.strip())
+            has_any = bool(snap.active_any_name or snap.object_name)
+            b.buttons([
+                ("browse_audio", None, iface_(AUDIO_PICK_BTN), "secondary", True),
+                ("audio_analyze", None, iface_(AUDIO_ANALYZE_BTN), "secondary", has_aud),
+                ("audio_bind_field", None, iface_(AUDIO_BIND_BTN), "secondary", has_aud and has_any),
+            ], align="left", height=26)
+            b.gap(3)
+            b.buttons([
+                ("audio_bake_fcurves", None, iface_(AUDIO_BAKE_BTN), "primary", has_aud and has_any),
+                ("audio_unbind", None, iface_(AUDIO_UNBIND_BTN), "secondary", has_any),
+            ], align="left", height=26)
+        b.gap(4)
+        b.buttons([("done", None, iface_(DONE), "secondary", True)], align="left", height=28)
         b.collapse_button("collapse", False)
         b.close_button("done")
         return b
@@ -234,8 +321,23 @@ class MoGraphFieldsCard(kit.BaseCard):
             self.field_type, self.open_choice = value, None
         elif action == "effector_type":
             self.effector_type, self.open_choice = value, None
+        elif action == "count_preset":
+            self.clone_count = max(2, min(10000, int(value)))
         elif action == "toggle_gizmos":
             self.show_gizmos = not self.show_gizmos
+        elif action == "toggle_audio":
+            self.audio_open = not self.audio_open
+        elif action == "audio_bands":
+            self.audio_bands, self.open_choice = value, None
+        elif action == "audio_mode":
+            self.audio_mode, self.open_choice = value, None
+        elif action == "browse_audio":
+            self.open_choice = None
+            ok, kind, title, body = self.source.browse_audio(host)
+            if ok:
+                self.status, self.error = ((kind, title, body), "")
+            else:
+                self.error, self.status = title, None
         elif ctrl.step_slider(self, action, value, SLIDER_SPECS):
             pass
         elif action in self.scene_actions:
@@ -246,6 +348,9 @@ class MoGraphFieldsCard(kit.BaseCard):
                 "field_type": self.field_type,
                 "effector_type": self.effector_type,
                 "motion_text": self.text_field.text.strip() or "ANGELO",
+                "audio_path": self.audio_field.text.strip(),
+                "audio_bands": int(self.audio_bands),
+                "audio_mode": self.audio_mode,
                 "show_gizmos": self.show_gizmos,
             }
             ok, kind, title, body = self.source.apply(action, self.cloner_mode, host, params=params)

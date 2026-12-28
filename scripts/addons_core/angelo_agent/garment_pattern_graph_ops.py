@@ -17,6 +17,7 @@ from .cloth_refit_weights import find_body_armature, repaint_garment_weights
 from .display_text import Text, error_message
 from .garment_pattern_graph import build_template_graph, inspect_pattern_graph_summary
 from .garment_pattern_graph_mesh import (
+    _body_frame_for,
     build_garment_mesh_from_graph,
     manage_pattern_snapshots,
     simulate_pattern_graph_garment,
@@ -83,7 +84,7 @@ def execute_pattern_graph_op(
     scene, *, operation="INSPECT", garment_obj=None, body_obj=None, armature_obj=None,
     name=None, template="PULLOVER_HOODIE", mesh_resolution_mm=None, panels=(), seams=(),
     panel_id=None, seam_id=None, fabric_preset=None, behavior=None, fabric_overrides=None,
-    clear_overrides=False, simulate=False, sim_frames=16, substeps=4, iterations=6,
+    clear_overrides=False, simulate=False, sim_frames=36, substeps=4, iterations=6,
     thicken_collision_only=False, snapshot_mode="LIST", snapshot_name=None, detail="STANDARD",
     collection=None, link_to_collection=True, track_id=None, view_layer=None,
 ):
@@ -91,7 +92,8 @@ def execute_pattern_graph_op(
     op = str(operation or "INSPECT").upper()
     if op in ("BUILD", "PRESET_TEMPLATE"):
         if op == "PRESET_TEMPLATE":
-            graph = build_template_graph(template)
+            b_frame = _body_frame_for(body_obj, armature_obj) if body_obj is not None else None
+            graph = build_template_graph(template, body_frame=b_frame)
             if name:
                 graph["name"] = str(name)[:64]
             if mesh_resolution_mm is not None:
@@ -355,8 +357,16 @@ class ANGELO_OT_garment_pattern_template(bpy.types.Operator):
             return {"CANCELLED"}
         _LAST_GRAPH_RECEIPT.clear()
         _LAST_GRAPH_RECEIPT.update(res)
-        self.report({"INFO"}, rpt_("Built pattern graph '{name}': {panels} panels, {seams} seams",
-                                   name=obj.name, panels=res["panel_count"], seams=res["seam_count"]))
+        sim_res = res.get("simulation") if isinstance(res.get("simulation"), dict) else None
+        sim_q = (sim_res.get("quality") or {}) if sim_res is not None else {}
+        sim_warns = list(sim_q.get("warnings") or (sim_res.get("warnings") if sim_res else ()) or ())
+        if sim_res is not None and (sim_res.get("ok") is False or sim_q.get("ok") is False or sim_warns):
+            detail = "; ".join(sim_warns[:3]) if sim_warns else str(sim_res.get("status") or "quality warning")
+            self.report({"WARNING"}, rpt_("Built pattern graph '{name}' with warnings: {detail}",
+                                          name=obj.name, detail=detail))
+        else:
+            self.report({"INFO"}, rpt_("Built pattern graph '{name}': {panels} panels, {seams} seams",
+                                       name=obj.name, panels=res["panel_count"], seams=res["seam_count"]))
         return {"FINISHED"}
 
 

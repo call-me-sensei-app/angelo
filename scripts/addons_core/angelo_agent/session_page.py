@@ -22,11 +22,11 @@ import time
 
 from . import session_page_ended as page_ended, session_page_pending, swallowed_errors
 from .ui_text import n_
+from .web_export_spec import PREVIEW_REQUEST
 
 INTERVAL = 0.5          # Seconds between publishes of a changing conversation.
 SCENE_QUIET = 30.0      # Pages let go of the exporter this long after the last page closed.
 STOPPED_FILE = "external-live-pages.json"   # The apps whose session pages the person stopped sharing.
-PREVIEW_REQUEST = {"meshes": "AUTO", "textures": "AUTO", "merge": True, "selection_only": False}
 
 PAGE_TEXT = {   # Key -> English; translated as the page's state is built (``_strings``).
     "title": n_("Live session"),
@@ -126,18 +126,15 @@ class Pages:
             self._kept(label, False)
 
     def _kept(self, label, stopped):
-        if self._on_stopped is not None:
-            self._on_stopped(label, stopped)
+        if self._on_stopped is not None: self._on_stopped(label, stopped)
 
     def end(self, identity):
         entry = self._entries.pop(identity, None)
-        if entry is not None:
-            entry["site"].close()
+        if entry is not None: entry["site"].close()
         return entry is not None
 
     def end_all(self):
-        for identity in list(self._entries):
-            self.end(identity)
+        for identity in list(self._entries): self.end(identity)
 
     def viewed(self):
         return any(entry["site"].viewers > 0 for entry in self._entries.values())
@@ -249,41 +246,34 @@ def link(controller, label, app=""):
 def close(identity, why=""):
     """The conversation's session ended (``external_agent``: a move, a new chat, access off): its link dies now."""
     del why   # Said by the page itself ("this live page has ended").
-    if _pages is not None:
-        _pages.end(identity)
+    if _pages is not None: _pages.end(identity)
 
 
 def stop_sharing(controller):
     """The person's press in ``controller``'s conversation: its app's pages end and stay off (``Pages``)."""
-    current = pages()
-    if current is not None:
+    if (current := pages()) is not None:
         current.stop_sharing(getattr(controller, "external_client", ""))
         _say(controller.state["id"], STOPPED, controller=controller)
 
 
 def share_again(controller):
-    current = pages()
-    if current is not None:
-        current.share_again(getattr(controller, "external_client", ""))
+    if (current := pages()) is not None: current.share_again(getattr(controller, "external_client", ""))
 
 
 def is_live(controller):
     """Whether ``controller``'s conversation has a live page now (its notice offers Stop sharing)."""
-    current = pages()
-    return current is not None and current.live(controller.state["id"])
+    return (current := pages()) is not None and current.live(controller.state["id"])
 
 
 def page_url(controller):
     """``controller``'s conversation's live page link while it is live, else None (the notice's Open)."""
-    current = pages()
-    site = current.site(controller.state["id"]) if current is not None else None
+    site = current.site(controller.state["id"]) if (current := pages()) is not None else None
     return site.url if site is not None else None
 
 
 def is_stopped(controller):
     """Whether the person stopped sharing the pages of ``controller``'s app (its notice offers Share again)."""
-    current = pages()
-    return current is not None and not current.shared(getattr(controller, "external_client", ""))
+    return (current := pages()) is not None and not current.shared(getattr(controller, "external_client", ""))
 
 
 def pump_safely(host):

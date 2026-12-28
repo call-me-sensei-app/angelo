@@ -203,3 +203,59 @@ def shape_points(p):
         a0, a1 = math.radians(p["start_angle_deg"]), math.radians(p["end_angle_deg"])
         return [[c[0] + p["radius"] * math.cos(a0 + (a1 - a0) * i / seg), c[1] + p["radius"] * math.sin(a0 + (a1 - a0) * i / seg), c[2]] for i in range(seg + 1)]
     return p["points"] if len(p["points"]) >= 2 else [c, [c[0] + 1.0, c[1], c[2]]]
+
+
+_PBR_VALUE_KEYS = frozenset({
+    "base_color", "metallic", "roughness", "alpha", "emission", "normal", "displacement", "mapping",
+})
+
+
+def _find_local_material(bpy_mod, mat_name):
+    mats = getattr(getattr(bpy_mod, "data", None), "materials", None)
+    if mats is None:
+        return None
+    if isinstance(mats, dict):
+        cand = mats.get(mat_name)
+        return cand if (cand is not None and getattr(cand, "library", None) is None) else None
+    for m in mats:
+        if getattr(m, "name", None) == mat_name and getattr(m, "library", None) is None:
+            return m
+    return None
+
+
+def resolve_existing_pbr_material(bpy_mod, obj, p, *, context=None, target=None):
+    """Guard ``material_pbr_setup`` against silent ``.001`` local material collisions; returns reused material or None."""
+    mat_name = p["material_name"]
+    on_exists = str(p.get("on_exists") or "ERROR").upper()
+    existing = _find_local_material(bpy_mod, mat_name)
+    if existing is None or mat_name == "AngeloPBR" or on_exists == "RENAME":
+        return None
+    if on_exists == "ERROR":
+        raise RefusalError(
+            f"Material {mat_name!r} already exists; pass on_exists='REUSE' to assign it, "
+            "'RENAME' to create a numbered copy, or edit via material_principled/node_graph_patch.",
+            code="VALIDATION",
+        )
+    if str(existing.name).startswith("__angelo_"):
+        raise RefusalError(f"Material {mat_name!r} is private and cannot be reused", code="UNSUPPORTED")
+    supplied_pbr = sorted(k for k in _PBR_VALUE_KEYS if p.get(k) is not None)
+    if supplied_pbr:
+        raise RefusalError(
+            f"on_exists='REUSE' assigns existing material {mat_name!r} unchanged and cannot accept PBR value overrides "
+            f"({', '.join(supplied_pbr)}); omit those fields to reuse as-is, or edit via material_principled/node_graph_patch.",
+            code="VALIDATION",
+        )
+    if not hasattr(getattr(obj, "data", None), "materials"):
+        raise RefusalError(f"Target '{getattr(obj, 'name', obj)}' has no material slots", code="VALIDATION")
+    chosen = existing
+    if context is not None and hasattr(context, "owned_ids"):
+        from . import action_materials
+        chosen = action_materials._find(context, obj, {"material": mat_name, "source": None}, target)
+        if chosen not in context.owned_ids:
+            raise RefusalError(f"Material {mat_name!r} is not a staged copy in this program", code="UNSUPPORTED")
+    idx = p.get("slot_index")
+    if idx is not None and 0 <= idx < len(obj.data.materials):
+        obj.data.materials[idx] = chosen
+    elif chosen not in list(obj.data.materials):
+        obj.data.materials.append(chosen)
+    return chosen

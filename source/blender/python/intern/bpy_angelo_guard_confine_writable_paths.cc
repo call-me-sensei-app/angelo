@@ -142,11 +142,20 @@ std::string write_key(const std::string &path, const bool folder)
   return plain.empty() ? std::string() : key_of(plain, folder);
 }
 
+std::string global_blendfile_path()
+{
+  char document[FILE_MAX];
+  if (!BKE_main_blendfile_path_from_global_copy(document, sizeof(document))) {
+    return {};
+  }
+  return document;
+}
+
 /** Whether the resolved `key` is, or lies in, the open document's folder (Blender's own path for the open file). */
 bool write_in_document_folder(const std::string &key)
 {
-  const char *document = BKE_main_blendfile_path_from_global();
-  if (document == nullptr || document[0] == '\0') {
+  const std::string document = global_blendfile_path();
+  if (document.empty()) {
     return false;
   }
   const std::string folder = key_of(document, false);

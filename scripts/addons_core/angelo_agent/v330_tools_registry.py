@@ -17,7 +17,7 @@ from .measure_tool_spec import MEASURE_NAMES, MEASURE_TOOLS, validate_measure
 from .query_tool_spec import NODE_FAMILIES, QUERY_NAMES, QUERY_TOOLS, validate_query
 
 CATALOG_SEARCH_NAME = "angelo_action_catalog_search"
-CATALOG_SCOPES = ("ACTION", "TOOL", "NODE_TYPE")
+CATALOG_SCOPES = ("ACTION", "TOOL", "NODE_TYPE", "FEATURE")
 NODE_ID_PREFIXES = ("ShaderNode", "GeometryNode", "FunctionNode", "CompositorNode",
                     "NodeReroute", "NodeGroupInput", "NodeGroupOutput")
 ABSTRACT_NODES = frozenset({
@@ -37,19 +37,24 @@ CATALOG_SEARCH_TOOL = {
     "name": CATALOG_SEARCH_NAME,
     "description": (
         "Instant read-only search across Angelo scene-program actions (scope='ACTION'), top-level tools (scope='TOOL'), "
-        "live Blender 5.3 node sockets (scope='NODE_TYPE'), or ultra-compact domain map (family_index=true). "
-        "Supports single query or batch queries[]. No Blender mutation, approval card, or Undo step."
+        "live Blender 5.3 node sockets (scope='NODE_TYPE'), built-in Angelo studios/features (scope='FEATURE'), or "
+        "ultra-compact domain map (family_index=true). Supports single query or batch queries[]. No mutation or Undo."
     ),
     "inputSchema": {
         "type": "object",
         "properties": {
             "query": {"type": "string", "maxLength": 128,
-                      "description": "Action kind, tool name, node bl_idname, or keyword query."},
+                      "description": "Action kind, tool name, node bl_idname, feature, or keyword query."},
             "queries": {"type": "array", "minItems": 1, "maxItems": 8,
                         "items": {"type": "string", "minLength": 1, "maxLength": 128},
                         "description": "Batch 1-8 keyword queries in one read-only call."},
+            "kinds": {"type": "array", "minItems": 1, "maxItems": 16,
+                      "items": {"type": "string", "minLength": 1, "maxLength": 96},
+                      "description": "Batch 1-16 exact action kinds returning compact <=600B signatures."},
+            "studios": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 32}, "description": "Studio pack signatures in 1 call."},
+            "profile": {"type": "string", "maxLength": 128, "description": "Studio profile name(s)."},
             "scope": {"type": "string", "enum": list(CATALOG_SCOPES), "default": "ACTION",
-                      "description": "Search scope: ACTION (default), TOOL, or NODE_TYPE."},
+                      "description": "Search scope: ACTION (default), TOOL, NODE_TYPE, or FEATURE (built-in studios)."},
             "family_index": {"type": "boolean", "default": False,
                              "description": "Return ultra-compact (< 2 KB) domain-by-domain index of all action families."},
             "category": {"type": "string", "maxLength": 32,
@@ -265,45 +270,52 @@ def validate_v330_tool(name, args):
     if name in QUERY_NAMES: return validate_query(name, args)
     if name in MEASURE_NAMES: return validate_measure(name, args)
     if name == CATALOG_SEARCH_NAME:
-        if not isinstance(args, dict):
-            raise ValueError("angelo_action_catalog_search arguments must be an object")
+        if not isinstance(args, dict): raise ValueError("angelo_action_catalog_search arguments must be an object")
         allowed = set(CATALOG_SEARCH_TOOL["inputSchema"]["properties"])
         extra = set(args) - allowed
-        if extra:
-            raise ValueError("Unexpected arguments for angelo_action_catalog_search: %s" % ", ".join(sorted(extra)))
+        if extra: raise ValueError("Unexpected arguments for angelo_action_catalog_search: %s" % ", ".join(sorted(extra)))
         out = {}
         if "query" in args:
             q = args["query"]
-            if not isinstance(q, str) or len(q) > 128 or any(ord(c) < 32 for c in q):
-                raise ValueError("query must be printable text <= 128 chars")
+            if not isinstance(q, str) or len(q) > 128 or any(ord(c) < 32 for c in q): raise ValueError("query must be printable text <= 128 chars")
             out["query"] = q.strip()
         if "queries" in args:
             qs = args["queries"]
-            if not isinstance(qs, list) or not (1 <= len(qs) <= 8):
-                raise ValueError("queries must be a list of 1-8 non-empty strings")
+            if not isinstance(qs, list) or not (1 <= len(qs) <= 8): raise ValueError("queries must be a list of 1-8 non-empty strings")
             cleaned = []
             for item in qs:
                 if not isinstance(item, str) or not item.strip() or len(item) > 128 or any(ord(c) < 32 for c in item):
                     raise ValueError("Each item in queries must be printable text (1-128 chars)")
                 cleaned.append(item.strip())
             out["queries"] = cleaned
+        if "kinds" in args:
+            ks = args["kinds"]
+            if not isinstance(ks, list) or not (1 <= len(ks) <= 16):
+                raise ValueError("kinds must be a list of 1-16 non-empty action kind names")
+            cleaned_k = []
+            for item in ks:
+                if not isinstance(item, str) or not item.strip() or len(item) > 96 or any(ord(c) < 32 for c in item):
+                    raise ValueError("Each item in kinds must be printable text (1-96 chars)")
+                cleaned_k.append(item.strip())
+            out["kinds"] = cleaned_k
+        if "studios" in args or "profile" in args:
+            from . import studio_profiles
+            out["studios"] = studio_profiles.extract_requested_profiles(args)
+            if "profile" in args: out["profile"] = str(args["profile"])
         scope = args.get("scope", "ACTION")
-        if type(scope) is not str or scope not in CATALOG_SCOPES:
-            raise ValueError("scope must be one of: %s" % ", ".join(CATALOG_SCOPES))
+        if type(scope) is not str or scope not in CATALOG_SCOPES: raise ValueError("scope must be one of: %s" % ", ".join(CATALOG_SCOPES))
         out["scope"] = scope
         fam_idx = args.get("family_index", False)
-        if type(fam_idx) is not bool:
-            raise ValueError("family_index must be a boolean")
+        if type(fam_idx) is not bool: raise ValueError("family_index must be a boolean")
         out["family_index"] = fam_idx
         if "category" in args:
             cat = args["category"]
-            if not isinstance(cat, str) or len(cat) > 32 or any(ord(c) < 32 for c in cat):
-                raise ValueError("category must be printable text <= 32 chars")
+            if not isinstance(cat, str) or len(cat) > 32 or any(ord(c) < 32 for c in cat): raise ValueError("category must be printable text <= 32 chars")
             out["category"] = cat.strip()
-        limit = args.get("limit", 6)
-        if type(limit) is not int or not (1 <= limit <= 25):
-            raise ValueError("limit must be an integer from 1 to 25")
-        out["limit"] = limit
+        if "limit" in args:
+            limit = args["limit"]
+            if type(limit) is not int or not (1 <= limit <= 25): raise ValueError("limit must be an integer from 1 to 25")
+            out["limit"] = limit
         if "compact" in args:
             if type(args["compact"]) is not bool: raise ValueError("compact must be a boolean")
             out["compact"] = args["compact"]
@@ -316,9 +328,10 @@ def validate_v330_tool(name, args):
 
 def build_action_family_index():
     """Return an ultra-compact (< 2 KB) domain-by-domain index of all action families and canonical verbs."""
-    from . import action_signature_card, agent_catalog_ux
+    from . import action_signature_card, agent_catalog_ux, agent_discovery_guides
     schemas, _notes, _scene_kinds = agent_catalog_ux._collect_all_actions()
     tier_a_rank = {k: i for i, k in enumerate(action_signature_card.TIER_A_CORE_ACTIONS)}
+    showcase = agent_discovery_guides.DOMAIN_REPRESENTATIVE_VERBS
     grouped = {d: [] for d in action_signature_card.DOMAIN_ORDER}
     for kind in sorted(schemas):
         grouped.setdefault(action_signature_card.classify_domain(kind), []).append(kind)
@@ -328,12 +341,13 @@ def build_action_family_index():
         for domain in action_signature_card.DOMAIN_ORDER:
             kinds = grouped.get(domain) or []
             if not kinds: continue
-            ranked = sorted(kinds, key=lambda k: (k not in tier_a_rank, tier_a_rank.get(k, 999), k))
+            rep_rank = {k: i for i, k in enumerate(showcase.get(domain, ()))}
+            ranked = sorted(kinds, key=lambda k: (k not in rep_rank, rep_rank.get(k, 999), k not in tier_a_rank, tier_a_rank.get(k, 999), k))
             domains.append({"domain": domain, "count": len(kinds), "verbs": ranked[:max_verbs]})
         out = {
             "ok": True, "family_index": True, "total_actions": len(schemas), "domain_count": len(domains),
             "domains": domains,
-            "hint": "Use angelo_action_catalog_search(query=..., scope='ACTION'|'TOOL'|'NODE_TYPE') for exact schemas.",
+            "hint": "Use angelo_action_catalog_search(query=..., scope='ACTION'|'TOOL'|'NODE_TYPE'|'FEATURE') for schemas/studios.",
         }
         if len(json.dumps(out, separators=(",", ":")).encode("utf-8")) < 2048:
             return out
@@ -397,22 +411,78 @@ def search_node_type_catalog(query="", family="ALL", limit=16, *, bpy_module=Non
 
 
 def execute_catalog_search(arguments):
-    """Run read-only catalog search across ACTION, TOOL, NODE_TYPE scopes or return family_index."""
-    from . import agent_catalog_ux
+    """Run read-only catalog search across ACTION, TOOL, NODE_TYPE scopes, batch kinds, or return family_index."""
+    from . import agent_catalog_ux, headless_mcp_contract
     if arguments.get("family_index"):
         return build_action_family_index()
+    if "studios" in arguments or "profile" in arguments:
+        from . import studio_profiles
+        return studio_profiles.catalog_search_profiles(arguments.get("studios") or arguments.get("profile"))
+    kinds = arguments.get("kinds")
+    compact = arguments.get("compact")
+    include_schema = bool(arguments.get("include_schema", False))
+    if isinstance(kinds, list) and kinds:
+        if include_schema or compact is False:
+            return _full_kind_signatures(kinds, include_schema=include_schema)
+        return headless_mcp_contract.compact_kind_signatures(kinds)
     scope = str(arguments.get("scope") or "ACTION").upper()
-    cat, limit, compact, include_schema = arguments.get("category") or "", arguments.get("limit", 6), arguments.get("compact"), bool(arguments.get("include_schema", False))
+    cat, limit = arguments.get("category") or "", arguments.get("limit", 6)
     queries = arguments.get("queries")
 
     def _one(q):
         if scope == "TOOL": return search_tool_catalog(query=q, category=cat, limit=limit, include_schema=include_schema)
         if scope == "NODE_TYPE": return search_node_type_catalog(query=q, family=cat or "ALL", limit=limit)
+        if scope == "FEATURE":
+            from . import agent_discovery_guides
+            return agent_discovery_guides.search_feature_catalog(query=q, category=cat, limit=limit, include_schema=include_schema)
         return agent_catalog_ux.search_action_catalog(query=q, category=cat, limit=limit, compact=compact, include_schema=include_schema)
 
     if isinstance(queries, list) and queries:
-        return {"ok": True, "read_only": True, "batch": True, "scope": scope, "results": {q: _one(q) for q in queries}}
+        batch_compact = True if (compact is None and not include_schema and len(queries) > 1) else compact
+        batch_lim = min(limit, 4) if (len(queries) > 1 and "limit" not in arguments) else limit
+        def _one_batch(q):
+            if scope == "TOOL": return search_tool_catalog(query=q, category=cat, limit=batch_lim, include_schema=include_schema)
+            if scope == "NODE_TYPE": return search_node_type_catalog(query=q, family=cat or "ALL", limit=batch_lim)
+            if scope == "FEATURE":
+                from . import agent_discovery_guides
+                return agent_discovery_guides.search_feature_catalog(query=q, category=cat, limit=batch_lim, include_schema=include_schema)
+            return agent_catalog_ux.search_action_catalog(query=q, category=cat, limit=batch_lim, compact=batch_compact, include_schema=include_schema)
+        return {"ok": True, "read_only": True, "batch": True, "scope": scope, "results": {q: _one_batch(q) for q in queries}}
     return _one(arguments.get("query", ""))
+
+
+def _full_kind_signatures(kinds, *, include_schema=False):
+    """Return full (untruncated) parameter summaries & minimal examples for 1-16 requested action kinds."""
+    from . import agent_catalog_examples, agent_catalog_ux, headless_mcp_contract
+    schemas, notes, scene_kinds = agent_catalog_ux._collect_all_actions()
+    create_kinds = agent_catalog_ux._create_kinds()
+    matches, missing, seen = [], [], set()
+    brief = (len(kinds) > 2 and not include_schema)
+    for raw in kinds[:headless_mcp_contract.MAX_TIER2_BATCH_KINDS]:
+        k = str(raw or "").strip()
+        if not k or k in seen:
+            continue
+        seen.add(k)
+        schema = schemas.get(k)
+        if schema is None:
+            missing.append({"kind": k})
+            continue
+        scope = "create" if k in create_kinds else ("scene" if k in scene_kinds else "object")
+        params_out, _ex = agent_catalog_examples._compact_param_summary(schema)
+        entry = {"kind": k, "target_scope": scope, "summary": str(notes.get(k, ""))[:140 if brief else 240], "parameters": params_out}
+        if not brief:
+            entry["minimal_example"] = agent_catalog_examples.minimal_example_for_action(
+                k, schema, scene_kinds=scene_kinds, create_kinds=create_kinds,
+            )
+        if include_schema:
+            exact = agent_catalog_ux._exact_parameters_schema(k, schema)
+            if exact is not None:
+                entry["parameters_schema"] = headless_mcp_contract._strip_descriptions(exact, root=False) if len(kinds) > 2 else exact
+        matches.append(entry)
+    out = {"ok": True, "scope": "ACTION", "compact": False, "total_actions": len(schemas), "matches": matches}
+    if missing:
+        out["missing"] = missing
+    return out
 
 
 def execute_v330_tool(executor, name, arguments):

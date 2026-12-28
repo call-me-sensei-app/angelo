@@ -44,6 +44,30 @@ class ANGELO_OT_surface_effect(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class ANGELO_OT_surface_painterly_open(bpy.types.Operator):
+    bl_idname = "angelo.surface_painterly_open"
+    bl_label = "3D Painterly Brushstrokes"
+    bl_description = "Open the 3D Painterly Brushstroke Studio (Watercolor, Gouache, Oil Impasto, Dry Brush, Paper)"
+    bl_options = {'REGISTER'}
+
+    @classmethod
+    def poll(cls, context):
+        obj = getattr(context, "object", None)
+        return obj is not None and obj.type == 'MESH' and obj.mode == 'OBJECT'
+
+    def execute(self, context):
+        try:
+            bpy.ops.angelo.anime_card('INVOKE_DEFAULT', target_tab='PAINTERLY')
+            return {'FINISHED'}
+        except Exception:
+            try:
+                bpy.ops.angelo.anime_card('EXEC_DEFAULT', target_tab='PAINTERLY')
+                return {'FINISHED'}
+            except Exception as exc:
+                self.report({'ERROR'}, rpt_("Could not open Painterly Studio: {error}", error=exc))
+                return {'CANCELLED'}
+
+
 class ANGELO_PT_surface_effects(bpy.types.Panel):
     bl_label = "Surface Effects"
     bl_space_type = 'PROPERTIES'
@@ -64,6 +88,7 @@ class ANGELO_PT_surface_effects(bpy.types.Panel):
             return
         if mod is None or mod.node_group.get(surface_effects.PRESET) in surface_effects.COATS:
             layout.operator("angelo.realtime_fur", icon='SHADING_RENDERED')
+        layout.operator("angelo.surface_painterly_open", text=iface_("3D Painterly Brushstrokes…"), translate=False, icon='BRUSH_DATA')
         if mod is None:
             if len(obj.material_slots) > 1:
                 layout.label(text="Active slot only", icon='MATERIAL')
@@ -110,7 +135,7 @@ class ANGELO_PT_surface_effects(bpy.types.Panel):
                 layout.template_color_ramp(lighting, "color_ramp", expand=False)
 
 
-CLASSES = (*realtime_fur_ui.CLASSES, ANGELO_OT_surface_effect, ANGELO_PT_surface_effects)
+CLASSES = (*realtime_fur_ui.CLASSES, ANGELO_OT_surface_effect, ANGELO_OT_surface_painterly_open, ANGELO_PT_surface_effects)
 
 
 def _quick_effects(self, context):

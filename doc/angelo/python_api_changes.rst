@@ -4,6 +4,15 @@ Python API changes
 What Angelo changes in Blender's Python API, by release, for add-on and script authors. The person-facing release
 notes (``CHANGELOG.md``) carry only what a person notices; the exact names are here.
 
+4.0.0
+-----
+
+* ``Object.shape_key_add(name=..., from_mix=...)`` (and the ``OBJECT_OT_shape_key_add`` operator) now initialize
+  newly added non-Basis relative shape keys to ``value = 0.0`` (clamped to ``[slider_min, slider_max]``) instead of
+  upstream Blender 5.3's ``1.0``. This matches Blender 4.x and prevents newly created or imported morph targets
+  (such as PMX expressions) from activating simultaneously at full weight. Scripts that expect a newly added key to
+  start active should set ``key.value = 1.0`` explicitly.
+
 2.3.0
 -----
 

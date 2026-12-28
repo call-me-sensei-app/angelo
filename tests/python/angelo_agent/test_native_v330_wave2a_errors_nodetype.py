@@ -468,7 +468,7 @@ class NodeTypeIntrospectionAndCatalogTests(unittest.TestCase):
 
     def test_catalog_search_scopes_tool_node_type_and_compact_family_index(self):
         props = v330_tools_registry.CATALOG_SEARCH_TOOL["inputSchema"]["properties"]
-        self.assertEqual((props["scope"]["enum"], props["family_index"]["type"]), (["ACTION", "TOOL", "NODE_TYPE"], "boolean"))
+        self.assertEqual((props["scope"]["enum"], props["family_index"]["type"]), (["ACTION", "TOOL", "NODE_TYPE", "FEATURE"], "boolean"))
         self.assertEqual(v330_tools_registry.validate_v330_tool("angelo_action_catalog_search", {"query": "query", "scope": "TOOL"})["scope"], "TOOL")
         for bad in ({"scope": "BAD"}, {"family_index": "yes"}):
             with self.assertRaises(ValueError): v330_tools_registry.validate_v330_tool("angelo_action_catalog_search", bad)

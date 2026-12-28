@@ -13,6 +13,7 @@
 #include "BLI_span.hh"
 
 #include "BKE_mesh.hh"
+#include "BKE_volume.hh"
 #include "BKE_volume_grid.hh"
 #include "BKE_volume_openvdb.hh"
 
@@ -162,6 +163,7 @@ bke::VolumeToMeshDataResult volume_to_mesh_data(const openvdb::GridBase &grid,
                                                 const float threshold,
                                                 const float adaptivity)
 {
+  BKE_volumes_init();
   const VolumeGridType grid_type = bke::volume_grid::get_type(grid);
 
   VolumeToMeshOp to_mesh_op{grid, resolution, threshold, adaptivity};

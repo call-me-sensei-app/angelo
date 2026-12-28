@@ -150,7 +150,10 @@ Render engines and AI render
 ============================
 
 Choose how F12, Render Animation and render jobs draw your scene: **EEVEE** (fast), **Cycles Preview** (quick
-path-traced check) or **Cycles Final** (full quality); Cycles uses your GPU when it can.
+path-traced check), **Cycles Final** (full quality; Cycles uses your GPU when it can), or **Unreal 5.9**
+(``ANGELO_UNREAL``, Angelo's built-in RenderEngine bridge driving a local Unreal Engine 5.9 ``AgentEditor`` or
+``UnrealEditor`` out-of-process over Metal, Direct3D 12 or Vulkan for real-time Lumen GI/Reflections and Path Tracer;
+no Epic binaries are bundled — see :doc:`unreal_render`).
 
 * Director's top bar: the engine button.
 * Chat bar :menuselection:`+ --> Create --> Render Engine`.
@@ -335,6 +338,9 @@ Turn Gaussian splats (imported with **File** > **Import** > **PLY**) into meshes
 light mesh within a triangle budget for physics and game engines; **Visual** makes a finer mesh coloured from the
 splats. Faint splats floating off the captured surface are left out, judged against the capture's own density. The
 splats themselves are not changed. **Export Splats (.ply)** writes splats back in the format other splat tools read.
+For UV-textured adaptive animated Mesh-to-3DGS, triangle-bound splat rigging (including rigging captured 3DGS scans),
+density heatmaps, splat optimization, and 4DGS SPZ/PLY sequence export, see **Animated Mesh-to-3DGS & Triangle-Bound
+Splats** below (:doc:`gsplat_rig`).
 Source: ``angelo_agent/splat_mesh.py``.
 
 A collision mesh always fits its triangle budget, stays closed and never passes through itself
@@ -416,11 +422,15 @@ Decals
 ======
 
 Put labels, panel lines, bolts, vents and wear on any surface without UVs: chat bar :menuselection:`+ --> Model -->
-Decals`, or F3 > **Decals**. Pick one in the card and click surfaces to place it; the wheel sizes it, Ctrl+wheel turns
-it. A decal follows the surface's curve and shades like it, and the surface itself is never changed. Move, turn or scale
-a decal with G, R and S: it fits itself to the surface where it lands. **Bake into Textures** writes a model's decals
-into its own maps for a game engine or the web. Ask the agent in words, such as "add warning stickers and panel lines to
-this crate".
+Decals`, or F3 > **Decals**. Pick one in the card, choose **Planar** or **Conform Wrap** (with Wrap Angle, Crease Stop
+and Facing Fade controls remembered across the session), and click surfaces to place it with a live conforming preview;
+the wheel sizes it, Ctrl+wheel turns it, C or W toggles Planar/Conform, ``[``/``]`` adjusts angle, Shift+``[``/``]``
+adjusts crease stop and Alt+``[``/``]`` adjusts facing fade. A decal follows the surface's curve and shades like it, and
+the surface itself is never changed. Move, turn or scale a decal with G, R and S: it fits itself to the surface where it
+lands. In **Properties > Object > Decal**, fine-tune Projection, Facing Fade, Own-Finish **Roughness** and relief
+**Normal Strength**, inspect live stretch telemetry (with one-click **Switch to Conform Wrap** on curved surfaces), or
+**Bake into Textures** to write decals into the host's maps for a game engine or the web. Ask the agent in words, such
+as "wrap hazard stripes around this pipe with 20 degree facing fade and matte finish".
 
 Your own pictures make decals too: drop one or many PNG, JPEG or OpenEXR files on a model and choose **Use as decals**,
 or open the card's **Your Pictures** group and **Add Pictures…**. Angelo works out where each picture shows (its transparency,
@@ -713,10 +723,12 @@ Animator Pack
 =============
 
 Switch bone parent/constraint spaces across frames with zero world-space pop, soften straight-leg knee popping and
-hyperextension while keeping planted feet locked, apply per-bone/collection masks to Blender 5.3 Action Layers, pick
-and drag 3D Motion Trail keyframe knots in the viewport, capture 3D onion-skin Mesh Ghosts, select controls from an
-auto-generated 2D Rig Picker, pose hands with **Live Tactile Hand Feel**, and pose characters interactively with
-**Full-Body Puppet Posing** and the **Viewport Pose Tweener** via a non-modal corner card: chat bar
+hyperextension (directly on Base or non-destructively on an ``OFFSET_LAYER`` in ``DENSE``, ``KEYFRAMES_ONLY``, or
+``CURRENT_FRAME`` mode) while keeping planted feet locked, chain live multi-pivot contact rolls (heel -> edge -> toe),
+apply per-bone/collection masks to Blender 5.3 Action Layers, pick and drag 3D Motion Trail keyframe knots in the
+viewport, capture 3D onion-skin Mesh Ghosts, open the cross-platform **Motion Video Reference Deck** (**Ref Deck** tab),
+select controls from an auto-generated 2D Rig Picker, pose hands with **Live Tactile Hand Feel**, and pose characters
+interactively with **Full-Body Puppet Posing** and the **Viewport Pose Tweener** via a non-modal corner card: chat bar
 :menuselection:`+ --> Rig --> Animator Pack`, or **F3** > **Animator Pack**.
 
 Contract: :doc:`animator_pack`.
@@ -890,12 +902,15 @@ Turn a single surface photograph or image into a complete 5-map PBR material loc
 :menuselection:`+ --> Model --> Image to PBR`, **View > Angelo > Model > Image to PBR**, drop a photo onto a mesh in
 the 3D view and choose **Make PBR material**, or ``F3 > Image to PBR``.
 
-* **Delighted 5-Map Generation**: produces Base Color (specular glare removed, lighting flattened and cast shadows
-  lifted), Roughness, tangent-space Normal (OpenGL ``+Y`` or DirectX ``-Y``), multi-scale Height and tangent-aware
-  Ambient Occlusion wired into ``glTF Material Output``, plus optional Metallic separation and seamless tiling.
-* **Surface Profiles, Channel Preview & Export**: auto-detects or applies 8 surface profiles (ceramic tile, masonry,
-  wood, fabric, concrete, metal, leather, organic), previews any channel on the mesh in one click, drives
-  Displacement, Parallax Occlusion (POM) or Normal-only relief, and exports 8/16-bit PNGs and packed ``_ORM.png``.
+* **Delighted 5-Map Generation & Photo Peel (v4.0.0)**: rectifies angled or curved surfaces via 4-corner homography,
+  Zhang-He auto aspect and curved-edge Coons unwarping (with an interactive 4× loupe quad picker), produces delighted
+  Base Color, Roughness, tangent-space Normal (OpenGL ``+Y`` or DirectX ``-Y``), multi-scale Height and tangent-aware
+  Ambient Occlusion wired into ``glTF Material Output``, plus optional Metallic separation and ``Stitch`` (pattern
+  period aligned 2-band DP) or organic ``Stamp`` seamless tiling.
+* **3D Surface Painting, PBR Atlas & Optional AI Clean**: paints extracted swatches directly onto 3D model surfaces
+  (``One Surface`` or ``Whole Part`` with upright ``Fill`` / ``Repeat`` / ``Model UV`` projection), packs multi-swatch
+  MaxRects PBR atlases with 90° normal-safe rotation and single-material mesh baking, and optionally offers AI Clean
+  Surface via connected Media Studio image-gen accounts (prompting to connect one if none is enabled).
 
 Contract: :doc:`image_to_pbr`.
 
@@ -947,6 +962,482 @@ Notan value grouping, and Line Art contours across macOS, Windows, and Linux: ch
   **Line Art** outlines, pick from 6 studio lighting presets, frame canonical views, and export reference PNGs.
 
 Contract: :doc:`reference_sandbox`.
+
+Angelo 4.0 Studio Expansions
+============================
+
+Angelo 4.0 adds nine new multi-DCC workflows hosted directly inside existing Studio corner cards (zero extra floating
+windows) and accessible to AI coding agents through ``action_v400_registry``:
+
+* **Unified Simulation Cache, Animated OpenVDB & GPU Whitewater** (Fluids, Particles & Expressions card, **Sim Cache**
+  tab): inspect, relocate, clear, and queue simulation bakes with SHA-256 staleness detection; stream animated
+  OpenVDB sequences; and run Metal/CUDA/HIP/parallel-CPU whitewater foam, spray, and bubbles.
+* **MoGraph & Fields 100K GPU Instancing** (MoGraph & Fields card): scale up to 100,000 GPU-instanced clones with
+  Object fields, Surface / Spline Bead / Partition distributions, and Push Apart / Shader / Formula effectors.
+* **4K/8K Dirty-Tile 3D PBR Layer Painter v2 & Painterly Brush Engine** (Materials & Paint Studio, **Layers**,
+  **Brush**, **Materials**, and **Weathering** tabs): paint across 128x128 dirty tiles with RNM normal blending,
+  Height-Blend masks, 20 Smart Materials, 8 procedural triplanar patterns, UDIM 1002+ live shader wiring, clean-room
+  Photoshop ``.abr`` (v1/v2/v6/v10) / alpha / ``.zip`` brush pack import (with optional Blender Texture Paint / Sculpt
+  Brush Asset sync), 10 built-in painterly brush presets, live 3D viewport cursor HUD (``F``/``Shift+F`` radial
+  size/flow, ``E`` Erase, ``M`` Mask, ``S`` Mirror X, ``X`` FG/BG, ``Alt`` color pick, ``Shift`` straight line,
+  ``-X`` mirror ghost & pulled-string tether), and deterministic C++17 stroke dynamics (Shape Dynamics, Scattering,
+  Dual Brush with 6 blend modes, Transfer Opacity/Flow separation, cross-tile/cross-UDIM halo-seam-free Wet Edges,
+  Color & 3D PBR Roughness/Height Dynamics, channel isolation ``ALL``/``COLOR``/``RMH``, Noise, Airbrush Build-up,
+  pulled-string Smoothing, and category locks).
+* **Parametric Realistic Human Head, GNM Body v4.0 & OpenXR 68 Bridge** (Character Studio,
+  **Realistic Human Head & Body** section; see ``doc/angelo/gnm_body.rst``): build the 17.8K GNM
+  head or the 37,105-vertex all-quad Google GNM Body v4.0 (on-demand Apache-2.0 pack) with exact
+  half-edge quad-walk OpenXR 68 + ``XR_ANDROID_face_tracking`` tongue shapes, ARKit 52 bridge,
+  64 control + 28 twist-driver skeleton (54/54 MoCap roles + VRM humanoid), parametric height/build
+  live refit (``GENERATE_BODY``, ``UPDATE_BODY``), neck stitching, and GLR-Small 729-point photo/video
+  face + gaze + tongue capture.
+* **DCC Parity, Visual Pose/Clip Library & CoM HUD** (Shape Key Toolkit and Game Dev Studio): toggle Persistent
+  Preserve UVs, Edit Mode Soft Selection heatmaps, Apply Modifiers Keeping Shape Keys, CAD Zebra / Curvature /
+  Draft-Angle shaders, cross-rig Pose & Clip blending/mirroring, biomechanical Center-of-Mass HUD, and Secondary
+  Overlap.
+* **VAT, VFX Flipbooks & Guided AI Mesh Cleanup** (Game Dev Studio, **VAT & AI Cleanup** tab): export Soft-Body,
+  Rigid-Body, and Fluid Vertex Animation Textures with MIT Unreal/Unity/Godot/Three.js shaders, VFX Flipbooks, Live
+  Link v2 descriptors, and 4-stage AI mesh cleanup.
+* **Architecture & Interior Design Suite & Maker 3D Print Prep** (CAD & Architecture Studio, **Interior** and
+  **3D Print** tabs): convert polygon or DXF floor plans into editable BIM shells with lossless IFC4X3 round-trip,
+  shoot 1-click 2-point perspective interior cameras with GI-safe camera-ray wall cutaways and Kelvin lighting, generate
+  Herringbone/Chevron/Staggered Plank flooring and millwork, export Room Area & FF&E schedules and 360° A/B/C Design
+  Takes, inspect overhang heatmaps, hollow with drain holes, split with dowel/dovetail keys, and export multi-filament
+  ``.3mf`` files for Bambu AMS and Prusa MMU.
+* **Cross-Platform Multi-Person MoCap Studio, Multi-Camera TTO & Phone VCam** (Animator Pack, **MoCap** tab, and
+  Light Mixer & Camera, **VCam** tab): stream live multi-person body, hands, face and audio across macOS, Windows and
+  Linux via Xsens MVN, OptiTrack NatNet, pure-Python LZ4 Rokoko, Sony Mocopi, SlimeVR/VMC, or QR-paired browser
+  companions with raw ``.amcap`` recording and deterministic replay; repair takes with MoCap Doctor (pop removal,
+  One-Euro/Savitzky-Golay filtering, multi-surface BVH foot/hand pinning, Hof XCoM balance, seamless locomotion loops,
+  offset layers, props, two-character interaction, and headless batch export); import Intel/DEC/SGI multi-actor C3D
+  optical markers; lift commercial-safe multi-person video to 3D in an isolated 3-OS ``video_capture``
+  runtime (``mocap_studio_ops`` ``VIDEO`` / ``JOB`` — MediaPipe Pose + 42 hand joints + GLR-Small 729-pt
+  OpenXR-68/gaze/tongue + convex Audaspace audio fusion -> optional green GNM Body preview mannequin ->
+  retarget onto VRM/Rigify characters + single-standard face routing + deterministic VRM SpringBone
+  secondary-motion baking via ``finish=["CLEAN", "CONTACTS", "BALANCE", "SPRINGS"]``); and solve unlabeled multi-camera multi-person
+  sessions with self-calibrating Test-Time Optimization (``mocap_studio_ops`` ``TRIANGULATE`` — Schur-complement
+  GNC/Tukey bundle adjustment, per-camera window quarantine & sync recovery, O(F) block-pentadiagonal smoothing,
+  14-capsule anti-interpenetration with contact exemptions, and read-only ``diagnose=True``).
+* **Wave 3 Cross-DCC Production Studios (12 Typed Actions + Vertex-ID-Safe Conform Guard)** hosted cleanly inside existing studio tabs (zero new floating cards): **VFX Matchmove & Plate Compositing** (``vfx_matchmove_ops`` — GRIC free/tripod solver, 7-DOF gauge-fixed GNC/Tukey BA, planar tracking, overscan & CGI-to-plate rig), **Paintable Bake Cage & Normal Skew Painting** (``bake_skew_cage_ops`` — per-vertex offset/skew paint vgroups, exact per-corner split-ray cage & ``_low``/``_high`` matching), **2D Parametric CAD Sketcher** (``cad_sketcher_ops`` — AST-safe variables, damped LM constraint solver, SVD DOF/conflict analysis & parametric feature tree), **Vehicle & Mechanical Rigging** (``vehicle_mech_rig_ops`` — Ackermann steering, subframe slip-free wheel spin, involute gear phase, pistons, treads & UE5 Chaos/Unity/Godot checks), **VRAM Budget Doctor & Dependency Relinker** (``vram_relink_ops`` — header-only Cycles/EEVEE VRAM profiler, non-destructive cache downscale, lossless mesh dedupe & SHA-256 Collect-Project), **Botanical Vines, Ivy, Roots & Pivot Painter 2.0** (``botanical_growth_ops``), **Procedural Roads & RailClone Modular Facades** (``roads_facades_ops``), **Storyboard, Previs & Burn-In Playblast** (``storyboard_previs_ops`` — exact rational FPS & SMPTE DF/NDF timecode), **Native LiDAR (.LAS/.XYZ/.PTS, optional .LAZ & .E57 inspect) & Scan-to-BIM** (``lidar_scan_ops`` — float64 scene georeferencing & RANSAC plane-to-BIM), **Cinema Lookdev, Film Look & Seamless Turntable** (``lookdev_turntable_ops``), **Cross-Engine Shader Translator** (``shader_translate_ops`` — UE5/Unity/Godot/Three.js + auto fallback baking), **3DGS Production Cleanup & Shadow Catcher** (``gsplat_studio_ops``), plus **Vertex-ID-Safe Broken-Mesh Guard** on ``character_conform`` (``REPAIR_PROXY`` + ``guard_broken_topology``).
+* **Adaptive Workspace Focus** (First-Launch Setup Card and Custom Shelves & Guide): pick an artist discipline profile
+  (All-Around 3D, VFX & Compositing, Game Dev & Real-Time, Characters & VTuber, Animation & MoCap, ArchViz & BIM, or
+  Product & 3D Print) to prioritize studios, search results, default card tabs, empty-chat suggestions, Workflow
+  Migrator entries, and 1-click starter shelves without hiding any tools or altering ``.blend`` files.
+
+2.5D Layered Puppet & 2D-Look Anime
+===================================
+
+Build 3D-native 2.5D anime characters inside real 3D scenes—or give real 3D anime heads full-360° camera-driven
+2D-look appeal—without any proprietary Live2D SDK or runtime plugin. Open chat bar
+:menuselection:`+ --> Create --> Render --> Anime & Stylized` (or **F3** > **Anime & Stylized**) and switch to the
+**2.5D Puppet** or **2D-Look 3D** tab:
+
+* **2.5D Layered Puppet**: import a layered ``.psd`` file, auto-decompose a single portrait image with occlusion
+  inpainting behind bangs and chin, or build from built-in anime presets into curved Z-stratified cutout cards with
+  shader-level eye-iris clipping, Armature spring hair bones, spherical Head-Turn FFD + ARKit-52 shape keys, clamped
+  camera-angle drivers, hidden 3D shadow-caster proxies, and lossless layered ``.psd`` export (for Live2D Cubism,
+  Spine, or Inochi2D).
+* **Hybrid 2.5D Head on 3D Body**: attach a 2.5D head cleanly onto any 3D character body/armature with a non-stretching
+  3D neck collar bridge and clamped camera-angle FFD turn.
+* **2D-Look 3D Camera Cheats**: add 6 neck-safe additive corrective shape keys driven by camera azimuth and elevation
+  in pure C Simple Expressions (zero Python scripts, safe for shadows, reflections, VR, and multi-camera renders) and
+  export drop-in Unity, Godot, Three.js, and Unreal runtime scripts.
+
+Contract: :doc:`puppet_25d`.
+
+Modular Procedural Rig, Shot Sculpt & Live Cage
+===============================================
+
+Build editable mid-production character rigs, pose directly on character meshes, polish per-shot silhouettes,
+stream live deformed geometry caches to Unreal (``AngeloLinkLive``), and export portable ``.agcd``/Alembic/USD
+caches for Unreal, Godot, Unity, and Three.js from **Animator Pack** (chat bar
+:menuselection:`+ --> Rig --> Animator Pack` or **F3** > **Animator Pack**, **Rig & Cage** tab):
+
+* **Direct Surface Posing**: in **Live Puppet Pose**, press ``D`` (on by default) to click and drag directly on the
+  deformed character mesh—highlighting the active limb on the skin silhouette with transparent IK/FK switching and
+  ``Shift+Drag`` axial bone twist.
+* **Modular Procedural Rigs & Reference Layers**: compose rigs from body, hand, creature, and **curve-based facial
+  skeleton** modules; stack non-destructive **Reference Layers** for joint offsets, extra modules, and safe C drivers;
+  and rebuild rigs mid-production without losing Blender 5.3 Action/Slot animation.
+* **Layered Bone & Matrix-Curve Skinning + Global Deformers**: author non-destructive bone and spline-ribbon weight
+  layers that compile down to normalized vertex groups, plus 1-click **Delta Mush**, global **RBF**, and **Voronoi**
+  spatial deformers.
+* **Per-Shot Sculpt & Sticky Pin Layers**: sculpt posed silhouettes or pin localized contact regions over frame ranges
+  with automatic rest-space inversion and feathered keyframe envelopes.
+* **Live Deforming Base-Cage Streaming & Zero-Mutation Playback**: stream compact pre-Subsurf ``AGCD`` vertex frames
+  over Angelo Link (with Unreal-side Loop subdivision in ``AngeloLinkLive``), scrub zero-mutation cached playback, and
+  manage multi-shot editorial sequences synced to Timeline Camera Markers and VSE strips.
+
+Contract: :doc:`rig_anim_studio`.
+
+Animated Mesh-to-3DGS & Triangle-Bound Splats
+=============================================
+
+Convert static or animated UV-textured meshes into sharp-silhouette 3D Gaussian Splats—or bind imported 3DGS captures
+onto rigged proxy meshes for skeletal and blendshape animation—natively on Blender 5.3's cross-platform
+``PointCloudType::GSplat`` renderer. Open chat bar :menuselection:`+ --> Inspect --> Game Dev Studio` (**3DGS Splats**
+tab), **View > Angelo > Model > Gaussian Splats (3DGS / 4DGS)**, or **F3** (**Mesh to Animated 3DGS Splats** /
+**Bind Captured 3DGS to Mesh** / **Optimize 3DGS Splats** / **Bake / Unbind 3DGS Rig** / **Export 4DGS Splat Sequence**):
+
+* **Adaptive UV-Textured Mesh-to-3DGS**: samples per-material UV textures, vertex colors, Sobel image detail gradients,
+  dihedral curvature, and silhouette boundaries with exact triangle edge-clearance clamping so eyes, brows, freckles,
+  and silhouettes stay crisp up close.
+* **Compiled C++ Geometry Nodes Triangle Rig (``ANGELO_GSPLAT_RIG``)**: tracks deformed triangle frames live across
+  Armatures, Shape Keys, Cloth, and GNM Head expressions with elbow-bend stretch clamping, live PGSR relighting normals,
+  and zero Python per-frame handlers.
+* **Captured 3DGS Rigging, Optimization & 4DGS Export**: bind imported ``.ply``/``.spz`` captures to any proxy/rigged
+  mesh with real-time Wigner-D L1 SH rotation, inspect clustering with a toggleable blue-to-red density heatmap, thin
+  flat-region splats without hurting silhouettes, and export compact **SPZ v2** or **PLY** 4DGS sequences.
+
+Contract: :doc:`gsplat_rig`.
+
+Live Procedural Weathering & Thin-Shell Decay
+=============================================
+
+Age props, architectural facades, and whole scenes non-destructively without UVs inside **Materials & Paint**
+(:menuselection:`+ --> Model --> Materials & Paint`, **Weathering** tab; or ``F3 > Materials & Paint``), paired with
+stretch-free **Conform Wrap** curved decals inside **Decals** (:menuselection:`+ --> Model --> Decals`):
+
+* **EEVEE & Cycles-Identical Geometry Nodes Masks**: computes deterministic ground dampness, neighbor-object contact
+  proximity, hemisphere-raycast crevices, convex edge wear, upward slope, and overhang drips (``angelo_w_*``) with
+  adaptive low-poly resolution (`AUTO` / `VERTEX` / `SUBDIVIDE`).
+* **Reversible Shared-Material Weathering & Thin-Shell Decay**: splices one lossless shader group before Principled
+  BSDF with per-object knobs (zero recompiles; unweathered objects sharing the material stay untouched), adds
+  non-manifold sheet dents and rust-eaten edges (`SHELL_DECAY`), drives `SCATTER_AROUND` debris and masked climbing
+  ivy (`GROW_AROUND`), and bakes 4-channel UV mask atlases (`BAKE`) or full `RECIPE` presets in one Undo step.
+* **Conform Wrap Curved Decals**: unfolds host triangles isometrically (cross-platform C++ accelerated, with vectorized
+  2D Procrustes relaxation on spheres/saddles, oriented double-sided sheet handling and O(footprint) local adjacency on
+  dense sculpts) to wrap pipes, bottles, corrugated walls, double-sided cloth/shells and rigged limbs up to 180° without
+  planar stretching; includes WYSIWYG conforming hover previews, smooth placement normals, deformation-safe per-corner
+  **Facing Fade**, on-demand per-decal **Roughness** and **Normal Strength**, live stretch diagnostics with one-click
+  **Switch to Conform Wrap**, synchronous ``decal_edit`` / ``decal_inspect``, and inherited host weathering masks.
+
+Contract: :doc:`weathering` and :doc:`decals`.
+
+Motion Video Reference Deck
+===========================
+
+Compare and study live-action or animated reference videos right inside the 3D viewport on macOS, Windows, and Linux
+without external Windows-only players. Open chat bar :menuselection:`+ --> Rig --> Animator Pack` (or **F3** >
+**Animator Pack**) and switch to the **Ref Deck** tab:
+
+* **Multi-Clip Reference Boards**: arrange videos and images in ``1X1``, ``2X1``, ``2X2``, or ``3X3`` grids across
+  tabbed boards with tag filters and portable scene-relative paths.
+* **Synced Playback & Flip**: lock clips to the scene timeline (``REAL_TIME`` or ``FRAME_FOR_FRAME``) or play
+  independently with speed control, in/out loops/ping-pong, horizontal/vertical flip, and per-cell zoom/pan without
+  blocking 3D posing.
+* **Frame Draw-Over & Headless Sheets**: sketch frame-bound, onion-skinned arcs, arrows, lines, and trajectories
+  directly over reference footage, or render a ``CONTACT_SHEET`` / ``EXPORT_FRAMES`` for agent or review inspection.
+
+Contract: :doc:`animator_pack`.
+
+Cornea & Eye Studio
+===================
+
+Author realistic, stylized, and creature/VRChat eyes with analytical single-mesh cornea refraction,
+concave-bowl iris caustics, and tapetum-lucidum retro-reflection eyeshine across EEVEE, Cycles, and
+game engines. Open chat bar :menuselection:`+ --> Model --> Character Studio` (or **F3** > **Character
+Studio**) and expand **Cornea & Eyes**:
+
+* **Parametric Eyeballs & Non-Destructive Upgrades**: build anatomically profiled ``Angelo_Eye_L`` /
+  ``Angelo_Eye_R`` pairs with analytic split normals and non-overlapping planar-polar UVs, or run
+  ``UPGRADE`` on existing GNM, VRChat, or VRM characters with full ``RESTORE`` support.
+* **Dual EEVEE + Cycles Optics**: single-mesh Snell cornea refraction, refraction-folded per-light iris
+  caustics, per-light GGX retro-reflection eyeshine, 11 presets (including round, feline/reptile
+  vertical slit, and horizontal slit pupils), and seamless binding of ``char_portrait_skin_bake`` iris
+  textures.
+* **Portable Fallback Baking & MIT Engine Shaders**: bake glTF 2.0 / VRM / VRChat Quest fallback PBR
+  maps with front-view refraction intact, or export clean-room MIT shaders for VRChat Built-in, Unity
+  URP, Godot 4, Unreal Engine 5, and Three.js TSL.
+
+Contract: :doc:`cornea_eye`.
+
+Limb Twist Ramp & Game-Ready Corrective Bones
+=============================================
+
+Eliminate candy-wrapper forearm pinch and joint volume collapse for real-time game engines (Unreal Engine 5, Unity,
+Godot, glTF/FBX) without relying on runtime dual-quaternion skinning or cloth/flesh modifiers. Open chat bar
+:menuselection:`+ --> Rig --> Geodesic Skinning & Playback` (or **F3** > **Geodesic Skinning & Playback**) and
+switch to the **Twist & Correctives** tab (or call ``twist_corrective_ops``):
+
+* **Limb Twist Chains & Coil-Spring Weight Ramps**: split or adopt ``N = 2..6`` sibling twist deform bones on
+  Forearms, Upper Arms, Thighs, and Shins (preserving direct game-rig parent chains such as ``hand_l <- lowerarm_l``),
+  driven gimbal-free via pure C Simple Expressions (``SWING_TWIST_Y`` and projected quaternion twist), and distribute
+  weights with an anisotropic harmonic edge-loop Laplace solver so circumferential edge loops rotate evenly like a
+  coil spring while respecting the 4-bone influence limit. **Rig from Markers** automatically applies this smoothing
+  to multi-segment Rigify limb chains during skinning cleanup.
+* **Game-Ready Corrective Bones**: automatically place, orient, drive (roll- and twist-invariant C Simple Expressions,
+  zero Python handlers), and donor-only geodesically weight anatomical corrective bones for hips/glutes, anterior
+  hip/crotch, shoulders (deltoid & axilla), elbows, knees, wrists, or custom bone pairs.
+* **LBS Validation, Baking & Exact Teardown**: measure ring twist uniformity, linearity, cross-section radius
+  retention, joint volume, influence limits, and game-rig hierarchy compliance with Preserve Volume off, bake visual
+  deform Actions, or remove cleanly with exact donor weight restoration.
+
+Contract: :doc:`twist_corrective`.
+
+Painterly Foliage & Stylized Canopies
+=====================================
+
+Create hand-painted anime trees, bushes, hedges, and stylized clouds—or restyle existing trees and sculpted proxy
+volumes—with smooth canopy normal transfer, defringed 2×2 brushstroke alpha cutout cards, dual EEVEE 5.3 NPR / Cycles
+Toon foliage shading, and game-ready LOD export. Open chat bar
+:menuselection:`+ --> Create --> Render --> Anime & Stylized` (**Painterly Foliage** tab), **Foliage Studio**
+(**Biomes** tab), **View > Angelo > Model > Painterly Foliage**, or **F3** (**Create Painterly Anime Tree** /
+**Dress Canopy Proxy (Painterly)** / **Restyle Tree as Painterly Anime** / **Bake Painterly Canopy (Game-Ready)**):
+
+* **Stylized Trees & Canopy Proxies**: generate multi-lobe trees (``BROADLEAF``, ``SAKURA``, ``PINE_TIERS``,
+  ``CYPRESS``, ``BUSH``, ``CLOUD``) with space-colonized S-bend trunks and metaball canopies, or dress any custom proxy
+  mesh non-destructively via the live ``ANGELO_PAINTERLY_FOLIAGE`` Geometry Nodes modifier.
+* **Smooth Canopy Normals & Dual NPR Shading**: transfer smooth proxy normals onto every cupped brush-cutout card
+  (eliminating flat-card shading noise), pair 5 deterministic defringed 2×2 brushstroke atlases (or custom PNG alpha)
+  with OKLCh warm-lit / cool-shadow shading across EEVEE 5.3 NPR and Cycles Toon, and auto-size Cycles transparent
+  bounces to avoid dark cutout artifacts.
+* **Restyle Existing Trees & Bake Game-Ready LODs**: upgrade existing foliage meshes via automatic canopy-lobe normal
+  fitting, and bake realized ``_LOD0``–``_LOD3`` meshes with verified custom split normals, pivot UVs, vertex colors,
+  and portable ``.glb`` (``alphaMode="MASK"``) / ``.fbx`` export.
+
+Contract: :doc:`painterly_foliage`.
+
+Body Jiggle Studio (Breast & Butt Secondary Motion)
+===================================================
+
+Add natural or stylized breast and butt jiggle physics to any rigged humanoid character in one click—with zero rig
+edits by default or optional bone-mode export for game and VTuber engines. Open chat bar
+:menuselection:`+ --> Rig --> Animator Pack` (**Body Jiggle** tab). Quick links also open it from
+:menuselection:`+ --> Rig --> Flesh`, the VRM export panel, **View > Angelo > Rig**, or **F3**
+(**Set Up Body Jiggle** / **Adjust Body Jiggle Regions** / **Test Body Jiggle Bounce** / **Remove Body Jiggle**):
+
+* **Zero-Rig-Edit Mesh Mode (Default) & Bone Mode**: drives body and bound garments in lockstep through compiled
+  Blender 5.3 Geometry Nodes (``Angelo_BodyJiggle_GN``, 180°-rotation-safe, motion-blur-ready, zero Python handlers), or
+  switches cleanly to Bone mode reusing existing Rigify/VRM/VRoid/MMD/DAZ/CC4 bones or injecting zero-drift leaf bones
+  baked into a non-destructive Blender 5.3 ``Action.layers`` ``OFFSET`` layer (``Angelo_Jiggle``).
+* **Exact Closed-Form Physics & Mirrored 3D Region Editor**: unconditionally stable closed-form damped harmonic solver
+  with exact periodic loop closure, 4 presets (``FIRM``/``NATURAL``/``SOFT``/``STYLIZED``), 4 clothing support tiers,
+  asymmetric chest/pelvis wall clamping, interactive 3D ellipsoid handles with a live falloff weight heatmap, and a
+  non-destructive 2-hop **Test Bounce** preview.
+* **Cross-Engine Export with Double-Apply Guard**: exports pole-matched runtime physics for **VRM 1.0**
+  (``VRMC_springBone``), **VRChat** (``VRCPhysBone v1.1`` + Unity C#), **Godot 4.6+** (``SpringBoneSimulator3D`` +
+  GDScript), and **Unreal 5** (experimental ``AnimDynamics`` / ``KawaiiPhysics``), strictly muting baked jiggle during
+  runtime export so physics never double-apply.
+
+Contract: :doc:`body_jiggle`.
+Compact .blend & .angelo Scene Codec
+====================================
+
+Shrink Blender scenes 5×–17× as 100% stock-Blender-compatible ``.blend`` files—or up to 41× as Angelo's reversible
+SDNA-aware ``.angelo`` single scenes and multi-file concurrent bundles—across macOS, Windows, and Linux. Open
+**File > Export > Compact .blend / .angelo Scene**, **File > Import > Open / Unpack .angelo Scene**, chat bar
+:menuselection:`+ --> Render --> Takes & Render Queue` (**Doctor** tab), **View > Angelo > Inspect & Export**, or **F3**:
+
+* **Stock-Compatible Compact ``.blend``**: non-destructive copy saves (default ``LOSSLESS`` zero quality loss; opt-in
+  ``PERCEPTUAL``/``AGGRESSIVE``) with 4 MiB seekable or LDM Zstd (clamped to stock Blender's 128 MiB ``ZSTD_DCtx``
+  window), full-attribute Mesh/Image deduplication, lossless ``CORNER`` → ``POINT`` promotion, safe Non-Color ORM
+  packing, lossless Normal/ORM/Displacement + WebP/AVIF & EXR ``PIZ``/``DWAA``, origin-safe BitRound, and LINEAR-only
+  F-curve cleanup preserving Bezier handles and ``//`` relative links.
+* **``.angelo`` Single Scenes & Multi-File Concurrent Bundles**: default bit-exact columnar ``BHead``/``MDeformVert``/
+  ``MDeformWeight`` splitting, Basis-XOR shape-key coding, 16-window adaptive SoA delta + 2/4/8-byte shuffle, and
+  embedded SHA-256 verification; handles both single scenes (``ANGELO01``) and folders of linked libraries or
+  concurrent-edit scenes (``ANGBDL01`` bundles & live concurrent ``.angelo`` workspace directories) with bit-exact
+  round-trip back to stock ``.blend`` and **Save Back to .angelo** working-copy tracking.
+* **Zero-Blender Angelo Lite Converter**: convert, inspect, and verify between ``.blend`` (file or folder) and
+  ``.angelo`` (single scene or bundle) offline via ``scripts/angelo/angelo_convert.py``, ``angelo convert``, or
+  ``angelo lite convert`` with safe no-clobber defaults (``--force`` to overwrite).
+
+Contract: :doc:`blend_compact`.
+
+TreeGen Native Botany
+=====================
+
+Grow 2,137 deterministic procedural botanical species—trees, shrubs, flowers, ferns, crops, grasses, fungi, water
+plants, and rocks matching ProcThreeTree v2.25.0—plus 9 ground turf & soil presets and tiling Phillips/Tessendorf
+ocean wave PBR directly inside Angelo with zero external assets (macOS, Windows, and Linux):
+
+* **Native C++23 Core & Fused Blender Adapter**: ``extern/treegen`` (MIT) linked into ``bf_intern_angelo_treegen``
+  swizzles ``+Y`` up to ``+Z`` up, compacts unused ``closeup`` vertices, preserves HDR linear vertex tints in
+  ``FLOAT_COLOR`` ``Col``, synthesizes ``wind_mask`` and 4-channel hierarchical ``wind_rgba``, assigns dedicated
+  material slots to 3-part broken/pollarded cut-wood rings, and runs a fast Level-0 multi-threaded PBR finisher
+  (delighted albedo, OpenGL ``+Y`` normals, glTF ORM + height, backlit leaf/soil/water scatter).
+* **Interactive Botany Tab & Typed Action**: hosted inside **Foliage Studio > Botany** with diacritic-tolerant ASCII
+  species search (e.g. ``Pohutukawa`` matches ``Pōhutukawa``), fast geometry-only texture reuse on ``EDIT_PLANT``,
+  parametric ``LOD1``/``LOD2`` + textured octahedral impostors, ``.treegen`` recipe import, and 1-click Palette/Library
+  handoff via ``treegen_studio`` (``CATALOG``, ``GROW_PLANT``, ``EDIT_PLANT``, ``BAKE_LODS``, ``GROW_GROUND``,
+  ``GENERATE_WATER``, ``IMPORT_TREEGEN``).
+
+Contract: :doc:`scatter`.
+
+CAD/BIM/Revit Remodeling & 3-Way Revision Sync
+==============================================
+
+Remodel sloppy architect Revit, IFC, STEP, IGES, DXF, DWG, and 3DM exports cleanly once and sync future architect
+updates (``Rev 1 -> Rev 2``) without re-remodeling unchanged or moved elements across macOS, Windows, and Linux. Open
+chat bar :menuselection:`+ --> Model --> CAD & Architecture Studio` (or **F3** > **CAD & Architecture Studio**) and
+select the **Remodel** tab:
+
+* **Clean Structural Ingestion**: IFC2x3/IFC4/IFC4.3 up to 512 MiB with welded B-Rep shells, preserved local origins,
+  Revit Element ID and Family/Type tagging, Exact Boolean opening cuts, and shared-Type instancing; Revit
+  FBX/glTF/OBJ assemblies via ``asset_import(profile='ARCH_ASSEMBLY')``; and DXF ``BLOCK``/``INSERT`` + ``.3dm``
+  assemblies via ``cad_import_ops(preserve_assembly=True)``.
+* **One-Click Architectural Cleanup**: diagnose tri-soup, baked origins, non-manifold edges, and z-fighting; dissolve
+  coplanar CAD triangles while keeping materials, sharps, and UVs; resolve coplanar wall/slab z-fighting; link
+  repeated windows, doors, and columns via transform-invariant PCA auto-instancing; apply 1 m metric box UVs; and
+  rebuild sloppy architectural elements into clean beveled quad geometry.
+* **3-Way Override-Preserving Revision Sync**: register the raw Rev 1 baseline before remodeling, inspect color-coded
+  Rev 2 diffs (4-tier ``IFC_GUID -> Revit ID -> Name/Class -> OBB`` matcher), and sync updates while preserving 100% of
+  remodeled meshes on unchanged and moved elements, archiving geometry-changed remodels, auto-instancing added families,
+  and safely quarantining deleted elements.
+
+Contract: :doc:`cad_bim_remodel`.
+
+Low-LoD SubD Control Cages & Bought-Asset Cleanup
+=================================================
+
+Convert sloppy, over-dense bought or AI-generated assets into clean low-LoD quad control cages with proper edge loops,
+holding loops, bevel weights/creases, and render-time GPU Subdivision across macOS, Windows, and Linux. Open chat bar
+:menuselection:`+ --> Model --> Scene Groups, Primitives & Splines` (or **F3** > **Pro Scene**) and expand
+**SubD & Low-LoD Cage**:
+
+* **Read-Only SubD & Topology Auditor**: measures curved-region N-gons and triangles (separately from planar caps),
+  vertex valence poles (3/5/6+ curved hotspots), non-planar quad warp, coplanar waste, unsupported sharp edges, bevel
+  clamp-overlap risk, live C++ GPU Subdivision status, and two-sided Hausdorff fidelity against a reference mesh.
+* **Bought-Asset → SubD Cage Reconstruction**: detects baked Catmull-Clark meshes for guarded Reverse-SubD, or strips
+  dense baked bevels (``mesh.bevel_edit``), runs native C++ quad ``object.retopology``, installs non-destructive
+  ``bevel_weight_edge``, ``crease_edge``, or symmetric twin holding loops, and keeps ``SUBSURF(levels=0, render_levels=2)``
+  last in stack for GPU Subdivision.
+* **Heavy-Scene Stability & Light/VRAM Guard**: Takes & Overrides (**Doctor** tab) adds one-click **Stabilize Scene**,
+  **Audit Lights** (EEVEE 4096-tilemap shadow atlas & Cycles light-group OOM guard), **Dedupe Images**, **Enable .tx
+  Cache**, cross-platform C++ modifier/Geometry Nodes explosion guards, and host-RAM-scaled GUI undo budgets.
+
+Contract: :doc:`subd_cage`.
+
+VFX Shot Studio
+===============
+
+Solve end-to-end VFX shot production natively across macOS, Windows, and Linux without leaving Angelo or adding extra
+floating windows:
+
+* **Plate, Lens, LookDev & Shadow Catcher Pro**: chat bar :menuselection:`+ --> Render --> Light Mixer & Camera`
+  (**VFX** tab) for calibrated 18% grey/chrome/Macbeth LookDev rigs, multi-HDRI turntable wedges, clipped-HDRI sun
+  extraction, FOV-preserving camera overscan, Brown-Conrady lens-grid calibration, paired 32-bit float OpenEXR STMaps,
+  Nuke/Houdini/Maya/After Effects camera export, Shadow Catcher Pro without background brightening, sampled plate grain
+  matching, and optical light wrap.
+* **VFX View Layers, EXR AOVs, Nuke/Fusion Comp Bridge & Dailies**: chat bar
+  :menuselection:`+ --> Render --> Takes & Render Queue` (**VFX Layers** tab) for declarative include/holdout/indirect-only
+  view layers and light linking, multi-layer OpenEXR AOV presets with VRAM estimates and beauty-parity verification,
+  1-click Foundry Nuke ``.nk`` / DaVinci Resolve Fusion ``.comp`` / Blender Compositor rebuild scripts, OpenTimelineIO
+  ``.otio`` & CMX 3600 ``.edl`` shot ingest, bitmap VFX slate and burn-in dailies with Kitsu/AYON/ShotGrid publish
+  manifests, and pre-render VRAM preflight.
+* **OCIO/ACES Color Audit, Log Plates, 2.5D Projection & 3DGS Set Extension**: chat bar
+  :menuselection:`+ --> Render --> Pipeline, USD & Deep EXR` (**VFX Pipeline** tab) for OCIO/ACES 1.3 & 2.0 auditing and
+  auto-fixing, ARRI LogC4/3, Sony S-Log3, REDLog3G10, Canon Log 2 & Apple Log plate ingest with ``.cube`` LUT/ASC CDL &
+  Macbeth 24 linear calibration, multi-camera feathered 2.5D projection, temporal-median clean plates, and 3D Gaussian
+  Splatting shadow-catcher set extensions.
+
+Contract: :doc:`vfx_shot_studio`.
+
+Procedural Crowd Studio
+=======================
+
+Fill city streets, plazas, concerts, stadiums, and game environments with up to 10,000 animated 3D crowd agents
+natively inside Blender 5.3's compiled C++ Geometry Nodes engine—with zero Python per-frame handlers, cross-platform
+Metal/CUDA/HIP/oneAPI/C++17 RVO2 collision avoidance, and engine-ready glTF/VAT export. Open chat bar
+:menuselection:`+ --> Model --> Scene Groups, Primitives & Splines` (**Procedural Crowds**),
+**View > Angelo > Model > Procedural Crowds**, or **F3** (**Create Procedural Crowd** / **Populate Road Sidewalks** /
+**Simulate RVO2 Crowd** / **Realize Crowd Instances** / **Export Crowd Package**):
+
+* **10 Formations & 1-Click Road Sidewalks**: ``AUDIENCE`` (with Focus look-at), ``CIRCLE``, ``FOLLOW_CURVE``,
+  ``SIDEWALK`` (direct extraction from ``roads_facades_ops`` networks with intersection hub trimming and dual-lane
+  U-turn loops), ``MARCH``, ``STADIUM`` bleachers, ``SURFACE`` / ``WEIGHT_PAINT`` Poisson-disk scatter, ``GROUPS``
+  social clusters, and obstacle-aware GPU ``RVO2_SIM`` with Dijkstra flow fields.
+* **Built-In 2-Bone IK Actors & Custom Rigs**: 6 clean-room articulated human variants across 5 looping clips
+  (foot-locked ``WALK``/``RUN``, ``CHEER``, ``IDLE``, ``SEATED``) and 3 LOD tiers, or drop in any custom rigged
+  character collection.
+* **Teams, Culling, Overrides & VAT/glTF Export**: Instancer-attribute wardrobe/team palettes, camera frustum culling
+  and 3-tier distance LOD, keyed per-agent swap/rotate/scale/hide overrides surviving rebuilds, single-Undo
+  ``REALIZE``, and atomic ``EXPORT_CROWD`` packages (``crowd.json``, ``agents.csv``, ``tracks.bin``, actor ``.glb`` +
+  UV2 EXR VAT + Unreal/Unity/Godot/Three.js shaders).
+
+Contract: :doc:`crowd_studio`.
+
+3D Painterly Brushstroke Studio
+===============================
+
+Turn any clay, sculpted, rigged, or UV-less mesh into a relightable 3D watercolor, gouache, oil impasto, dry-brush, or
+ink-wash painting from the **Painterly** tab in **Anime & Stylized** (:menuselection:`+ --> Create --> Render --> Anime
+& Stylized`, or **Material Properties > Surface Effects > 3D Painterly Brushstrokes**):
+
+* **3D Surface-Anchored Brush Ribbons & Passes** (``painterly_studio_ops``): generates deterministic rest-space 3-point
+  curved brush ribbons across **Underpaint**, **Base**, **Fill**, **Lichen**, **Moss**, **Dabs**, **Flecks**, and
+  **Foliage** passes using a shared 16-tile procedural bristle atlas, clustered ridge overhangs, and self-validating
+  Geometry Nodes deformation skinning (zero swimming on rigged characters or Subsurf level changes).
+* **Exact EEVEE 5.3 & Cycles Relighting, Caustic Water & Paper Canvas:** relights the exact same stroke geometry from
+  noon to sunset via C Simple Expression drivers (``angelo_painterly_tod``), paints depth-tinted water with two-phase
+  warped Voronoi caustics and current-aligned reflections, frames the silhouette with a removable dry-brush paper
+  compositor effect, and exports instant **GLB** realized cards or **UV** albedo textures.
+
+Contract: :doc:`painterly_studio`.
+
+Headless Performance, ``angelo-lite cad`` & Single-Call Agent Pipelines
+=======================================================================
+
+Every cross-platform headless workflow (macOS, Windows, Linux) includes native C++20 and protocol-level fast paths:
+
+* **Single-Call ``angelo_scene_program`` Pipelines**: combine scene edits with ``post: {save, preview, measure, export, render, log}``
+  and opt-in per-step recovery ``on_error`` (``ABORT`` | ``COMMIT_PREFIX`` | ``SKIP``) so build + verify + preview + GLB export + still render
+  complete in 1–2 tool calls.
+* **Sub-60 ms Headless MCP Handshake & Concise ``SYSTEM_READINESS``**: ``angelo_mcp.py --mode headless`` serves its 11-tool contract from a
+  fingerprint-validated manifest cache (lazy-loading full action schemas only on demand), and ``angelo_query(kind='SYSTEM_READINESS')``
+  defaults to a compact ``< 1 KB`` readiness summary (pass ``verbose: true`` for the full component inventory).
+* **Persistent GPU Verdict & Shader Pipeline Caches**: headless workers persist offscreen GPU probe verdicts (keyed by binary + driver)
+  and cross-platform GPU shader caches (``BLENDER_USER_CACHE``, NVIDIA/Mesa/AMD/Metal shader caches), plus share persistent Cycles sessions
+  between ``angelo_view(RENDERED)`` and ``angelo_job_start(RENDER_STILL)``.
+* **Warm CLI Daemon, Native C++ Fast GLB Export & ``angelo-lite cad``**: ``angelo --file`` auto-starts the cross-platform warm background
+  worker daemon (``--no-daemon`` to bypass), newly created Boolean modifiers default to the watertight ``MANIFOLD`` solver, static PBR
+  GLB exports route through ``_bpy._angelo_gltf.try_export`` in native C++, and ``angelo-lite cad`` / ``angelo_lite_cad`` builds watertight
+  Manifold CSG solids directly to ``.glb`` in milliseconds without booting Blender or Python.
+* **Async Parallel SIMD Delta Undo**: cold MemFile undo chunks compress asynchronously across CPU threads with NEON/SSE2 4-byte transpose
+  and 3-lane delta preconditioning, preserving Angelo's ``~55×`` lower undo RAM footprint without blocking the main thread.
+* **Coding-Agent Workflow Suite (Cross-Platform macOS, Windows, Linux)**:
+  file-based ``.ang.json`` scene programs with recursive ``$include`` / ``${var}`` substitution (``angelo run``, ``angelo program dump``);
+  official zero-``bpy`` typed Python authoring SDK (``angelo_sdk`` with ``.pyi`` stubs and ``py.typed``);
+  default delta-only receipts (``detail="delta"``), hard ``max_bytes`` context budgets, and per-session ``$res_N`` handle slicing (``angelo_query(kind='SLICE')``);
+  declarative 3D unit testing (``post.assert``, ``angelo_query(kind='ASSERTIONS')``, and CI ``angelo test <scene.blend> --spec <checks.json>``);
+  agent-native ``angelo_view`` diagnostic overlays (``annotate``: handles/axes/dimensions/non_manifold/intersections/grid) and smart ``crop``;
+  zero-cost ``< 5 ms`` static preflight (``angelo_scene_program(mode='VALIDATE')``, ``angelo check``) reporting all errors with JSON Pointer paths and ``did_you_mean`` patches;
+  semantic scene diffs (``angelo_query(kind='SCENE_DIFF')``, ``angelo diff``) and named checkpoints (``post.checkpoint``, ``restore_checkpoint``);
+  headless parallel part workers (``part="<id>"``, ``angelo part``);
+  on-demand **Studio Profiles** (``angelo_open_file(studios=[...])``, ``angelo_action_catalog_search(studios=[...])``, ``angelo_mcp.py --profile``, and ``ANGELO_MCP_PROFILE`` across ``cad``, ``anime``, ``environment``, ``lookdev``, ``rig_anim``, ``vfx``, ``arch_bim``, ``game_dev``, ``subd_sculpt``) plus zero-round-trip GLB readback metrics (``vertices``, ``triangles``, ``dimensions``, ``bounds``);
+  one-command coding-agent bootstrap (``angelo init-agent``) plus live schema generation (``angelo schema --format json-schema|typescript|pyi``);
+  **APVM-Lite** safe restricted-AST procedural Python-DSL (``angelo_scene_program(script=...)`` with zero ``eval``/``exec``, automatic structural-hash geometry instancing, material coalescing, transform fusion, ``export_glb()``/``render_still()``/``deliver()``, top-level ``export_glb``/``export_path``, inline ``mesh_summary`` telemetry with handle/verts/tris/bbox/watertight/volume, and 1-Undo transactional rollback), zero-lifecycle auto-open (implicit blank scene auto-open on first headless call plus explicit ``file``/``studios`` directly on ``angelo_scene_program``/``angelo_query``/``angelo_job_start``), plain object name resolution + field/kind aliases + smart ``SLICE`` section unwrapping on ``angelo_query``/``angelo_measure``, RAM-resident deferred ``.blend`` saving, persistent single-sync multi-camera ``post.render`` batches (cross-platform Metal/OptiX/CUDA/HIP/oneAPI GPU prewarm), TreeGen ``PROXY``/``LOW``/``SCENE``/``HERO``/``CLOSEUP`` detail tiers with inline placement and prototype instancing, native C++20 textured/vertex-color/shared-mesh GLB fast export, and O(1) generation-cached mesh digests;
+  and **Codex Persistent Mode** (opt-in ``effort="persistent"`` in the effort picker for long-horizon Codex models such as GPT Astra 6.3, backed by extended stretch wait ceilings while preserving silence/Stop guards).
+* **Mars-Shot Acceleration Engine (``MARS-01``..``MARS-15``, Cross-Platform macOS, Windows, Linux)**:
+  15 flag-gated acceleration pillars (``ANGELO_MARS_*``, with live ``mars_silicon`` hardware capabilities reported in ``SYSTEM_READINESS``) backed by native C++17 + Apple Metal + NVIDIA CUDA Mars Silicon kernels (``gpu_sim_mars_forge``, ``gpu_sim_mars_spatial``) and parity pure-Python/NumPy fallbacks identically across all three platforms:
+  **FORGE-JIT** (restricted CPython bytecode APVM compiler, O(1) ``fast_mesh_geom_hash``, native C++17 watertight ``gear_mesh``/``lathe_mesh``, vectorized ``arch_mesh``/``tube_mesh``/``loft_mesh``/``stair_mesh``/``radial_tile_mesh``, and sandboxed GPU/C++17 RPN JIT ``heightfield()``/``parametric()`` via ``compile_expr_to_rpn``);
+  **CHRONOS** (live token-stream JSON argument tap ``mars_chronos_live`` with mid-stream speculative pre-execution, instant early-abort, & deterministic parallel DAG dispatch);
+  **MYCELIUM** (parallel Spatial-Contract multi-zone scene compilation via ``zones``, detached-Main ``mars_mycelium_stage`` isolation, palette/mesh deduplication, overlap checks, and atomic 1-Undo relink);
+  **HYDRA-TREE** (in-worker RAM-COW persistent Cycles speculative branch tournaments ``mars_hydra_worker`` via ``variants`` with zero-disk checkpoint/restore and contact-sheet pruning);
+  **SILICON-ORACLE** (``< 1 ms`` native C++17 8-bin SAH-BVH ray-packet oracle, ``ground_object``, ``check_clearances``, single-pass ``audit_camera_visibility``, 36-azimuth ``auto_frame_camera``, and compact post-commit spatial digests);
+  **ZERO-COPY** (contiguous ``float32``/``np.intc`` ``foreach_set`` mesh commit, Windows LLP64-safe, plus persistent ``MTLStorageModeShared`` / CUDA mapped-pinned GPU heap ``stage_mesh_in_gpu_heap`` & ``zero_copy_capabilities``);
+  **AETHER-TRACE** (ultra-fast 2–8 spp adaptive GPU Cycles agent preview across Metal/OIDN-GPU/OptiX/DLSS-RR/HIP/oneAPI with frame telemetry, strictly forbidden on final F12 / ``RENDER_STILL`` renders to keep 100% bit-exact Stock Blender Cycles parity);
+  **DIFF-LOOKDEV** (live in-worker GPU closed-loop lighting mood sweeps, Principled BRDF ``fit_mat``, and analytic rule-of-thirds ``auto_camera``);
+  **HYBRID-SOLID** (unified SolidIR routing hard-surface CAD to ``OCCT_BREP``/``MANIFOLD_CSG`` and organic ``sdf_*``/``smooth_union`` blends to native Metal/CUDA/C++17 Smooth-SDF + watertight Marching Cubes via ``evaluate_sdf_mesh`` with NumPy Marching Tetrahedra fallback);
+  **SILVA-GPU** (obstacle-avoiding instanced TreeGen groves ``grove``, surface-climbing vines ``vine``, and native C++17 Philox Space-Colonization ``colonize_tree_skeleton`` with Murray pipe radii);
+  **AUTO-SETTLE** (sub-50 ms rigid ``GROUND``/``STACK`` and native ``bf_intern_angelo_deformable`` XPBD cloth ``DRAPE`` via ``settle_objects``);
+  **SPECULATIVE-3D** (cross-platform local draft LLM auto-discovery across Apple Silicon MLX / Linux & Windows CUDA/ROCm/Vulkan Ollama/llama.cpp/vLLM, zero-cost 5-archetype parametric expansion, deterministic oracle repair, & RLVR trajectory scoring);
+  **GRAMMAR-VAULT** (content-addressed SQLite BM25+trigram verified APVM macro vault via ``vault_search``/``vault_use``);
+  **INVERSE-APVM** (native C++17 RANSAC+PCA accelerated geometric mesh/GLB-to-APVM decompiler with pure-stdlib fallback via ``decompile_glb_to_apvm`` and opt-in ``decompile_apvm=True`` on ``angelo_import_file``);
+  and **BIFROST** (cross-platform shared-memory binary mesh IPC and compact delta Semantic Scene Graph for ``angelo_query``).
+* **Jupitershot Silicon & AI Engine (``JUPITER-01``..``JUPITER-10``, Cross-Platform macOS, Windows, Linux)**:
+  10 individually flag-gated native C++17 + Apple Metal + NVIDIA CUDA experimental acceleration lanes (``ANGELO_JUPITER_*``, with live ``jupiter_silicon`` hardware capabilities in ``SYSTEM_READINESS``) backed by ``gpu_sim_jupiter_render`` and ``gpu_sim_jupiter_geom`` with parity pure-Python/NumPy fallbacks:
+  **PHOTON-ADJOINT** (O(1)-memory path-replay reverse-mode differentiable Cook-Torrance GGX PBR + light solver via ``adjoint_match``),
+  **NEURAL-RADIANCE-CACHE** (online Instant-NGP multiresolution hash-grid MLP + spatial ReSTIR resampling via ``nrc_cache``),
+  **GAUSSIAN-HYBRID-PROXY** (bidirectional Mesh ↔ relightable 2D/3D surfels, area-conserving hierarchical LOD, surfel → SDF → Marching Cubes round-trip, & ``.ply`` I/O via ``surfel_proxy``),
+  **NANITE-DAG-CORE** (128-triangle meshlet boundary-locked QEM cluster-DAG with crack-free monotonic screen-error cuts via ``nanite_lod``),
+  **NVRTC-METAL-GEOM-JIT** (sandboxed AST → fused-SSA live runtime Metal MSL / dynamic runtime NVRTC CUDA / SIMD kernel JIT via ``jit_surface``),
+  **NEURAL-QUAD-RETOPO** (parallel 4-RoSy field-aligned all-quad retopology + ABF++ angle-based UV flattening via ``retopo_quad``),
+  **DIFF-XPBD-ENGINEERING** (forward + implicit reverse-mode adjoint compliant XPBD cloth drape & truss stabilization via ``diff_drape``),
+  **GRAMMAR-LOCKED-RLVR** (XGrammar/Outlines CFG uint64 bitmask logit masking, live GBNF export, & DeepSeekMath GRPO verifiable 3D reward engine in ``jupiter_grammar_rlvr``),
+  **WORLD-MODEL-TO-APVM** (multi-view RGB-D / point-cloud RANSAC ground-plane + 3D spatial clustering → editable parametric APVM-Lite reverse compiler via ``world_compile``),
+  and **SWARM-CRDT-SCENE** (lock-free Kleppmann TPDS 2022 cycle-free Replicated Tree Move + OR-Set + field-level JSON LWW + Peritext span multi-agent scene CRDT in ``jupiter_swarm_crdt``).
 
 Send feedback
 =============

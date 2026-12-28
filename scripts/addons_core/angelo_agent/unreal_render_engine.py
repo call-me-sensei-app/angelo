@@ -20,7 +20,8 @@ import weakref
 import bpy
 from bpy.types import RenderEngine
 
-from . import app_hooks, render_extensions, unreal_render_io as uio, unreal_render_math as umath
+from . import app_hooks, grant_guard, owned_paths, render_extensions
+from . import unreal_render_io as uio, unreal_render_math as umath
 from . import unreal_render_scene as uscene, unreal_render_session as usession, unreal_render_ui as uui
 from .ui_text import iface_, n_
 
@@ -28,6 +29,25 @@ ENGINE_ID = uui.ENGINE_ID
 ENGINE_LABEL = uui.ENGINE_LABEL
 SYNCING_STATUS = n_("Syncing scene to Unreal 5.9…")
 RENDERING_STATUS = n_("Rendering in Unreal 5.9…")
+
+
+def _vouch_trusted_executable(exe):
+    if exe and not grant_guard.inside_agent_code():
+        owned_paths.vouch_program(exe)
+
+
+def _decode_viewport_pixels(png_path, color_management_mode="UNREAL_DIRECT", view_transform="Standard"):
+    """Decode Unreal sRGB PNG to linear RGBA16F floats for ``bind_display_space_shader`` without double tonemapping."""
+    mode = str(color_management_mode or "UNREAL_DIRECT").upper()
+    vt = str(view_transform or "Standard")
+    if mode == "SCENE_DISPLAY":
+        return uio.decode_png_linear_rgba(png_path)
+    if vt == "Raw":
+        return uscene.decode_png_srgb_rgba(png_path)
+    w, h, pixels = uio.decode_png_linear_rgba(png_path)
+    if vt != "Standard":
+        pixels = uscene.compensate_for_view_transform(pixels, vt)
+    return w, h, pixels
 
 
 def _assign_pass_pixels(render_pass, pixels):
@@ -43,7 +63,7 @@ class _ViewportState:
 
     __slots__ = (
         "lock", "pending", "running", "last_key", "frame_seq", "drawn_seq",
-        "frame", "error", "scene_cache", "texture", "tex_size", "closed",
+        "frame", "error", "scene_cache", "texture", "tex_size", "tex_cm_mode", "closed",
     )
 
     def __init__(self):
@@ -53,11 +73,12 @@ class _ViewportState:
         self.last_key = None
         self.frame_seq = 0
         self.drawn_seq = 0
-        self.frame = None   # (width, height, flat_float32)
+        self.frame = None   # (width, height, flat_float32, color_management_mode)
         self.error = ""
         self.scene_cache = None   # (state, geo_hash, delta_hash, glb_path, cfg, vp_png)
         self.texture = None
         self.tex_size = (0, 0)
+        self.tex_cm_mode = "UNREAL_DIRECT"
         self.closed = False
 
 
@@ -108,6 +129,12 @@ class ANGELO_RENDER_UNREAL(RenderEngine):
         if not exe:
             self.report({"ERROR"}, error)
             return
+        _vouch_trusted_executable(exe)
+        try:
+            mat_map = uscene.resolve_material_override_map(cfg["material_override_map"])
+        except Exception as exc:
+            self.report({"ERROR"}, str(exc))
+            return
         scale = float(scene.render.resolution_percentage) / 100.0
         width = max(64, int(round(scene.render.resolution_x * scale)))
         height = max(64, int(round(scene.render.resolution_y * scale)))
@@ -149,10 +176,18 @@ class ANGELO_RENDER_UNREAL(RenderEngine):
                 scene_state=state,
                 delta_hash=delta_hash,
                 output_png_path=ws["final_png"],
+                use_project_look=cfg["use_project_look"],
+                material_override_map=mat_map,
             )
             if self.test_break():
                 return
-            w, h, pixels = uscene.load_image_linear_rgba(capture["path"], width, height)
+            vt = getattr(getattr(scene, "view_settings", None), "view_transform", "Standard")
+            fmt = getattr(getattr(scene.render, "image_settings", None), "file_format", "PNG")
+            w, h, pixels = uscene.load_render_pass_rgba(
+                capture["path"], width, height,
+                color_management_mode=cfg["color_management_mode"],
+                view_transform=vt, file_format=fmt,
+            )
         except Exception as exc:
             self.report({"ERROR"}, str(exc))
             return
@@ -169,6 +204,12 @@ class ANGELO_RENDER_UNREAL(RenderEngine):
         vp = _vp_state_for(self)
         scene = depsgraph.scene_eval if hasattr(depsgraph, "scene_eval") else depsgraph.scene
         cfg = uui.settings_dict(scene)
+        try:
+            cfg["material_override_map"] = uscene.resolve_material_override_map(cfg["material_override_map"])
+        except Exception as exc:
+            with vp.lock:
+                vp.error = str(exc)
+            return
         session = usession.default_session()
         state, geo_hash, delta_hash = uscene.snapshot_scene(depsgraph)
         ws = session.ensure_workspace()
@@ -206,9 +247,11 @@ class ANGELO_RENDER_UNREAL(RenderEngine):
                         return
                 try:
                     capture = usession.default_session().sync_and_capture(**current["args"])
-                    w, h, pixels = uio.decode_png_linear_rgba(capture["path"])
+                    cm_mode = str(current.get("color_management_mode", "UNREAL_DIRECT")).upper()
+                    vt = str(current.get("view_transform", "Standard") or "Standard")
+                    w, h, pixels = _decode_viewport_pixels(capture["path"], cm_mode, vt)
                     with vp.lock:
-                        vp.frame = (w, h, pixels)
+                        vp.frame = (w, h, pixels, cm_mode)
                         vp.frame_seq += 1
                         vp.error = ""
                 except Exception as exc:
@@ -230,11 +273,15 @@ class ANGELO_RENDER_UNREAL(RenderEngine):
         from gpu_extras.presets import draw_texture_2d
 
         if frame_data is not None:
-            w, h, pixels = frame_data
+            if len(frame_data) >= 4:
+                w, h, pixels, cm_mode = frame_data[0], frame_data[1], frame_data[2], str(frame_data[3]).upper()
+            else:
+                w, h, pixels, cm_mode = frame_data[0], frame_data[1], frame_data[2], "UNREAL_DIRECT"
             if vp.texture is None or vp.tex_size != (w, h) or vp.drawn_seq != frame_seq:
                 buf = gpu.types.Buffer("FLOAT", len(pixels), pixels)
                 vp.texture = gpu.types.GPUTexture((w, h), format="RGBA16F", data=buf)
                 vp.tex_size = (w, h)
+                vp.tex_cm_mode = cm_mode
                 vp.drawn_seq = frame_seq
             # v3.1.0: Drop duplicate CPU float32 copy once uploaded to GPU texture!
             with vp.lock:
@@ -262,24 +309,32 @@ class ANGELO_RENDER_UNREAL(RenderEngine):
             last_key = vp.last_key
         if cache is not None and region is not None and region_data is not None:
             state, geo_hash, delta_hash, glb_path, cfg, vp_png = cache
+            scene = depsgraph.scene_eval if hasattr(depsgraph, "scene_eval") else depsgraph.scene
+            view_transform = str(getattr(getattr(scene, "view_settings", None), "view_transform", "Standard") or "Standard")
             exe, _src, resolve_err = umath.resolve_executable(cfg["executable_path"])
             if not exe:
                 self.update_stats(ENGINE_LABEL, resolve_err)
             else:
+                _vouch_trusted_executable(exe)
                 scale = max(0.25, min(1.0, cfg["viewport_scale"]))
                 w = max(64, int(round(region.width * scale)))
                 h = max(64, int(round(region.height * scale)))
                 camera = uscene.extract_viewport_camera(region_data, w, h)
+                mat_map = cfg["material_override_map"]
+                mat_key = tuple(sorted(mat_map.items())) if isinstance(mat_map, dict) else str(mat_map)
                 cam_key = (
                     tuple(round(v, 2) for v in camera["location"]),
                     tuple(round(v, 2) for v in camera["rotation"]),
                     round(camera["fov"], 2),
                     w, h, geo_hash, delta_hash, cfg["quality_mode"], cfg["view_mode"],
+                    cfg["color_management_mode"], view_transform, cfg["use_project_look"], mat_key,
                 )
                 if cam_key != last_key:
                     with vp.lock:
                         vp.last_key = cam_key
                     self._enqueue_viewport_job(vp, {
+                        "color_management_mode": cfg["color_management_mode"],
+                        "view_transform": view_transform,
                         "args": {
                             "executable": exe,
                             "project_path": cfg["project_path"],
@@ -299,6 +354,8 @@ class ANGELO_RENDER_UNREAL(RenderEngine):
                             "scene_state": state,
                             "delta_hash": delta_hash,
                             "output_png_path": vp_png,
+                            "use_project_look": cfg["use_project_look"],
+                            "material_override_map": mat_map,
                         },
                     })
         if error:

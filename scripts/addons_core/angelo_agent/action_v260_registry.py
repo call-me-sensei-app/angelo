@@ -91,6 +91,10 @@ def v260_written_extra(operation):
     return list(_v300.v300_written_extra(operation))
 
 
+def v260_read_only_target(operation):
+    return _v300.v300_read_only_target(operation)
+
+
 def v260_work_counts(kind, params, base_counts):
     if kind in _bv.BLOCKOUT_VIDEO_SCHEMAS:
         return _bv.blockout_video_work_counts(kind, params, base_counts)

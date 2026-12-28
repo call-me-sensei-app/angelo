@@ -82,7 +82,7 @@ class ClassificationTests(unittest.TestCase):
     def test_every_angelo_modal_operator_is_classified_exactly_once(self):
         import ast
         found = {}
-        for path in sorted(ADDON.glob("*.py")):
+        for path in sorted(ADDON.rglob("*.py")):
             tree = ast.parse(path.read_text(encoding="utf-8"))
             # An identity may be a module constant (``bl_idname = IDENTITY``): read it where the module sets it.
             constants = {target.id: node.value.value for node in tree.body if isinstance(node, ast.Assign)

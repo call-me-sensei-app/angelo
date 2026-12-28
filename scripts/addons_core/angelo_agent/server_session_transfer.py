@@ -399,3 +399,32 @@ def agent_turn_scope(session, agent_token=""):
     finally:
         if not timed_out:
             proxy.release_turn_slot(slot_idx)
+
+
+def extract_result_images(obj, limit=6):
+    """Strip nested ``png_b64`` / ``images_b64`` fields and return ``(cleaned, unique_b64s[:limit])``."""
+    images = []
+    seen = set()
+
+    def _add(b64):
+        if isinstance(b64, str) and b64 and b64 not in seen:
+            seen.add(b64)
+            images.append(b64)
+
+    def _walk(node):
+        if isinstance(node, dict):
+            out = {}
+            for k, v in node.items():
+                if k == "png_b64" and isinstance(v, str) and v:
+                    _add(v)
+                elif k == "images_b64" and isinstance(v, list):
+                    for item in v:
+                        _add(item)
+                else:
+                    out[k] = _walk(v)
+            return out
+        if isinstance(node, list):
+            return [_walk(item) for item in node]
+        return node
+
+    return _walk(obj), images[:limit]

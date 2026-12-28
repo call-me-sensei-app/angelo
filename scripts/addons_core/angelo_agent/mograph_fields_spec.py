@@ -13,10 +13,10 @@ from .action_schema_types import (
     text,
 )
 
-FIELD_TYPES = ("LINEAR", "SPHERICAL", "BOX", "SPLINE", "SURFACE", "NOISE", "AUDIO", "DECAY", "DELAY", "FREEZE")
+FIELD_TYPES = ("LINEAR", "SPHERICAL", "BOX", "SPLINE", "SURFACE", "OBJECT", "NOISE", "AUDIO", "DECAY", "DELAY", "FREEZE")
 FIELD_MIX_MODES = ("NORMAL", "ADD", "SUBTRACT", "MULTIPLY", "SCREEN", "OVERLAY", "MIN", "MAX")
-CLONER_MODES = ("LINEAR", "GRID", "RADIAL", "HONEYCOMB", "SPLINE", "STACK", "PACKING")
-EFFECTOR_TYPES = ("PLAIN", "RANDOM", "STEP", "DELAY_SPRING", "TARGET_LOOKAT", "SPLINE_FOLLOW")
+CLONER_MODES = ("LINEAR", "GRID", "RADIAL", "HONEYCOMB", "SPLINE", "SPLINE_BEAD", "SURFACE", "PARTITION", "STACK", "PACKING")
+EFFECTOR_TYPES = ("PLAIN", "RANDOM", "STEP", "DELAY_SPRING", "TARGET_LOOKAT", "SPLINE_FOLLOW", "PUSH_APART", "SHADER", "FORMULA")
 FRACTURE_DIST = ("UNIFORM", "CLUSTER_CENTER", "RADIAL")
 TRACER_MODES = ("MOTION_PATHS", "CONNECT_OBJECTS")
 
@@ -56,16 +56,23 @@ EFFECTOR_ENTRY_SCHEMA = obj({
     "offset": array(number(-100.0, 100.0), 3, 3, [0.0, 0.0, 0.0]),
     "rotation_deg": array(number(-360.0, 360.0), 3, 3, [0.0, 0.0, 0.0]),
     "scale": array(number(-1000.0, 1000.0), 3, 3, [1.0, 1.0, 1.0]),
+    "push_apart_radius": number(0.0, 50.0, 0.5),
+    "formula_freq": number(0.05, 50.0, 1.5),
     "seed": integer(0, 100000, 42),
 }, required=("effector",))
 
 CLONER_EFFECTOR_SCHEMA = obj({
     "mode": enum(CLONER_MODES, "GRID"),
-    "count_x": integer(1, 32, 3),
-    "count_y": integer(1, 32, 3),
-    "count_z": integer(1, 16, 1),
+    "count_x": integer(1, 512, 3),
+    "count_y": integer(1, 512, 3),
+    "count_z": integer(1, 128, 1),
+    "total_clones": integer(0, 100000, 0),
     "spacing": array(number(0.0002, 500.0), 3, 3, [1.5, 1.5, 1.5]),
     "radius": number(0.0005, 500.0, 2.5),
+    "bead_length": number(0.01, 50.0, 0.35),
+    "surface_density": number(0.05, 5000.0, 12.0),
+    "push_apart_radius": number(0.0, 50.0, 0.5),
+    "formula_freq": number(0.05, 50.0, 1.5),
     "stack_axis": enum(("X", "Y", "Z"), "Z"),
     "pack_bounds": array(number(0.0, 500.0), 2, 3, [4.0, 4.0, 0.0]),
     "pack_padding": number(0.0, 10.0, 0.08),

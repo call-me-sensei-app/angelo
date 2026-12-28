@@ -21,6 +21,8 @@ from .action_schema_types import (
 IMAGE_TO_PBR_PROP = "angelo_image_to_pbr_v1"
 
 IMAGE_TO_PBR_OPS = ("GENERATE", "RETUNE", "INSPECT")
+SEAMLESS_MODES = ("OFF", "STITCH", "STAMP")
+ASPECT_MODES = ("AUTO", "SQUARE", "SOURCE", "MANUAL")
 
 SURFACE_PRESETS = (
     "AUTO",
@@ -155,7 +157,27 @@ IMAGE_TO_PBR_SCHEMA = obj({
     "ao_in_albedo": nullable(number(0.0, 0.5)),
     "generate_metallic": nullable(boolean(False)),
     "make_seamless": boolean(False),
+    "seamless_mode": nullable(enum(SEAMLESS_MODES, "OFF")),
     "seamless_blend": number(0.05, 0.45, 0.20),
+    "seamless_align": boolean(True),
+    "seamless_match_sides": boolean(True),
+    "seamless_softness": number(0.0, 1.0, 0.35),
+    "seamless_follow_detail": number(0.0, 1.0, 0.65),
+    "seamless_seed": integer(0, 999999, 0),
+    "stamp_density": number(0.0, 1.0, 0.60),
+    "stamp_hardness": number(0.0, 1.0, 0.55),
+    "stamp_scatter": number(0.0, 1.0, 0.50),
+    "stamp_ragged": number(0.0, 1.0, 0.55),
+    "stamp_rotate": boolean(True),
+    "quad_corners": nullable(array(array(number(-0.5, 1.5), 2, 2), 4, 4)),
+    "edge_bends": nullable(obj({
+        "top": array(array(number(-1.0, 1.0), 3, 3), 0, 15, []),
+        "right": array(array(number(-1.0, 1.0), 3, 3), 0, 15, []),
+        "bottom": array(array(number(-1.0, 1.0), 3, 3), 0, 15, []),
+        "left": array(array(number(-1.0, 1.0), 3, 3), 0, 15, []),
+    })),
+    "aspect_mode": enum(ASPECT_MODES, "AUTO"),
+    "output_aspect": number(0.125, 8.0, 1.0),
     "displacement_mode": enum(DISPLACEMENT_MODES, "DISPLACEMENT"),
     "displacement_scale": nullable(number(0.0, 0.25)),
     "uv_scale": array(number(0.01, 100.0), 2, 2, [1.0, 1.0]),
@@ -172,10 +194,10 @@ IMAGE_TO_PBR_MUTATIONS = {
 IMAGE_TO_PBR_GEOMETRY_KEEPS = frozenset({"image_to_pbr"})
 IMAGE_TO_PBR_NOTES = {
     "image_to_pbr": (
-        "image_to_pbr: converts a single surface photo (filepath or loaded image_name) locally into a complete "
-        "5-map PBR material — delighted Base Color (shadows/glare removed), Roughness, Tangent Normal, Height/"
-        "Displacement, and Ambient Occlusion (plus optional Metallic and Seamless Tiling) — and wires it onto "
-        "the target mesh with Principled BSDF, Displacement, or Parallax Occlusion Mapping (POM)."
+        "image_to_pbr: converts a single surface photo (or perspective 4-corner/curved-edge quad crop) locally into "
+        "a complete 5-map PBR material — delighted Base Color (shadows/glare removed), Roughness, Tangent Normal, "
+        "Height/Displacement, and Ambient Occlusion (plus optional Metallic and Off/Stitch/Stamp Seamless Tiling) — "
+        "and wires it onto the target mesh with Principled BSDF, Displacement, or Parallax Occlusion Mapping (POM)."
     ),
 }
 
@@ -214,6 +236,12 @@ def resolved_pbr_params(params, surface_override=None):
     ao_in_albedo = _pick("ao_in_albedo", default_ao_albedo)
 
     uv_sc = params.get("uv_scale") or [1.0, 1.0]
+    raw_smode = params.get("seamless_mode")
+    if raw_smode is not None and str(raw_smode).strip().upper() in SEAMLESS_MODES:
+        smode = str(raw_smode).strip().upper()
+    else:
+        smode = "STITCH" if bool(params.get("make_seamless", False)) else "OFF"
+    mk_seamless = smode != "OFF"
     return {
         "requested_surface": req_surface,
         "surface_type": eff_surface,
@@ -237,8 +265,23 @@ def resolved_pbr_params(params, surface_override=None):
         "ao_strength": float(params.get("ao_strength", 1.0)),
         "ao_in_albedo": ao_in_albedo,
         "generate_metallic": gen_metal,
-        "make_seamless": bool(params.get("make_seamless", False)),
-        "seamless_blend": float(params.get("seamless_blend", 0.20)),
+        "make_seamless": mk_seamless,
+        "seamless_mode": smode,
+        "seamless_blend": float(params.get("seamless_blend", params.get("seamless_overlap", 0.20))),
+        "seamless_align": bool(params.get("seamless_align", True)),
+        "seamless_match_sides": bool(params.get("seamless_match_sides", True)),
+        "seamless_softness": float(params.get("seamless_softness", 0.35)),
+        "seamless_follow_detail": float(params.get("seamless_follow_detail", 0.65)),
+        "seamless_seed": int(params.get("seamless_seed", 0)),
+        "stamp_density": float(params.get("stamp_density", 0.60)),
+        "stamp_hardness": float(params.get("stamp_hardness", 0.55)),
+        "stamp_scatter": float(params.get("stamp_scatter", 0.50)),
+        "stamp_ragged": float(params.get("stamp_ragged", 0.55)),
+        "stamp_rotate": bool(params.get("stamp_rotate", True)),
+        "quad_corners": params.get("quad_corners"),
+        "edge_bends": params.get("edge_bends"),
+        "aspect_mode": str(params.get("aspect_mode") or "AUTO").upper(),
+        "output_aspect": float(params.get("output_aspect", 1.0)),
         "displacement_mode": disp_mode,
         "displacement_scale": _pick("displacement_scale", spec["displacement_scale"]),
         "coat_weight": float(spec["coat_weight"]),
@@ -251,13 +294,19 @@ def resolved_pbr_params(params, surface_override=None):
 
 
 def image_to_pbr_spec_rules():
-    def _canon(result, _raw):
+    def _canon(result, raw):
         p = result["parameters"]
         op = str(p.get("operation") or "GENERATE").upper()
         if op == "GENERATE" and not p.get("filepath") and not p.get("image_name"):
             raise ValueError("image_to_pbr GENERATE requires filepath or image_name")
         if p.get("resolution", 0) not in (0,) and int(p["resolution"]) < 64:
             raise ValueError("image_to_pbr resolution must be 0 (native) or in 64..4096")
+        # For RETUNE, strip schema-injected defaults the caller did not pass so tuned recipe values persist.
+        if op == "RETUNE" and isinstance(raw, dict) and isinstance(raw.get("parameters"), dict):
+            raw_p = raw["parameters"]
+            for k in list(p.keys()):
+                if k != "operation" and k not in raw_p:
+                    p.pop(k, None)
     return {"image_to_pbr": _canon}
 
 

@@ -444,9 +444,15 @@ void VKContext::swap_buffer_draw_handler(const GHOST_VulkanSwapChainData &swap_c
 
   VKDevice &device = VKBackend::get().device;
   render_graph::VKRenderGraph &render_graph = this->render_graph();
+  if (active_fb == nullptr) {
+    return;
+  }
   VKFrameBuffer &framebuffer = *unwrap(active_fb);
   framebuffer.rendering_end(*this);
   VKTexture *color_attachment = unwrap(unwrap(framebuffer.color_tex(0)));
+  if (color_attachment == nullptr) {
+    return;
+  }
   ResourceHandle resource_handle = device.resources.add_swapchain_image(swap_chain_data.image,
                                                                         "SwapchainImage");
 
@@ -570,8 +576,14 @@ void VKContext::openxr_release_framebuffer_image_callback(GHOST_VulkanOpenXRData
 
 void VKContext::openxr_acquire_framebuffer_image_handler(GHOST_VulkanOpenXRData &openxr_data)
 {
+  if (active_fb == nullptr) {
+    return;
+  }
   VKFrameBuffer &framebuffer = *unwrap(active_fb);
   VKTexture *color_attachment = unwrap(unwrap(framebuffer.color_tex(0)));
+  if (color_attachment == nullptr) {
+    return;
+  }
   openxr_data.extent.width = color_attachment->width_get();
   openxr_data.extent.height = color_attachment->height_get();
 

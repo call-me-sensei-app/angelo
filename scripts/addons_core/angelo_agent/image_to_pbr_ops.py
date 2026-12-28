@@ -111,7 +111,9 @@ def run_image_to_pbr(obj, params, *, stage=None):
         if rec is None:
             raise RefusalError("RETUNE requires an existing Image to PBR material on the target mesh", code="VALIDATION")
         merged = dict(rec.get("params") or {})
-        merged.update({k: v for k, v in p.items() if v is not None and k != "operation"})
+        for k, v in p.items():
+            if v is not None and k != "operation":
+                merged[k] = v
         p = merged
 
     # Ensure UV map cleanly (never mutate a shared multi-user mesh silently if it already has UVs).

@@ -152,9 +152,9 @@ BASE_SPECS = {
     # input, thinking and output; thinking low, medium or high, not off; images in). Read 2026-11-23:
     # aistudio.google.com/docs/whats-new-gemini-4-neon (the same Gemini 4 API, no request schema changes; the same
     # shared 1,048,576-token window; thinking low, medium, high (its default) or xhigh, not minimal; images in) and
-    # aistudio.google.com/docs/models. Neon's xhigh is not offered: the bundled runtime's Gemini wire sends xhigh
-    # and above as "high" (codex-api gemini/request.rs thinking_level), so the choice would silently run at high
-    # (next release: the runtime's mapping first).
+    # aistudio.google.com/docs/models. Neon's xhigh is wired in the bundled Codex 0.180.0 runtime's Gemini wire
+    # (codex-api gemini/request.rs thinking_level maps XHigh+ to "xhigh" for gemini-4-neon / gemini-4-hydrogen
+    # and clamps to "high" on gemini-4-carbon).
     "gemini_api": {"group": CODING, "provider": "GOOGLE", "method": "API_KEY", "runtime": "codex", "name": "Gemini API",
                    "base_url": "https://generativelanguage.googleapis.com/v1beta", "probe": "/models?pageSize=1000",
                    "auth_header": "x-goog-api-key", "env_key": "ANGELO_GEMINI_API_KEY", "wire_api": "gemini",
@@ -164,7 +164,7 @@ BASE_SPECS = {
                    "docs": "https://aistudio.google.com/docs/whats-new-gemini-4-carbon",
                    "models": [_model("gemini-4-carbon", "Gemini 4 Carbon", efforts=("low", "medium", "high"),
                                      images=True, context=1048576, default=True),
-                              _model("gemini-4-neon", "Gemini 4 Neon", efforts=("low", "medium", "high"),
+                              _model("gemini-4-neon", "Gemini 4 Neon", efforts=("low", "medium", "high", "xhigh"),
                                      images=True, context=1048576)]},
     # Gemini through the person's own Google plan, run by Google's official Antigravity CLI over ACP
     # (doc/angelo/ai_providers.rst, "Gemini subscription"): individuals only (gemini_subscription.eligibility), the

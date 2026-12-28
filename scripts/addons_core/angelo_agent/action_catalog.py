@@ -51,7 +51,8 @@ _SPEC_RULES = {'world_configure': lambda result, raw: _canonical_world(result['p
                **{kind: material_rules.canonical for kind in material_rules.KINDS},
                **{kind: anim_spec.canonical for kind in anim_spec.KEY_KINDS},
                **{kind: anim_structure_spec.canonical for kind in anim_structure_spec.STRUCTURE_KINDS},
-               **{kind: shape_key_spec.canonical for kind in shape_key_spec.KINDS}}
+               **{kind: shape_key_spec.canonical for kind in shape_key_spec.KINDS},
+               'shape_key_add': shape_key_spec.canonical_shape_key_add}
 # Key, Action, NLA and marker kinds own their references and families.
 _ANIMATION_SPECS = {**{kind: anim_spec for kind in anim_spec.KEY_KINDS},
                     **{kind: anim_structure_spec for kind in anim_structure_spec.STRUCTURE_KINDS}}
@@ -70,7 +71,10 @@ def validate_operation(operation):
     scene_binding.check_target(operation)  # The scene's (filled in where observed: implicit_targets) or an object's.
     if 'target' not in operation and operation['kind'] in scene_binding.TARGETLESS_KINDS:
         operation = dict(operation, target=None)  # Nothing to choose, so nothing to write.
-    result = _validate(operation, schema, 'operation')
+    if operation['kind'] == 'mesh_from_data':
+        from .mesh_from_data_spec import validate_mesh_from_data_fast
+        result = validate_mesh_from_data_fast(operation, schema, _validate)
+    else: result = _validate(operation, schema, 'operation')
     kind, params = result['kind'], result['parameters']
     if kind in _SPEC_RULES:  # Cross-field rules owned by the kind's spec module.
         _SPEC_RULES[kind](result, operation)
@@ -78,13 +82,10 @@ def validate_operation(operation):
         raise ValueError('Apply at least one of location, rotation or scale')
     if kind == 'origin_set':  # Only POINT takes a point, and needs one (ORIGIN_FIELDS).
         mode_fields.refuse_unset(kind, 'mode', ORIGIN_FIELDS, params)
-    if kind == 'shape_key_add' and params['slider_min'] >= params['slider_max']:
-        raise ValueError('The shape key slider minimum must be below its maximum')
     if kind == 'visibility_set':
         flags = [key for key in ('exclude', 'hide_viewport', 'hide_render', 'hide_select') if params[key] is not None]
         if params['collection'] is None and (params['hidden'] is None or flags):
-            raise ValueError('An object takes hidden only (its own disable flags are property_set paths); '
-                             'name a collection, with the scene handle as target, for the others')
+            raise ValueError('An object takes hidden only (its own disable flags are property_set paths); name a collection, with the scene handle as target, for the others')
         if params['collection'] is not None and params['hidden'] is None and not flags:
             raise ValueError('Set at least one of exclude, hidden, hide_viewport, hide_render or hide_select')
     if kind == 'mesh_separate' and (params['mode'] == 'SELECTION') != bool(params['face_indices'] or params['face_selector']):
@@ -110,8 +111,7 @@ def validate_operation(operation):
     if kind == 'object_join' and result['target'] in params['sources']:
         raise ValueError('object_join sources must differ from the receiving target')
     if kind == 'material_assign' and (params['source'] == result['target'] or params['copy_as'] == params['material']):
-        raise ValueError('material_assign takes a source other than its target (null: the target itself or this '
-                         'program) and a copy_as name other than the material')
+        raise ValueError('material_assign takes a source other than its target (null: the target itself or this program) and a copy_as name other than the material')
     if kind == 'object_duplicate' and params['source'] == '$' + params['alias']:
         raise ValueError('A duplicate needs a different alias from its source')
     if kind in {'property_set', 'property_keyframe'}:
@@ -138,7 +138,7 @@ def validate_operation(operation):
     if kind == 'mesh_bend' and (abs(params['rise']) < .000001 or params['axis'] == params['up']):
         raise ValueError('mesh_bend takes a nonzero rise and an axis other than up')
     scale = params.get('scale')
-    if isinstance(scale, list) and any(abs(value) < .000001 for value in scale):
+    if isinstance(scale, list) and any(isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < .000001 for v in scale):
         raise ValueError('Scale components must be nonzero')
     if kind == 'transform' and all(params[field] is None for field in ('location', 'rotation', 'scale')):
         raise ValueError('Transform requires at least one explicit channel')
@@ -233,9 +233,9 @@ def validate_operation(operation):
     return result
 
 
-def affected_references(operation):
+def affected_references(operation, *, validated=False):
     """All document/alias object dependencies, including read-only operands."""
-    operation = validate_operation(operation)
+    if not validated: operation = validate_operation(operation)
     if operation['kind'] in WRAPPED_KINDS:   # Its target and every handle in its parameters.
         return wrapped_op_kinds.references(operation)
     params = operation['parameters']
@@ -283,13 +283,13 @@ def _setting_references(settings):
     from .rna_rules import object_reference
     return [object_reference(value) for value in settings.values() if object_reference(value) is not None] \
         if isinstance(settings, dict) else []
-def written_references(operation):
+def written_references(operation, *, validated=False):
     """The references an operation changes: its target, and object_join's sources (deleted)."""
-    operation = validate_operation(operation)
+    if not validated: operation = validate_operation(operation)
     if operation['kind'] in WRAPPED_KINDS:   # Its target when it mutates it, and its write handles.
         return wrapped_op_kinds.written(operation)
     refs = [] if (operation['target'] is None or operation['kind'] in {'shape_key_sync', 'char_measure'}
-                  or _anime.anime_read_only_target(operation) or _v250.v250_read_only_target(operation)) else [operation['target']]
+                  or _anime.anime_read_only_target(operation) or _v250.v250_read_only_target(operation) or _v260.v260_read_only_target(operation)) else [operation['target']]
     if operation['kind'] == 'object_join' or (operation['kind'] == 'batch' and batch_spec.moves_sources(
             operation['parameters'])):  # A batch that places or varies its unit moves the sources too.
         refs.extend(operation['parameters']['sources'])

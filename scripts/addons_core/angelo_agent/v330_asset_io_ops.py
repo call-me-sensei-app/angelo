@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Managed Asset I/O (``asset_import``, ``asset_export``) staged execution kernels."""
 
-import contextlib, os  # noqa: E401
+import contextlib, os, re  # noqa: E401
 from pathlib import Path
 
 try:
@@ -10,7 +10,7 @@ try:
 except ImportError:  # Host unit tests outside Blender.
     bpy = None
 
-from . import driver_rules, stage_new_objects
+from . import asset_import_versioning as _ver, driver_rules, gltf_morph, stage_new_objects
 from .program_collection_guard import (
     MASTER_COLLECTION, collection_content_uneditable_reason, live_collection_lookup, local_collection_name_taken,
 )
@@ -22,7 +22,8 @@ from .v330_asset_io_commit import (  # noqa: F401
     find_scene_collection, member_digest, publish_asset_exports, run_export_now,
 )
 from .v330_asset_io_spec import (
-    DEFAULT_MAX_OBJECTS, DEFAULT_MAX_VERTICES, MAX_IMPORT_VERTICES, infer_asset_format, scan_referenced_uris,
+    ASSET_EXPORT_FORMATS, ASSET_IMPORT_FORMATS, DEFAULT_MAX_OBJECTS, DEFAULT_MAX_VERTICES,
+    MAX_IMPORT_VERTICES, infer_asset_format, scan_referenced_uris,
 )
 
 _TRACKED_ATTRS = (
@@ -79,10 +80,11 @@ def _folder_identity(folder):
         return ""
 
 
-def _invoke_importer(fmt, safe_path):
+def _invoke_importer(fmt, safe_path, *, pack_images=True):
     p = str(safe_path)
     if fmt == "GLTF":
-        return _call_op(bpy.ops.import_scene.gltf, filepath=p, import_pack_images=True, import_scene_as_collection=False)
+        return _call_op(bpy.ops.import_scene.gltf, filepath=p, import_pack_images=pack_images,
+                        import_scene_as_collection=False, disable_bone_shape=True, **gltf_morph.import_options(p))
     if fmt == "FBX":
         use_native = False
         with contextlib.suppress(Exception):
@@ -96,6 +98,11 @@ def _invoke_importer(fmt, safe_path):
         return _call_op(op, required_keys=("angelo_texture_access", "angelo_texture_root"), **kw)
     if fmt == "OBJ": return _call_op(bpy.ops.wm.obj_import, filepath=p, validate_meshes=True)
     if fmt == "STL": return _call_op(bpy.ops.wm.stl_import, filepath=p, use_mesh_validate=True)
+    if fmt == "PMX":
+        from . import pmx_import
+        try: pmx_import.import_pmx(bpy.context, p, weld_vertices=True, max_parent_levels=0, forbid_symlinks=True)
+        except pmx_import.PmxImportError as exc: raise RefusalError(f"PMX import failed: {exc}", code="VALIDATION") from exc
+        return {"FINISHED"}
     raise RefusalError(f"Unsupported import format: {fmt}", code="VALIDATION")
 
 
@@ -209,9 +216,9 @@ def _charge_work_counts(context, verts, edges, faces, all_new):
 
 
 def apply_asset_import(context, operation):
-    """Sandboxed staged import of GLTF/GLB/FBX/OBJ/STL assets with URI scanning, caps, and canonical memberships."""
+    """Sandboxed staged import of GLTF/GLB/FBX/OBJ/STL/PMX assets with URI scanning, caps, and versioning."""
     p = operation["parameters"]
-    fmt, safe_path = infer_asset_format(p["path"], p.get("format")), require_read_path(p["path"], forbid_symlinks=True)
+    fmt, safe_path = infer_asset_format(p["path"], p.get("format"), allowed_formats=ASSET_IMPORT_FORMATS), require_read_path(p["path"], forbid_symlinks=True)
     max_objects, max_vertices = int(p.get("max_objects", DEFAULT_MAX_OBJECTS)), int(p.get("max_vertices", DEFAULT_MAX_VERTICES))
     scan_info = scan_referenced_uris(safe_path, fmt, max_vertices=max_vertices)
     alias_raw = p.get("alias")
@@ -220,20 +227,20 @@ def apply_asset_import(context, operation):
         raise RefusalError("A staged alias cannot be redefined", code="VALIDATION")
     col_name, col_is_new = _validate_import_collection(context, p.get("collection"))
     existing_imgs = _snapshot_live_images()
-    if fmt == "GLTF":
-        refs_res = {str(Path(r).resolve()) for r in (scan_info.get("referenced_files") or ())}
-        for was_packed, _raw, abs_fp in existing_imgs.values():
-            if not was_packed and abs_fp and abs_fp in refs_res:
-                raise RefusalError(f"glTF referenced image collides with unpacked live image ({abs_fp})", code="CONFLICT")
+    imp_state = _ver.begin_import_state(bpy, fmt, scan_info, existing_imgs)
+    colliding = imp_state["colliding_live"]
     scale, merge_objects, before = float(p.get("scale", 1.0)), bool(p.get("merge_objects", False)), _snapshot_uids()
     try:
-        with _scene_override(context.scene, context.view_layer):
-            res = _invoke_importer(fmt, safe_path)
+        with _ver.preserve_window_scenes(bpy), _scene_override(context.scene, context.view_layer):
+            res = _invoke_importer(fmt, safe_path, pack_images=(not colliding))
+        if colliding and "FINISHED" in (res or set()):
+            _ver.rebind_colliding_gltf_images(bpy, colliding, _new_datablocks(before))
     except Exception as exc:  # noqa: BLE001
         _remove_datablocks([b for bs in _new_datablocks(before).values() for b in bs])
-        if isinstance(exc, RefusalError):
-            raise
+        if isinstance(exc, RefusalError): raise
         raise RefusalError(f"Asset import failed for {fmt}: {exc}", code="INTERNAL_ERROR") from exc
+    finally:
+        _ver.restore_colliding_gltf_images(colliding)
     created = _new_datablocks(before)
     all_new, new_objects = [b for bs in created.values() for b in bs], created["objects"]
     if "FINISHED" not in (res or set()):
@@ -278,10 +285,9 @@ def apply_asset_import(context, operation):
             with contextlib.suppress(Exception):
                 if getattr(b, "session_uid", None) not in surviving_uids and hasattr(context, "untrack_id"): context.untrack_id(b)
         total_vertices, total_edges, total_faces = _mesh_counts(new_objects)
-    try:
-        _charge_work_counts(context, total_vertices, total_edges, total_faces, all_new)
-    except Exception:
-        _untrack_all(); raise
+    ver_label = _ver.apply_import_versioning(new_objects, created, imp_state, p.get("name_prefix"), p.get("offset"), safe_path)
+    try: _charge_work_counts(context, total_vertices, total_edges, total_faces, all_new)
+    except Exception: _untrack_all(); raise
     surviving = [b for attr, bs in created.items() if attr != "collections" for b in bs]
     stripped_drivers = _strip_unsafe_drivers(surviving)
     if hasattr(context, "track_id"):
@@ -289,10 +295,8 @@ def apply_asset_import(context, operation):
     keep_list = context.extras.setdefault("v330_keep_images", [])
     for img in created.get("images", ()):
         akey = f"_angelo_v330_imp_img_{len(keep_list)}"
-        try:
-            context.scene[akey] = img; keep_list.append(akey)
-        except (TypeError, AttributeError):
-            keep_list.append(int(img.session_uid))
+        try: context.scene[akey] = img; keep_list.append(akey)
+        except (TypeError, AttributeError): keep_list.append(int(img.session_uid))
     root_obj = None
     if alias_key and new_objects:
         new_set = set(new_objects)
@@ -303,6 +307,9 @@ def apply_asset_import(context, operation):
     for obj in new_objects:
         if hasattr(context, "topology_versions"):
             context.topology_versions[obj] = 0
+        m_rvt = re.search(r"\[(\d+)\]", obj.name)
+        if m_rvt and "angelo_revit_element_id" not in obj:
+            obj["angelo_revit_element_id"] = m_rvt.group(1)
         obj_alias = alias_key if (alias_key and obj == root_obj) else None
         committed = name_created(context, obj, obj.name, obj_alias, bpy.data.objects.get, requested=False)
         if col_name:
@@ -311,10 +318,10 @@ def apply_asset_import(context, operation):
                 context.extras.setdefault("collections", {}).setdefault(obj_alias, []).append({"collection": col_name, "mode": "MOVE", "create": col_is_new})
             else:
                 context.extras.setdefault(NAMED, {})[committed] = [col_name]
-    summary = [{"name": o.name, "type": o.type,
+    summary = [{"name": o.name, "type": o.type, "source_id": o.get(_ver.SOURCE_ID_PROP, ""), "version_label": ver_label,
                 "vertices": len(o.data.vertices) if (o.type == "MESH" and o.data is not None) else 0,
                 "faces": len(o.data.polygons) if (o.type == "MESH" and o.data is not None) else 0} for o in new_objects]
-    out = {"kind": operation["kind"], "imported_objects": summary, "object_count": len(new_objects),
+    out = {"kind": operation["kind"], "imported_objects": summary, "object_count": len(new_objects), "version_label": ver_label,
            "total_vertices": total_vertices, "format": fmt, "path": str(safe_path), "stripped_drivers": stripped_drivers}
     if alias_key and new_objects: out["alias"] = alias_key
     if col_name: out["collection"] = col_name
@@ -379,7 +386,7 @@ def _resolve_export_staged_scope(context, obj, operation):
 def apply_asset_export(context, obj, operation):
     """Validate export path/targets during staging and defer disk write cleanly to post-verify commit."""
     p = operation["parameters"]
-    fmt, safe_path = infer_asset_format(p["path"], p.get("format")), require_write_path(p["path"], forbid_symlinks=True)
+    fmt, safe_path = infer_asset_format(p["path"], p.get("format"), allowed_formats=ASSET_EXPORT_FORMATS), require_write_path(p["path"], forbid_symlinks=True)
     overwrite = bool(p.get("overwrite", True))
     if safe_path.exists() and not overwrite:
         raise RefusalError(f"Refusing to overwrite existing file '{safe_path}' with overwrite=False", code="VALIDATION")

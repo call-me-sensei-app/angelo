@@ -46,6 +46,7 @@ PATTERN_TEMPLATES = (
     "TAILORED_JACKET",
     "PLEATED_DRESS",
     "CARGO_PANTS",
+    "KIMONO_JACKET",
 )
 
 PATTERN_TEMPLATE_PANEL_COUNTS = {
@@ -53,6 +54,7 @@ PATTERN_TEMPLATE_PANEL_COUNTS = {
     "TAILORED_JACKET": 6,
     "PLEATED_DRESS": 4,
     "CARGO_PANTS": 6,
+    "KIMONO_JACKET": 6,
 }
 
 PLACEMENT_REGIONS = (
@@ -71,6 +73,7 @@ PLACEMENT_REGIONS = (
     "POCKET_FRONT",
     "POCKET_LEG_L",
     "POCKET_LEG_R",
+    "COLLAR",
     "FLAT",
     "CUSTOM_3D",
 )
@@ -105,6 +108,8 @@ _PANEL_SCHEMA = stated(obj({
     "clearance_mm": number(1.0, 40.0, 6.0),
     "layer_order": integer(LAYER_ORDER_MIN, LAYER_ORDER_MAX, 1),
     "puckering": number(0.0, 1.0, 0.0),
+    "interlining": nullable(text(32)),
+    "anchor_weight": nullable(number(0.0, 1.0)),
     "internal_lines": array(_INTERNAL_LINE_SCHEMA, 0, 16, []),
 }, required=("id",)))
 
@@ -124,7 +129,9 @@ _SEAM_SCHEMA = stated(obj({
     "elastic_ratio": number(0.5, 1.3, 1.0),
     "zipper_open": number(0.0, 1.0, 0.0),
     "button_count": integer(1, 16, 4),
+    # Signed dihedral target deg: + = valley/outward fold (collar/lapel roll), - = mountain/inward fold.
     "fold_angle_deg": number(-180.0, 180.0, 90.0),
+    "fold_stiffness_mult": nullable(number(0.5, 40.0)),
 }, required=("panel_a", "panel_b")))
 
 _FABRIC_OVERRIDES_SCHEMA = obj({
@@ -167,7 +174,7 @@ GARMENT_PATTERN_GRAPH_SCHEMA = obj({
     "fabric_overrides": nullable(_FABRIC_OVERRIDES_SCHEMA),
     "clear_overrides": boolean(False),
     "simulate": boolean(False),
-    "sim_frames": integer(1, 120, 16),
+    "sim_frames": integer(1, 120, 36),
     "substeps": integer(1, 12, 4),
     "iterations": integer(2, 24, 6),
     "thicken_collision_only": boolean(False),

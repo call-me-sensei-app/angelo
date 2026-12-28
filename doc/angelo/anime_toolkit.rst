@@ -5,9 +5,12 @@
 Anime & Stylized
 ================
 
-Non-modal 3D-view corner card for stylized and anime production shading, outlines, face normals, Line Art, hair strands
-and 3-point anime lighting. Open from chat bar :menuselection:`+ --> Create --> Render --> Anime & Stylized` or **F3** >
-**Anime & Stylized** (``angelo.anime_card``).
+Non-modal 3D-view corner card for stylized and anime production shading, outlines, face normals, Line Art, hair strands,
+3-point anime lighting, 3D-native **2.5D Layered Puppets** (with layered ``.psd`` I/O and 2.5D-head-on-3D-body hybrid
+rigging), full-360° **2D-Look 3D Camera Cheats** (see :doc:`puppet_25d`), **Painterly Foliage & Stylized Canopies**
+(see :doc:`painterly_foliage`), and the **3D Painterly Brushstroke Studio** (watercolor, gouache, oil impasto, dry
+brush, caustic water & paper canvas; see :doc:`painterly_studio`). Open from chat bar
+:menuselection:`+ --> Create --> Render --> Anime & Stylized` or **F3** > **Anime & Stylized** (``angelo.anime_card``).
 
 Surface Effects
 ---------------

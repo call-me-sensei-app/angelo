@@ -11,8 +11,8 @@ hosts the chat directly via ``worker_chat_host``; with ``0`` shadow handling run
 """
 
 from collections import OrderedDict
-import json
-import os
+import contextlib, json, os
+from pathlib import Path
 import queue
 import threading
 import time
@@ -67,8 +67,6 @@ class WorkerHost:
                 if type(seq) is not int or seq < 1 or not isinstance(request, dict):
                     raise protocol.FrameError("Expected {seq, request}")
                 if not part_leases.answers(self, seq, request):   # Angelo's read of the part: answered here (C10).
-                    # A hosted chat's Stop and consent are marked on arrival; the reader never waits on a lock
-                    # another thread holds, nor on the connection's writer (worker_chat_arrival, part_leases).
                     if self.chats is None or not self.chats.arrivals.arrived(seq, request):
                         self.inbox.put((seq, request))
         except (PipeClosed, protocol.FrameError, OSError, ValueError):
@@ -169,12 +167,9 @@ class WorkerHost:
                 self.bpy, out_glb, include_look=bool(request.get("include_look", True)),
                 force=bool(request.get("force", False)), previous_state=self._preview_state,
             )
-            if out_glb.is_file() and (res.get("changed") or request.get("force")):
-                # Stay safely inside the 8 MiB worker response frame ceiling; larger previews
-                # are loaded directly from ``glb_path`` by LocalHeadlessPreview.publish_from_result.
-                if out_glb.stat().st_size <= 4 * 1024 * 1024:
-                    from . import shared_replace
-                    res["glb_b64"] = base64.b64encode(shared_replace.read_bytes(out_glb)).decode("ascii")
+            if out_glb.is_file() and (res.get("changed") or request.get("force")) and out_glb.stat().st_size <= 4 * 1024 * 1024:
+                from . import shared_replace
+                res["glb_b64"] = base64.b64encode(shared_replace.read_bytes(out_glb)).decode("ascii")
             return {"preview": res}
         if op == "export_file":
             from . import worker_export
@@ -185,17 +180,21 @@ class WorkerHost:
         if op == "render_still":
             from . import worker_render
             return worker_render.handle_worker_render_still(self, request)
+        if op == "render_stills_batch":
+            from . import cycles_batch_render
+            return cycles_batch_render.handle_worker_render_stills_batch(self, request)
+        if op == "prewarm_cycles":
+            from . import cycles_batch_render
+            return {"prewarm": cycles_batch_render.prewarm_cycles_gpu(self.bpy)}
         if op == "vet_source":
             return self.vet_source(
                 check_relative=bool(request.get("check_relative")), source_dir=request.get("source_dir"),
-                state_directory=request.get("state_directory"),
-                reject_linked_libraries=bool(request.get("reject_linked_libraries")),
-                private_roots=request.get("private_roots"), private_families=request.get("private_families"),
-            )
-        if op == "switch_part":   # Another part for this warm worker (worker_switch).
+                state_directory=request.get("state_directory"), reject_linked_libraries=bool(request.get("reject_linked_libraries")),
+                private_roots=request.get("private_roots"), private_families=request.get("private_families"))
+        if op == "switch_part":
             from .worker_switch import switch_part
             return switch_part(self, request.get("part"))
-        if op == "reset_idle":   # Clear scene/file handles back to idle without writing disk (CLI warm pool).
+        if op == "reset_idle":
             from .worker_switch import reset_idle
             return reset_idle(self)
         if self.chats is not None:
@@ -248,18 +247,17 @@ class WorkerHost:
 
     def edit(self, shadow, executor, request):
         """One edit Angelo approved, run whole through the shadow controller (module docstring)."""
+        from . import headless_worker_helpers as _hwh
         arguments = request.get("arguments")
         refusals.admit(request.get("name"), arguments, refusals.in_worker)   # Angelo refuses it before its card first.
+        exec_args, preview_gpu_err = _hwh.prepare_post_preview_for_edit(self, request)
         script, serial = request.get("name") == worker_script.SCRIPT, worker_script.serial(self.ui)
         approved = values.decode(request.get("approved"))
-        # Only direct external sessions keep persistent shadow holds across edits; lane-routed
-        # chats (ANGELO_WORKER_CHAT_HOST=0) own turn-scoped recovery on the lead controller.
-        if request.get("direct"):
-            open_edit = getattr(shadow, "open_worker_edit", shadow.open_external_read)
-            close_edit = getattr(shadow, "close_worker_edit", shadow.close_external_read)
-        else:
-            open_edit = shadow.open_external_read
-            close_edit = shadow.close_external_read
+        # Only direct external sessions keep persistent shadow holds across edits and workspace confinement.
+        is_direct = bool(request.get("direct"))
+        open_edit = getattr(shadow, "open_worker_edit", shadow.open_external_read) if is_direct else shadow.open_external_read
+        close_edit = getattr(shadow, "close_worker_edit", shadow.close_external_read) if is_direct else shadow.close_external_read
+        from .v300_path_guard import server_confinement
         fence = open_edit()
         call_id = "worker/" + uuid.uuid4().hex
         key = shadow.state["id"] + "/" + call_id
@@ -275,59 +273,60 @@ class WorkerHost:
             with bpy.context.temp_override(window=ui.main_window()):
                 return bpy.ops.angelo.commit_native_job('EXEC_DEFAULT', True, call_id=call.id,
                                                          session_id=target.state["id"])
+        confine_cm = server_confinement(Path(self.part).parent) if (is_direct and self.part) else contextlib.nullcontext()
         try:
-            shadow.request_tool(call_id, request["name"], request["arguments"], answers.append)
-            deadline = time.monotonic() + EDIT_SECONDS
-            while not answers and time.monotonic() < deadline:
-                shadow.pump_events()
-                pump_controller_tools([shadow], 0, executor, ui.document_key(), apply_mutation,
-                                      commit_mutation=commit_mutation, raise_failures=True)   # Its answer: the error.
-                call = shadow.pending.get(key)
-                if (call is not None and call.approval and not approved_once and not call.executing
-                        and not call.authorized and not call.recovery_review):
-                    if not same_binding(call.precondition, approved):   # A NaN equals a NaN in its place.
-                        shadow.finish_tool(call, {"error_code": "STALE_REVISION", "error": STALE_APPROVAL,
-                                                  "scene_changed": False})
-                    elif script and not worker_script.approved(call, request):
-                        shadow.finish_tool(call, dict(worker_script.NOT_APPROVED))
-                    else:
-                        approved_once = True
-                        if script:   # Approved in Angelo as this exact text: the shadow's exact-code review,
-                            from . import grant_authority   # recorded in C in this worker's automatic scope.
-                            grant_authority.automatic(shadow.review_script, call)
-                        apply_mutation(shadow, call)
-                elif not shadow.has_dispatchable_tools and not answers:
-                    time.sleep(0.001)
-            if not answers:
-                call = shadow.pending.get(key)
-                if call is not None and not (call.executing or call.committing):
-                    shadow.finish_tool(call, {"error_code": "EXPIRED", "scene_changed": False,
-                                              "error": EDIT_TIMED_OUT.format(seconds=EDIT_SECONDS)})
-            result = answers[0] if answers else {"error_code": "UNKNOWN", "partial_changes_possible": True,
-                                                 "error": EDIT_TIMED_OUT.format(seconds=EDIT_SECONDS)}
+            with confine_cm:
+                shadow.request_tool(call_id, request["name"], exec_args, answers.append)
+                deadline = time.monotonic() + EDIT_SECONDS
+                while not answers and time.monotonic() < deadline:
+                    shadow.pump_events()
+                    pump_controller_tools([shadow], 0, executor, ui.document_key(), apply_mutation,
+                                          commit_mutation=commit_mutation, raise_failures=True)   # Its answer: the error.
+                    call = shadow.pending.get(key)
+                    if (call is not None and call.approval and not approved_once and not call.executing
+                            and not call.authorized and not call.recovery_review):
+                        if not same_binding(call.precondition, approved):   # A NaN equals a NaN in its place.
+                            shadow.finish_tool(call, {"error_code": "STALE_REVISION", "error": STALE_APPROVAL,
+                                                      "scene_changed": False})
+                        elif script and not worker_script.approved(call, request):
+                            shadow.finish_tool(call, dict(worker_script.NOT_APPROVED))
+                        else:
+                            approved_once = True
+                            if script:   # Approved in Angelo as this exact text: the shadow's exact-code review,
+                                from . import grant_authority   # recorded in C in this worker's automatic scope.
+                                grant_authority.automatic(shadow.review_script, call)
+                            apply_mutation(shadow, call)
+                    elif not shadow.has_dispatchable_tools and not answers:
+                        time.sleep(0.001)
+                if not answers:
+                    call = shadow.pending.get(key)
+                    if call is not None and not (call.executing or call.committing):
+                        shadow.finish_tool(call, {"error_code": "EXPIRED", "scene_changed": False,
+                                                  "error": EDIT_TIMED_OUT.format(seconds=EDIT_SECONDS)})
+                result = answers[0] if answers else {"error_code": "UNKNOWN", "partial_changes_possible": True,
+                                                     "error": EDIT_TIMED_OUT.format(seconds=EDIT_SECONDS)}
         finally:
             close_edit(fence)
         captured = shadow.__dict__.get("captures", {}).pop(key, None)
         result, reloaded = worker_script.after(self, result, serial) if script else (result, None)
         if reloaded is not None:   # Another file's data is never saved as the part.
             return reloaded
+        result = _hwh.finish_post_preview_for_edit(result, shadow.references, preview_gpu_err, prefer_jpeg=is_direct)
         dirty = bool(self.bpy.data.is_dirty)
         must_save = script and not worker_script.on_part(self)
         defer = bool(request.get("defer_save")) and not must_save
         saved = self.save() if (dirty and not defer) or must_save else None
         layout = self.layout() if (saved or (defer and dirty)) else None
+        verdict = list(self.gpu_verdict) if "gpu_verdict" in self.__dict__ else None
         return {"result": result, "captured": values.encode_capture(captured), "saved": saved,
                 "saved_identity": self._last_saved_identity if saved else None,
-                "layout": layout, "revision": self.revision if saved else None}
+                "layout": layout, "revision": self.revision if saved else None,
+                **({"gpu_verdict": verdict} if verdict is not None else {})}
 
     def save(self):
-        """The part file as it is now (no ``.blend1``, paths as they are); its path.
-
-        Captures Blender's descriptor-backed ``document_file_identity.written()`` witness inside
-        ``save_post`` (never a racy post-save ``lstat`` of the path) so staged cleanup only ever
-        deletes the exact file Blender wrote.
-        """
-        from . import document_file_identity
+        """Save the part file (no ``.blend1``) and capture its descriptor-backed file identity."""
+        from . import document_file_identity, perf_flags
+        _t_save = time.perf_counter()
         bpy = self.bpy
         paths = bpy.context.preferences.filepaths
         backups = paths.save_version
@@ -359,15 +358,14 @@ class WorkerHost:
             raise RuntimeError("The worker could not save its part file")
         self._last_saved_identity = captured if len(captured) == 2 else None
         self.revision += 1
+        perf_flags.record_since("save", _t_save, tool="worker_save")
         return self.part
 
     def layout(self):
-        """What the saved part shows at its top level, for Angelo's live view (``live_layout``)."""
         return _host_vet.layout(self)
 
     def vet_source(self, *, check_relative=False, source_dir=None, state_directory=None,
                    reject_linked_libraries=False, private_roots=None, private_families=None):
-        """Inspect the open document for scripted drivers, auto-run texts and unsafe external paths."""
         return _host_vet.vet_source(
             self, check_relative=check_relative, source_dir=source_dir, state_directory=state_directory,
             reject_linked_libraries=reject_linked_libraries, private_roots=private_roots,
@@ -375,7 +373,6 @@ class WorkerHost:
         )
 
     def thumbnail(self, shadow, executor, request):
-        """A picture of the part as it is now, for Angelo's session rail."""
         return _host_vet.thumbnail(self, shadow, executor, request)
 
     def gpu(self, request):
@@ -385,21 +382,25 @@ class WorkerHost:
         if "gpu_verdict" not in self.__dict__ and isinstance(known, list) and len(known) == 2 and type(known[0]) is bool:
             self.gpu_verdict = (known[0], str(known[1]))
         if not self.__dict__.get("gpu_ready"):
-            if "gpu_verdict" not in self.__dict__:   # A failed probe is never run again.
-                probe_started = time.perf_counter()
-                self.gpu_verdict = offscreen_draw_usable(self.bpy)
-                self.probe_ms = self.last_probe_ms = round((time.perf_counter() - probe_started) * 1000, 3)
+            if "gpu_verdict" not in self.__dict__:
+                from . import headless_gpu_probe
+                cpu_reason = headless_gpu_probe.cpu_only_override()
+                if cpu_reason:
+                    self.gpu_verdict = (False, cpu_reason)
+                else:
+                    t0 = time.perf_counter()
+                    self.gpu_verdict = offscreen_draw_usable(self.bpy)
+                    self.probe_ms = self.last_probe_ms = round((time.perf_counter() - t0) * 1000, 3)
             usable, why = self.gpu_verdict
             if not usable:
                 error = _refused(NO_GPU.format(why=why))
-                error.details = {"gpu_verdict": [False, why]}   # Angelo keeps it: no later worker probes again.
+                error.details = {"gpu_verdict": [False, why]}
                 raise error
             import gpu
-            gpu.init()   # Views draw offscreen through the background window's 3D Viewport (headless_main does too).
+            gpu.init()
             self.gpu_ready = True
 
     def checkpoint(self, request):
-        """A request snapshot of this document into Angelo's store for the chat (``remote_executor``)."""
         return _host_vet.checkpoint(self, request)
 
 
@@ -426,8 +427,8 @@ import bpy
 executor = BlenderExecutor(live_windows.first(bpy.context.window_manager))
 folder = private_roots.mkdtemp("angelo-observations-")
 executor.observation_store = ReferenceStore(folder, str(uuid.uuid4()))
-for shading in ("SOLID", "MATERIAL"):   # Every shading and the largest size a picture may be drawn at.
-    executor.execute("angelo_view", {"views": ["ISO"], "shading": shading, "resolution": 1024})
+for shading in ("SOLID", "MATERIAL"):   # Verify both offscreen viewport draw modes quickly.
+    executor.execute("angelo_view", {"views": ["ISO"], "shading": shading, "resolution": 256})
 shutil.rmtree(folder, ignore_errors=True)
 print("ANGELO-OFFSCREEN-OK")
 """
@@ -441,6 +442,10 @@ def offscreen_draw_usable(bpy, run=None):
     with this worker's own environment; only when that child drew it does the worker draw. ``run`` stands in for
     ``child_process.run`` in tests."""
     from pathlib import Path
+    if run is None:
+        from . import headless_gpu_probe
+        if (cached := headless_gpu_probe.read_cached_gpu_verdict(bpy.app.binary_path, environ=dict(qa_environment.STARTED) | dict(os.environ))) is not None:
+            return cached
     command = [bpy.app.binary_path, "--background", "--factory-startup", "--disable-autoexec",
                "--offline-mode", "--python-exit-code", "1", "--python-expr", PROBE, "--",
                str(Path(__file__).resolve().parents[1])]
@@ -450,39 +455,37 @@ def offscreen_draw_usable(bpy, run=None):
             done = _run_group(command, PROBE_SECONDS)
         else:   # Windows: a Job Object ends the probe's whole tree (child_process).
             from .child_process import run as job_run
-            done = (run or job_run)(command, capture_output=True, text=True, timeout=PROBE_SECONDS,
-                                    env=_probe_environment(command[0]))
+            done = (run or job_run)(command, capture_output=True, text=True, timeout=PROBE_SECONDS, env=_probe_environment(command[0]))
     except Exception as error:  # noqa: BLE001 - the probe's own failure is a reason, never the worker's.
         return False, "the probe did not run: %s" % type(error).__name__
     if done.returncode == 0 and "ANGELO-OFFSCREEN-OK" in (done.stdout or ""):
+        if run is None:
+            headless_gpu_probe.write_cached_gpu_verdict(bpy.app.binary_path, True, "", environ=dict(qa_environment.STARTED) | dict(os.environ))
         return True, ""
     return False, "a test draw ended with exit status %s" % done.returncode
 
 
 def _probe_environment(binary):
-    """The probe child's environment: this worker's, with the QA switches only as the worker started with them
-    (qa_environment): a switch a script set in os.environ since (a refused GPU context, a probe crash) never reaches
-    the probe, so it cannot decide OFFSCREEN_VERDICTS for the worker (the review of the GPU gate, 7d33e8b7f6a)."""
-    from . import app_launch
-    environment = {name: value for name, value in os.environ.items() if not name.startswith("ANGELO_QA_")}
-    environment.update((name, value) for name, value in qa_environment.STARTED if name.startswith("ANGELO_QA_"))
-    return app_launch.child_environment(environment, binary)   # Linux: the package's lib and the launcher's preload.
+    """Child probe env: worker's own + QA switches as started (qa_environment) + persistent shader cache."""
+    from . import app_launch, headless_gpu_probe
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ANGELO_QA_")}
+    env.update((k, v) for k, v in qa_environment.STARTED if k.startswith("ANGELO_QA_"))
+    for k, v in headless_gpu_probe.shader_cache_env(env).items():
+        env.setdefault(k, v)
+    return app_launch.child_environment(env, binary)   # Linux: package lib + launcher preload.
 
 
 def _run_group(command, timeout):
-    """macOS and Linux: the probe in a process group of its own, all of which a timeout ends (break-it L4-4)."""
-    import signal
-    import subprocess
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                               text=True, encoding="utf-8", errors="replace", env=_probe_environment(command[0]),
-                               start_new_session=True)
+    """macOS and Linux: run probe in its own process group so timeout kills the full tree (L4-4)."""
+    import signal, subprocess  # noqa: E401
+    proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                            text=True, encoding="utf-8", errors="replace", env=_probe_environment(command[0]),
+                            start_new_session=True)
     try:
-        stdout, _ = process.communicate(timeout=timeout)
+        stdout, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        process.communicate()
-        raise
-    return subprocess.CompletedProcess(command, process.returncode, stdout, "")
+        os.killpg(proc.pid, signal.SIGKILL); proc.communicate(); raise
+    return subprocess.CompletedProcess(command, proc.returncode, stdout, "")
 
 
 def _refused(message):

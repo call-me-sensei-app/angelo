@@ -72,6 +72,13 @@ _MINIMAL_PARAM_OVERRIDES = {
         "head_object": SAMPLE_REF_HANDLE, "cameras": [SAMPLE_REF_HANDLE_2], "camera_views": ["front"], "alias": "hair_1",
         "spec_json": '{"layers":[{"name":"Fringe","locks":[{"id":"Lock1","view":"front","center_px":[[0,1],[4,10]],"widths_px":[3,0]}]}]}',
     },
+    "hair_multiview_trace": {
+        "traces": [
+            {"view": "FRONT", "center_px": [[0.5, 0.2], [0.5, 0.8]], "coord_space": "NORMALIZED"},
+            {"view": "LEFT", "center_px": [[0.5, 0.2], [0.5, 0.8]], "coord_space": "NORMALIZED"},
+        ],
+        "alias": "hair_lock_1",
+    },
     "create_lathe": {"profile": [[0.2, 0.0], [0.2, 1.0]], "alias": "lathe_1"},
     "create_sweep": {"path": [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]], "alias": "sweep_1"},
     "scene_studio_setup": {"subjects": [SAMPLE_REF_HANDLE]},
@@ -133,6 +140,55 @@ _MINIMAL_PARAM_OVERRIDES = {
     "asset_export": {"path": "/tmp/asset.glb", "format": "GLTF"},
     "mesh_loop_cut": {"edge_indices": [0], "cuts": 1},
     "fcurve_edit": {"operation": "SET_INTERPOLATION", "data_path": "location", "interpolation": "BEZIER"},
+    "sim_cache_manage": {"operation": "INSPECT", "cache_dir": "Caches/AngeloSim"},
+    "fluid_whitewater_sim": {"liquid_object": "Angelo_Liquid", "advect_steps": 2},
+    "fluid_vdb_sequence": {"sim_mode": "SMOKE", "frames": 4, "output_dir": "Exports/AngeloVDB"},
+    "gnm_head_studio": {"operation": "PACK_STATUS"},
+    "char_foot_contact": {"operation": "INSPECT"},
+    "hair_dynamics_sim": {"operation": "INSPECT", "groom_object": "Groom"},
+    "dcc_parity_tools": {"operation": "PRESERVE_UVS", "enabled": True},
+    "pose_library_ops": {"operation": "LIST"},
+    "vat_livelink_ops": {"operation": "VAT_BAKE", "vat_mode": "SOFT_BODY", "frame_start": 1, "frame_end": 4, "output_dir": "Exports/AngeloVAT"},
+    "arch_interior_suite": {"operation": "FLOOR_GENERATOR", "floor_pattern": "HERRINGBONE", "room_width_m": 4.0, "room_depth_m": 3.0},
+    "print_prep_ops": {"operation": "OVERHANG_HEATMAP", "overhang_angle_deg": 45.0},
+    "treegen_studio": {"operation": "CATALOG", "query": "Oak", "kind": "tree"},
+    "camera_studio_ops": {"operation": "INSPECT"},
+    "render_queue_ops": {"operation": "STATUS"},
+    "game_ready_pipeline": {"operation": "INSPECT"},
+    "avatar_optimize_ops": {"operation": "ANALYZE", "platform": "VRCHAT_PC"},
+    "audio_spectrum_ops": {"operation": "INSPECT"},
+    "motion_path_ops": {"operation": "SAMPLE_PATH"},
+    "product_viz_ops": {"operation": "LIST_TEMPLATES"},
+    "material_manager_ops": {"operation": "LIST"},
+    "photo_peel_ops": {"operation": "LIST_SWATCHES"},
+    "mocap_studio_ops": {"operation": "HELP"},
+    "vfx_matchmove_ops": {"operation": "INSPECT"},
+    "bake_skew_cage_ops": {"operation": "MATCH_BY_NAME"},
+    "cad_sketcher_ops": {"operation": "INSPECT"},
+    "vehicle_mech_rig_ops": {"operation": "INSPECT"},
+    "vram_relink_ops": {"operation": "INSPECT"},
+    "botanical_growth_ops": {"operation": "INSPECT"},
+    "roads_facades_ops": {"operation": "INSPECT"},
+    "storyboard_previs_ops": {"operation": "INSPECT"},
+    "lidar_scan_ops": {"operation": "INSPECT"},
+    "lookdev_turntable_ops": {"operation": "INSPECT"},
+    "shader_translate_ops": {"operation": "INSPECT"},
+    "gsplat_studio_ops": {"operation": "INSPECT"},
+    "puppet_25d_ops": {"operation": "INSPECT"},
+    "rig_anim_studio_ops": {"operation": "INSPECT"},
+    "gsplat_rig_ops": {"operation": "INSPECT"},
+    "weathering_ops": {"operation": "INSPECT"},
+    "motion_ref_deck_ops": {"operation": "INSPECT"},
+    "cornea_eye_ops": {"operation": "INSPECT"},
+    "twist_corrective_ops": {"operation": "INSPECT"},
+    "painterly_foliage_ops": {"operation": "INSPECT"},
+    "body_jiggle_ops": {"operation": "INSPECT"},
+    "blend_compact_ops": {"operation": "ANALYZE"},
+    "cad_bim_remodel_ops": {"operation": "DIAGNOSE"},
+    "subd_cage_ops": {"operation": "AUDIT"},
+    "vfx_shot_ops": {"operation": "HELP"},
+    "crowd_studio_ops": {"operation": "INSPECT"},
+    "painterly_studio_ops": {"operation": "INSPECT"},
 }
 
 # Explicit, fail-closed allow-list of pure read-only scene-program operations.
@@ -140,10 +196,10 @@ _MINIMAL_PARAM_OVERRIDES = {
 READ_ONLY_ALWAYS_KINDS = frozenset({"action_catalog_search", "anime_character_check", "char_measure", "motion_backend_inspect", "hand_motion_catalog", "inspect_hair_cards"})
 READ_ONLY_OP_VALUES = {
     "scene_checkpoint": ("operation", frozenset({"LIST", "DIFF"})),
-    "character_conform": ("operation", frozenset({"INSPECT"})),
+    "character_conform": ("operation", frozenset({"INSPECT", "REPAIR_PROXY"})),
     "rig_transfer": ("operation", frozenset({"INSPECT"})),
     "anim_leg_antipop": ("operation", frozenset({"INSPECT"})),
-    "anim_motion_tools": ("operation", frozenset({"SELECTION_SET_INSPECT", "PATH_INSPECT"})),
+    "anim_motion_tools": ("operation", frozenset({"SELECTION_SET_INSPECT", "PATH_INSPECT", "MULTI_PIVOT_INSPECT"})),
     "scene_take_manage": ("operation", frozenset({"LIST"})),
     "light_mixer_adjust": ("operation", frozenset({"LIST"})),
     "openpbr_material": ("operation", frozenset({"INSPECT"})),
@@ -160,6 +216,51 @@ READ_ONLY_OP_VALUES = {
     "jewelry_preflight": ("operation", frozenset({"METAL_WEIGHT"})),
     "motion_prompt_timeline": ("operation", frozenset({"PLAN_INCREMENTAL"})),
     "char_pose_support": ("operation", frozenset({"POSE_OVERLAP_AUDIT"})),
+    "sim_cache_manage": ("operation", frozenset({"INSPECT", "VERIFY"})),
+    "gnm_head_studio": ("operation", frozenset({"PACK_STATUS"})),
+    "char_foot_contact": ("operation", frozenset({"INSPECT"})),
+    "hair_dynamics_sim": ("operation", frozenset({"INSPECT"})),
+    "pose_library_ops": ("operation", frozenset({"LIST"})),
+    "treegen_studio": ("operation", frozenset({"CATALOG"})),
+    "print_prep_ops": ("operation", frozenset({"FASTENER_SPEC"})),
+    "dcc_parity_tools": ("operation", frozenset({"CUTTER_LIST"})),
+    "camera_studio_ops": ("operation", frozenset({"INSPECT", "MATCH_SOLVE", "RELIGHT_ESTIMATE"})),
+    "render_queue_ops": ("operation", frozenset({"STATUS", "PREFLIGHT"})),
+    "game_ready_pipeline": ("operation", frozenset({"INSPECT", "PLAN"})),
+    "avatar_optimize_ops": ("operation", frozenset({"ANALYZE", "DETECT_HIDDEN", "PLAN_ATLAS"})),
+    "audio_spectrum_ops": ("operation", frozenset({"INSPECT", "ANALYZE"})),
+    "motion_path_ops": ("operation", frozenset({"SAMPLE_PATH"})),
+    "product_viz_ops": ("operation", frozenset({"LIST_TEMPLATES", "INSPECT"})),
+    "material_manager_ops": ("operation", frozenset({"LIST", "FIND_DUPLICATES"})),
+    "photo_peel_ops": ("operation", frozenset({"LIST_SWATCHES", "SEGMENT_SURFACES", "PLAN_ATLAS", "AI_ENHANCE_STATUS"})),
+    "mocap_studio_ops": ("operation", frozenset({"HELP", "STATUS"})),
+    "vfx_matchmove_ops": ("operation", frozenset({"INSPECT", "DIAGNOSE"})),
+    "bake_skew_cage_ops": ("operation", frozenset({"INSPECT", "DIAGNOSE", "MATCH_BY_NAME", "BAKE_PREVIEW"})),
+    "cad_sketcher_ops": ("operation", frozenset({"INSPECT", "DIAGNOSE"})),
+    "vehicle_mech_rig_ops": ("operation", frozenset({"INSPECT", "DIAGNOSE", "VALIDATE_ENGINE"})),
+    "vram_relink_ops": ("operation", frozenset({"INSPECT", "DIAGNOSE", "LIGHT_AUDIT", "AUDIT_DEPS", "VERIFY_BUNDLE"})),
+    "botanical_growth_ops": ("operation", frozenset({"INSPECT", "DIAGNOSE"})),
+    "roads_facades_ops": ("operation", frozenset({"INSPECT", "DIAGNOSE"})),
+    "storyboard_previs_ops": ("operation", frozenset({"INSPECT", "DIAGNOSE"})),
+    "lidar_scan_ops": ("operation", frozenset({"INSPECT", "DIAGNOSE"})),
+    "lookdev_turntable_ops": ("operation", frozenset({"INSPECT", "DIAGNOSE", "PROBE"})),
+    "shader_translate_ops": ("operation", frozenset({"INSPECT", "DIAGNOSE", "TRANSLATE"})),
+    "gsplat_studio_ops": ("operation", frozenset({"INSPECT", "DIAGNOSE"})),
+    "puppet_25d_ops": ("operation", frozenset({"INSPECT"})),
+    "rig_anim_studio_ops": ("operation", frozenset({"INSPECT"})),
+    "gsplat_rig_ops": ("operation", frozenset({"INSPECT"})),
+    "weathering_ops": ("operation", frozenset({"INSPECT", "DIAGNOSE"})),
+    "motion_ref_deck_ops": ("operation", frozenset({"INSPECT"})),
+    "cornea_eye_ops": ("operation", frozenset({"INSPECT", "DETECT"})),
+    "twist_corrective_ops": ("operation", frozenset({"INSPECT", "DIAGNOSE", "PLAN", "VALIDATE_DEFORM"})),
+    "painterly_foliage_ops": ("operation", frozenset({"INSPECT"})),
+    "body_jiggle_ops": ("operation", frozenset({"INSPECT", "TEST_BOUNCE"})),
+    "blend_compact_ops": ("operation", frozenset({"ANALYZE", "VERIFY_ANGELO"})),
+    "cad_bim_remodel_ops": ("operation", frozenset({"DIAGNOSE"})),
+    "subd_cage_ops": ("operation", frozenset({"AUDIT"})),
+    "vfx_shot_ops": ("operation", frozenset({"HELP", "INSPECT", "AUDIT_COLOR", "SOLVE_LENS_GRID", "VERIFY_STMAP_ROUNDTRIP", "VALIDATE_AOVS", "PREFLIGHT_VFX_QUEUE"})),
+    "crowd_studio_ops": ("operation", frozenset({"INSPECT"})),
+    "painterly_studio_ops": ("operation", frozenset({"INSPECT", "ESTIMATE"})),
 }
 
 
@@ -334,6 +435,8 @@ def _compact_param_summary(schema):
             example[k] = _synthesize_value(raw_spec, field_name=k)
         if "minimum" in sp and "maximum" in sp:
             entry["range"] = [sp["minimum"], sp["maximum"]]
+        if t == "object" and isinstance(sp.get("properties"), dict) and sp["properties"]:
+            entry["fields"] = sorted(sp["properties"].keys())
         params_out[k] = entry
     return params_out, example
 
@@ -381,6 +484,40 @@ def is_read_only_operation(operation):
             return not params.get("output_dir")
     if kind == "gltf_conformance_check":
         return not bool(params.get("sanitize", False))
+    if kind == "cornea_eye_ops":
+        op_u = str(params.get("operation") or "").upper()
+        if op_u in ("INSPECT", "DETECT"):
+            return True
+        return op_u == "EXPORT_RUNTIME" and bool(params.get("dry_run", False))
+    if kind == "cad_bim_remodel_ops":
+        op_u = str(params.get("operation") or "").upper()
+        if op_u == "DIAGNOSE":
+            return True
+        return op_u == "INSPECT_REVISION_DIFF" and not bool(params.get("show_overlay", False))
+    if kind == "mocap_studio_ops":
+        op_u = str(params.get("operation") or "").upper()
+        if op_u in ("HELP", "STATUS"):
+            return True
+        m_args = params.get("args") if isinstance(params.get("args"), dict) else {}
+        if op_u == "JOB":
+            return str(m_args.get("action") or "STATUS").upper() == "STATUS" and not bool(m_args.get("cancel", False))
+        if op_u == "TRIANGULATE":
+            return bool(m_args.get("diagnose", False))
+        if op_u == "CLEAN":
+            return str(m_args.get("mode") or "").upper() == "CHECK"
+        if op_u == "CONTACTS":
+            return str(m_args.get("mode") or "").upper() == "DETECT"
+        if op_u == "LIVE":
+            return str(m_args.get("action") or "STATUS").upper() == "STATUS"
+        if op_u == "VCAM":
+            return str(m_args.get("mode") or "STATUS").upper() == "STATUS"
+        if op_u == "LAYER":
+            return str(m_args.get("mode") or "").upper() == "LIST"
+        return False
+    if kind == "vfx_shot_ops":
+        op_u = str(params.get("operation") or "").upper()
+        if op_u == "MANAGE_LAYERS":
+            return str(params.get("layer_action") or "").upper() == "LIST"
     rule = READ_ONLY_OP_VALUES.get(kind)
     if rule is not None:
         field, allowed_vals = rule

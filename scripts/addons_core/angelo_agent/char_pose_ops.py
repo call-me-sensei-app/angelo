@@ -319,6 +319,7 @@ class ANGELO_OT_char_export_measure_csv(bpy.types.Operator):
 
     bl_idname = "angelo.char_export_measure_csv"
     bl_label = "Character: Export Measurements CSV"
+    bl_description = "Save the active character's anthropometric measurements and pose audit as CSV"
     bl_options = {"REGISTER"}
 
     filepath: bpy.props.StringProperty(subtype="FILE_PATH", default="//Angelo_Measurements.csv")
@@ -345,6 +346,7 @@ class ANGELO_OT_char_pose_support(bpy.types.Operator):
 
     bl_idname = "angelo.char_pose_support"
     bl_label = "Character: Lock Skin Contact to Support Plane"
+    bl_description = "Lock active character skin contact flush onto the support plane without stretching bones"
     bl_options = {"REGISTER", "UNDO"}
 
     plane_z: bpy.props.FloatProperty(name="Support Floor Z (m)", default=0.0)

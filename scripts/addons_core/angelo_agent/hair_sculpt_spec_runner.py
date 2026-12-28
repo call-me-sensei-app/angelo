@@ -116,7 +116,7 @@ def lock_px_width_stats(left_px, right_px):
 def infer_lock_mode(lk):
     if lk.get('mode'): return str(lk['mode'])
     if lk.get('strands'): return 'sculpted_sheet'
-    if lk.get('points_xyz'): return 'spline_3d'
+    if lk.get('points_xyz') or lk.get('reference_traces'): return 'spline_3d'
     return 'mask' if lk.get('mask_png') else ('stroke' if lk.get('center_px') else 'rails')
 
 
@@ -167,8 +167,11 @@ def validate_hair_spec(spec):
                 if lk.get('view') and lk.get('view') not in spec['cameras']:
                     raise RefusalError(f'Lock {lid!r} references unknown view {lk.get("view")!r}', code='VALIDATION')
                 has_rails = len(lk.get('left_px', ())) >= 2 and len(lk.get('right_px', ())) >= 2
-                if not (len(lk.get('points_xyz', ())) >= 2 or len(lk.get('center_px', ())) >= 2 or has_rails):
-                    raise RefusalError(f'spline_3d lock {lid!r} requires >=2 points_xyz, center_px, or left_px/right_px', code='VALIDATION')
+                ref_tr = lk.get('reference_traces') or ()
+                if ref_tr and any(t.get('view') not in spec['cameras'] for t in ref_tr):
+                    raise RefusalError(f'Lock {lid!r} reference_traces references an unknown camera view', code='VALIDATION')
+                if not (len(lk.get('points_xyz', ())) >= 2 or len(lk.get('center_px', ())) >= 2 or has_rails or len(ref_tr) >= 2):
+                    raise RefusalError(f'spline_3d lock {lid!r} requires >=2 points_xyz, center_px, left_px/right_px, or reference_traces', code='VALIDATION')
                 ws_px = [float(w) for w in lk.get('widths_px', ())]
                 if max_w is not None and ws_px and max(ws_px) > float(max_w) + 1e-4:
                     raise RefusalError(f'Lock {lid!r} max width {max(ws_px):.1f}px exceeds {lay["name"]!r} max_width_px={max_w}', code='VALIDATION')
@@ -344,7 +347,7 @@ def build_hair_from_spec(spec, base_dir, scene, *, depsgraph=None, track_id=None
             elif mode == 'spline_3d':
                 obj, info = s3d.build_spline3d_lock_object(
                     lid, lk, lay, cams, scene, img_w, img_h, guide_bvh, parting_guide,
-                    scalp_bvh if scalp_bvh is not None else anatomy_bvh, anatomy_bvh, ref_center, common_kw,
+                    scalp_bvh if scalp_bvh is not None else anatomy_bvh, anatomy_bvh, ref_center, common_kw, base_dir=base,
                 )
             elif mode == 'mask':
                 mpath = str((base / lk['mask_png']).resolve())
@@ -482,19 +485,15 @@ def audit_spec_build(scene, result, depsgraph=None):
     )
     mirror_audit = srefs.audit_left_right_mirroring(result.get('spec') or {})
     native_metrics, *_ = hinspect.audit_hair_scene(scene)
-    stats = svis.compute_anatomy_and_layer_stats(result, dg)
     audit = {
-        'native': native_metrics, 'total_locks': len(result['lock_records']), **stats,
-        'construction_method': result.get('construction_method'),
-        'paint_over_ready': bool(result.get('paint_over_ready', False)),
-        'root_hygiene': root_hygiene, 'silhouette_smoothness': silhouette_smoothness,
-        'parting_dip': parting_dip, 'mirror_audit': mirror_audit, 'mask_warnings': result.get('mask_warnings', []),
+        'native': native_metrics, 'total_locks': len(result['lock_records']), **svis.compute_anatomy_and_layer_stats(result, dg),
+        'construction_method': result.get('construction_method'), 'paint_over_ready': bool(result.get('paint_over_ready', False)),
+        'root_hygiene': root_hygiene, 'silhouette_smoothness': silhouette_smoothness, 'parting_dip': parting_dip,
+        'mirror_audit': mirror_audit, 'mask_warnings': result.get('mask_warnings', []),
         'locks': [{k: v for k, v in r.items() if not k.startswith('traced_')} for r in result['lock_records']],
     }
     if summary := fairing.summarize(result['lock_records']):
         audit['silhouette_fairing'] = summary
     sp = result.get('spec') or {}
-    audit['hard_gates'] = srefs.evaluate_spec_hard_gates(
-        audit, max_tris=int(sp.get('max_tris', 15000)), allow_mirroring=bool(sp.get('allow_mirroring', False)),
-    )
+    audit['hard_gates'] = srefs.evaluate_spec_hard_gates(audit, max_tris=int(sp.get('max_tris', 15000)), allow_mirroring=bool(sp.get('allow_mirroring', False)))
     return audit

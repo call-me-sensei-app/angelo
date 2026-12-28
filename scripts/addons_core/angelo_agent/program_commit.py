@@ -448,8 +448,7 @@ class ProgramCommitMixin(ProgramCommitReportMixin, ProgramMembershipMixin):
                             "removed": removed_rows, "modified": self._committed_rows(stage),
                             "truncated": len(new_objects) > MAX_RESULT_ROWS, "scope": "Validated native staged transaction"}}
         result.update(self._commit_notes(stage, replaced, released, kept_replaced))  # Leftovers; names it changed.
-        result.update(self._world_after(world))  # The World and Sun lights it changed, as a script's result says.
-        result.update(self._motion_after(stage, new_objects))  # Where what it edits that moves is, at a few frames.
+        result.update({**self._world_after(world), **self._motion_after(stage, new_objects), **self._mesh_summary_after(stage, new_objects)})
         camera_guards.annotate(cameras, result)  # Unkeyed animated values its frame update replaced.
         for obj in stage.extras.get("_v330_doomed_objects") or ():
             if obj is not None and not getattr(obj, "users_collection", None):

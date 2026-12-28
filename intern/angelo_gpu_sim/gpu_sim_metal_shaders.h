@@ -1615,4 +1615,244 @@ kernel void k_proc_dag_op(
     out_buf[idx] = clamp(1.0f - (occ * 0.125f) * str, 0.0f, 1.0f);
   }
 }
+
+/* ==================== v4.0.0: WHITEWATER & 128x128 DIRTY-TILE PBR ==================== */
+
+struct WhitewaterParams {
+  int32_t np;
+  float h;
+  float inv_h;
+  float h2;
+  float ta_lo;
+  float ta_hi;
+  float wc_lo;
+  float wc_hi;
+  float ke_lo;
+  float ke_hi;
+};
+
+static inline float ww_ramp(float val, float lo, float hi) {
+  return clamp((val - lo) / max(1e-5f, hi - lo), 0.0f, 1.0f);
+}
+
+kernel void k_whitewater_eval(
+    device const float *liq_pos [[buffer(0)]],
+    device const float *liq_vel [[buffer(1)]],
+    device const int32_t *cell_head [[buffer(2)]],
+    device const int32_t *cell_next [[buffer(3)]],
+    device float *out_score [[buffer(4)]],
+    device int32_t *out_kind [[buffer(5)]],
+    device float *out_nrm [[buffer(6)]],
+    constant WhitewaterParams &P [[buffer(7)]],
+    uint gid [[thread_position_in_grid]])
+{
+  int32_t i = int32_t(gid);
+  if (i >= P.np) return;
+  float px = liq_pos[i * 3 + 0], py = liq_pos[i * 3 + 1], pz = liq_pos[i * 3 + 2];
+  float vx = liq_vel[i * 3 + 0], vy = liq_vel[i * 3 + 1], vz = liq_vel[i * 3 + 2];
+  float speed2 = vx * vx + vy * vy + vz * vz;
+  float ke_pot = ww_ramp(speed2, P.ke_lo, P.ke_hi);
+  int32_t cx0 = int32_t(floor(px * P.inv_h));
+  int32_t cy0 = int32_t(floor(py * P.inv_h));
+  int32_t cz0 = int32_t(floor(pz * P.inv_h));
+  float vdiff_sum = 0.0f, nx = 0.0f, ny = 0.0f, nz = 0.0f;
+  int32_t nbr_count = 0;
+  for (int32_t dz = -1; dz <= 1; ++dz) {
+    for (int32_t dy = -1; dy <= 1; ++dy) {
+      for (int32_t dx = -1; dx <= 1; ++dx) {
+        uint hsh = (uint(cx0 + dx) * 73856093u ^ uint(cy0 + dy) * 19349663u ^ uint(cz0 + dz) * 83492791u) & 16383u;
+        int32_t j = cell_head[hsh];
+        int32_t guard = 0;
+        while (j >= 0 && guard < 48) {
+          if (j != i) {
+            float rx = px - liq_pos[j * 3 + 0];
+            float ry = py - liq_pos[j * 3 + 1];
+            float rz = pz - liq_pos[j * 3 + 2];
+            float r2 = rx * rx + ry * ry + rz * rz;
+            if (r2 > 1e-10f && r2 < P.h2) {
+              float r = sqrt(r2);
+              float inv_r = 1.0f / r;
+              float w = 1.0f - r * P.inv_h;
+              float dvx = vx - liq_vel[j * 3 + 0];
+              float dvy = vy - liq_vel[j * 3 + 1];
+              float dvz = vz - liq_vel[j * 3 + 2];
+              float dvm = sqrt(dvx * dvx + dvy * dvy + dvz * dvz);
+              float align = (dvm > 1e-5f) ? (1.0f - (dvx * rx + dvy * ry + dvz * rz) * inv_r / dvm) : 0.0f;
+              vdiff_sum += dvm * max(0.0f, align) * w;
+              nx += rx * inv_r * w;
+              ny += ry * inv_r * w;
+              nz += rz * inv_r * w;
+              nbr_count++;
+            }
+          }
+          j = cell_next[j];
+          ++guard;
+        }
+      }
+    }
+  }
+  float nlen = sqrt(nx * nx + ny * ny + nz * nz);
+  if (nlen > 1e-5f) { nx /= nlen; ny /= nlen; nz /= nlen; } else { nz = 1.0f; }
+  out_nrm[i * 3 + 0] = nx; out_nrm[i * 3 + 1] = ny; out_nrm[i * 3 + 2] = nz;
+  float curv_sum = 0.0f;
+  float v_dot_n = vx * nx + vy * ny + vz * nz;
+  if (nbr_count < 14 && v_dot_n > 0.0f) {
+    curv_sum = (1.0f - float(nbr_count) / 14.0f) * max(0.0f, nz) * (0.4f + v_dot_n);
+  }
+  float ta_pot = ww_ramp(vdiff_sum, P.ta_lo, P.ta_hi);
+  float wc_pot = ww_ramp(curv_sum, P.wc_lo, P.wc_hi);
+  out_score[i] = ke_pot * (0.65f * ta_pot + 0.85f * wc_pot) + 0.25f * wc_pot;
+  out_kind[i] = (nbr_count <= 5 && (vz > 0.25f || speed2 > P.ke_hi)) ? 1 : (nbr_count >= 16 ? 2 : 0);
+}
+
+struct PbrLayerGPU {
+  int32_t blend_mode;
+  int32_t mask_kind;
+  int32_t mask_invert;
+  int32_t has_paint_rgba;
+  int32_t has_paint_rmh;
+  int32_t paint_slot;
+  float opacity;
+  float mask_threshold;
+  float mask_contrast;
+  float base_r, base_g, base_b;
+  float roughness;
+  float metallic;
+  float height_val;
+  float height_blend_contrast;
+};
+
+struct PbrTilesParams {
+  int32_t res;
+  int32_t tile_size;
+  int32_t num_dirty_tiles;
+  int32_t num_layers;
+  int32_t num_paint_slots;
+  uint32_t map_flags; /* 1=curv, 2=ao, 4=thick, 8=world_up, 16=rgba, 32=rmh */
+  float base_r, base_g, base_b;
+  float base_rough;
+  float base_metal;
+  float base_height;
+  float normal_strength;
+};
+
+static inline float pbr_blend_c(float dst, float src, int32_t mode) {
+  if (mode == 1) return dst * src;
+  if (mode == 2) return clamp(dst + src, 0.0f, 1.0f);
+  if (mode == 3) return 1.0f - (1.0f - dst) * (1.0f - src);
+  if (mode == 4) return (dst < 0.5f) ? (2.0f * dst * src) : (1.0f - 2.0f * (1.0f - dst) * (1.0f - src));
+  return src;
+}
+
+kernel void k_pbr_dirty_tiles(
+    device const int32_t *dirty_tiles [[buffer(0)]],
+    device const PbrLayerGPU *layers [[buffer(1)]],
+    device const float *curv_map [[buffer(2)]],
+    device const float *ao_map [[buffer(3)]],
+    device const float *thick_map [[buffer(4)]],
+    device const float *world_up_map [[buffer(5)]],
+    device const float *paint_rgba [[buffer(6)]],
+    device const float *paint_rmh [[buffer(7)]],
+    device float *out_color [[buffer(8)]],
+    device float *out_rough [[buffer(9)]],
+    device float *out_metal [[buffer(10)]],
+    device float *out_height [[buffer(11)]],
+    constant PbrTilesParams &P [[buffer(12)]],
+    uint3 gid [[thread_position_in_grid]])
+{
+  int32_t ti = int32_t(gid.z);
+  if (ti >= P.num_dirty_tiles) return;
+  int32_t lx = int32_t(gid.x), ly = int32_t(gid.y);
+  if (lx >= P.tile_size || ly >= P.tile_size) return;
+  int32_t x = dirty_tiles[ti * 2 + 0] * P.tile_size + lx;
+  int32_t y = dirty_tiles[ti * 2 + 1] * P.tile_size + ly;
+  if (x < 0 || y < 0 || x >= P.res || y >= P.res) return;
+
+  uint idx = uint(y) * uint(P.res) + uint(x);
+  uint n_px = uint(P.res) * uint(P.res);
+  float v_norm = float(y) / float(max(1, P.res - 1));
+  float cr = P.base_r, cg = P.base_g, cb = P.base_b;
+  float rgh = P.base_rough, mtl = P.base_metal, hgt = P.base_height;
+
+  for (int32_t li = 0; li < P.num_layers; ++li) {
+    PbrLayerGPU L = layers[li];
+    float mask = 1.0f;
+    float thr = clamp(L.mask_threshold, 0.0f, 1.0f);
+    float ctr = max(0.05f, L.mask_contrast);
+    if (L.mask_kind == 1 && (P.map_flags & 1u)) {
+      mask = clamp(((curv_map[idx] - thr) / max(0.05f, 1.0f - thr)) * ctr, 0.0f, 1.0f);
+    } else if (L.mask_kind == 2 && (P.map_flags & 2u)) {
+      mask = clamp(((thr - ao_map[idx]) / max(0.05f, thr)) * ctr, 0.0f, 1.0f);
+    } else if (L.mask_kind == 3 && (P.map_flags & 4u)) {
+      mask = clamp(thick_map[idx] * ctr, 0.0f, 1.0f);
+    } else if (L.mask_kind == 4 && (P.map_flags & 8u)) {
+      mask = clamp(((world_up_map[idx] - thr) / max(0.05f, 1.0f - thr)) * ctr, 0.0f, 1.0f);
+    } else if (L.mask_kind == 5 && (P.map_flags & 1u)) {
+      float streak = 0.5f + 0.5f * sin(float(x) * 0.23f + float(li) * 1.7f);
+      mask = clamp(((curv_map[idx] - thr * 0.85f) * (1.0f - 0.35f * v_norm) * (0.65f + 0.35f * streak)) * ctr, 0.0f, 1.0f);
+    }
+    if (L.mask_invert) mask = 1.0f - mask;
+
+    float sr = L.base_r, sg = L.base_g, sb = L.base_b;
+    float s_rgh = L.roughness, s_mtl = L.metallic, s_hgt = L.height_val;
+    if (L.has_paint_rgba && (P.map_flags & 16u) && L.paint_slot >= 0 && L.paint_slot < P.num_paint_slots) {
+      uint base = (uint(L.paint_slot) * n_px + idx) * 4u;
+      sr = paint_rgba[base + 0]; sg = paint_rgba[base + 1]; sb = paint_rgba[base + 2];
+      mask *= clamp(paint_rgba[base + 3], 0.0f, 1.0f);
+    }
+    if (L.has_paint_rmh && (P.map_flags & 32u) && L.paint_slot >= 0 && L.paint_slot < P.num_paint_slots) {
+      uint base = (uint(L.paint_slot) * n_px + idx) * 4u;
+      s_rgh = paint_rmh[base + 0]; s_mtl = paint_rmh[base + 1]; s_hgt = paint_rmh[base + 2];
+    }
+    float alpha = clamp(mask * L.opacity, 0.0f, 1.0f);
+    if (L.blend_mode == 5) {
+      float band = max(0.01f, L.height_blend_contrast);
+      float hs = s_hgt + alpha, hd = hgt + (1.0f - alpha);
+      float mh = max(hs, hd) - band;
+      float ws = max(0.0f, hs - mh), wd = max(0.0f, hd - mh);
+      alpha = (ws + wd > 1e-6f) ? (ws / (ws + wd)) : alpha;
+    }
+    if (alpha <= 1e-6f) continue;
+    float inv_a = 1.0f - alpha;
+    cr = clamp(cr * inv_a + pbr_blend_c(cr, sr, L.blend_mode) * alpha, 0.0f, 1.0f);
+    cg = clamp(cg * inv_a + pbr_blend_c(cg, sg, L.blend_mode) * alpha, 0.0f, 1.0f);
+    cb = clamp(cb * inv_a + pbr_blend_c(cb, sb, L.blend_mode) * alpha, 0.0f, 1.0f);
+    rgh = clamp(rgh * inv_a + pbr_blend_c(rgh, s_rgh, L.blend_mode) * alpha, 0.0f, 1.0f);
+    mtl = clamp(mtl * inv_a + pbr_blend_c(mtl, s_mtl, L.blend_mode) * alpha, 0.0f, 1.0f);
+    hgt = clamp(hgt * inv_a + pbr_blend_c(hgt, s_hgt, L.blend_mode) * alpha, 0.0f, 1.0f);
+  }
+  out_color[idx * 3 + 0] = cr;
+  out_color[idx * 3 + 1] = cg;
+  out_color[idx * 3 + 2] = cb;
+  out_rough[idx] = rgh;
+  out_metal[idx] = mtl;
+  out_height[idx] = hgt;
+}
+
+kernel void k_pbr_dirty_normals(
+    device const int32_t *norm_tiles [[buffer(0)]],
+    device const float *in_height [[buffer(1)]],
+    device float *out_normal [[buffer(2)]],
+    constant PbrTilesParams &P [[buffer(3)]],
+    uint3 gid [[thread_position_in_grid]])
+{
+  int32_t ti = int32_t(gid.z);
+  if (ti >= P.num_dirty_tiles) return;
+  int32_t lx = int32_t(gid.x), ly = int32_t(gid.y);
+  if (lx >= P.tile_size || ly >= P.tile_size) return;
+  int32_t x = norm_tiles[ti * 2 + 0] * P.tile_size + lx;
+  int32_t y = norm_tiles[ti * 2 + 1] * P.tile_size + ly;
+  if (x < 0 || y < 0 || x >= P.res || y >= P.res) return;
+
+  int32_t xm = max(0, x - 1), xp = min(P.res - 1, x + 1);
+  int32_t ym = max(0, y - 1), yp = min(P.res - 1, y + 1);
+  float str = (P.normal_strength > 0.0f) ? P.normal_strength : 2.4f;
+  float dhx = (in_height[uint(y) * uint(P.res) + uint(xp)] - in_height[uint(y) * uint(P.res) + uint(xm)]) * str;
+  float dhy = (in_height[uint(yp) * uint(P.res) + uint(x)] - in_height[uint(ym) * uint(P.res) + uint(x)]) * str;
+  float inv_l = rsqrt(dhx * dhx + dhy * dhy + 1.0f);
+  uint idx = uint(y) * uint(P.res) + uint(x);
+  out_normal[idx * 3 + 0] = clamp(0.5f * (-dhx * inv_l) + 0.5f, 0.0f, 1.0f);
+  out_normal[idx * 3 + 1] = clamp(0.5f * (-dhy * inv_l) + 0.5f, 0.0f, 1.0f);
+  out_normal[idx * 3 + 2] = clamp(0.5f * inv_l + 0.5f, 0.0f, 1.0f);
+}
 )MSL";

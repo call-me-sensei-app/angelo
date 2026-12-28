@@ -949,6 +949,10 @@ SUITES = (
           "Select Through: box, lasso and circle reach what X-ray reaches in edit mesh, the paint vertex mask and "
           "Particle Edit, clicks stay visible-only, a user key toggles it; header and angle screenshots",
           Report("select-through-gui.json", require_complete_phase=True), event_simulate=True),
+    Suite("test_blender_walk_fly_confirm_gui.py", GUI,
+          "Walk and Fly navigation (Shift+`): entering and confirming with Enter/Numpad Enter keeps the new "
+          "eye position without jumping back toward the start, while Escape restores the start position",
+          Report("walk-fly-confirm-gui.json", require_complete_phase=True), event_simulate=True),
     Suite("test_blender_select_through_director_gui.py", GUI,
           "Select Through in Director: Tab, a box, Z's shading pie to turn it on, the box reaching the hidden cube, "
           "Ctrl+Z / Ctrl+Shift+Z, the pie to turn it off; window events only",
@@ -2161,6 +2165,13 @@ SUITES = (
           "library save & re-import, typed foliage_studio & foliage_generate actions, and safety guards",
           marker="ANGELO_FOLIAGE PASS", timeout=300,
           notes="No account, network or GPU: runs inside Angelo background with isolated ANGELO_LIBRARY_DIR."),
+    Suite("test_blender_v400_treegen.py", BACKGROUND,
+          "Angelo v4.0.0 TreeGen Native Botany end-to-end: 1,837-species catalog search, native C++ Z-up mesh + "
+          "Level-0 PBR + wind attributes + parametric LOD1/LOD2 + textured octahedral impostor, geometry-only "
+          "texture reuse edit fast path, autumn/stylized repaint, turf/soil & ocean water PBR, .treegen recipe "
+          "import, Biome Scatter native upgrade, Foliage Palette/Library handoff, and glTF 2.0 (.glb) export",
+          Report("treegen-report.json"), timeout=300,
+          notes="No account, network or GPU: runs inside Angelo background with bf_intern_angelo_treegen."),
     Suite("test_blender_scatter_paint_terrains.py", BACKGROUND,
           "Scatter's paint brush on three terrains held out from its development (rough ground, a canyon whose "
           "steep walls a slope limit keeps clear, a turned slab partly under a floating plank), checked from the "
@@ -4938,6 +4949,13 @@ SUITES = (
           "shape keys, and VRChat FBX round-trip + Unity companion bundle",
           marker="ANGELO_HAIR_V330_TEST_OK", timeout=180,
           notes="No provider, account or network."),
+    Suite("test_blender_hair_multiview_turnaround.py", BACKGROUND,
+          "Angelo v4.0.0 Multi-View Hair Lock Tracing & Side-by-Side Turnaround Compare: N-view triangulation "
+          "with partial t_range & Huber outlier resistance, open quad ribbons, curve-to-ribbon with full-body "
+          "Angelo_Ref_* planes, Tag View multi-select, world-registered & unregistered bbox-aligned turnaround "
+          "sheets, atomic rollback & symlink guard, isolated Cycles frame/hide_render sync, and live 2-pane split",
+          marker="ANGELO_HAIR_MULTIVIEW_TURNAROUND_E2E_OK", timeout=240,
+          notes="Runs brief CPU Cycles checks; no provider, account or network."),
     Suite("test_blender_image_to_pbr.py", BACKGROUND,
           "Angelo v3.3.0 Image to PBR Studio: single surface photo -> delighted Base Color, Roughness, Normal, "
           "Height/Displacement, AO (+Metallic & Seamless) via angelo_scene_program, operators, POM mode, Photo Drop "
@@ -4950,6 +4968,12 @@ SUITES = (
           "simplex-QP skin weight reduction vs naive truncation, procedural textile PBR baking + striped hem + "
           "strain-reactive sheer + confined PNG/ORM export, garment fit-map + chord clearance, Undo and refusals",
           marker="ANGELO_CHAR_STUDIO_V330_TEST_OK", timeout=180,
+          notes="No provider, account or network."),
+    Suite("test_blender_v400_foot_contact.py", BACKGROUND,
+          "Angelo v4.0.0 Dynamic Ground-Contact Foot Deformation: SPLIT_4 & COMBINED Heel/Ball/Arch/Toe Splay "
+          "BlendShapes, zero-Python Blender C simple-expression floor-proximity drivers, bilateral step-cycle "
+          "Slotted Action baking, MIT Unity/Godot/Unreal/Three.js runtime export, PREVIEW isolation, and REMOVE",
+          marker="ANGELO_FOOT_CONTACT_V400_TEST_OK", timeout=180,
           notes="No provider, account or network."),
     Suite("test_blender_char_studio_card_gui.py", GUI,
           "The Character Studio card in Director: opened from the + menu (Model -> Character Studio) on CC0 "
@@ -5023,6 +5047,180 @@ SUITES = (
           "cloth re-drape with wind/unbutton/Shape Key fold snapshots, roll-invariant 16-preset hand posing, "
           "Default/Notan/Line Art shading restoration, 6 studio light presets, PNG capture, atomic Undo & UI card bridge",
           Report("ref-sandbox.json"), marker="ANGELO_REF_SANDBOX_TEST_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v400_photo_peel_e2e.py", BACKGROUND,
+          "v4.0.0 Photo Peel Studio E2E: 4-corner perspective & curved-edge swatch extraction, Stitch/Stamp seamless "
+          "tiling, crease-angle 3D surface/part painting with upright Fill/Repeat/Model-UV projection, MaxRects PBR "
+          "atlas export (16-bit Normal/Height + ORM + atlas.json) & consolidated mesh baking preserving untouched "
+          "materials/bones, AI Clean missing-provider prompt, and staged PREVIEW/APPLY verification",
+          marker="ANGELO_V400_PHOTO_PEEL_E2E_OK", timeout=180,
+          notes="No provider, account or network."),
+    Suite("test_blender_v400_puppet_25d_e2e.py", BACKGROUND,
+          "v4.0.0 2.5D Layered Puppet, Hybrid Head & Full-360° 2D-Look 3D Camera Cheat Studio E2E: preset & PSD "
+          "round-trip, curved Z-stratified cutout cards with sclera-alpha iris clipping, Armature + spring hair sway "
+          "bake, non-stretching 2.5D-head-on-3D-body attach, C Simple Expression 360° view-cheat verification with "
+          "zero dependency cycles, glTF 2.0 GLB export, Unity/Godot/Three.js/Unreal scripts, and EEVEE proof renders",
+          marker="ANGELO_PUPPET_25D_E2E_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v400_rig_anim_studio_e2e.py", BACKGROUND,
+          "v4.0.0 Modular Procedural Rig, Reference Layers, Layered Bone/Curve Skinning, Direct Surface Posing, "
+          "Per-Shot Sculpt & Sticky Pin, Delta Mush/RBF/Voronoi, Live Pre-Subsurf AGCD Cage Streaming, Zero-Mutation "
+          "Playback Cache & Multi-Shot Editorial Sequence E2E",
+          marker="ANGELO_RIG_ANIM_STUDIO_E2E_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v400_gsplat_rig_e2e.py", BACKGROUND,
+          "v4.0.0 Animated Mesh-to-3DGS & Triangle-Bound Splat Studio E2E: UV-textured adaptive Sobel/curvature/"
+          "silhouette sampling, compiled C++ Geometry Nodes ANGELO_GSPLAT_RIG exact parity (<1e-4) under 135° sharp "
+          "elbow Armature + Shape Key deformation, stretch clamping, captured 3DGS binding with live Wigner-D L1 SH "
+          "rotation, density heatmap round-trip, detail-preserving optimizer, 4DGS SPZ v2 & PLY bake/read-back, "
+          "unbind/remove cleanup, and upgraded angelo.mesh_to_gsplat operator",
+          Report("gsplat-rig-e2e.json"), marker="ANGELO_GSPLAT_RIG_E2E_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v400_decals_weathering_e2e.py", BACKGROUND,
+          "Live Blender 5.3 E2E for Conform curved decals (200-deg pipe wrap, corrugated wall, rigged arm deformation "
+          "& bake) and weathering_ops (EEVEE/Cycles-identical GN masks, shared-material lossless Principled splice & "
+          "SHA-256 fingerprint restore, dependency cycle refusal & FREEZE, thin-shell decay & WT_TOPOLOGY_LOCKED guard, "
+          "SCATTER_AROUND, masked GROW_AROUND ivy, 4-channel mask-atlas BAKE, shader_translate bake_needed & RECIPE)",
+          Report("decals-weathering-e2e.json"), marker="ANGELO_DECALS_WEATHERING_E2E_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v400_pbr_brush_e2e.py", BACKGROUND,
+          "v4.0.0 Native Painterly PBR Brush Engine & .abr Importer E2E: Photoshop .abr v6.2 import + optional "
+          "Blender Texture Paint/Sculpt Brush Asset sync without mutating active brush, staged PREVIEW/APPLY "
+          "painterly 3D stroke with Dual Brush, Wet Edges, Color/PBR Dynamics, streak-free local-X Mirror, "
+          "real Undo stale-cache invalidation, card preset persistence, and UDIM 1002 multi-tile preservation",
+          Report("pbr-brush-e2e.json"), marker="ANGELO_PBR_BRUSH_E2E_OK", timeout=180,
+          notes="No provider, account or network."),
+    Suite("test_blender_v400_motion_pivot_ref_e2e.py", BACKGROUND,
+          "v4.0.0 Live Multi-Pivot, Offset-Layer Anti-Pop & Motion Video Reference Deck E2E: off-origin TEMP_PIVOT "
+          "falloff, cycle-free live multi-pivot session & staged MULTI_PIVOT_APPLY/INSPECT (BASE & OFFSET_LAYER), "
+          "anim_leg_antipop OFFSET_LAYER/KEYFRAMES_ONLY/CURRENT_FRAME + stack/ownership guards, and "
+          "motion_ref_deck_ops security sniffer, annotations, CONTACT_SHEET, EXPORT_FRAMES & rollback",
+          marker="ANGELO_MOTION_PIVOT_REF_E2E_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v400_cornea_eye_e2e.py", BACKGROUND,
+          "v4.0.0 Real-Time Cornea & Eye Studio E2E: parametric eyeball pair analytic normals & non-overlapping UVs, "
+          "flattened EEVEE/Cycles node-graph lighting-rule validation, synthetic GNM dual-shell UPGRADE & RESTORE, "
+          "linked-data refusal, Cycles Bake-View fallback baking, MIT runtime shader bundle SHA-256 verification, "
+          "EEVEE LightAccumulation radiance calibration, caustic crescent, retro-reflection eyeshine, grazing NaN-free "
+          "EXR check, and Character Studio eyes tab integration",
+          marker="ANGELO_CORNEA_EYE_E2E_OK", timeout=240, needs_opengl=True,
+          notes="No provider, account or network."),
+    Suite("test_blender_v400_twist_corrective_e2e.py", BACKGROUND,
+          "v4.0.0 Limb Twist Ramp & Game-Ready Corrective Bones Studio E2E: UE5 sibling twist chains (N=3), "
+          "gimbal-free SWING_TWIST_Y & misaligned-hand projected quaternion C Simple Expression drivers, LBS "
+          "ring uniformity/linearity/radius validation (Preserve Volume OFF), FULL_BODY BVH-placed anatomical "
+          "corrective bones with donor-only geodesic carving, Action bake fidelity, exact REMOVE round-trip, "
+          "Rigify rig_auto_twist_ramp SEAM smoothing, and staged PREVIEW->APPLY commit isolation",
+          Report("twist-corrective-e2e.json"), marker="ANGELO_TWIST_CORRECTIVE_E2E_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v400_import_versioning.py", BACKGROUND,
+          "v4.0.0 Import Fidelity, PMX Welding & Side-by-Side Versioning E2E: glTF merge_vertices + no stray bone "
+          "icosphere, PMX expression weld keeping UVs/split normals, sandboxed asset_import PMX, name_prefix/offset/"
+          "angelo_source_id, shared-texture glTF coexistence, and visual_3d_diff cross-version matching",
+          Report("v400-import-versioning.json"), timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v400_garment_tailoring.py", BACKGROUND,
+          "v4.0.0 Garment Tailoring, Honest Seams & Kimono Under-Sleeve E2E: open-seam honesty, button exclusion, "
+          "UI warnings, interlining paint composition, Studio blazer lapels, real darts, XS-XL grading, sleeve "
+          "anti-crumple fixes, kimono block, close-fitting juban under-sleeve, and arm-raise correctives",
+          Report("v400-garment-tailoring.json"), marker="ANGELO_V400_GARMENT_TAILORING_TEST_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v400_cloth_visibility.py", BACKGROUND,
+          "v4.0.0 Full-ROM Clothing Check & 8-Camera Skin Visibility E2E: 15-pose FULL battery incl. arms_down, "
+          "per-pose clipping receipts, poke-through vs open-gap detection, and under-sleeve gap elimination",
+          Report("v400-cloth-visibility.json"), marker="ANGELO_V400_CLOTH_VISIBILITY_TEST_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v400_phone_pipeline.py", BACKGROUND,
+          "v4.0.0 Full-to-Phone Model Pipeline E2E: expression-welded LODs with painted-line protection, all UVs/"
+          "color attributes/outline shells preserved, cloth-sim-to-bones Procrustes bake, and angelo.full_to_phone_model",
+          marker="ANGELO_V400_PHONE_PIPELINE_TEST_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v400_ref_ue_preview.py", BACKGROUND,
+          "v4.0.0 Reference Camera Solve & UE 5.9 Preview E2E: landmark camera solve with roll, inner-line scoring, "
+          "SCENE_CAMERA compare, UE 5.9 posed/morph glTF export, live hash invalidation, and UNREAL_DIRECT tone mapping",
+          Report("v400-ref-ue-preview.json"), marker="ANGELO_V400_REF_UE_PREVIEW_TEST_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v400_hair_dynamics.py", BACKGROUND,
+          "v4.0.0 Strand Hair Dynamics & Deforming-Mesh Collision E2E: Blender 5.3 XPBD Cosserat-rod hair physics on "
+          "skinned head (12 cm + 90 deg rotation, <1 mm root drift) + 5-digit rigged hand capsule collision with "
+          "negative controls, child-strand ordering/non-swimming/pushout, presets/wind/UV repair/conversions/refusals, "
+          "SimCache .blob bake + staleness, UE5 .abc guard, journaled rollback, action_budget/catalog_graphs, and PREVIEW/APPLY/Undo",
+          marker="ANGELO_HAIR_DYNAMICS_V400_TEST_OK", timeout=300,
+          notes="No provider, account or network."),
+    Suite("test_blender_v400_painterly_foliage_e2e.py", BACKGROUND,
+          "v4.0.0 Painterly Foliage & Stylized Canopy Studio E2E: multi-lobe stylized tree generation (6 presets), "
+          "smooth canopy normal transfer (<=1 deg med / <=4 deg p99) via live ANGELO_PAINTERLY_FOLIAGE GN modifier, "
+          "REALIZED and INSTANCED rigid-rotation invariance, DRESS_PROXY, RESTYLE_MESH, partial SET_PARAMS, "
+          "BAKE_GAME_READY LOD0-LOD3 + glTF 2.0 alphaMode=MASK round-trip, EEVEE NPR & Cycles Toon visual parity "
+          "with transparent-bounce auto-sizing, INSPECT diagnostics, and REMOVE cleanup",
+          Report("painterly-foliage-e2e.json"), marker="ANGELO_PAINTERLY_FOLIAGE_E2E_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v400_body_jiggle_e2e.py", BACKGROUND,
+          "v4.0.0 Body Jiggle Studio E2E: anatomical breast & glute region detection, compiled Geometry Nodes Mesh "
+          "mode (zero rig edits, 180° rotation parity, garment lockstep, Flesh modifier coexistence & stack order), "
+          "Bone mode (zero-drift anchor weight stealing, Blender 5.3 Action.layers OFFSET layer + Base anchors, "
+          "Rigify reuse, NLA coexistence), interactive region overrides, non-destructive TEST_BOUNCE, double-apply-"
+          "guarded VRM 1.0/VRChat/Godot/Unreal exports, exact REMOVE weight restoration, and PREVIEW isolation",
+          Report("body-jiggle-e2e.json"), marker="ANGELO_BODY_JIGGLE_E2E_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v400_mocap_e2e.py", BACKGROUND,
+          "v4.0.0 Cross-Platform Multi-Person MoCap Studio & GNM Body v4.0 E2E: live stage protocols & raw .amcap "
+          "replay, MoCap Doctor cleanup, multi-surface BVH contact pinning, Hof XCoM balance, seamless locomotion "
+          "loops, C3D optical solver, self-calibrating multi-camera multi-person TTO triangulation, VCam focus bake, "
+          "GNM Body 37K + 64/28 twist drivers + OpenXR-68/XR_ANDROID tongue + UPDATE_BODY action preservation, and "
+          "monocular video-to-VRM retarget with single-standard face_router & deterministic VRM SpringBone bake",
+          marker="MOCAP_E2E_ALL_PASSED", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_decal_wrap.py", BACKGROUND,
+          "Live Blender 5.3 E2E for v4.0.0 Conform Decals upgrades: double-sided curved shells, Procrustes sphere "
+          "relaxation, smooth placement normals & overhang guard, deformation-safe Facing Fade & Cycles bake "
+          "attenuation, on-demand |controls Roughness & Normal Strength (Alt+D isolation & keyframed animation), "
+          "synchronous decal_edit/decal_inspect/decal_switch_conform, scripted set-then-bake flush, and WYSIWYG "
+          "hover preview cache",
+          Report("decal-wrap.json"), marker="ANGELO_DECAL_WRAP_V400_OK", timeout=240,
+          notes="No provider, account, network or GPU (Cycles on the CPU)."),
+    Suite("test_blender_v400_blend_compact_e2e.py", BACKGROUND,
+          "v4.0.0 Compact .blend & .angelo Scene / Bundle Codec E2E: ANALYZE breakdown, stock-Blender-compatible "
+          "COMPACT_BLEND (ZSTD_SEEKABLE, LOSSLESS, PERCEPTUAL with ORM pack + WebP + EXR-DWAA + BitRound + F-curve "
+          "decimation), non-destructive copy save, single-file ANGELO01 & multi-file ANGBDL01 concurrent bundle "
+          "encode/verify/decode SHA-256 bit-exact round-trip, zero-Blender angelo_convert.py CLI, and live open "
+          "verification in Blender 5.3",
+          Report("blend-compact-e2e.json"), marker="ANGELO_BLEND_COMPACT_E2E_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v400_cad_subd_stability_e2e.py", BACKGROUND,
+          "v4.0.0 CAD/BIM/Revit Remodeling+3-Way Sync, Low-LoD SubD Control Cages & Heavy-Scene Stability E2E: "
+          "IFC Rev 1->Rev 2 override-preserving sync (UNCHANGED/MOVED_ONLY/GEOMETRY_CHANGED/ADDED/DELETED), "
+          "DXF BLOCK/INSERT assembly, reverse-SubD & C++ quad retopology cages, holding loops/crease/bevel weights, "
+          "LIGHT_AUDIT/STABILIZE_SCENE/RESTORE, Light Mixer 16-group cap & C++ modifier/GN explosion guards",
+          Report("cad-subd-stability-e2e.json"), marker="ANGELO_CAD_SUBD_STABILITY_E2E_OK", timeout=240,
+          variants=(
+              Variant("guard_50k", (("ANGELO_MODIFIER_GUARD_MAX_VERTS", "50000"),),
+                      "Runs full CAD/SubD/Stability E2E with active 50K C++ modifier/GN explosion guard"),
+          ),
+          notes="No provider, account or network."),
+    Suite("test_blender_v400_vfx_shot_e2e.py", BACKGROUND,
+          "v4.0.0 VFX Shot Studio E2E: staged angelo_scene_program APPLY & mixed mutate+read, OCIO/ACES 1.3 & 2.0 "
+          "exact match & Log IDTs, Macbeth 3x3 & .cube LUT, per-camera overscan + paired 32-bit STMap EXRs + VFX "
+          "camera exchange, LookDev rig + turntable wedge + clipped-HDRI unclipper, live Cycles Shadow Catcher Pro "
+          "pixel check + 0 orphan compositor nodes, View Layers/AOVs/Nuke .nk/Fusion .comp/Blender rebuild, real "
+          "Cycles 2.5D projection bake, clean plate, 3DGS proxy, OTIO/EDL, HTML dailies & unsaved-scene export",
+          marker="ANGELO_V400_VFX_SHOT_E2E_OK", timeout=240,
+          notes="Cycles CPU on tiny 64x64 test scene; no provider, account or network."),
+    Suite("test_blender_v400_crowd_studio_e2e.py", BACKGROUND,
+          "v4.0.0 Procedural Crowd Studio E2E: clean-room IK-locked built-in pose bank (<1cm foot slide), compiled C++ "
+          "Geometry Nodes Angelo_Crowd_System live verification + save/reload survival, AUDIENCE/CIRCLE/FOLLOW_CURVE/"
+          "SIDEWALK (roads_facades bridge)/MARCH/STADIUM/SURFACE/WEIGHT_PAINT/GROUPS formations, GPU/CPU RVO2 navmesh "
+          "collision avoidance with height-band obstacles and steep cliff refusal, Cycles shutter motion blur safety, "
+          "count-invariant palettes/teams, per-instance overrides, custom rigged actor baking with Blender 5.3 Action "
+          "Slots, selective REALIZE with Instancer color preservation, and atomic glTF+VAT+CSV+tracks.bin+MIT shader export",
+          Report("crowd-studio-e2e.json"), marker="ANGELO_CROWD_STUDIO_E2E_OK", timeout=240,
+          notes="No provider, account or network."),
+    Suite("test_blender_v400_painterly_e2e.py", BACKGROUND,
+          "v4.0.0 3D Painterly Brushstroke Studio E2E: Rest-Bound Stroke Shell multi-pass ribbons, camera-only "
+          "visibility & binary DITHERED bristle atlas, exact EEVEE 5.3 <-> Cycles parity at noon & sunset, C Simple "
+          "Expression ToD drivers, opaque caustic painterly water, terminal Paper & Dry-Brush compositor coexistence "
+          "with lookdev_turntable, rigged Shape Key + Subsurf rebind fallback, broken-clay guards, GLB/UV export & restore",
+          Report("painterly-e2e.json"), marker="ANGELO_PAINTERLY_E2E_OK", timeout=240,
           notes="No provider, account or network."),
 )
 # The suites on production_jobs_harness, which discounts Cycles' kernel loads (test_native_kernel_load keeps it whole).

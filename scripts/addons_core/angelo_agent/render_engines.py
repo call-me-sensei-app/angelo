@@ -42,7 +42,7 @@ COMMON = {"use_adaptive_sampling": True, "use_denoising": True, "denoiser": "OPE
 # An engine's name is a product name: shown as its engine registers it (``bl_label``), never translated anywhere (a
 # catalogue maps "Cycles" to its F-curve modifier sense: "Döngüler", "循環"). These stand in only where the build
 # lacks the engine's class. doc/angelo/render_engines.rst, "Engine names".
-NAMES = {EEVEE: "EEVEE", CYCLES: "Cycles", WORKBENCH: "Workbench"}   # i18n: engine names, never translated
+NAMES = {EEVEE: "EEVEE", CYCLES: "Cycles", WORKBENCH: "Workbench", UNREAL: "Unreal 5.9"}   # i18n: engine names, never translated
 PRESET_LABELS = {PREVIEW: n_("Preview", "Angelo"), FINAL: n_("Final", "Angelo")}
 WHY = {EEVEE: n_("Real-time render: fast looks and quick turnarounds"),
        PREVIEW: n_("Path tracing, {samples} samples, denoised: a quick, clean look"),

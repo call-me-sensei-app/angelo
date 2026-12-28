@@ -221,9 +221,10 @@ def _run_suite():
     ]})
     assert r_sv1["status"] == "committed"
     from angelo_agent.v30_anim_comp_spec import INC_UNDO_PROP
-    st_u1 = json.loads(bpy.data.objects["DenseProp"][INC_UNDO_PROP])
-    assert len(st_u1["deltas"]) == 0, (
-        f"Expected 0 deltas after base checkpoint APPLY (no staged double-push): {len(st_u1['deltas'])}"
+    from angelo_agent.perf_deep_exr_helpers import unpack_inc_undo_state
+    _base_u1, _deltas_u1 = unpack_inc_undo_state(bpy.data.objects["DenseProp"][INC_UNDO_PROP])
+    assert _base_u1 is not None and len(_deltas_u1) == 0, (
+        f"Expected 0 deltas after base checkpoint APPLY (no staged double-push): {len(_deltas_u1)}"
     )
     orig_v0 = bpy.data.objects["DenseProp"].data.vertices[0].co.copy()
     for vi in range(3):

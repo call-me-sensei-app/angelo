@@ -3,6 +3,7 @@
 
 #include "AngeloLinkPreviews.h"
 
+#include "AngeloLinkCage.h"
 #include "AngeloLinkGlb.h"
 #include "AngeloLinkPreviewActor.h"
 #include "Components/DynamicMeshComponent.h"
@@ -148,11 +149,7 @@ namespace AngeloLink
 		}
 	}
 
-	FPreviews& FPreviews::Get()
-	{
-		static FPreviews Previews;
-		return Previews;
-	}
+	FPreviews& FPreviews::Get() { static FPreviews Previews; return Previews; }
 
 	void FPreviews::Startup()
 	{
@@ -203,6 +200,7 @@ namespace AngeloLink
 		if (AssetPackage != Package)
 		{
 			Drop();   // Another asset: none of the previews are its instances.
+			CageCache.Reset();
 		}
 		Current = Read;
 		Package = AssetPackage;
@@ -213,6 +211,7 @@ namespace AngeloLink
 	{
 		const int32 Removed = Count();
 		Drop();
+		CageCache.Reset();
 		Current.Reset();
 		Package.Reset();
 		return Removed;
@@ -243,6 +242,7 @@ namespace AngeloLink
 
 	int32 FPreviews::Triangles() const
 	{
+		if (CageCache.LastTriangleCount > 0) { return CageCache.LastTriangleCount; }
 		return Current.IsValid() ? Current->Mesh.TriangleCount() : 0;
 	}
 

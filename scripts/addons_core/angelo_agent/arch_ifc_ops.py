@@ -39,7 +39,7 @@ from .arch_ifc_solids import _IfcGeometryResolver
 from .refusal_codes import RefusalError
 from .v300_path_guard import require_read_path, require_write_path
 
-MAX_IFC_BYTES = 50 * 1024 * 1024
+MAX_IFC_BYTES = 512 * 1024 * 1024
 
 
 def build_ifc43_text(scene, objs, project_name="Angelo_BIM_Project",
@@ -123,7 +123,54 @@ def parse_ifc_step(text):
                     for el_id in rel_els:
                         elem_to_storey[el_id] = storey_names[spatial_id]
 
-    # Parse IFCRELVOIDSELEMENT & IFCRELFILLSELEMENT opening metadata
+    def _resolve_ifc_material_name(ent_id, depth=0):
+        if ent_id is None or depth > 5:
+            return None
+        ment = entities.get(ent_id)
+        if not ment:
+            return None
+        mtype, mraw = ment
+        margs = _split_ifc_args(mraw)
+        if mtype == "IFCMATERIAL":
+            return _parse_str(margs[0]) if margs else None
+        if mtype == "IFCMATERIALLAYER":
+            return _resolve_ifc_material_name(_parse_ref(margs[0]) if margs else None, depth + 1)
+        if mtype in {
+            "IFCMATERIALLAYERSETUSAGE", "IFCMATERIALLAYERSET", "IFCMATERIALLIST",
+            "IFCMATERIALCONSTITUENTSET", "IFCMATERIALCONSTITUENT",
+            "IFCMATERIALPROFILESETUSAGE", "IFCMATERIALPROFILESET", "IFCMATERIALPROFILE",
+        }:
+            for sub_r in _parse_ref_list(mraw):
+                found = _resolve_ifc_material_name(sub_r, depth + 1)
+                if found:
+                    return found
+        return None
+
+    # Parse IFCRELDEFINESBYTYPE (Revit Family & Type) and IFCRELASSOCIATESMATERIAL (Material names)
+    elem_to_type = {}
+    elem_to_material = {}
+    for eid, (etype, args_str) in entities.items():
+        if etype == "IFCRELDEFINESBYTYPE":
+            args = _split_ifc_args(args_str)
+            if len(args) >= 6:
+                rel_els = _parse_ref_list(args[4])
+                type_id = _parse_ref(args[5])
+                tent = entities.get(type_id)
+                if tent:
+                    targs = _split_ifc_args(tent[1])
+                    tname = (_parse_str(targs[2]) if len(targs) >= 3 else None) or f"{tent[0]}_{type_id}"
+                    for el_id in rel_els:
+                        elem_to_type[el_id] = (type_id, tname)
+        elif etype == "IFCRELASSOCIATESMATERIAL":
+            args = _split_ifc_args(args_str)
+            if len(args) >= 6:
+                rel_els = _parse_ref_list(args[4])
+                mname = _resolve_ifc_material_name(_parse_ref(args[5]))
+                if mname:
+                    for el_id in rel_els:
+                        elem_to_material[el_id] = mname
+
+    # Parse IFCRELVOIDSELEMENT & IFCRELFILLSELEMENT opening metadata + void geometry for boolean cuts
     opening_filled_by = {}
     for eid, (etype, args_str) in entities.items():
         if etype == "IFCRELFILLSELEMENT":
@@ -145,6 +192,7 @@ def parse_ifc_step(text):
                     op_ent = entities.get(op_id)
                     op_name = f"Opening_{op_id}"
                     op_bbox = None
+                    op_world_geom = None
                     if op_ent:
                         oargs = _split_ifc_args(op_ent[1])
                         op_name = (_parse_str(oargs[2]) if len(oargs) >= 3 else None) or op_name
@@ -153,8 +201,9 @@ def parse_ifc_step(text):
                         op_geom = resolver.eval_product_shape(op_pds)
                         if op_geom:
                             op_mat = resolver.resolve_local_placement(op_pl)
-                            ov, _ot = _transform_mesh(op_geom[0], op_geom[1], op_mat)
-                            if ov:
+                            ov, ot = _transform_mesh(op_geom[0], op_geom[1], op_mat)
+                            if ov and ot:
+                                op_world_geom = (ov, ot)
                                 op_bbox = {
                                     "min": [round(min(p[k] for p in ov), 5) for k in range(3)],
                                     "max": [round(max(p[k] for p in ov), 5) for k in range(3)],
@@ -164,15 +213,36 @@ def parse_ifc_step(text):
                         "name": op_name,
                         "filled_by": opening_filled_by.get(op_id, []),
                         "bbox": op_bbox,
+                        "world_geom": op_world_geom,
                     })
 
+    # Track reverse fill -> (host_id, opening_guid) for lossless IFC round-trip retention
+    fill_to_host = {}
+    for host_id, oplist in host_openings.items():
+        for op_info in oplist:
+            op_ent = entities.get(op_info["id"])
+            op_guid = ""
+            if op_ent:
+                oargs = _split_ifc_args(op_ent[1])
+                op_guid = (_parse_str(oargs[0]) if len(oargs) >= 1 else "") or ""
+            op_info["global_id"] = op_guid
+            for fid in op_info.get("filled_by", ()):
+                fill_to_host[fid] = (host_id, op_guid)
+
     # Parse all BIM Product Elements with Full Placement Chains & Solid Representations
+    eid_to_name = {}
+    for eid, (etype, args_str) in entities.items():
+        if etype in _BIM_ELEMENT_CLASSES:
+            args = _split_ifc_args(args_str)
+            eid_to_name[eid] = (_parse_str(args[2]) if len(args) >= 3 else None) or f"{etype}_{eid}"
+
     elements = []
     for eid, (etype, args_str) in entities.items():
         if etype not in _BIM_ELEMENT_CLASSES:
             continue
         args = _split_ifc_args(args_str)
-        name = (_parse_str(args[2]) if len(args) >= 3 else None) or f"{etype}_{eid}"
+        global_id = (_parse_str(args[0]) if len(args) >= 1 else None) or ""
+        name = eid_to_name[eid]
         pl_id = _parse_ref(args[5]) if len(args) >= 6 else None
         pds_id = _parse_ref(args[6]) if len(args) >= 7 else None
         # Fallback search for IFCPRODUCTDEFINITIONSHAPE ref if non-standard attribute index
@@ -183,18 +253,42 @@ def parse_ifc_step(text):
 
         world_mat = resolver.resolve_local_placement(pl_id)
         local_geom = resolver.eval_product_shape(pds_id)
+        if local_geom and (not local_geom[0] or not local_geom[1]):
+            local_geom = None
         geom = _transform_mesh(local_geom[0], local_geom[1], world_mat) if local_geom else None
         if geom and (not geom[0] or not geom[1]):
             geom = None
 
+        # Extract Revit Tag / Element ID from attribute 7 (Tag) or bracketed suffix "[123456]"
+        tag_str = (_parse_str(args[7]) if len(args) >= 8 else None) or ""
+        revit_id = tag_str.strip()
+        if not revit_id:
+            import re as _re
+            m_rid = _re.search(r"\[(\d+)\]", name)
+            if m_rid:
+                revit_id = m_rid.group(1)
+
+        type_pair = elem_to_type.get(eid)
+        object_type = (_parse_str(args[4]) if len(args) >= 5 else None) or ""
+        family_type = (type_pair[1] if type_pair else "") or object_type.strip()
+        host_pair = fill_to_host.get(eid)
         elements.append({
             "id": eid,
+            "global_id": global_id,
+            "revit_element_id": revit_id,
             "ifc_class": etype,
             "name": name,
+            "family_type": family_type,
+            "type_id": type_pair[0] if type_pair else None,
+            "material_name": elem_to_material.get(eid, ""),
             "storey": elem_to_storey.get(eid),
+            "local_geom": local_geom,
+            "world_matrix": [[float(c) for c in row] for row in world_mat],
             "geom": geom,
             "props": props_by_eid.get(eid, {}),
             "openings": host_openings.get(eid, []),
+            "host_wall_name": eid_to_name.get(host_pair[0]) if host_pair else None,
+            "opening_global_id": host_pair[1] if host_pair else "",
             "world_origin_m": (round(world_mat[0][3], 6), round(world_mat[1][3], 6), round(world_mat[2][3], 6)),
         })
 
@@ -213,30 +307,16 @@ def parse_ifc_step(text):
     }
 
 
-def materialize_ifc_import(scene, parsed, undo_journal=None):
-    """Create Blender mesh objects with preserved IFC class, storey, openings & property sets in ``scene``."""
-    created = []
-    for el in parsed["elements"]:
-        geom = el.get("geom")
-        if not geom:
-            continue
-        pts, tris = geom
-        if not pts or not tris:
-            continue
-        me = bpy.data.meshes.new(f"{el['name']}_IFCMesh")
-        me.from_pydata(pts, [], tris)
-        me.update()
-        ob = bpy.data.objects.new(el["name"], me)
-        ob["angelo_ifc_class"] = el["ifc_class"]
-        if el.get("storey"):
-            ob["angelo_bim_storey"] = str(el["storey"])
-        if el.get("openings"):
-            ob["angelo_ifc_opening_count"] = len(el["openings"])
-        for k, v in el.get("props", {}).items():
-            ob[f"ifc_{k}"] = v
-        scene.collection.objects.link(ob)
-        created.append(ob)
-    return created
+def materialize_ifc_import(scene, parsed, undo_journal=None, *, cut_openings=True, organize_collections=True, instance_types=True, source_path=""):
+    """Create Blender mesh objects with local origins, Type instancing, opening cuts, materials & hierarchy."""
+    from .arch_ifc_materialize import materialize_ifc_elements
+    return materialize_ifc_elements(
+        scene, parsed,
+        cut_openings=cut_openings,
+        organize_collections=organize_collections,
+        instance_types=instance_types,
+        source_path=source_path,
+    )
 
 
 def apply_arch_ifc_io(context, operation):
@@ -262,20 +342,21 @@ def apply_arch_ifc_io(context, operation):
         )
         if staged:
             context.extras.setdefault("v300_file_writes", []).append((str(fp), ifc_text))
+            _update_stage(context)
         else:
             fp.parent.mkdir(parents=True, exist_ok=True)
             fp.write_text(ifc_text, encoding="utf-8")
-        _update_stage(context)
         return {"operation": op, "filepath": str(fp), "bytes": len(ifc_text), **meta}
 
     fp = require_read_path(p["filepath"])
     if not fp.is_file():
         raise RefusalError(f"IFC file not found: {fp}", code="VALIDATION")
     if fp.stat().st_size > MAX_IFC_BYTES:
-        raise RefusalError(f"IFC file exceeds 50 MB safety cap: {fp.name}", code="VALIDATION")
+        raise RefusalError(f"IFC file exceeds {MAX_IFC_BYTES // (1024 * 1024)} MB safety cap: {fp.name}", code="VALIDATION")
     parsed = parse_ifc_step(fp.read_text(encoding="utf-8", errors="replace"))
     if op == "INSPECT_IFC":
-        _update_stage(context)
+        if staged:
+            _update_stage(context)
         return {
             "operation": op, "filepath": str(fp), "entity_count": parsed["entity_count"],
             "crs": parsed["crs"], "length_scale_m": parsed["length_scale_m"],
@@ -291,12 +372,17 @@ def apply_arch_ifc_io(context, operation):
         }
 
     # IMPORT_IFC
+    parsed["source_path"] = str(fp)
+    batch_id = ""
     if staged:
         context.extras.setdefault("v300_ifc_imports", []).append(parsed)
+        _update_stage(context)
     else:
-        materialize_ifc_import(scene, parsed)
-    _update_stage(context)
+        created_ifc = materialize_ifc_import(scene, parsed, source_path=str(fp))
+        if created_ifc:
+            batch_id = str(created_ifc[0].get("angelo_import_batch_id") or "")
     return {
         "operation": op, "filepath": str(fp), "imported_count": sum(1 for e in parsed["elements"] if e.get("geom")),
         "crs": parsed["crs"], "length_scale_m": parsed["length_scale_m"],
+        "import_batch_id": batch_id,
     }

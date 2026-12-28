@@ -16,6 +16,9 @@ using Vec4fGrid = Grid<Vec4fTree>;
 
 CCL_NAMESPACE_BEGIN
 
+/* Ensure OpenVDB global grid/transform registries are initialized (thread-safe, idempotent). */
+void openvdb_ensure_initialized();
+
 /* Convert to the few grid types we can render natively. */
 openvdb::GridBase::ConstPtr openvdb_convert_to_known_type(const openvdb::GridBase::ConstPtr &grid);
 

@@ -15,6 +15,7 @@ _deferred_stages = ()
 _deferred_registered = []  # List of (name, guard_work.WorkItem) appended strictly AFTER register succeeds.
 _deferred_load_handler = None
 _deferred_running = False  # A stage is registering now: its count is published only once it has finished.
+_bg_ui_skipped = False
 
 
 def _stamp_time():
@@ -154,12 +155,13 @@ def ensure_deferred_registered(*, catch_errors=False, from_load_handler=False):
 
 
 def register():
-    global _deferred_stages_done, _deferred_timer, _deferred_stages, _deferred_load_handler
+    global _deferred_stages_done, _deferred_timer, _deferred_stages, _deferred_load_handler, _bg_ui_skipped
     import os, bpy  # noqa: E401
     from .cli_windows import no_current_folder_search
     no_current_folder_search()   # First, Windows: no lookup here or in a child searches the current folder.
     if bpy.app.background and os.environ.get("ANGELO_HEADLESS") == "1":   # The headless child registers its own.
         return
+    _bg_ui_skipped = bool(bpy.app.background and os.environ.get("ANGELO_EAGER_REGISTER") != "1")
     _deferred_stages_done = 0
     _deferred_timer = None
     _deferred_stages = ()
@@ -234,6 +236,8 @@ def register():
     refused_saves.register()   # A save another program keeps refusing (Windows) is told on a card.
     # Synchronous RNA property registrations, render_drivers.watch(), and load_post handlers.
     from . import export_baked, game_physics_ui, job_ui, learn_viewport_guide, render_region, vrm_props, web_shader_ui
+    from .ui_shell import state_bus
+    state_bus.register()       # Coalesced reactive invalidation bus for studios & v5.0.0 dual-UI seam.
     job_ui.register()          # Background jobs, render_drivers.watch(), and load_post driver tracking.
     render_region.register()   # Render region overlay & load_post cleanup handler.
     learn_viewport_guide.register()  # Non-destructive 3D viewport guide overlay & load_pre cleanup handler.
@@ -241,19 +245,21 @@ def register():
     web_shader_ui.register()   # Material.angelo_web_shader RNA property and material panel.
     game_physics_ui.register() # Game physics RNA properties and Properties > Physics panel.
     vrm_props.register()       # Armature.angelo_vrm and Material.angelo_vrm_mtoon RNA properties.
-    from . import (asset_shelf_add, chat_launcher, chat_toggle, library_ui, media_shelf, media_shelf_cover,
-                   preview_preparing, render_engines, shelf_empty, studio_toggle, unreal_render_engine)
-    chat_toggle.register()   # Show or hide the chat from the top bar, or Ctrl+Option+N.
-    studio_toggle.register()   # Media Studio from Director's top bar and the Angelo menu.
+    from . import render_engines, unreal_render_engine
     unreal_render_engine.register()   # Unreal Engine 5.9 out-of-process RenderEngine (doc/angelo/unreal_render.rst).
     render_engines.register()   # The render engine switcher: Director's top bar, Render > Render Engine (1.0.8).
-    chat_launcher.register()   # Angelo in the 3D view's corner while the chat is hidden; a click opens it.
-    asset_shelf_add.register()   # Generate on every Asset Shelf: Media Studio on the shelf's tab.
-    media_shelf.register()   # Object mode's Asset Shelf: models and materials, Media Studio's included.
-    media_shelf_cover.register()   # The shelf's samples while the start-up cover hides the 3D views.
-    shelf_empty.register()   # A shelf that lists nothing says so and offers Media Studio.
-    library_ui.register()   # The Angelo Library: the 3D view's search pill and browser (doc/angelo/library.rst).
-    preview_preparing.register()   # "Preparing the preview…" while EEVEE compiles in a view without info text.
+    if not _bg_ui_skipped:
+        from . import (asset_shelf_add, chat_launcher, chat_toggle, library_ui, media_shelf, media_shelf_cover,
+                       preview_preparing, shelf_empty, studio_toggle)
+        chat_toggle.register()   # Show or hide the chat from the top bar, or Ctrl+Option+N.
+        studio_toggle.register()   # Media Studio from Director's top bar and the Angelo menu.
+        chat_launcher.register()   # Angelo in the 3D view's corner while the chat is hidden; a click opens it.
+        asset_shelf_add.register()   # Generate on every Asset Shelf: Media Studio on the shelf's tab.
+        media_shelf.register()   # Object mode's Asset Shelf: models and materials, Media Studio's included.
+        media_shelf_cover.register()   # The shelf's samples while the start-up cover hides the 3D views.
+        shelf_empty.register()   # A shelf that lists nothing says so and offers Media Studio.
+        library_ui.register()   # The Angelo Library: the 3D view's search pill and browser (doc/angelo/library.rst).
+        preview_preparing.register()   # "Preparing the preview…" while EEVEE compiles in a view without info text.
 
     def _mod_pair(mod_name, reg_attr="register", unreg_attr="unregister"):
         def _load():
@@ -264,108 +270,52 @@ def register():
 
     # Non-startup-critical feature imports & registrations deferred until post-first-frame in GUI mode.
     _deferred_stages = (
-        (
-            _mod_pair("app_notices"),
-            _mod_pair("about_card"),
-            _mod_pair("settings_import_ui"),
-            _mod_pair("pycache_retention", "schedule", "cancel"),
-            _mod_pair("studio_assets_host"),
-            _mod_pair("model_catalog_sync"),
-        ),
-        (
-            _mod_pair("rigging_ops"),
-            _mod_pair("hand_grab_ops"),
-            _mod_pair("hand_grab_ui"),
-            _mod_pair("ik_controls"),
-            _mod_pair("face_rig_ui"),
-            _mod_pair("shape_key_ops"),
-            _mod_pair("shape_key_ui"),
-            _mod_pair("cloth_refit_ops"),
-            _mod_pair("cloth_multilayer_ops"),
-            _mod_pair("cloth_refit_ui"),
-            _mod_pair("garment_draw_panel"),
-            _mod_pair("garment_fold_draw"),
-            _mod_pair("wrinkle_maps_ops"),
-            _mod_pair("garment_studio_ops"),
-            _mod_pair("garment_studio_ui"),
-            _mod_pair("poly_flow_extrude"),
-            _mod_pair("retopo_surface_draw"),
-            _mod_pair("ref_board_overlay"),
-            _mod_pair("char_precision_ui"),
-            _mod_pair("char_conform_ops"),
-            _mod_pair("char_conform_ui"),
-            _mod_pair("rig_transfer_joints_modal"),
-            _mod_pair("rig_transfer_ui"),
-            _mod_pair("volume_array_ui"),
-            _mod_pair("shelves_migrator_ui"),
-            _mod_pair("uv_layout_ui"),
-            _mod_pair("loops_menu"),
-            _mod_pair("shape_cut_tool"),
-            _mod_pair("bevel_edit_tool"),
-            _mod_pair("detail_insert_tool"),
-            _mod_pair("decal_ui"),
-            _mod_pair("collision_fit"),
-            _mod_pair("splat_mesh"),
-            _mod_pair("skeleton_check_ui"),
-            _mod_pair("scatter_ui"),
-            _mod_pair("scatter_paint_ui"),
-            _mod_pair("detail_ui"),
-            _mod_pair("helpers_ui"),
-            _mod_pair("pixel_art_ui"),
-            _mod_pair("flesh"),
-            _mod_pair("anim_layers_ui"),
-            _mod_pair("animator_pack_ui"),
-            # In the same tick as every operator a wrapped operation calls (rigging_ops, ik_controls, face_rig_ui):
-            # the seal records them as Angelo registered them, with no tick between for anything to replace one
-            # (Mac 2 audit AUD-W4-08; test_native_deferred_registration pins it).
-            _mod_pair("wrapped_op_runner", "seal", None),
-        ),
-        (
-            _mod_pair("ai_render_card"),
-            _mod_pair("bake_maps_card"),
-            _mod_pair("motion_card"),
-            _mod_pair("motion_between_card"),
-            _mod_pair("motion_combo_card"),
-            _mod_pair("uv_checker"),
-            _mod_pair("uv_inspect"),
-            _mod_pair("look_ui"),
-            _mod_pair("anime_ui"),
-            _mod_pair("hair_ui"),
-            _mod_pair("learn_guide_presets"),
-            _mod_pair("sky_ui"),
-            _mod_pair("light_ui"),
-            _mod_pair("takes_ui"),
-            _mod_pair("blockout_video_ui"),
-            _mod_pair("pbr_paint_ui"), _mod_pair("mograph_fields_ui"),
-            _mod_pair("pro_scene_ui"), _mod_pair("skin_voxel_ui"),
-            _mod_pair("v27_physics_ui"), _mod_pair("v27_char_ui"),
-            _mod_pair("v30_fluids_ui"), _mod_pair("v30_pipeline_ui"), _mod_pair("agent_macro_ui"), _mod_pair("server_offload_ui"), _mod_pair("game_dev_ui"), _mod_pair("arch_cad_ui"),
-            _mod_pair("openpbr_ui"), _mod_pair("image_to_pbr_ui"), _mod_pair("char_studio_ui"), _mod_pair("char_pose_ops"), _mod_pair("hand_motion_ui"), _mod_pair("face_eye_ui"), _mod_pair("groom_abc_export"), _mod_pair("hair_card_studio_ui"), _mod_pair("ref_sandbox_ui"), _mod_pair("fracture_damage_ui"), _mod_pair("surface_effects_ui"), _mod_pair("foliage_ui"), _mod_pair("jewelry_ui"), _mod_pair("diagnostics_panel_ui"), _mod_pair("scene_qa_ui"),
-            _mod_pair("studio_command_palette"), _mod_pair("places_card"),
-            _mod_pair("light_mixer_ui"),
-            _mod_pair("photo_drop"),
-            _mod_pair("tension_map"),
-            _mod_pair("retopology_ui"),
-            _mod_pair("markup_ui"), _mod_pair("lasso_target_select"), _mod_pair("web_export_ui"),
-            _mod_pair("engine_export_ui"), _mod_pair("vrm_ui"), _mod_pair("extra_exports_ui"),
-            _mod_pair("model_import_ui"),
-            _mod_pair("shot_capture_ui"), _mod_pair("magnific_ops"),
-        ),
-        (
-            _mod_pair("engine_link_ui"),
-            _mod_pair("engine_suggest_ui"),
-            _mod_pair("director_select_through"),
-            _mod_pair("feedback_ui"),
-            _mod_pair("learn_ui"),
-            _mod_pair("planning_ui"),
-            _mod_pair("context_folder_ui"),
-            _mod_pair("rules_ui"),
-            _mod_pair("component_packs_ui"),
-            _mod_pair("view3d_angelo_menu"),
-            # After everything: a QA run may judge Angelo's own writes as after a script region (--late-order).
-            _mod_pair("script_confinement_blender", "late_order_for_qa", None),
-        ),
+        (_mod_pair("app_notices"), _mod_pair("about_card"), _mod_pair("settings_import_ui"),
+         _mod_pair("pycache_retention", "schedule", "cancel"), _mod_pair("gui_memory_guard"),
+         _mod_pair("studio_assets_host"), _mod_pair("model_catalog_sync")),
+        (_mod_pair("rigging_ops"), _mod_pair("hand_grab_ops"), _mod_pair("hand_grab_ui"), _mod_pair("ik_controls"),
+         _mod_pair("face_rig_ui"), _mod_pair("shape_key_ops"), _mod_pair("shape_key_ui"), _mod_pair("cloth_refit_ops"),
+         _mod_pair("cloth_multilayer_ops"), _mod_pair("cloth_refit_ui"), _mod_pair("garment_draw_panel"),
+         _mod_pair("garment_fold_draw"), _mod_pair("wrinkle_maps_ops"), _mod_pair("garment_studio_ops"),
+         _mod_pair("garment_studio_ui"), _mod_pair("poly_flow_extrude"), _mod_pair("retopo_surface_draw"),
+         _mod_pair("ref_board_overlay"), _mod_pair("ref_camera_solve"), _mod_pair("char_precision_ui"),
+         _mod_pair("char_conform_ops"), _mod_pair("char_conform_ui"), _mod_pair("rig_transfer_joints_modal"),
+         _mod_pair("body_jiggle_region_modal"), _mod_pair("rig_transfer_ui"), _mod_pair("volume_array_ui"),
+         _mod_pair("shelves_migrator_ui"), _mod_pair("uv_layout_ui"), _mod_pair("loops_menu"),
+         _mod_pair("shape_cut_tool"), _mod_pair("bevel_edit_tool"), _mod_pair("detail_insert_tool"),
+         _mod_pair("decal_ui"), _mod_pair("collision_fit"), _mod_pair("splat_mesh"), _mod_pair("skeleton_check_ui"),
+         _mod_pair("scatter_ui"), _mod_pair("scatter_paint_ui"), _mod_pair("detail_ui"), _mod_pair("helpers_ui"),
+         _mod_pair("pixel_art_ui"), _mod_pair("flesh"), _mod_pair("anim_layers_ui"), _mod_pair("animator_pack_ui"),
+         _mod_pair("studios.motion_ref_deck.overlay"),
+         # Same tick as every operator a wrapped operation calls (AUD-W4-08; test_native_deferred_registration pins it).
+         _mod_pair("wrapped_op_runner", "seal", None)),
+        (_mod_pair("ai_render_card"), _mod_pair("bake_maps_card"), _mod_pair("motion_card"),
+         _mod_pair("motion_between_card"), _mod_pair("motion_combo_card"), _mod_pair("uv_checker"),
+         _mod_pair("uv_inspect"), _mod_pair("look_ui"), _mod_pair("anime_ui"), _mod_pair("hair_ui"),
+         _mod_pair("learn_guide_presets"), _mod_pair("sky_ui"), _mod_pair("light_ui"), _mod_pair("takes_ui"),
+         _mod_pair("blockout_video_ui"), _mod_pair("pbr_paint_ui"), _mod_pair("mograph_fields_ui"),
+         _mod_pair("pro_scene_ui"), _mod_pair("skin_voxel_ui"), _mod_pair("v27_physics_ui"), _mod_pair("v27_char_ui"),
+         _mod_pair("v30_fluids_ui"), _mod_pair("v30_pipeline_ui"), _mod_pair("agent_macro_ui"),
+         _mod_pair("server_offload_ui"), _mod_pair("game_dev_ui"), _mod_pair("arch_cad_ui"), _mod_pair("openpbr_ui"),
+         _mod_pair("image_to_pbr_ui"), _mod_pair("char_studio_ui"), _mod_pair("char_pose_ops"),
+         _mod_pair("hand_motion_ui"), _mod_pair("face_eye_ui"), _mod_pair("groom_abc_export"),
+         _mod_pair("hair_card_studio_ui"), _mod_pair("ref_sandbox_ui"), _mod_pair("fracture_damage_ui"),
+         _mod_pair("surface_effects_ui"), _mod_pair("foliage_ui"), _mod_pair("jewelry_ui"),
+         _mod_pair("diagnostics_panel_ui"), _mod_pair("scene_qa_ui"), _mod_pair("cloth_to_bones"),
+         _mod_pair("phone_model_pipeline"), _mod_pair("studio_command_palette"), _mod_pair("places_card"),
+         _mod_pair("external_pairing_ui"), _mod_pair("light_mixer_ui"), _mod_pair("photo_drop"),
+         _mod_pair("tension_map"), _mod_pair("retopology_ui"), _mod_pair("markup_ui"),
+         _mod_pair("lasso_target_select"), _mod_pair("web_export_ui"), _mod_pair("engine_export_ui"),
+         _mod_pair("vrm_ui"), _mod_pair("extra_exports_ui"), _mod_pair("blend_compact_ui"),
+         _mod_pair("model_import_ui"), _mod_pair("shot_capture_ui"), _mod_pair("magnific_ops")),
+        (_mod_pair("engine_link_ui"), _mod_pair("engine_suggest_ui"), _mod_pair("director_select_through"),
+         _mod_pair("feedback_ui"), _mod_pair("learn_ui"), _mod_pair("planning_ui"), _mod_pair("context_folder_ui"),
+         _mod_pair("rules_ui"), _mod_pair("component_packs_ui"), _mod_pair("view3d_angelo_menu"),
+         _mod_pair("script_confinement_blender", "late_order_for_qa", None)),
     )
+    if _bg_ui_skipped:
+        from .headless_fast_path import BG_SKIP_DEFERRED
+        _deferred_stages = tuple(s for s in (tuple(i for i in st if i[0] not in BG_SKIP_DEFERRED) for st in _deferred_stages) if s)
     if _should_defer(bpy, os, sys):
         handlers = getattr(bpy.app, "handlers", None)
         load_post = getattr(handlers, "load_post", None)
@@ -438,21 +388,23 @@ def unregister():
             print(f"Angelo: deferred unregister failed for {name if type(name) is str else '?'}: {error}")
     from . import grant_hints
     grant_hints.unregister()   # No hint or draw handler outlives the add-on.
-    from . import (asset_shelf_add, chat_launcher, chat_toggle, codex_runtime, edit_tool_status, export_baked,
-                   font_watch, game_physics_ui, job_ui, learn_viewport_guide, library_ui, media_shelf,
-                   media_shelf_cover, prefs_reload, preview_preparing, refused_saves, render_engines, render_region,
-                   session_rail_input, shelf_empty, studio_toggle, ui, unreal_render_engine, vrm_props, web_shader_ui)
-    library_ui.unregister()   # Its workers stop; nothing is downloading after the add-on.
-    preview_preparing.unregister()
-    shelf_empty.unregister()
-    media_shelf_cover.unregister()
-    media_shelf.unregister()
-    asset_shelf_add.unregister()
+    from . import (codex_runtime, edit_tool_status, export_baked, font_watch, game_physics_ui, job_ui,
+                   learn_viewport_guide, prefs_reload, refused_saves, render_engines, render_region,
+                   session_rail_input, ui, unreal_render_engine, vrm_props, web_shader_ui)
+    if not _bg_ui_skipped:
+        from . import (asset_shelf_add, chat_launcher, chat_toggle, library_ui,
+                       media_shelf, media_shelf_cover, preview_preparing, shelf_empty, studio_toggle)
+        library_ui.unregister()
+        preview_preparing.unregister()
+        shelf_empty.unregister()
+        media_shelf_cover.unregister()
+        media_shelf.unregister()
+        asset_shelf_add.unregister()
+        studio_toggle.unregister()
+        chat_launcher.unregister()
+        chat_toggle.unregister()
     render_engines.unregister()
     unreal_render_engine.unregister()
-    studio_toggle.unregister()
-    chat_launcher.unregister()
-    chat_toggle.unregister()
     vrm_props.unregister()
     game_physics_ui.unregister()
     web_shader_ui.unregister()
@@ -460,6 +412,8 @@ def unregister():
     render_region.unregister()
     learn_viewport_guide.unregister()
     job_ui.unregister()
+    from .ui_shell import state_bus
+    state_bus.unregister()     # Remove reactive scene bus handlers, timers, and tokens cleanly.
     prefs_reload.uninstall()   # Disabled (by the person, or at exit): Blender's own add-on resets again.
     edit_tool_status.unregister()
     refused_saves.unregister()
@@ -475,7 +429,10 @@ def unregister():
     timer_jobs.unregister()   # Last: each module above unregistered its own timers; the jobs left end, aborted.
     for mod_name, fn_name in (("playback_cache_live", "reset_playback_cache_state"),
                               ("neural_deformer_export", "reset_neural_hook_state"),
-                              ("shader_node_previews", "set_shader_node_previews")):
+                              ("shader_node_previews", "set_shader_node_previews"),
+                              ("studios.hard_surface.ops", "unregister_preview_handlers"),
+                              ("studios.audio_spectrum.ops", "unregister_audio_handlers"),
+                              ("studios.dcc_parity.ops", "unregister_soft_selection_handler")):
         mod = sys.modules.get(__name__ + "." + mod_name)
         if mod is not None and callable(getattr(mod, fn_name, None)):
             getattr(mod, fn_name)(False) if fn_name == "set_shader_node_previews" else getattr(mod, fn_name)()
@@ -485,11 +442,9 @@ def unregister():
                      "rna_rules", "cache_affinity", "claude_direct_schema", "claude_plan_guidance", "codex_plan",
                      "view_policy", "identifiers", "scene_settings", "api_lookup"):
         mod = sys.modules.get(__name__ + "." + mod_name)
-        if mod is None:
-            continue
+        if mod is None: continue
         clear = getattr(mod, "clear_caches", None)
-        if callable(clear):
-            clear()
+        if callable(clear): clear()
         elif mod_name == "claude_direct_schema" and hasattr(mod, "_tools"):
             mod._tools.cache_clear()
         elif mod_name == "claude_plan_guidance" and hasattr(mod, "_lean_parts_cached"):

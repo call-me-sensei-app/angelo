@@ -1,0 +1,4 @@
+# Pinned Apache-2.0 / MIT video capture runtime (compiled without opencv-contrib-python).
+mediapipe==1.5.0
+ai-edge-litert==2.5.0
+opencv-python-headless==5.0.0.93

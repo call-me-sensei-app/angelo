@@ -39,7 +39,7 @@ def _named(path):
     """The runtime a program's path names, or None."""
     text = str(path).replace("\\", "/").lower()
     stem = _stem(path)
-    if stem == "opencode" or "/opencode-ai/" in text:
+    if stem in ("opencode", "opencode2") or "/opencode-ai/" in text or "/@opencode/cli" in text:
         return "opencode"
     if stem == "dsh" or "/@deepseek-ai/dsh/" in text:
         return "dsh"

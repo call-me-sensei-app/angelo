@@ -50,6 +50,7 @@ add_subdirectory(nanosvg)
 add_subdirectory(wcwidth)
 add_subdirectory(xxhash)
 add_subdirectory(md4c)
+add_subdirectory(treegen)
 
 if(WITH_BULLET)
   if(NOT WITH_SYSTEM_BULLET)

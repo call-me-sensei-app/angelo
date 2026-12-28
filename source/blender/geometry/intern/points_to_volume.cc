@@ -109,6 +109,7 @@ static openvdb::FloatGrid::Ptr points_to_sdf_grid_impl(const Span<float3> positi
                                                        const Span<float> radii,
                                                        const float voxel_size)
 {
+  BKE_volumes_init();
   if (!BKE_volume_voxel_size_valid(float3(voxel_size))) {
     return nullptr;
   }
@@ -147,6 +148,9 @@ bke::VolumeGridData *fog_volume_grid_add_from_points(Volume *volume,
                                                      const float density)
 {
   openvdb::FloatGrid::Ptr new_grid = points_to_sdf_grid_impl(positions, radii, voxel_size);
+  if (!new_grid) {
+    return nullptr;
+  }
   new_grid->setGridClass(openvdb::GRID_FOG_VOLUME);
 
   /* Convert the level set to a fog volume. This also sets the background value to zero. Inside the
@@ -252,6 +256,7 @@ MappedPointDataGrid points_to_point_data_grid(const Span<float3> positions,
 #  ifdef DEBUG_TIME
   SCOPED_TIMER(__func__);
 #  endif
+  BKE_volumes_init();
   const PointAttributeSpan positions_wrapper(positions);
   /* Note: The createPointIndexGrid function is expecting a cell-centered transform while the input
    * transform is corner-centered! The internal PointPartitioner can be configured, but that
@@ -712,6 +717,7 @@ void points_rasterize(const MappedPointDataGrid &point_data_grid,
 #  ifdef DEBUG_TIME
   SCOPED_TIMER(__func__);
 #  endif
+  BKE_volumes_init();
 
   BLI_assert(r_attribute_grids.size() == point_attributes.size());
 

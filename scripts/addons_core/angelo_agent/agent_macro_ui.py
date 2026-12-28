@@ -119,6 +119,7 @@ class ANGELO_OT_agent_macros_card(bpy.types.Operator):
     """Open the Zero-Token Agent Macros card."""
     bl_idname = "angelo.agent_macros_card"
     bl_label = "Agent Macros"
+    bl_description = "Open the Zero-Token Agent Macros card"
     bl_options = {"REGISTER"}
 
     def invoke(self, context, _event):
@@ -144,6 +145,7 @@ class ANGELO_OT_macro_save_last(bpy.types.Operator):
     """Save the last verified AI sequence as a deterministic zero-token Angelo macro."""
     bl_idname = "angelo.macro_save_last"
     bl_label = "Save Last AI Sequence as Macro"
+    bl_description = "Save the last verified AI sequence as a deterministic zero-token Angelo macro"
     bl_options = {"REGISTER"}
 
     name: bpy.props.StringProperty(name="Name", default="Angelo Pipeline Macro")
@@ -163,6 +165,7 @@ class ANGELO_OT_macro_run(bpy.types.Operator):
     """Replay a saved Agent Macro deterministically at zero LLM tokens."""
     bl_idname = "angelo.macro_run"
     bl_label = "Run Agent Macro (Zero Tokens)"
+    bl_description = "Replay a saved Agent Macro deterministically at zero LLM tokens"
     bl_options = {"REGISTER", "UNDO"}
 
     name: bpy.props.StringProperty(name="Macro Name", default="")
@@ -193,6 +196,7 @@ class ANGELO_OT_macro_batch_run(bpy.types.Operator):
     """Batch-run a saved Agent Macro across an asset folder (100+ assets, zero tokens)."""
     bl_idname = "angelo.macro_batch_run"
     bl_label = "Batch Run Agent Macro"
+    bl_description = "Batch-run a saved Agent Macro across an asset folder"
     bl_options = {"REGISTER"}
 
     name: bpy.props.StringProperty(name="Macro Name", default="")

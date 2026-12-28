@@ -53,6 +53,16 @@ class ObjectShapekeyTest(unittest.TestCase):
         self.assertEqual(eval_cube.data.vertices[0].co[1], 11)
         self.assertEqual(eval_cube.data.vertices[0].co[2], 11)
 
+    def test_new_shape_keys_start_at_zero(self):
+        basis = self.cube.shape_key_add(name="Basis", from_mix=False)
+        expr = self.cube.shape_key_add(name="Smile", from_mix=False)
+        self.assertAlmostEqual(basis.value, 0.0, places=6)
+        self.assertAlmostEqual(expr.value, 0.0, places=6)
+        bpy.context.view_layer.objects.active = self.cube
+        bpy.ops.object.shape_key_add(from_mix=False)
+        ui_expr = self.cube.data.shape_keys.key_blocks[-1]
+        self.assertAlmostEqual(ui_expr.value, 0.0, places=6)
+
 
 class CurveShapekeyTest(unittest.TestCase):
 

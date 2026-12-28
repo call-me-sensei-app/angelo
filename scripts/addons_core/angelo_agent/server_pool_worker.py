@@ -193,6 +193,8 @@ def worker_environment(environ, private_dir, platform=None, *, cpu_only=False,
         if cache_root:
             from .server_gpu_pool import configure_shader_cache_env
             configure_shader_cache_env(env, cache_root)
+    from . import perf_flags
+    env.update(perf_flags.carried_worker_env(environ))
     return env
 
 
@@ -211,7 +213,7 @@ def stage_inline_inputs(payload, job_dir, *, max_bytes=DEFAULT_MAX_INLINE_BYTES)
     if staged_up:
         allowed_exts = {
             ".blend", ".fbx", ".glb", ".gltf", ".usd", ".usdc", ".usda", ".usdz",
-            ".obj", ".abc", ".stl", ".ply", ".step", ".stp", ".iges", ".igs", ".dxf", ".3dm",
+            ".obj", ".abc", ".stl", ".ply", ".step", ".stp", ".iges", ".igs", ".dxf", ".dwg", ".3dm", ".ifc",
         }
         if staged_ext not in allowed_exts:
             raise ServerPoolError(f"Unsupported staged upload extension: {staged_ext!r}", code="INVALID_INPUT")

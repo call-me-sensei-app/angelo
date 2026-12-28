@@ -243,11 +243,16 @@ class TestedVersionTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertLessEqual(spec["floor"], spec["ceiling"])
                 self.assertTrue(spec["relies_on"] and spec["update"])
-        # Claude Code's floor and ceiling track 2.1.354 (first release exposing Claude Opus 5.6 and Sonnet 5.6).
+        # Claude Code's floor is 2.1.354 (Opus 5.6 / Sonnet 5.6); ceiling tracks the launch-checked 2.1.358 release.
         self.assertEqual(RUNTIMES["claude"]["floor"], (2, 1, 354))
-        self.assertEqual(RUNTIMES["claude"]["ceiling"], (2, 1, 354))
+        self.assertEqual(RUNTIMES["claude"]["ceiling"], (2, 1, 358))
         self.assertEqual(RUNTIMES["codex"]["floor"], (0, 160, 0))
-        self.assertEqual(RUNTIMES["codex"]["ceiling"], (0, 162, 0), "the newest gated Codex release")
+        self.assertEqual(RUNTIMES["codex"]["ceiling"], (0, 180, 0), "the newest gated Codex release")
+        self.assertEqual(RUNTIMES["agy"]["ceiling"], (1, 6, 4))
+        self.assertEqual(RUNTIMES["opencode"]["ceiling"], (2, 6, 7))
+        self.assertEqual(RUNTIMES["kimi"]["ceiling"], (2, 11, 0))
+        self.assertEqual(RUNTIMES["qwen"]["ceiling"], (0, 31, 1))
+        self.assertEqual(RUNTIMES["mcode"]["ceiling"], (0, 9, 2))
         self.assertEqual(claude_transport.MINIMUM_VERSION, RUNTIMES["claude"]["floor"])
 
     def test_codex_below_the_floor_or_unreadable_is_refused(self):
@@ -321,12 +326,12 @@ class TestedVersionTests(unittest.TestCase):
         emitted = []
         with logged() as log:
             for _ in range(2):
-                requests, error = self.codex_connect("angelo_blender/0.171.0 (Mac OS; arm64)", emitted)
+                requests, error = self.codex_connect("angelo_blender/0.181.0 (Mac OS; arm64)", emitted)
                 self.assertEqual(requests[:2], ["initialize", "account/read"])  # Not refused: the next request was made.
                 self.assertIn("billing mode", error)  # The fixture is not signed in; that is its own, later check.
         self.assertEqual(emitted, [], "No row: no notice, warning or downgrade advice")
         self.assertEqual(len(log.getvalue().splitlines()), 1)
-        self.assertIn("Codex 0.171.0 is newer than the version Angelo's gates ran on", log.getvalue())
+        self.assertIn("Codex 0.181.0 is newer than the version Angelo's gates ran on", log.getvalue())
 
     def test_claude_start_accepts_a_newer_runtime_and_refuses_an_older_one(self):
         for output, lines in ((TESTED, 0), (NEWER, 1), ("3.0.0 (Claude Code)\n", 1)):

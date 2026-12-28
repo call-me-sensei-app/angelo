@@ -13,6 +13,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <exception>
 
 #include "BLI_listbase_iterator.hh"
 #include "BLI_string_utf8.hh"
@@ -149,8 +150,21 @@ static ImBuf *load_pixels(
                            reinterpret_cast<uchar *>(ibuf->byte_data_for_write());
   void *ibuf_data = rect + ((stride_t(height) - 1) * ibuf_ystride);
 
-  bool ok = in->read_image(
-      0, 0, 0, channels, format, ibuf_data, ibuf_xstride, -ibuf_ystride, AutoStride);
+  bool ok = false;
+  try {
+    ok = in->read_image(
+        0, 0, 0, channels, format, ibuf_data, ibuf_xstride, -ibuf_ystride, AutoStride);
+  }
+  catch (const std::exception &e) {
+    CLOG_ERROR(&LOG_READ, "OpenImageIO read threw exception: %s", e.what());
+    IMB_freeImBuf(ibuf);
+    return nullptr;
+  }
+  catch (...) {
+    CLOG_ERROR(&LOG_READ, "OpenImageIO read threw unknown exception");
+    IMB_freeImBuf(ibuf);
+    return nullptr;
+  }
   if (!ok) {
     CLOG_ERROR(&LOG_READ, "OpenImageIO read failed: %s", in->geterror().c_str());
 
@@ -296,12 +310,20 @@ static unique_ptr<ImageInput> get_oiio_reader(const char *format,
 
 bool imb_oiio_check(const uchar *mem, size_t mem_size, const char *file_format)
 {
-  ImageSpec config, spec;
-
-  /* This memory proxy must remain alive for the full duration of the read. */
-  Filesystem::IOMemReader mem_reader(cspan<uchar>(mem, mem_size));
-  unique_ptr<ImageInput> in = ImageInput::create(file_format);
-  return in && in->valid_file(&mem_reader);
+  try {
+    /* This memory proxy must remain alive for the full duration of the read. */
+    Filesystem::IOMemReader mem_reader(cspan<uchar>(mem, mem_size));
+    unique_ptr<ImageInput> in = ImageInput::create(file_format);
+    return in && in->valid_file(&mem_reader);
+  }
+  catch (const std::exception &e) {
+    CLOG_ERROR(&LOG_READ, "OpenImageIO check threw exception: %s", e.what());
+    return false;
+  }
+  catch (...) {
+    CLOG_ERROR(&LOG_READ, "OpenImageIO check threw unknown exception");
+    return false;
+  }
 }
 
 ImBuf *imb_oiio_read(const ReadContext &ctx,
@@ -309,14 +331,24 @@ ImBuf *imb_oiio_read(const ReadContext &ctx,
                      ImFileColorSpace &r_colorspace,
                      ImageSpec &r_newspec)
 {
-  /* This memory proxy must remain alive for the full duration of the read. */
-  Filesystem::IOMemReader mem_reader(cspan<uchar>(ctx.mem_start, ctx.mem_size));
-  unique_ptr<ImageInput> in = get_oiio_reader(ctx.file_format, config, mem_reader, r_newspec);
-  if (!in) {
+  try {
+    /* This memory proxy must remain alive for the full duration of the read. */
+    Filesystem::IOMemReader mem_reader(cspan<uchar>(ctx.mem_start, ctx.mem_size));
+    unique_ptr<ImageInput> in = get_oiio_reader(ctx.file_format, config, mem_reader, r_newspec);
+    if (!in) {
+      return nullptr;
+    }
+
+    return get_oiio_ibuf(in.get(), ctx, r_colorspace);
+  }
+  catch (const std::exception &e) {
+    CLOG_ERROR(&LOG_READ, "OpenImageIO read threw exception: %s", e.what());
     return nullptr;
   }
-
-  return get_oiio_ibuf(in.get(), ctx, r_colorspace);
+  catch (...) {
+    CLOG_ERROR(&LOG_READ, "OpenImageIO read threw unknown exception");
+    return nullptr;
+  }
 }
 
 static void oiio_write_prepare(const ImageSpec &file_spec, ImageBuf &orig_buf, ImageBuf &final_buf)
@@ -383,61 +415,85 @@ static void oiio_write_prepare(const ImageSpec &file_spec, ImageBuf &orig_buf, I
 
 bool imb_oiio_write(const WriteContext &ctx, const char *filepath, const ImageSpec &file_spec)
 {
-  unique_ptr<ImageOutput> out = ImageOutput::create(ctx.file_format);
-  if (!out) {
+  try {
+    unique_ptr<ImageOutput> out = ImageOutput::create(ctx.file_format);
+    if (!out) {
+      return false;
+    }
+
+    ImageBuf orig_buf(ctx.mem_spec, ctx.mem_span);
+    ImageBuf final_buf{};
+
+    oiio_write_prepare(file_spec, orig_buf, final_buf);
+
+    bool write_ok = false;
+    bool close_ok = false;
+    if (out->open(filepath, file_spec)) {
+      write_ok = final_buf.write(out.get());
+      close_ok = out->close();
+    }
+
+    const bool all_ok = write_ok && close_ok;
+    if (!all_ok) {
+      CLOG_ERROR(&LOG_WRITE, "OpenImageIO write failed: %s", out->geterror().c_str());
+      errno = 0; /* Prevent higher level layers from calling `perror` unnecessarily. */
+    }
+
+    return all_ok;
+  }
+  catch (const std::exception &e) {
+    CLOG_ERROR(&LOG_WRITE, "OpenImageIO write threw exception: %s", e.what());
+    errno = 0;
     return false;
   }
-
-  ImageBuf orig_buf(ctx.mem_spec, ctx.mem_span);
-  ImageBuf final_buf{};
-
-  oiio_write_prepare(file_spec, orig_buf, final_buf);
-
-  bool write_ok = false;
-  bool close_ok = false;
-  if (out->open(filepath, file_spec)) {
-    write_ok = final_buf.write(out.get());
-    close_ok = out->close();
+  catch (...) {
+    CLOG_ERROR(&LOG_WRITE, "OpenImageIO write threw unknown exception");
+    errno = 0;
+    return false;
   }
-
-  const bool all_ok = write_ok && close_ok;
-  if (!all_ok) {
-    CLOG_ERROR(&LOG_WRITE, "OpenImageIO write failed: %s", out->geterror().c_str());
-    errno = 0; /* Prevent higher level layers from calling `perror` unnecessarily. */
-  }
-
-  return all_ok;
 }
 
 Vector<uint8_t> imb_oiio_write_buffer(const WriteContext &ctx, const ImageSpec &file_spec)
 {
-  unique_ptr<ImageOutput> out = ImageOutput::create(ctx.file_format);
-  if (!out) {
+  try {
+    unique_ptr<ImageOutput> out = ImageOutput::create(ctx.file_format);
+    if (!out) {
+      return {};
+    }
+
+    ImageBuf orig_buf(ctx.mem_spec, ctx.mem_span);
+    ImageBuf final_buf{};
+
+    oiio_write_prepare(file_spec, orig_buf, final_buf);
+
+    MemoryBufferWriter writer;
+    out->set_ioproxy(&writer);
+
+    bool write_ok = false;
+    bool close_ok = false;
+    if (out->open("", file_spec)) {
+      write_ok = final_buf.write(out.get());
+      close_ok = out->close();
+    }
+    const bool all_ok = write_ok && close_ok;
+    if (!all_ok) {
+      CLOG_ERROR(&LOG_WRITE, "OpenImageIO write failed: %s", out->geterror().c_str());
+      errno = 0; /* Prevent higher level layers from calling `perror` unnecessarily. */
+      return {};
+    }
+
+    return std::move(writer.buffer);
+  }
+  catch (const std::exception &e) {
+    CLOG_ERROR(&LOG_WRITE, "OpenImageIO write threw exception: %s", e.what());
+    errno = 0;
     return {};
   }
-
-  ImageBuf orig_buf(ctx.mem_spec, ctx.mem_span);
-  ImageBuf final_buf{};
-
-  oiio_write_prepare(file_spec, orig_buf, final_buf);
-
-  MemoryBufferWriter writer;
-  out->set_ioproxy(&writer);
-
-  bool write_ok = false;
-  bool close_ok = false;
-  if (out->open("", file_spec)) {
-    write_ok = final_buf.write(out.get());
-    close_ok = out->close();
-  }
-  const bool all_ok = write_ok && close_ok;
-  if (!all_ok) {
-    CLOG_ERROR(&LOG_WRITE, "OpenImageIO write failed: %s", out->geterror().c_str());
-    errno = 0; /* Prevent higher level layers from calling `perror` unnecessarily. */
+  catch (...) {
+    CLOG_ERROR(&LOG_WRITE, "OpenImageIO write threw unknown exception");
+    errno = 0;
     return {};
   }
-
-  return std::move(writer.buffer);
 }
 
 WriteContext imb_create_write_context(const char *file_format,

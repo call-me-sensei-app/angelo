@@ -2019,6 +2019,424 @@ int32_t angelo_gpu_sim_cuda_proc_dag(const AngeloProcDagOpDesc *d, const float *
   return ok ? ANGELO_GPUSIM_BACKEND_CUDA : -23;
 }
 
+/* ==================== v4.0.0 CUDA / AMD HIP KERNELS ==================== */
+
+__device__ static inline float cu_clamp01(float v)
+{
+  return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+}
+
+__device__ static inline float cu_ww_ramp(float val, float lo, float hi)
+{
+  return cu_clamp01((val - lo) / fmaxf(1e-5f, hi - lo));
+}
+
+__global__ static void cu_whitewater_eval(
+    const float *liq_pos, const float *liq_vel,
+    const int32_t *cell_head, const int32_t *cell_next,
+    float *out_score, int32_t *out_kind, float *out_nrm,
+    int32_t np, float h, float inv_h, float h2,
+    float ta_lo, float ta_hi, float wc_lo, float wc_hi, float ke_lo, float ke_hi)
+{
+  int32_t i = int32_t(blockIdx.x * blockDim.x + threadIdx.x);
+  if (i >= np) return;
+  float px = liq_pos[i * 3 + 0], py = liq_pos[i * 3 + 1], pz = liq_pos[i * 3 + 2];
+  float vx = liq_vel[i * 3 + 0], vy = liq_vel[i * 3 + 1], vz = liq_vel[i * 3 + 2];
+  float speed2 = vx * vx + vy * vy + vz * vz;
+  float ke_pot = cu_ww_ramp(speed2, ke_lo, ke_hi);
+  int32_t cx0 = int32_t(floorf(px * inv_h));
+  int32_t cy0 = int32_t(floorf(py * inv_h));
+  int32_t cz0 = int32_t(floorf(pz * inv_h));
+  float vdiff_sum = 0.0f, nx = 0.0f, ny = 0.0f, nz = 0.0f;
+  int32_t nbr_count = 0;
+  for (int32_t dz = -1; dz <= 1; ++dz) {
+    for (int32_t dy = -1; dy <= 1; ++dy) {
+      for (int32_t dx = -1; dx <= 1; ++dx) {
+        uint32_t hsh = (uint32_t(cx0 + dx) * 73856093u ^ uint32_t(cy0 + dy) * 19349663u ^ uint32_t(cz0 + dz) * 83492791u) & 16383u;
+        int32_t j = cell_head[hsh];
+        int32_t guard = 0;
+        while (j >= 0 && guard < 48) {
+          if (j != i) {
+            float rx = px - liq_pos[j * 3 + 0];
+            float ry = py - liq_pos[j * 3 + 1];
+            float rz = pz - liq_pos[j * 3 + 2];
+            float r2 = rx * rx + ry * ry + rz * rz;
+            if (r2 > 1e-10f && r2 < h2) {
+              float r = sqrtf(r2);
+              float inv_r = 1.0f / r;
+              float w = 1.0f - r * inv_h;
+              float dvx = vx - liq_vel[j * 3 + 0];
+              float dvy = vy - liq_vel[j * 3 + 1];
+              float dvz = vz - liq_vel[j * 3 + 2];
+              float dvm = sqrtf(dvx * dvx + dvy * dvy + dvz * dvz);
+              float align = (dvm > 1e-5f) ? (1.0f - (dvx * rx + dvy * ry + dvz * rz) * inv_r / dvm) : 0.0f;
+              vdiff_sum += dvm * fmaxf(0.0f, align) * w;
+              nx += rx * inv_r * w; ny += ry * inv_r * w; nz += rz * inv_r * w;
+              nbr_count++;
+            }
+          }
+          j = cell_next[j];
+          ++guard;
+        }
+      }
+    }
+  }
+  float nlen = sqrtf(nx * nx + ny * ny + nz * nz);
+  if (nlen > 1e-5f) { nx /= nlen; ny /= nlen; nz /= nlen; } else { nz = 1.0f; }
+  out_nrm[i * 3 + 0] = nx; out_nrm[i * 3 + 1] = ny; out_nrm[i * 3 + 2] = nz;
+  float curv_sum = 0.0f;
+  float v_dot_n = vx * nx + vy * ny + vz * nz;
+  if (nbr_count < 14 && v_dot_n > 0.0f) {
+    curv_sum = (1.0f - float(nbr_count) / 14.0f) * fmaxf(0.0f, nz) * (0.4f + v_dot_n);
+  }
+  float ta_pot = cu_ww_ramp(vdiff_sum, ta_lo, ta_hi);
+  float wc_pot = cu_ww_ramp(curv_sum, wc_lo, wc_hi);
+  out_score[i] = ke_pot * (0.65f * ta_pot + 0.85f * wc_pot) + 0.25f * wc_pot;
+  out_kind[i] = (nbr_count <= 5 && (vz > 0.25f || speed2 > ke_hi)) ? 1 : (nbr_count >= 16 ? 2 : 0);
+}
+
+int32_t angelo_gpu_sim_cuda_whitewater(const AngeloWhitewaterDesc *d,
+                                       const float *liq_pos,
+                                       const float *liq_vel,
+                                       float *out_ww_pos,
+                                       float *out_ww_vel,
+                                       int32_t *out_ww_type,
+                                       float *out_ww_life,
+                                       int32_t *out_ww_count)
+{
+  if (!angelo_gpu_sim_cuda_available(nullptr, 0, nullptr)) return -20;
+  const int32_t np = d->num_liquid;
+  const float h = fmaxf(0.02f, d->h);
+  const float inv_h = 1.0f / h;
+  const uint32_t kHS = 16384u;
+  std::vector<int32_t> head(kHS, -1), next_p(size_t(np), -1);
+  auto safe_cell = [](float v, float ih) -> int32_t {
+    if (!std::isfinite(v) || !std::isfinite(ih)) return 0;
+    float s = v * ih;
+    if (!std::isfinite(s)) return 0;
+    return static_cast<int32_t>(fmaxf(-100000.0f, fminf(100000.0f, floorf(s))));
+  };
+  for (int32_t i = 0; i < np; ++i) {
+    int32_t cx = safe_cell(liq_pos[i * 3 + 0], inv_h);
+    int32_t cy = safe_cell(liq_pos[i * 3 + 1], inv_h);
+    int32_t cz = safe_cell(liq_pos[i * 3 + 2], inv_h);
+    uint32_t b = (uint32_t(cx) * 73856093u ^ uint32_t(cy) * 19349663u ^ uint32_t(cz) * 83492791u) & (kHS - 1u);
+    next_p[i] = head[b]; head[b] = i;
+  }
+  const size_t p3b = size_t(np) * 3 * sizeof(float);
+  const size_t i1b = size_t(np) * sizeof(int32_t);
+  const size_t f1b = size_t(np) * sizeof(float);
+  const size_t hb = kHS * sizeof(int32_t);
+  float *dpos = nullptr, *dvel = nullptr, *dscore = nullptr, *dnrm = nullptr;
+  int32_t *dhead = nullptr, *dnext = nullptr, *dkind = nullptr;
+  auto free_all = [&]() {
+    auto &pool = cuda_pool();
+    if (dpos) pool.release(dpos, p3b);
+    if (dvel) pool.release(dvel, p3b);
+    if (dhead) pool.release(dhead, hb);
+    if (dnext) pool.release(dnext, i1b);
+    if (dscore) pool.release(dscore, f1b);
+    if (dkind) pool.release(dkind, i1b);
+    if (dnrm) pool.release(dnrm, p3b);
+  };
+  dpos = static_cast<float *>(cuda_pool().acquire(p3b));
+  dvel = static_cast<float *>(cuda_pool().acquire(p3b));
+  dhead = static_cast<int32_t *>(cuda_pool().acquire(hb));
+  dnext = static_cast<int32_t *>(cuda_pool().acquire(i1b));
+  dscore = static_cast<float *>(cuda_pool().acquire(f1b));
+  dkind = static_cast<int32_t *>(cuda_pool().acquire(i1b));
+  dnrm = static_cast<float *>(cuda_pool().acquire(p3b));
+  if (!dpos || !dvel || !dhead || !dnext || !dscore || !dkind || !dnrm) { free_all(); return -21; }
+  if (cudaMemcpy(dpos, liq_pos, p3b, cudaMemcpyHostToDevice) != cudaSuccess ||
+      cudaMemcpy(dvel, liq_vel, p3b, cudaMemcpyHostToDevice) != cudaSuccess ||
+      cudaMemcpy(dhead, head.data(), hb, cudaMemcpyHostToDevice) != cudaSuccess ||
+      cudaMemcpy(dnext, next_p.data(), i1b, cudaMemcpyHostToDevice) != cudaSuccess) {
+    free_all(); return -21;
+  }
+  const float ta_lo = fmaxf(0.05f, d->trapped_air_thresh);
+  const float wc_lo = fmaxf(0.05f, d->wave_crest_thresh);
+  const float ke_lo = fmaxf(0.05f, d->kinetic_thresh);
+  cu_whitewater_eval<<<(np + 255) / 256, 256>>>(
+      dpos, dvel, dhead, dnext, dscore, dkind, dnrm,
+      np, h, inv_h, h * h, ta_lo, ta_lo * 2.6f, wc_lo, wc_lo * 2.5f, ke_lo, ke_lo * 3.0f);
+  std::vector<float> scores(static_cast<size_t>(np)), nrms(static_cast<size_t>(np) * 3);
+  std::vector<int32_t> kinds(static_cast<size_t>(np));
+  bool ok = (cudaGetLastError() == cudaSuccess && cudaDeviceSynchronize() == cudaSuccess &&
+             cudaMemcpy(scores.data(), dscore, f1b, cudaMemcpyDeviceToHost) == cudaSuccess &&
+             cudaMemcpy(kinds.data(), dkind, i1b, cudaMemcpyDeviceToHost) == cudaSuccess &&
+             cudaMemcpy(nrms.data(), dnrm, p3b, cudaMemcpyDeviceToHost) == cudaSuccess);
+  free_all();
+  if (!ok) return -23;
+  int32_t count = 0;
+  const int32_t max_ww = d->max_whitewater;
+  const float dt = fmaxf(1e-4f, d->dt);
+  const int32_t steps = std::max(1, std::min(16, d->advect_steps));
+  const float drag = fmaxf(0.0f, fminf(1.0f, d->drag));
+  const float buoy = fmaxf(0.0f, d->foam_buoyancy);
+  for (int32_t i = 0; i < np && count < max_ww; ++i) {
+    float sc = scores[i];
+    if (sc < 0.08f) continue;
+    int32_t n_emit = std::min(max_ww - count, std::max(1, int32_t(roundf(sc * 3.0f))));
+    for (int32_t k = 0; k < n_emit; ++k) {
+      uint32_t hs = uint32_t(i * 2654435761u) ^ uint32_t((k + 1) * 2246822519u);
+      float px = liq_pos[i * 3 + 0] + ((float(hs & 1023u) / 1023.0f) - 0.5f) * h * 0.45f + nrms[i * 3 + 0] * (h * 0.12f);
+      float py = liq_pos[i * 3 + 1] + ((float((hs >> 10) & 1023u) / 1023.0f) - 0.5f) * h * 0.45f + nrms[i * 3 + 1] * (h * 0.12f);
+      float pz = liq_pos[i * 3 + 2] + ((float((hs >> 20) & 1023u) / 1023.0f) - 0.5f) * h * 0.35f + nrms[i * 3 + 2] * (h * 0.12f);
+      float vx = liq_vel[i * 3 + 0] + nrms[i * 3 + 0] * (0.25f * sc);
+      float vy = liq_vel[i * 3 + 1] + nrms[i * 3 + 1] * (0.25f * sc);
+      float vz = liq_vel[i * 3 + 2] + nrms[i * 3 + 2] * (0.35f * sc);
+      int32_t kind = kinds[i];
+      for (int32_t s = 0; s < steps; ++s) {
+        if (kind == 1) { vz -= 9.81f * dt; vx *= (1.0f - drag * 0.15f); vy *= (1.0f - drag * 0.15f); }
+        else if (kind == 2) { vz += buoy * 4.5f * dt; vx *= (1.0f - drag * 0.45f); vy *= (1.0f - drag * 0.45f); }
+        else { vx *= (1.0f - drag * 0.35f); vy *= (1.0f - drag * 0.35f); vz *= (1.0f - drag * 0.65f); }
+        px = fmaxf(d->domain_min[0], fminf(d->domain_max[0], px + vx * dt));
+        py = fmaxf(d->domain_min[1], fminf(d->domain_max[1], py + vy * dt));
+        pz = fmaxf(d->domain_min[2], fminf(d->domain_max[2], pz + vz * dt));
+      }
+      out_ww_pos[count * 3 + 0] = px; out_ww_pos[count * 3 + 1] = py; out_ww_pos[count * 3 + 2] = pz;
+      out_ww_vel[count * 3 + 0] = vx; out_ww_vel[count * 3 + 1] = vy; out_ww_vel[count * 3 + 2] = vz;
+      out_ww_type[count] = kind;
+      out_ww_life[count] = fmaxf(0.0f, fminf(1.0f, 0.35f + 0.65f * sc));
+      ++count;
+    }
+  }
+  *out_ww_count = count;
+  return ANGELO_GPUSIM_BACKEND_CUDA;
+}
+
+__device__ static inline float cu_pbr_blend(float dst, float src, int32_t mode)
+{
+  if (mode == 1) return dst * src;
+  if (mode == 2) return cu_clamp01(dst + src);
+  if (mode == 3) return 1.0f - (1.0f - dst) * (1.0f - src);
+  if (mode == 4) return (dst < 0.5f) ? (2.0f * dst * src) : (1.0f - 2.0f * (1.0f - dst) * (1.0f - src));
+  return src;
+}
+
+__global__ static void cu_pbr_dirty_tiles(
+    const int32_t *dirty_tiles, const AngeloPbrLayerDesc *layers,
+    const float *curv_map, const float *ao_map, const float *thick_map, const float *world_up_map,
+    const float *paint_rgba, const float *paint_rmh,
+    float *out_color, float *out_rough, float *out_metal, float *out_height,
+    int32_t res, int32_t ts, int32_t n_tiles, int32_t n_layers, int32_t n_slots,
+    float base_r, float base_g, float base_b, float base_rough, float base_metal, float base_height)
+{
+  int32_t ti = int32_t(blockIdx.z);
+  if (ti >= n_tiles) return;
+  int32_t lx = int32_t(blockIdx.x * blockDim.x + threadIdx.x);
+  int32_t ly = int32_t(blockIdx.y * blockDim.y + threadIdx.y);
+  if (lx >= ts || ly >= ts) return;
+  int32_t x = dirty_tiles[ti * 2 + 0] * ts + lx;
+  int32_t y = dirty_tiles[ti * 2 + 1] * ts + ly;
+  if (x < 0 || y < 0 || x >= res || y >= res) return;
+
+  size_t idx = size_t(y) * size_t(res) + size_t(x);
+  size_t n_px = size_t(res) * size_t(res);
+  float v_norm = float(y) / float(max(1, res - 1));
+  float cr = base_r, cg = base_g, cb = base_b, rgh = base_rough, mtl = base_metal, hgt = base_height;
+  for (int32_t li = 0; li < n_layers; ++li) {
+    AngeloPbrLayerDesc L = layers[li];
+    float mask = 1.0f;
+    float thr = cu_clamp01(L.mask_threshold), ctr = fmaxf(0.05f, L.mask_contrast);
+    if (L.mask_kind == 1 && curv_map) mask = cu_clamp01(((curv_map[idx] - thr) / fmaxf(0.05f, 1.0f - thr)) * ctr);
+    else if (L.mask_kind == 2 && ao_map) mask = cu_clamp01(((thr - ao_map[idx]) / fmaxf(0.05f, thr)) * ctr);
+    else if (L.mask_kind == 3 && thick_map) mask = cu_clamp01(thick_map[idx] * ctr);
+    else if (L.mask_kind == 4 && world_up_map) mask = cu_clamp01(((world_up_map[idx] - thr) / fmaxf(0.05f, 1.0f - thr)) * ctr);
+    else if (L.mask_kind == 5 && curv_map) {
+      float streak = 0.5f + 0.5f * sinf(float(x) * 0.23f + float(li) * 1.7f);
+      mask = cu_clamp01(((curv_map[idx] - thr * 0.85f) * (1.0f - 0.35f * v_norm) * (0.65f + 0.35f * streak)) * ctr);
+    }
+    if (L.mask_invert) mask = 1.0f - mask;
+    float sr = L.base_rgb[0], sg = L.base_rgb[1], sb = L.base_rgb[2];
+    float s_rgh = L.roughness, s_mtl = L.metallic, s_hgt = L.height_val;
+    if (L.has_paint_rgba && paint_rgba && L.paint_slot >= 0 && L.paint_slot < n_slots) {
+      size_t base = (size_t(L.paint_slot) * n_px + idx) * 4u;
+      sr = paint_rgba[base + 0]; sg = paint_rgba[base + 1]; sb = paint_rgba[base + 2];
+      mask *= cu_clamp01(paint_rgba[base + 3]);
+    }
+    if (L.has_paint_rmh && paint_rmh && L.paint_slot >= 0 && L.paint_slot < n_slots) {
+      size_t base = (size_t(L.paint_slot) * n_px + idx) * 4u;
+      s_rgh = paint_rmh[base + 0]; s_mtl = paint_rmh[base + 1]; s_hgt = paint_rmh[base + 2];
+    }
+    float alpha = cu_clamp01(mask * L.opacity);
+    if (L.blend_mode == 5) {
+      float band = fmaxf(0.01f, L.height_blend_contrast);
+      float hs = s_hgt + alpha, hd = hgt + (1.0f - alpha);
+      float mh = fmaxf(hs, hd) - band;
+      float ws = fmaxf(0.0f, hs - mh), wd = fmaxf(0.0f, hd - mh);
+      alpha = (ws + wd > 1e-6f) ? (ws / (ws + wd)) : alpha;
+    }
+    if (alpha <= 1e-6f) continue;
+    float inv_a = 1.0f - alpha;
+    cr = cu_clamp01(cr * inv_a + cu_pbr_blend(cr, sr, L.blend_mode) * alpha);
+    cg = cu_clamp01(cg * inv_a + cu_pbr_blend(cg, sg, L.blend_mode) * alpha);
+    cb = cu_clamp01(cb * inv_a + cu_pbr_blend(cb, sb, L.blend_mode) * alpha);
+    rgh = cu_clamp01(rgh * inv_a + cu_pbr_blend(rgh, s_rgh, L.blend_mode) * alpha);
+    mtl = cu_clamp01(mtl * inv_a + cu_pbr_blend(mtl, s_mtl, L.blend_mode) * alpha);
+    hgt = cu_clamp01(hgt * inv_a + cu_pbr_blend(hgt, s_hgt, L.blend_mode) * alpha);
+  }
+  out_color[idx * 3 + 0] = cr; out_color[idx * 3 + 1] = cg; out_color[idx * 3 + 2] = cb;
+  out_rough[idx] = rgh; out_metal[idx] = mtl; out_height[idx] = hgt;
+}
+
+__global__ static void cu_pbr_dirty_normals(
+    const int32_t *norm_tiles, const float *in_height, float *out_normal,
+    int32_t res, int32_t ts, int32_t n_tiles, float nrm_str)
+{
+  int32_t ti = int32_t(blockIdx.z);
+  if (ti >= n_tiles) return;
+  int32_t lx = int32_t(blockIdx.x * blockDim.x + threadIdx.x);
+  int32_t ly = int32_t(blockIdx.y * blockDim.y + threadIdx.y);
+  if (lx >= ts || ly >= ts) return;
+  int32_t x = norm_tiles[ti * 2 + 0] * ts + lx;
+  int32_t y = norm_tiles[ti * 2 + 1] * ts + ly;
+  if (x < 0 || y < 0 || x >= res || y >= res) return;
+  int32_t xm = max(0, x - 1), xp = min(res - 1, x + 1);
+  int32_t ym = max(0, y - 1), yp = min(res - 1, y + 1);
+  float dhx = (in_height[size_t(y) * res + xp] - in_height[size_t(y) * res + xm]) * nrm_str;
+  float dhy = (in_height[size_t(yp) * res + x] - in_height[size_t(ym) * res + x]) * nrm_str;
+  float inv_l = rsqrtf(dhx * dhx + dhy * dhy + 1.0f);
+  size_t idx = size_t(y) * size_t(res) + size_t(x);
+  out_normal[idx * 3 + 0] = cu_clamp01(0.5f * (-dhx * inv_l) + 0.5f);
+  out_normal[idx * 3 + 1] = cu_clamp01(0.5f * (-dhy * inv_l) + 0.5f);
+  out_normal[idx * 3 + 2] = cu_clamp01(0.5f * inv_l + 0.5f);
+}
+
+int32_t angelo_gpu_sim_cuda_pbr_dirty_tiles(const AngeloPbrDirtyTilesDesc *d,
+                                            const int32_t *dirty_tiles,
+                                            const AngeloPbrLayerDesc *layers,
+                                            const float *curv_map,
+                                            const float *ao_map,
+                                            const float *thick_map,
+                                            const float *world_up_map,
+                                            const float *paint_rgba_stack,
+                                            const float *paint_rmh_stack,
+                                            float *inout_color_rgb,
+                                            float *inout_rough,
+                                            float *inout_metal,
+                                            float *inout_height,
+                                            float *inout_normal_rgb)
+{
+  if (!angelo_gpu_sim_cuda_available(nullptr, 0, nullptr)) return -20;
+  const int32_t res = d->resolution;
+  const int32_t ts = std::max(16, d->tile_size);
+  const int32_t tiles_per_side = (res + ts - 1) / ts;
+  /* Deduplicate valid dirty tiles and build disjoint 1-ring normal tiles (zero parallel write races). */
+  std::vector<uint8_t> dirty_seen(size_t(tiles_per_side) * size_t(tiles_per_side), 0);
+  std::vector<uint8_t> norm_seen(size_t(tiles_per_side) * size_t(tiles_per_side), 0);
+  std::vector<int32_t> valid_dt, norm_dt;
+  valid_dt.reserve(size_t(d->num_dirty_tiles) * 2);
+  for (int32_t i = 0; i < d->num_dirty_tiles; ++i) {
+    int32_t tx = dirty_tiles[i * 2 + 0], ty = dirty_tiles[i * 2 + 1];
+    if (tx < 0 || ty < 0 || tx >= tiles_per_side || ty >= tiles_per_side) continue;
+    size_t k = size_t(ty) * size_t(tiles_per_side) + size_t(tx);
+    if (!dirty_seen[k]) {
+      dirty_seen[k] = 1;
+      valid_dt.push_back(tx);
+      valid_dt.push_back(ty);
+      for (int32_t oy = -1; oy <= 1; ++oy) {
+        for (int32_t ox = -1; ox <= 1; ++ox) {
+          int32_t nx = tx + ox, ny = ty + oy;
+          if (nx < 0 || ny < 0 || nx >= tiles_per_side || ny >= tiles_per_side) continue;
+          size_t nk = size_t(ny) * size_t(tiles_per_side) + size_t(nx);
+          if (!norm_seen[nk]) {
+            norm_seen[nk] = 1;
+            norm_dt.push_back(nx);
+            norm_dt.push_back(ny);
+          }
+        }
+      }
+    }
+  }
+  const int32_t n_tiles = static_cast<int32_t>(valid_dt.size() / 2);
+  const int32_t n_norm_tiles = static_cast<int32_t>(norm_dt.size() / 2);
+  if (n_tiles < 1) return ANGELO_GPUSIM_BACKEND_CUDA;
+  const size_t n_px = size_t(res) * size_t(res);
+  const size_t sb = n_px * sizeof(float), rb = n_px * 3 * sizeof(float);
+  const size_t dtb = size_t(n_tiles) * 2 * sizeof(int32_t);
+  const size_t ntb = size_t(n_norm_tiles) * 2 * sizeof(int32_t);
+  const size_t lb = size_t(d->num_layers) * sizeof(AngeloPbrLayerDesc);
+  const size_t pb = (d->num_paint_slots > 0) ? (size_t(d->num_paint_slots) * n_px * 4 * sizeof(float)) : 0;
+
+  int32_t *ddt = nullptr, *dnt = nullptr; AngeloPbrLayerDesc *dlay = nullptr;
+  float *dc = nullptr, *dao = nullptr, *dth = nullptr, *dwu = nullptr, *dpr = nullptr, *dpm = nullptr;
+  float *dcol = nullptr, *drgh = nullptr, *dmtl = nullptr, *dhgt = nullptr, *dnrm = nullptr;
+  auto free_all = [&]() {
+    auto &pool = cuda_pool();
+    if (ddt) pool.release(ddt, dtb);
+    if (dnt) pool.release(dnt, ntb);
+    if (dlay) pool.release(dlay, lb);
+    if (dc) pool.release(dc, sb);
+    if (dao) pool.release(dao, sb);
+    if (dth) pool.release(dth, sb);
+    if (dwu) pool.release(dwu, sb);
+    if (dpr) pool.release(dpr, pb);
+    if (dpm) pool.release(dpm, pb);
+    if (dcol) pool.release(dcol, rb);
+    if (drgh) pool.release(drgh, sb);
+    if (dmtl) pool.release(dmtl, sb);
+    if (dhgt) pool.release(dhgt, sb);
+    if (dnrm) pool.release(dnrm, rb);
+  };
+  ddt = static_cast<int32_t *>(cuda_pool().acquire(dtb));
+  if (inout_normal_rgb && n_norm_tiles > 0) dnt = static_cast<int32_t *>(cuda_pool().acquire(ntb));
+  dlay = static_cast<AngeloPbrLayerDesc *>(cuda_pool().acquire(lb));
+  dcol = static_cast<float *>(cuda_pool().acquire(rb));
+  drgh = static_cast<float *>(cuda_pool().acquire(sb));
+  dmtl = static_cast<float *>(cuda_pool().acquire(sb));
+  dhgt = static_cast<float *>(cuda_pool().acquire(sb));
+  if (curv_map) dc = static_cast<float *>(cuda_pool().acquire(sb));
+  if (ao_map) dao = static_cast<float *>(cuda_pool().acquire(sb));
+  if (thick_map) dth = static_cast<float *>(cuda_pool().acquire(sb));
+  if (world_up_map) dwu = static_cast<float *>(cuda_pool().acquire(sb));
+  if (paint_rgba_stack && pb) dpr = static_cast<float *>(cuda_pool().acquire(pb));
+  if (paint_rmh_stack && pb) dpm = static_cast<float *>(cuda_pool().acquire(pb));
+  if (inout_normal_rgb) dnrm = static_cast<float *>(cuda_pool().acquire(rb));
+  if (!ddt || !dlay || !dcol || !drgh || !dmtl || !dhgt ||
+      (inout_normal_rgb && (!dnrm || !dnt)) ||
+      (curv_map && !dc) || (ao_map && !dao) || (thick_map && !dth) || (world_up_map && !dwu) ||
+      (paint_rgba_stack && pb && !dpr) || (paint_rmh_stack && pb && !dpm))
+  {
+    free_all();
+    return -21;
+  }
+  bool up = (cudaMemcpy(ddt, valid_dt.data(), dtb, cudaMemcpyHostToDevice) == cudaSuccess &&
+             (!dnt || cudaMemcpy(dnt, norm_dt.data(), ntb, cudaMemcpyHostToDevice) == cudaSuccess) &&
+             cudaMemcpy(dlay, layers, lb, cudaMemcpyHostToDevice) == cudaSuccess &&
+             cudaMemcpy(dcol, inout_color_rgb, rb, cudaMemcpyHostToDevice) == cudaSuccess &&
+             cudaMemcpy(drgh, inout_rough, sb, cudaMemcpyHostToDevice) == cudaSuccess &&
+             cudaMemcpy(dmtl, inout_metal, sb, cudaMemcpyHostToDevice) == cudaSuccess &&
+             cudaMemcpy(dhgt, inout_height, sb, cudaMemcpyHostToDevice) == cudaSuccess &&
+             (!dc || cudaMemcpy(dc, curv_map, sb, cudaMemcpyHostToDevice) == cudaSuccess) &&
+             (!dao || cudaMemcpy(dao, ao_map, sb, cudaMemcpyHostToDevice) == cudaSuccess) &&
+             (!dth || cudaMemcpy(dth, thick_map, sb, cudaMemcpyHostToDevice) == cudaSuccess) &&
+             (!dwu || cudaMemcpy(dwu, world_up_map, sb, cudaMemcpyHostToDevice) == cudaSuccess) &&
+             (!dpr || cudaMemcpy(dpr, paint_rgba_stack, pb, cudaMemcpyHostToDevice) == cudaSuccess) &&
+             (!dpm || cudaMemcpy(dpm, paint_rmh_stack, pb, cudaMemcpyHostToDevice) == cudaSuccess) &&
+             (!dnrm || cudaMemcpy(dnrm, inout_normal_rgb, rb, cudaMemcpyHostToDevice) == cudaSuccess));
+  if (!up) { free_all(); return -21; }
+  dim3 blk(16, 16, 1);
+  dim3 grd((ts + 15) / 16, (ts + 15) / 16, n_tiles);
+  cu_pbr_dirty_tiles<<<grd, blk>>>(
+      ddt, dlay, dc, dao, dth, dwu, dpr, dpm, dcol, drgh, dmtl, dhgt,
+      res, ts, n_tiles, d->num_layers, d->num_paint_slots,
+      d->base_rgb[0], d->base_rgb[1], d->base_rgb[2], d->base_rough, d->base_metal, d->base_height);
+  if (dnrm && dnt) {
+    float nstr = (d->normal_strength > 0.0f) ? d->normal_strength : 2.4f;
+    dim3 grd_n((ts + 15) / 16, (ts + 15) / 16, n_norm_tiles);
+    cu_pbr_dirty_normals<<<grd_n, blk>>>(dnt, dhgt, dnrm, res, ts, n_norm_tiles, nstr);
+  }
+  bool ok = (cudaGetLastError() == cudaSuccess && cudaDeviceSynchronize() == cudaSuccess &&
+             cudaMemcpy(inout_color_rgb, dcol, rb, cudaMemcpyDeviceToHost) == cudaSuccess &&
+             cudaMemcpy(inout_rough, drgh, sb, cudaMemcpyDeviceToHost) == cudaSuccess &&
+             cudaMemcpy(inout_metal, dmtl, sb, cudaMemcpyDeviceToHost) == cudaSuccess &&
+             cudaMemcpy(inout_height, dhgt, sb, cudaMemcpyDeviceToHost) == cudaSuccess &&
+             (!dnrm || cudaMemcpy(inout_normal_rgb, dnrm, rb, cudaMemcpyDeviceToHost) == cudaSuccess));
+  free_all();
+  return ok ? ANGELO_GPUSIM_BACKEND_CUDA : -23;
+}
+
 }  // extern "C"
 
 #endif  /* ANGELO_GPUSIM_HAS_CUDA */

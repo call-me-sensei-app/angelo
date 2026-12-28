@@ -13,17 +13,32 @@ from . import (
 )
 from .ui_kit_field import FieldState
 from .ui_text import iface_, is_rtl, join, language, n_
+from .studios.gsplat_rig import card_section as gs_sec
 
 KIND = "game_dev"
 WIDTH = 440
 
 TITLE = n_("Game Dev Studio")
-SUBTITLE = n_("Cage PBR baking, UV/trim prep, LOD chains, collision hulls, preflight & live engine link.")
+SUBTITLE = n_("Cage PBR bake, UV/LOD/hulls, Live Link, VAT & animated 3DGS/4DGS splats.")
 CHIP_ACTIVE = n_("Target: {name}")
 CHIP_NONE = n_("Select a mesh object")
 CHIP_GN = n_("GeoNodes: {name}")
-TAB_ASSETS = n_("Assets & Bake")
-TAB_LINK = n_("Live Engine Link")
+TAB_ASSETS = n_("Assets")
+TAB_LINK = n_("Link")
+TAB_VAT = n_("VAT")
+TAB_BAKE_CAGE = n_("Cage")
+TAB_SHADERS = n_("Shaders")
+CAGE_HINT = n_("Marmoset-grade paintable normal skew & cage offset vertex groups, _low/_high matching & BVH miss preview.")
+SHADERS_HINT = n_("Translate Blender procedural shaders to UE5 HLSL/Python, Unity URP/HDRP, Godot 4 & Three.js TSL with auto fallback baking.")
+VAT_MODE_LABEL = n_("VAT Deformation Mode")
+GR_ENGINE_LABEL = n_("Game-Ready Target Engine")
+GR_DELIGHT_TOGGLE = n_("Surface-SH Albedo Delighting")
+GR_ENGINES = (
+    ("UNREAL", n_("Unreal 5 (ORM / DirectX)")),
+    ("UNITY_URP", n_("Unity URP (OpenGL)")),
+    ("UNITY_HDRP", n_("Unity HDRP (MaskMap)")),
+    ("GODOT", n_("Godot 4 (ORM / OpenGL)")),
+)
 PROFILE_LABEL = n_("Engine Profile")
 UV_LABEL = n_("UV / Trim Prep")
 HULL_LABEL = n_("Collision Hull Mode")
@@ -36,7 +51,19 @@ TOKEN_LABEL = n_("Auth Token (Optional)")
 TOKEN_PH = n_("Bearer token for Angelo Link recook")
 DONE = n_("Done")
 
-TABS = (("ASSETS", TAB_ASSETS), ("LIVE_LINK", TAB_LINK))
+TABS = (
+    ("ASSETS", TAB_ASSETS),
+    ("LIVE_LINK", TAB_LINK),
+    ("VAT_CLEANUP", TAB_VAT),
+    ("BAKE_CAGE", TAB_BAKE_CAGE),
+    ("SHADERS", TAB_SHADERS),
+    ("GSPLAT", gs_sec.TAB_GSPLAT),
+)
+VAT_MODES = (
+    ("SOFT_BODY", n_("Soft-Body / Cloth")),
+    ("RIGID_BODY", n_("Rigid-Body Destruction")),
+    ("FLUID_TOPOLOGY", n_("Changing-Topology Fluid")),
+)
 ENGINE_PROFILES = (
     ("UE5_HUMANOID", n_("Unreal 5")),
     ("UNITY_HUMANOID", n_("Unity")),
@@ -68,6 +95,9 @@ SLIDER_SPECS = {
     "lod_levels": ("lod_levels", 1, 4, 1),
     "lod_ratio": ("lod_ratio", 0.15, 0.85, 0.05),
     "max_hulls": ("max_hulls", 1, 24, 1),
+    "vat_frames": ("vat_frames", 8, 240, 8),
+    "target_faces": ("target_faces", 500, 25000, 500),
+    **gs_sec.GSPLAT_SLIDER_SPECS,
 }
 CHIP_DONE, CHIP_WARN, ERROR_KIND = "done", "needs_you", "error"  # i18n: status kinds
 SESSION = {"collapsed": None, "anchor": None}
@@ -86,12 +116,36 @@ class Snapshot:
     gn_modifier: str = ""
     default_output_dir: str = ""
     keep_clear: tuple = keep.NOTHING
+    splat_name: str = ""
+    splat_count: int = 0
+    splat_bound_mesh: str = ""
+    splat_has_rig: bool = False
+    splat_heatmap_on: bool = False
+    splat_topology_ok: bool = True
+    splat_sh_degree: int = 0
+    splat_scale_mode: str = ""
+    splat_scale_mult: float = 1.0
+    splat_opacity_mult: float = 1.0
+    mesh_has_uv: bool = False
+    mesh_tex_count: int = 0
+    scene_frame_start: int = 1
+    scene_frame_end: int = 24
+    default_gs_output_dir: str = ""
 
 
 class GameDevCard(kit.BaseCard):
     kind, modal, priority, cancel_action, outside_dismisses = KIND, False, 30, "done", False
     drag_action = "move"
-    scene_actions = frozenset({"cage_bake", "uv_prep", "lod_chain", "collision_hulls", "preflight", "inspect_link", "export_link"})
+    scene_actions = frozenset({
+        "cage_bake", "uv_prep", "lod_chain", "collision_hulls", "preflight",
+        "inspect_link", "export_link",
+        "vat_bake", "flipbook_pack", "livelink_v2", "ai_mesh_cleanup",
+        "game_ready_run", "game_ready_restore",
+        "cage_match", "cage_init", "cage_auto_unskew", "cage_preview_rays",
+        "shader_inspect", "shader_translate", "shader_bake", "shader_export",
+        "gs_mesh_to_anim", "gs_bind_captured", "gs_update_rig", "gs_heatmap",
+        "gs_optimize", "gs_unbind", "gs_remove", "gs_export_4dgs",
+    })
 
     def __init__(self, source):
         self.source = source
@@ -100,21 +154,51 @@ class GameDevCard(kit.BaseCard):
         self.uv_op = "LIGHTMAP_UV2"
         self.hull_mode = "CONVEX_DECOMPOSITION"
         self.link_engine = "ALL"
+        self.vat_mode = "SOFT_BODY"
+        self.gr_engine = "UNREAL"
+        self.gr_delight = True
         self.cage_offset = 0.05
         self.bake_res = 512
         self.lod_levels = 3
         self.lod_ratio = 0.50
         self.max_hulls = 8
+        self.vat_frames = 24
+        self.target_faces = 2500
         self.bake_impostor = False
         self.stream_glb = True
+        self.gs_sampling = "ADAPTIVE"
+        self.gs_scale_mode = "ANISOTROPIC"
+        self.gs_export_fmt = "SPZ_V2"
+        self.gs_target_splats = 35000
+        self.gs_silhouette = 0.75
+        self.gs_keep_ratio = 0.50
+        self.gs_scale_mult = 1.0
+        self.gs_opacity_mult = 1.0
+        self.gs_attach_rig = True
+        self.gs_relight = True
+        self.gs_hide_source = False
+        self.gs_frame_start = 1
+        self.gs_frame_end = 24
+        self.gs_overwrite = False
+        self.gs_confirm_remove = False
         self.modifier_field = FieldState()
         self.output_field = FieldState()
+        self.gs_output_field = FieldState()
         self.token_field = FieldState(secret=True)
-        self._fields = {"modifier": self.modifier_field, "output": self.output_field, "token": self.token_field}
+        self._fields = {
+            "modifier": self.modifier_field,
+            "output": self.output_field,
+            "gs_output": self.gs_output_field,
+            "token": self.token_field,
+        }
         self._seeded_output = False
+        self._seeded_gs_output = False
+        self._seeded_gs_frames = False
+        self._synced_splat_key = ""
         self.open_choice = None
         self.status = None
         self.error = ""
+        self.error_body = ""
         self._version = 0
         self.fold = card_fold.Fold(SESSION["collapsed"])
         self.screen = keep.NOTHING
@@ -129,24 +213,73 @@ class GameDevCard(kit.BaseCard):
     def undrag(self):
         SESSION["anchor"] = None
 
+    def select_target_tab(self, target_tab):
+        tok = str(target_tab or "").strip().upper()
+        if tok in ("GAME_READY", "CLEANUP", "VAT_CLEANUP", "VAT_LIVELINK"):
+            self.tab = "VAT_CLEANUP"
+        elif tok in ("GSPLAT", "GSPLAT_RIG", "SPLATS", "3DGS"):
+            self.tab = "GSPLAT"
+        elif tok in ("LIVE_LINK", "LINK"):
+            self.tab = "LIVE_LINK"
+        elif tok in ("BAKE_CAGE", "CAGE", "SKEW_CAGE"):
+            self.tab = "BAKE_CAGE"
+        elif tok in ("SHADERS", "SHADER_TRANSLATE", "TRANSLATE"):
+            self.tab = "SHADERS"
+        elif tok == "ASSETS":
+            self.tab = "ASSETS"
+        self.open_choice = None
+        self._version += 1
+
     def _sync_defaults(self, snap):
         if not self._seeded_output and not self.output_field.text and snap.default_output_dir:
             self.output_field.text = snap.default_output_dir
             self._seeded_output = True
+        gs_def = getattr(snap, "default_gs_output_dir", "") or ""
+        if not self._seeded_gs_output and not self.gs_output_field.text and gs_def:
+            self.gs_output_field.text = gs_def
+            self._seeded_gs_output = True
+        if not self._seeded_gs_frames:
+            fs = int(getattr(snap, "scene_frame_start", 1) or 1)
+            fe = int(getattr(snap, "scene_frame_end", 24) or 24)
+            if fe >= fs:
+                self.gs_frame_start = fs
+                self.gs_frame_end = fe
+                self._seeded_gs_frames = True
+        splat_key = f"{snap.splat_name}|{snap.splat_bound_mesh}" if snap.splat_name else ""
+        if splat_key and splat_key != self._synced_splat_key:
+            self._synced_splat_key = splat_key
+            self.gs_confirm_remove = False
+            if getattr(snap, "splat_has_rig", False):
+                if getattr(snap, "splat_scale_mode", ""):
+                    self.gs_scale_mode = snap.splat_scale_mode
+                self.gs_scale_mult = float(getattr(snap, "splat_scale_mult", 1.0) or 1.0)
+                self.gs_opacity_mult = float(getattr(snap, "splat_opacity_mult", 1.0) or 1.0)
+        elif not splat_key:
+            self._synced_splat_key = ""
+            self.gs_confirm_remove = False
 
     def version(self):
         snap = self.source.snapshot()
         self.screen = snap.keep_clear
         self._sync_defaults(snap)
         return (
-            snap.mesh_name, snap.gn_modifier, snap.keep_clear, self.tab,
-            self.engine_profile, self.uv_op, self.hull_mode, self.link_engine,
+            snap.mesh_name, snap.gn_modifier, snap.keep_clear, snap.splat_name, snap.splat_count,
+            snap.splat_bound_mesh, snap.splat_has_rig, snap.splat_heatmap_on, snap.splat_topology_ok,
+            snap.splat_sh_degree, snap.mesh_has_uv, snap.mesh_tex_count, self.tab,
+            self.engine_profile, self.uv_op, self.hull_mode, self.link_engine, self.vat_mode,
+            self.gr_engine, self.gr_delight,
+            self.gs_sampling, self.gs_scale_mode, self.gs_export_fmt, self.gs_target_splats,
+            self.gs_silhouette, self.gs_keep_ratio, self.gs_scale_mult, self.gs_opacity_mult,
+            self.gs_attach_rig, self.gs_relight, self.gs_hide_source,
+            self.gs_frame_start, self.gs_frame_end, self.gs_overwrite, self.gs_confirm_remove,
             self.cage_offset, self.bake_res, self.lod_levels, self.lod_ratio, self.max_hulls,
+            self.vat_frames, self.target_faces,
             self.bake_impostor, self.stream_glb,
             self.modifier_field.text, self.modifier_field.editing,
             self.output_field.text, self.output_field.editing,
+            self.gs_output_field.text, self.gs_output_field.editing,
             self.token_field.text, self.token_field.editing, self.token_field.revealed,
-            self.open_choice, self.status, self.error, self.fold.folded,
+            self.open_choice, self.status, self.error, self.error_body, self.fold.folded,
             SESSION["anchor"], self._version, language(),
         )
 
@@ -164,7 +297,12 @@ class GameDevCard(kit.BaseCard):
         )
 
     def _folded(self, b, snap):
-        chip = iface_(CHIP_ACTIVE, name=snap.mesh_name) if snap.mesh_name else iface_(CHIP_NONE)
+        if self.tab == "GSPLAT" and snap.splat_name:
+            chip = iface_(gs_sec.CHIP_SPLAT, name=snap.splat_name, count=snap.splat_count)
+        elif snap.mesh_name:
+            chip = iface_(CHIP_ACTIVE, name=snap.mesh_name)
+        else:
+            chip = iface_(gs_sec.CHIP_SELECT_HINT) if self.tab == "GSPLAT" else iface_(CHIP_NONE)
         b.heading(join([iface_(TITLE), chip], card_fold.SEPARATOR), 15, width=b.inner - 2 * 28 * b.s - 16 * b.s)
         b.title_handle(self.drag_action, b.y + 6 * b.s, click="expand")
         b.collapse_button("collapse", True)
@@ -182,10 +320,19 @@ class GameDevCard(kit.BaseCard):
         b.header_bottom = max(b.y, top + 34 * b.s)
         b.title_handle(self.drag_action, b.header_bottom, click=None)
         b.y = b.header_bottom + 4 * b.s
-        chips = [(CHIP_DONE if snap.mesh_name else CHIP_WARN,
-                  iface_(CHIP_ACTIVE, name=snap.mesh_name) if snap.mesh_name else iface_(CHIP_NONE))]
-        if snap.gn_modifier:
-            chips.append((CHIP_DONE, iface_(CHIP_GN, name=snap.gn_modifier)))
+        if self.tab == "GSPLAT":
+            chips = []
+            if snap.splat_name:
+                chips.append((CHIP_DONE, iface_(gs_sec.CHIP_SPLAT, name=snap.splat_name, count=snap.splat_count)))
+            if snap.mesh_name:
+                chips.append((CHIP_DONE, iface_(CHIP_ACTIVE, name=snap.mesh_name)))
+            if not chips:
+                chips.append((CHIP_WARN, iface_(gs_sec.CHIP_SELECT_HINT)))
+        else:
+            chips = [(CHIP_DONE if snap.mesh_name else CHIP_WARN,
+                      iface_(CHIP_ACTIVE, name=snap.mesh_name) if snap.mesh_name else iface_(CHIP_NONE))]
+            if snap.gn_modifier:
+                chips.append((CHIP_DONE, iface_(CHIP_GN, name=snap.gn_modifier)))
         b.chips(chips)
         b.gap(4)
         b.paragraph(iface_(SUBTITLE), 11.5, kit.MUTED, leading=1.2)
@@ -193,7 +340,7 @@ class GameDevCard(kit.BaseCard):
         b.segmented("tab", [(k, iface_(l)) for k, l in TABS], self.tab, width=b.inner)
         b.gap(5)
         if self.error:
-            b.notice(ERROR_KIND, self.error)
+            b.notice(ERROR_KIND, self.error, self.error_body)
             b.gap(5)
         elif self.status:
             kind, title, body = self.status
@@ -201,6 +348,14 @@ class GameDevCard(kit.BaseCard):
             b.gap(5)
         if self.tab == "ASSETS":
             self._build_assets(b, snap)
+        elif self.tab == "VAT_CLEANUP":
+            self._build_vat_cleanup(b, snap)
+        elif self.tab == "BAKE_CAGE":
+            self._build_bake_cage(b, snap)
+        elif self.tab == "SHADERS":
+            self._build_shaders(b, snap)
+        elif self.tab == "GSPLAT":
+            gs_sec.build_gsplat_tab(self, b, snap)
         else:
             self._build_live_link(b, snap)
         b.collapse_button("collapse", False)
@@ -276,19 +431,116 @@ class GameDevCard(kit.BaseCard):
             ("done", None, iface_(DONE), "secondary", True),
         ], align="left", height=30)
 
+    def _build_vat_cleanup(self, b, snap):
+        has_mesh = bool(snap.mesh_name)
+        b.paragraph(iface_(GR_ENGINE_LABEL), 11.5, kit.MUTED, leading=1.2)
+        b.gap(2)
+        b.choice("gr_engine", [(k, iface_(l)) for k, l in GR_ENGINES], self.gr_engine, "choice_open",
+                 open=lambda: not self.fold.folded and self.tab == "VAT_CLEANUP" and self.open_choice == "gr_engine",
+                 close_action="choice_close")
+        b.gap(3)
+        b.slider("slider", "target_faces", iface_("Retopo Target Faces"), self.target_faces, 500, 25000, unit="")
+        b.gap(2)
+        b.slider("slider", "bake_res", iface_("Bake Resolution"), self.bake_res, 128, 2048, unit="px")
+        b.gap(2)
+        b.toggle("toggle_gr_delight", None, iface_(GR_DELIGHT_TOGGLE), self.gr_delight)
+        b.gap(4)
+        b.buttons([
+            ("game_ready_run", None, iface_("Run Game-Ready Pipeline"), "primary", has_mesh),
+            ("game_ready_restore", None, iface_("Restore Source"), "secondary", has_mesh),
+        ], align="left", height=28)
+        b.gap(5)
+        b.rule()
+        b.gap(4)
+        b.paragraph(iface_(VAT_MODE_LABEL), 11.5, kit.MUTED, leading=1.2)
+        b.gap(2)
+        b.choice("vat_mode", [(k, iface_(l)) for k, l in VAT_MODES], self.vat_mode, "choice_open",
+                 open=lambda: not self.fold.folded and self.tab == "VAT_CLEANUP" and self.open_choice == "vat_mode",
+                 close_action="choice_close")
+        b.gap(3)
+        b.slider("slider", "vat_frames", iface_("Animation Frames"), self.vat_frames, 8, 240, unit=" f")
+        b.gap(3)
+        b.text_field("field", "output", self.output_field, placeholder=iface_(OUTPUT_PH),
+                     label=iface_(OUTPUT_LABEL))
+        b.gap(4)
+        b.buttons([
+            ("vat_bake", None, iface_("Bake VAT + Shaders"), "secondary", has_mesh),
+            ("flipbook_pack", None, iface_("Pack Flipbook"), "secondary", has_mesh),
+        ], align="left", height=28)
+        b.gap(4)
+        b.buttons([
+            ("livelink_v2", None, iface_("Live Link v2 Bundle"), "secondary", has_mesh),
+            ("ai_mesh_cleanup", None, iface_("Quick Mesh Cleanup"), "secondary", has_mesh),
+            ("done", None, iface_(DONE), "secondary", True),
+        ], align="left", height=28)
+
+    def _build_bake_cage(self, b, snap):
+        has_mesh = bool(snap.mesh_name)
+        b.paragraph(iface_(CAGE_HINT), 11.5, kit.MUTED, leading=1.25)
+        b.gap(5)
+        b.buttons([
+            ("cage_match", None, iface_("Match _low / _high"), "secondary", True),
+            ("cage_init", None, iface_("Init Paintable Cage"), "primary", has_mesh),
+        ], align="left", height=28)
+        b.gap(4)
+        b.buttons([
+            ("cage_auto_unskew", None, iface_("Auto-Unskew Normals"), "secondary", has_mesh),
+            ("cage_preview_rays", None, iface_("Preview Miss Rays"), "secondary", has_mesh),
+        ], align="left", height=28)
+        b.gap(5)
+        b.buttons([("done", None, iface_(DONE), "secondary", True)], align="left", height=28)
+
+    def _build_shaders(self, b, snap):
+        has_mesh = bool(snap.mesh_name)
+        b.paragraph(iface_(SHADERS_HINT), 11.5, kit.MUTED, leading=1.25)
+        b.gap(4)
+        b.text_field("field", "output", self.output_field, placeholder=iface_(OUTPUT_PH),
+                     label=iface_(OUTPUT_LABEL))
+        b.gap(4)
+        b.buttons([
+            ("shader_inspect", None, iface_("Audit Shaders"), "secondary", True),
+            ("shader_translate", None, iface_("Translate All Engines"), "primary", has_mesh),
+        ], align="left", height=28)
+        b.gap(3)
+        b.buttons([
+            ("shader_bake", None, iface_("Bake Fallbacks"), "secondary", has_mesh),
+            ("shader_export", None, iface_("Export Shader Bundle"), "secondary", has_mesh),
+            ("done", None, iface_(DONE), "secondary", True),
+        ], align="left", height=28)
+
     def _params(self):
         return {
             "engine_profile": self.engine_profile,
             "uv_op": self.uv_op,
             "hull_mode": self.hull_mode,
             "link_engine": self.link_engine,
+            "vat_mode": self.vat_mode,
+            "gr_engine": self.gr_engine,
+            "gr_delight": bool(self.gr_delight),
             "cage_offset": float(self.cage_offset),
             "bake_res": int(self.bake_res),
             "lod_levels": int(self.lod_levels),
             "lod_ratio": float(self.lod_ratio),
             "max_hulls": int(self.max_hulls),
+            "vat_frames": int(self.vat_frames),
+            "target_faces": int(self.target_faces),
             "bake_impostor": bool(self.bake_impostor),
             "stream_glb": bool(self.stream_glb),
+            "gs_sampling": self.gs_sampling,
+            "gs_scale_mode": self.gs_scale_mode,
+            "gs_export_fmt": self.gs_export_fmt,
+            "gs_target_splats": int(self.gs_target_splats),
+            "gs_silhouette": float(self.gs_silhouette),
+            "gs_keep_ratio": float(self.gs_keep_ratio),
+            "gs_scale_mult": float(self.gs_scale_mult),
+            "gs_opacity_mult": float(self.gs_opacity_mult),
+            "gs_attach_rig": bool(self.gs_attach_rig),
+            "gs_relight": bool(self.gs_relight),
+            "gs_hide_source": bool(self.gs_hide_source),
+            "gs_frame_start": int(self.gs_frame_start),
+            "gs_frame_end": int(max(self.gs_frame_start, self.gs_frame_end)),
+            "gs_overwrite": bool(self.gs_overwrite),
+            "gs_output_dir": self.gs_output_field.text.strip(),
             "modifier_name": self.modifier_field.text.strip(),
             "output_dir": self.output_field.text.strip(),
             "auth_token": self.token_field.text.strip(),
@@ -308,6 +560,8 @@ class GameDevCard(kit.BaseCard):
             host.redraw()
             return
         pal.card_field_blur(self._fields)
+        if action != "gs_remove":
+            self.gs_confirm_remove = False
         if action in ("collapse", "expand"):
             self.open_choice = None
             self.fold.toggle()
@@ -331,18 +585,63 @@ class GameDevCard(kit.BaseCard):
             self.hull_mode, self.open_choice = value, None
         elif action == "link_engine":
             self.link_engine, self.open_choice = value, None
+        elif action == "vat_mode":
+            self.vat_mode, self.open_choice = value, None
+        elif action == "gr_engine":
+            self.gr_engine, self.open_choice = value, None
+        elif action == "gs_preset":
+            try:
+                self.gs_target_splats = int(value)
+            except (TypeError, ValueError):
+                pass
+            self.open_choice = None
+        elif action == "gs_sampling":
+            self.gs_sampling, self.open_choice = value, None
+        elif action == "gs_scale_mode":
+            self.gs_scale_mode, self.open_choice = value, None
+            snap = self.source.snapshot()
+            if getattr(snap, "splat_has_rig", False):
+                ok, kind, title, body = self.source.apply("gs_update_rig", self._params(), host)
+                if ok:
+                    self.status, self.error, self.error_body = (kind, title, body), "", ""
+        elif action == "gs_export_fmt":
+            self.gs_export_fmt, self.open_choice = value, None
+        elif action == "toggle_gr_delight":
+            self.gr_delight = not self.gr_delight
+        elif action == "toggle_gs_rig":
+            self.gs_attach_rig = not self.gs_attach_rig
+        elif action == "toggle_gs_relight":
+            self.gs_relight = not self.gs_relight
+        elif action == "toggle_gs_hide_src":
+            self.gs_hide_source = not self.gs_hide_source
+        elif action == "toggle_gs_overwrite":
+            self.gs_overwrite = not self.gs_overwrite
         elif action == "toggle_impostor":
             self.bake_impostor = not self.bake_impostor
         elif action == "toggle_glb":
             self.stream_glb = not self.stream_glb
         elif ctrl.step_slider(self, action, value, SLIDER_SPECS):
-            pass
+            if self.gs_frame_end < self.gs_frame_start:
+                self.gs_frame_end = self.gs_frame_start
+            slider_key = value[0] if isinstance(value, (tuple, list)) and value else ""
+            if slider_key in ("gs_scale_mult", "gs_opacity_mult"):
+                snap = self.source.snapshot()
+                if getattr(snap, "splat_has_rig", False):
+                    ok, kind, title, body = self.source.apply("gs_update_rig", self._params(), host)
+                    if ok:
+                        self.status, self.error, self.error_body = (kind, title, body), "", ""
+        elif action == "gs_remove" and not self.gs_confirm_remove:
+            self.open_choice = None
+            self.gs_confirm_remove = True
+            self.status = ("warn", iface_("Click 'Confirm Remove?' to delete the active 3DGS cloud."), "")
+            self.error, self.error_body = "", ""
         elif action in self.scene_actions:
             self.open_choice = None
+            self.gs_confirm_remove = False
             ok, kind, title, body = self.source.apply(action, self._params(), host)
             if ok:
-                self.status, self.error = (kind, title, body), ""
+                self.status, self.error, self.error_body = (kind, title, body), "", ""
             else:
-                self.error, self.status = title, None
+                self.error, self.error_body, self.status = title, body, None
         self._version += 1
         host.redraw()

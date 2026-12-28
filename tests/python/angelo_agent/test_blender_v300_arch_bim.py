@@ -144,6 +144,18 @@ def _run_suite():
     assert p2_app.get("status") == "committed", p2_app
 
     assert bpy.data.objects.get("SouthWindow") is not None
+    win_o = bpy.data.objects["SouthWindow"]
+    cutter_o = bpy.data.objects.get("SouthWindow_Cutter")
+    assert cutter_o is not None and cutter_o.parent == win_o, "Opening cutter must be parented to its opening"
+    assert len(win_o.data.materials) == 3, f"Expected Frame/Glazing/Hardware material slots, got {len(win_o.data.materials)}"
+    bpy.context.view_layer.update()
+    before_cx = cutter_o.matrix_world.translation.x
+    win_o.location.x += 1.0
+    bpy.context.view_layer.update()
+    after_cx = cutter_o.matrix_world.translation.x
+    assert abs((after_cx - before_cx) - 1.0) < 1e-4, f"Cutter did not follow opening live: {before_cx} -> {after_cx}"
+    win_o.location.x -= 1.0
+    bpy.context.view_layer.update()
     assert any(m.type == "BOOLEAN" for m in bpy.data.objects["SouthWall"].modifiers)
     assert bpy.data.objects.get("Angelo_Heliodon_Sun") is not None
     assert "Angelo_DaylightLux" in bpy.data.objects["GroundSlab"].data.color_attributes

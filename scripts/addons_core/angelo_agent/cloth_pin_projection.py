@@ -62,3 +62,21 @@ def regularize_pin_offsets(rest, projected, edges, pin_weights):
     flipped = (lengths > 1e-9) & (np.einsum("ij,ij->i", candidate[b] - candidate[a], span) <= 0)
     if not np.any(flipped & ~reversed_edges) and np.any(reversed_edges & ~flipped):
         projected[ids[active]] = candidate[active]
+
+
+def align_pinned_seam_targets(pin_targets, seam_pairs, pin_weights, max_gap_m=0.18):
+    """Snap mutually pinned seam-pair targets to their midpoint so shoulder/collar pins close seams."""
+    import numpy as np
+
+    if seam_pairs is None or len(seam_pairs) == 0:
+        return
+    sa, sb = seam_pairs[:, 0], seam_pairs[:, 1]
+    both_p = (pin_weights[sa] > 1e-4) & (pin_weights[sb] > 1e-4)
+    if not np.any(both_p):
+        return
+    pa, pb = sa[both_p], sb[both_p]
+    close = np.linalg.norm(pin_targets[pa] - pin_targets[pb], axis=1) <= float(max_gap_m)
+    if np.any(close):
+        mid = 0.5 * (pin_targets[pa[close]] + pin_targets[pb[close]])
+        pin_targets[pa[close]] = mid
+        pin_targets[pb[close]] = mid

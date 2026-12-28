@@ -270,7 +270,7 @@ def _codex_command(executable, mode, state_dir, reuse_login, connection_id, api_
         # Angelo handles questions in chat. It has no handler for Codex's requestUserInput RPC.
         overrides["tools.experimental_request_user_input.enabled"] = "false"
     else:
-        # Older personal CLIs also read the former tools switch. The 0.177.3 runtime only reads features.view_image.
+        # Older personal CLIs also read the former tools switch. The 0.180.0 runtime only reads features.view_image.
         overrides["tools.view_image"] = "false"
     from . import context_rebase
     try:

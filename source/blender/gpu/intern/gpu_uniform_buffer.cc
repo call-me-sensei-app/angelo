@@ -301,7 +301,14 @@ using namespace blender::gpu;
 
 gpu::UniformBuf *GPU_uniformbuf_create_ex(size_t size, const void *data, const char *name)
 {
-  UniformBuf *ubo = GPUBackend::get()->uniformbuf_alloc(size, name);
+  GPUBackend *backend = GPUBackend::get();
+  if (backend == nullptr) {
+    return nullptr;
+  }
+  UniformBuf *ubo = backend->uniformbuf_alloc(size, name);
+  if (ubo == nullptr) {
+    return nullptr;
+  }
   /* Direct init. */
   if (data != nullptr) {
     ubo->update(data);
@@ -328,10 +335,19 @@ gpu::UniformBuf *GPU_uniformbuf_create_from_list(ListBaseT<LinkData> *inputs, co
   buffer_fill_from_list(data, inputs);
 
   UniformBuf *ubo = nullptr;
-  if (buffer_size <= GPU_max_uniform_buffer_size()) {
-    ubo = GPUBackend::get()->uniformbuf_alloc(buffer_size, name);
-    /* Defer data upload. */
-    ubo->attach_data(data);
+  GPUBackend *backend = GPUBackend::get();
+  if (backend != nullptr && buffer_size <= GPU_max_uniform_buffer_size()) {
+    ubo = backend->uniformbuf_alloc(buffer_size, name);
+    if (ubo != nullptr) {
+      /* Defer data upload. */
+      ubo->attach_data(data);
+    }
+    else {
+      MEM_delete_void(data);
+    }
+  }
+  else {
+    MEM_delete_void(data);
   }
   return ubo;
 }
@@ -343,31 +359,49 @@ void GPU_uniformbuf_free(gpu::UniformBuf *ubo)
 
 void GPU_uniformbuf_update(gpu::UniformBuf *ubo, const void *data)
 {
+  if (ubo == nullptr) {
+    return;
+  }
   ubo->update(data);
 }
 
 void GPU_uniformbuf_bind(gpu::UniformBuf *ubo, int slot)
 {
+  if (ubo == nullptr) {
+    return;
+  }
   ubo->bind(slot);
 }
 
 void GPU_uniformbuf_bind_as_ssbo(gpu::UniformBuf *ubo, int slot)
 {
+  if (ubo == nullptr) {
+    return;
+  }
   ubo->bind_as_ssbo(slot);
 }
 
 void GPU_uniformbuf_unbind(gpu::UniformBuf *ubo)
 {
+  if (ubo == nullptr) {
+    return;
+  }
   ubo->unbind();
 }
 
 void GPU_uniformbuf_debug_unbind_all()
 {
-  Context::get()->debug_unbind_all_ubo();
+  Context *ctx = Context::get();
+  if (ctx != nullptr) {
+    ctx->debug_unbind_all_ubo();
+  }
 }
 
 void GPU_uniformbuf_clear_to_zero(gpu::UniformBuf *ubo)
 {
+  if (ubo == nullptr) {
+    return;
+  }
   ubo->clear_to_zero();
 }
 

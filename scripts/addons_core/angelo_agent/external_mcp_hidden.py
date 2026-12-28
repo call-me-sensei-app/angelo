@@ -117,19 +117,45 @@ class HiddenTools:
         return value.get("result") if value.get("code") == "ok" and isinstance(value.get("result"), dict) else None
 
     def end_sessions(self):
-        """The launcher is ending: a hidden app or background file session ends with it (it saves first)."""
+        """The launcher is ending: a hidden app, warm pool, or background file session ends with it (it saves first)."""
         with self._hidden_made:   # Read and marked together: a first open after this never makes one.
             self._hidden_ended = True
             hidden = getattr(self, "_hidden", None)
             background = getattr(self, "_background_session", None)
+            warm_pool = getattr(self, "_warm_worker_pool", None)
             self._background_session = None
+            self._warm_worker_pool = None
         if background is not None:
-            try:
-                background.close()
-            except Exception:  # noqa: BLE001
-                pass
-        if hidden is not None:   # Outside that lock: its opens and reapers finish their cleanup first.
-            getattr(hidden, "shutdown", hidden.close)()
+            try: background.close()
+            except Exception: pass  # noqa: BLE001
+        if warm_pool is not None:
+            try: warm_pool.close()
+            except Exception: pass  # noqa: BLE001
+        if hidden is not None: getattr(hidden, "shutdown", hidden.close)()
+        from . import headless_zero_lifecycle as _hzl
+        _hzl.cleanup_default_blank_dir(self)
+
+    def _effective_background_worker_factory(self):
+        """Return injected test factory or a lazy cross-platform WarmWorkerPool factory in headless/pooled mode."""
+        explicit = getattr(self, "_background_worker_factory", None)
+        if explicit is not None:
+            return explicit
+        env_flag = str(os.environ.get("ANGELO_MCP_WARM_POOL", "")).strip()
+        active_mode = getattr(self, "_active_mode", lambda: "compact")()
+        use_pool = (env_flag == "1") or (active_mode == "headless" and env_flag != "0")
+        if not use_pool:
+            return None
+        with self._bg_lock():
+            if getattr(self, "_hidden_ended", False):
+                return None
+            pool = getattr(self, "_warm_worker_pool", None)
+            if pool is None:
+                from .external_background_pool import WarmWorkerPool, _PooledWorkerHandle
+                pool = WarmWorkerPool(target_warm=1, max_workers=4, eager_warm=False)
+                self._warm_worker_pool = pool
+            else:
+                from .external_background_pool import _PooledWorkerHandle
+        return lambda path, environ=None, _p=pool, _cls=_PooledWorkerHandle: _cls(_p, path, environ=environ)
 
     def _bg_lock(self):
         return getattr(self, "_hidden_made", HiddenTools._hidden_made)
@@ -155,6 +181,15 @@ class HiddenTools:
             return call_fn(name, arguments, deliver_out=deliver_out)
         return call_fn(name, arguments)
 
+    def _cleanup_failed_open(self, session, created, target, source, created_identity, stage_blank=False):
+        from . import external_background
+        if session is not None:
+            try: session.close(save_on_close=False)
+            except Exception: pass  # noqa: BLE001
+        owned_id = (session.created_identity if session is not None else None) or created_identity
+        if (created or stage_blank) and target is not None and (target != source or stage_blank):
+            external_background.remove_if_owned(target, owned_id)
+
     def _open_background(self, arguments):
         from . import external_background
         bg_lock = getattr(self, "_hidden_made", HiddenTools._hidden_made)
@@ -165,13 +200,18 @@ class HiddenTools:
             if getattr(self, "_hidden_opening", False) or (
                     existing_hidden is not None and existing_hidden.ticket(starting=True) is not None):
                 return coded("busy", "A hidden-window file session is already open; call angelo_close_file first.")
-            if getattr(self, "_background_session", None) is not None or getattr(self, "_background_opening", False):
+            existing_bg, stale_bg = getattr(self, "_background_session", None), None
+            if existing_bg is not None and (not existing_bg.client.alive()
+                    or (getattr(existing_bg, "_auto_default", False) and getattr(existing_bg, "dirty_calls", 0) == 0)):
+                self._background_session, stale_bg, existing_bg = None, existing_bg, None
+            if existing_bg is not None or getattr(self, "_background_opening", False):
                 return coded("busy", "A background file session is already open or starting; call angelo_close_file first.")
             self._background_opening = True
-        created, target, source = False, None, None
-        created_identity = None
-        session = None
+        created, target, source, stage_blank, created_identity, session = False, None, None, False, None, None
         try:
+            if stale_bg is not None:
+                from . import headless_zero_lifecycle as _hzl
+                _hzl.discard_stale_blank_session(stale_bg)
             # Opening a file without Angelo's window requires open_file policy (mirrors mode='hidden').
             denied = external_background.check_policy(self.state, self.client, steering=False, action="open_file")
             if denied is not None:
@@ -183,6 +223,10 @@ class HiddenTools:
             preview_raw = arguments.get("preview", False)
             if not isinstance(preview_raw, bool):
                 return coded("invalid", "'preview' must be a boolean")
+            from . import studio_profiles
+            try:
+                requested_studios = studio_profiles.extract_requested_profiles(arguments, default_profiles=getattr(self, "default_profiles", ()))
+            except ValueError as err: return coded("invalid", str(err))
             in_place = in_place_raw
             output_raw = arguments.get("output")
             read_only = edit_denied is not None
@@ -205,7 +249,7 @@ class HiddenTools:
                 session = external_background.BackgroundSession(
                     source, target, in_place=in_place, read_only=read_only,
                     state_directory=self.state, client_label=self.client,
-                    worker_factory=getattr(self, "_background_worker_factory", None),
+                    worker_factory=self._effective_background_worker_factory(),
                     on_expired=self._clear_background,
                     stage_blank=stage_blank,
                     created_identity=created_identity,
@@ -213,34 +257,13 @@ class HiddenTools:
                 )
                 ready = session.open()
             except external_background._PublishDeniedError as error:
-                if session is not None:
-                    try:
-                        session.close(save_on_close=False)
-                    except Exception:  # noqa: BLE001
-                        pass
-                owned_id = (session.created_identity if session is not None else None) or created_identity
-                if created and target is not None and target != source:
-                    external_background.remove_if_owned(target, owned_id)
+                self._cleanup_failed_open(session, created, target, source, created_identity, stage_blank)
                 return coded(error.code, error.message)
             except ValueError as error:
-                if session is not None:
-                    try:
-                        session.close(save_on_close=False)
-                    except Exception:  # noqa: BLE001
-                        pass
-                owned_id = (session.created_identity if session is not None else None) or created_identity
-                if created and target is not None and target != source:
-                    external_background.remove_if_owned(target, owned_id)
+                self._cleanup_failed_open(session, created, target, source, created_identity, stage_blank)
                 return coded("invalid", str(error))
             except Exception as error:  # noqa: BLE001
-                if session is not None:
-                    try:
-                        session.close(save_on_close=False)
-                    except Exception:  # noqa: BLE001
-                        pass
-                owned_id = (session.created_identity if session is not None else None) or created_identity
-                if created and target is not None and target != source:
-                    external_background.remove_if_owned(target, owned_id)
+                self._cleanup_failed_open(session, created, target, source, created_identity, stage_blank)
                 return coded("unavailable", f"Could not start background worker: {error}")
             with bg_lock:
                 if getattr(self, "_hidden_ended", False):
@@ -250,17 +273,17 @@ class HiddenTools:
                     self._background_expired = False
                     install = True
             if not install:
-                try:
-                    session.close(save_on_close=False)
-                except Exception:  # noqa: BLE001
-                    pass
-                owned_id = session.created_identity or created_identity
-                if created and target is not None and target != source:
-                    external_background.remove_if_owned(target, owned_id)
+                self._cleanup_failed_open(session, created, target, source, created_identity, stage_blank)
                 return coded("unavailable", "This app's connection to Angelo ended while opening the file.")
             next_text = (external_background.BACKGROUND_READ_ONLY_NEXT if read_only
                          else external_background.BACKGROUND_NEXT)
-            return _result(dict(ready, next=next_text))
+            payload = dict(ready, next=next_text)
+            try:
+                _sc, _sm, _sr = session.client.call("angelo_query", {"queries": [{"kind": "SUMMARY"}]})
+                if _sc == "ok" and isinstance(_sr, dict) and (_sr.get("results") or []): payload["scene_summary"] = _sr["results"][0].get("data")
+            except Exception: pass  # noqa: BLE001 - best-effort initial summary on open.
+            if not read_only: studio_profiles.attach_open_file_signatures(payload, arguments, default_profiles=requested_studios)
+            return _result(payload)
         finally:
             with bg_lock:
                 self._background_opening = False
@@ -271,19 +294,33 @@ class HiddenTools:
         if name == "angelo_open_file":
             if AppRegistry(self.state).key(self.client) is None:
                 return coded("not_connected", "This app is not connected to Angelo: connect it in Angelo first.")
-            mode = arguments.get("mode", "hidden")
+            active_mode = getattr(self, "_active_mode", lambda: "compact")()
+            if "mode" in arguments and arguments["mode"] is not None:
+                mode = arguments["mode"]
+            elif active_mode == "headless":
+                mode = "background"
+            else:
+                from . import headless_window
+                env_default = str(os.environ.get("ANGELO_OPEN_FILE_MODE", "")).strip().lower()
+                if env_default == "background" or not headless_window.supported():
+                    mode = "background"
+                else:
+                    mode = "hidden"
+            if mode == "auto":
+                mode = "background"
             if mode not in ("hidden", "background"):
                 return coded(
                     "invalid",
-                    "mode must be 'hidden' or 'background'",
+                    "mode must be 'background', 'hidden', or 'auto'",
                     recovery_hint={
-                        "ok": False,
-                        "error_code": "INVALID_ENUM",
-                        "tool": "angelo_open_file",
-                        "field": "mode",
-                        "received": mode,
-                        "allowed": ["hidden", "background"],
+                        "ok": False, "error_code": "INVALID_ENUM", "tool": "angelo_open_file",
+                        "field": "mode", "received": mode, "allowed": ["background", "hidden", "auto"],
                     },
+                )
+            if mode == "hidden" and active_mode == "headless":
+                return coded(
+                    "not_available",
+                    "mode='hidden' requires Angelo's desktop window and is unavailable in --mode headless; use mode='background'.",
                 )
             if mode == "background":
                 return self._open_background(arguments)
@@ -332,7 +369,12 @@ class HiddenTools:
                 return _result(status)
             if name == "angelo_close_file":
                 closed = background.close()
-                return _result(dict(closed, next="Direct tool calls now go to Angelo's open window."))
+                next_msg = (
+                    "Call angelo_open_file to open or create another .blend file."
+                    if getattr(self, "_active_mode", lambda: "compact")() == "headless"
+                    else "Direct tool calls now go to Angelo's open window."
+                )
+                return _result(dict(closed, next=next_msg))
             if name == "angelo_import_file":
                 env = background.import_file(
                     arguments.get("file"),
@@ -369,9 +411,12 @@ class HiddenTools:
             return coded("no_file",
                          "angelo_export_file requires an open mode='background' session (call angelo_open_file with "
                          "mode='background' first, or use angelo_engine_export in a windowed/hidden session).")
-        if background is None and was_expired and name == "angelo_close_file":
-            return _result({"closed": None, "mode": "background",
-                            "next": "Expired background session cleared; direct tool calls now go to Angelo's open window."})
+        if background is None and name == "angelo_close_file" and (was_expired or getattr(self, "_active_mode", lambda: "compact")() == "headless"):
+            is_hl = getattr(self, "_active_mode", lambda: "compact")() == "headless"
+            prefix = "Expired background session cleared; " if was_expired else "No background file session is open; "
+            next_msg = (f"{prefix}call angelo_open_file to open or create another .blend file." if is_hl
+                        else "Expired background session cleared; direct tool calls now go to Angelo's open window.")
+            return _result({"closed": None, "already_closed": not was_expired, "mode": "background", "next": next_msg})
         try:
             hidden = self.hidden
         except HeadlessUnavailable as error:   # The launcher is ending and never made one.

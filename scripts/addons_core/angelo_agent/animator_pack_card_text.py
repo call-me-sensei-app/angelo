@@ -286,8 +286,158 @@ EASE_CARD_CHOICES = (
     ("GRAVITY_ARC", n_("Dynamic · Gravity Arc (Apex Hang)")),
 )
 
+POSE_LIB_SECTION = n_("Pose Library, Physics & Rig/Cage")
+POSE_LIB_TAB_POSE = n_("Poses & CoM")
+POSE_LIB_TAB_JIGGLE = n_("Body Jiggle")
+POSE_LIB_TAB_RIG = n_("Rig & Cage")
+POSE_LIB_TAB_CHOICES = (
+    ("POSE", POSE_LIB_TAB_POSE),
+    ("JIGGLE", POSE_LIB_TAB_JIGGLE),
+    ("RIG_SCULPT", POSE_LIB_TAB_RIG),
+)
+RIG_STUDIO_PRESET_LABEL = n_("Rig Template")
+RIG_STUDIO_PRESET_CHOICES = (
+    ("HUMANOID_FACE_CURVES", n_("Humanoid + Face Curves")),
+    ("HUMANOID_FULL", n_("Humanoid (IK/FK)")),
+    ("QUADRUPED_MODULAR", n_("Quadruped")),
+    ("STYLIZED_CREATURE", n_("Creature (Wings/Tail)")),
+)
+RIG_BUILD_BTN = n_("Build Rig")
+RIG_REBUILD_BTN = n_("Rebuild")
+RIG_REF_LAYER_BTN = n_("Add Layer")
+SHOT_SCULPT_BTN = n_("Sculpt Here")
+STICKY_PIN_BTN = n_("Pin Here")
+DELTA_MUSH_BTN = n_("Delta Mush")
+SKIN_COMPILE_BTN = n_("Bake Weights")
+ZM_CACHE_BUILD_BTN = n_("Cache Play")
+ZM_CACHE_CLEAR_BTN = n_("Clear")
+CAGE_STREAM_OFF_BTN = n_("UE Stream: Off")
+CAGE_STREAM_ON_BTN = n_("UE Stream: Live")
+SEQ_ADD_SHOT_BTN = n_("+ Shot")
+SEQ_SYNC_VSE_BTN = n_("Sync VSE")
+RIG_STATUS_FMT = n_("Layers {rl} · Skin {sk} · Sculpts {sc} · Cache {cf}f{stale} · Shots {sh}")
+POSE_ENTRY_LABEL = n_("Saved Pose / Clip")
+POSE_NONE_LABEL = n_("No saved poses yet")
+POSE_BLEND_LABEL = n_("Blend Strength")
+POSE_SAVE_BTN = n_("Save Pose")
+CLIP_SAVE_BTN = n_("Save Clip")
+POSE_BLEND_BTN = n_("Blend Pose")
+POSE_MIRROR_BTN = n_("Mirror Blend")
+COM_HUD_BTN = n_("CoM Balance HUD")
+OVERLAP_BTN = n_("Spring Overlap")
+POSE_BLEND_CHOICES = (
+    ("0.25", "25%"),
+    ("0.5", "50%"),
+    ("0.75", "75%"),
+    ("1.0", "100%"),
+)
+
+MOCAP_SECTION = n_("MoCap, Loops & Vehicle Rig")
+MOCAP_TAB_PERFORM = n_("Perform")
+MOCAP_TAB_VIDEO = n_("Video")
+MOCAP_TAB_CLEAN = n_("Clean")
+MOCAP_TAB_LOOPS = n_("Loops")
+MOCAP_TAB_MECH = n_("Vehicle")
+MOCAP_TAB_CHOICES = (
+    ("PERFORM", MOCAP_TAB_PERFORM),
+    ("VIDEO", MOCAP_TAB_VIDEO),
+    ("CLEAN", MOCAP_TAB_CLEAN),
+    ("LOOPS", MOCAP_TAB_LOOPS),
+    ("MECH", MOCAP_TAB_MECH),
+)
+MOCAP_VID_LICENCE_TOGGLE = n_("Accept Apache-2.0 Licence (Video Capture Pack)")
+MOCAP_VID_DOWNLOAD_BTN = n_("Download Video Capture (109 MB + Runtime)")
+MOCAP_VID_HANDS_TOGGLE = n_("Include Hands (42 joints)")
+MOCAP_VID_FACE_TOGGLE = n_("Include Face, Eyes & Tongue (GLR)")
+MOCAP_VID_PREVIEW_TOGGLE = n_("Green GNM Body Preview")
+MOCAP_VID_SPRINGS_TOGGLE = n_("Bake Secondary Motion (VRM Springs)")
+MOCAP_VID_CAPTURE_BTN = n_("Capture Video…")
+MOCAP_VID_CANCEL_BTN = n_("Cancel Capture")
+MOCAP_GRANT_APPROVE_BTN = n_("Approve Request")
+MOCAP_GRANT_DISMISS_BTN = n_("Dismiss")
+MOCAP_PROTO_LABEL = n_("Live Source Protocol")
+MOCAP_PROTO_CHOICES = (
+    ("VMC", n_("VMC / OSC (SlimeVR / VSeeFace)")),
+    ("ROKOKO", n_("Rokoko Studio Live (Built-in LZ4)")),
+    ("XSENS_MVN", n_("Xsens / Movella MVN (UDP 9763)")),
+    ("NATNET", n_("OptiTrack NatNet (UDP 1511)")),
+    ("MOCOPI", n_("Sony Mocopi (UDP 12351)")),
+    ("VRC_TRACKERS", n_("SlimeVR / VRChat 6-DoF Trackers")),
+    ("COMPANION_WEB", n_("Browser / Phone / WebXR Companion")),
+)
+MOCAP_CALIBRATE_BTN = n_("Calibrate T-Pose")
+MOCAP_LIVE_START_BTN = n_("Go Live")
+MOCAP_LIVE_STOP_BTN = n_("Stop Live")
+MOCAP_REC_START_BTN = n_("Record (3-2-1)")
+MOCAP_REC_STOP_BTN = n_("Stop & Bake")
+MOCAP_CHECK_BTN = n_("Check Take")
+MOCAP_FIX_BTN = n_("Clean & Repair")
+MOCAP_CONTACTS_BTN = n_("Pin Contacts")
+MOCAP_BALANCE_BTN = n_("XCoM Balance")
+MOCAP_LOOP_BTN = n_("Make Loop")
+MOCAP_MIRROR_BTN = n_("Mirror Take")
+MOCAP_OFFSET_BTN = n_("Offset Layer")
+MOCAP_BAKE_OFFSET_BTN = n_("Bake Offset")
+
 INFO_KIND, WARN_KIND, ERROR_KIND, SUCCESS_KIND = "info", "warn", "error", "success"  # i18n: ui_kit_status notice kinds
 CHIP_DONE, CHIP_PREVIEW, CHIP_WARN = "done", "preview", "needs_you"  # i18n: ui_kit_status chip kinds
+
+
+# Body Jiggle Studio UI strings (hosted in Animator Pack; lives in root module for i18n pot extraction)
+JIGGLE_SECTION = n_("Body Jiggle (Breast & Butt)")
+JIGGLE_MORE_SECTION = n_("Advanced Tuning & Engine Export")
+JIGGLE_REGIONS_LABEL = n_("Regions")
+JIGGLE_BREAST_BTN = n_("Breast")
+JIGGLE_GLUTE_BTN = n_("Butt / Glutes")
+JIGGLE_PRESET_LABEL = n_("Feel Preset")
+JIGGLE_SUPPORT_LABEL = n_("Clothing Support")
+JIGGLE_AMOUNT_LABEL = n_("Amount")
+JIGGLE_MODE_LABEL = n_("Deform Mode")
+JIGGLE_ADD_BTN = n_("Add Jiggle")
+JIGGLE_UPDATE_BTN = n_("Update")
+JIGGLE_BOUNCE_BTN = n_("Test Bounce")
+JIGGLE_ADJUST_BTN = n_("Adjust Regions")
+JIGGLE_REMOVE_BTN = n_("Remove")
+JIGGLE_LOOP_TOGGLE = n_("Seamless Loop")
+JIGGLE_ASYM_TOGGLE = n_("Natural L/R Asymmetry")
+JIGGLE_EXPORT_LABEL = n_("Runtime Physics Export (Bone Mode)")
+JIGGLE_EXP_VRM_BTN = n_("VRM")
+JIGGLE_EXP_VRC_BTN = n_("VRChat")
+JIGGLE_EXP_GODOT_BTN = n_("Godot")
+JIGGLE_EXP_UE_BTN = n_("Unreal (Exp)")
+JIGGLE_STALE_NOTICE = n_("Animation changed — click Update to refresh jiggle curves.")
+JIGGLE_CHECK_NOTICE = n_("Flat or loosely clothed region detected — click Adjust Regions to verify placement.")
+JIGGLE_ZERO_ENABLED_NOTICE = n_("No regions active — enable Breast/Butt or click Adjust Regions to place manually.")
+JIGGLE_SWITCH_BONE_HINT = n_("Click Update to convert to Bone mode and unlock runtime engine exports.")
+JIGGLE_NO_RIG_HINT = n_("Select a rigged character mesh or armature.")
+JIGGLE_CHIP_MODE = n_("Mode: {mode}")
+JIGGLE_CHIP_RANGE = n_("Bake: {span}")
+JIGGLE_CHIP_STALE = n_("Animation changed")
+JIGGLE_CHIP_CHECK = n_("Check placement")
+JIGGLE_NONE_LABEL = n_("none")
+
+JIGGLE_PRESET_CHOICES = (
+    ("FIRM", n_("Firm")),
+    ("NATURAL", n_("Natural")),
+    ("SOFT", n_("Soft")),
+    ("STYLIZED", n_("Stylized")),
+)
+JIGGLE_SUPPORT_CHOICES = (
+    ("NONE", n_("None")),
+    ("LIGHT", n_("Light")),
+    ("FITTED", n_("Fitted")),
+    ("TIGHT", n_("Tight")),
+)
+JIGGLE_MODE_CHOICES = (
+    ("MESH", n_("Mesh Only (Safe)")),
+    ("BONE", n_("Bones (Game Export)")),
+)
+JIGGLE_AMOUNT_CHOICES = (
+    ("0.35", n_("Subtle")),
+    ("0.70", n_("Moderate")),
+    ("1.0", n_("Full")),
+    ("1.4", n_("Strong")),
+)
 
 
 @dataclass(frozen=True)
@@ -318,6 +468,50 @@ class Snapshot:
     live_trail: bool = False
     speed_labels_on: bool = True
     selection_sets: tuple = ()   # ((name, count), ...)
+    pose_entries: tuple = ()     # ((name, kind), ...)
+    has_rig_blueprint: bool = False
+    ref_layer_count: int = 0
+    skin_layer_count: int = 0
+    shot_sculpt_count: int = 0
+    sticky_pin_count: int = 0
+    cage_stream_on: bool = False
+    cache_frame_count: int = 0
+    cache_stale: bool = False
+    sequence_shot_count: int = 0
+    pivot_session_count: int = 0
+    ref_deck_clip_count: int = 0
+    ref_deck_open: bool = False
+    ref_deck_board_name: str = "Main"
+    ref_deck_active_board_id: str = "main"
+    ref_deck_boards: tuple = ()
+    ref_deck_grid: str = "2X2"
+    ref_deck_opacity: float = 0.92
+    ref_deck_selected_clip: tuple = ()
+    video_capture_ready: bool = False
+    video_setup_running: bool = False
+    video_setup_failed: bool = False
+    video_setup_status: str = ""
+    video_job_id: str = ""
+    video_job_status: str = ""
+    video_last_result: str = ""
+    video_last_warning: str = ""
+    video_last_error: str = ""
+    video_face_mesh: str = ""
+    gnm_body_ready: bool = False
+    pending_mocap_grants: tuple = ()  # ((request_id, grant_class, reason), ...)
+    jiggle_configured: bool = False
+    jiggle_mode: str = ""
+    jiggle_preset: str = "NATURAL"
+    jiggle_support: str = "NONE"
+    jiggle_amount: str = "1.0"
+    jiggle_breast: bool = True
+    jiggle_glute: bool = True
+    jiggle_loop: bool = False
+    jiggle_asym: bool = True
+    jiggle_anim_changed: bool = False
+    jiggle_needs_check: bool = False
+    jiggle_enabled_count: int = 0
+    jiggle_state_sig: str = ""
 
     @property
     def has_rig(self):

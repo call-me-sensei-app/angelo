@@ -95,6 +95,20 @@ def compute_numpy_gradient(sess, x, x_tilde, dt):
         else:
             grad[sess.pin_mask] += sess.attach_k * diff
             diag_h[sess.pin_mask] += sess.attach_k
+    aw = getattr(sess, "anchor_weights", None)
+    if aw is not None and sess.attach_k > 0.0:
+        a_mask = (~sess.pin_mask) & (aw > 0.0)
+        if np.any(a_mask):
+            at = getattr(sess, "anchor_targets", None)
+            tgt = sess.pin_targets if at is None else at
+            diff_a = x[a_mask] - tgt[a_mask]
+            k_anc = sess.attach_k * aw[a_mask]
+            if sess.attach_max_force > 0.0:
+                dists_a = np.linalg.norm(diff_a, axis=1)
+                over_a = (dists_a * k_anc > sess.attach_max_force) & (dists_a > 1e-8)
+                k_anc = np.where(over_a, sess.attach_max_force / np.maximum(dists_a, 1e-8), k_anc)
+            grad[a_mask] += diff_a * k_anc[:, None]
+            diag_h[a_mask] += k_anc
     if len(sess._grab_verts) > 0 and sess._grab_k > 0.0:
         gv = sess._grab_verts
         active = np.ones(len(gv), dtype=bool) if sess.soft_attach else (~sess.pin_mask[gv])
@@ -153,19 +167,28 @@ def _numpy_dihedral_bend_grad(sess, x, grad, diag_h):
     np.add.at(grad, i1, -(gc + gd))
     np.add.at(grad, i2, ga + gd - ge)
     np.add.at(grad, i3, gb + gc + ge)
-    kh = (b_base * nl_h) / np.maximum(al + bl, 1e-5)
-    for col in (i0, i1, i2, i3):
-        np.add.at(diag_h, col, kh)
+    h1 = np.minimum(el / al, 1e4)
+    h2 = np.minimum(el / bl, 1e4)
+    s_inv = 2.0 * (h1 + h2)
+    b_h = b_base * nl_h
+    np.add.at(diag_h, i0, b_h * s_inv * h1)
+    np.add.at(diag_h, i1, b_h * s_inv * h2)
+    kh23 = b_h * s_inv * 0.5 * (h1 + h2)
+    np.add.at(diag_h, i2, kh23)
+    np.add.at(diag_h, i3, kh23)
 
 
 def step_numpy_frame(sess, sub_dt, *, substeps, iterations, free_mask, body_query, init_mode, has_floor, floor_z, max_ls):
     """Run all NumPy substeps for one frame and return total DAT truncations."""
     total_dat = 0
+    settle_d = max(0.0, min(1.0, float(getattr(sess, "settle_damping", 0.0))))
+    sleep_eps = max(0.0, float(getattr(sess, "vel_sleep_eps", 0.0)))
+    eff_damp = float(sess.air_damping) + settle_d * 3.0
     for _ in range(max(1, int(substeps))):
         pos_prev = sess.pos.copy()
         mode_u = str(init_mode or "ADAPTIVE").upper()
         x, x_tilde = cloth_prediction(
-            pos_prev, sess.vel, sess._prev_vz, sess.gravity, sess.air_damping, sub_dt, mode_u, sess.role,
+            pos_prev, sess.vel, sess._prev_vz, sess.gravity, eff_damp, sub_dt, mode_u, sess.role,
         )
         if sess.role == "CLOTH" and mode_u == "ADAPTIVE" and sess.weights is not None and sess.optimizer_mode != "ANALYTICAL":
             x[:, 2] = 0.5 * (x[:, 2] + x_tilde[:, 2])
@@ -174,6 +197,10 @@ def step_numpy_frame(sess, sub_dt, *, substeps, iterations, free_mask, body_quer
         if not sess.soft_attach and np.any(sess.pin_mask):
             x_tilde[sess.pin_mask] = sess.pin_targets[sess.pin_mask]
             x[sess.pin_mask] = sess.pin_targets[sess.pin_mask]
+        if has_floor:
+            floor_init = (x[:, 2] < float(floor_z)) & free_mask
+            if np.any(floor_init):
+                x[floor_init, 2] = float(floor_z)
 
         vt_pairs, ee_pairs = (), ()
         if sess.st_knn is not None and not (len(sess.torn_faces) and np.all(sess.torn_faces)):
@@ -194,7 +221,7 @@ def step_numpy_frame(sess, sub_dt, *, substeps, iterations, free_mask, body_quer
                 pos_prev, x, free_mask, body_query=body_query, body_thickness=sess.body_thickness,
                 vt_pairs=vt_pairs, ee_pairs=ee_pairs, faces=sess.tris,
                 edges=sess.st_knn.edges if sess.st_knn is not None else sess.edges,
-                self_thickness=sess.body_thickness * 0.85, gamma=sess.dat_gamma,
+                self_thickness=sess.body_thickness * 0.85, gamma=sess.dat_gamma, body_friction=sess.body_friction,
             )
             total_dat += n_tr
 
@@ -225,32 +252,47 @@ def step_numpy_frame(sess, sub_dt, *, substeps, iterations, free_mask, body_quer
                 if np.any(too):
                     xc_ch[too] = x[too] + step_c[too] * (0.04 / sl[too])[:, None]
                 x_cand[free_mask] = xc_ch[free_mask]
+            projected = np.zeros(len(x_cand), dtype=bool)
+            if has_floor:
+                floor_pre = (x_cand[:, 2] < float(floor_z)) & free_mask
+                if np.any(floor_pre):
+                    x_cand[floor_pre, 2] = float(floor_z)
+                    projected |= floor_pre
             if sess.strain_limit > 1.0 and len(sess.edges) and sess.tet_cage is None:
-                _project_strain_limit(sess, x_cand, free_mask)
+                projected |= _project_strain_limit(sess, x_cand, free_mask, has_floor=has_floor, floor_z=floor_z)
             if sess.enable_dat:
-                pre_dat = x_cand.copy()
-                x_next, n_tr = apply_dat_truncation(
+                x_next, n_tr, dat_touched = apply_dat_truncation(
                     x, x_cand, free_mask, body_query=body_query, body_thickness=sess.body_thickness,
                     vt_pairs=vt_pairs, ee_pairs=ee_pairs, faces=sess.tris,
                     edges=sess.st_knn.edges if sess.st_knn is not None else sess.edges,
                     self_thickness=sess.body_thickness * 0.85, gamma=sess.dat_gamma,
+                    body_friction=sess.body_friction, return_touched=True,
                 )
                 total_dat += n_tr
-                clipped = np.linalg.norm(x_next - pre_dat, axis=1) > 1e-6
+                projected |= dat_touched
             else:
                 x_next = x_cand
-                clipped = None
             if has_floor:
                 floor_hit = (x_next[:, 2] < float(floor_z)) & free_mask
                 if np.any(floor_hit):
                     x_next[floor_hit, 2] = float(floor_z)
-            x_prev_iter = np.where(clipped[:, None], x_next, x) if clipped is not None else x
+                    projected |= floor_hit
+            x_prev_iter = np.where(projected[:, None], x_next, x)
             sess.prev_dx, sess.grad_prev, x = x_next - x, grad, x_next
 
         if not np.all(np.isfinite(x)):
             raise ValueError("NumPy deformable step produced non-finite coordinates")
         sess.vel[free_mask] = (x[free_mask] - pos_prev[free_mask]) / max(sub_dt, 1e-6)
+        if settle_d > 0.0 and np.any(projected):
+            pm = free_mask & projected
+            if np.any(pm):
+                sess.vel[pm] *= (1.0 - 0.85 * settle_d)
         speeds = np.linalg.norm(sess.vel, axis=1)
+        if sleep_eps > 0.0:
+            slow = free_mask & (speeds > 0.0) & (speeds < sleep_eps)
+            if np.any(slow):
+                sess.vel[slow] *= (speeds[slow] / sleep_eps)[:, None]
+                speeds = np.linalg.norm(sess.vel, axis=1)
         fast = speeds > 6.0
         if np.any(fast):
             sess.vel[fast] *= (6.0 / speeds[fast])[:, None]
@@ -258,10 +300,11 @@ def step_numpy_frame(sess, sub_dt, *, substeps, iterations, free_mask, body_quer
     return total_dat
 
 
-def _project_strain_limit(sess, x_cand, free_mask):
+def _project_strain_limit(sess, x_cand, free_mask, *, has_floor=False, floor_z=0.0):
     inv_m = np.where(free_mask, 1.0 / np.maximum(sess.mass, 1e-7), 0.0)
     ea, eb = sess.edges[:, 0], sess.edges[:, 1]
     live_e = ~sess._edge_dead
+    touched = np.zeros(len(x_cand), dtype=bool)
     for _ in range(4):
         d_e = x_cand[eb] - x_cand[ea]
         dist_e = np.linalg.norm(d_e, axis=1)
@@ -281,7 +324,15 @@ def _project_strain_limit(sess, x_cand, free_mask):
         deg = np.zeros(len(x_cand), dtype=np.float64)
         np.add.at(acc, oa, corr * (wa / ws)[:, None])
         np.add.at(acc, ob, -corr * (wb / ws)[:, None])
-        np.add.at(deg, oa, 1.0)
-        np.add.at(deg, ob, 1.0)
+        np.add.at(deg, oa, (wa > 0.0).astype(np.float64))
+        np.add.at(deg, ob, (wb > 0.0).astype(np.float64))
         nz = deg > 0.0
+        if not np.any(nz):
+            break
         x_cand[nz] += acc[nz] * np.minimum(1.0, 1.45 / deg[nz])[:, None]
+        if has_floor:
+            fh = nz & free_mask & (x_cand[:, 2] < float(floor_z))
+            if np.any(fh):
+                x_cand[fh, 2] = float(floor_z)
+        touched |= nz
+    return touched

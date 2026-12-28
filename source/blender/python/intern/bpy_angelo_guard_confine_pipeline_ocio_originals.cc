@@ -75,19 +75,21 @@ static void oiio_capture(PyObject *module)
   o.texture_system = module_type(names, "TextureSystem");
   o.image_buf = module_type(names, "ImageBuf");
   o.image_spec = module_type(names, "ImageSpec");
+  o.image_input = module_type(names, "ImageInput");
+  o.image_output = module_type(names, "ImageOutput");
   o.configname = o.color_config ? own_function(o.color_config, "configname") : nullptr;
   o.cache_attribute = o.image_cache ? own_function(o.image_cache, "getattribute") : nullptr;
   o.texture_attribute = o.texture_system ? own_function(o.texture_system, "getattribute") : nullptr;
   o.spec_string = o.image_spec ? own_function(o.image_spec, "get_string_attribute") : nullptr;
   o.ready = o.color_config && o.configname && o.image_cache && o.texture_system && o.cache_attribute &&
-            o.texture_attribute && o.image_buf && o.image_spec && o.spec_string;
+            o.texture_attribute && o.image_buf && o.image_spec && o.spec_string && o.image_input && o.image_output;
   PyErr_Clear();
   if (o.ready) {
     oiio_originals = o; /* Held for the process. */
     return;
   }
-  for (PyObject *taken : {o.color_config, o.image_cache, o.texture_system, o.image_buf, o.image_spec, o.configname,
-                          o.cache_attribute, o.texture_attribute, o.spec_string})
+  for (PyObject *taken : {o.color_config, o.image_cache, o.texture_system, o.image_buf, o.image_spec, o.image_input,
+                          o.image_output, o.configname, o.cache_attribute, o.texture_attribute, o.spec_string})
   {
     Py_XDECREF(taken);
   }

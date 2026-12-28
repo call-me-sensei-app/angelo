@@ -369,12 +369,69 @@ def test_operators_live_editor_and_transactional_cancel():
     return {"editor_backend": st.sim_stats["backend"], "live_step_ms": st.sim_stats["step_ms"]}
 
 
+def test_v400_interlining_live_drape_materials_and_weld_gate():
+    """Verify 12a/12c/12g/12h Blender regressions: distinct per-panel materials, LiveDrape, interlining/fold & tight weld."""
+    from angelo_agent import (
+        garment_live_drape as gld,
+        garment_pattern_draft_ops as draft_ops,
+        garment_pattern_graph_ops as pgo,
+        garment_quality_audit as qa,
+    )
+
+    _clear_scene()
+    body = _make_humanoid_mannequin("V4Body")
+    jk, _ = pgo.execute_pattern_graph_op(
+        bpy.context.scene, operation="PRESET_TEMPLATE", template="TAILORED_JACKET",
+        name="V4_Jacket", body_obj=body, view_layer=bpy.context.view_layer,
+        mesh_resolution_mm=28.0, simulate=False,
+    )
+    # 12h: Distinct per-panel material slots even when panels share WOOL_GABARDINE & same color.
+    mats = [m.name for m in jk.data.materials if m is not None]
+    assert len(mats) == 6 and len(set(mats)) == 6, f"Expected 6 distinct panel materials, got {mats}"
+
+    # 12c: SET_INTERLINING + SET_FOLD_LINE + LiveDrapeSession loading PATTERN_META_PROP seams!
+    il_res = draft_ops.set_piece_interlining(jk, interlining_preset="HEAVY_CANVAS_COLLAR")
+    fl_res = draft_ops.set_fold_line_properties(jk, fold_angle_deg=150.0, direction="MOUNTAIN")
+    assert il_res["interlining"] == "HEAVY_CANVAS_COLLAR" and fl_res["direction"] == "MOUNTAIN"
+    live = gld.LiveDrapeSession(jk, body, fabric_preset="WOOL_GABARDINE")
+    try:
+        assert len(live._seam_pairs) > 20, f"LiveDrape failed to load PATTERN_META_PROP seams: {len(live._seam_pairs)}"
+        live.step(dt=1.0 / 30.0, substeps=2)
+    finally:
+        live.close()
+
+    # 12a/12g: Tight weld gate merges <= 8 mm closed seams and refuses to weld a 60 mm gap, reporting by name!
+    import bmesh
+    bm = bmesh.new()
+    v0 = bm.verts.new((0.0, 0.0, 0.0))
+    v1 = bm.verts.new((0.004, 0.0, 0.0))   # 4 mm -> must weld
+    v2 = bm.verts.new((0.0, 0.1, 0.0))
+    v3 = bm.verts.new((0.060, 0.1, 0.0))   # 60 mm -> must refuse & report!
+    bm.edges.new((v0, v2))
+    bm.edges.new((v1, v3))
+    w_mesh = bpy.data.meshes.new("WeldGateMesh")
+    bm.to_mesh(w_mesh)
+    bm.free()
+    w_obj = bpy.data.objects.new("WeldGateObj", w_mesh)
+    bpy.context.scene.collection.objects.link(w_obj)
+    w_res = qa.weld_closed_seam_pairs_detailed(
+        w_obj, [(0, 1), (2, 3)], merge_dist_m=0.008, seam_ids=["closed_s", "open_shoulder"],
+    )
+    assert w_res["welded_verts"] == 1 and w_res["skipped_pairs"] == 1, w_res
+    assert w_res["unclosed_seams"][0]["id"] == "open_shoulder", w_res
+    assert w_res["max_skipped_gap_mm"] >= 59.0, w_res
+    # Remaining pair indices must be remapped to valid post-weld mesh indices (< len(vertices) == 3)!
+    assert all(0 <= vi < len(w_obj.data.vertices) for pair in w_res["remaining_pairs"] for vi in pair), w_res
+    return {"distinct_mats": len(set(mats)), "welded": w_res["welded_verts"], "skipped": w_res["skipped_pairs"]}
+
+
 def main():
     metrics = {}
     metrics["fd_and_physics"] = test_finite_difference_ortho_gradient_and_physics_sensitivities()
     metrics["parity"] = test_metal_cpu_numpy_orthotropic_kes_and_zipper_parity()
     metrics["staged_templates"] = test_all_four_templates_alias_chaining_and_topology_snapshot_restore()
     metrics["live_editor"] = test_operators_live_editor_and_transactional_cancel()
+    metrics["v400_tailoring"] = test_v400_interlining_live_drape_materials_and_weld_gate()
     report = {
         "success": True,
         "checks": {k: True for k in metrics},

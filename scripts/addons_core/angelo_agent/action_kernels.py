@@ -168,6 +168,9 @@ def _apply(context, operation):
         return apply_stylized_hair_texture(context, obj, operation)
     if kind == 'transform':
         return _transform(context, obj, operation)
+    if kind == 'object_shade':
+        from .action_shade import apply_object_shade
+        return apply_object_shade(context, obj, operation)
     if kind == 'object_align':
         from .action_spatial import apply_object_align
         return apply_object_align(context, obj, operation)

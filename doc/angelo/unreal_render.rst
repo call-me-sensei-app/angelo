@@ -66,10 +66,12 @@ Platform discovery (macOS, Windows, Linux)
 ``unreal_render_math.resolve_executable`` resolves the worker executable in priority order, always preferring
 the lightweight trimmed ``AgentEditor`` binary over full ``UnrealEditor``:
 
-1. Scene setting ``Scene.angelo_unreal_render.executable_path`` (accepts either a binary file or an engine
-   root directory).
-2. Environment variables ``ANGELO_UNREAL_RENDER_BIN`` or ``ANGELO_UNREAL_ROOT``.
+1. Add-on Preferences ``unreal_executable_path`` (and ``unreal_project_path`` for a ``.uproject`` override),
+   guarded by ``grant_guard.setting`` so untrusted ``.blend`` files can never choose a binary or project.
+2. Environment variables ``ANGELO_UNREAL_EDITOR``, ``ANGELO_UNREAL_RENDER_BIN``, or ``ANGELO_UNREAL_ROOT``
+   (plus ``ANGELO_UNREAL_PROJECT`` for a project override).
 3. Platform default install locations:
+
    * **macOS (Metal):** ``~/CascadeProjects/unreal-engine``, ``~/unreal-engine``, ``~/UnrealEngine*``,
      ``/Users/Shared/Epic Games/UE_5.9*``, ``/Users/Shared/Epic Games/UE_5.*``, ``/Applications/Unreal*``.
    * **Windows (Direct3D 12):** ``%USERPROFILE%/CascadeProjects/unreal-engine``,

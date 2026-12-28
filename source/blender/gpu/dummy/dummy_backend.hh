@@ -14,6 +14,8 @@
 #include "dummy_batch.hh"
 #include "dummy_context.hh"
 #include "dummy_framebuffer.hh"
+#include "dummy_storage_buffer.hh"
+#include "dummy_uniform_buffer.hh"
 #include "dummy_vertex_buffer.hh"
 
 namespace blender::gpu {
@@ -83,15 +85,15 @@ class DummyBackend : public GPUBackend {
   {
     return nullptr;
   }
-  UniformBuf *uniformbuf_alloc(size_t /*size*/, const char * /*name*/) override
+  UniformBuf *uniformbuf_alloc(size_t size, const char *name) override
   {
-    return nullptr;
+    return new DummyUniformBuf(size, name);
   }
-  StorageBuf *storagebuf_alloc(size_t /*size*/,
+  StorageBuf *storagebuf_alloc(size_t size,
                                GPUUsageType /*usage*/,
-                               const char * /*name*/) override
+                               const char *name) override
   {
-    return nullptr;
+    return new DummyStorageBuf(size, name);
   }
   VertBuf *vertbuf_alloc() override
   {

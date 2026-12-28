@@ -60,6 +60,9 @@ struct StepUniforms {
   int grab_count;
   float grab_tx, grab_ty, grab_tz;
   float grab_k, grab_max_f;
+  int has_anchor_weights;
+  float settle_damping;
+  float vel_sleep_eps;
 };
 
 struct MeshletUniforms {
@@ -154,7 +157,27 @@ inline float erf_approx(float x) {
 inline float gelu_f(float x) { return 0.5f * x * (1.0f + erf_approx(x * 0.7071067811865475f)); }
 
 inline float3 closest_point_tri(float3 a, float3 b, float3 c, float3 p, thread float3 &bary) {
-  float3 ab = b - a, ac = c - a, ap = p - a;
+  float3 ab = b - a, ac = c - a, bc = c - b;
+  float l_ab = dot(ab, ab), l_ac = dot(ac, ac), l_bc = dot(bc, bc);
+  float max_e2 = max(l_ab, max(l_ac, l_bc));
+  if (max_e2 <= 1e-24f) { bary = float3(1.0f, 0.0f, 0.0f); return a; }
+  float3 cr = cross(ab, ac);
+  if (dot(cr, cr) <= 1e-12f * max_e2 * max_e2) {
+    if (l_ab >= l_ac && l_ab >= l_bc) {
+      float t = clamp(dot(p - a, ab) / l_ab, 0.0f, 1.0f);
+      bary = float3(1.0f - t, t, 0.0f);
+      return a + ab * t;
+    }
+    if (l_ac >= l_bc) {
+      float t = clamp(dot(p - a, ac) / l_ac, 0.0f, 1.0f);
+      bary = float3(1.0f - t, 0.0f, t);
+      return a + ac * t;
+    }
+    float t = clamp(dot(p - b, bc) / l_bc, 0.0f, 1.0f);
+    bary = float3(0.0f, 1.0f - t, t);
+    return b + bc * t;
+  }
+  float3 ap = p - a;
   float d1 = dot(ab, ap), d2 = dot(ac, ap);
   if (d1 <= 0.0f && d2 <= 0.0f) { bary = float3(1.0f, 0.0f, 0.0f); return a; }
 
@@ -164,7 +187,7 @@ inline float3 closest_point_tri(float3 a, float3 b, float3 c, float3 p, thread f
 
   float vc = d1 * d4 - d3 * d2;
   if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
-    float v = d1 / max(d1 - d3, 1e-12f);
+    float v = d1 / max(d1 - d3, 1e-30f);
     bary = float3(1.0f - v, v, 0.0f);
     return a + ab * v;
   }
@@ -175,19 +198,19 @@ inline float3 closest_point_tri(float3 a, float3 b, float3 c, float3 p, thread f
 
   float vb = d5 * d2 - d1 * d6;
   if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
-    float w = d2 / max(d2 - d6, 1e-12f);
+    float w = d2 / max(d2 - d6, 1e-30f);
     bary = float3(1.0f - w, 0.0f, w);
     return a + ac * w;
   }
 
   float va = d3 * d6 - d5 * d4;
   if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
-    float w = (d4 - d3) / max((d4 - d3) + (d5 - d6), 1e-12f);
+    float w = (d4 - d3) / max((d4 - d3) + (d5 - d6), 1e-30f);
     bary = float3(0.0f, 1.0f - w, w);
-    return b + (c - b) * w;
+    return b + bc * w;
   }
 
-  float denom = 1.0f / max(va + vb + vc, 1e-12f);
+  float denom = 1.0f / max(va + vb + vc, 1e-30f);
   float v = vb * denom, w = vc * denom;
   bary = float3(1.0f - v - w, v, w);
   return a + ab * v + ac * w;
@@ -196,13 +219,13 @@ inline float3 closest_point_tri(float3 a, float3 b, float3 c, float3 p, thread f
 inline void closest_edge_edge(float3 a, float3 b, float3 c, float3 d, thread float &s, thread float &t) {
   float3 d1 = b - a, d2 = d - c, r = a - c;
   float e1 = dot(d1, d1), e2 = dot(d2, d2), f = dot(d2, r);
-  if (e1 <= 1e-12f && e2 <= 1e-12f) { s = 0.0f; t = 0.0f; return; }
-  if (e1 <= 1e-12f) { s = 0.0f; t = clamp(f / e2, 0.0f, 1.0f); return; }
+  if (e1 <= 1e-18f && e2 <= 1e-18f) { s = 0.0f; t = 0.0f; return; }
+  if (e1 <= 1e-18f) { s = 0.0f; t = clamp(f / e2, 0.0f, 1.0f); return; }
   float cv = dot(d1, r);
-  if (e2 <= 1e-12f) { t = 0.0f; s = clamp(-cv / e1, 0.0f, 1.0f); return; }
+  if (e2 <= 1e-18f) { t = 0.0f; s = clamp(-cv / e1, 0.0f, 1.0f); return; }
   float bv = dot(d1, d2);
   float denom = e1 * e2 - bv * bv;
-  s = (denom > 1e-12f) ? clamp((bv * f - cv * e2) / denom, 0.0f, 1.0f) : 0.0f;
+  s = (denom > 1e-7f * e1 * e2) ? clamp((bv * f - cv * e2) / denom, 0.0f, 1.0f) : 0.0f;
   t = (bv * s + f) / e2;
   if (t < 0.0f) { t = 0.0f; s = clamp(-cv / e1, 0.0f, 1.0f); }
   else if (t > 1.0f) { t = 1.0f; s = clamp((bv - cv) / e1, 0.0f, 1.0f); }
@@ -269,6 +292,8 @@ kernel void k_predict_step(
     float3 pt = load3(pin_targets, i);
     inert = pt;
     target = pt;
+  } else if (u.has_floor != 0 && target.z < u.floor_z) {
+    target.z = u.floor_z;
   }
   store3(x_inert, i, inert);
   store3(x_cand, i, target);
@@ -300,7 +325,7 @@ kernel void k_body_bvh_query(
   float3 best_pt = float3(0.0f);
   float3 best_bary = float3(1.0f, 0.0f, 0.0f);
 
-  int stack[48];
+  int stack[128];
   int sp = 0;
   stack[sp++] = 0;
   while (sp > 0) {
@@ -329,11 +354,11 @@ kernel void k_body_bvh_query(
       float dl = box_dist_sq_gpu(nodes[nd.left], p);
       float dr = box_dist_sq_gpu(nodes[nd.right], p);
       if (dl < dr) {
-        if (dr < best_d2 && sp < 47) stack[sp++] = nd.right;
-        if (dl < best_d2 && sp < 47) stack[sp++] = nd.left;
+        if (dr < best_d2 && sp < 127) stack[sp++] = nd.right;
+        if (dl < best_d2 && sp < 127) stack[sp++] = nd.left;
       } else {
-        if (dl < best_d2 && sp < 47) stack[sp++] = nd.left;
-        if (dr < best_d2 && sp < 47) stack[sp++] = nd.right;
+        if (dl < best_d2 && sp < 127) stack[sp++] = nd.left;
+        if (dr < best_d2 && sp < 127) stack[sp++] = nd.right;
       }
     }
   }
@@ -379,6 +404,8 @@ kernel void k_vertex_grad_init(
     const device uchar *body_valid [[buffer(10)]],
     device float *grad [[buffer(11)]],
     device float *diag_h [[buffer(12)]],
+    const device float *anchor_weights [[buffer(13)]],
+    const device float *anchor_targets [[buffer(14)]],
     uint tid [[thread_position_in_grid]]) {
   int i = int(tid);
   if (i >= u.num_verts) return;
@@ -399,6 +426,20 @@ kernel void k_vertex_grad_init(
     }
     g += diff * k_eff;
     dh += k_eff;
+  } else if (u.has_anchor_weights != 0 && pinned[i] == 0) {
+    float aw = anchor_weights[i];
+    if (aw > 0.0f && u.attach_k > 0.0f) {
+      float3 diff = xi - load3(anchor_targets, i);
+      float k_anc = u.attach_k * aw;
+      if (u.attach_max_force > 0.0f) {
+        float dist = length(diff);
+        if (dist * k_anc > u.attach_max_force && dist > 1e-8f) {
+          k_anc = u.attach_max_force / dist;
+        }
+      }
+      g += diff * k_anc;
+      dh += k_anc;
+    }
   }
   if (body_valid[i] != 0) {
     float3 bp = load3(body_pts, i);
@@ -411,7 +452,12 @@ kernel void k_vertex_grad_init(
       if (u.body_friction > 0.0f) {
         float3 xp = load3(x_prev_sub, i);
         float3 bd = load3(body_disp, i);
-        g += friction_grad_gpu((xi - xp) - bd, bn, u.body_friction * load, 1e-3f);
+        float3 rel = (xi - xp) - bd;
+        float mu_load = u.body_friction * load;
+        g += friction_grad_gpu(rel, bn, mu_load, 1e-3f);
+        float3 tang = rel - bn * dot(rel, bn);
+        float t_len = length(tang);
+        dh += (t_len < 1e-3f) ? (2.0f * mu_load / 1e-3f) : (mu_load / t_len);
       }
     }
   }
@@ -570,9 +616,15 @@ kernel void k_cloth_bend_grad(
   atomic_add_v3(grad, i1, -(gc + gd));
   atomic_add_v3(grad, i2, ga + gd - ge);
   atomic_add_v3(grad, i3, gb + gc + ge);
-  float kh = (b_base * nl_h) / max(al + bl, 1e-5f);
-  atomic_add_f(&diag_h[i0], kh); atomic_add_f(&diag_h[i1], kh);
-  atomic_add_f(&diag_h[i2], kh); atomic_add_f(&diag_h[i3], kh);
+  float h1 = min(el / al, 1e4f);
+  float h2 = min(el / bl, 1e4f);
+  float s_inv = 2.0f * (h1 + h2);
+  float b_h = b_base * nl_h;
+  float kh0 = b_h * s_inv * h1;
+  float kh1 = b_h * s_inv * h2;
+  float kh23 = b_h * s_inv * 0.5f * (h1 + h2);
+  atomic_add_f(&diag_h[i0], kh0); atomic_add_f(&diag_h[i1], kh1);
+  atomic_add_f(&diag_h[i2], kh23); atomic_add_f(&diag_h[i3], kh23);
 }
 
 /* 6. 3D Volumetric Stable Neo-Hookean Tet Elasticity */
@@ -644,8 +696,8 @@ kernel void k_stitch_grad(
   }
   atomic_add_v3(grad, a, -gs);
   atomic_add_v3(grad, b, gs);
-  atomic_add_f(&diag_h[a], keff);
-  atomic_add_f(&diag_h[b], keff);
+  atomic_add_f(&diag_h[a], 2.0f * keff);
+  atomic_add_f(&diag_h[b], 2.0f * keff);
 }
 
 /* 8. Self-Collision VT & EE Contact Penalty Gradients (indirect GPU meshlet-knn driven) */
@@ -673,22 +725,28 @@ kernel void k_self_vt_grad(
   if (load > 0.0f && dist > 1e-8f) {
     float3 n = sep / dist;
     float3 gn = n * (-load);
+    float fh = 0.0f;
     if (u.self_friction > 0.0f) {
       float3 dv = pv - load3(x_prev_sub, vi);
       float3 dt0 = a - load3(x_prev_sub, t0);
       float3 dt1 = b - load3(x_prev_sub, t1);
       float3 dt2 = c - load3(x_prev_sub, t2);
       float3 rel = dv - (dt0 * bary.x + dt1 * bary.y + dt2 * bary.z);
-      gn += friction_grad_gpu(rel, n, u.self_friction * load, 1e-3f);
+      float mu_load = u.self_friction * load;
+      gn += friction_grad_gpu(rel, n, mu_load, 1e-3f);
+      float3 tang = rel - n * dot(rel, n);
+      float t_len = length(tang);
+      fh = (t_len < 1e-3f) ? (2.0f * mu_load / 1e-3f) : (mu_load / t_len);
     }
     atomic_add_v3(grad, vi, gn);
     atomic_add_v3(grad, t0, gn * (-bary.x));
     atomic_add_v3(grad, t1, gn * (-bary.y));
     atomic_add_v3(grad, t2, gn * (-bary.z));
-    atomic_add_f(&diag_h[vi], u.self_stiffness);
-    atomic_add_f(&diag_h[t0], u.self_stiffness * (bary.x * bary.x));
-    atomic_add_f(&diag_h[t1], u.self_stiffness * (bary.y * bary.y));
-    atomic_add_f(&diag_h[t2], u.self_stiffness * (bary.z * bary.z));
+    float k_vt = 2.0f * (u.self_stiffness + fh);
+    atomic_add_f(&diag_h[vi], k_vt);
+    atomic_add_f(&diag_h[t0], k_vt * bary.x);
+    atomic_add_f(&diag_h[t1], k_vt * bary.y);
+    atomic_add_f(&diag_h[t2], k_vt * bary.z);
   }
 }
 
@@ -719,10 +777,11 @@ kernel void k_self_ee_grad(
     atomic_add_v3(grad, a1, gn * s);
     atomic_add_v3(grad, b0, gn * (t - 1.0f));
     atomic_add_v3(grad, b1, gn * (-t));
-    atomic_add_f(&diag_h[a0], u.self_stiffness * ((1.0f - s) * (1.0f - s)));
-    atomic_add_f(&diag_h[a1], u.self_stiffness * (s * s));
-    atomic_add_f(&diag_h[b0], u.self_stiffness * ((1.0f - t) * (1.0f - t)));
-    atomic_add_f(&diag_h[b1], u.self_stiffness * (t * t));
+    float k_ee = 2.0f * u.self_stiffness;
+    atomic_add_f(&diag_h[a0], k_ee * (1.0f - s));
+    atomic_add_f(&diag_h[a1], k_ee * s);
+    atomic_add_f(&diag_h[b0], k_ee * (1.0f - t));
+    atomic_add_f(&diag_h[b1], k_ee * t);
   }
 }
 
@@ -985,9 +1044,11 @@ kernel void k_dir_head_finish(
     device float *x_cand [[buffer(9)]],
     const device float *grad [[buffer(10)]],
     const device float *diag_h [[buffer(11)]],
+    device uchar *proj_flag [[buffer(12)]],
     uint tid [[thread_position_in_grid]]) {
   int i = int(tid);
   if (i >= u.num_verts) return;
+  if (write_cand != 0) proj_flag[i] = 0;
   if (pinned[i] != 0 && u.soft_attach == 0) {
     store3(out_dx, i, float3(0.0f));
     if (write_cand != 0) store3(x_cand, i, load3(x, i));
@@ -1015,6 +1076,7 @@ kernel void k_dir_head_finish(
     float3 xc = load3(x, i) + dz;
     if (u.has_floor != 0 && xc.z < u.floor_z && (u.soft_attach != 0 || pinned[i] == 0)) {
       xc.z = u.floor_z;
+      proj_flag[i] = 1;
     }
     store3(x_cand, i, xc);
   }
@@ -1029,9 +1091,11 @@ kernel void k_analytical_step(
     const device uchar *pinned [[buffer(4)]],
     device float *x_cand [[buffer(5)]],
     const device float *x_prev_iter [[buffer(6)]],
+    device uchar *proj_flag [[buffer(7)]],
     uint tid [[thread_position_in_grid]]) {
   int i = int(tid);
   if (i >= u.num_verts) return;
+  proj_flag[i] = 0;
   float3 xi = load3(x, i);
   if (u.soft_attach == 0 && pinned[i] != 0) {
     store3(x_cand, i, xi);
@@ -1048,7 +1112,10 @@ kernel void k_analytical_step(
     if (sl > 0.04f) x_cheb = xi + step_c * (0.04f / sl);
     xc = x_cheb;
   }
-  if (u.has_floor != 0 && xc.z < u.floor_z) xc.z = u.floor_z;
+  if (u.has_floor != 0 && xc.z < u.floor_z) {
+    xc.z = u.floor_z;
+    proj_flag[i] = 1;
+  }
   store3(x_cand, i, xc);
 }
 
@@ -1064,6 +1131,7 @@ kernel void k_dat_init_body(
     device atomic_uint *frac [[buffer(7)]],
     device atomic_uint *trunc_count [[buffer(8)]],
     const device float *body_disp [[buffer(9)]],
+    device uchar *proj_flag [[buffer(10)]],
     uint tid [[thread_position_in_grid]]) {
   int i = int(tid);
   if (i >= u.num_verts) return;
@@ -1078,19 +1146,30 @@ kernel void k_dat_init_body(
     float gap_cur = dot(xi - plane_pt, bn);
     float gap_cand = dot(xc - plane_pt, bn);
     if (gap_cand < 0.0f) {
-      if (gap_cur > 1e-7f) {
-        f = plane_truncation_t(xi, (xc - xi) - bd, bn, plane_pt, u.dat_gamma, 1e-6f);
-        float3 xt = xi + (xc - xi) * f;
-        float gap_t = dot(xt - plane_pt, bn);
-        if (gap_t < 0.0f) {
-          store3(x_cand, i, xt + bn * (-gap_t));
-          f = 1.0f;
-          atomic_fetch_add_explicit(trunc_count, 1u, memory_order_relaxed);
+      float gap_target = (gap_cur > 1e-4f)
+          ? ((1.0f - u.dat_gamma) * min(gap_cur, u.body_thickness * 0.25f))
+          : 0.0f;
+      float dn = gap_target - gap_cand;
+      float3 xc_proj = xc + bn * dn;
+      if (u.joint_body_dat != 0 && dot(bd, bn) > 0.0f) {
+        float gap_m = dot(xc_proj - (plane_pt + bd), bn);
+        if (gap_m < 0.0f) {
+          dn += -gap_m;
+          xc_proj += bn * (-gap_m);
         }
-      } else {
-        store3(x_cand, i, xc + bn * (-gap_cand));
-        atomic_fetch_add_explicit(trunc_count, 1u, memory_order_relaxed);
       }
+      if (u.body_friction > 0.0f && dn > 0.0f) {
+        float3 rel_t = (xc_proj - xi) - bd;
+        rel_t -= bn * dot(rel_t, bn);
+        float t_len = length(rel_t);
+        if (t_len > 1e-8f) {
+          float scale = min(1.0f, (u.body_friction * dn) / t_len);
+          xc_proj -= rel_t * scale;
+        }
+      }
+      store3(x_cand, i, xc_proj);
+      proj_flag[i] = 1;
+      atomic_fetch_add_explicit(trunc_count, 1u, memory_order_relaxed);
     }
   }
   atomic_store_explicit(&frac[i], as_type<uint>(f), memory_order_relaxed);
@@ -1174,6 +1253,8 @@ kernel void k_dat_apply_history(
     device float *hist_dx [[buffer(6)]],
     device atomic_uint *trunc_count [[buffer(7)]],
     device float *x_prev_iter [[buffer(8)]],
+    const device uchar *pinned [[buffer(9)]],
+    const device uchar *proj_flag [[buffer(10)]],
     uint tid [[thread_position_in_grid]]) {
   int i = int(tid);
   if (i >= u.num_verts) return;
@@ -1183,8 +1264,14 @@ kernel void k_dat_apply_history(
   bool clipped = (f < 0.9999f);
   float3 xn = clipped ? (xo + (xc - xo) * f) : xc;
   if (clipped) atomic_fetch_add_explicit(trunc_count, 1u, memory_order_relaxed);
-  /* Reset Chebyshev momentum on DAT-truncated vertices to prevent contact overshoot. */
-  store3(x_prev_iter, i, clipped ? xn : xo);
+  bool floor_hit = false;
+  if (u.has_floor != 0 && xn.z < u.floor_z && (u.soft_attach != 0 || pinned[i] == 0)) {
+    xn.z = u.floor_z;
+    floor_hit = true;
+  }
+  /* Reset Chebyshev momentum on any projection (DAT, body push-out, strain, or floor clamp). */
+  bool projected = clipped || floor_hit || (proj_flag[i] != 0);
+  store3(x_prev_iter, i, projected ? xn : xo);
   store3(hist_dx, i, xn - xo);
   store3(hist_grad, i, load3(grad, i));
   store3(x, i, xn);
@@ -1251,18 +1338,27 @@ kernel void k_grab_grad(
   }
 }
 
-/* Unilateral tensile edge strain limiter on x_cand (executed before DAT so contacts stay safe). */
+/* Unilateral tensile edge strain limiter on x_cand with bit-exact ping-pong wake mask. */
+struct StrainPassInfo {
+  int num_verts;
+  int pass;
+  int cur_off;
+  int next_off;
+};
+
 kernel void k_strain_zero(
-    constant int &num_verts [[buffer(0)]],
+    constant StrainPassInfo &sp [[buffer(0)]],
     device atomic_uint *dx_acc [[buffer(1)]],
     device atomic_uint *deg_acc [[buffer(2)]],
+    device uint *wake [[buffer(3)]],
     uint tid [[thread_position_in_grid]]) {
   int i = int(tid);
-  if (i >= num_verts) return;
+  if (i >= sp.num_verts) return;
   atomic_store_explicit(&dx_acc[i * 3 + 0], 0u, memory_order_relaxed);
   atomic_store_explicit(&dx_acc[i * 3 + 1], 0u, memory_order_relaxed);
   atomic_store_explicit(&dx_acc[i * 3 + 2], 0u, memory_order_relaxed);
   atomic_store_explicit(&deg_acc[i], 0u, memory_order_relaxed);
+  wake[sp.next_off + i] = 0u;
 }
 
 kernel void k_strain_accum(
@@ -1275,12 +1371,15 @@ kernel void k_strain_accum(
     const device uchar *edge_dead [[buffer(6)]],
     device atomic_uint *dx_acc [[buffer(7)]],
     device atomic_uint *deg_acc [[buffer(8)]],
+    constant StrainPassInfo &sp [[buffer(9)]],
+    const device uint *wake [[buffer(10)]],
     uint tid [[thread_position_in_grid]]) {
   int ei = int(tid);
   if (ei >= u.num_edges || edge_dead[ei] != 0) return;
   float rl = edge_rest[ei];
   if (rl <= 1e-6f) return;
   int a = edges[ei * 2 + 0], b = edges[ei * 2 + 1];
+  if (sp.pass > 0 && wake[sp.cur_off + a] == 0u && wake[sp.cur_off + b] == 0u) return;
   float wa = (u.soft_attach == 0 && pinned[a] != 0) ? 0.0f : (1.0f / max(mass[a], 1e-7f));
   float wb = (u.soft_attach == 0 && pinned[b] != 0) ? 0.0f : (1.0f / max(mass[b], 1e-7f));
   float wsum = wa + wb;
@@ -1302,13 +1401,17 @@ kernel void k_strain_accum(
 }
 
 kernel void k_strain_apply(
-    constant int &num_verts [[buffer(0)]],
+    constant StrainPassInfo &sp [[buffer(0)]],
     device float *x_cand [[buffer(1)]],
     const device atomic_uint *dx_acc [[buffer(2)]],
     const device atomic_uint *deg_acc [[buffer(3)]],
+    device uint *wake [[buffer(4)]],
+    constant StepUniforms &u [[buffer(5)]],
+    const device uchar *pinned [[buffer(6)]],
+    device uchar *proj_flag [[buffer(7)]],
     uint tid [[thread_position_in_grid]]) {
   int i = int(tid);
-  if (i >= num_verts) return;
+  if (i >= sp.num_verts) return;
   uint deg = atomic_load_explicit(&deg_acc[i], memory_order_relaxed);
   if (deg == 0u) return;
   float s = min(1.0f, 1.45f / float(deg));
@@ -1316,7 +1419,13 @@ kernel void k_strain_apply(
       as_type<float>(atomic_load_explicit(&dx_acc[i * 3 + 0], memory_order_relaxed)),
       as_type<float>(atomic_load_explicit(&dx_acc[i * 3 + 1], memory_order_relaxed)),
       as_type<float>(atomic_load_explicit(&dx_acc[i * 3 + 2], memory_order_relaxed)));
-  store3(x_cand, i, load3(x_cand, i) + dx * s);
+  float3 xn = load3(x_cand, i) + dx * s;
+  if (u.has_floor != 0 && xn.z < u.floor_z && (u.soft_attach != 0 || pinned[i] == 0)) {
+    xn.z = u.floor_z;
+  }
+  store3(x_cand, i, xn);
+  wake[sp.next_off + i] = 1u;
+  proj_flag[i] = 1;
 }
 
 /* 11. Post-substep velocity update */
@@ -1327,6 +1436,7 @@ kernel void k_update_vel(
     const device uchar *pinned [[buffer(3)]],
     device float *vel [[buffer(4)]],
     device float *prev_vel [[buffer(5)]],
+    const device uchar *proj_flag [[buffer(6)]],
     uint tid [[thread_position_in_grid]]) {
   int i = int(tid);
   if (i >= u.num_verts) return;
@@ -1336,7 +1446,14 @@ kernel void k_update_vel(
     return;
   }
   float3 v = (load3(x, i) - load3(x_prev_sub, i)) / max(u.sub_dt, 1e-6f);
+  if (u.settle_damping > 0.0f && proj_flag[i] != 0) {
+    v *= (1.0f - 0.85f * u.settle_damping);
+  }
   float spd = length(v);
+  if (u.vel_sleep_eps > 0.0f && spd < u.vel_sleep_eps) {
+    v *= (spd / u.vel_sleep_eps);
+    spd = length(v);
+  }
   if (spd > 6.0f) v *= (6.0f / spd);
   store3(vel, i, v);
 }

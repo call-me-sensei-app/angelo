@@ -18,6 +18,9 @@ from .ui_text import n_
 
 KINDS = ("NORMAL", "IMAGE", "MATERIAL")
 FINISHES = ("HOST", "OWN")           # IMAGE: take the host's finish (paint) or keep the decal's own (a sticker).
+PROJECTIONS = ("PLANAR", "CONFORM")  # PLANAR: box projection (<=89.9 deg); CONFORM: isometric surface unfold (<=180 deg).
+DEFAULT_ROUGHNESS = 0.35
+DEFAULT_NORMAL_STRENGTH = 1.0
 MATERIAL_PRESETS = ("RUST", "BARE_METAL", "DIRT", "PAINT")
 MAX_COPIES = 400
 MAX_SIZE = 1000.0                    # Metres: larger is a unit mistake.
@@ -149,7 +152,8 @@ def _vector(spec, key, length, low, high):
 DEFAULTS = MappingProxyType({   # Read only, its vectors tuples: no script changes what an omitted key means.
     "decal": "", "towards": (0.0, 0.0, 1.0), "at": None, "offset": (0.0, 0.0), "rotation": 0.0, "size": None,
     "depth": None, "opacity": 1.0, "finish": None, "material": "", "columns": 1, "rows": 1, "spacing": (0.0, 0.0),
-    "angle": 80.0, "images": (), "use": "AUTO", "mask": "AUTO", "density": 0.0})
+    "angle": None, "projection": "PLANAR", "crease": 75.0, "fade": 0.0, "roughness": None, "normal_strength": None,
+    "images": (), "use": "AUTO", "mask": "AUTO", "density": 0.0})
 MAX_IMAGES = 64     # Pictures in one set.
 
 
@@ -214,11 +218,13 @@ def validate(spec, own=None):
         if isinstance(full["size"], (int, float)) and not isinstance(full["size"], bool):
             full["size"] = [float(full["size"]), float(full["size"]) / item.aspect]
         full["size"] = _vector(full, "size", 2, 1e-5, MAX_SIZE)
-    if full["depth"] is not None and not (isinstance(full["depth"], (int, float)) and 1e-6 <= full["depth"] <= MAX_SIZE):
+    if full["depth"] is not None and not (isinstance(full["depth"], (int, float)) and not isinstance(full["depth"], bool)
+                                          and 1e-6 <= full["depth"] <= MAX_SIZE):
         raise Refused("depth must be between 1e-6 and %g metres" % MAX_SIZE)
-    if not isinstance(full["rotation"], (int, float)) or not math.isfinite(full["rotation"]):
+    if not isinstance(full["rotation"], (int, float)) or isinstance(full["rotation"], bool) or not math.isfinite(full["rotation"]):
         raise Refused("rotation must be a number of radians")
-    if not (isinstance(full["opacity"], (int, float)) and 0.0 <= full["opacity"] <= 1.0):
+    if not (isinstance(full["opacity"], (int, float)) and not isinstance(full["opacity"], bool)
+            and 0.0 <= full["opacity"] <= 1.0):
         raise Refused("opacity must be between 0 and 1")
     if full["finish"] is None:
         full["finish"] = item.finish
@@ -227,8 +233,40 @@ def validate(spec, own=None):
     other = next((each for each in items if each.kind != "MATERIAL"), None)
     if full["material"] and other is not None:
         raise Refused("material applies to material decals only (%s is a %s decal)" % (other.id, other.kind.lower()))
-    if not (isinstance(full["angle"], (int, float)) and 1.0 <= full["angle"] <= 89.9):
-        raise Refused("angle must be between 1 and 89.9 degrees")
+    projection = str(full.get("projection", "PLANAR")).upper()
+    if projection not in PROJECTIONS:
+        raise Refused("projection must be one of %s" % ", ".join(PROJECTIONS))
+    full["projection"] = projection
+    if full["angle"] is None or full["angle"] == 0.0:
+        full["angle"] = 175.0 if projection == "CONFORM" else 80.0
+    max_angle_deg = 180.0 if projection == "CONFORM" else 89.9
+    if not (isinstance(full["angle"], (int, float)) and not isinstance(full["angle"], bool)
+            and 1.0 <= full["angle"] <= max_angle_deg):
+        raise Refused("angle must be between 1 and %g degrees" % max_angle_deg)
+    if not (isinstance(full["crease"], (int, float)) and not isinstance(full["crease"], bool)
+            and math.isfinite(full["crease"]) and 0.0 <= full["crease"] <= 180.0):
+        raise Refused("crease must be between 0 and 180 degrees")
+    if not (isinstance(full["fade"], (int, float)) and not isinstance(full["fade"], bool)
+            and math.isfinite(full["fade"]) and 0.0 <= full["fade"] <= full["angle"]):
+        raise Refused("fade must be between 0 and %g degrees (the active angle limit)" % full["angle"])
+    if full["roughness"] is None:
+        full["roughness"] = DEFAULT_ROUGHNESS
+    else:
+        if not (isinstance(full["roughness"], (int, float)) and not isinstance(full["roughness"], bool)
+                and math.isfinite(full["roughness"]) and 0.0 <= full["roughness"] <= 1.0):
+            raise Refused("roughness must be between 0 and 1")
+        if not (any(each.kind == "IMAGE" for each in items) and full["finish"] == "OWN"):
+            raise Refused("roughness applies to image decals with finish='OWN' only; pass finish='OWN'")
+        full["roughness"] = float(full["roughness"])
+    if full["normal_strength"] is None:
+        full["normal_strength"] = DEFAULT_NORMAL_STRENGTH
+    else:
+        if not (isinstance(full["normal_strength"], (int, float)) and not isinstance(full["normal_strength"], bool)
+                and math.isfinite(full["normal_strength"]) and 0.0 <= full["normal_strength"] <= 10.0):
+            raise Refused("normal_strength must be between 0 and 10")
+        if not any(each.kind == "NORMAL" for each in items):
+            raise Refused("normal_strength applies to relief/normal decals only")
+        full["normal_strength"] = float(full["normal_strength"])
     for key in ("columns", "rows"):
         if not isinstance(full[key], int) or isinstance(full[key], bool) or full[key] < 1:
             raise Refused("%s must be a whole number of at least 1" % key)

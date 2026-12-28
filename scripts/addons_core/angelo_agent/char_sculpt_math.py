@@ -362,6 +362,13 @@ def _deform_single_foot(pts, side_sign, ground_z, params):
         bulge_m = min(0.00365, eps * 0.0032 * (1.0 - 0.48 * grip))
         p[:, 0] += side_sign * np.sign(u) * bulge_m * chamber * rim_band
 
+    # 3b. Optional radial toe splay & load-coupled arch flattening (v4.0.0 foot ground-contact biomechanics).
+    toe_sp = max(0.0, min(1.5, float(params.get("toe_splay", 0.0))))
+    arch_fl = max(0.0, min(1.5, float(params.get("coupled_arch_flatten", 0.0))))
+    if toe_sp > 1e-5 or arch_fl > 1e-5:
+        from .studios.foot_contact.math import apply_foot_load_detail_inplace
+        p = apply_foot_load_detail_inplace(p, side_sign, z0, toe_splay=toe_sp, arch_flatten=arch_fl, facing_axis="-Y")
+
     # 4. Interdigital toe-break grooves (4 tilted clefts in forefoot/toe zone).
     groove = max(0.0, min(1.0, float(params.get("toe_groove_strength", 0.0))))
     if groove > 1e-5:

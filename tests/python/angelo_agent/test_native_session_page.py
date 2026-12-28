@@ -283,7 +283,9 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(site.published[-1], {"v": 3})
 
 
-REQUEST = {"meshes": "AUTO", "textures": "AUTO", "merge": True, "selection_only": False}
+from angelo_agent import web_export_spec  # noqa: E402
+
+REQUEST = web_export_spec.PREVIEW_REQUEST
 
 
 class ExporterHoldersTests(unittest.TestCase):
@@ -354,10 +356,11 @@ class SceneFeedTests(unittest.TestCase):
         from unittest import mock
         import angelo_agent
         from angelo_agent import session_page
-        self.calls, self.now = [], [100.0]
+        self.calls, self.requests, self.now = [], [], [100.0]
         server = SimpleNamespace(version=4, scene_bytes=lambda: b"glTF-bytes")
         fake = SimpleNamespace(PAGES="pages", _state={"server": server},
-                               hold=lambda holder, window, request: self.calls.append(("hold", holder)),
+                               hold=lambda holder, window, request: (self.calls.append(("hold", holder)),
+                                                                     self.requests.append(dict(request))),
                                release=lambda holder: self.calls.append(("release", holder)),
                                start=lambda *args, **keywords: self.fail("never the person's start"),
                                stop=lambda: self.fail("never the person's stop"))
@@ -383,6 +386,9 @@ class SceneFeedTests(unittest.TestCase):
         self.session_page._feed_scene(self.host)
         self.session_page._feed_scene(self.host)
         self.assertEqual(self.calls, [("hold", "pages")])
+        self.assertEqual(self.session_page.PREVIEW_REQUEST, web_export_spec.PREVIEW_REQUEST)
+        self.assertEqual(self.session_page.PREVIEW_REQUEST["textures"], "KEEP")
+        self.assertEqual(self.requests, [web_export_spec.PREVIEW_REQUEST])
         self.assertEqual(site.scene_feed(), b"glTF-bytes")
         site.viewers = 0
         self.session_page._feed_scene(self.host)

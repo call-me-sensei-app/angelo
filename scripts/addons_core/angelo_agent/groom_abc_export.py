@@ -73,10 +73,47 @@ def write_ue5_curves_attributes(curves_data, *, region_ids=None, guide_flags=Non
         _get_or_new("groom_color", "FLOAT_COLOR", "POINT").data.foreach_set("color", rgba.ravel())
 
 
-def extract_curves_for_ue5_abc(curves_obj):
+def _has_active_hair_dynamics(curves_obj):
+    """Return True when ``curves_obj`` has an unmuted Hair Dynamics modifier in Physics mode."""
+    for mod in getattr(curves_obj, "modifiers", ()):
+        if getattr(mod, "type", "") != "NODES" or not getattr(mod, "show_viewport", True):
+            continue
+        ng = getattr(mod, "node_group", None)
+        if ng is None:
+            continue
+        is_hair_dyn = (
+            mod.name == "Angelo_HairDynamics"
+            or ng.get("angelo_hair_dynamics_v1") == 1
+            or ng.name == "Hair Dynamics"
+            or ng.name.startswith("Hair Dynamics.")
+        )
+        if not is_hair_dyn:
+            continue
+        props = getattr(mod, "properties", None)
+        inps = getattr(props, "inputs", None) if props is not None else None
+        if inps is not None:
+            for it in getattr(getattr(ng, "interface", None), "items_tree", ()):
+                if getattr(it, "item_type", "") == "SOCKET" and getattr(it, "name", "") == "Mode":
+                    holder = inps[it.identifier] if it.identifier in inps else getattr(inps, it.identifier, None)
+                    val = holder.get("value", 0) if hasattr(holder, "get") else getattr(holder, "value", 0)
+                    if val == 1 or str(val).startswith("Physics"):
+                        return True
+        elif curves_obj.get("angelo_hair_dynamics_v1"):
+            return True
+    return False
+
+
+def extract_curves_for_ue5_abc(curves_obj, *, allow_rest_pose=False):
     """Extract world-space positions, counts, and UE5 Groom v1.5 attributes from a CURVES object."""
     if curves_obj is None or curves_obj.type != "CURVES" or curves_obj.data is None:
         raise RefusalError("export_groom_abc: expected a Blender CURVES object", code="VALIDATION")
+    if not allow_rest_pose and _has_active_hair_dynamics(curves_obj):
+        raise RefusalError(
+            f"export_groom_abc: '{curves_obj.name}' has active Hair Dynamics simulation; UE5 Groom v1.5 .abc "
+            "only writes static single-sample rest curves. Use the EXPORT_ALEMBIC job for animated simulated hair, "
+            "or remove/mute Hair Dynamics first.",
+            code="UNSUPPORTED",
+        )
     cd = curves_obj.data
     n_curves = len(cd.curves)
     n_pts = len(cd.points)

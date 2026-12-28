@@ -28,7 +28,8 @@ PASSIVE_OVERLAYS = frozenset({"angelo.intro", "angelo.card_host", "angelo.provid
                               "angelo.bake_maps_note",   # A texture set's progress report: one timer tick, nothing kept.
                               "angelo.save_version_publish",   # Save Version's deferred report: one timer tick, nothing kept.
                               "angelo.web_export",   # Waiting for the World's picture: its timer, and Esc to cancel.
-                              "angelo.markup_viewer"})   # A picture marked up over the 3D view (markup_overlay).
+                              "angelo.markup_viewer",   # A picture marked up over the 3D view (markup_overlay).
+                              "angelo.motion_ref_deck_overlay"})   # Multi-clip video ref deck over 3D view.
 # Angelo's own modal operators that hold the window's input on purpose: an approval waits for its card's buttons,
 # Return or Esc, and the chat must not take those keys. Every Angelo modal operator is in exactly one of
 # CANVAS_INPUTS, PASSIVE_OVERLAYS and HOLDING_TOOLS (test_native_chat_start_states), so a new one is classified
@@ -68,7 +69,8 @@ HOLDING_TOOLS = frozenset({"angelo.accept_native_preview",
                            "angelo.motion_combo_drag_strip",
                            "angelo.pbr_brush_paint",
                            "angelo.char_conform_pin_modal",
-                           "angelo.rig_transfer_joints_modal"})
+                           "angelo.rig_transfer_joints_modal",
+                           "angelo.body_jiggle_regions_modal"})
 
 # Blender's auto-save waits while any modal operator runs, and the chat's input handler runs in every window that
 # shows the chat: before 1.0.6 Angelo never auto-saved with the chat open. The canvases and overlays above only

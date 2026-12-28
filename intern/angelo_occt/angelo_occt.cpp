@@ -50,7 +50,11 @@
 #include <cstring>
 #include <vector>
 
-#define ANGELO_OCCT_API extern "C" __attribute__((visibility("default")))
+#if defined(_WIN32) || defined(__CYGWIN__)
+#  define ANGELO_OCCT_API extern "C" __declspec(dllexport)
+#else
+#  define ANGELO_OCCT_API extern "C" __attribute__((visibility("default")))
+#endif
 
 namespace {
 
@@ -155,8 +159,14 @@ struct FlatCellGrid {
 
   void insert(const CellKey &k, int vert_idx)
   {
+    if (vert_idx < 0) {
+      return;
+    }
     if ((used + 1) * 2 >= table.size()) {
       rehash();
+    }
+    if (size_t(vert_idx) >= next_idx.size()) {
+      next_idx.resize(size_t(vert_idx) + 1, -1);
     }
     size_t pos = hash_key(k) & mask;
     while (true) {
@@ -164,12 +174,12 @@ struct FlatCellGrid {
       if (s.head == -1) {
         s.key = k;
         s.head = vert_idx;
-        next_idx.push_back(-1);
+        next_idx[size_t(vert_idx)] = -1;
         used++;
         return;
       }
       if (s.key == k) {
-        next_idx.push_back(s.head);
+        next_idx[size_t(vert_idx)] = s.head;
         s.head = vert_idx;
         return;
       }

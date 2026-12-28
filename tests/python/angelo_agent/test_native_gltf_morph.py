@@ -92,14 +92,36 @@ class CallSiteTests(unittest.TestCase):
                 sources = [keyword.value for keyword in node.keywords if keyword.arg is None]
                 passes = any(self._uses_import_options(node, value, parents) for value in sources)
                 calls.append((path.name, node.lineno, passes))
-        self.assertGreaterEqual(len(calls), 4, calls)
+        self.assertGreaterEqual(len(calls), 10, calls)
+        self.assertIn("v330_asset_io_ops.py", {c[0] for c in calls}, "indirect _call_op(import_scene.gltf) must be detected")
         self.assertEqual([call for call in calls if not call[2]], [], "every import_scene.gltf passes import_options")
+
+    def test_indirect_call_op_without_import_options_is_detected(self):
+        bad_tree = ast.parse("_call_op(bpy.ops.import_scene.gltf, filepath=p, import_pack_images=True)\n")
+        parents = {child: parent for parent in ast.walk(bad_tree) for child in ast.iter_child_nodes(parent)}
+        imports = [node for node in ast.walk(bad_tree) if self._is_gltf_call(node)]
+        self.assertEqual(len(imports), 1)
+        sources = [kw.value for kw in imports[0].keywords if kw.arg is None]
+        self.assertFalse(any(self._uses_import_options(imports[0], val, parents) for val in sources))
+
+        good_tree = ast.parse("_call_op(bpy.ops.import_scene.gltf, filepath=p, **gltf_morph.import_options(p))\n")
+        g_parents = {child: parent for parent in ast.walk(good_tree) for child in ast.iter_child_nodes(parent)}
+        g_imports = [node for node in ast.walk(good_tree) if self._is_gltf_call(node)]
+        self.assertEqual(len(g_imports), 1)
+        g_sources = [kw.value for kw in g_imports[0].keywords if kw.arg is None]
+        self.assertTrue(any(self._uses_import_options(g_imports[0], val, g_parents) for val in g_sources))
+
+    @staticmethod
+    def _is_gltf_op_ref(expr):
+        return (isinstance(expr, ast.Attribute) and expr.attr == "gltf"
+                and isinstance(expr.value, ast.Attribute) and expr.value.attr == "import_scene")
 
     @staticmethod
     def _is_gltf_call(node):
-        return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "gltf" and isinstance(node.func.value, ast.Attribute)
-                and node.func.value.attr == "import_scene")
+        return isinstance(node, ast.Call) and (
+            CallSiteTests._is_gltf_op_ref(node.func)
+            or any(CallSiteTests._is_gltf_op_ref(arg) for arg in node.args)
+        )
 
     @staticmethod
     def _uses_import_options(call, value, parents):
@@ -114,7 +136,11 @@ class CallSiteTests(unittest.TestCase):
                     break
                 if not isinstance(key, ast.Constant) or key.value == "merge_vertices":
                     return False
-        return isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "import_options"
+        if not isinstance(value, ast.Call):
+            return False
+        if isinstance(value.func, ast.Name) and value.func.id == "import_options":
+            return True
+        return isinstance(value.func, ast.Attribute) and value.func.attr == "import_options"
 
     @staticmethod
     def _preceding_assignment(child, name, parents):

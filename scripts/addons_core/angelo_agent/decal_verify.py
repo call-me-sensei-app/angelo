@@ -5,15 +5,12 @@
 Contract: doc/angelo/decals.rst, "Checks". Everything is measured on the result, never taken from the request:
 
 * ``lift_min`` / ``lift_max``: each decal vertex's distance in the world to the nearest of the host triangles its
-  patch comes from (the ones its box's projection keeps faces of, in the order its mesh was read by: the host's faces
-  as drawn, or a saved decal's stored order), from that triangle's closest point and signed by its side (a vertex
-  over an edge reads its lift), divided by the decal's lift. 1 is exactly where it should be; under 0 is inside the
-  host (hidden), far over 1 is floating.
-* ``normal_error_deg``: the largest angle between the decal's shading normals and the host's at the same points
-  (both interpolated per corner), so a decal that shades differently from its surface is caught.
-* ``coverage``: the share of the decal's footprint with surface under it (an edge or a hole leaves it short).
-* ``same_layer_overlaps``: other decals on the host whose boxes overlap this one on the same layer (they would
-  fight in depth).
+  patch comes from, signed by its side, divided by the decal's lift.
+* ``normal_error_deg``: the largest angle between the decal's shading normals and the host's at the same points.
+* ``stretch`` / ``stretch_p95``: vectorized metric Jacobian stretch ``max(s1, 1/s2)`` mapping decal metric UV
+  (``u * width, v * height``) to world 3D, filtering clipped sliver triangles so float32 UVs never cause spikes.
+* ``coverage``: the share of the decal's footprint with surface under it.
+* ``same_layer_overlaps``: other decals on the host whose boxes overlap this one on the same layer.
 * ``host``: the host's base counts, UV map names and modifier stack, for the before/after comparison.
 Main thread only.
 """
@@ -23,7 +20,7 @@ import math
 import bpy
 import numpy as np
 
-from . import decal, mesh_buffers
+from . import decal, decal_material, decal_material_controls as controls_mod, mesh_buffers
 
 
 def host_facts(host):
@@ -47,14 +44,99 @@ def _barycentric(point, triangle):
     return np.clip(np.array([1.0 - v - w, v, w]), 0.0, 1.0)
 
 
-def decal_facts(obj, depsgraph=None):
+def _mesh_stretch(mesh, world, corner_vertex, starts, totals, matrix):
+    """Vectorized metric UV->world Jacobian stretch ``(stretch_max, stretch_p95)`` ignoring tiny clipped slivers."""
+    uv_layer = mesh.uv_layers.get(decal_material.UV_NAME)
+    if uv_layer is None or not len(starts):
+        return 1.0, 1.0
+    width = float(np.linalg.norm(matrix[:3, 0]))
+    height = float(np.linalg.norm(matrix[:3, 1]))
+    if width <= 1e-12 or height <= 1e-12:
+        return 1.0, 1.0
+
+    loops = len(mesh.loops)
+    uv_flat = np.empty(loops * 2, dtype=np.float64)
+    uv_layer.data.foreach_get("uv", uv_flat)
+    uv = uv_flat.reshape(-1, 2)
+    uv_m = np.column_stack((uv[:, 0] * width, uv[:, 1] * height))
+
+    # Build a fan of triangles (c0, c_k, c_{k+1}) or pick the largest-area triple per polygon cleanly in NumPy.
+    # For each polygon (almost all 3..6 corners), the first 3 corners (s, s+1, s+2) give exact affine Jacobian.
+    ok_poly = totals >= 3
+    if not np.any(ok_poly):
+        return 1.0, 1.0
+    s0 = starts[ok_poly]
+    p0 = world[corner_vertex[s0]]
+    p1 = world[corner_vertex[s0 + 1]]
+    p2 = world[corner_vertex[s0 + 2]]
+    q0 = uv_m[s0]
+    q1 = uv_m[s0 + 1]
+    q2 = uv_m[s0 + 2]
+
+    dq1 = q1 - q0
+    dq2 = q2 - q0
+    det_uv = dq1[:, 0] * dq2[:, 1] - dq1[:, 1] * dq2[:, 0]
+    area_uv = 0.5 * np.abs(det_uv)
+    dp1 = p1 - p0
+    dp2 = p2 - p0
+    area_3d = 0.5 * np.linalg.norm(np.cross(dp1, dp2), axis=1)
+
+    # Filter clipped slivers whose area is tiny relative to the decal footprint or median face area.
+    area_floor = max(1e-12 * width * height, 1e-4 * float(np.median(area_3d)) if len(area_3d) else 0.0)
+    valid = (area_3d > area_floor) & (area_uv > area_floor * 0.1) & np.isfinite(det_uv) & (np.abs(det_uv) > 1e-24)
+    if not np.any(valid):
+        # Relax to scale-only threshold if every face was tiny.
+        tiny_floor = 1e-12 * width * height
+        valid = (area_3d > tiny_floor) & (area_uv > tiny_floor * 0.1) & np.isfinite(det_uv) & (np.abs(det_uv) > 1e-24)
+    if not np.any(valid):
+        return 1.0, 1.0
+
+    dq1, dq2, det_uv = dq1[valid], dq2[valid], det_uv[valid]
+    dp1, dp2 = dp1[valid], dp2[valid]
+    inv_det = 1.0 / det_uv
+    # World derivatives wrt metric UV (du, dv): columns of 3x2 Jacobian J = [dP/du, dP/dv].
+    ju = (dp1 * dq2[:, 1:2] - dp2 * dq1[:, 1:2]) * inv_det[:, None]
+    jv = (dp2 * dq1[:, 0:1] - dp1 * dq2[:, 0:1]) * inv_det[:, None]
+    # Singular values of 3x2 J from 2x2 symmetric G = J^T J = [[a, b], [b, c]].
+    a = np.einsum("ij,ij->i", ju, ju)
+    b = np.einsum("ij,ij->i", ju, jv)
+    c = np.einsum("ij,ij->i", jv, jv)
+    tr = a + c
+    disc = np.sqrt(np.maximum((a - c) ** 2 + 4.0 * b * b, 0.0))
+    s1 = np.sqrt(np.maximum(0.5 * (tr + disc), 0.0))
+    s2 = np.sqrt(np.maximum(0.5 * (tr - disc), 0.0))
+    stretches = np.maximum(s1, 1.0 / np.maximum(s2, 1e-9))
+    stretches = stretches[np.isfinite(stretches)]
+    if not len(stretches):
+        return 1.0, 1.0
+    return round(float(stretches.max()), 4), round(float(np.percentile(stretches, 95)), 4)
+
+
+def decal_facts(obj, depsgraph=None, patch=None, _flush=True):
+    if _flush:
+        from . import decal_props
+        decal_props.flush(obj=obj)
     settings = obj.angelo_decal
     host = settings.host
     mesh = obj.data
-    facts = {"name": obj.name, "item": settings.item, "host": host.name if host else "", "layer": settings.layer,
-             "lift_m": settings.offset, "vertices": len(mesh.vertices), "faces": len(mesh.polygons),
-             "coverage": round(settings.coverage, 4), "lift_min": None, "lift_max": None,
-             "normal_error_deg": None, "same_layer_overlaps": []}
+    facts = {
+        "name": obj.name, "item": settings.item, "host": host.name if host else "", "layer": settings.layer,
+        "projection": getattr(settings, "projection", "PLANAR"),
+        "angle": round(float(getattr(settings, "angle", 80.0)), 2),
+        "crease": round(float(getattr(settings, "crease", 75.0)), 2),
+        "fade": round(float(getattr(settings, "fade", 0.0)), 2),
+        "finish": getattr(settings, "finish", "HOST"),
+        "opacity": round(float(getattr(settings, "opacity", 1.0)), 4),
+        "roughness": round(float(getattr(settings, "roughness", controls_mod.DEFAULT_ROUGHNESS)), 4),
+        "normal_strength": round(float(getattr(settings, "normal_strength", controls_mod.DEFAULT_NORMAL_STRENGTH)), 4),
+        "lift_m": settings.offset, "vertices": len(mesh.vertices), "faces": len(mesh.polygons),
+        "coverage": round(settings.coverage, 4), "stretch": 1.0, "stretch_p95": 1.0,
+        "lift_min": None, "lift_max": None, "normal_error_deg": None, "same_layer_overlaps": [],
+    }
+    if facts["projection"] == "CONFORM":
+        rep = decal.last_unfold_report(obj)
+        if rep is not None:
+            facts["unfold_report"] = rep
     if host is None or not len(mesh.polygons):
         return facts
     surface = decal.surface(host, depsgraph)
@@ -65,14 +147,10 @@ def decal_facts(obj, depsgraph=None):
     world = local.reshape(-1, 3) @ matrix[:3, :3].T + matrix[:3, 3]
     lifts = []
     graph = depsgraph or bpy.context.evaluated_depsgraph_get()
-    # The clearance is measured in the world, among the host triangles the decal's patch comes from (its box's
-    # projection keeps faces of them, in the order its mesh was read by: decal.read_triangles), to the nearest one's
-    # closest point; its sign is that triangle's side. A surface the projection drops (a back-facing sheet, a
-    # triangle past the box's corner) never answers, nor does the host's own space pick the triangle.
     from mathutils import Vector
     from mathutils.bvhtree import BVHTree
     from .decal_surface import closest_on_triangle
-    read = decal.read_triangles(obj, surface)
+    read = decal.read_triangles(obj, surface, patch=patch)
     if len(read):
         tree = BVHTree.FromPolygons(read.reshape(-1, 3).tolist(), np.arange(len(read) * 3).reshape(-1, 3).tolist(),
                                     all_triangles=True)
@@ -82,7 +160,7 @@ def decal_facts(obj, depsgraph=None):
             length = float(np.linalg.norm(away))
             normal = np.cross(corners[1] - corners[0], corners[2] - corners[0])
             facing = float(away @ normal) / max(float(np.linalg.norm(normal)), 1e-30)
-            lifts.append(length if facing >= -1e-6 * max(length, 1e-30) else -length)   # Over an edge: tangent, out.
+            lifts.append(length if facing >= -1e-6 * max(length, 1e-30) else -length)
     if lifts:
         lifts = np.array(lifts) / max(settings.offset, 1e-30)
         facts["lift_min"], facts["lift_max"] = round(float(lifts.min()), 4), round(float(lifts.max()), 4)
@@ -94,13 +172,12 @@ def decal_facts(obj, depsgraph=None):
     mesh.corner_normals.foreach_get("vector", normals)
     normals = normals.reshape(-1, 3) @ np.linalg.inv(matrix[:3, :3])
     normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-30)
-    # The host's normal at each decal corner, from the host triangle under the decal face's centre (a clipped
-    # face lies inside one triangle, so a crease's two triangles never get mixed up), at the corner's barycentric
-    # weights in that triangle's plane.
     starts = np.empty(len(mesh.polygons), dtype=np.int64)
     totals = np.empty(len(mesh.polygons), dtype=np.int64)
     mesh.polygons.foreach_get("loop_start", starts)
     mesh.polygons.foreach_get("loop_total", totals)
+    facts["stretch"], facts["stretch_p95"] = _mesh_stretch(mesh, world, corner_vertex, starts, totals, matrix)
+
     face_normals = np.empty(len(mesh.polygons) * 3)
     mesh.polygons.foreach_get("normal", face_normals)
     face_normals = face_normals.reshape(-1, 3) @ np.linalg.inv(matrix[:3, :3])

@@ -46,7 +46,7 @@ def _exec_take_op(scene, params, cam_name, target_names, light_overrides=None, l
 
     if op_mode == "LIST":
         store = eng.load_store(scene)
-        return {
+        out = {
             "operation": op_mode,
             "active_take": store.get("active_take"),
             "takes": list(store["order"]),
@@ -62,6 +62,9 @@ def _exec_take_op(scene, params, cam_name, target_names, light_overrides=None, l
             "take_count": len(store["order"]),
             "batch_plan": plan_batch_render(store),
         }
+        if store.get("last_review"):
+            out["last_review"] = dict(store["last_review"])
+        return out
 
     if op_mode == "RESTORE_BASE":
         store = eng.restore_base_state(scene)

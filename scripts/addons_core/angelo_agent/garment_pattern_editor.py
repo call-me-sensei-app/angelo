@@ -39,9 +39,10 @@ from .garment_pattern_templates import PATTERN_TEMPLATES, build_template_graph, 
 class PatternEditorState:
     """Host-testable pure-Python state for Angelo's interactive split-pane 2D Pattern CAD Editor."""
 
-    def __init__(self, graph=None, panel_fabrics=None, template="PULLOVER_HOODIE", silhouette_mm=None, snapshots=()):
+    def __init__(self, graph=None, panel_fabrics=None, template="PULLOVER_HOODIE", silhouette_mm=None, snapshots=(), body_frame=None):
+        self._body_frame = body_frame
         self.template_idx = PATTERN_TEMPLATES.index(template) if template in PATTERN_TEMPLATES else 0
-        self.graph = copy.deepcopy(graph) if graph else build_template_graph(PATTERN_TEMPLATES[self.template_idx])
+        self.graph = copy.deepcopy(graph) if graph else build_template_graph(PATTERN_TEMPLATES[self.template_idx], body_frame=body_frame)
         _auto_canvas_positions(self.graph.get("panels") or [])
         self.panel_fabrics = {}
         self._init_fabrics(panel_fabrics or {})
@@ -451,7 +452,7 @@ class PatternEditorState:
         self.push_undo()
         self.template_idx = (self.template_idx + 1) % len(PATTERN_TEMPLATES)
         tname = PATTERN_TEMPLATES[self.template_idx]
-        self.graph = build_template_graph(tname)
+        self.graph = build_template_graph(tname, body_frame=self._body_frame)
         _auto_canvas_positions(self.graph.get("panels") or [])
         self.panel_fabrics.clear()
         self._init_fabrics({})

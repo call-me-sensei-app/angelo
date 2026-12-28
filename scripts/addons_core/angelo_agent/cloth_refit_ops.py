@@ -23,6 +23,7 @@ from .cloth_refit_pipeline import (  # noqa: F401
     run_avatar_refit,
 )
 from .cloth_refit_spec import MAX_BONE_INFLUENCES, MAX_CLIPPING_ITERS, MAX_SIM_SUBSTEPS
+from .cloth_visibility_audit import ANGELO_OT_clothing_rom_check
 from .ui_text import n_, rpt_
 from .display_text import Text, error_message
 
@@ -38,8 +39,8 @@ POSE_ITEMS = (
     ("PRE_SIM_SCREEN", n_("Pre-Sim Screen"), n_("Fast 3-pose arm, cross-reach, and seated clearance screen")),
     ("UPPER_BODY", n_("Upper Body"), n_("Arms, torso twist, cross-reach, and shrug")),
     ("LOWER_BODY", n_("Lower Body"), n_("Crouch, stride, seated, and deep squat poses")),
-    ("FULL", n_("Full Pose Battery"), n_("All standard movement test poses")),
-    ("EXTENDED", n_("Extended Pose Battery"), n_("Standard poses plus seated, squat, overhead, and cross-reach")),
+    ("FULL", n_("Full Pose Battery"), n_("Complete full-ROM upper, torso, and lower body poses")),
+    ("EXTENDED", n_("Extended Pose Battery"), n_("Complete full-ROM battery including arms down/back, overhead, squat, and hip splits")),
 )
 WEIGHT_MODE_ITEMS = (
     ("GEODESIC", n_("Geodesic (Anti-Leak)"), n_("Part-isolated geodesic weight transfer blocking cross-limb leaks")),
@@ -373,6 +374,7 @@ CLASSES = (
     ANGELO_OT_cloth_refit_restore,
     ANGELO_OT_cloth_refit_clipping,
     ANGELO_OT_cloth_refit_export,
+    ANGELO_OT_clothing_rom_check,
 )
 
 

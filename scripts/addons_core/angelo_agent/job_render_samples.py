@@ -122,6 +122,33 @@ def cpu_look_settings(scene):
     return values
 
 
+def aether_look_settings(scene, *, quality="FAST", purpose="VIEW", preserve_samples=False, environ=None):
+    """Temporary Cycles neural preview settings for VIEW / HYDRA / DIFF_LOOKDEV looks ONLY.
+
+    Never applies to RENDER_STILL / F12 deliverables (raises ValueError on forbidden purposes).
+    Returns ``{}`` when ``ANGELO_MARS_AETHER_PREVIEW=0`` or scene engine is not ``CYCLES``.
+    """
+    from . import perf_flags
+    if not perf_flags.mars_aether_preview(environ):
+        return {}
+    if getattr(getattr(scene, "render", None), "engine", None) != "CYCLES":
+        return {}
+    cycles = getattr(scene, "cycles", None)
+    if cycles is None:
+        return {}
+    from . import mars_aether_preview
+    cfg = mars_aether_preview.select_aether_preview_config(
+        scene, quality=quality, purpose=purpose, environ=environ,
+    )
+    if not cfg.get("enabled"):
+        return {}
+    return {
+        "cycles." + k: v
+        for k, v in (cfg.get("settings") or {}).items()
+        if hasattr(cycles, k) and not (preserve_samples and k == "samples")
+    }
+
+
 def cpu_look_mutations(scene, values):
     """Return ``(fast_gi_changed, draft_changed)`` comparing planned look ``values`` against ``scene``."""
     cycles = getattr(scene, "cycles", None)

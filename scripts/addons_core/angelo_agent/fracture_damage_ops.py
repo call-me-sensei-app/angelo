@@ -258,7 +258,8 @@ def run_fracture_edge_damage(obj, params=None, *, stage_context=None, target_han
     if not base_info["is_manifold"] and not resolved["auto_solidify"] and up_sol is None:
         raise RefusalError(
             f"NOT_MANIFOLD: '{obj.name}' has {base_info['boundary_edges']} boundary and "
-            f"{base_info['non_manifold_edges']} non-manifold edges. Retry with auto_solidify=True or close holes first.",
+            f"{base_info['non_manifold_edges']} non-manifold edges. Retry with auto_solidify=True, close holes first, "
+            f"or use weathering_ops(operation='SHELL_DECAY') for non-manifold thin-shell dents and rust erosion.",
             code="VALIDATION",
         )
     if resolved["auto_solidify"] or up_sol is not None:

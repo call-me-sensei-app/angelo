@@ -21,7 +21,9 @@ APPROVALS = {
     "READ_ONLY": (n_("Read only"), n_("Inspect and discuss the scene; reject every change, including Python.")),
 }
 # Every reasoning effort a runtime may advertise, weakest first (the order ``default_effort`` ranks by).
-EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+# ``"persistent"`` enables Codex persistent long-horizon execution (e.g. GPT Astra 6.3) and is opt-in only.
+PERSISTENT_EFFORT = "persistent"
+EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", PERSISTENT_EFFORT)
 # Adaptive per-turn reasoning effort mode (opt-in via options["effort"] = "auto" or Controller.adaptive_effort).
 # Concrete effort levels remain owned exclusively by this module (test_native_default_effort.py).
 ADAPTIVE_EFFORT = "auto"
@@ -235,21 +237,29 @@ def _level(value, accepted=EFFORTS):
     return type(value) is str and value in accepted
 
 
+def is_persistent_effort(value):
+    """Whether ``value`` is the Codex opt-in persistent execution effort level."""
+    return type(value) is str and value == PERSISTENT_EFFORT
+
+
 def default_effort(efforts=(), identity=""):
     """The effort a chat runs at when its person chose none, on a model that offers ``efforts``.
 
-    ``DEFAULT_EFFORT`` where the model offers it, else the highest level it
-    offers (``EFFORTS`` order), never merely the first one it lists. A model in
-    ``DEFAULT_EFFORT_EXCEPTIONS`` takes its own level where it offers that one.
-    A model that advertises no level (its catalog not read yet, or no such
-    control) is taken to offer them all. Every caller asks here, so the
-    defaults cannot drift apart (``test_native_default_effort.py``).
+    ``DEFAULT_EFFORT`` where the model offers it, else the highest standard level it
+    offers (``EFFORTS`` order, never auto-selecting opt-in ``persistent`` unless it is the only level),
+    never merely the first one it lists. A model in ``DEFAULT_EFFORT_EXCEPTIONS`` takes its own level
+    where it offers that one. A model that advertises no level (its catalog not read yet, or no such
+    control) is taken to offer them all. Every caller asks here, so the defaults cannot drift apart
+    (``test_native_default_effort.py``).
     """
     offered = [level for level in EFFORTS if level in (efforts or ())] or list(EFFORTS)
     exception = DEFAULT_EFFORT_EXCEPTIONS.get(identity) if type(identity) is str else None
     if _level(exception, offered):
         return exception
-    return DEFAULT_EFFORT if DEFAULT_EFFORT in offered else offered[-1]
+    if DEFAULT_EFFORT in offered:
+        return DEFAULT_EFFORT
+    non_persistent = [level for level in offered if level != PERSISTENT_EFFORT]
+    return non_persistent[-1] if non_persistent else offered[-1]
 
 
 def chat_effort(options, model=None, accepted=EFFORTS):
@@ -287,12 +297,14 @@ def adaptive_effort(complexity, model=None, accepted=EFFORTS):
     """Resolve a turn complexity tier (``effort_routing.COMPLEXITIES``) to a concrete effort offered by ``model``."""
     model = model if isinstance(model, dict) else {}
     offered = [level for level in accepted if level in (model.get("efforts") or ())] or list(accepted)
+    non_persistent = [level for level in offered if level != PERSISTENT_EFFORT]
+    pool = non_persistent or offered
     target = COMPLEXITY_EFFORTS.get(complexity, DEFAULT_EFFORT)
-    if target in offered:
+    if target in pool:
         return target
-    # Nearest offered effort in EFFORTS rank order (preferring stronger on tie).
+    # Nearest offered standard effort in EFFORTS rank order (preferring stronger on tie).
     target_rank = EFFORTS.index(target)
-    return min(offered, key=lambda level: (abs(EFFORTS.index(level) - target_rank), -EFFORTS.index(level)))
+    return min(pool, key=lambda level: (abs(EFFORTS.index(level) - target_rank), -EFFORTS.index(level)))
 
 
 def adaptive_enabled(controller, options=None):

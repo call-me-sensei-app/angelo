@@ -12,20 +12,17 @@ Single source of truth for:
 * Bounded parameter description preservation for External MCP.
 """
 
-import copy
-import json
-import math
-import re
+import contextlib, copy, json, math, re, threading  # noqa: E401
 
 _JSON_TYPES = {
-    "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
-    "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
-    "boolean": lambda v: isinstance(v, bool),
-    "array": lambda v: isinstance(v, list),
-    "object": lambda v: isinstance(v, dict),
-    "null": lambda v: v is None,
+    "integer": lambda v: isinstance(v, int) and not isinstance(v, bool), "boolean": lambda v: isinstance(v, bool),
+    "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool), "array": lambda v: isinstance(v, list),
+    "object": lambda v: isinstance(v, dict), "null": lambda v: v is None,
 }
 _SCALAR_TYPES = frozenset({"string", "integer", "number", "boolean"})
+_NUM_SCALAR_TYPES = frozenset((int, float))
+_FAST_NUMERIC_ARRAY_KEYS = frozenset({"verts", "faces", "faces_tris", "faces_quads", "edges", "uvs", "face_uvs", "heights", "points"})
+_COERCED_TLS = threading.local()
 _MAX_DESC_CHARS = 72
 
 
@@ -90,12 +87,9 @@ def _scalar_union_hint(variants):
 def slim_program_envelope(tool_schema, *, max_operations=128, max_input_objects=256):
     """Return a compact (~1.2 KB) wire schema for ``angelo_scene_program``."""
     props = copy.deepcopy(tool_schema.get("properties") or {})
-    binding_item = {
-        "type": "object",
-        "properties": {"handle": {"type": "string", "description": "Observed o<n> or scn: handle"},
-                       "revision": {"type": "string", "description": "Observed revision hex"}},
-        "required": ["handle", "revision"], "additionalProperties": False,
-    }
+    binding_item = {"type": "object", "required": ["handle", "revision"], "additionalProperties": False,
+                    "properties": {"handle": {"type": "string", "description": "Observed o<n> or scn: handle"},
+                                   "revision": {"type": "string", "description": "Observed revision hex"}}}
     for key in ("read_set", "write_set"):
         if key in props:
             props[key] = {"type": "array", "maxItems": max_input_objects, "items": copy.deepcopy(binding_item),
@@ -111,13 +105,9 @@ def slim_program_envelope(tool_schema, *, max_operations=128, max_input_objects=
         }},
     }
     if "expected_checks" in props:
-        props["expected_checks"] = {
-            "type": "array", "maxItems": 32, "description": "Optional host assertions checked after staging.",
-            "items": {"type": "object", "properties": {"kind": {"type": "string"}},
-                      "required": ["kind"], "additionalProperties": True},
-        }
-    return {"type": "object", "properties": props,
-            "required": list(tool_schema.get("required") or ("mode", "operations")), "additionalProperties": False}
+        props["expected_checks"] = {"type": "array", "maxItems": 32, "description": "Optional host assertions checked after staging.",
+                                    "items": {"type": "object", "properties": {"kind": {"type": "string"}}, "required": ["kind"], "additionalProperties": True}}
+    return {"type": "object", "properties": props, "required": list(tool_schema.get("required") or ("mode", "operations")), "additionalProperties": False}
 
 
 def slim_verify_envelope(tool_schema):
@@ -125,10 +115,8 @@ def slim_verify_envelope(tool_schema):
     props = copy.deepcopy(tool_schema.get("properties") or {})
     if "checks" in props:
         props["checks"] = {"type": "array", "minItems": 1, "maxItems": 32,
-                           "items": {"type": "object", "properties": {"kind": {"type": "string"}},
-                                     "required": ["kind"], "additionalProperties": True}}
-    return {"type": "object", "properties": props,
-            "required": list(tool_schema.get("required") or ("checks",)), "additionalProperties": False}
+                           "items": {"type": "object", "properties": {"kind": {"type": "string"}}, "required": ["kind"], "additionalProperties": True}}
+    return {"type": "object", "properties": props, "required": list(tool_schema.get("required") or ("checks",)), "additionalProperties": False}
 
 
 def _append_desc_hint(base, hint):
@@ -347,71 +335,86 @@ def _select_array_items(schema, defs):
     items = [v["items"] for v in _flatten_union_variants(schema, defs) if isinstance(v.get("items"), dict)]
     return items[0] if len(items) == 1 else ({"oneOf": items} if len(items) > 1 else None)
 
-def _coerce_value(value, schema, defs, warnings, path, depth=0):
+def _fast_coercion_enabled():
+    from . import perf_flags
+    return perf_flags.p1_zero_lifecycle()
+
+def _is_numeric_list(value, max_depth=3):
+    if type(value) is not list: return False
+    if not value: return True
+    first = value[0]
+    if type(first) in _NUM_SCALAR_TYPES: return all(type(x) in _NUM_SCALAR_TYPES for x in value)
+    if type(first) is list and max_depth > 1:
+        if first and type(first[0]) in _NUM_SCALAR_TYPES:
+            return all(type(r) is list and all(type(x) in _NUM_SCALAR_TYPES for x in r) for r in value)
+        return all(_is_numeric_list(r, max_depth - 1) for r in value)
+    return False
+
+@contextlib.contextmanager
+def skip_double_coercion(name, arguments=None):
+    """Mark ``name`` already coerced on this thread so nested dispatch skips redundant re-coercion."""
+    ok = isinstance(name, str) and (name != "angelo_scene_program" or arguments is None or (isinstance(arguments, dict) and isinstance(arguments.get("operations"), list)))
+    prev = getattr(_COERCED_TLS, "tool", None)
+    if ok: _COERCED_TLS.tool = name
+    try: yield
+    finally: _COERCED_TLS.tool = prev
+
+def _coerce_value(value, schema, defs, warnings, path, depth=0, *, fast_arrays=False):
     if depth > 16 or not isinstance(schema, dict): return value
     if isinstance(value, str):
         changed, decoded = _coerce_str_value(value, schema, defs)
-        if changed:
-            warnings.append("coerced %s from string %r to %s" % (path, value[:24], type(decoded).__name__))
-            value = decoded
+        if changed: warnings.append("coerced %s from string %r to %s" % (path, value[:24], type(decoded).__name__)); value = decoded
     if isinstance(value, dict):
         props, extra = _select_object_schema(value, schema, defs)
         if props or extra is not None:
-            return _coerce_mapping(value, props, warnings, "%s." % path if path else "", defs=defs, extra_schema=extra, depth=depth + 1)
+            return _coerce_mapping(value, props, warnings, "%s." % path if path else "", defs=defs, extra_schema=extra, depth=depth + 1, fast_arrays=fast_arrays)
     elif isinstance(value, list):
         item_schema = _select_array_items(schema, defs)
         if isinstance(item_schema, dict):
-            return [_coerce_value(it, item_schema, defs, warnings, "%s[%d]" % (path, i), depth + 1) for i, it in enumerate(value)]
+            return [_coerce_value(it, item_schema, defs, warnings, "%s[%d]" % (path, i), depth + 1, fast_arrays=fast_arrays) for i, it in enumerate(value)]
     return value
 
-def _coerce_mapping(mapping, properties, warnings, prefix="", *, defs=None, extra_schema=None, skip_keys=(), depth=0):
+def _coerce_mapping(mapping, properties, warnings, prefix="", *, defs=None, extra_schema=None, skip_keys=(), depth=0, fast_arrays=False):
     coerced, defs = dict(mapping), defs or {}
     for key, value in mapping.items():
-        if key in skip_keys: continue
+        if key in skip_keys or (fast_arrays and key in _FAST_NUMERIC_ARRAY_KEYS and _is_numeric_list(value)): continue
         schema = properties.get(key)
         if not isinstance(schema, dict): schema = extra_schema if isinstance(extra_schema, dict) else None
-        if schema is not None: coerced[key] = _coerce_value(value, schema, defs, warnings, "%s%s" % (prefix, key), depth)
+        if schema is not None: coerced[key] = _coerce_value(value, schema, defs, warnings, "%s%s" % (prefix, key), depth, fast_arrays=fast_arrays)
     return coerced
 
-
-def coerce_direct_arguments(name, arguments, tool_map):
+def coerce_direct_arguments(name, arguments, tool_map, *, already_coerced=False):
     """Recursively coerce unambiguous stringified JSON arguments across all direct/MCP runtimes."""
-    if not isinstance(arguments, dict) or name not in tool_map:
-        return arguments, []
+    if not isinstance(arguments, dict) or name not in tool_map: return arguments, []
+    fast = _fast_coercion_enabled()
+    if fast and (already_coerced or getattr(_COERCED_TLS, "tool", None) == name): return arguments, []
     root_schema = tool_map[name].get("inputSchema") or {}
     root_defs, warnings = root_schema.get("$defs") or {}, []
     if name != "angelo_scene_program":
-        return _coerce_value(arguments, root_schema, root_defs, warnings, ""), warnings
+        return _coerce_value(arguments, root_schema, root_defs, warnings, "", fast_arrays=fast), warnings
     props, extra = _select_object_schema(arguments, root_schema, root_defs)
-    coerced = _coerce_mapping(arguments, props, warnings, defs=root_defs, extra_schema=extra, skip_keys=("operations",))
+    coerced = _coerce_mapping(arguments, props, warnings, defs=root_defs, extra_schema=extra, skip_keys=("operations",), fast_arrays=fast)
     if isinstance(coerced.get("operations"), str):
-        coerced["operations"] = _coerce_value(coerced["operations"], {"type": "array"}, {}, warnings, "operations")
+        coerced["operations"] = _coerce_value(coerced["operations"], {"type": "array"}, {}, warnings, "operations", fast_arrays=fast)
     if isinstance(coerced.get("operations"), list):
         from . import action_schemas as _as
         new_ops = []
         for idx, op in enumerate(coerced["operations"]):
-            if isinstance(op, str):
-                op = _coerce_value(op, {"type": "object"}, {}, warnings, "operations[%d]" % idx)
-            if not isinstance(op, dict):
-                new_ops.append(op)
-                continue
+            if isinstance(op, str): op = _coerce_value(op, {"type": "object"}, {}, warnings, "operations[%d]" % idx, fast_arrays=fast)
+            if not isinstance(op, dict): new_ops.append(op); continue
             patched = dict(op)
             if "parameters" not in patched:
-                patched["parameters"] = {}
-                warnings.append("defaulted operations[%d].parameters to {}" % idx)
+                patched["parameters"] = {}; warnings.append("defaulted operations[%d].parameters to {}" % idx)
             elif isinstance(patched["parameters"], str):
-                patched["parameters"] = _coerce_value(
-                    patched["parameters"], {"type": "object"}, {}, warnings, "operations[%d].parameters" % idx)
+                patched["parameters"] = _coerce_value(patched["parameters"], {"type": "object"}, {}, warnings, "operations[%d].parameters" % idx, fast_arrays=fast)
             op_schema = _as.OPERATION_SCHEMAS.get(patched.get("kind")) if isinstance(patched.get("kind"), str) else None
             if isinstance(op_schema, dict):
                 op_props, op_defs = op_schema.get("properties") or {}, op_schema.get("$defs") or {}
                 if isinstance(patched.get("target"), str) and isinstance(op_props.get("target"), dict):
-                    patched["target"] = _coerce_value(
-                        patched["target"], op_props["target"], op_defs, warnings, "operations[%d].target" % idx)
+                    patched["target"] = _coerce_value(patched["target"], op_props["target"], op_defs, warnings, "operations[%d].target" % idx, fast_arrays=fast)
                 p_schema = op_props.get("parameters")
                 if isinstance(patched.get("parameters"), dict) and isinstance(p_schema, dict):
-                    patched["parameters"] = _coerce_value(
-                        patched["parameters"], p_schema, op_defs, warnings, "operations[%d].parameters" % idx)
+                    patched["parameters"] = _coerce_value(patched["parameters"], p_schema, op_defs, warnings, "operations[%d].parameters" % idx, fast_arrays=fast)
             new_ops.append(patched)
         coerced["operations"] = new_ops
     return coerced, warnings

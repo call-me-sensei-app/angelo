@@ -176,7 +176,7 @@ class PREFERENCES_OT_copy_prev(Operator):
             return previous_ignore(cls._old_path())
         except Exception:
             import shutil
-            return shutil.ignore_patterns("angelo-agent", "toonlab-agent", "angelo-carry-over.json*")
+            return shutil.ignore_patterns("angelo-agent", "angelo-agent-*", "toonlab-agent", "toonlab-agent-*", "angelo-carry-over.json*")
 
     def execute(self, _context):
         import shutil

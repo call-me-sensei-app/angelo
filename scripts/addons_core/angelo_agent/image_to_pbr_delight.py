@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Modular 3-phase Albedo Delighting & canonical 256px Surface Classifier (pure NumPy)."""
 
+import math
+
 import numpy as np
 
 from .image_to_pbr_filters import (
     downsample_to_max,
+    fast_log_unit,
     fast_percentile,
     fft_gaussian_2d,
     fft_gaussian_rgb,
@@ -24,15 +27,16 @@ def _remove_specular_glare(rgb, specular_removal, periodic=False, skip_neutral_c
     """Phase 1: detect & inpaint specular glare BEFORE illumination flattening (frees intermediates)."""
     h, w = rgb.shape[:2]
     dim = float(min(h, w))
-    luma = luminance(rgb)
-    cmax = np.max(rgb, axis=-1)
-    cmin = np.min(rgb, axis=-1)
-    sat = (cmax - cmin) / np.maximum(cmax, 1e-4)
-
-    l_s = downsample_to_max(luma, 256)
-    sat_s = downsample_to_max(sat, 256)
-    sh, sw = l_s.shape
+    rgb_s = downsample_to_max(rgb, 256)
+    sh, sw = rgb_s.shape[:2]
     sdim = float(min(sh, sw))
+    l_s = luminance(rgb_s)
+    cmax_s = np.maximum(rgb_s[..., 0], rgb_s[..., 1])
+    np.maximum(cmax_s, rgb_s[..., 2], out=cmax_s)
+    cmin_s = np.minimum(rgb_s[..., 0], rgb_s[..., 1])
+    np.minimum(cmin_s, rgb_s[..., 2], out=cmin_s)
+    sat_s = (cmax_s - cmin_s) / np.maximum(cmax_s, np.float32(1e-4))
+
     dyn = fast_percentile(l_s, 99.2) - fast_percentile(l_s, 55.0)
     if dyn < 0.10:
         return rgb, np.zeros((h, w), dtype=np.float32)
@@ -69,23 +73,51 @@ def _remove_specular_glare(rgb, specular_removal, periodic=False, skip_neutral_c
     if s_rem <= 1e-4 or skip_neutral_cut:
         return rgb, spec_halo
 
-    rgb_s = downsample_to_max(rgb, 256)
+    # Operate only inside the tight bounding box of specular pixels (huge speedup & RAM savings at 2K/4K!).
+    ys_nz, xs_nz = np.nonzero(spec_halo_s > np.float32(1e-3))
+    if ys_nz.size == 0:
+        return rgb, spec_halo
+    sy0, sy1 = max(0, int(ys_nz.min()) - 2), min(sh, int(ys_nz.max()) + 3)
+    sx0, sx1 = max(0, int(xs_nz.min()) - 2), min(sw, int(xs_nz.max()) + 3)
+    y0, y1 = max(0, int(math.floor(sy0 * h / float(sh)))), min(h, int(math.ceil(sy1 * h / float(sh))))
+    x0, x1 = max(0, int(math.floor(sx0 * w / float(sw)))), min(w, int(math.ceil(sx1 * w / float(sw))))
+    bh, bw = max(1, y1 - y0), max(1, x1 - x0)
+
     w_diff_s = np.power(np.clip(1.0 - spec_halo_s * 1.25, 0.0, 1.0), 3.0) + 1e-4
     sig_nc = max(8.0, sdim * 0.085)
     w_blur_s = np.maximum(fft_gaussian_2d(w_diff_s, sig_nc, periodic=periodic), 1e-4)
     diff_s = np.clip(fft_gaussian_rgb(rgb_s * w_diff_s[..., None], sig_nc, periodic=periodic) / w_blur_s[..., None], 0.0, 1.0)
-    diff_rgb = upsample_2d(diff_s, h, w) if (sh, sw) != (h, w) else diff_s
 
-    local_full = upsample_2d(base_l, h, w) if (sh, sw) != (h, w) else base_l
-    achrom_cut = np.minimum(cmin * 0.96, np.maximum(0.0, luma - local_full * 1.05) * s_rem * spec_halo * 1.15)
-    rgb_despec = np.maximum(0.0, rgb - achrom_cut[..., None])
+    rgb_sub = rgb[y0:y1, x0:x1]
+    halo_sub = spec_halo[y0:y1, x0:x1]
+    diff_sub = upsample_2d(diff_s[sy0:sy1, sx0:sx1], bh, bw) if (sh, sw) != (h, w) else diff_s[y0:y1, x0:x1]
+    local_sub = upsample_2d(base_l[sy0:sy1, sx0:sx1], bh, bw) if (sh, sw) != (h, w) else base_l[y0:y1, x0:x1]
+
+    luma_sub = luminance(rgb_sub)
+    cmax_sub = np.maximum(rgb_sub[..., 0], rgb_sub[..., 1])
+    np.maximum(cmax_sub, rgb_sub[..., 2], out=cmax_sub)
+    cmin_sub = np.minimum(rgb_sub[..., 0], rgb_sub[..., 1])
+    np.minimum(cmin_sub, rgb_sub[..., 2], out=cmin_sub)
+
+    achrom_cut = np.minimum(
+        cmin_sub * np.float32(0.96),
+        np.maximum(np.float32(0.0), luma_sub - local_sub * np.float32(1.05)) * np.float32(s_rem * 1.15) * halo_sub,
+    )
+    rgb_despec = np.maximum(np.float32(0.0), rgb_sub - achrom_cut[..., None])
     l_ds = luminance(rgb_despec)
-    micro_l = (l_ds - fft_gaussian_2d(l_ds, max(1.8, dim * 0.010), periodic=periodic))[..., None]
-    # Only blend diffuse inpainting heavily where glare actually hard-clipped color channels (preserves grout/edges!).
-    clip_w = np.clip((cmax - 0.78) / 0.20, 0.0, 1.0)
-    blend = np.clip(spec_halo * s_rem * (0.35 + 0.60 * clip_w), 0.0, 0.92)[..., None]
-    rebuilt = np.clip(diff_rgb + 0.35 * micro_l, 0.0, 1.0)
-    out = np.clip(rgb_despec * (1.0 - blend) + rebuilt * blend, 0.0, 1.0).astype(np.float32)
+    micro_l = (l_ds - fft_gaussian_2d(l_ds, max(1.8, dim * 0.010), periodic=False))[..., None]
+    clip_w = np.clip((cmax_sub - np.float32(0.78)) / np.float32(0.20), np.float32(0.0), np.float32(1.0))
+    blend = np.clip(halo_sub * np.float32(s_rem) * (np.float32(0.35) + np.float32(0.60) * clip_w), np.float32(0.0), np.float32(0.92))[..., None]
+    diff_sub += np.float32(0.35) * micro_l
+    np.clip(diff_sub, np.float32(0.0), np.float32(1.0), out=diff_sub)
+    diff_sub -= rgb_despec
+    diff_sub *= blend
+    rgb_despec += diff_sub
+    np.clip(rgb_despec, np.float32(0.0), np.float32(1.0), out=rgb_despec)
+    if (y0, y1, x0, x1) == (0, h, 0, w):
+        return rgb_despec, spec_halo
+    out = rgb.copy()
+    out[y0:y1, x0:x1] = rgb_despec
     return out, spec_halo
 
 
@@ -124,12 +156,16 @@ def _flatten_illumination(rgb, delight_strength, periodic=False):
     total_gain = upsample_2d(total_gain_s, h, w) if (sh, sw) != (h, w) else total_gain_s
 
     scaled = rgb * total_gain
-    mx = np.max(scaled, axis=-1, keepdims=True)
-    knee = 0.90
-    over = np.maximum(mx - knee, 0.0)
-    mx_out = np.where(mx <= knee, mx, knee + (1.0 - knee) * (over / (over + (1.0 - knee))))
-    out = np.where(mx > 1e-6, scaled * (mx_out / np.maximum(mx, 1e-6)), scaled)
-    return np.clip(out, 0.0, 1.0).astype(np.float32)
+    mx2d = np.maximum(scaled[..., 0], scaled[..., 1])
+    np.maximum(mx2d, scaled[..., 2], out=mx2d)
+    knee = np.float32(0.90)
+    if float(np.max(mx2d)) > 0.90:
+        over = np.maximum(mx2d - knee, np.float32(0.0))
+        mx_out = np.where(mx2d <= knee, mx2d, knee + np.float32(0.10) * (over / (over + np.float32(0.10))))
+        scale_k = np.where(mx2d > np.float32(1e-6), mx_out / np.maximum(mx2d, np.float32(1e-6)), np.float32(1.0))
+        scaled *= scale_k[..., None]
+    np.clip(scaled, np.float32(0.0), np.float32(1.0), out=scaled)
+    return scaled
 
 
 def _lift_cast_shadows(rgb, shadow_removal, periodic=False):
@@ -140,9 +176,15 @@ def _lift_cast_shadows(rgb, shadow_removal, periodic=False):
 
     # Finlayson 1D illumination-invariant log-chromaticity (orthogonal to Planckian daylight (0.81, -0.59)).
     def _inv_chroma(c_rgb):
-        g = np.maximum(c_rgb[..., 1], 1e-3)
-        return (0.59 * np.log(np.maximum(c_rgb[..., 0], 1e-3) / g)
-                + 0.81 * np.log(np.maximum(c_rgb[..., 2], 1e-3) / g)).astype(np.float32)
+        lg = fast_log_unit(c_rgb[..., 1])
+        out = fast_log_unit(c_rgb[..., 0])
+        out -= lg
+        out *= np.float32(0.59)
+        lb = fast_log_unit(c_rgb[..., 2])
+        lb -= lg
+        lb *= np.float32(0.81)
+        out += lb
+        return out
 
     rgb_s = downsample_to_max(rgb, 192)
     sh, sw = rgb_s.shape[:2]
@@ -179,32 +221,47 @@ def _lift_cast_shadows(rgb, shadow_removal, periodic=False):
             lit_l_lut[b] = glob_p82
             lit_rgb_lut[b] = glob_rgb
 
-    inv_full = _inv_chroma(rgb)
-    b_full = np.clip(((inv_full - lo_c) / span_c * (n_bins - 1)).astype(np.int32), 0, n_bins - 1)
-    ref_luma = np.maximum(lit_l_lut[b_full], 0.04)
-    ref_rgb = np.clip(lit_rgb_lut[b_full], 0.0, 1.0)
-
-    # Only lift coherent spatial shadow regions (broad deficit > 12%), NOT isolated dark pigment tiles/specks!
-    raw_def = np.clip((ref_luma - luma) / np.maximum(ref_luma, 0.06), 0.0, 1.0) * crev_prot
-    broad_def = fft_gaussian_2d(raw_def, max(8.0, min(h, w) * 0.045), periodic=periodic)
-    coherent = np.clip((broad_def - 0.08) / 0.16, 0.0, 1.0)
-    raw_mask = np.clip(raw_def * (0.25 + 0.75 * coherent), 0.0, 1.0)
+    # Compute coherent spatial shadow mask at proxy resolution, then edge-snap to full-res luma via Guided Filter.
+    ref_luma_s = np.maximum(lit_l_lut[bin_idx_s], np.float32(0.04))
+    raw_def_s = np.clip((ref_luma_s - l_s) / np.maximum(ref_luma_s, np.float32(0.06)), 0.0, 1.0) * crev_prot_s
+    broad_def_s = fft_gaussian_2d(raw_def_s, max(2.0, sdim * 0.045), periodic=periodic)
+    coherent_s = np.clip((broad_def_s - np.float32(0.08)) / np.float32(0.16), 0.0, 1.0)
+    raw_mask_s = np.clip(raw_def_s * (np.float32(0.25) + np.float32(0.75) * coherent_s), 0.0, 1.0)
 
     # Fast Guided Filter snaps shadow mask tightly to true cast-shadow boundaries with zero halo ringing!
     r_guide = max(4, min(18, int(round(min(h, w) * 0.016))))
-    shadow_mask = np.clip(guided_filter_gray(luma, raw_mask, radius=r_guide, eps=0.004, periodic=periodic), 0.0, 1.0).astype(np.float32)
+    shadow_mask = np.clip(guided_filter_gray(luma, raw_mask_s, radius=r_guide, eps=0.004, periodic=periodic), 0.0, 1.0).astype(np.float32)
 
     if sh_rem <= 1e-4 or float(np.max(shadow_mask)) < 0.05:
         return rgb, shadow_mask
 
-    max_lift = 1.0 + 3.8 * sh_rem
-    w_lift = (sh_rem * np.clip(shadow_mask * 1.35, 0.0, 1.0) * crev_prot).astype(np.float32)
-    luma_ratio = np.clip(ref_luma / np.maximum(luma, 0.025), 1.0, max_lift)
-    out = np.empty_like(rgb, dtype=np.float32)
+    # Lift only within the tight bounding box of shadowed pixels to avoid touching unshadowed 2K/4K pixels.
+    ys_s, xs_s = np.nonzero(shadow_mask > np.float32(0.01))
+    if ys_s.size == 0:
+        return rgb, shadow_mask
+    y0, y1 = int(ys_s.min()), int(ys_s.max()) + 1
+    x0, x1 = int(xs_s.min()), int(xs_s.max()) + 1
+    rgb_sub = rgb[y0:y1, x0:x1]
+    luma_sub = luma[y0:y1, x0:x1]
+    sm_sub = shadow_mask[y0:y1, x0:x1]
+    cp_sub = crev_prot[y0:y1, x0:x1]
+
+    inv_sub = _inv_chroma(rgb_sub)
+    b_sub = np.clip(((inv_sub - lo_c) / span_c * (n_bins - 1)).astype(np.int32), 0, n_bins - 1)
+    ref_luma = np.maximum(lit_l_lut[b_sub], np.float32(0.04))
+    ref_rgb = np.clip(lit_rgb_lut[b_sub], np.float32(0.0), np.float32(1.0))
+
+    max_lift = np.float32(1.0 + 3.8 * sh_rem)
+    w_lift = np.clip(sm_sub * np.float32(1.35), np.float32(0.0), np.float32(1.0))
+    w_lift *= np.float32(sh_rem)
+    w_lift *= cp_sub
+    luma_ratio = np.clip(ref_luma / np.maximum(luma_sub, np.float32(0.025)), np.float32(1.0), max_lift)
+    out = rgb.copy()
+    out_sub = out[y0:y1, x0:x1]
     for c in range(3):
-        t_c = np.clip(ref_rgb[..., c] / np.maximum(rgb[..., c], 0.025), 1.0, max_lift)
-        g_c = 1.0 + w_lift * ((0.55 * t_c + 0.45 * luma_ratio) - 1.0)
-        out[..., c] = np.clip(rgb[..., c] * g_c, 0.0, 1.0)
+        t_c = np.clip(ref_rgb[..., c] / np.maximum(rgb_sub[..., c], np.float32(0.025)), np.float32(1.0), max_lift)
+        g_c = np.float32(1.0) + w_lift * ((np.float32(0.55) * t_c + np.float32(0.45) * luma_ratio) - np.float32(1.0))
+        out_sub[..., c] = np.clip(rgb_sub[..., c] * g_c, np.float32(0.0), np.float32(1.0))
     return out, shadow_mask
 
 

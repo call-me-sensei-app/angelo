@@ -305,7 +305,8 @@ def generate(binding, model, prompt, options, references, directory, emit, cance
             raise GenerationError(n_("Meshy target polycount must be between 100 and {maximum}"), maximum=f"{limit:,}")
         body = ({"ai_model": model, "topology": "quad", "target_polycount": polycount,
                  "should_texture": textured, "enable_pbr": textured}
-                if t3 else {"ai_model": model, "should_remesh": True, "target_polycount": polycount, "topology": "triangle"})
+                if t3 else {"ai_model": model, "should_remesh": True, "target_polycount": polycount,
+                            "topology": "triangle"})
         if loaded:
             data, mime = loaded[0]
             if mime not in MODEL_REFERENCE_MIMES:

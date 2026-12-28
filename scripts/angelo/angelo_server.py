@@ -565,13 +565,25 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
         if path == "/v1/catalog":
             qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
             q = (qs.get("q") or [""])[0]
+            scope = str((qs.get("scope") or ["ACTION"])[0]).strip().upper()
+            if scope not in ("ACTION", "TOOL", "NODE_TYPE", "FEATURE"):
+                self._send_json(400, {"ok": False, "error": "Invalid scope parameter", "error_code": "BAD_REQUEST"})
+                return
+            fi_raw = str((qs.get("family_index") or [""])[0]).strip().lower()
+            family_index = fi_raw in ("1", "true", "yes")
+            inc_raw = str((qs.get("include_schema") or [""])[0]).strip().lower()
+            include_schema = inc_raw in ("1", "true", "yes")
+            category = (qs.get("category") or [None])[0]
             try:
                 lim = max(1, min(50, int((qs.get("limit") or ["8"])[0])))
             except ValueError:
                 self._send_json(400, {"ok": False, "error": "Invalid limit parameter", "error_code": "BAD_REQUEST"})
                 return
             from angelo_agent.agent_catalog_ux import search_action_catalog
-            self._send_json(200, search_action_catalog(query=q, limit=lim))
+            self._send_json(200, search_action_catalog(
+                query=q, category=category, limit=lim, include_schema=include_schema,
+                scope=scope, family_index=family_index,
+            ))
             return
         if path == "/v1/sessions":
             if self.server.sessions is None:
@@ -1013,7 +1025,7 @@ class AngeloServerHandler(BaseHTTPRequestHandler):
         raw_ext = str(self.headers.get("X-Angelo-Ext") or ".blend").strip().lower()
         if raw_ext not in {
             ".blend", ".fbx", ".glb", ".gltf", ".usd", ".usdc", ".usda", ".usdz",
-            ".obj", ".abc", ".stl", ".ply", ".step", ".stp", ".iges", ".igs", ".dxf", ".3dm",
+            ".obj", ".abc", ".stl", ".ply", ".step", ".stp", ".iges", ".igs", ".dxf", ".dwg", ".3dm", ".ifc",
         }:
             raw_ext = ".blend"
         uid = secrets.token_hex(16)

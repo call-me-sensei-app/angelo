@@ -16,7 +16,7 @@ stopped: Codex already holds the message (never "Your message wasn't sent"). Eve
 provider: its scope lock, fences and transport are the provider's.
 """
 
-from . import codex_retry, plan_runaway, turn_activity
+from . import chat_settings, codex_retry, plan_runaway, turn_activity
 from .codex_turns import TurnStartAbandoned
 from .protocol import RpcError
 from .provider_usage import record_interrupted, record_runtime_round
@@ -110,10 +110,12 @@ def send(provider, context, params, attempt):
     codex_offer(provider)   # Steers the person sent before this turn opened: in now, if no call is outstanding.
     # Host tool calls arrive inside a Codex turn: approving and running them is not model time.
     turns = provider._plan
+    stretch = (turn_activity.PERSISTENT_STRETCH_SECONDS
+               if chat_settings.is_persistent_effort(params.get("effort")) else None)
     overdue = turn_activity.wait(provider.done, provider._activity, busy=getattr(context, "tools_pending", None),
                                  cut=None if turns is None else lambda: turns.watch.reason is not None,
                                  waiting=None if context.voice else lambda status: context.emit("status", {"text": status}),
-                                 stopped=lambda: context.cancelled)
+                                 stopped=lambda: context.cancelled, stretch=stretch)
     if overdue == turn_activity.CUT:
         return _cut(provider, context, rpc, fence, turns.watch.reason)
     if overdue == turn_activity.STOPPED:   # Stop was not confirmed in time: the host ends the turn as stopped.

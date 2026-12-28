@@ -49,7 +49,7 @@ for raw in sys.stdin:
     method = msg.get("method")
     params = msg.get("params") or {}
     if method == "initialize":
-        sys.stdout.write(json.dumps({"id": msg["id"], "result": {"userAgent": "codex_cli_rs/0.177.3 (standin)"}}) + "\\n")
+        sys.stdout.write(json.dumps({"id": msg["id"], "result": {"userAgent": "codex_cli_rs/0.180.0 (standin)"}}) + "\\n")
         sys.stdout.flush()
     elif method == "thread/start":
         threads += 1

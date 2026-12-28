@@ -12,6 +12,32 @@ from . import mesh_buffers
 
 _FIELD_DRAW_HANDLE = None
 _LIVE_FRAME_HANDLER_INSTALLED = False
+_GIZMO_DIRTY_GEN = 0
+_GIZMO_CACHE = {}  # {scene_uid: (gen, frame, [(col, batch), ...])}
+_LIVE_FIELD_UIDS_CACHE = {}  # {scene_uid: (gen, set_of_obj_names)}
+
+
+def _mark_gizmos_dirty(_scene=None, _depsgraph=None):
+    global _GIZMO_DIRTY_GEN
+    _GIZMO_DIRTY_GEN += 1
+    if _depsgraph is None:
+        _GIZMO_CACHE.clear()
+        _LIVE_FIELD_UIDS_CACHE.clear()
+
+
+_persistent_dec = getattr(getattr(getattr(bpy, "app", None), "handlers", None), "persistent", None)
+if callable(_persistent_dec):
+    _mark_gizmos_dirty = _persistent_dec(_mark_gizmos_dirty)
+
+
+def _install_dirty_hooks():
+    handlers = getattr(getattr(bpy, "app", None), "handlers", None)
+    if handlers is None:
+        return
+    for name in ("depsgraph_update_post", "load_post"):
+        hlist = getattr(handlers, name, None)
+        if hlist is not None and _mark_gizmos_dirty not in hlist:
+            hlist.append(_mark_gizmos_dirty)
 
 
 def _wire_circle(ctr, radius, axis="Z", segs=24):
@@ -46,6 +72,74 @@ def _wire_box(ctr, half_ext):
     return out
 
 
+def _build_gizmo_batches(scene, shader, batch_for_shader):
+    """Build GPU line batches once per depsgraph/frame change (O(N) single pass, zero per-frame JSON/VBO churn)."""
+    parent_mesh_children = {}
+    field_objs = []
+    group_objs = []
+    for obj in scene.objects:
+        p = obj.parent
+        if p is not None and obj.type == "MESH":
+            parent_mesh_children.setdefault(p.as_pointer(), []).append(obj)
+        raw_f = obj.get("angelo_mograph_fields_v1")
+        if isinstance(raw_f, str) and raw_f.startswith("[") and obj.get("angelo_field_gizmo_visible", True):
+            field_objs.append((obj, raw_f))
+        raw_g = obj.get("angelo_group_v1")
+        if isinstance(raw_g, str) and raw_g.startswith("{") and obj.get("angelo_group_bbox_visible", True):
+            group_objs.append(obj)
+
+    if not field_objs and not group_objs:
+        return ()
+
+    # Group line segments by color so we emit a minimal number of VBO batches.
+    by_color = {}
+    for _obj, raw_f in field_objs:
+        try:
+            fields = json.loads(raw_f)
+        except Exception:
+            fields = []
+        for f in fields:
+            ftype = str(f.get("field_type") or "SPHERICAL").upper()
+            ctr = f.get("center", [0.0, 0.0, 0.0])
+            r_in = float(f.get("inner_radius", 0.25))
+            r_out = max(r_in + 0.01, float(f.get("outer_radius", 2.5)))
+            if ftype == "BOX":
+                pts_out = _wire_box(ctr, (r_out, r_out, r_out))
+                pts_in = _wire_box(ctr, (r_in, r_in, r_in))
+                col = (0.25, 0.85, 1.0, 0.75)
+            elif ftype == "LINEAR":
+                ax = Vector(f.get("axis", [0.0, 0.0, 1.0]))
+                ax = ax.normalized() if ax.length > 1e-6 else Vector((0.0, 0.0, 1.0))
+                cvec = Vector(ctr)
+                p0, p1 = tuple(cvec - ax * r_out), tuple(cvec + ax * r_out)
+                pts_out = [p0, p1] + _wire_circle(p0, 0.35, "Z", 16) + _wire_circle(p1, 0.35, "Z", 16)
+                pts_in = []
+                col = (1.0, 0.72, 0.2, 0.85)
+            else:
+                pts_out = _wire_circle(ctr, r_out, "Z") + _wire_circle(ctr, r_out, "Y") + _wire_circle(ctr, r_out, "X")
+                pts_in = _wire_circle(ctr, r_in, "Z")
+                col = (0.35, 0.95, 0.55, 0.75)
+            if pts_out:
+                by_color.setdefault(col, []).extend(pts_out)
+            if pts_in:
+                by_color.setdefault((col[0], col[1], col[2], 0.4), []).extend(pts_in)
+
+    for obj in group_objs:
+        children = parent_mesh_children.get(obj.as_pointer())
+        if not children:
+            continue
+        corners = [o.matrix_world @ Vector(c) for o in children for c in o.bound_box]
+        mn = Vector((min(v.x for v in corners), min(v.y for v in corners), min(v.z for v in corners)))
+        mx = Vector((max(v.x for v in corners), max(v.y for v in corners), max(v.z for v in corners)))
+        ctr_g = (mn + mx) * 0.5
+        half_g = (mx - mn) * 0.5 + Vector((0.03, 0.03, 0.03))
+        is_open = bool(obj.get("angelo_group_open", False))
+        g_col = (1.0, 0.55, 0.15, 0.9) if is_open else (0.45, 0.78, 1.0, 0.65)
+        by_color.setdefault(g_col, []).extend(_wire_box(ctr_g, half_g))
+
+    return tuple((col, batch_for_shader(shader, "LINES", {"pos": pts})) for col, pts in by_color.items() if pts)
+
+
 def _draw_field_and_group_gizmos():
     if bpy.app.background:
         return
@@ -58,62 +152,24 @@ def _draw_field_and_group_gizmos():
     if scene is None:
         return
     shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+    suid = getattr(scene, "session_uid", id(scene))
+    frame = int(getattr(scene, "frame_current", 1))
+    cached = _GIZMO_CACHE.get(suid)
+    if cached is None or cached[0] != _GIZMO_DIRTY_GEN or cached[1] != frame:
+        batches = _build_gizmo_batches(scene, shader, batch_for_shader)
+        if len(_GIZMO_CACHE) > 8:
+            _GIZMO_CACHE.clear()
+        _GIZMO_CACHE[suid] = (_GIZMO_DIRTY_GEN, frame, batches)
+    else:
+        batches = cached[2]
+    if not batches:
+        return
     gpu.state.blend_set("ALPHA")
     gpu.state.line_width_set(1.5)
-    for obj in scene.objects:
-        raw_f = obj.get("angelo_mograph_fields_v1")
-        if isinstance(raw_f, str) and raw_f.startswith("[") and obj.get("angelo_field_gizmo_visible", True):
-            try:
-                fields = json.loads(raw_f)
-            except Exception:
-                fields = []
-            for f in fields:
-                ftype = str(f.get("field_type") or "SPHERICAL").upper()
-                ctr = f.get("center", [0.0, 0.0, 0.0])
-                r_in = float(f.get("inner_radius", 0.25))
-                r_out = max(r_in + 0.01, float(f.get("outer_radius", 2.5)))
-                if ftype == "BOX":
-                    pts_out = _wire_box(ctr, (r_out, r_out, r_out))
-                    pts_in = _wire_box(ctr, (r_in, r_in, r_in))
-                    col = (0.25, 0.85, 1.0, 0.75)
-                elif ftype == "LINEAR":
-                    ax = Vector(f.get("axis", [0.0, 0.0, 1.0]))
-                    ax = ax.normalized() if ax.length > 1e-6 else Vector((0.0, 0.0, 1.0))
-                    cvec = Vector(ctr)
-                    p0, p1 = tuple(cvec - ax * r_out), tuple(cvec + ax * r_out)
-                    pts_out = [p0, p1] + _wire_circle(p0, 0.35, "Z", 16) + _wire_circle(p1, 0.35, "Z", 16)
-                    pts_in = []
-                    col = (1.0, 0.72, 0.2, 0.85)
-                else:
-                    pts_out = _wire_circle(ctr, r_out, "Z") + _wire_circle(ctr, r_out, "Y") + _wire_circle(ctr, r_out, "X")
-                    pts_in = _wire_circle(ctr, r_in, "Z")
-                    col = (0.35, 0.95, 0.55, 0.75)
-                if pts_out:
-                    b = batch_for_shader(shader, "LINES", {"pos": pts_out})
-                    shader.bind()
-                    shader.uniform_float("color", col)
-                    b.draw(shader)
-                if pts_in:
-                    b2 = batch_for_shader(shader, "LINES", {"pos": pts_in})
-                    shader.bind()
-                    shader.uniform_float("color", (col[0], col[1], col[2], 0.4))
-                    b2.draw(shader)
-
-        raw_g = obj.get("angelo_group_v1")
-        if isinstance(raw_g, str) and raw_g.startswith("{") and obj.get("angelo_group_bbox_visible", True):
-            children = [o for o in scene.objects if o.parent == obj and o.type == "MESH"]
-            if children:
-                corners = [o.matrix_world @ Vector(c) for o in children for c in o.bound_box]
-                mn = Vector((min(v.x for v in corners), min(v.y for v in corners), min(v.z for v in corners)))
-                mx = Vector((max(v.x for v in corners), max(v.y for v in corners), max(v.z for v in corners)))
-                ctr_g = (mn + mx) * 0.5
-                half_g = (mx - mn) * 0.5 + Vector((0.03, 0.03, 0.03))
-                is_open = bool(obj.get("angelo_group_open", False))
-                g_col = (1.0, 0.55, 0.15, 0.9) if is_open else (0.45, 0.78, 1.0, 0.65)
-                bg = batch_for_shader(shader, "LINES", {"pos": _wire_box(ctr_g, half_g)})
-                shader.bind()
-                shader.uniform_float("color", g_col)
-                bg.draw(shader)
+    shader.bind()
+    for col, batch in batches:
+        shader.uniform_float("color", col)
+        batch.draw(shader)
     gpu.state.line_width_set(1.0)
     gpu.state.blend_set("NONE")
 
@@ -121,6 +177,7 @@ def _draw_field_and_group_gizmos():
 def ensure_field_gizmo_handler():
     """Register the live 3D viewport gizmo draw handler once in interactive sessions."""
     global _FIELD_DRAW_HANDLE
+    _install_dirty_hooks()
     if bpy.app.background or _FIELD_DRAW_HANDLE is not None:
         return False
     try:
@@ -136,11 +193,25 @@ def _on_live_field_frame_change(scene, _depsgraph=None):
     from . import edit_tool_hold
     if not bpy.app.background and edit_tool_hold.running():
         return
+    suid = getattr(scene, "session_uid", id(scene))
+    cached = _LIVE_FIELD_UIDS_CACHE.get(suid)
+    if cached is None or cached[0] != _GIZMO_DIRTY_GEN:
+        live_names = [
+            o.name for o in getattr(scene, "objects", ())
+            if o.type == "MESH" and o.get("angelo_field_live_update")
+        ]
+        _LIVE_FIELD_UIDS_CACHE[suid] = (_GIZMO_DIRTY_GEN, live_names)
+    else:
+        live_names = cached[1]
+    if not live_names:
+        return
     import numpy as np
     from .mograph_fields_ops import FIELDS_PROP, evaluate_field_stack
     frame = int(getattr(scene, "frame_current", 1))
-    for obj in getattr(scene, "objects", ()):
-        if obj.type != "MESH" or not obj.get("angelo_field_live_update"):
+    sc_objs = getattr(scene, "objects", None)
+    for oname in live_names:
+        obj = sc_objs.get(oname) if sc_objs is not None else None
+        if obj is None or obj.type != "MESH" or not obj.get("angelo_field_live_update"):
             continue
         raw = obj.get(FIELDS_PROP) or obj.data.get(FIELDS_PROP)
         if not isinstance(raw, str) or not raw.startswith("["):
@@ -164,6 +235,7 @@ def _on_live_field_frame_change(scene, _depsgraph=None):
 
 def ensure_live_field_frame_handler():
     global _LIVE_FRAME_HANDLER_INSTALLED
+    _install_dirty_hooks()
     if _LIVE_FRAME_HANDLER_INSTALLED:
         return True
     if _on_live_field_frame_change not in bpy.app.handlers.frame_change_post:
@@ -282,14 +354,60 @@ def apply_effector_chain(ng, inst_socket, weight_socket, effectors, total_target
             ng.links.new(ew, mul.inputs[0])
             ng.links.new(sh.outputs["Value"], mul.inputs[1])
             ew = mul.outputs["Value"]
+        elif etype == "SHADER":
+            tex = ng.nodes.new("ShaderNodeTexNoise")
+            tex.inputs["Scale"].default_value = float(eff_cfg.get("scale", [2.5, 2.5, 2.5])[0]) if isinstance(eff_cfg.get("scale"), (list, tuple)) else 2.5
+            ng.links.new(n_pos.outputs["Position"], tex.inputs["Vector"])
+            mul = ng.nodes.new("ShaderNodeMath")
+            mul.operation = "MULTIPLY"
+            ng.links.new(ew, mul.inputs[0])
+            ng.links.new(tex.outputs["Fac"], mul.inputs[1])
+            ew = mul.outputs["Value"]
+        elif etype == "FORMULA":
+            idx_n = ng.nodes.new("GeometryNodeInputIndex")
+            freq = float(eff_cfg.get("formula_freq", 1.5))
+            ph = ng.nodes.new("ShaderNodeMath")
+            ph.operation = "MULTIPLY"
+            ng.links.new(idx_n.outputs["Index"], ph.inputs[0])
+            ph.inputs[1].default_value = freq * 0.25
+            sn = ng.nodes.new("ShaderNodeMath")
+            sn.operation = "SINE"
+            ng.links.new(ph.outputs["Value"], sn.inputs[0])
+            rem = ng.nodes.new("ShaderNodeMath")
+            rem.operation = "MULTIPLY_ADD"
+            ng.links.new(sn.outputs["Value"], rem.inputs[0])
+            rem.inputs[1].default_value, rem.inputs[2].default_value = 0.5, 0.5
+            mul = ng.nodes.new("ShaderNodeMath")
+            mul.operation = "MULTIPLY"
+            ng.links.new(ew, mul.inputs[0])
+            ng.links.new(rem.outputs["Value"], mul.inputs[1])
+            ew = mul.outputs["Value"]
 
-        v_off = ng.nodes.new("ShaderNodeVectorMath")
-        v_off.operation = "SCALE"
-        v_off.inputs[0].default_value = tuple(float(v) for v in eff_cfg.get("offset", [0.0, 0.0, 0.0]))
-        ng.links.new(ew, v_off.inputs["Scale"])
         tr = ng.nodes.new("GeometryNodeTranslateInstances")
         ng.links.new(cur_inst, tr.inputs["Instances"])
-        ng.links.new(v_off.outputs["Vector"], tr.inputs["Translation"])
+        if etype == "PUSH_APART":
+            v_rad = ng.nodes.new("ShaderNodeVectorMath")
+            v_rad.operation = "SUBTRACT"
+            ng.links.new(n_pos.outputs["Position"], v_rad.inputs[0])
+            v_rad.inputs[1].default_value = tuple(float(v) for v in field_center)
+            v_nrm = ng.nodes.new("ShaderNodeVectorMath")
+            v_nrm.operation = "NORMALIZE"
+            ng.links.new(v_rad.outputs["Vector"], v_nrm.inputs[0])
+            v_push = ng.nodes.new("ShaderNodeVectorMath")
+            v_push.operation = "SCALE"
+            ng.links.new(v_nrm.outputs["Vector"], v_push.inputs[0])
+            m_rad = ng.nodes.new("ShaderNodeMath")
+            m_rad.operation = "MULTIPLY"
+            ng.links.new(ew, m_rad.inputs[0])
+            m_rad.inputs[1].default_value = max(0.05, float(eff_cfg.get("push_apart_radius", 0.5)))
+            ng.links.new(m_rad.outputs["Value"], v_push.inputs["Scale"])
+            ng.links.new(v_push.outputs["Vector"], tr.inputs["Translation"])
+        else:
+            v_off = ng.nodes.new("ShaderNodeVectorMath")
+            v_off.operation = "SCALE"
+            v_off.inputs[0].default_value = tuple(float(v) for v in eff_cfg.get("offset", [0.0, 0.0, 0.0]))
+            ng.links.new(ew, v_off.inputs["Scale"])
+            ng.links.new(v_off.outputs["Vector"], tr.inputs["Translation"])
 
         rt = ng.nodes.new("GeometryNodeRotateInstances")
         ng.links.new(tr.outputs["Instances"], rt.inputs["Instances"])

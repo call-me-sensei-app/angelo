@@ -104,7 +104,7 @@ FMODIFIER_KEEPS = _ALL_KINDS - {"fcurve_modifier", "keyframe_edit", "keyframe_co
 # Markers of the bound scene: only marker_edit changes them (later ones merge in).
 MARKER_KEEPS = _ALL_KINDS
 # operator_run and bulk shape key / clothing refit operations drop earlier shape_key checks they could falsify.
-SHAPE_KEY_KEEPS = _ALL_KINDS - {"operator_run", "shape_key_sync", "shape_key_cleanup", "shape_key_batch",
+SHAPE_KEY_KEEPS = _ALL_KINDS - {"operator_run", "shape_key_sync", "shape_key_cleanup", "shape_key_batch", "shape_key_edit",
                                 "cloth_refit_avatar", "cloth_refit_multilayer",
                                 "cloth_refit_clipping_fix", "cloth_refit_export_toggle"} - _v250.V250_SHAPE_KEY_DROPS
 # Slot contents and per-face material indexes: material/shader assignments and
@@ -409,7 +409,7 @@ def derive_checks(operations):
         # Material also-targets and shape_key_sync/batch targets are written alongside (or instead of) target.
         if operation["kind"] == "shape_key_sync":
             written = set(shape_key_spec.written_extra(operation))
-        elif _anime.anime_read_only_target(operation):
+        elif _anime.anime_read_only_target(operation) or _v250.v250_read_only_target(operation) or _v260.v260_read_only_target(operation):
             written = set()
         else:
             extra = (operation["parameters"].get("also") or () if operation["kind"] in material_rules.KINDS

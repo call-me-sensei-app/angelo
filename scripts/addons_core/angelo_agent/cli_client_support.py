@@ -161,9 +161,9 @@ def find_angelo_lite(environ=None, *, platform=None, executable=None, module=Non
     return Path(found) if found else None
 
 
-def _extract_lite_invocation(raw_argv):
-    """If ``raw_argv`` invokes the ``lite`` subcommand (even after leading global flags such as
-    ``--format text`` or ``--client foo``), return ``(lite_args, output_format)``; else ``None``."""
+def _extract_subcommand_invocation(raw_argv, subcommand):
+    """If ``raw_argv`` invokes ``subcommand`` (even after leading global flags such as
+    ``--format text`` or ``--client foo``), return ``(sub_args, output_format)``; else ``None``."""
     output_format = "json"
     i = 0
     while i < len(raw_argv):
@@ -193,7 +193,17 @@ def _extract_lite_invocation(raw_argv):
                 continue
         if token.startswith("-"):
             return None
-        if token == "lite":
+        if token == subcommand:
             return raw_argv[i + 1:], output_format
         return None
     return None
+
+
+def _extract_lite_invocation(raw_argv):
+    """If ``raw_argv`` invokes the ``lite`` subcommand (even after leading global flags), return ``(lite_args, output_format)``."""
+    return _extract_subcommand_invocation(raw_argv, "lite")
+
+
+def _extract_convert_invocation(raw_argv):
+    """If ``raw_argv`` invokes the ``convert`` subcommand (even with leading options after ``convert``), return ``(convert_args, output_format)``."""
+    return _extract_subcommand_invocation(raw_argv, "convert")

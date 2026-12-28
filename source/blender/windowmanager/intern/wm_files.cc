@@ -1302,7 +1302,7 @@ bool WM_angelo_adopt_restored_document(bContext *C, ReportList *reports)
   }
   /* The document's own path first: relative paths, and library paths with them, resolve
    * against it from here on. */
-  STRNCPY(bmain->filepath, document);
+  BKE_main_blendfile_path_set(bmain, document);
   wm_angelo_document_gen++;
   wm_angelo_invalidate_save_popups(C);
   /* A snapshot holds every external path absolute (#WM_checkpoint_capture_write). Give back the
@@ -2657,7 +2657,7 @@ bool wm_homefile_read_ex(bContext *C,
   if (use_data) {
     WM_check(C); /* Opens window(s), checks keymaps. */
 
-    bmain->filepath[0] = '\0';
+    BKE_main_blendfile_path_set(bmain, nullptr);
   }
 
   {
@@ -4080,7 +4080,7 @@ static bool wm_file_write(bContext *C,
   if (success) {
     if (use_save_as_copy == false) {
       const std::string prev_filepath = wm_angelo_canonical_path(bmain->filepath);
-      STRNCPY(bmain->filepath, filepath); /* Is guaranteed current file. */
+      BKE_main_blendfile_path_set(bmain, filepath); /* Is guaranteed current file. */
       const std::string next_filepath = wm_angelo_canonical_path(bmain->filepath);
       if (!wm_angelo_same_path(prev_filepath, next_filepath)) {
         /* Angelo: Save As (or incremental Save) changed the working file's destination; invalidate

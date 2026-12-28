@@ -179,9 +179,16 @@ def place_dropped(window, paths, host, point, area=None, region=None, ready=None
             images = decal_images.load(paths)
             if ready is not None:
                 restore = ready()
-            status, text = place(window, host, {"images": [image.name for image in images], "use_at": True,
-                                                "at": list(point), "rows": decal_sources.auto_rows(len(images))},
-                                 area, region, _facing(point, region), layer)
+            from . import decal_card
+            sess_proj = decal_card.SESSION.get("projection", "PLANAR")
+            drop_params = {"images": [image.name for image in images], "use_at": True,
+                           "at": list(point), "rows": decal_sources.auto_rows(len(images))}
+            if sess_proj == "CONFORM":
+                drop_params["projection"] = "CONFORM"
+                drop_params["angle"] = float(decal_card.SESSION.get("angle", 175.0))
+                drop_params["crease"] = float(decal_card.SESSION.get("crease", 75.0))
+                drop_params["fade"] = min(float(decal_card.SESSION.get("fade", 0.0)), drop_params["angle"])
+            status, text = place(window, host, drop_params, area, region, _facing(point, region), layer)
             if status == REFUSED:
                 raise ValueError(Text(text))
     except Exception as error:   # Any failure after the mode changed (a refusal, Blender's own): mode put back.
@@ -254,7 +261,7 @@ class Pictures:
         bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(self.window), pick),
                                 first_interval=0.0)
 
-    def place_all(self, host):
+    def place_all(self, host, projection="PLANAR", angle=None, crease=None, fade=None):
         """``host``: the mesh (the card holds it by identity), or a name read now (a stand-in)."""
         host = bpy.data.objects.get(host) if isinstance(host, str) else host
         if host is None or host.type != 'MESH':
@@ -282,8 +289,16 @@ class Pictures:
             return REFUSED, iface_(CHOOSE_MESH)
         from mathutils import Vector
         towards = area.spaces.active.region_3d.view_rotation @ Vector((0.0, 0.0, 1.0))   # Seen from the view.
-        return place(window, host, {"images": names, "towards": list(towards),
-                                    "rows": decal_sources.auto_rows(len(names))}, layer=layer)
+        params = {"images": names, "towards": list(towards), "rows": decal_sources.auto_rows(len(names))}
+        if projection in ("PLANAR", "CONFORM"):
+            params["projection"] = projection
+            if angle is not None:
+                params["angle"] = float(angle)
+            if crease is not None:
+                params["crease"] = float(crease)
+            if fade is not None:
+                params["fade"] = float(fade)
+        return place(window, host, params, layer=layer)
 
 
 CLASSES = (ANGELO_OT_decal_add_images,)

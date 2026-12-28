@@ -30,6 +30,7 @@ import time
 
 IDLE_SECONDS = 600
 STRETCH_SECONDS = 1800
+PERSISTENT_STRETCH_SECONDS = 14400  # 4 hours continuous stretch ceiling for Codex opt-in persistent mode (e.g. Astra 6.3).
 ADVISED_SECONDS = 3600   # One turn's announced provider waits, in all; a longer one ends the turn (ADVISED).
 STOP_SECONDS = 30        # After Stop, the host ends a turn the runtime has not ended this long after (STOPPED).
 POLL_SECONDS = 1.0
@@ -217,7 +218,7 @@ def signs(provider):
     return True, (getattr(provider, "_input_accepted", None), activity.last, None)
 
 
-def wait(done, activity, *, busy=None, cut=None, waiting=None, stopped=None):
+def wait(done, activity, *, busy=None, cut=None, waiting=None, stopped=None, stretch=None):
     """Block until ``done`` is set. Returns None, or why the host stopped waiting.
 
     ``busy()`` says whether the host is working for the turn (Codex tool calls
@@ -240,7 +241,7 @@ def wait(done, activity, *, busy=None, cut=None, waiting=None, stopped=None):
         if callable(busy) and busy():
             activity.rest()
             continue
-        reason = activity.overdue()
+        reason = activity.overdue(stretch=stretch)
         if reason:
             return reason
     return None

@@ -37,6 +37,7 @@ BATCH_SECTION = n_("Batch & Presets")
 ZERO_ALL = n_("Zero All")
 SAVE_PRESET = n_("Save Preset…")
 LOAD_PRESET = n_("Load Preset…")
+APPLY_MODS_KEEP = n_("Apply Modifiers (Keep Keys)")
 DONE = n_("Done")
 
 SYNC_MODES = (
@@ -104,7 +105,7 @@ class Snapshot:
 class ShapeKeyCard(kit.BaseCard):
     kind, modal, priority, cancel_action, outside_dismisses = KIND, False, 30, "done", False
     drag_action = "move"
-    scene_actions = frozenset({"sync", "cleanup", "sort", "zero_all", "save_preset", "load_preset"})
+    scene_actions = frozenset({"sync", "cleanup", "sort", "zero_all", "save_preset", "load_preset", "apply_mods_keep_keys"})
 
     def __init__(self, source):
         self.source = source
@@ -247,6 +248,10 @@ class ShapeKeyCard(kit.BaseCard):
             ("zero_all", None, iface_(ZERO_ALL), "secondary", can_keys),
             ("save_preset", None, iface_(SAVE_PRESET), "secondary", can_keys),
             ("load_preset", None, iface_(LOAD_PRESET), "secondary", can_keys),
+        ], align="left")
+        b.gap(6)
+        b.buttons([
+            ("apply_mods_keep_keys", None, iface_(APPLY_MODS_KEEP), "secondary", state.has_mesh),
         ], align="left")
         b.gap(14)
         b.buttons([("done", None, iface_(DONE), "primary", True)])

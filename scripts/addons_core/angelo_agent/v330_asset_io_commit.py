@@ -120,9 +120,10 @@ def _selection_guard(scene, view_layer, selected_objs=None):
             view_layer.objects.active = prev_active
 
 
-def _invoke_exporter(fmt, safe_path, use_sel, params):
-    apply_mods, export_mats = bool(params.get("apply_modifiers", True)), str(params.get("export_materials", "EXPORT"))
-    draco, p = bool(params.get("draco", False)), str(safe_path)
+def _invoke_exporter(fmt, safe_path, use_sel, params, warnings_out=None):
+    from . import headless_worker_helpers
+    apply_mods = headless_worker_helpers.resolve_asset_export_modifiers(bpy, fmt, use_sel, params, warnings_out)
+    export_mats, draco, p = str(params.get("export_materials", "EXPORT")), bool(params.get("draco", False)), str(safe_path)
     if fmt == "GLTF":
         gltf_fmt = "GLTF_SEPARATE" if safe_path.suffix.lower() == ".gltf" else "GLB"
         return _call_op(bpy.ops.export_scene.gltf, filepath=p, check_existing=False, export_format=gltf_fmt,
@@ -197,6 +198,7 @@ def run_export_now(scene, view_layer, objs, params, *, disk_journal=None, use_se
             raise RefusalError("Scene contains no objects to export", code="STALE_DEPENDENCY")
     ensure_parent_dirs(safe_path.parent, disk_journal)
     tmp_dir, invoke = tempfile.mkdtemp(prefix=".angelo_exp_", dir=str(safe_path.parent)), (exporter_fn or _invoke_exporter)
+    export_warnings = []
     try:
         tmp_target = Path(tmp_dir) / safe_path.name
         if exporter_fn is not None:
@@ -205,17 +207,30 @@ def run_export_now(scene, view_layer, objs, params, *, disk_journal=None, use_se
             with _selection_guard(scene, vl, export_objs):
                 ov = {"active_object": vl.objects.active, "object": vl.objects.active, **({"selected_objects": export_objs} if use_sel else {})}
                 with _scene_override(scene, vl, **ov):
-                    res = invoke(fmt, tmp_target, use_sel, params)
+                    res = invoke(fmt, tmp_target, use_sel, params, warnings_out=export_warnings)
         if "FINISHED" not in (res or set()) or not tmp_target.is_file():
             raise RefusalError(f"Asset export failed for {fmt} -> {safe_path}", code="EXPORT_FAILED")
         written = commit_temp_export_dir(tmp_dir, safe_path, overwrite, disk_journal)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
-    return {
+    budget, warnings = None, []
+    with contextlib.suppress(Exception):
+        from . import device_budget_eval
+        budget = device_budget_eval.evaluate_export_artifact(safe_path, fmt, exported_list, params)
+        warnings = list(device_budget_eval.warning_findings(budget) or ())
+    receipt = {
         "path": str(safe_path), "format": fmt, "file_bytes": int(safe_path.stat().st_size),
         "exported_objects": [o.name for o in exported_list], "object_count": len(exported_list),
         "written_files": [str(w) for w in written],
     }
+    if budget is not None:
+        receipt["device_budget"] = budget
+    all_warnings = list(warnings) + list(export_warnings or ())
+    if all_warnings:
+        receipt["warnings"] = all_warnings
+    from . import headless_worker_helpers
+    headless_worker_helpers.attach_glb_readback(receipt, safe_path, fmt, exported_list)
+    return receipt
 
 
 def _resolve_new_object(stage, live_scene, spec):

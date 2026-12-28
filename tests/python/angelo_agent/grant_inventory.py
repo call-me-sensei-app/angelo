@@ -54,27 +54,38 @@ NOT_A_GRANT = {
         "angelo.fracture_edge_damage", "angelo.fracture_bake_shards", "angelo.fracture_damage_remove",
         "angelo.hand_motion_apply", "angelo.face_eye_motion", "angelo.char_pose_support",
         "angelo.hair_card_create", "angelo.hair_card_view_mode", "angelo.ref_sandbox_quick_mannequin", "angelo.ref_sandbox_import_garment",
-        "angelo.char_extremity_detail", "angelo.char_frame_preset", "angelo.char_proportion_sculpt",
+        "angelo.char_extremity_detail", "angelo.char_foot_contact_setup", "angelo.char_foot_contact_bake",
+        "angelo.hair_dynamics_setup", "angelo.hair_dynamics_add_collider",
+        "angelo.hair_dynamics_hand_sweep_test", "angelo.hair_dynamics_remove",
+        "angelo.char_frame_preset", "angelo.char_proportion_sculpt",
         "angelo.char_skin_reduce", "angelo.garment_fit_map", "angelo.garment_textile_bake",
         "angelo.hair_colorway_switch", "angelo.hair_custom_shapekeys", "angelo.hair_flow_checker",
         "angelo.hair_hm_fix_strands", "angelo.hair_hm_generate_all", "angelo.hair_hm_light_gizmo",
         "angelo.hair_hm_normals", "angelo.hair_hm_ring_layer", "angelo.hair_optimize_strands",
         "angelo.hair_physics_rig", "angelo.hair_refit_avatar", "angelo.hair_rhythm_vary",
         "angelo.hair_silhouette_split", "angelo.hair_strip_uv", "angelo.hair_sway_test",
-        "angelo.hair_texture_studio_bake", "angelo.image_to_pbr_generate", "angelo.image_to_pbr_preview",
+        "angelo.hair_texture_studio_bake", "angelo.hair_tag_trace_view", "angelo.hair_trace_multiview_lock",
+        "angelo.hair_turnaround_side_by_side", "angelo.image_to_pbr_generate", "angelo.image_to_pbr_preview",
         "angelo.scene_qa_select", "angelo.scene_qa_jump_frame",
+        "angelo.anim_pivot_session_start", "angelo.anim_pivot_add", "angelo.anim_pivot_relocate",
+        "angelo.anim_pivot_roll_key", "angelo.anim_pivot_session_bake", "angelo.anim_pivot_session_cancel",
+        "angelo.cloth_to_bones", "angelo.full_to_phone_model",
+        "angelo.garment_generate_undersleeve", "angelo.garment_bake_arm_correctives",
     ), _SCENE),
     **dict.fromkeys((
-        "angelo.export_groom_abc", "angelo.char_export_measure_csv",
-        "angelo.hair_colorway_batch_export", "angelo.hair_hm_export_maps", "angelo.hair_vrchat_export",
-        "angelo.image_to_pbr_export",
+        "angelo.export_groom_abc", "angelo.char_export_measure_csv", "angelo.char_foot_contact_export",
+        "angelo.hair_colorway_batch_export", "angelo.hair_hm_export_maps", "angelo.hair_turnaround_compare",
+        "angelo.hair_vrchat_export", "angelo.image_to_pbr_export",
     ), _EXPORT),
     "angelo.image_to_pbr_pick": _IMPORT,
+    "angelo.motion_ref_deck_add_file": _IMPORT,
+    "angelo.motion_ref_deck_overlay": _INPUT,
     "angelo.scene_qa_baseline_accept": _LOCAL,
     "angelo.scene_qa_baseline_clear": _NARROWS,
     **dict.fromkeys((
         "angelo.char_measure", "angelo.scene_qa_clearance", "angelo.scene_qa_run",
         "angelo.scene_qa_sweep", "angelo.server_offload_probe",
+        "angelo.clothing_rom_check", "angelo.reference_camera_check",
     ), _INSPECTS),
     "angelo.macro_save_last": _LOCAL,
     "angelo.semantic_asset_reindex": _LOCAL,
@@ -83,7 +94,10 @@ NOT_A_GRANT = {
     "angelo.hair_texture_show": _OPENS,
     **dict.fromkeys(("angelo.hair_texture_draw", "angelo.hair_texture_layer", "angelo.hair_texture_select"), _SCENE),
     "angelo.pbr_brush_paint": _SCENE,
+    "angelo.pbr_import_brushes": _IMPORT,
     "angelo.blockout_video_render": _EXPORT,   # Render passes under require_write_path, no provider call.
+    "angelo.hair_dynamics_bake": ("bakes strand Hair Dynamics to disk inside Angelo Sim Cache "
+                                  "(checked by require_write_path); no provider, account, consent or setting"),
     # 2.1.0 attachment markup (v210-agent-ux).
     "angelo.markup_picture": ("opens the picture viewer on a picture of the chat (a chip's, the newest, or the 3D view "
                               "captured into the chat's own pictures): no file outside the chat, no consent, no spend"),
@@ -274,9 +288,27 @@ NOT_A_GRANT = {
         "angelo.gsplat_crop", "angelo.gsplat_relight", "angelo.gsplat_composite",
         "angelo.mesh_to_gsplat", "angelo.node_graph_coauthor_tidy", "angelo.visual_3d_diff",
         "angelo.scene_qa_select", "angelo.scene_qa_jump_frame",
+        # v4.0.0 Animated Mesh-to-3DGS & Triangle-Bound Splat Studio: undoable scene ops.
+        "angelo.gsplat_mesh_to_animated", "angelo.gsplat_bind_to_mesh",
+        "angelo.gsplat_optimize", "angelo.gsplat_density_heatmap", "angelo.gsplat_unbind_rig",
+        # v4.0.0 Painterly Foliage & Stylized Canopy Studio: undoable scene ops.
+        "angelo.painterly_foliage_quick", "angelo.painterly_foliage_create_tree",
+        "angelo.painterly_foliage_dress_proxy", "angelo.painterly_foliage_restyle_mesh",
+        "angelo.painterly_foliage_bake_game_ready",
+        # v4.0.0 Body Jiggle Studio: undoable scene ops & interactive 3D ellipsoid modal.
+        "angelo.body_jiggle_setup", "angelo.body_jiggle_regions_modal",
+        "angelo.body_jiggle_test_bounce", "angelo.body_jiggle_remove",
+        # v4.0.0 TreeGen Native Botany (ProcThreeTree v2.25.0): local C++ procedural geometry & PBR scene ops.
+        "angelo.treegen_grow", "angelo.treegen_pick_species", "angelo.treegen_sync_active",
+        "angelo.treegen_ground", "angelo.treegen_water", "angelo.treegen_bake_lods",
+        # v4.0.0 Procedural Crowd Studio: undoable scene ops.
+        "angelo.crowd_create", "angelo.crowd_from_roads",
+        "angelo.crowd_sim_rvo", "angelo.crowd_realize",
     ), _SCENE),
     "angelo.scene_qa_baseline_accept": _LOCAL,
     "angelo.gsplat_to_quad_pbr": _EXPORT,   # Writes optional baked PBR PNG maps under require_write_path; no provider call.
+    "angelo.gsplat_export_4dgs": _EXPORT,   # Writes 4DGS SPZ v2 / PLY sequence & manifest under require_write_path; no provider call.
+    "angelo.crowd_export": _EXPORT,         # Writes crowd glTF + VAT + CSV + tracks.bin + shaders under require_write_path; no provider call.
     "angelo.foliage_generate": ("local procedural photo-to-foliage extraction when use_ai=False (no provider call); "
                                 "when use_ai=True, refuses grant_guard.script_running() and requires a single-use "
                                 "foliage_approval token bound to the approved photo SHA-256, cost and frozen providers "
@@ -334,6 +366,7 @@ NOT_A_GRANT = {
         # Save Version: saves the open file where the person saved it, and a numbered copy beside it; an unsaved file
         # opens Blender's Save As browser.
         "angelo.save_version",
+        "angelo.analyze_blend_size",
     ), _LOCAL),
     "angelo.save_version_publish": ("internal one-tick modal that pops an already-published Save Version outcome from "
                                     "helpers_save_continue and reports it to the status bar (refused under script "
@@ -344,6 +377,8 @@ NOT_A_GRANT = {
         "angelo.export_vmd",            # MikuMikuDance motion bake to the .vmd file the person picks in its save browser.
         "angelo.export_3mf", "angelo.export_casting_stl", "angelo.export_dae", "angelo.export_dxf",
         "angelo.export_pmx", "angelo.export_vrm", "angelo.export_vrma", "angelo.export_x3d",
+        "angelo.save_compact_blend",    # Writes a compact stock .blend or reversible .angelo file/bundle chosen by the person.
+        "angelo.save_back_to_angelo",   # Re-encodes an opened .angelo working copy bit-exact back to its source .angelo with backup.
         ), _EXPORT),
     **dict.fromkeys((
         "angelo.attach_reference", "angelo.studio_workflow_image",
@@ -356,6 +391,7 @@ NOT_A_GRANT = {
         "angelo.import_vrm",            # Imports a local VRM 1.0/0.x avatar file chosen by the person (undoable).
         "angelo.face_audio_lipsync",    # Reads a local WAV/VSE audio track to key ARKit-52 lip-sync curves (undoable).
         "angelo.semantic_asset_search", # Searches local/studio asset index and pulls matched file into scene (undoable).
+        "angelo.open_angelo_scene",     # Opens or unpacks a local SHA-256 verified .angelo file or multi-scene bundle chosen by the person.
         ), _IMPORT),
     # One at a time, where a group's sentence would not say why.
     'angelo.discard_native_preview': "throws away a retained preview the agent built: narrows; the agent's own discard only says on its card what is lost",
@@ -471,7 +507,7 @@ GRANT_STATE = {
     **dict.fromkeys(("external_cli_protocol.ENDPOINT_FILE", "engine_link_protocol.RECORD_FILE", "path:clients.json",
                      "path:keys", "path:mcp", "path:cli",
                      # Where a launched process signs in and keeps its account store (under path:mcp).
-                     "external_places.NAME"), _G_WHO),
+                     "external_places.NAME", "external_pairing.PAIRING_FILE", "external_pairing.PAIRING_SECRET_FILE"), _G_WHO),
     **dict.fromkeys(("always_allow.FILE", "always_allow.REVOKED", "path:session.json", "path:sessions",
                      "session_lease.FOLDER", "path:.lease"), _G_APPROVAL),
     **dict.fromkeys(("cache_affinity_secret.FILE", "fab_browser_profile_allocation.BINDING",
@@ -616,6 +652,7 @@ NOT_GRANT_STATE = {
                          "downloads.angelo.studio (base_mesh_downloads); scripts cannot write there (fixed_folders)"),
     "path:components": ("local cache of SHA-256-verified optional UI language packs and Cycles GPU kernel packs "
                         "downloaded on demand from downloads.angelo.studio (component_packs_download); scripts cannot write there (fixed_folders)"),
+    **dict.fromkeys(("external_pairing.AUDIT_FILE", "external_pairing.PAIRING_LOCK", "external_clients.CLIENTS_LOCK"), _N_RECORD),
     **dict.fromkeys(("path:angelo-server-jobs-", "path:angelo-sw-", "path:job-", "path:angelo-verify-",
                      "path:angelo-dwg-", "path:angelo-blockout-",
                      "path:angelo-blockout-exr-", "path:angelo-codex-profile-",
@@ -872,7 +909,8 @@ NOT_GRANT_STATE = {
                      "path:.angelo_up_", "path:.bin", "path:angelo_file_txn_", "path:angelo_py_txn_",
                      "path:angelo-dictate-", "path:capture.wav", "path:checkpoint.blend.tmp",
                      "path:manifest.json.tmp", "path:preview.glb.tmp", "path:preview_report.json.tmp",
-                     "path:cohort_", "path:job_", "path:worker_"), _N_SCRATCH),
+                     "path:cohort_", "path:job_", "path:worker_",
+                     "path:.corrupt.", "path:.pose_lib_"), _N_SCRATCH),
     **dict.fromkeys(("path:.angelo_qa_baseline.json", "path:Angelo Foundation", "path:LC_MESSAGES",
                      "path:blender.mo", "path:locale", "path:locales", "path:cycles", "path:cycles/",
                      "path:.installed", "path:.staging", "path:.zip", "path:bak_", "path:ext_",
@@ -882,7 +920,9 @@ NOT_GRANT_STATE = {
                      "path:commits", "path:history", "path:mux", "path:refs.json", "path:track_",
                      "path:video", "path:.probe.json", "path:_calibration", "path:_obs", "path:_parked",
                      "path:_shader_cache", "path:cuda", "path:gl", "path:mesa", "path:metal", "path:optix",
-                     "path:checkpoint.blend", "path:preview.glb", "path:preview_report.json"), _N_WORK),
+                     "path:checkpoint.blend", "path:preview.glb", "path:preview_report.json",
+                     "studios/pose_library/store.LIBRARY_FILE",
+                     "studios/sim_cache/store.MANIFEST_NAME"), _N_WORK),
 }
 
 _X_NOT_FILE = ("not a file: an operator, tool, message, schema, host, URL, regular expression, data-block, setting or "
@@ -905,6 +945,9 @@ _FAB_CHROME_PROBE = "fab_browser_profile_session_windows.WindowsProfileLease._in
 NOT_STATE = {
     "openpbr_spec.POM_GROUP_PREFIX": _X_NOT_FILE,
     **dict.fromkeys(("animator_tools_math.REPATH_CURVE_PREFIX", "animator_tools_math.TEMP_PIVOT_PREFIX",
+                     "animator_pivot_session.COLLECTION_PREFIX", "animator_pivot_session.CON_LOC_NAME",
+                     "animator_pivot_session.CON_ROT_NAME", "animator_pivot_session.OUT_LOC_NAME",
+                     "animator_pivot_session.OUT_ROT_NAME",
                      "animator_pack_spec.SPACE_CONSTRAINT_PREFIX", "external_mcp_tools.CATALOG_TOOL_NAME",
                      "garment_pattern_graph_spec.SNAPSHOT_SK_PREFIX", "jewelry_ui_actions._STUDIO_PREFIX",
                      "motion_combo_timeline.NLA_TRACK_NAME", "motion_preview_rig.DEFAULT_NAME",
@@ -916,13 +959,39 @@ NOT_STATE = {
                      "garment_textile_ops.SHEER_ATTR_NAME", "hair_strip_uv_ops_helpers._FLOW_CHECKER_MAT_NAME",
                      "ref_sandbox_spec.REF_LIGHT_PREFIX", "ref_sandbox_custom.UPLOAD_FILTER_GLOB", "v330_commit_scene_hooks._ASM_PREFIX",
                      "v330_texture_bake_ops._TEMP_MAT_NAME", "v330_texture_bake_ops._TEMP_NODE_NAME",
-                     "v330_tools_registry.CATALOG_SEARCH_NAME"), _X_NOT_FILE),
+                     "v330_tools_registry.CATALOG_SEARCH_NAME",
+                     "cloth_to_bones.SPRING_PREFIX",
+                     "studios/gsplat_rig/spec.RIG_MODIFIER_NAME",
+                     "studios/gsplat_rig/spec.RIG_NODE_GROUP_PREFIX",
+                     "studios/cornea_eye/node_groups.CORE_GROUP_NAME",
+                     "studios/cornea_eye/node_groups.REFRACT_GROUP_NAME",
+                     "studios/cornea_eye/node_groups.SHADE_GROUP_NAME",
+                     "studios/cornea_eye/node_groups.FRAME_OBJ_GROUP_NAME",
+                     "studios/cornea_eye/node_groups.FRAME_UV_GROUP_NAME",
+                     "studios/painterly_foliage/spec.MODIFIER_NAME",
+                     "studios/painterly_foliage/spec.GN_TREE_PREFIX",
+                     "studios/painterly_foliage/spec.META_KEY",
+                     "studios/body_jiggle/spec.JIGGLE_MODIFIER_NAME",
+                     "studios/body_jiggle/spec.JIGGLE_NODE_GROUP_NAME",
+                     "studios/body_jiggle/spec.JIGGLE_LAYER_NAME",
+                     "studios/body_jiggle/spec.JIGGLE_BASE_LAYER_NAME",
+                     "studios/body_jiggle/spec.JIGGLE_MESH_ACTION_SUFFIX",
+                     "studios/body_jiggle/spec.JIGGLE_COLLECTION_SUFFIX",
+                     "studios/body_jiggle/spec.JIGGLE_EMPTY_PREFIX",
+                     "studios/body_jiggle/spec.JIGGLE_BACKUP_ATTR",
+                     "studios/body_jiggle/spec.JIGGLE_SETUP_UID_PROP",
+                     "studios/body_jiggle/spec.JIGGLE_MESH_UID_PROP",
+                     "studios/treegen/builder.COLLECTION_NAME",
+                     "studios/crowd_studio/spec.CROWD_MODIFIER_NAME",
+                     "studios/crowd_studio/spec.CROWD_NODE_GROUP_PREFIX",
+                     "studios/crowd_studio/spec.CROWD_BANK_PREFIX"), _X_NOT_FILE),
     **dict.fromkeys(("gpu_sim_native_bridge._LIB_PATH", "deformable_native_ctypes._LIB_PATH",
+                     "studios/treegen/native._LIB_PATH",
                      "server_pool_worker.HEADLESS_SCRIPT",
                      "component_packs_manifest.DEFAULT_MANIFEST_PATH", "fracture_damage_presets.ASSET_REL_PATH",
                      "path:Helpers", "path:agent-runtime", "path:/opt/angelo",
                      "path:occt", "path:libangelo_occt.dylib",
-                     "path:release"), _X_SHIPPED),
+                     "path:release", "device_budget_eval.PROFILES_DIR"), _X_SHIPPED),
     **dict.fromkeys(("path:/dev/dri", "path:/dev/nvidia0", "path:/Volumes", "path:/etc", "path:/var", "path:/home",
                      "path:/Applications/ODAFileConverter.app/Contents/MacOS/ODAFileConverter",
                      "path:/proc/self/status", "path:vulkan-1.dll",
@@ -935,7 +1004,7 @@ NOT_STATE = {
         "path:_processed.usda", "path:_stage.usda", "path:angelo_asset_",
         "path:batch_report.json",
         "path:converted.dxf", "path:frame_", "path:game_preflight_report.json",
-        "path:guide_", "path:manifest.json", "path:raw_", "path:tile_", "path:wb_", "path:wedge_dag_",
+        "path:guide_", "path:%s_%s.png", "path:manifest.json", "path:raw_", "path:tile_", "path:wb_", "path:wedge_dag_",
         "v300_commit_helpers.DEEP_EXR_CAMERA_CHAN_NAME", "v300_commit_helpers.DEEP_EXR_MANIFEST_NAME",
         "path:Angelo_Exports", "path:.checkpoint.json", "path:.csv", "path:.md", "path:.provenance.json",
         "path:.vrm", "path:LICENSE.md", "path:image.png", "path:in", "path:input.dwg", "path:input.dxf",
@@ -945,6 +1014,23 @@ NOT_STATE = {
         "path:_angelo_hair_manifest.json", "path:_colorways", "path:_colorways.json",
         "path:_hm_manifest.json", "path:_hm_maps", "path:_mtlx", "path:_triptych.png",
         "path:_vrchat", "path:angelo_hair_triptych_", "path:angelo_mtlx_manifest.json", "path:textures",
+        # v4.0.0 VDB sequences, VAT/Flipbook/Live Link v2 exports, FF&E schedules, 360 takes & foot contact runtimes.
+        "path:.vdb", "path:_Flipbook_", "path:_VAT_Nrm", "path:_VAT_Pos", "path:_flipbook.json",
+        "path:_livelink_v2_", "path:_vat_manifest.json", "path:angelo_ffe_room_schedule.csv",
+        "path:angelo_ffe_room_schedule.json", "path:angelo_vat.gdshader", "path:angelo_vat.glsl",
+        "path:angelo_vat_decode.hlsl", "path:design_takes_360.html", "path:design_takes_360.json", "path:x",
+        "path:_4dgs_manifest.json",
+        "path:_f",
+        "path:angelo_cornea_eye_export",
+        "path:.angelo_fc_", "path:angelo_foot_contact_manifest.json", "path:AngeloFootContactDeformer.cs",
+        "path:angelo_foot_contact_deformer.gd", "path:AngeloFootContactDeformer.h",
+        "path:AngeloFootContactDeformer.cpp", "path:angelo_foot_contact_threejs.js",
+        # v4.0.0 Director Take Review & A/B Comparison Sheet written beside batch-rendered takes.
+        "takes_review.REVIEW_HTML_NAME", "takes_review.REVIEW_JSON_NAME", "path:.angelo_review_",
+        # v4.0.0 Procedural Crowd Studio export artifacts (under caller-chosen output_dir / require_write_path).
+        "studios/crowd_studio/spec.CROWD_EXPORT_MANIFEST",
+        "path:.angelo_crowd_bak_", "path:prev", "path:actors", "path:agents.csv", "path:shaders", "path:tracks.bin",
+        "path:angelo_crowd_vat.gdshader", "path:angelo_crowd_vat.glsl", "path:angelo_crowd_vat.hlsl",
     ), _X_OUTPUT),
     "rig_twist_pose.NAME": "the name of a constraint it puts on the person's armature (the posing twist limit), no file",
     "rig_auto_limits.NAME": "the name of a bone joint-limit constraint put on the person's armature, no file",
@@ -954,6 +1040,7 @@ NOT_STATE = {
                      "hand_motion_bank.NOTICE_PATH", "path:handcraft_LICENSE.txt",
                      "path:handcraft_NOTICE.txt", "path:handcraft_catalog.json",
                      "path:handcraft_motion_bank.npz",
+                     "path:gnm_head", "path:gnm_head.npz", "path:gnm_openxr_head.npz",
                      "rig_transfer_studio_donor._STUDIO_BLEND"), _X_SHIPPED),
     **dict.fromkeys(("path:.angelo_csv_", "path:.angelo_glb_", "path:.angelo_abc_",
                      "path:.abc", "path:.angelo_rb_"), _X_OUTPUT),
@@ -983,6 +1070,12 @@ NOT_STATE = {
                      "path:turn_id_", "path:turntable_8view.png"),
                     "offline stylized-hair spec QA/review outputs written under owned_paths.require_writable; never "
                     "Angelo grant or account state"),
+    **dict.fromkeys((
+        "hair_turnaround_cycles.TMP_PREFIX", "hair_turnaround_cycles.TMP_FRAME_FILE",
+        "hair_turnaround_view.ATOMIC_TMP_PREFIX", "hair_turnaround_view.ATOMIC_TMP_SUFFIX",
+        "hair_turnaround_view.SHEET_SUFFIX", "hair_turnaround_view.PNG_SUFFIX",
+    ), "per-angle hair turnaround comparison PNGs and private atomic/Cycles temp files written under "
+       "require_write_path(..., forbid_symlinks=True) and owned_paths.require_writable; never grant state"),
     **dict.fromkeys(("antigravity_cli.NAME", "path:agy", "path:.cache"),
                     "Google's Antigravity CLI: its program's name, and the cache folder its home has for it; never "
                     "Angelo's state"),

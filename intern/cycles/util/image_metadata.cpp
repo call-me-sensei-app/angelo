@@ -364,121 +364,132 @@ void ImageMetaData::detect_tiles(ImageInput &input,
 
 bool ImageMetaData::oiio_load_metadata(OIIO::string_view filepath, OIIO::ImageSpec *r_spec)
 {
-  /* Perform preliminary checks, with meaningful logging. */
-  if (!OIIO::Filesystem::exists(filepath)) {
-    LOG_WARNING << "Image file " << filepath << " does not exist.";
-    return false;
-  }
-  if (OIIO::Filesystem::is_directory(filepath)) {
-    LOG_WARNING << "Image file " << filepath << " is a directory, cannot use as image.";
-    return false;
-  }
+  try {
+    /* Perform preliminary checks, with meaningful logging. */
+    if (!OIIO::Filesystem::exists(filepath)) {
+      LOG_WARNING << "Image file " << filepath << " does not exist.";
+      return false;
+    }
+    if (OIIO::Filesystem::is_directory(filepath)) {
+      LOG_WARNING << "Image file " << filepath << " is a directory, cannot use as image.";
+      return false;
+    }
 
-  std::unique_ptr<ImageInput> in(ImageInput::create(filepath));
-  if (!in) {
-    LOG_WARNING << "Image file " << filepath << " failed to load.";
-    return false;
-  }
+    std::unique_ptr<ImageInput> in(ImageInput::create(filepath));
+    if (!in) {
+      LOG_WARNING << "Image file " << filepath << " failed to load.";
+      return false;
+    }
 
-  ImageSpec spec;
-  ImageSpec config;
+    ImageSpec spec;
+    ImageSpec config;
 
-  /* Load without automatic OIIO alpha conversion. */
-  config.attribute("oiio:UnassociatedAlpha", 1);
+    /* Load without automatic OIIO alpha conversion. */
+    config.attribute("oiio:UnassociatedAlpha", 1);
 
-  if (!in->open(filepath, spec, config)) {
-    LOG_WARNING << "Image file " << filepath << " failed to open.";
-    return false;
-  }
+    if (!in->open(filepath, spec, config)) {
+      LOG_WARNING << "Image file " << filepath << " failed to open.";
+      return false;
+    }
 
-  if (spec.depth > 1) {
-    LOG_WARNING << "Image file " << filepath << " has unsupported depth of " << spec.depth;
-    return false;
-  }
+    if (spec.depth > 1) {
+      LOG_WARNING << "Image file " << filepath << " has unsupported depth of " << spec.depth;
+      return false;
+    }
 
-  width = spec.width;
-  height = spec.height;
-  is_compressible_as_srgb = false;
+    width = spec.width;
+    height = spec.height;
+    is_compressible_as_srgb = false;
 
-  /* Check the main format, and channel formats. */
-  size_t channel_size = spec.format.basesize();
+    /* Check the main format, and channel formats. */
+    size_t channel_size = spec.format.basesize();
 
-  bool is_float = false;
-  bool is_half = false;
+    bool is_float = false;
+    bool is_half = false;
 
-  if (spec.format.is_floating_point()) {
-    is_float = true;
-  }
-
-  for (size_t channel = 0; channel < spec.channelformats.size(); channel++) {
-    channel_size = max(channel_size, spec.channelformats[channel].basesize());
-    if (spec.channelformats[channel].is_floating_point()) {
+    if (spec.format.is_floating_point()) {
       is_float = true;
     }
-  }
 
-  /* check if it's half float */
-  if (spec.format == TypeDesc::HALF) {
-    is_half = true;
-  }
-
-  /* set type and channels */
-  channels = spec.nchannels;
-
-  if (is_half) {
-    type = (channels > 1) ? IMAGE_DATA_TYPE_HALF4 : IMAGE_DATA_TYPE_HALF;
-  }
-  else if (is_float) {
-    type = (channels > 1) ? IMAGE_DATA_TYPE_FLOAT4 : IMAGE_DATA_TYPE_FLOAT;
-  }
-  else if (spec.format == TypeDesc::USHORT) {
-    type = (channels > 1) ? IMAGE_DATA_TYPE_USHORT4 : IMAGE_DATA_TYPE_USHORT;
-  }
-  else {
-    type = (channels > 1) ? IMAGE_DATA_TYPE_BYTE4 : IMAGE_DATA_TYPE_BYTE;
-  }
-
-  colorspace_file_format = in->format_name();
-  colorspace_file_hint = spec.get_string_attribute("oiio:ColorSpace");
-
-  is_unassociated_alpha = spec.get_int_attribute("oiio:UnassociatedAlpha", 0);
-
-  if (!is_unassociated_alpha && spec.alpha_channel != -1) {
-    /* Workaround OIIO not detecting TGA file alpha the same as Blender (since #3019).
-     * We want anything not marked as premultiplied alpha to get associated. */
-    if (strcmp(in->format_name(), "targa") == 0) {
-      is_unassociated_alpha = spec.get_int_attribute("targa:alpha_type", -1) != 4;
+    for (size_t channel = 0; channel < spec.channelformats.size(); channel++) {
+      channel_size = max(channel_size, spec.channelformats[channel].basesize());
+      if (spec.channelformats[channel].is_floating_point()) {
+        is_float = true;
+      }
     }
-    /* OIIO DDS reader never sets UnassociatedAlpha attribute. */
-    if (strcmp(in->format_name(), "dds") == 0) {
-      is_unassociated_alpha = true;
+
+    /* check if it's half float */
+    if (spec.format == TypeDesc::HALF) {
+      is_half = true;
     }
-    /* Workaround OIIO bug that sets oiio:UnassociatedAlpha on the last layer
-     * but not composite image that we read. */
-    if (strcmp(in->format_name(), "psd") == 0) {
-      is_unassociated_alpha = true;
+
+    /* set type and channels */
+    channels = spec.nchannels;
+
+    if (is_half) {
+      type = (channels > 1) ? IMAGE_DATA_TYPE_HALF4 : IMAGE_DATA_TYPE_HALF;
     }
+    else if (is_float) {
+      type = (channels > 1) ? IMAGE_DATA_TYPE_FLOAT4 : IMAGE_DATA_TYPE_FLOAT;
+    }
+    else if (spec.format == TypeDesc::USHORT) {
+      type = (channels > 1) ? IMAGE_DATA_TYPE_USHORT4 : IMAGE_DATA_TYPE_USHORT;
+    }
+    else {
+      type = (channels > 1) ? IMAGE_DATA_TYPE_BYTE4 : IMAGE_DATA_TYPE_BYTE;
+    }
+
+    colorspace_file_format = in->format_name();
+    colorspace_file_hint = spec.get_string_attribute("oiio:ColorSpace");
+
+    is_unassociated_alpha = spec.get_int_attribute("oiio:UnassociatedAlpha", 0);
+
+    if (!is_unassociated_alpha && spec.alpha_channel != -1) {
+      /* Workaround OIIO not detecting TGA file alpha the same as Blender (since #3019).
+       * We want anything not marked as premultiplied alpha to get associated. */
+      if (strcmp(in->format_name(), "targa") == 0) {
+        is_unassociated_alpha = spec.get_int_attribute("targa:alpha_type", -1) != 4;
+      }
+      /* OIIO DDS reader never sets UnassociatedAlpha attribute. */
+      if (strcmp(in->format_name(), "dds") == 0) {
+        is_unassociated_alpha = true;
+      }
+      /* Workaround OIIO bug that sets oiio:UnassociatedAlpha on the last layer
+       * but not composite image that we read. */
+      if (strcmp(in->format_name(), "psd") == 0) {
+        is_unassociated_alpha = true;
+      }
+    }
+
+    /* Load constant or average color. */
+    if (load_metadata_color(spec, "oiio:ConstantColor", average_color)) {
+      /* Could avoid loading tiles entirely for a bit more memory saving, or even
+       * constant folding in the shader nodes. */
+    }
+    else {
+      load_metadata_color(spec, "oiio:AverageColor", average_color);
+    }
+
+    detect_tiles(*in, spec, filepath);
+
+    LOG_DEBUG << "Image " << OIIO::Filesystem::filename(filepath) << ", " << width << "x" << height
+              << ", " << (tile_size ? "tiled" : "untiled");
+
+    if (r_spec) {
+      *r_spec = spec;
+    }
+
+    return true;
   }
-
-  /* Load constant or average color. */
-  if (load_metadata_color(spec, "oiio:ConstantColor", average_color)) {
-    /* Could avoid loading tiles entirely for a bit more memory saving, or even
-     * constant folding in the shader nodes. */
+  catch (const std::exception &e) {
+    LOG_WARNING << "Image file " << filepath << " threw exception while loading metadata: "
+                << e.what();
+    return false;
   }
-  else {
-    load_metadata_color(spec, "oiio:AverageColor", average_color);
+  catch (...) {
+    LOG_WARNING << "Image file " << filepath << " threw unknown exception while loading metadata.";
+    return false;
   }
-
-  detect_tiles(*in, spec, filepath);
-
-  LOG_DEBUG << "Image " << OIIO::Filesystem::filename(filepath) << ", " << width << "x" << height
-            << ", " << (tile_size ? "tiled" : "untiled");
-
-  if (r_spec) {
-    *r_spec = spec;
-  }
-
-  return true;
 }
 
 template<typename StorageType>
@@ -715,53 +726,64 @@ bool ImageMetaData::oiio_load_pixels(OIIO::string_view filepath,
                                      void *pixels,
                                      const bool flip_y) const
 {
-  /* load image from file through OIIO */
-  std::unique_ptr<ImageInput> in = ImageInput::create(filepath);
-  if (!in) {
+  try {
+    /* load image from file through OIIO */
+    std::unique_ptr<ImageInput> in = ImageInput::create(filepath);
+    if (!in) {
+      return false;
+    }
+
+    ImageSpec spec = ImageSpec();
+    ImageSpec config = ImageSpec();
+
+    /* Load without automatic OIIO alpha conversion, we do it ourselves. OIIO
+     * will associate alpha in the 8bit buffer for PNGs, which leads to too
+     * much precision loss when we load it as half float to do a color-space transform. */
+    config.attribute("oiio:UnassociatedAlpha", 1);
+
+    if (!in->open(filepath, spec, config)) {
+      return false;
+    }
+
+    if (spec.depth > 1) {
+      LOG_WARNING << "Image file " << filepath << " has unsupported depth " << spec.depth;
+      return false;
+    }
+
+    switch (type) {
+      case IMAGE_DATA_TYPE_BYTE:
+      case IMAGE_DATA_TYPE_BYTE4:
+        return load_pixels_oiio<TypeDesc::UINT8, uchar>(*this, in, (uchar *)pixels, flip_y);
+      case IMAGE_DATA_TYPE_USHORT:
+      case IMAGE_DATA_TYPE_USHORT4:
+        return load_pixels_oiio<TypeDesc::USHORT, uint16_t>(*this, in, (uint16_t *)pixels, flip_y);
+      case IMAGE_DATA_TYPE_HALF:
+      case IMAGE_DATA_TYPE_HALF4:
+        return load_pixels_oiio<TypeDesc::HALF, half>(*this, in, (half *)pixels, flip_y);
+      case IMAGE_DATA_TYPE_FLOAT:
+      case IMAGE_DATA_TYPE_FLOAT4:
+        return load_pixels_oiio<TypeDesc::FLOAT, float>(*this, in, (float *)pixels, flip_y);
+      case IMAGE_DATA_TYPE_NANOVDB_FLOAT:
+      case IMAGE_DATA_TYPE_NANOVDB_FLOAT3:
+      case IMAGE_DATA_TYPE_NANOVDB_FLOAT4:
+      case IMAGE_DATA_TYPE_NANOVDB_FPN:
+      case IMAGE_DATA_TYPE_NANOVDB_FP16:
+      case IMAGE_DATA_TYPE_NANOVDB_EMPTY:
+      case IMAGE_DATA_NUM_TYPES:
+        break;
+    }
+
     return false;
   }
-
-  ImageSpec spec = ImageSpec();
-  ImageSpec config = ImageSpec();
-
-  /* Load without automatic OIIO alpha conversion, we do it ourselves. OIIO
-   * will associate alpha in the 8bit buffer for PNGs, which leads to too
-   * much precision loss when we load it as half float to do a color-space transform. */
-  config.attribute("oiio:UnassociatedAlpha", 1);
-
-  if (!in->open(filepath, spec, config)) {
+  catch (const std::exception &e) {
+    LOG_WARNING << "Image file " << filepath << " threw exception while loading pixels: "
+                << e.what();
     return false;
   }
-
-  if (spec.depth > 1) {
-    LOG_WARNING << "Image file " << filepath << " has unsupported depth " << spec.depth;
+  catch (...) {
+    LOG_WARNING << "Image file " << filepath << " threw unknown exception while loading pixels.";
     return false;
   }
-
-  switch (type) {
-    case IMAGE_DATA_TYPE_BYTE:
-    case IMAGE_DATA_TYPE_BYTE4:
-      return load_pixels_oiio<TypeDesc::UINT8, uchar>(*this, in, (uchar *)pixels, flip_y);
-    case IMAGE_DATA_TYPE_USHORT:
-    case IMAGE_DATA_TYPE_USHORT4:
-      return load_pixels_oiio<TypeDesc::USHORT, uint16_t>(*this, in, (uint16_t *)pixels, flip_y);
-    case IMAGE_DATA_TYPE_HALF:
-    case IMAGE_DATA_TYPE_HALF4:
-      return load_pixels_oiio<TypeDesc::HALF, half>(*this, in, (half *)pixels, flip_y);
-    case IMAGE_DATA_TYPE_FLOAT:
-    case IMAGE_DATA_TYPE_FLOAT4:
-      return load_pixels_oiio<TypeDesc::FLOAT, float>(*this, in, (float *)pixels, flip_y);
-    case IMAGE_DATA_TYPE_NANOVDB_FLOAT:
-    case IMAGE_DATA_TYPE_NANOVDB_FLOAT3:
-    case IMAGE_DATA_TYPE_NANOVDB_FLOAT4:
-    case IMAGE_DATA_TYPE_NANOVDB_FPN:
-    case IMAGE_DATA_TYPE_NANOVDB_FP16:
-    case IMAGE_DATA_TYPE_NANOVDB_EMPTY:
-    case IMAGE_DATA_NUM_TYPES:
-      break;
-  }
-
-  return false;
 }
 
 CCL_NAMESPACE_END

@@ -44,6 +44,8 @@ MODEL_OPS = (
     "angelo.image_to_pbr_card",
     "angelo.image_to_pbr_generate",
     "angelo.image_to_pbr_export",
+    "angelo.image_to_pbr_pick_quad",
+    "angelo.image_to_pbr_paint_surface",
     "angelo.pro_scene_card",
     "angelo.mograph_fields_card",
     "angelo.stylized_hair_card",
@@ -72,10 +74,39 @@ MODEL_OPS = (
     "angelo.volume_array_card",
     "angelo.shelves_migrator_card",
     "angelo.uv_layout",
-    "angelo.splat_to_mesh",
-    "angelo.export_splat_ply",
     "angelo.fit_collision",
     "angelo.retopology",
+)
+
+GSPLAT_OPS = (
+    "angelo.gsplat_mesh_to_animated",
+    "angelo.gsplat_bind_to_mesh",
+    "angelo.gsplat_optimize",
+    "angelo.gsplat_density_heatmap",
+    "angelo.gsplat_unbind_rig",
+    "angelo.gsplat_export_4dgs",
+    "angelo.mesh_to_gsplat",
+    "angelo.gsplat_crop",
+    "angelo.gsplat_relight",
+    "angelo.gsplat_composite",
+    "angelo.gsplat_to_quad_pbr",
+    "angelo.splat_to_mesh",
+    "angelo.export_splat_ply",
+)
+
+PAINTERLY_OPS = (
+    "angelo.painterly_foliage_create_tree",
+    "angelo.painterly_foliage_dress_proxy",
+    "angelo.painterly_foliage_restyle_mesh",
+    "angelo.painterly_foliage_bake_game_ready",
+)
+
+CROWD_OPS = (
+    "angelo.crowd_create",
+    "angelo.crowd_from_roads",
+    "angelo.crowd_sim_rvo",
+    "angelo.crowd_realize",
+    "angelo.crowd_export",
 )
 
 DETAIL_OPS = (
@@ -136,6 +167,10 @@ RIG_OPS = (
     "angelo.skin_voxel_card",
     "angelo.v27_char_card",
     "angelo.flesh",
+    "angelo.body_jiggle_setup",
+    "angelo.body_jiggle_regions_modal",
+    "angelo.body_jiggle_test_bounce",
+    "angelo.body_jiggle_remove",
     "angelo.anim_layers_show",
 )
 
@@ -198,6 +233,10 @@ INSPECT_OPS = (
     "angelo.import_pmx",
     "angelo.import_vmd",
     "angelo.export_vmd",
+    "angelo.save_compact_blend",
+    "angelo.open_angelo_scene",
+    "angelo.save_back_to_angelo",
+    "angelo.analyze_blend_size",
     "angelo.tension_map",
 )
 
@@ -223,6 +262,45 @@ class ANGELO_MT_view3d_helpers(bpy.types.Menu):
         _draw_ops(self.layout, HELPER_OPS)
 
 
+class ANGELO_MT_view3d_gsplat(bpy.types.Menu):
+    bl_idname = "ANGELO_MT_view3d_gsplat"
+    bl_label = "Gaussian Splats (3DGS / 4DGS)"
+
+    def draw(self, _context):
+        layout = self.layout
+        if hasattr(bpy.types, "ANGELO_OT_game_dev_card"):
+            op = layout.operator("angelo.game_dev_card", text=iface_("3DGS Splat Studio Card"), translate=False)
+            op.target_tab = "gsplat_rig"
+            layout.separator()
+        _draw_ops(layout, GSPLAT_OPS)
+
+
+class ANGELO_MT_view3d_painterly(bpy.types.Menu):
+    bl_idname = "ANGELO_MT_view3d_painterly"
+    bl_label = "Painterly Foliage & Trees"
+
+    def draw(self, _context):
+        layout = self.layout
+        if hasattr(bpy.types, "ANGELO_OT_anime_card"):
+            op = layout.operator("angelo.anime_card", text=iface_("Painterly Foliage Studio Card"), translate=False)
+            op.target_tab = "painterly_foliage"
+            layout.separator()
+        _draw_ops(layout, PAINTERLY_OPS)
+
+
+class ANGELO_MT_view3d_crowds(bpy.types.Menu):
+    bl_idname = "ANGELO_MT_view3d_crowds"
+    bl_label = "Procedural Crowds"
+
+    def draw(self, _context):
+        layout = self.layout
+        if hasattr(bpy.types, "ANGELO_OT_pro_scene_card"):
+            op = layout.operator("angelo.pro_scene_card", text=iface_("Procedural Crowd Studio"), translate=False)
+            op.target_tab = "crowds"
+            layout.separator()
+        _draw_ops(layout, CROWD_OPS)
+
+
 class ANGELO_MT_view3d_model(bpy.types.Menu):
     bl_idname = "ANGELO_MT_view3d_model"
     bl_label = "Model"
@@ -231,6 +309,9 @@ class ANGELO_MT_view3d_model(bpy.types.Menu):
         layout = self.layout
         _draw_ops(layout, MODEL_OPS)
         layout.separator()
+        layout.menu(ANGELO_MT_view3d_painterly.bl_idname)
+        layout.menu(ANGELO_MT_view3d_gsplat.bl_idname)
+        layout.menu(ANGELO_MT_view3d_crowds.bl_idname)
         layout.menu(ANGELO_MT_view3d_detail.bl_idname)
         layout.menu(ANGELO_MT_view3d_helpers.bl_idname)
 
@@ -337,6 +418,9 @@ class ANGELO_MT_view3d_tools(bpy.types.Menu):
 CLASSES = (
     ANGELO_MT_view3d_detail,
     ANGELO_MT_view3d_helpers,
+    ANGELO_MT_view3d_painterly,
+    ANGELO_MT_view3d_gsplat,
+    ANGELO_MT_view3d_crowds,
     ANGELO_MT_view3d_face,
     ANGELO_MT_view3d_mmd,
     ANGELO_MT_view3d_model,

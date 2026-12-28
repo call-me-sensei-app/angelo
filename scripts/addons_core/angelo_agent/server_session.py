@@ -43,20 +43,15 @@ class SessionBusyError(RuntimeError):
 
 
 def tool_result_to_codex_content(result_dict):
-    images = []
     if isinstance(result_dict, dict):
-        if isinstance(result_dict.get("images_b64"), list):
-            images.extend(str(x) for x in result_dict["images_b64"] if x)
-        elif result_dict.get("png_b64"):
-            images.append(str(result_dict["png_b64"]))
-    trimmed = dict(result_dict) if isinstance(result_dict, dict) else {"value": result_dict}
-    trimmed.pop("png_b64", None)
-    trimmed.pop("images_b64", None)
+        trimmed, images = _transfer.extract_result_images(result_dict)
+    else:
+        trimmed, images = {"value": result_dict}, []
     text = json.dumps(trimmed, ensure_ascii=False)
     if len(text) > 32000:
         text = text[:32000] + "... (truncated)"
     items = [{"type": "inputText", "text": text}]
-    for b64 in images[:6]:
+    for b64 in images:
         items.append({"type": "inputImage", "imageUrl": f"data:image/png;base64,{b64}"})
     ok = bool(trimmed.get("ok", True)) and not trimmed.get("error")
     return {"contentItems": items, "success": ok}

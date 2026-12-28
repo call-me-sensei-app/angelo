@@ -83,6 +83,7 @@ ANIME_CHARACTER_BASE_SCHEMA = obj({
     'alias': ALIAS,
     'location': vector([0, 0, 0]),
     'rotation': ANGLES,
+    'rotation_deg': nullable(vector(limit=3600.0)),
     'scale': SCALE,
     'skin_color': RGBA([0.98, 0.85, 0.78, 1.0]),
     'subdiv_levels': integer(0, 2, 1),

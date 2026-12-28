@@ -92,7 +92,8 @@ class WireDialectsAndSignatureCardTests(unittest.TestCase):
             self.assertIn(f"{kind}[", c1, f"Missing {kind} in signature card")
         self.assertIn("angelo_query", c1)
         self.assertIn("angelo_measure", c1)
-        self.assertLess(len(c1.encode("utf-8")), 35000)
+        # 285 actions (Wave 2 8 studios + object_shade + studio chooser lines): ~40.5 KB.
+        self.assertLess(len(c1.encode("utf-8")), 42000)
 
     def test_astra04_05_signature_card_tags_discriminators_and_conditional_hints(self):
         from angelo_agent import scene_binding

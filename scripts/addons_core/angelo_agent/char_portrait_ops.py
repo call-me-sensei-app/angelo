@@ -230,6 +230,8 @@ def apply_char_portrait_skin_bake(context, obj, operation):
         iris_rad = max(8.0, 0.14 * ipd_px)
         iris_rgb, iris_meta = extract_polar_deglared_iris(photo_rgb, eye_px, iris_rad, out_size=256)
         img_i = _create_packed_image(f"{mat_name}_Iris", iris_rgb, colorspace="sRGB", flip_vertical=True)
+        img_i["angelo_iris_pupil_r"] = 0.30
+        img_i["angelo_iris_limbus_r"] = 1.0
         created_imgs.append(img_i)
         iris_mat = _build_iris_material(f"{mat_name}_IrisMat", img_i)
         created_mats.append(iris_mat)
@@ -244,7 +246,12 @@ def apply_char_portrait_skin_bake(context, obj, operation):
                 iris_obj.data.materials.append(iris_mat)
             else:
                 iris_obj.data.materials[0] = iris_mat
-        iris_info = {"image": img_i.name, "material": iris_mat.name, **iris_meta}
+        iris_info = {
+            "image": img_i.name,
+            "material": iris_mat.name,
+            "next_op": {"kind": "cornea_eye_ops", "parameters": {"operation": "SET_IRIS_IMAGE", "iris_image": img_i.name}},
+            **iris_meta,
+        }
 
     if hasattr(context, "extras"):
         context.extras.setdefault("v330_keep_images", []).extend(im.name for im in created_imgs)

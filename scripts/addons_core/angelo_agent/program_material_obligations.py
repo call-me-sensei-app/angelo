@@ -94,9 +94,7 @@ class _Replay(SharingReplay):
                     diagnostic_names=tuple(tuple(pair) for pair in owner["diagnostic_names"]),
                     diagnostic_replacements={})
         self.defined, self.assignments, self.graphs = {}, {}, {}
-        # (target, token) of the operations that put faces on a material, in order (a repeat is the most recent):
-        # an assignment, a statement that creates or reuses one, a name-only keep, an also object, and an in-place
-        # edit given a face field. An in-place edit without one moves no face (action_nodes), like a node edit.
+        self.scene_materials = dict(facts.get("scene_materials", {}))
         self.placed = {}
         self.values, self.effects, self.other_graphs = {}, [], {}
         self.graph_owners = {}
@@ -190,6 +188,8 @@ class _Replay(SharingReplay):
         if token is None:
             token = next((found for owner in self.owners
                           if (found := self.named(owner, params["material"])[1]) is not None), None)
+        if token is None:
+            token = self.scene_materials.get(params["material"])
         return token
 
     def material_names(self, target):
@@ -485,12 +485,14 @@ def material_checks(program, facts=None):
     replay = _Replay(program, facts or {})
     for index, operation in enumerate(program["operations"]):
         replay.objects(operation)
-        if operation["kind"] in _MATERIAL_KINDS:
-            replay.material(index, operation)
-        elif operation["kind"] == "node_edit":
-            replay.node(index, operation)
-    checks = replay.result()
-    return checks, replay.effects, replay.unknowns
+        kind, params = operation["kind"], operation.get("parameters") or {}
+        if kind in _MATERIAL_KINDS: replay.material(index, operation)
+        elif kind == "node_edit": replay.node(index, operation)
+        elif (kind == "node_graph_patch" and params.get("domain") == "MATERIAL") or kind in ("weathering_ops", "material_pbr_setup"):
+            mname, tgt = params.get("material"), operation.get("target")
+            for tok in [t for t, pref in list(replay.values.items()) if kind == "weathering_ops" or (mname and replay.resources.get(t, {}).get("name") == mname) or (tgt and pref == tgt)]:
+                replay.values.pop(tok, None)
+    return replay.result(), replay.effects, replay.unknowns
 
 
 def replaces(check):

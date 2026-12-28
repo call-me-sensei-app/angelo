@@ -8,6 +8,7 @@ import bmesh
 import bpy
 from mathutils import Matrix
 
+from . import perf_flags
 from .action_context import _check_counts, _readback
 from .action_edit_context import _edit_override
 from .action_object_management import MASTER_COLLECTION, _extras
@@ -205,8 +206,42 @@ def finalize_created_mesh(context, operation, mesh, params, *, default_uv=None, 
 
 
 def apply_mesh_from_data(context, operation):
-    """Execute staged ``mesh_from_data`` from pre-validated vertices/edges/faces."""
+    """Execute staged ``mesh_from_data`` from pre-validated vertices/edges/faces or BIFROST SHM."""
     params = operation["parameters"]
+    uv_mode = str(params.get("uv") or "NONE").upper()
+    shade_mode = str(params.get("shade") or "AUTO_SMOOTH").upper()
+    bifrost_tok = params.get("bifrost_mesh")
+    if bifrost_tok is None and isinstance(params.get("verts"), dict):
+        bifrost_tok = params.get("verts")
+
+    if bifrost_tok is not None and perf_flags.mars_bifrost():
+        from . import mars_bifrost_ipc
+        if mars_bifrost_ipc.is_bifrost_token(bifrost_tok):
+            try:
+                view = mars_bifrost_ipc.get_mesh(bifrost_tok, unlink=True)
+            except (mars_bifrost_ipc.BifrostError, ValueError) as err:
+                raise RefusalError(str(err), code="VALIDATION") from err
+            with view:
+                _check_counts(view.n_verts, 0, view.n_faces)
+                mesh = context.track_id(bpy.data.meshes.new(params["name"] + " Mesh"))
+                if perf_flags.mars_zero_copy() and uv_mode in ("NONE", "SMART") and (shade_mode in ("SMOOTH", "FLAT") or view.n_faces == 0):
+                    from . import mars_zero_copy
+                    zc = mars_zero_copy.commit_contiguous_mesh(mesh, view, shade=shade_mode)
+                    uv_name = zc.get("uv_map")
+                    stats = {"vertices": view.n_verts, "edges": 0, "faces": view.n_faces, "zero_copy": bool(zc.get("zero_copy")), "bifrost_shm": True}
+                else:
+                    v_list, f_list, _u = view.to_lists()
+                    uv_name = build_mesh_fast(
+                        mesh, v_list, f_list, edges=[], shade=shade_mode,
+                        smooth_angle_deg=params.get("smooth_angle_deg", 35.0),
+                        uv_mode=params.get("uv", "NONE"), trusted_unique=True,
+                    )
+                    stats = {"vertices": len(v_list), "edges": 0, "faces": len(f_list), "bifrost_shm": True}
+            return finalize_created_mesh(
+                context, operation, mesh, params,
+                default_uv=uv_name, extra_readback={"stats": stats}, auto_alias=True,
+            )
+
     try:
         verts, edges, faces, stats = normalize_mesh_data(params)
     except ValueError as err:
@@ -214,13 +249,19 @@ def apply_mesh_from_data(context, operation):
 
     _check_counts(stats["vertices"], stats["edges"], stats["faces"])
     mesh = context.track_id(bpy.data.meshes.new(params["name"] + " Mesh"))
-    uv_name = build_mesh_fast(
-        mesh, verts, faces, edges=edges,
-        shade=params.get("shade", "AUTO_SMOOTH"),
-        smooth_angle_deg=params.get("smooth_angle_deg", 35.0),
-        uv_mode=params.get("uv", "NONE"),
-        trusted_unique=True,
-    )
+    if perf_flags.mars_zero_copy() and not edges and faces and uv_mode in ("NONE", "SMART") and shade_mode in ("SMOOTH", "FLAT"):
+        from . import mars_zero_copy
+        zc = mars_zero_copy.commit_contiguous_mesh(mesh, verts, faces, shade=shade_mode)
+        uv_name = zc.get("uv_map")
+        stats = dict(stats, zero_copy=bool(zc.get("zero_copy")))
+    else:
+        uv_name = build_mesh_fast(
+            mesh, verts, faces, edges=edges,
+            shade=params.get("shade", "AUTO_SMOOTH"),
+            smooth_angle_deg=params.get("smooth_angle_deg", 35.0),
+            uv_mode=params.get("uv", "NONE"),
+            trusted_unique=True,
+        )
 
     return finalize_created_mesh(
         context,

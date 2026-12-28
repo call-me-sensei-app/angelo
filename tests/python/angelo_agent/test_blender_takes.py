@@ -433,6 +433,97 @@ def main():
             linked_refused = exc.code == "OWNERSHIP"
         checks["linked_scene_refused"] = linked_refused
 
+        # 9. Real Blender Cycles CPU batch render -> offline Take Review HTML + JSON receipt + real pixel diff
+        scene_rv = bpy.context.scene
+        scene_rv.render.resolution_x = 64
+        scene_rv.render.resolution_y = 48
+        scene_rv.render.resolution_percentage = 100
+        scene_rv.render.image_settings.file_format = "PNG"
+        scene_rv.render.use_file_extension = True
+        scene_rv.cycles.device = "CPU"
+        scene_rv.cycles.use_denoising = False
+        # Point cameras at Hero so Cycles renders two visually distinct views (CloseUp Clay vs Main Red).
+        from mathutils import Vector
+        for cobj in (scene_rv.objects["Cam_Main"], scene_rv.objects["Cam_CloseUp"]):
+            direction = Vector((0.0, 0.0, 0.0)) - cobj.location
+            cobj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+        hero_rv = scene_rv.objects["Hero"]
+        hero_mat = hero_rv.material_slots[0].material
+        if hero_mat is not None:
+            hero_mat.use_nodes = True
+            bsdf = next((n for n in hero_mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+            if bsdf is None:
+                bsdf = hero_mat.node_tree.nodes.new("ShaderNodeBsdfPrincipled")
+                out_node = next((n for n in hero_mat.node_tree.nodes if n.type == "OUTPUT_MATERIAL"), None)
+                if out_node is None:
+                    out_node = hero_mat.node_tree.nodes.new("ShaderNodeOutputMaterial")
+                hero_mat.node_tree.links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
+            bsdf.inputs["Base Color"].default_value = (0.85, 0.12, 0.10, 1.0)
+        eng.create_or_update_take(
+            scene_rv, "Review_Main",
+            overrides={
+                "camera": "Cam_Main",
+                "render_engine": "CYCLES",
+                "samples": 4,
+                "world_strength": 1.2,
+                "world_color": [0.18, 0.25, 0.40, 1.0],
+            },
+            marked=True, activate=False,
+        )
+        eng.create_or_update_take(
+            scene_rv, "Review_ClayClose",
+            overrides={
+                "camera": "Cam_CloseUp",
+                "render_engine": "CYCLES",
+                "samples": 4,
+                "world_strength": 2.0,
+                "world_color": [0.85, 0.85, 0.85, 1.0],
+                "override_material": takes_spec.CLAY_MATERIAL_TOKEN,
+            },
+            marked=True, activate=False,
+        )
+        # Unmark earlier fixture takes so only our two fast Cycles review takes render.
+        for tname in list(eng.load_store(scene_rv)["order"]):
+            if tname not in ("Review_Main", "Review_ClayClose"):
+                eng.set_take_marked(scene_rv, tname, False)
+
+        review_sub = str(eng.default_batch_output_root() / "qa_review_live")
+        real_batch = eng.batch_render_marked(scene_rv, output_dir=review_sub, animation=False, dry_run=False, write_review=True)
+        rev_html = Path(real_batch["review_html"]) if real_batch.get("review_html") else None
+        rev_json = Path(real_batch["review_json"]) if real_batch.get("review_json") else None
+        rev_manifest = json.loads(rev_json.read_text(encoding="utf-8")) if (rev_json and rev_json.is_file()) else {}
+        rev_html_text = rev_html.read_text(encoding="utf-8") if (rev_html and rev_html.is_file()) else ""
+        pair_diff = (rev_manifest.get("pairwise_diffs") or {}).get("0:1") or {}
+        checks["batch_review_files_written"] = bool(
+            rev_html and rev_html.is_file() and rev_json and rev_json.is_file()
+            and len(real_batch["rendered"]) == 2
+        )
+        checks["batch_review_real_png_diff"] = bool(
+            rev_manifest.get("schema") == "angelo_takes_review_v1"
+            and len(rev_manifest.get("takes") or ()) == 2
+            and all(t.get("exists") and t.get("width") == 64 and t.get("height") == 48 for t in rev_manifest["takes"])
+            and pair_diff.get("changed_pixels", 0) > 0
+            and not pair_diff.get("identical", True)
+            and "Content-Security-Policy" in rev_html_text
+            and "Split Wipe" in rev_html_text
+        )
+        checks["batch_review_last_review_in_store_and_source"] = bool(
+            (eng.load_store(scene_rv).get("last_review") or {}).get("html") == str(rev_html)
+            and takes_ui._TakesSource._valid_review_html(eng.load_store(scene_rv)) == str(rev_html)
+        )
+        # Verify LIST program receipt surfaces last_review metadata for agents.
+        scn_handle_rv = scene_settings.scene_handle(scene_rv)
+        scn_rev_rv = scene_settings.settings_revision(scene_rv)
+        list_res = _run_program(window, {
+            "mode": "PREVIEW",
+            "write_set": [{"handle": scn_handle_rv, "revision": scn_rev_rv}],
+            "operations": [{"kind": "scene_take_manage", "target": scn_handle_rv, "parameters": {"operation": "LIST"}}],
+        })
+        checks["list_receipt_surfaces_last_review"] = bool(
+            list_res.get("status") == "preview"
+            and (list_res["operation_results"][0].get("last_review") or {}).get("html") == str(rev_html)
+        )
+
         details["takes_count"] = len(eng.load_store(scene_after_undo)["order"])
         details["batch_plan"] = batch_res["plan"]
         details["preview_status"] = preview_res.get("status")

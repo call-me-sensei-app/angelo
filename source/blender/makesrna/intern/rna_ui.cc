@@ -1337,40 +1337,112 @@ static StructRNA *rna_AssetShelf_register(Main *bmain,
   return srna;
 }
 
+static void rna_AssetShelf_bl_idname_get(PointerRNA *ptr, char *value)
+{
+  const AssetShelf *shelf = static_cast<const AssetShelf *>(ptr->data);
+  const char *idname = (shelf->type != nullptr) ? shelf->type->idname : shelf->idname;
+  strcpy(value, idname ? idname : "");
+}
+
+static int rna_AssetShelf_bl_idname_length(PointerRNA *ptr)
+{
+  const AssetShelf *shelf = static_cast<const AssetShelf *>(ptr->data);
+  const char *idname = (shelf->type != nullptr) ? shelf->type->idname : shelf->idname;
+  return idname ? int(strlen(idname)) : 0;
+}
+
+static void rna_AssetShelf_bl_idname_set(PointerRNA *ptr, const char *value)
+{
+  AssetShelf *shelf = static_cast<AssetShelf *>(ptr->data);
+  if (shelf->type != nullptr) {
+    STRNCPY_UTF8(shelf->type->idname, value);
+  }
+  else {
+    STRNCPY_UTF8(shelf->idname, value);
+  }
+}
+
+static int rna_AssetShelf_bl_space_type_get(PointerRNA *ptr)
+{
+  const AssetShelf *shelf = static_cast<const AssetShelf *>(ptr->data);
+  return (shelf->type != nullptr) ? shelf->type->space_type : SPACE_EMPTY;
+}
+
+static void rna_AssetShelf_bl_space_type_set(PointerRNA *ptr, int value)
+{
+  AssetShelf *shelf = static_cast<AssetShelf *>(ptr->data);
+  if (shelf->type != nullptr) {
+    shelf->type->space_type = value;
+  }
+}
+
+static int rna_AssetShelf_bl_options_get(PointerRNA *ptr)
+{
+  const AssetShelf *shelf = static_cast<const AssetShelf *>(ptr->data);
+  return (shelf->type != nullptr) ? int(shelf->type->flag) : 0;
+}
+
+static void rna_AssetShelf_bl_options_set(PointerRNA *ptr, int value)
+{
+  AssetShelf *shelf = static_cast<AssetShelf *>(ptr->data);
+  if (shelf->type != nullptr) {
+    shelf->type->flag = AssetShelfTypeFlag(value);
+  }
+}
+
+static int rna_AssetShelf_bl_default_preview_size_get(PointerRNA *ptr)
+{
+  const AssetShelf *shelf = static_cast<const AssetShelf *>(ptr->data);
+  return (shelf->type != nullptr) ? shelf->type->default_preview_size :
+                                    ASSET_SHELF_PREVIEW_SIZE_DEFAULT;
+}
+
+static void rna_AssetShelf_bl_default_preview_size_set(PointerRNA *ptr, int value)
+{
+  AssetShelf *shelf = static_cast<AssetShelf *>(ptr->data);
+  if (shelf->type != nullptr) {
+    shelf->type->default_preview_size = short(value);
+  }
+}
+
 static void rna_AssetShelf_activate_operator_get(PointerRNA *ptr, char *value)
 {
   AssetShelf *shelf = static_cast<AssetShelf *>(ptr->data);
-  strcpy(value, shelf->type->activate_operator.c_str());
+  strcpy(value, shelf->type ? shelf->type->activate_operator.c_str() : "");
 }
 
 static int rna_AssetShelf_activate_operator_length(PointerRNA *ptr)
 {
   AssetShelf *shelf = static_cast<AssetShelf *>(ptr->data);
-  return shelf->type->activate_operator.size();
+  return shelf->type ? int(shelf->type->activate_operator.size()) : 0;
 }
 
 static void rna_AssetShelf_activate_operator_set(PointerRNA *ptr, const char *value)
 {
   AssetShelf *shelf = static_cast<AssetShelf *>(ptr->data);
-  shelf->type->activate_operator = value;
+  if (shelf->type) {
+    shelf->type->activate_operator = value;
+  }
 }
 
 static void rna_AssetShelf_drag_operator_get(PointerRNA *ptr, char *value)
 {
   AssetShelf *shelf = static_cast<AssetShelf *>(ptr->data);
-  strcpy(value, shelf->type->drag_operator.c_str());
+  strcpy(value, shelf->type ? shelf->type->drag_operator.c_str() : "");
 }
 
 static int rna_AssetShelf_drag_operator_length(PointerRNA *ptr)
 {
   AssetShelf *shelf = static_cast<AssetShelf *>(ptr->data);
-  return shelf->type->drag_operator.size();
+  return shelf->type ? int(shelf->type->drag_operator.size()) : 0;
 }
 
 static void rna_AssetShelf_drag_operator_set(PointerRNA *ptr, const char *value)
 {
   AssetShelf *shelf = static_cast<AssetShelf *>(ptr->data);
-  shelf->type->drag_operator = value;
+  if (shelf->type) {
+    shelf->type->drag_operator = value;
+  }
 }
 
 static StructRNA *rna_AssetShelf_refine(PointerRNA *shelf_ptr)
@@ -2514,7 +2586,11 @@ static void rna_def_asset_shelf(BlenderRNA *brna)
   /* registration */
 
   prop = RNA_def_property(srna, "bl_idname", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "type->idname");
+  RNA_def_property_string_maxlength(prop, sizeof(AssetShelf::idname));
+  RNA_def_property_string_funcs(prop,
+                                "rna_AssetShelf_bl_idname_get",
+                                "rna_AssetShelf_bl_idname_length",
+                                "rna_AssetShelf_bl_idname_set");
   RNA_def_property_flag(prop, PROP_REGISTER);
   RNA_def_property_ui_text(prop,
                            "ID Name",
@@ -2524,7 +2600,8 @@ static void rna_def_asset_shelf(BlenderRNA *brna)
                            "script, then bl_idname = \"OBJECT_AST_hello\")");
 
   prop = RNA_def_property(srna, "bl_space_type", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "type->space_type");
+  RNA_def_property_enum_funcs(
+      prop, "rna_AssetShelf_bl_space_type_get", "rna_AssetShelf_bl_space_type_set", nullptr);
   RNA_def_property_enum_items(prop, rna_enum_space_type_items);
   RNA_def_property_flag(prop, PROP_REGISTER);
   RNA_def_property_ui_text(prop,
@@ -2534,7 +2611,8 @@ static void rna_def_asset_shelf(BlenderRNA *brna)
 
   prop = RNA_def_property(srna, "bl_options", PROP_ENUM, PROP_NONE);
   RNA_def_property_flag(prop, PROP_REGISTER_OPTIONAL | PROP_ENUM_FLAG);
-  RNA_def_property_enum_sdna(prop, nullptr, "type->flag");
+  RNA_def_property_enum_funcs(
+      prop, "rna_AssetShelf_bl_options_get", "rna_AssetShelf_bl_options_set", nullptr);
   RNA_def_property_enum_items(prop, asset_shelf_flag_items);
   RNA_def_property_ui_text(prop, "Options", "Options for this asset shelf type");
 
@@ -2561,7 +2639,10 @@ static void rna_def_asset_shelf(BlenderRNA *brna)
       "Operator to call when dragging an item with asset reference properties");
 
   prop = RNA_def_property(srna, "bl_default_preview_size", PROP_INT, PROP_UNSIGNED);
-  RNA_def_property_int_sdna(prop, nullptr, "type->default_preview_size");
+  RNA_def_property_int_funcs(prop,
+                             "rna_AssetShelf_bl_default_preview_size_get",
+                             "rna_AssetShelf_bl_default_preview_size_set",
+                             nullptr);
   RNA_def_property_range(prop, 32, 256);
   RNA_def_property_flag(prop, PROP_REGISTER_OPTIONAL);
   RNA_def_property_ui_text(

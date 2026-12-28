@@ -469,7 +469,7 @@ def build_openapi_schema(routes):
         "/health": {"get": {"summary": "Worker pool readiness & RAM telemetry", "responses": {"200": {"description": "Ready"}, "503": {"description": "Degraded"}}}},
         "/capabilities": {"get": {"summary": "List active routes and worker pool stats", "responses": {"200": {"description": "Capabilities"}}}},
         "/v1/openapi.json": {"get": {"summary": "OpenAPI 3.1 schema document", "responses": {"200": {"description": "OpenAPI JSON"}}}},
-        "/v1/catalog": {"get": {"summary": "On-demand searchable action schema catalog for coding agents", "parameters": [{"name": "q", "in": "query", "schema": {"type": "string"}}, {"name": "limit", "in": "query", "schema": {"type": "integer"}}], "responses": {"200": {"description": "Matching actions"}}}},
+        "/v1/catalog": {"get": {"summary": "On-demand searchable action & studio feature catalog for coding agents", "parameters": [{"name": "q", "in": "query", "schema": {"type": "string"}}, {"name": "scope", "in": "query", "schema": {"type": "string", "enum": ["ACTION", "TOOL", "NODE_TYPE", "FEATURE"]}}, {"name": "family_index", "in": "query", "schema": {"type": "boolean"}}, {"name": "category", "in": "query", "schema": {"type": "string"}}, {"name": "include_schema", "in": "query", "schema": {"type": "boolean"}}, {"name": "limit", "in": "query", "schema": {"type": "integer"}}], "responses": {"200": {"description": "Matching actions or studio features"}}}},
         "/v1/jobs": {"post": {"summary": "Submit an async job to the warm worker pool", "responses": {"202": {"description": "Accepted"}, "429": {"description": "Queue busy"}}}},
         "/v1/jobs/{job_id}": {"parameters": job_p, "get": {"summary": "Poll status and result of an async job", "responses": {"200": {"description": "Job status"}}}},
         "/v1/jobs/{job_id}/cancel": {"parameters": job_p, "post": {"summary": "Cancel a queued or running async job", "responses": {"200": {"description": "Job cancellation state"}, "404": {"description": "Not found"}}}},
@@ -519,7 +519,7 @@ def build_openapi_schema(routes):
             paths[r]["post"]["responses"].setdefault("507", {"description": "Worker exceeded hard memory limit (MEMORY_LIMIT_EXCEEDED)"})
     return {
         "openapi": "3.1.0",
-        "info": {"title": "Angelo Headless Server API", "version": "3.3.2"},
+        "info": {"title": "Angelo Headless Server API", "version": "4.0.0"},
         "components": {
             "securitySchemes": {
                 "bearerAuth": {

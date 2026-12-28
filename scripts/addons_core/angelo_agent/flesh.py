@@ -407,6 +407,13 @@ class Live:
     def apply(self, action, value, window=None):
         """One change from the card, one Undo step in the window the card is in now (``window``; it may have moved
         since it opened), none when nothing changed."""
+        if action == "open_body_jiggle":
+            if hasattr(bpy.ops.angelo, "animator_pack_card"):
+                try:
+                    bpy.ops.angelo.animator_pack_card(target_tab="jiggle")
+                except Exception:
+                    pass
+            return True
         bodies = self.bodies()
         if not bodies:
             return

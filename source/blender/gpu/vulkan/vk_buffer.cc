@@ -151,6 +151,9 @@ void VKBuffer::update_sub_immediately(size_t start_offset,
                                       const void *data) const
 {
   BLI_assert_msg(is_mapped(), "Cannot update a non-mapped buffer.");
+  if (!is_mapped() || data == nullptr || data_size == 0) {
+    return;
+  }
   memcpy(static_cast<uint8_t *>(mapped_memory_) + start_offset, data, data_size);
 }
 
@@ -197,6 +200,10 @@ bool VKBuffer::read_async(VKContext &context, void *data, size_t byte_size)
 {
   BLI_assert_msg(is_mapped(), "Cannot read a non-mapped buffer.");
   BLI_assert(byte_size <= size_in_bytes_);
+  if (!is_mapped() || data == nullptr) {
+    async_timeline_ = 0;
+    return false;
+  }
   if (byte_size == 0) {
     async_timeline_ = 0;
     return true;
@@ -219,7 +226,7 @@ void VKBuffer::read(VKContext &context, void *data) const
 {
   BLI_assert_msg(is_mapped(), "Cannot read a non-mapped buffer.");
   BLI_assert(async_timeline_ == 0);
-  if (size_in_bytes_ == 0) {
+  if (!is_mapped() || data == nullptr || size_in_bytes_ == 0) {
     return;
   }
   context.rendering_end();
@@ -239,7 +246,11 @@ bool VKBuffer::map()
   const VKDevice &device = VKBackend::get().device;
   VmaAllocator allocator = device.mem_allocator_get();
   VkResult result = vmaMapMemory(allocator, allocation_, &mapped_memory_);
-  return result == VK_SUCCESS;
+  if (result != VK_SUCCESS) {
+    mapped_memory_ = nullptr;
+    return false;
+  }
+  return true;
 }
 
 void VKBuffer::unmap()

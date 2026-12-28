@@ -89,3 +89,46 @@ v3.3.0 Character Production Additions (Pillars 14–17)
   and facial hair (``head_hair``, ``mustache``, ``beard``, ``stubble``, ``eyebrows``) with FUE acute-angle root emergence,
   watertight scalp-dome closure + matrix-free PCG Dirichlet dermal reconstruction, 3-stage linear despill, and verified
   UE5 Groom v1.5 Ogawa ``.abc`` export.
+
+v4.0.0 Dynamic Foot Ground-Contact Deformation
+----------------------------------------------
+
+* **Dynamic Foot Ground-Contact Studio** (``char_foot_contact``, ``angelo.char_foot_contact_setup``,
+  ``angelo.char_foot_contact_bake``, ``angelo.char_foot_contact_export``, plus ``toe_splay`` and
+  ``coupled_arch_flatten`` in ``char_extremity_detail``):
+  * Authors orthogonal per-foot BlendShapes (``SPLIT_4``: ``Angelo_FootHeelSquash_{L,R}``,
+    ``Angelo_FootBallSquash_{L,R}``, ``Angelo_FootArchFlatten_{L,R}``, ``Angelo_FootToeSplay_{L,R}``,
+    or unified ``COMBINED`` ``Angelo_FootContact_{L,R}``) covering calcaneal heel pad compression,
+    metatarsal ball & toe-pad squash with lateral rim bulge, medial longitudinal arch flattening
+    with Windlass elongation, and ray-coherent radial MTP toe spreading under pressure.
+  * Wires zero-Python Blender C simple-expression drivers (``is_simple_expression=True``, safe with
+    Auto Run Python Scripts disabled) reacting live to foot/toe bones or object height against a
+    floor plane or animated ``floor_object``.
+  * Bakes evaluated skin-pad clearance with bilateral single/double-support weight transfer, stance
+    velocity gating, and asymmetric attack/release tissue damping into Blender 5.3 Slotted Actions
+    for clean FBX/GLB export.
+  * Exports an opt-in MIT cross-engine runtime package (``angelo_foot_contact_manifest.json`` plus
+    drop-in **Unity C#**, **Godot 4 GDScript**, **Unreal Engine 5 C++**, and **Three.js / WebGPU**
+    runtime components) for live game-engine floor-contact deformation across macOS, Windows, and Linux.
+
+v4.0.0 Strand Hair Dynamics & Deforming-Mesh Collision
+------------------------------------------------------
+
+* **Strand Hair Dynamics Studio** (``hair_dynamics_sim``, **Hair Sim** tab in ``v27_char_card``, plus
+  ``angelo.hair_dynamics_setup``, ``angelo.hair_dynamics_add_collider``, ``angelo.hair_dynamics_bake``,
+  ``angelo.hair_dynamics_hand_sweep_test``, and ``angelo.hair_dynamics_remove``):
+  * Runs on Blender 5.3's native Geometry Nodes XPBD Cosserat-rod ``Hair Dynamics`` solver in
+    ``Physics (Experimental)`` mode identically across macOS, Windows, and Linux.
+  * Automatically repairs overlapping/mirrored scalp UVs onto a dedicated ``Angelo_HairAttachUV``
+    layer, writes exact barycentric ``surface_uv_coordinate`` and ``surface_normal`` on guide
+    curves, installs ``Capture Rest Geometry`` at modifier slot 0 with ``add_rest_position_attribute``
+    so roots track deforming skinned heads with sub-millimeter drift.
+  * Splits articulated rigged hands into closed per-digit + palm bone-parented capsule proxies
+    (and caps open boundary loops / strips Subsurf on open mesh colliders), auto-computes
+    anti-tunneling substeps from collider speed and thickness, enables ``Edge Contacts`` for
+    thin fingers/props, and orders ``Angelo_HairDynamics`` before non-swimming child strands
+    followed by a post-child ``Angelo_HairChildPushout`` pass.
+  * Offers calibrated ``SILK``, ``NATURAL``, ``COARSE``, and ``STYLED`` feel presets, ``DRAFT`` /
+    ``GOOD`` / ``FINAL`` quality tiers, ``Custom Force`` wind, a one-click **Hand-Sweep Collision
+    Test** fixture, and verified ``SimCacheStore('HAIR')`` ``.blob`` disk baking with staleness
+    fingerprinting.

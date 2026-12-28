@@ -13,9 +13,11 @@
 #include "deformable_plugin.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -50,6 +52,7 @@ struct DefOneApiState {
    * default-constructs with sycl::default_selector_v and throws uncaught sycl::exception
    * (0xe06d7363 on Windows) on machines without any SYCL/OpenCL/Level-Zero device. */
   std::unique_ptr<sycl::queue> q;
+  std::shared_ptr<std::atomic<bool>> async_err;
   bool ready = false;
   int32_t max_wg = 256;
   char name[128] = {0};
@@ -85,7 +88,15 @@ static DefOneApiState &get_state()
   std::call_once(once, []() {
     try {
       sycl::device dev(sycl::gpu_selector_v);
-      st.q = std::make_unique<sycl::queue>(dev, sycl::property::queue::in_order{});
+      st.async_err = std::make_shared<std::atomic<bool>>(false);
+      auto async_err_ref = st.async_err;
+      auto async_handler = [async_err_ref](sycl::exception_list el) {
+        if (async_err_ref) async_err_ref->store(true, std::memory_order_relaxed);
+        for (const auto &e : el) {
+          try { std::rethrow_exception(e); } catch (...) {}
+        }
+      };
+      st.q = std::make_unique<sycl::queue>(dev, async_handler, sycl::property::queue::in_order{});
       std::string nm = dev.get_info<sycl::info::device::name>();
       std::snprintf(st.name, sizeof(st.name), "%.116s (oneAPI)", nm.c_str());
       st.max_wg = int32_t(std::min<size_t>(1024, dev.get_info<sycl::info::device::max_work_group_size>()));
@@ -113,42 +124,39 @@ static int32_t oneapi_query_info(char *device_name, int32_t name_cap, int32_t *m
   }
 }
 
-static int32_t oneapi_ml_xpbd_solve(const AngeloDefMultilayerDesc *desc, float *inout_pos,
-                                    int32_t iters, float stretch_boost, float bend_boost, float seam_boost)
+static int32_t oneapi_ml_xpbd_solve_v2(const AngeloDefMultilayerDesc *desc, const float *bend_alpha,
+                                       float *inout_pos, int32_t iters, float stretch_boost,
+                                       float bend_boost, float seam_boost)
 {
   DefOneApiState &st = get_state();
   if (!st.ready || !st.q || !desc || !inout_pos || desc->total_verts <= 0) return 0;
   std::lock_guard<std::mutex> lk(st.mtx);
   auto &c = st.cache;
   sycl::queue &q = *st.q;
+  if (st.async_err) st.async_err->store(false, std::memory_order_relaxed);
+  /* Host staging vectors live outside try/catch so even on synchronous queue submission throw,
+   * catch(...) drains q via c.release(q) before ba_h / sa_h / pos_out_h are destroyed. */
+  std::vector<float> ba_h;
+  std::vector<float> sa_h;
+  std::vector<float> pos_out_h;
   try {
     const int32_t V = desc->total_verts;
     const int32_t ne = desc->total_edges, nb = desc->total_bends, ns = desc->total_seams;
     const uint64_t sig = def_topo_signature(desc);
-    if (c.topo_sig != sig || c.V != V || c.ne != ne || c.nb != nb || c.ns != ns) {
+    const bool reallocated = (c.topo_sig != sig || c.V != V || c.ne != ne || c.nb != nb || c.ns != ns);
+    if (reallocated) {
       c.release(q);
       c.d_pos = sycl::malloc_device<float>(size_t(V) * 3, q);
       c.d_im = sycl::malloc_device<float>(size_t(V), q);
       c.d_dx = sycl::malloc_device<float>(size_t(V) * 3, q);
       c.d_deg = sycl::malloc_device<uint32_t>(size_t(V), q);
       if (!c.d_pos || !c.d_im || !c.d_dx || !c.d_deg) { c.release(q); return 0; }
-      q.memcpy(c.d_im, desc->inv_mass, size_t(V) * sizeof(float));
       if (ne > 0) {
         c.d_e = sycl::malloc_device<int32_t>(size_t(ne) * 2, q);
         c.d_er = sycl::malloc_device<float>(size_t(ne), q);
         c.d_ea = sycl::malloc_device<float>(size_t(ne), q);
         c.d_le = sycl::malloc_device<float>(size_t(ne), q);
         if (!c.d_e || !c.d_er || !c.d_ea || !c.d_le) { c.release(q); return 0; }
-        q.memcpy(c.d_e, desc->edges, size_t(ne) * 2 * sizeof(int32_t));
-        q.memcpy(c.d_er, desc->edge_rest_len, size_t(ne) * sizeof(float));
-        q.memcpy(c.d_ea, desc->edge_alpha, size_t(ne) * sizeof(float));
-      }
-      std::vector<float> ba_h(static_cast<size_t>(std::max(1, nb)), 0.0f);
-      std::vector<float> sa_h(static_cast<size_t>(std::max(1, ns)), 0.0f);
-      for (int32_t li = 0; li < desc->num_layers; ++li) {
-        const auto &ld = desc->layers[li];
-        for (int32_t k = 0; k < ld.bend_count; ++k) ba_h[size_t(ld.bend_offset + k)] = ld.bend_alpha;
-        for (int32_t k = 0; k < ld.seam_count; ++k) sa_h[size_t(ld.seam_offset + k)] = ld.seam_alpha;
       }
       if (nb > 0) {
         c.d_b = sycl::malloc_device<int32_t>(size_t(nb) * 2, q);
@@ -156,9 +164,6 @@ static int32_t oneapi_ml_xpbd_solve(const AngeloDefMultilayerDesc *desc, float *
         c.d_ba = sycl::malloc_device<float>(size_t(nb), q);
         c.d_lb = sycl::malloc_device<float>(size_t(nb), q);
         if (!c.d_b || !c.d_br || !c.d_ba || !c.d_lb) { c.release(q); return 0; }
-        q.memcpy(c.d_b, desc->bends, size_t(nb) * 2 * sizeof(int32_t));
-        q.memcpy(c.d_br, desc->bend_rest_len, size_t(nb) * sizeof(float));
-        q.memcpy(c.d_ba, ba_h.data(), size_t(nb) * sizeof(float));
       }
       if (ns > 0) {
         c.d_s = sycl::malloc_device<int32_t>(size_t(ns) * 2, q);
@@ -166,17 +171,51 @@ static int32_t oneapi_ml_xpbd_solve(const AngeloDefMultilayerDesc *desc, float *
         c.d_sa = sycl::malloc_device<float>(size_t(ns), q);
         c.d_ls = sycl::malloc_device<float>(size_t(ns), q);
         if (!c.d_s || !c.d_sr || !c.d_sa || !c.d_ls) { c.release(q); return 0; }
-        q.memcpy(c.d_s, desc->seams, size_t(ns) * 2 * sizeof(int32_t));
-        q.memcpy(c.d_sr, desc->seam_rest_len, size_t(ns) * sizeof(float));
-        q.memcpy(c.d_sa, sa_h.data(), size_t(ns) * sizeof(float));
       }
       c.topo_sig = sig; c.V = V; c.ne = ne; c.nb = nb; c.ns = ns;
     }
 
+    /* Always refresh topology & material buffers (inv_mass, rest lengths, compliance) and keep
+     * host staging vectors alive through wait_and_throw() and exception unwinding. */
+    ba_h.assign(static_cast<size_t>(std::max(1, nb)), 0.0f);
+    sa_h.assign(static_cast<size_t>(std::max(1, ns)), 0.0f);
+    if (bend_alpha && nb > 0) {
+      for (int32_t k = 0; k < nb; ++k) ba_h[size_t(k)] = bend_alpha[k];
+    } else {
+      for (int32_t li = 0; li < desc->num_layers; ++li) {
+        const auto &ld = desc->layers[li];
+        for (int32_t k = 0; k < ld.bend_count; ++k) ba_h[size_t(ld.bend_offset + k)] = ld.bend_alpha;
+      }
+    }
+    for (int32_t li = 0; li < desc->num_layers; ++li) {
+      const auto &ld = desc->layers[li];
+      for (int32_t k = 0; k < ld.seam_count; ++k) sa_h[size_t(ld.seam_offset + k)] = ld.seam_alpha;
+    }
+    q.memcpy(c.d_im, desc->inv_mass, size_t(V) * sizeof(float));
+    if (ne > 0) {
+      q.memcpy(c.d_e, desc->edges, size_t(ne) * 2 * sizeof(int32_t));
+      q.memcpy(c.d_er, desc->edge_rest_len, size_t(ne) * sizeof(float));
+      q.memcpy(c.d_ea, desc->edge_alpha, size_t(ne) * sizeof(float));
+    }
+    if (nb > 0) {
+      q.memcpy(c.d_b, desc->bends, size_t(nb) * 2 * sizeof(int32_t));
+      q.memcpy(c.d_br, desc->bend_rest_len, size_t(nb) * sizeof(float));
+      q.memcpy(c.d_ba, ba_h.data(), size_t(nb) * sizeof(float));
+    }
+    if (ns > 0) {
+      q.memcpy(c.d_s, desc->seams, size_t(ns) * 2 * sizeof(int32_t));
+      q.memcpy(c.d_sr, desc->seam_rest_len, size_t(ns) * sizeof(float));
+      q.memcpy(c.d_sa, sa_h.data(), size_t(ns) * sizeof(float));
+    }
     q.memcpy(c.d_pos, inout_pos, size_t(V) * 3 * sizeof(float));
     if (ne > 0) q.memset(c.d_le, 0, size_t(ne) * sizeof(float));
     if (nb > 0) q.memset(c.d_lb, 0, size_t(nb) * sizeof(float));
     if (ns > 0) q.memset(c.d_ls, 0, size_t(ns) * sizeof(float));
+    q.wait_and_throw();
+    if (st.async_err && st.async_err->load(std::memory_order_relaxed)) {
+      c.release(q);
+      return 0;
+    }
 
     float *d_pos = c.d_pos, *d_im = c.d_im, *d_dx = c.d_dx;
     uint32_t *d_deg = c.d_deg;
@@ -197,9 +236,12 @@ static int32_t oneapi_ml_xpbd_solve(const AngeloDefMultilayerDesc *desc, float *
         float len = sycl::sqrt(dx * dx + dy * dy + dz * dz);
         if (len <= 1e-8f) return;
         float r = dr[i];
-        if (lo_r > 0.0f && len >= r * lo_r && hi_r > 0.0f && len <= r * hi_r) return;
-        float target = (lo_r > 0.0f && len < r * lo_r) ? (r * lo_r)
-                     : ((hi_r > 0.0f && len > r * hi_r) ? (r * hi_r) : r);
+        float target = r;
+        if (lo_r > 0.0f && hi_r > 0.0f && r > 1e-8f) {
+          float ratio = len / r;
+          if (ratio >= lo_r && ratio <= hi_r) return;
+          target = (ratio < lo_r) ? (r * lo_r) : (r * hi_r);
+        }
         float dlam = -((len - target) + da[i] * dl[i]) / (wsum + da[i]);
         dl[i] += dlam;
         float s = dlam / len;
@@ -229,17 +271,30 @@ static int32_t oneapi_ml_xpbd_solve(const AngeloDefMultilayerDesc *desc, float *
 
     /* Interleave seams, stretch edges, and bends inside each iteration (parity with Metal/HIP/CPU). */
     for (int32_t it = 0; it < iters; ++it) {
-      run_pass(c.d_s, c.d_sr, c.d_sa, c.d_ls, ns, seam_boost, 0.0f, 1.02f);
+      run_pass(c.d_s, c.d_sr, c.d_sa, c.d_ls, ns, seam_boost, 0.0f, 0.0f);
       run_pass(c.d_e, c.d_er, c.d_ea, c.d_le, ne, stretch_boost, 0.0f, 0.0f);
       run_pass(c.d_b, c.d_br, c.d_ba, c.d_lb, nb, bend_boost, 0.82f, 1.18f);
     }
-    q.memcpy(inout_pos, c.d_pos, size_t(V) * 3 * sizeof(float)).wait();
+    pos_out_h.resize(size_t(V) * 3);
+    q.memcpy(pos_out_h.data(), c.d_pos, size_t(V) * 3 * sizeof(float));
+    q.wait_and_throw();
+    if (st.async_err && st.async_err->load(std::memory_order_relaxed)) {
+      c.release(q);
+      return 0;
+    }
+    std::memcpy(inout_pos, pos_out_h.data(), size_t(V) * 3 * sizeof(float));
     return 1;
   }
   catch (...) {
     c.release(q);
     return 0;
   }
+}
+
+static int32_t oneapi_ml_xpbd_solve(const AngeloDefMultilayerDesc *desc, float *inout_pos,
+                                    int32_t iters, float stretch_boost, float bend_boost, float seam_boost)
+{
+  return oneapi_ml_xpbd_solve_v2(desc, nullptr, inout_pos, iters, stretch_boost, bend_boost, seam_boost);
 }
 
 }  // namespace
@@ -257,6 +312,18 @@ static const AngeloDefGpuVTable kOneApiDefVTable = {
 ANGELO_DEF_API const AngeloDefGpuVTable *angelo_def_oneapi_get_vtable(void)
 {
   return &kOneApiDefVTable;
+}
+
+ANGELO_DEF_API int32_t angelo_def_oneapi_ml_xpbd_solve_v2_entry(
+    const AngeloDefMultilayerDesc *desc,
+    const float *bend_alpha,
+    float *inout_pos,
+    int32_t iters,
+    float stretch_boost,
+    float bend_boost,
+    float seam_boost)
+{
+  return oneapi_ml_xpbd_solve_v2(desc, bend_alpha, inout_pos, iters, stretch_boost, bend_boost, seam_boost);
 }
 
 }  // extern "C"

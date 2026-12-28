@@ -20,8 +20,8 @@ from .game_rig import role_map
 from .puppet_pose_spec import LOOK_AT_ROLES, TWEEN_MODES
 from .ui_text import iface_, n_, rpt_
 
-PUPPET_TITLE = n_("Puppet Pose — {mode} | Active: {role} | Foot: {foot} | Hand Feel: {feel} | Slots: {slots}/16 | Rec: {rec}")
-PUPPET_HINT = n_("Drag: Move | M: Mode | F/Shift+F: Freeze/Lock | A: Look-At | H: Hand Feel | P: Foot | I: Key | K: Rec | Enter: Commit | Esc: Cancel")
+PUPPET_TITLE = n_("Puppet Pose — {mode} | Surface: {surf} | Active: {role}{twist} | Foot: {foot} | Feel: {feel} | Rec: {rec}")
+PUPPET_HINT = n_("Drag Mesh/Handle: Move | Shift+Drag: Twist | D: Surface | M: Mode | F/Shift+F: Freeze/Lock | A: Look-At | H: Feel | P: Foot | I: Key | K: Rec | Enter/Esc")
 TWEEN_TITLE = n_("Pose Tweener — {mode} ({pct:+.0f}%) | Overshoot: {ov} | Follow Hips: {hips}")
 TWEEN_HINT = n_("Move Mouse: Scrub | 1: Breakdown | 2: Push | 3: Relax | 4: Blend | E: Overshoot | H: Follow Hips | Shift: Fine | Ctrl: Snap | LMB/Enter: Apply | Esc: Cancel")
 PREV_KEY_FMT, NEXT_KEY_FMT = n_("Prev F{frame}"), n_("Next F{frame}")
@@ -71,6 +71,12 @@ def _draw_puppet_3d(op):
                     p = mw @ pb.head
                     sh.uniform_float("color", _role_color(op, role))
                     batch_for_shader(sh, "POINTS", {"pos": [(p.x, p.y, p.z)]}).draw(sh)
+            # Direct Geometry ('Selection-Less') Surface Posing: highlight hovered/active mesh region directly on skin.
+            hl_pts = getattr(op, "_surface_highlight_pts", None)
+            if getattr(op, "_direct_surface_mode", False) and hl_pts:
+                gpu.state.point_size_set(6.5)
+                sh.uniform_float("color", tk.alpha(tk.AMBER if op._dragging else tk.FOCUS, 0.85))
+                batch_for_shader(sh, "POINTS", {"pos": hl_pts}).draw(sh)
     finally:
         gpu.state.blend_set(prev[0])
         gpu.state.depth_test_set(prev[1])
@@ -119,10 +125,20 @@ def _draw_puppet_hud(op, context=None):
     region = getattr(ctx, "region", None) or getattr(bpy.context, "region", None)
     if region is None:
         return
-    slots = len(op._frozen_roles or ()) + len(op._locked_roles or ()) + (1 if op._active_role else 0)
-    title = iface_(PUPPET_TITLE, mode=iface_(MODE_PUPPET if op._puppet_mode else MODE_HANDLES), role=op._active_role or "—",
+    active_lbl = op._active_role or "—"
+    abone = getattr(op, "_active_bone_name", None)
+    if abone and abone != active_lbl:
+        active_lbl = f"{active_lbl} ({abone})"
+    tw_bone = getattr(op, "_active_twist_bone", None)
+    tw_deg = float(getattr(op, "_twist_accum_deg", 0.0))
+    if tw_bone and abs(tw_deg) >= 0.5 and tw_bone not in (abone, op._active_role):
+        active_lbl = f"{active_lbl} → {tw_bone}"
+    twist_txt = f" {tw_deg:+.0f}°" if abs(tw_deg) >= 0.5 else ""
+    title = iface_(PUPPET_TITLE, mode=iface_(MODE_PUPPET if op._puppet_mode else MODE_HANDLES),
+                   surf=iface_(HUD_ON if getattr(op, "_direct_surface_mode", False) else HUD_OFF),
+                   role=active_lbl, twist=twist_txt,
                    foot=iface_(_FOOT_MODE_LABELS.get(op._foot_mode, _FOOT_MODE_LABELS["AUTO"])),
-                   feel=iface_(HUD_ON if op._live_hand_feel else HUD_OFF), slots=min(16, slots), rec=iface_(HUD_ON if op._recording else HUD_OFF))
+                   feel=iface_(HUD_ON if op._live_hand_feel else HUD_OFF), rec=iface_(HUD_ON if op._recording else HUD_OFF))
     canvas_rtl.begin(region.width)
     try:
         with canvas_rtl.unmirrored():
@@ -191,14 +207,17 @@ class ANGELO_OT_puppet_pose_modal(bpy.types.Operator):
     armature_name: bpy.props.StringProperty(name="Armature", default="")
     live_hand_feel: bpy.props.BoolProperty(name="Live Hand Feel", default=True)
     avoid_body_collision: bpy.props.BoolProperty(name="Avoid Torso Clipping", default=True)
+    direct_surface: bpy.props.BoolProperty(name="Direct Mesh Surface Posing", default=True)
 
     _draw_3d = _draw_2d = _armature = _roles = _initial_pose = _base_pose = None
     _active_role = "RightHand"
     _hover_role = None
+    _active_bone_name = None
+    _surface_highlight_pts = None
     _dragging = _look_at_active = _recording = _committed = False
-    _puppet_mode = _live_hand_feel = True
+    _puppet_mode = _live_hand_feel = _direct_surface_mode = True
     _foot_mode = "AUTO"
-    _ground_z = _ring_last_x = _last_rec_time = 0.0
+    _ground_z = _ring_last_x = _last_rec_time = _twist_last_x = 0.0
     _frozen_roles = _locked_roles = _ring_last_world = None
 
     def _cleanup(self, context):
@@ -231,6 +250,8 @@ class ANGELO_OT_puppet_pose_modal(bpy.types.Operator):
         self._armed = False
         self._puppet_mode, self._foot_mode, self._look_at_active = True, "AUTO", False
         self._live_hand_feel, self._recording = bool(self.live_hand_feel), False
+        self._direct_surface_mode = bool(self.direct_surface)
+        self._active_bone_name, self._active_twist_bone, self._surface_highlight_pts, self._twist_last_x = None, None, [], 0.0
         self._ring_last_world, self._ring_last_x, self._last_rec_time = None, 0.0, 0.0
         self._ground_z = core.fit_ground_plane(context.scene, context.view_layer, arm)["ground_height"]
         self._draw_3d = bpy.types.SpaceView3D.draw_handler_add(_draw_puppet_3d, (self,), "WINDOW", "POST_VIEW")
@@ -265,7 +286,11 @@ class ANGELO_OT_puppet_pose_modal(bpy.types.Operator):
             return {"FINISHED"}
 
         if event.value == "PRESS":
-            if event.type == "M":
+            if event.type == "D":
+                self._direct_surface_mode = not self._direct_surface_mode
+                if not self._direct_surface_mode:
+                    self._surface_highlight_pts = []
+            elif event.type == "M":
                 self._puppet_mode = not self._puppet_mode
             elif event.type == "H":
                 self._live_hand_feel = not self._live_hand_feel
@@ -285,7 +310,7 @@ class ANGELO_OT_puppet_pose_modal(bpy.types.Operator):
             elif event.type == "BACK_SPACE" and self._base_pose is not None:
                 core.restore_pose_snapshot(self._armature, self._base_pose)
                 context.view_layer.update()
-            elif event.type == "V" and event.ctrl and event.shift:
+            elif event.type == "V" and (event.ctrl or event.oskey) and event.shift:
                 core.paste_mirrored_pose(context.scene, context.view_layer, self._armature)
             elif event.type == "K":
                 self._recording = not self._recording
@@ -295,24 +320,87 @@ class ANGELO_OT_puppet_pose_modal(bpy.types.Operator):
 
         if event.type == "LEFTMOUSE":
             if event.value == "PRESS" and context.region_data is not None:
-                picked = _pick_nearest_role(context, self._armature, self._roles, (event.mouse_region_x, event.mouse_region_y), ground_z=self._ground_z)
-                if picked is None:
+                xy = (event.mouse_region_x, event.mouse_region_y)
+                picked, hit_bone, hit_mesh, hit_world = None, None, None, None
+                if self._direct_surface_mode:
+                    try:
+                        from .studios.rig_anim_studio import direct_pose as _dp
+                        ro = view3d_utils.region_2d_to_origin_3d(context.region, context.region_data, xy)
+                        rd = view3d_utils.region_2d_to_vector_3d(context.region, context.region_data, xy)
+                        hit = _dp.pick_surface_hit(context.scene, context.view_layer, self._armature, self._roles, ray_origin=ro, ray_direction=rd)
+                        if hit is not None:
+                            picked = hit.get("handle_role") or hit.get("role")
+                            hit_bone = hit.get("bone")
+                            hit_mesh = hit.get("mesh")
+                            hit_world = hit.get("world_hit")
+                            self._surface_highlight_pts = _dp.collect_bone_highlight_points(
+                                context.view_layer, hit_mesh, hit_bone,
+                                armature=self._armature, frame=context.scene.frame_current,
+                            )
+                    except Exception:
+                        pass
+                if picked is None and hit_bone is None:
+                    picked = _pick_nearest_role(context, self._armature, self._roles, xy, ground_z=self._ground_z)
+                if picked is None and hit_bone is None:
                     self._dragging = False
                     return {"RUNNING_MODAL"}
-                self._active_role, self._last_rec_time = picked, 0.0
+                self._active_role = picked or hit_bone
+                self._active_bone_name = hit_bone
+                self._active_twist_bone = None
+                self._active_hit_mesh = hit_mesh
+                self._last_rec_time = 0.0
+                self._twist_last_x = float(event.mouse_region_x)
+                self._twist_accum_deg = 0.0
+                self._drag_last_world = None
                 if self._active_role == WORLD_RING_ROLE:
                     rc = _world_ring_center(self._armature, self._roles, self._ground_z)
-                    self._ring_last_world = view3d_utils.region_2d_to_location_3d(context.region, context.region_data, (event.mouse_region_x, event.mouse_region_y), rc)
+                    self._ring_last_world = view3d_utils.region_2d_to_location_3d(context.region, context.region_data, xy, rc)
                     self._ring_last_x = float(event.mouse_region_x)
+                else:
+                    ref_w = hit_world
+                    if ref_w is None:
+                        pb_ref = self._armature.pose.bones.get(self._roles.get(self._active_role, "") or (hit_bone or ""))
+                        if pb_ref is not None:
+                            ref_w = self._armature.matrix_world @ pb_ref.head
+                    if ref_w is not None:
+                        self._drag_last_world = view3d_utils.region_2d_to_location_3d(context.region, context.region_data, xy, ref_w)
                 self._dragging = True
             elif event.value == "RELEASE":
-                self._dragging, self._ring_last_world = False, None
+                self._dragging, self._ring_last_world, self._drag_last_world = False, None, None
+                self._twist_accum_deg = 0.0
+                self._active_twist_bone = None
         elif event.type == "MOUSEMOVE" and not self._dragging and context.region_data is not None:
-            self._hover_role = _pick_nearest_role(context, self._armature, self._roles, (event.mouse_region_x, event.mouse_region_y), ground_z=self._ground_z)
+            xy = (event.mouse_region_x, event.mouse_region_y)
+            hov = None
+            if self._direct_surface_mode:
+                try:
+                    from .studios.rig_anim_studio import direct_pose as _dp
+                    ro = view3d_utils.region_2d_to_origin_3d(context.region, context.region_data, xy)
+                    rd = view3d_utils.region_2d_to_vector_3d(context.region, context.region_data, xy)
+                    hit = _dp.pick_surface_hit(context.scene, context.view_layer, self._armature, self._roles, ray_origin=ro, ray_direction=rd)
+                    if hit is not None:
+                        hov = hit.get("handle_role") or hit.get("role") or hit.get("bone")
+                        hb = hit.get("bone")
+                        if hb != getattr(self, "_hover_bone_name", None):
+                            self._hover_bone_name = hb
+                            self._surface_highlight_pts = _dp.collect_bone_highlight_points(
+                                context.view_layer, hit["mesh"], hb,
+                                armature=self._armature, frame=context.scene.frame_current,
+                            )
+                    else:
+                        self._hover_bone_name = None
+                        self._surface_highlight_pts = []
+                except Exception:
+                    self._hover_bone_name = None
+                    self._surface_highlight_pts = []
+            self._hover_role = hov or _pick_nearest_role(context, self._armature, self._roles, xy, ground_z=self._ground_z)
         elif event.type == "MOUSEMOVE" and self._dragging and context.region_data is not None and self._active_role:
             fps = max(1.0, float(context.scene.render.fps) / max(1e-3, float(context.scene.render.fps_base)))
             rec_due = self._recording and ((time.monotonic() - float(getattr(self, "_last_rec_time", 0.0))) >= (1.0 / fps))
             xy = (event.mouse_region_x, event.mouse_region_y)
+            # H32 fix: always track horizontal pointer position so engaging Shift mid-drag twists smoothly from 0 deg.
+            dx_twist = float(event.mouse_region_x) - float(getattr(self, "_twist_last_x", event.mouse_region_x))
+            self._twist_last_x = float(event.mouse_region_x)
             if self._active_role == WORLD_RING_ROLE:
                 if event.shift:
                     dx = float(event.mouse_region_x) - self._ring_last_x
@@ -332,22 +420,82 @@ class ANGELO_OT_puppet_pose_modal(bpy.types.Operator):
                 if rec_due:
                     _advance_record_if_due(self, context.scene)
             else:
-                pb = self._armature.pose.bones.get(self._roles.get(self._active_role, ""))
-                if pb is not None:
-                    tgt_w = view3d_utils.region_2d_to_location_3d(context.region, context.region_data, xy, self._armature.matrix_world @ pb.head)
-                    if self._puppet_mode:
-                        core.solve_puppet_pose(context.scene, context.view_layer, self._armature, constraints=self._build_constraints(tgt_w),
-                                               foot_contact_mode=self._foot_mode, floor_collision=True, ground_height=self._ground_z,
-                                               avoid_body_collision=self.avoid_body_collision, keyframe=rec_due)
-                    else:
-                        helpers.solve_local_limb_handle_ik(context.view_layer, self._armature, self._roles, self._active_role, tgt_w)
+                from .studios.rig_anim_studio import direct_pose as _dp
+                if event.shift and self._direct_surface_mode and (self._active_bone_name or self._roles.get(self._active_role)):
+                    bname = self._active_bone_name or self._roles.get(self._active_role, "")
+                    self._active_twist_bone = _dp.resolve_twist_bone(self._armature, bname, depsgraph=context.view_layer.depsgraph)
+                    deg = dx_twist * 0.45
+                    _dp.twist_bone_local_axis(context.view_layer, self._armature, bname, deg)
+                    self._twist_accum_deg = float(getattr(self, "_twist_accum_deg", 0.0)) + deg
+                    if rec_due:
+                        core._keyframe_armature_bones(self._armature, context.scene.frame_current)
+                        _advance_record_if_due(self, context.scene)
+                else:
+                    self._active_twist_bone = None
+                    # Active-IK bridge (H2) + grab-delta motion (H3) for both direct mesh drags and 2D handle drags!
+                    eff_bone = self._active_bone_name or self._roles.get(self._active_role, "")
+                    ik_ctrl = _dp.find_active_ik_target(self._armature, eff_bone, depsgraph=context.view_layer.depsgraph) if eff_bone else None
+                    if ik_ctrl is not None and ik_ctrl in self._armature.pose.bones:
+                        pb_ik = self._armature.pose.bones[ik_ctrl]
+                        mw = self._armature.matrix_world
+                        ref_w = self._drag_last_world or (mw @ pb_ik.head)
+                        cur_w = view3d_utils.region_2d_to_location_3d(context.region, context.region_data, xy, ref_w)
+                        if self._drag_last_world is not None:
+                            delta_w = cur_w - self._drag_last_world
+                            pb_ik.matrix.translation = mw.inverted() @ ((mw @ pb_ik.head) + delta_w)
+                            context.view_layer.update()
+                        self._drag_last_world = cur_w
                         if rec_due:
                             core._keyframe_armature_bones(self._armature, context.scene.frame_current)
-                    if self._live_hand_feel and self._active_role in ("LeftHand", "RightHand"):
-                        hand_feel.solve_tactile_hand_step(context.scene, context.view_layer, self._armature,
-                                                          side="LEFT" if self._active_role == "LeftHand" else "RIGHT", mode="SURFACE_DRAPE", keyframe=rec_due)
-                    if rec_due:
-                        _advance_record_if_due(self, context.scene)
+                            _advance_record_if_due(self, context.scene)
+                    else:
+                        pb = self._armature.pose.bones.get(self._roles.get(self._active_role, ""))
+                        if pb is not None:
+                            mw = self._armature.matrix_world
+                            ref_w = self._drag_last_world or (mw @ pb.head)
+                            cur_w = view3d_utils.region_2d_to_location_3d(context.region, context.region_data, xy, ref_w)
+                            tgt_w = ((mw @ pb.head) + (cur_w - self._drag_last_world)) if self._drag_last_world is not None else cur_w
+                            self._drag_last_world = cur_w
+                            if self._puppet_mode:
+                                try:
+                                    core.solve_puppet_pose(context.scene, context.view_layer, self._armature, constraints=self._build_constraints(tgt_w),
+                                                           foot_contact_mode=self._foot_mode, floor_collision=True, ground_height=self._ground_z,
+                                                           avoid_body_collision=self.avoid_body_collision, keyframe=rec_due)
+                                except Exception as _rig_exc:
+                                    if type(_rig_exc).__name__ != "RigError":
+                                        raise
+                                    helpers.solve_local_limb_handle_ik(context.view_layer, self._armature, self._roles, self._active_role, tgt_w)
+                                    if rec_due:
+                                        core._keyframe_armature_bones(self._armature, context.scene.frame_current)
+                            else:
+                                helpers.solve_local_limb_handle_ik(context.view_layer, self._armature, self._roles, self._active_role, tgt_w)
+                                if rec_due:
+                                    core._keyframe_armature_bones(self._armature, context.scene.frame_current)
+                            if self._live_hand_feel and self._active_role in ("LeftHand", "RightHand"):
+                                hand_feel.solve_tactile_hand_step(context.scene, context.view_layer, self._armature,
+                                                                  side="LEFT" if self._active_role == "LeftHand" else "RIGHT", mode="SURFACE_DRAPE", keyframe=rec_due)
+                            if rec_due:
+                                _advance_record_if_due(self, context.scene)
+                        elif self._active_bone_name and self._active_bone_name in self._armature.pose.bones:
+                            # Non-humanoid bone (tail/wing/face curve): direct FK aim drag!
+                            pb_fk = self._armature.pose.bones[self._active_bone_name]
+                            mw = self._armature.matrix_world
+                            cur_w = view3d_utils.region_2d_to_location_3d(context.region, context.region_data, xy, mw @ pb_fk.tail)
+                            helpers._rotate_bone_world_delta(self._armature, pb_fk, (mw @ pb_fk.tail) - (mw @ pb_fk.head), cur_w - (mw @ pb_fk.head))
+                            context.view_layer.update()
+                            self._drag_last_world = cur_w
+                # Refresh surface highlight dots while dragging so visual highlight tracks the deformed limb (H32 fix).
+                if self._direct_surface_mode and getattr(self, "_active_hit_mesh", None) is not None and self._active_bone_name:
+                    now_hl = time.monotonic()
+                    if now_hl - float(getattr(self, "_last_hl_refresh", 0.0)) >= 0.033:
+                        self._last_hl_refresh = now_hl
+                        try:
+                            self._surface_highlight_pts = _dp.collect_bone_highlight_points(
+                                context.view_layer, self._active_hit_mesh, self._active_bone_name,
+                                armature=self._armature, frame=context.scene.frame_current, force_refresh=True,
+                            )
+                        except Exception:
+                            pass
 
         if context.area is not None:
             context.area.tag_redraw()

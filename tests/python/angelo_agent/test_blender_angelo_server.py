@@ -6,6 +6,7 @@ import os, sys  # noqa: E401  The suite's own folder, for its first import:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import suite_isolation  # noqa: E402,F401  First: no real provider login (provider_isolation.py).
 
+import base64
 import json
 from pathlib import Path
 import tempfile
@@ -30,7 +31,8 @@ from angelo_agent.server_pool import ServerWorkerPool  # noqa: E402
 
 def _write_e2e_standin_codex(path):
     """Stand-in codex app-server executing real blockout scene creation + 4-pass render on Blender 5.3."""
-    script = """import json, sys
+    script = """import base64
+import json, sys
 threads = 0
 turns = 0
 for raw in sys.stdin:
@@ -347,6 +349,86 @@ def main():
             "arguments": {"operations": [{"kind": "create_primitive", "target": None, "parameters": {"primitive": "CUBE", "alias": "base", "name": "DirectSessionCube"}}]},
         })
         checks["stateful_direct_tool_ok"] = st_dt == 200 and r_dt["ok"] and not codex_rt.running
+
+        # Verify angelo_view and angelo_scene_program post.preview return PNG pictures in stateful sessions
+        has_gpu_view = "BLENDER_EEVEE" in ((health.get("capabilities") or {}).get("render_engines") or ())
+        view_shading = "SOLID" if has_gpu_view else "RENDERED"
+        view_list = ["ISO"] if has_gpu_view else ["SCENE_CAMERA"]
+        if not has_gpu_view:
+            _http_post(f"{base}/v1/sessions/{sid}/tool", {
+                "tool": "angelo_scene_program",
+                "arguments": {"operations": [{"kind": "create_camera", "target": None, "parameters": {"name": "E2ECam", "location": [4.0, -4.0, 3.0], "look_at": [0.0, 0.0, 0.0], "set_active": True}}]},
+            })
+        st_vw, r_vw = _http_post(f"{base}/v1/sessions/{sid}/tool", {
+            "tool": "angelo_view",
+            "arguments": {"views": view_list, "shading": view_shading, "resolution": 256},
+        })
+        vw_imgs = ((r_vw.get("result") or {}).get("images_b64") or []) if isinstance(r_vw, dict) else []
+        checks["stateful_angelo_view_png_ok"] = (
+            st_vw == 200 and bool(r_vw.get("ok")) and len(vw_imgs) == 1
+            and base64.b64decode(vw_imgs[0]).startswith(b"\x89PNG\r\n\x1a\n")
+        )
+        if not checks["stateful_angelo_view_png_ok"]:
+            details["stateful_angelo_view_res"] = {"status": st_vw, "error": r_vw.get("error") if isinstance(r_vw, dict) else r_vw}
+
+        st_pp, r_pp = _http_post(f"{base}/v1/sessions/{sid}/tool", {
+            "tool": "angelo_scene_program",
+            "arguments": {
+                "operations": [{
+                    "kind": "create_primitive",
+                    "target": None,
+                    "parameters": {"primitive": "UV_SPHERE", "alias": "post_ball", "name": "PostPreviewSphere"},
+                }],
+                "post": {
+                    "preview": {
+                        "views": view_list,
+                        "shading": view_shading,
+                        "resolution": 768 if has_gpu_view else 256,
+                        "attach": "small",
+                    },
+                },
+            },
+        })
+        pp_imgs = ((r_pp.get("result") or {}).get("images_b64") or []) if isinstance(r_pp, dict) else []
+        checks["stateful_post_preview_png_ok"] = (
+            st_pp == 200 and bool(r_pp.get("ok")) and len(pp_imgs) == 1
+            and base64.b64decode(pp_imgs[0]).startswith(b"\x89PNG\r\n\x1a\n")
+        )
+        if not checks["stateful_post_preview_png_ok"]:
+            details["stateful_post_preview_res"] = {"status": st_pp, "error": r_pp.get("error") if isinstance(r_pp, dict) else r_pp}
+
+        # Verify stateless /v1/scene-program with post.preview also returns its PNG picture cleanly
+        stateless_ops = [{
+            "kind": "create_primitive",
+            "target": None,
+            "parameters": {"primitive": "CUBE", "alias": "stateless_box", "name": "StatelessPostCube"},
+        }]
+        if not has_gpu_view:
+            stateless_ops.append({
+                "kind": "create_camera",
+                "target": None,
+                "parameters": {"name": "StatelessCam", "location": [4.0, -4.0, 3.0], "look_at": [0.0, 0.0, 0.0], "set_active": True},
+            })
+        st_sp, r_sp = _http_post(f"{base}/v1/scene-program", {
+            "program": {
+                "operations": stateless_ops,
+                "post": {
+                    "preview": {
+                        "views": view_list,
+                        "shading": view_shading,
+                        "resolution": 256,
+                        "attach": "small",
+                    },
+                },
+            },
+        })
+        sp_imgs = ((r_sp.get("result") or {}).get("images_b64") or []) if isinstance(r_sp, dict) else []
+        checks["stateless_post_preview_png_ok"] = (
+            st_sp == 200 and bool(r_sp.get("ok")) and len(sp_imgs) == 1
+            and base64.b64decode(sp_imgs[0]).startswith(b"\x89PNG\r\n\x1a\n")
+        )
+        if not checks["stateless_post_preview_png_ok"]:
+            details["stateless_post_preview_res"] = {"status": st_sp, "error": r_sp.get("error") if isinstance(r_sp, dict) else r_sp}
 
         # Now run Codex agentic chat turn to add blockout buildings + render 4-pass blockout guide
         st_ch, r_ch = _http_post(f"{base}/v1/sessions/{sid}/chat", {

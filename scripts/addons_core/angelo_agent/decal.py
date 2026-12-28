@@ -17,52 +17,37 @@ import bpy
 import numpy as np
 from mathutils import Matrix
 
-from . import decal_collection, decal_geometry as geo, decal_images, decal_journal, decal_material, mesh_buffers
-from . import decal_sources, decal_spec
+from . import (decal_cache, decal_collection, decal_geometry as geo, decal_images, decal_journal, decal_material,
+               decal_material_controls as controls_mod, decal_sources, decal_spec, mesh_buffers)
+from .decal_cache import (  # noqa: F401  Split for 500-line budget; re-exported for callers.
+    DEFORMERS,
+    DEFORM_NAME,
+    _cache,
+    _chart_cache,
+    _geom_state,
+    _last_patch_tris,
+    _put_bounded,
+    _surface_bytes,
+    _unfold_reports,
+    deforming,
+    follow_deformation as _follow_deformation,
+    forget,
+    last_unfold_report,
+    prune_dead_caches,
+    surface,
+    sync_weathering_attrs as _sync_weathering_attrs,
+    write_fade_attr as _write_fade_attr,
+)
 from .decal_seat import _ray_to_surface, seat  # noqa: F401  (split for size: where a placement lands)
 from .decal_surface import HostSurface  # noqa: F401  (split for size: a host's surface and its queries)
 from .ui_text import iface_, n_
 
 MAX_UV_MAPS = 8     # Blender's limit per mesh: a decal carries its host's maps and one of its own.
 TOO_MANY_UV_MAPS = n_("{name} has {count} UV maps, the most a mesh takes: a decal needs one more of its own")
-_cache = {}          # Host session_uid -> HostSurface, dropped when the host's geometry or transform changes.
 # On a decal's settings: 1 when its mesh is projected from the host's faces as Blender draws them, 0 when from their
 # stored order on a mirrored host (how every decal was made before 2.3.0). Unset: made before 2.3.0, decided on its
 # next projection (``_project``).
 AS_DRAWN = "faces_as_drawn"
-
-
-_MAX_SURFACE_CACHE_ENTRIES = 8
-_MAX_SURFACE_CACHE_BYTES = 256 * 1024 * 1024
-
-
-def _surface_bytes(surf):
-    total = 0
-    for attr in ("world", "triangles", "corner_normals", "tri_vertices", "tri_loops", "tri_polygons", "tri_materials", "_local"):
-        arr = getattr(surf, attr, None)
-        if hasattr(arr, "nbytes"):
-            total += int(arr.nbytes)
-    for b in getattr(surf, "bounds", ()) or ():
-        if hasattr(b, "nbytes"):
-            total += int(b.nbytes)
-    return total
-
-
-def surface(host, depsgraph=None):
-    """The host's ``HostSurface``, read again when the depsgraph watch dropped it (``decal_props._flag``: any geometry
-    or transform update of the mesh, an edit that keeps its vertex count included) or when it no longer matches the
-    host's name, transform or vertex count. The match is a second guard only: a same-count edit is caught by the
-    watch, never by the match."""
-    found = _cache.get(host.session_uid)
-    if found is None or not found.matches(host):
-        found = HostSurface(host, depsgraph or bpy.context.evaluated_depsgraph_get())
-        _cache.pop(host.session_uid, None)
-        _cache[host.session_uid] = found
-        total_b = sum(_surface_bytes(s) for s in _cache.values())
-        while len(_cache) > 1 and (len(_cache) > _MAX_SURFACE_CACHE_ENTRIES or total_b > _MAX_SURFACE_CACHE_BYTES):
-            evicted = _cache.pop(next(iter(_cache)))
-            total_b -= _surface_bytes(evicted)
-    return found
 
 
 def triangle_count(host, depsgraph=None):
@@ -79,14 +64,6 @@ def triangle_count(host, depsgraph=None):
         return int((sizes - 2).sum())
     finally:
         evaluated.to_mesh_clear()
-
-
-def forget(host_uid=None):
-    """Drop a host's cached surface, by its ``session_uid`` (all of them with None)."""
-    if host_uid is None:
-        _cache.clear()
-    else:
-        _cache.pop(host_uid, None)
 
 
 def _reversed_corners(starts, totals):
@@ -129,7 +106,10 @@ def _new_mesh_data(obj, patch, host_surface, item, drawn=True):
         if active_render:
             layer.active_render = True
     own_uv = mesh.uv_layers.new(name=decal_material.UV_NAME, do_init=False)
-    own_uv.data.foreach_set("uv", patch.uv[corner_vertex].astype(np.float32).ravel())
+    uv_vals = patch.corner_uv if patch.corner_uv is not None else patch.uv[corner_vertex]
+    if np.linalg.det(inverse[:3, :3]) < 0 and drawn and patch.corner_uv is not None:
+        uv_vals = patch.corner_uv[order]
+    own_uv.data.foreach_set("uv", uv_vals.astype(np.float32).ravel())
     if not host_surface.uv_maps:
         own_uv.active_render = True
     for name, data_type, domain, data in host_surface.colours:
@@ -141,8 +121,10 @@ def _new_mesh_data(obj, patch, host_surface, item, drawn=True):
         attribute.data.foreach_set("color", values.astype(np.float32).ravel())
     if host_surface.active_colour and host_surface.active_colour in mesh.color_attributes:
         mesh.color_attributes.active_color_name = host_surface.active_colour
+    _sync_weathering_attrs(mesh, host_surface, patch.vertex_triangle, patch.vertex_bary)
     world_normals = geo.interpolate(host_surface.corner_normals[host_surface.tri_loops], corner_tri,
                                     corner_bary)
+    _write_fade_attr(mesh, obj, world_normals)
     local_normals = world_normals @ np.array(obj.matrix_world)[:3, :3]   # Inverse transpose of the inverse.
     local_normals /= np.maximum(np.linalg.norm(local_normals, axis=1, keepdims=True), 1e-30)
     mesh.normals_split_custom_set(local_normals.tolist())
@@ -161,12 +143,13 @@ def _wanted_materials(obj, host, item):
     settings = obj.angelo_decal
     if item.image and obj.material_slots and all(_painted(slot.material) for slot in obj.material_slots):
         return [slot.material for slot in obj.material_slots]   # Its painted relief stays (a refit, a rebuild).
+    controls = controls_mod.wanted(settings, item, obj)
     if item.kind == "MATERIAL":
-        return [decal_material.masked(item, decal_material.source_of(obj))]
+        return [decal_material.masked(item, decal_material.source_of(obj), controls=controls)]
     if item.kind == "IMAGE" and settings.finish == "OWN":
-        return [decal_material.own(item)]
+        return [decal_material.own(item, controls=controls)]
     slots = [slot.material for slot in host.material_slots] or [None]
-    return [decal_material.on_host(item, host, material, settings.finish) for material in slots]
+    return [decal_material.on_host(item, host, material, settings.finish, controls=controls) for material in slots]
 
 
 def _assign_materials(obj, wanted):
@@ -177,56 +160,65 @@ def _assign_materials(obj, wanted):
             mesh.materials.append(material)
 
 
-DEFORMERS = frozenset({"ARMATURE", "LATTICE", "MESH_DEFORM", "SURFACE_DEFORM", "HOOK", "CURVE", "CAST", "WAVE",
-                       "SIMPLE_DEFORM", "LAPLACIANDEFORM", "WARP", "MESH_CACHE", "MESH_SEQUENCE_CACHE", "NODES"})
-DEFORM_NAME = "Angelo Decal Deform"
-
-
-def deforming(host):
-    """Whether ``host``'s surface can change from frame to frame: shape keys, or a modifier that moves vertices
-    over time (an armature, a lattice, a cache, Geometry Nodes...)."""
-    return bool(getattr(host.data, "shape_keys", None)) or any(m.type in DEFORMERS for m in host.modifiers)
-
-
-def _follow_deformation(obj, host):
-    """On a deforming host, a Surface Deform modifier bound to it at this frame carries the decal through every
-    other frame (and every render) with the host; elsewhere the decal has none."""
-    modifier = obj.modifiers.get(DEFORM_NAME)
-    if not deforming(host) or not len(obj.data.polygons):
-        if modifier is not None:
-            obj.modifiers.remove(modifier)
-        return
-    if modifier is None:
-        modifier = obj.modifiers.new(DEFORM_NAME, 'SURFACE_DEFORM')
-        modifier.falloff = 4.0
-    modifier.target = host
-    with bpy.context.temp_override(object=obj, active_object=obj):
-        if modifier.is_bound:
-            bpy.ops.object.surfacedeform_bind(modifier=modifier.name)   # Unbind the old mesh...
-        bpy.ops.object.surfacedeform_bind(modifier=modifier.name)       # ...and bind the new one, here.
-
-
 def _collapsed(matrix):
     """Whether a transform squashes space flat: its axes' volume against their lengths (a tiny uniform scale is not)."""
     length = np.linalg.norm(matrix[:3, :3], axis=0)
     return bool(length.min() <= 0.0) or abs(np.linalg.det(matrix[:3, :3])) < 1e-9 * float(np.prod(length))
 
 
-def _project(settings, host_surface, box):
+def _project(settings, host_surface, box, decal_uid=None):
     """``(patch, drawn, stamp)``: the patch under ``box``, whether it was read from the host's faces as drawn, and the
     ``AS_DRAWN`` choice to record (None: nothing to record). A decal from before 2.3.0 on a mirrored host keeps the
     stored order only where the faces as drawn give it nothing and the stored order does (the side it was made on).
     The choice is made, and recorded, only on a mirrored host: on an unmirrored one both orders are the same, so a
     recorded choice stays for when the host is mirrored again."""
-    def project(triangles):
-        return geo.project(triangles, box, settings.offset, math.radians(settings.angle), bounds=host_surface.bounds)
+    projection = str(getattr(settings, "projection", "PLANAR") or "PLANAR").upper()
+    angle_deg = min(float(settings.angle), 89.9) if projection == "PLANAR" else min(float(settings.angle), 180.0)
+    crease_rad = math.radians(float(getattr(settings, "crease", 75.0)))
+
+    def project(triangles, use_host_adj=True):
+        if projection == "CONFORM":
+            from . import decal_unfold
+            adj = host_surface.adjacency_for_box(box) if use_host_adj else None
+            sig = (round(angle_deg, 3), round(crease_rad, 4), use_host_adj)
+            h_uid = getattr(host_surface, "host_uid", id(host_surface))
+            cached = _chart_cache.get(decal_uid) if decal_uid is not None else None
+            chart = cached[3] if (cached is not None and cached[0] == h_uid
+                                  and cached[1] == host_surface.geom_digest and cached[2] == sig) else None
+            fresh = False
+            if chart is None and decal_uid is not None:
+                # Single unfold with CACHE_MARGIN on cache miss (avoids double-unfolding).
+                built = decal_unfold.unfold_chart(
+                    triangles, box, max_angle=math.radians(angle_deg), crease_angle=crease_rad,
+                    margin=decal_unfold.CACHE_MARGIN, adjacency=adj,
+                    tri_vertices=host_surface.tri_vertices if use_host_adj else None,
+                    bounds=host_surface.bounds if use_host_adj else None,
+                )
+                if built is not None and len(built.tri_indices) > 0:
+                    _put_bounded(_chart_cache, decal_uid, (h_uid, host_surface.geom_digest, sig, built))
+                    chart = built
+                    fresh = True
+            patch = geo.project(
+                triangles, box, settings.offset, math.radians(angle_deg),
+                bounds=host_surface.bounds if use_host_adj else None,
+                projection="CONFORM", crease_angle=crease_rad, adjacency=adj,
+                tri_vertices=host_surface.tri_vertices if use_host_adj else None,
+                chart=chart, chart_exact=fresh,
+            )
+            # If an out-of-margin drag forced a fresh unfold, update the cache so subsequent ticks hit!
+            if decal_uid is not None and patch.built_chart is not None and patch.built_chart is not chart:
+                _put_bounded(_chart_cache, decal_uid, (h_uid, host_surface.geom_digest, sig, patch.built_chart))
+            if decal_uid is not None and patch.unfold_report is not None:
+                _put_bounded(_unfold_reports, decal_uid, dict(patch.unfold_report))
+            return patch
+        return geo.project(triangles, box, settings.offset, math.radians(angle_deg), bounds=host_surface.bounds)
     stamp = settings.get(AS_DRAWN)
     if not host_surface.mirrored or stamp == 1:
-        return project(host_surface.triangles), True, None
-    patch = project(host_surface.triangles) if stamp is None else None
+        return project(host_surface.triangles, True), True, None
+    patch = project(host_surface.triangles, True) if stamp is None else None
     if patch is not None and not patch.empty:
         return patch, True, 1
-    stored = project(host_surface.triangles[:, [0, 2, 1]])
+    stored = project(host_surface.triangles[:, [0, 2, 1]], False)
     stored.corner_bary, stored.vertex_bary = stored.corner_bary[:, [0, 2, 1]], stored.vertex_bary[:, [0, 2, 1]]
     if stamp == 0:
         return stored, False, None
@@ -244,13 +236,41 @@ def stored_side(obj, host_surface):
     return obj.angelo_decal.get(AS_DRAWN) != 1
 
 
-def read_triangles(obj, host_surface):
+def read_triangles(obj, host_surface, patch=None):
     """The host's world triangles ``obj``'s patch comes from, in the order it was read by (``stored_side``): the ones
     its box's projection keeps faces of after clipping (``decal_geometry.project``'s ``face_triangle``), (K, 3, 3)."""
-    triangles = host_surface.triangles[:, [0, 2, 1]] if stored_side(obj, host_surface) else host_surface.triangles
+    is_stored = stored_side(obj, host_surface)
+    triangles = host_surface.triangles[:, [0, 2, 1]] if is_stored else host_surface.triangles
+    if patch is not None:
+        return triangles[:0] if patch.empty else triangles[np.unique(patch.face_triangle)]
+    h_uid = getattr(host_surface, "host_uid", id(host_surface))
+    uid = getattr(obj, "session_uid", None)
+    cached_tris = _last_patch_tris.get(uid) if uid is not None else None
+    if cached_tris is not None and cached_tris[0] == h_uid and cached_tris[1] == host_surface.geom_digest \
+            and cached_tris[2] == is_stored and np.allclose(cached_tris[3], np.array(obj.matrix_world), atol=1e-7):
+        idx = cached_tris[4]
+        return triangles[:0] if len(idx) == 0 else triangles[idx]
     settings = obj.angelo_decal
-    patch = geo.project(triangles, np.array(obj.matrix_world), settings.offset, math.radians(settings.angle),
-                        bounds=host_surface.bounds)
+    projection = str(getattr(settings, "projection", "PLANAR") or "PLANAR").upper()
+    angle_deg = min(float(settings.angle), 89.9) if projection == "PLANAR" else min(float(settings.angle), 180.0)
+    box = np.array(obj.matrix_world)
+    if projection == "CONFORM":
+        cached = _chart_cache.get(uid)
+        crease_rad = math.radians(float(getattr(settings, "crease", 75.0)))
+        sig = (round(angle_deg, 3), round(crease_rad, 4), not is_stored)
+        chart = cached[3] if (cached is not None and cached[0] == h_uid
+                              and cached[1] == host_surface.geom_digest and cached[2] == sig) else None
+        patch = geo.project(
+            triangles, box, settings.offset, math.radians(angle_deg),
+            bounds=None if is_stored else host_surface.bounds,
+            projection="CONFORM", crease_angle=crease_rad,
+            adjacency=None if is_stored else host_surface.adjacency_for_box(box),
+            tri_vertices=None if is_stored else host_surface.tri_vertices,
+            chart=chart,
+        )
+    else:
+        patch = geo.project(triangles, box, settings.offset, math.radians(angle_deg),
+                            bounds=host_surface.bounds)
     if patch.empty:
         return triangles[:0]
     return triangles[np.unique(patch.face_triangle)]
@@ -270,7 +290,7 @@ def reproject(obj, depsgraph=None, miss=None):
     if obj.mode != 'OBJECT' or _collapsed(box) or _collapsed(held) or above is obj:
         raise decal_spec.Refused("%s is in Edit Mode, scaled flat, or above its host" % obj.name)
     host_surface = surface(host, depsgraph)
-    patch, drawn, stamp = _project(settings, host_surface, box)
+    patch, drawn, stamp = _project(settings, host_surface, box, decal_uid=obj.session_uid)
     if miss is not None and not len(patch.loop_start):   # Every refusal comes before any write (a miss: no material).
         raise decal_spec.Refused("%s finds no surface where it is" % obj.name, miss)
     if len(host_surface.uv_maps) >= MAX_UV_MAPS and len(patch.loop_start):   # Its own map would be one too many.
@@ -289,12 +309,36 @@ def reproject(obj, depsgraph=None, miss=None):
         decal_journal.own_mesh(obj)
     if wanted is not None:
         _assign_materials(obj, wanted)   # First: changing slots renumbers the faces' material indices.
-    if stamp is not None:
+    if stamp is not None and not patch.empty:
         settings[AS_DRAWN] = stamp
     _new_mesh_data(obj, patch, host_surface, item, drawn)
+    _put_bounded(_geom_state, obj.session_uid, (host.session_uid, host_surface.geom_digest,
+                                                host_surface.shading_digest,
+                                                patch.vertex_triangle, patch.vertex_bary))
+    uniq_tris = np.unique(patch.face_triangle) if not patch.empty else np.zeros(0, dtype=np.int64)
+    _put_bounded(_last_patch_tris, obj.session_uid, (host_surface.host_uid, host_surface.geom_digest,
+                                                     not drawn, box.copy(), uniq_tris))
     _follow_deformation(obj, host)
     settings.coverage = patch.coverage
     return patch
+
+
+def sync_weathering_only(obj, depsgraph=None):
+    """Fast path when ONLY host weathering attributes changed (geometry, normals, UVs, colors, materials unchanged)."""
+    settings = obj.angelo_decal
+    host = settings.host
+    if host is None or not settings.is_decal or obj.mode != 'OBJECT':
+        return False
+    prev = _geom_state.get(obj.session_uid)
+    if prev is None or prev[0] != host.session_uid:
+        return False
+    host_surface = surface(host, depsgraph)
+    if (host_surface.geom_digest != prev[1] or host_surface.shading_digest != prev[2]
+            or len(obj.data.vertices) != len(prev[3])):
+        return False
+    _sync_weathering_attrs(obj.data, host_surface, prev[3], prev[4])
+    obj.data.update()
+    return True
 
 
 def _overlapping_layer(host, matrix, exclude=()):
@@ -315,6 +359,8 @@ def _overlapping_layer(host, matrix, exclude=()):
 
 def make(host, item, matrix, spec, name=None):
     """One decal object on ``host`` with box ``matrix`` (4x4 numpy), conformed, layered and parented."""
+    from . import decal_props
+    decal_props.ensure_registered()
     host_surface = surface(host)
     size = np.linalg.norm(matrix[:3, :3], axis=0)
     mesh = bpy.data.meshes.new("Decal " + item.id)
@@ -334,7 +380,12 @@ def make(host, item, matrix, spec, name=None):
     settings.finish = spec.get("finish") or item.finish
     settings.material = spec.get("material", "") or ""
     settings.opacity = spec.get("opacity", 1.0)
-    settings.angle = spec.get("angle", 80.0)
+    settings.projection = spec.get("projection", "PLANAR")
+    settings.angle = spec.get("angle", 175.0 if settings.projection == "CONFORM" else 80.0)
+    settings.crease = spec.get("crease", 75.0)
+    settings.fade = spec.get("fade", 0.0)
+    settings.roughness = spec.get("roughness", controls_mod.DEFAULT_ROUGHNESS)
+    settings.normal_strength = spec.get("normal_strength", controls_mod.DEFAULT_NORMAL_STRENGTH)
     settings.layer = _overlapping_layer(host, matrix, exclude=(obj,))
     settings.offset = geo.default_offset(size, host_surface.diagonal) * (1 + settings.layer)
     settings[AS_DRAWN] = 1
@@ -381,10 +432,12 @@ def place(host, spec):
     point, normal = seated
     base = geo.frame(point, normal, angle=spec["rotation"])
     made = []
+    smooth = str(spec.get("projection", "PLANAR") or "PLANAR").upper() == "CONFORM"
     for item, (width, height), (ou, ov) in _layout(spec, host_surface.diagonal):
         depth = spec["depth"] or max(width, height) * 0.5
         guess = point + base[:, 0] * ou + base[:, 1] * ov
-        found = _ray_to_surface(host_surface, guess + normal * max(depth, host_surface.diagonal * 0.05), -normal)
+        found = _ray_to_surface(host_surface, guess + normal * max(depth, host_surface.diagonal * 0.05), -normal,
+                                smooth=smooth)
         if found is None:
             made.append((None, "no surface under the copy at offset (%.4g, %.4g)" % (ou, ov)))
             continue

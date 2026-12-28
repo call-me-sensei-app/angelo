@@ -24,7 +24,7 @@ from types import MappingProxyType
 
 import bpy
 
-from . import decal_art, decal_spec
+from . import decal_art, decal_material_controls as controls_mod, decal_spec
 
 UV_NAME = "Angelo Decal"            # The decal's own UV map: the box's X and Y.
 IMAGE_PREFIX = "Angelo Decal "
@@ -132,46 +132,9 @@ def _shaders(tree):
             and any(output.type == 'SHADER' for output in node.outputs)]
 
 
-def _shown(tree, item, texture):
-    """Where the decal shows, before its opacity: the image's alpha, or for a picture its mask, computed as
-    ``decal_images.mask_values`` computes it (``decal_sources.tone``): the whole picture, or its colour clamped to
-    0-1, to display tone by the 1/2.2 power, weighted by Rec. 709 (never the colour configuration's own weights),
-    mapped from ``item.levels`` (light parts for LUMINANCE, dark parts for DARK) and times its alpha."""
-    from .decal_sources import WEIGHTS
-    if item.mask == "NONE":
-        return None
-    if item.mask not in ("LUMINANCE", "DARK"):
-        return texture.outputs["Alpha"]
-    clamp = tree.nodes.new("ShaderNodeMix")       # A factor of 0 with its result clamped: the colour, kept to 0-1.
-    clamp.data_type = 'RGBA'
-    clamp.clamp_result = True
-    clamp.inputs["Factor"].default_value = 0.0
-    tree.links.new(texture.outputs["Color"], clamp.inputs[6])
-    gamma = tree.nodes.new("ShaderNodeGamma")
-    gamma.inputs["Gamma"].default_value = 1 / 2.2
-    tree.links.new(clamp.outputs[2], gamma.inputs["Color"])
-    weigh = tree.nodes.new("ShaderNodeVectorMath")
-    weigh.operation = 'DOT_PRODUCT'
-    weigh.inputs[1].default_value = WEIGHTS
-    tree.links.new(gamma.outputs["Color"], weigh.inputs[0])
-    levels = tree.nodes.new("ShaderNodeMapRange")
-    levels.clamp = True
-    low, high = item.levels
-    levels.inputs["From Min"].default_value = low if item.mask == "LUMINANCE" else high
-    levels.inputs["From Max"].default_value = high if item.mask == "LUMINANCE" else low
-    tree.links.new(weigh.outputs["Value"], levels.inputs["Value"])
-    times = tree.nodes.new("ShaderNodeMath")
-    times.operation = 'MULTIPLY'
-    tree.links.new(levels.outputs["Result"], times.inputs[0])
-    tree.links.new(texture.outputs["Alpha"], times.inputs[1])
-    for index, node in enumerate((clamp, gamma, weigh, levels, times)):
-        node.location = (-1180 + 220 * index, -1120)
-        node.label = "Angelo Decal"
-    return times.outputs[0]
-
-
-def _decal_inputs(tree, item, image):
-    """The decal's image, where it shows times the object's opacity: (image node, mask socket)."""
+def _decal_inputs(tree, item, image, controls=False):
+    """The decal's image, where it shows times the object's opacity (and facing fade when ``controls``):
+    (image node, mask socket)."""
     uv = tree.nodes.new("ShaderNodeUVMap")
     uv.uv_map = UV_NAME
     texture = tree.nodes.new("ShaderNodeTexImage")
@@ -187,7 +150,7 @@ def _decal_inputs(tree, item, image):
     mask = tree.nodes.new("ShaderNodeMath")
     mask.operation = 'MULTIPLY'
     mask.use_clamp = True
-    shown = _shown(tree, item, texture)
+    shown = controls_mod.shown_mask(tree, item, texture)
     if shown is None:
         mask.inputs[0].default_value = 1.0
     else:
@@ -196,7 +159,8 @@ def _decal_inputs(tree, item, image):
     for index, node in enumerate((uv, texture, opacity, mask)):
         node.location = (-1400 + 220 * index, -900)
         node.label = "Angelo Decal"
-    return texture, mask.outputs[0]
+    mask_out = controls_mod.fade_mask(tree, mask.outputs[0]) if controls else mask.outputs[0]
+    return texture, mask_out
 
 
 def _mask_surface(tree, mask):
@@ -216,13 +180,15 @@ def _mask_surface(tree, mask):
             tree.links.remove(link)
 
 
-def _relief(tree, texture):
+def _relief(tree, texture, controls=False):
     """Every shader's normal also takes the decal's: normalize(own + decal - geometric)."""
     normal_map = tree.nodes.new("ShaderNodeNormalMap")
     normal_map.space = 'TANGENT'
     normal_map.uv_map = UV_NAME
     normal_map.location = (-500, -900)
     tree.links.new(texture.outputs["Color"], normal_map.inputs["Color"])
+    if controls:
+        controls_mod.wire_normal_strength(tree, normal_map)
     geometry = tree.nodes.new("ShaderNodeNewGeometry")
     geometry.location = (-500, -1100)
     for node in _shaders(tree):
@@ -364,10 +330,10 @@ def _mark(material, key, **bound):
     material[BOUND] = {**given, "required": sorted(given)}
 
 
-def on_host(item, host, host_material, finish):
+def on_host(item, host, host_material, finish, controls=False):
     """The shared material that draws ``item`` on ``host_material`` (None: Blender's default surface)."""
     image = item_image(item)   # First: a picture's relief made again (and its users moved) before any reuse.
-    key = "|".join(("host", item_key(item), finish))
+    key = "|".join(("host", item_key(item), finish)) + ("|controls" if controls else "")
     material = _find(key, None if item.image else image, host=host, source=host_material)
     if material is not None and (current := _current(material, item, image)) is not None:
         return current
@@ -379,20 +345,20 @@ def on_host(item, host, host_material, finish):
     _mark(material, key, host=host, source=host_material)
     material.use_nodes = True
     tree = material.node_tree
-    texture, mask = _decal_inputs(tree, item, image)
+    texture, mask = _decal_inputs(tree, item, image, controls=controls)
     _host_space(tree, host)
     if item.kind == "NORMAL":
-        _relief(tree, texture)
+        _relief(tree, texture, controls=controls)
     else:
         _colour(tree, texture)
     _mask_surface(tree, mask)
     return _finish(material)
 
 
-def own(item, image=None):
+def own(item, image=None, controls=False):
     """A sticker: the image's colour on its own Principled BSDF."""
     image = image or item_image(item)
-    key = "own|%s" % item_key(item)
+    key = "own|%s%s" % (item_key(item), "|controls" if controls else "")
     material = _find(key, None if item.image else image, image=image)
     if material is not None and (current := _current(material, item, image)) is not None:
         return current
@@ -401,9 +367,11 @@ def own(item, image=None):
     material.use_nodes = True
     tree = material.node_tree
     bsdf = next(node for node in tree.nodes if node.bl_idname == "ShaderNodeBsdfPrincipled")
-    bsdf.inputs["Roughness"].default_value = 0.35
-    texture, mask = _decal_inputs(tree, item, image)
+    bsdf.inputs["Roughness"].default_value = controls_mod.DEFAULT_ROUGHNESS
+    texture, mask = _decal_inputs(tree, item, image, controls=controls)
     tree.links.new(texture.outputs["Color"], bsdf.inputs["Base Color"])
+    if controls:
+        controls_mod.wire_roughness(tree, bsdf)
     _mask_surface(tree, mask)
     return _finish(material)
 
@@ -478,11 +446,11 @@ def source_of(obj):
     return material_named(name)
 
 
-def masked(item, source=None):
+def masked(item, source=None, controls=False):
     """A material decal: ``source`` (a material of the file, ``source_of``) or the item's preset, masked by its
     alpha."""
     image = item_image(item)
-    key = "mask|%s|%s" % (item_key(item), "material" if source else item.preset)
+    key = "mask|%s|%s%s" % (item_key(item), "material" if source else item.preset, "|controls" if controls else "")
     material = _find(key, None if item.image else image, source=source)
     if material is not None and (current := _current(material, item, image)) is not None:
         return current
@@ -494,6 +462,6 @@ def masked(item, source=None):
     _mark(material, key, source=source)
     material.use_nodes = True
     tree = material.node_tree
-    _, mask = _decal_inputs(tree, item, image)
+    _, mask = _decal_inputs(tree, item, image, controls=controls)
     _mask_surface(tree, mask)
     return _finish(material)

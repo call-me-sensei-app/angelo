@@ -23,12 +23,10 @@
 #include <filesystem>
 #include <functional>
 #include <iterator>
-#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -37,12 +35,6 @@
 #include "BLI_fileops.hh"
 
 #include <sys/stat.h>
-#ifdef _WIN32
-#  include <io.h>
-#  include <sys/locking.h>
-#else
-#  include <fcntl.h>
-#endif
 
 #include "bpy_angelo_guard_confine_changes.hh"
 #include "bpy_angelo_guard_confine_paths.hh"
@@ -79,6 +71,11 @@ struct Content {
   }
 };
 
+struct PendingKey {
+  std::string key;
+  PathEntry entry;
+};
+
 struct State {
   std::mutex mutex;
   std::string file; /* Empty: in memory only. */
@@ -98,9 +95,29 @@ struct State {
     int quiet;
   };
   std::unordered_map<std::string, Watched> watched;
-  std::optional<std::vector<std::string>> to_settle;
   std::function<bool(const std::string &)> compactable;
-  long long stamp[2] = {-1, -1};
+  struct Stamp {
+    bool exists = false;
+    bool folder = false;
+    int64_t size = 0;
+    int64_t mtime_ns = 0;
+    uint64_t dev = 0;
+    uint64_t ino = 0;
+    bool operator==(const Stamp &other) const
+    {
+      return exists == other.exists && folder == other.folder && size == other.size &&
+             mtime_ns == other.mtime_ns && dev == other.dev && ino == other.ino;
+    }
+    bool operator!=(const Stamp &other) const
+    {
+      return !(*this == other);
+    }
+  };
+  std::optional<Stamp> stamp;
+  bool lock_blocked = false;
+  /* Keys handed off by `changes_settle` whose digest append could not run yet (e.g. lock unavailable):
+   * retried as soon as exclusive access is regained so no written script file goes unsettled. */
+  std::vector<PendingKey> to_settle;
   /* When a load last looked for another session's changes: a load looks at most every `FRESH_MS` (every import pays
    * a clock read, not a `stat`); a change this session records always looks first. */
   std::chrono::steady_clock::time_point looked{};
@@ -115,7 +132,7 @@ State &state()
 
 /* What this thread noted since its last settle: settled when its region ends, on this thread, so a region ending
  * on another thread never digests a file this one is still writing. */
-thread_local std::vector<std::string> pending;
+thread_local std::vector<PendingKey> pending;
 thread_local std::unordered_set<std::string> pending_set;
 
 }  // namespace
@@ -286,25 +303,43 @@ static std::string content_line(const Content &content)
          std::to_string(content.size) + "\t" + content.digest + "\n";
 }
 
-static void stamp_now(State &s)
+static State::Stamp stamp_of(const std::string &path)
 {
-  BLI_stat_t info;
-  if (!s.file.empty() && BLI_stat(s.file.c_str(), &info) == 0) {
-    s.stamp[0] = (long long)info.st_size;
-    s.stamp[1] = (long long)info.st_mtime;
+  State::Stamp stamp;
+  if (path.empty()) {
+    return stamp;
   }
-  else {
-    s.stamp[0] = s.stamp[1] = -1;
+  const Facts facts = facts_of(path);
+  if (!facts.exists) {
+    return stamp;
   }
+  stamp.exists = true;
+  stamp.folder = facts.folder;
+  stamp.size = facts.size;
+  stamp.mtime_ns = facts.mtime_ns;
+  if (const std::optional<Identity> id = entry_identity(path)) {
+    stamp.dev = id->first;
+    stamp.ino = id->second;
+  }
+  return stamp;
 }
 
-static bool changed_elsewhere(State &s)
+static void stamp_now(State &s)
 {
-  BLI_stat_t info;
-  if (s.file.empty() || BLI_stat(s.file.c_str(), &info) != 0) {
-    return !s.file.empty() && s.stamp[0] != -1;
+  if (s.file.empty()) {
+    s.stamp.reset();
+    return;
   }
-  return (long long)info.st_size != s.stamp[0] || (long long)info.st_mtime != s.stamp[1];
+  s.stamp = stamp_of(s.file);
+}
+
+static bool changed_elsewhere(const State &s)
+{
+  if (s.file.empty()) {
+    return false;
+  }
+  const State::Stamp current = stamp_of(s.file);
+  return !s.stamp.has_value() || *s.stamp != current;
 }
 
 static bool append(State &s, const std::string &text)
@@ -509,14 +544,20 @@ static void parse(State &s, const std::string &text, std::vector<std::string> *l
   }
 }
 
-static std::optional<std::string> read_file(State &s)
+static std::optional<std::string> read_file(State &s, bool *existed = nullptr)
 {
   FILE *file = open_ungated(s.file, "rb");
   if (file == nullptr) {
     if (errno == ENOENT) {
+      if (existed != nullptr) {
+        *existed = false;
+      }
       return std::string();
     }
     return std::nullopt;
+  }
+  if (existed != nullptr) {
+    *existed = true;
   }
   std::string text;
   char buffer[65536];
@@ -529,10 +570,14 @@ static std::optional<std::string> read_file(State &s)
   return failed ? std::nullopt : std::optional<std::string>(text);
 }
 
-static void settle_keys(State &s, const std::vector<std::string> &keys);
+static void settle_keys(State &s, const std::vector<PendingKey> &keys);
 
-/** A session's first read: what is gone is dropped (unless its volume is), then the file is rewritten. */
-static void load(State &s)
+static std::atomic<bool> watching{false};
+
+/** A session's first read (caller holds `RecordFileLock` when backed by a file): what is gone is dropped (unless
+ * its volume is), then the file is rewritten when creating it, pruning stale entries, upgrading legacy lines, or
+ * compacting bloat. Clean existing records stay untouched so concurrent startups never thrash disk or stamps. */
+static void load_locked(State &s)
 {
   if (s.loaded) {
     return;
@@ -541,13 +586,16 @@ static void load(State &s)
   if (s.file.empty()) {
     return;
   }
-  const std::optional<std::string> text = read_file(s);
+  bool existed = false;
+  const std::optional<std::string> text = read_file(s, &existed);
   if (!text) {
     s.unreadable = true; /* Fail closed: only installed code loads. */
+    stamp_now(s);
     return;
   }
   std::vector<std::string> legacy;
   parse(s, *text, &legacy);
+  bool changed = !legacy.empty();
   for (auto it = s.paths.begin(); it != s.paths.end();) {
     PathEntry &entry = it->second;
     const Facts facts = facts_of(it->first);
@@ -556,26 +604,49 @@ static void load(State &s)
       keep = false; /* A folder is never a written file (the earlier format recorded folders made). */
     }
     else if (facts.exists && (entry.kind == 'M' || entry.kind == 'L')) {
-      entry.kind = facts.folder ? 'D' : entry.kind;
+      if (facts.folder) {
+        entry.kind = 'D';
+        changed = true;
+      }
       entry.settled = true;
     }
     else if (!facts.exists && entry.dev != 0 && volume_of(it->first) != entry.dev) {
       keep = true; /* Its volume is not here now (a removable or network drive): kept for when it is. */
     }
+    if (!keep) {
+      changed = true;
+    }
     it = keep ? std::next(it) : s.paths.erase(it);
   }
   reindex(s);
-  settle_keys(s, legacy); /* The earlier format had no identity or digest: taken now. */
-  s.unreadable = !rewrite(s); /* Couldn't put back what it held: fail closed. */
+  if (!legacy.empty()) {
+    std::vector<PendingKey> legacy_pending;
+    legacy_pending.reserve(legacy.size());
+    for (const std::string &path : legacy) {
+      legacy_pending.push_back(PendingKey{path, PathEntry{'F', 0, true}});
+    }
+    settle_keys(s, legacy_pending); /* The earlier format had no identity or digest: taken now. */
+  }
+  const size_t line_count = size_t(std::count(text->begin(), text->end(), '\n'));
+  if (line_count > 4 * (s.paths.size() + s.contents.size()) + 4096) {
+    changed = true;
+  }
+  if (!existed || changed) {
+    s.unreadable = !rewrite(s); /* Couldn't put back what it held: fail closed. */
+  }
+  else {
+    s.lines = line_count;
+    stamp_now(s);
+  }
 }
 
-/** Another session changed the file: read it again (what it noted counts here too). */
-static void reread(State &s)
+/** Another session changed the file (caller holds `RecordFileLock`): read it again (what it noted counts here too). */
+static void reread_locked(State &s)
 {
   const std::optional<std::string> text = read_file(s);
   if (!text) {
     s.unreadable = true;
-    stamp_now(s); /* Known unreadable as it is now: tried again when it changes (`recover`). */
+    stamp_now(s); /* Known unreadable as it is now: tried again when it changes (`recover_locked`). */
     return;
   }
   s.paths.clear();
@@ -588,11 +659,12 @@ static void reread(State &s)
   stamp_now(s);
 }
 
-/** The record could not be read or written, and its file has changed since: read it again, keep what this session
- * holds too, and write it whole. Until that works, only installed code loads and every change is refused. */
-static void recover(State &s)
+/** The record could not be read or written, and either its file changed since or access was only blocked by the
+ * lock (`force`): read it again, keep what this session holds too, and write it whole. Until that works, only
+ * installed code loads and every change is refused. */
+static void recover_locked(State &s, const bool force)
 {
-  if (!s.unreadable || s.file.empty() || !changed_elsewhere(s)) {
+  if (!s.unreadable || s.file.empty() || (!force && !changed_elsewhere(s))) {
     return;
   }
   const std::optional<std::string> text = read_file(s);
@@ -617,82 +689,91 @@ static void recover(State &s)
   s.unreadable = !rewrite(s);
 }
 
-static std::atomic<bool> watching{false};
-static void settle_watched(State &s, const std::vector<std::string> &just_settled);
-
+/** Cross-process exclusive guard around record file reads, rewrites, and appends. Always acquired after `s.mutex`. */
 class RecordAccess {
-  std::unique_ptr<FILE, decltype(&std::fclose)> file_{nullptr, std::fclose};
-
-  bool acquire(const std::string &path)
+ public:
+  explicit RecordAccess(const State &s)
   {
-    file_.reset(open_ungated(path + ".lock", "ab"));
-    if (!file_) {
-      return false;
-    }
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    for (;;) {
-#ifdef _WIN32
-      if (_locking(_fileno(file_.get()), _LK_NBLCK, 1) == 0) {
-        return true;
-      }
-#else
-      struct flock range{};
-      range.l_type = F_WRLCK;
-      range.l_whence = SEEK_SET;
-      range.l_len = 1;
-      if (fcntl(fileno(file_.get()), F_SETLK, &range) == 0) {
-        return true;
-      }
-#endif
-      if ((errno != EACCES && errno != EAGAIN && errno != EINTR) ||
-          std::chrono::steady_clock::now() >= deadline)
-      {
-        return false;
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
+    held_ = s.file.empty() ? true : lock_.acquire(s.file + ".lock");
   }
 
- public:
-  bool update(State &s)
+  bool ok() const
   {
-    if (!s.file.empty() && !acquire(s.file)) {
+    return held_;
+  }
+
+  bool sync(State &s, const bool force_recover = false)
+  {
+    if (!held_) {
+      if (!s.loaded) {
+        s.unreadable = true;
+      }
       return false;
     }
-    load(s);
-    recover(s);
-    if (!s.unreadable && changed_elsewhere(s)) {
-      reread(s);
+    if (!s.loaded) {
+      load_locked(s);
+      if (!s.unreadable) {
+        s.lock_blocked = false;
+      }
+      return !s.unreadable;
     }
-    if (!s.unreadable && s.to_settle) {
-      settle_keys(s, *s.to_settle);
-      settle_watched(s, *s.to_settle);
-      s.to_settle.reset();
-      watching.store(!s.watched.empty(), std::memory_order_relaxed);
+    if (s.unreadable) {
+      recover_locked(s, force_recover);
+      if (s.unreadable) {
+        return false;
+      }
+      s.lock_blocked = false;
+    }
+    else if (changed_elsewhere(s)) {
+      reread_locked(s);
+      if (s.unreadable) {
+        return false;
+      }
+    }
+    if (!s.to_settle.empty()) {
+      std::vector<PendingKey> batch;
+      batch.swap(s.to_settle);
+      settle_keys(s, batch);
+      if (s.unreadable) {
+        s.to_settle.swap(batch);
+        watching.store(true, std::memory_order_relaxed);
+        return false;
+      }
+      watching.store(!s.watched.empty() || !s.to_settle.empty(), std::memory_order_relaxed);
     }
     return !s.unreadable;
   }
 
-  static bool refresh(State &s)
-  {
-    if (s.loaded && !s.to_settle && !changed_elsewhere(s)) {
-      return !s.unreadable;
-    }
-    return RecordAccess().update(s);
-  }
+ private:
+  RecordFileLock lock_;
+  bool held_ = false;
 };
 
-static void settle_keys(State &s, const std::vector<std::string> &keys)
+static void settle_keys(State &s, const std::vector<PendingKey> &keys)
 {
   std::string lines;
-  for (const std::string &key : keys) {
+  for (const PendingKey &item : keys) {
+    const std::string &key = item.key;
+    const Facts facts = facts_of(key);
     auto found = s.paths.find(key);
     PathEntry covered{'F', 0, true}; /* Recorded through a folder above it (compacted): its content still counts. */
     if (found == s.paths.end() && !path_made(s, key)) {
-      continue;
+      /* Another process's startup prune may have dropped this in-flight path before the file existed on disk:
+       * restore its path record now that the file exists so neither its path nor its content digest is lost. */
+      if (!facts.exists || (facts.folder && item.entry.kind == 'F')) {
+        continue;
+      }
+      PathEntry restored = item.entry;
+      if (facts.folder && (restored.kind == 'M' || restored.kind == 'L')) {
+        restored.kind = 'D';
+      }
+      restored.settled = true;
+      s.paths[key] = restored;
+      index_add(s, key);
+      lines += path_line(key, restored);
+      found = s.paths.find(key);
     }
     PathEntry &entry = found != s.paths.end() ? found->second : covered;
-    const Facts facts = facts_of(key);
     if (!facts.exists) {
       continue; /* Not there (yet, or removed): its path stays recorded. */
     }
@@ -746,16 +827,20 @@ void changes_record_set(const std::string &path)
   State &s = state();
   std::lock_guard<std::mutex> guard(s.mutex);
   s.file = path;
+  s.stamp.reset();
   s.looked = {};
+  s.lines = 0;
   s.loaded = false;
   s.unreadable = false;
+  s.lock_blocked = false;
+  s.to_settle.clear();
   s.paths.clear();
   s.contents.clear();
   s.sizes.clear();
   s.forgiven.clear();
   s.watched.clear();
-  s.to_settle.reset();
   s.children.clear();
+  watching.store(false, std::memory_order_relaxed);
 }
 
 static bool compactable(State &s, const std::string &folder)
@@ -773,22 +858,26 @@ bool changes_note(const std::string &path_key,
   State &s = state();
   std::lock_guard<std::mutex> guard(s.mutex);
   s.compactable = compactable_fn;
-  RecordAccess access;
-  if (!access.update(s)) {
+  RecordAccess access(s);
+  if (!access.sync(s, s.lock_blocked)) {
     return false;
   }
   const char kind = change == Change::Moved  ? 'M' :
                     change == Change::Linked ? 'L' :
                     change == Change::Named  ? 'N' :
                                                'F';
-  if (kind != 'N' && pending_set.insert(path_key).second) {
-    pending.push_back(path_key); /* What it is, and its identity and digest, once written (`changes_settle`). */
-  }
+  const auto queue_pending = [&](const PathEntry &pe) {
+    if (kind != 'N' && pending_set.insert(path_key).second) {
+      pending.push_back(PendingKey{path_key, pe}); /* What it is, and its identity and digest, once written. */
+    }
+  };
   const auto found = s.paths.find(path_key);
   if (found != s.paths.end() && (found->second.kind == kind || found->second.kind == 'D' || kind == 'N')) {
+    queue_pending(found->second);
     return true; /* Named after a write: the write stands. */
   }
   if (path_made(s, path_key) && found == s.paths.end()) {
+    queue_pending(PathEntry{kind, volume_of(path_key), kind == 'F'});
     return true; /* A folder recorded above it already covers it. */
   }
   const PathEntry entry{kind, volume_of(path_key), kind == 'F'};
@@ -831,7 +920,13 @@ bool changes_note(const std::string &path_key,
     compacted = true;
   }
   /* A compaction is written whole at once: the file holds what the record holds, never the folder's old entries. */
-  return compacted ? rewrite(s) : append(s, lines);
+  const bool persisted = compacted ? rewrite(s) : append(s, lines);
+  if (!persisted) {
+    s.unreadable = true;
+    return false;
+  }
+  queue_pending(entry);
+  return true;
 }
 
 /** The files a script wrote that changed since they were digested (a handle kept open, written in a later step):
@@ -875,17 +970,36 @@ void changes_settle()
   }
   State &s = state();
   std::lock_guard<std::mutex> guard(s.mutex);
-  if (!s.to_settle) {
-    s.to_settle.emplace().swap(pending);
-  }
-  else {
-    s.to_settle->insert(s.to_settle->end(), pending.begin(), pending.end());
-    pending.clear();
-  }
+  std::vector<PendingKey> keys;
+  keys.swap(pending);
   pending_set.clear();
-  if (!RecordAccess().update(s)) {
-    watching.store(true, std::memory_order_relaxed);
+  for (const PendingKey &item : keys) {
+    const bool already = std::any_of(
+        s.to_settle.begin(), s.to_settle.end(), [&](const PendingKey &q) { return q.key == item.key; });
+    if (!already) {
+      s.to_settle.push_back(item);
+    }
   }
+  if (s.to_settle.empty() && s.watched.empty()) {
+    watching.store(false, std::memory_order_relaxed);
+    return;
+  }
+  RecordAccess access(s);
+  if (!access.ok()) {
+    s.unreadable = true;
+    s.lock_blocked = true;
+    watching.store(true, std::memory_order_relaxed);
+    return;
+  }
+  std::vector<std::string> just_settled;
+  just_settled.reserve(s.to_settle.size());
+  for (const PendingKey &item : s.to_settle) {
+    just_settled.push_back(item.key);
+  }
+  if (access.sync(s, s.lock_blocked)) {
+    settle_watched(s, just_settled);
+  }
+  watching.store(!s.watched.empty() || !s.to_settle.empty(), std::memory_order_relaxed);
 }
 
 Made changes_made(const std::string &path_key, const std::function<bool()> &by_content)
@@ -894,11 +1008,26 @@ Made changes_made(const std::string &path_key, const std::function<bool()> &by_c
   State &s = state();
   std::lock_guard<std::mutex> guard(s.mutex);
   const auto now = std::chrono::steady_clock::now();
-  if (!s.loaded || s.to_settle || now - s.looked >= FRESH) {
-    if (!RecordAccess::refresh(s)) {
+  if (!s.loaded) {
+    if (s.unreadable && s.looked != std::chrono::steady_clock::time_point{} && now - s.looked < FRESH) {
       return Made::Unknown;
     }
     s.looked = now;
+    RecordAccess access(s);
+    access.sync(s, true);
+  }
+  else if (now - s.looked >= FRESH) {
+    s.looked = now;
+    if (s.unreadable || changed_elsewhere(s)) {
+      RecordAccess access(s);
+      if (!access.ok()) {
+        s.unreadable = true;
+        s.lock_blocked = true;
+      }
+      else {
+        access.sync(s, s.lock_blocked);
+      }
+    }
   }
   if (s.unreadable) {
     return Made::Unknown;
@@ -948,7 +1077,17 @@ Made changes_wrote(const std::string &path_key)
 {
   State &s = state();
   std::lock_guard<std::mutex> guard(s.mutex);
-  if (!RecordAccess::refresh(s)) {
+  if (!s.loaded || s.unreadable || changed_elsewhere(s)) {
+    RecordAccess access(s);
+    if (!access.ok()) {
+      s.unreadable = true;
+      s.lock_blocked = true;
+    }
+    else {
+      access.sync(s, s.lock_blocked);
+    }
+  }
+  if (s.unreadable) {
     return Made::Unknown;
   }
   const Facts facts = facts_of(path_key);
@@ -997,8 +1136,8 @@ int changes_forget(const std::string &folder_key)
 {
   State &s = state();
   std::lock_guard<std::mutex> guard(s.mutex);
-  RecordAccess access;
-  if (!access.update(s)) {
+  RecordAccess access(s);
+  if (!access.sync(s, s.lock_blocked)) {
     return -1;
   }
   int forgotten = 0;
@@ -1055,7 +1194,11 @@ bool changes_unreadable()
 {
   State &s = state();
   std::lock_guard<std::mutex> guard(s.mutex);
-  return s.loaded ? s.unreadable || s.to_settle.has_value() : !RecordAccess::refresh(s);
+  if (!s.loaded) {
+    RecordAccess access(s);
+    access.sync(s, true);
+  }
+  return s.unreadable;
 }
 
 size_t changes_paths_count()
@@ -1074,17 +1217,22 @@ void changes_reset()
 {
   State &s = state();
   std::lock_guard<std::mutex> guard(s.mutex);
+  s.stamp.reset();
+  s.looked = {};
+  s.lines = 0;
+  s.to_settle.clear();
   s.paths.clear();
   s.contents.clear();
   s.sizes.clear();
   s.forgiven.clear();
   s.watched.clear();
-  s.to_settle.reset();
   s.children.clear();
   pending.clear();
   pending_set.clear();
   s.loaded = false;
   s.unreadable = false;
+  s.lock_blocked = false;
+  watching.store(false, std::memory_order_relaxed);
 }
 
 /** \} */

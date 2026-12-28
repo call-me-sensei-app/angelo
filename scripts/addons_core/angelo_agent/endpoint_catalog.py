@@ -251,10 +251,12 @@ def needs_catalog(spec, wire=None, endpoint=False):
 
 
 def _levels(levels, efforts, default):
-    """The source's reasoning levels this model offers, each described without another model's claims."""
-    return [dict(level, description="Thinking level %s%s" % (level["effort"],
-                                                             ", the model's default" if level["effort"] == default else ""))
-            for level in levels or () if isinstance(level, dict) and level.get("effort") in efforts]
+    """The reasoning levels ``efforts`` names, keeping source fields where present and describing each cleanly."""
+    by_effort = {level["effort"]: level for level in levels or ()
+                 if isinstance(level, dict) and isinstance(level.get("effort"), str)}
+    return [dict(by_effort.get(effort) or {"effort": effort},
+                 description="Thinking level %s%s" % (effort, ", the model's default" if effort == default else ""))
+            for effort in efforts]
 
 
 def _mapped_window(source, profile, spec_window=None):

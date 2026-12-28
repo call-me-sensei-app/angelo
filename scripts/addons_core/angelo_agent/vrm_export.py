@@ -3,22 +3,15 @@
 """Non-destructive VRM 1.0 / VRM 0.x / VRMA exporter, auto-setup, validation, and MToon material setup."""
 
 from contextlib import contextmanager
-import math
-import os
-import time
+import hashlib, math, os, time  # noqa: E401
 
 import bpy
 
-from . import private_roots
+from . import device_budget, device_budget_eval, private_roots
 from .engine_export_state import preserve, preserve_gltf_export
 from .extra_exports_common import atomic_write_and_verify, resolve_export_path
 from .vrm_builder import apply_vrm0_extension, apply_vrm1_extensions, apply_vrma_extension
-from .vrm_gather import (
-    bridged_toon_materials,
-    find_target_armature,  # noqa: F401
-    gather_vrm_humanoid,
-    gather_vrm_payload,
-)
+from .vrm_gather import bridged_toon_materials, find_target_armature, gather_vrm_humanoid, gather_vrm_payload  # noqa: F401
 from .vrm_glb import build_glb, normalize_vrm_glb, parse_glb
 from .vrm_spec import HUMANOID_BONE_NAMES
 from .vrm_validate import validate_vrm_facts
@@ -279,20 +272,14 @@ def _posed_export_copies(context, arm_obj, meshes, payload):
         yield tmp_arm, tmp_meshes, rename_map, posed_tails
     finally:
         if layer.objects.active in created_objs and layer.objects.active.mode != "OBJECT":
-            try:
-                bpy.ops.object.mode_set(mode="OBJECT")
-            except Exception:
-                pass
+            try: bpy.ops.object.mode_set(mode="OBJECT")
+            except Exception: pass
         for o in created_objs:
-            try:
-                bpy.data.objects.remove(o, do_unlink=True)
-            except Exception:
-                pass
+            try: bpy.data.objects.remove(o, do_unlink=True)
+            except Exception: pass
         for coll, datablock in created_data:
-            try:
-                coll.remove(datablock, do_unlink=True)
-            except Exception:
-                pass
+            try: coll.remove(datablock, do_unlink=True)
+            except Exception: pass
         arm_obj.data.pose_position = old_pose_pos
         layer.update()
 
@@ -319,7 +306,8 @@ def _combined_verdict(preflight, readback):
 
 def export_vrm(window, filepath, *, spec_version="1.0", selection_only=False, normalize_bones=True,
                auto_map=True, export_mtoon=True, export_springs=True, include_arkit_custom=False,
-               bake_pose=False, armature=None, readback_hook=None):
+               bake_pose=False, armature=None, readback_hook=None, device_profile=None,
+               budget_overrides=None, project_dir=None, config_dir=None):
     """Export the active/selected humanoid avatar as a verified VRM 1.0 or VRM 0.x ``.vrm`` file."""
     filepath = resolve_export_path(filepath)
     _ensure_gltf_addon()
@@ -341,10 +329,14 @@ def export_vrm(window, filepath, *, spec_version="1.0", selection_only=False, no
         leaf_tails = payload.get("leaf_bone_tails")
         with bridged_toon_materials(meshes, payload["materials"]):
             if bake_pose:
-                with _posed_export_copies(context, arm_obj, meshes, payload) as (exp_arm, exp_meshes, rename_map, posed_tails):
-                    leaf_tails = posed_tails
-                    export_objs = [exp_arm] + [m for m in exp_meshes if m != exp_arm]
-                    raw_glb = _run_gltf_stage(context, exp_arm, export_objs)
+                from contextlib import nullcontext
+                from .studios.body_jiggle.export import runtime_export_guard
+                guard = runtime_export_guard(context.scene, arm_obj) if export_springs else nullcontext()
+                with guard:
+                    with _posed_export_copies(context, arm_obj, meshes, payload) as (exp_arm, exp_meshes, rename_map, posed_tails):
+                        leaf_tails = posed_tails
+                        export_objs = [exp_arm] + [m for m in exp_meshes if m != exp_arm]
+                        raw_glb = _run_gltf_stage(context, exp_arm, export_objs)
             else:
                 old_pose_pos = arm_obj.data.pose_position
                 try:
@@ -382,25 +374,33 @@ def export_vrm(window, filepath, *, spec_version="1.0", selection_only=False, no
         lambda p: verify_vrm_file(p, expected_version=spec_version, forbidden_paths=forbidden),
         readback_hook=readback_hook, label=f"VRM {spec_version}",
     )
-    import hashlib
-    from . import device_budget
     artifact_sha256 = hashlib.sha256(final_bytes).hexdigest()
+    decoded_budget = budget_eval = None
     try:
         decoded_budget = device_budget.measure_bytes(final_bytes)
+        pdir = project_dir or (os.path.dirname(bpy.data.filepath) if bpy.data.filepath else None)
+        budget_eval = device_budget_eval.evaluate_measured(
+            decoded_budget, profile_id=device_profile, budget_overrides=budget_overrides,
+            project_dir=pdir, config_dir=config_dir,
+        )
     except Exception:  # noqa: BLE001
-        decoded_budget = None
-    verdict = _combined_verdict(preflight, readback)
-    return {
+        pass
+    rb_issues = list(readback["issues"]) + device_budget_eval.warning_findings(budget_eval)
+    verdict = _combined_verdict(preflight, {**readback, "issues": rb_issues})
+    out = {
         "target": "VRM", "format": "VRM" if spec_version == "1.0" else "VRM0", "spec_version": spec_version,
         "verified": readback["verified"], "verdict": verdict, "bytes": size,
         "artifact_sha256": artifact_sha256, "decoded_budget": decoded_budget,
         "exported_objects": len(export_objs), "export_ms": round((verify_start - started) * 1000.0, 1),
         "preflight": preflight,
         "readback": {"importer": f"VRM {spec_version}", "verified": readback["verified"],
-                     "findings": readback["issues"], "clips": [],
+                     "findings": rb_issues, "clips": [],
                      "ms": round((time.perf_counter() - verify_start) * 1000.0, 1)},
         "stats": readback["stats"],
     }
+    if budget_eval is not None:
+        out["device_budget"] = budget_eval
+    return out
 
 
 def _run_gltf_stage(context, arm_obj, export_objs):
@@ -483,13 +483,9 @@ def export_vrma(window, filepath, *, armature=None, frame_start=None, frame_end=
     readback, size = atomic_write_and_verify(
         filepath, _write_bytes, lambda p: verify_vrma_file(p, forbidden_paths=forbidden), label="VRMA",
     )
-    import hashlib
-    from . import device_budget
     artifact_sha256 = hashlib.sha256(final_bytes).hexdigest()
-    try:
-        decoded_budget = device_budget.measure_bytes(final_bytes)
-    except Exception:  # noqa: BLE001
-        decoded_budget = None
+    try: decoded_budget = device_budget.measure_bytes(final_bytes)
+    except Exception: decoded_budget = None  # noqa: BLE001
     return {
         "format": "VRMA", "verified": readback["verified"], "verdict": readback["verdict"],
         "bytes": size, "artifact_sha256": artifact_sha256, "decoded_budget": decoded_budget,

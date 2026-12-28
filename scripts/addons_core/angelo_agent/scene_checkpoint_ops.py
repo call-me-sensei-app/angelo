@@ -20,7 +20,50 @@ _MESH_CO_POOL = {}  # {blake2b_16_hex: read-only float32 ndarray} COW dedup acro
 _BLEND_SESSION_ID = 0
 _MAX_CHECKPOINTS_PER_SCENE = 24
 _MAX_CO_POOL_BYTES = 256 * 1024 * 1024
+_MAX_TOTAL_CHECKPOINT_BYTES = 256 * 1024 * 1024
+_MAX_SINGLE_MESH_CP_BYTES = 64 * 1024 * 1024
 _STAGED_PREFIX_RE = re.compile(r"^__angelo_copy_[0-9a-f]+_")
+
+
+def _checkpoint_store_bytes(store):
+    """Count unique ndarray bytes currently retained by checkpoints in ``store``."""
+    seen = set()
+    total = 0
+    for snap in store.values():
+        for rec in (snap.get("objects") or {}).values():
+            arr = rec.get("verts_co")
+            if arr is not None and id(arr) not in seen:
+                seen.add(id(arr))
+                total += int(getattr(arr, "nbytes", 0))
+    return total
+
+
+def _evict_checkpoints_for_budget(store, incoming_snap, keep_name=None):
+    """Evict oldest checkpoints so retained vertex buffers stay strictly within ``_MAX_TOTAL_CHECKPOINT_BYTES``."""
+    evicted = []
+    inc_bytes = _checkpoint_store_bytes({"__in__": incoming_snap})
+    while len(store) > 0 and (_checkpoint_store_bytes(store) + inc_bytes) > _MAX_TOTAL_CHECKPOINT_BYTES:
+        cand = next((k for k in store if k != keep_name), None)
+        if cand is None:
+            break
+        evicted.append((cand, store.pop(cand)))
+    return evicted
+
+
+def _fast_tri_count(mesh):
+    """Count mesh triangles in C++/NumPy without per-polygon Python iteration."""
+    polys = getattr(mesh, "polygons", None)
+    n_polys = len(polys) if polys is not None else 0
+    if n_polys == 0:
+        return 0
+    if hasattr(polys, "foreach_get"):
+        try:
+            lt = np.empty(n_polys, dtype=np.int32)
+            polys.foreach_get("loop_total", lt)
+            return int(np.maximum(1, lt - 2).sum())
+        except Exception:
+            pass
+    return sum(max(1, len(p.vertices) - 2) for p in polys)
 
 
 def _intern_verts_co(co):
@@ -199,13 +242,17 @@ def capture_scene_snapshot(scene, context=None):
         if o.type == "MESH" and o.data is not None:
             nv = len(o.data.vertices)
             n_polys = len(getattr(o.data, "polygons", ()))
-            co = np.empty(nv * 3, dtype=np.float32)
-            mesh_buffers.read_positions(o.data, co)
-            entry["verts_co"] = _intern_verts_co(co)
+            co_bytes = nv * 3 * 4
+            if co_bytes <= _MAX_SINGLE_MESH_CP_BYTES:
+                co = np.empty(nv * 3, dtype=np.float32)
+                mesh_buffers.read_positions(o.data, co)
+                entry["verts_co"] = _intern_verts_co(co)
+            else:
+                entry["verts_omitted"] = True
             entry["vert_count"] = nv
             entry["poly_count"] = n_polys
             entry["topology"] = (nv, n_polys)
-            entry["tri_count"] = sum(max(1, len(p.vertices) - 2) for p in o.data.polygons)
+            entry["tri_count"] = _fast_tri_count(o.data)
         objs[cname] = entry
     return {"ts": time.time(), "frame": int(scene.frame_current), "objects": objs}
 
@@ -261,13 +308,27 @@ def get_named_checkpoint(scene, name, context=None):
     return _resolve_store(scene, name=name, context=context).get(name)
 
 
-def _resolve_checkpoint_object(scene, oname, rec):
-    """Resolve checkpointed object by exact ``session_uid`` when present; never clobber a renamed replacement."""
+def _build_uid_map(scene):
+    uid_map = {}
+    for cand in scene.objects:
+        uid = _obj_session_uid(cand)
+        if uid is not None:
+            uid_map[uid] = cand
+    return uid_map
+
+
+def _resolve_checkpoint_object(scene, oname, rec, uid_map=None):
+    """Resolve checkpointed object by exact ``session_uid`` in O(1); never clobber a renamed replacement."""
     saved_uid = rec.get("session_uid")
     if isinstance(saved_uid, int) and not isinstance(saved_uid, bool) and saved_uid != 0:
-        for cand in scene.objects:
-            if _obj_session_uid(cand) == saved_uid:
-                return cand
+        if uid_map is not None:
+            found = uid_map.get(saved_uid)
+            if found is not None:
+                return found
+        else:
+            for cand in scene.objects:
+                if _obj_session_uid(cand) == saved_uid:
+                    return cand
         by_name = scene.objects.get(oname)
         if by_name is not None:
             cur_uid = _obj_session_uid(by_name)
@@ -338,7 +399,9 @@ def execute_scene_checkpoint(scene, p, undo_journal=None, context=None):
             ek = next(iter(store))
             evicted.append((ek, store.pop(ek)))
         snap = capture_scene_snapshot(scene, context=context)
+        evicted.extend(_evict_checkpoints_for_budget(store, snap, keep_name=cname))
         store[cname] = snap
+        verts_omitted = sorted(nm for nm, rec in snap["objects"].items() if rec.get("verts_omitted"))
         if undo_journal is not None:
             def _rb_save(st=store, nm=cname, had=had_cp, old=prev_cp, ev=evicted):
                 if had:
@@ -348,7 +411,11 @@ def execute_scene_checkpoint(scene, p, undo_journal=None, context=None):
                 for ek, ev_s in ev:
                     st[ek] = ev_s
             undo_journal.append(_rb_save)
-        return {"operation": op, "checkpoint_name": cname, "object_count": len(snap["objects"]), "frame": snap["frame"]}
+        out = {"operation": op, "checkpoint_name": cname, "object_count": len(snap["objects"]), "frame": snap["frame"]}
+        if verts_omitted:
+            out["verts_omitted_objects"] = verts_omitted
+            out["warnings"] = [f"Vertex positions omitted for {len(verts_omitted)} mesh(es) exceeding 64 MiB cap; RESTORE will restore transforms/modifiers/materials only for those meshes."]
+        return out
 
     if op == "DELETE":
         existed = cname in store
@@ -379,13 +446,17 @@ def execute_scene_checkpoint(scene, p, undo_journal=None, context=None):
     restored = 0
     skipped_missing = []
     topology_mismatches = []
+    verts_omitted_restored = []
     target_objs = target_snap["objects"]
     added_since = sorted(nm for nm in prev_snap["objects"] if nm not in target_objs)
+    uid_map = _build_uid_map(scene)
     for oname, rec in target_objs.items():
-        o = _resolve_checkpoint_object(scene, oname, rec)
+        o = _resolve_checkpoint_object(scene, oname, rec, uid_map=uid_map)
         if o is None:
             skipped_missing.append(oname)
             continue
+        if rec.get("verts_omitted"):
+            verts_omitted_restored.append(oname)
         if _restore_object_record(o, rec):
             topology_mismatches.append(oname)
         restored += 1
@@ -395,20 +466,25 @@ def execute_scene_checkpoint(scene, p, undo_journal=None, context=None):
             sc = bpy.data.scenes.get(sc_n)
             if sc is None:
                 return
+            rb_uid_map = _build_uid_map(sc)
             for nm, r in ps["objects"].items():
-                ob = _resolve_checkpoint_object(sc, nm, r)
+                ob = _resolve_checkpoint_object(sc, nm, r, uid_map=rb_uid_map)
                 if ob is None:
                     continue
                 _restore_object_record(ob, r)
         undo_journal.append(_rb_cp)
-    return {
+    res = {
         "operation": op,
         "checkpoint_name": cname,
         "restored_objects": restored,
         "skipped_missing_objects": sorted(skipped_missing),
         "added_since_checkpoint": added_since,
         "topology_mismatch_objects": sorted(topology_mismatches),
+        "verts_omitted_objects": sorted(verts_omitted_restored),
     }
+    if verts_omitted_restored:
+        res["warnings"] = [f"Vertex positions were omitted when checkpoint '{cname}' was saved for {len(verts_omitted_restored)} oversized mesh(es); only transforms/modifiers/materials were restored for them."]
+    return res
 
 
 def apply_scene_checkpoint(context, operation):

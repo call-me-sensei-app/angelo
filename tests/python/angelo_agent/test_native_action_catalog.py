@@ -128,14 +128,31 @@ class NativeActionCatalogTests(unittest.TestCase):
         # inspect_hair_cards = 264 total).
         # v3.3.0 Pillar 22 Reference & Fold Sandbox (+3 verbs: ref_sandbox_stage, ref_sandbox_pose,
         # ref_sandbox_look = 267 total).
-        self.assertLess(len(encoded), 920000)
+        # v4.0.0 9 Studio Actions (+9 verbs: sim_cache_manage, fluid_whitewater_sim, fluid_vdb_sequence,
+        # gnm_head_studio, dcc_parity_tools, pose_library_ops, vat_livelink_ops, arch_interior_suite,
+        # print_prep_ops = 276 total).
+        # v4.0.0 Wave 2 Community Suite (+8 verbs: camera_studio_ops, render_queue_ops, game_ready_pipeline,
+        # avatar_optimize_ops, audio_spectrum_ops, motion_path_ops, product_viz_ops, material_manager_ops = 284 total).
+        # v4.0.0 Cross-Platform MoCap Studio (+1 unified verb: mocap_studio_ops = 285 total).
+        # v4.0.0 Wave 3 Community Studios (+12 unified verbs: vfx_matchmove_ops, bake_skew_cage_ops, cad_sketcher_ops,
+        # vehicle_mech_rig_ops, vram_relink_ops, botanical_growth_ops, roads_facades_ops, storyboard_previs_ops,
+        # lidar_scan_ops, lookdev_turntable_ops, shader_translate_ops, gsplat_studio_ops = 297 total).
+        # v4.0.0 2.5D Layered Puppet & 2D-Look 3D Camera Cheat Studio (+1 verb: puppet_25d_ops = 298 total; measured 982,917).
+        # v4.0.0 Animated Mesh-to-3DGS & Triangle-Bound Splat Studio (+1 verb: gsplat_rig_ops = 299 total).
+        # v4.0.0 Unified Headless MCP (+1 typed verb: object_shade = 314 total).
+        # v4.0.0 Photo Peel Studio (+1 verb: photo_peel_ops = 315 total).
+        # v4.0.0 Cross-Platform VFX Shot Studio (+1 unified verb: vfx_shot_ops = 316 total).
+        # v4.0.0 Procedural Crowd Studio (+1 verb: crowd_studio_ops = 317 total).
+        # v4.0.0 3D Painterly Brushstroke Studio (+1 verb: painterly_studio_ops = 318 total).
+        # v4.0.0 Modular Procedural Rig, Layered Skinning, Shot Sculpt & Live Cage Studio (+1 verb: rig_anim_studio_ops = 319 total).
+        self.assertLess(len(encoded), 1230000)
         from angelo_agent.action_catalog import action_index
         index = action_index()
-        self.assertLess(len(json.dumps(index, allow_nan=False)), 48000)
+        self.assertLess(len(json.dumps(index, allow_nan=False)), 56500)
         self.assertEqual([entry['kind'] for entry in index['actions']], list(ACTION_SCHEMAS))
-        self.assertEqual(len(discovery["actions"]), 267)
+        self.assertEqual(len(discovery["actions"]), 319)
         discovery['summary']['kinds'].clear()
-        self.assertEqual(len(CAPABILITIES["kinds"]), 267)
+        self.assertEqual(len(CAPABILITIES["kinds"]), 319)
         for kind in ACTION_SCHEMAS:
             detail = catalog(kind)
             detail['parameters'].clear()

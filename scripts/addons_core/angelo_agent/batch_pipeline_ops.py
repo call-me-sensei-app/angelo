@@ -15,6 +15,7 @@ import urllib.request
 import bmesh
 import bpy
 
+from . import gltf_morph
 from .action_budget import _update_stage
 from .build_dependency_graph import canonical_digest, sha256_file_checked
 from .cad_import_ops import _detect_and_parse_cad, materialize_cad_object
@@ -57,7 +58,7 @@ def _import_asset_into_scene(tmp_scene, fp):
     ext = fp.suffix.lower()
     before = set(bpy.data.objects)
     if ext in {".glb", ".gltf"}:
-        bpy.ops.import_scene.gltf(filepath=str(fp))
+        bpy.ops.import_scene.gltf(filepath=str(fp), **gltf_morph.import_options(fp))
     elif ext == ".obj":
         bpy.ops.wm.obj_import(filepath=str(fp))
     elif ext in {".usd", ".usda", ".usdc"}:

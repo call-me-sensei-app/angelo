@@ -342,6 +342,24 @@ class ANGELO_OT_anim_leg_antipop(bpy.types.Operator):
         items=[(k, v, "") for k, v in card_mod.ANTIPOP_CONTACT_CHOICES],
         default="AUTO",
     )
+    output_mode: bpy.props.EnumProperty(
+        name="Output Target",
+        items=(
+            ("BASE", "Base", "Write directly into the base Action channelbag"),
+            ("OFFSET_LAYER", "Action Layer", "Write non-destructively into an Offset Action Layer"),
+        ),
+        default="BASE",
+    )
+    key_mode: bpy.props.EnumProperty(
+        name="Keying Mode",
+        items=(
+            ("DENSE", "Dense", "Key all frames in active popping spans"),
+            ("KEYFRAMES_ONLY", "Keys Only", "Update only existing keyframes (sparse blocking-safe)"),
+            ("CURRENT_FRAME", "Current Frame", "Fix only the current frame with neighbor guard keys"),
+        ),
+        default="DENSE",
+    )
+    layer_name: bpy.props.StringProperty(name="Action Layer", default="Leg Anti-Pop")
     pin_boundaries: bpy.props.BoolProperty(name="Pin Boundary Frames", default=False)
     pelvis_bone: bpy.props.StringProperty(name="Pelvis Bone", default="")
     left_foot_bone: bpy.props.StringProperty(name="Left Foot Bone", default="")
@@ -387,6 +405,9 @@ class ANGELO_OT_anim_leg_antipop(bpy.types.Operator):
                 max_pelvis_drop_ratio=drop_cap,
                 solve_mode=self.solve_mode,
                 contact_mode=self.contact_mode,
+                output_mode=self.output_mode,
+                key_mode=self.key_mode,
+                layer_name=self.layer_name.strip(),
                 pin_boundaries=pin_arg,
                 pelvis_bone=self.pelvis_bone.strip(),
                 left_foot_bone=self.left_foot_bone.strip(),
@@ -402,16 +423,32 @@ class ANGELO_OT_anim_leg_antipop(bpy.types.Operator):
             ))
             return {"FINISHED"}
         level = {"WARNING"} if res.get("verdict") in ("PARTIAL", "FAILED") else {"INFO"}
-        self.report(level, plural_(
-            res["frames_adjusted"],
-            "Softened knee pop across {count} frame (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, drop {drop:.1f} mm).",
-            "Softened knee pop across {count} frames (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, drop {drop:.1f} mm).",
-            ext_before=res["max_extension_before"] * 100.0,
-            ext_after=res["max_extension_after"] * 100.0,
-            snap_before=res["max_knee_snap_deg_before"],
-            snap_after=res["max_knee_snap_deg_after"],
-            drop=res["max_pelvis_drop_mm"],
-        ))
+        layer_tag = f" [{res['layer_name']}]" if (res.get("output_mode") == "OFFSET_LAYER" and res.get("layer_name")) else ""
+        if res.get("solve_mode_used") == "SOFT_IK_EFFECTOR":
+            msg = plural_(
+                res["frames_adjusted"],
+                "Softened knee pop across {count} frame (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, shift {shift:.1f} mm){layer}.",
+                "Softened knee pop across {count} frames (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, shift {shift:.1f} mm){layer}.",
+                ext_before=res["max_extension_before"] * 100.0,
+                ext_after=res["max_extension_after"] * 100.0,
+                snap_before=res["max_knee_snap_deg_before"],
+                snap_after=res["max_knee_snap_deg_after"],
+                shift=res.get("max_effector_shift_mm", 0.0),
+                layer=layer_tag,
+            )
+        else:
+            msg = plural_(
+                res["frames_adjusted"],
+                "Softened knee pop across {count} frame (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, drop {drop:.1f} mm){layer}.",
+                "Softened knee pop across {count} frames (ext {ext_before:.1f}% → {ext_after:.1f}%, snap {snap_before:.1f}° → {snap_after:.1f}°, drop {drop:.1f} mm){layer}.",
+                ext_before=res["max_extension_before"] * 100.0,
+                ext_after=res["max_extension_after"] * 100.0,
+                snap_before=res["max_knee_snap_deg_before"],
+                snap_after=res["max_knee_snap_deg_after"],
+                drop=res["max_pelvis_drop_mm"],
+                layer=layer_tag,
+            )
+        self.report(level, msg)
         return {"FINISHED"}
 
 

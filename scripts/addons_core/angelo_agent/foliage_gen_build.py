@@ -10,7 +10,7 @@ import bmesh
 import bpy
 import numpy as np
 
-from . import color_spaces, foliage_library, scatter_spec, studio_generation, v300_path_guard
+from . import color_spaces, foliage_library, gltf_morph, scatter_spec, studio_generation, v300_path_guard
 from .ui_text import n_
 
 ASSET_META_KEY = "angelo_foliage_asset"
@@ -280,7 +280,7 @@ def attach_volumetric_buds(plant_obj, bud_glb, anchors, height_m):
         return 0
     before = set(bpy.data.objects)
     try:
-        bpy.ops.import_scene.gltf(filepath=str(glb_path))
+        bpy.ops.import_scene.gltf(filepath=str(glb_path), **gltf_morph.import_options(glb_path))
     except Exception:
         return 0
     created = [o for o in bpy.data.objects if o not in before]

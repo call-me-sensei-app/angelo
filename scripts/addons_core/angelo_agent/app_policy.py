@@ -58,6 +58,29 @@ def parse_apps(value):
     return known, len(known) != len(dict.fromkeys(names))
 
 
+def parse_preapproved_apps(value):
+    """``(apps, unusable)`` for machine-wide ``PreapprovedExternalApps``. Fails closed: any non-list/string value,
+    empty string, non-string element, or unknown app id reports ``unusable=True`` and admits NO apps (``()``)."""
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return (), True
+        items = text.replace(",", " ").split()
+    elif isinstance(value, (list, tuple)):
+        items = value
+    else:
+        return (), True
+    names = []
+    for item in items:
+        if not isinstance(item, str):
+            return (), True
+        clean = item.strip().lower()
+        if not clean or clean not in APPS:
+            return (), True
+        names.append(clean)
+    return tuple(dict.fromkeys(names)), False
+
+
 def narrowest(first, second):
     """The apps both lists allow (``None``: any app)."""
     if first is None:
@@ -70,6 +93,15 @@ def narrowest(first, second):
 def app_allowed(policy, app):
     """Whether apps of kind ``app`` may use Angelo at all under ``policy`` (the local connection aside)."""
     return policy.allow_external_apps and (policy.external_app_kinds is None or app in policy.external_app_kinds)
+
+
+def preapproved(policy, app):
+    """Whether machine-wide admin policy pre-approves ``app`` for unattended connect AND policy permits ``app``."""
+    if app not in APPS or not policy.allow_local_cli_access or not app_allowed(policy, app):
+        return False
+    if "PreapprovedExternalApps" in getattr(policy, "problems", ()):
+        return False
+    return app in (getattr(policy, "preapproved_external_apps", ()) or ())
 
 
 def reason(policy, app, action=None):

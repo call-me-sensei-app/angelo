@@ -45,6 +45,8 @@
 #define angelo_gpu_sim_cuda_retopo_smooth angelo_gpu_sim_hip_retopo_smooth_impl
 #define angelo_gpu_sim_cuda_uv_pack angelo_gpu_sim_hip_uv_pack_impl
 #define angelo_gpu_sim_cuda_proc_dag angelo_gpu_sim_hip_proc_dag_impl
+#define angelo_gpu_sim_cuda_whitewater angelo_gpu_sim_hip_whitewater_impl
+#define angelo_gpu_sim_cuda_pbr_dirty_tiles angelo_gpu_sim_hip_pbr_dirty_tiles_impl
 
 /* Guard out <cuda_runtime.h> inclusion inside gpu_sim_cuda.cu when building under HIP. */
 #define ANGELO_GPUSIM_HIP_BUILD 1
@@ -53,6 +55,8 @@
 extern "C" {
 
 static const AngeloGpuSimBackendVTable kHipVTable = {
+    ANGELO_GPUSIM_VTABLE_ABI_VERSION,
+    static_cast<uint32_t>(sizeof(AngeloGpuSimBackendVTable)),
     angelo_gpu_sim_hip_available_impl,
     angelo_gpu_sim_hip_purge_pool_impl,
     angelo_gpu_sim_hip_pool_stats_impl,
@@ -67,9 +71,11 @@ static const AngeloGpuSimBackendVTable kHipVTable = {
     angelo_gpu_sim_hip_retopo_smooth_impl,
     angelo_gpu_sim_hip_uv_pack_impl,
     angelo_gpu_sim_hip_proc_dag_impl,
+    angelo_gpu_sim_hip_whitewater_impl,
+    angelo_gpu_sim_hip_pbr_dirty_tiles_impl,
 };
 
-ANGELO_GPUSIM_API const AngeloGpuSimBackendVTable *angelo_gpu_sim_hip_get_vtable(void)
+ANGELO_GPUSIM_API const AngeloGpuSimBackendVTable *angelo_gpu_sim_hip_get_vtable_v2(void)
 {
   return &kHipVTable;
 }

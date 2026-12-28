@@ -12,9 +12,32 @@ from .action_budget import _update_stage
 from .refusal_codes import RefusalError
 
 
-def _add_box(bm, cx, cy, cz, sx, sy, sz):
+def _add_box(bm, cx, cy, cz, sx, sy, sz, mat_index=0):
     mat = Matrix.Translation((cx, cy, cz)) @ Matrix.Diagonal((sx, sy, sz, 1.0))
-    bmesh.ops.create_cube(bm, size=1.0, matrix=mat)
+    ret = bmesh.ops.create_cube(bm, size=1.0, matrix=mat)
+    if mat_index:
+        verts = set(ret["verts"])
+        for f in bm.faces:
+            if all(v in verts for v in f.verts):
+                f.material_index = mat_index
+
+
+def _ensure_arch_material(name, color, *, roughness=0.45, metallic=0.0, transmission=0.0, ior=1.45):
+    mat = bpy.data.materials.get(name)
+    if mat is not None:
+        return mat
+    mat = bpy.data.materials.new(name)
+    if mat.node_tree is None:
+        mat.use_nodes = True
+    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    if bsdf is not None:
+        bsdf.inputs["Base Color"].default_value = color
+        bsdf.inputs["Roughness"].default_value = roughness
+        bsdf.inputs["Metallic"].default_value = metallic
+        bsdf.inputs["IOR"].default_value = ior
+        if transmission > 0.0 and "Transmission Weight" in bsdf.inputs:
+            bsdf.inputs["Transmission Weight"].default_value = transmission
+    return mat
 
 
 def _tag_bim(obj, ifc_class, p):
@@ -60,22 +83,34 @@ def _build_opening_and_cut(scene, p, host_wall):
     frame_d = t + 0.03
 
     bm = bmesh.new()
-    # Outer jambs, head & sill frame
-    _add_box(bm, -ow * 0.5 + frame_w * 0.5, 0.0, sill + oh * 0.5, frame_w, frame_d, oh)
-    _add_box(bm, ow * 0.5 - frame_w * 0.5, 0.0, sill + oh * 0.5, frame_w, frame_d, oh)
-    _add_box(bm, 0.0, 0.0, sill + oh - frame_w * 0.5, ow, frame_d, frame_w)
+    # Outer jambs, head & sill frame (slot 0: Frame)
+    _add_box(bm, -ow * 0.5 + frame_w * 0.5, 0.0, sill + oh * 0.5, frame_w, frame_d, oh, mat_index=0)
+    _add_box(bm, ow * 0.5 - frame_w * 0.5, 0.0, sill + oh * 0.5, frame_w, frame_d, oh, mat_index=0)
+    _add_box(bm, 0.0, 0.0, sill + oh - frame_w * 0.5, ow, frame_d, frame_w, mat_index=0)
     if not is_door:
-        _add_box(bm, 0.0, 0.0, sill + frame_w * 0.5, ow, frame_d + 0.04, frame_w)
-        # Double-glazed pane + center mullion
-        _add_box(bm, 0.0, 0.0, sill + oh * 0.5, max(0.05, ow - 2 * frame_w), 0.024, max(0.05, oh - 2 * frame_w))
-        _add_box(bm, 0.0, 0.0, sill + oh * 0.5, 0.035, 0.06, max(0.05, oh - 2 * frame_w))
+        _add_box(bm, 0.0, 0.0, sill + frame_w * 0.5, ow, frame_d + 0.04, frame_w, mat_index=0)
+        # Double-glazed pane (slot 1: Glazing) + center mullion (slot 0: Frame) + latch (slot 2: Hardware)
+        _add_box(bm, 0.0, 0.0, sill + oh * 0.5, max(0.05, ow - 2 * frame_w), 0.024, max(0.05, oh - 2 * frame_w), mat_index=1)
+        _add_box(bm, 0.0, 0.0, sill + oh * 0.5, 0.035, 0.06, max(0.05, oh - 2 * frame_w), mat_index=0)
+        _add_box(bm, 0.0, frame_d * 0.5 + 0.015, sill + oh * 0.48, 0.025, 0.03, 0.09, mat_index=2)
     else:
-        # Door leaf panel
-        _add_box(bm, 0.0, 0.0, oh * 0.5, max(0.05, ow - 2 * frame_w), 0.045, max(0.05, oh - frame_w))
+        # Door leaf panel (slot 1: Leaf) + lever handles on both sides (slot 2: Hardware)
+        _add_box(bm, 0.0, 0.0, oh * 0.5, max(0.05, ow - 2 * frame_w), 0.045, max(0.05, oh - frame_w), mat_index=1)
+        handle_x = ow * 0.5 - frame_w - 0.09
+        handle_z = min(oh - 0.15, 1.02)
+        _add_box(bm, handle_x, 0.05, handle_z, 0.11, 0.025, 0.022, mat_index=2)
+        _add_box(bm, handle_x, -0.05, handle_z, 0.11, 0.025, 0.022, mat_index=2)
     bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
     me = bpy.data.meshes.new(f"{p['element_name']}_Mesh")
     bm.to_mesh(me)
     bm.free()
+    # Assign distinct architectural material slots: Frame, Glazing/Leaf, Hardware
+    me.materials.append(_ensure_arch_material("Angelo_BIM_Frame", (0.14, 0.15, 0.17, 1.0), roughness=0.35, metallic=0.65))
+    if not is_door:
+        me.materials.append(_ensure_arch_material("Angelo_BIM_Glazing", (0.85, 0.93, 0.98, 1.0), roughness=0.04, transmission=0.92, ior=1.52))
+    else:
+        me.materials.append(_ensure_arch_material("Angelo_BIM_DoorLeaf", (0.38, 0.24, 0.14, 1.0), roughness=0.45))
+    me.materials.append(_ensure_arch_material("Angelo_BIM_Hardware", (0.72, 0.72, 0.74, 1.0), roughness=0.25, metallic=0.9))
     obj = bpy.data.objects.new(p["element_name"], me)
     if host_wall is not None:
         local_pt = Vector((off + ow * 0.5, 0.0, 0.0))
@@ -87,26 +122,32 @@ def _build_opening_and_cut(scene, p, host_wall):
 
     cut_applied = False
     if host_wall is not None and host_wall.type == "MESH":
-        # Non-destructive exact Boolean cutout in host wall
+        # Non-destructive exact Boolean cutout parented to the opening so moving/rotating it updates the wall live.
         cbm = bmesh.new()
         _add_box(cbm, 0.0, 0.0, sill + oh * 0.5, ow - 0.01, t * 2.4, oh - 0.01)
         cme = bpy.data.meshes.new(f"{p['element_name']}_CutterMesh")
         cbm.to_mesh(cme)
         cbm.free()
         cutter = bpy.data.objects.new(f"{p['element_name']}_Cutter", cme)
-        cutter.location = obj.location.copy()
-        cutter.rotation_euler = obj.rotation_euler.copy()
+        cutter.parent = obj
+        cutter.matrix_parent_inverse.identity()
+        cutter.location = (0.0, 0.0, 0.0)
+        cutter.rotation_euler = (0.0, 0.0, 0.0)
+        cutter.scale = (1.0, 1.0, 1.0)
         cutter.display_type = "WIRE"
         cutter.hide_render = True
         cutter.hide_viewport = True
+        cutter["angelo_bim_opening"] = obj.name
+        obj["angelo_bim_host_wall"] = host_wall.name
+        obj["angelo_bim_cutter"] = cutter.name
         scene.collection.objects.link(cutter)
         md = host_wall.modifiers.new(f"Cut_{p['element_name']}", "BOOLEAN")
         md.operation = "DIFFERENCE"
         md.solver = "EXACT"
         md.object = cutter
         cut_applied = True
-        return obj, cutter, {"opening_area_m2": round(ow * oh, 3), "host_wall_cut": cut_applied}
-    return obj, None, {"opening_area_m2": round(ow * oh, 3), "host_wall_cut": False}
+        return obj, cutter, {"opening_area_m2": round(ow * oh, 3), "host_wall_cut": cut_applied, "live_cutter_parented": True}
+    return obj, None, {"opening_area_m2": round(ow * oh, 3), "host_wall_cut": False, "live_cutter_parented": False}
 
 
 def _build_slab_mesh(p):

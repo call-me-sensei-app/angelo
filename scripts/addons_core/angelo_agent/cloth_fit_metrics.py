@@ -357,12 +357,18 @@ def run_python_multilayer_substeps(
     converged = False
     min_settle = min(8, steps)
 
+    settle_start = (2 * steps) // 3
+    settle_span = float(max(1, steps - settle_start))
     for step in range(steps):
         substeps_run = step + 1
-        max_disp = 0.0
+        max_disp = max_disp_2step = 0.0
+        settle_t = min(1.0, (step - settle_start) / settle_span) if (steps >= 18 and step >= settle_start) else 0.0
         for st in states:
+            if step >= 1:
+                st["prev2"] = st["prev"]
             st["prev"] = st["x"].copy()
-            st["vel"] *= max(0.30, 1.0 - st["phys"]["damping"])
+            base_damp = max(0.30, 1.0 - st["phys"]["damping"])
+            st["vel"] *= max(0.12, base_damp * (1.0 - 0.55 * settle_t))
             ci = st["cloth_idx"]
             if len(ci):
                 free = np.maximum(0.0, 1.0 - st["pin_w"][ci])
@@ -386,24 +392,13 @@ def run_python_multilayer_substeps(
             for _ in range(5):
                 if len(st["seam_pairs"]):
                     a_seam = (((1.0 - st["layer"].seam_stiffness) ** 2) * 0.004) / dt2
-                    proj_dist_fn(
-                        st["x"], st["seam_pairs"], st["seam_lens"], st["inv_mass"], a_seam,
-                        lam_acc=lam_seam, clamp_lo=0.0, clamp_hi=1.02, strain_boost=1.15,
-                    )
-                proj_dist_fn(
-                    st["x"], st["cloth_edges"], st["rest_lens"], st["inv_mass"], a_s,
-                    lam_acc=lam_s, strain_boost=1.0 + 0.15 * s_k,
-                )
+                    proj_dist_fn(st["x"], st["seam_pairs"], st["seam_lens"], st["inv_mass"], a_seam, lam_acc=lam_seam, clamp_lo=0.0, clamp_hi=1.02, strain_boost=1.15)
+                proj_dist_fn(st["x"], st["cloth_edges"], st["rest_lens"], st["inv_mass"], a_s, lam_acc=lam_s, strain_boost=1.0 + 0.15 * s_k)
                 if len(st["bend_pairs"]) and b_k > 0.02:
-                    proj_dist_fn(
-                        st["x"], st["bend_pairs"], st["bend_lens"], st["inv_mass"], a_b,
-                        lam_acc=lam_b, clamp_lo=0.82, clamp_hi=1.18, strain_boost=1.0 + 0.15 * b_k,
-                    )
+                    proj_dist_fn(st["x"], st["bend_pairs"], st["bend_lens"], st["inv_mass"], a_b, lam_acc=lam_b, clamp_lo=0.82, clamp_hi=1.18, strain_boost=1.0 + 0.15 * b_k)
             if self_collision and step % 2 == 0:
                 sep_self = max(0.0012, st["phys"]["thickness_m"] * 1.45)
-                sc_n, sc_trunc = spatial_hash_self_collision(
-                    st["x"], ci, st["excl_adj"], sep_self, st["inv_mass"], return_stats=True,
-                )
+                sc_n, sc_trunc = spatial_hash_self_collision(st["x"], ci, st["excl_adj"], sep_self, st["inv_mass"], return_stats=True)
                 self_pairs_total += sc_n
                 self_pairs_truncated = self_pairs_truncated or sc_trunc
 
@@ -442,11 +437,15 @@ def run_python_multilayer_substeps(
         finally:
             close_indices_fn(step_idx)
 
+        check_2step = bool(self_collision and step >= 2 and (step % 2 == 0))
         for st in states:
             st["vel"] = st["x"] - st["prev"]
             if len(st["cloth_idx"]):
-                max_disp = max(max_disp, float(np.max(np.linalg.norm(st["vel"][st["cloth_idx"]], axis=1))))
-        if step + 1 >= min_settle and max_disp < eps_m:
+                ci = st["cloth_idx"]
+                max_disp = max(max_disp, float(np.max(np.linalg.norm(st["vel"][ci], axis=1))))
+                if check_2step and "prev2" in st:
+                    max_disp_2step = max(max_disp_2step, float(np.max(np.linalg.norm(st["x"][ci] - st["prev2"][ci], axis=1))))
+        if step + 1 >= min_settle and (max_disp < eps_m or (check_2step and max_disp_2step < eps_m and max_disp < 4.0 * eps_m)):
             converged = True
             break
 

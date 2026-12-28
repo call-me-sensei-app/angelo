@@ -519,6 +519,7 @@ if(WITH_PYTHON)
   # this list and checks it by installing.
   set(ANGELO_RUNTIME_SCRIPTS
     angelo_cli.py
+    angelo_convert.py
     angelo_headless.py
     angelo_headless_app.py
     angelo_mcp.py
@@ -674,6 +675,26 @@ if(WITH_PYTHON)
       unset(_gpusim_oa_file)
     endif()
     unset(ANGELO_GPUSIM_INSTALL_DIR)
+  endif()
+
+  # Angelo's native cross-platform TreeGen procedural botany, rock, turf, soil & water PBR bridge library.
+  if(TARGET bf_intern_angelo_treegen)
+    if(WITH_INSTALL_PORTABLE OR WITH_PYTHON_MODULE)
+      set(ANGELO_TG_INSTALL_DIR "${TARGETDIR_LIB}")
+    else()
+      set(ANGELO_TG_INSTALL_DIR "${TARGETDIR_VER_LIBS}/scripts/addons_core/angelo_agent")
+    endif()
+    if(GLTF_BRIDGE_RPATH)
+      set_target_properties(bf_intern_angelo_treegen PROPERTIES
+        BUILD_WITH_INSTALL_RPATH TRUE
+        INSTALL_RPATH "${GLTF_BRIDGE_RPATH}"
+      )
+    endif()
+    install(
+      PROGRAMS $<TARGET_FILE:bf_intern_angelo_treegen>
+      DESTINATION ${ANGELO_TG_INSTALL_DIR}
+    )
+    unset(ANGELO_TG_INSTALL_DIR)
   endif()
 
   unset(GLTF_BRIDGE_INSTALL_DIR)
@@ -1153,6 +1174,35 @@ if(UNIX AND NOT APPLE)
         ${PYTHON_LIBPATH}
         ${TARGETDIR_VER}/python
       )
+      # When linking an external ABI-compatible cp313 runtime (e.g. ~/.compiler-toolchain/cpython),
+      # preserve Blender's precompiled LIBDIR site-packages and any required stdlib lib-dynload
+      # extensions (e.g. _lzma, _bz2, _sqlite3, _ssl) omitted from the external runtime.
+      if(NOT "${PYTHON_LIBPATH}" STREQUAL "${LIBDIR}/python/lib" AND
+         EXISTS "${LIBDIR}/python/lib/python${PYTHON_VERSION}/site-packages")
+        install_dir(
+          ${LIBDIR}/python/lib/python${PYTHON_VERSION}/site-packages
+          ${TARGETDIR_VER}/python/lib/python${PYTHON_VERSION}
+        )
+      endif()
+      if(NOT "${PYTHON_LIBPATH}" STREQUAL "${LIBDIR}/python/lib" AND
+         EXISTS "${LIBDIR}/python/lib/python${PYTHON_VERSION}/lib-dynload")
+        foreach(_py_req_mod _lzma _bz2 _sqlite3 _ssl _hashlib _ctypes zlib)
+          file(GLOB _ext_mod_found "${PYTHON_LIBPATH}/python${PYTHON_VERSION}/lib-dynload/${_py_req_mod}.cpython-*.so")
+          if(NOT _ext_mod_found)
+            file(GLOB _libdir_mod_found "${LIBDIR}/python/lib/python${PYTHON_VERSION}/lib-dynload/${_py_req_mod}.cpython-*.so")
+            if(_libdir_mod_found)
+              message(STATUS "Angelo Python: preserving ${_py_req_mod} from LIBDIR (missing in external PYTHON_LIBPATH)")
+              install(
+                FILES ${_libdir_mod_found}
+                DESTINATION ${TARGETDIR_VER}/python/lib/python${PYTHON_VERSION}/lib-dynload
+              )
+            endif()
+          endif()
+        endforeach()
+        unset(_py_req_mod)
+        unset(_ext_mod_found)
+        unset(_libdir_mod_found)
+      endif()
     else()
       # System libraries.
       install(
@@ -2200,7 +2250,8 @@ elseif(APPLE)
       ${TARGETDIR_VER}/python/lib
     )
     # When linking an external ABI-compatible cp313 runtime (e.g. ~/.compiler-toolchain/cpython),
-    # preserve Blender's precompiled LIBDIR site-packages (numpy, OIIO, OCIO, USD, OpenVDB, etc.).
+    # preserve Blender's precompiled LIBDIR site-packages (numpy, OIIO, OCIO, USD, OpenVDB, etc.)
+    # and any required stdlib lib-dynload extensions (e.g. _lzma) omitted from the external runtime.
     if(DEFINED LIBDIR AND
        NOT "${PYTHON_LIBPATH}" STREQUAL "${LIBDIR}/python/lib" AND
        EXISTS "${LIBDIR}/python/lib/python${PYTHON_VERSION}/site-packages")
@@ -2208,6 +2259,26 @@ elseif(APPLE)
         ${LIBDIR}/python/lib/python${PYTHON_VERSION}/site-packages
         ${TARGETDIR_VER}/python/lib/python${PYTHON_VERSION}
       )
+    endif()
+    if(DEFINED LIBDIR AND
+       NOT "${PYTHON_LIBPATH}" STREQUAL "${LIBDIR}/python/lib" AND
+       EXISTS "${LIBDIR}/python/lib/python${PYTHON_VERSION}/lib-dynload")
+      foreach(_py_req_mod _lzma _bz2 _sqlite3 _ssl _hashlib _ctypes zlib)
+        file(GLOB _ext_mod_found "${PYTHON_LIBPATH}/python${PYTHON_VERSION}/lib-dynload/${_py_req_mod}.cpython-*.so")
+        if(NOT _ext_mod_found)
+          file(GLOB _libdir_mod_found "${LIBDIR}/python/lib/python${PYTHON_VERSION}/lib-dynload/${_py_req_mod}.cpython-*.so")
+          if(_libdir_mod_found)
+            message(STATUS "Angelo Python: preserving ${_py_req_mod} from LIBDIR (missing in external PYTHON_LIBPATH)")
+            install(
+              FILES ${_libdir_mod_found}
+              DESTINATION ${TARGETDIR_VER}/python/lib/python${PYTHON_VERSION}/lib-dynload
+            )
+          endif()
+        endif()
+      endforeach()
+      unset(_py_req_mod)
+      unset(_ext_mod_found)
+      unset(_libdir_mod_found)
     endif()
 
     # Install Python executable.
@@ -2561,6 +2632,12 @@ if((DEFINED LIBDIR) AND TARGETDIR_LIB)
         DEBUG
       )
     endif()
+    # Stage optional native OpenCASCADE helper DLLs (built by build_occt_helper_windows.ps1) into
+    # CPack/WiX staging so windows_sign_staging.cmake signs them and the shipped .msi includes lib/occt.
+    install(DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>/lib/occt"
+      DESTINATION "lib"
+      OPTIONAL
+    )
   endif()
 endif()
 

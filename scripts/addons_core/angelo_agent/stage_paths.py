@@ -277,7 +277,7 @@ def _runs_python(start, path, memo, decls=None):
         if prop is not None and getattr(prop, "is_runtime", False):
             if skips_fingerprint_read(prop):
                 raise python_read_refusal(rna.identifier, token)
-            if python_callbacks(rna, token):
+            if python_callbacks(rna, token, cls=type(holder)):
                 return True
             # A named lookup runs the collection item's RNA nameproperty getter implicitly.
             # A Python-defined collection does not prove that lookup callback-free merely
@@ -287,20 +287,28 @@ def _runs_python(start, path, memo, decls=None):
     return False
 
 
-def python_callbacks(rna, name):
+def python_callbacks(rna, name, *, cls=None):
     """Whether the Python-defined property ``name`` of RNA type ``rna`` has a getter, setter or value-transform callback: read from the
     ``bpy.props`` definition its class keeps (a class annotation, or the deferred property a type was given);
     True when that definition cannot be found (it is not proven stored)."""
     owner = rna
     while owner is not None:
-        cls = getattr(getattr(_bpy(), "types", None), owner.identifier, None)
-        definition = (getattr(cls, "__annotations__", None) or {}).get(name) if cls is not None else None
-        if definition is None and cls is not None:
-            definition = cls.__dict__.get(name) if hasattr(cls, "__dict__") else None
+        owner_cls = getattr(getattr(_bpy(), "types", None), owner.identifier, None)
+        definition = (getattr(owner_cls, "__annotations__", None) or {}).get(name) if owner_cls is not None else None
+        if definition is None and owner_cls is not None:
+            definition = owner_cls.__dict__.get(name) if hasattr(owner_cls, "__dict__") else None
         keywords = getattr(definition, "keywords", None)
         if isinstance(keywords, dict):
             return any(keywords.get(key) for key in ("get", "set", "get_transform", "set_transform"))
         owner = getattr(owner, "base", None)
+    if cls is not None:
+        for base in getattr(cls, "__mro__", (cls,)):
+            definition = (getattr(base, "__annotations__", None) or {}).get(name)
+            if definition is None and hasattr(base, "__dict__"):
+                definition = base.__dict__.get(name)
+            keywords = getattr(definition, "keywords", None)
+            if isinstance(keywords, dict):
+                return any(keywords.get(key) for key in ("get", "set", "get_transform", "set_transform"))
     return True
 
 

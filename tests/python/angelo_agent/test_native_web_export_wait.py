@@ -390,6 +390,47 @@ class AgentPendingTests(unittest.TestCase):
         self.assertEqual((result["error_code"], publication.calls), ("VALIDATION", [("discard",)]))
         job.release.set()
 
+    def test_background_operator_waits_synchronously_even_when_window_is_present(self):
+        """Issue #10: in Blender -b background mode, context.window is non-None; execute() must still wait."""
+        import bpy
+        bpy.types.Operator = type("Operator", (), {})
+        io_utils = SimpleNamespace(ExportHelper=type("ExportHelper", (), {}))
+        bpy.app.background = True
+        job = stalled_job()
+
+        def finish_soon():
+            job.done.set()
+
+        timer = threading.Timer(0.05, finish_soon)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        self.addCleanup(job.release.set)
+
+        def write(require):
+            if require and not job.done.is_set():
+                raise EnvironmentPending(job)
+            return dict(report("ready"), budget={"bytes": 128, "triangles": 12, "draw_calls": 1,
+                                                 "textures": {"count": 0}})
+
+        pending = PendingExport(write, "Sky")
+        with mock.patch.dict(sys.modules, {"bpy_extras.io_utils": io_utils}):
+            from angelo_agent import web_export, web_export_ui
+            op = object.__new__(web_export_ui.ANGELO_OT_web_export)
+            op.filepath, op.meshes, op.textures, op.merge = "/tmp/out.glb", "AUTO", "AUTO", True
+            op.selection_only, op.baked_materials = False, True
+            reports = []
+            op.report = lambda kind, msg: reports.append((kind, msg))
+            wm = mock.MagicMock()
+            ctx = SimpleNamespace(window=mock.MagicMock(), scene=mock.MagicMock(),
+                                  view_layer=mock.MagicMock(), workspace=mock.MagicMock(), window_manager=wm)
+            with mock.patch.object(web_export, "pending_export", return_value=pending), \
+                    mock.patch("angelo_agent.edit_tool_hold.running", return_value=False):
+                outcome = web_export_ui.ANGELO_OT_web_export.execute(op, ctx)
+        self.assertEqual(outcome, {'FINISHED'})
+        wm.modal_handler_add.assert_not_called()
+        wm.event_timer_add.assert_not_called()
+        self.assertTrue(any(kind == {'INFO'} for kind, _ in reports))
+
 
 if __name__ == "__main__":
     unittest.main()

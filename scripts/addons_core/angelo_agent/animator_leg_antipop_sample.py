@@ -40,7 +40,7 @@ def _sample_ik_target_world(armature, leg, mw):
     return mw @ (armature.pose.bones[leg["lower"]].tail if leg.get("end_is_lower_tail") else armature.pose.bones[leg["end"]].head)
 
 
-def _sample_leg_state(scene, armature, rig_info, frames, *, need_controls=False, need_fk=False):
+def _sample_leg_state(scene, armature, rig_info, frames, *, need_controls=False, need_fk=False, force_scene_eval=False):
     """Single-pass evaluation collecting joints, pose-scaled lengths, targets, and optional controls."""
     leg_specs = rig_info["legs"]
     pelvis_ctrl = rig_info["pelvis_ctrl"]
@@ -48,7 +48,7 @@ def _sample_leg_state(scene, armature, rig_info, frames, *, need_controls=False,
     pb = armature.pose.bones
 
     plain_reader = None
-    if rig_info["rig_mode"] == "FK" and rig_pose_write.PlainPoses.plain(armature):
+    if not force_scene_eval and rig_info["rig_mode"] == "FK" and rig_pose_write.PlainPoses.plain(armature):
         plain_reader = rig_pose_write.PlainPoses(armature)
 
     fk_chain_bones = set()
@@ -86,6 +86,13 @@ def _sample_leg_state(scene, armature, rig_info, frames, *, need_controls=False,
     pelvis_rows, fk_ancestors_rows, mw_rows = [], [], []
     eff_rows = {leg["side"]: [] for leg in leg_specs}
     fk_rows = {leg["side"]: [] for leg in leg_specs}
+    fk_base_locals = {}
+    if need_fk:
+        for leg in leg_specs:
+            if leg["mode"] == "FK":
+                for bn in (leg["upper"], leg["lower"], leg["end"]):
+                    if bn in pb and bn not in fk_base_locals:
+                        fk_base_locals[bn] = []
     rest_ankle_z = {leg["side"]: None for leg in leg_specs}
 
     for idx, f in enumerate(frames):
@@ -121,6 +128,15 @@ def _sample_leg_state(scene, armature, rig_info, frames, *, need_controls=False,
                 fk_ancestors_rows.append({bn: pose_mats[bn].copy() for bn in fk_chain_bones})
             else:
                 fk_ancestors_rows.append({bn: pb[bn].matrix.copy() for bn in fk_chain_bones})
+        if need_fk and fk_base_locals:
+            for bn in fk_base_locals:
+                p_b = pb[bn]
+                fk_base_locals[bn].append({
+                    "loc": tuple(float(v) for v in p_b.location),
+                    "rotation_quaternion": tuple(float(v) for v in p_b.rotation_quaternion),
+                    "rotation_euler": tuple(float(v) for v in p_b.rotation_euler),
+                    "rotation_axis_angle": tuple(float(v) for v in p_b.rotation_axis_angle),
+                })
 
         for leg in leg_specs:
             side = leg["side"]
@@ -177,6 +193,7 @@ def _sample_leg_state(scene, armature, rig_info, frames, *, need_controls=False,
         "hip_tracks": hip_tracks, "knee_tracks": knee_tracks, "ankle_tracks": ankle_tracks,
         "target_ankle_tracks": target_ankle_tracks, "upper_lens": upper_lens, "lower_lens": lower_lens,
         "pelvis_rows": pelvis_rows, "eff_rows": eff_rows, "fk_rows": fk_rows,
+        "fk_base_locals": fk_base_locals,
         "fk_ancestors_rows": fk_ancestors_rows, "mw_rows": mw_rows, "rest_ankle_z": rest_ankle_z,
     }
 
@@ -266,6 +283,98 @@ def _recompute_fk_leg_matrices(mw, leg_sample, pelvis_delta_w, ankle_goal_w, l1,
 
     mw_inv = mw.inverted_safe()
     return {"upper": mw_inv @ m_u_new_w, "lower": mw_inv @ m_l_new_w, "end": mw_inv @ m_e_new_w}
+
+
+def _collect_fk_leg_targets(armature, frames, sample, fk_legs, fk_writes, pelvis_ctrl, stance_by_side):
+    """Solve dense per-frame FK bone local transforms without mutating curves; returns ``(targets_by_bone, spans)``."""
+    fk_deltas, soft_ankles_map, fk_mask = fk_writes
+    spans = _active_spans(fk_mask, pad=1)
+    hints_by_side = {
+        leg["side"]: _smooth_fk_bend_hints(
+            sample["fk_rows"][leg["side"]], sample["upper_lens"][leg["side"]], sample["lower_lens"][leg["side"]],
+        )
+        for leg in fk_legs
+    }
+    keyed_bones = []
+    for leg in fk_legs:
+        for bn in (leg["upper"], leg["lower"], leg["end"]):
+            if bn not in keyed_bones:
+                keyed_bones.append(bn)
+    saved_pose = {
+        bn: (
+            armature.pose.bones[bn].location.copy(),
+            armature.pose.bones[bn].rotation_quaternion.copy(),
+            armature.pose.bones[bn].rotation_euler.copy(),
+            tuple(armature.pose.bones[bn].rotation_axis_angle),
+        )
+        for bn in keyed_bones
+    }
+    fk_collector = rig_pose_write.Keys(armature, scale=False)
+    try:
+        for idx, f in enumerate(frames):
+            d_w = Vector(fk_deltas[idx])
+            mw = sample["mw_rows"][idx]
+            d_arm = mw.inverted_safe().to_3x3() @ d_w
+            des = {}
+            if sample["fk_ancestors_rows"]:
+                for anc_name, anc_mat in sample["fk_ancestors_rows"][idx].items():
+                    m_adj = anc_mat.copy()
+                    if pelvis_ctrl and (anc_name == pelvis_ctrl or _is_ancestor(armature, pelvis_ctrl, anc_name)):
+                        m_adj.translation = m_adj.translation + d_arm
+                    des[anc_name] = m_adj
+            for leg in fk_legs:
+                side = leg["side"]
+                row = sample["fk_rows"][side][idx]
+                l1_f, l2_f = sample["upper_lens"][side][idx], sample["lower_lens"][side][idx]
+                if soft_ankles_map is not None:
+                    ankle_goal = Vector(soft_ankles_map[side][idx])
+                else:
+                    w_fk = float(stance_by_side[side][idx])
+                    ankle_goal = row["ankle_w"] + d_w * (1.0 - w_fk)
+                mats = _recompute_fk_leg_matrices(mw, row, d_w, ankle_goal, l1_f, l2_f, hints_by_side[side][idx])
+                des[leg["upper"]], des[leg["lower"]] = mats["upper"], mats["lower"]
+                if not leg.get("end_is_lower_tail"):
+                    des[leg["end"]] = mats["end"]
+                if sample["fk_ancestors_rows"]:
+                    mw_inv = mw.inverted_safe()
+                    orig_u_inv = (mw_inv @ row["m_u_w"]).inverted_safe()
+                    orig_l_inv = (mw_inv @ row["m_l_w"]).inverted_safe()
+                    for anc_name, anc_mat in sample["fk_ancestors_rows"][idx].items():
+                        if anc_name in (leg["upper"], leg["lower"], leg["end"]):
+                            continue
+                        if _is_ancestor(armature, leg["lower"], anc_name):
+                            des[anc_name] = mats["lower"] @ (orig_l_inv @ anc_mat)
+                        elif _is_ancestor(armature, leg["upper"], anc_name):
+                            des[anc_name] = mats["upper"] @ (orig_u_inv @ anc_mat)
+            rig_pose_write.write(armature, des, f, keyed=keyed_bones, keys=fk_collector)
+    finally:
+        for bn, (loc0, q0, e0, aa0) in saved_pose.items():
+            pb_b = armature.pose.bones[bn]
+            pb_b.location, pb_b.rotation_quaternion, pb_b.rotation_euler, pb_b.rotation_axis_angle = loc0, q0, e0, aa0
+
+    by_bone = {}
+    for bn in keyed_bones:
+        pb = armature.pose.bones[bn]
+        rpath = rig_pose_write.ROTATION_PATH.get(pb.rotation_mode, "rotation_euler")
+        n_r = 4 if pb.rotation_mode in ("QUATERNION", "AXIS_ANGLE") else 3
+        loc_dp = pb.path_from_id("location")
+        rot_dp = pb.path_from_id(rpath)
+        entry = {"rot_path": rpath}
+        if not pb.bone.use_connect:
+            loc_cols = [
+                {int(round(fr)): val for fr, val in fk_collector.points.get((loc_dp, ax, bn), ())}
+                for ax in range(3)
+            ]
+            if all(len(c) == len(frames) for c in loc_cols):
+                entry["location"] = [tuple(loc_cols[ax][f] for ax in range(3)) for f in frames]
+        rot_cols = [
+            {int(round(fr)): val for fr, val in fk_collector.points.get((rot_dp, ax, bn), ())}
+            for ax in range(n_r)
+        ]
+        if all(len(c) == len(frames) for c in rot_cols):
+            entry[rpath] = [tuple(rot_cols[ax][f] for ax in range(n_r)) for f in frames]
+        by_bone[bn] = entry
+    return by_bone, spans
 
 
 def _write_fk_leg_spans(

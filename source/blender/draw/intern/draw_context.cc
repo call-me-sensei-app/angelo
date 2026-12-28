@@ -2307,6 +2307,13 @@ void DRW_draw_render_loop_offscreen(Depsgraph *depsgraph,
   /* Just here to avoid an assert but shouldn't be required in practice. */
   GPU_framebuffer_restore();
 
+  if (GPU_viewport_color_texture(render_viewport, 0) == nullptr) {
+    if (viewport == nullptr) {
+      GPU_viewport_free(render_viewport);
+    }
+    return;
+  }
+
   /* TODO(fclem): We might want to differentiate between render preview and offscreen render in the
    * future. The later can do progressive rendering. */
   BLI_assert(is_xr_surface == !is_image_render);

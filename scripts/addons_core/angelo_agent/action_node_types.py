@@ -20,6 +20,12 @@ from .rna_rules import PATH_PATTERN
 _principled_inputs = {
     'Base Color': COLOR, 'Metallic': number(0, 1, 0), 'Roughness': number(0, 1, .5),
     'IOR': number(1, 4, 1.5), 'Alpha': number(0, 1, 1),
+    'Subsurface Weight': number(0, 1, 0), 'Subsurface Radius': array(number(0, 100), 3, 3, [1.0, 0.2, 0.1]),
+    'Subsurface Scale': number(0, 100, 0.005),
+    'Specular IOR Level': number(0, 1, 0.5), 'Anisotropic': number(0, 1, 0),
+    'Transmission Weight': number(0, 1, 0), 'Coat Weight': number(0, 1, 0),
+    'Coat Roughness': number(0, 1, 0.03), 'Coat IOR': number(1, 4, 1.5),
+    'Sheen Weight': number(0, 1, 0),
     'Emission Color': array(number(0, 1), 4, 4, [0, 0, 0, 1]),
     'Emission Strength': number(0, 100, 0),
 }

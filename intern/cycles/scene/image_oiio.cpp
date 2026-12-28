@@ -7,6 +7,7 @@
 #include "util/image.h"
 #include "util/image_maketx.h"
 #include "util/image_metadata.h"
+#include "util/log.h"
 #include "util/path.h"
 #include "util/progress.h"
 #include "util/string.h"
@@ -393,76 +394,104 @@ bool OIIOImageLoader::load_pixels_tile(const ImageMetaData &metadata,
     return false;
   }
 
-  /* Create cached file handle if it was not created yet or it was deleted by the cache limiter. */
-  CacheHandleGuard<ImageInput> file_handle_user = texture_cache_file_handle.acquire(
-      cache_limiter_image_input, [&]() {
-        const string &filepath = get_filepath();
-        unique_ptr<ImageInput> in = unique_ptr<ImageInput>(ImageInput::create(filepath));
-        if (!in) {
-          texture_cache_file_handle_failed = true;
-          return std::unique_ptr<ImageInput>();
+  try {
+    /* Create cached file handle if it was not created yet or it was deleted by the cache limiter. */
+    CacheHandleGuard<ImageInput> file_handle_user = texture_cache_file_handle.acquire(
+        cache_limiter_image_input, [&]() {
+          try {
+            const string &filepath = get_filepath();
+            unique_ptr<ImageInput> in = unique_ptr<ImageInput>(ImageInput::create(filepath));
+            if (!in) {
+              texture_cache_file_handle_failed = true;
+              return std::unique_ptr<ImageInput>();
+            }
+
+            ImageSpec spec = ImageSpec();
+            ImageSpec config;
+            config.attribute("oiio:UnassociatedAlpha", 1);
+
+            if (!in->open(filepath, spec, config)) {
+              texture_cache_file_handle_failed = true;
+              return std::unique_ptr<ImageInput>();
+            }
+
+            return in;
+          }
+          catch (const std::exception &e) {
+            LOG_WARNING << "Image file " << get_filepath()
+                        << " threw exception while opening cached handle: " << e.what();
+            texture_cache_file_handle_failed = true;
+            return std::unique_ptr<ImageInput>();
+          }
+          catch (...) {
+            LOG_WARNING << "Image file " << get_filepath()
+                        << " threw unknown exception while opening cached handle.";
+            texture_cache_file_handle_failed = true;
+            return std::unique_ptr<ImageInput>();
+          }
+        });
+
+    if (texture_cache_file_handle_failed || !file_handle_user.get()) {
+      return false;
+    }
+
+    const int64_t width = std::max(int64_t(1), metadata.width >> miplevel);
+    const int64_t height = std::max(int64_t(1), metadata.height >> miplevel);
+
+    /* Load center pixels. */
+    bool ok = oiio_load_pixels_tile(file_handle_user.get(),
+                                    metadata,
+                                    height,
+                                    miplevel,
+                                    x,
+                                    y,
+                                    w,
+                                    h,
+                                    x_stride,
+                                    y_stride,
+                                    pixels + padding * x_stride + padding * y_stride);
+
+    /* Pad tile borders from adjacent tiles. */
+    if (padding > 0) {
+      for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+          if (i == 0 && j == 0) {
+            continue;
+          }
+          ok &= oiio_load_pixels_tile_adjacent(file_handle_user.get(),
+                                               metadata,
+                                               width,
+                                               height,
+                                               miplevel,
+                                               x,
+                                               y,
+                                               w,
+                                               h,
+                                               x_stride,
+                                               y_stride,
+                                               i,
+                                               j,
+                                               padding,
+                                               extension,
+                                               pixels);
         }
-
-        ImageSpec spec = ImageSpec();
-        ImageSpec config;
-        config.attribute("oiio:UnassociatedAlpha", 1);
-
-        if (!in->open(filepath, spec, config)) {
-          texture_cache_file_handle_failed = true;
-          return std::unique_ptr<ImageInput>();
-        }
-
-        return in;
-      });
-
-  if (texture_cache_file_handle_failed) {
-    return false;
-  }
-
-  const int64_t width = std::max(int64_t(1), metadata.width >> miplevel);
-  const int64_t height = std::max(int64_t(1), metadata.height >> miplevel);
-
-  /* Load center pixels. */
-  bool ok = oiio_load_pixels_tile(file_handle_user.get(),
-                                  metadata,
-                                  height,
-                                  miplevel,
-                                  x,
-                                  y,
-                                  w,
-                                  h,
-                                  x_stride,
-                                  y_stride,
-                                  pixels + padding * x_stride + padding * y_stride);
-
-  /* Pad tile borders from adjacent tiles. */
-  if (padding > 0) {
-    for (int j = -1; j <= 1; j++) {
-      for (int i = -1; i <= 1; i++) {
-        if (i == 0 && j == 0) {
-          continue;
-        }
-        ok &= oiio_load_pixels_tile_adjacent(file_handle_user.get(),
-                                             metadata,
-                                             width,
-                                             height,
-                                             miplevel,
-                                             x,
-                                             y,
-                                             w,
-                                             h,
-                                             x_stride,
-                                             y_stride,
-                                             i,
-                                             j,
-                                             padding,
-                                             extension,
-                                             pixels);
       }
     }
-  }
 
-  return ok;
+    return ok;
+  }
+  catch (const std::exception &e) {
+    LOG_WARNING << "Image file " << get_filepath()
+                << " threw exception while loading tile: " << e.what();
+    texture_cache_file_handle_failed = true;
+    return false;
+  }
+  catch (...) {
+    LOG_WARNING << "Image file " << get_filepath()
+                << " threw unknown exception while loading tile.";
+    texture_cache_file_handle_failed = true;
+    return false;
+  }
 }
 
 string OIIOImageLoader::name() const

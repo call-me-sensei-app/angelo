@@ -7,7 +7,8 @@ import bpy
 from bpy.app.handlers import persistent
 from bpy.props import EnumProperty, StringProperty
 
-from . import decal, decal_bake, decal_panel, decal_picture_ops, decal_preview, decal_props, decal_spec, decal_tool
+from . import (decal, decal_bake, decal_edit_ops, decal_panel, decal_picture_ops, decal_preview, decal_props,
+               decal_spec, decal_tool)
 from .ui_text import iface_, n_, plural_
 
 GONE = n_("{host} is no longer in the file")
@@ -61,7 +62,12 @@ def _start_placing(item_id, card=None):
             region = next((r for r in area.regions if r.type == 'WINDOW'), None)
             with bpy.context.temp_override(window=target, area=area, region=region), \
                     bpy.context.temp_override(scene=layer.id_data, view_layer=layer):
-                bpy.ops.angelo.decal_place('INVOKE_DEFAULT', decal=item_id)
+                proj = getattr(card, "projection", "PLANAR") if card is not None else "PLANAR"
+                ang = getattr(card, "angle", 175.0 if proj == "CONFORM" else 80.0) if card is not None else 80.0
+                crs = getattr(card, "crease", 75.0) if card is not None else 75.0
+                fade = getattr(card, "fade", 0.0) if card is not None else 0.0
+                bpy.ops.angelo.decal_place('INVOKE_DEFAULT', decal=item_id, projection=proj, angle=ang, crease=crs,
+                                           fade=min(float(fade), float(ang)))
             return None
         return None
     bpy.app.timers.register(live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(pointer), start),
@@ -327,6 +333,7 @@ def register():
     from . import chat_destinations
     decal_props.register()
     decal_tool.register()
+    decal_edit_ops.register()
     decal_panel.register()
     decal_picture_ops.register()
     for cls in CLASSES:
@@ -352,5 +359,6 @@ def unregister():
         bpy.utils.unregister_class(cls)
     decal_picture_ops.unregister()
     decal_panel.unregister()
+    decal_edit_ops.unregister()
     decal_tool.unregister()
     decal_props.unregister()

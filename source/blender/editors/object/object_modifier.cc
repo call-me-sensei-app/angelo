@@ -65,6 +65,7 @@
 #include "BKE_mesh_mapping.hh"
 #include "BKE_mesh_runtime.hh"
 #include "BKE_modifier.hh"
+#include "BKE_modifier_memory_guard.hh"
 #include "BKE_multires.hh"
 #include "BKE_object.hh"
 #include "BKE_object_angelo_frame.hh"
@@ -1018,10 +1019,15 @@ static Mesh *create_applied_mesh_for_modifier(Depsgraph *depsgraph,
       add_shapekey_layers(*mesh_temp, *mesh);
     }
 
+    bke::ModifierMemoryGuardApplyScope apply_guard;
     if (mti->modify_geometry_set) {
       bke::GeometrySet geometry_set = bke::GeometrySet::from_mesh(
           mesh_temp, bke::GeometryOwnershipType::Owned);
       mti->modify_geometry_set(md_eval, &mectx, &geometry_set);
+      if (!apply_guard.error.empty()) {
+        BKE_report(reports, RPT_ERROR, apply_guard.error.c_str());
+        return nullptr;
+      }
       if (!geometry_set.has_mesh()) {
         BKE_report(reports, RPT_ERROR, "Evaluated geometry from modifier does not contain a mesh");
         return nullptr;
@@ -1030,6 +1036,14 @@ static Mesh *create_applied_mesh_for_modifier(Depsgraph *depsgraph,
     }
     else {
       result = mti->modify_mesh(md_eval, &mectx, mesh_temp);
+      if (!apply_guard.error.empty()) {
+        BKE_report(reports, RPT_ERROR, apply_guard.error.c_str());
+        if (result != nullptr && result != mesh_temp) {
+          BKE_id_free(nullptr, result);
+        }
+        BKE_id_free(nullptr, mesh_temp);
+        return nullptr;
+      }
       if (mesh_temp != result) {
         BKE_id_free(nullptr, mesh_temp);
       }

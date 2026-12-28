@@ -39,7 +39,7 @@ ALLOWED_LOG_SUFFIXES = frozenset({".jsonl", ".log"})
 MAX_POST_PATH_LEN = 512
 MAX_LOG_ENTRY_BYTES = 8192
 
-_ALLOWED_POST_KEYS = frozenset({"save", "preview", "log"})
+_ALLOWED_POST_KEYS = frozenset({"save", "preview", "measure", "log"})
 _ALLOWED_PREVIEW_KEYS = frozenset({
     "views", "target", "targets", "shading", "resolution", "reference",
     "out", "attach", "compare", "frame",
@@ -140,13 +140,12 @@ def validate_post(post, *, rollback=False):
         raise ValueError(f"post contains unsupported key(s): {sorted(extra)}")
     out = {}
     if "save" in post:
-        save_path = _check_printable_path(post["save"], "post.save")
-        if "#" in Path(save_path).name:
-            raise ValueError("post.save must not contain '#' frame placeholders")
-        if not save_path.lower().endswith(".blend"):
-            raise ValueError("post.save must end with .blend")
-        out["save"] = save_path
-
+        if post["save"] is True: out["save"] = True
+        elif post["save"] not in (False, None):
+            save_path = _check_printable_path(post["save"], "post.save")
+            if "#" in Path(save_path).name: raise ValueError("post.save must not contain '#' frame placeholders")
+            if not save_path.lower().endswith(".blend"): raise ValueError("post.save must end with .blend")
+            out["save"] = save_path
     if "preview" in post:
         prev = post["preview"]
         if not isinstance(prev, dict):
@@ -197,6 +196,21 @@ def validate_post(post, *, rollback=False):
             clean_p["targets"] = [str(t) for t in prev["targets"]]
         out["preview"] = clean_p
 
+    if "measure" in post:
+        from . import measure_tool_spec
+        raw_m = post["measure"]
+        m_args = {"measurements": list(raw_m)} if isinstance(raw_m, list) else (dict(raw_m) if isinstance(raw_m, dict) else None)
+        if m_args is None:
+            raise ValueError("post.measure must be an object with 'measurements' or a list of measurement items")
+        _ph = "scn:" + "0" * 32 + ":1"
+        _is_al = lambda s: isinstance(s, str) and len(s) <= 33 and s.startswith("$") and s[1:].replace("_", "").isalnum()
+        _sub_item = lambda it: ({k: ([_ph if _is_al(x) else x for x in v] if k == "targets" and isinstance(v, list)
+                                     else (_ph if k in ("target", "target_b") and _is_al(v) else v))
+                                 for k, v in it.items()} if isinstance(it, dict) else it)
+        _checked = dict(m_args, measurements=[_sub_item(it) for it in m_args["measurements"]]) if isinstance(m_args.get("measurements"), list) else m_args
+        measure_tool_spec.validate_measure("angelo_measure", _checked)
+        out["measure"] = m_args
+
     if "log" in post:
         log = post["log"]
         if not isinstance(log, dict):
@@ -238,17 +252,23 @@ def run_post(post, *, window=None, workspace_root=None, call_view=None,
 
     if "save" in spec:
         try:
-            dest = _resolve_confined(spec["save"], _ensure_root(), allow_existing=False, label="post.save")
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            if callable(save_fn):
-                save_fn(dest)
+            if spec["save"] is True:
+                if callable(save_fn): save_fn(None)
+                else:
+                    import bpy
+                    if not bpy.data.filepath: raise RuntimeError("post.save=true requires an open .blend path")
+                    bpy.ops.wm.save_mainfile()
+                receipt["save"] = {"saved_current": True}
             else:
-                if threading.current_thread() is not threading.main_thread():
-                    raise RuntimeError("post.save must run on Blender's main thread")
-                import bpy
-                bpy.ops.wm.save_as_mainfile(filepath=str(dest), copy=True)
-            saved_blend_path = str(dest)
-            receipt["save"] = {"path": saved_blend_path, "bytes": dest.stat().st_size if dest.is_file() else 0}
+                dest = _resolve_confined(spec["save"], _ensure_root(), allow_existing=False, label="post.save")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if callable(save_fn): save_fn(dest)
+                else:
+                    if threading.current_thread() is not threading.main_thread(): raise RuntimeError("post.save must run on Blender's main thread")
+                    import bpy
+                    bpy.ops.wm.save_as_mainfile(filepath=str(dest), copy=True)
+                saved_blend_path = str(dest)
+                receipt["save"] = {"path": saved_blend_path, "bytes": dest.stat().st_size if dest.is_file() else 0}
             receipt["completed"].append("save")
         except Exception as exc:  # noqa: BLE001
             receipt.update(ok=False, failed_step="save", error=f"post.save failed: {exc}")
@@ -404,6 +424,24 @@ def run_post(post, *, window=None, workspace_root=None, call_view=None,
             receipt["completed"].append("preview")
         except Exception as exc:  # noqa: BLE001
             receipt.update(ok=False, failed_step="preview", error=f"post.preview failed: {exc}")
+            return receipt
+
+    if "measure" in spec:
+        try:
+            from . import measure_tool_ops, measure_tool_spec
+            amap = alias_map or {}
+            _sub_it = lambda it: ({k: ([amap.get(x, x) if isinstance(x, str) else x for x in v] if k == "targets" and isinstance(v, list)
+                                       else (amap.get(v, v) if k in ("target", "target_b") and isinstance(v, str) else v))
+                                   for k, v in it.items()} if isinstance(it, dict) else it)
+            raw_spec = spec["measure"]
+            subbed = dict(raw_spec, measurements=[_sub_it(it) for it in raw_spec.get("measurements") or ()])
+            m_args = measure_tool_spec.validate_measure("angelo_measure", subbed)
+            if window is None:
+                raise RuntimeError("post.measure requires an active Blender window")
+            receipt["measure"] = measure_tool_ops.execute(window, m_args)
+            receipt["completed"].append("measure")
+        except Exception as exc:  # noqa: BLE001
+            receipt.update(ok=False, failed_step="measure", error=f"post.measure failed: {exc}")
             return receipt
 
     if "log" in spec:

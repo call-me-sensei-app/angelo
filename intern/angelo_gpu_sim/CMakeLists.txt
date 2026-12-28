@@ -4,13 +4,35 @@
 
 set(SRC
   angelo_gpu_sim_api.h
+  angelo_mars_forge_api.h
+  angelo_mars_spatial_api.h
+  angelo_jupiter_render_api.h
+  angelo_jupiter_geom_api.h
   gpu_sim_internal.h
   gpu_sim_parallel.hh
   gpu_sim_cpu.cpp
   gpu_sim_ext_cpu.cpp
   gpu_sim_v31_cpu.cpp
+  gpu_sim_v40_cpu.cpp
+  gpu_sim_v40_brush_cpu.cpp
+  gpu_sim_v40_brush_resolve_cpu.cpp
+  gpu_sim_mars_forge.cpp
+  gpu_sim_mars_spatial.cpp
+  gpu_sim_jupiter_render.cpp
+  gpu_sim_jupiter_geom.cpp
   gpu_sim_plugin_loader.cpp
 )
+
+set(_angelo_brush_srcs gpu_sim_v40_brush_cpu.cpp gpu_sim_v40_brush_resolve_cpu.cpp)
+if(MSVC)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    set_source_files_properties(${_angelo_brush_srcs} PROPERTIES COMPILE_OPTIONS "/fp:precise;/clang:-ffp-contract=off")
+  else()
+    set_source_files_properties(${_angelo_brush_srcs} PROPERTIES COMPILE_OPTIONS "/fp:precise")
+  endif()
+else()
+  set_source_files_properties(${_angelo_brush_srcs} PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-fast-math")
+endif()
 
 option(ANGELO_GPU_SIM_ENABLE_CUDA "Build optional CUDA GPU simulation backend when CUDAToolkit is available" OFF)
 option(ANGELO_GPU_SIM_ENABLE_HIP "Build optional AMD HIP/ROCm GPU simulation companion plugin when HIP is available" OFF)
@@ -20,14 +42,27 @@ find_package(CUDAToolkit QUIET)
 
 set(_angelo_gpusim_cuda_enabled FALSE)
 set(_angelo_gpusim_cuda_obj "")
+set(_angelo_gpusim_mars_cuda_obj "")
+set(_angelo_gpusim_jupiter_render_cuda_obj "")
+set(_angelo_gpusim_jupiter_geom_cuda_obj "")
 
 if(APPLE)
   list(APPEND SRC
     gpu_sim_metal_shaders.h
     gpu_sim_metal.mm
+    gpu_sim_mars_metal_shaders.h
+    gpu_sim_mars_metal.mm
+    gpu_sim_jupiter_render_metal_shaders.h
+    gpu_sim_jupiter_render_metal.mm
+    gpu_sim_jupiter_geom_metal_shaders.h
+    gpu_sim_jupiter_geom_metal.mm
   )
-  set_source_files_properties(gpu_sim_metal.mm PROPERTIES
-    COMPILE_FLAGS "-fobjc-arc"
+  set_source_files_properties(
+    gpu_sim_metal.mm
+    gpu_sim_mars_metal.mm
+    gpu_sim_jupiter_render_metal.mm
+    gpu_sim_jupiter_geom_metal.mm
+    PROPERTIES COMPILE_FLAGS "-fobjc-arc"
   )
 elseif(ANGELO_GPU_SIM_ENABLE_CUDA AND CUDAToolkit_FOUND)
   set(_nvcc_bin "")
@@ -81,6 +116,81 @@ elseif(ANGELO_GPU_SIM_ENABLE_CUDA AND CUDAToolkit_FOUND)
       # Run nvcc inside a Utility project so VS ClangCL's Directory.Build.targets
       # strips Clang's internal headers (vadefs.h #include_next) from cl.exe's INCLUDE.
       add_custom_target(bf_intern_angelo_gpu_sim_cuda_obj DEPENDS "${_angelo_gpusim_cuda_obj}")
+      set(_angelo_gpusim_mars_cuda_obj "${CMAKE_CURRENT_BINARY_DIR}/gpu_sim_mars_cuda.obj")
+      add_custom_command(
+        OUTPUT "${_angelo_gpusim_mars_cuda_obj}"
+        COMMAND "${_nvcc_bin}"
+          -c -O3 -std=c++17
+          -DANGELO_GPUSIM_HAS_CUDA=1
+          -ccbin "${_msvc_cl}"
+          -Xcompiler "${_nvcc_host_flags}"
+          -gencode arch=compute_75,code=sm_75
+          -gencode arch=compute_80,code=sm_80
+          -gencode arch=compute_86,code=sm_86
+          -gencode arch=compute_89,code=sm_89
+          -gencode arch=compute_90,code=sm_90
+          -gencode arch=compute_90,code=compute_90
+          -I "${CMAKE_CURRENT_SOURCE_DIR}"
+          "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_mars_cuda.cu"
+          -o "${_angelo_gpusim_mars_cuda_obj}"
+        DEPENDS
+          "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_mars_cuda.cu"
+          "${CMAKE_CURRENT_SOURCE_DIR}/angelo_mars_forge_api.h"
+          "${CMAKE_CURRENT_SOURCE_DIR}/angelo_gpu_sim_api.h"
+        COMMENT "Compiling CUDA Mars Forge/SDF/RPN silicon kernels (nvcc)"
+        VERBATIM
+      )
+      add_custom_target(bf_intern_angelo_gpu_sim_mars_cuda_obj DEPENDS "${_angelo_gpusim_mars_cuda_obj}")
+      set(_angelo_gpusim_jupiter_render_cuda_obj "${CMAKE_CURRENT_BINARY_DIR}/gpu_sim_jupiter_render_cuda.obj")
+      add_custom_command(
+        OUTPUT "${_angelo_gpusim_jupiter_render_cuda_obj}"
+        COMMAND "${_nvcc_bin}"
+          -c -O3 -std=c++17
+          -DANGELO_GPUSIM_HAS_CUDA=1
+          -ccbin "${_msvc_cl}"
+          -Xcompiler "${_nvcc_host_flags}"
+          -gencode arch=compute_75,code=sm_75
+          -gencode arch=compute_80,code=sm_80
+          -gencode arch=compute_86,code=sm_86
+          -gencode arch=compute_89,code=sm_89
+          -gencode arch=compute_90,code=sm_90
+          -gencode arch=compute_90,code=compute_90
+          -I "${CMAKE_CURRENT_SOURCE_DIR}"
+          "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_jupiter_render_cuda.cu"
+          -o "${_angelo_gpusim_jupiter_render_cuda_obj}"
+        DEPENDS
+          "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_jupiter_render_cuda.cu"
+          "${CMAKE_CURRENT_SOURCE_DIR}/angelo_jupiter_render_api.h"
+          "${CMAKE_CURRENT_SOURCE_DIR}/angelo_gpu_sim_api.h"
+        COMMENT "Compiling CUDA JUPITER-01..03 Render silicon kernels (nvcc)"
+        VERBATIM
+      )
+      add_custom_target(bf_intern_angelo_gpu_sim_jupiter_render_cuda_obj DEPENDS "${_angelo_gpusim_jupiter_render_cuda_obj}")
+      set(_angelo_gpusim_jupiter_geom_cuda_obj "${CMAKE_CURRENT_BINARY_DIR}/gpu_sim_jupiter_geom_cuda.obj")
+      add_custom_command(
+        OUTPUT "${_angelo_gpusim_jupiter_geom_cuda_obj}"
+        COMMAND "${_nvcc_bin}"
+          -c -O3 -std=c++17
+          -DANGELO_GPUSIM_HAS_CUDA=1
+          -ccbin "${_msvc_cl}"
+          -Xcompiler "${_nvcc_host_flags}"
+          -gencode arch=compute_75,code=sm_75
+          -gencode arch=compute_80,code=sm_80
+          -gencode arch=compute_86,code=sm_86
+          -gencode arch=compute_89,code=sm_89
+          -gencode arch=compute_90,code=sm_90
+          -gencode arch=compute_90,code=compute_90
+          -I "${CMAKE_CURRENT_SOURCE_DIR}"
+          "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_jupiter_geom_cuda.cu"
+          -o "${_angelo_gpusim_jupiter_geom_cuda_obj}"
+        DEPENDS
+          "${CMAKE_CURRENT_SOURCE_DIR}/gpu_sim_jupiter_geom_cuda.cu"
+          "${CMAKE_CURRENT_SOURCE_DIR}/angelo_jupiter_geom_api.h"
+          "${CMAKE_CURRENT_SOURCE_DIR}/angelo_gpu_sim_api.h"
+        COMMENT "Compiling CUDA JUPITER-04..09 Geom/JIT/XPBD silicon kernels (nvcc)"
+        VERBATIM
+      )
+      add_custom_target(bf_intern_angelo_gpu_sim_jupiter_geom_cuda_obj DEPENDS "${_angelo_gpusim_jupiter_geom_cuda_obj}")
       set(_angelo_gpusim_cuda_enabled TRUE)
     endif()
   else()
@@ -94,7 +204,12 @@ elseif(ANGELO_GPU_SIM_ENABLE_CUDA AND CUDAToolkit_FOUND)
       set(CMAKE_CUDA_ARCHITECTURES "75;80;86;89;90" CACHE STRING "" FORCE)
     endif()
     enable_language(CUDA)
-    list(APPEND SRC gpu_sim_cuda.cu)
+    list(APPEND SRC
+      gpu_sim_cuda.cu
+      gpu_sim_mars_cuda.cu
+      gpu_sim_jupiter_render_cuda.cu
+      gpu_sim_jupiter_geom_cuda.cu
+    )
     set(_angelo_gpusim_cuda_enabled TRUE)
   endif()
 endif()
@@ -121,8 +236,25 @@ if(NOT APPLE AND _angelo_gpusim_cuda_enabled)
   if(_angelo_gpusim_cuda_obj)
     add_dependencies(bf_intern_angelo_gpu_sim bf_intern_angelo_gpu_sim_cuda_obj)
     target_link_libraries(bf_intern_angelo_gpu_sim PRIVATE "${_angelo_gpusim_cuda_obj}")
-  else()
-    set_target_properties(bf_intern_angelo_gpu_sim PROPERTIES CUDA_ARCHITECTURES "75;80;86;89;90")
+  endif()
+  if(_angelo_gpusim_mars_cuda_obj)
+    add_dependencies(bf_intern_angelo_gpu_sim bf_intern_angelo_gpu_sim_mars_cuda_obj)
+    target_link_libraries(bf_intern_angelo_gpu_sim PRIVATE "${_angelo_gpusim_mars_cuda_obj}")
+  endif()
+  if(_angelo_gpusim_jupiter_render_cuda_obj)
+    add_dependencies(bf_intern_angelo_gpu_sim bf_intern_angelo_gpu_sim_jupiter_render_cuda_obj)
+    target_link_libraries(bf_intern_angelo_gpu_sim PRIVATE "${_angelo_gpusim_jupiter_render_cuda_obj}")
+  endif()
+  if(_angelo_gpusim_jupiter_geom_cuda_obj)
+    add_dependencies(bf_intern_angelo_gpu_sim bf_intern_angelo_gpu_sim_jupiter_geom_cuda_obj)
+    target_link_libraries(bf_intern_angelo_gpu_sim PRIVATE "${_angelo_gpusim_jupiter_geom_cuda_obj}")
+  endif()
+  if(NOT _angelo_gpusim_cuda_obj)
+    set_target_properties(bf_intern_angelo_gpu_sim PROPERTIES
+      CUDA_STANDARD 17
+      CUDA_STANDARD_REQUIRED ON
+      CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}"
+    )
     if(UNIX)
       foreach(_angelo_pair IN LISTS ANGELO_BUILD_PATH_MAP)
         target_compile_options(bf_intern_angelo_gpu_sim PRIVATE

@@ -378,6 +378,7 @@ class ANGELO_PT_anim_sliders_popover(bpy.types.Panel):
 
     bl_idname = "ANGELO_PT_anim_sliders_popover"
     bl_label = "Animation Sliders"
+    bl_description = ""
     bl_space_type = "GRAPH_EDITOR"
     bl_region_type = "HEADER"
     bl_ui_units_x = 15

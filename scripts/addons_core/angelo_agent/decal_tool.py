@@ -18,31 +18,26 @@ import json
 import math
 
 import bpy
-import gpu
 import numpy as np
 from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProperty, FloatVectorProperty,
                        IntProperty, StringProperty)
-from bpy_extras import view3d_utils
-from gpu_extras.batch import batch_for_shader
 
-from . import decal, decal_geometry as geo, decal_images, decal_material, decal_ops, decal_preview, decal_sources
-from . import live_target
-from . import decal_spec
-from . import decal_props, decal_verify
-from . import input_policy, ui_tokens, wrapped_op_budget
+from . import (decal, decal_edit_ops, decal_geometry as geo, decal_images, decal_material, decal_ops, decal_preview,
+               decal_props, decal_sources, decal_spec, decal_tool_draw, decal_verify, input_policy,
+               live_target, wrapped_op_budget)
+from .decal_edit_ops import ANGELO_OT_decal_project_again, _measure, run  # noqa: F401  Split for 500-line budget.
+from .decal_tool_draw import CONFORM_BORDER_COLOR, PREVIEW_ALPHA  # noqa: F401  Re-exported for callers.
 from .refusal_codes import RefusalError
 from .ui_text import iface_, join, n_, plural_
 
 TITLE = n_("Decals")
 WHY = n_("Stick labels, panel lines, bolts and wear on any surface, no UVs needed")
 NEEDS_MESH = n_("Decals need an active mesh in Object Mode")
-STATUS = n_("{item}: click a surface to place | Wheel: size | Ctrl and wheel: rotate | Esc: done")
+STATUS = n_("{item} ({mode}): click to place | Wheel: size | Ctrl+Wheel: rotate | C/W: Planar/Conform | [/]: Angle | Shift+[/]: Crease | Alt+[/]: Fade | Esc: done")
 SHOWN_AS_RENDERED = n_("Material Preview shows the decals as they render")
-KEPT_AS_THEY_WERE = n_("Kept as they were (their pictures or materials can't be used now): {names}")
 FACES_AWAY = n_("That surface faces away from the decal: place it on the side you see")
 SCALE_STEP, TURN_STEP = 1.1, math.radians(15.0)
 MIN_SIZE = 1e-5   # Metres: as decal._sizes_ok.
-PREVIEW_ALPHA = 0.75
 placing = [0]   # Hand tools running now (the GUI suite waits on it; every way a tool ends lowers it).
 
 
@@ -53,40 +48,6 @@ class _Miss(Exception):
 def title(item):
     """An item's name as shown: a library item's translated, a picture's name as it is (the person's own)."""
     return item.title if item.image else iface_(item.title)
-
-
-def _measure(host, decals):
-    graph = bpy.context.evaluated_depsgraph_get()
-    return {"host": decal_verify.host_facts(host), "decals": [decal_verify.decal_facts(obj, graph) for obj in decals]}
-
-
-def run(host, parameters, facing=None):
-    """Place what ``parameters`` (the operator's, as plain values) describe on ``host``; returns (decals, checks,
-    reasons for copies that found no surface). Raises ``decal_spec.Refused`` (also when no copy found a surface), or
-    ``RefusalError`` (LIMIT_EXCEEDED) for more copies on this host than one turn places (``decal_ops.BOUND``); a
-    refusal leaves the file as it was (``decal_images.transaction``). ``facing``: a drop's view side
-    (``decal.seat``), never an operator parameter."""
-    material = parameters.get("material") or ""   # Checked before any picture is read: exactly one of that name.
-    if material:
-        decal_material.material_named(material)
-    with decal_images.transaction():   # A refusal anywhere leaves the file as it was (marks included).
-        spec = decal_spec.validate(decal_ops.to_spec(parameters), own=decal_images.own_item)
-        spec["facing"] = tuple(facing) if facing is not None and spec["at"] is not None else None
-        declaration = decal_ops.WRAPPED_OPS[0]
-        if declaration["input_bound"]:
-            triangles = decal.triangle_count(host)   # Never a whole surface read just to refuse (review N-4).
-            wrapped_op_budget.admit(declaration, decal_ops.measured(decal_spec.copies(spec), triangles), parameters)
-        before = {"host": decal_verify.host_facts(host), "decals": []}
-        made = decal.place(host, spec)
-        if not any(obj is not None for obj, _reason in made):   # Nothing placed is a refusal, never a success.
-            raise decal_spec.Refused("no decal found a surface: %s" % made[0][1] if made else "no decal was asked for")
-    decals = [obj for obj, _ in made if obj is not None]
-    after = _measure(host, decals)
-    checks = decal_ops.placement_checks(parameters, before, after)
-    for obj, facts in zip(decals, after["decals"]):
-        obj.angelo_decal.facts = json.dumps({"facts": facts, "checks": decal_ops.decal_checks(facts)},
-                                            sort_keys=True)
-    return decals, checks, [reason for _, reason in made if reason]
 
 
 def _emulate_3_button(context):
@@ -141,15 +102,75 @@ class ANGELO_OT_decal_place(bpy.types.Operator):
     mask: EnumProperty(name="Mask", items=decal_props.MASKS, default='AUTO')
     density: FloatProperty(name="Pixel Density", min=0.0, max=1e7, default=0.0,
                            description="Pictures: pixels a metre; 0 sizes them from the host")
+    projection: EnumProperty(
+        name="Projection",
+        items=getattr(decal_props, "PROJECTIONS", (
+            ('PLANAR', "Planar", "Box projection onto flat or gently curved surfaces"),
+            ('CONFORM', "Conform Wrap", "Isometric surface unfolding for pipes, bottles and corrugated walls"),
+        )),
+        default='PLANAR',
+        description="Planar box projection or Conform isometric surface unfolding",
+    )
+    angle: FloatProperty(name="Wrap Angle", min=0.0, max=180.0, soft_min=15.0, default=0.0,
+                         precision=1, step=100,
+                         description="Faces turned further than this are left out (0 = auto: 80° Planar, 175° Conform)")
+    crease: FloatProperty(name="Crease Stop", min=0.0, max=180.0, default=75.0, precision=1, step=100,
+                          description="Conform Wrap: stop wrapping across edges sharper than this angle (degrees)")
+    fade: FloatProperty(name="Facing Fade", min=0.0, max=180.0, soft_max=60.0, default=0.0,
+                        precision=1, step=100,
+                        description="Softly fade out over the last N degrees before the angle limit (0 = crisp)")
+    roughness: FloatProperty(name="Roughness", min=0.0, max=1.0, default=decal_spec.DEFAULT_ROUGHNESS,
+                             subtype='FACTOR', precision=2,
+                             description="Own Finish image decals: surface roughness override (0..1)")
+    normal_strength: FloatProperty(name="Normal Strength", min=0.0, max=10.0, soft_max=2.0,
+                                   default=decal_spec.DEFAULT_NORMAL_STRENGTH, precision=2,
+                                   description="Relief decals: normal-map intensity (0..10)")
 
     @classmethod
     def poll(cls, context):
         return context.mode == "OBJECT"
 
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.prop(self, "decal")
+        try:
+            item = self._chosen()
+        except (decal_spec.Refused, ValueError, RuntimeError):
+            item = None
+        if len(self.images) or self.decal.startswith("image:"):
+            layout.prop(self, "use")
+            layout.prop(self, "mask")
+        layout.prop(self, "projection", expand=True)
+        ang_lbl = iface_("Wrap Angle") if self.projection == 'CONFORM' else iface_("Max Facing Angle")
+        layout.prop(self, "angle", text=ang_lbl, translate=False)
+        if self.projection == 'CONFORM':
+            layout.prop(self, "crease")
+        layout.prop(self, "fade")
+        layout.prop(self, "size")
+        layout.prop(self, "rotation")
+        layout.prop(self, "opacity", slider=True)
+        if item is None or item.kind == "IMAGE":
+            layout.prop(self, "finish")
+            if self.finish == 'OWN':
+                layout.prop(self, "roughness", slider=True)
+        if item is not None and item.kind == "NORMAL":
+            layout.prop(self, "normal_strength")
+        if item is not None and item.kind == "MATERIAL":
+            layout.prop(self, "material")
+        layout.prop(self, "columns")
+        layout.prop(self, "rows")
+
     def _parameters(self):
         values = {name: (list(getattr(self, name)) if isinstance(schema.get("default"), list) else getattr(self, name))
                   for name, schema in decal_ops.PARAMETERS["properties"].items() if name != "images"}
         values["images"] = [entry.name for entry in self.images]
+        if self.angle <= 0.0 or not self.properties.is_property_set("angle"):
+            values.pop("angle", None)
+        if not self.properties.is_property_set("roughness"):
+            values.pop("roughness", None)
+        if not self.properties.is_property_set("normal_strength"):
+            values.pop("normal_strength", None)
         return values
 
     def execute(self, context):
@@ -217,6 +238,10 @@ class ANGELO_OT_decal_place(bpy.types.Operator):
         self.scale = 0.0             # The decal's height in metres; 0 until the first surface sets it.
         self.turn = self.rotation
         self.count = 0
+        if self.angle <= 0.0:
+            self.angle = decal_spec.DEFAULT_CONFORM_ANGLE if self.projection == "CONFORM" else decal_spec.DEFAULT_ANGLE
+        self._preview_cache = decal_tool_draw.HoverPreviewCache()
+        self._preview_data = (None, None, None)
         try:   # The picture under the pointer: drawn by the GPU only, made here (never in the draw).
             self.preview = decal_preview.texture(self.item, 256)[0]
         except (ImportError, RuntimeError, ValueError):   # No GPU in a background run: the outline alone.
@@ -224,8 +249,23 @@ class ANGELO_OT_decal_place(bpy.types.Operator):
         self._handle = bpy.types.SpaceView3D.draw_handler_add(self._draw, (), "WINDOW", "POST_VIEW")
         context.window_manager.modal_handler_add(self)
         placing[0] += 1
-        context.workspace.status_text_set(iface_(STATUS, item=title(self.item)))
+        self._update_status(context)
         return {"RUNNING_MODAL"}
+
+    def _sync_session(self):
+        from . import decal_card
+        decal_card.SESSION["projection"] = self.projection
+        decal_card.SESSION["angle"] = float(self.angle)
+        decal_card.SESSION["crease"] = float(self.crease)
+        decal_card.SESSION["fade"] = float(self.fade)
+
+    def _update_status(self, context):
+        fade_part = f" · {iface_('Fade')} {int(round(self.fade))}°" if self.fade > 0.5 else ""
+        if self.projection == "CONFORM":
+            mode = f"{iface_('Conform')} {int(round(self.angle))}° / {iface_('Crease')} {int(round(self.crease))}°{fade_part}"
+        else:
+            mode = f"{iface_('Planar')} {int(round(min(self.angle, 89.9)))}°{fade_part}"
+        context.workspace.status_text_set(iface_(STATUS, item=title(self.item), mode=mode))
 
     def _chosen(self):
         """The item the hand tool places: the first picture named, a picture id (``image:<id>``, the card's), a
@@ -244,9 +284,25 @@ class ANGELO_OT_decal_place(bpy.types.Operator):
         return decal_spec.resolve(self.decal) or decal_spec.LIBRARY[0]
 
     def _spec(self):
+        cap = 89.9 if self.projection == "PLANAR" else 180.0
+        raw = float(self.angle) if self.angle > 0.0 else (175.0 if self.projection == "CONFORM" else 80.0)
+        ang = min(raw, cap)
+        extra = {
+            "projection": self.projection,
+            "angle": ang,
+            "crease": float(self.crease),
+            "fade": min(float(self.fade), ang),
+            "opacity": float(self.opacity),
+            "finish": None if self.finish == "AUTO" else self.finish,
+            "material": self.material,
+        }
+        if self.properties.is_property_set("roughness"):
+            extra["roughness"] = float(self.roughness)
+        if self.properties.is_property_set("normal_strength"):
+            extra["normal_strength"] = float(self.normal_strength)
         if self.item.image:   # This very picture (its name may be shared): the item already resolved.
-            return decal_spec.validate({"images": [self.item.image]}, own=lambda *_: self.item)
-        return decal_spec.validate({"decal": self.item.id})
+            return decal_spec.validate({"images": [self.item.image], **extra}, own=lambda *_: self.item)
+        return decal_spec.validate({"decal": self.item.id, **extra})
 
     def _end(self, context):
         self._teardown(context)
@@ -259,21 +315,7 @@ class ANGELO_OT_decal_place(bpy.types.Operator):
         self._teardown(context)
 
     def _restore_shading(self, context, area_uid, prev_shading):
-        """Restore the viewport shading mode changed by ``_show_as_rendered`` if still in Material Preview."""
-        from . import live_windows
-        space = None
-        area = getattr(context, "area", None)
-        if area is not None and getattr(area, "session_uid", None) == area_uid:
-            space = getattr(context, "space_data", None) or getattr(getattr(area, "spaces", None), "active", None)
-        if space is None:
-            wm = getattr(bpy.context, "window_manager", None)
-            for _win, candidate in (live_windows.window_areas(wm) if wm is not None else ()):
-                if getattr(candidate, "session_uid", None) == area_uid:
-                    space = getattr(getattr(candidate, "spaces", None), "active", None)
-                    break
-        if space is not None and getattr(space, "type", None) == "VIEW_3D" \
-                and getattr(getattr(space, "shading", None), "type", None) == "MATERIAL":
-            space.shading.type = prev_shading
+        decal_tool_draw.restore_shading(context, area_uid, prev_shading)
 
     def _teardown(self, context):
         """Remove what ``invoke`` added, once, whatever ended the tool; a window or area that has gone is fine."""
@@ -292,27 +334,27 @@ class ANGELO_OT_decal_place(bpy.types.Operator):
         if area is not None:
             area.tag_redraw()
 
+    def _refresh_preview(self, force=False):
+        if self.hit is None or self.projection != "CONFORM" or not self.scale:
+            self._preview_data = (None, None, None)
+            return
+        host = self.hit[0]
+        if len(host.data.polygons) > decal_tool_draw._PREVIEW_MAX_HOST_TRIS:
+            self._preview_data = (None, None, None)
+            return
+        self._preview_data = self._preview_cache.get(host, self._box(), self.angle, self.crease, self.scale, force=force)
+
     def _hover(self, context, event):
-        region, view = context.region, context.region_data
-        xy = (event.mouse_region_x, event.mouse_region_y)
-        origin = view3d_utils.region_2d_to_origin_3d(region, view, xy)
-        direction = view3d_utils.region_2d_to_vector_3d(region, view, xy)
-        graph = context.evaluated_depsgraph_get()
-        start = origin
-        for _ in range(16):   # Step past decals (they sit on their hosts) to the surface itself.
-            found, location, normal, _index, obj, _matrix = context.scene.ray_cast(graph, start, direction)
-            if not found:
-                self.hit = None
-                return
-            if obj.type == "MESH" and not obj.angelo_decal.is_decal:
-                if normal.dot(direction) > 0:
-                    normal = -normal
-                self.hit = (obj, np.array(location), np.array(normal.normalized()))
-                if not self.scale:
-                    diagonal = decal.surface(obj, graph).diagonal
-                    self.scale = self._clamped(decal_spec.default_size(self.item, diagonal)[1])
-                return
-            start = location + direction * 1e-5
+        hit = decal_tool_draw.hover_raycast(context, event, self.projection)
+        if hit is None:
+            self.hit = None
+            self._preview_data = (None, None, None)
+            return
+        obj, loc, nrm, diagonal = hit
+        self.hit = (obj, loc, nrm)
+        if not self.scale:
+            self.scale = self._clamped(decal_spec.default_size(self.item, diagonal)[1])
+        self._refresh_preview(force=False)
 
     def _clamped(self, height):
         """``height`` within the sizes every placement takes (``decal._sizes_ok``), on both sides of the picture."""
@@ -353,6 +395,7 @@ class ANGELO_OT_decal_place(bpy.types.Operator):
         if not input_policy.over_region(event, context.area, context.region):
             if self.hit is not None:   # The pointer left the view: no outline, and the click is the other editor's.
                 self.hit = None
+                self._preview_data = (None, None, None)
                 context.area.tag_redraw()
             return {"PASS_THROUGH"}
         context.area.tag_redraw()
@@ -368,10 +411,40 @@ class ANGELO_OT_decal_place(bpy.types.Operator):
                 self.turn += TURN_STEP if up else -TURN_STEP
             else:
                 self.scale = self._clamped(self.scale * (SCALE_STEP if up else 1 / SCALE_STEP))
+            self._refresh_preview(force=True)
             return {"RUNNING_MODAL"}
         if event.type in {"MIDDLEMOUSE", "WHEELUPMOUSE", "WHEELDOWNMOUSE", "TRACKPADPAN", "TRACKPADZOOM"} or \
                 event.type.startswith(("NUMPAD_", "NDOF_")):
             return {"PASS_THROUGH"}
+        if event.type in {"C", "W"} and event.value == "PRESS" and not (event.ctrl or event.alt or event.oskey or event.shift):
+            self.projection = "CONFORM" if self.projection == "PLANAR" else "PLANAR"
+            if self.projection == "CONFORM" and abs(self.angle - 80.0) < 1e-3:
+                self.angle = 175.0
+            elif self.projection == "PLANAR" and self.angle > 89.9:
+                self.angle = 80.0
+            self.fade = min(self.fade, self.angle)
+            self._preview_cache.clear()
+            self._refresh_preview(force=True)
+            self._sync_session()
+            self._update_status(context)
+            return {"RUNNING_MODAL"}
+        if event.type in {"LEFT_BRACKET", "RIGHT_BRACKET"} and event.value == "PRESS" and not (event.ctrl or event.oskey):
+            step_deg = 5.0 if event.alt else 15.0
+            delta = step_deg if event.type == "RIGHT_BRACKET" else -step_deg
+            if event.alt:
+                cap = 180.0 if self.projection == "CONFORM" else 89.9
+                self.fade = max(0.0, min(min(self.angle, cap), round(self.fade + delta, 1)))
+            elif event.shift and self.projection == "CONFORM":
+                self.crease = max(0.0, min(180.0, round(self.crease + delta, 1)))
+            else:
+                cap = 180.0 if self.projection == "CONFORM" else 89.9
+                self.angle = max(1.0, min(cap, round(self.angle + delta, 1)))
+                self.fade = min(self.fade, self.angle)
+            self._preview_cache.clear()
+            self._refresh_preview(force=True)
+            self._sync_session()
+            self._update_status(context)
+            return {"RUNNING_MODAL"}
         if event.type == "MOUSEMOVE":
             self._hover(context, event)
         if event.type == "LEFTMOUSE" and event.value == "PRESS":
@@ -399,77 +472,7 @@ class ANGELO_OT_decal_place(bpy.types.Operator):
         return {"RUNNING_MODAL"}
 
     def _draw(self):
-        region = bpy.context.region
-        region_uid = getattr(self, "_region_uid", None)
-        if self.hit is None or region is None or (region_uid is not None and getattr(region, "session_uid", None) != region_uid):
-            return
-        matrix = self._box()
-        corners = [matrix[:3, :3] @ np.array((x, y, 0.0)) + matrix[:3, 3]
-                   for x, y in ((-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5), (-0.5, -0.5))]
-        lift = matrix[:3, 2] / max(np.linalg.norm(matrix[:3, 2]), 1e-30) * 1e-3 * self.scale
-        gpu.state.blend_set("ALPHA")
-        if self.preview is not None:   # The decal itself, translucent, flat on the surface's tangent plane.
-            image = gpu.shader.from_builtin("IMAGE_COLOR")
-            quad = [tuple(c + lift) for c in corners[:4]]
-            image.uniform_sampler("image", self.preview)
-            image.uniform_float("color", (1.0, 1.0, 1.0, PREVIEW_ALPHA))
-            batch_for_shader(image, "TRI_FAN", {"pos": quad,
-                                                "texCoord": ((0, 0), (1, 0), (1, 1), (0, 1))}).draw(image)
-        shader = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
-        shader.uniform_float("viewportSize", (region.width, region.height))
-        shader.uniform_float("lineWidth", 2.0)
-        shader.uniform_float("color", ui_tokens.TEAL)
-        batch_for_shader(shader, "LINE_STRIP", {"pos": [tuple(c + lift) for c in corners]}).draw(shader)
-        gpu.state.blend_set("NONE")
-
-
-class ANGELO_OT_decal_project_again(bpy.types.Operator):
-    bl_idname = "angelo.decal_project_again"
-    bl_label = "Project Decals Again"
-    bl_description = ("Conform the selected decals to their hosts again and take up changes to the hosts' "
-                      "materials")
-    bl_options = {"REGISTER", "UNDO"}
-
-    @classmethod
-    def poll(cls, context):
-        return any(obj.angelo_decal.is_decal for obj in context.selected_objects)
-
-    def execute(self, context):
-        """Rebuild the chosen decals and every decal sharing their hosts' materials from the hosts' current materials.
-        The old shared materials are set aside (never reused) and removed only once no decal uses them: a decal whose
-        rebuild is refused (its picture's file missing, a named material gone) keeps the materials it had."""
-        chosen = [obj for obj in context.selected_objects if obj.angelo_decal.is_decal]
-        hosts = {obj.angelo_decal.host for obj in chosen if obj.angelo_decal.host is not None}
-        old = []
-        for host in hosts:
-            decal.forget(host.session_uid)
-            for material in bpy.data.materials:   # This host's, by identity (never its name: another may have it),
-                key = material.get(decal_material.KEY, "")   # and as made (one the person changed is theirs).
-                if key.startswith("host|") and (decal_material._bound(material) or {}).get("host") == host \
-                        and decal_material.unchanged(material):
-                    old.append(material)
-        failed = []
-        decal_material.EXCLUDED.update(material.session_uid for material in old)   # Set aside: the rebuild makes its
-        try:                                                                       # own; their marks stay as they are.
-            for obj in set(chosen) | {d for host in hosts for d in decal.decals_of(host)}:   # All that shared them.
-                if obj.angelo_decal.image is not None and decal_images.item_of(obj) is None:
-                    failed.append(obj.name)   # Its picture can't be drawn now: it keeps what it has.
-                    continue
-                try:
-                    with decal_images.transaction():
-                        decal_props.refit(obj)   # A Host edit not yet applied must land on faces, or it is put back.
-                except decal_spec.Refused as error:   # Named with its reason where it has one in the person's language.
-                    failed.append("%s (%s)" % (obj.name, error.shown) if getattr(error, "shown", None) else obj.name)
-                    print("Angelo decal: %s kept as it was: %s" % (obj.name, error))
-        finally:
-            decal_material.EXCLUDED.difference_update(material.session_uid for material in old)
-        for material in old:   # Removed only once unused and still as made.
-            if material.users == 0 and decal_material.unchanged(material):
-                bpy.data.materials.remove(material)
-        if failed:
-            failed_names = ", ".join(sorted(failed))
-            self.report({"WARNING"}, iface_(KEPT_AS_THEY_WERE, names=failed_names))
-        return {"FINISHED"}
+        decal_tool_draw.draw_hover_preview(self, getattr(self, "_preview_data", None))
 
 
 CLASSES = (ANGELO_OT_decal_place, ANGELO_OT_decal_project_again)

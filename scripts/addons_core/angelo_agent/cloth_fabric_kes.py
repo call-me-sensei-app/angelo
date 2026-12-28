@@ -243,7 +243,7 @@ def solver_bend_base_gain(dir_phys):
     bf = max(0.2, float(dir_phys["bend_weft_unm"]))
     bb = max(0.2, float(dir_phys["bend_bias_unm"]))
     mean_b = max(0.2, (bw + bf + bb) / 3.0)
-    return max(0.15, min(6.0, (mean_b / 18.0) ** 0.45))
+    return max(0.15, min(60.0, (mean_b / 18.0) ** 0.72))
 
 
 def solver_bend_ratios(dir_phys):

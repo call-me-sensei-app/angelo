@@ -320,7 +320,7 @@ PARAMETER_SCHEMAS = {
     'object_convert': obj({'source': POINTER, 'alias': text(32, pattern=r'^[A-Za-z][A-Za-z0-9_]{0,31}$'),
                            'name': nullable(text()), 'keep_original': boolean(True)}, ['source', 'alias']),
     # Join merges declared source meshes into the target and deletes them; separate splits the target.
-    'object_join': obj({'sources': dict(array(POINTER, 1, 16), uniqueItems=True)}, ['sources']),
+    'object_join': obj({'sources': dict(array(POINTER, 1, 256), uniqueItems=True)}, ['sources']),
     'mesh_separate': obj({'mode': enum(['LOOSE', 'MATERIAL', 'SELECTION'], 'LOOSE'), 'face_indices': dict(INDICES, minItems=0, default=[])}),
     'transform_apply': obj({'location': boolean(False), 'rotation': boolean(False), 'scale': boolean(False)}),
     'origin_set': obj({'mode': enum(list(ORIGIN_FIELDS), 'BOUNDS_CENTER'), 'point': nullable(vector())}),
@@ -328,7 +328,7 @@ PARAMETER_SCHEMAS = {
     'property_keyframe': obj({'values': values_schema(), 'frame': integer(-10000, 100000), 'interpolation': nullable(enum(INTERPOLATIONS))}, ['values', 'frame']),
     'keyframe_delete': obj({'property': enum(ANIMATED_PROPERTIES), 'frame': integer(-10000, 100000), 'index': integer(-1, 2, -1)}, ['property', 'frame']),
     **KEY_SCHEMAS, **STRUCTURE_SCHEMAS,
-    'shape_key_add': obj({'name': text(), 'value': number(0, 1, 0), 'slider_min': number(-10, 10, 0), 'slider_max': number(-10, 10, 1)}, ['name']),
+    'shape_key_add': obj({'name': text(), 'value': number(-10, 10, 0), 'slider_min': number(-10, 10, 0), 'slider_max': number(-10, 10, 1)}, ['name']),
     'shape_key_value': obj({'name': text(), 'value': number(-10, 10), 'frame': nullable(integer(-10000, 100000))}, ['name', 'value']),
     **SHAPE_KEY_SCHEMAS,
     'nla_push_down': obj({'track': nullable(text())}),

@@ -231,8 +231,17 @@ class GHOST_DeviceVK {
 
   int users = 0;
 
-  /** Mutex to externally synchronize access to queue. */
-  std::mutex queue_mutex;
+  /**
+   * Process-lifetime mutex to externally synchronize access to the shared Vulkan queue.
+   * Allocated immortally so teardown ordering between GHOST_ContextVK and VKDevice's submission
+   * thread or static destruction can never lock a destroyed std::mutex.
+   */
+  static std::mutex &shared_queue_mutex()
+  {
+    static std::mutex *mutex = new std::mutex();
+    return *mutex;
+  }
+  std::mutex &queue_mutex = shared_queue_mutex();
 
   bool use_vk_ext_swapchain_maintenance_1 = false;
   bool use_vk_ext_swapchain_colorspace = false;

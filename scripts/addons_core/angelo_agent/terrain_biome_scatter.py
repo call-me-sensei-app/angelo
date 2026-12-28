@@ -6,10 +6,50 @@ import bmesh
 import bpy
 
 
+def _try_make_treegen_prop(scene, name, kind, context=None):
+    """Grow a lightweight native TreeGen biome prop when ``bf_intern_angelo_treegen`` is available."""
+    try:
+        from .studios.treegen import builder as tg_builder
+        from .studios.treegen import materials as tg_materials
+        from .studios.treegen import native as tg_native
+        if tg_native.load_native_library() is None:
+            return None
+        spec_map = {
+            "TREE": ("Scots Pine", "tree", {"height": 4.2, "resolution": 256.0, "curveRes": 0.55, "ringRes": 0.55, "density": 0.65}),
+            "ROCK": ("Granite Boulder", "rock", {"height": 0.9, "resolution": 256.0}),
+            "GRASS": ("Wood Fern", "fern", {"height": 0.55, "resolution": 256.0}),
+        }
+        sp_name, sp_kind, num_cfg = spec_map.get(kind, spec_map["GRASS"])
+        parts = tg_native.grow_plant(sp_name, num_cfg, {"detail": "balanced"}, pbr_finish=True)
+        active = [p for p in parts if p["vertex_count"] > 0 and p["index_count"] >= 3]
+        if not active:
+            return None
+        me = bpy.data.meshes.new(f"{name}_Mesh")
+        for idx, pt in enumerate(active):
+            mat = tg_materials.build_part_material(f"{name}_P{idx}", pt, shader_mode="PORTABLE")
+            me.materials.append(mat)
+            if context is not None and hasattr(context, "track_id"):
+                context.track_id(mat)
+        tg_builder.populate_mesh_from_parts(me, active)
+        ob = bpy.data.objects.new(name, me)
+        ob.hide_viewport = True
+        ob.hide_render = True
+        scene.collection.objects.link(ob)
+        if context is not None and hasattr(context, "track_id"):
+            context.track_id(me)
+            context.track_id(ob)
+        return ob
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _make_biome_prop(scene, name, kind, context=None):
     existing = bpy.data.objects.get(name)
     if existing is not None:
         return existing
+    native_ob = _try_make_treegen_prop(scene, name, kind, context=context)
+    if native_ob is not None:
+        return native_ob
     bm = bmesh.new()
     if kind == "TREE":
         # Trunk + tapered foliage crown

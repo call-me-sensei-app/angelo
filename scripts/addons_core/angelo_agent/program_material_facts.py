@@ -449,29 +449,32 @@ def collect_material_facts(backend, binding, budget=None):
                 entry["sharing"][target].update(other_users=others[:MAX_NAMED_USERS], other_count=len(others))
                 if named[1]:
                     entry["sharing"][target]["holders"] = named[1]
+    from .action_materials import collect_headless_scene_materials
+    collect_headless_scene_materials(operations, facts, blocks)
     _node_inputs(backend, binding, facts, blocks, budget)
     return facts
 
 
 def resolve_binding(backend, binding, budget=None):
     """Resolve independently from this exact native binding, with a lazy pure path."""
+    import bpy
+    from . import perf_flags
     from .program_checks import needs_material_binding, resolve_obligations
-    program = binding["program"]
-    scene = binding.get("scene")
+    program, scene = binding["program"], binding.get("scene")
     if scene is not None:
         from .node_edit_spec import NodeEditError
-        for operation in program["operations"]:
-            if (operation["kind"] == "node_edit" and not operation["parameters"]["world"]
-                    and operation["target"] == scene["handle"]):
+        for op in program["operations"]:
+            if op["kind"] == "node_edit" and not op["parameters"]["world"] and op["target"] == scene["handle"]:
                 raise NodeEditError("OWNER_TYPE_MISMATCH", "material and modifier trees need an object handle as target")
-    facts = collect_material_facts(backend, binding, budget) if needs_material_binding(program) else None
+    need_mat = needs_material_binding(program) or (
+        getattr(bpy.app, "background", False) and perf_flags.p1_zero_lifecycle()
+        and any(op["kind"] == "material_assign" and op["parameters"].get("source") is None for op in program["operations"]))
+    facts = collect_material_facts(backend, binding, budget) if need_mat else None
     from .material_sharing import PROPERTY_FACTS, property_facts, property_operations, refuse_linked, refuse_overrides
     refuse_overrides(binding)
-    # property_set's in-place material writes and their users; a library material is refused before approval.
     shared = property_facts(binding, backend.scene) if property_operations(program) else []
     refuse_linked(program, shared)
-    if shared:
-        facts = dict(facts or {}, **{PROPERTY_FACTS: shared})
+    if shared: facts = dict(facts or {}, **{PROPERTY_FACTS: shared})
     return resolve_obligations(program, facts)
 
 

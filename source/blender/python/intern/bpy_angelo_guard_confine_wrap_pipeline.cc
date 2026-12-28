@@ -157,7 +157,13 @@ static PyObject *call_once(Gate &gate, PyObject *args, PyObject *kwargs)
 PyObject *gate_call(Gate &gate, PyObject *args, PyObject *kwargs)
 {
   if (!confined_now()) {
-    return call_once(gate, args, kwargs);
+    PyObject *short_circuit = nullptr;
+    if (oiio_io_before(gate, args, kwargs, &short_circuit)) {
+      return short_circuit;
+    }
+    PyObject *result = call_once(gate, args, kwargs);
+    oiio_io_after(gate, args, result);
+    return result;
   }
 #ifdef WITH_USD
   if (gate.module != nullptr && strncmp(gate.module, "pxr.", 4) == 0) {
@@ -192,7 +198,15 @@ PyObject *gate_call(Gate &gate, PyObject *args, PyObject *kwargs)
   }
   pending_refusal = nullptr; /* One a script's own callback caught while its arguments were judged isn't the call's:
                               * the marker from here on is the library's, refused inside it (dispatch). */
+  PyObject *short_circuit = nullptr;
+  if (oiio_io_before(gate, call_args, call_kwargs, &short_circuit)) {
+    pending_refusal = outer_refusal;
+    Py_DECREF(call_args);
+    Py_XDECREF(call_kwargs);
+    return short_circuit;
+  }
   PyObject *result = call_once(gate, call_args, call_kwargs);
+  oiio_io_after(gate, call_args, result);
   if (result == nullptr && pending_refusal == nullptr &&
       (gate.special == Special::OcioProcessor || gate.special == Special::OcioSetCurrent))
   {

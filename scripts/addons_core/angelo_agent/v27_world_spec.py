@@ -112,9 +112,11 @@ CAD_IMPORT_SCHEMA = obj({
     "cad_text": nullable(text(32000)),
     "format": enum(("AUTO", "STEP", "IGES", "DXF", "DWG", "3DM"), "AUTO"),
     "unit_scale_m": number(1e-5, 100.0, 0.001),
+    "auto_detect_units": boolean(True),
     "tessellation_segments": integer(8, 128, 32),
     "object_name": text(64, "Imported_CAD"),
     "create_live_dimensions": boolean(True),
+    "preserve_assembly": boolean(False),
 }, required=("format",))
 
 V27_WORLD_SCHEMAS = {
@@ -139,7 +141,7 @@ V27_WORLD_MUTATIONS = {
 V27_WORLD_GEOMETRY_KEEPS = frozenset(V27_WORLD_SCHEMAS.keys())
 V27_WORLD_NOTES = {
     "terrain_erosion_sim": "terrain_erosion_sim: hydraulic shallow-water flux + thermal talus heightfield erosion generating Flow, Cliff, and Sediment masks.",
-    "crowd_navmesh_sim": "crowd_navmesh_sim: builds walkable slope NavMesh + A* routing + social-force pedestrian collision avoidance.",
+    "crowd_navmesh_sim": "crowd_navmesh_sim: legacy v2.7 walkable slope NavMesh + A* + RVO placeholder cone sim. For production instanced crowds (10 formations, Sidewalks, built-in/custom rigged actors, Teams, LOD & glTF/VAT export), prefer crowd_studio_ops.",
     "sculpt_layer_ops": "sculpt_layer_ops: non-destructive strength/mask/mute/solo multi-layer sculpt displacement stack.",
     "proc_texture_graph": "proc_texture_graph: seamless 4D-torus tileable procedural texture & height/normal map generator.",
     "geonodes_math_expr": "geonodes_math_expr: compiles safe AST math expressions directly into native Geometry Nodes math graphs.",
@@ -149,10 +151,14 @@ V27_WORLD_NOTES = {
 
 
 def v27_world_spec_rules():
-    def _canon_cad(result, _raw):
+    def _canon_cad(result, raw):
         p = result["parameters"]
         if not p.get("filepath") and not p.get("cad_text"):
             raise ValueError("cad_import_ops requires filepath or cad_text")
+        raw_p = (raw or {}).get("parameters") or {}
+        # If caller explicitly passed unit_scale_m without explicitly asking for auto_detect_units, honor explicit scale!
+        if "unit_scale_m" in raw_p and "auto_detect_units" not in raw_p:
+            p["auto_detect_units"] = False
     def _canon_sculpt(result, _raw):
         p = result["parameters"]
         if p["operation"] in {"UPDATE_LAYER", "REMOVE_LAYER"} and not p.get("layer_name"):

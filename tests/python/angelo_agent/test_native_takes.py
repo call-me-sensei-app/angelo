@@ -4,15 +4,20 @@
 
 import suite_isolation  # noqa: F401
 
+import json
+import os
+import struct
 import sys
+import tempfile
 import types
 import unittest
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts/addons_core"))
 
-from angelo_agent import card_kit as kit, takes_card, takes_spec, ui_text  # noqa: E402
+from angelo_agent import card_kit as kit, takes_card, takes_review, takes_spec, ui_text  # noqa: E402
 from angelo_agent.action_catalog import action_capabilities, affected_references, validate_operation  # noqa: E402
 from angelo_agent.action_schemas import ACTION_SCHEMAS  # noqa: E402
 from angelo_agent.learn_routes import hand  # noqa: E402
@@ -191,6 +196,185 @@ class TakesCardTests(unittest.TestCase):
         card.act("done", None, host)
         self.assertEqual(host.closed, "done")
         self.assertEqual(len(calls), 8)
+
+    def test_card_with_review_sheet_layout_and_open_action(self):
+        calls = []
+        snap = takes_card.Snapshot(
+            active_take="Hero_Day",
+            takes=(
+                takes_card.TakeItem("Hero_Day", marked=True, active=True, summary="Cam_Main"),
+                takes_card.TakeItem("Clay", marked=True, active=False, summary="Clay"),
+            ),
+            camera_name="Cam_Main",
+            render_engine="CYCLES",
+            last_review_html="/tmp/angelo-takes/takes_review.html",
+        )
+        source = types.SimpleNamespace(
+            snapshot=lambda: snap,
+            apply=lambda action, value, opts, host: (calls.append((action, value, opts)) or True, "success", action, ""),
+        )
+        card = takes_card.TakesCard(source)
+        host = FakeHost()
+        for rtl in (False, True):
+            with self.subTest(rtl=rtl), mock.patch.object(ui_text, "is_rtl", lambda: rtl):
+                plan = card.layout(VIEW, 1280, 800, 1.0, kit.UiState())
+                self.assertGreater(plan.card[2], 200)
+                self.assertLessEqual(plan.card[3], 560)
+        card.act("open_review", None, host)
+        self.assertEqual(calls, [("open_review", None, {
+            "engine_choice": "KEEP", "color_preset": "KEEP", "rule_preset": "HIDE_BACKDROP", "take_name": "",
+        })])
+
+
+def _make_png(width, height, rows_bytes, color_type=2, bit_depth=8, filter_type=0):
+    """Write a minimal valid PNG using stdlib zlib + struct with configurable PNG scanline filter."""
+    def _chunk(ctype, payload):
+        crc = zlib.crc32(ctype + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + ctype + payload + struct.pack(">I", crc)
+
+    bpp = {0: 1, 2: 3, 4: 2, 6: 4}[color_type] * (2 if bit_depth == 16 else 1)
+    stride = width * bpp
+    raw = bytearray()
+    prev = bytes(stride)
+    for y in range(height):
+        row = rows_bytes[y * stride:(y + 1) * stride]
+        raw.append(filter_type)
+        if filter_type == 0:
+            raw.extend(row)
+        elif filter_type == 1:
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                raw.append((row[i] - left) & 0xFF)
+        elif filter_type == 2:
+            for i in range(stride):
+                raw.append((row[i] - prev[i]) & 0xFF)
+        elif filter_type == 3:
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                raw.append((row[i] - ((left + prev[i]) >> 1)) & 0xFF)
+        elif filter_type == 4:
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                up = prev[i]
+                ul = prev[i - bpp] if i >= bpp else 0
+                raw.append((row[i] - takes_review._paeth(left, up, ul)) & 0xFF)
+        prev = row
+    ihdr = struct.pack(">IIBBBBB", width, height, bit_depth, color_type, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(bytes(raw))) + _chunk(b"IEND", b"")
+
+
+class TakesReviewTests(unittest.TestCase):
+    def test_png_decode_all_filters_and_pure_python_fallback(self):
+        w, h = 4, 3
+        pixels = bytearray()
+        for y in range(h):
+            for x in range(w):
+                pixels.extend(((x * 60 + 10) & 0xFF, (y * 80 + 20) & 0xFF, ((x + y) * 35) & 0xFF, 255))
+        expected_rgb = bytes(v for i, v in enumerate(pixels) if i % 4 != 3)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for flt in (0, 1, 2, 3, 4):
+                p = Path(tmp) / f"f{flt}.png"
+                p.write_bytes(_make_png(w, h, bytes(pixels), color_type=6, bit_depth=8, filter_type=flt))
+                decoded = takes_review.decode_png_rgb(p)
+                self.assertIsNotNone(decoded, f"filter {flt} failed with numpy")
+                dw, dh, bd, ch, rgb = decoded
+                self.assertEqual((dw, dh, bd, ch), (w, h, 8, 4))
+                self.assertEqual(rgb.tobytes() if hasattr(rgb, "tobytes") else rgb, expected_rgb)
+
+                with mock.patch.object(takes_review, "np", None):
+                    dec_py = takes_review.decode_png_rgb(p)
+                    self.assertIsNotNone(dec_py, f"filter {flt} failed pure-Python")
+                    self.assertEqual(dec_py[4], expected_rgb)
+
+    def test_review_sheet_diffs_warnings_xss_and_symlink_confinement(self):
+        w, h = 8, 6
+        img_a = bytearray()
+        img_b = bytearray()
+        img_flat = bytes([12, 12, 12] * (w * h))
+        for y in range(h):
+            for x in range(w):
+                v = (x * 30 + y * 10) & 0xFF
+                img_a.extend((v, 40, 200 - v // 2))
+                img_b.extend((255 - v, 180, v))
+
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            root = Path(tmp)
+            p_a = root / "render_Hero.png"
+            p_b = root / "render_Clay.png"
+            p_c = root / "render_Flat.png"
+            p_a.write_bytes(_make_png(w, h, bytes(img_a), color_type=2, filter_type=4))
+            p_b.write_bytes(_make_png(w, h, bytes(img_b), color_type=2, filter_type=1))
+            p_c.write_bytes(_make_png(w, h, img_flat, color_type=2, filter_type=0))
+
+            escaped = Path(outside) / "secret.png"
+            escaped.write_bytes(_make_png(w, h, img_flat, color_type=2))
+            sym_link = root / "symlink_escape.png"
+            os.symlink(escaped, sym_link)
+
+            store = takes_spec.default_store()
+            xss_name = "Take </script><img src=x onerror=alert(1)>"
+            store["takes"] = {
+                xss_name: takes_spec.build_take_record(xss_name, {"camera": "Cam_A", "render_engine": "CYCLES", "samples": 64}),
+                "Clay": takes_spec.build_take_record("Clay", {"override_material": "CLAY_OVERRIDE"}),
+                "Flat_Clone": takes_spec.build_take_record("Flat_Clone", {"exposure": -5.0}),
+                "Escaped": takes_spec.build_take_record("Escaped", {}),
+            }
+            store["order"] = [xss_name, "Clay", "Flat_Clone", "Escaped"]
+
+            res = takes_review.write_review_sheet(
+                root,
+                [
+                    {"take": xss_name, "filepath": str(p_a), "render_s": 1.25},
+                    {"take": "Clay", "filepath": str(p_b), "render_s": 0.45},
+                    {"take": "Flat_Clone", "filepath": str(p_c), "render_s": 0.10},
+                    {"take": "Escaped", "filepath": str(sym_link), "render_s": 0.05},
+                ],
+                scene_name="Scene </script> Test",
+                store=store,
+            )
+
+            html_path = Path(res["review_html"])
+            json_path = Path(res["review_json"])
+            self.assertTrue(html_path.is_file())
+            self.assertTrue(json_path.is_file())
+
+            manifest = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["schema"], takes_review.REVIEW_SCHEMA)
+            self.assertEqual(manifest["take_count"], 4)
+            self.assertTrue(manifest["takes"][0]["exists"])
+            self.assertEqual(manifest["takes"][0]["width"], w)
+            self.assertEqual(manifest["takes"][0]["height"], h)
+            self.assertFalse(manifest["takes"][0]["low_contrast"])
+            self.assertTrue(manifest["takes"][2]["low_contrast"])
+            # Symlink escaping output_dir must be rejected.
+            self.assertFalse(manifest["takes"][3]["exists"])
+            # Pairwise diff between Take 0 and Take 1 must detect changed pixels.
+            pair_01 = manifest["pairwise_diffs"]["0:1"]
+            self.assertEqual(pair_01["pixel_count"], w * h)
+            self.assertGreater(pair_01["changed_pixels"], 0)
+            self.assertFalse(pair_01["identical"])
+            self.assertIsNotNone(manifest["takes"][1]["diff_vs_prev"])
+
+            html_text = html_path.read_text(encoding="utf-8")
+            self.assertIn("Content-Security-Policy", html_text)
+            self.assertIn("default-src 'none'", html_text)
+            self.assertNotIn("</script><img", html_text)
+            self.assertIn("\\u003c/script\\u003e", html_text)
+            self.assertIn("Split Wipe", html_text)
+            self.assertNotIn("symlink_escape.png", html_text)
+
+    def test_store_preserves_last_review_roundtrip(self):
+        store = takes_spec.default_store()
+        store["last_review"] = {
+            "html": "/tmp/angelo-takes/takes_review.html",
+            "json": "/tmp/angelo-takes/takes_review.json",
+            "output_dir": "/tmp/angelo-takes",
+            "take_count": 2,
+        }
+        parsed = takes_spec.parse_store(takes_spec.serialize_store(store))
+        self.assertEqual(parsed["last_review"]["html"], "/tmp/angelo-takes/takes_review.html")
+        self.assertEqual(parsed["last_review"]["take_count"], 2)
 
 
 if __name__ == "__main__":

@@ -72,10 +72,21 @@ def _uv_name(host):
 
 def _revision(obj):
     """What a decal contributes: its placement, its settings and its materials as they are now."""
+    from . import decal_images, decal_material_controls as controls_mod
     settings = obj.angelo_decal
+    item = decal_images.item_of(obj)
+    kind = item.kind if item is not None else ""
+    rough = round(float(getattr(settings, "roughness", controls_mod.DEFAULT_ROUGHNESS)), 6) \
+        if (kind == "IMAGE" and settings.finish == "OWN") else None
+    nstr = round(float(getattr(settings, "normal_strength", controls_mod.DEFAULT_NORMAL_STRENGTH)), 6) \
+        if kind == "NORMAL" else None
     return (tuple(round(v, 6) for row in obj.matrix_world for v in row), obj.hide_render, round(settings.opacity, 6),
-            settings.item,
-            settings.finish, settings.material, settings.layer, round(settings.offset, 9),
+            settings.item, settings.finish, settings.material, settings.layer, round(settings.offset, 9),
+            str(getattr(settings, "projection", "PLANAR")),
+            round(float(getattr(settings, "angle", 80.0)), 4),
+            round(float(getattr(settings, "crease", 75.0)), 4),
+            round(float(getattr(settings, "fade", 0.0)), 4),
+            rough, nstr,
             tuple(records._shape(slot.material) if slot.material else None for slot in obj.material_slots))
 
 
@@ -317,6 +328,8 @@ def bake_steps(context, host, size=1024, scene=None, view_layer=None, window=Non
         raise Refused("%s has no UV map: lay out its UVs first (UV Layout), then bake" % host.name)
     if size not in RESOLUTIONS:
         raise Refused("size must be one of %s" % ", ".join(map(str, RESOLUTIONS)))
+    from . import decal_props
+    decal_props.flush(host=host)   # Apply any pending scripted projection/fade edits before baking.
     decals = [obj for obj in decal.decals_of(host) if not obj.angelo_decal.baked and len(obj.data.polygons)]
     if not decals:
         raise Refused("%s has no decals to bake" % host.name)
