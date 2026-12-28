@@ -28,11 +28,13 @@ from angelo_agent import (
     action_spatial_clearance,
     agent_auto_qa,
     agent_auto_qa_hooks,
+    headless_gpu_probe,
     post_review,
     program_spec,
     script_file_rollback,
     server_agent,
     server_gpu_pool,
+    server_pool_worker,
     server_session,
 )
 
@@ -263,6 +265,18 @@ class Pillar2GpuPoolAndIdleParkingTests(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_gpu_verdict_survives_worker_replacement(self):
+        cache = Path(self.tmp).resolve() / "shaders"
+        with tempfile.TemporaryDirectory(dir=self.tmp) as private:
+            first = server_pool_worker.worker_environment({"ANGELO_CACHE_DIR": str(cache)}, private)
+            self.assertEqual(first.get("ANGELO_GPU_CACHE_DIR"), str(cache / "headless_gpu"))
+            self.assertTrue(headless_gpu_probe.write_cached_gpu_verdict(sys.executable, True, environ=first))
+
+        with tempfile.TemporaryDirectory(dir=self.tmp) as private:
+            second = server_pool_worker.worker_environment({}, private, shader_cache_dir=cache)
+            self.assertNotEqual(first["HOME"], second["HOME"])
+            self.assertEqual(headless_gpu_probe.read_cached_gpu_verdict(sys.executable, environ=second), (True, ""))
 
     def test_shader_cache_env_and_gpu_tool_routing(self):
         env = server_gpu_pool.configure_shader_cache_env({}, os.path.join(self.tmp, "shaders"))

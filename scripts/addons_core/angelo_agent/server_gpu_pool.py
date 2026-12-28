@@ -81,6 +81,7 @@ def configure_shader_cache_env(env, cache_dir):
         "__GL_SHADER_DISK_CACHE_PATH": root / "gl",
         "MESA_SHADER_CACHE_DIR": root / "mesa",
         "ANGELO_METAL_BINARY_ARCHIVE_DIR": root / "metal",
+        "ANGELO_GPU_CACHE_DIR": root / "headless_gpu",
         "ANGELO_CACHE_DIR": root,
     }
     applied = {}
