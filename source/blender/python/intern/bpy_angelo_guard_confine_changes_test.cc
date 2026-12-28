@@ -273,6 +273,54 @@ TEST_F(ConfinementChangesTest, a_link_a_script_put_on_the_way_is_known_by_its_na
 }
 #endif
 
+TEST_F(ConfinementChangesTest, first_read_and_updates_require_exclusive_record_access)
+{
+  const std::string lock = record_ + ".lock";
+  ASSERT_TRUE(BLI_dir_create_recursive(lock.c_str()));
+  EXPECT_TRUE(changes_unreadable());
+  EXPECT_EQ(changes_made(plain_, [] { return false; }), Made::Unknown);
+  EXPECT_FALSE(changes_note(plain_, Change::Named, {}));
+  EXPECT_FALSE(std::filesystem::exists(record_));
+
+  ASSERT_EQ(BLI_delete(lock.c_str(), true, false), 0);
+  EXPECT_FALSE(changes_unreadable());
+  ASSERT_TRUE(changes_note(plain_ + "/sample", Change::Named, {}));
+  const std::string saved = record_text();
+  EXPECT_FALSE(saved.empty());
+
+  ASSERT_EQ(BLI_delete(lock.c_str(), false, false), 0);
+  ASSERT_TRUE(BLI_dir_create_recursive(lock.c_str()));
+  EXPECT_FALSE(changes_note(plain_ + "/other", Change::Named, {}));
+  EXPECT_EQ(changes_forget(plain_), -1);
+  EXPECT_EQ(record_text(), saved);
+}
+
+TEST_F(ConfinementChangesTest, failed_settle_retries_when_the_lock_is_available)
+{
+  const std::string sample = plain_ + "/sample";
+  const std::string lock = record_ + ".lock";
+  ASSERT_TRUE(changes_note(sample, Change::Content, {}));
+  std::ofstream(sample, std::ios::binary) << "sample bytes";
+  const std::string before = record_text();
+  ASSERT_EQ(BLI_delete(lock.c_str(), false, false), 0);
+  ASSERT_TRUE(BLI_dir_create_recursive(lock.c_str()));
+  changes_settle();
+  EXPECT_TRUE(changes_unreadable());
+  EXPECT_EQ(changes_wrote(sample), Made::Unknown);
+  EXPECT_FALSE(changes_note(sample + "2", Change::Named, {}));
+  EXPECT_EQ(record_text(), before);
+
+  ASSERT_EQ(BLI_delete(lock.c_str(), true, false), 0);
+  changes_settle();
+  EXPECT_FALSE(changes_unreadable());
+  EXPECT_EQ(changes_content_count(), 1u);
+  EXPECT_EQ(changes_wrote(sample), Made::Yes);
+  EXPECT_NE(record_text(), before);
+  changes_record_set(record_);
+  EXPECT_EQ(changes_wrote(sample), Made::Yes);
+  EXPECT_EQ(changes_content_count(), 1u);
+}
+
 TEST_F(ConfinementChangesTest, fails_closed_and_recovers)
 {
   /* A folder at the record's path: unreadable and unwritable whoever runs the test (root ignores modes). */
