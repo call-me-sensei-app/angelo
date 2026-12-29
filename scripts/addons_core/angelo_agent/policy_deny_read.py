@@ -195,7 +195,8 @@ def _angelo_managed_rules(platform, problems):
     rules = []
     for entry in policy.denied_read_folders:
         rules += [rule._replace(text=_absolute(rule, "/", platform)) for rule in _rule(entry, source, platform, problems)]
-    if unverified:
+    # policy_cache.machine_checked() returns MACHINE_POLICY (a prompt string) when a policy key exists but only contains non-policy settings such as CustomEndpoints. Only literal True means unreadable.
+    if unverified is True:
         problems.append(Finding(source, (policy_sources.CANT_READ, {})))
     if "DeniedReadFolders" in policy.problems:
         problems.append(Finding(source, (BAD_VALUE, {"key": "DeniedReadFolders"})))

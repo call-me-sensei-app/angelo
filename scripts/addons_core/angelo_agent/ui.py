@@ -1085,7 +1085,101 @@ def setup_chat_area(window, area):
             chat_view.ensure_input(window, area)
 
 
-def request_chat_dock(window, side, *, draft_override=None, on_complete=None, on_error=None):
+
+# -- a dock that does not fit: try the other side, then a Layout tab -------------------------
+
+_DOCK_RETRY_MESSAGES = (
+    "Not enough space beside Properties for a separate chat column",
+    "Angelo could not create the outer chat column",
+)
+
+
+def _dock_room_error(error):
+    """Whether a failed dock was refused for its geometry (not for a closed window or changed draft)."""
+    return isinstance(error, ValueError) or str(error).startswith(_DOCK_RETRY_MESSAGES)
+
+
+def _layout_dock_workspace(window, tried):
+    """The first untried Layout workspace with a 3D Viewport; None when there is none."""
+    from . import director, studio_workspaces
+    for workspace in bpy.data.workspaces:
+        if workspace.session_uid == window.workspace.session_uid or not workspace.name.startswith("Layout"):
+            continue
+        if director.is_director_workspace(workspace) or studio_workspaces.tab_kind(workspace) is not None:
+            continue
+        if not any((workspace.session_uid, side) not in tried for side in ("LEFT", "RIGHT")):
+            continue
+        if any(area.type == "VIEW_3D" for screen in workspace.screens for area in live_windows.screen_areas(screen)):
+            return workspace
+    return None
+
+
+def _schedule_chat_dock_retry(window_pointer, side, fallback, draft_override, on_complete, on_error, failed,
+                             *, after=None):
+    """Schedule the next fallback dock, once its window (and optional switched workspace) is ready."""
+    from .input_policy import layout_blocking
+
+    waiting = [0]
+
+    def step(target):
+        global _layout_timer
+        if target is None:   # The live_windows.deferred wait gave up, or the window closed.
+            _layout_timer = None
+            failed(RuntimeError("The target Angelo window closed while chat was moving"), False)
+            return None
+        if after is not None and target.workspace.session_uid != after:
+            waiting[0] += 1
+            if waiting[0] <= 40:   # Let Blender apply the workspace switch on the event loop.
+                return 0.05
+            _layout_timer = None
+            failed(RuntimeError("The workspace changed before the chat could open"), False)
+            return None
+        if layout_blocking(target):
+            return 0.1
+        _layout_timer = None
+        try:
+            request_chat_dock(target, side, draft_override=draft_override, on_complete=on_complete,
+                              on_error=on_error, _fallback=fallback)
+        except Exception as error:   # noqa: BLE001 - a fallback must not escape its timer
+            failed(error, False)
+        return None
+
+    timer = live_windows.deferred(lambda: bpy.context.window_manager, live_windows.session(window_pointer), step,
+                                  settle=True)
+    _layout_timer = timer
+    bpy.app.timers.register(timer, first_interval=0.05)
+    return True
+
+
+def _retry_chat_dock(error, window_pointer, side, fallback, draft_override, on_complete, on_error, failed):
+    """Other side in this workspace at first; then an untried Layout workspace. True when scheduled."""
+    if not _dock_room_error(error):
+        return False
+    window = live_windows.find(bpy.context.window_manager, live_windows.session(window_pointer), live=False)
+    if window is None or window.workspace is None:
+        return False
+    tried = fallback.setdefault("tried", set())
+    uid = window.workspace.session_uid
+    tried.add((uid, side))
+    other = "LEFT" if side == "RIGHT" else "RIGHT"
+    if (uid, other) not in tried:
+        return _schedule_chat_dock_retry(window_pointer, other, fallback, draft_override, on_complete, on_error, failed)
+    workspace = _layout_dock_workspace(window, tried)
+    if workspace is None:
+        from . import director
+        origin = bpy.data.workspaces.get(fallback.get("origin", ""))
+        if origin is not None and origin != window.workspace and not director.is_director_workspace(origin):
+            window.workspace = origin
+        return False
+    try:
+        window.workspace = workspace
+    except Exception:   # noqa: BLE001 - a workspace cannot be switched: report the original dock error
+        return False
+    return _schedule_chat_dock_retry(window_pointer, side, fallback, draft_override, on_complete, on_error, failed,
+                                     after=workspace.session_uid)
+
+
+def request_chat_dock(window, side, *, draft_override=None, on_complete=None, on_error=None, _fallback=None):
     """Defer layout changes so a menu handler never holds a deleted region."""
     global _main_window_uid, _layout_timer
     from .input_policy import layout_blocking
@@ -1104,6 +1198,9 @@ def request_chat_dock(window, side, *, draft_override=None, on_complete=None, on
     font = space.font_size if space else 18
     controller = get_controller()
     session_id = controller.state["id"]
+    fallback = _fallback if _fallback is not None else {}
+    fallback.setdefault("origin", window.workspace.name)
+    fallback.setdefault("tried", set()).add((window.workspace.session_uid, side))
     if existing:
         rects = docking.rectangles(window)
         if not any(docking.is_edge_dock(rects, pointer, edge, docking.gap()) for edge in ("LEFT", "RIGHT")):
@@ -1115,10 +1212,14 @@ def request_chat_dock(window, side, *, draft_override=None, on_complete=None, on
             _dock_widened.pop(pointer, None)
             pointer = None
 
-    def failed(error):
+    def failed(error, retry=True):
         global _layout_timer
         job.close()
         _layout_timer = None
+        if retry and _retry_chat_dock(error, window_pointer, side, fallback,
+                                      draft_override if draft_override is not None else (draft, cursor, font),
+                                      on_complete, on_error, failed):
+            return
         from . import chat_launcher
         chat_launcher.settled(window_pointer)   # The chat stays hidden: corner Angelo comes back now.
         if on_error:
