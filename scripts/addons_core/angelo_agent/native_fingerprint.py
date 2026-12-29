@@ -254,6 +254,29 @@ def program_closure_digest(obj, budget, max_ids=2048):
     return "xxh3c:" + digest_hex, tuple(closure_uids)
 
 
+def program_mutable_closures(objs, max_items=2000000, max_ids=2048):
+    """Batch C++ mutable closures and referenced Objects per input, or `None` to fall back."""
+    native = bridge()
+    if native is None or not hasattr(native, "program_mutable_closures"):
+        return None
+    from .program_jobs import ProgramError
+    try:
+        return native.program_mutable_closures(tuple(objs), int(max_items), int(max_ids))
+    except OverflowError as error:
+        if "max_ids" in str(error):
+            raise ProgramError("An input has too many mutable dependencies to isolate",
+                               code="LIMIT_EXCEEDED") from None
+        raise ProgramError("An input embeds more data than its bounded dependency walk reads",
+                           code="LIMIT_EXCEEDED") from None
+    except ValueError as error:
+        refusal = native_field_refusal(error)
+        if refusal is not None:
+            raise refusal from error
+        return None
+    except (TypeError, RuntimeError):
+        return None
+
+
 def check_custom_links(block, max_items=2000000, max_ids=2048):
     """Single-pass C++ custom-property ID-link admission check, returning `True` or `None` to fall back."""
     native = bridge()
@@ -302,16 +325,18 @@ _STAGE_OVERFLOW_ERRORS = {
 def check_stage_isolation(stage_scene, owned_uids, max_items=2000000, *,
                           original_uids=None, admitted_uids=None,
                           max_verts=-1, max_edges=-1, max_faces=-1,
-                          max_total_verts=-1, max_ids=2048, roots=()):
+                          max_total_verts=-1, max_ids=2048, roots=(), exempt_uids=None):
     """Tight C++ stage isolation & finite-mesh check, or `None` to fall back to Python."""
     native = bridge()
     if native is None or not hasattr(native, "check_stage_isolation"):
         return None
     from .program_jobs import ProgramError
-    try:
-        return native.check_stage_isolation(
-            stage_scene, owned_uids, int(max_items), original_uids, admitted_uids,
+    args = (stage_scene, owned_uids, int(max_items), original_uids, admitted_uids,
             int(max_verts), int(max_edges), int(max_faces), int(max_total_verts), int(max_ids), roots)
+    if exempt_uids:
+        args = (*args, exempt_uids)
+    try:
+        return native.check_stage_isolation(*args)
     except OverflowError as error:
         message = _STAGE_OVERFLOW_ERRORS.get(
             str(error), "An input embeds more data than its bounded dependency walk reads")

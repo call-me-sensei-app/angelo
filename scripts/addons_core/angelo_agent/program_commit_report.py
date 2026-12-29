@@ -209,22 +209,31 @@ class ProgramCommitReportMixin:
         # Objects a material edit for all users changed: their revisions include the material's graph.
         targets += [(obj, "SHARED") for obj in commit.shared_edits.shared_objects(stage, self, [t[0] for t in targets])]
         started, entries = clock(), []
-        for obj, role in targets[:commit.MAX_LIVE_REVISIONS]:
-            handle = identities.object_handle(obj)
-            entry = {"handle": handle, "name": commit.label(obj.name), "type": obj.type, "role": role}
-            uid = original_uid(obj)
-            if uid in aliases:
-                entry["alias"] = aliases[uid]
-            if entries and left_out(clock, started, commit.POST_COMMIT_REVISION_SECONDS, obj):
-                entry["revision_omitted"] = {"reason": "BUDGET", "detail": "cooperative_post_commit_budget"}
-            else:
-                try:
-                    entry["object_revision"] = self._revision(obj, handle)
-                except query_error as error:
-                    entry["revision_omitted"] = commit.revision_omission(error, closed_codes=True)
-                except (ReferenceError, RuntimeError, AttributeError, TypeError, ValueError) as error:
-                    entry["revision_omitted"] = commit.revision_omission(error, closed_codes=False)
-            entries.append(entry)
+        capped_targets = targets[:commit.MAX_LIVE_REVISIONS]
+        from . import exact_fence, native_scene_pass
+        import sys
+        queries = sys.modules.get(__package__ + ".scene_queries")
+        default_rev = getattr(self.store, "object_revision", None) in (None, getattr(queries, "object_revision", None))
+        prefetch_uids = (tuple(original_uid(obj) for obj, _role in capped_targets)
+                         if default_rev and len(capped_targets) > 1 and getattr(self, "window", None) is not None
+                         else ())
+        with exact_fence.fence(), native_scene_pass.batch_prefetch(getattr(self, "window", None), prefetch_uids):
+            for obj, role in capped_targets:
+                handle = identities.object_handle(obj)
+                entry = {"handle": handle, "name": commit.label(obj.name), "type": obj.type, "role": role}
+                uid = original_uid(obj)
+                if uid in aliases:
+                    entry["alias"] = aliases[uid]
+                if entries and left_out(clock, started, commit.POST_COMMIT_REVISION_SECONDS, obj):
+                    entry["revision_omitted"] = {"reason": "BUDGET", "detail": "cooperative_post_commit_budget"}
+                else:
+                    try:
+                        entry["object_revision"] = self._revision(obj, handle)
+                    except query_error as error:
+                        entry["revision_omitted"] = commit.revision_omission(error, closed_codes=True)
+                    except (ReferenceError, RuntimeError, AttributeError, TypeError, ValueError) as error:
+                        entry["revision_omitted"] = commit.revision_omission(error, closed_codes=False)
+                entries.append(entry)
         scene = stage.binding.get("scene")
         if (scene is not None and scene["write"]) or stage.extras.get("_v330_scene_camera_auto_activated"):
             # The scene's new settings revision binds a follow-up settings edit.

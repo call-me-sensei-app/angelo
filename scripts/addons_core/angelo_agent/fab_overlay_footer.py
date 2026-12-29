@@ -61,11 +61,12 @@ def clear(paint, state, rect, rows, width):
                                                                    state.get('covers', ()))
 
 
-def draw_note(paint, rect, rows, color=kit.MUTED, state=None, width=0.0):
+def draw_note(paint, rect, rows, color=None, state=None, width=0.0):
     """The note's rows from the footer's top, each already fitting its room (``note_rows``); while a card or the shelf
     stands over the panel (``state["blocked"]``), what to move instead: the action waits, never silently."""
     x, y, w, h = rect
     s = paint.s
+    color = kit.MUTED if color is None else color
     if state is not None and state.get('blocked'):
         rows, color = note_rows(paint, state['blocked'], w - width - 42 * s) or [state['blocked']], kit.TEXT
     for index, row in enumerate(rows):

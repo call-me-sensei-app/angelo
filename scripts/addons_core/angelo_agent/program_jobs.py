@@ -235,7 +235,7 @@ class ProgramJob:
                                    "Do not retry or automatically undo the completed user history.")
         return public_result(self, error)   # The whole refusal the model reads, in public names (stage_words).
 
-    def poll(self, *, commit_if_ready=None):
+    def poll(self, *, commit_if_ready=None, yield_budget=None):
         if self.closed or self.writer_suspended:   # Suspended: its stage waits for the lease (resume_accepted_writer).
             return self.result if self.closed else self._progress()
         self.backend.ensure_main_thread()
@@ -249,13 +249,14 @@ class ProgramJob:
             fused = getattr(self.backend, "fuse_phases", False)
             clock = getattr(self.backend, "operation_quantum_clock", time.perf_counter)
             started_fresh = self.stage is None
-            resident, work, budget = False, 0., MAX_FUSED_POLL_SECONDS
+            resident, work, budget = False, 0., (MAX_FUSED_POLL_SECONDS if yield_budget is None else yield_budget)
             while True:
                 if not resident and self.phase in _STAGE_PHASES:
                     if self.stage is not None and hasattr(self.backend, "resume_stage"):
                         hydrating = clock()
                         self.stage = resumed_before_writes(self.backend, self.stage)  # Staging writes nothing live.
-                        budget = fused_work_budget(residency := clock() - hydrating + self._suspension_seconds)
+                        residency = clock() - hydrating + self._suspension_seconds
+                        budget = fused_work_budget(residency) if yield_budget is None else yield_budget
                         getattr(getattr(self.stage, "context", None), "extras", {})[RESIDENCY_KEY] = residency
                     resident = True
                 phase, started = self.phase, clock()

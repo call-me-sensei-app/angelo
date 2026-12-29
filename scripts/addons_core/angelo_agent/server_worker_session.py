@@ -473,9 +473,20 @@ def op_session_tool(host, bpy, window, payload, job_dir, allowed_roots, *,
     res = executor.execute(tool_name, args)
     if getattr(res, "is_program_job", False):
         from . import native_programs, program_context
+        committed = []
+
+        def _direct_commit():
+            program_context.settle(window)
+            committed.append(native_programs.commit_job(res.id, window))
+
         while not res.ready_to_commit and not res.closed:
-            res.poll()
-        if res.closed:
+            try:
+                res.poll(commit_if_ready=_direct_commit, yield_budget=30.0)
+            except TypeError:
+                res.poll()
+        if committed:
+            res = committed[0]
+        elif res.closed:
             res = dict(res.result or {"success": False, "error": "Program closed before commit"})
         else:
             program_context.settle(window)

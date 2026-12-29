@@ -152,7 +152,7 @@ def format_error(template, fields, *, report=False):
 _format_error = format_error
 
 
-def places_config_path(state_dir=None):
+def places_config_path(state_dir=None, *, create=True):
     """Location of Angelo's persisted startup places file (``places.json``)."""
     if state_dir is not None:
         return Path(state_dir) / STATE_FILE
@@ -160,7 +160,12 @@ def places_config_path(state_dir=None):
     getter = getattr(ui, "state_directory", None) if ui is not None else None
     if callable(getter):
         try:
-            return Path(getter()) / STATE_FILE
+            try:
+                base = getter(create=create)
+            except TypeError:
+                base = getter()
+            if base:
+                return Path(base) / STATE_FILE
         except Exception:  # noqa: BLE001 - outside Blender or before state_dir init: fall back to app data dir.
             pass
     from . import storage
@@ -184,7 +189,7 @@ def _read_places_json(path):
 
 def load_places(*, state_dir=None, defaults=True, home=None, environ=None, platform=None):
     """Read saved startup places configuration; fills missing keys with defaults when ``defaults=True``."""
-    raw = _read_places_json(places_config_path(state_dir))
+    raw = _read_places_json(places_config_path(state_dir, create=False))
     saved = raw.get("places") if isinstance(raw, dict) and isinstance(raw.get("places"), dict) else {}
     configured = bool(isinstance(raw, dict) and raw.get("configured") is True)
     fallback = default_places_paths(home=home, environ=environ, platform=platform) if defaults else {}

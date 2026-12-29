@@ -72,6 +72,10 @@ class WebExportExtension:
     """The glTF exporter's user extension (``angelo_agent.glTF2ExportUserExtension``): only Angelo's own exports
     (each hook checks ``gltf_export_id``)."""
 
+    def angelo_fast_path_safe(self, export_settings):
+        """True when this extension is a provable no-op so native C++ primitive extraction stays enabled."""
+        return export_settings.get("gltf_export_id") not in {EXPORT_ID, LINK_EXPORT_ID, "angelo_link"}
+
     def gather_material_hook(self, gltf2_material, blender_material, export_settings):
         export_id = export_settings.get("gltf_export_id")
         if blender_material is None:

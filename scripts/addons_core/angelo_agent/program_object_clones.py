@@ -43,7 +43,20 @@ def _object_only_program(binding):
 
 class ProgramObjectClonesMixin:
     def _track(self, stage, block):
-        if block is not None and not any(item == block for item in stage.owned_ids):
+        if block is None:
+            return None
+        key = _uid(block)
+        if key:
+            owned_uids = stage.extras.get("_owned_uids")
+            if owned_uids is None or len(owned_uids) != len(stage.owned_ids):
+                owned_uids = {_uid(item) for item in stage.owned_ids if _uid(item)}
+                stage.extras["_owned_uids"] = owned_uids
+            if key not in owned_uids:
+                stage.owned_ids.append(block)
+                owned_uids.add(key)
+                if len(stage.owned_ids) > MAX_STAGE_IDS:
+                    raise ProgramError("The private stage exceeds its dependency ID budget", code='LIMIT_EXCEEDED')
+        elif not any(item == block for item in stage.owned_ids):
             stage.owned_ids.append(block)
             if len(stage.owned_ids) > MAX_STAGE_IDS:
                 raise ProgramError("The private stage exceeds its dependency ID budget", code='LIMIT_EXCEEDED')

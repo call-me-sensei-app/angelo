@@ -115,8 +115,8 @@ class StartCard(kit.BaseCard):
         banner_h = width * fc.BANNER_ASPECT
         b.custom(0, 0, width, banner_h, fc.banner, fc.banner_ready())
         b.y = banner_h * 0.32
-        b.paragraph(iface_(TITLE), 26, kit.TEXT, width=width * 0.6, leading=1.25)
-        b.paragraph(iface_(SUBTITLE), 13.5, tokens.SUBTITLE, width=width * 0.56, leading=1.45)
+        b.paragraph(iface_(TITLE), 26, tokens.OVERLAY_TEXT, width=width * 0.6, leading=1.25)
+        b.paragraph(iface_(SUBTITLE), 13.5, tokens.OVERLAY_SUBTITLE, width=width * 0.56, leading=1.45)
         b.y = max(b.y + 10 * s, banner_h + 22 * s)
         b.paragraph(iface_(RECENT), tokens.TYPE_SMALL, kit.MUTED, leading=1.4)
         b.gap(8)
@@ -142,7 +142,7 @@ class StartCard(kit.BaseCard):
         b.buttons([("open", None, iface_(OPEN), "secondary", True), ("new", None, iface_(NEW), "primary", True)],
                   # Outlined like Open…: a borderless label read as stray, indented text (maintainer, 2026-11-09).
                   left=left, size=14, height=40)
-        b.close_button("new")
+        b.close_button("new", on_dark=True)
         return b
 
     def act(self, action, value, host):

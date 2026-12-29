@@ -298,55 +298,56 @@ def _draw():
     from gpu_extras.presets import draw_texture_2d
     from . import canvas_rtl, chat_view as canvas
     try:
-        scale = canvas.ui_scale()
-        message, caption = iface_(MESSAGE), canvas_rtl.visual(iface_(GENERATE))
-        text_w = canvas.measure(message, TEXT, scale=scale) * scale
-        label_w = canvas.measure(caption, BUTTON_TEXT, scale=scale) * scale
-        glyph_x, text_x, rect = layout(region.width, region.height, text_w, label_w, scale)
-        if rect[2] > 0:   # No room at all: no button, so no zero-wide target either (NIT-4).
-            box = (region.x + rect[0], region.y + rect[1], rect[2], rect[3])
-            restore_hover(pointer, win_ptr, box,
-                          lambda: asset_shelf_add.shown(region) and not asset_shelf_add._covered(area))
-        else:
-            forget(pointer, win_ptr)
-            texts[pointer] = False
-            return
-        cy = region.height / 2
-        # Blender leaves out its own "No assets in this catalog." here (``owns``, the shelf type's
-        # angelo_own_empty_state): nothing is painted over it, so the shelf keeps its theme's look (the review of
-        # a0c5bef5904, S2).
-        gpu.state.blend_set('ALPHA_PREMULT')
-        if glyph_x is not None:
-            draw_texture_2d(asset_shelf_add._texture("studio"), (glyph_x, cy - GLYPH * scale / 2), GLYPH * scale,
-                            GLYPH * scale)
-        gpu.state.blend_set('ALPHA')
-        import blf
-        font = canvas._font
-        if text_x is not None:
-            blf.size(font, TEXT * scale)
-            blf.position(font, text_x, cy - TEXT * scale * 0.35, 0)
-            blf.color(font, *kit.MUTED)
-            blf.draw(font, canvas_rtl.visual(message))
-        x, y, w, h = rect
-        canvas.shape(x, y, w, h, kit.TEAL_HOVER if pointer in hovered else kit.TEAL, h / 2)
-        blf.size(font, BUTTON_TEXT * scale)
-        blf.position(font, x + PAD * scale, cy - BUTTON_TEXT * scale * 0.35, 0)
-        blf.color(font, *kit.INK)
-        shown = label(caption, w - 2 * PAD * scale, lambda value: canvas.measure(value, BUTTON_TEXT, scale=scale) * scale)
-        blf.draw(font, shown)
-        places[pointer] = (win_ptr, box)
-        _painted[pointer] = (gen, (region.x, region.y, region.width, region.height))
-        texts[pointer] = text_x is not None
-        asset_shelf_add._ensure_input(window)
-        # What the narrow view left out, whole, in the window's own tooltip beside the button (``_tip_for``): inside
-        # this short region it could only cover the button it explains, and above it the view's toolbar, sidebar and
-        # the shelf's own pills cover a tooltip drawn in the view (uiux CW-5's audit of a0c5bef5904 and 73a2f152c67).
-        cut = tip_text(message, caption, text_x is not None, shown == caption)
-        tips[pointer] = (cut, box) if cut else None
-        # A passive hover tip, so Preferences > Interface > Tooltips decides, as for every other canvas
-        # (canvas_controls.hover_tip; review r4 MUST-1).
-        if cut and pointer in hovered and _tooltips_on():
-            _tip_for(window, (x, y, w, h), box, cut, scale, region)
+        with tk.themed():   # Follow Blender's Asset Shelf background in Light and Dark themes.
+            scale = canvas.ui_scale()
+            message, caption = iface_(MESSAGE), canvas_rtl.visual(iface_(GENERATE))
+            text_w = canvas.measure(message, TEXT, scale=scale) * scale
+            label_w = canvas.measure(caption, BUTTON_TEXT, scale=scale) * scale
+            glyph_x, text_x, rect = layout(region.width, region.height, text_w, label_w, scale)
+            if rect[2] > 0:   # No room at all: no button, so no zero-wide target either (NIT-4).
+                box = (region.x + rect[0], region.y + rect[1], rect[2], rect[3])
+                restore_hover(pointer, win_ptr, box,
+                              lambda: asset_shelf_add.shown(region) and not asset_shelf_add._covered(area))
+            else:
+                forget(pointer, win_ptr)
+                texts[pointer] = False
+                return
+            cy = region.height / 2
+            # Blender leaves out its own "No assets in this catalog." here (``owns``, the shelf type's
+            # angelo_own_empty_state): nothing is painted over it, so the shelf keeps its theme's look (the review of
+            # a0c5bef5904, S2).
+            gpu.state.blend_set('ALPHA_PREMULT')
+            if glyph_x is not None:
+                draw_texture_2d(asset_shelf_add._texture("studio"), (glyph_x, cy - GLYPH * scale / 2), GLYPH * scale,
+                                GLYPH * scale)
+            gpu.state.blend_set('ALPHA')
+            import blf
+            font = canvas._font
+            if text_x is not None:
+                blf.size(font, TEXT * scale)
+                blf.position(font, text_x, cy - TEXT * scale * 0.35, 0)
+                blf.color(font, *kit.MUTED)
+                blf.draw(font, canvas_rtl.visual(message))
+            x, y, w, h = rect
+            canvas.shape(x, y, w, h, kit.TEAL_HOVER if pointer in hovered else kit.TEAL, h / 2)
+            blf.size(font, BUTTON_TEXT * scale)
+            blf.position(font, x + PAD * scale, cy - BUTTON_TEXT * scale * 0.35, 0)
+            blf.color(font, *kit.INK)
+            shown = label(caption, w - 2 * PAD * scale, lambda value: canvas.measure(value, BUTTON_TEXT, scale=scale) * scale)
+            blf.draw(font, shown)
+            places[pointer] = (win_ptr, box)
+            _painted[pointer] = (gen, (region.x, region.y, region.width, region.height))
+            texts[pointer] = text_x is not None
+            asset_shelf_add._ensure_input(window)
+            # What the narrow view left out, whole, in the window's own tooltip beside the button (``_tip_for``): inside
+            # this short region it could only cover the button it explains, and above it the view's toolbar, sidebar and
+            # the shelf's own pills cover a tooltip drawn in the view (uiux CW-5's audit of a0c5bef5904 and 73a2f152c67).
+            cut = tip_text(message, caption, text_x is not None, shown == caption)
+            tips[pointer] = (cut, box) if cut else None
+            # A passive hover tip, so Preferences > Interface > Tooltips decides, as for every other canvas
+            # (canvas_controls.hover_tip; review r4 MUST-1).
+            if cut and pointer in hovered and _tooltips_on():
+                _tip_for(window, (x, y, w, h), box, cut, scale, region)
     except Exception as error:   # The shelf's own draw never breaks for this.
         forget(pointer, win_ptr)
         print("Angelo: shelf empty state draw:", error)

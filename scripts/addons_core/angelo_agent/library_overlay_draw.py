@@ -188,9 +188,10 @@ class Painter:
     def measure(self, value, size):
         return self.canvas.measure(value, size, scale=self.s) * self.s
 
-    def text(self, value, x, y, size, color=kit.TEXT, width=None):
+    def text(self, value, x, y, size, color=None, width=None):
         import blf
         from . import canvas_rtl
+        color = kit.TEXT if color is None else color
         if width is not None:
             value = canvas_rtl.elide(value, lambda part: self.measure(part, size), width)
         shown = canvas_rtl.visual(value)
@@ -329,7 +330,7 @@ def draw_panel(paint, state, rects, library, results, total, status=None):
                          else "Fab") if item.get("source") == "fab" else iface_(KIND_NAMES[item["kind"]])   # i18n: Fab is a name.
                 bw = paint.measure(badge, 9) + 10 * s
                 paint.shape((inner[0] + 5 * s, inner[1] + inner[3] - 21 * s, bw, 16 * s), kit.SCRIM, 5 * s)
-                paint.text(badge, inner[0] + 10 * s, inner[1] + inner[3] - 17 * s, 9, kit.TEXT)
+                paint.text(badge, inner[0] + 10 * s, inner[1] + inner[3] - 17 * s, 9, kit.TIP_TEXT)
                 paint.text(item["title"], rect[0] + 2 * s, rect[1] + 10 * s, 11, kit.TEXT if chosen else kit.MUTED,
                            rect[2] - 4 * s)
                 hit(state, (rect[0], max(rect[1], grid[1]), rect[2], min(rect[1] + rect[3], grid[1] + grid[3]) - max(rect[1], grid[1])),
@@ -445,7 +446,7 @@ def draw_progress(paint, rect, fraction, label):
     s = paint.s
     paint.shape(rect, kit.SCRIM, 8 * s)
     paint.shape((rect[0] + 8 * s, rect[1] + 3 * s, (rect[2] - 16 * s) * max(0.02, min(1.0, fraction)), 3 * s), kit.TEAL, 1.5 * s)
-    paint.text(label, rect[0] + 8 * s, rect[1] + 9 * s, 10, kit.TEXT, rect[2] - 16 * s)
+    paint.text(label, rect[0] + 8 * s, rect[1] + 9 * s, 10, kit.TIP_TEXT, rect[2] - 16 * s)
 
 
 def draw_ghost(paint, x, y, texture, title, licence=None, bounds=None, covers=()):   # bounds: (x0, y0, x1, y1).

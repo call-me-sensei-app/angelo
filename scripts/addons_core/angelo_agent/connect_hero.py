@@ -271,7 +271,7 @@ def _paint(region, cover=None):
         gpu.state.blend_set('NONE')
         return
     lit = _state.get("hover") == ("explore", None)
-    colour = (tk.LINK_HOVER if lit else tk.LINK)[:3] + (alpha,)
+    colour = (tk.DARK["LINK_HOVER"] if lit else tk.PICTURE_ACCENT)[:3] + (alpha,)
     view.text(plan["link"], rect[0] + 6 * s, rect[1] + 7 * s, 14 * s, colour)
     view.stroke(rect[0] + 6 * s, rect[1] + 4 * s, rect[0] + rect[2] - 6 * s, rect[1] + 4 * s, colour, 1)
     if alpha >= 1:  # Focus ring and pressed state, as everywhere else on Angelo's canvases.

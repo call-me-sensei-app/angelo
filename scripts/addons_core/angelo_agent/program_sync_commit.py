@@ -25,27 +25,70 @@ def _stage_roots(stage):
     return tuple(block for block in _blocks(stage) if not getattr(block, "is_embedded_data", False))
 
 
+def native_mutable_closures(objects, *, need_refs=False):
+    """Batch-resolve C++ mutable closures for ``objects``, memoizing inside any open exact fence."""
+    memo = exact_fence.current()
+    resolved, missing, seen = {}, [], set()
+    for obj in objects:
+        uid = _uid(obj)
+        if uid in seen:
+            continue
+        seen.add(uid)
+        if memo is not None:
+            refs = memo.checks.get(("closure_object_refs", uid))
+            blocks = memo.closures.get(uid)
+            if blocks is not None and (not need_refs or refs is not None):
+                resolved[uid] = (blocks, refs)
+                continue
+        missing.append((uid, obj))
+    if not missing:
+        return resolved
+    rows = native_fingerprint.program_mutable_closures(
+        [obj for _, obj in missing], MAX_FINGERPRINT_ITEMS, MAX_STAGE_IDS)
+    if rows is None:
+        return resolved
+    for (uid, _obj), row in zip(missing, rows):
+        if row is None:
+            continue
+        blocks, obj_refs = row
+        resolved[uid] = (blocks, obj_refs)
+        if memo is not None and exact_fence.current() is memo:
+            memo.closures[uid] = list(blocks)
+            memo.checks[("closure_uids", uid)] = tuple(_uid(block) for block in blocks)
+            memo.checks[("closure_object_refs", uid)] = obj_refs
+    return resolved
+
+
 def stage_original_uids(stage):
     """Mutable original IDs which must never turn up as private stage owners."""
     memo = exact_fence.current()
-    original_uids = set()
+    original_uids, missing = set(), []
     for obj in stage.originals.values():
         cached = memo.checks.get(("closure_uids", _uid(obj))) if memo is not None else None
         if cached is not None:
             original_uids.update(cached)
         else:
-            original_uids.update(_uid(block) for block in _mutable_dependencies(obj))
+            missing.append(obj)
+    if missing:
+        resolved = native_mutable_closures(missing)
+        for obj in missing:
+            row = resolved.get(_uid(obj))
+            if row is not None:
+                original_uids.update(_uid(block) for block in row[0])
+            else:
+                original_uids.update(_uid(block) for block in _mutable_dependencies(obj))
     return original_uids
 
 
-def native_check_stage(stage, owned_uids, original_uids, admitted_uids):
+def native_check_stage(stage, owned_uids, original_uids, admitted_uids, exempt_uids=None):
     """Try C++ ``check_stage_isolation`` for ``stage``; return True if checked or None to fall back."""
     from .action_catalog import MAX_VERTICES, MAX_EDGES, MAX_FACES
     outcome = native_fingerprint.check_stage_isolation(
         stage.scene, owned_uids, MAX_FINGERPRINT_ITEMS,
         original_uids=original_uids, admitted_uids=admitted_uids,
         max_verts=MAX_VERTICES, max_edges=MAX_EDGES, max_faces=MAX_FACES,
-        max_total_verts=MAX_TOTAL_VERTICES, max_ids=MAX_STAGE_IDS, roots=_stage_roots(stage))
+        max_total_verts=MAX_TOTAL_VERTICES, max_ids=MAX_STAGE_IDS,
+        roots=_stage_roots(stage), exempt_uids=exempt_uids)
     return True if outcome is not None else None
 
 

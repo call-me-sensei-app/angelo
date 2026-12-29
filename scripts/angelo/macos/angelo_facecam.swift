@@ -14,7 +14,7 @@ import Dispatch
 import Foundation
 import Vision
 
-private let helperVersion = "4.0.1"
+private let helperVersion = "4.0.2"
 
 private struct Config {
     var showVersion = false

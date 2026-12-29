@@ -105,11 +105,14 @@ def _as_scalar(value):
 
 def _socket(sockets, *keys):
     """The first enabled socket whose identifier, then name, is one of ``keys``, or None."""
+    if keys and callable(getter := getattr(sockets, "get", None)):
+        found = getter(keys[0])
+        if found is not None and getattr(found, "enabled", True) and getattr(found, "identifier", None) == keys[0]:
+            return found
     items = [s for s in sockets if getattr(s, "enabled", True)]
     for key in keys:
         for attribute in ("identifier", "name"):
-            found = next((s for s in items if getattr(s, attribute, None) == key), None)
-            if found is not None:
+            if (found := next((s for s in items if getattr(s, attribute, None) == key), None)) is not None:
                 return found
     return None
 
@@ -220,14 +223,29 @@ class _Walk:
     """One bounded derivation. ``scope``: the group nodes entered, innermost last."""
 
     def __init__(self, image_colour):
-        self.image_colour, self.visits, self.path = image_colour, 0, set()
+        self.image_colour, self.visits, self.path, self._links_by_tree = image_colour, 0, set(), {}
+
+    def _socket_links(self, socket):
+        tree, node = getattr(socket, "id_data", None), getattr(socket, "node", None)
+        if tree is not None and node is not None and hasattr(tree, "links") and hasattr(tree, "as_pointer"):
+            key = tree.as_pointer()
+            if (index := self._links_by_tree.get(key)) is None:
+                index = {}
+                for lnk in tree.links:
+                    if not getattr(lnk, "is_muted", False) and getattr(lnk, "is_valid", True) and lnk.to_node and lnk.to_socket:
+                        index.setdefault((lnk.to_node.name, lnk.to_socket.identifier), []).append(lnk)
+                self._links_by_tree[key] = index
+            return index.get((node.name, socket.identifier), ())
+        return getattr(socket, "links", ()) or ()
 
     def _resolve(self, socket, scope, depth=0):
         """Where an input's value comes from: ("out", node, socket, scope), ("in", socket, scope) for an input whose
         own value it is, or None when nothing is known."""
         if depth > MAX_DEPTH:
             return None
-        for link in getattr(socket, "links", ()) or ():
+        if not getattr(socket, "is_linked", True):
+            return ("in", socket, scope)
+        for link in self._socket_links(socket):
             if getattr(link, "is_muted", False) or not getattr(link, "is_valid", True):
                 continue
             node, out = link.from_node, link.from_socket
@@ -240,7 +258,7 @@ class _Walk:
                 passed = next((il.from_socket for il in getattr(node, "internal_links", ()) if il.to_socket == out), None)
                 if passed is None:
                     return None
-                return self._resolve(passed, scope, depth + 1) if getattr(passed, "links", ()) else ("in", passed, scope)
+                return self._resolve(passed, scope, depth + 1) if getattr(passed, "is_linked", bool(getattr(passed, "links", ()))) else ("in", passed, scope)
             if getattr(node, "type", None) == "GROUP_INPUT":
                 if not scope:
                     return None

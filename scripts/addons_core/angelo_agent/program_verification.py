@@ -188,7 +188,7 @@ class ProgramVerificationMixin:
         originals, admitted = stage_original_uids(stage), admitted_uids(stage)
         from .action_budget import _mesh_limit_exempt
         exempt = {int(o.session_uid) for o in stage.scene.objects if _mesh_limit_exempt(stage.context, o)}
-        if exempt or native_check_stage(stage, owned_uids, originals, admitted) is not True:
+        if native_check_stage(stage, owned_uids, originals, admitted, exempt_uids=exempt) is not True:
             _check_stage_python(stage, owned_uids, originals, admitted, exempt_mesh_limits=exempt)
         from .program_fields import layer_parent_swaps
         layer_parent_swaps(stage, DATA_SWAP_RESOURCES)  # A parented layer's inverse cannot be carried live.

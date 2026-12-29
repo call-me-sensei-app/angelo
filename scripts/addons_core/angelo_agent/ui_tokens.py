@@ -50,6 +50,7 @@ ROLES = {
     "POPOVER": ((0.110, 0.120, 0.142, 1), (1, 1, 1, 1)),                  # A dropdown's open list (ui_kit_select).
     "INSET": ((0.063, 0.071, 0.086, 1), (0.918, 0.925, 0.937, 1)),        # One step below: fields, tracks, code.
     "INSET_RAISED": ((0.082, 0.090, 0.110, 1), (0.878, 0.886, 0.902, 1)),  # An inset under the pointer, a code header.
+    "SEG_SELECTED": ((0.270, 0.290, 0.330, 1), (1, 1, 1, 1)),             # A chosen segment on an INSET track.
     "DETAIL_FILL": ((0.071, 0.078, 0.094, 1), (0.937, 0.941, 0.949, 1)),  # Framed details and the Details well.
     "CONTROL_HOVER": ((0.250, 0.268, 0.302, 1), (0.722, 0.737, 0.761, 1)),  # An off toggle's track under the pointer.
     "LINE": ((0.200, 0.215, 0.245, 1), (0.808, 0.824, 0.847, 1)),         # Dividers and a control's border on a card.
@@ -109,6 +110,7 @@ ROLES = {
     # (test_native_overlay_label).
     "OVERLAY_FILL": ((0.055, 0.060, 0.072, 0.96), (0.055, 0.060, 0.072, 0.96)),
     "OVERLAY_TEXT": ((0.950, 0.960, 0.970, 1), (0.950, 0.960, 0.970, 1)),
+    "OVERLAY_SUBTITLE": ((0.859, 0.890, 0.910, 1), (0.859, 0.890, 0.910, 1)),  # Subtitle on an always-dark banner.
     "OVERLAY_MUTED": ((0.620, 0.650, 0.690, 1), (0.620, 0.650, 0.690, 1)),
 }
 # Exact duplicates: one value, two names a reader understands.
@@ -126,7 +128,7 @@ BODY, GLYPH = 4.5, 3.0
 _CANVAS = ("CANVAS", "RAISED", "BUBBLE", "MENU", "HIGHLIGHT", "WELL", "CANVAS_HOVER")
 _CARDS = ("CARD", "PANEL", "PANEL_HOVER", "POPOVER", "INSET", "INSET_RAISED", "DETAIL_FILL")
 TEXT_ON = {
-    "TEXT": _CANVAS + _CARDS + ("LINE", "TEAL_TINT", "SELECTION/RAISED", "NEUTRAL_SOFT/CANVAS", "TEAL_SOFT/CANVAS",
+    "TEXT": _CANVAS + _CARDS + ("LINE", "SEG_SELECTED", "TEAL_TINT", "SELECTION/RAISED", "NEUTRAL_SOFT/CANVAS", "TEAL_SOFT/CANVAS",
                                 "TEAL_SOFT/MENU", "TEAL_SOFT/PANEL", "TEAL_SOFT/CARD", "AMBER_SOFT/MENU",
                                 "CORAL_SOFT/MENU", "AMBER_SOFT/PANEL"),
     "MUTED": _CANVAS + _CARDS + ("DISABLED_FILL", "NEUTRAL_SOFT/CANVAS", "NEUTRAL_SOFT/PANEL"),
@@ -144,6 +146,7 @@ TEXT_ON = {
     "TIP_TEXT": ("TIP_FILL/CANVAS", "TIP_FILL/CARD", "SCRIM/CANVAS", "SCRIM/CARD"),   # SCRIM: a progress pill.
     "PICTURE_ACCENT": ("TIP_FILL/CANVAS", "TIP_FILL/CARD", "SCRIM/CANVAS", "SCRIM/CARD"),
     "OVERLAY_TEXT": ("OVERLAY_FILL/CANVAS",),
+    "OVERLAY_SUBTITLE": ("OVERLAY_FILL/CANVAS",),
     "OVERLAY_MUTED": ("OVERLAY_FILL/CANVAS",),
 }
 GLYPH_ON = {

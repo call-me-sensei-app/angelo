@@ -34,9 +34,8 @@ from . import ui_kit
 from . import ui_tokens as tk
 from .ui_kit import dim, register_component, state_for, text_middle
 
-FIELD_FILL = (0.063, 0.071, 0.086, 1)
-POPOVER = (0.110, 0.120, 0.142, 1)
 ROW_HEIGHT = 32
+__getattr__ = tk.forward({"FIELD_FILL": "INSET", "POPOVER": "POPOVER"}, __name__)
 
 
 @ui_kit.blending
@@ -49,9 +48,9 @@ def draw_select(view, rect, scale, ui=None, text="", placeholder="", open=False,
     radius = tk.RADIUS_CONTROL * s
     if st.focus:
         ui_kit.focus_ring(view, rect, radius, s)
-    fill = (0.082, 0.092, 0.110, 1) if st.hover or open else FIELD_FILL
+    fill = tk.INSET_RAISED if st.hover or open else tk.INSET
     view.shape(*rect, fill if enabled else dim(fill, 0.5), radius)
-    ui_kit.outline(rect, radius, max(1.0, s), tk.TEAL if open else (1, 1, 1, 0.22 if st.hover else 0.12))
+    ui_kit.outline(rect, radius, max(1.0, s), tk.TEAL if open else (tk.HAIRLINE_HOVER if st.hover else tk.HAIRLINE))
     size = tk.TYPE_BODY * s
     shown = text or placeholder
     color = (tk.TEXT if text else dim(tk.MUTED, 0.8)) if enabled else dim(tk.TEXT)
@@ -160,10 +159,10 @@ def draw_popover(view, anchor, scale, ui=None, options=(), selected=None, highli
     first = _clamp_first(first, len(options), len(rows))
     for depth, alpha in ((8, 0.06), (4, 0.10), (2, 0.14)):   # Lifted above the card.
         d = depth * s
-        view.shape(panel[0] - d, panel[1] - d - 2 * s, panel[2] + 2 * d, panel[3] + 2 * d, (0, 0, 0, alpha),
+        view.shape(panel[0] - d, panel[1] - d - 2 * s, panel[2] + 2 * d, panel[3] + 2 * d, tk.shade(alpha),
                    tk.RADIUS_CONTROL * s + d)
-    view.shape(*panel, POPOVER, tk.RADIUS_CONTROL * s)
-    ui_kit.outline(panel, tk.RADIUS_CONTROL * s, max(1.0, s), (1, 1, 1, 0.12))
+    view.shape(*panel, tk.POPOVER, tk.RADIUS_CONTROL * s)
+    ui_kit.outline(panel, tk.RADIUS_CONTROL * s, max(1.0, s), tk.HAIRLINE)
     size = tk.TYPE_BODY * s
     visible = options[first:first + len(rows)]
     pointer_on_row = not kit_keys and bool(ui) and any(state_for(ui, action, option[0]).hover for option in visible)
@@ -173,7 +172,7 @@ def draw_popover(view, anchor, scale, ui=None, options=(), selected=None, highli
         # One lit row. A list the kit's keys drive draws the row they act on (real motion moves it: card_list_input.moved).
         lit = (has_lit and value == highlighted) if kit_keys else (st.hover or (value == highlighted and not pointer_on_row))
         if lit or st.pressed:
-            view.shape(*row_rect, (1, 1, 1, 0.10 if st.pressed else 0.055), 6 * s)
+            view.shape(*row_rect, tk.veil(0.10 if st.pressed else 0.055), 6 * s)
         chosen = value == selected
         room = max(0.0, row_rect[2] - (36 if chosen else 18) * s)
         shown = ui_kit_elide(view, label, room, size) if room > 0 else label

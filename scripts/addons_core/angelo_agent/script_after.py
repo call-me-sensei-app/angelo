@@ -180,7 +180,8 @@ def attach(window, result, clock=None, *, code=None, world=None, names=None, tou
     if not isinstance(changes, dict) or result.get("success") is not True or result.get("error"):
         return result
     script_renames.attach(result, names)  # Optional evidence of its own, outside the read-back's budget below.
-    from . import scene_queries, turn_context
+    from . import exact_fence, native_scene_pass, scene_queries, turn_context
+    from .id_session import original_uid
     from .revision_budget import READ_BACK_SECONDS
     from .revision_pass import RevisionPass
     clock = WorkClock() if clock is None else clock
@@ -197,31 +198,41 @@ def attach(window, result, clock=None, *, code=None, world=None, names=None, tou
         index = named(scene)
         revisions = RevisionPass(window)   # One pass: nothing is edited between the rows' reads.
         extra_revisions = {}
-        for name in dict.fromkeys(name for name in names if isinstance(name, str)):
+        unique_names = list(dict.fromkeys(name for name in names if isinstance(name, str)))
+        candidates = []
+        for name in unique_names:
             obj = index.get(name)
-            if obj is None:
-                continue
-            if len(rows) >= MAX_OBJECTS:
-                if len(rows) + len(extra_revisions) >= MAX_OBSERVED_OBJECTS:
+            if obj is not None:
+                candidates.append(obj)
+                if len(candidates) >= MAX_OBSERVED_OBJECTS:
                     break
-                h = scene_queries.object_handle(obj)
-                tmp = {}
-                turn_context._revision(window, obj, tmp, started, clock, stats, READ_BACK_SECONDS,
+        prefetch_uids = tuple(original_uid(obj) for obj in candidates) if len(candidates) > 1 else ()
+        with exact_fence.fence(), native_scene_pass.batch_prefetch(window, prefetch_uids):
+            extra_checked = 0
+            for obj in candidates:
+                if len(rows) >= MAX_OBJECTS:
+                    if len(rows) + extra_checked >= MAX_OBSERVED_OBJECTS:
+                        break
+                    extra_checked += 1
+                    h = scene_queries.object_handle(obj)
+                    tmp = {}
+                    turn_context._revision(window, obj, tmp, started, clock, stats, READ_BACK_SECONDS,
+                                           "cooperative_read_back_budget", revisions)
+                    rev = tmp.get("object_revision")
+                    if isinstance(rev, str):
+                        extra_revisions[h] = rev
+                    continue
+                row = {"name": label(obj.name), "type": obj.type, "handle": scene_queries.object_handle(obj),
+                       **hidden.entry(obj)}  # How it is hidden, if it is: it exists, wherever it shows.
+                bounds = world_bounds(obj, depsgraph=depsgraph)  # Its size and place in the world (object_bounds).
+                fact = instances.of(obj)  # What its instances show: its own box leaves them out.
+                if bounds is not None and states_own_box(fact):
+                    row["bounds"] = bounds
+                if fact is not None:
+                    row["instances"] = fact
+                turn_context._revision(window, obj, row, started, clock, stats, READ_BACK_SECONDS,
                                        "cooperative_read_back_budget", revisions)
-                if isinstance(tmp.get("revision"), str):
-                    extra_revisions[h] = tmp["revision"]
-                continue
-            row = {"name": label(obj.name), "type": obj.type, "handle": scene_queries.object_handle(obj),
-                   **hidden.entry(obj)}  # How it is hidden, if it is: it exists, wherever it shows.
-            bounds = world_bounds(obj, depsgraph=depsgraph)  # Its size and place in the world (object_bounds).
-            fact = instances.of(obj)  # What its instances show: its own box leaves them out.
-            if bounds is not None and states_own_box(fact):
-                row["bounds"] = bounds
-            if fact is not None:
-                row["instances"] = fact
-            turn_context._revision(window, obj, row, started, clock, stats, READ_BACK_SECONDS,
-                                   "cooperative_read_back_budget", revisions)
-            rows.append(row)
+                rows.append(row)
         after = {"scene_settings": settings, "objects": rows}
         if extra_revisions:
             after["compact_revisions"] = extra_revisions

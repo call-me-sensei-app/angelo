@@ -329,15 +329,18 @@ def _icon(view, name, rect):
         view.stroke(cx - 7.5 * s, cy + 7.5 * s, cx + 7.5 * s, cy - 7.5 * s, kit.CORAL, 3.2 * s)
 
 
-def _close_button(view, rect, state, glyph="x"):
+def _close_button(view, rect, state, glyph="x", on_dark=False):
     """A round header button (card_kit_header): the x, or a chevron pointing up (collapse) or down (expand)."""
     hover, pressed, focus, enabled = state
     x, y, w, h = rect
     s = w / 28
     if focus:
         _ring(view, rect, w / 2, s)
-    view.shape(x, y, w, h, tk.veil(0.22 if pressed else 0.14 if hover else 0.0), w / 2)
-    m, color = w * 0.33, kit.TEXT if hover or pressed or focus else kit.MUTED
+    alpha_ = 0.22 if pressed else 0.14 if hover else 0.0
+    view.shape(x, y, w, h, tk.untinted(alpha_) if on_dark else tk.veil(alpha_), w / 2)
+    color = ((tk.OVERLAY_TEXT if hover or pressed or focus else tk.OVERLAY_SUBTITLE) if on_dark
+             else (kit.TEXT if hover or pressed or focus else kit.MUTED))
+    m = w * 0.33
     if glyph in ("collapse", "expand"):
         cx, cy, d = x + w / 2, y + h / 2, (2.5 if glyph == "collapse" else -2.5) * s   # y up: + is up.
         view.stroke(cx - 5 * s, cy - d, cx, cy + d, color, 1.8 * s)

@@ -304,6 +304,8 @@ class StateBus:
 
         @persistent
         def _depsgraph_cb(_scene, depsgraph=None):
+            if not self._subscribers or self._rendering:
+                return
             uids = []
             if depsgraph is not None:
                 updates = getattr(depsgraph, "updates", ())

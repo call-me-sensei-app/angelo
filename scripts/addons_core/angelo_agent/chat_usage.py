@@ -24,11 +24,22 @@ from .ui_text import iface_
 
 WIDTH, PAD = 340, 14
 BAR_HEIGHT = 30
-BAR_HOVER = (0.135, 0.135, 0.135, 1)
-TRACK = (0.125, 0.125, 0.125, 1)
-COLORS = {"cache_read": ui_tokens.TEAL, "cache_write": (0.435, 0.659, 0.651, 1), "input": (0.55, 0.55, 0.55, 1),
-          "output": (0.85, 0.85, 0.85, 1)}
+_SERIES_ROLES = {"cache_read": "CHART_A", "cache_write": "CHART_B", "input": "CHART_C", "output": "CHART_D"}
 _cache = {}  # Chat id -> (signature, bar parts): recomputed only when the bar's inputs change.
+
+
+def _series_color(key):
+    return getattr(ui_tokens, _SERIES_ROLES[key])
+
+
+def __getattr__(name):
+    if name == "BAR_HOVER":
+        return ui_tokens.CANVAS_HOVER
+    if name == "TRACK":
+        return ui_tokens.WELL
+    if name == "COLORS":
+        return {k: _series_color(k) for k in _SERIES_ROLES}
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 
 def fresh(controller, connected):
@@ -128,7 +139,7 @@ def draw_bar(view, state, controller, width, height, connected=False):
     y = height - BAR_HEIGHT
     open_ = (state.get("popover") or {}).get("kind") == "usage"
     hovered = state.get("hover") == ("usage", None)
-    view.shape(0, y, width, BAR_HEIGHT, BAR_HOVER if open_ or hovered else view.BG)
+    view.shape(0, y, width, BAR_HEIGHT, ui_tokens.CANVAS_HOVER if open_ or hovered else view.BG)
     view.shape(0, y, width, 1, view.LINE)
 
     def measure(text, size=12):
@@ -173,7 +184,7 @@ def ring_triangles(cx, cy, used, radius=5.5, width=1.8, steps=32):
 def ring(view, cx, cy, used, warn):
     """A plan window's share as a ring (teal, amber from ``usage_view.WARN_AT``): one batch per arc."""
     from gpu_extras.batch import batch_for_shader
-    for share, color in ((1.0, (0.33, 0.33, 0.33, 1)), (used or 0, ui_tokens.AMBER if warn else ui_tokens.TEAL)):
+    for share, color in ((1.0, ui_tokens.CONTROL_OFF), (used or 0, ui_tokens.AMBER if warn else ui_tokens.TEAL)):
         if share <= 0:
             continue
         points, triangles = ring_triangles(cx, cy, share)
@@ -338,23 +349,23 @@ def _draw_block(view, state, kind, data, content, scope, left, inner, top, botto
         else:
             view.text(view.elide(content["summary"], inner, 12), left, bottom + 4, 12, view.MUTED)
     elif kind == "bar":
-        view.shape(left, bottom + 8, inner, 8, TRACK, 4)
+        view.shape(left, bottom + 8, inner, 8, ui_tokens.WELL, 4)
         x = left
         for key, _, _, share in content["segments"]:
             if share > 0:
                 part = max(2, inner * share)
-                view.shape(x, bottom + 8, min(part, left + inner - x), 8, COLORS[key], 2)
+                view.shape(x, bottom + 8, min(part, left + inner - x), 8, _series_color(key), 2)
                 x += part
     elif kind == "segment":
         key, label, count, _ = data
         value = usage_view.tokens(count)
         value_w = view.measure(value, 12)
-        view.shape(left, bottom + 5, 8, 8, COLORS[key], 2)
+        view.shape(left, bottom + 5, 8, 8, _series_color(key), 2)
         view.text(view.elide(label, max(12, inner - 15 - value_w - 6), 12), left + 15, bottom + 3, 12, view.MUTED)
         _right(view, value, left + inner, bottom + 3, 12, view.TEXT)
     elif kind == "stacked_segment":
         key, label_lines, value = data
-        view.shape(left, top - 11, 8, 8, COLORS[key], 2)
+        view.shape(left, top - 11, 8, 8, _series_color(key), 2)
         room = max(16, inner - 15)
         y = top - 13
         for line in label_lines:
@@ -380,7 +391,7 @@ def _draw_block(view, state, kind, data, content, scope, left, inner, top, botto
     elif kind == "window":
         label, used, detail, warn = data
         view.text(view.elide(label, inner, 12), left, bottom + 24, 12)
-        view.shape(left, bottom + 14, inner, 6, TRACK, 3)
+        view.shape(left, bottom + 14, inner, 6, ui_tokens.WELL, 3)
         if used > 0:
             view.shape(left, bottom + 14, max(6, inner * used), 6, ui_tokens.AMBER if warn else ui_tokens.TEAL, 3)
         view.text(view.elide(detail, inner, 11), left, bottom + 1, 11, view.MUTED)
@@ -390,7 +401,7 @@ def _draw_block(view, state, kind, data, content, scope, left, inner, top, botto
         for line in label_lines:
             view.text(view.elide(line.rstrip(), inner, 12), left, y, 12)
             y -= 15
-        view.shape(left, y + 4, inner, 6, TRACK, 3)
+        view.shape(left, y + 4, inner, 6, ui_tokens.WELL, 3)
         if used > 0:
             view.shape(left, y + 4, max(6, inner * used), 6, ui_tokens.AMBER if warn else ui_tokens.TEAL, 3)
         y -= 10

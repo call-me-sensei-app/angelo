@@ -388,8 +388,9 @@ def register():
     load_pre = getattr(handlers, "load_pre", None)
     if load_pre is not None:
         app_hooks.add_handler(load_pre, _on_load_pre)
-    # v3.1.0: Reclaim stale crashed Unreal scratch workspaces (>24h) off the main thread.
-    threading.Thread(target=uio.sweep_orphaned_scratch_dirs, daemon=True, name="AngeloUEScratchSweep").start()
+    # v3.1.0: Reclaim stale crashed Unreal scratch workspaces (>24h) off the main thread (interactive only).
+    if not getattr(getattr(bpy, "app", None), "background", False):
+        threading.Thread(target=uio.sweep_orphaned_scratch_dirs, daemon=True, name="AngeloUEScratchSweep").start()
 
 
 def unregister():

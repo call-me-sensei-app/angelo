@@ -438,8 +438,10 @@ class Builder(KitBuilder):
                 _, x, top, side, action = item[:5]
                 value = item[5] if len(item) > 5 else None
                 glyph = item[6] if len(item) > 6 else "x"   # card_kit_header: the x, or a collapse chevron.
+                on_dark = bool(item[7]) if len(item) > 7 else False
                 state = _state(ui, action, value, True, copy)
-                ops.append(("closebtn", rect(x, top, side, side), state, glyph))
+                ops.append(("closebtn", rect(x, top, side, side), state, glyph, True) if on_dark
+                           else ("closebtn", rect(x, top, side, side), state, glyph))
                 plan.focus_rect = mark((action, value), copy, rect(x, top, side, side), state)
             elif kind == "checkbox":
                 _, x, top, box, checked, action, value, enabled = item

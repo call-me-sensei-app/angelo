@@ -146,7 +146,7 @@ def price_badge(paint, inner, row):
     w, h = paint.measure(label, 10) + 12 * s, 18 * s
     x, y = inner[0] + 6 * s, inner[1] + inner[3] - h - 6 * s
     paint.shape((x, y, w, h), tk.alpha(tk.AMBER if row.get('paid') else tk.TEAL, 0.9), h / 2)
-    paint.text(label, x + 6 * s, y + 5 * s, 10, (0.05, 0.05, 0.06, 1.0), w)
+    paint.text(label, x + 6 * s, y + 5 * s, 10, tk.INK, w)
 
 
 def _text(paint, text, x, top, width, size=11, color=None):

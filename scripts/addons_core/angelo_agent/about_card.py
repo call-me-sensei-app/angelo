@@ -16,7 +16,7 @@ Contract: doc/angelo/app_identity.rst ("Links").
 import bpy
 from bpy.types import Operator
 
-from . import app_version, card_kit as kit, welcome_screen
+from . import app_version, card_kit as kit, ui_tokens as tokens, welcome_screen
 from .ui_text import iface_, n_
 
 # The About popup's and What's New's wording, so the catalogues already carry it.
@@ -75,8 +75,8 @@ class AboutCard(kit.BaseCard):
             b.picture(_draw_banner, inset, inset, width - 2 * inset, (width - 2 * inset) * BANNER_ASPECT, first=True)
             banner_h = width * BANNER_ASPECT
             b.y = banner_h * 0.30
-            b.paragraph(name, 32, kit.TEXT, width=width * 0.52, leading=1.2)
-            b.paragraph(based_on, 13.5, kit.TEAL, width=width * 0.52, leading=1.4)
+            b.paragraph(name, 32, tokens.OVERLAY_TEXT, width=width * 0.52, leading=1.2)
+            b.paragraph(based_on, 13.5, tokens.PICTURE_ACCENT, width=width * 0.52, leading=1.4)
             b.y = max(b.y + 12 * scale, banner_h + 4 * scale)
         else:
             b.icon("spark", b.pad, b.y + 4 * scale, 48)
@@ -101,7 +101,7 @@ class AboutCard(kit.BaseCard):
         b.gap(14)
         b.buttons([("close", None, iface_(CLOSE), "primary", True)],
                   left=[("blender", None, "blender.org", "ghost", True)], size=12.5, height=32)
-        b.close_button("close")
+        b.close_button("close", on_dark=banner)
         return b
 
     def act(self, action, value, host):

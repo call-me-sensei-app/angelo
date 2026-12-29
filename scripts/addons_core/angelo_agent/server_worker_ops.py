@@ -171,14 +171,22 @@ def op_scene_program(bpy, window, payload, job_dir, allowed_roots):
     prog.setdefault("read_set", [])
     prog.setdefault("write_set", [])
     job = native_programs.begin(window, "angelo_scene_program", prog)
+    committed = []
+
+    def _direct_commit():
+        program_context.settle(window)
+        committed.append(native_programs.commit_job(job.id, window))
+
     while not job.ready_to_commit and not job.closed:
-        job.poll()
-    if job.closed:
+        try: job.poll(commit_if_ready=_direct_commit, yield_budget=30.0)
+        except TypeError: job.poll()
+    if committed: result = committed[0]
+    elif job.closed:
         res = dict(job.result or {"success": False, "error": "Program closed before commit"})
-        res.setdefault("success", False)
-        return res
-    program_context.settle(window)
-    result = native_programs.commit_job(job.id, window)
+        res.setdefault("success", False); return res
+    else:
+        program_context.settle(window)
+        result = native_programs.commit_job(job.id, window)
     commit_ok = (
         isinstance(result, dict)
         and result.get("success") is not False

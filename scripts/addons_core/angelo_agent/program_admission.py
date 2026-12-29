@@ -270,9 +270,13 @@ def assert_existing_evaluation_budget(objects, colliders):
 
     class ReadOnlyBounds:
         def __init__(self):
+            from .program_sync_commit import native_mutable_closures
             self.node_bounds, self.node_graphs = {}, {}
             self.flesh_members = colliders.members_for if colliders else None
-            self.owned_ids = {block for obj in objects.values() for block in _mutable_dependencies(obj)}
+            resolved = native_mutable_closures(objects.values())
+            self.owned_ids = {block for obj in objects.values()
+                              for block in (resolved[_uid(obj)][0] if _uid(obj) in resolved
+                                            else _mutable_dependencies(obj))}
 
         def assert_staged(self, obj):
             if obj not in objects.values():
@@ -309,9 +313,17 @@ def assert_still_admitted(obj, handle, dependency, modes=OBJECT_MODE):
 def undeclared_dependencies(objects):
     """Objects the inputs point at (parents, constraint, modifier and driver targets, camera focus) that
     are not inputs themselves, once each in a stable order."""
+    from .program_sync_commit import native_mutable_closures
     pointers = {_uid(obj) for obj in objects}
+    resolved = native_mutable_closures(objects, need_refs=True)
     found = {}
     for obj in objects:
+        row = resolved.get(_uid(obj))
+        if row is not None and row[1] is not None:
+            for dependency in row[1]:
+                if _uid(dependency) not in pointers:
+                    found.setdefault(_uid(dependency), original_id(dependency))
+            continue
         for block in _mutable_dependencies(obj):
             for _, _, dependency in _embedded_links(block):
                 if isinstance(dependency, _bpy().types.Object) and _uid(dependency) not in pointers:

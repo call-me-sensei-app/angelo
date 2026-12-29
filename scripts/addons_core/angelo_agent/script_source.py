@@ -12,12 +12,19 @@ own namespace, so one serves every run. Text that does not compile keeps nothing
 Standard library only: validation runs outside Blender too (the external service, plan checks, host tests).
 """
 
+import ast
 import functools
 
 from . import script_api_removed
 
 SCRIPT_FILE = "<angelo-reviewed-script>"   # The file name a script's tracebacks and line numbers carry.
 SCRIPTS = 8   # Distinct texts kept: one call validates and runs one text; a few calls overlap at most.
+
+
+@functools.lru_cache(maxsize=SCRIPTS)
+def parsed(code):
+    """``ast.parse(code, SCRIPT_FILE, "exec")``, kept per text for read-only analyzers."""
+    return ast.parse(code, SCRIPT_FILE, "exec")
 
 
 @functools.lru_cache(maxsize=SCRIPTS)

@@ -51,25 +51,27 @@ picture = _picture   # The chat's attachment chips, approval cards and step line
 
 def tile(state, rect, item):
     """One attachment: ``item`` {path, label, remove: (action, value), seconds (a video's length, optional)}."""
-    from .studio import FIELD, LINE, MUTED, SCRIM, TEXT
+    from . import ui_tokens
+    from .studio import FIELD, LINE, MUTED, SCRIM
     from .studio_draw import hit
     x, y, w, h = rect
     py, ph = y + LABEL_HEIGHT, h - LABEL_HEIGHT
     canvas.shape(x, py, w, ph, LINE, 8)
     canvas.shape(x + 1, py + 1, w - 2, ph - 2, FIELD, 7)
     _picture(item.get("path"), (x + 1, py + 1, w - 2, ph - 2))   # Unreadable: the empty field stays.
+    on_scrim = ui_tokens.TIP_TEXT   # Always light over always-dark SCRIM in both Light and Dark themes.
     if item.get("seconds") is not None:   # A video: a play mark and its length, on a dark chip so any frame reads.
         canvas.shape(x + w / 2 - 14, py + ph / 2 - 14, 28, 28, SCRIM, 14)
         cx, cy = x + w / 2 + 2, py + ph / 2
         for a, b in (((-4, -6), (-4, 6)), ((-4, 6), (6, 0)), ((6, 0), (-4, -6))):   # Play.
-            canvas.stroke(cx + a[0], cy + a[1], cx + b[0], cy + b[1], TEXT, 1.6)
+            canvas.stroke(cx + a[0], cy + a[1], cx + b[0], cy + b[1], on_scrim, 1.6)
         if item["seconds"] > 0:
             length = iface_("{seconds} s", seconds=round(item["seconds"], 1))
             lw = canvas.measure(length, 10) + 10
             canvas.shape(x + w - lw - 5, py + 5, lw, 16, SCRIM, 6)
-            canvas.text(length, x + w - lw, py + 9, 10, TEXT)
+            canvas.text(length, x + w - lw, py + 9, 10, on_scrim)
     canvas.shape(x + w - 25, py + ph - 25, 20, 20, SCRIM, 10)   # Remove, in the picture's corner.
-    canvas.icon("close", x + w - 15, py + ph - 15, TEXT)
+    canvas.icon("close", x + w - 15, py + ph - 15, on_scrim)
     hit(state, (x + w - 28, py + ph - 28, 26, 26), *item["remove"])
     canvas.text(canvas.elide(item["label"], w - 2, 10), x + 1, y + 4, 10, MUTED)
 

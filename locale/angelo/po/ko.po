@@ -7669,8 +7669,8 @@ msgid "Angelo's bundled root certificates are updated (certifi 2026.10.19, pip 2
 msgstr "Angelo에 포함된 루트 인증서가 업데이트되었으며(certifi 2026.10.19, pip 26.2.2; GHSA-6q48-6c7w-9gw2), 포함된 Codex 에이전트도 이 인증서로 다시 빌드되었습니다(webpki-roots 1.0.10, rustls-webpki 0.103.16)."
 
 #. src: angelo_agent/setup_card.py
-msgid "Angelo's editors turn light now; the chat and cards stay dark."
-msgstr "Angelo 에디터는 지금 밝게 바뀌고, 채팅과 카드는 어둡게 유지됩니다."
+msgid "Editors, chat and cards turn light; the 3D viewport stays dark for contrast."
+msgstr "에디터, 채팅, 카드가 라이트 테마로 전환되며, 3D 뷰포트는 대비를 위해 다크 상태를 유지합니다."
 
 #. src: angelo_agent/job_approvals.py
 msgid "Angelo's interface stays locked while it runs; Escape or Cancel stops it."
@@ -96969,3 +96969,39 @@ msgstr "문서 폴더, 에셋 라이브러리, 임시 디렉터리 전반에서 
 
 #~ msgid "Upload Custom Garment"
 #~ msgstr "사용자 지정 의상 업로드"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.2 restores native C++ speed on complex multi-object scenes, GLB exports and persistent headless workers across macOS, Windows and Linux, and fixes Light and Dark theme contrast across setup, menus, cards, chat and overlays."
+msgstr "Angelo 4.0.2는 macOS, Windows, Linux 전반에서 복잡한 다중 오브젝트 씬, GLB 내보내기 및 상주 헤드리스 워커의 네이티브 C++ 속도를 복원하고, 설정·메뉴·카드·채팅·오버레이 전반의 라이트 및 다크 테마 대비를 수정합니다."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Restore native C++ speed on complex scenes, GLB exports and shader fingerprinting across macOS, Windows and Linux."
+msgstr "macOS, Windows, Linux에서 복잡한 씬, GLB 내보내기, 셰이더 지문 생성의 네이티브 C++ 속도를 복원했습니다."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Keep headless server workers and scripts fast by removing redundant resets, disk suspend cycles and folder scans."
+msgstr "불필요한 초기화, 디스크 일시 중단 주기, 폴더 스캔을 제거해 헤드리스 서버 워커와 스크립트를 빠르게 유지합니다."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix Light and Dark theme contrast across setup, dropdown menus, segmented controls, cards, chat, overlays and web previews."
+msgstr "설정, 드롭다운 메뉴, 세그먼트 컨트롤, 카드, 채팅, 오버레이, 웹 미리보기의 라이트 및 다크 테마 대비를 수정했습니다."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Restore native C++ primitive extraction for standard GLB exports with the Angelo add-on active and expand native C++ shader fingerprinting to cover ColorRamp, texture mapping and 35 standard PBR and procedural shader nodes."
+msgstr "Angelo 애드온이 활성화된 상태에서 표준 GLB 내보내기의 네이티브 C++ 프리미티브 추출을 복원하고, ColorRamp, 텍스처 매핑 및 35개의 표준 PBR·절차적 셰이더 노드를 지원하도록 네이티브 C++ 셰이더 지문 생성을 확장했습니다."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate agent program stage checks, script analysis and scene handlers across complex scenes, and keep headless server worker jobs resident in memory without unnecessary disk suspend or duplicate reset cycles."
+msgstr "복잡한 씬에서 에이전트 프로그램 단계 검사, 스크립트 분석 및 씬 핸들러를 가속하고, 불필요한 디스크 일시 중단이나 중복 초기화 없이 헤드리스 서버 워커 작업을 메모리에 상주시킵니다."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Update Angelo's UI kit, controls, popovers, scrollbars, chat replies, usage meter, Generation Flow cards and web preview stylesheets to resolve theme colors dynamically at draw time with WCAG-checked contrast in both Light and Dark themes."
+msgstr "Angelo UI 키트, 컨트롤, 팝오버, 스크롤바, 채팅 응답, 사용량 미터, 생성 플로우 카드 및 웹 미리보기 스타일시트를 업데이트하여 라이트 및 다크 테마 모두에서 그리기 시점에 WCAG 검증 대비로 테마 색상을 동적으로 해석합니다."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix unreadable dark-on-dark text in Angelo Light on brand-banner headers, segmented controls, open dropdown menus, header close buttons, Media Studio video badges and overlay pills."
+msgstr "Angelo Light에서 브랜드 배너 헤더, 세그먼트 컨트롤, 열린 드롭다운 메뉴, 헤더 닫기 버튼, Media Studio 비디오 배지 및 오버레이 배지의 어두운 배경 위 어두운 텍스트 가독성 문제를 수정했습니다."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Keep Asset Shelf empty states, Connect links and session end screens legible in both Light and Dark themes, and update the first-launch Light mode note to reflect Light chat and card support."
+msgstr "라이트 및 다크 테마 모두에서 에셋 셸프 빈 상태, 연결 링크 및 세션 종료 화면의 가독성을 유지하고, 첫 실행 라이트 모드 안내 문구를 라이트 채팅 및 카드 지원에 맞게 업데이트했습니다."

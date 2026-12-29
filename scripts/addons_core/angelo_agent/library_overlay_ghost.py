@@ -100,14 +100,14 @@ def banner(window, area, region, state, scale):
             if disclosure_gate.clear_of(rect, avoid):
                 paint.shape(rect, look.kit.SCRIM, 8 * s)
                 for index, row in enumerate(rows):
-                    paint.text(row, left + 8 * s, t - (17 + 15 * index) * s, 11, look.kit.TEXT, width - 16 * s)
+                    paint.text(row, left + 8 * s, t - (17 + 15 * index) * s, 11, look.kit.TIP_TEXT, width - 16 * s)
                 return
             t -= 6 * s
     rows = disclosure_gate.rows(line, lambda part: paint.measure(part, 11), w - 32 * s) or [line]
     rect = (x + 8 * s, y + h - (14 + 15 * len(rows)) * s, w - 16 * s, (10 + 15 * len(rows)) * s)   # No clear row: over
     paint.shape(rect, look.kit.SCRIM, 8 * s)   # the search pill, the panel's top, still readable (Codex r14 #1).
     for index, row in enumerate(rows):
-        paint.text(row, rect[0] + 8 * s, rect[1] + rect[3] - (17 + 15 * index) * s, 11, look.kit.TEXT, w - 32 * s)
+        paint.text(row, rect[0] + 8 * s, rect[1] + rect[3] - (17 + 15 * index) * s, 11, look.kit.TIP_TEXT, w - 32 * s)
 
 
 def draw(drag, window, area, region, state, scale):

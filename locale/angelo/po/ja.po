@@ -7669,8 +7669,8 @@ msgid "Angelo's bundled root certificates are updated (certifi 2026.10.19, pip 2
 msgstr "Angelo に同梱のルート証明書を更新しました（certifi 2026.10.19、pip 26.2.2；GHSA-6q48-6c7w-9gw2）。同梱の Codex エージェントも、これらの証明書で再ビルドしました（webpki-roots 1.0.10、rustls-webpki 0.103.16）。"
 
 #. src: angelo_agent/setup_card.py
-msgid "Angelo's editors turn light now; the chat and cards stay dark."
-msgstr "Angelo のエディターは今すぐライトになります。チャットとカードはダークのままです。"
+msgid "Editors, chat and cards turn light; the 3D viewport stays dark for contrast."
+msgstr "エディター、チャット、カードがライトテーマになります。3Dビューポートはコントラストのためダークのまま維持されます。"
 
 #. src: angelo_agent/job_approvals.py
 msgid "Angelo's interface stays locked while it runs; Escape or Cancel stops it."
@@ -96969,3 +96969,39 @@ msgstr "エージェントのモーダル実行中に延期されたルート更
 
 #~ msgid "Upload Custom Garment"
 #~ msgstr "カスタム衣装をアップロード"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.2 restores native C++ speed on complex multi-object scenes, GLB exports and persistent headless workers across macOS, Windows and Linux, and fixes Light and Dark theme contrast across setup, menus, cards, chat and overlays."
+msgstr "Angelo 4.0.2 では、macOS、Windows、Linux で複雑なマルチオブジェクトシーン、GLB エクスポート、常駐ヘッドレスワーカーのネイティブ C++ 高速化を復元し、セットアップ、メニュー、カード、チャット、オーバーレイ全体のライト／ダークテーマのコントラストを修正しました。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Restore native C++ speed on complex scenes, GLB exports and shader fingerprinting across macOS, Windows and Linux."
+msgstr "macOS、Windows、Linux で複雑なシーン、GLB エクスポート、シェーダー指紋計算のネイティブ C++ 高速化を復元しました。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Keep headless server workers and scripts fast by removing redundant resets, disk suspend cycles and folder scans."
+msgstr "不要なリセット、ディスクサスペンド循環、フォルダ走査を排除し、ヘッドレスサーバーワーカーとスクリプトの高速動作を維持します。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix Light and Dark theme contrast across setup, dropdown menus, segmented controls, cards, chat, overlays and web previews."
+msgstr "セットアップ、ドロップダウンメニュー、セグメントコントロール、カード、チャット、オーバーレイ、Webプレビューのライト／ダークテーマのコントラストを修正しました。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Restore native C++ primitive extraction for standard GLB exports with the Angelo add-on active and expand native C++ shader fingerprinting to cover ColorRamp, texture mapping and 35 standard PBR and procedural shader nodes."
+msgstr "Angelo アドオン有効時の標準 GLB エクスポートでネイティブ C++ プリミティブ抽出を復元し、ネイティブ C++ シェーダー指紋計算を ColorRamp、テクスチャマッピング、および 35 種の標準 PBR・プロシージャルシェーダーノードへ拡張しました。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate agent program stage checks, script analysis and scene handlers across complex scenes, and keep headless server worker jobs resident in memory without unnecessary disk suspend or duplicate reset cycles."
+msgstr "複雑なシーンでのエージェントプログラム段階チェック、スクリプト解析、シーンハンドラーを高速化し、不要なディスクサスペンドや重複リセットなしでヘッドレスサーバーワーカーのジョブをメモリ常駐のまま処理します。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Update Angelo's UI kit, controls, popovers, scrollbars, chat replies, usage meter, Generation Flow cards and web preview stylesheets to resolve theme colors dynamically at draw time with WCAG-checked contrast in both Light and Dark themes."
+msgstr "Angelo の UI キット、コントロール、ポップオーバー、スクロールバー、チャット返信、使用量メーター、生成フローカード、Webプレビューのスタイルシートを更新し、ライト／ダーク両テーマで描画時に WCAG 基準を満たすコントラストでテーマカラーを動的に解決するようにしました。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix unreadable dark-on-dark text in Angelo Light on brand-banner headers, segmented controls, open dropdown menus, header close buttons, Media Studio video badges and overlay pills."
+msgstr "Angelo Light において、ブランドバナー見出し、セグメントコントロール、開いたドロップダウンメニュー、ヘッダーの閉じるボタン、Media Studio の動画バッジ、オーバーレイピルで暗い背景に暗い文字が読めなくなる問題を修正しました。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Keep Asset Shelf empty states, Connect links and session end screens legible in both Light and Dark themes, and update the first-launch Light mode note to reflect Light chat and card support."
+msgstr "ライト／ダーク両テーマでアセットシェルフの空状態、接続リンク、セッション終了画面の視認性を保ち、初回起動時のライトモード説明文をライトチャット・カード対応に合わせて更新しました。"

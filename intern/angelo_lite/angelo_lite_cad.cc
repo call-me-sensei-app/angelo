@@ -481,7 +481,7 @@ static uint64_t write_parts_glb(const std::vector<CadPartOut> &parts, const std:
   }
 
   Json gltf = {
-      {"asset", {{"version", "2.0"}, {"generator", "Angelo-Lite 4.0.1 Native Manifold CAD"}}},
+      {"asset", {{"version", "2.0"}, {"generator", "Angelo-Lite 4.0.2 Native Manifold CAD"}}},
       {"scene", 0},
       {"scenes", Json::array({{{"name", "Scene"}, {"nodes", std::move(scene_nodes)}}})},
       {"nodes", std::move(nodes)},

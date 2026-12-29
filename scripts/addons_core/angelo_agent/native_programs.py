@@ -112,6 +112,12 @@ class BlenderProgramBackend(ProgramObjectsMixin, ProgramVerificationMixin, Progr
         key = (self.window.session_uid, _uid(obj))
         return exact_fence.check("revision", key, lambda: read_revision(self.window, obj, revision))
 
+    def _batch_prefetch(self, uids):
+        from . import native_scene_pass
+        queries = sys.modules.get(__package__ + ".scene_queries")
+        default_rev = getattr(self.store, "object_revision", None) in (None, getattr(queries, "object_revision", None))
+        return native_scene_pass.batch_prefetch(self.window, tuple(uids) if default_rev and len(uids) > 1 else ())
+
     @exact_fence.reads_only
     def bind(self, program):
         self.check_context()
@@ -125,6 +131,7 @@ class BlenderProgramBackend(ProgramObjectsMixin, ProgramVerificationMixin, Progr
         current_scene = self._scene_handle()
         from .action_budget import OBJECT_ONLY_MESH_EXEMPT_KINDS as _OBJ_ONLY
         geom_h = {op.get("target") for op in program.get("operations", ()) if op.get("kind") not in _OBJ_ONLY}
+        scene_uids = {_uid(o) for o in self.scene.objects}
         for handle, expected in entries.items():
             if handle == current_scene:
                 # The bound scene's allow-listed settings, not an object.
@@ -135,21 +142,23 @@ class BlenderProgramBackend(ProgramObjectsMixin, ProgramVerificationMixin, Progr
                                  "write": any(entry["handle"] == handle for entry in program["write_set"])}
                 continue
             obj = self._resolve(handle)
-            if obj is None or obj not in list(self.scene.objects):
+            if obj is None or _uid(obj) not in scene_uids:
                 raise ProgramError("A declared input is no longer in the bound scene", code="STALE_REVISION", details={"handles": [handle]})
             vertices += admit_input(obj, (MAX_VERTICES, MAX_EDGES, MAX_FACES), handle=handle, modes=modes,
                                     check_mesh_limits=(handle in geom_h))
             originals[handle] = obj
         detached = program_flesh.initial_detachments(originals, program["operations"])
         contact_free = program_flesh.contact_free_detachments(self.scene, originals, program)
-        for handle, obj in originals.items():
-            rev_detach = tuple(sorted(set(detached.get(obj, ())) | set(contact_free.get(obj, ()))))
-            actual, scope = program_flesh.bind_revision(self, obj, handle, entries[handle], rev_detach)
-            if actual != entries[handle]:
-                raise ProgramError("An exact object revision changed; inspect the target before retrying", code="STALE_REVISION", details={"handles": [handle]})
-            revisions[handle], fingerprints[handle] = actual, _fingerprint(obj, fingerprint_budget)
-            if scope:
-                detach_revisions[handle] = scope
+        bind_uids = [_uid(o) for o in originals.values() if not detached.get(o) and not contact_free.get(o)]
+        with self._batch_prefetch(bind_uids):
+            for handle, obj in originals.items():
+                rev_detach = tuple(sorted(set(detached.get(obj, ())) | set(contact_free.get(obj, ()))))
+                actual, scope = program_flesh.bind_revision(self, obj, handle, entries[handle], rev_detach)
+                if actual != entries[handle]:
+                    raise ProgramError("An exact object revision changed; inspect the target before retrying", code="STALE_REVISION", details={"handles": [handle]})
+                revisions[handle], fingerprints[handle] = actual, _fingerprint(obj, fingerprint_budget)
+                if scope:
+                    detach_revisions[handle] = scope
         # Inferred dependencies bind to the last observed revision, never the live one.
         dependencies, inferred = undeclared_dependencies(list(originals.values())), []
         while dependencies:
@@ -186,12 +195,10 @@ class BlenderProgramBackend(ProgramObjectsMixin, ProgramVerificationMixin, Progr
         return binding
 
     def _scene_handle(self):
-        from .scene_settings import scene_handle
-        return scene_handle(self.scene)
+        from .scene_settings import scene_handle; return scene_handle(self.scene)
 
     def _scene_revision(self):
-        from .scene_settings import settings_revision
-        return settings_revision(self.scene)
+        from .scene_settings import settings_revision; return settings_revision(self.scene)
 
     @exact_fence.reads_only
     def verify(self, binding):
@@ -201,26 +208,27 @@ class BlenderProgramBackend(ProgramObjectsMixin, ProgramVerificationMixin, Progr
         scene, modes = binding.get("scene"), admitted_modes(binding.get("program"))
         if scene is not None and (self._scene_handle() != scene["handle"] or self._scene_revision() != scene["revision"]):
             raise ProgramError("The scene settings changed; the staged program was discarded, not applied", code="STALE_SETTING", details={"handles": [scene["handle"]]})
-        for handle in binding["handles"]:
-            obj = self._resolve(handle)
-            if obj != binding["originals"][handle]:
-                raise ProgramError("The exact target changed; the staged program was discarded, not applied", code="STALE_REVISION", details={"handles": [handle]})
-            assert_still_admitted(obj, handle, handle not in declared_handles(binding), modes)
-            # A new unsupported link in a readonly serialized dependency must also invalidate a preview, not escape
-            # the original fingerprint's closed mutable families or be silently replaced by the bundle.
-            assert_supported_custom_links(obj)
-            scope = binding.get("detach_revisions", {}).get(handle)
-            if scope:
-                from .scene_queries import object_revision
-                read = lambda: object_revision(self.window, obj, detaching=scope)
-            else:
-                read = lambda: self._revision(obj, handle)
-            if bound_revision(read, handle) != binding["revisions"][handle]:
-                raise ProgramError("The exact target or a mutable dependency changed; the staged program was discarded, not applied",
-                                   code="STALE_REVISION", details={"handles": [handle]})
-            if _fingerprint(obj) != binding["fingerprints"][handle]:
-                raise ProgramError("A mutable dependency changed outside the available object observation; the staged program was discarded",
-                                   code="STALE_DEPENDENCY", details={"handles": [handle], "opaque": True})
+        detach_revs = binding.get("detach_revisions") or {}
+        with self._batch_prefetch([_uid(binding["originals"][h]) for h in binding["handles"]
+                                   if not detach_revs.get(h) and binding["originals"].get(h) is not None]):
+            for handle in binding["handles"]:
+                obj = self._resolve(handle)
+                if obj != binding["originals"][handle]:
+                    raise ProgramError("The exact target changed; the staged program was discarded, not applied", code="STALE_REVISION", details={"handles": [handle]})
+                assert_still_admitted(obj, handle, handle not in declared_handles(binding), modes)
+                # A new unsupported link in a readonly serialized dependency must also invalidate a preview, not escape
+                # the original fingerprint's closed mutable families or be silently replaced by the bundle.
+                assert_supported_custom_links(obj)
+                scope = detach_revs.get(handle)
+                if scope:
+                    from .scene_queries import object_revision; read = lambda: object_revision(self.window, obj, detaching=scope)
+                else: read = lambda: self._revision(obj, handle)
+                if bound_revision(read, handle) != binding["revisions"][handle]:
+                    raise ProgramError("The exact target or a mutable dependency changed; the staged program was discarded, not applied",
+                                       code="STALE_REVISION", details={"handles": [handle]})
+                if _fingerprint(obj) != binding["fingerprints"][handle]:
+                    raise ProgramError("A mutable dependency changed outside the available object observation; the staged program was discarded",
+                                       code="STALE_DEPENDENCY", details={"handles": [handle], "opaque": True})
         try:
             current = resolve_binding(self, binding)
         except RefusalError as error:  # It resolved at binding: a refusal now (a renamed material) is a changed state.
@@ -233,8 +241,7 @@ class BlenderProgramBackend(ProgramObjectsMixin, ProgramVerificationMixin, Progr
                                code="STALE_DEPENDENCY", details={"handles": list(binding["handles"]), "opaque": True})
 
     def _apply_settings(self, value, settings, mapping):
-        """Explicit commit callback; the facade retains its diagnostic test hook."""
-        return _set_settings(value, settings, mapping)
+        return _set_settings(value, settings, mapping)  # Explicit commit callback; retains diagnostic test hook.
 
 def _owner(controller, window):
     if controller is not None:
@@ -297,6 +304,7 @@ def rebind(window, name, args, approved, store=None, controller=None):
         return {"refused": reason + " and this program sets the current frame", "error_code": "STALE_SETTING"}
     declared = {handle: (revision, fingerprint) for handle, revision, fingerprint in inputs}
     program = copy.deepcopy(args)
+    rebind_scene_uids = {_uid(o) for o in backend.scene.objects}
     for key in ("read_set", "write_set"):
         for entry in program[key]:
             handle = entry["handle"]
@@ -306,7 +314,7 @@ def rebind(window, name, args, approved, store=None, controller=None):
                     return {"refused": reason + " and the scene settings changed too", "error_code": "STALE_SETTING"}
                 continue
             obj = backend._resolve(handle)
-            if obj is None or obj not in list(backend.scene.objects) or handle not in declared:
+            if obj is None or _uid(obj) not in rebind_scene_uids or handle not in declared:
                 return {"refused": reason + " and a declared object is no longer bound", "error_code": "STALE_REVISION"}
             if declared[handle][0] != entry["revision"]:
                 return {"refused": reason + " and a declared revision differs from the approved one", "error_code": "STALE_REVISION"}
@@ -374,8 +382,7 @@ def begin(window, name, args, controller=None, store=None, *, approved_obligatio
 
 def job_for_id(identity):
     job = _jobs.get(identity)
-    if job is None:
-        raise ProgramError("This staged native job is unavailable", code="EXPIRED")
+    if job is None: raise ProgramError("This staged native job is unavailable", code="EXPIRED")
     return job
 
 def commit_job(identity, window=None, controller=None):
@@ -385,8 +392,7 @@ def commit_job(identity, window=None, controller=None):
     if controller is not None and job.owner != _owner(controller, job.backend.window):
         raise ProgramError("Commit belongs to a different conversation", code="OWNERSHIP")
     result = job.commit()
-    if job.closed:
-        _jobs.pop(identity, None)
+    if job.closed: _jobs.pop(identity, None)
     return result
 
 @contextlib.contextmanager

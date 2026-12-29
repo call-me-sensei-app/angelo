@@ -93,7 +93,7 @@ def _stacked_notice(view, card, x, top, width, state, draw):
         paragraph(card["details"], 11, tk.MUTED)
     height = top - y + pad
     if draw:
-        view.shape(x, top - height, width, height, ui_kit_status.NOTICE_FILL, 10)
+        view.shape(x, top - height, width, height, tk.PANEL, 10)
         for args in text:
             view.text(*args)
         for rect, action, value, style, rows in buttons:

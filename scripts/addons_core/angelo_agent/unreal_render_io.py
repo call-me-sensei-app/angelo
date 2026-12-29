@@ -125,17 +125,21 @@ def sweep_orphaned_scratch_dirs(base_dir=None, *, max_age_s=86400.0):
     if not root.is_dir():
         return 0
     now = time.time()
+    cutoff = float(max_age_s)
     removed = 0
     try:
-        for entry in root.iterdir():
-            if not entry.is_dir() or not entry.name.startswith(SCRATCH_PREFIX):
-                continue
-            try:
-                if (now - entry.stat().st_mtime) >= float(max_age_s):
-                    shutil.rmtree(entry, ignore_errors=True)
-                    removed += 1
-            except OSError:
-                pass
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if not entry.name.startswith(SCRATCH_PREFIX):
+                    continue
+                try:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                    if (now - entry.stat(follow_symlinks=False).st_mtime) >= cutoff:
+                        shutil.rmtree(entry.path, ignore_errors=True)
+                        removed += 1
+                except OSError:
+                    pass
     except OSError:
         pass
     return removed

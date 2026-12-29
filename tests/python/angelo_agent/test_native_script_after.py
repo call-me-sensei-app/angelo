@@ -47,7 +47,13 @@ class AttachTests(TurnContextFixture):
         names = [obj.name for obj in self.objects[:script_after.MAX_OBJECTS + 5]]
         after = self.attach(result_for(modified=names))["after"]
         self.assertEqual(len(after["objects"]), script_after.MAX_OBJECTS)
-        self.assertEqual(after["omitted"], 5)
+        self.assertEqual(len(after["compact_revisions"]), 5)
+        self.assertNotIn("omitted", after)
+        with patch.object(script_after, "MAX_OBSERVED_OBJECTS", script_after.MAX_OBJECTS + 2):
+            capped = self.attach(result_for(modified=names))["after"]
+        self.assertEqual(len(capped["objects"]), script_after.MAX_OBJECTS)
+        self.assertEqual(len(capped["compact_revisions"]), 2)
+        self.assertEqual(capped["omitted"], 3)
 
     def test_the_read_back_outlasts_the_turn_contexts_budget_and_keeps_the_scene_revision(self):
         """Regression: two ~90,000-vertex meshes spent the 25 ms turn-context budget, so the ground's and the

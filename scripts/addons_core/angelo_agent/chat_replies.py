@@ -24,15 +24,20 @@ from .chat_tables import row_runs
 from .markdown_blocks import inline, parse
 from .ui_text import iface_
 
-CODE_FILL = (0.071, 0.078, 0.094, 1)      # A step below the transcript, the code panel.
-CODE_EDGE = (1, 1, 1, 0.07)
-CHIP_FILL = (1, 1, 1, 0.075)              # Inline code chip.
-CODE_TEXT = (0.86, 0.90, 0.92, 1)
-QUOTE_BAR = (0.169, 0.769, 0.749, 0.55)   # ui_tokens.TEAL at reduced alpha.
-TABLE_HEADER = (1, 1, 1, 0.05)            # A table's header row.
-LINK = ui_tokens.TEAL
-LINK_HOVER = ui_tokens.TEAL_HOVER
 _CODE_WRAP = 0.86                         # A paragraph with inline code wraps a little narrower: mono is wider.
+
+
+def __getattr__(name):
+    """Legacy colour constants resolved dynamically from ``ui_tokens`` so every draw follows ``themed()``."""
+    roles = {"CODE_FILL": "DETAIL_FILL", "CODE_EDGE": "EDGE", "CHIP_FILL": "NEUTRAL_SOFT",
+             "CODE_TEXT": "SUBTITLE", "LINK": "TEAL", "LINK_HOVER": "TEAL_HOVER"}
+    if name in roles:
+        return getattr(ui_tokens, roles[name])
+    if name == "QUOTE_BAR":
+        return ui_tokens.alpha(ui_tokens.TEAL, 0.55)
+    if name == "TABLE_HEADER":
+        return ui_tokens.veil(0.05)
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 
 def _view():
@@ -142,16 +147,17 @@ def _draw_runs(state, key, index, runs, x, y, size, role, line_height, row):
         rx = x + total - advance - width if mirrored else x + advance
         advance += width
         if kind == "code":
-            view.shape(rx, y - 4, width - 2, size + 6, CHIP_FILL, 4)
-            chat_selection.draw_line(view, state, key, (index, j), value, rx + 4, y, size - 1, CODE_TEXT, mono,
+            view.shape(rx, y - 4, width - 2, size + 6, ui_tokens.NEUTRAL_SOFT, 4)
+            chat_selection.draw_line(view, state, key, (index, j), value, rx + 4, y, size - 1, ui_tokens.SUBTITLE, mono,
                                      height=line_height)
             continue
         if kind == "label":   # A stacked table cell's header (chat_tables).
             ink = ui_tokens.MUTED
         elif kind == "link":
             lit = canvas_controls.state_of(state, "url", url) in {"hover", "pressed"}
-            ink = LINK_HOVER if lit else LINK
-            view.stroke(rx, y - 3, rx + width, y - 3, LINK_HOVER if lit else (LINK[0], LINK[1], LINK[2], 0.45), 1.0)
+            link = ui_tokens.TEAL
+            ink = ui_tokens.TEAL_HOVER if lit else link
+            view.stroke(rx, y - 3, rx + width, y - 3, ui_tokens.TEAL_HOVER if lit else ui_tokens.alpha(link, 0.45), 1.0)
             state["hits"].append(((rx, y - 5, width, line_height), "url", url))
             canvas_controls.style(state, "url", url, "link")
         else:
@@ -163,8 +169,9 @@ def _draw_code(state, key, index, x, top, op, clip):
     view = _view()
     _, _, dy, width, height, lang, code, rows, closed, mono_size = op
     y0 = top - dy - height
-    view.shape(x, y0, width, height, CODE_EDGE, 9)
-    view.shape(x + 1, y0 + 1, width - 2, height - 2, CODE_FILL, 8)
+    edge = ui_tokens.EDGE
+    view.shape(x, y0, width, height, edge, 9)
+    view.shape(x + 1, y0 + 1, width - 2, height - 2, ui_tokens.DETAIL_FILL, 8)
     label = lang or iface_("Code")
     view.text(label, x + 14, top - dy - 18, 11, ui_tokens.MUTED)
     if closed:
@@ -173,18 +180,18 @@ def _draw_code(state, key, index, x, top, op, clip):
         rect = (x + width - copy_width - 30, top - dy - 24, copy_width + 20, 20)
         lit = canvas_controls.state_of(state, "copy", code) in {"hover", "pressed"}
         if lit:
-            view.shape(*rect, (1, 1, 1, 0.08), 6)
+            view.shape(*rect, ui_tokens.veil(0.08), 6)
         view.text(copy, rect[0] + 10, rect[1] + 6, 11, ui_tokens.TEXT if lit else ui_tokens.MUTED)
         state["hits"].append((rect, "copy", code))
     else:
         view.text("…", x + width - 26, top - dy - 18, 11, ui_tokens.MUTED)
-    view.stroke(x + 1, top - dy - 26, x + width - 1, top - dy - 26, CODE_EDGE, 1)
+    view.stroke(x + 1, top - dy - 26, x + width - 1, top - dy - 26, edge, 1)
     y = top - dy - 26 - mono_size - 6
     low, high = clip
     with canvas_rtl.unmirrored():  # Code reads left to right in every language; the panel is centred, so x holds.
         for j, row in enumerate(rows):
             if low - mono_size <= y <= high:
-                chat_selection.draw_line(view, state, key, (index, j), row.value, x + 14, y, mono_size, CODE_TEXT,
+                chat_selection.draw_line(view, state, key, (index, j), row.value, x + 14, y, mono_size, ui_tokens.SUBTITLE,
                                          view._mono or view._font, height=mono_size + 7)
             y -= mono_size + 7
 
@@ -195,7 +202,7 @@ def _draw_table(x, top, op):
     _, _, dy, width, height, columns, rows, header = op
     y_top, y_bottom = top - dy, top - dy - height
     if header:
-        view.shape(x, y_top - header, width, header, TABLE_HEADER)
+        view.shape(x, y_top - header, width, header, ui_tokens.veil(0.05))
     for y in (y_top, y_bottom) + tuple(top - dy - edge for edge in rows):
         view.stroke(x, y, x + width, y, ui_tokens.LINE, 1)
     for edge in (0, width) + tuple(columns):
@@ -226,7 +233,7 @@ def draw(state, message, key, top, bottom, width, size, line_height, clip):
         elif kind == "marker":
             view.text(op[3], x0 + dx, y, op[4], ui_tokens.MUTED)
         elif kind == "bar":
-            view.shape(x0, top - dy - op[3], 3, op[3], QUOTE_BAR, 1.5)
+            view.shape(x0, top - dy - op[3], 3, op[3], ui_tokens.alpha(ui_tokens.TEAL, 0.55), 1.5)
         elif kind == "rule":
             view.stroke(x0, y, x0 + op[3], y, ui_tokens.LINE, 1)
     clock = message.get("_message_time")

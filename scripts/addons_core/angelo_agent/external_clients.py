@@ -48,7 +48,6 @@ CLIENTS_LOCK = "clients.lock"   # Cross-platform OS file lock serializing load-m
 LOCK_TIMEOUT = 10.0
 _THREAD_LOCKS_GUARD = threading.Lock()
 _THREAD_LOCKS = {}
-_LAZY_TOOL_SETS = frozenset({"NEVER_FOR_APPS", "DIRECT_EXCLUDED", "DIRECT_TOOLS", "DIRECT_READ_TOOLS"})
 
 
 def _load_tool_sets():
@@ -58,29 +57,32 @@ def _load_tool_sets():
     # allowed tools): workspace files, task-memory updates, Media Studio, the team library, Generation Flows, parallel
     # workers, delegation and the person's workspace mode. ``angelo_attachment_file`` is admitted only for files in a
     # human-granted context folder (``{path, folder?}``); chat ``{reference}`` ids are refused up front.
-    never = frozenset(name for name in TOOL_MAP if name.startswith(("angelo_studio_", "angelo_team_",
-                                                                    "angelo_flow_", "angelo_workers_"))
-                      or name in {"angelo_write_file", "angelo_delete_file", "angelo_read_file", "angelo_list_files",
-                                  "angelo_context_folder_write",   # The person's folder: never an app's to write.
-                                  "angelo_memory_update", "angelo_delegate", "angelo_set_workspace_mode",
-                                  "angelo_read_reference",   # The chat's own private references.
-                                  # Turning on the engine link lets an engine connect: the person's call only.
-                                  "angelo_app_feature",
-                                  # Plan mode's card and Go are the person's own chat's (plan_mode.rst; an
-                                  # External conversation's START is refused too: planning_controls).
-                                  "angelo_plan"})
+    NEVER_FOR_APPS = frozenset(name for name in TOOL_MAP if name.startswith(("angelo_studio_", "angelo_team_",
+                                                                             "angelo_flow_", "angelo_workers_"))
+                               or name in {"angelo_write_file", "angelo_delete_file", "angelo_read_file", "angelo_list_files",
+                                           "angelo_context_folder_write",   # The person's folder: never an app's to write.
+                                           "angelo_memory_update", "angelo_delegate", "angelo_set_workspace_mode",
+                                           "angelo_read_reference",   # The chat's own private references.
+                                           # Turning on the engine link lets an engine connect: the person's call only.
+                                           "angelo_app_feature",
+                                           # Plan mode's card and Go are the person's own chat's (plan_mode.rst; an
+                                           # External conversation's START is refused too: planning_controls).
+                                           "angelo_plan"})
     # Direct typed-tool calls from an external MCP app or CLI (2.4.0): every Angelo tool outside ``NEVER_FOR_APPS`` and
     # in-app chat-only goal/coach tools. Read-only calls run even under ``AllowExternalAppSteering: false``; job cancel
     # stops running work so it is excluded from ``DIRECT_READ_TOOLS``.
-    excluded = never | frozenset({"angelo_goal", "angelo_coach_guide"})
+    excluded = NEVER_FOR_APPS | frozenset({"angelo_goal", "angelo_coach_guide"})
     direct = frozenset(TOOL_MAP) - excluded
     direct_read = frozenset((direct & READ_ONLY_TOOLS) - {"angelo_job_cancel"})
     # angelo_goal is offered (2.0.1, maintainer: "same benefit, no handicaps"): a goal held from the app's words follows the
     # person's-words rule (goal_mode.rst); its Start under Ask, Resume and the budget stay the person's presses.
-    values = {"NEVER_FOR_APPS": never, "DIRECT_EXCLUDED": excluded, "DIRECT_TOOLS": direct,
+    values = {"NEVER_FOR_APPS": NEVER_FOR_APPS, "DIRECT_EXCLUDED": excluded, "DIRECT_TOOLS": direct,
               "DIRECT_READ_TOOLS": direct_read}
     globals().update(values)
     return values
+
+
+_LAZY_TOOL_SETS = frozenset({"NEVER_FOR_APPS", "DIRECT_EXCLUDED", "DIRECT_TOOLS", "DIRECT_READ_TOOLS"})
 
 
 def __getattr__(name):

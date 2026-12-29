@@ -25,9 +25,9 @@ LANGUAGE, LOOK = n_("Language"), n_("Look", "Angelo")  # Blender's "Look" is a v
 FOCUS = n_("Focus", "Angelo")
 FOCUS_NOTE = n_("Prioritizes matching studios and starter shortcuts; every tool stays searchable.")
 DARK, LIGHT = n_("Angelo Dark"), n_("Angelo Light")
-# Under the Look row while Light is chosen: Angelo Light themes Blender's editors only, so the dark chat, cards and
-# top bar must not read as a choice that failed (1.0.5 review of first-run-0-setup-light-ar.png).
-LIGHT_NOTE = n_("Angelo's editors turn light now; the chat and cards stay dark.")
+# Under the Look row while Light is chosen: editors, chat and cards switch to Light while the 3D viewport stays dark
+# for scene-contrast clarity (updated once cards and chat gained full Light-mode theming).
+LIGHT_NOTE = n_("Editors, chat and cards turn light; the 3D viewport stays dark for contrast.")
 IMPORT = n_("Use my Blender settings")
 IMPORT_ANGELO = n_("Use my earlier Angelo settings")
 IMPORT_NOTE = n_("Brings over your preferences, shortcuts and add-ons from {app} {version}")
@@ -199,8 +199,8 @@ class SetupCard(kit.BaseCard):
         banner_h = width * fc.BANNER_ASPECT
         b.custom(0, 0, width, banner_h, fc.banner, fc.banner_ready())
         b.y = banner_h * 0.30
-        b.paragraph(iface_(TITLE), 26, kit.TEXT, width=width * 0.62, leading=1.25)
-        b.paragraph(iface_(SUBTITLE), 13.5, tokens.SUBTITLE, width=width * 0.58, leading=1.45)
+        b.paragraph(iface_(TITLE), 26, tokens.OVERLAY_TEXT, width=width * 0.62, leading=1.25)
+        b.paragraph(iface_(SUBTITLE), 13.5, tokens.OVERLAY_SUBTITLE, width=width * 0.58, leading=1.45)
         b.y = max(b.y + 10 * s, banner_h + 24 * s)
         stacked = b.inner < 420 * s
         label_w = 0 if stacked else 112 * s

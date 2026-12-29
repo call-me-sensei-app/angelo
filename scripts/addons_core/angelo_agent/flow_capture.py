@@ -24,7 +24,14 @@ _captures = {}     # (tree name, node name) -> (scene change count, monotonic ti
 def _scene_updated(scene, depsgraph):
     """Count edits that can change a capture; this flow's own node edits don't."""
     global _scene_changes
-    for update in depsgraph.updates:
+    updates = depsgraph.updates
+    if not updates:
+        return
+    groups = getattr(getattr(bpy, "data", None), "node_groups", None)
+    if groups is not None and len(groups) == 0:
+        _scene_changes += 1
+        return
+    for update in updates:
         if not (isinstance(update.id, bpy.types.NodeTree) and update.id.bl_idname == flow_nodes.TREE):
             _scene_changes += 1
             return

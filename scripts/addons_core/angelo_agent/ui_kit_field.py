@@ -35,10 +35,8 @@ from .ui_kit import dim, register_component, state_for, text_middle
 from .ui_text import iface_, n_
 
 BULLET = "•"
-FIELD_FILL = (0.063, 0.071, 0.086, 1)
-FIELD_LINE = (1, 1, 1, 0.12)
-FIELD_LINE_HOVER = (1, 1, 1, 0.22)
 PASTE = n_("Paste")
+__getattr__ = tk.forward({"FIELD_FILL": "INSET", "FIELD_LINE": "HAIRLINE", "FIELD_LINE_HOVER": "HAIRLINE_HOVER"}, __name__)
 
 
 @dataclass
@@ -165,8 +163,8 @@ def draw_field(view, rect, scale, ui=None, fs=None, placeholder="", action="fiel
     radius = tk.RADIUS_CONTROL * s
     if fs.editing or st.focus:
         ui_kit.focus_ring(view, box, radius, s)
-    view.shape(*box, FIELD_FILL if enabled else dim(FIELD_FILL, 0.5), radius)
-    edge = tk.CORAL if fs.error else tk.TEAL if fs.editing else FIELD_LINE_HOVER if st.hover else FIELD_LINE
+    view.shape(*box, tk.INSET if enabled else dim(tk.INSET, 0.5), radius)
+    edge = tk.CORAL if fs.error else tk.TEAL if fs.editing else tk.HAIRLINE_HOVER if st.hover else tk.HAIRLINE
     ui_kit.outline(box, radius, max(1.0, s * (1.5 if fs.error or fs.editing else 1)), edge)
     pad = 12 * s
     right = w - pad - trailing
@@ -197,7 +195,7 @@ def draw_field(view, rect, scale, ui=None, fs=None, placeholder="", action="fiel
 
 def _paste_button(view, rect, s, st):
     if st.hover or st.pressed:
-        view.shape(*rect, (1, 1, 1, 0.12 if st.pressed else 0.07), rect[3] / 2)
+        view.shape(*rect, tk.veil(0.12 if st.pressed else 0.07), rect[3] / 2)
     if st.focus:
         ui_kit.focus_ring(view, rect, rect[3] / 2, s)
     label = iface_(PASTE)
@@ -210,7 +208,7 @@ def _paste_button(view, rect, s, st):
 def _eye(view, rect, s, revealed, st):
     x, y, w, h = rect
     if st.hover or st.pressed:
-        view.shape(*rect, (1, 1, 1, 0.12 if st.pressed else 0.07), w / 2)
+        view.shape(*rect, tk.veil(0.12 if st.pressed else 0.07), w / 2)
     if st.focus:
         ui_kit.focus_ring(view, rect, w / 2, s)
     color = tk.TEXT if st.hover or st.focus or revealed else tk.MUTED

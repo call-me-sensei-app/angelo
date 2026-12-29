@@ -16,10 +16,21 @@ import bpy
 
 from . import card_kit as kit, session_rail as rail, turn_tail, ui_tokens as tk
 
-DOT = {rail.WORKING: kit.TEAL, rail.MERGING: kit.TEAL, rail.MERGED: kit.TEAL, rail.DONE: kit.TEAL,
-       rail.APPROVAL: kit.AMBER, rail.FAILED: tk.CORAL, rail.ENDED: kit.MUTED, rail.REPLIED: kit.MUTED,
-       rail.IDLE: kit.LINE_HOVER, rail.QUEUED: kit.LINE_HOVER, rail.STARTING: kit.TEAL}
-PANEL_FILL = (*kit.CARD[:3], 0.94)
+_DOT_ROLES = {rail.WORKING: "TEAL", rail.MERGING: "TEAL", rail.MERGED: "TEAL", rail.DONE: "TEAL",
+              rail.APPROVAL: "AMBER", rail.FAILED: "CORAL", rail.ENDED: "MUTED", rail.REPLIED: "MUTED",
+              rail.IDLE: "LINE_HOVER", rail.QUEUED: "LINE_HOVER", rail.STARTING: "TEAL"}
+
+
+def _dot(kind):
+    return getattr(tk, _DOT_ROLES.get(kind, "MUTED"))
+
+
+def __getattr__(name):
+    if name == "DOT":
+        return {k: getattr(tk, role) for k, role in _DOT_ROLES.items()}
+    if name == "PANEL_FILL":
+        return tk.alpha(tk.CARD, 0.94)
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
 _image_shader = None
 PAGING = ("scroll", "page")   # Hit actions that move a paged rail: an arrow's step, a "+N more" line's page.
 _view = None       # The tooltip's view (card_host._View), made at its first tip.
@@ -222,8 +233,8 @@ def _paint(plan, tiles, pointer, region):
     scale = plan.scale
     gpu.state.blend_set('ALPHA')
     panel = plan.panel
-    chat_view.shape(panel[0], panel[1] - 2 * scale, panel[2], panel[3], (0, 0, 0, 0.22), tk.RADIUS_CARD * scale)
-    chat_view.shape(*panel, PANEL_FILL, tk.RADIUS_CARD * scale)
+    chat_view.shape(panel[0], panel[1] - 2 * scale, panel[2], panel[3], tk.shade(0.22), tk.RADIUS_CARD * scale)
+    chat_view.shape(*panel, tk.alpha(tk.CARD, 0.94), tk.RADIUS_CARD * scale)
     _ring(panel, tk.RADIUS_CARD * scale, max(1.0, scale), kit.EDGE)
     size = tk.TYPE_SMALL * scale
     chat_view.text(iface_("Sessions", "Angelo"), plan.header_at[0], plan.header_at[1], size, kit.MUTED)
@@ -359,7 +370,7 @@ def _tile(tile, scale, hovered, down):
                 chat_view.text(words, px + (pw - chat_view.measure(words, size, scale=1.0)) / 2, line_y, size,
                                kit.MUTED)
         gpu.state.blend_set('ALPHA')
-        _chip(tile.role, px + 6 * scale, py + 6 * scale, scale, kit.TEAL if tile.active else kit.TEXT)
+        _chip(tile.role, px + 6 * scale, py + 6 * scale, scale, tk.PICTURE_ACCENT if tile.active else tk.TIP_TEXT)
         if tile.badge is not None:
             from .ui_text import iface_
             bx, by, bw, bh = tile.badge
@@ -369,15 +380,15 @@ def _tile(tile, scale, hovered, down):
             chat_view.text(words, bx + 8 * scale, by + 6 * scale, tk.TYPE_MICRO * scale, kit.INK)
     if tile.close is not None:
         cx, cy, cw, ch = tile.close
-        chat_view.shape(cx, cy, cw, ch, (*kit.INK[:3], 0.78), cw / 2)
+        chat_view.shape(cx, cy, cw, ch, tk.TIP_FILL, cw / 2)
         mid_x, mid_y, arm = cx + cw / 2, cy + ch / 2, cw * 0.2
-        chat_view.stroke(mid_x - arm, mid_y - arm, mid_x + arm, mid_y + arm, kit.TEXT, max(1.0, 1.5 * scale))
-        chat_view.stroke(mid_x - arm, mid_y + arm, mid_x + arm, mid_y - arm, kit.TEXT, max(1.0, 1.5 * scale))
+        chat_view.stroke(mid_x - arm, mid_y - arm, mid_x + arm, mid_y + arm, tk.TIP_TEXT, max(1.0, 1.5 * scale))
+        chat_view.stroke(mid_x - arm, mid_y + arm, mid_x + arm, mid_y - arm, tk.TIP_TEXT, max(1.0, 1.5 * scale))
     size = tk.TYPE_BODY * scale
     title_w = w - 20 * scale
     chat_view.text(_elide(tile.title, title_w, size), tile.title_at[0], tile.title_at[1], size, kit.TEXT)
     sx, sy = tile.status_at
-    chat_view.shape(sx - 12 * scale, sy + 2 * scale, 6 * scale, 6 * scale, DOT.get(tile.kind, kit.MUTED), 3 * scale)
+    chat_view.shape(sx - 12 * scale, sy + 2 * scale, 6 * scale, 6 * scale, _dot(tile.kind), 3 * scale)
     small = tk.TYPE_SMALL * scale
     lines = status_lines(tile, x + w - sx - 8 * scale, small)
     for (lx, ly), line in zip((tile.status_at, tile.detail_at), lines):
@@ -448,7 +459,7 @@ def _chip(words, x, y, scale, color):
     from . import chat_view
     size = tk.TYPE_MICRO * scale
     width = chat_view.measure(words, size, scale=1.0) + 14 * scale
-    chat_view.shape(x, y, width, 18 * scale, (*kit.INK[:3], 0.78), 9 * scale)
+    chat_view.shape(x, y, width, 18 * scale, tk.TIP_FILL, 9 * scale)
     chat_view.text(words, x + 7 * scale, y + 5 * scale, size, color)
 
 

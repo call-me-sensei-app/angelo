@@ -9,6 +9,25 @@ The format is checked by `scripts/angelo/changelog.py` and described in
 [the updates and reports contract](doc/angelo/updates_and_reports.rst). Add the new release at the
 top; run `python3 scripts/angelo/changelog.py export` after editing.
 
+## 4.0.2 — 2026-12-29
+Based on Blender 5.3.1.
+
+Angelo 4.0.2 restores native C++ speed on complex multi-object scenes, GLB exports and persistent headless workers across macOS, Windows and Linux, and fixes Light and Dark theme contrast across setup, menus, cards, chat and overlays.
+
+### Highlights
+- Restore native C++ speed on complex scenes, GLB exports and shader fingerprinting across macOS, Windows and Linux.
+- Keep headless server workers and scripts fast by removing redundant resets, disk suspend cycles and folder scans.
+- Fix Light and Dark theme contrast across setup, dropdown menus, segmented controls, cards, chat, overlays and web previews.
+
+### Improved
+- Restore native C++ primitive extraction for standard GLB exports with the Angelo add-on active and expand native C++ shader fingerprinting to cover ColorRamp, texture mapping and 35 standard PBR and procedural shader nodes.
+- Accelerate agent program stage checks, script analysis and scene handlers across complex scenes, and keep headless server worker jobs resident in memory without unnecessary disk suspend or duplicate reset cycles.
+- Update Angelo's UI kit, controls, popovers, scrollbars, chat replies, usage meter, Generation Flow cards and web preview stylesheets to resolve theme colors dynamically at draw time with WCAG-checked contrast in both Light and Dark themes.
+
+### Fixed
+- Fix unreadable dark-on-dark text in Angelo Light on brand-banner headers, segmented controls, open dropdown menus, header close buttons, Media Studio video badges and overlay pills.
+- Keep Asset Shelf empty states, Connect links and session end screens legible in both Light and Dark themes, and update the first-launch Light mode note to reflect Light chat and card support.
+
 ## 4.0.1 — 2026-12-28
 Based on Blender 5.3.1.
 

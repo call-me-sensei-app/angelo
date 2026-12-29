@@ -285,6 +285,9 @@ def _mark_live_dirty(scene, depsgraph):
     """Flag-only depsgraph marker: NEVER mutates scene; schedules guarded timer when live hair curves move."""
     if _REBUILDING or scene is None or depsgraph is None:
         return
+    curves = getattr(getattr(bpy, "data", None), "curves", None)
+    if curves is not None and len(curves) == 0:
+        return
     updated_curves = set()
     for upd in depsgraph.updates:
         orig = getattr(upd.id, 'original', upd.id)

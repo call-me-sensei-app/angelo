@@ -122,6 +122,8 @@ def _extract_signals(tree):
     uses_from_pydata = uses_bmesh = uses_bmesh_ops = uses_angelo_shim = has_math = has_bulk_iter = False
     loop_count = func_def_count = mutating_calls = 0
     aliases, cleared_receivers, local_containers = {}, set(), set()
+    calls, writes = [], []
+    # Single AST traversal: collect imports/local containers, calls, writes, and loops together.
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
@@ -134,68 +136,77 @@ def _extract_signals(tree):
             if root in ("bpy", "bmesh"):
                 for a in node.names:
                     if a.name != "*": aliases[a.asname or a.name] = mod_parts + [a.name]
-        elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-            val = node.value
-            if isinstance(val, (ast.Dict, ast.List, ast.DictComp, ast.ListComp)) or (
-                isinstance(val, ast.Call) and isinstance(val.func, ast.Name) and val.func.id in _CONTAINER_CALLS
-            ): local_containers.add(node.targets[0].id)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            p = _resolve_path(_dotted(node.func), aliases)
-            if len(p) >= 2 and p[-1] == "to_mesh_clear": cleared_receivers.add(tuple(p[:-1]))
+        elif isinstance(node, (ast.For, ast.While)):
+            loop_count += 1
+            if isinstance(node, ast.For) and not has_bulk_iter:
+                if any(isinstance(s, ast.Attribute) and s.attr in _BULK_COLLECTIONS for s in ast.walk(node.iter)):
+                    has_bulk_iter = True
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            func_def_count += 1
+        elif isinstance(node, ast.Call):
+            calls.append(node)
+        elif isinstance(node, ast.Assign):
+            if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                val = node.value
+                if isinstance(val, (ast.Dict, ast.List, ast.DictComp, ast.ListComp)) or (
+                    isinstance(val, ast.Call) and isinstance(val.func, ast.Name) and val.func.id in _CONTAINER_CALLS
+                ):
+                    local_containers.add(node.targets[0].id)
+            writes.extend(_iter_targets(node.targets))
+        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+            writes.extend(_iter_targets([node.target]))
+        elif isinstance(node, ast.Delete):
+            writes.extend(_iter_targets(node.targets))
 
-    def _record_write(target):
+    resolved_calls = []
+    for node in calls:
+        p = _resolve_path(_dotted(node.func), aliases)
+        if len(p) >= 2 and p[-1] == "to_mesh_clear":
+            cleared_receivers.add(tuple(p[:-1]))
+        resolved_calls.append((node, p))
+
+    for node, path in resolved_calls:
+        if len(path) >= 4 and path[0] == "bpy" and path[1] == "ops":
+            op_id = f"{path[2]}.{path[3]}"; bpy_ops.add(op_id); mutating_calls += (op_id not in _READONLY_OPS)
+        elif len(path) == 4 and path[0] == "bpy" and path[1] == "data" and path[3] == "new":
+            data_new.add(f"{path[2]}.{path[3]}"); mutating_calls += 1
+        elif len(path) == 4 and path[0] == "bpy" and path[1] == "data" and path[3] in ("remove", "unlink", "link", "batch_remove", "orphans_purge"):
+            data_mut.add(f"{path[2]}.{path[3]}"); mutating_calls += 1
+        elif len(path) >= 2 and path[0] == "angelo" and path[1] in ("run", "query", "measure", "program"):
+            uses_angelo_shim = True
+        elif len(path) >= 2 and path[0] == "bmesh":
+            uses_bmesh = True
+            if path[1] == "ops": uses_bmesh_ops = True; mutating_calls += 1
+        elif path:
+            leaf, tail2 = path[-1], (".".join(path[-2:]) if len(path) >= 2 else path[-1])
+            if leaf == "from_pydata": uses_from_pydata = True; mutating_calls += 1
+            elif leaf == "to_mesh":
+                if tuple(path[:-1]) not in cleared_receivers and not (path[0] in ("eval_obj", "evaluated") and not node.args):
+                    mutating_calls += 1
+            elif tail2 in _COVERED_METHODS: methods.add(tail2); mutating_calls += 1
+            elif leaf in _COVERED_METHODS: methods.add(leaf); mutating_calls += 1
+            elif leaf in _DIRECT_MUT_METHODS: mutating_calls += 1
+            elif leaf in ("append", "new", "remove", "unlink", "link") and len(path) >= 2 and path[-2] in _BLENDER_APPEND_PARENTS:
+                mutating_calls += 1
+            if leaf in _MATH_FUNCS: has_math = True
+            if path == ["setattr"] and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str):
+                rna_writes.add(node.args[1].value); mutating_calls += 1
+
+    for target in writes:
         if isinstance(target, ast.Attribute):
             p = _resolve_path(_dotted(target), aliases)
             if p and p[0] not in _LOCAL_VARS and p[0] not in local_containers:
                 rna_writes.add(".".join(p[1:]) if len(p) >= 2 else p[0])
         elif isinstance(target, ast.Subscript):
             p = _resolve_path(_dotted(target.value), aliases)
-            if not p or p[0] in _LOCAL_VARS or p[0] in local_containers: return
+            if not p or p[0] in _LOCAL_VARS or p[0] in local_containers:
+                continue
             if isinstance(target.value, ast.Attribute):
                 rna_writes.add(".".join(p[1:]) if len(p) >= 2 else p[0])
             else:
                 key = target.slice.value if isinstance(target.slice, ast.Constant) and isinstance(target.slice.value, str) else None
                 suffix = f"[{key}]" if key else p[-1]
                 rna_writes.add((".".join(p[1:]) + "." + suffix) if len(p) >= 2 else suffix)
-
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.For, ast.While)):
-            loop_count += 1
-            if isinstance(node, ast.For) and any(isinstance(s, ast.Attribute) and s.attr in _BULK_COLLECTIONS for s in ast.walk(node.iter)):
-                has_bulk_iter = True
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)): func_def_count += 1
-        elif isinstance(node, ast.Call):
-            path = _resolve_path(_dotted(node.func), aliases)
-            if len(path) >= 4 and path[0] == "bpy" and path[1] == "ops":
-                op_id = f"{path[2]}.{path[3]}"; bpy_ops.add(op_id); mutating_calls += (op_id not in _READONLY_OPS)
-            elif len(path) == 4 and path[0] == "bpy" and path[1] == "data" and path[3] == "new":
-                data_new.add(f"{path[2]}.{path[3]}"); mutating_calls += 1
-            elif len(path) == 4 and path[0] == "bpy" and path[1] == "data" and path[3] in ("remove", "unlink", "link", "batch_remove", "orphans_purge"):
-                data_mut.add(f"{path[2]}.{path[3]}"); mutating_calls += 1
-            elif len(path) >= 2 and path[0] == "angelo" and path[1] in ("run", "query", "measure", "program"):
-                uses_angelo_shim = True
-            elif len(path) >= 2 and path[0] == "bmesh":
-                uses_bmesh = True
-                if path[1] == "ops": uses_bmesh_ops = True; mutating_calls += 1
-            elif path:
-                leaf, tail2 = path[-1], (".".join(path[-2:]) if len(path) >= 2 else path[-1])
-                if leaf == "from_pydata": uses_from_pydata = True; mutating_calls += 1
-                elif leaf == "to_mesh":
-                    if tuple(path[:-1]) not in cleared_receivers and not (path[0] in ("eval_obj", "evaluated") and not node.args):
-                        mutating_calls += 1
-                elif tail2 in _COVERED_METHODS: methods.add(tail2); mutating_calls += 1
-                elif leaf in _COVERED_METHODS: methods.add(leaf); mutating_calls += 1
-                elif leaf in _DIRECT_MUT_METHODS: mutating_calls += 1
-                elif leaf in ("append", "new", "remove", "unlink", "link") and len(path) >= 2 and path[-2] in _BLENDER_APPEND_PARENTS:
-                    mutating_calls += 1
-                if leaf in _MATH_FUNCS: has_math = True
-                if path == ["setattr"] and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str):
-                    rna_writes.add(node.args[1].value); mutating_calls += 1
-        elif isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
-            for target in _iter_targets(node.targets if isinstance(node, ast.Assign) else [node.target]): _record_write(target)
-        elif isinstance(node, ast.Delete):
-            for target in _iter_targets(node.targets): _record_write(target)
 
     return {
         "bpy_ops": sorted(bpy_ops), "bpy_data_new": sorted(data_new), "bpy_data_mut": sorted(data_mut),
@@ -223,7 +234,8 @@ def classify_python_script(
                 "tags": ["READ_ONLY"], "native_hint": None, "suggested_natives": [],
                 "covered_signals": [], "uncovered_signals": [], "signals": {}}
     try:
-        tree = ast.parse(code, "<angelo-fallback-ast>", "exec")
+        from . import script_source
+        tree = script_source.parsed(code)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return {"parse_ok": False, "is_read_only": False, "lane": "scripted-native" if uses_shim_arg else "raw-python",
                 "tags": ["RECOVERY_AFTER_REJECTION"] if prior_rejection else ["MISSING"], "native_hint": None,

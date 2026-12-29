@@ -116,9 +116,13 @@ def _serve(options):
     host.start_reader()
     endpoint.send({"seq": 0, "ready": {"ok": True, "pid": os.getpid(), "blender": bpy.app.version_string,
                                        "document": list(ui.document_key()), "layout": host.layout()}})
+    import gc
+    gc.collect()
+    gc.freeze()
     try:
         host.run()
     finally:
+        gc.unfreeze()
         endpoint.close()
 
 

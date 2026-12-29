@@ -30,8 +30,8 @@ from . import card_kit as kit, ui_kit, ui_tokens as tokens
 # Private tokens this surface needed (listed in the stream report for ui_tokens).
 SWATCH_DARK = (0.235, 0.240, 0.250, 1)     # The Dark look's swatch dot (lifted from its window grey to read on a track).
 SWATCH_LIGHT = (0.851, 0.851, 0.851, 1)    # The Light look's window grey.
-TRACK = (0.067, 0.075, 0.090, 1)           # Thumbnail wells, below PANEL.
 BANNER_FALLBACK = ((0.035, 0.137, 0.161, 1), (0.055, 0.075, 0.090, 1))  # The art's teal-to-navy, without the asset.
+__getattr__ = tokens.forward({"TRACK": "INSET"}, __name__)
 
 BANNER_ASPECT = 480 / 1520   # The welcome art's proportions (welcome_screen.BANNER_ASPECT).
 
@@ -156,7 +156,7 @@ def menu_panel(view, rect, state, s):
     x, y, w, h = rect
     for depth, alpha in ((10, 0.06), (5, 0.10), (2, 0.16)):
         d = depth * s
-        view.shape(x - d, y - d - 2 * s, w + 2 * d, h + 2 * d, (0, 0, 0, alpha), tokens.RADIUS_PANEL * s + d)
+        view.shape(x - d, y - d - 2 * s, w + 2 * d, h + 2 * d, tokens.shade(alpha), tokens.RADIUS_PANEL * s + d)
     view.shape(x - 1, y - 1, w + 2, h + 2, kit.EDGE, tokens.RADIUS_PANEL * s + 1)
     view.shape(x, y, w, h, kit.PANEL, tokens.RADIUS_PANEL * s)
 
@@ -200,7 +200,7 @@ def tile(view, rect, state, s, path, lines):
     pad = 6 * s
     image_h = (w - 2 * pad) * 0.6
     image = (x + pad, y + h - pad - image_h, w - 2 * pad, image_h)
-    view.shape(*image, TRACK, tokens.RADIUS_CONTROL * s)
+    view.shape(*image, tokens.INSET, tokens.RADIUS_CONTROL * s)
     thumb = _thumbs.get(path)
     if thumb and thumb.get("size") is not None:
         _image(gpu, thumb, _fit(image, thumb["size"]))

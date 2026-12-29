@@ -14,11 +14,12 @@ COLLAPSE = ("Collapse", "Angelo")   # Message ids with their context (Blender's 
 EXPAND = ("Expand", "Angelo")
 
 
-def close_button(b, action, size=CLOSE_SIZE, tip=None):
-    """The round x at the card's top-right corner; ``tip``, its tooltip (a message id), Close by default."""
+def close_button(b, action, size=CLOSE_SIZE, tip=None, on_dark=False):
+    """The round x at the card's top-right corner; ``tip``, its tooltip (a message id), Close by default.
+    ``on_dark`` keeps the x light over an always-dark brand banner in both Light and Dark themes."""
     side = size * b.s
     x, top = b.width - side - 12 * b.s, 12 * b.s
-    b.items.append(("closebtn", x, top, side, action))
+    b.items.append(("closebtn", x, top, side, action, None, "x", True) if on_dark else ("closebtn", x, top, side, action))
     b.hits.append((x, top, side, side, action, None))
     b.focus.append((action, None))
     b.tip(action, None, tip or card_tips.CLOSE, place=(x, side, side))

@@ -243,13 +243,14 @@ def _in_snapshot_io():
 
 def _in_state_dir(filepath):
     ui = sys.modules.get(f"{__package__}.ui") if filepath else None
-    if not callable(getter := getattr(ui, "state_directory", None)):
-        return False
+    if not callable(getter := getattr(ui, "state_directory", None)): return False
     try:
-        return policy._within_key(policy._norm_key(os.path.realpath(str(filepath)), sys.platform),
-                                  policy._norm_key(os.path.realpath(str(getter())), sys.platform), sys.platform)
-    except (OSError, ValueError):
-        return False
+        try: state_dir = getter(create=False)
+        except TypeError: state_dir = getter()
+        return bool(state_dir) and policy._within_key(
+            policy._norm_key(os.path.realpath(str(filepath)), sys.platform),
+            policy._norm_key(os.path.realpath(str(state_dir)), sys.platform), sys.platform)
+    except (OSError, ValueError): return False
 
 
 def _ensure_person_document_anchor(bpy_mod):

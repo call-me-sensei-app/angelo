@@ -123,16 +123,17 @@ def _hero(page, hero):
     top, pad = page.y, 28 * s
     panel = page.rect(0, top, w, 0, tk.CARD, 16)
     art_h, text_w, y = 0, w - 2 * pad - (90 * s if w > 460 * s else 0), top + pad
+    on_banner = bool(hero.get("banner") and w >= 560 * s)
     if hero.get("banner"):
         inset = 3 * s
         art_h = (w - 2 * inset) * BANNER_ASPECT
         page.items.append(("paint", "banner", inset, top + inset, w - 2 * inset, art_h))
-        if w >= 560 * s:   # The banner's left half is dark and text-free: the title sits there.
+        if on_banner:      # The banner's left half is dark and text-free: the title sits there.
             text_w, y = w * 0.5 - pad, top + max(pad, art_h * 0.14)
         else:              # Too narrow to share: the art on top, the text under it.
             y, art_h = top + art_h + 2 * inset + 16 * s, 0
-    y += page.text_block(hero["title"], pad, y, text_w, 28, tk.TEXT, 1.3) + 6 * s
-    y += page.text_block(hero["purpose"], pad, y, text_w, 14, tk.SUBTITLE) + 16 * s
+    y += page.text_block(hero["title"], pad, y, text_w, 28, tk.OVERLAY_TEXT if on_banner else tk.TEXT, 1.3) + 6 * s
+    y += page.text_block(hero["purpose"], pad, y, text_w, 14, tk.OVERLAY_SUBTITLE if on_banner else tk.SUBTITLE) + 16 * s
     if hero.get("add"):
         page.button(pad, y, hero["add"], hero.get("add_style", "primary"), hero.get("add_action", "add"), "", height=36, size=13.5,
                     icon=None if hero.get("add_action") else "plus")

@@ -144,8 +144,8 @@ class PlacesCard(kit.BaseCard):
         banner_h = width * fc.BANNER_ASPECT
         b.custom(0, 0, width, banner_h, fc.banner, fc.banner_ready())
         b.y = banner_h * 0.28
-        b.paragraph(iface_(TITLE), 24, kit.TEXT, width=width * 0.64, leading=1.25)
-        b.paragraph(iface_(SUBTITLE), 13.0, tokens.SUBTITLE, width=width * 0.60, leading=1.45)
+        b.paragraph(iface_(TITLE), 24, tokens.OVERLAY_TEXT, width=width * 0.64, leading=1.25)
+        b.paragraph(iface_(SUBTITLE), 13.0, tokens.OVERLAY_SUBTITLE, width=width * 0.60, leading=1.45)
         b.y = max(b.y + 10 * s, banner_h + 20 * s)
         b.scroll_begin("places")
         b.notice("info", iface_(CONFINEMENT_NOTE))
@@ -165,7 +165,7 @@ class PlacesCard(kit.BaseCard):
             size=14,
             height=40,
         )
-        b.close_button("escape")
+        b.close_button("escape", on_dark=True)
         return b
 
     def _folder_row(self, b, role):

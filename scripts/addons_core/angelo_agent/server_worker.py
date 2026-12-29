@@ -62,7 +62,6 @@ def _ensure_private_dir(private_arg, environ):
 
 
 def _clear_module_caches():
-    import importlib
     errors = []
     for mod_name, fn_name in (
         ("scene_checkpoint_ops", "clear_all_checkpoints"),
@@ -70,9 +69,8 @@ def _clear_module_caches():
         ("playback_cache_live", "reset_playback_cache_state"),
         ("neural_deformer_export", "reset_neural_hook_state"),
     ):
-        try:
-            mod = importlib.import_module(f"{__package__}.{mod_name}")
-        except ImportError:
+        mod = sys.modules.get(f"{__package__}.{mod_name}")
+        if mod is None:
             continue
         fn = getattr(mod, fn_name, None)
         if callable(fn):
@@ -194,7 +192,7 @@ def _result_is_ok(res):
 
 class ServerWorkerHost:
     def __init__(self, bpy, endpoint, workspace_root, allowed_roots, *,
-                 stateful=False, memory_budget=None, environ=None):
+                 stateful=False, memory_budget=None, environ=None, scene_clean=False):
         self.bpy = bpy
         self.endpoint = endpoint
         self.workspace_root = Path(workspace_root).resolve()
@@ -206,6 +204,7 @@ class ServerWorkerHost:
         self._gpu_verdict = None
         self._gpu_ready = False
         self._obs_stores = {}
+        self._scene_clean = bool(scene_clean)
         self.inbox = queue.Queue()
         self.unhealthy = False
         self.unhealthy_reason = ""
@@ -296,8 +295,9 @@ class ServerWorkerHost:
             }
         job_dir = self._confine_job_dir(req.get("job_dir") or "", job_id)
         keep_scene = self.stateful and bool(payload.get("keep_scene", True))
-        if not keep_scene:
+        if not keep_scene and not self._scene_clean:
             self.memory_budget = _reset_scene(self.bpy, stateless=not self.stateful, environ=self.environ)
+        self._scene_clean = False
         resp = None
         cleanup_error = None
         try:
@@ -350,6 +350,7 @@ class ServerWorkerHost:
                     )
                 elif op == "session_reset":
                     self.memory_budget = _reset_scene(self.bpy, stateless=not self.stateful, environ=self.environ)
+                    self._scene_clean = True
                     self._reset_preview_keep_version()
                     res = session_state_snapshot(self.bpy)
                 else:
@@ -367,7 +368,9 @@ class ServerWorkerHost:
             if not keep_scene:
                 try:
                     self.memory_budget = _reset_scene(self.bpy, stateless=not self.stateful, environ=self.environ)
+                    self._scene_clean = True
                 except Exception as exc:  # noqa: BLE001
+                    self._scene_clean = False
                     cleanup_error = exc
                     self.unhealthy = True
                     self.unhealthy_reason = f"cleanup_failed: {exc}"
@@ -436,7 +439,7 @@ def main(argv, environ=None):
             try:
                 host = ServerWorkerHost(
                     bpy, endpoint, options.workspace, options.allow_input_root,
-                    stateful=options.stateful, memory_budget=budget, environ=environ,
+                    stateful=options.stateful, memory_budget=budget, environ=environ, scene_clean=True,
                 )
                 host.run()
             finally:

@@ -45,28 +45,39 @@ def _folder_sig(raw):
     text = str(raw)
     if not policy._pathmod(sys.platform).isabs(text):
         return (text, "", None)
-    real = derived._resolve_longest_existing(text, sys.platform)
-    return (text, real, policy.stat_dir_identity(text))
+    ident = policy.stat_dir_identity(text)
+    real = os.path.realpath(text) if ident is not None else derived._resolve_longest_existing(text, sys.platform)
+    return (text, real, ident)
 
 
 def boundary_sig(bpy_mod, filepath, raw_temp_sig):
     from . import script_confinement, write_roots_policy as policy
     raw_parent = os.path.dirname(str(filepath)) if filepath else ""
     restricted_ctx = derived.is_restricted_context(bpy_mod)
+    sig_cache = {}
+
+    def _cached_sig(raw):
+        key = str(raw) if raw else ""
+        hit = sig_cache.get(key)
+        if hit is None:
+            hit = _folder_sig(key)
+            sig_cache[key] = hit
+        return hit
+
     if restricted_ctx:
         prefs_sig = ()
     else:
         prefs_items = []
         for kind, raw in derived.scan.iter_live_preferences(bpy_mod):
             cand = derived.scan._raw_to_folder_candidate(raw, base_filepath="", is_dir=True, platform=sys.platform)
-            prefs_items.append((kind, str(raw), _folder_sig(cand)))
+            prefs_items.append((kind, str(raw), _cached_sig(cand)))
         prefs_sig = tuple(prefs_items)
-    temps_sig = tuple(_folder_sig(raw) for raw in raw_temp_sig)
-    places_sig = tuple(_folder_sig(root) for root in approved_place_roots())
+    temps_sig = tuple(_cached_sig(raw) for raw in raw_temp_sig)
+    places_sig = tuple(_cached_sig(root) for root in approved_place_roots())
     return (
         id(script_confinement._guard), id(script_confinement._hook),
         policy._HOME, policy._TEMP, sys.platform, tuple(sorted(policy._ENVIRON.items())),
-        restricted_ctx, _folder_sig(raw_parent), temps_sig, prefs_sig, places_sig,
+        restricted_ctx, _cached_sig(raw_parent), temps_sig, prefs_sig, places_sig,
     )
 
 

@@ -27,26 +27,34 @@ from . import ui_kit
 from . import ui_tokens as tk
 from .ui_kit import dim, register_component, state_for, text_middle
 
-TILE_FILL = (0.122, 0.133, 0.157, 1)
-TILE_MARK = (0.063, 0.071, 0.086, 1)
-STATUS = {"ok": tk.TEAL, "warn": tk.AMBER, "error": tk.CORAL}
+_STATUS_ROLES = {"ok": "TEAL", "warn": "AMBER", "error": "CORAL"}
 SHOW_SECONDS, FADE_SECONDS = 1.2, 0.35
+
+
+def __getattr__(name):
+    if name == "TILE_FILL":
+        return tk.PANEL
+    if name == "TILE_MARK":
+        return tk.INSET
+    if name == "STATUS":
+        return {k: getattr(tk, role) for k, role in _STATUS_ROLES.items()}
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 
 @ui_kit.blending
 def draw_letter_tile(view, rect, scale, letter, status=None):
     x, y, w, h = rect
     radius = 7 * scale
-    view.shape(*rect, TILE_MARK, radius)
-    ui_kit.outline(rect, radius, max(1.0, scale), (1, 1, 1, 0.12))
+    view.shape(*rect, tk.INSET, radius)
+    ui_kit.outline(rect, radius, max(1.0, scale), tk.HAIRLINE)
     size = h * 0.46
     tw = ui_kit.measure(view, letter, size)
     text_middle(view, letter, x + (w - tw) / 2, y, h, size, tk.TEXT)
-    if status in STATUS:   # A status dot on the tile's corner, cut out of the card with a ring of card colour.
+    if status in _STATUS_ROLES:   # A status dot on the tile's corner, cut out of the card with a ring of card colour.
         r = 4 * scale
         cx, cy = x + w - 1 * scale, y + 1 * scale
         view.shape(cx - r - 2 * scale, cy - r - 2 * scale, 2 * r + 4 * scale, 2 * r + 4 * scale, tk.CARD, r + 2 * scale)
-        view.shape(cx - r, cy - r, 2 * r, 2 * r, STATUS[status], r)
+        view.shape(cx - r, cy - r, 2 * r, 2 * r, getattr(tk, _STATUS_ROLES[status]), r)
 
 
 def row_height(scale, subtitle=False):
@@ -65,7 +73,7 @@ def draw_list_row(view, rect, scale, ui=None, title="", subtitle="", lead=None, 
         view.shape(*rect, (tk.TEAL[0], tk.TEAL[1], tk.TEAL[2], 0.10), radius)
         ui_kit.outline(rect, radius, max(1.0, s), dim(tk.TEAL, 0.55))
     if st.hover or st.pressed:
-        view.shape(*rect, (1, 1, 1, 0.07 if st.pressed else 0.04), radius)
+        view.shape(*rect, tk.veil(0.07 if st.pressed else 0.04), radius)
     if st.focus:
         ui_kit.focus_ring(view, rect, radius, s)
     tx = x + 12 * s
@@ -147,12 +155,12 @@ def draw_provider_tile(view, rect, scale, ui=None, letter="", name="", caption="
     radius = tk.RADIUS_PANEL * s
     if st.focus:
         ui_kit.focus_ring(view, rect, radius, s)
-    fill = tk.PANEL_HOVER if st.hover and not st.pressed else tk.LINE_PRESSED if st.pressed else TILE_FILL
+    fill = tk.PANEL_HOVER if st.hover and not st.pressed else tk.LINE_PRESSED if st.pressed else tk.PANEL
     view.shape(*rect, fill if enabled else dim(fill, 0.5), radius)
     if selected:
         ui_kit.outline(rect, radius, max(1.0, 1.6 * s), tk.TEAL)
     else:
-        ui_kit.outline(rect, radius, max(1.0, s), (1, 1, 1, 0.10 if st.hover else 0.06))
+        ui_kit.outline(rect, radius, max(1.0, s), tk.veil(0.10 if st.hover else 0.06))
     side = 28 * s
     draw_letter_tile(view, (x + 12 * s, y + (h - side) / 2, side, side), s, letter)
     tx = x + 12 * s + side + 10 * s
@@ -208,8 +216,8 @@ def draw_scrollbar(view, rect, scale, content, visible, offset, alpha=1.0, hover
         grow = BAR_GROW * scale
         track = (track[0] - grow, track[1], track[2] + grow, track[3])
         thumb = (thumb[0] - grow, thumb[1], thumb[2] + grow, thumb[3])
-        view.shape(*track, (1, 1, 1, 0.07 * alpha), track[2] / 2)
-    view.shape(*thumb, (1, 1, 1, (0.55 if dragging else 0.40 if hover else 0.26) * alpha), thumb[2] / 2)
+        view.shape(*track, tk.veil(0.07 * alpha), track[2] / 2)
+    view.shape(*thumb, tk.veil((0.55 if dragging else 0.40 if hover else 0.26) * alpha), thumb[2] / 2)
 
 
 def draw_picture_tile(view, rect, scale, ui=None, painter=None, selected=False, action="pick", value=None,
@@ -224,12 +232,12 @@ def draw_picture_tile(view, rect, scale, ui=None, painter=None, selected=False, 
     radius = tk.RADIUS_PANEL * s
     if st.focus:
         ui_kit.focus_ring(view, rect, radius, s)
-    fill = tk.PANEL_HOVER if st.hover and not st.pressed else tk.LINE_PRESSED if st.pressed else TILE_FILL
+    fill = tk.PANEL_HOVER if st.hover and not st.pressed else tk.LINE_PRESSED if st.pressed else tk.PANEL
     view.shape(*rect, fill if enabled else dim(fill, 0.5), radius)
     if selected:
         ui_kit.outline(rect, radius, max(1.0, 2.0 * s), tk.TEAL)
     else:
-        ui_kit.outline(rect, radius, max(1.0, s), (1, 1, 1, 0.14 if st.hover else 0.06))
+        ui_kit.outline(rect, radius, max(1.0, s), tk.veil(0.14 if st.hover else 0.06))
     if painter is not None:
         inset = 8 * s
         with canvas_rtl.upright(x + inset, w - 2 * inset) as left:

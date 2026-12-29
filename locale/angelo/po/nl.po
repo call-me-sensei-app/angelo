@@ -7669,8 +7669,8 @@ msgid "Angelo's bundled root certificates are updated (certifi 2026.10.19, pip 2
 msgstr "De meegeleverde rootcertificaten van Angelo zijn bijgewerkt (certifi 2026.10.19, pip 26.2.2; GHSA-6q48-6c7w-9gw2) en de meegeleverde Codex-agent is ermee opnieuw gebouwd (webpki-roots 1.0.10, rustls-webpki 0.103.16)."
 
 #. src: angelo_agent/setup_card.py
-msgid "Angelo's editors turn light now; the chat and cards stay dark."
-msgstr "De editors van Angelo worden nu licht; de chat en kaarten blijven donker."
+msgid "Editors, chat and cards turn light; the 3D viewport stays dark for contrast."
+msgstr "Editors, chat en kaarten worden licht; de 3D-viewport blijft donker voor contrast."
 
 #. src: angelo_agent/job_approvals.py
 msgid "Angelo's interface stays locked while it runs; Escape or Cancel stops it."
@@ -96993,3 +96993,39 @@ msgstr "Behoudt uitgestelde rootvernieuwing in agent-modale modus en detectie va
 
 #~ msgid "Upload Custom Garment"
 #~ msgstr "Aangepast kledingstuk uploaden"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.2 restores native C++ speed on complex multi-object scenes, GLB exports and persistent headless workers across macOS, Windows and Linux, and fixes Light and Dark theme contrast across setup, menus, cards, chat and overlays."
+msgstr "Angelo 4.0.2 herstelt native C++-snelheid voor complexe scènes met veel objecten, GLB-exports en persistente headless workers op macOS, Windows en Linux, en verhelpt contrastproblemen in het lichte en donkere thema bij instellingen, menu's, kaarten, chat en overlays."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Restore native C++ speed on complex scenes, GLB exports and shader fingerprinting across macOS, Windows and Linux."
+msgstr "Herstelt native C++-snelheid voor complexe scènes, GLB-exports en shader-fingerprinting op macOS, Windows en Linux."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Keep headless server workers and scripts fast by removing redundant resets, disk suspend cycles and folder scans."
+msgstr "Houdt headless serverworkers en scripts snel door overbodige resets, schijf-suspendcycli en mapscans te verwijderen."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix Light and Dark theme contrast across setup, dropdown menus, segmented controls, cards, chat, overlays and web previews."
+msgstr "Verhelpt contrastproblemen in het lichte en donkere thema voor instellingen, dropdownmenu's, gesegmenteerde bedieningselementen, kaarten, chat, overlays en webvoorvertoningen."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Restore native C++ primitive extraction for standard GLB exports with the Angelo add-on active and expand native C++ shader fingerprinting to cover ColorRamp, texture mapping and 35 standard PBR and procedural shader nodes."
+msgstr "Herstelt native C++-primitiefextractie voor standaard GLB-exports terwijl de Angelo-add-on actief is en breidt native C++-shader-fingerprinting uit naar ColorRamp, textuurmapping en 35 standaard PBR- en procedurele shadernodes."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate agent program stage checks, script analysis and scene handlers across complex scenes, and keep headless server worker jobs resident in memory without unnecessary disk suspend or duplicate reset cycles."
+msgstr "Versnelt fasecontroles voor agentprogramma's, scriptanalyse en scène-handlers in complexe scènes en houdt taken van headless serverworkers in het geheugen zonder onnodige schijf-suspend- of dubbele resetcycli."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Update Angelo's UI kit, controls, popovers, scrollbars, chat replies, usage meter, Generation Flow cards and web preview stylesheets to resolve theme colors dynamically at draw time with WCAG-checked contrast in both Light and Dark themes."
+msgstr "Werkt Angelo's UI-kit, bedieningselementen, popovers, schuifbalken, chatantwoorden, gebruiksmeter, kaarten voor generatiestromen en webvoorvertoning-stylesheets bij zodat themakleuren tijdens het tekenen dynamisch worden opgelost met WCAG-gecontroleerd contrast in zowel het lichte als het donkere thema."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix unreadable dark-on-dark text in Angelo Light on brand-banner headers, segmented controls, open dropdown menus, header close buttons, Media Studio video badges and overlay pills."
+msgstr "Verhelpt onleesbare donkere tekst op donkere achtergrond in Angelo Light op merkbanners, gesegmenteerde bedieningselementen, geopende dropdownmenu's, sluitknoppen in kopteksten, Media Studio-videobadges en overlay-labels."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Keep Asset Shelf empty states, Connect links and session end screens legible in both Light and Dark themes, and update the first-launch Light mode note to reflect Light chat and card support."
+msgstr "Houdt lege staten van de assetplank, verbindingslinks en schermen voor beëindigde sessies leesbaar in zowel het lichte als het donkere thema en werkt de melding voor de lichte modus bij eerste start bij voor lichte chat en kaarten."

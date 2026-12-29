@@ -82,6 +82,7 @@
 
 #include "DNA_ID.h"
 #include "DNA_collection_types.h"
+#include "DNA_colorband_types.h"
 #include "DNA_customdata_types.h"
 #include "DNA_image_types.h"
 #include "DNA_curve_types.h"
@@ -94,6 +95,7 @@
 #include "DNA_object_types.h"
 #include "DNA_packedFile_types.h"
 #include "DNA_scene_types.h"
+#include "DNA_texture_types.h"
 
 #include "IMB_colormanagement.hh"
 
@@ -1619,8 +1621,9 @@ static PyObject *fingerprint_mesh_digest(PyObject * /*self*/, PyObject *args)
 
 static bool is_fast_known_shader_node(const StringRef idname)
 {
-  /* Compiled nodes whose mutable inputs are covered by RNA fields and stored sockets.
-   * The guarded reader owns embedded mappings, image dependencies and group recursion. */
+  /* Compiled nodes whose mutable inputs are covered by RNA fields, embedded ColorRamp /
+   * TexMapping / ColorMapping structs, and stored sockets. The guarded reader owns image
+   * dependencies, curve mappings, OSL scripts, external ID pointers, and group recursion. */
   static const char *const kFastNodes[] = {
       "ShaderNodeBsdfPrincipled",
       "ShaderNodeBsdfDiffuse",
@@ -1628,22 +1631,54 @@ static bool is_fast_known_shader_node(const StringRef idname)
       "ShaderNodeBsdfGlass",
       "ShaderNodeBsdfTransparent",
       "ShaderNodeBsdfTranslucent",
+      "ShaderNodeBsdfAnisotropic",
+      "ShaderNodeBsdfRefraction",
+      "ShaderNodeBsdfSheen",
+      "ShaderNodeBsdfToon",
+      "ShaderNodeSubsurfaceScattering",
+      "ShaderNodeHoldout",
+      "ShaderNodeVolumeAbsorption",
+      "ShaderNodeVolumePrincipled",
+      "ShaderNodeVolumeScatter",
       "ShaderNodeOutputMaterial",
+      "ShaderNodeOutputWorld",
       "ShaderNodeNewGeometry",
+      "ShaderNodeObjectInfo",
+      "ShaderNodeLightPath",
+      "ShaderNodeCameraData",
+      "ShaderNodeAttribute",
+      "ShaderNodeUVMap",
+      "ShaderNodeVertexColor",
       "ShaderNodeMath",
       "ShaderNodeVectorMath",
+      "ShaderNodeVectorRotate",
+      "ShaderNodeVectorTransform",
       "ShaderNodeMapRange",
       "ShaderNodeClamp",
       "ShaderNodeMixRGB",
       "ShaderNodeMix",
       "ShaderNodeRGB",
+      "ShaderNodeRGBToBW",
+      "ShaderNodeValToRGB",
       "ShaderNodeValue",
       "ShaderNodeTexCoord",
       "ShaderNodeMapping",
+      "ShaderNodeTexNoise",
+      "ShaderNodeTexVoronoi",
+      "ShaderNodeTexWave",
+      "ShaderNodeTexBrick",
+      "ShaderNodeTexChecker",
+      "ShaderNodeTexGradient",
+      "ShaderNodeTexMagic",
+      "ShaderNodeTexWhiteNoise",
+      "ShaderNodeTexGabor",
+      "ShaderNodeAmbientOcclusion",
       "ShaderNodeBrightContrast",
       "ShaderNodeGamma",
       "ShaderNodeHueSaturation",
       "ShaderNodeInvert",
+      "ShaderNodeBlackbody",
+      "ShaderNodeShaderToRGB",
       "ShaderNodeSeparateRGB",
       "ShaderNodeCombineRGB",
       "ShaderNodeSeparateColor",
@@ -1652,6 +1687,8 @@ static bool is_fast_known_shader_node(const StringRef idname)
       "ShaderNodeCombineXYZ",
       "ShaderNodeNormalMap",
       "ShaderNodeBump",
+      "ShaderNodeDisplacement",
+      "ShaderNodeVectorDisplacement",
       "ShaderNodeWavelength",
       "ShaderNodeFresnel",
       "ShaderNodeLayerWeight",
@@ -1660,6 +1697,7 @@ static bool is_fast_known_shader_node(const StringRef idname)
       "ShaderNodeMixShader",
       "ShaderNodeAddShader",
       "NodeReroute",
+      "NodeFrame",
       "ShaderNodeOutputLight",
   };
   for (const char *candidate : kFastNodes) {
@@ -1682,7 +1720,85 @@ static bool has_dynamic_array_length(PropertyRNA *prop)
   return RNA_property_array_check(prop) && (prop->getlength || (prop->flag & PROP_DYNAMIC) != 0);
 }
 
-using ShaderFieldCache = Map<StructRNA *, Vector<PropertyRNA *>>;
+static bool hash_color_band(ExactHasher &hasher, const ColorBand &coba, NativeBudget &budget)
+{
+  constexpr int kMaxStops = int(sizeof(coba.data) / sizeof(coba.data[0]));
+  const int tot = std::clamp<int>(coba.tot, 0, kMaxStops);
+  if (!budget.charge_items(1 + tot)) {
+    return false;
+  }
+  hasher.update_str("color_band");
+  hasher.update_pod(int16_t(tot));
+  hasher.update_pod(coba.cur);
+  hasher.update_pod(int8_t(coba.ipotype));
+  hasher.update_pod(int8_t(coba.ipotype_hue));
+  hasher.update_pod(int8_t(coba.color_mode));
+  for (int i = 0; i < tot; i++) {
+    const CBData &cb = coba.data[i];
+    if (!hasher.update_float(cb.r) || !hasher.update_float(cb.g) || !hasher.update_float(cb.b) ||
+        !hasher.update_float(cb.a) || !hasher.update_float(cb.pos))
+    {
+      PyErr_SetString(PyExc_ValueError, "non_finite");
+      return false;
+    }
+    hasher.update_pod(cb.cur);
+  }
+  return true;
+}
+
+static bool hash_tex_mapping(ExactHasher &hasher, const TexMapping &tm, NativeBudget &budget)
+{
+  if (tm.ob != nullptr) {
+    /* External Object ID dependency: defer to the guarded Python reader. */
+    return false;
+  }
+  if (!budget.charge_items(1)) {
+    return false;
+  }
+  hasher.update_str("tex_mapping");
+  if (!hasher.update_floats(tm.loc, 3) || !hasher.update_floats(tm.rot, 3) ||
+      !hasher.update_floats(tm.size, 3) || !hasher.update_floats(&tm.mat[0][0], 16) ||
+      !hasher.update_floats(tm.min, 3) || !hasher.update_floats(tm.max, 3))
+  {
+    return false;
+  }
+  hasher.update_pod(int32_t(tm.flag));
+  hasher.update_pod(int8_t(tm.projx));
+  hasher.update_pod(int8_t(tm.projy));
+  hasher.update_pod(int8_t(tm.projz));
+  hasher.update_pod(tm.mapping);
+  hasher.update_pod(int32_t(tm.type));
+  return true;
+}
+
+static bool hash_color_mapping(ExactHasher &hasher, const ColorMapping &cm, NativeBudget &budget)
+{
+  if (!budget.charge_items(1)) {
+    return false;
+  }
+  hasher.update_str("color_mapping");
+  if (!hasher.update_float(cm.bright) || !hasher.update_float(cm.contrast) ||
+      !hasher.update_float(cm.saturation) || !hasher.update_float(cm.blend_factor))
+  {
+    PyErr_SetString(PyExc_ValueError, "non_finite");
+    return false;
+  }
+  if (!hasher.update_floats(cm.blend_color, 3)) {
+    return false;
+  }
+  hasher.update_pod(int32_t(cm.flag));
+  hasher.update_pod(cm.blend_type);
+  return hash_color_band(hasher, cm.coba, budget);
+}
+
+struct ShaderFieldSpec {
+  Vector<PropertyRNA *> fields;
+  PropertyRNA *prop_color_ramp = nullptr;
+  PropertyRNA *prop_tex_mapping = nullptr;
+  PropertyRNA *prop_color_mapping = nullptr;
+};
+
+using ShaderFieldCache = Map<StructRNA *, ShaderFieldSpec>;
 
 static bool hash_shader_fields(ExactHasher &hasher,
                                PointerRNA ptr,
@@ -1692,24 +1808,44 @@ static bool hash_shader_fields(ExactHasher &hasher,
   if (ptr.type == nullptr || (ptr.type->flag & STRUCT_RUNTIME) != 0) {
     return false;
   }
-  const Vector<PropertyRNA *> &fields = cache.lookup_or_add_cb(ptr.type, [&]() {
-    Vector<PropertyRNA *> fields;
+  const ShaderFieldSpec &spec = cache.lookup_or_add_cb(ptr.type, [&]() {
+    ShaderFieldSpec out;
     for (StructRNA *type = ptr.type; type && type != RNA_ID; type = RNA_struct_base(type)) {
       for (PropertyRNA &prop : type->cont.properties) {
         if ((prop.flag & PROP_EDITABLE) != 0 && (prop.flag & PROP_REGISTER) == 0 &&
             RNA_struct_find_property(&ptr, prop.identifier) == &prop)
         {
-          fields.append(&prop);
+          out.fields.append(&prop);
         }
       }
     }
-    return fields;
+    if (RNA_struct_is_a(ptr.type, RNA_Node)) {
+      PropertyRNA *cr = RNA_struct_find_property(&ptr, "color_ramp");
+      if (cr != nullptr && cr->type == PROP_POINTER &&
+          BPY_angelo_fingerprint_native_rna_field(ptr.type, cr))
+      {
+        out.prop_color_ramp = cr;
+      }
+      PropertyRNA *tm = RNA_struct_find_property(&ptr, "texture_mapping");
+      if (tm != nullptr && tm->type == PROP_POINTER &&
+          BPY_angelo_fingerprint_native_rna_field(ptr.type, tm))
+      {
+        out.prop_tex_mapping = tm;
+      }
+      PropertyRNA *cm = RNA_struct_find_property(&ptr, "color_mapping");
+      if (cm != nullptr && cm->type == PROP_POINTER &&
+          BPY_angelo_fingerprint_native_rna_field(ptr.type, cm))
+      {
+        out.prop_color_mapping = cm;
+      }
+    }
+    return out;
   });
 
   hasher.update_str(RNA_struct_identifier(ptr.type));
-  hasher.update_pod(int64_t(fields.size()));
+  hasher.update_pod(int64_t(spec.fields.size()));
   int64_t packed_bytes = 0;
-  for (PropertyRNA *prop : fields) {
+  for (PropertyRNA *prop : spec.fields) {
     if (!BPY_angelo_fingerprint_native_rna_field(ptr.type, prop) ||
         has_dynamic_array_length(prop))
     {
@@ -1737,6 +1873,30 @@ static bool hash_shader_fields(ExactHasher &hasher,
     }
     else if (prop->type == PROP_COLLECTION ||
              !hash_rna_scalar_property(hasher, &ptr, prop, budget, packed_bytes))
+    {
+      return false;
+    }
+  }
+  if (spec.prop_color_ramp != nullptr) {
+    const PointerRNA target = RNA_property_pointer_get_never_create(&ptr, spec.prop_color_ramp);
+    if (target.data == nullptr || !RNA_struct_is_a(target.type, RNA_ColorRamp) ||
+        !hash_color_band(hasher, *static_cast<const ColorBand *>(target.data), budget))
+    {
+      return false;
+    }
+  }
+  if (spec.prop_tex_mapping != nullptr) {
+    const PointerRNA target = RNA_property_pointer_get_never_create(&ptr, spec.prop_tex_mapping);
+    if (target.data == nullptr || !RNA_struct_is_a(target.type, RNA_TexMapping) ||
+        !hash_tex_mapping(hasher, *static_cast<const TexMapping *>(target.data), budget))
+    {
+      return false;
+    }
+  }
+  if (spec.prop_color_mapping != nullptr) {
+    const PointerRNA target = RNA_property_pointer_get_never_create(&ptr, spec.prop_color_mapping);
+    if (target.data == nullptr || !RNA_struct_is_a(target.type, RNA_ColorMapping) ||
+        !hash_color_mapping(hasher, *static_cast<const ColorMapping *>(target.data), budget))
     {
       return false;
     }
@@ -4264,6 +4424,182 @@ static PyObject *fingerprint_program_closure_digest(PyObject * /*self*/, PyObjec
                        static_cast<long long>(packed_bytes));
 }
 
+static PyObject *fingerprint_program_mutable_closures(PyObject * /*self*/, PyObject *args)
+{
+  if (!fingerprint_require_main_thread()) {
+    return nullptr;
+  }
+  PyObject *py_objs = nullptr;
+  long long max_items = 2000000;
+  long long max_ids = 2048;
+  double timeout_s = -1.0;
+  if (!PyArg_ParseTuple(
+          args, "O|LLd:program_mutable_closures", &py_objs, &max_items, &max_ids, &timeout_s))
+  {
+    return nullptr;
+  }
+  PyObject *seq = PySequence_Fast(py_objs, "program_mutable_closures expects a sequence of Objects");
+  if (seq == nullptr) {
+    return nullptr;
+  }
+  const Py_ssize_t count = PySequence_Fast_GET_SIZE(seq);
+  PyObject **items = PySequence_Fast_ITEMS(seq);
+
+  Vector<const Object *> objs;
+  objs.reserve(size_t(count));
+  for (Py_ssize_t i = 0; i < count; i++) {
+    const Object *ob = validated_original_id<Object>(items[i], RNA_Object, ID_OB, "Object");
+    if (ob == nullptr) {
+      Py_DECREF(seq);
+      return nullptr;
+    }
+    objs.append(ob);
+  }
+  Py_DECREF(seq);
+
+  PyObject *out = PyList_New(count);
+  if (out == nullptr) {
+    return nullptr;
+  }
+
+  NativeBudget deadline_ref;
+  deadline_ref.set_timeout(timeout_s);
+  ProgramRnaDeclarations declarations;
+  struct CachedBlockLinks {
+    Vector<const ID *> links;
+    int64_t items_used = 0;
+    bool fallback_needed = false;
+  };
+  Map<const ID *, CachedBlockLinks> links_cache;
+  Map<const ID *, PyObject *> py_id_cache;
+  BLI_SCOPED_DEFER([&]() {
+    for (PyObject *wrapped : py_id_cache.values()) {
+      Py_XDECREF(wrapped);
+    }
+  });
+  auto wrap_id = [&](const ID *block) -> PyObject * {
+    PyObject **slot = py_id_cache.lookup_ptr(block);
+    if (slot != nullptr) {
+      Py_INCREF(*slot);
+      return *slot;
+    }
+    PyObject *wrapped = pyrna_id_CreatePyObject(const_cast<ID *>(block));
+    if (wrapped == nullptr) {
+      return nullptr;
+    }
+    py_id_cache.add_new(block, wrapped);
+    Py_INCREF(wrapped);
+    return wrapped;
+  };
+
+  for (Py_ssize_t i = 0; i < count; i++) {
+    NativeBudget budget;
+    budget.max_items = int64_t(max_items);
+    budget.has_deadline = deadline_ref.has_deadline;
+    budget.deadline = deadline_ref.deadline;
+
+    Set<uint32_t> seen;
+    Set<uint32_t> seen_ob_refs;
+    Vector<const ID *> stack;
+    Vector<const ID *> closure;
+    Vector<const ID *> ob_refs;
+    stack.append(&objs[i]->id);
+    bool fallback_needed = false;
+
+    while (!stack.is_empty()) {
+      const ID *block = fingerprint_original_id(stack.pop_last());
+      if (block == nullptr || !seen.add(block->session_uid)) {
+        continue;
+      }
+      closure.append(block);
+      if (max_ids >= 0 && int64_t(closure.size()) > max_ids) {
+        Py_DECREF(out);
+        PyErr_SetString(PyExc_OverflowError, "max_ids");
+        return nullptr;
+      }
+      CachedBlockLinks *cached = links_cache.lookup_ptr(block);
+      if (cached == nullptr) {
+        CachedBlockLinks entry;
+        const int64_t before = budget.used_items;
+        if (!collect_block_embedded_links(
+                block, budget, entry.links, declarations, entry.fallback_needed))
+        {
+          Py_DECREF(out);
+          return nullptr;
+        }
+        entry.items_used = budget.used_items - before;
+        links_cache.add_new(block, std::move(entry));
+        cached = links_cache.lookup_ptr(block);
+      }
+      else if (!budget.check_time() || !budget.charge_items(cached->items_used)) {
+        Py_DECREF(out);
+        return nullptr;
+      }
+      if (cached->fallback_needed) {
+        fallback_needed = true;
+        break;
+      }
+      for (const ID *dep : cached->links) {
+        if (dep == nullptr) {
+          continue;
+        }
+        const ID_Type dep_type = GS(dep->name);
+        if (dep_type == ID_OB) {
+          if (dep->session_uid != objs[i]->id.session_uid && seen_ob_refs.add(dep->session_uid)) {
+            ob_refs.append(dep);
+          }
+        }
+        else if (is_mutable_closure_id_type(dep_type)) {
+          stack.append(dep);
+        }
+      }
+    }
+
+    if (fallback_needed) {
+      Py_INCREF(Py_None);
+      PyList_SET_ITEM(out, i, Py_None);
+      continue;
+    }
+
+    PyObject *blocks_tuple = PyTuple_New(Py_ssize_t(closure.size()));
+    PyObject *refs_tuple = PyTuple_New(Py_ssize_t(ob_refs.size()));
+    PyObject *pair = PyTuple_New(2);
+    if (blocks_tuple == nullptr || refs_tuple == nullptr || pair == nullptr) {
+      Py_XDECREF(blocks_tuple);
+      Py_XDECREF(refs_tuple);
+      Py_XDECREF(pair);
+      Py_DECREF(out);
+      return nullptr;
+    }
+    for (const int64_t j : closure.index_range()) {
+      PyObject *py_id = wrap_id(closure[j]);
+      if (py_id == nullptr) {
+        Py_DECREF(blocks_tuple);
+        Py_DECREF(refs_tuple);
+        Py_DECREF(pair);
+        Py_DECREF(out);
+        return nullptr;
+      }
+      PyTuple_SET_ITEM(blocks_tuple, Py_ssize_t(j), py_id);
+    }
+    for (const int64_t j : ob_refs.index_range()) {
+      PyObject *py_ob = wrap_id(ob_refs[j]);
+      if (py_ob == nullptr) {
+        Py_DECREF(blocks_tuple);
+        Py_DECREF(refs_tuple);
+        Py_DECREF(pair);
+        Py_DECREF(out);
+        return nullptr;
+      }
+      PyTuple_SET_ITEM(refs_tuple, Py_ssize_t(j), py_ob);
+    }
+    PyTuple_SET_ITEM(pair, 0, blocks_tuple);
+    PyTuple_SET_ITEM(pair, 1, refs_tuple);
+    PyList_SET_ITEM(out, i, pair);
+  }
+  return out;
+}
+
 static PyObject *fingerprint_check_custom_links(PyObject * /*self*/, PyObject *args)
 {
   if (!fingerprint_require_main_thread()) {
@@ -4401,8 +4737,9 @@ static PyObject *check_stage_isolation(PyObject *args, const bool serialized_onl
   long long max_total_verts = -1;
   long long max_ids = 2048;
   PyObject *py_roots = Py_None;
+  PyObject *py_exempt_uids = Py_None;
   if (!PyArg_ParseTuple(args,
-                        "O|OLOOLLLLLO:check_stage_isolation",
+                        "O|OLOOLLLLLOO:check_stage_isolation",
                         &py_scene,
                         &py_owned_uids,
                         &max_items,
@@ -4413,7 +4750,8 @@ static PyObject *check_stage_isolation(PyObject *args, const bool serialized_onl
                         &max_faces,
                         &max_total_verts,
                         &max_ids,
-                        &py_roots))
+                        &py_roots,
+                        &py_exempt_uids))
   {
     return nullptr;
   }
@@ -4421,9 +4759,11 @@ static PyObject *check_stage_isolation(PyObject *args, const bool serialized_onl
   Set<uint32_t> owned_uids;
   Set<uint32_t> original_uids;
   Set<uint32_t> admitted_uids;
+  Set<uint32_t> exempt_uids;
   if (!parse_uid_set(py_owned_uids, owned_uids) ||
       !parse_uid_set(py_original_uids, original_uids) ||
-      !parse_uid_set(py_admitted_uids, admitted_uids))
+      !parse_uid_set(py_admitted_uids, admitted_uids) ||
+      !parse_uid_set(py_exempt_uids, exempt_uids))
   {
     return nullptr;
   }
@@ -4558,17 +4898,19 @@ static PyObject *check_stage_isolation(PyObject *args, const bool serialized_onl
     }
     if (ob->type == OB_MESH && ob->data != nullptr) {
       const Mesh *mesh = reinterpret_cast<const Mesh *>(ob->data);
-      if ((max_verts >= 0 && mesh->verts_num > max_verts) ||
-          (max_edges >= 0 && mesh->edges_num > max_edges) ||
-          (max_faces >= 0 && mesh->faces_num > max_faces))
-      {
-        PyErr_SetString(PyExc_OverflowError, "topology_limit");
-        return nullptr;
-      }
-      total_verts += mesh->verts_num;
-      if (max_total_verts >= 0 && total_verts > max_total_verts) {
-        PyErr_SetString(PyExc_OverflowError, "total_vertices");
-        return nullptr;
+      if (!exempt_uids.contains(ob->id.session_uid)) {
+        if ((max_verts >= 0 && mesh->verts_num > max_verts) ||
+            (max_edges >= 0 && mesh->edges_num > max_edges) ||
+            (max_faces >= 0 && mesh->faces_num > max_faces))
+        {
+          PyErr_SetString(PyExc_OverflowError, "topology_limit");
+          return nullptr;
+        }
+        total_verts += mesh->verts_num;
+        if (max_total_verts >= 0 && total_verts > max_total_verts) {
+          PyErr_SetString(PyExc_OverflowError, "total_vertices");
+          return nullptr;
+        }
       }
       if (private_data) {
         const Span<float3> positions = mesh->vert_positions();
@@ -5102,6 +5444,11 @@ static PyMethodDef methods[] = {
      METH_VARARGS,
      "program_closure_digest(obj, max_items=2000000, max_bytes=256000000, max_ids=2048, timeout_s=-1.0) -> tuple | None\n"
      "Exact XXH3-128 digest over an Object's mutable dependency closure."},
+    {"program_mutable_closures",
+     fingerprint_program_mutable_closures,
+     METH_VARARGS,
+     "program_mutable_closures(objs, max_items=2000000, max_ids=2048, timeout_s=-1.0) -> list\n"
+     "Batch C++ mutable closure blocks and referenced Object IDs per input Object."},
     {"check_custom_links",
      fingerprint_check_custom_links,
      METH_VARARGS,

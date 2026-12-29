@@ -30,23 +30,22 @@ from . import ui_tokens as tk
 from .ui_kit import REST, State, dim, register_component, state_for, text_middle
 from .ui_text import iface_, n_
 
-CODE_FILL = (0.063, 0.071, 0.086, 1)       # Inset one step darker than the card.
-CODE_HEADER = (0.082, 0.090, 0.110, 1)
-NOTICE_FILL = tk.PANEL
-NEUTRAL_SOFT = (1, 1, 1, 0.08)
 CLOSE_SIDE = 24   # A notice's close button, before the scale (card_kit's is 28 on a card's larger corner).
+__getattr__ = tk.forward({
+    "CODE_FILL": "INSET", "CODE_HEADER": "INSET_RAISED", "NOTICE_FILL": "PANEL", "NEUTRAL_SOFT": "NEUTRAL_SOFT",
+}, __name__)
 
-# kind -> (default label, accent, soft fill, mark)
+# kind -> (default label, accent role, soft fill role, mark); resolved at draw time from ui_tokens.
 CHIP_KINDS = {
-    "running": (n_("Running"), tk.TEAL, tk.TEAL_SOFT, "pulse"),
-    "done": (n_("Done"), tk.TEAL, tk.TEAL_SOFT, "check"),
-    "failed": (n_("Failed"), tk.CORAL, tk.CORAL_SOFT, "cross"),
-    "needs_you": (n_("Needs you"), tk.AMBER, tk.AMBER_SOFT, "dot"),
-    "preview": (n_("Preview"), tk.SUBTITLE, NEUTRAL_SOFT, "ring"),
-    "paid": (n_("Paid"), tk.AMBER, tk.AMBER_SOFT, "coin"),
+    "running": (n_("Running"), "TEAL", "TEAL_SOFT", "pulse"),
+    "done": (n_("Done"), "TEAL", "TEAL_SOFT", "check"),
+    "failed": (n_("Failed"), "CORAL", "CORAL_SOFT", "cross"),
+    "needs_you": (n_("Needs you"), "AMBER", "AMBER_SOFT", "dot"),
+    "preview": (n_("Preview"), "SUBTITLE", "NEUTRAL_SOFT", "ring"),
+    "paid": (n_("Paid"), "AMBER", "AMBER_SOFT", "coin"),
 }
-NOTICE_KINDS = {"info": (tk.TEAL, "info"), "warn": (tk.AMBER, "warn"), "error": (tk.CORAL, "error"),
-                "success": (tk.TEAL, "check")}
+NOTICE_KINDS = {"info": ("TEAL", "info"), "warn": ("AMBER", "warn"), "error": ("CORAL", "error"),
+                "success": ("TEAL", "check")}
 COPY, COPIED, DETAILS = n_("Copy"), n_("Copied"), n_("Details")
 
 
@@ -82,7 +81,8 @@ def chip_size(view, kind, scale, label=None):
 @ui_kit.blending
 def draw_chip(view, rect, scale, ui=None, kind="running", label=None, time=0.0):
     x, y, w, h = rect
-    _, accent, soft, mark = CHIP_KINDS[kind]
+    _, accent_role, soft_role, mark = CHIP_KINDS[kind]
+    accent, soft = getattr(tk, accent_role), getattr(tk, soft_role)
     view.shape(x, y, w, h, soft, h / 2)
     cx, cy, r = x + 13 * scale, y + h / 2, 3.5 * scale
     if mark == "pulse":   # A dot with a breathing halo: work is happening.
@@ -119,7 +119,8 @@ def notice(view, x, top, width, scale, ui=None, draw=True, kind="info", title=""
            details=None, expanded=False, details_action=None, details_value=None, close=None):
     """Lay out (and with ``draw``, draw) a notice whose top-left corner is ``(x, top)``; returns ``(height, hits)``."""
     s = scale
-    accent, mark = NOTICE_KINDS[kind]
+    accent_role, mark = NOTICE_KINDS[kind]
+    accent = getattr(tk, accent_role)
     pad, icon = 14 * s, 18 * s
     tx = x + pad + icon + 10 * s
     text_w = width - (tx - x) - pad
@@ -181,7 +182,7 @@ def notice(view, x, top, width, scale, ui=None, draw=True, kind="info", title=""
 def _draw_notice(view, rect, s, ui, accent, mark, ops):
     from . import card_draw
     x, y, w, h = rect
-    view.shape(x, y, w, h, NOTICE_FILL, tk.RADIUS_PANEL * s)
+    view.shape(x, y, w, h, tk.PANEL, tk.RADIUS_PANEL * s)
     ui_kit.outline(rect, tk.RADIUS_PANEL * s, max(1.0, s), dim(accent, 0.35))
     view.shape(x + 1 * s, y + 10 * s, 3 * s, h - 20 * s, accent, 1.5 * s)   # The accent bar at the leading edge.
     icon = 18 * s
@@ -203,7 +204,7 @@ def _draw_notice(view, rect, s, ui, accent, mark, ops):
             card_draw.disclosure(view, drect, label, expanded, tuple(state_for(ui, action, value))[:4], 13 * s)
         elif kind == "details":
             _, box, lines, size = op
-            view.shape(*box, CODE_FILL, tk.RADIUS_CONTROL * s)
+            view.shape(*box, tk.INSET, tk.RADIUS_CONTROL * s)
             for index, line in enumerate(lines):
                 base = box[1] + box[3] - 8 * s - (index + 0.5) * size * 1.5 - 0.36 * size
                 with canvas_rtl.upright(box[0] + 10 * s, ui_kit.measure(view, line, size, mono=True)) as lx:
@@ -272,11 +273,13 @@ def draw_code_block(view, rect, scale, ui=None, code="", line_numbers=False, lab
     size, line_h, pad, head = _code_metrics(s)
     radius = tk.RADIUS_CONTROL * s
     header = bool(copy_action or label)
-    view.shape(x, y, w, h, CODE_FILL, radius)
+    code_fill = tk.INSET
+    view.shape(x, y, w, h, code_fill, radius)
     body_top = y + h - (head if header else 0)
     if header:
-        view.shape(x, body_top, w, head, CODE_HEADER, radius)
-        view.shape(x, body_top, w, radius, CODE_HEADER, 0)   # Square bottom corners where the body joins.
+        code_header = tk.INSET_RAISED
+        view.shape(x, body_top, w, head, code_header, radius)
+        view.shape(x, body_top, w, radius, code_header, 0)   # Square bottom corners where the body joins.
         view.shape(x, body_top, w, max(1.0, s), tk.EDGE, 0)
         if label:
             text_middle(view, label, x + pad, body_top, head, 11 * s, tk.MUTED)
@@ -284,7 +287,7 @@ def draw_code_block(view, rect, scale, ui=None, code="", line_numbers=False, lab
             text = iface_(COPIED if copied else COPY)
             crect = _copy_rect(rect, s, _copy_label_width(view, s))
             st = state_for(ui, copy_action, copy_value)
-            fill = (1, 1, 1, 0.16 if st.pressed else 0.10 if st.hover else 0.0)
+            fill = tk.veil(0.16 if st.pressed else 0.10 if st.hover else 0.0)
             if fill[3]:
                 view.shape(*crect, fill, crect[3] / 2)
             if st.focus:
@@ -318,8 +321,8 @@ def draw_code_block(view, rect, scale, ui=None, code="", line_numbers=False, lab
                         alpha = (step + 1) / steps
                         gpu.state.blend_set('ALPHA')
                         view.shape(rx + w - pad - fade + step * fade / steps, y + 1, fade / steps + 1, body_top - y - 2,
-                                   (CODE_FILL[0], CODE_FILL[1], CODE_FILL[2], alpha), 0)
-                    view.shape(rx + w - pad, y + 1, pad - 1, body_top - y - 2, CODE_FILL, 0)
+                                   (code_fill[0], code_fill[1], code_fill[2], alpha), 0)
+                    view.shape(rx + w - pad, y + 1, pad - 1, body_top - y - 2, code_fill, 0)
     ui_kit.outline(rect, radius, max(1.0, s), tk.EDGE)   # Last, so the header's fill never covers it.
 
 

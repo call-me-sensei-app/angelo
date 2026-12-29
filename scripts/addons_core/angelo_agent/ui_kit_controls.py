@@ -27,12 +27,11 @@ from . import ui_kit
 from . import ui_tokens as tk
 from .ui_kit import dim, register_component, state_for, text_middle
 
-TRACK_OFF = (0.200, 0.215, 0.245, 1)
-TRACK_OFF_HOVER = (0.250, 0.268, 0.302, 1)
-KNOB = (0.950, 0.960, 0.970, 1)
-SEG_TRACK = (0.063, 0.071, 0.086, 1)
-SEG_SELECTED = (0.270, 0.290, 0.330, 1)
-SWATCH_EDGE = (0, 0, 0, 0.45)   # Every swatch's rim: a shadow line inside it, so each reads as a filled sample.
+# Legacy constant names resolve dynamically from ``ui_tokens`` so every draw follows ``ui_tokens.themed()``.
+__getattr__ = tk.forward({
+    "TRACK_OFF": "LINE", "TRACK_OFF_HOVER": "CONTROL_HOVER", "KNOB": "TEXT",
+    "SEG_TRACK": "INSET", "SEG_SELECTED": "SEG_SELECTED", "SWATCH_EDGE": "SWATCH_EDGE",
+}, __name__)
 
 
 # -- toggle ----------------------------------------------------------------------------------------------------
@@ -49,17 +48,18 @@ def draw_toggle(view, rect, scale, ui=None, on=False, action=None, value=None, e
     if on:
         track = tk.TEAL_PRESSED if st.pressed else tk.TEAL_HOVER if st.hover else tk.TEAL
     else:
-        track = tk.LINE_PRESSED if st.pressed else TRACK_OFF_HOVER if st.hover else TRACK_OFF
+        track = tk.LINE_PRESSED if st.pressed else tk.CONTROL_HOVER if st.hover else tk.LINE
     if not enabled:
         track = dim(track, 0.4)
     view.shape(x, y, w, h, track, h / 2)
     if not on:
-        ui_kit.outline(rect, h / 2, max(1.0, scale), (1, 1, 1, 0.10))
+        ui_kit.outline(rect, h / 2, max(1.0, scale), tk.HAIRLINE_FAINT)
     inset = 2.5 * scale
     knob = h - 2 * inset
     grow = 3 * scale if st.pressed else 0   # The knob stretches while held, as it is about to travel.
     kx = (x + w - inset - knob - grow) if on else (x + inset)
-    view.shape(kx, y + inset, knob + grow, knob, KNOB if enabled else dim(KNOB, 0.5), knob / 2)
+    knob_color = (tk.INK if on else tk.TEXT) if enabled else tk.DISABLED_TEXT
+    view.shape(kx, y + inset, knob + grow, knob, knob_color, knob / 2)
 
 
 def _row_lines(view, width, scale, label, caption):
@@ -84,7 +84,7 @@ def draw_toggle_row(view, rect, scale, ui=None, label="", caption="", on=False, 
     x, y, w, h = rect
     st = state_for(ui, action, value, enabled)
     if st.hover or st.pressed:
-        view.shape(x, y, w, h, (1, 1, 1, 0.06 if st.pressed else 0.035), tk.RADIUS_CONTROL * scale)
+        view.shape(x, y, w, h, tk.veil(0.06 if st.pressed else 0.035), tk.RADIUS_CONTROL * scale)
     tw, th = toggle_size(scale)
     labels, captions = _row_lines(view, w, scale, label, caption)
     size, small = tk.TYPE_BODY * scale, tk.TYPE_SMALL * scale
@@ -133,7 +133,7 @@ def segmented_hits(rect, segments, action):
 def draw_segmented(view, rect, scale, ui=None, segments=(), selected=None, action="segment", enabled=True):
     x, y, w, h = rect
     radius = h / 2
-    view.shape(x, y, w, h, SEG_TRACK, radius)
+    view.shape(x, y, w, h, tk.INSET, radius)
     size = tk.TYPE_SMALL * scale
     focused = None
     for r, spec in zip(segment_rects(rect, len(segments)), segments):
@@ -141,9 +141,9 @@ def draw_segmented(view, rect, scale, ui=None, segments=(), selected=None, actio
         st = state_for(ui, action, value, enabled)
         chosen = value == selected
         if chosen:   # The one selection mark: a filled segment, flush with the track.
-            view.shape(*r, SEG_SELECTED if enabled else dim(SEG_SELECTED, 0.6), radius)
+            view.shape(*r, tk.SEG_SELECTED if enabled else dim(tk.SEG_SELECTED, 0.6), radius)
         elif st.hover or st.pressed:
-            view.shape(*r, (1, 1, 1, 0.07 if st.pressed else 0.035), radius)
+            view.shape(*r, tk.veil(0.07 if st.pressed else 0.035), radius)
         if st.focus:
             focused = r
         color = tk.TEXT if chosen or st.hover else tk.MUTED
@@ -159,7 +159,7 @@ def draw_segmented(view, rect, scale, ui=None, segments=(), selected=None, actio
             d, corner = 11 * scale, 3 * scale
             sy = r[1] + (r[3] - d) / 2
             view.shape(tx, sy, d, d, swatch if enabled else dim(swatch, 0.6), corner)
-            ui_kit.outline((tx, sy, d, d), corner, max(1.0, scale), SWATCH_EDGE)
+            ui_kit.outline((tx, sy, d, d), corner, max(1.0, scale), tk.SWATCH_EDGE)
             tx += 16 * scale
         text_middle(view, label, tx, r[1] - (1 if st.pressed else 0), r[3], size, color)
     ui_kit.outline(rect, radius, max(1.0, scale), tk.EDGE)   # The control's only border, over the selection.

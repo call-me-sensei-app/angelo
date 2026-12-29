@@ -89,8 +89,14 @@ def _try_extract_primitives_fast(
     # extension after extraction, the same on both paths.
     exporter = __name__.split('.')[0]
     for extension in export_settings.get('gltf_user_extensions') or ():
-        if type(extension).__module__.split('.')[0] != exporter:
-            return None
+        ext_mod = type(extension).__module__
+        if ext_mod.split('.')[0] == exporter:
+            continue
+        if ext_mod == "angelo_agent.web_export":
+            safe_fn = getattr(extension, "angelo_fast_path_safe", None)
+            if callable(safe_fn) and safe_fn(export_settings) is True:
+                continue
+        return None
     if export_settings.get('gltf_meshopt_compression'):
         return None
     if export_settings.get('gltf_loose_edges') or export_settings.get('gltf_loose_points'):

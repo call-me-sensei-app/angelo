@@ -7669,8 +7669,8 @@ msgid "Angelo's bundled root certificates are updated (certifi 2026.10.19, pip 2
 msgstr "Angelo 内置的根证书已更新（certifi 2026.10.19、pip 26.2.2；GHSA-6q48-6c7w-9gw2），内置的 Codex 智能体也已使用这些证书重新构建（webpki-roots 1.0.10、rustls-webpki 0.103.16）。"
 
 #. src: angelo_agent/setup_card.py
-msgid "Angelo's editors turn light now; the chat and cards stay dark."
-msgstr "Angelo 的编辑器现在会变为浅色；对话和卡片仍保持深色。"
+msgid "Editors, chat and cards turn light; the 3D viewport stays dark for contrast."
+msgstr "编辑器、聊天和卡片将切换为浅色；3D 视口保持深色以维持对比度。"
 
 #. src: angelo_agent/job_approvals.py
 msgid "Angelo's interface stays locked while it runs; Escape or Cancel stops it."
@@ -96969,3 +96969,39 @@ msgstr "保留代理模态期间延迟的根目录刷新，以及文档文件夹
 
 #~ msgid "Upload Custom Garment"
 #~ msgstr "上传自定义服装"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.2 restores native C++ speed on complex multi-object scenes, GLB exports and persistent headless workers across macOS, Windows and Linux, and fixes Light and Dark theme contrast across setup, menus, cards, chat and overlays."
+msgstr "Angelo 4.0.2 在 macOS、Windows 和 Linux 上恢复了复杂多对象场景、GLB 导出与常驻无头工作进程的原生 C++ 性能，并修复了设置、菜单、卡片、聊天和浮层中的浅色与深色主题对比度问题。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Restore native C++ speed on complex scenes, GLB exports and shader fingerprinting across macOS, Windows and Linux."
+msgstr "在 macOS、Windows 和 Linux 上恢复复杂场景、GLB 导出与着色器指纹计算的原生 C++ 速度。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Keep headless server workers and scripts fast by removing redundant resets, disk suspend cycles and folder scans."
+msgstr "消除多余重置、磁盘挂起循环与文件夹扫描，保持无头服务器工作进程与脚本持续高速运行。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix Light and Dark theme contrast across setup, dropdown menus, segmented controls, cards, chat, overlays and web previews."
+msgstr "修复设置、下拉菜单、分段控件、卡片、聊天、浮层与网页预览的浅色和深色主题对比度。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Restore native C++ primitive extraction for standard GLB exports with the Angelo add-on active and expand native C++ shader fingerprinting to cover ColorRamp, texture mapping and 35 standard PBR and procedural shader nodes."
+msgstr "在启用 Angelo 插件时恢复标准 GLB 导出的原生 C++ 图元提取，并将原生 C++ 着色器指纹计算扩展至 ColorRamp、纹理映射及 35 个标准 PBR 与程序化着色器节点。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Accelerate agent program stage checks, script analysis and scene handlers across complex scenes, and keep headless server worker jobs resident in memory without unnecessary disk suspend or duplicate reset cycles."
+msgstr "加速复杂场景中的代理程序阶段检查、脚本分析与场景处理程序，并让无头服务器工作进程任务常驻内存，避免不必要的磁盘挂起或重复重置循环。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Update Angelo's UI kit, controls, popovers, scrollbars, chat replies, usage meter, Generation Flow cards and web preview stylesheets to resolve theme colors dynamically at draw time with WCAG-checked contrast in both Light and Dark themes."
+msgstr "更新 Angelo 的 UI 组件库、控件、弹出层、滚动条、聊天回复、用量仪表、生成流程卡片及网页预览样式表，使其在绘制时动态解析主题颜色，并在浅色与深色主题下满足 WCAG 对比度要求。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix unreadable dark-on-dark text in Angelo Light on brand-banner headers, segmented controls, open dropdown menus, header close buttons, Media Studio video badges and overlay pills."
+msgstr "修复 Angelo Light 中品牌横幅标题、分段控件、展开的下拉菜单、标题栏关闭按钮、Media Studio 视频角标及浮层标签上的深底深字难以辨认问题。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Keep Asset Shelf empty states, Connect links and session end screens legible in both Light and Dark themes, and update the first-launch Light mode note to reflect Light chat and card support."
+msgstr "确保资源架空状态、连接链接与会话结束界面在浅色和深色主题下清晰可读，并更新首次启动浅色模式说明以反映浅色聊天和卡片支持。"
