@@ -125,6 +125,41 @@ fi
 [ -d "$new" ] && [ ! -L "$new" ] && [ -f "$new/angelo-release-manifest.json" ] || finish failed missing_update
 [ -d "$root" ] && [ ! -L "$root" ] && [ -f "$root/angelo-release-manifest.json" ] || finish failed missing_app
 
+python3_in() {   # python3_in A B: the first Python 3 of the two releases (or the system's); 1 when none.
+    for py in "$1"/*/python/bin/python3 "$1"/*/python/bin/python3.[0-9]* "$2"/*/python/bin/python3.[0-9]* /usr/bin/python3; do
+        [ -f "$py" ] && [ -x "$py" ] && { printf '%s\n' "$py"; return 0; }
+    done
+    return 1
+}
+root_clean() {   # Refuse to move $root aside when unlisted user files exist inside it.
+    py=$(python3_in "$new" "$1") || return 1
+    "$py" -I -c 'import json, os, stat, sys
+root = sys.argv[1]
+fd = os.open(os.path.join(root, "angelo-release-manifest.json"), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+with os.fdopen(fd, "rb") as f:
+    doc = json.loads(f.read(16 * 1024 * 1024 + 1))
+entries = doc.get("entries") if isinstance(doc, dict) else None
+if not isinstance(doc, dict) or doc.get("format") != "angelo-release-manifest" or doc.get("schema") != 1 or not isinstance(entries, list) or not entries:
+    sys.exit("bad manifest")
+listed = {e["path"]: e["type"] for e in entries}
+own = {"angelo-release-manifest.json", "angelo-release-manifest.sig"}
+pending = [("", root)]
+while pending:
+    prefix, folder = pending.pop()
+    with os.scandir(folder) as it:
+        for item in it:
+            path = prefix + item.name
+            if not prefix and item.name in own:
+                continue
+            mode = item.stat(follow_symlinks=False).st_mode
+            kind = "link" if stat.S_ISLNK(mode) else "dir" if stat.S_ISDIR(mode) else "file" if stat.S_ISREG(mode) else "other"
+            if listed.get(path) != kind:
+                sys.exit("unlisted: " + path)
+            if kind == "dir":
+                pending.append((path + "/", item.path))' "$1" >> "$log" 2>&1
+}
+root_clean "$root" || finish failed modified
+
 parent=$(dirname "$root")
 name=$(basename "$root")
 if [ "$(device "$new")" != "$(device "$parent")" ]; then
@@ -139,12 +174,6 @@ if [ "$(device "$new")" != "$(device "$parent")" ]; then
     fi
     new=$copy
 fi
-python3_in() {   # python3_in A B: the first Python 3 of the two releases (or the system's); 1 when none.
-    for py in "$1"/*/python/bin/python3 "$1"/*/python/bin/python3.[0-9]* "$2"/*/python/bin/python3.[0-9]* /usr/bin/python3; do
-        [ -f "$py" ] && [ -x "$py" ] && { printf '%s\n' "$py"; return 0; }
-    done
-    return 1
-}
 exchange() {   # exchange A B: one atomic renameat2(RENAME_EXCHANGE) (glibc 2.28+, Linux 3.15+); 1 where unavailable.
     [ "${ANGELO_UPDATE_TEST_NO_EXCHANGE:-}" = 1 ] && return 1   # The host tests' way to run the fallback.
     py=$(python3_in "$1" "$2") || return 1
@@ -164,8 +193,13 @@ if exchange "$new" "$root"; then
     # One step: the person's path never stands empty. The old release is now where the new one was staged.
     old=$new
     if [ "$(device "$old")" = "$(device "$dir")" ]; then previous="$dir/previous"; else previous="$parent/.$name.previous-$$"; fi
-    rm -rf "$previous"
-    mv -T "$old" "$previous" >> "$log" 2>&1 || previous=$old
+    if [ -e "$previous" ] || [ -L "$previous" ]; then
+        previous="$previous-$$"
+        if [ -e "$previous" ] || [ -L "$previous" ]; then previous=$old; fi
+    fi
+    if [ "$previous" != "$old" ]; then
+        mv -T "$old" "$previous" >> "$log" 2>&1 || previous=$old
+    fi
 else
     # Two renames (no exchange on this file system: NFS, for one). A stop between them would leave the person's path
     # empty, so first the previous folder gets a visible name beside the install and a note says where it is and

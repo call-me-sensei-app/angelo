@@ -9,6 +9,22 @@ The format is checked by `scripts/angelo/changelog.py` and described in
 [the updates and reports contract](doc/angelo/updates_and_reports.rst). Add the new release at the
 top; run `python3 scripts/angelo/changelog.py export` after editing.
 
+## 4.0.3 — 2026-12-30
+Based on Blender 5.3.1.
+
+Angelo 4.0.3 fixes Windows Installer Error 1304 failures during in-app updates and manual installs, preserves custom per-user Windows install folders across upgrades, and hardens cross-platform updater state locking, receipt tracking and Linux user-file recovery.
+
+### Highlights
+- Fix Windows Error 1304 install and update failures caused by locked bytecode archives and background processes.
+- Preserve custom per-user Windows install folders across MSI upgrades and cleanly stop background workers first.
+- Harden updater state locking, receipt tracking, rollback protection and Linux user-file recovery across all platforms.
+
+### Fixed
+- Release the bundled Python bytecode archive handle immediately after loading modules into memory and verify archive identity on fallback reads so Windows processes no longer block upgrades with Error 1304.
+- Add a native Windows Installer pre-check for file locks and folder write access before copying files, display live MSI install progress and remember custom per-user install folders across upgrades.
+- Stop background Angelo CLI workers and cancel pending Windows named-pipe calls cleanly before update handoff, and fall back to opening the MSI interactively if another process still holds files open.
+- Serialize cross-process updater state access, preserve pending install receipts across cleanup and startup, refuse corrupted or stale state writes, and protect user files inside Linux install folders during updates.
+
 ## 4.0.2 — 2026-12-29
 Based on Blender 5.3.1.
 

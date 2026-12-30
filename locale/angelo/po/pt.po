@@ -97029,3 +97029,35 @@ msgstr "Corrige texto escuro ilegível sobre fundo escuro no Angelo Light em cab
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Keep Asset Shelf empty states, Connect links and session end screens legible in both Light and Dark themes, and update the first-launch Light mode note to reflect Light chat and card support."
 msgstr "Mantém legíveis os estados vazios da prateleira de recursos, ligações de ligação e ecrãs de fim de sessão nos temas claro e escuro, e atualiza a nota do modo claro no primeiro arranque para refletir o suporte claro ao chat e aos cartões."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.3 fixes Windows Installer Error 1304 failures during in-app updates and manual installs, preserves custom per-user Windows install folders across upgrades, and hardens cross-platform updater state locking, receipt tracking and Linux user-file recovery."
+msgstr "O Angelo 4.0.3 corrige as falhas Windows Installer Error 1304 durante atualizações na aplicação e instalações manuais, preserva pastas de instalação Windows personalizadas por utilizador entre atualizações e reforça o bloqueio de estado do atualizador multiplataforma, o rastreio de recibos e a recuperação de ficheiros de utilizador no Linux."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix Windows Error 1304 install and update failures caused by locked bytecode archives and background processes."
+msgstr "Corrige falhas de instalação e atualização Windows Error 1304 causadas por arquivos de bytecode bloqueados e processos em segundo plano."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve custom per-user Windows install folders across MSI upgrades and cleanly stop background workers first."
+msgstr "Preserva pastas de instalação Windows personalizadas por utilizador nas atualizações MSI e termina primeiro de forma limpa os workers em segundo plano."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Harden updater state locking, receipt tracking, rollback protection and Linux user-file recovery across all platforms."
+msgstr "Reforça o bloqueio de estado do atualizador, o rastreio de recibos, a proteção de reversão e a recuperação de ficheiros de utilizador no Linux em todas as plataformas."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Release the bundled Python bytecode archive handle immediately after loading modules into memory and verify archive identity on fallback reads so Windows processes no longer block upgrades with Error 1304."
+msgstr "Liberta o identificador do arquivo de bytecode Python incluído imediatamente após carregar os módulos em memória e verifica a identidade do arquivo nas leituras de recurso para que os processos Windows deixem de bloquear atualizações com Error 1304."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add a native Windows Installer pre-check for file locks and folder write access before copying files, display live MSI install progress and remember custom per-user install folders across upgrades."
+msgstr "Adiciona uma verificação prévia nativa no Windows Installer para bloqueios de ficheiros e acesso de escrita à pasta antes de copiar ficheiros, mostra o progresso da instalação MSI em tempo real e recorda pastas personalizadas por utilizador entre atualizações."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Stop background Angelo CLI workers and cancel pending Windows named-pipe calls cleanly before update handoff, and fall back to opening the MSI interactively if another process still holds files open."
+msgstr "Para os workers Angelo CLI em segundo plano e cancela de forma limpa chamadas pendentes de named pipes no Windows antes da transferência da atualização, recorrendo à abertura interativa do MSI se outro processo mantiver ficheiros abertos."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Serialize cross-process updater state access, preserve pending install receipts across cleanup and startup, refuse corrupted or stale state writes, and protect user files inside Linux install folders during updates."
+msgstr "Serializa o acesso entre processos ao estado do atualizador, preserva recibos de instalação pendentes durante a limpeza e o arranque, recusa escritas de estado corrompidas ou obsoletas e protege ficheiros de utilizador dentro de pastas de instalação Linux durante atualizações."

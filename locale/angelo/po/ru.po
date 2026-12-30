@@ -97053,3 +97053,35 @@ msgstr "Исправлен нечитаемый тёмный текст на т�
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Keep Asset Shelf empty states, Connect links and session end screens legible in both Light and Dark themes, and update the first-launch Light mode note to reflect Light chat and card support."
 msgstr "Обеспечена читаемость пустых состояний полки ассетов, ссылок подключения и экранов завершения сессии в светлой и тёмной темах, а подсказка светлого режима при первом запуске обновлена с учётом светлого чата и карточек."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.3 fixes Windows Installer Error 1304 failures during in-app updates and manual installs, preserves custom per-user Windows install folders across upgrades, and hardens cross-platform updater state locking, receipt tracking and Linux user-file recovery."
+msgstr "Angelo 4.0.3 устраняет сбои Windows Installer Error 1304 при обновлениях в приложении и ручной установке, сохраняет пользовательские папки установки Windows для текущего пользователя при обновлениях, а также усиливает кроссплатформенную блокировку состояния обновления, отслеживание квитанций и восстановление пользовательских файлов в Linux."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix Windows Error 1304 install and update failures caused by locked bytecode archives and background processes."
+msgstr "Исправлены сбои установки и обновления Windows Error 1304, вызванные заблокированными архивами байт-кода и фоновыми процессами."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve custom per-user Windows install folders across MSI upgrades and cleanly stop background workers first."
+msgstr "Сохраняются пользовательские папки установки Windows для текущего пользователя при обновлениях MSI, а фоновые воркеры предварительно корректно останавливаются."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Harden updater state locking, receipt tracking, rollback protection and Linux user-file recovery across all platforms."
+msgstr "Усилены блокировка состояния обновления, отслеживание квитанций, защита от отката и восстановление пользовательских файлов в Linux на всех платформах."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Release the bundled Python bytecode archive handle immediately after loading modules into memory and verify archive identity on fallback reads so Windows processes no longer block upgrades with Error 1304."
+msgstr "Дескриптор встроенного архива байт-кода Python освобождается сразу после загрузки модулей в память, а при резервном чтении проверяется подлинность архива, благодаря чему процессы Windows больше не блокируют обновления с ошибкой Error 1304."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add a native Windows Installer pre-check for file locks and folder write access before copying files, display live MSI install progress and remember custom per-user install folders across upgrades."
+msgstr "Добавлена нативная предварительная проверка Windows Installer на блокировки файлов и права записи в папку перед копированием, отображается ход установки MSI в реальном времени и запоминаются пользовательские папки установки между обновлениями."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Stop background Angelo CLI workers and cancel pending Windows named-pipe calls cleanly before update handoff, and fall back to opening the MSI interactively if another process still holds files open."
+msgstr "Фоновые воркеры Angelo CLI останавливаются, а ожидающие вызовы именованных каналов Windows корректно отменяются перед передачей обновления; если другой процесс по-прежнему удерживает файлы открытыми, MSI открывается в интерактивном режиме."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Serialize cross-process updater state access, preserve pending install receipts across cleanup and startup, refuse corrupted or stale state writes, and protect user files inside Linux install folders during updates."
+msgstr "Сериализован межпроцессный доступ к состоянию обновления, сохраняются незавершённые квитанции установки при очистке и запуске, отклоняются повреждённые или устаревшие записи состояния, а пользовательские файлы в папках установки Linux защищены во время обновлений."

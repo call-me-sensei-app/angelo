@@ -226,74 +226,53 @@ class ShippedBytecodeTests(unittest.TestCase):
         finally:
             marker.unlink(missing_ok=True)
 
-    def test_packed_bytecode_archive_loads_hot_zlib_and_cold_lzma_without_loose_pyc(self):
-        spec = importlib.util.spec_from_file_location("prune_app_bundle",
-                                                      ROOT / "scripts/angelo/prune_app_bundle.py")
+    def _build_pak(self, specs):
+        spec = importlib.util.spec_from_file_location("prune_app_bundle", ROOT / "scripts/angelo/prune_app_bundle.py")
         pruner = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(pruner)
-        # Put one module in hot tier (scripts/modules -> zlib) and one in cold tier (scripts/addons_core -> lzma).
-        hot_dir = self.scripts / "modules"
-        cold_dir = self.scripts / "addons_core" / "cold_pkg"
-        hot_dir.mkdir(parents=True)
-        cold_dir.mkdir(parents=True)
-        hot_src = self.ship("hot_mod", 41, folder=hot_dir)
-        cold_init = self.ship("__init__", 42, folder=cold_dir)
-        cold_sub = self.ship("sub_mod", 43, folder=cold_dir)
-        entries = {}
-        for src in (hot_src, cold_init, cold_sub):
+        sources, entries = [], {}
+        for rel_dir, name, val in specs:
+            folder = self.scripts / rel_dir
+            folder.mkdir(parents=True, exist_ok=True)
+            src = self.ship(name, val, folder=folder)
             pyc = self.shipped_pyc(src)
             entries[src.relative_to(self.version).as_posix()] = pyc.read_bytes()
             pyc.unlink()
+            sources.append(src)
         pak = self.version / ".angelo_bytecode.pak"
         pruner._write_bytecode_pak(pak, sys.implementation.cache_tag, entries, cold_codec=2)
+        return pak, sources
+
+    def test_packed_bytecode_archive_loads_hot_zlib_and_cold_lzma_without_loose_pyc(self):
+        pak, (hot_src, _cold_init, cold_sub) = self._build_pak([
+            ("modules", "hot_mod", 41), ("addons_core/cold_pkg", "__init__", 42), ("addons_core/cold_pkg", "sub_mod", 43),
+        ])
         self.assertTrue(pak.is_file())
-        # Add scripts/modules and scripts/addons_core to sys.path inside child via package/module imports.
         report = self.run_child(["modules.hot_mod", "addons_core.cold_pkg", "addons_core.cold_pkg.sub_mod"])
-        self.assertEqual(report["modules.hot_mod"]["value"], 41)
-        self.assertEqual(report["addons_core.cold_pkg"]["value"], 42)
-        self.assertEqual(report["addons_core.cold_pkg.sub_mod"]["value"], 43)
-        self.assertEqual(report["modules.hot_mod"]["co_filename"], str(hot_src))
-        self.assertEqual(report["addons_core.cold_pkg.sub_mod"]["co_filename"], str(cold_sub))
+        self.assertEqual((report["modules.hot_mod"]["value"], report["addons_core.cold_pkg"]["value"],
+                          report["addons_core.cold_pkg.sub_mod"]["value"]), (41, 42, 43))
+        self.assertEqual((report["modules.hot_mod"]["co_filename"], report["addons_core.cold_pkg.sub_mod"]["co_filename"]),
+                         (str(hot_src), str(cold_sub)))
         self.assertEqual(report["compiled"], [], "packed modules loaded without compiling")
         self.assertEqual(self.cache_files(), [], "packed modules wrote nothing to user-cache")
-        # Editing a packed source invalidates the checked hash when unsealed and recompiles cleanly.
         cold_sub.write_text(module_source(99))
         report_edited = self.run_child(["addons_core.cold_pkg.sub_mod"])
-        self.assertEqual(report_edited["addons_core.cold_pkg.sub_mod"]["value"], 99)
-        self.assertEqual(report_edited["compiled"], ["sub_mod.py"])
-        # Sealing trusts the packed checked-hash bytecode without re-hashing source, honoring override.
+        self.assertEqual((report_edited["addons_core.cold_pkg.sub_mod"]["value"], report_edited["compiled"]),
+                         (99, ["sub_mod.py"]))
         marker = self.version / ".angelo_sealed_bytecode"
         marker.write_text("sealed-checked-hash\n", encoding="utf-8")
         try:
             report_sealed = self.run_child(["addons_core.cold_pkg.sub_mod"])
-            self.assertEqual(report_sealed["addons_core.cold_pkg.sub_mod"]["value"], 43)
-            self.assertEqual(report_sealed["compiled"], [])
+            self.assertEqual((report_sealed["addons_core.cold_pkg.sub_mod"]["value"], report_sealed["compiled"]), (43, []))
         finally:
             marker.unlink(missing_ok=True)
 
     def test_packed_bytecode_archive_windows_mode_normalizes_backslash_and_mixed_case_keys(self):
         """Windows `ntpath.normcase` turns '/' into '\\' and lowercases; `_pak_load` and `_pak_read` must
         normalize keys identically with forward slashes so packed bytecode hits 100% on Windows."""
-        spec = importlib.util.spec_from_file_location("prune_app_bundle",
-                                                      ROOT / "scripts/angelo/prune_app_bundle.py")
-        pruner = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(pruner)
-        hot_dir = self.scripts / "Modules"
-        cold_dir = self.scripts / "Addons_Core" / "ColdPkg"
-        hot_dir.mkdir(parents=True)
-        cold_dir.mkdir(parents=True)
-        hot_src = self.ship("WinHot", 71, folder=hot_dir)
-        cold_init = self.ship("__init__", 72, folder=cold_dir)
-        cold_sub = self.ship("SubMod", 73, folder=cold_dir)
-        entries = {}
-        for src in (hot_src, cold_init, cold_sub):
-            pyc = self.shipped_pyc(src)
-            rel = src.relative_to(self.version).as_posix()
-            self.assertNotIn("\\", rel)
-            entries[rel] = pyc.read_bytes()
-            pyc.unlink()
-        pak = self.version / ".angelo_bytecode.pak"
-        pruner._write_bytecode_pak(pak, sys.implementation.cache_tag, entries, cold_codec=2)
+        _pak, (hot_src, _cold_init, cold_sub) = self._build_pak([
+            ("Modules", "WinHot", 71), ("Addons_Core/ColdPkg", "__init__", 72), ("Addons_Core/ColdPkg", "SubMod", 73),
+        ])
 
         win_child = textwrap.dedent("""
             import ast, builtins, importlib, json, ntpath, os, sys
@@ -306,7 +285,7 @@ class ShippedBytecodeTests(unittest.TestCase):
             win_path = SimpleNamespace(**{name: getattr(os.path, name) for name in dir(os.path)
                                           if not name.startswith("_")})
             win_path.normcase = ntpath.normcase
-            fake_os = SimpleNamespace(environ=os.environ, path=win_path, getcwd=os.getcwd)
+            fake_os = SimpleNamespace(environ=os.environ, path=win_path, getcwd=os.getcwd, fstat=os.fstat, stat=os.stat)
             fake_sys = SimpleNamespace(
                 platform="win32",
                 implementation=sys.implementation,
@@ -364,6 +343,121 @@ class ShippedBytecodeTests(unittest.TestCase):
         self.assertEqual(report["mixed_backslash_hit"], 71)
         self.assertEqual(report["compiled"], [], "Windows-mode pak lookup must hit 100% without recompiling")
         self.assertEqual(self.cache_files(), [], "Windows-mode pak lookup must write nothing to user-cache")
+
+    def test_packed_bytecode_archive_closes_handle_and_invalidates_hot_hit_on_replacement(self):
+        """sitecustomize.py closes .angelo_bytecode.pak immediately after each read, detects archive replacement
+        even on a cached-chunk hot hit in sealed mode (reproducing hot-first replacement), and rejects bad LZMA."""
+        pak, (_hot_a, hot_b, _cold_init, cold_sub) = self._build_pak([
+            ("modules", "hot_a", 11), ("modules", "hot_b", 12),
+            ("addons_core/cold_pkg", "__init__", 13), ("addons_core/cold_pkg", "sub_mod", 14),
+        ])
+        marker = self.version / ".angelo_sealed_bytecode"
+        marker.write_text("sealed-checked-hash\n", encoding="utf-8")
+        self.addCleanup(marker.unlink, missing_ok=True)
+        # Build a second valid replacement archive (v2) at a staging path so we can atomically replace pak.
+        replacement_pak = self.folder / "v2.angelo_bytecode.pak"
+        shutil.copy2(pak, replacement_pak)
+        with open(replacement_pak, "ab") as extra:
+            extra.write(b"\x00")
+        probe_child = textwrap.dedent("""
+            import ast, importlib, io, json, os, sys
+            site_path, version, cache, pak_path, repl_path, hot_b_path, cold_sub_path = sys.argv[1:8]
+            sys.pycache_prefix = cache
+            opened, real_open_code = [], io.open_code
+            def tracked_open_code(path):
+                fh = real_open_code(path)
+                if os.path.normcase(os.path.realpath(path)) == os.path.normcase(os.path.realpath(pak_path)):
+                    opened.append(fh)
+                return fh
+            io.open_code = tracked_open_code
+            tree = ast.parse(open(site_path, encoding="utf-8").read())
+            fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_angelo_shipped_bytecode")
+            ns = {"os": os, "sys": sys}
+            exec(compile(ast.Module(body=[fn], type_ignores=[]), site_path, "exec"), ns)
+            ns["_angelo_shipped_bytecode"](version)
+            sys.path.insert(0, os.path.join(version, "scripts"))
+            hot_a = importlib.import_module("modules.hot_a")  # Caches the shared modules/ chunk.
+            closed_after_hot = bool(opened) and all(fh.closed for fh in opened)
+            # Atomically replace archive on disk + update hot_b (IN THE ALREADY-CACHED CHUNK!) and cold_sub.
+            os.replace(repl_path, pak_path)
+            with open(hot_b_path, "w", encoding="utf-8") as fh:
+                fh.write("VALUE = 888\\n")
+            with open(cold_sub_path, "w", encoding="utf-8") as fh:
+                fh.write("VALUE = 777\\n")
+            # Import hot_b FIRST (cache-hit path!): must detect replacement and load fresh source 888, NOT stale 12!
+            hot_b = importlib.import_module("modules.hot_b")
+            cold = importlib.import_module("addons_core.cold_pkg.sub_mod")
+            print(json.dumps({"hot_a": hot_a.VALUE, "hot_b": hot_b.VALUE, "cold": cold.VALUE, "opens": len(opened),
+                              "closed_after_hot": closed_after_hot, "closed_after_all": all(fh.closed for fh in opened)}))
+        """)
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", probe_child,
+             str(SITE), str(self.version), str(self.cache), str(pak), str(replacement_pak), str(hot_b), str(cold_sub)],
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual((report["hot_a"], report["hot_b"], report["cold"]), (11, 888, 777))
+        self.assertGreaterEqual(report["opens"], 2)
+        self.assertTrue(report["closed_after_hot"] and report["closed_after_all"])
+
+    def test_sealed_archive_replacement_during_cold_read_never_returns_stale_bytecode(self):
+        """Atomic pak replacement mid-cold-read must fail live-path recheck before publishing into the LRU."""
+        pak, (_hot_a, _cold_init, cold_sub) = self._build_pak([
+            ("modules", "cold_race_a", 10),
+            ("addons_core/cold_race_pkg", "__init__", 13),
+            ("addons_core/cold_race_pkg", "sub_mod", 14),
+        ])
+        marker = self.version / ".angelo_sealed_bytecode"
+        marker.write_text("sealed-checked-hash\n", encoding="utf-8")
+        self.addCleanup(marker.unlink, missing_ok=True)
+        replacement_pak = self.folder / "cold_race_replacement.pak"
+        shutil.copy2(pak, replacement_pak)
+
+        probe_child = textwrap.dedent("""
+            import ast, importlib, io, json, os, sys
+            site_path, version_dir, cache_dir, pak_path, replacement_path, mod_b_path = sys.argv[1:7]
+            sys.pycache_prefix = cache_dir
+            real_open_code = io.open_code
+            raced = [False]
+            arm_race = [False]
+            class RacingFile:
+                def __init__(self, inner): self._inner = inner
+                def __enter__(self): return self
+                def __exit__(self, *args):
+                    self._inner.close()
+                    if arm_race[0] and not raced[0]:
+                        raced[0] = True
+                        with open(mod_b_path, "w", encoding="utf-8") as sf:
+                            sf.write("VALUE = 999\\n")
+                        os.replace(replacement_path, pak_path)
+                def __getattr__(self, name): return getattr(self._inner, name)
+            def hooked_open_code(p):
+                fh = real_open_code(p)
+                if os.path.normcase(os.path.realpath(p)) == os.path.normcase(os.path.realpath(pak_path)):
+                    return RacingFile(fh)
+                return fh
+            io.open_code = hooked_open_code
+            tree = ast.parse(open(site_path, encoding="utf-8").read(), site_path)
+            fn = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_angelo_shipped_bytecode"][0]
+            ns = {"sys": sys, "os": os}
+            exec(compile(ast.Module(body=[fn], type_ignores=[]), site_path, "exec"), ns)
+            ns["_angelo_shipped_bytecode"](version_dir)
+            sys.path.insert(0, os.path.join(version_dir, "scripts", "modules"))
+            sys.path.insert(0, os.path.join(version_dir, "scripts", "addons_core"))
+            import cold_race_a
+            arm_race[0] = True
+            import cold_race_pkg.sub_mod as cold_b
+            print(json.dumps({"a": cold_race_a.VALUE, "b": cold_b.VALUE, "raced": raced[0]}))
+        """)
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", probe_child,
+             str(SITE), str(self.version), str(self.cache), str(pak), str(replacement_pak), str(cold_sub)],
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual((report["a"], report["b"], report["raced"]), (10, 999, True))
 
 
 class StartupBytecodeTests(unittest.TestCase):

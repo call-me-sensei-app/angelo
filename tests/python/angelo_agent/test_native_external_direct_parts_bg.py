@@ -1861,10 +1861,291 @@ class BackgroundHeadlessModeTests(unittest.TestCase):
             self.assertEqual(st_env["result"]["requests_served"], 3)
             self.assertEqual(st_env["result"]["warm_ready"], 1)
             self.assertEqual(st_env["result"]["busy"], 0)
+            self.assertEqual(st_env["result"]["active_requests"], 0)
 
+            # stop_if_idle refuses when another request is active or a worker is warming, then atomically drains.
+            daemon._active_requests = 2
+            busy_env, busy_stop = daemon._dispatch({"op": "stop_if_idle"})
+            self.assertTrue(busy_env["ok"] and not busy_stop and busy_env["result"]["busy"])
+
+            daemon._active_requests = 1
+            daemon.pool._warming = 1
+            warm_env, warm_stop = daemon._dispatch({"op": "stop_if_idle"})
+            self.assertTrue(warm_env["ok"] and not warm_stop and warm_env["result"]["busy"])
+            daemon.pool._warming = 0
+
+            idle_env, idle_stop = daemon._dispatch({"op": "stop_if_idle"})
+            self.assertTrue(idle_env["ok"] and idle_stop and idle_env["result"]["stopping"])
+            # Once draining, new run_file calls are refused cleanly before touching any worker.
+            drained_env, _ = daemon._dispatch({
+                "op": "run_file",
+                "options": {"blend_file": str(self.blend), "output": None, "in_place": False},
+                "request": {"command": "call", "args": {"tool": "angelo_inspect_scene"}},
+            })
+            self.assertEqual(drained_env["code"], "unavailable")
+
+            # Missing endpoint -> absent; stale dead PID -> stale; unknown/replacement/permission-error -> alive; exited -> stopped.
+            self.assertEqual(bg_daemon.daemon_stop_if_idle_status(self.root / "no-daemon-state"), "absent")
+            fake_ep = bg_daemon.endpoint_path_for(self.root / "stub-daemon-state")
+            fake_ep.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.chmod(fake_ep.parent, 0o700)
+            addr = ({"pipe": r"\\.\pipe\angelo-cli-" + "0" * 32}
+                    if sys.platform == "win32" else {"socket": "/tmp/fake-angelo.sock"})
+            fake_ep.write_text(json.dumps({
+                "cli_protocol": bg_daemon.protocol.CLI_PROTOCOL, **addr,
+                "pid": 9999999, "instance": "dead1", "token": "a" * 64,
+            }))
+            os.chmod(fake_ep, 0o600)
+            if bg_daemon.protocol.windows_private.WINDOWS:
+                bg_daemon.protocol.windows_private.make_private(fake_ep, directory=False)
+            with mock.patch.object(bg_daemon, "request_daemon", return_value=None), \
+                    mock.patch.object(bg_daemon, "process_liveness", return_value="dead"):
+                self.assertEqual(bg_daemon.daemon_stop_if_idle_status(self.root / "stub-daemon-state", wait_seconds=0.06), "stale")
+            with mock.patch.object(bg_daemon, "request_daemon", return_value=None), \
+                    mock.patch.object(bg_daemon, "process_liveness", return_value="unknown"):
+                self.assertEqual(bg_daemon.daemon_stop_if_idle_status(self.root / "stub-daemon-state", wait_seconds=0.06), "alive")
+            with mock.patch.object(bg_daemon, "daemon_endpoint_state", return_value="blocked"):
+                self.assertEqual(bg_daemon.daemon_stop_if_idle_status(self.root / "stub-daemon-state", wait_seconds=0.06), "alive")
+            with mock.patch.object(bg_daemon, "request_daemon", return_value={"ok": True, "result": {"busy": True}}):
+                self.assertEqual(bg_daemon.daemon_stop_if_idle_status(self.root / "stub-daemon-state", wait_seconds=0.06), "busy")
+            with mock.patch.object(bg_daemon, "request_daemon", return_value={"ok": True, "result": {"stopping": True, "pid": 9999999}}), \
+                    mock.patch.object(bg_daemon, "process_liveness", return_value="alive"):
+                self.assertEqual(bg_daemon.daemon_stop_if_idle_status(self.root / "stub-daemon-state", wait_seconds=0.06), "alive")
+            with mock.patch.object(bg_daemon, "request_daemon", return_value={"ok": True, "result": {"stopping": True, "pid": 9999999}}), \
+                    mock.patch.object(bg_daemon, "process_liveness", return_value="unknown"):
+                self.assertEqual(bg_daemon.daemon_stop_if_idle_status(self.root / "stub-daemon-state", wait_seconds=0.06), "alive")
+            with mock.patch.object(bg_daemon, "request_daemon", return_value={"ok": True, "result": {"stopping": True}}):
+                self.assertEqual(bg_daemon.daemon_stop_if_idle_status(self.root / "stub-daemon-state", wait_seconds=0.06), "alive")
+            # Replacement daemon publishes a new instance while old PID exits -> must fail closed as alive.
+            def _replace_ep(*_a, **_kw):
+                fake_ep.write_text(json.dumps({
+                    "cli_protocol": bg_daemon.protocol.CLI_PROTOCOL, **addr,
+                    "pid": 8888888, "instance": "replacement2", "token": "b" * 64,
+                }))
+                os.chmod(fake_ep, 0o600)
+                if bg_daemon.protocol.windows_private.WINDOWS:
+                    bg_daemon.protocol.windows_private.make_private(fake_ep, directory=False)
+                return {"ok": True, "result": {"stopping": True, "pid": 9999999}}
+            with mock.patch.object(bg_daemon, "request_daemon", side_effect=_replace_ep), \
+                    mock.patch.object(bg_daemon, "process_liveness", return_value="dead"):
+                self.assertEqual(bg_daemon.daemon_stop_if_idle_status(self.root / "stub-daemon-state", wait_seconds=0.06), "alive")
+            fake_ep.write_text(json.dumps({
+                "cli_protocol": bg_daemon.protocol.CLI_PROTOCOL, **addr,
+                "pid": 9999999, "instance": "dead1", "token": "a" * 64,
+            }))
+            os.chmod(fake_ep, 0o600)
+            if bg_daemon.protocol.windows_private.WINDOWS:
+                bg_daemon.protocol.windows_private.make_private(fake_ep, directory=False)
+            with mock.patch.object(bg_daemon, "request_daemon", return_value={"ok": True, "result": {"stopping": True, "pid": 9999999}}), \
+                    mock.patch.object(bg_daemon, "process_liveness", return_value="dead"):
+                self.assertEqual(bg_daemon.daemon_stop_if_idle_status(self.root / "stub-daemon-state", wait_seconds=0.06), "stopped")
+                self.assertTrue(bg_daemon.daemon_stop_if_idle(self.root / "stub-daemon-state", wait_seconds=0.06))
+
+            # Windows process_liveness distinguishes ERROR_INVALID_PARAMETER (87 -> dead) from access/unknown errors.
+            from angelo_agent import engine_link_protocol
+            import ctypes as _ct
+            for err_code, expected_state in ((87, "dead"), (5, "alive"), (1314, "unknown")):
+                fake_k32 = mock.Mock()
+                fake_k32.OpenProcess.return_value = 0
+                with mock.patch.object(engine_link_protocol.sys, "platform", "win32"), \
+                        mock.patch.object(_ct, "WinDLL", create=True, return_value=fake_k32), \
+                        mock.patch.object(_ct, "get_last_error", create=True, return_value=err_code):
+                    self.assertEqual(engine_link_protocol.process_liveness(4242), expected_state)
+
+            # WarmWorkerPool.acquire() rejects a fresh worker whose startup completes after close().
+            import threading as _th
+            started_evt, release_evt, stopped_workers = _th.Event(), _th.Event(), []
+            class _SlowWorker:
+                def __init__(self, path, environ=None): self.part, self.ready = path, None
+                def start(self):
+                    started_evt.set()
+                    release_evt.wait(2.0)
+                def alive(self): return True
+                def stop(self): stopped_workers.append(self)
+            closing_pool = bg_daemon.WarmWorkerPool(target_warm=1, eager_warm=False, worker_factory=_SlowWorker)
+            err_box = []
+            def _do_acq():
+                try: closing_pool.acquire(self.blend)
+                except Exception as exc: err_box.append(exc)
+            t = _th.Thread(target=_do_acq)
+            t.start()
+            self.assertTrue(started_evt.wait(2.0))
+            closing_pool.close()
+            release_evt.set()
+            t.join(2.0)
+            self.assertEqual(len(stopped_workers), 1)
+            self.assertEqual(closing_pool.stats()["busy"], 0)
+            self.assertEqual(len(err_box), 1)
+
+            # Reused worker raising WorkerUnavailable during concurrent close() must still stop candidate and release busy.
+            reused_stops = []
+            class _FailingReuseWorker:
+                def __init__(self, path, environ=None): self.part, self.ready = path, None
+                def alive(self): return True
+                def request(self, op, timeout=None, **kw):
+                    reuse_pool.close()
+                    raise bg_daemon.external_background_pool.worker_process.WorkerUnavailable("shutting down", sent=False) if hasattr(bg_daemon, "external_background_pool") else __import__("angelo_agent.worker_process", fromlist=["WorkerUnavailable"]).WorkerUnavailable("shutting down", sent=False)
+                def stop(self): reused_stops.append(self)
+            reuse_pool = bg_daemon.WarmWorkerPool(target_warm=1, eager_warm=False)
+            reuse_pool._idle.append((_FailingReuseWorker(self.blend), time.monotonic()))
+            with self.assertRaises(Exception):
+                reuse_pool.acquire(self.blend)
+            self.assertEqual(len(reused_stops), 1)
+            self.assertEqual(reuse_pool.stats()["busy"], 0)
+
+            # Replacement PID answering stop_if_idle while original endpoint PID stays alive must fail closed as alive,
+            # and tracked PID remains blocking even after the endpoint file is removed.
+            race_state = self.root / "race-daemon-state"
+            race_ep = bg_daemon.endpoint_path_for(race_state)
+            race_ep.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.chmod(race_ep.parent, 0o700)
+            race_ep.write_text(json.dumps({
+                "cli_protocol": bg_daemon.protocol.CLI_PROTOCOL, **addr,
+                "pid": 9999991, "instance": "orig1", "token": "c" * 64,
+            }))
+            os.chmod(race_ep, 0o600)
+            if bg_daemon.protocol.windows_private.WINDOWS:
+                bg_daemon.protocol.windows_private.make_private(race_ep, directory=False)
+            def _swap_and_delete(*_a, **_kw):
+                race_ep.unlink(missing_ok=True)
+                return {"ok": True, "result": {"stopping": True, "pid": 9999992}}
+            live_map = {9999991: "alive", 9999992: "dead"}
+            with mock.patch.object(bg_daemon, "request_daemon", side_effect=_swap_and_delete), \
+                    mock.patch.object(bg_daemon, "process_liveness", side_effect=lambda p: live_map.get(p, "dead")):
+                self.assertEqual(bg_daemon.daemon_stop_if_idle_status(race_state, wait_seconds=0.06), "alive")
+                # Even though endpoint file was removed, tracked original PID 9999991 still blocks a second restart!
+                self.assertTrue(bg_daemon.daemon_blocking_update(race_state))
+                self.assertEqual(bg_daemon.daemon_stop_if_idle_status(race_state, wait_seconds=0.06), "alive")
+                live_map[9999991] = "dead"
+                self.assertFalse(bg_daemon.daemon_blocking_update(race_state))
+                self.assertEqual(bg_daemon.daemon_stop_if_idle_status(race_state, wait_seconds=0.06), "absent")
+
+            # Concurrent live_tracked_pids probe must not lose a PID registered while the probe ran.
+            conc_state = self.root / "concurrent-tracked-state"
+            bg_daemon.track_daemon_pid(conc_state, 575001)
+            probe_entered, probe_release = _th.Event(), _th.Event()
+            conc_live = {575001: "dead", 575002: "alive"}
+            def _slow_probe(pid):
+                if pid == 575001:
+                    probe_entered.set()
+                    probe_release.wait(2.0)
+                return conc_live.get(pid, "dead")
+            out_box = []
+            t_probe = _th.Thread(target=lambda: out_box.append(bg_daemon._live_tracked_pids(conc_state, liveness=_slow_probe)))
+            t_probe.start()
+            self.assertTrue(probe_entered.wait(2.0))
+            bg_daemon.track_daemon_pid(conc_state, 575002)
+            probe_release.set()
+            t_probe.join(2.0)
+            self.assertEqual(out_box, [{575002}], "concurrent PID 575002 must survive delayed pruning of 575001")
+            with mock.patch.object(bg_daemon, "process_liveness", side_effect=lambda p: conc_live.get(p, "dead")):
+                self.assertTrue(bg_daemon.daemon_blocking_update(conc_state))
+                conc_live[575002] = "dead"
+                self.assertFalse(bg_daemon.daemon_blocking_update(conc_state))
+
+            # PipeListener.close() transfers deferred event cleanup to a delayed returning waiter (no premature close or leak).
+            from angelo_agent import cli_pipe_windows
+            import types as _types
+            wait_entered, wait_release, closed_handles = _th.Event(), _th.Event(), []
+            fake_k32 = mock.Mock()
+            fake_k32.WaitForSingleObject.side_effect = lambda ev, _ms: (wait_entered.set(), wait_release.wait(2.0), 0)[2]
+            fake_k32.CancelIoEx.return_value = 1
+            fake_k32.GetOverlappedResult.return_value = 1
+            fake_k32.CloseHandle.side_effect = lambda h: closed_handles.append(h) or 1
+            fake_wintypes = _types.SimpleNamespace(DWORD=lambda: mock.Mock())
+            pl = cli_pipe_windows.PipeListener(r"\\.\pipe\angelo-cli-" + "0" * 32, 4)
+            pl._pending = (101, 202, mock.Mock(), False)
+            def _run_acc():
+                try: pl.accept()
+                except OSError: pass
+            with mock.patch.object(cli_pipe_windows, "_api", return_value=(fake_k32, None, fake_wintypes)), \
+                    mock.patch.object(cli_pipe_windows.ctypes, "byref", side_effect=lambda x: x):
+                t_acc = _th.Thread(target=_run_acc)
+                t_acc.start()
+                self.assertTrue(wait_entered.wait(2.0))
+                # Force immediate timeout inside close() so event 202 is deferred to returning waiter.
+                real_mono = cli_pipe_windows.time.monotonic
+                calls = [0]
+                def _fast_timeout():
+                    calls[0] += 1
+                    return 0.0 if calls[0] == 1 else 10.0
+                with mock.patch.object(cli_pipe_windows.time, "monotonic", side_effect=_fast_timeout):
+                    pl.close()
+                self.assertNotIn(202, closed_handles, "event must never close while waiter is active")
+                wait_release.set()
+                t_acc.join(2.0)
+                self.assertEqual(closed_handles.count(202), 1, "returning waiter must close deferred event once")
+
+            # Round 8 P2-4: PipeConnection.close() during stalled recv() cancels I/O without closing handles mid-wait
+            # or passing None to GetOverlappedResult, and BackgroundDaemon.stop() shuts down active connections.
+            pc_wait_entered, pc_wait_release = _th.Event(), _th.Event()
+            pc_closed, pc_canceled, pc_overlapped_handles = [], [], []
+            pc_k32 = mock.Mock()
+            pc_k32.CreateEventW.return_value = 404
+            pc_k32.ReadFile.return_value = 0
+            pc_k32.WaitForSingleObject.side_effect = lambda ev, _ms: (pc_wait_entered.set(), pc_wait_release.wait(2.0), 0)[2]
+            pc_k32.CancelIoEx.side_effect = lambda h, _ov: pc_canceled.append(h) or 1
+            pc_k32.GetOverlappedResult.side_effect = lambda h, _ov, _done, _w: pc_overlapped_handles.append(h) or 0
+            pc_k32.CloseHandle.side_effect = lambda h: pc_closed.append(h) or 1
+            pc = cli_pipe_windows.PipeConnection(303)
+            pc_err = []
+            def _run_recv():
+                try: pc.recv(16)
+                except OSError as exc: pc_err.append(exc)
+            with mock.patch.object(cli_pipe_windows, "_api", return_value=(pc_k32, None, fake_wintypes)), \
+                    mock.patch.object(cli_pipe_windows.ctypes, "byref", side_effect=lambda x: x), \
+                    mock.patch.object(cli_pipe_windows.ctypes, "get_last_error", create=True,
+                                      side_effect=[cli_pipe_windows.ERROR_IO_PENDING, cli_pipe_windows.ERROR_OPERATION_ABORTED]):
+                t_recv = _th.Thread(target=_run_recv)
+                t_recv.start()
+                self.assertTrue(pc_wait_entered.wait(2.0))
+                pc.close()
+                self.assertEqual(pc_canceled, [303])
+                self.assertEqual(pc_closed, [], "handles must stay open while WaitForSingleObject is active")
+                pc_wait_release.set()
+                t_recv.join(2.0)
+                self.assertEqual(pc_overlapped_handles, [303], "GetOverlappedResult must receive valid local handle")
+                self.assertEqual(pc_closed.count(303), 1)
+                self.assertEqual(pc_closed.count(404), 1)
+
+            # BackgroundDaemon.stop() calls shutdown() rather than racing close() on an active connection.
+            stub_conn = mock.Mock()
+            with daemon._lock:
+                daemon._connections.add(stub_conn)
+            try:
+                daemon.stop()
+                stub_conn.shutdown.assert_called_once()
+                stub_conn.close.assert_not_called()
+            finally:
+                with daemon._lock:
+                    daemon._connections.discard(stub_conn)
+
+            # BackgroundDaemon.stop() keeps endpoint on disk until pool.close() completes.
+            ep_stop_state = self.root / "ep-stop-state"
+            ep_stop_file = bg_daemon.endpoint_path_for(ep_stop_state)
+            ep_stop_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.chmod(ep_stop_file.parent, 0o700)
+            ep_stop_file.write_text(json.dumps({
+                "cli_protocol": bg_daemon.protocol.CLI_PROTOCOL, **addr,
+                "pid": os.getpid(), "instance": "stoptest1", "token": "d" * 64,
+            }))
+            os.chmod(ep_stop_file, 0o600)
+            if bg_daemon.protocol.windows_private.WINDOWS:
+                bg_daemon.protocol.windows_private.make_private(ep_stop_file, directory=False)
+            bg_daemon.owned_paths.own(ep_stop_file)
+            daemon.endpoint_path, daemon.instance = ep_stop_file, "stoptest1"
+            ep_during_close = []
+            real_close = daemon.pool.close
+            def _check_ep_then_close():
+                ep_during_close.append(ep_stop_file.exists())
+                return real_close()
+            daemon.pool.close = _check_ep_then_close
             stop_env, should_stop = daemon._dispatch({"op": "stop"})
-            self.assertTrue(stop_env["ok"])
-            self.assertTrue(should_stop)
+            self.assertTrue(stop_env["ok"] and should_stop)
+            daemon.stop()
+            daemon.pool.close = real_close
+            self.assertEqual(ep_during_close, [True], "endpoint must remain visible until pool.close() finishes")
+            self.assertFalse(ep_stop_file.exists())
         finally:
             daemon.pool.close()
 

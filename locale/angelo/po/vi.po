@@ -97005,3 +97005,35 @@ msgstr "Sửa lỗi chữ tối khó đọc trên nền tối trong Angelo Light
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Keep Asset Shelf empty states, Connect links and session end screens legible in both Light and Dark themes, and update the first-launch Light mode note to reflect Light chat and card support."
 msgstr "Giữ trạng thái trống của Kệ tài sản, liên kết kết nối và màn hình kết thúc phiên dễ đọc ở cả giao diện sáng và tối, đồng thời cập nhật ghi chú chế độ sáng khi khởi chạy lần đầu để phản ánh hỗ trợ trò chuyện và thẻ sáng."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.3 fixes Windows Installer Error 1304 failures during in-app updates and manual installs, preserves custom per-user Windows install folders across upgrades, and hardens cross-platform updater state locking, receipt tracking and Linux user-file recovery."
+msgstr "Angelo 4.0.3 khắc phục lỗi Windows Installer Error 1304 trong quá trình cập nhật trong ứng dụng và cài đặt thủ công, giữ nguyên thư mục cài đặt Windows tùy chỉnh theo từng người dùng qua các lần nâng cấp, đồng thời củng cố khóa trạng thái trình cập nhật đa nền tảng, theo dõi biên nhận và khôi phục tệp người dùng trên Linux."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix Windows Error 1304 install and update failures caused by locked bytecode archives and background processes."
+msgstr "Khắc phục lỗi cài đặt và cập nhật Windows Error 1304 do kho lưu trữ bytecode bị khóa và các tiến trình nền gây ra."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve custom per-user Windows install folders across MSI upgrades and cleanly stop background workers first."
+msgstr "Giữ nguyên thư mục cài đặt Windows tùy chỉnh theo từng người dùng qua các lần nâng cấp MSI và dừng gọn các worker nền trước."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Harden updater state locking, receipt tracking, rollback protection and Linux user-file recovery across all platforms."
+msgstr "Củng cố khóa trạng thái trình cập nhật, theo dõi biên nhận, bảo vệ hoàn tác và khôi phục tệp người dùng trên Linux trên mọi nền tảng."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Release the bundled Python bytecode archive handle immediately after loading modules into memory and verify archive identity on fallback reads so Windows processes no longer block upgrades with Error 1304."
+msgstr "Giải phóng handle của kho lưu trữ bytecode Python đi kèm ngay sau khi nạp mô-đun vào bộ nhớ và xác minh danh tính kho lưu trữ khi đọc dự phòng để các tiến trình Windows không còn chặn nâng cấp bằng lỗi Error 1304."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add a native Windows Installer pre-check for file locks and folder write access before copying files, display live MSI install progress and remember custom per-user install folders across upgrades."
+msgstr "Thêm bước kiểm tra trước gốc trong Windows Installer đối với khóa tệp và quyền ghi thư mục trước khi sao chép tệp, hiển thị tiến độ cài đặt MSI trực tiếp và ghi nhớ thư mục cài đặt tùy chỉnh theo người dùng qua các lần nâng cấp."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Stop background Angelo CLI workers and cancel pending Windows named-pipe calls cleanly before update handoff, and fall back to opening the MSI interactively if another process still holds files open."
+msgstr "Dừng các worker Angelo CLI chạy nền và hủy gọn các lời gọi Windows named-pipe đang chờ trước khi bàn giao cập nhật, đồng thời chuyển sang mở MSI theo chế độ tương tác nếu tiến trình khác vẫn đang giữ tệp mở."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Serialize cross-process updater state access, preserve pending install receipts across cleanup and startup, refuse corrupted or stale state writes, and protect user files inside Linux install folders during updates."
+msgstr "Tuần tự hóa truy cập trạng thái trình cập nhật giữa các tiến trình, giữ lại biên nhận cài đặt đang chờ qua quá trình dọn dẹp và khởi động, từ chối các thao tác ghi trạng thái hỏng hoặc cũ, đồng thời bảo vệ tệp người dùng trong thư mục cài đặt Linux khi cập nhật."

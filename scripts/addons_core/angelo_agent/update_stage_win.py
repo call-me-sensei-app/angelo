@@ -43,6 +43,7 @@ import ctypes
 import json
 import os
 import re
+import stat
 import subprocess
 from pathlib import Path
 
@@ -93,9 +94,77 @@ def related_products(upgrade_code, msi=None):
 
 
 def _same_folder(a, b):
+    if not a or not b:
+        return False
+    id_a, id_b = _identity(a), _identity(b)
+    if id_a is not None and id_b is not None:
+        return id_a == id_b
     def norm(path):
         return os.path.normcase(os.path.abspath(str(path))).rstrip("\\/")
-    return bool(a) and bool(b) and norm(a) == norm(b)
+    return norm(a) == norm(b)
+
+
+def _can_modify_folder(root):
+    """Real NTFS write/delete permission check on Windows via Win32 ``CreateFileW`` (``os.access(..., W_OK)``
+    ignores NTFS ACLs on Windows directories). Uses ``os.access`` only on non-Windows host tests."""
+    if os.name != "nt":
+        return os.access(root, os.W_OK)
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        create = kernel.CreateFileW
+        create.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+                           ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+        create.restype = ctypes.c_void_p
+        close = kernel.CloseHandle
+        close.argtypes = [ctypes.c_void_p]
+        close.restype = ctypes.c_int
+    except (OSError, AttributeError):
+        return False
+    share_all = 0x7  # FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+    invalid = ctypes.c_void_p(-1).value
+    # FILE_ADD_FILE (0x2), OPEN_EXISTING (3), FILE_FLAG_BACKUP_SEMANTICS (0x02000000).
+    h_dir = create(str(root), 0x2, share_all, None, 3, 0x02000000, None)
+    if h_dir in (None, invalid):
+        return False
+    close(h_dir)
+    # Check any existing version subfolder and .angelo_bytecode.pak without modifying them.
+    try:
+        entries = list(os.scandir(str(root)))
+    except OSError:
+        return False
+    for entry in entries:
+        if not entry.is_dir(follow_symlinks=False):
+            continue
+        pak = os.path.join(entry.path, ".angelo_bytecode.pak")
+        try:
+            pak_stat = os.lstat(pak)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return False   # Attribute/access error on pak: never treat an inaccessible archive as absent.
+        if not stat.S_ISREG(pak_stat.st_mode):
+            return False   # Non-regular path (e.g. directory/symlink) occupying .angelo_bytecode.pak cannot be replaced safely.
+        h_sub = create(entry.path, 0x2, share_all, None, 3, 0x02000000, None)
+        if h_sub in (None, invalid):
+            return False
+        close(h_sub)
+        # Windows permits deletion via DELETE (0x00010000) on the file OR FILE_DELETE_CHILD (0x40) on parent.
+        # ERROR_SHARING_VIOLATION (32) indicates a live lock rather than an ACL permission failure.
+        h_pak = create(pak, 0x00010000, share_all, None, 3, 0x80, None)
+        if h_pak not in (None, invalid):
+            close(h_pak)
+            continue
+        err = ctypes.get_last_error()
+        if err == 32:
+            continue
+        if err == 5:  # ERROR_ACCESS_DENIED: accept only if parent grants FILE_DELETE_CHILD.
+            h_del = create(entry.path, 0x40, share_all, None, 3, 0x02000000, None)
+            if h_del in (None, invalid):
+                return False
+            close(h_del)
+            continue
+        return False
+    return True
 
 
 def support(binary, upgrade_code, products=related_products):
@@ -112,7 +181,7 @@ def support(binary, upgrade_code, products=related_products):
         return "location", root
     if match[0][1] != PER_USER:
         return "machine", root
-    if not os.access(root, os.W_OK):
+    if not _can_modify_folder(root):
         return "permission", root
     return "", root
 

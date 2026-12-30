@@ -93518,3 +93518,35 @@ msgstr ".ﺔﺒﻛﺍﺮﺘﻤﻟﺍ ﺕﺎﻘﺒﻄﻟﺍ ﺕﺍﺭﺎﺷﻭ �
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Keep Asset Shelf empty states, Connect links and session end screens legible in both Light and Dark themes, and update the first-launch Light mode note to reflect Light chat and card support."
 msgstr ".ﺔﺤﺗﺎﻔﻟﺍ ﺕﺎﻗﺎﻄﺒﻟﺍﻭ ﺔﺷﺩﺭﺪﻟﺍ ﻢﻋﺩ ﺲﻜﻌﺘﻟ ﻝﻭﻷﺍ ﻞﻴﻐﺸﺘﻟﺍ ﺪﻨﻋ ﺢﺗﺎﻔﻟﺍ ﻊﺿﻮﻟﺍ ﺔﻈﺣﻼﻣ ﺚﻳﺪﺤﺗﻭ ،ﻦﻛﺍﺪﻟﺍﻭ ﺢﺗﺎﻔﻟﺍ ﻦﻳﺮﻬﻈﻤﻟﺍ ﻲﻓ ﺔﺴﻠﺠﻟﺍ ءﺎﻬﺘﻧﺍ ﺕﺎﺷﺎﺷﻭ ﻝﺎﺼﺗﻻﺍ ﻂﺑﺍﻭﺭﻭ ﺔﻏﺭﺎﻔﻟﺍ ﻝﻮﺻﻷﺍ ﻑﺭ ﺕﻻﺎﺣ ﺡﻮﺿﻭ ﻰﻠﻋ ﻅﺎﻔﺤﻟﺍ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.3 fixes Windows Installer Error 1304 failures during in-app updates and manual installs, preserves custom per-user Windows install folders across upgrades, and hardens cross-platform updater state locking, receipt tracking and Linux user-file recovery."
+msgstr ".ﺕﺎﺼﻨﻤﻟﺍ ﻊﻴﻤﺟ ﺮﺒﻋ Linux ﻲﻣﺪﺨﺘﺴﻣ ﺕﺎﻔﻠﻣ ﺩﺍﺩﺮﺘﺳﺍﻭ ﺖﻴﺒﺜﺘﻟﺍ ﺕﻻﺎﺼﻳﺇ ﻊﺒﺘﺗﻭ ﺙﺪّﺤﻤﻟﺍ ﺔﻟﺎﺣ ﻞﻔﻗ ﺯﺰﻌﻳﻭ ،ﺕﺎﻴﻗﺮﺘﻟﺍ ﺮﺒﻋ ﻡﺪﺨﺘﺴﻣ ﻞﻜﻟ ﺔﺼﺼﺨﻤﻟﺍ Windows ﺖﻴﺒﺜﺗ ﺕﺍﺪﻠﺠﻣ ﻰﻠﻋ ﻆﻓﺎﺤﻳﻭ ،ﺔﻳﻭﺪﻴﻟﺍ ﺕﺎﺘﻴﺒﺜﺘﻟﺍﻭ ﻖﻴﺒﻄﺘﻟﺍ ﻞﺧﺍﺩ ﺕﺎﺜﻳﺪﺤﺘﻟﺍ ءﺎﻨﺛﺃ Windows Installer Error 1304 ءﺎﻄﺧﺃ Angelo 4.0.3 ﺢﻠﺼﻳ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix Windows Error 1304 install and update failures caused by locked bytecode archives and background processes."
+msgstr ".ﺔﻴﻔﻠﺨﻟﺍ ﻲﻓ ﺕﺎﻴﻠﻤﻌﻟﺍﻭ ﺔﻠﻔﻘﻤﻟﺍ ﺩﻮﻛ ﺖﻳﺎﺒﻟﺍ ﺕﺎﻔﻴﺷﺭﺃ ﻦﻋ ﺞﺗﺎﻨﻟﺍ Windows Error 1304 ﺄﻄﺧ ﺐﺒﺴﺑ ﺚﻳﺪﺤﺘﻟﺍﻭ ﺖﻴﺒﺜﺘﻟﺍ ﻞﺸﻓ ﺡﻼﺻﺇ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve custom per-user Windows install folders across MSI upgrades and cleanly stop background workers first."
+msgstr ".ﻻًﻭﺃ ﻒﻴﻈﻧ ﻞﻜﺸﺑ ﺔﻴﻔﻠﺨﻟﺍ ﻲﻓ ﻝﺎﻤﻌﻟﺍ ﻑﺎﻘﻳﺇﻭ MSI ﺕﺎﻴﻗﺮﺗ ﺮﺒﻋ ﻡﺪﺨﺘﺴﻣ ﻞﻜﻟ ﺔﺼﺼﺨﻤﻟﺍ Windows ﺖﻴﺒﺜﺗ ﺕﺍﺪﻠﺠﻣ ﻰﻠﻋ ﻅﺎﻔﺤﻟﺍ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Harden updater state locking, receipt tracking, rollback protection and Linux user-file recovery across all platforms."
+msgstr ".ﺕﺎﺼﻨﻤﻟﺍ ﻊﻴﻤﺟ ﺮﺒﻋ Linux ﻲﻣﺪﺨﺘﺴﻣ ﺕﺎﻔﻠﻣ ﺩﺍﺩﺮﺘﺳﺍﻭ ﻊﺟﺍﺮﺘﻟﺍ ﺔﻳﺎﻤﺣﻭ ﺕﻻﺎﺼﻳﻹﺍ ﻊﺒﺘﺗﻭ ﺙﺪّﺤﻤﻟﺍ ﺔﻟﺎﺣ ﻞﻔﻗ ﺰﻳﺰﻌﺗ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Release the bundled Python bytecode archive handle immediately after loading modules into memory and verify archive identity on fallback reads so Windows processes no longer block upgrades with Error 1304."
+msgstr ".Error 1304 ﺄﻄﺨﺑ ﺕﺎﻴﻗﺮﺘﻟﺍ Windows ﺕﺎﻴﻠﻤﻋ ﻊﻨﻤﺗ ﻻ ﻰﺘﺣ ﺔﻴﻃﺎﻴﺘﺣﻻﺍ ﺓءﺍﺮﻘﻟﺍ ﺪﻨﻋ ﻒﻴﺷﺭﻷﺍ ﺔﻳﻮﻫ ﻦﻣ ﻖﻘﺤﺘﻟﺍﻭ ﺓﺮﻛﺍﺬﻟﺍ ﻰﻟﺇ ﺕﺍﺪﺣﻮﻟﺍ ﻞﻴﻤﺤﺗ ﺭﻮﻓ ﺞﻣﺪﻤﻟﺍ Python ﺩﻮﻛ ﺖﻳﺎﺑ ﻒﻴﺷﺭﺃ ﺾﺒﻘﻣ ﺮﻳﺮﺤﺗ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add a native Windows Installer pre-check for file locks and folder write access before copying files, display live MSI install progress and remember custom per-user install folders across upgrades."
+msgstr ".ﺕﺎﻴﻗﺮﺘﻟﺍ ﺮﺒﻋ ﻡﺪﺨﺘﺴﻣ ﻞﻜﻟ ﺔﺼﺼﺨﻤﻟﺍ ﺖﻴﺒﺜﺘﻟﺍ ﺕﺍﺪﻠﺠﻣ ﺮﻛﺬﺗﻭ ﺓﺮﺷﺎﺒﻣ MSI ﺖﻴﺒﺜﺗ ﻡﺪﻘﺗ ﺽﺮﻋﻭ ،ﺕﺎﻔﻠﻤﻟﺍ ﺦﺴﻧ ﻞﺒﻗ ﺪﻠﺠﻤﻟﺍ ﻲﻓ ﺔﺑﺎﺘﻜﻟﺍ ﺔﻴﺣﻼﺻﻭ ﺕﺎﻔﻠﻤﻟﺍ ﻝﺎﻔﻗﻷ Windows Installer ﻲﻓ ﻲﻠﺻﺃ ﻖﺒﺴﻣ ﺺﺤﻓ ﺔﻓﺎﺿﺇ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Stop background Angelo CLI workers and cancel pending Windows named-pipe calls cleanly before update handoff, and fall back to opening the MSI interactively if another process still holds files open."
+msgstr ".ﺔﺣﻮﺘﻔﻣ ﺕﺎﻔﻠﻤﺑ ﻆﻔﺘﺤﺗ ﻝﺍﺰﺗ ﻻ ﻯﺮﺧﺃ ﺔﻴﻠﻤﻋ ﺖﻧﺎﻛ ﺍﺫﺇ ﻲﻠﻋﺎﻔﺗ ﻞﻜﺸﺑ MSI ﻒﻠﻣ ﺢﺘﻓ ﻰﻟﺇ ﻉﻮﺟﺮﻟﺍﻭ ،ﺚﻳﺪﺤﺘﻟﺍ ﻢﻴﻠﺴﺗ ﻞﺒﻗ ﻒﻴﻈﻧ ﻞﻜﺸﺑ Windows ﻲﻓ ﺔﻘﻠﻌﻤﻟﺍ ﺓﺎﻤﺴﻤﻟﺍ ﺐﻴﺑﺎﻧﻷﺍ ﺕﺎﻤﻟﺎﻜﻣ ءﺎﻐﻟﺇﻭ ﺔﻴﻔﻠﺨﻟﺍ ﻲﻓ Angelo CLI ﻝﺎﻤﻋ ﻑﺎﻘﻳﺇ"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Serialize cross-process updater state access, preserve pending install receipts across cleanup and startup, refuse corrupted or stale state writes, and protect user files inside Linux install folders during updates."
+msgstr ".ﺕﺎﺜﻳﺪﺤﺘﻟﺍ ءﺎﻨﺛﺃ Linux ﺖﻴﺒﺜﺗ ﺕﺍﺪﻠﺠﻣ ﻞﺧﺍﺩ ﻡﺪﺨﺘﺴﻤﻟﺍ ﺕﺎﻔﻠﻣ ﺔﻳﺎﻤﺣﻭ ،ﺔﻤﻳﺪﻘﻟﺍ ﻭﺃ ﺔﻔﻟﺎﺘﻟﺍ ﺔﻟﺎﺤﻟﺍ ﺔﺑﺎﺘﻛ ﺕﺎﻴﻠﻤﻋ ﺾﻓﺭﻭ ،ﻞﻴﻐﺸﺘﻟﺍ ءﺪﺑﻭ ﻒﻴﻈﻨﺘﻟﺍ ءﺎﻨﺛﺃ ﺔﻘﻠﻌﻤﻟﺍ ﺖﻴﺒﺜﺘﻟﺍ ﺕﻻﺎﺼﻳﺇ ﻰﻠﻋ ﻅﺎﻔﺤﻟﺍﻭ ،ﺕﺎﻴﻠﻤﻌﻟﺍ ﺮﺒﻋ ﺙﺪّﺤﻤﻟﺍ ﺔﻟﺎﺣ ﻰﻟﺇ ﻝﻮﺻﻮﻟﺍ ﻞﺴﻠﺴﺗ"

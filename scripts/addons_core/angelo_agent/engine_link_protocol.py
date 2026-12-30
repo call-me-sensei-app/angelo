@@ -260,26 +260,58 @@ def listening(port):
         return False
 
 
-def process_alive(pid):
-    """True when a process with ``pid`` exists (on Windows, when it can be opened)."""
+def process_liveness(pid):
+    """Return ``'alive'``, ``'dead'``, or ``'unknown'`` for ``pid`` without failing open on probe errors."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return "unknown"
     if sys.platform == "win32":
         import ctypes
-        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+        win_dll = getattr(ctypes, "WinDLL", None)
+        if callable(win_dll):
+            kernel32 = win_dll("kernel32", use_last_error=True)
+            get_error = ctypes.get_last_error
+        else:
+            kernel32 = ctypes.windll.kernel32
+            get_error = getattr(kernel32, "GetLastError", lambda: 0)
+        open_proc = kernel32.OpenProcess
+        open_proc.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        open_proc.restype = ctypes.c_void_p
+        get_exit = kernel32.GetExitCodeProcess
+        get_exit.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+        get_exit.restype = ctypes.c_int
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = [ctypes.c_void_p]
+        close_handle.restype = ctypes.c_int
+        handle = open_proc(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
         if not handle:
-            return False
+            err = int(get_error() or 0)
+            if err == 87:   # ERROR_INVALID_PARAMETER: PID does not exist.
+                return "dead"
+            if err == 5:    # ERROR_ACCESS_DENIED: process exists, caller token cannot query it.
+                return "alive"
+            return "unknown"
         code = ctypes.c_ulong()
         try:   # An exited process stays openable while anything holds a handle to it.
-            ok = ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+            ok = get_exit(handle, ctypes.byref(code))
         finally:
-            ctypes.windll.kernel32.CloseHandle(handle)
-        return bool(ok) and code.value == 259   # STILL_ACTIVE
+            close_handle(handle)
+        if not ok:
+            return "unknown"
+        return "alive" if code.value == 259 else "dead"   # STILL_ACTIVE
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
-        return False
+        return "dead"
     except PermissionError:
-        return True
-    return True
+        return "alive"
+    except OSError:
+        return "unknown"
+    return "alive"
+
+
+def process_alive(pid):
+    """True when a process with ``pid`` exists (or cannot be proved dead on Windows access/probe error)."""
+    return process_liveness(pid) != "dead"
 
 
 def app_bundle(binary, platform=None):

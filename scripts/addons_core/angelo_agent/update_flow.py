@@ -28,18 +28,12 @@ quits or installs: ``update_restart`` does that on the main thread.
 Standard library only; no bpy. ``prepare`` blocks: call it from a worker thread.
 """
 
-import hashlib
-import json
-import os
-import re
-import shutil
-import stat
+import hashlib, json, os, re, shutil, stat
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import owned_paths
-from . import (app_version, update_delta, update_download, update_feed, update_hold, update_install,
+from . import (app_version, owned_paths, update_delta, update_download, update_feed, update_hold, update_install,
                update_stage_linux, update_stage_mac, update_stage_win)
 from .update_download import DownloadError, Expected
 
@@ -82,18 +76,14 @@ def _file_name(url, fallback):
     name = Path(urlsplit(url).path).name
     return name if _NAME.fullmatch(name or "") else fallback
 
-
 def _same_path(a, b):
-    def norm(path):
-        return os.path.normcase(os.path.abspath(str(path))).rstrip("\\/")
+    def norm(path): return os.path.normcase(os.path.abspath(str(path))).rstrip("\\/")
     return bool(a) and bool(b) and norm(a) == norm(b)
-
 
 def _sha256(path):
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""): digest.update(chunk)
     return digest.hexdigest()
 
 
@@ -138,14 +128,10 @@ class Preparer:
     def prepare(self, release, download, cancel=None, limit=None, progress=None):
         """A ``Ready`` for ``release``; raises ``PrepareError``. ``download`` is this platform's feed entry."""
         reason, install_root = self.support()
-        if reason:
-            raise PrepareError("unsupported:" + reason)
-        if download is None:
-            raise PrepareError("no_download")
-        if not update_feed.installable(download.url):
-            raise PrepareError("unsupported:host")   # Offered as a download only (update_feed.INSTALL_HOSTS).
-        if app_version.parse(release.version) <= app_version.parse(self.current):
-            raise PrepareError("not_newer")   # Never a downgrade, whatever a stored feed says.
+        if reason: raise PrepareError("unsupported:" + reason)
+        if download is None: raise PrepareError("no_download")
+        if not update_feed.installable(download.url): raise PrepareError("unsupported:host")   # update_feed.INSTALL_HOSTS
+        if app_version.parse(release.version) <= app_version.parse(self.current): raise PrepareError("not_newer")
         work = self.work(release.version)
         try:
             with update_hold.hold(work, cancel):
@@ -164,6 +150,8 @@ class Preparer:
         work.mkdir(parents=True, exist_ok=True)
         # What an earlier attempt derived goes; a partial or finished download stays, so it resumes or is reused.
         (work / READY_FILE).unlink(missing_ok=True)
+        if _folder_has_protected_user_files(work, family=self.family):
+            raise PrepareError("unsupported:modified")
         for derived in ("staged", "staging"):
             shutil.rmtree(work / derived, ignore_errors=True)
         options = dict(cancel=cancel, limit=limit, progress=progress)
@@ -215,24 +203,18 @@ class Preparer:
                     Path(package).unlink(missing_ok=True)
         if staged is None:
             image = self._fetch(download, work, "update.dmg", reserve, options)
-            try:
-                staged = self.mac.from_disk_image(image, release.version, work, app)
-            except update_stage_mac.StageError as error:
-                raise PrepareError("verify:" + error.code) from None
-            finally:
-                Path(image).unlink(missing_ok=True)
+            try: staged = self.mac.from_disk_image(image, release.version, work, app)
+            except update_stage_mac.StageError as error: raise PrepareError("verify:" + error.code) from None
+            finally: Path(image).unlink(missing_ok=True)
         return Ready(release.version, "macos", str(staged), str(work), app, self.mac.fingerprint(staged), method,
-                     "1" if self.mac.approved(app) else "")
+                     "1" if self.mac.approved(app) else "", download_sha256=download.sha256)
 
     def _prepare_windows(self, release, download, work, root, options):
         owned_paths.require_writable(work)
-        reserve = UNPACKED_FACTOR["windows"] * download.size
-        installer = self._fetch(download, work, "update.msi", reserve, options)
-        try:
-            self.win.check_installer(installer, self.binary)
+        installer = self._fetch(download, work, "update.msi", UNPACKED_FACTOR["windows"] * download.size, options)
+        try: self.win.check_installer(installer, self.binary)
         except update_stage_win.InstallerError as error:
-            Path(installer).unlink(missing_ok=True)
-            raise PrepareError("verify:" + error.code) from None
+            Path(installer).unlink(missing_ok=True); raise PrepareError("verify:" + error.code) from None
         return Ready(release.version, "windows", str(installer), str(work), root, download.sha256, "full")
 
     def _prepare_linux(self, release, download, work, root, options):
@@ -253,16 +235,12 @@ class Preparer:
                      download_sha256=download.sha256, key_id=key_id)
 
     def _linux_signature(self, url):
-        """The tarball's ``.minisig``, from the policy's mirror when set (the feed's own host when the mirror
-        doesn't hold it), as the tarball itself."""
+        """The tarball's ``.minisig``, from the policy's mirror when set (else the feed's own host)."""
         signature_url = url + ".minisig"
         source = update_feed.install_source(signature_url, self.mirror)
-        try:
-            return self.linux.fetch_signature(source)
+        try: return self.linux.fetch_signature(source)
         except update_stage_linux.StageError as error:
-            if source == signature_url or error.code not in ("signature_http_403", "signature_http_404",
-                                                              "signature_http_410"):
-                raise
+            if source == signature_url or error.code not in ("signature_http_403", "signature_http_404", "signature_http_410"): raise
         return self.linux.fetch_signature(signature_url)
 
     def recall(self, version, download=None):
@@ -270,25 +248,15 @@ class Preparer:
         try:
             document = json.loads((self.work(version) / READY_FILE).read_text(encoding="utf-8"))
             ready = Ready(**{key: str(document[key]) for key in Ready.__dataclass_fields__})
-        except (OSError, ValueError, KeyError, TypeError):
-            return None
-        if ready.version != version or ready.family != self.family or Path(ready.work) != self.work(version):
-            return None
-        if not _same_path(ready.install_root, self.support()[1]):
-            return None   # Prepared for another copy of Angelo that shares this cache folder.
-        if download is not None and ready.family == "windows" and ready.fingerprint != download.sha256:
-            return None
-        if download is not None and ready.family == "linux" and ready.download_sha256 != download.sha256:
-            return None   # The feed names another tarball for this version now (a respin): never the old stage.
-        if not self.still_valid(ready):
-            return None
+        except (OSError, ValueError, KeyError, TypeError): return None
+        if ready.version != version or ready.family != self.family or Path(ready.work) != self.work(version): return None
+        if download is not None and ready.family == "windows" and ready.fingerprint != download.sha256: return None
+        if ready.family in ("linux", "macos") and (not ready.download_sha256 or (download is not None and ready.download_sha256 != download.sha256)):
+            return None   # Legacy stage lacks a download digest, or the feed respun this version: prepare again.
+        if not self.still_valid(ready): return None
         if ready.family == "windows":
-            # The signer check again, as this build runs it: an installer an earlier build staged under other rules
-            # is prepared again (and refused there) rather than installed unchecked.
-            try:
-                self.win.check_installer(ready.payload, self.binary)
-            except update_stage_win.InstallerError:
-                return None
+            try: self.win.check_installer(ready.payload, self.binary)
+            except update_stage_win.InstallerError: return None
         return ready
 
     def still_valid(self, ready):
@@ -303,9 +271,11 @@ class Preparer:
         payload = Path(ready.payload)
         staged = (work / "staged" / Path(ready.install_root).name if ready.family == "macos"
                   else self.linux.staged_path(work, ready.version) if ready.family == "linux" else None)
-        if (ready.family != self.family or Path(ready.work) != work
+        reason, current_root = self.support()
+        if (reason or ready.family != self.family or Path(ready.work) != work
                 or (payload != staged if staged is not None else payload.parent != work)
-                or not _same_path(ready.install_root, self.support()[1])):
+                or not _same_path(ready.install_root, current_root)
+                or _folder_has_protected_user_files(work, family=ready.family)):
             return False
         try:
             if ready.family == "macos":
@@ -327,58 +297,55 @@ class Preparer:
                 found.append((folder.name, result))
         return found
 
+    def _has_pending_receipt(self, folder):
+        cur, parsed = app_version.parse(self.current), app_version.parse(folder.name)
+        if cur is None or parsed is None or parsed < cur: return False
+        try: os.lstat(folder / update_install.RESULT_FILE); return True
+        except FileNotFoundError: return False
+        except OSError: return True
+
     def clean_older(self, version):
         """Remove the folders of versions older than ``version`` (and anything that is not a version)."""
         newest = app_version.parse(version)
-        keep = {f.name for f in self.root.glob("*") if (app_version.parse(f.name) or (0,)) >= newest} \
-            if self.root.is_dir() else set()
-        return self.clean(keep=keep)
+        keep = {f.name for f in self.root.glob("*") if (p := app_version.parse(f.name)) is not None and (p >= newest or self._has_pending_receipt(f))} if self.root.is_dir() else set()
+        return self.clean(keep=keep, preserve_receipts=True)
 
-    def clean(self, keep=()):
+    def clean(self, keep=(), *, preserve_receipts=False):
         """Remove every update folder except ``keep`` (versions); returns the names removed now. A folder a worker
         holds goes as that worker lets go (one another Angelo holds stays, for a later clean)."""
         removed = []
         for folder in sorted(self.root.glob("*")) if self.root.is_dir() else ():
-            if folder.name not in keep and folder.is_dir() and self._remove(folder):
+            if folder.name not in keep and folder.is_dir() and self._remove(folder, preserve_receipts=preserve_receipts):
                 removed.append(folder.name)
         return removed
 
     def forget(self, version, unless=None):
-        """Remove one version's folder, whatever it holds (the person chose not to take that version); a worker
-        still writing there removes it as it stops. ``unless``: asked right before removing (the person changed
-        their mind meanwhile). Returns the names removed now."""
-        try:
-            folder = self.work(version)
-        except ValueError:
-            return []   # Not a version's name: nothing of the updates folder's.
-        return [version] if folder.is_dir() and self._remove(folder, unless) else []
+        """Remove one version's folder unless it holds an unconsumed receipt for the current or a newer version."""
+        try: folder = self.work(version)
+        except ValueError: return []
+        if self._has_pending_receipt(folder): return []
+        return [version] if folder.is_dir() and self._remove(folder, unless, preserve_receipts=True) else []
 
-    def _remove(self, folder, unless=None):
+    def _remove(self, folder, unless=None, *, preserve_receipts=False):
         owned_paths.require_writable(folder)
+        if _folder_has_protected_user_files(folder, family=self.family) or (preserve_receipts and self._has_pending_receipt(folder)):
+            return False
         def remove():
             owned_paths.require_writable(folder)
-            if self.family == "macos":
-                self.mac.release_mount(folder / "mount")   # A disk image a quit left attached.
+            if _folder_has_protected_user_files(folder, family=self.family) or (preserve_receipts and self._has_pending_receipt(folder)):
+                return
+            if self.family == "macos": self.mac.release_mount(folder / "mount")
             shutil.rmtree(folder, ignore_errors=True)
         return update_hold.remove(folder, remove, unless)
 
     def free(self):
-        """Free bytes where updates are stored (for the card's message)."""
-        try:
-            return shutil.disk_usage(self.root if self.root.exists() else self.root.parent).free
-        except OSError:
-            return 0
+        try: return shutil.disk_usage(self.root if self.root.exists() else self.root.parent).free
+        except OSError: return 0
 
-
-RECOVERY_FILE = "recovery.json"   # Linux: the fallback's kept folder and note, as Angelo chose them.
-_NOTE_LIMIT = 64 * 1024
-
+RECOVERY_FILE, _NOTE_LIMIT = "recovery.json", 64 * 1024
 
 def _clean(text):
-    """``text`` as a path when it is absolute and already normal (no ``.`` or ``..`` part, no doubled slash), else
-    None: recorded and installer-written paths are compared as strings, so ``<app>/..`` never matches its parent."""
-    if not isinstance(text, str) or not text or "\0" in text or not os.path.isabs(text):
-        return None
+    if not isinstance(text, str) or not text or "\0" in text or not os.path.isabs(text): return None
     return Path(text) if os.path.normpath(text) == text and not text.startswith("//") else None
 
 
@@ -413,22 +380,14 @@ def _recovery(work, install_root):
 
 
 def _read_own(path, limit):
-    """A regular file's bytes, never through a link and never blocking, or None: a cleanup reader never raises on
-    what it finds on disk (an exception would end the update timer that runs cleanup at launch)."""
     manifest = update_stage_linux.release_manifest
-    try:
-        return manifest.read_own_file(os.path.dirname(path), os.path.basename(path), limit)
-    except (manifest.ManifestError, OSError):
-        return None
-
+    try: return manifest.read_own_file(os.path.dirname(path), os.path.basename(path), limit)
+    except (manifest.ManifestError, OSError): return None
 
 def _release_version(folder):
     manifest = update_stage_linux.release_manifest
-    try:
-        return json.loads(manifest.read_own_file(folder, manifest.MANIFEST_NAME, manifest.MAX_MANIFEST))["version"]
-    except (manifest.ManifestError, OSError, TypeError, ValueError, KeyError, RecursionError):
-        return None
-
+    try: return json.loads(manifest.read_own_file(folder, manifest.MANIFEST_NAME, manifest.MAX_MANIFEST))["version"]
+    except (manifest.ManifestError, OSError, TypeError, ValueError, KeyError, RecursionError): return None
 
 def _runs(root):
     return os.path.isfile(os.path.join(root, update_stage_linux.release_manifest.MANIFEST_NAME))   # Never raises.
@@ -440,61 +399,101 @@ def forget_note(work, install_root):
     the recorded ``.txt`` beside the install whose bytes are exactly the note Angelo wrote, naming both folders."""
     record, root = _recovery(work, install_root), Path(install_root)
     note = record and record["note"]
-    if not note or note.suffix != ".txt" or not _runs(root):
-        return False
+    if not note or note.suffix != ".txt" or not _runs(root): return False
     data = _read_own(note, _NOTE_LIMIT)
-    kept = os.fsencode(str(record["kept"]))   # Angelo's note names both, the install folder also on its own:
-    if (data is None or hashlib.sha256(data).hexdigest() != record["note_sha256"] or kept not in data
-            or os.fsencode(str(root)) not in data.replace(kept, b"")):
+    kept = os.fsencode(str(record["kept"]))
+    if data is None or hashlib.sha256(data).hexdigest() != record["note_sha256"] or kept not in data or os.fsencode(str(root)) not in data.replace(kept, b""):
         return False
-    try:
-        note.unlink(missing_ok=True)
-    except OSError:   # A sticky shared folder, a read-only or stale mount: kept, and cleanup goes on.
-        return False
+    try: note.unlink(missing_ok=True)
+    except OSError: return False
     return True
 
-
 def _is_kept_release(record, previous):
-    """``previous`` is exactly the install folder Angelo recorded, renamed: same path, device, inode and version,
-    a version older than the one now running."""
-    try:
-        status = os.lstat(previous)
-    except OSError:
-        return False
+    try: status = os.lstat(previous)
+    except OSError: return False
     older, running = record and app_version.parse(record["version"]), app_version.parse(app_version.current())
     return (record is not None and previous == record["kept"] and stat.S_ISDIR(status.st_mode)
             and (status.st_dev, status.st_ino) == (record["device"], record["inode"])
             and None not in (older, running) and older < running and _release_version(previous) == record["version"])
 
 
-def remove_previous(work, install_root):
-    """After a successful install: delete the previous app the macOS or Linux installer kept (``previous.txt``).
+def _lstat_mode(path):
+    try: return os.lstat(path).st_mode
+    except (FileNotFoundError, NotADirectoryError): return 0
+    except OSError: return None
 
-    Only a folder the installer names that way is removed: ``<work>/previous.app``, ``<work>/previous``, a folder of
-    ``<work>/staged`` (Linux, an exchange whose last move did not happen), beside the app ``.<name>.previous-<n>`` or
-    ``.<name>.update-<n>``, or exactly the kept folder Angelo recorded (``_is_kept_release``); never the installed
-    app or a path that is not normal. Also the installer's pid-named leftovers and the recorded note
-    (``forget_note``). Each step is independent and none raises. Called at the first start of the installed
-    version, also for ``interrupted`` (a stop after the new folder was in place).
-    """
+def _previous_has_user_files(folder, *, linux_recovery=False, family=""):
+    if family == "macos": return False
+    rm, path = update_stage_linux.release_manifest, Path(folder)
+    if not family and (path.name.endswith(".app") or (path / "Contents" / "Info.plist").is_file()): return False
+    mmode = _lstat_mode(path / rm.MANIFEST_NAME)
+    if mmode is None: return True
+    if mmode:
+        try: doc = json.loads(rm.read_own_file(folder, rm.MANIFEST_NAME, rm.MAX_MANIFEST))
+        except (OSError, ValueError, UnicodeError, rm.ManifestError): doc = None
+        if isinstance(doc, dict) and "entries" in doc:
+            try: return bool(update_stage_linux.unlisted(folder, doc.get("version")))
+            except (OSError, rm.ManifestError): return True
+        try: return any(name not in rm.OWN_FILES for name in os.listdir(folder))
+        except OSError: return True
+    if not linux_recovery: return False
+    try: return bool(os.listdir(folder))
+    except OSError: return True
+
+PRESERVED_RECOVERY_FILE = "preserved.recovery"
+
+def _folder_has_protected_user_files(folder, *, family=""):
+    if family == "macos": return False
+    base = Path(folder)
+    bmode = _lstat_mode(base)
+    if bmode is None: return True
+    if not stat.S_ISDIR(bmode): return False
+    checks = [(base / "previous", True)] + ([(base / "previous.app", True)] if family == "linux" else [])
+    try:
+        checks.extend((Path(e.path), True) for e in os.scandir(base)
+                      if e.name.startswith("previous-") and e.is_dir(follow_symlinks=False))
+    except OSError: return True
+    rmodes = (_lstat_mode(base / update_install.RESULT_FILE), _lstat_mode(base / PRESERVED_RECOVERY_FILE))
+    if None in rmodes: return True
+    has_recovery = any(stat.S_ISREG(m) for m in rmodes)
+    smode = _lstat_mode(base / "staged")
+    if smode is None: return True
+    if stat.S_ISDIR(smode):
+        try: checks.extend((Path(e.path), has_recovery) for e in os.scandir(base / "staged") if e.is_dir(follow_symlinks=False))
+        except OSError: return True
+    pmode = _lstat_mode(base / "previous.txt")
+    if pmode is None: return True
+    if stat.S_ISREG(pmode):
+        raw_prev = _read_own(base / "previous.txt", _NOTE_LIMIT)
+        if raw_prev is None: return True
+        try: prev = _clean(raw_prev.decode("utf-8").strip())
+        except UnicodeDecodeError: prev = None
+        if prev is not None and (family == "linux" or prev != base / "previous.app"):
+            try: prev.relative_to(base); checks.append((prev, True))
+            except ValueError: pass
+    for candidate, rec in checks:
+        cmode = _lstat_mode(candidate)
+        if cmode is None or (stat.S_ISDIR(cmode) and _previous_has_user_files(candidate, linux_recovery=rec, family=family)): return True
+    return False
+
+def remove_previous(work, install_root, *, family=""):
+    """After a successful install: delete the previous app the installer kept, preserving Linux user files."""
     root = Path(install_root)
+    linux_mode = family == "linux" or (not family and not root.name.endswith(".app"))
     removed = forget_note(work, root)
     for leftover in update_stage_linux.installer_leftovers(root):
-        shutil.rmtree(leftover, ignore_errors=True)
-        removed = True
-    try:
-        previous = _clean(_read_own(Path(work) / "previous.txt", _NOTE_LIMIT).decode("utf-8").strip())
-    except (AttributeError, UnicodeDecodeError):   # None (missing, not a file) or not UTF-8.
-        return removed
-    if previous is None:
-        return removed
+        if not _previous_has_user_files(leftover, linux_recovery=linux_mode, family=family):
+            shutil.rmtree(leftover, ignore_errors=True); removed = True
+    try: previous = _clean(_read_own(Path(work) / "previous.txt", _NOTE_LIMIT).decode("utf-8").strip())
+    except (AttributeError, UnicodeDecodeError): return removed
+    if previous is None: return removed
     pid_named, name = update_stage_linux.pid_named, root.name
     beside = previous.parent == root.parent and (
         pid_named(previous.name, "." + name + ".previous-") or pid_named(previous.name, "." + name + ".update-")
         or _is_kept_release(_recovery(work, root), previous))
-    named = (previous in (Path(work) / "previous.app", Path(work) / "previous")
-             or previous.parent == Path(work) / "staged" or beside)
+    named = previous in (Path(work) / "previous.app", Path(work) / "previous") or previous.parent == Path(work) / "staged" or beside
     if named and previous != root and os.path.isdir(previous) and not os.path.islink(previous):
+        if _previous_has_user_files(previous, linux_recovery=linux_mode and (family == "linux" or previous != Path(work) / "previous.app"), family=family): return removed
         shutil.rmtree(previous, ignore_errors=True)
         return True
     return removed

@@ -376,7 +376,8 @@ class UpdateCard(kit.BaseCard):
             self.decide("later", self.offer)
             host.close("download")
         elif action == "accept" and self.live is not None and later is not None:
-            self.live.accept(later, self.offer)
+            if self.live.accept(later, self.offer) is False:
+                host.close("superseded")
         elif action == "notes":
             open_link(chosen.release.notes_url)
         elif action == "addons":

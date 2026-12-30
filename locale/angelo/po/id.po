@@ -97005,3 +97005,35 @@ msgstr "Memperbaiki teks gelap di atas latar gelap yang sulit dibaca pada Angelo
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Keep Asset Shelf empty states, Connect links and session end screens legible in both Light and Dark themes, and update the first-launch Light mode note to reflect Light chat and card support."
 msgstr "Menjaga tampilan kosong Rak Aset, tautan hubungkan, dan layar akhir sesi tetap terbaca di tema terang maupun gelap, serta memperbarui catatan mode terang saat peluncuran pertama untuk mencerminkan dukungan chat dan kartu terang."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.3 fixes Windows Installer Error 1304 failures during in-app updates and manual installs, preserves custom per-user Windows install folders across upgrades, and hardens cross-platform updater state locking, receipt tracking and Linux user-file recovery."
+msgstr "Angelo 4.0.3 memperbaiki kegagalan Windows Installer Error 1304 selama pembaruan dalam aplikasi dan pemasangan manual, mempertahankan folder pemasangan Windows kustom per pengguna saat peningkatan, serta memperkuat penguncian status pembaru lintas platform, pelacakan tanda terima, dan pemulihan file pengguna Linux."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix Windows Error 1304 install and update failures caused by locked bytecode archives and background processes."
+msgstr "Memperbaiki kegagalan pemasangan dan pembaruan Windows Error 1304 yang disebabkan oleh arsip bytecode terkunci dan proses latar belakang."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve custom per-user Windows install folders across MSI upgrades and cleanly stop background workers first."
+msgstr "Mempertahankan folder pemasangan Windows kustom per pengguna selama peningkatan MSI dan menghentikan worker latar belakang dengan bersih terlebih dahulu."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Harden updater state locking, receipt tracking, rollback protection and Linux user-file recovery across all platforms."
+msgstr "Memperkuat penguncian status pembaru, pelacakan tanda terima, perlindungan rollback, dan pemulihan file pengguna Linux di semua platform."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Release the bundled Python bytecode archive handle immediately after loading modules into memory and verify archive identity on fallback reads so Windows processes no longer block upgrades with Error 1304."
+msgstr "Melepaskan handle arsip bytecode Python bawaan segera setelah memuat modul ke memori dan memverifikasi identitas arsip pada pembacaan cadangan agar proses Windows tidak lagi memblokir peningkatan dengan Error 1304."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add a native Windows Installer pre-check for file locks and folder write access before copying files, display live MSI install progress and remember custom per-user install folders across upgrades."
+msgstr "Menambahkan pemeriksaan awal Windows Installer asli untuk kunci file dan akses tulis folder sebelum menyalin file, menampilkan progres pemasangan MSI secara langsung, serta mengingat folder pemasangan kustom per pengguna di seluruh peningkatan."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Stop background Angelo CLI workers and cancel pending Windows named-pipe calls cleanly before update handoff, and fall back to opening the MSI interactively if another process still holds files open."
+msgstr "Menghentikan worker Angelo CLI latar belakang dan membatalkan panggilan named-pipe Windows yang tertunda secara bersih sebelum serah terima pembaruan, serta beralih membuka MSI secara interaktif jika proses lain masih membuka file."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Serialize cross-process updater state access, preserve pending install receipts across cleanup and startup, refuse corrupted or stale state writes, and protect user files inside Linux install folders during updates."
+msgstr "Menyerialisasi akses status pembaru lintas proses, mempertahankan tanda terima pemasangan yang tertunda selama pembersihan dan pengaktifan, menolak penulisan status yang rusak atau usang, serta melindungi file pengguna di dalam folder pemasangan Linux selama pembaruan."

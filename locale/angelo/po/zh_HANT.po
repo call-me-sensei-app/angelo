@@ -97005,3 +97005,35 @@ msgstr "修復 Angelo Light 中品牌橫幅標題、分段控制項、展開的�
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Keep Asset Shelf empty states, Connect links and session end screens legible in both Light and Dark themes, and update the first-launch Light mode note to reflect Light chat and card support."
 msgstr "確保資產架空白狀態、連線連結與工作階段結束畫面在淺色與深色主題下清晰可讀，並更新首次啟動淺色模式說明以反映淺色聊天與卡片支援。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.3 fixes Windows Installer Error 1304 failures during in-app updates and manual installs, preserves custom per-user Windows install folders across upgrades, and hardens cross-platform updater state locking, receipt tracking and Linux user-file recovery."
+msgstr "Angelo 4.0.3 修復了應用程式內更新與手動安裝期間的 Windows Installer Error 1304 失敗問題，在升級過程中保留各使用者自訂的 Windows 安裝資料夾，並強化跨平台更新程式狀態鎖定、安裝回執追蹤與 Linux 使用者檔案復原。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix Windows Error 1304 install and update failures caused by locked bytecode archives and background processes."
+msgstr "修復因位元組碼封存檔遭鎖定及背景程序導致的 Windows Error 1304 安裝與更新失敗。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve custom per-user Windows install folders across MSI upgrades and cleanly stop background workers first."
+msgstr "在 MSI 升級期間保留各使用者自訂的 Windows 安裝資料夾，並先乾淨停止背景工作程序。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Harden updater state locking, receipt tracking, rollback protection and Linux user-file recovery across all platforms."
+msgstr "於所有平台強化更新程式狀態鎖定、安裝回執追蹤、回溯保護與 Linux 使用者檔案復原。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Release the bundled Python bytecode archive handle immediately after loading modules into memory and verify archive identity on fallback reads so Windows processes no longer block upgrades with Error 1304."
+msgstr "在將模組載入記憶體後立即釋放隨附 Python 位元組碼封存檔控制代碼，並在備援讀取時驗證封存檔識別資訊，使 Windows 程序不再以 Error 1304 阻擋升級。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add a native Windows Installer pre-check for file locks and folder write access before copying files, display live MSI install progress and remember custom per-user install folders across upgrades."
+msgstr "在複製檔案前為 Windows Installer 加入原生檔案鎖定與資料夾寫入權限預檢，即時顯示 MSI 安裝進度，並在升級間記住各使用者自訂的安裝資料夾。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Stop background Angelo CLI workers and cancel pending Windows named-pipe calls cleanly before update handoff, and fall back to opening the MSI interactively if another process still holds files open."
+msgstr "在更新交接前停止背景 Angelo CLI 工作程序並乾淨取消待處理的 Windows 具名管道呼叫；若仍有其他程序開啟檔案，則改以互動模式開啟 MSI 安裝程式。"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Serialize cross-process updater state access, preserve pending install receipts across cleanup and startup, refuse corrupted or stale state writes, and protect user files inside Linux install folders during updates."
+msgstr "將跨程序更新程式狀態存取序列化，在清理與啟動期間保留待處理的安裝回執，拒絕損毀或過期的狀態寫入，並在更新期間保護 Linux 安裝資料夾內的使用者檔案。"

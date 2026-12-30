@@ -366,6 +366,9 @@ else()
     # `blender.exe` / `blender-launcher.exe` that could be mistaken for (or replace) Blender's.
     set_target_properties(blender PROPERTIES OUTPUT_NAME ${ANGELO_WIN_EXE_STEM})
     set_target_properties(blender-launcher PROPERTIES OUTPUT_NAME ${ANGELO_WIN_LAUNCHER_STEM})
+    add_subdirectory(${CMAKE_SOURCE_DIR}/release/windows/installer_wix
+                     ${CMAKE_BINARY_DIR}/release/windows/installer_wix)
+    add_dependencies(blender angelo_msi_ca)
   endif()
 endif()
 

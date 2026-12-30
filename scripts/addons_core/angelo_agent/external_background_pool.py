@@ -171,6 +171,8 @@ class WarmWorkerPool:
                     if rem <= 0:
                         break
                     self._cond.wait(timeout=rem)
+                if self._closed:
+                    raise worker_process.WorkerUnavailable("Background worker daemon is shutting down", sent=False)
                 while self._idle:
                     w, _ts = self._idle.pop()
                     if w.alive():
@@ -180,33 +182,62 @@ class WarmWorkerPool:
             self._replenish_locked()
 
         if candidate is not None:
+            switched = False
             try:
                 if isinstance(candidate, worker_process.WorkerProcess):
                     candidate.part = target
                     candidate.start()
-                    return candidate, True
-                answer = candidate.request("switch_part", SWITCH_TIMEOUT, part=str(target))
-                if isinstance(answer, dict) and not answer.get("error"):
-                    layout = answer.get("layout")
-                    if isinstance(layout, dict):
-                        candidate.ready = {"ok": True, "layout": layout}
-                    return candidate, True
-            except Exception:  # noqa: BLE001 - fall back to fresh worker below.
-                pass
+                    switched = True
+                else:
+                    answer = candidate.request("switch_part", SWITCH_TIMEOUT, part=str(target))
+                    if isinstance(answer, dict) and not answer.get("error"):
+                        layout = answer.get("layout")
+                        if isinstance(layout, dict):
+                            candidate.ready = {"ok": True, "layout": layout}
+                        switched = True
+            except Exception:  # noqa: BLE001 - stop candidate, then fail if closed else fall back to fresh.
+                switched = False
+            if switched:
+                return self._commit_acquired(candidate, True)
             try:
                 candidate.stop()
             except Exception:  # noqa: BLE001
                 pass
 
+        with self._lock:
+            if self._closed:
+                self._busy = max(0, self._busy - 1)
+                self._cond.notify_all()
+                raise worker_process.WorkerUnavailable("Background worker daemon is shutting down", sent=False)
+        fresh = None
         try:
             fresh = self._spawn_raw(target, environ=environ)
             fresh.start()
-            return fresh, False
         except BaseException:
+            if fresh is not None:
+                try:
+                    fresh.stop()
+                except Exception:  # noqa: BLE001
+                    pass
             with self._lock:
                 self._busy = max(0, self._busy - 1)
                 self._replenish_locked()
+                self._cond.notify_all()
             raise
+        return self._commit_acquired(fresh, False)
+
+    def _commit_acquired(self, worker, reused):
+        """Reject workers whose startup/switch finished after ``close()``."""
+        with self._lock:
+            if not self._closed:
+                return worker, reused
+            self._busy = max(0, self._busy - 1)
+            self._cond.notify_all()
+        try:
+            worker.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        raise worker_process.WorkerUnavailable("Background worker daemon is shutting down", sent=False)
 
     def release(self, worker, *, healthy=True, preempt=False):
         """Reset ``worker`` to drop open file handles, then return it to the pool (or kill immediately on preempt)."""
@@ -246,13 +277,21 @@ class WarmWorkerPool:
                 self._reap_timer = None
             idle = [w for w, _ts in self._idle]
             self._idle.clear()
+            threads = [t for t in self._threads if t is not threading.current_thread()]
             self._cond.notify_all()
         for w in idle:
             try:
                 w.stop()
             except Exception:  # noqa: BLE001
                 pass
-        shutil.rmtree(self._scratch_root, ignore_errors=True)
+        deadline = time.monotonic() + 2.0
+        for t in threads:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            t.join(timeout=rem)
+        if not any(t.is_alive() for t in threads):
+            shutil.rmtree(self._scratch_root, ignore_errors=True)
 
 
 class _PooledWorkerHandle:

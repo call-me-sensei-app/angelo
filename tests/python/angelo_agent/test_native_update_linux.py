@@ -267,6 +267,209 @@ class PreparerTests(LinuxCase):
         self.assertTrue(update_flow.remove_previous(work, self.installed()))
         self.assertFalse((work / "previous").exists())
 
+    def test_saving_user_file_inside_install_after_prepare_invalidates_and_protects_cleanup(self):
+        root = self.installed()
+        preparer = self.preparer(root)
+        ready = preparer.prepare(SimpleNamespace(version="1.0.1"), update_feed.Download(URL, "a" * 64, 1000))
+        self.assertTrue(preparer.still_valid(ready))
+        # Save As inside the installed folder after preparation must fail support(), still_valid(), and recall().
+        user_file = root / "project.blend"
+        user_file.write_text("my-scene")
+        self.assertEqual(preparer.support()[0], "modified")
+        self.assertFalse(preparer.still_valid(ready))
+        self.assertIsNone(preparer.recall("1.0.1"))
+        # Cleanup boundary must never rmtree a previous Linux release folder containing unlisted user files,
+        # including through full startup handle_results(), preparer.clean(), and preparer.clean_older()!
+        from angelo_agent import app_version, update_restart_results, update_state
+        new_root = release_tree(self.folder / "new-install", "1.0.1", "new", self.key)
+        new_prep = update_flow.Preparer(self.folder / "updates", "1.0.1", "linux-x64", str(new_root / "angelo"),
+                                        fetch=lambda *_a, **_kw: None, log=lambda *a: None, mirror="")
+        for rel_sub in ("previous", "staged/Angelo-1.0.0-linux-x64"):
+            with self.subTest(location=rel_sub):
+                work = self.folder / "updates" / "1.0.1"
+                shutil.rmtree(work, ignore_errors=True)
+                work.mkdir(parents=True, exist_ok=True)
+                moved = work / rel_sub
+                moved.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(root, moved, symlinks=True)
+                (work / "previous.txt").write_text(str(moved) + "\n")
+                (work / "result.txt").write_text("status=installed\nstep=swap\nversion=1.0.1\n")
+                self.assertFalse(update_flow.remove_previous(work, new_root))
+                self.assertTrue((moved / "project.blend").is_file())
+                # Full startup cleanup (handle_results -> remove_previous + preparer.clean) and clean_older preserve it.
+                stub_restart = SimpleNamespace(
+                    app_version=SimpleNamespace(current=lambda: "1.0.1", parse=app_version.parse, display=app_version.display),
+                    owned_paths=update_flow.owned_paths,
+                    _ready_module=lambda: SimpleNamespace(clear_pending_reboot=lambda _v: None, mark_pending_reboot=lambda _v: None),
+                    update_flow=update_flow, update_install=update_flow.update_install, update_state=update_state,
+                    os=os, _notice=lambda *_a, **_kw: None, REBOOT_TITLE="", REBOOT_BODY="", FAILED_TITLE="", FAILED_BODY="",
+                )
+                update_restart_results.handle_results(stub_restart, new_prep, str(self.folder))
+                self.assertTrue((moved / "project.blend").is_file(), "handle_results + clean must preserve user file")
+                # P2-2: successful result.txt is consumed once so future launches never reset newer failure counts!
+                self.assertFalse((work / "result.txt").exists())
+                update_state.save(self.folder, update_state.UpdateState(install_failed_version="1.0.2", install_failures=1))
+                update_restart_results.handle_results(stub_restart, new_prep, str(self.folder))
+                self.assertEqual(update_state.load(self.folder).install_failures, 1)
+                new_prep.clean_older("1.0.2")
+                self.assertTrue((moved / "project.blend").is_file(), "clean_older must preserve user file")
+                # P1-1: even if angelo-release-manifest.json is missing, non-empty Linux recovery dirs stay protected!
+                (moved / release_manifest.MANIFEST_NAME).unlink(missing_ok=True)
+                self.assertFalse(update_flow.remove_previous(work, new_root))
+                new_prep.clean()
+                self.assertTrue((moved / "project.blend").is_file(), "missing manifest must not drop user-file guard")
+                # Removing all user/unverified files allows normal cleanup to delete the whole folder cleanly.
+                shutil.rmtree(moved)
+                moved.mkdir()
+                (work / "result.txt").write_text("status=installed\nstep=swap\nversion=1.0.1\n")
+                update_restart_results.handle_results(stub_restart, new_prep, str(self.folder))
+                self.assertFalse(work.exists())
+        # P1-1: incomplete staging unpack (no manifest, no result.txt, not named by previous.txt) cleans up normally.
+        inc_work = self.folder / "updates" / "1.0.0"
+        (inc_work / "staged" / "Angelo-1.0.0-linux-x64").mkdir(parents=True, exist_ok=True)
+        (inc_work / "staged" / "Angelo-1.0.0-linux-x64" / "partial.bin").write_bytes(b"half")
+        self.assertEqual(new_prep.clean(keep=set()), ["1.0.0"])
+        self.assertFalse(inc_work.exists())
+
+        # Round 11 P1-1a: staged/ user file with result.txt and NEITHER manifest NOR previous.txt survives launch 1 AND launch 2!
+        w_st = self.folder / "updates" / "1.0.1"
+        shutil.rmtree(w_st, ignore_errors=True)
+        (w_st / "staged" / "Angelo-1.0.0-linux-x64").mkdir(parents=True)
+        (w_st / "staged" / "Angelo-1.0.0-linux-x64" / "project.blend").write_text("user-work")
+        (w_st / "result.txt").write_text("status=installed\nstep=swap\nversion=1.0.1\n")
+        update_restart_results.handle_results(stub_restart, new_prep, str(self.folder))
+        self.assertFalse((w_st / "result.txt").exists(), "result.txt consumed once on launch 1")
+        self.assertTrue((w_st / update_flow.PRESERVED_RECOVERY_FILE).is_file())
+        self.assertTrue((w_st / "staged" / "Angelo-1.0.0-linux-x64" / "project.blend").is_file())
+        # Launch 2 (with result.txt already consumed!): clean() must STILL preserve user file!
+        update_restart_results.handle_results(stub_restart, new_prep, str(self.folder))
+        self.assertTrue((w_st / "staged" / "Angelo-1.0.0-linux-x64" / "project.blend").is_file(), "launch 2 must still preserve user file")
+        shutil.rmtree(w_st)
+
+        # Round 12 P1-1: durable recovery protection covers ALL receipt versions, statuses, and marker write errors!
+        # (a) Newer running version (1.0.2) launching with an older (1.0.1) recovery receipt must preserve on launch 1 & 2.
+        stub_102 = SimpleNamespace(**{**stub_restart.__dict__,
+                                      "app_version": SimpleNamespace(current=lambda: "1.0.2", parse=app_version.parse, display=app_version.display)})
+        prep_102 = update_flow.Preparer(self.folder / "updates", "1.0.2", "linux-x64", str(new_root / "angelo"),
+                                        fetch=lambda *_a, **_kw: None, log=lambda *a: None, mirror="")
+        (w_st / "staged" / "Angelo-1.0.0-linux-x64").mkdir(parents=True)
+        (w_st / "staged" / "Angelo-1.0.0-linux-x64" / "project.blend").write_text("user-work-older")
+        (w_st / "result.txt").write_text("status=installed\nstep=swap\nversion=1.0.1\n")
+        update_restart_results.handle_results(stub_102, prep_102, str(self.folder))
+        self.assertTrue((w_st / update_flow.PRESERVED_RECOVERY_FILE).is_file())
+        self.assertTrue((w_st / "staged" / "Angelo-1.0.0-linux-x64" / "project.blend").is_file(), "newer app must preserve older recovery on launch 1")
+        update_restart_results.handle_results(stub_102, prep_102, str(self.folder))
+        self.assertTrue((w_st / "staged" / "Angelo-1.0.0-linux-x64" / "project.blend").is_file(), "newer app must preserve older recovery on launch 2")
+        shutil.rmtree(w_st)
+        # (b) Older running version (1.0.0) launching with a newer (1.0.1) failed receipt must preserve through re-prepare.
+        user_file.unlink()   # Clean root again so support() is valid for re-prepare attempt.
+        stub_100 = SimpleNamespace(**{**stub_restart.__dict__,
+                                      "app_version": SimpleNamespace(current=lambda: "1.0.0", parse=app_version.parse, display=app_version.display)})
+        (w_st / "staged" / "Angelo-1.0.0-linux-x64").mkdir(parents=True)
+        (w_st / "staged" / "Angelo-1.0.0-linux-x64" / "project.blend").write_text("user-work-newer")
+        (w_st / "result.txt").write_text("status=failed\nstep=move_new\nversion=1.0.1\n")
+        update_restart_results.handle_results(stub_100, preparer, str(self.folder))
+        self.assertFalse((w_st / "result.txt").exists())
+        self.assertTrue((w_st / update_flow.PRESERVED_RECOVERY_FILE).is_file())
+        with self.assertRaises(update_flow.PrepareError) as caught_reprep:
+            preparer.prepare(SimpleNamespace(version="1.0.1"), update_feed.Download(URL, "a" * 64, 1000))
+        self.assertEqual(caught_reprep.exception.code, "unsupported:modified")
+        self.assertTrue((w_st / "staged" / "Angelo-1.0.0-linux-x64" / "project.blend").is_file(), "re-prepare must never delete recovery user file")
+        shutil.rmtree(w_st)
+        # (c) Matching version where marker creation raises OSError must retain BOTH result.txt and work folder across launches.
+        (w_st / "staged" / "Angelo-1.0.0-linux-x64").mkdir(parents=True)
+        (w_st / "staged" / "Angelo-1.0.0-linux-x64" / "project.blend").write_text("user-work-err")
+        (w_st / "result.txt").write_text("status=installed\nstep=swap\nversion=1.0.1\n")
+        real_write_text = Path.write_text
+        def _fail_marker(self_path, *a, **kw):
+            if self_path.name == update_flow.PRESERVED_RECOVERY_FILE:
+                raise OSError("disk full")
+            return real_write_text(self_path, *a, **kw)
+        with mock.patch.object(Path, "write_text", _fail_marker):
+            update_restart_results.handle_results(stub_restart, new_prep, str(self.folder))
+        self.assertTrue((w_st / "result.txt").exists(), "failed marker write must keep result.txt")
+        self.assertTrue((w_st / "staged" / "Angelo-1.0.0-linux-x64" / "project.blend").is_file())
+        # Launch 2 (marker write succeeds now): marker created, result.txt consumed, user file preserved!
+        update_restart_results.handle_results(stub_restart, new_prep, str(self.folder))
+        self.assertTrue((w_st / update_flow.PRESERVED_RECOVERY_FILE).is_file())
+        self.assertFalse((w_st / "result.txt").exists())
+        self.assertTrue((w_st / "staged" / "Angelo-1.0.0-linux-x64" / "project.blend").is_file())
+        # Round 17 P1-1: Single transient EIO during directory/marker lstat must fail closed (never delete user files
+        # during re-preparation or startup cleanup!).
+        import errno as _errno
+        staged_rec = w_st / "staged" / "Angelo-1.0.0-linux-x64"
+        real_lstat = os.lstat
+        for fault_target in (staged_rec, w_st / "staged", w_st / update_flow.PRESERVED_RECOVERY_FILE, w_st / "previous"):
+            with self.subTest(r17_eio_reprepare=fault_target.name):
+                fired = [False]
+                def _once_eio(p, *a, _tgt=fault_target, _f=fired, **kw):
+                    if not _f[0] and Path(p) == _tgt:
+                        _f[0] = True
+                        raise OSError(_errno.EIO, "transient I/O error")
+                    return real_lstat(p, *a, **kw)
+                with mock.patch("angelo_agent.update_flow.os.lstat", side_effect=_once_eio):
+                    with self.assertRaises(update_flow.PrepareError) as caught_eio:
+                        preparer.prepare(SimpleNamespace(version="1.0.1"), update_feed.Download(URL, "a" * 64, 1000))
+                self.assertEqual(caught_eio.exception.code, "unsupported:modified")
+                self.assertTrue((staged_rec / "project.blend").is_file(), "transient EIO must not wipe staged user file")
+        # Startup handle_results() with result.txt and transient EIO on staged_rec must still create marker and preserve!
+        (w_st / update_flow.PRESERVED_RECOVERY_FILE).unlink(missing_ok=True)
+        (w_st / "result.txt").write_text("status=installed\nstep=swap\nversion=1.0.1\n")
+        fired_h = [False]
+        def _once_eio_startup(p, *a, **kw):
+            if not fired_h[0] and Path(p) == staged_rec:
+                fired_h[0] = True
+                raise OSError(_errno.EIO, "transient I/O error")
+            return real_lstat(p, *a, **kw)
+        with mock.patch("angelo_agent.update_flow.os.lstat", side_effect=_once_eio_startup):
+            update_restart_results.handle_results(stub_restart, new_prep, str(self.folder))
+        self.assertTrue((w_st / update_flow.PRESERVED_RECOVERY_FILE).is_file(), "EIO during recovery scan must still preserve")
+        self.assertTrue((staged_rec / "project.blend").is_file())
+        update_restart_results.handle_results(stub_restart, new_prep, str(self.folder))
+        self.assertTrue((staged_rec / "project.blend").is_file(), "launch 2 after EIO must still preserve user file")
+        # Round 18 P1-1: Confirmed Linux recovery containing Contents/Info.plist or a .app-named install folder
+        # never triggers macOS bundle exemptions across launch 1, launch 2, or re-preparation!
+        (staged_rec / "Contents").mkdir(parents=True, exist_ok=True)
+        (staged_rec / "Contents" / "Info.plist").write_text("<plist/>")
+        (staged_rec / "art.blend").write_text("user-art")
+        update_restart_results.handle_results(stub_restart, new_prep, str(self.folder))
+        self.assertTrue((staged_rec / "art.blend").is_file(), "Info.plist inside Linux recovery must not bypass preservation")
+        with self.assertRaises(update_flow.PrepareError) as caught_plist:
+            preparer.prepare(SimpleNamespace(version="1.0.1"), update_feed.Download(URL, "a" * 64, 1000))
+        self.assertEqual(caught_plist.exception.code, "unsupported:modified")
+        self.assertTrue((staged_rec / "art.blend").is_file(), "re-prepare must preserve Linux recovery even with Info.plist")
+        dot_app_prev = w_st / "previous.app"
+        dot_app_prev.mkdir(parents=True, exist_ok=True)
+        (dot_app_prev / "Contents").mkdir(parents=True, exist_ok=True)
+        (dot_app_prev / "Contents" / "Info.plist").write_text("<plist/>")
+        (dot_app_prev / "art.blend").write_text("dot-app-user-art")
+        (w_st / "previous.txt").write_text(str(dot_app_prev) + "\n")
+        self.assertFalse(update_flow.remove_previous(w_st, self.folder / "Angelo.app", family="linux"))
+        self.assertTrue((dot_app_prev / "art.blend").is_file(), "Linux install ending in .app must not bypass user-file guard")
+        # Round 19 P1-1: Linux previous.app stays protected across consecutive launches even if previous.txt is lost or stale.
+        shutil.rmtree(staged_rec)
+        (w_st / "result.txt").write_text("status=installed\nstep=swap\nversion=1.0.1\n")
+        update_restart_results.handle_results(stub_restart, new_prep, str(self.folder))
+        self.assertTrue((dot_app_prev / "art.blend").is_file())
+        for bad_prev in (None, "", "/relocated/old/previous.app\n"):
+            if bad_prev is None: (w_st / "previous.txt").unlink(missing_ok=True)
+            else: (w_st / "previous.txt").write_text(bad_prev)
+            update_restart_results.handle_results(stub_restart, new_prep, str(self.folder))
+            self.assertTrue((dot_app_prev / "art.blend").is_file(), "Linux previous.app must survive missing/stale previous.txt")
+        shutil.rmtree(w_st)
+
+        # Round 11 P1-1b: cached preparation becomes invalid if work/previous holds protected user files.
+        ready2 = preparer.prepare(SimpleNamespace(version="1.0.1"), update_feed.Download(URL, "a" * 64, 1000))
+        self.assertTrue(preparer.still_valid(ready2))
+        (Path(ready2.work) / "previous").mkdir(parents=True, exist_ok=True)
+        (Path(ready2.work) / "previous" / "project.blend").write_text("saved")
+        self.assertFalse(preparer.still_valid(ready2))
+        self.assertIsNone(preparer.recall("1.0.1"))
+        # Swap script contract: checks unlisted entries before touching $root and never rm -rf's existing $previous.
+        script = (Path(update_flow.__file__).parent / "update_helpers/install_update_linux.sh").read_text()
+        self.assertIn('root_clean "$root" || finish failed modified', script)
+        self.assertNotIn('rm -rf "$previous"', script)
+
 
 class InstallerInputTests(unittest.TestCase):
     def test_family_inputs_and_start(self):
@@ -448,6 +651,14 @@ class ScriptTests(LinuxCase):
         result = self.run_script(999999)
         self.assertEqual((result["status"], result["step"]), ("aborted", "another_instance"))
         self.assertEqual(self.marker(), "old")
+
+    def test_unlisted_user_file_in_root_blocks_swap(self):
+        user_file = self.root / "project.blend"
+        user_file.write_text("user work")
+        result = self.run_script(999999)
+        self.assertEqual((result["status"], result["step"]), ("failed", "modified"))
+        self.assertEqual(self.marker(), "old")
+        self.assertTrue(user_file.is_file())
 
 
 if __name__ == "__main__":

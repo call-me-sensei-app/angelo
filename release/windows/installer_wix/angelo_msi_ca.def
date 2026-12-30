@@ -1,0 +1,3 @@
+LIBRARY angelo_msi_ca
+EXPORTS
+    CheckAngeloLocks

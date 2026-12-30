@@ -870,7 +870,11 @@ Restart to Update
 
 ``update_restart.begin``, on the main thread:
 
-1. the work guard and the other-copy check (above);
+1. the work guard, asynchronously asking an idle warm CLI background daemon
+   to exit off the main thread when its endpoint file exists (refusing to
+   proceed if the daemon is busy or remains alive, and cancelling immediately
+   if the person chooses Later, Skip, or loads another file), and the
+   other-copy check (above);
 2. the cheap check of the prepared update (``Preparer.still_valid``);
 3. unsaved changes: **"Save changes before restarting?"**, an Angelo card over
    the 3D view naming the file, the images with unsaved pixels and asset
@@ -1003,13 +1007,15 @@ version and, on Windows, Windows Installer's exit code, plus
   ``Angelo.exe`` does not; a process whose path cannot be read counts by name
   when it is this user's or its owner is unknown; when PowerShell cannot answer,
   any ``Angelo.exe`` of this user counts), checks the MSI's SHA-256 against the feed's
-  again (``certutil``), then ``msiexec /i <msi> /qb!- /norestart ALLUSERS=2
+  again (``certutil``), then ``msiexec /i <msi> /qb /norestart ALLUSERS=2
   MSIINSTALLPERUSER=1 MSIRESTARTMANAGERCONTROL=Disable REBOOT=ReallySuppress
   INSTALL_ROOT="<install folder>" /l*v install.log`` (Windows Installer's own
-  progress bar, no Cancel), waiting for another installation in progress (exit
-  code 1618) up to ten minutes. Exit code 3010 (``ERROR_SUCCESS_REBOOT_REQUIRED``:
-  a file in use, such as the thumbnail handler Explorer holds, is replaced when
-  Windows next starts) is installed, recorded with ``reboot=required``. If Angelo
+  basic progress bar, allowing interactive Retry/Cancel lock prompts), waiting
+  for another installation in progress (exit code 1618) up to ten minutes and
+  re-checking running copies before each retry. Exit code 3010
+  (``ERROR_SUCCESS_REBOOT_REQUIRED``: a file in use, such as the thumbnail
+  handler Explorer holds, is replaced when Windows next starts) is installed,
+  recorded with ``reboot=required``. If Angelo
   has not quit after ten minutes, either
   script stops without relaunching anything (Angelo itself stops an installer
   that did not report within 15 seconds). Windows Installer replaces the installation as
@@ -1155,7 +1161,18 @@ The MSI is one package for both install contexts (``WIX.template.in``:
   all users, updates installed by the administrator (Angelo only tells).
 
 CPack records the folder (``ARPINSTALLLOCATION``), which is how Angelo
-recognises its own install. An Angelo installed for all users by an earlier build is not upgraded
+recognises its own install. ``WIX.template.in`` also searches ``HKCU``
+(``ANGELO_INSTALL_ROOT_USER``) so manual upgrades of a per-user install in a
+custom folder keep that folder, and runs a native Win32 pre-check
+(``angelo_msi_ca.dll`` ``CheckAngeloLocks``) before ``InstallValidate`` using
+Windows Restart Manager, physical file identity, and per-user NTFS checks to
+report locking processes (such as an external MCP ``python.exe`` from an
+earlier build) or folder permission failures cleanly (showing Retry/Cancel when
+interactive UI is available and failing with log diagnostics in silent or
+non-modal runs, without forcibly terminating active work). ``sitecustomize.py``
+also closes ``.angelo_bytecode.pak`` immediately after each read on every
+platform and checks the archive's file identity before serving cached chunks.
+An Angelo installed for all users by an earlier build is not upgraded
 by a per-user install (Windows Installer keeps the contexts apart): uninstall it
 first. Angelo's own validation scripts install with ``ALLUSERS=1``, so they keep
 checking the Program Files install.

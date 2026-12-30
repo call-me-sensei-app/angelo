@@ -38,6 +38,7 @@ rem EOF before any tasklist/msiexec/relaunch operation; no frame means no swap.
 if errorlevel 1 exit /b 1
 
 set /a waited=0
+set /a tries=0
 :wait
 tasklist /FI "PID eq %ANGELO_UPDATE_PID%" /FI "IMAGENAME eq %ANGELO_UPDATE_EXECUTABLE%" /NH 2>nul | find /I "%ANGELO_UPDATE_EXECUTABLE%" >nul
 if errorlevel 1 goto install
@@ -73,18 +74,17 @@ if not errorlevel 1 goto verified
 set "status=failed" & set "code=digest"
 goto finish
 :verified
-set /a tries=0
-:retry
-start "" /wait msiexec.exe /i "%ANGELO_UPDATE_MSI%" /qb!- /norestart ALLUSERS=2 MSIINSTALLPERUSER=1 MSIRESTARTMANAGERCONTROL=Disable REBOOT=ReallySuppress INSTALL_ROOT="%ANGELO_UPDATE_ROOT%" /l*v "%dir%\install.log"
+start "" /wait msiexec.exe /i "%ANGELO_UPDATE_MSI%" /qb /norestart ALLUSERS=2 MSIINSTALLPERUSER=1 MSIRESTARTMANAGERCONTROL=Disable REBOOT=ReallySuppress INSTALL_ROOT="%ANGELO_UPDATE_ROOT%" /l*v "%dir%\install.log"
 set "code=%errorlevel%"
-rem 1618: another installation is running; wait for it, up to ten minutes.
+rem 1618: another installation is running; wait for it, up to ten minutes, re-checking other copies before retrying.
 if "%code%"=="1618" if %tries% LSS 20 (
     set /a tries+=1
     ping -n 31 127.0.0.1 >nul
-    goto retry
+    goto install
 )
 set "status=failed"
 if "%code%"=="0" set "status=installed"
+if "%code%"=="1602" set "status=aborted"
 if "%code%"=="3010" (set "status=installed" & set "reboot=required")
 
 :finish

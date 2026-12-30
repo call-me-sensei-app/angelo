@@ -117,13 +117,18 @@ def _reached(current, line):
 
 
 def cached_feed(state, keys, now_utc=None):
-    """The last good feed, verified again now; None when there is none or it no longer verifies."""
+    """The last good feed, verified again now against the rollback floor; None when none or it no longer verifies."""
     if not state.envelope:
         return None
     try:
-        return update_feed.open_feed(state.envelope.encode("utf-8"), keys, now_utc, last_sequence=0)
+        return update_feed.open_feed(state.envelope.encode("utf-8"), keys, now_utc, last_sequence=state.last_sequence)
     except update_feed.FeedError:
         return None
+
+
+def _decision(state):
+    return (state.decision_revision, state.skipped_version, state.skipped_line, state.skipped_recommended,
+            state.accepted_line, state.snoozed_version, state.snoozed_until)
 
 
 class Checker:
@@ -137,17 +142,33 @@ class Checker:
         self.platform = update_feed.platform_key() if platform is None else platform
         self.policy = policy or managed_policy.current()
         self.explicit_offline, self.environ = explicit_offline, environ
+        self._initial_state = None
+        self._last_saved_revision = -1
 
     def state(self):
         return update_state.load(self.directory)
 
-    def _change(self, **fields):
+    def strict_state(self):
+        return update_state.load_strict(self.directory)
+
+    def _change(self, *, decision=False, expected_revision=None, **fields):
         """Apply field changes to the freshly loaded state under the lock (never overwrites a newer choice)."""
-        with _LOCK:
-            state = self.state()
-            for name, value in fields.items():
-                setattr(state, name, value)
-            return update_state.save(self.directory, state)
+        self._last_saved_revision = -1
+        try:
+            with _LOCK, update_state.state_lock(self.directory):
+                state = self.strict_state()
+                if expected_revision is not None and state.decision_revision != expected_revision:
+                    return False
+                for name, value in fields.items():
+                    setattr(state, name, value)
+                if decision:
+                    state.decision_revision += 1
+                if not update_state.save(self.directory, state):
+                    return False
+                self._last_saved_revision = state.decision_revision
+                return True
+        except (update_state.LockBusyError, update_state.StateReadError, PermissionError):
+            return False
 
     def _result(self, feed, state, manual, now):
         offer = update_feed.offer_for(feed, self.current, self.platform, state.accepted_line)
@@ -172,35 +193,61 @@ class Checker:
 
     def pending(self):
         """The stored offer without any network (the status bar after a restart): a ``Result``."""
-        if disabled_reason(self.policy, self.state(), True):
+        try:
+            state = self.strict_state()
+        except update_state.StateReadError:
+            return Result(CURRENT)
+        if disabled_reason(self.policy, state, True):
             return Result(DISABLED, detail="policy")
-        state = self.state()
         feed = cached_feed(state, self.keys)
         return self._result(feed, state, False, self.clock()) if feed else Result(CURRENT)
 
-    def check(self, manual=False):
+    def check(self, manual=False, *, initial_state=None):
         """Fetch, verify and decide. Blocking; call it from a worker thread. Never raises."""
-        state = self.state()
+        baseline = initial_state if initial_state is not None else self._initial_state
+        self._initial_state = None
+        try:
+            state = self.strict_state()
+        except update_state.StateReadError:
+            return Result(FAILED, detail="state_unreadable")
         reason = disabled_reason(self.policy, state, manual, self.explicit_offline)
         if reason:
             return Result(OFFLINE if reason == "offline_mode" else DISABLED, detail=reason)
         if not self.keys:
             return Result(UNAVAILABLE, detail="no_keys")
+        before = _decision(baseline if baseline is not None else state)
         now = self.clock()
-        result, changes = self._fetch_and_decide(state, now, manual)
-        if state.accepted_line and _reached(self.current, state.accepted_line):
-            changes["accepted_line"] = ""   # That yes is spent: going back later asks again.
+        result, changes, feed = self._fetch_and_decide(state, now, manual)
         failed = result.kind not in {UPDATE, CURRENT}
-        changes.update(last_attempt=now, failures=state.failures + 1 if failed else 0)
-        if manual and result.kind == UPDATE:
-            # A manual look starts over.
-            changes.update(skipped_version="", skipped_line="", skipped_recommended=False, snoozed_version="",
-                           snoozed_until=0.0)
-        self._change(**changes)
+        try:
+            with _LOCK, update_state.state_lock(self.directory):
+                latest = self.strict_state()
+                raced = _decision(latest) != before
+                stale_feed = feed is not None and feed.sequence < latest.last_sequence
+                if latest.accepted_line and _reached(self.current, latest.accepted_line):
+                    changes["accepted_line"] = ""   # That yes is spent: going back later asks again.
+                changes.update(last_attempt=now, failures=latest.failures + 1 if failed else 0)
+                if stale_feed:
+                    for key in ("envelope", "etag", "last_sequence", "last_success"):
+                        changes.pop(key, None)
+                elif manual and result.kind == UPDATE and not raced:
+                    # A manual look starts over unless the person made a newer decision while it was in flight.
+                    changes.update(skipped_version="", skipped_line="", skipped_recommended=False, snoozed_version="",
+                                   snoozed_until=0.0)
+                for name, value in changes.items():
+                    setattr(latest, name, value)
+                update_state.save(self.directory, latest)
+                if stale_feed:
+                    fresh = cached_feed(latest, self.keys)
+                    result = self._result(fresh, latest, False, now) if fresh is not None else Result(FAILED, detail="rollback")
+                elif feed is not None and raced:
+                    result = self._result(feed, latest, False, now)
+        except (update_state.LockBusyError, update_state.StateReadError, PermissionError):
+            return Result(FAILED, detail="busy")
         return result
 
     def _fetch_and_decide(self, state, now, manual):
-        """``(Result, state fields to store)``."""
+        """``(Result, state fields to store, verified Feed or None)``."""
         headers = {"Accept": "application/json"}
         if state.etag and state.envelope:
             headers["If-None-Match"] = state.etag
@@ -210,25 +257,25 @@ class Checker:
             kind = OFFLINE if error.kind in {app_http.OFFLINE, app_http.TIMEOUT} else FAILED
             feed = urlsplit(feed_url(self.policy, self.environ))
             return Result(kind, detail=error.kind, untrusted_origin="%s://%s" % (feed.scheme, feed.netloc)
-                          if getattr(error, "untrusted", False) else ""), {}
+                          if getattr(error, "untrusted", False) else ""), {}, None
         if response.status == 304 and state.envelope:
             raw, etag = state.envelope.encode("utf-8"), state.etag
         elif response.status == 200:
             raw, etag = response.body, response.headers.get("etag", "")[:200]
         else:
-            return Result(FAILED, detail="http_%d" % response.status), {}
+            return Result(FAILED, detail="http_%d" % response.status), {}, None
         try:
             feed = update_feed.open_feed(raw, self.keys, datetime.fromtimestamp(now, timezone.utc), state.last_sequence)
         except update_feed.FeedError as error:
-            return Result(FAILED, detail=error.code), {}
+            return Result(FAILED, detail=error.code), {}, None
         stored = dict(last_success=now, last_sequence=max(state.last_sequence, feed.sequence), etag=etag,
                       envelope=raw.decode("utf-8", "replace"))
-        return self._result(feed, state, manual, now), stored
+        return self._result(feed, state, manual, now), stored, feed
 
     def snooze(self, offer):
         """"Later": the notice returns in 3 days (a critical release, in 1)."""
         seconds = SNOOZE_CRITICAL if offer.critical else SNOOZE
-        return self._change(snoozed_version=offer.release.version, snoozed_until=self.clock() + seconds)
+        return self._change(decision=True, snoozed_version=offer.release.version, snoozed_until=self.clock() + seconds)
 
     def skip(self, offer):
         """"Skip this version", or "Stay on Angelo 1.0" for a newer line: that line's later releases stay quiet too.
@@ -236,14 +283,30 @@ class Checker:
         if offer.critical:
             return self.snooze(offer)
         if offer.choice:
-            line, stayed = update_feed.line_of(offer.release.version), self.state().skipped_line
-            newest = max(line, stayed, key=lambda item: update_feed.line_key(item) or (0, 0))
-            return self._change(skipped_line=newest, accepted_line="", skipped_recommended=offer.release.recommended)
-        return self._change(skipped_version=offer.release.version)
+            self._last_saved_revision = -1
+            line = update_feed.line_of(offer.release.version)
+            try:
+                with _LOCK, update_state.state_lock(self.directory):
+                    state = self.strict_state()
+                    lk, sk = update_feed.line_key(line), update_feed.line_key(state.skipped_line)
+                    if lk and (not sk or lk > sk):
+                        state.skipped_line, state.skipped_recommended = line, offer.release.recommended
+                    else:
+                        state.skipped_recommended = state.skipped_recommended or offer.release.recommended
+                    state.accepted_line = ""
+                    state.decision_revision += 1
+                    if not update_state.save(self.directory, state):
+                        return False
+                    self._last_saved_revision = state.decision_revision
+                    return True
+            except (update_state.LockBusyError, update_state.StateReadError, PermissionError):
+                return False
+        return self._change(decision=True, skipped_version=offer.release.version)
 
-    def accept(self, offer):
+    def accept(self, offer, *, expected_revision=None):
         """The person chose to move to a newer line: from here on Angelo prepares its updates like any other."""
-        return self._change(accepted_line=update_feed.line_of(offer.release.version), skipped_line="",
+        return self._change(decision=True, expected_revision=expected_revision,
+                            accepted_line=update_feed.line_of(offer.release.version), skipped_line="",
                             skipped_recommended=False, snoozed_version="", snoozed_until=0.0)
 
     def tell_line(self, news):

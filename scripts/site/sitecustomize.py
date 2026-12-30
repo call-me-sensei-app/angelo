@@ -143,11 +143,14 @@ def _angelo_shipped_bytecode(version_folder):
     # Optional packed shipped-bytecode archive (<version_folder>/.angelo_bytecode.pak, format ANGBC01):
     # consolidates thousands of small __pycache__/*.pyc files into chunked zlib/lzma blocks while keeping
     # every .py source file intact on disk (tracebacks, inspect.getsource, tracked-scripts). Opened via
-    # io.open_code so PEP 578 confinement audits the archive path like any loose .pyc file.
+    # io.open_code so PEP 578 confinement audits the archive path like any loose .pyc file, and closed
+    # immediately after each read so long-running processes (GUI, MCP, CLI daemon) never hold a file lock
+    # across in-place upgrades on Windows.
     pak_path = os.path.join(version_folder, ".angelo_bytecode.pak")
     pak_lock = _thread.allocate_lock()
-    pak_state = [0, None, None, None, {}]  # [init_flag (0=uninit, 1=ready, -1=absent/bad), fh, chunks, entries, lru]
-    pak_codecs = [None, None]  # [zlib_decompress, lzma_decompress]
+    # [init_flag (0=uninit, 1=ready, -1=absent/bad/stale), sig, chunks, entries, lru, generation]
+    pak_state = [0, None, None, None, {}, 0]
+    pak_codecs = [None, None]  # [zlib_decompress, LZMADecompressor]
     win32 = sys.platform == "win32"
 
     def _pak_key(rel):
@@ -155,74 +158,107 @@ def _angelo_shipped_bytecode(version_folder):
             rel = rel.replace("\\", "/")
         return rel.lower() if win32 else rel
 
+    def _pak_identity(fh):
+        fstat = getattr(os, "fstat", None)
+        if fstat is None:
+            return None
+        st = fstat(fh.fileno())
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+    def _pak_stat_sig():
+        stat_fn = getattr(os, "stat", None)
+        if stat_fn is None:
+            return None
+        st = stat_fn(pak_path)
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+    def _pak_invalidate(gen):
+        with pak_lock:
+            if pak_state[5] == gen:
+                pak_state[0] = -1
+                pak_state[4].clear()
+                pak_state[5] = gen + 1
+
     def _pak_load():
         if pak_state[0] != 0:
             return pak_state[0] == 1
+        # Perform imports and audited file I/O outside pak_lock to prevent reentrant deadlocks.
         if not os.path.isfile(pak_path):
-            pak_state[0] = -1
+            with pak_lock:
+                if pak_state[0] == 0:
+                    pak_state[0] = -1
             return False
         try:
             import zlib
-        except Exception:
-            pak_state[0] = -1
-            return False
-        with pak_lock:
-            if pak_state[0] != 0:
-                return pak_state[0] == 1
-            fh = None
-            try:
-                pak_codecs[0] = zlib.decompress
-                fh = io.open_code(pak_path)
+            with io.open_code(pak_path) as fh:
+                sig = _pak_identity(fh)
+                if sig is None:
+                    raise OSError("pak identity unavailable")
                 header = fh.read(24)
                 if len(header) != 24 or header[:8] != b"ANGBC01\x00":
                     raise ValueError("bad pak magic")
                 index_offset, index_comp_len, chunk_count = struct.unpack("<QII", header[8:24])
                 fh.seek(index_offset)
-                index_raw = zlib.decompress(fh.read(index_comp_len))
-                pos = 0
-                (tag_len,) = struct.unpack_from("<H", index_raw, pos)
+                index_comp = fh.read(index_comp_len)
+                if len(index_comp) != index_comp_len:
+                    raise ValueError("truncated pak index")
+                if _pak_identity(fh) != sig:
+                    raise ValueError("pak replaced during load")
+            if _pak_stat_sig() != sig:
+                raise ValueError("pak stat identity mismatch")
+            index_raw = zlib.decompress(index_comp)
+            pos = 0
+            (tag_len,) = struct.unpack_from("<H", index_raw, pos)
+            pos += 2
+            pak_tag = index_raw[pos:pos + tag_len].decode("utf-8")
+            pos += tag_len
+            if pak_tag != cache_tag:
+                raise ValueError("cache_tag mismatch")
+            unpack_from = struct.unpack_from
+            (idx_chunks,) = unpack_from("<I", index_raw, pos)
+            pos += 4
+            if idx_chunks != chunk_count:
+                raise ValueError("chunk_count mismatch")
+            chunks = []
+            for _ in range(chunk_count):
+                chunks.append(unpack_from("<QIB", index_raw, pos))
+                pos += 13
+            (entry_count,) = unpack_from("<I", index_raw, pos)
+            pos += 4
+            entries = {}
+            for _ in range(entry_count):
+                (plen,) = unpack_from("<H", index_raw, pos)
                 pos += 2
-                pak_tag = index_raw[pos:pos + tag_len].decode("utf-8")
-                pos += tag_len
-                if pak_tag != cache_tag:
-                    raise ValueError("cache_tag mismatch")
-                unpack_from = struct.unpack_from
-                (idx_chunks,) = unpack_from("<I", index_raw, pos)
-                pos += 4
-                if idx_chunks != chunk_count:
-                    raise ValueError("chunk_count mismatch")
-                chunks = []
-                for _ in range(chunk_count):
-                    chunks.append(unpack_from("<QIB", index_raw, pos))
-                    pos += 13
-                (entry_count,) = unpack_from("<I", index_raw, pos)
-                pos += 4
-                entries = {}
-                for _ in range(entry_count):
-                    (plen,) = unpack_from("<H", index_raw, pos)
-                    pos += 2
-                    rel = index_raw[pos:pos + plen].decode("utf-8")
-                    pos += plen
-                    cid, off, length = unpack_from("<HII", index_raw, pos)
-                    pos += 10
-                    if cid >= chunk_count:
-                        raise ValueError("bad chunk id")
-                    if "\\" in rel:
-                        rel = rel.replace("\\", "/")
-                    entries[rel.lower() if win32 else rel] = (cid, off, length)
-                pak_state[1] = fh
+                rel = index_raw[pos:pos + plen].decode("utf-8")
+                pos += plen
+                cid, off, length = unpack_from("<HII", index_raw, pos)
+                pos += 10
+                if cid >= chunk_count:
+                    raise ValueError("bad chunk id")
+                if "\\" in rel:
+                    rel = rel.replace("\\", "/")
+                entries[rel.lower() if win32 else rel] = (cid, off, length)
+            try:
+                if _pak_stat_sig() != sig:
+                    return False
+            except OSError:
+                return False
+            with pak_lock:
+                if pak_state[0] != 0:
+                    return pak_state[0] == 1
+                pak_codecs[0] = zlib.decompress
+                pak_state[1] = sig
                 pak_state[2] = chunks
                 pak_state[3] = entries
+                pak_state[5] += 1
                 pak_state[0] = 1
                 return True
-            except Exception:
-                if fh is not None:
-                    try:
-                        fh.close()
-                    except OSError:
-                        pass
-                pak_state[0] = -1
-                return False
+        except Exception:
+            with pak_lock:
+                if pak_state[0] == 0:
+                    pak_state[0] = -1
+                    pak_state[4].clear()
+            return False
 
     def _pak_read(source_path):
         if pak_state[0] == -1:
@@ -237,21 +273,51 @@ def _angelo_shipped_bytecode(version_folder):
             if not real_norm.startswith(root):
                 return None
             rel = real_norm[root_len:]
-        entry = pak_state[3].get(_pak_key(rel))
-        if entry is None:
-            return None
-        cid, off, length = entry
+        key = _pak_key(rel)
         lru = pak_state[4]
-        raw = None
-        codec = 0
         with pak_lock:
-            chunk = lru.get(cid)
-            if chunk is None:
+            if pak_state[0] != 1:
+                return None
+            entry = pak_state[3].get(key)
+            if entry is None:
+                return None
+            cid, off, length = entry
+            expected_sig = pak_state[1]
+            gen = pak_state[5]
+            chunk = lru.pop(cid, None)
+            if chunk is not None:
+                lru[cid] = chunk
+            else:
                 c_off, c_len, codec = pak_state[2][cid]
-                fh = pak_state[1]
-                fh.seek(c_off)
-                raw = fh.read(c_len)
-        if chunk is None:
+        if chunk is not None:
+            # Verify archive identity even on cache hits so sealed mode never serves stale cached bytecode.
+            try:
+                live_sig = _pak_stat_sig()
+            except OSError:
+                live_sig = None
+            if live_sig is None or live_sig != expected_sig:
+                _pak_invalidate(gen)
+                return None
+            with pak_lock:
+                if pak_state[0] != 1 or pak_state[5] != gen:
+                    return None
+        else:
+            try:
+                with io.open_code(pak_path) as fh:
+                    if _pak_identity(fh) != expected_sig:
+                        _pak_invalidate(gen)
+                        return None
+                    fh.seek(c_off)
+                    raw = fh.read(c_len)
+                    if _pak_identity(fh) != expected_sig:
+                        _pak_invalidate(gen)
+                        return None
+            except (OSError, AttributeError, ValueError, io.UnsupportedOperation):
+                _pak_invalidate(gen)
+                return None
+            if len(raw) != c_len:
+                _pak_invalidate(gen)
+                return None
             if codec == 0:
                 chunk = raw
             elif codec == 1:
@@ -260,10 +326,24 @@ def _angelo_shipped_bytecode(version_folder):
                 if pak_codecs[1] is None:
                     import _lzma
                     pak_codecs[1] = _lzma.LZMADecompressor
-                chunk = pak_codecs[1]().decompress(raw)
+                dec = pak_codecs[1]()
+                chunk = dec.decompress(raw)
+                if not dec.eof or dec.unused_data:
+                    return None
             else:
                 return None
+            # Re-verify the live path before publishing decoded chunks so atomic archive replacement
+            # during a cold read can never populate the LRU or return stale bytecode.
+            try:
+                live_sig = _pak_stat_sig()
+            except OSError:
+                live_sig = None
+            if live_sig is None or live_sig != expected_sig:
+                _pak_invalidate(gen)
+                return None
             with pak_lock:
+                if pak_state[0] != 1 or pak_state[5] != gen:
+                    return None
                 if cid not in lru:
                     if len(lru) >= 32:
                         del lru[next(iter(lru))]

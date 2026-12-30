@@ -142,6 +142,9 @@ if(WIN32)
   set(CPACK_WIX_UI_DIALOG ${CMAKE_SOURCE_DIR}/release/windows/installer_wix/WIX_UI_DIALOG.png)
   set(CPACK_WIX_EXTRA_SOURCES ${CMAKE_SOURCE_DIR}/release/windows/installer_wix/WixUI_Angelo.wxs)
   set(CPACK_WIX_UI_REF "WixUI_Angelo")
+  # Embed native Win32 lock/permission pre-check custom action DLL (`angelo_msi_ca.dll`) into the MSI.
+  list(APPEND CPACK_WIX_CANDLE_EXTRA_FLAGS
+    "-dANGELO_MSI_CA_DLL=${CMAKE_BINARY_DIR}/release/windows/installer_wix/angelo_msi_ca.dll")
   # High (LZX21) CAB compression matches macOS ULMO and Linux tar.xz LZMA downloads.
   set(CPACK_WIX_LIGHT_EXTRA_FLAGS -dcl:high)
 

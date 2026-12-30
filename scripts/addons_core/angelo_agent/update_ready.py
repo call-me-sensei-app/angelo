@@ -46,6 +46,10 @@ _restarting = None   # The version a restart is installing.
 _support_reason = None             # "" when this install can replace itself (``_support``); None: not asked yet.
 _install_failures = ("", 0)        # (version, failed installations in a row), from ``updates.json``.
 _accepted_line = ""                # The newer release line the person chose to move to, from ``updates.json``.
+_accepted_line_unsaved = ""        # Session-only acceptance kept only when writing ``updates.json`` failed.
+_accepted_line_unsaved_rev = -1    # Persisted decision_revision when _accepted_line_unsaved was recorded.
+_unsaved_stay = None               # (line, recommended, offer) when persisting Stay failed (retried opportunistically).
+_unsaved_skips = {}                # version -> offer when persisting ordinary Skip failed.
 
 
 def directory():
@@ -64,33 +68,25 @@ def upgrade_code():
     try:
         import angelo_identity
         return angelo_identity.data()["windows"]["msi_upgrade_code"]
-    except (ImportError, KeyError, TypeError):
-        return ""
-
+    except (ImportError, KeyError, TypeError): return ""
 
 def _flow():
     from . import update_flow
     return update_flow
 
-
 def _restart_module():
     from . import update_restart
     return update_restart
 
-
 def background_allowed():
-    """Whether Angelo may download on its own now: automatic checks on, no policy against them, not offline."""
     from . import update_ui
     return update_ui.automatic_allowed()
-
 
 def preparer():
     """This install's ``Preparer``, or None when there is nowhere to keep updates."""
     root = directory()
-    if root is None:
-        return None
-    return _flow().Preparer(root, app_version.current(), update_feed.platform_key(), bpy.app.binary_path,
-                                upgrade_code())
+    if root is None: return None
+    return _flow().Preparer(root, app_version.current(), update_feed.platform_key(), bpy.app.binary_path, upgrade_code())
 
 
 def _support():
@@ -104,68 +100,142 @@ def _support():
         _support_reason = reason
     return _support_reason
 
+def refresh_support():
+    global _support_reason
+    _support_reason = None
+    return _support()
+
+def _stayed_in(state, offer):
+    from . import update_check
+    return bool(state.skipped_line) and update_check._stayed(state, offer)
+
+def sync_unsaved(state):
+    global _accepted_line, _accepted_line_unsaved, _accepted_line_unsaved_rev
+    if not _accepted_line_unsaved: return
+    stayed, unsaved = update_feed.line_key(state.skipped_line), update_feed.line_key(_accepted_line_unsaved)
+    if state.accepted_line or state.decision_revision != _accepted_line_unsaved_rev or (stayed and unsaved and unsaved <= stayed):
+        if _accepted_line == _accepted_line_unsaved: _accepted_line = state.accepted_line
+        _accepted_line_unsaved, _accepted_line_unsaved_rev = "", -1
+
+def record_unsaved_skip(selected):
+    global _accepted_line, _accepted_line_unsaved, _accepted_line_unsaved_rev, _unsaved_stay
+    if selected.critical: return
+    if selected.choice:
+        line = update_feed.line_of(selected.release.version)
+        lk, sk = update_feed.line_key(line), (_unsaved_stay and update_feed.line_key(_unsaved_stay[0]))
+        if lk and (not sk or lk > sk): _unsaved_stay = (line, bool(selected.release.recommended), selected)
+        elif _unsaved_stay is not None:
+            _unsaved_stay = (_unsaved_stay[0], _unsaved_stay[1] or bool(selected.release.recommended), selected)
+        _accepted_line, _accepted_line_unsaved, _accepted_line_unsaved_rev = "", "", -1
+    else: _unsaved_skips[selected.release.version] = selected
+
+def flush_unsaved_decisions(instance=None):
+    global _unsaved_stay
+    if _unsaved_stay is None and not _unsaved_skips: return
+    if instance is None:
+        from . import update_ui; instance = update_ui.checker()
+    if _unsaved_stay is not None and instance.skip(_unsaved_stay[2]): _unsaved_stay = None
+    for ver, off in list(_unsaved_skips.items()):
+        if instance.skip(off): _unsaved_skips.pop(ver, None)
+
+def session_declined(offer):
+    if offer is None or offer.critical: return False
+    if offer.choice:
+        if _unsaved_stay is None: return False
+        lk, sk = update_feed.line_key(update_feed.line_of(offer.release.version)), update_feed.line_key(_unsaved_stay[0])
+        return bool(lk and sk and lk <= sk) and (_unsaved_stay[1] or not offer.release.recommended)
+    return offer.release.version in _unsaved_skips
+
+def _effective_accepted(state, offer=None):
+    sync_unsaved(state)
+    if _unsaved_stay is not None:
+        ak, sk = update_feed.line_key(state.accepted_line), update_feed.line_key(_unsaved_stay[0])
+        if ak and sk and ak <= sk: return ""
+    if offer is not None and session_declined(offer): return ""
+    if state.accepted_line: return state.accepted_line
+    return _accepted_line_unsaved if _accepted_line_unsaved and (offer is None or not _stayed_in(state, offer)) else ""
 
 def _load_install_failures():
     global _install_failures, _accepted_line
-    state = update_state.load(_state_directory())
+    try: state = update_state.load_strict(_state_directory())
+    except update_state.StateReadError: _accepted_line = ""; return
     _install_failures = (state.install_failed_version, state.install_failures)
-    _accepted_line = state.accepted_line or _accepted_line   # A yes this session outlives an unwritable state folder.
+    _accepted_line = _effective_accepted(state)   # Keeps a session-only yes only when save genuinely failed.
 
-
-def automatic(offer):
-    """"" when Angelo can install ``offer`` itself, else the reason (``update_card.WHY_MANUAL`` keys, "manual", or
-    "choice" for a newer line that only waits for the person's yes).
-
-    Reads only what ``consider`` and ``tick`` cached, so the card may call it while it is laid out.
-    """
+def automatic(offer, state=None):
+    """'' when Angelo can install ``offer`` itself, else the reason (cached unless a fresh ``state`` is supplied)."""
     if (offer is None or offer.download is None or not offer.release.automatic_install
             or not update_feed.installable(offer.download.url)):
         return "manual"
     version = offer.release.version
-    if _install_failures[0] == version and _install_failures[1] >= INSTALL_ATTEMPTS:
-        return "failed"
+    failures = (state.install_failed_version, state.install_failures) if state is not None else _install_failures
+    if failures[0] == version and failures[1] >= INSTALL_ATTEMPTS: return "failed"
     failure = _failed.get(version)
-    if failure is not None and not failure[1]:
-        return "failed"
-    if _support_reason:
-        return _support_reason
-    if not offer.choice or update_feed.line_of(version) == _accepted_line:
-        return ""
+    if failure is not None and not failure[1]: return "failed"
+    if _support_reason: return _support_reason
+    accepted = _effective_accepted(state, offer) if state is not None else _accepted_line
+    stayed = offer.choice and ((state is not None and _stayed_in(state, offer)) or session_declined(offer))
+    if not stayed and (not offer.choice or update_feed.line_of(version) == accepted): return ""
     from . import update_ui
     return "manual" if update_ui.explicit_offline() else "choice"   # In offline mode the person is sent to the download.
-
 
 def _state_directory():
     from . import update_ui
     return update_ui.directory()
 
-
 def _handle_results_once():
-    """The previous session's installer result, read before anything decides about an update."""
     global _results_handled
-    if _results_handled:
-        return
+    if _results_handled: return
     _results_handled = True
     instance = preparer()
     if instance is not None:
-        try:   # Once (the flag is set first): every caller (timers, consider(), operators) is behind this.
-            _restart_module().handle_results(instance, _state_directory())
-        except Exception:   # Cleanup at launch must never end a timer or an operator: logged, start-up goes on.
-            traceback.print_exc()
-
+        try: _restart_module().handle_results(instance, _state_directory())
+        except Exception: traceback.print_exc()
 
 def _supersede(version):
-    """Forget everything about versions older than ``version``: a newer release replaces them, whether or not
-    Angelo can install the newer one itself (an older download running for it is stopped)."""
     global _job
-    newer = app_version.parse(version)
+    newer, dropped = app_version.parse(version), False
     for table in (_failed, _offers, _ready):
         for old in [v for v in table if app_version.parse(v) < newer]:
-            table.pop(old, None)
+            table.pop(old, None); dropped = True
     with _lock:
         job = _job
         if job is not None and app_version.parse(job["version"]) < newer:
-            job["cancel"].set()
+            job["cancel"].set(); _job = None; dropped = True
+    if dropped:
+        from . import update_restart_phase; update_restart_phase.end_live()
+
+_pending_reboot = set()   # Versions installed with reboot=required that have not yet booted after restart.
+
+def mark_pending_reboot(version): _pending_reboot.add(version); _ready.pop(version, None)
+def clear_pending_reboot(version): _pending_reboot.discard(version)
+def is_pending_reboot(version): return version in _pending_reboot
+
+def pending_reboot_for(offer):
+    _handle_results_once(); _load_install_failures()
+    return offer is not None and target(offer).release.version in _pending_reboot
+
+
+def ready_matches_offer(ready, chosen):
+    """Whether ``ready`` matches the exact version and feed payload digest authorized by ``chosen``."""
+    if ready is None or chosen is None or ready.version != chosen.release.version or chosen.download is None:
+        return False
+    digest = chosen.download.sha256
+    if ready.family == "windows":
+        return bool(digest) and ready.fingerprint == digest
+    return bool(digest) and bool(ready.download_sha256) and ready.download_sha256 == digest
+
+
+def clear_for_current():
+    """Feed now reports this version is current: cancel any pending restart, download, or staged ready entry."""
+    global _job
+    from . import update_restart_phase
+    update_restart_phase.end_live()
+    for table in (_ready, _offers):
+        table.clear()
+    with _lock:
+        if _job is not None:
+            _job["cancel"].set()
             _job = None
 
 
@@ -174,18 +244,35 @@ def consider(offer, manual=False):
 
     ``manual``: the person asked (Check for Updates…); otherwise only when automatic checks are allowed.
     """
+    global _job
     _handle_results_once()
     _support()
     _load_install_failures()
     chosen = target(offer)
     version = chosen.release.version
-    if offer.own_skipped and chosen is offer and not manual:
+    if offer.own_skipped and chosen is offer:
         return False   # The person skipped this update; the newer line beside it still shows.
     if chosen is offer:
         _supersede(version)
-    if automatic(chosen):
-        _ready.pop(version, None)   # A release the feed (or a later failure) took out of automatic install.
+    if version in _pending_reboot:
         return False
+    from . import update_ui
+    flush_unsaved_decisions()
+    try: state = update_state.load_strict(_state_directory())
+    except update_state.StateReadError: return False
+    if (automatic(chosen, state=state) or (not chosen.choice and (state.skipped(version, chosen.critical) or session_declined(chosen)))
+            or ((state.envelope or state.last_sequence > 0) and not update_ui._persisted_offer_authorizes(chosen))):
+        forget(version); _offers.pop(version, None)
+        with _lock:
+            if _job is not None and _job["version"] == version:
+                _job["cancel"].set(); _job = None
+        return False
+    if version in _ready and not ready_matches_offer(_ready[version], chosen):
+        forget(version)   # Same-version respin: discard the superseded payload and re-prepare.
+    with _lock:
+        if _job is not None and _job["version"] == version and _job.get("sha256") != chosen.download.sha256:
+            _job["cancel"].set()
+            _job = None
     _offers[version] = offer
     if not manual and not background_allowed():
         return version in _ready
@@ -208,20 +295,26 @@ def target(offer):
 
 
 def accept(offer, whole=None):
-    """The person said yes to a newer line (``offer``, in the card's offer ``whole``): prepare it now, as Check for
-    Updates… would. A prepared update of their own line stays; a running one stops and is prepared again if they
-    change their mind (``update_ui.decide``) or the newer line can't be prepared (the next check)."""
-    global _accepted_line
+    global _accepted_line, _accepted_line_unsaved, _accepted_line_unsaved_rev, _unsaved_stay
     from . import update_ui
-    update_ui.checker().accept(offer)
-    _accepted_line = update_feed.line_of(offer.release.version)   # Also when the state folder can't be written.
-    consider(whole or offer, manual=True)
+    _support()
+    selected = whole or offer
+    outcome, rev = update_ui.offer_authorizes(selected, chosen=offer, allow_choice=True, persist_accept=True)
+    if outcome == "stale": return False
+    line = update_feed.line_of(offer.release.version)
+    _unsaved_stay = None
+    _accepted_line = line
+    _accepted_line_unsaved, _accepted_line_unsaved_rev = (("", -1) if outcome == "saved" else (line, rev))
+    consider(selected, manual=True)
+    return True
 
 
 def withdraw(offer):
     """The person stays off a newer line: nothing of it runs, comes back or stays on disk."""
-    global _accepted_line, _job
-    _accepted_line = ""
+    global _accepted_line, _accepted_line_unsaved, _accepted_line_unsaved_rev, _job
+    from . import update_restart_phase
+    update_restart_phase.end_live()
+    _accepted_line, _accepted_line_unsaved, _accepted_line_unsaved_rev = "", "", -1
     version = offer.release.version
     for table in (_failed, _ready):
         table.pop(version, None)
@@ -236,16 +329,15 @@ def withdraw(offer):
             job["cancel"].set()
             _job = None
     instance = preparer()
-    if instance is not None:
+    if instance is not None and not is_pending_reboot(version):
         def forget():   # Off the main thread: a stage is gigabytes. A worker still writing there removes it as it stops.
             instance.forget(version, unless=lambda: _wanted(version))
         threading.Thread(target=forget, name="angelo-update-forget", daemon=True).start()
 
 
 def _wanted(version):
-    """Whether ``version`` is being prepared or ready again (the person said yes again before its removal ran)."""
     job = _job
-    return version in _ready or (job is not None and job["version"] == version)
+    return version in _ready or version in _pending_reboot or (job is not None and job["version"] == version)
 
 
 def _start(offer):
@@ -253,8 +345,8 @@ def _start(offer):
     if _job is not None and _job["thread"].is_alive():
         _job["cancel"].set()   # A newer version supersedes the one being prepared.
     flow, instance, cancel = _flow(), preparer(), threading.Event()
-    job = {"version": offer.release.version, "phase": "downloading", "done": 0, "total": offer.download.size,
-           "result": None, "cancel": cancel, "clean": not offer.choice}   # A yes can be taken back: the own update stays.
+    job = {"version": offer.release.version, "sha256": offer.download.sha256, "phase": "downloading", "done": 0,
+           "total": offer.download.size, "result": None, "cancel": cancel, "clean": not offer.choice}   # A yes can be taken back: the own update stays.
 
     def progress(done, total):
         with _lock:
@@ -282,50 +374,42 @@ def _start(offer):
 
 
 def phase(offer):
-    """``notify``, ``downloading``, ``preparing``, ``ready`` or ``restarting`` for the card."""
     version = offer.release.version
-    if _restarting == version:
-        return "restarting"
-    if version in _ready:
-        return "ready"
+    if _restarting == version: return "restarting"
+    if version in _ready and not automatic(offer) and ready_matches_offer(_ready[version], offer): return "ready"
     with _lock:
-        if _job is not None and _job["version"] == version and _job["result"] is None:
-            return _job["phase"]
+        if _job is not None and _job["version"] == version and _job["result"] is None: return _job["phase"]
     return "notify"
-
 
 def progress(offer):
     with _lock:
-        if _job is not None and _job["version"] == offer.release.version:
-            return _job["done"], _job["total"]
+        if _job is not None and _job["version"] == offer.release.version: return _job["done"], _job["total"]
     return 0, 0
 
-
-def unsupported_reason(offer):
-    return automatic(offer) if phase(offer) == "notify" else ""
-
-
-def wait_reason():
-    return _wait
-
+def unsupported_reason(offer): return automatic(offer) if phase(offer) == "notify" else ""
+def wait_reason(): return _wait
 
 def ready_for(offer):
-    return offer is not None and target(offer).release.version in _ready
-
+    if offer is None: return False
+    chosen = target(offer)
+    return not automatic(chosen) and ready_matches_offer(_ready.get(chosen.release.version), chosen)
 
 def restart(offer, host):
-    _restart_module().begin(offer, _ready.get(target(offer).release.version), host)
-
+    from . import update_ui
+    chosen = target(offer)
+    ready = _ready.get(chosen.release.version)
+    if not (ready_matches_offer(ready, chosen) and update_ui.offer_authorizes(offer, chosen=chosen, ready=ready)):
+        if host is not None: host.close("superseded")
+        return
+    _restart_module().begin(offer, ready, host)
 
 def set_restarting(version):
     global _restarting
-    _restarting = version
-    card_host.refresh("update")
-
+    _restarting = version; card_host.refresh("update")
 
 def forget(version):
-    """Drop a prepared update that can no longer be installed (its stage changed): it is prepared again."""
-    _ready.pop(version, None)
+    from . import update_restart_phase
+    update_restart_phase.end_live(); _ready.pop(version, None)
 
 
 def _collect():
@@ -338,6 +422,14 @@ def _collect():
         _job = None
     version, result = job["version"], job["result"]
     if isinstance(result, _flow().Ready):
+        try: state = update_state.load_strict(_state_directory())
+        except update_state.StateReadError: return None
+        sync_unsaved(state)
+        current = _offers.get(version)
+        chosen = current and target(current)
+        if chosen is not None and (chosen.release.version != version or automatic(chosen, state=state)
+                                   or not ready_matches_offer(result, chosen)):
+            return None
         _ready[version] = result
         _failed.pop(version, None)
         instance = preparer()
@@ -356,57 +448,49 @@ def _show_card(version):
     from . import update_ui
     offer = _offers.get(version)
     if offer is None or card_host.is_active("update"):
-        card_host.refresh("update")
-        return
+        card_host.refresh("update"); return
     state = update_ui.checker().state()
-    if state.skipped(version, offer.critical) or state.snoozed(version, time.time()):
-        return
+    if state.skipped(version, offer.critical) or state.snoozed(version, time.time()): return
     update_ui.show_notice(offer)
-
 
 def tick():
     """Called from ``update_ui.tick`` once a second while Angelo runs in a window."""
     global _agent_busy, _wait
     if not _results_handled:
-        _handle_results_once()
-        _load_install_failures()
-    # What a restart would interrupt matters only while an update is being prepared (throttling) or is ready.
+        _handle_results_once(); _load_install_failures()
+    flush_unsaved_decisions()
     reasons = work_guard.reasons() if (_job is not None or _ready) else []
-    _agent_busy = "agent" in reasons
-    wait = reasons[0] if reasons else ""
-    if wait != _wait:
-        _wait = wait
-        card_host.refresh("update")
+    _agent_busy, wait = "agent" in reasons, (reasons[0] if reasons else "")
+    if wait != _wait: _wait = wait; card_host.refresh("update")
     finished = _collect()
     if finished is not None:
-        _show_card(finished)
+        _show_card(finished); from . import update_ui; update_ui.redraw_status()
+    elif _job is not None: card_host.refresh("update")
+    if _failed and _job is None:
         from . import update_ui
-        update_ui.redraw_status()
-    elif _job is not None:
-        card_host.refresh("update")
-    for version, (code, transient, when, attempts) in list(_failed.items()):
-        offer = _offers.get(version)
-        offer = offer and target(offer)
-        if (transient and offer is not None and offer.release.version == version and _job is None
-                and time.time() >= when + RETRY_AFTER[min(attempts, 3) - 1] and background_allowed()):
-            _start(offer)
-
+        try: state = update_state.load_strict(_state_directory())
+        except update_state.StateReadError: state = None
+        for version, (code, transient, when, attempts) in (list(_failed.items()) if state is not None else ()):
+            if not transient: continue
+            offer = _offers.get(version)
+            offer = offer and target(offer)
+            if offer is None or offer.release.version != version: continue
+            try:
+                blocked = (bool(automatic(offer, state=state)) or (not offer.choice and (state.skipped(version, offer.critical) or session_declined(offer)))
+                           or (bool(state.envelope or state.last_sequence > 0) and not update_ui._persisted_offer_authorizes(offer, raise_busy=True)))
+            except (update_state.LockBusyError, update_state.StateReadError, PermissionError): continue
+            if blocked: _failed.pop(version, None); _offers.pop(version, None); continue
+            if time.time() >= when + RETRY_AFTER[min(attempts, 3) - 1] and background_allowed(): _start(offer); break
 
 def register():
-    global _job, _agent_busy, _wait, _results_handled, _restarting, _support_reason, _install_failures, _accepted_line
+    global _job, _agent_busy, _wait, _results_handled, _restarting, _support_reason, _install_failures, _accepted_line, _accepted_line_unsaved, _accepted_line_unsaved_rev, _unsaved_stay
     _job, _agent_busy, _wait, _results_handled, _restarting = None, False, "", False, None
-    _support_reason, _install_failures, _accepted_line = None, ("", 0), ""
-    _ready.clear()
-    _failed.clear()
-    _offers.clear()
-
+    _support_reason, _install_failures, _accepted_line, _accepted_line_unsaved, _accepted_line_unsaved_rev, _unsaved_stay = None, ("", 0), "", "", -1, None
+    for table in (_ready, _failed, _offers, _pending_reboot, _unsaved_skips): table.clear()
 
 def unregister():
     global _job
-    with _lock:
-        job, _job = _job, None
-    if job is not None:
-        job["cancel"].set()   # The partial download stays and resumes at the next launch.
+    with _lock: job, _job = _job, None
+    if job is not None: job["cancel"].set()   # The partial download stays and resumes at the next launch.
     restart = sys.modules.get(__package__ + ".update_restart")   # Loaded only once an update was offered.
-    if restart is not None:
-        restart.unregister()   # A Save As watch or settle in progress ends with every handler and timer it added.
+    if restart is not None: restart.unregister()   # A Save As watch or settle in progress ends cleanly.

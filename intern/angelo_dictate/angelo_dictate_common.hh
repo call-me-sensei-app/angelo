@@ -14,7 +14,7 @@
 
 namespace angelo_dictate {
 
-inline constexpr const char *kHelperVersion = "4.0.2";
+inline constexpr const char *kHelperVersion = "4.0.3";
 
 struct Config {
   bool show_version = false;

@@ -58,6 +58,21 @@
         <UIRef Id="$(var.CPACK_WIX_UI_REF)" />
 
         <?include "properties.wxi"?>
+        <!-- CPack's generated properties.wxi only searches HKLM for InstallLocation; also search HKCU so
+             manual upgrades of a per-user install in a custom folder (e.g. C:\Angelo) keep that folder.
+             AppSearch target properties must be public (uppercase) in WiX 3 (CNDL0012). -->
+        <Property Id="ANGELO_INSTALL_ROOT_USER" Secure="yes">
+            <RegistrySearch Id="FindInstallLocationUser"
+                            Root="HKCU"
+                            Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\[WIX_UPGRADE_DETECTED]"
+                            Name="InstallLocation"
+                            Type="raw"
+                            Win64="yes" />
+        </Property>
+        <SetProperty Id="INSTALL_ROOT"
+                     Value="[ANGELO_INSTALL_ROOT_USER]"
+                     After="AppSearch"
+                     Sequence="first">NOT INSTALL_ROOT AND ANGELO_INSTALL_ROOT_USER</SetProperty>
         <UI>
             <Publish Dialog="ExitDialog" 
                 Control="Finish" 
@@ -70,6 +85,16 @@
         <SetProperty Id="REINSTALLMODE" Value="amus" Before="FindRelatedProducts" Sequence="first">NOT REINSTALLMODE</SetProperty>
         
         <UIRef Id="WixUI_ErrorProgressText" />
+        <?ifdef ANGELO_MSI_CA_DLL?>
+        <!-- Native immediate Win32 custom action checking locks (Restart Manager + physical file identity)
+             and NTFS permissions before InstallValidate, without forcibly terminating user processes. -->
+        <Binary Id="AngeloMsiCA" SourceFile="$(var.ANGELO_MSI_CA_DLL)" />
+        <CustomAction Id="CheckAngeloLocks"
+                      BinaryKey="AngeloMsiCA"
+                      DllEntry="CheckAngeloLocks"
+                      Execute="immediate"
+                      Return="check" />
+        <?endif?>
         <CustomAction Id="LaunchBrowser"
              ExeCommand="explorer.exe &quot;@ANGELO_URL_WELCOME@?utm_source=@ANGELO_PRODUCT_SLUG@-$(var.CPACK_PACKAGE_VERSION)-installer-msi&quot;"
              Directory="INSTALL_ROOT"
@@ -108,6 +133,9 @@
                       ExeCommand="--unregister"
                       Return="ignore" />
         <InstallExecuteSequence>
+            <?ifdef ANGELO_MSI_CA_DLL?>
+            <Custom Action="CheckAngeloLocks" Before="InstallValidate">(WIX_UPGRADE_DETECTED OR Installed OR INSTALL_ROOT) AND NOT UPGRADINGPRODUCTCODE</Custom>
+            <?endif?>
             <Custom Action="RegisterAngelo" After="InstallFiles">ALLUSERS="1" AND NOT REMOVE="ALL"</Custom>
             <Custom Action="RegisterAngeloUser" After="RegisterAngelo">NOT ALLUSERS="1" AND NOT REMOVE="ALL"</Custom>
             <!-- https://stackoverflow.com/questions/320921/how-to-add-a-wix-custom-action-that-happens-only-on-uninstall-via-msi -->

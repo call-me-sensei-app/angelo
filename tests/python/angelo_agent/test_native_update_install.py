@@ -159,9 +159,10 @@ class WindowsScriptContractTests(unittest.TestCase):
         text = raw.decode("ascii")
         for name in ("PID", "EXECUTABLE", "MSI", "SHA256", "ROOT", "DIR", "VERSION", "RELAUNCH", "OPEN", "INVOCATION"):
             self.assertIn("ANGELO_UPDATE_" + name, text)
-        for flag in ("/qb!-", "/norestart", "ALLUSERS=2", "MSIINSTALLPERUSER=1", "MSIRESTARTMANAGERCONTROL=Disable",
+        for flag in ("/qb ", "/norestart", "ALLUSERS=2", "MSIINSTALLPERUSER=1", "MSIRESTARTMANAGERCONTROL=Disable",
                      "REBOOT=ReallySuppress", 'INSTALL_ROOT="%ANGELO_UPDATE_ROOT%"'):
             self.assertIn(flag, text)
+        self.assertNotIn("/qb!-", text, "/qb!- suppresses modal Retry/Cancel prompts from CheckAngeloLocks")
         install = text.index('start "" /wait msiexec.exe')
         self.assertLess(text.index('mkdir "%dir%\\helper.lock"'), text.index("[IO.File]::WriteAllText"),
                         "one installer at a time, and it says it runs before it waits")
@@ -172,12 +173,91 @@ class WindowsScriptContractTests(unittest.TestCase):
         self.assertIn('findstr /i /x /c:"%ANGELO_UPDATE_SHA256%"', text,
                       "matched as a whole line, whatever else the command processor prints")
         self.assertIn('/FI "USERNAME eq %USERDOMAIN%\\%USERNAME%"', text, "only this user's copies count")
+        self.assertLess(text.index("set /a tries=0"), text.index(":wait"), "retry counter initialized before :install")
+        self.assertIn("goto install", text[text.index('if "%code%"=="1618"'):],
+                      "1618 retry re-checks other running copies before invoking msiexec again")
         relaunches = [line.strip() for line in text.splitlines() if line.strip().startswith('start "" ') and
                       "%relaunch%" in line]
         self.assertTrue(relaunches)
         for line in relaunches:
             self.assertIn('/D "%home%"', line, "the new version never starts in the update folder it deletes")
         self.assertIn('set "home=%%~dpr."', text, "its own folder: the launcher's")
+
+    def test_windows_msi_template_checks_locks_natively_and_remembers_per_user_folder(self):
+        import xml.etree.ElementTree as ET
+        root = Path(__file__).resolve().parents[3]
+        packaging = (root / "build_files/cmake/packaging.cmake").read_text(encoding="utf-8")
+        self.assertIn("-dANGELO_MSI_CA_DLL=", packaging)
+        self.assertNotIn("WixUtilExtension", packaging, "no fragile PowerShell QuietExec action")
+
+        ca_src = (root / "release/windows/installer_wix/angelo_msi_ca.cc").read_text(encoding="utf-8")
+        ca_def = (root / "release/windows/installer_wix/angelo_msi_ca.def").read_text(encoding="utf-8")
+        ca_cmake = (root / "release/windows/installer_wix/CMakeLists.txt").read_text(encoding="utf-8")
+        for needle in ("CheckAngeloLocks", "RmStartSession", "RmRegisterResources", "RmGetList",
+                       "MsiGetProductInfoExW", "INSTALLPROPERTY_INSTALLLOCATION", "MB_RETRYCANCEL",
+                       "if (choice == IDCANCEL)", "ERROR_INSTALL_USEREXIT", "ERROR_ACCESS_DENIED",
+                       "agent-runtime\\\\codex.exe", "probe[1]", ".angelo_bytecode.pak",
+                       "struct RootTarget", "check_dest_create && target.is_dest", "is_version_dir_name",
+                       "ERROR_NO_MORE_FILES", "Directory enumeration failed", "Directory enumeration ended early",
+                       "enum class PathPresence", "probe_path_attr", "ERROR_PATH_NOT_FOUND",
+                       "root_errors", "state == PathPresence::File || !per_machine",
+                       "unexpected directory at archive path", "run_preflight_pass"):
+            self.assertIn(needle, ca_src)
+        retry_loop = ca_src.index("for (;;)")
+        self.assertIn("run_preflight_pass(", ca_src[retry_loop:], "IDRETRY must re-collect roots and recheck destination")
+        self.assertNotIn("TerminateProcess", ca_src, "MSI custom action must never force-kill user work")
+        self.assertNotIn('MsiGetPropertyW(hInstall, name, L""', ca_src, "must pass writable buffer under /permissive-")
+        self.assertNotIn('get_msi_property(hInstall, L"REMOVE")', ca_src,
+                         "must not rely on REMOVE=ALL before InstallValidate")
+        self.assertIn("CheckAngeloLocks", ca_def)
+        self.assertIn("Rstrtmgr.lib", ca_cmake)
+        self.assertIn("Msi.lib", ca_cmake)
+        self.assertIn("MSVC_RUNTIME_LIBRARY", ca_cmake)
+        for cfg in ("RELEASE", "RELWITHDEBINFO", "MINSIZEREL", "DEBUG"):
+            self.assertIn(f'RUNTIME_OUTPUT_DIRECTORY_{cfg} "${{CMAKE_BINARY_DIR}}/release/windows/installer_wix"',
+                          ca_cmake)
+        cmd_text = (HELPERS / "install_update_windows.cmd").read_text(encoding="ascii")
+        self.assertIn('if "%code%"=="1602" set "status=aborted"', cmd_text)
+
+        raw = (root / "release/windows/installer_wix/WIX.template.in").read_bytes()
+        self.assertIn(b"\r\n", raw, "WiX template keeps Windows line endings")
+        self.assertNotIn(b"\n", raw.replace(b"\r\n", b""), "no bare line feeds")
+        xml_text = raw.decode("utf-8")
+        doc = ET.fromstring(xml_text.encode("utf-8"))
+        ns = {"w": "http://schemas.microsoft.com/wix/2006/wi"}
+
+        # 1. Per-user custom install folder lookup (HKCU) uses an UPPERCASE public property (WiX 3 CNDL0012).
+        for prop in doc.findall(".//w:Property[w:RegistrySearch]", ns):
+            pid = prop.attrib["Id"]
+            self.assertEqual(pid, pid.upper(), f"AppSearch Property {pid!r} must be uppercase (WiX 3 CNDL0012)")
+        user_prop = doc.find(".//w:Property[@Id='ANGELO_INSTALL_ROOT_USER']", ns)
+        self.assertIsNotNone(user_prop)
+        self.assertEqual(user_prop.attrib.get("Secure"), "yes")
+        search = user_prop.find("w:RegistrySearch[@Id='FindInstallLocationUser']", ns)
+        self.assertIsNotNone(search)
+        self.assertEqual((search.attrib["Root"], search.attrib["Name"], search.attrib["Type"], search.attrib["Win64"]),
+                         ("HKCU", "InstallLocation", "raw", "yes"))
+        set_root = doc.find(".//w:SetProperty[@Id='INSTALL_ROOT']", ns)
+        self.assertIsNotNone(set_root)
+        self.assertEqual((set_root.attrib["Value"], set_root.attrib["After"], set_root.attrib["Sequence"]),
+                         ("[ANGELO_INSTALL_ROOT_USER]", "AppSearch", "first"))
+        self.assertEqual((set_root.text or "").strip(), "NOT INSTALL_ROOT AND ANGELO_INSTALL_ROOT_USER")
+
+        # 2. Native Win32 lock/permission pre-check runs before InstallValidate (no WixQuietExec64 / PowerShell).
+        self.assertNotIn("WixQuietExec64", xml_text)
+        self.assertNotIn("Stop-Process", xml_text)
+        binary = doc.find(".//w:Binary[@Id='AngeloMsiCA']", ns)
+        self.assertIsNotNone(binary)
+        self.assertEqual(binary.attrib["SourceFile"], "$(var.ANGELO_MSI_CA_DLL)")
+        ca = doc.find(".//w:CustomAction[@Id='CheckAngeloLocks']", ns)
+        self.assertIsNotNone(ca)
+        self.assertEqual((ca.attrib["BinaryKey"], ca.attrib["DllEntry"], ca.attrib["Execute"], ca.attrib["Return"]),
+                         ("AngeloMsiCA", "CheckAngeloLocks", "immediate", "check"))
+        seq = doc.find(".//w:InstallExecuteSequence/w:Custom[@Action='CheckAngeloLocks']", ns)
+        self.assertIsNotNone(seq)
+        self.assertEqual(seq.attrib["Before"], "InstallValidate")
+        self.assertEqual((seq.text or "").strip(),
+                         "(WIX_UPGRADE_DETECTED OR Installed OR INSTALL_ROOT) AND NOT UPGRADINGPRODUCTCODE")
 
 
 class MacScriptContractTests(unittest.TestCase):

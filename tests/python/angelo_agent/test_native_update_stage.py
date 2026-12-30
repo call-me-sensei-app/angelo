@@ -192,7 +192,7 @@ class WindowsSupportTests(unittest.TestCase):
         self.addCleanup(windows_paths.stop)
 
     def test_only_a_per_user_windows_installer_install_updates_itself(self):
-        with mock.patch.object(win.os, "access", return_value=True), \
+        with mock.patch.object(win, "_can_modify_folder", return_value=True), \
                 mock.patch.object(win.os.path, "normcase", side_effect=str.lower), \
                 mock.patch.object(win.os.path, "abspath", side_effect=lambda p: p):
             self.assertEqual(win.support(self.binary, "X", self.products(("{P}", "0", self.root + "\\")))[0], "")
@@ -203,10 +203,64 @@ class WindowsSupportTests(unittest.TestCase):
             def broken(code):
                 raise OSError("no msi.dll")
             self.assertEqual(win.support(self.binary, "X", broken)[0], "location")
-        with mock.patch.object(win.os, "access", return_value=False), \
+        with mock.patch.object(win, "_can_modify_folder", return_value=False), \
                 mock.patch.object(win.os.path, "normcase", side_effect=str.lower), \
                 mock.patch.object(win.os.path, "abspath", side_effect=lambda p: p):
             self.assertEqual(win.support(self.binary, "X", self.products(("{P}", "0", self.root)))[0], "permission")
+
+    def test_win32_can_modify_folder_handles_acls_missing_paths_and_sharing_violations(self):
+        import ctypes
+        temp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, temp, True)
+        sub = temp / "5.3"
+        sub.mkdir()
+        pak = sub / ".angelo_bytecode.pak"
+        pak.write_bytes(b"ANGBC01")
+        invalid = ctypes.c_void_p(-1).value
+        high_handle = (1 << 63) + 0x1234
+
+        def run_case(outcomes):
+            from types import SimpleNamespace
+            closed, last_err = [], [0]
+
+            def fake_create(path, access, share, sec, disp, flags, tmpl):
+                res, err = outcomes.get((path, access), (high_handle, 0))
+                last_err[0] = err
+                return res
+
+            def fake_close(h):
+                closed.append(h)
+                return 1
+
+            fake_kernel = SimpleNamespace(CreateFileW=fake_create, CloseHandle=fake_close)
+            with mock.patch.object(win.os, "name", "nt"), \
+                    mock.patch.object(win.ctypes, "WinDLL", return_value=fake_kernel, create=True), \
+                    mock.patch.object(win.ctypes, "get_last_error", side_effect=lambda: last_err[0], create=True):
+                return win._can_modify_folder(temp), closed
+
+        ok, closed = run_case({})
+        self.assertTrue(ok)
+        self.assertEqual(len(closed), 3)
+        # Missing folder (error 3) or access denied (error 5) fails closed.
+        self.assertFalse(run_case({(str(temp), 0x2): (invalid, 3)})[0])
+        self.assertFalse(run_case({(str(temp), 0x2): (invalid, 5)})[0])
+        # Sharing violation (32) on .angelo_bytecode.pak is a lock, not an ACL failure.
+        self.assertTrue(run_case({(str(pak), 0x00010000): (invalid, 32)})[0])
+        # Denied DELETE on pak succeeds if parent grants FILE_DELETE_CHILD (0x40), else fails.
+        self.assertTrue(run_case({(str(pak), 0x00010000): (invalid, 5), (str(sub), 0x40): (high_handle, 0)})[0])
+        self.assertFalse(run_case({(str(pak), 0x00010000): (invalid, 5), (str(sub), 0x40): (invalid, 5)})[0])
+        # Attribute/access error on pak must fail closed rather than treating the archive as absent.
+        real_lstat = win.os.lstat
+        def _deny_pak_lstat(p):
+            if str(p) == str(pak):
+                raise PermissionError(13, "Access denied", str(p))
+            return real_lstat(p)
+        with mock.patch.object(win.os, "lstat", side_effect=_deny_pak_lstat):
+            self.assertFalse(run_case({})[0])
+        # A directory occupying .angelo_bytecode.pak must also fail closed rather than being ignored.
+        pak.unlink()
+        pak.mkdir()
+        self.assertFalse(run_case({})[0])
 
     def test_related_products_are_read_through_msi_dll(self):
         class Msi:

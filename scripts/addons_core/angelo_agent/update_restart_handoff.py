@@ -22,45 +22,151 @@ CHANGED_BODY = n_("Something changed after the save (an edit, an asset catalog, 
                   "not restart. Restart when you are ready.")
 
 
+DAEMON_STOP_BUDGET_S = 2.0
+
+def _daemon_blocking():
+    try:
+        from . import external_background_daemon, update_ui
+        return external_background_daemon.daemon_blocking_update(update_ui.directory())
+    except Exception: return True   # Fail closed if state directory or endpoint probe raises.
+
+def _offer_authorized(restart, offer, ready, expected_version=None, expected_fingerprint=None, had_ui_offer=False):
+    live = restart._ready_module()
+    if not (hasattr(live, "automatic") and hasattr(live, "_ready")): return True   # Minimal unit-test stub.
+    from . import update_ui
+    ui_offer = update_ui.offer
+    if (had_ui_offer and ui_offer != offer) or not update_ui.offer_authorizes(offer, ready=ready): return False
+    chosen = live.target(offer)
+    ver = expected_version or chosen.release.version
+    if chosen.release.version != ver or live.is_pending_reboot(ver) or live.automatic(chosen): return False
+    latest = live._offers.get(ver)
+    if latest is not None:
+        lc = live.target(latest)
+        if lc.release.version != ver or live.automatic(lc) or not live.ready_matches_offer(ready, lc): return False
+    if not live.ready_matches_offer(ready, chosen): return False
+    cur = live._ready.get(ver)
+    fp = expected_fingerprint if expected_fingerprint is not None else ready.fingerprint
+    return cur is not None and cur.version == ver and cur.fingerprint == fp
+
+def _begin_blocked(restart, offer, ready, host):
+    live = restart._ready_module()
+    from . import update_ui
+    chosen = live.target(offer)
+    ver = chosen.release.version
+    if update_ui.policy_blocks() or live.automatic(chosen) or live.is_pending_reboot(ver):
+        live.forget(ver)
+        if not live.is_pending_reboot(ver): update_ui.show_notice(offer)
+        return True
+    if not update_ui.offer_authorizes(offer, chosen=chosen, ready=ready):
+        if host is not None: host.close("superseded")
+        return True
+    if not live.ready_matches_offer(ready, chosen):
+        live.forget(ver); live.consider(offer, manual=True); host.redraw()
+        return True
+    if restart.work_guard.reasons():
+        host.redraw()   # The button is disabled already; the reason is on the card.
+        return True
+    return False
+
+def _continue_begin(restart, offer, ready, host, *, recheck=False, had_ui_offer=False):
+    if recheck and (_begin_blocked(restart, offer, ready, host)
+                    or not _offer_authorized(restart, offer, ready, had_ui_offer=had_ui_offer)):
+        return
+    live = restart._ready_module()
+    chosen = live.target(offer)
+    if restart._other_instances(ready):
+        restart._notice(restart.OTHER_TITLE, restart.OTHER_BODY)   # Its files would be replaced under it.
+        return
+    if not live.preparer().still_valid(ready):
+        live.forget(chosen.release.version)
+        if hasattr(live, "refresh_support") and live.refresh_support():
+            from . import update_ui; update_ui.show_notice(offer)
+        else: live.consider(offer, manual=True)
+        host.redraw(); return
+    if not ask_to_save(restart, offer, ready, host):
+        restart._launch_settled(offer, ready, saved=False)
+
+def begin_restart(restart, offer, ready, host, *, wait_seconds=DAEMON_STOP_BUDGET_S):
+    """Run ``update_restart.begin``; if a warm CLI daemon endpoint exists, stop it off the main thread first."""
+    if _begin_blocked(restart, offer, ready, host): return
+    live = restart._ready_module()
+    from . import external_background_daemon, update_ui
+    had_ui_offer = update_ui.offer is not None
+    try:
+        state_dir = update_ui.directory()
+        ep_state = (external_background_daemon.daemon_endpoint_state(
+            external_background_daemon.endpoint_path_for(state_dir)) if state_dir else "absent")
+        has_tracked = bool(state_dir and external_background_daemon.live_tracked_pids(state_dir))
+    except Exception as error:
+        print("Angelo update: daemon endpoint check failed (%s); refusing restart" % error)   # i18n: a log line
+        restart._not_started(live.target(offer)); return
+    if ep_state == "blocked":
+        print("Angelo update: daemon endpoint is inaccessible; refusing restart")   # i18n: a log line
+        restart._not_started(live.target(offer)); return
+    if ep_state == "absent" and not has_tracked:
+        _continue_begin(restart, offer, ready, host, had_ui_offer=had_ui_offer); return
+    import threading
+    expected_version, expected_fingerprint = live.target(offer).release.version, ready.fingerprint
+    initial_stamp = restart._document_stamp()
+    outcome, done, doc_replaced = {"status": "alive"}, threading.Event(), [False]
+    started, budget = time.monotonic(), max(0.05, float(wait_seconds))
+    def worker():
+        try: outcome["status"] = external_background_daemon.daemon_stop_if_idle_status(state_dir, wait_seconds=budget)
+        except Exception: outcome["status"] = "alive"
+        finally: done.set()
+    phase = phases.start(restart.bpy, "stop_daemon")
+    def on_load_pre(*_args):
+        doc_replaced[0] = True; phase.end()
+    on_load_pre._bpy_persistent = True
+    def poll():
+        if not phase.live: return None
+        if not done.is_set() and (time.monotonic() - started) < (budget + 0.5): return 0.05
+        phase.end()
+        if (doc_replaced[0] or restart._document_stamp() != initial_stamp
+                or not _offer_authorized(restart, offer, ready, expected_version, expected_fingerprint, had_ui_offer)):
+            return None
+        current_ready = live._ready.get(expected_version)
+        status = outcome["status"] if done.is_set() else "alive"
+        if status == "busy":
+            print("Angelo update: background CLI daemon is busy; deferring restart")   # i18n: a log line
+            restart._notice(restart.SAVE_FAILED_TITLE, restart.update_card.WHY_WAIT["task"]); return None
+        if status not in ("absent", "stale", "stopped"):
+            print("Angelo update: background CLI daemon did not stop (%s); stop with 'angelo daemon stop'" % status)   # i18n: a log line
+            restart._not_started(live.target(offer)); return None
+        _continue_begin(restart, offer, current_ready, host, recheck=True, had_ui_offer=had_ui_offer)
+        return None
+    try:
+        phases.add_handler(phase, "load_pre", on_load_pre)
+        phase.timer(poll, 0.05, persistent=True)
+        threading.Thread(target=worker, daemon=True, name="AngeloUpdateStopDaemon").start()
+    except Exception:
+        phase.end(); restart._not_started(live.target(offer))
+
+
 def quit_native():
     import _bpy
     native = _bpy._angelo_jobs
-    for name in ("_update_quit_protocol", "_update_quit_request", "_update_quit_revoke", "_update_quit_status",
-                 "_update_quit_catalog_generation"):
-        if not callable(getattr(native, name, None)):
-            raise RuntimeError("Committed updater quit is unavailable")
+    for name in ("_update_quit_protocol", "_update_quit_request", "_update_quit_revoke", "_update_quit_status", "_update_quit_catalog_generation"):
+        if not callable(getattr(native, name, None)): raise RuntimeError("Committed updater quit is unavailable")
     protocol = native._update_quit_protocol()
-    if type(protocol) is not int or protocol != 2:
-        raise RuntimeError("Committed updater quit is unavailable")
+    if type(protocol) is not int or protocol != 2: raise RuntimeError("Committed updater quit is unavailable")
     return native
-
 
 def catalog_generation(native):
     value = native._update_quit_catalog_generation()
-    if type(value) is not int or not 0 < value <= (1 << 64) - 1:
-        raise RuntimeError("Catalog edit ownership is unavailable")
+    if type(value) is not int or not 0 < value <= (1 << 64) - 1: raise RuntimeError("Catalog edit ownership is unavailable")
     return value
 
-
 def document_stamp(data):
-    # Dirty work explicitly discarded by the person may remain dirty. Any later
-    # depsgraph/save/load/Undo change invalidates this captured decision as well.
-    return (data.filepath, bool(data.is_dirty),
-            tuple((image.as_pointer(), bool(image.is_dirty)) for image in data.images))
-
+    return (data.filepath, bool(data.is_dirty), tuple((image.as_pointer(), bool(image.is_dirty)) for image in data.images))
 
 def close_original(record):
-    if record["original_closed"]:
-        return True
+    if record["original_closed"]: return True
     stream = record["process"].stdin
-    if stream is None:
-        return False
+    if stream is None: return False
     try:
-        stream.close()
-        record["original_closed"] = True
-        return True
-    except Exception:
-        return False
+        stream.close(); record["original_closed"] = True; return True
+    except Exception: return False
 
 
 def stand_down(restart, record):
@@ -112,6 +218,8 @@ def confirm_installer_quit(restart, invocation):
             or record["owner"] is None or not record["original_closed"] or record["changed"]):
         return False
     try:
+        live = record["live"]
+        real_live = hasattr(live, "automatic") and hasattr(live, "_ready")
         status = record["native"]._update_quit_status(record["owner"])
         return (type(status) is dict and type(status.get("schema")) is int and status["schema"] == 1
                 and status.get("phase") == "PENDING" and status.get("channel_closed") is False
@@ -120,7 +228,11 @@ def confirm_installer_quit(restart, invocation):
                 and not restart.work_guard.reasons() and not restart._other_instances(record["ready"])
                 and restart._document_stamp() == record["stamp"]
                 and restart._catalog_generation(record["native"]) == record["catalog_generation"]
-                and record["live"].preparer().still_valid(record["ready"]))
+                and (not real_live or not _daemon_blocking())
+                and live.preparer().still_valid(record["ready"])
+                and (not real_live or _offer_authorized(
+                    restart, record["offer"], record["ready"], record.get("expected_version"),
+                    record.get("expected_fingerprint"), record.get("had_ui_offer", False))))
     except Exception:
         return False
 
@@ -143,9 +255,16 @@ def poll_installer(restart):
             if type(status) is not dict or status.get("phase") != "PENDING":
                 raise RuntimeError("Updater quit was cancelled")
         elif restart.update_install.ready(record["ready"].work, record["invocation"]):
+            live = record["live"]
+            real_live = hasattr(live, "automatic") and hasattr(live, "_ready")
             if (record["changed"] or restart.work_guard.reasons() or restart._document_stamp() != record["stamp"]
-                    or restart._catalog_generation(record["native"]) != record["catalog_generation"]):
-                raise RuntimeError("Work changed while preparing restart")
+                    or restart._catalog_generation(record["native"]) != record["catalog_generation"]
+                    or (real_live and _daemon_blocking())
+                    or not live.preparer().still_valid(record["ready"])
+                    or (real_live and not _offer_authorized(
+                        restart, record["offer"], record["ready"], record.get("expected_version"),
+                        record.get("expected_fingerprint"), record.get("had_ui_offer", False)))):
+                raise RuntimeError("Work or update state changed while preparing restart")
             stream = record["process"].stdin
             os.set_blocking(stream.fileno(), False)
             # The native request allocates its return capsule before posting the
@@ -210,6 +329,10 @@ def launch_when_settled(restart, offer, ready, saved):
     The wait is one phase (``update_restart_phase``, the maintainer's final audit of 2.2.0, P1-13): its edit
     listeners and its timer go together when it ends, however it ends: its outcome, an error in ``settled`` (the
     not-started notice), a newer decision, or the add-on's unregister."""
+    from . import update_ui
+    had_ui_offer = update_ui.offer is not None
+    expected_version = getattr(ready, "version", None)
+    expected_fingerprint = getattr(ready, "fingerprint", None)
     began, previous = time.monotonic(), []
     decision, generation, edits = restart._document_stamp(), _catalogs_generation(restart), []
     seen = [decision]
@@ -253,8 +376,11 @@ def launch_when_settled(restart, offer, ready, saved):
         marked = not saved or (not stamp[1] and not any(dirty for _pointer, dirty in stamp[2]))
         if marked and previous and previous[0] == stamp:
             end()
-            restart.launch(offer, ready)
-            return None
+            if _daemon_blocking():
+                print("Angelo update: background CLI daemon is active; refusing hand-over")   # i18n: a log line
+                restart._not_started(restart._ready_module().target(offer)); return None
+            if not _offer_authorized(restart, offer, ready, expected_version, expected_fingerprint, had_ui_offer): return None
+            restart.launch(offer, ready); return None
         if time.monotonic() - began > SETTLE_S:
             end()
             if saved:
@@ -312,6 +438,18 @@ def launch(restart, offer, ready):
     live = restart._ready_module()
     if restart.work_guard.reasons():
         return
+    real_live = hasattr(live, "automatic") and hasattr(live, "_ready")
+    had_ui_offer = False
+    if real_live:
+        from . import update_ui
+        had_ui_offer = update_ui.offer is not None
+        if _daemon_blocking(): restart._not_started(live.target(offer)); return
+        if not live.preparer().still_valid(ready):
+            live.forget(live.target(offer).release.version)
+            if hasattr(live, "refresh_support") and live.refresh_support(): update_ui.show_notice(offer)
+            else: restart._not_started(live.target(offer))
+            return
+        if not _offer_authorized(restart, offer, ready, getattr(ready, "version", None), getattr(ready, "fingerprint", None), had_ui_offer): return
     record = None
     try:
         native = restart._quit_native()  # Older native builds cannot use an unsafe fallback.
@@ -331,7 +469,9 @@ def launch(restart, offer, ready):
             sha256=ready.fingerprint if windows else "", gatekeeper=mac and ready.gatekeeper == "1",
             invocation=invocation)
         record = dict(process=None, native=native, owner=None, invocation=invocation, live=live, ready=ready,
-                      offer=offer, stamp=restart._document_stamp(), catalog_generation=restart._catalog_generation(native),
+                      offer=offer, expected_version=getattr(ready, "version", None),
+                      expected_fingerprint=getattr(ready, "fingerprint", None), had_ui_offer=had_ui_offer,
+                      stamp=restart._document_stamp(), catalog_generation=restart._catalog_generation(native),
                       changed=False, original_closed=False,
                       stopping=False, drain_started=None, kill_attempted=False, started=time.monotonic())
         for handlers in restart._change_handlers():

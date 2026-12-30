@@ -97029,3 +97029,35 @@ msgstr "Corrige le texte sombre illisible sur fond sombre dans Angelo Light sur 
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Keep Asset Shelf empty states, Connect links and session end screens legible in both Light and Dark themes, and update the first-launch Light mode note to reflect Light chat and card support."
 msgstr "Assure la lisibilité des états vides de l'étagère d'actifs, des liens de connexion et des écrans de fin de session en thèmes clair et sombre, et met à jour la note du mode clair au premier lancement pour refléter le chat et les cartes en thème clair."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.3 fixes Windows Installer Error 1304 failures during in-app updates and manual installs, preserves custom per-user Windows install folders across upgrades, and hardens cross-platform updater state locking, receipt tracking and Linux user-file recovery."
+msgstr "Angelo 4.0.3 corrige les échecs Windows Installer Error 1304 lors des mises à jour intégrées et des installations manuelles, préserve les dossiers d'installation Windows personnalisés par utilisateur lors des mises à niveau et renforce le verrouillage d'état du programme de mise à jour, le suivi des reçus et la récupération des fichiers utilisateur sous Linux."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix Windows Error 1304 install and update failures caused by locked bytecode archives and background processes."
+msgstr "Corrige les échecs d'installation et de mise à jour Windows Error 1304 dus aux archives de bytecode verrouillées et aux processus en arrière-plan."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve custom per-user Windows install folders across MSI upgrades and cleanly stop background workers first."
+msgstr "Préserve les dossiers d'installation Windows personnalisés par utilisateur lors des mises à niveau MSI et arrête d'abord proprement les workers en arrière-plan."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Harden updater state locking, receipt tracking, rollback protection and Linux user-file recovery across all platforms."
+msgstr "Renforce le verrouillage d'état du programme de mise à jour, le suivi des reçus, la protection de restauration et la récupération des fichiers utilisateur sous Linux sur toutes les plateformes."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Release the bundled Python bytecode archive handle immediately after loading modules into memory and verify archive identity on fallback reads so Windows processes no longer block upgrades with Error 1304."
+msgstr "Libère le descripteur de l'archive de bytecode Python intégrée immédiatement après le chargement des modules en mémoire et vérifie l'identité de l'archive lors des lectures de secours afin que les processus Windows ne bloquent plus les mises à niveau avec Error 1304."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add a native Windows Installer pre-check for file locks and folder write access before copying files, display live MSI install progress and remember custom per-user install folders across upgrades."
+msgstr "Ajoute une pré-vérification native dans Windows Installer pour les verrous de fichiers et l'accès en écriture au dossier avant la copie des fichiers, affiche la progression en direct de l'installation MSI et mémorise les dossiers personnalisés par utilisateur entre les mises à niveau."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Stop background Angelo CLI workers and cancel pending Windows named-pipe calls cleanly before update handoff, and fall back to opening the MSI interactively if another process still holds files open."
+msgstr "Arrête proprement les workers Angelo CLI en arrière-plan et annule les appels de tube nommé Windows en attente avant la passation de mise à jour, et bascule vers l'ouverture interactive du MSI si un autre processus maintient encore des fichiers ouverts."
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Serialize cross-process updater state access, preserve pending install receipts across cleanup and startup, refuse corrupted or stale state writes, and protect user files inside Linux install folders during updates."
+msgstr "Sérialise l'accès inter-processus à l'état du programme de mise à jour, préserve les reçus d'installation en attente lors du nettoyage et du démarrage, refuse les écritures d'état corrompues ou obsolètes et protège les fichiers utilisateur dans les dossiers d'installation Linux pendant les mises à jour."

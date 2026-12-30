@@ -109,8 +109,6 @@ def pipe_owner(handle):
         kernel32.LocalFree(descriptor)
 
 
-
-
 def user_only_sddl(sid, integrity=None):
     """A protected DACL with one entry: ``sid``, full access. No inheritance, no other principal. When Angelo runs at
     high integrity or above (elevated), a High mandatory label too, no write-up and no read-up: a process of the same
@@ -126,11 +124,9 @@ class PipeConnection:
     """One connected end of the pipe (either side), shaped like the parts of a socket the protocol uses."""
 
     def __init__(self, handle):
-        self._handle = handle
-        self._timeout = None
-        self._lock = threading.Lock()
-        self._shut = False
-        self._event = None   # One event for this connection's operations, which run one at a time.
+        self._handle, self._timeout, self._lock = handle, None, threading.Lock()
+        self._shut = self._closing = False
+        self._event, self._in_flight = None, 0
 
     def settimeout(self, value):
         self._timeout = value
@@ -141,39 +137,51 @@ class PipeConnection:
     def _operation(self, start, length):
         """Run one overlapped ReadFile/WriteFile within the timeout; returns the bytes transferred."""
         kernel32, _advapi32, wintypes = _api()
-        if self._event is None:   # ReadFile and WriteFile reset it as each operation starts.
-            self._event = kernel32.CreateEventW(None, True, False, None)
-            if not _valid(self._event):
-                self._event = None
-                raise _error("CreateEventW")
-        event = self._event
-        overlapped = OVERLAPPED(hEvent=event)
         done = wintypes.DWORD()
-        with self._lock:   # Never started after shutdown: shutdown cancels only what was started before it.
-            if self._shut or self._handle is None:
+        with self._lock:   # Never started after shutdown/close; keep handles alive until wait completes.
+            if self._shut or self._closing or self._handle is None:
                 raise OSError(ERROR_OPERATION_ABORTED, "The connection was shut down")
-            started = start(ctypes.byref(overlapped))
-            code = 0 if started else ctypes.get_last_error()
-        if code and code != ERROR_IO_PENDING:
-            return -code
-        if code == ERROR_IO_PENDING:
-            wait = INFINITE if self._timeout is None else max(0, int(self._timeout * 1000))
-            if kernel32.WaitForSingleObject(event, wait) == WAIT_TIMEOUT:
-                kernel32.CancelIoEx(self._handle, ctypes.byref(overlapped))
-                kernel32.GetOverlappedResult(self._handle, ctypes.byref(overlapped), ctypes.byref(done), True)
-                raise TimeoutError("timed out")
-        if not kernel32.GetOverlappedResult(self._handle, ctypes.byref(overlapped), ctypes.byref(done), True):
-            return -ctypes.get_last_error()
-        return done.value
+            if self._event is None:   # ReadFile and WriteFile reset it as each operation starts.
+                self._event = kernel32.CreateEventW(None, True, False, None)
+                if not _valid(self._event):
+                    self._event = None
+                    raise _error("CreateEventW")
+            handle, event = self._handle, self._event
+            overlapped = OVERLAPPED(hEvent=event)
+            self._in_flight += 1
+            try:
+                started = start(handle, ctypes.byref(overlapped))
+                code = 0 if started else ctypes.get_last_error()
+            except BaseException:
+                self._in_flight -= 1
+                raise
+        try:
+            if code and code != ERROR_IO_PENDING: return -code
+            if code == ERROR_IO_PENDING:
+                wait = INFINITE if self._timeout is None else max(0, int(self._timeout * 1000))
+                if kernel32.WaitForSingleObject(event, wait) == WAIT_TIMEOUT:
+                    kernel32.CancelIoEx(handle, ctypes.byref(overlapped))
+                    kernel32.GetOverlappedResult(handle, ctypes.byref(overlapped), ctypes.byref(done), True)
+                    raise TimeoutError("timed out")
+            if not kernel32.GetOverlappedResult(handle, ctypes.byref(overlapped), ctypes.byref(done), True):
+                return -ctypes.get_last_error()
+            return done.value
+        finally:
+            close_h = close_e = None
+            with self._lock:
+                self._in_flight -= 1
+                if self._in_flight == 0 and self._closing:
+                    close_h, self._handle = self._handle, None
+                    close_e, self._event = self._event, None
+            if close_h is not None: kernel32.CloseHandle(close_h)
+            if close_e is not None: kernel32.CloseHandle(close_e)
 
     def recv(self, size):
         kernel32, _advapi32, _wintypes = _api()
         buffer = ctypes.create_string_buffer(max(1, size))
-        count = self._operation(lambda overlapped: kernel32.ReadFile(self._handle, buffer, size, None, overlapped),
-                                size)
+        count = self._operation(lambda h, overlapped: kernel32.ReadFile(h, buffer, size, None, overlapped), size)
         if count < 0:
-            if -count in _CLOSED_READ:
-                return b""
+            if -count in _CLOSED_READ: return b""
             raise _error("ReadFile", -count)
         return buffer.raw[:count]
 
@@ -183,14 +191,11 @@ class PipeConnection:
         while view:
             chunk = ctypes.create_string_buffer(bytes(view[:1 << 20]), len(view[:1 << 20]))
             length = len(chunk)
-            count = self._operation(lambda overlapped: kernel32.WriteFile(self._handle, chunk, length, None,
-                                                                          overlapped), length)
+            count = self._operation(lambda h, overlapped: kernel32.WriteFile(h, chunk, length, None, overlapped), length)
             if count < 0:
-                if -count in _CLOSED_READ:
-                    raise BrokenPipeError(-count, "The other end closed the pipe")
+                if -count in _CLOSED_READ: raise BrokenPipeError(-count, "The other end closed the pipe")
                 raise _error("WriteFile", -count)
-            if count == 0:
-                raise BrokenPipeError(ERROR_NO_DATA, "The pipe accepted no data")
+            if count == 0: raise BrokenPipeError(ERROR_NO_DATA, "The pipe accepted no data")
             view = view[count:]
 
     def shutdown(self, _how=None):
@@ -198,25 +203,25 @@ class PipeConnection:
         kernel32, _advapi32, _wintypes = _api()
         with self._lock:
             self._shut = True
-            if self._handle is not None:
-                kernel32.CancelIoEx(self._handle, None)
+            if self._handle is not None: kernel32.CancelIoEx(self._handle, None)
 
     def close(self):
         kernel32, _advapi32, _wintypes = _api()
+        close_h = close_e = None
         with self._lock:
-            handle, self._handle, self._shut = self._handle, None, True
-            event, self._event = self._event, None
-        if handle is not None:
-            kernel32.CancelIoEx(handle, None)
-            kernel32.CloseHandle(handle)   # Written data stays readable by the client until it reads it.
-        if event is not None:
-            kernel32.CloseHandle(event)
+            self._shut = self._closing = True
+            if self._in_flight > 0:
+                if self._handle is not None: kernel32.CancelIoEx(self._handle, None)
+            else:
+                close_h, self._handle = self._handle, None
+                close_e, self._event = self._event, None
+        if close_h is not None:
+            kernel32.CancelIoEx(close_h, None)
+            kernel32.CloseHandle(close_h)   # Written data stays readable by the client until it reads it.
+        if close_e is not None: kernel32.CloseHandle(close_e)
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_exc):
-        self.close()
+    def __enter__(self): return self
+    def __exit__(self, *_exc): self.close()
 
 
 _descriptors = {}   # SDDL -> its binary security descriptor, built once (this user and level don't change).
@@ -246,6 +251,9 @@ class PipeListener:
         self._first = True
         self._taken = None   # PipeTaken from re-arming after a hand-over: the next accept raises it.
         self._lock = threading.Lock()
+        self._wait_cond = threading.Condition(self._lock)
+        self._waiting = 0
+        self._deferred_events = []
 
     def settimeout(self, value):
         self._timeout = value
@@ -312,9 +320,20 @@ class PipeListener:
                     time.sleep(min(self._timeout or 0.2, 0.2))   # Every instance busy: as a timeout, try again.
                     raise TimeoutError("no instance available") from None
             handle, event, overlapped, connected = self._pending
+            if not connected:
+                self._waiting += 1
         if not connected:
             wait = INFINITE if self._timeout is None else max(0, int(self._timeout * 1000))
-            if kernel32.WaitForSingleObject(event, wait) == WAIT_TIMEOUT:
+            try:
+                waited = kernel32.WaitForSingleObject(event, wait)
+            finally:
+                with self._lock:
+                    self._waiting -= 1
+                    self._wait_cond.notify_all()
+                    to_close = (list(self._deferred_events), self._deferred_events.clear())[0] if self._waiting == 0 and self._deferred_events else ()
+                for deferred in to_close:
+                    kernel32.CloseHandle(deferred)
+            if waited == WAIT_TIMEOUT:
                 raise TimeoutError("timed out")
             done = wintypes.DWORD()
             with self._lock:
@@ -350,9 +369,21 @@ class PipeListener:
             if not connected:   # A ConnectNamedPipe still waits: cancel it, and wait for the cancel (its OVERLAPPED).
                 kernel32.CancelIoEx(handle, ctypes.byref(overlapped))
                 kernel32.GetOverlappedResult(handle, ctypes.byref(overlapped), ctypes.byref(wintypes.DWORD()), True)
+            # Never close event while accept() is still inside WaitForSingleObject (undefined Win32 behavior).
+            with self._lock:
+                deadline = time.monotonic() + 2.0
+                while self._waiting > 0:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        break
+                    self._wait_cond.wait(timeout=rem)
+                still_waiting = self._waiting > 0
+                if still_waiting:
+                    self._deferred_events.append(event)
             # Connected before the wait began (ERROR_PIPE_CONNECTED): no operation is pending and its event never fires,
             # so waiting on it would hang Blender's stop forever (break-it review 1, finding 7).
-            kernel32.CloseHandle(event)
+            if not still_waiting:
+                kernel32.CloseHandle(event)
             kernel32.CloseHandle(handle)
 
 
@@ -449,8 +480,12 @@ def connect(name, server_pid, timeout):
         kernel32.CloseHandle(handle)
         raise PermissionError(ERROR_ACCESS_DENIED, "This client runs elevated and the pipe is not an elevated Angelo's: "
                               "start both elevated, or neither")
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        kernel32.CloseHandle(handle)
+        raise TimeoutError("Timed out connecting to Angelo's pipe")
     connection = PipeConnection(handle)
-    connection.settimeout(timeout)
+    connection.settimeout(remaining)
     try:
         connection.sendall(PREAMBLE)   # The server identifies this client by it before it sends a frame.
     except BrokenPipeError:

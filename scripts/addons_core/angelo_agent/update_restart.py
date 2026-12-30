@@ -124,29 +124,9 @@ def begin(offer, ready, host):
     card that comes back keeps both options. Every refusal leaves the file as it was; any press ends an earlier
     restart's Save As watch or settle first (a newer decision)."""
     phases.end_live()   # Pressed again: this press supersedes an earlier Save As watch or settle, refused or not.
-    live = _ready_module()
     if ready is None:
         return
-    from . import update_ui
-    chosen = live.target(offer)
-    if update_ui.policy_blocks() or live.automatic(chosen):   # Withdrawn since it was prepared: never installed.
-        live.forget(chosen.release.version)
-        update_ui.show_notice(offer)
-        return
-    if work_guard.reasons():
-        host.redraw()   # The button is disabled already; the reason is on the card.
-        return
-    if _other_instances(ready):
-        _notice(OTHER_TITLE, OTHER_BODY)   # Its files would be replaced under it.
-        return
-    if not live.preparer().still_valid(ready):
-        live.forget(chosen.release.version)
-        live.consider(offer, manual=True)   # Prepared again, then offered again.
-        host.redraw()
-        return
-    if handoff.ask_to_save(sys.modules[__name__], offer, ready, host):   # Unsaved changes: the save card.
-        return
-    _launch_settled(offer, ready, saved=False)
+    handoff.begin_restart(sys.modules[__name__], offer, ready, host)
 
 
 def _after_prompt(choice, offer, ready):

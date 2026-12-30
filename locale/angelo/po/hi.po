@@ -97029,3 +97029,35 @@ msgstr "Angelo Light में ब्रांड-बैनर हेडर, स
 #. src: scripts/addons_core/angelo_agent/assets/release_notes.json
 msgid "Keep Asset Shelf empty states, Connect links and session end screens legible in both Light and Dark themes, and update the first-launch Light mode note to reflect Light chat and card support."
 msgstr "लाइट और डार्क दोनों थीम में एसेट शेल्फ़ के खाली स्टेट, कनेक्ट लिंक और सेशन समाप्ति स्क्रीन को पठनीय रखें, और लाइट चैट व कार्ड समर्थन दर्शाने के लिए पहले लॉन्च के लाइट मोड नोट को अपडेट करें।"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Angelo 4.0.3 fixes Windows Installer Error 1304 failures during in-app updates and manual installs, preserves custom per-user Windows install folders across upgrades, and hardens cross-platform updater state locking, receipt tracking and Linux user-file recovery."
+msgstr "Angelo 4.0.3 इन-ऐप अपडेट और मैनुअल इंस्टॉल के दौरान Windows Installer Error 1304 की विफलताओं को ठीक करता है, अपग्रेड के दौरान कस्टम प्रति-उपयोगकर्ता Windows इंस्टॉल फ़ोल्डरों को सुरक्षित रखता है, और क्रॉस-प्लेटफ़ॉर्म अपडेटर स्टेट लॉकिंग, रसीद ट्रैकिंग और Linux उपयोगकर्ता-फ़ाइल रिकवरी को मजबूत करता है।"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Fix Windows Error 1304 install and update failures caused by locked bytecode archives and background processes."
+msgstr "लॉक किए गए बाइटकोड आर्काइव और बैकग्राउंड प्रोसेस के कारण होने वाली Windows Error 1304 इंस्टॉल और अपडेट विफलताओं को ठीक करें।"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Preserve custom per-user Windows install folders across MSI upgrades and cleanly stop background workers first."
+msgstr "MSI अपग्रेड के दौरान कस्टम प्रति-उपयोगकर्ता Windows इंस्टॉल फ़ोल्डरों को सुरक्षित रखें और पहले बैकग्राउंड वर्कर को साफ़ तरीके से रोकें।"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Harden updater state locking, receipt tracking, rollback protection and Linux user-file recovery across all platforms."
+msgstr "सभी प्लेटफ़ॉर्म पर अपडेटर स्टेट लॉकिंग, रसीद ट्रैकिंग, रोलबैक सुरक्षा और Linux उपयोगकर्ता-फ़ाइल रिकवरी को मजबूत करें।"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Release the bundled Python bytecode archive handle immediately after loading modules into memory and verify archive identity on fallback reads so Windows processes no longer block upgrades with Error 1304."
+msgstr "मॉड्यूल को मेमोरी में लोड करने के तुरंत बाद बंडल किए गए Python बाइटकोड आर्काइव हैंडल को रिलीज़ करें और फ़ॉलबैक रीड पर आर्काइव पहचान सत्यापित करें ताकि Windows प्रोसेस अब Error 1304 के साथ अपग्रेड को अवरुद्ध न करें।"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Add a native Windows Installer pre-check for file locks and folder write access before copying files, display live MSI install progress and remember custom per-user install folders across upgrades."
+msgstr "फ़ाइलें कॉपी करने से पहले फ़ाइल लॉक और फ़ोल्डर लेखन पहुँच के लिए एक नेटिव Windows Installer प्री-चेक जोड़ें, लाइव MSI इंस्टॉल प्रगति दिखाएं और अपग्रेड के दौरान कस्टम प्रति-उपयोगकर्ता इंस्टॉल फ़ोल्डर याद रखें।"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Stop background Angelo CLI workers and cancel pending Windows named-pipe calls cleanly before update handoff, and fall back to opening the MSI interactively if another process still holds files open."
+msgstr "अपडेट हैंडऑफ़ से पहले बैकग्राउंड Angelo CLI वर्कर को रोकें और लंबित Windows नेम्ड-पाइप कॉल को साफ़ तरीके से रद्द करें, और यदि कोई अन्य प्रोसेस अभी भी फ़ाइलें खोले हुए है तो MSI को इंटरैक्टिव रूप से खोलने पर वापस जाएं।"
+
+#. src: scripts/addons_core/angelo_agent/assets/release_notes.json
+msgid "Serialize cross-process updater state access, preserve pending install receipts across cleanup and startup, refuse corrupted or stale state writes, and protect user files inside Linux install folders during updates."
+msgstr "क्रॉस-प्रोसेस अपडेटर स्टेट एक्सेस को क्रमबद्ध करें, क्लीनअप और स्टार्टअप के दौरान लंबित इंस्टॉल रसीदों को सुरक्षित रखें, दूषित या पुराने स्टेट लेखन को अस्वीकार करें, और अपडेट के दौरान Linux इंस्टॉल फ़ोल्डर के भीतर उपयोगकर्ता फ़ाइलों की सुरक्षा करें।"

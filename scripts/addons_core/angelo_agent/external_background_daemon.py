@@ -2,63 +2,30 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Cross-platform warm worker daemon for standalone ``angelo --file`` CLI calls (macOS, Windows, Linux).
 
-Eliminates per-invocation Blender cold boots when coding agents issue repeated or parallel
-``angelo --file <path.blend> call|batch`` commands:
-* Keeps a bounded pool of pre-booted ``Angelo --background`` workers warm on private scratch files.
-* Reuses Angelo's exact cross-platform private IPC (Unix domain socket on macOS/Linux, owner-only
-  named pipe on Windows via ``cli_pipe_windows``), peer UID/SID verification, and HMAC-SHA256
-  challenge/response token handshake — published at ``<state_dir>/cli/bg-daemon.json`` so it never
-  conflicts with Angelo GUI's ``endpoint.json``.
-* Runs every forwarded request through ``external_background_cli.run_cli`` with a pooled
-  ``worker_factory`` adapter (``switch_part`` on checkout, ``reset_idle`` before publish/return to
-  drop file handles cleanly on Windows), preserving 100% of staging, path hardening, policy checks,
-  live revocation, and atomic publish invariants.
-* Automatically shuts down after ``idle_seconds`` of inactivity (default 120s).
-
-Pure standard library + pure-Python Angelo modules; no ``bpy``.
+Keeps a bounded pool of pre-booted ``Angelo --background`` workers warm on private scratch files behind
+Angelo's owner-only local IPC (AF_UNIX / Windows named pipe), peer UID/SID checks, and HMAC-SHA256
+challenge/response auth at ``<state_dir>/cli/bg-daemon.json``. Shuts down after ``idle_seconds`` of
+inactivity (default 120s). Pure standard library + pure-Python Angelo modules; no ``bpy``.
 """
 
-import atexit
-import hashlib
-import os
-import secrets
-import socket
-import stat
-import subprocess
-import sys
-import threading
-import time
-import types
+import atexit, hashlib, os, secrets, socket, stat, subprocess, sys, threading, time, types
 from pathlib import Path
 
 from . import cli_pipe_windows, external_build, owned_paths
 from . import external_cli_protocol as protocol
 from .external_background_pool import (  # noqa: F401 - re-exported for callers/tests.
-    MAX_WORKERS,
-    MIN_WORKERS,
-    RESET_TIMEOUT,
-    SWITCH_TIMEOUT,
-    WarmWorkerPool,
-    _PooledWorkerHandle,
-    clamp_workers,
-    default_worker_count,
+    MAX_WORKERS, MIN_WORKERS, RESET_TIMEOUT, SWITCH_TIMEOUT,
+    WarmWorkerPool, _PooledWorkerHandle, clamp_workers, default_worker_count,
 )
 from .external_cli_files import (
-    RUNTIME_NAME,
-    TransportUnavailable,
-    create_private_directory,
-    default_runtime_directory,
-    process_alive,
-    socket_accepts,
-    write_endpoint,
+    RUNTIME_NAME, TransportUnavailable, create_private_directory, daemon_endpoint_state, default_runtime_directory,
+    endpoint_matches_dead, live_tracked_pids as _live_tracked_pids, process_alive, process_liveness, socket_accepts,
+    track_daemon_pid, wait_tracked_pids, write_endpoint,
 )
 from .external_cli_peer import peer_credentials, this_user
 
-DAEMON_ENDPOINT_FILE = "bg-daemon.json"
-DEFAULT_IDLE_SECONDS = 120.0
-SUN_PATH_LIMIT = 103
-MAX_HELLO_BYTES = 16 * 1024
-CONNECT_TIMEOUT = 3.0
+DAEMON_ENDPOINT_FILE, DEFAULT_IDLE_SECONDS = "bg-daemon.json", 120.0
+SUN_PATH_LIMIT, MAX_HELLO_BYTES, CONNECT_TIMEOUT = 103, 16 * 1024, 3.0
 
 
 def endpoint_path_for(state_directory):
@@ -83,6 +50,7 @@ class BackgroundDaemon:
         self.token = self.instance = self.socket_path = self.pipe_name = self.endpoint_path = None
         self._last_activity = time.monotonic()
         self._active_requests = self._requests_served = 0
+        self._draining = False
 
     def start(self):
         if sys.platform == "win32":
@@ -187,54 +155,53 @@ class BackgroundDaemon:
     def _unlink_socket(path):
         try:
             info = os.lstat(path)
-            if stat.S_ISSOCK(info.st_mode) and info.st_uid == os.geteuid():
-                owned_paths.unlink(path)
-        except OSError:
-            pass
+            if stat.S_ISSOCK(info.st_mode) and info.st_uid == os.geteuid(): owned_paths.unlink(path)
+        except OSError: pass
 
     def _remove_files(self):
         if self.endpoint_path is not None:
             try:
                 if protocol.read_endpoint(self.endpoint_path).get("instance") == self.instance:
                     owned_paths.unlink(self.endpoint_path)
-            except (OSError, protocol.UnsafePath):
-                pass
-        if self.socket_path is not None:
-            self._unlink_socket(self.socket_path)
+            except (OSError, protocol.UnsafePath): pass
+        if self.socket_path is not None: self._unlink_socket(self.socket_path)
 
     def serve_forever(self):
         try:
             while not self._stop.is_set():
                 if self.idle_seconds > 0:
                     with self._lock:
-                        idle = (self._active_requests == 0
+                        stats = self.pool.stats()
+                        idle = (self._active_requests == 0 and stats.get("busy", 0) == 0 and stats.get("warming", 0) == 0
                                 and (time.monotonic() - self._last_activity) >= self.idle_seconds)
-                    if idle:
-                        break
+                        if idle: self._draining = True
+                    if idle: break
                 self._stop.wait(timeout=0.5)
         finally:
             self.stop()
 
     def stop(self):
         self._stop.set()
-        atexit.unregister(self._remove_files)
-        self._remove_files()
-        if self._thread is not None and self._thread is not threading.current_thread():
-            self._thread.join(timeout=1.5)
-        if self._listener is not None:
-            try:
-                self._listener.close()
-            except OSError:
-                pass
-            self._listener = None
-        with self._lock:
-            conns = list(self._connections)
-        for conn in conns:
-            try:
-                conn.close()
-            except OSError:
-                pass
-        self.pool.close()
+        try:
+            if self._thread is not None and self._thread is not threading.current_thread():
+                self._thread.join(timeout=1.5)
+            if self._listener is not None:
+                try: self._listener.close()
+                except OSError: pass
+                self._listener = None
+            with self._lock:
+                serving = [t for t in self._serving if t is not threading.current_thread()]
+                conns = list(self._connections)
+            for conn in conns:
+                try: conn.shutdown(socket.SHUT_RDWR)
+                except OSError: pass
+            wait_end = time.monotonic() + 1.5
+            for t in serving:
+                rem = wait_end - time.monotonic()
+                if rem > 0: t.join(timeout=rem)
+            self.pool.close()
+        finally:
+            atexit.unregister(self._remove_files); self._remove_files()
 
     def _accept_loop(self):
         listener = self._listener
@@ -319,17 +286,31 @@ class BackgroundDaemon:
         op = req.get("op")
         if op == "status":
             with self._lock:
-                served = self._requests_served
+                served, active = self._requests_served, max(0, self._active_requests - 1)
             return protocol.envelope("ok", "Background worker daemon running", result={
-                "running": True,
-                "pid": os.getpid(),
-                "idle_seconds": self.idle_seconds,
-                "requests_served": served,
-                **self.pool.stats(),
+                "running": True, "pid": os.getpid(), "idle_seconds": self.idle_seconds,
+                "requests_served": served, "active_requests": active, **self.pool.stats(),
             }), False
         if op == "stop":
+            with self._lock:
+                self._draining = True
             return protocol.envelope("ok", "Stopping background worker daemon", result={"stopping": True, "pid": os.getpid()}), True
+        if op == "stop_if_idle":
+            with self._lock:
+                stats = self.pool.stats()
+                busy = (self._active_requests > 1 or self._draining
+                        or stats.get("busy", 0) > 0 or stats.get("warming", 0) > 0)
+                if not busy:
+                    self._draining = True
+            if busy:
+                return protocol.envelope("ok", "Background worker daemon is busy",
+                                         result={"stopping": False, "stopped": False, "busy": True, "pid": os.getpid()}), False
+            return protocol.envelope("ok", "Stopping idle background worker daemon",
+                                     result={"stopping": True, "stopped": True, "pid": os.getpid()}), True
         if op == "run_file":
+            with self._lock:
+                if self._draining or self._stop.is_set():
+                    return protocol.envelope("unavailable", "Background worker daemon is stopping"), False
             from . import external_background
             opts_dict = req.get("options")
             cli_request = req.get("request")
@@ -337,10 +318,8 @@ class BackgroundDaemon:
             if not isinstance(opts_dict, dict) or not isinstance(cli_request, dict):
                 return protocol.envelope("invalid", "Malformed daemon run_file request"), False
             options = types.SimpleNamespace(
-                blend_file=opts_dict.get("blend_file"),
-                output=opts_dict.get("output"),
-                in_place=bool(opts_dict.get("in_place", False)),
-            )
+                blend_file=opts_dict.get("blend_file"), output=opts_dict.get("output"),
+                in_place=bool(opts_dict.get("in_place", False)))
 
             def pooled_factory(path, environ=None):
                 return _PooledWorkerHandle(self.pool, path, environ=environ)
@@ -361,32 +340,33 @@ class BackgroundDaemon:
         return protocol.envelope("invalid", f"Unknown daemon operation {op!r}"), False
 
 
-def _open_daemon_socket(record):
+def _open_daemon_socket(record, timeout=CONNECT_TIMEOUT):
     if record.get("pipe") is not None:
-        sock = cli_pipe_windows.connect(record["pipe"], record["pid"], CONNECT_TIMEOUT)
-        sock.settimeout(CONNECT_TIMEOUT)
+        sock = cli_pipe_windows.connect(record["pipe"], record["pid"], timeout)
+        sock.settimeout(timeout)
         return sock
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    sock.settimeout(CONNECT_TIMEOUT)
-    try:
-        sock.connect(record["socket"])
+    sock.settimeout(timeout)
+    try: sock.connect(record["socket"])
     except OSError:
         sock.close()
         raise
     return sock
 
-
-def request_daemon(state_directory, payload, *, response_timeout=300.0):
+def request_daemon(state_directory, payload, *, response_timeout=300.0, deadline=None):
     """Authenticate to the running background daemon and send ``payload``; returns envelope dict or ``None`` if absent."""
+    def _budget(cap):
+        if deadline is None: return cap
+        left = deadline - time.monotonic()
+        if left <= 0: raise TimeoutError("Background daemon deadline expired")
+        return min(cap, left)
     endpoint = endpoint_path_for(state_directory)
     try:
         protocol.check_private_directory(endpoint.parent)
         record = protocol.read_endpoint(endpoint)
     except (FileNotFoundError, protocol.UnsafePath):
         return None
-    if record.get("cli_protocol") != protocol.CLI_PROTOCOL:
-        return None
-    if record.get("agent_protocol") != external_build.AGENT_PROTOCOL:
+    if record.get("cli_protocol") != protocol.CLI_PROTOCOL or record.get("agent_protocol") != external_build.AGENT_PROTOCOL:
         return None
     if record.get("pipe") is None:
         try:
@@ -396,31 +376,29 @@ def request_daemon(state_directory, payload, *, response_timeout=300.0):
     elif sys.platform != "win32":
         return None
     try:
-        sock = _open_daemon_socket(record)
-    except OSError:
+        sock = _open_daemon_socket(record, _budget(CONNECT_TIMEOUT))
+    except (OSError, TimeoutError):
         return None
     try:
-        challenge = protocol.recv_frame(sock, 64 * 1024, CONNECT_TIMEOUT)
+        challenge = protocol.recv_frame(sock, 64 * 1024, _budget(CONNECT_TIMEOUT))
         if challenge.get("type") != "challenge" or not protocol.valid_nonce(challenge.get("server_nonce")):
             return None
-        token = bytes.fromhex(record["token"])
-        nonce = secrets.token_hex(32)
+        token, nonce = bytes.fromhex(record["token"]), secrets.token_hex(32)
         protocol.send_frame(sock, {
             "type": "hello", "cli_protocol": protocol.CLI_PROTOCOL, "client": "bg-cli", "client_nonce": nonce,
             "proof": protocol.client_proof(token, challenge["server_nonce"], nonce),
             "agent_protocol": external_build.AGENT_PROTOCOL,
-        }, 16 * 1024, CONNECT_TIMEOUT)
-        welcome = protocol.recv_frame(sock, 64 * 1024, CONNECT_TIMEOUT)
+        }, 16 * 1024, _budget(CONNECT_TIMEOUT))
+        welcome = protocol.recv_frame(sock, 64 * 1024, _budget(CONNECT_TIMEOUT))
         expected = protocol.server_proof(token, challenge["server_nonce"], nonce)
-        if (welcome.get("type") != "welcome"
-                or not protocol.proof_matches(expected, welcome.get("server_proof"))
+        if (welcome.get("type") != "welcome" or not protocol.proof_matches(expected, welcome.get("server_proof"))
                 or welcome.get("agent_protocol") != external_build.AGENT_PROTOCOL):
             return None
-        protocol.send_frame(sock, payload, protocol.MAX_REQUEST_BYTES, CONNECT_TIMEOUT)
-        reply = protocol.recv_frame(sock, protocol.MAX_RESPONSE_BYTES, response_timeout)
+        protocol.send_frame(sock, payload, protocol.MAX_REQUEST_BYTES, _budget(CONNECT_TIMEOUT))
+        reply = protocol.recv_frame(sock, protocol.MAX_RESPONSE_BYTES, _budget(response_timeout))
         env = reply.get("envelope")
         return env if isinstance(env, dict) else None
-    except (OSError, protocol.FrameError):
+    except (OSError, TimeoutError, protocol.FrameError):
         return None
     finally:
         sock.close()
@@ -428,68 +406,95 @@ def request_daemon(state_directory, payload, *, response_timeout=300.0):
 
 def daemon_status(state_directory):
     env = request_daemon(state_directory, {"op": "status"}, response_timeout=5.0)
-    if env is not None:
-        return env
-    return protocol.envelope("ok", "Background worker daemon is not running", result={"running": False})
-
+    return env if env is not None else protocol.envelope("ok", "Background worker daemon is not running", result={"running": False})
 
 def daemon_stop(state_directory):
     env = request_daemon(state_directory, {"op": "stop"}, response_timeout=5.0)
-    if env is None:
-        return protocol.envelope("ok", "Background worker daemon is not running", result={"running": False, "stopped": False})
-    return env
+    return env if env is not None else protocol.envelope("ok", "Background worker daemon is not running", result={"running": False, "stopped": False})
 
+def live_tracked_pids(state_directory): return _live_tracked_pids(state_directory, liveness=process_liveness)
+
+def daemon_stop_if_idle_status(state_directory, *, wait_seconds=2.0):
+    """Stop an idle daemon within one monotonic deadline; returns ``absent|stale|stopped|busy|alive``."""
+    ep, budget = endpoint_path_for(state_directory), max(0.05, float(wait_seconds))
+    state, deadline = daemon_endpoint_state(ep), time.monotonic() + budget
+    if state == "blocked": return "alive"
+    if state == "absent":
+        if not wait_tracked_pids(state_directory, deadline, liveness=process_liveness): return "alive"
+        return "absent" if daemon_endpoint_state(ep) == "absent" else "alive"
+    ep_pid = ep_inst = None
+    try:
+        rec = protocol.read_endpoint(ep)
+        ep_pid, ep_inst = rec.get("pid"), rec.get("instance")
+    except (FileNotFoundError, NotADirectoryError):
+        if not wait_tracked_pids(state_directory, deadline, liveness=process_liveness): return "alive"
+        return "absent" if daemon_endpoint_state(ep) == "absent" else "alive"
+    except (OSError, protocol.UnsafePath): pass
+    track_daemon_pid(state_directory, ep_pid)
+    env = request_daemon(state_directory, {"op": "stop_if_idle"}, response_timeout=budget, deadline=deadline)
+    result = env.get("result") if isinstance(env, dict) else None
+    if isinstance(result, dict):
+        if result.get("busy"): return "busy"
+        if result.get("stopping"):
+            pid = result.get("pid")
+            track_daemon_pid(state_directory, pid)
+            if (isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and pid != os.getpid()
+                    and ep_pid == pid and isinstance(ep_inst, str) and ep_inst
+                    and wait_tracked_pids(state_directory, deadline, liveness=process_liveness)
+                    and process_liveness(pid) == "dead"
+                    and endpoint_matches_dead(ep, ep_inst, liveness=process_liveness)):
+                return "stopped"
+            return "alive"
+    if (isinstance(ep_inst, str) and ep_inst and isinstance(ep_pid, int) and not isinstance(ep_pid, bool)
+            and ep_pid > 0 and ep_pid != os.getpid() and process_liveness(ep_pid) == "dead"
+            and not live_tracked_pids(state_directory) and endpoint_matches_dead(ep, ep_inst, liveness=process_liveness)):
+        return "stale"
+    return "alive"
+
+def daemon_blocking_update(state_directory):
+    if not state_directory: return False
+    ep = endpoint_path_for(state_directory)
+    if daemon_endpoint_state(ep) == "present":
+        try: track_daemon_pid(state_directory, protocol.read_endpoint(ep).get("pid"))
+        except (OSError, protocol.UnsafePath): pass
+    return bool(live_tracked_pids(state_directory)) or not endpoint_matches_dead(ep, liveness=process_liveness)
+
+def daemon_stop_if_idle(state_directory, *, wait_seconds=2.0):
+    return daemon_stop_if_idle_status(state_directory, wait_seconds=wait_seconds) == "stopped"
 
 def ensure_daemon_started(state_directory, environ=None, *, workers=None, idle_seconds=DEFAULT_IDLE_SECONDS, wait_seconds=6.0):
     """Ensure a background daemon is running for ``state_directory``, launching one detached if needed."""
     existing = request_daemon(state_directory, {"op": "status"}, response_timeout=3.0)
-    if existing is not None and existing.get("ok"):
-        return existing
+    if existing is not None and existing.get("ok"): return existing
     env = dict(os.environ if environ is None else environ)
     cli_script = Path(__file__).resolve().parents[2] / "angelo" / "angelo_cli.py"
     cmd = [sys.executable, "-I", str(cli_script), "--state-dir", str(state_directory), "daemon", "serve",
            "--workers", str(clamp_workers(workers)), "--idle-seconds", str(max(0.0, float(idle_seconds)))]
     kwargs = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "env": env}
     if sys.platform == "win32":
-        kwargs["creationflags"] = (
-            getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
-            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-            | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-        )
-    else:
-        kwargs["start_new_session"] = True
-    try:
-        subprocess.Popen(cmd, **kwargs)
-    except OSError as error:
-        return protocol.envelope("unavailable", f"Could not start background daemon: {error}")
+        kwargs["creationflags"] = (getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                                   | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                                   | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+    else: kwargs["start_new_session"] = True
+    try: subprocess.Popen(cmd, **kwargs)
+    except OSError as error: return protocol.envelope("unavailable", f"Could not start background daemon: {error}")
     deadline = time.monotonic() + max(0.5, float(wait_seconds))
     while time.monotonic() < deadline:
         ans = request_daemon(state_directory, {"op": "status"}, response_timeout=2.0)
-        if ans is not None and ans.get("ok"):
-            return ans
+        if ans is not None and ans.get("ok"): return ans
         time.sleep(0.05)
     return protocol.envelope("unavailable", "Background worker daemon did not become ready in time")
 
-
 def try_forward_cli(options, request, state_directory, *, client=None, auto_start=False, environ=None):
     """Forward a standalone ``--file`` ``call``/``batch`` request to the warm daemon if running (or ``auto_start``)."""
-    if request.get("command") not in ("call", "batch"):
-        return None
+    if request.get("command") not in ("call", "batch"): return None
     if auto_start:
-        started = ensure_daemon_started(state_directory, environ=environ)
-        if not started.get("ok"):
-            return None
-    elif not endpoint_path_for(state_directory).exists():
-        return None
-    # Normalize relative paths against the caller's CWD before crossing to the daemon process.
+        if not ensure_daemon_started(state_directory, environ=environ).get("ok"): return None
+    elif not endpoint_path_for(state_directory).exists(): return None
     blend_abs = os.path.abspath(options.blend_file) if options.blend_file else None
     output_abs = os.path.abspath(options.output) if getattr(options, "output", None) else None
-    payload = {
-        "op": "run_file",
-        "options": {"blend_file": blend_abs, "output": output_abs, "in_place": bool(getattr(options, "in_place", False))},
-        "request": request, "client": client,
-    }
-    wait_s = 360.0
-    if request.get("command") == "call":
-        wait_s = max(90.0, float(request.get("args", {}).get("wait") or 25.0) + 60.0)
+    payload = {"op": "run_file",
+               "options": {"blend_file": blend_abs, "output": output_abs, "in_place": bool(getattr(options, "in_place", False))},
+               "request": request, "client": client}
+    wait_s = max(90.0, float(request.get("args", {}).get("wait") or 25.0) + 60.0) if request.get("command") == "call" else 360.0
     return request_daemon(state_directory, payload, response_timeout=wait_s)

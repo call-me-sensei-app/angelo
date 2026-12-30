@@ -10,6 +10,7 @@ import json
 import os
 import socket
 import sys
+import threading
 from pathlib import Path
 
 from . import external_cli_protocol as protocol
@@ -94,11 +95,96 @@ def write_endpoint(path, record):
         os.fsync(handle.fileno())
 
 
+def process_liveness(pid):
+    """Platform-aware ``'alive'|'dead'|'unknown'`` probe (never a signal-0 kill on Windows)."""
+    from .engine_link_protocol import process_liveness as liveness
+    return liveness(pid)
+
+
 def process_alive(pid):
     """Whether ``pid`` runs: the engine link's platform-aware check (never a signal-0 kill, which on Windows sends
     Ctrl+C to that console process group and answers nothing; audit 2026-11-14 F1)."""
     from .engine_link_protocol import process_alive as alive
     return alive(pid)
+
+
+def daemon_endpoint_state(path):
+    """Return ``'absent'`` only when ``path`` is proved missing; ``'present'`` or ``'blocked'`` otherwise."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return "absent"
+    except OSError:
+        return "blocked"
+    return "present"
+
+
+def endpoint_matches_dead(path, expected_instance=None, *, liveness=None):
+    """True only when ``path`` is proved absent, or names ``expected_instance`` with a proved-dead external PID."""
+    state = daemon_endpoint_state(path)
+    if state == "absent":
+        return True
+    if state != "present":
+        return False
+    try:
+        record = protocol.read_endpoint(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, protocol.UnsafePath):
+        return False
+    if expected_instance is not None and record.get("instance") != expected_instance:
+        return False
+    pid = record.get("pid")
+    probe = process_liveness if liveness is None else liveness
+    return isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and pid != os.getpid() and probe(pid) == "dead"
+
+
+_TRACKED_LOCK = threading.Lock()
+_TRACKED_DAEMON_PIDS = {}
+
+
+def _state_key(state_directory):
+    return os.path.normcase(os.path.abspath(str(state_directory)))
+
+
+def track_daemon_pid(state_directory, pid):
+    """Remember a daemon PID for ``state_directory`` across restart attempts until proven dead."""
+    if not state_directory or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or pid == os.getpid():
+        return
+    key = _state_key(state_directory)
+    with _TRACKED_LOCK:
+        _TRACKED_DAEMON_PIDS.setdefault(key, set()).add(pid)
+
+
+def live_tracked_pids(state_directory, *, liveness=None):
+    """Prune only individually proven-dead PIDs under lock, preserving any concurrently registered PIDs."""
+    if not state_directory:
+        return set()
+    key = _state_key(state_directory)
+    with _TRACKED_LOCK:
+        snapshot = tuple(_TRACKED_DAEMON_PIDS.get(key, ()))
+    if not snapshot:
+        return set()
+    probe = process_liveness if liveness is None else liveness
+    dead = {pid for pid in snapshot if probe(pid) == "dead"}
+    with _TRACKED_LOCK:
+        current = _TRACKED_DAEMON_PIDS.get(key)
+        if not current:
+            return set()
+        if dead:
+            current.difference_update(dead)
+            if not current:
+                _TRACKED_DAEMON_PIDS.pop(key, None)
+                return set()
+        return set(current)
+
+
+def wait_tracked_pids(state_directory, deadline, *, liveness=None):
+    """Wait until ``deadline`` for all tracked daemon PIDs of ``state_directory`` to be proven dead."""
+    import time
+    while time.monotonic() < deadline and live_tracked_pids(state_directory, liveness=liveness):
+        time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+    return not live_tracked_pids(state_directory, liveness=liveness)
 
 
 def socket_accepts(path, timeout=0.2):
